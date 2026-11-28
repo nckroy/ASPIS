@@ -4,7 +4,7 @@
 # 0051. Scheduling, the timer and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-26
+- **Date:** 2026-11-25, updated 2026-11-28
 
 ## Context
 
@@ -28,6 +28,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - Configuring a context also sets its 64-bit badge, as in seL4 MCS. Timeout and context-withdrawn faults report it ([0056](0056-faults-and-page-fetch-deadlines.md), rule 3).
    - A thread has a fault endpoint and, separately, an optional timeout endpoint, as in seL4 MCS ([0056](0056-faults-and-page-fetch-deadlines.md), rule 1). The handler on a thread's timeout endpoint may differ from its fault handler.
    - When a budget runs out, the kernel does what seL4 MCS does: the thread waits for its refill, or, if it has a timeout endpoint, the kernel sends a timeout fault there ([0056](0056-faults-and-page-fetch-deadlines.md), rule 3). The [kernel specification](../design/kernel-specification.md#scheduling-contexts-and-budgets) gives the cases.
+   - A system call goes ahead only while its thread's budget holds, with at least the minimum left. Otherwise the thread's time slice ends, and the call is made again once its refill comes, as seL4's `checkBudgetRestart` does. The check reads the count at the trap, before the entry waits for the kernel lock, and the wait is charged to the thread. seL4 MCS reads the time only after it takes the lock, so this departs from seL4 ([0047](0047-the-kernel-follows-sel4.md), rule 3), as the project owner chose on 2026-11-28. Checked after the wait, a thread whose waits for the lock outlast its budget would end its time slice at every call and never make one. A wait past the budget's end is an overrun, charged to the next refills, and one charge is capped at the whole budget. Each time a budget runs out, at most one entry runs past it. Where every core keeps running, the lock's hold times bound that entry's wait ([0052](0052-smp-bring-up-and-the-kernel-lock.md), rule 2). Under a host that deschedules virtual CPUs they don't, and time a charge holds beyond one budget is charged to no context.
 2. **Priorities are fixed, from 0 to 255.**
    - The highest-priority runnable thread on a core runs. Threads of equal priority take turns.
    - Each thread has a maximum controlled priority, as in seL4, so a thread can't give another a priority above its own limit.
@@ -58,7 +59,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
 ## Consequences
 
 - **D17 is settled.** Every item it asked for is decided here. Two details are settled in the kernel specification: the default range of each priority band ([Priorities and bands](../design/kernel-specification.md#priorities-and-bands)), and how a job's share is checked when a context is configured ([Scheduling contexts and budgets](../design/kernel-specification.md#scheduling-contexts-and-budgets)).
-- **Budgets are enforced by the kernel.** A job can't use more CPU than its share, and a server's work is charged to the caller that asked for it.
+- **Budgets are enforced by the kernel.** A job can't use more CPU than its share, and a server's work is charged to the caller that asked for it. The one exception is time an overrun holds beyond one budget, which is charged to no context (rule 1).
 - **Priority inversion through shared servers is bounded** by the servers' priorities, their callers' budgets and the handlers on their timeout endpoints.
 - **Passive servers bear the cost of prompt cancellation.** One can lose its context mid-request, and the handler on its timeout endpoint cleans up.
 - **Page fetching is charged to the pager**, whose own budget bounds the fetching it does for all its clients.
@@ -68,7 +69,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
 ## References
 
 - [seL4 reference manual, 17.0.0: MCS scheduling contexts, passive servers and timeout faults](https://docs.sel4.systems/releases/sel4/17.0.0)
-- seL4 17.0.0 source: [`src/object/reply.c`](https://github.com/seL4/seL4/blob/17.0.0/src/object/reply.c), where `reply_remove_tcb` unlinks a canceled caller's reply object and leaves the donated context with the server; [`src/kernel/thread.c`](https://github.com/seL4/seL4/blob/17.0.0/src/kernel/thread.c) and [`src/kernel/faulthandler.c`](https://github.com/seL4/seL4/blob/17.0.0/src/kernel/faulthandler.c), where `endTimeslice` and `handleTimeout` send timeout faults without donating a context
+- seL4 17.0.0 source: [`src/object/reply.c`](https://github.com/seL4/seL4/blob/17.0.0/src/object/reply.c), where `reply_remove_tcb` unlinks a canceled caller's reply object and leaves the donated context with the server; [`src/kernel/thread.c`](https://github.com/seL4/seL4/blob/17.0.0/src/kernel/thread.c) and [`src/kernel/faulthandler.c`](https://github.com/seL4/seL4/blob/17.0.0/src/kernel/faulthandler.c), where `endTimeslice` and `handleTimeout` send timeout faults without donating a context; [`src/arch/arm/c_traps.c`](https://github.com/seL4/seL4/blob/17.0.0/src/arch/arm/c_traps.c) and [`include/api/syscall.h`](https://github.com/seL4/seL4/blob/17.0.0/include/api/syscall.h), where a system call takes the kernel lock and then reads the time and calls `checkBudgetRestart`
 - Lyons, McLeod, Almatary, Heiser, "Scheduling-context capabilities: a principled, light-weight operating-system mechanism for managing time", EuroSys 2018, [doi:10.1145/3190508.3190539](https://doi.org/10.1145/3190508.3190539)
 - [Arm Architecture Reference Manual for A-profile (DDI 0487), issue M.d](https://developer.arm.com/documentation/ddi0487/latest): the generic timer
 - [Kernel specification](../design/kernel-specification.md): scheduling contexts, priorities, passive servers, the timer and deadlines

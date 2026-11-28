@@ -13,11 +13,17 @@
 //! - **SVC.** First the budget check: a call goes ahead only if the
 //!   thread's budget still holds, with at least the minimum left; otherwise
 //!   the call is made again once the context's refill comes, as seL4's
-//!   `checkBudgetRestart` (ADR 0051, rule 1). In test builds, `svc #0x7e57`
-//!   is the test trap (`crate::testing::trap`). Any other SVC, and every SVC
-//!   in production, is an unknown-system-call fault carrying the call's
-//!   number, the SVC's immediate. C17's system-call ABI and entry table
-//!   replace both, and keep the restart ([`restart`]).
+//!   `checkBudgetRestart` does (ADR 0051, rule 1). That is a retry
+//!   ([`retry`]), not a restart: nothing was made in the entry it turned
+//!   away. The check reads the count at the trap, before the entry waits
+//!   for the kernel lock, where seL4 reads it after; the wait is still
+//!   charged to the thread, as in seL4 (ADR 0047, rule 3; kernel
+//!   specification, "Scheduling contexts and budgets"). In test builds,
+//!   `svc #0x7e57` is the test trap (`crate::testing::trap`). Any other
+//!   SVC, and every SVC in production, is an unknown-system-call fault
+//!   carrying the call's number, the SVC's immediate. C17's system-call ABI
+//!   and entry table replace both, and keep the budget check's retry and
+//!   the restart of a call stopped at a preemption point ([`restart`]).
 //! - **Aborts**, data or instruction, from EL0: the fault status code says
 //!   which. A translation, access-flag or permission fault, or an address
 //!   size fault, is an unmapped fault, with the address and the access. An
@@ -88,6 +94,8 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         panic!("SError from EL0: thread {entered:#x}, ESR {esr:#x}, ELR {pc:#x}");
     }
     let svc = kind == SYNC && esr >> 26 == ec::SVC64;
+    // The count at the trap, for a system call's budget check ([`svc`]).
+    let trapped = crate::timer::now();
     c.entering.store(
         if svc { ENTERING_SVC } else { ENTERING_OTHER },
         Ordering::Relaxed,
@@ -104,7 +112,7 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     }
     let t = Tcb(entered);
     match kind {
-        SYNC => sync(t, esr, far),
+        SYNC => sync(t, esr, far, trapped),
         IRQ => {
             crate::irq::handle();
         }
@@ -113,10 +121,10 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     super::run::exit()
 }
 
-fn sync(t: Tcb, esr: u64, far: u64) {
+fn sync(t: Tcb, esr: u64, far: u64, trapped: u64) {
     let far = far_valid(esr, far);
     match esr >> 26 {
-        ec::SVC64 => svc(t, esr & 0xffff),
+        ec::SVC64 => svc(t, esr & 0xffff, trapped),
         ec::DABT_LOWER | ec::IABT_LOWER => abort(t, esr, far),
         ec::BRK64 => fault::raise(t, Kind::Debug, esr, t.with(|b| b.ctx.pc)),
         _ => fault::raise(t, Kind::UserException, esr, far),
@@ -140,9 +148,27 @@ pub const fn far_valid(esr: u64, far: u64) -> u64 {
     }
 }
 
-fn svc(t: Tcb, imm: u64) {
-    if !super::run::budget_holds(t, crate::timer::now()) {
-        restart(t);
+/// The system call `t` trapped with at `trapped`. Its budget check reads
+/// the count at the trap, or at the thread's dispatch if a charge made
+/// while the entry waited for the lock moved the dispatch later. seL4
+/// reads the time after it takes the lock, and this departs from it (ADR
+/// 0047, rule 3; ADR 0051, rule 1): checked after the wait, a thread whose
+/// waits outlast its budget would end its slice at every call and never
+/// make one. The wait is still charged as kernel time on the thread's
+/// behalf, as in seL4. So a call that trapped with its budget holding goes
+/// ahead however long the lock took to come, and a wait past the budget's
+/// end is an overrun, which the next refills pay back; one charge is capped
+/// at the whole budget (`ksched::refill`). Each time its budget runs out, a
+/// thread gets at most one entry past it. Where every core keeps running,
+/// that entry's wait is bounded by the other cores' holds of the lock (ADR
+/// 0052, rule 2); a host that deschedules virtual CPUs can make it longer,
+/// and time past the cap is charged to no context (kernel specification,
+/// "Scheduling contexts and budgets").
+fn svc(t: Tcb, imm: u64, trapped: u64) {
+    let at = trapped.max(this_core().dispatch);
+    if !super::run::budget_holds(t, at) || forced_budget_end() {
+        retry(t);
+        this_core().stats.budget_retries += 1;
         super::run::stop_current(super::run::Stop::BudgetEnd);
         return;
     }
@@ -154,15 +180,40 @@ fn svc(t: Tcb, imm: u64) {
     fault::raise(t, Kind::UnknownSyscall, 0x15 << 26 | imm, imm);
 }
 
+/// Whether a test made this budget check fail
+/// ([`crate::testing::trap::FORCE_BUDGET_END`]), once.
+#[cfg(aspis_test_build)]
+fn forced_budget_end() -> bool {
+    crate::testing::trap::FORCE_BUDGET_END.swap(false, Ordering::Relaxed)
+}
+
+/// In production, no test makes the budget check fail.
+#[cfg(not(aspis_test_build))]
+const fn forced_budget_end() -> bool {
+    false
+}
+
 /// Makes the system call that `t` trapped with run again when `t` next
 /// runs: its PC goes back to the `svc`, and its registers still hold the
 /// call's arguments (kernel specification, "The kernel lock and long
 /// operations"). A call stopped at a preemption point picks up the progress
 /// it recorded in its objects; the pending interrupt is taken as the thread
-/// returns to EL0, or by the idle loop.
+/// returns to EL0, or by the idle loop. A send canceled under a released
+/// badge is made again the same way (ADR 0049, rule 5). Each restart is
+/// counted in the core's `restarts`.
 pub fn restart(t: Tcb) {
-    t.with(|b| b.ctx.pc -= 4);
+    retry(t);
     this_core().stats.restarts += 1;
+}
+
+/// Makes the system call that `t` trapped with run when `t` next runs, as
+/// [`restart`] does, without counting a restart: for an entry the budget
+/// check turned away, or one a stall caught entering (`crate::smp::remote`).
+/// Nothing was made in that entry. It may be the entry of a call made
+/// again, whose restart was counted when its preemption point stopped it;
+/// it picks up the progress recorded in its objects.
+pub fn retry(t: Tcb) {
+    t.with(|b| b.ctx.pc -= 4);
 }
 
 /// Whether a data or instruction fault status code (`ESR_EL1.ISS[5:0]`) is

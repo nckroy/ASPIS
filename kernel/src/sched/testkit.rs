@@ -228,6 +228,7 @@ pub fn finish(sc: Scratch) {
     );
     assert_eq!(c.stats.idle_with_work, 0, "the core idled with work left");
     assert!(!crate::testing::trap::FORCE_PREEMPT.load(core::sync::atomic::Ordering::Relaxed));
+    assert!(!crate::testing::trap::FORCE_BUDGET_END.load(core::sync::atomic::Ordering::Relaxed));
     let (b, p) = FIRST_ROOM;
     let want = ksched::share::Used::EMPTY
         .admit(context::ROOT_SHARE, b, p)

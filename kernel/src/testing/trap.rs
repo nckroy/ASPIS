@@ -103,6 +103,10 @@ pub static LAST_DAIF: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Makes every preemption point of the long calls find an interrupt
 /// pending, so a test sees the restart at every check.
 pub static FORCE_PREEMPT: AtomicBool = AtomicBool::new(false);
+/// Makes the next SVC's budget check fail once, as if the budget had less
+/// than the minimum left, so a test sees the retry
+/// (`crate::sched::entry`). The first SVC to find it set clears it.
+pub static FORCE_BUDGET_END: AtomicBool = AtomicBool::new(false);
 
 /// The pending check of a trapped long operation: an interrupt pending, or
 /// [`FORCE_PREEMPT`].

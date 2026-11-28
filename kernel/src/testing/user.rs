@@ -283,20 +283,26 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
-    // count_report(x0 unused, x1 spins): forever: counts from 1, reports
-    // the count, then spins x1 times. A report lost or made twice shows as
-    // a gap or a repeat.
+    // count_report(x0 reports, x1 spins): counts from 1, reports the
+    // count, then spins x1 times; forever, or, if x0 isn't 0, until it has
+    // made x0 reports, then ends. A report lost or made twice shows as a
+    // gap or a repeat.
     ".global aspis_user_count_report",
     "aspis_user_count_report:",
     "    mov x19, #0",
     "    mov x20, x1",
+    "    mov x21, x0",
     "1:  add x19, x19, #1",
     "    mov x0, x19",
     "    TRAP 2",
+    "    cmp x19, x21",
+    "    b.eq 3f",
     "    mov x2, x20",
     "2:  subs x2, x2, #1",
     "    b.hi 2b",
     "    b 1b",
+    "3:  TRAP 0",
+    "    b .",
     "",
     // load_loop(x0 address, x1 spins): forever: loads from x0, reports the
     // value, then spins x1 times.
@@ -388,7 +394,8 @@ pub enum Program {
     TrapValueReport,
     /// Revokes the capability at x0, reports the result, ends.
     RevokeReport,
-    /// Forever counts from 1, reports the count, and spins x1 times.
+    /// Counts from 1, reports the count, and spins x1 times: forever, or,
+    /// if x0 isn't 0, x0 times, then ends.
     CountReport,
     /// Forever loads from x0, reports the value, and spins x1 times.
     LoadLoop,

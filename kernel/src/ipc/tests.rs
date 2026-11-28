@@ -1093,10 +1093,18 @@ crate::kernel_test!(ipc_fault_endpoint_revoked_k50, {
     spec.args[0] = UNMAPPED_VA;
     let u = spawn_in(&mut sc, s, spec);
     thread::set_endpoint(u.thread, Binding::FaultEndpoint, Some(e)).unwrap();
-    thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, Some(te)).unwrap();
     watch(u.tcb);
     assert!(run_until(w_fault_queued, ms(2_000)));
     assert_eq!(queue_len(e), 1);
+    // The timeout endpoint is set once the fault is queued. Set before the
+    // thread runs, a budget used up before its load (the exit path's time
+    // is the thread's) would send a timeout fault there instead, which no
+    // one receives.
+    thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, Some(te)).unwrap();
+    assert_eq!(
+        (u.tcb.wait(), queued_at(e, 0) == Some(u.tcb)),
+        (Wait::FaultSend, true)
+    );
     thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, None).unwrap();
     assert_eq!(
         (u.tcb.wait(), queued_at(e, 0) == Some(u.tcb)),
