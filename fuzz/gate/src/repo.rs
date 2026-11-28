@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use abnf::{Grammar, Kind, Limits, LoadOptions};
 
-use crate::{FUZZ_LIMITS, ORACLE_LIMITS, SYNTHETIC_LIMITS};
+use crate::{FUZZ_LIMITS, ORACLE_LIMITS, SYNTHETIC_LIMITS, VECTORS_LIMITS};
 
 /// One embedded grammar, and its vectors if it has them.
 pub struct RepoGrammar {
@@ -110,9 +110,24 @@ pub fn oracle(name: &str) -> Option<&'static Grammar> {
     ORACLE.iter().find(|(n, _)| *n == name).map(|(_, g)| g)
 }
 
-/// The first repository grammar that defines `rule`.
+/// The repository's grammars, loaded with [`VECTORS_LIMITS`] for
+/// `abnf-vectors`, in the order of [`GRAMMARS`].
+pub static VECTORS: LazyLock<Vec<(&'static str, Grammar)>> = LazyLock::new(|| {
+    GRAMMARS
+        .iter()
+        .map(|g| (g.name, load(g, VECTORS_LIMITS)))
+        .collect()
+});
+
+/// A repository grammar loaded for `abnf-vectors`, by name.
+pub fn for_vectors(name: &str) -> Option<&'static Grammar> {
+    VECTORS.iter().find(|(n, _)| *n == name).map(|(_, g)| g)
+}
+
+/// The first repository grammar that defines `rule`, loaded for
+/// `abnf-vectors`.
 pub fn defining(rule: &str) -> Option<&'static Grammar> {
-    LOADED
+    VECTORS
         .iter()
         .map(|(_, g)| g)
         .find(|g| g.rule(rule).is_some())
