@@ -3,13 +3,26 @@
 
 # TLA+ specs
 
-*2026-11-26, updated 2026-11-27. The TLA+ specs of the kernel's concurrent protocols ([0068](../docs/decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10), checked with TLC v1.7.4 as the [call-language specification](../docs/design/call-language.md#model-checking) says. Their properties are the [kernel specification](../docs/design/kernel-specification.md#model-checking)'s.*
+*2026-11-26, updated 2026-11-28. The TLA+ specs of the kernel's concurrent protocols ([0068](../docs/decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10), checked with TLC v1.7.4 as the [call-language specification](../docs/design/call-language.md#model-checking) says. Their properties are the [kernel specification](../docs/design/kernel-specification.md#model-checking)'s.*
 
 Each spec comes with the chunk whose protocol it models. C12's is scheduling-context donation, which C14 extends with queued sends and faults. C14's are IPC endpoints and eventcounts. C15's, of the pager protocol, is still to be written.
 
 ## Running them
 
-`cargo xtask tlc` runs every per-change model below, then trace validation, within one budget of 10 minutes. `cargo xtask tlc --nightly` adds the six nightly models and longer traces, all within one budget of 60 minutes, which xtask enforces by stopping the run and failing it; it runs in `nightly.yml`, never in a build workflow. Four of the nightly models haven't been timed in their current form: `SchedDonation.nightly.cfg` and `SchedDonationQueue.nightly.cfg` never, `EventcountBound.nightly.cfg` not since `rp` and `PassiveRecv` were added, and `IpcEndpoint.nightly.cfg` not since the action properties `OneCallEndsPerStep` and `QueuedEndsOnce` were added, which leave its states as they were. So whether all six fit the budget is still to be measured.
+`cargo xtask tlc` runs every per-change model below, then trace validation, within one budget of 10 minutes. The nightly run is in three shards, and `cargo xtask tlc --nightly --shard i/3` runs shard i within a budget of 60 minutes from its start. xtask enforces each budget by stopping the run and failing it. `nightly.yml` runs the three shards as parallel jobs, each on its own runner; they never run in a build workflow.
+
+- **The shards.** `xtask/src/tlc.rs`'s `NIGHTLY_MODELS` table names each nightly model's shard, so each model is in exactly one, and xtask's own test, which `cargo xtask test --host` runs, checks that every `.cfg` here is run somewhere. Shard 1 runs the per-change models, then trace validation with traces of 200 steps, then the four cheaper nightly models. Shard 2 runs the costliest model, and shard 3 the next two.
+- **The order.** Within a shard the nightly models run cheapest first, so a run past its budget is killed in its costliest.
+- **Without `--shard`.** `--nightly` runs the three shards in turn, each within its own 60 minutes. On CI's runners that would take about 80 minutes; it is for running everything by hand.
+- **`--list`** prints what a run would check, in order, and exits.
+
+| Shard | What it runs | On the M-series machine below, 4 workers | On CI, planned at 4.5 times |
+|---|---|---|---|
+| 1 | The per-change models, trace validation of 100 traces of 200 steps, then `EventcountSets.nightly`, `SchedDonationRefine.nightly`, `EventcountBound.nightly` and `IpcEndpoint.nightly` | about 6.5 minutes: 2 minutes, then 263 s | about 29 minutes, or about 26 with CI's measured 6.5 minutes for the per-change part |
+| 2 | `SchedDonation.nightly` | 309 s | about 23 minutes |
+| 3 | `SchedDonationQueue.nightly`, then `SchedDonationLive.nightly` | 402 s: 154 s, then 248 s | about 30 minutes |
+
+Measured on 2026-11-28 on an Apple M-series machine, under `nice`, with 4 workers and `-deadlock`, as xtask runs TLC. CI's 4-vCPU arm64 runners give TLC 2 workers. In the nightly run of 2026-11-28 they took 2.3 to 4.3 times as long as that machine for each per-change model, `SchedDonationSuspend.cfg` the most (145 s against 34 s), and about 6.5 minutes for all of them against under 2. The shards are planned at 4.5 times, with at least a third of each budget left free. With `SchedDonationQueue.nightly` in shard 3, shards 1 and 3 each take about half their budget at that rate. The nightly traces take about as long as the per-change ones: starting the tests and TLC costs more than the extra steps. `crates/ksched`'s and `crates/kipc`'s seeded host tests at 20 times their per-change runs run before shard 1's TLC, outside its budget, in about a minute on CI.
 
 - xtask fetches `tla2tools.jar` into `build/tla/` and checks its pinned SHA-256 first.
 - It copies the specs into `build/tla/run/` and runs TLC there, so TLC's state files never land in `specs/`.
@@ -69,17 +82,21 @@ Measured on 2026-11-27 on an Apple M-series machine, under `nice`, with 2 worker
 | `SchedDonation.cfg` | 3 threads, 2 replies, 1 context | Full interleaving: invariants, action properties, `WalksEnd` | 17,704 | 2 s |
 | `SchedDonationTwo.cfg` | 3, 2, 2 contexts, two timeout endpoints | Non-donating calls, their replies and cancels, and two contexts at once | 152,300 | 16 s |
 | `SchedDonationRefine.cfg` | 3, 2, 1, destruction | The refinement | 68,103 | 31 s |
-| `SchedDonationDestroy.cfg` | 3, 2, 1, destruction | Destruction in full interleaving | 134,676 | 6 s |
+| `SchedDonationDestroy.cfg` | 3, 2, 1, destruction | Destruction in full interleaving, with `WalksEnd` | 134,676 | 11 s on 4 workers, with `WalksEnd` (6 s before it, on 2) |
 | `SchedDonationSuspend.cfg` | 3, 2, 1 | Suspend, and setting and removing timeout endpoints | 1,880,416 | 69 s |
 | `SchedDonationQueue.cfg` | 3, 2, 1, `WithQueue` | C14's queued sends and faults, their delivery and wakes: invariants, action properties, `FaultResumesSilently`, `WalksEnd` | 167,236 | 17 s |
 | `SchedDonationTrace.cfg` | 4, 3, 2, every action, `WithQueue` | 100 traces of 80 steps from the Rust | 8,088 | 3 s |
-| `SchedDonation.nightly.cfg` | 4, 3, 1, every action but `WithQueue` | Chains of three, nightly only | not measured here | at most 60 min, with the other five nightly models |
-| `SchedDonationQueue.nightly.cfg` | 3, 2, 1, destruction, `SetTep`, `WithQueue` | Queued sends and faults with destruction and timeout endpoints set and removed, nightly only | not measured yet | to measure by hand once before nightly CI relies on it |
-| `SchedDonationRefine.nightly.cfg` | 3, 2, 1, `WithQueue` | The refinement with queued sends and faults, nightly only | 162,316 | 71 s |
+| `SchedDonation.nightly.cfg` | 4, 3, 1, two timeout endpoints, destruction | Chains of three: invariants and action properties, nightly only (shard 2) | 10,352,018 | 309 s on 4 workers |
+| `SchedDonationLive.nightly.cfg` | 4, 3, 1, two timeout endpoints | Chains of three: invariants, action properties and `WalksEnd`, nightly only (shard 3) | 1,846,334 | 248 s on 4 workers |
+| `SchedDonationQueue.nightly.cfg` | 3, 2, 1, destruction, `SetTep`, `WithQueue` | Queued sends and faults with destruction and timeout endpoints set and removed: invariants and action properties, nightly only (shard 3) | 4,531,512 | 154 s on 4 workers |
+| `SchedDonationRefine.nightly.cfg` | 3, 2, 1, `WithQueue` | The refinement with queued sends and faults, nightly only (shard 1) | 162,316 | 71 s; 40 s on 4 workers |
 
-The donation models take about two and a half minutes on 2 workers, and a minute and a half on 4. With C14's models below, the whole per-change run takes about three and a quarter minutes on 2 workers, and 134 seconds on 4. Chains of two cover a cut in the middle of a chain, and two take-backs on one context while a walk is pending. If a model outgrows the budget, shrink its constants first, then move an action into a model of its own, as Suspend and SetTep are, and as `WithQueue` is: with it, the refinement model took 71 seconds without destruction, so it runs nightly.
+The donation models take about two and a half minutes on 2 workers, and a minute and a half on 4. With C14's models below, the whole per-change run takes about three and a quarter minutes on 2 workers, and 127 seconds on 4 (on 2026-11-28). Chains of two cover a cut in the middle of a chain, and two take-backs on one context while a walk is pending. If a model outgrows the budget, shrink its constants first, then move an action into a model of its own, as Suspend and SetTep are, and as `WithQueue` is: with it, the refinement model took 71 seconds without destruction, so it runs nightly.
 
-A chain of three on one context, with every action but those two, took 5 minutes and 1.8 million distinct states with liveness. That is why it runs nightly.
+Chains of three run nightly, in two models that each fit a shard. `SchedDonationLive.nightly.cfg` checks liveness without destruction, and `SchedDonation.nightly.cfg` destruction without liveness. Until 2026-11-28 one model had every action but `WithQueue`, with liveness. It passed 40.9 million distinct states, still growing, in 75 minutes on 4 workers on the M-series machine. On CI it was killed after 54 minutes, when the nightly's single 60-minute budget ran out, so no other nightly model ran. Suspend and `SetTep` now stay at chains of two. `SchedDonationQueue.nightly.cfg` leaves `WalksEnd` out: with it, the model took 466 s on 4 workers, not 154. Neither the queue nor `SetTep` changes a walk, so `WalksEnd` is checked with destruction in `SchedDonationDestroy.cfg`, with the queue in `SchedDonationQueue.cfg`, and at chains of three in `SchedDonationLive.nightly.cfg`. One case is left: destruction can splice a stale reply out of the middle of a walk, which needs a walk of three replies, so only chains of three reach it. `SchedDonation.nightly.cfg` checks that splice against the invariants but not `WalksEnd`. It needs no liveness model of its own: the splice leaves a shorter walk, `RepliesAccountedFor` checks that each reply on it is still stale and on exactly one walk, and weak fairness on `StepAt` steps that walk to its end.
+
+- **Suspend stays at chains of two.** Suspend only multiplies the states. `susp` is read only by `Runs`, which it can only disable, by the guards of `Suspend` and `Resume`, and by `SuspendOnlyFlags`. It is written only by `Suspend`, `Resume` and `DestroyThreadEffect`. So a model's states with suspend are its states without it, each with any subset of its live threads suspended. That was checked: `SchedDonation.cfg` with `WithSuspend` has exactly 8 x 17,704 = 141,632 distinct states. Transitions and liveness carry over too. A `Suspend` or `Resume` step changes only `susp`, and the action properties don't read it, so they hold on those steps. The fairness, weak fairness on `StepAt`, doesn't depend on `Runs`, so `WalksEnd` is unaffected. `SuspendOnlyFlags` is checked per change, in `SchedDonationSuspend.cfg`.
+- **Open: setting and removing timeout endpoints at chains of three isn't checked.** A model of chains of three with `SetTep`, safety only, took 34,727,124 distinct states and 902 s on 4 workers on the M-series machine, about 68 minutes on CI, past a shard's budget. So it was left out on 2026-11-28. `SetTep` interleaved with everything else is checked at chains of two, per change in `SchedDonationSuspend.cfg`, and nightly with destruction and the queue in `SchedDonationQueue.nightly.cfg`. A `VIEW` that hides `res`, which only the history reads, might cut the model by two to three times; that isn't tried yet.
 
 ## IPC endpoints (C14)
 
@@ -114,9 +131,9 @@ Measured as the donation models are.
 | `IpcEndpointDestroy.cfg` | 3, 1, one priority, 2 badges, badges and destruction | Badges released and their sends canceled; the endpoint and its reply objects destroyed | 355,039 | 8 s |
 | `IpcEndpointLife.cfg` | 2, 1, one priority, 2 badges, badges and destruction | Liveness: `DrainEnds`, `BadgeCancelEnds` | 9,817 | 1 s |
 | `IpcEndpointTrace.cfg` | 4, 3, priorities 1 and 2, 2 badges, every action | 100 traces of 80 steps from the Rust | 8,100 | 2 s |
-| `IpcEndpoint.nightly.cfg` | 3, 2, priorities 1 and 2, 2 badges, every action | Everything at once, nightly only | 7,781,240 | 5 min |
+| `IpcEndpoint.nightly.cfg` | 3, 2, priorities 1 and 2, 2 badges, every action | Everything at once, nightly only (shard 1) | 7,781,240 | 123 s on 4 workers |
 
-The nightly model was run once by hand at those constants, before `OneCallEndsPerStep` and `QueuedEndsOnce` were added: they add no states, but its time is still to be measured again.
+The nightly model was timed again on 2026-11-28 ([Running them](#running-them)), with `OneCallEndsPerStep` and `QueuedEndsOnce`, which add no states.
 
 ## Eventcounts (C14)
 
@@ -153,10 +170,10 @@ Waiters are nodes: thread t's is node t, and entry i of wait set w is node `NT +
 | `EventcountSetsLife.cfg` | 2, 1, one wait set of 2 entries, maximum 1, destruction | Liveness over wait sets: `ReachedWoken` with entry nodes | 4,715 | 2 s |
 | `EventcountBound.cfg` | 2, 1, maximum 2, destruction | Bound eventcounts and passive receivers, with liveness | 95,223 | 8 s |
 | `EventcountTrace.cfg` | 4, 2, two wait sets of 2 entries, maximum 12, every action | 100 traces of 80 steps from the Rust | 8,100 | 5 s |
-| `EventcountSets.nightly.cfg` | 2, 2, one wait set of 2 entries, maximum 2, destruction | Wait sets up to a larger maximum, nightly only | 1,217,445 | 55 s |
-| `EventcountBound.nightly.cfg` | 2, 2 eventcounts, maximum 2, destruction | Bound eventcounts over two eventcounts, nightly only | 2,726,164 before `rp` and `PassiveRecv`, which took the per-change model from 48,996 states to 95,223; not measured since | 71 s then |
+| `EventcountSets.nightly.cfg` | 2, 2, one wait set of 2 entries, maximum 2, destruction | Wait sets up to a larger maximum, nightly only (shard 1) | 1,217,445 | 55 s; 26 s on 4 workers |
+| `EventcountBound.nightly.cfg` | 2, 2 eventcounts, maximum 2, destruction | Bound eventcounts over two eventcounts, nightly only (shard 1) | 6,283,760 | 74 s on 4 workers |
 
-Wait sets and bound eventcounts are checked in separate models: together, even at a maximum of 1, the state space passed 2 million states in two minutes. Liveness over the wait-set model's two eventcounts took three minutes, so `EventcountSetsLife.cfg` checks it over one eventcount. Trace validation checks steps and invariants only, never liveness. The nightly models were run once by hand at those constants, without liveness; `EventcountBound.nightly.cfg`'s run was of the spec before `rp` and `PassiveRecv`.
+Wait sets and bound eventcounts are checked in separate models: together, even at a maximum of 1, the state space passed 2 million states in two minutes. Liveness over the wait-set model's two eventcounts took three minutes, so `EventcountSetsLife.cfg` checks it over one eventcount. Trace validation checks steps and invariants only, never liveness. These nightly models check no liveness. They were timed on 2026-11-28 ([Running them](#running-them)).
 
 ## Trace validation
 

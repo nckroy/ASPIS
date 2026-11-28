@@ -27,12 +27,13 @@
 //!                                           idlc builds idl-rt without it)
 //! cargo xtask fuzz-dict                     a libFuzzer dictionary per
 //!                                           grammar, in build/fuzz/dict
-//! cargo xtask tlc [--nightly]               the TLA+ specs in specs/, with
-//!                                           TLC, and trace validation of
+//! cargo xtask tlc [--nightly [--shard i/3]] the TLA+ specs in specs/, with
+//!     [--list]                              TLC, and trace validation of
 //!                                           ksched's donation and kipc's
 //!                                           endpoints and eventcounts
-//!                                           (nightly: the nightly models
-//!                                           too)
+//!                                           (--nightly: the nightly's
+//!                                           three shards, or shard i;
+//!                                           --list: print what would run)
 //! cargo xtask grub                          GRUB 2.14 arm64-efi, in Docker
 //! cargo xtask fuzz <command>                the fuzz targets (fuzz/README.md)
 //! ```
@@ -159,7 +160,7 @@ fn main() {
         "idl" => idl::check(rest.iter().any(|a| a == "--write")),
         "fuzz-dict" => fuzz_dict::write(),
         "fuzz" => fuzz::run(rest),
-        "tlc" => tlc::check(rest.iter().any(|a| a == "--nightly")),
+        "tlc" => tlc::run(rest),
         other => fail(format!("unknown command {other}")),
     }
 }
@@ -583,6 +584,8 @@ fn test(host_only: bool) {
                 "idl-fixtures",
                 "-p",
                 "aspis-crypto",
+                "-p",
+                "xtask",
             ]),
     );
     // Owned values (ADR 0067, rule 10), a library feature of the
