@@ -17,7 +17,9 @@
 //! **While it spins,** a core serves the remote calls sent to it, and stops
 //! if a panic asked every core to stop (`super::remote`; kernel
 //! specification, "Cross-core signals and TLB maintenance"). So two cores never wait on each other: the requester holds the
-//! lock, and its target serves the request in its spin.
+//! lock, and its target serves the request in its spin. In test builds, a
+//! core may wait the same way before it queues, until the test driver's
+//! core has taken the lock (`crate::testing::driver::hold_off`).
 //!
 //! **At release,** the cores marked to reschedule ([`mark_resched`]) get
 //! one SGI 1 each, coalesced, so a thread made ready there, or a timer
@@ -49,6 +51,8 @@ pub fn lock() {
     let index = c.index;
     // No reference to the core's data is held across the spin: serving a
     // remote call takes it afresh.
+    #[cfg(aspis_test_build)]
+    crate::testing::driver::hold_off(index, || super::remote::spin(index));
     let held = KLOCK.acquire(&mut node, || super::remote::spin(index));
     #[cfg(aspis_test_build)]
     order::record(index, held.node(), held.predecessor);

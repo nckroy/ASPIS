@@ -9,7 +9,8 @@
 //! suspended ([`super::testkit`]), so hundreds of waiters are made in the
 //! kernel and every step is checked as it happens; a few run at EL0
 //! through the test trap: the advance and the deletions with every
-//! preemption point finding an interrupt pending, the trap's calls, and
+//! preemption point finding an interrupt pending, an advance the budget
+//! check turns away, the trap's calls, and
 //! wakes and work lists across cores. Each checks the eventcount and donation invariants
 //! after the steps that change them, and ends with the scheduler's
 //! baseline check (`crate::sched::testkit::finish`), which also finds every
@@ -32,8 +33,8 @@ use crate::sched::{context, thread};
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::trap::{
-    BIND_EC, DELETE, EC_ADVANCE, EC_READ, EC_WAIT, FORCE_PREEMPT, UNBIND_EC, WS_ADD, WS_REMOVE,
-    WS_WAIT,
+    BIND_EC, DELETE, EC_ADVANCE, EC_READ, EC_WAIT, FORCE_BUDGET_END, FORCE_PREEMPT, UNBIND_EC,
+    WS_ADD, WS_REMOVE, WS_WAIT,
 };
 use crate::testing::user::Program;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -300,7 +301,15 @@ crate::kernel_test!(ec_many_waiters_preempted, {
     let now = this_core().stats;
     let inline = u64::from(kcap::UNITS_PER_CHECK);
     assert_eq!(now.ec_units - st.ec_units, N - inline);
-    assert_eq!(now.restarts, st.restarts, "the advance was made again");
+    // An entry the budget check turned away isn't counted here
+    // (`sched::entry::retry`): under TCG the exit path's time, which is
+    // u's, can use its budget up before its `SVC`.
+    assert_eq!(
+        now.restarts,
+        st.restarts,
+        "the advance was made again ({} budget retries)",
+        now.budget_retries - st.budget_retries
+    );
     assert!(now.batch_max <= u64::from(ksched::BATCH_UNITS));
     reap(u);
     // Wait-set waiters, each on 60 entries of one eventcount.
@@ -340,8 +349,42 @@ crate::kernel_test!(ec_many_waiters_preempted, {
         "two wakes shared a batch"
     );
     assert!(now.batch_max <= u64::from(ksched::BATCH_UNITS));
-    assert_eq!(now.restarts, st.restarts, "the advance was made again");
+    assert_eq!(
+        now.restarts,
+        st.restarts,
+        "the advance was made again ({} budget retries)",
+        now.budget_retries - st.budget_retries
+    );
     check_ec(&[es, es2], &[sets.offset(0), sets.offset(M - 1)], &[]);
+    reap(u);
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(ec_advance_after_a_budget_retry, {
+    // ADR 0051, rule 1: an advance made at EL0 whose entry the budget check
+    // turns away (forced once, `FORCE_BUDGET_END`) ends the thread's time
+    // slice and is made when the thread next runs, from the same `SVC`.
+    // The count goes up by exactly one, the retry is counted, and no
+    // restart is. Budget ends under TCG timing may add retries, never
+    // restarts.
+    let mut sc = scratch(20);
+    let s = space(&mut sc);
+    let (es, e) = ec_obj(&mut sc);
+    let st = this_core().stats;
+    FORCE_BUDGET_END.store(true, Ordering::Relaxed);
+    let spec = trap_call(EC_ADVANCE, [sc.addr_of(es), 0, 0, 0], 0);
+    let u = spawn_in(&mut sc, s, spec);
+    watch(&[u.tcb]);
+    let ended = run_until(all_done, ms(2_000));
+    let unused = FORCE_BUDGET_END.swap(false, Ordering::Relaxed);
+    assert!(ended, "the advance didn't end");
+    assert!(!unused, "no SVC met the forced budget end");
+    assert!(reports(&u).eq([Status::Ok as u64, 1]));
+    assert_eq!(count(e), 1);
+    let now = this_core().stats;
+    assert!(now.budget_retries > st.budget_retries, "no retry counted");
+    assert!(now.exhausted > st.exhausted, "the time slice didn't end");
+    assert_eq!(now.restarts, st.restarts, "the retry counted as a restart");
     reap(u);
     testkit::finish(sc);
 });

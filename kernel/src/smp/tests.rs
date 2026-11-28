@@ -25,7 +25,7 @@ use crate::sched::testkit::{
     self, Spec, control_of, make_room, ms, run_ms, space, spawn, spawn_in,
 };
 use crate::sched::{Error, context, fault, thread};
-use crate::testing::driver::run_until;
+use crate::testing::driver::{run_until, run_until_running};
 use crate::testing::report;
 use crate::testing::user::{Program, blob};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -69,18 +69,16 @@ fn each_reported_n() -> bool {
         .all(|t| report::count_of(t.0) >= n())
 }
 
-fn w0_reported_n() -> bool {
-    report::count_of(w(0).0) >= n()
+/// Every watched thread, up to the first unset, ended.
+fn each_done() -> bool {
+    (0..MAX_CORES)
+        .map(w)
+        .take_while(|t| t.0 != 0)
+        .all(|t| t.has(flag::DONE))
 }
 
-/// The first watched thread reported N times and runs now on its core.
-/// Read under the kernel lock, which the test body keeps once this holds,
-/// so it still runs there when the body goes on: its core can't change its
-/// running thread without the lock.
-fn w0_reported_n_and_running() -> bool {
-    let t = w(0);
-    let k = t.state().core as usize;
-    w0_reported_n() && percore::core(k).current == t.0
+fn w0_reported_n() -> bool {
+    report::count_of(w(0).0) >= n()
 }
 
 fn w0_done() -> bool {
@@ -242,7 +240,11 @@ crate::kernel_smp_test!(virtual_count_has_no_offset_on_every_core, {
 
 crate::kernel_smp_test!(each_core_runs_its_own_threads_from_its_own_queue, {
     // ADR 0052, rule 3: a thread runs on its context's core, from that
-    // core's run queue, and every core runs at once.
+    // core's run queue, and every core runs at once. Each thread makes
+    // REPORTS reports and ends, so the log keeps every one of them, however
+    // the cores' turns fall. The time limit is generous: a host may run
+    // the cores' virtual CPUs on fewer CPUs of its own.
+    const REPORTS: usize = 5;
     let Some(cores) = others(1) else { return };
     let mut sc = scratch();
     let s = space(&mut sc);
@@ -250,24 +252,28 @@ crate::kernel_smp_test!(each_core_runs_its_own_threads_from_its_own_queue, {
     let mut on = [usize::MAX; MAX_CORES];
     for (i, k) in core::iter::once(me).chain(cores).enumerate() {
         let mut spec = Spec::of(Program::CountReport).on(k);
-        spec.args = [0, 20_000, 0];
+        spec.args = [REPORTS as u64, 20_000, 0];
         let u = spawn_in(&mut sc, s, spec);
         watch(i, u.tcb);
         on[i] = k;
     }
-    set_n(5);
-    assert!(
-        run_until(each_reported_n, ms(5_000)),
-        "a core's thread didn't run"
-    );
+    run_until(each_done, ms(10_000));
     for (i, &k) in on.iter().enumerate().take_while(|(_, k)| **k != usize::MAX) {
+        let (ok, made) = counts_in_order(w(i));
+        assert!(
+            w(i).has(flag::DONE),
+            "core {k}'s thread didn't run: {made} of {REPORTS} reports"
+        );
         assert!(
             report::all()
                 .filter(|r| r.thread == w(i).0)
                 .all(|r| r.core == k),
             "a thread of core {k} ran elsewhere"
         );
-        assert!(counts_in_order(w(i)).0);
+        assert!(
+            ok && made == REPORTS,
+            "core {k}'s thread lost or repeated a report: {made} of {REPORTS}"
+        );
     }
     testkit::finish(sc);
 });
@@ -313,7 +319,10 @@ crate::kernel_smp_test!(remote_call_stalls_a_thread_on_another_core, {
     let u = spawn(&mut sc, spec);
     watch(0, u.tcb);
     set_n(3);
-    assert!(run_until(w0_reported_n_and_running, ms(2_000)));
+    assert!(
+        run_until_running(w(0), w0_reported_n, ms(2_000)),
+        "the thread didn't run on core {k}"
+    );
     let calls = served(k);
     let used = sc_of(u.context).header().consumed;
     thread::suspend(u.thread).unwrap();
@@ -323,12 +332,15 @@ crate::kernel_smp_test!(remote_call_stalls_a_thread_on_another_core, {
         u.tcb.0,
         "the thread still runs on core {k}"
     );
-    assert!(sc_of(u.context).header().consumed >= used);
-    let (ok, kept) = counts_in_order(u.tcb);
+    // The thread was current on core k from before `used` was read until
+    // the stall, so the stall charges it a positive time.
     assert!(
-        ok && kept < report::CAPACITY,
-        "a report was lost or repeated"
+        sc_of(u.context).header().consumed > used,
+        "the stall charged nothing"
     );
+    let (ok, kept) = counts_in_order(u.tcb);
+    assert!(ok, "a report was lost or repeated");
+    assert!(kept < report::CAPACITY, "the report log filled");
     let last = report::values_of(u.tcb.0).last();
     report::clear();
     run_ms(20);
@@ -368,7 +380,10 @@ crate::kernel_smp_test!(a_thread_stalled_in_a_trap_makes_its_call_again, {
     for _ in 0..20 {
         report::clear();
         set_n(1);
-        assert!(run_until(w0_reported_n_and_running, ms(2_000)));
+        assert!(
+            run_until_running(w(0), w0_reported_n, ms(2_000)),
+            "the thread didn't run on core {k}"
+        );
         assert!(
             crate::irq::spin_until(|| percore::entering(k) != 0, ms(2_000)),
             "core {k} didn't enter"
@@ -409,6 +424,92 @@ crate::kernel_smp_test!(a_thread_stalled_in_a_trap_makes_its_call_again, {
         report::values_of(u.tcb.0).next(),
         last.map(|v| v + 1),
         "the stalled call was lost or made twice"
+    );
+    testkit::finish(sc);
+});
+
+crate::kernel_smp_test!(a_core_waiting_past_its_budget_makes_the_call, {
+    // Kernel specification, "Scheduling contexts and budgets": a system
+    // call's budget check reads the count at the trap, and the entry's wait
+    // for the kernel lock is charged. The thread's REPORT traps with its
+    // budget holding, and waits for the lock on its core while this core
+    // holds it past the budget's end. Checked after the wait, as seL4
+    // checks, the call would be turned away, end the thread's slice and be
+    // made again: a budget retry. Here it goes ahead without a retry, and
+    // the thread is charged the whole wait.
+    let Some(mut cores) = others(1) else { return };
+    let k = cores.next().unwrap();
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::CountReport).on(k);
+    spec.args = [0, 5_000, 0];
+    // Round-robin, so it never waits for a refill. The budget is long, so a host that runs
+    // this core late still sees the trap well before the budget's end. And
+    // after the call the thread's slice ends, and its fresh one is the
+    // whole budget: no other call can restart until that runs out, long
+    // after this core sees the report.
+    spec.budget_us = 1_000_000;
+    spec.period_us = spec.budget_us;
+    let u = spawn(&mut sc, spec);
+    watch(0, u.tcb);
+    // As in the test above: an interrupt may enter first, or this core may
+    // see the trap too near the budget's end; then try again.
+    let mut seen = None;
+    for _ in 0..20 {
+        report::clear();
+        set_n(1);
+        assert!(
+            run_until_running(w(0), w0_reported_n, ms(2_000)),
+            "the thread didn't run on core {k}"
+        );
+        assert!(
+            crate::irq::spin_until(|| percore::entering(k) != 0, ms(2_000)),
+            "core {k} didn't enter"
+        );
+        if percore::entering(k) != ENTERING_SVC {
+            continue;
+        }
+        // Core k read the count at the trap before it set `entering`: no
+        // later than this. Its budget held then, with a millisecond left.
+        let now = crate::timer::now();
+        let dispatch = percore::core(k).dispatch;
+        let end = sc_of(u.context).refills(|r| r.budget_end(dispatch));
+        if end > now + ms(1) {
+            seen = Some((now, end));
+            break;
+        }
+    }
+    let Some((seen, end)) = seen else {
+        panic!("core {k} never entered from its thread's trap with its budget holding")
+    };
+    let used = sc_of(u.context).header().consumed;
+    // Nothing else on core k can add to either count in this window: the
+    // thread is alone there, with its whole budget fresh.
+    let restarts = percore::core(k).stats.restarts;
+    let retries = percore::core(k).stats.budget_retries;
+    assert!(!crate::irq::spin_until(|| false, end + ms(1) - seen));
+    let wait = crate::timer::now() - seen;
+    report::clear();
+    set_n(1);
+    assert!(
+        run_until(w0_reported_n, ms(2_000)),
+        "the call that waited wasn't made"
+    );
+    assert_eq!(
+        percore::core(k).stats.restarts,
+        restarts,
+        "the call that waited past its budget was restarted"
+    );
+    assert_eq!(
+        percore::core(k).stats.budget_retries,
+        retries,
+        "the call that waited past its budget was turned away by the budget check"
+    );
+    // The call ended the slice, which charged the thread its time since its
+    // dispatch, the wait included.
+    let charged = sc_of(u.context).header().consumed - used;
+    assert!(
+        charged >= wait,
+        "the wait for the lock wasn't charged: {charged} counts, {wait} of them waiting"
     );
     testkit::finish(sc);
 });
@@ -525,6 +626,7 @@ crate::kernel_smp_test!(an_idle_core_lets_the_lock_go_between_batches, {
     spec.args = [1, 2_000, 0];
     spec.budget_us = 800;
     let spinner = spawn(&mut sc, spec);
+    let me = this_core().index;
     // The record starts before the deadlines are queued, so it holds all of
     // core k's takes whenever they pass, however long setting up takes.
     let st = percore::core(k).stats;
@@ -553,25 +655,29 @@ crate::kernel_smp_test!(an_idle_core_lets_the_lock_go_between_batches, {
     );
     // Core k's first take is at the SGI, to program its timer, and may run
     // a batch too if the deadline has passed by then: it isn't counted, so
-    // the check is of takes between two later batches.
-    let (mut k_takes, mut other, mut between) = (0, false, false);
+    // the check is of takes between two later batches. The take between
+    // them is this core's, for its thread's trap or its own interrupt.
+    let (mut k_takes, mut mine, mut between) = (0, false, false);
     for t in order::takes() {
         if t.core == k {
             if k_takes >= 2 {
-                between |= other;
+                between |= mine;
             }
             k_takes += 1;
-            other = false;
-        } else if k_takes > 0 {
-            other = true;
+            mine = false;
+        } else if k_takes > 0 && t.core == me {
+            mine = true;
         }
     }
     assert!(
         between,
-        "no other core took the lock between core {k}'s batches ({} takes recorded)",
+        "core {me} didn't take the lock between core {k}'s batches ({} takes recorded)",
         order::takes().count()
     );
-    assert!(report::count_of(spinner.tcb.0) > 0);
+    assert!(
+        report::count_of(spinner.tcb.0) > 0,
+        "the spinner's traps weren't served while core {k}'s deadlines passed"
+    );
     for i in 0..N {
         let t = thread_at(i);
         assert_eq!(t.wait(), Wait::None, "sleep {i} didn't end");
@@ -627,26 +733,54 @@ crate::kernel_smp_test!(changing_a_priority_on_another_core_stalls_it, {
     // ADR 0051, rule 2: a priority change to a thread running on
     // another core stalls it there, with its time charged, and that core
     // then runs the highest-priority ready thread.
+    fn always() -> bool {
+        true
+    }
     let Some(mut cores) = others(1) else { return };
     let k = cores.next().unwrap();
     let mut sc = scratch();
     let s = space(&mut sc);
+    // hi's budget, half a second, outlasts any wait between the catch and
+    // the stall, so hi is still ready after it.
     let mut hi = Spec::of(Program::CountReport).on(k);
     hi.args = [0, 100_000, 0];
     hi.priority = 20;
-    hi.budget_us = 400;
+    hi.budget_us = 500_000;
+    hi.period_us = 1_000_000;
     let a = spawn_in(&mut sc, s, hi);
-    let mut lo = hi;
-    lo.priority = 10;
-    let b = spawn_in(&mut sc, s, lo);
     watch(0, a.tcb);
     set_n(3);
-    assert!(run_until(w0_reported_n_and_running, ms(2_000)));
+    assert!(run_until_running(w(0), w0_reported_n, ms(2_000)));
+    // lo arrives while hi runs, with a full refill: it is ready, below hi.
+    let mut lo = hi;
+    lo.priority = 10;
+    lo.budget_us = 400;
+    lo.period_us = 1_000;
+    let b = spawn_in(&mut sc, s, lo);
     let calls = served(k);
+    let used = sc_of(a.context).header().consumed;
     thread::set_priority(a.thread, testkit::first_thread(), 5).unwrap();
     assert_eq!(a.tcb.priority(), 5);
     assert!(served(k) > calls, "no stall reached core {k}");
     assert_ne!(percore::core(k).current, a.tcb.0);
+    assert!(
+        sc_of(a.context).header().consumed > used,
+        "the stall charged nothing"
+    );
+    let q = &percore::core(k).runq;
+    assert_eq!(q.front(5), a.tcb.0, "hi isn't ready at its new priority");
+    assert_eq!(
+        q.next_to_run(),
+        Some((10, b.tcb.0)),
+        "lo isn't next on core {k}"
+    );
+    // Core k runs lo before hi runs again.
+    let used = sc_of(a.context).header().consumed;
+    assert!(
+        run_until_running(b.tcb, always, ms(2_000)),
+        "lo didn't run on core {k}"
+    );
+    assert_eq!(sc_of(a.context).header().consumed, used, "hi ran before lo");
     watch(0, b.tcb);
     report::clear();
     set_n(3);
@@ -713,7 +847,7 @@ crate::kernel_smp_test!(taking_a_context_back_from_another_core, {
     watch(0, srv.tcb);
     set_n(1);
     assert!(
-        run_until(w0_reported_n_and_running, ms(2_000)),
+        run_until_running(w(0), w0_reported_n, ms(2_000)),
         "the server didn't take the call"
     );
     let calls = served(k);

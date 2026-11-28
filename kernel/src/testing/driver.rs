@@ -21,12 +21,26 @@
 //! that called [`run_until`] checks its condition, and it wakes at least
 //! every millisecond to do so, since the condition may be met on another
 //! core.
+//!
+//! A test that must find a thread running on another core, to stall it
+//! there, waits with [`run_until_running`]. Its checks alone would land
+//! where this core's passes fall, and a host that runs the virtual CPUs in
+//! turns gives this core its turn mostly when another core idles: pass
+//! after pass, the thread's core is idle, waiting for a refill. So that
+//! core checks the condition too, under the lock, as it returns to the
+//! thread, and when it holds there it takes the lock next only after this
+//! core's next pass ([`hold_off`]). The thread stays current there until
+//! that pass, at EL0 or in an entry waiting for the lock, so the pass finds
+//! it running, and the test body, which keeps the lock, finds it so too. To
+//! that core the wait is a wait for the lock: it serves remote calls in it,
+//! and the time is charged to the thread as the entry's lock wait.
 
 use crate::mm::BootCell;
+use crate::sched::object::Tcb;
 use crate::sched::percore;
 use crate::sched::run::{self, Stop};
 use core::arch::global_asm;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// x19 to x30, `sp`, and d8 to d15: what the AAPCS64 asks a callee to keep.
 type Saved = [u64; 21];
@@ -36,7 +50,14 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEADLINE: AtomicU64 = AtomicU64::new(0);
 static COND: BootCell<Option<fn() -> bool>> = BootCell::new(None);
 /// The core that called [`run_until`].
-static CORE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CORE: AtomicUsize = AtomicUsize::new(0);
+/// The thread [`run_until_running`] waits to find running on its core, or
+/// 0.
+static RUNNING: AtomicU64 = AtomicU64::new(0);
+/// The core that found the condition holding as it returned to
+/// [`RUNNING`]'s thread, plus one, or 0: it takes the kernel lock next only
+/// after the driver's core clears this, at its next pass.
+static CAUGHT: AtomicUsize = AtomicUsize::new(0);
 
 /// How often the waiting core checks the condition: 1 ms.
 fn poll() -> u64 {
@@ -100,10 +121,33 @@ extern "C" fn aspis_driver_main() -> ! {
     run::exit()
 }
 
+/// Whether `cond` holds, with [`RUNNING`]'s thread, if any, current on
+/// its core.
+fn holds(cond: fn() -> bool) -> bool {
+    cond() && {
+        let t = Tcb(RUNNING.load(Ordering::Relaxed));
+        t.0 == 0 || percore::core(t.state().core as usize).current == t.0
+    }
+}
+
+/// Runs threads until `cond` holds while `t` runs on its core, or for at
+/// most `counts` of the virtual count, and says whether that held. When it
+/// did, `t` is still current on its core when this returns, at EL0 or in an
+/// entry waiting for the lock: the caller keeps the kernel lock, and that
+/// core can't change its running thread without it. `cond` is checked
+/// under the lock on this core's passes and on `t`'s core as it returns to
+/// `t` (above).
+pub fn run_until_running(t: Tcb, cond: fn() -> bool, counts: u64) -> bool {
+    RUNNING.store(t.0, Ordering::Relaxed);
+    let held = run_until(cond, counts);
+    RUNNING.store(0, Ordering::Relaxed);
+    held
+}
+
 /// Runs threads until `cond` holds, or for at most `counts` of the virtual
 /// count, and says whether `cond` held.
 pub fn run_until(cond: fn() -> bool, counts: u64) -> bool {
-    if cond() {
+    if holds(cond) {
         return true;
     }
     assert!(
@@ -125,7 +169,7 @@ pub fn run_until(cond: fn() -> bool, counts: u64) -> bool {
     unsafe { aspis_driver_enter(SAVED.get_mut(), percore::tpidr()) };
     // The threads stop; nothing is armed for them while the test body runs.
     crate::timer::disarm();
-    cond()
+    holds(cond)
 }
 
 /// While [`run_until`] waits, on its core, the compare value it needs: its
@@ -147,7 +191,10 @@ pub fn check(now: u64) {
     }
     // SAFETY: written by `run_until` before it entered the scheduler.
     let cond = unsafe { *COND.get() };
-    let done = cond.is_some_and(|c| c()) || now >= DEADLINE.load(Ordering::Relaxed);
+    let done = cond.is_some_and(holds) || now >= DEADLINE.load(Ordering::Relaxed);
+    // A core that caught the thread running waits for this pass. If the
+    // body goes on, it keeps the lock, so that core takes it after the body.
+    CAUGHT.store(0, Ordering::Release);
     if !done {
         return;
     }
@@ -156,4 +203,37 @@ pub fn check(now: u64) {
     // SAFETY: `run_until` filled the save area before it entered the
     // scheduler, and its frame on the boot stack is still live.
     unsafe { aspis_driver_leave(SAVED.get()) }
+}
+
+/// Called by the exit path as it returns to `t`, under the kernel lock: on
+/// a core other than the driver's, while [`run_until_running`] waits for
+/// `t`, if the condition holds here, this core takes the lock next only
+/// after the driver's core has made its next pass, which SGI 1 asks for
+/// now.
+pub fn returning(t: Tcb) {
+    if !ACTIVE.load(Ordering::Relaxed)
+        || mine()
+        || RUNNING.load(Ordering::Relaxed) != t.0
+        || CAUGHT.load(Ordering::Relaxed) != 0
+    {
+        return;
+    }
+    // SAFETY: written by `run_until` under the kernel lock before it
+    // entered the scheduler; read here under the lock.
+    let cond = unsafe { *COND.get() };
+    if cond.is_some_and(holds) {
+        CAUGHT.store(percore::index() + 1, Ordering::Relaxed);
+        crate::smp::lock::mark_resched(CORE.load(Ordering::Relaxed));
+    }
+}
+
+/// Called before this core, `index`, queues for the kernel lock: if it
+/// caught [`run_until_running`]'s thread running, waits for the driver's
+/// core to clear the catch at its next pass, running `spin` as the lock's
+/// own spin does, to serve remote calls and the panic stop.
+pub fn hold_off(index: usize, mut spin: impl FnMut()) {
+    while CAUGHT.load(Ordering::Acquire) == index + 1 {
+        spin();
+        core::hint::spin_loop();
+    }
 }

@@ -177,7 +177,7 @@ fn stall_current() {
     let c = this_core();
     let t = Tcb(c.current);
     if c.entering.swap(0, Ordering::Relaxed) == ENTERING_SVC {
-        crate::sched::entry::restart(t);
+        crate::sched::entry::retry(t);
     }
     run::stop_current(Stop::Preempted);
 }

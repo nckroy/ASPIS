@@ -399,7 +399,10 @@ pub fn commit_current(now: u64) {
 
 /// Whether the running thread `t`'s budget still holds at `now`, with at
 /// least the minimum left: a system call goes ahead only then, and is made
-/// again after the refill otherwise (seL4's `checkBudgetRestart`).
+/// again after the refill otherwise (seL4's `checkBudgetRestart`). The
+/// entry passes the count at the trap, before its wait for the lock, where
+/// seL4 reads it after (ADR 0047, rule 3; ADR 0051, rule 1;
+/// `super::entry`).
 pub fn budget_holds(t: Tcb, now: u64) -> bool {
     let c = this_core();
     if c.current != t.0 {
@@ -713,6 +716,8 @@ pub fn exit() -> ! {
         program_timer(now);
         let current = this_core().current;
         if current != 0 {
+            #[cfg(aspis_test_build)]
+            crate::testing::driver::returning(Tcb(current));
             return_to_user(Tcb(current));
         }
         if this_core().batch_pending {

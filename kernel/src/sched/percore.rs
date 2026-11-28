@@ -255,8 +255,14 @@ pub struct Stats {
     pub ec_units: u64,
     /// Counts spent in batches, charged to no context.
     pub batch_counts: u64,
-    /// System calls stopped at a preemption point, to be made again.
+    /// System calls made again after they began: stopped at a preemption
+    /// point, or a send canceled under a released badge.
     pub restarts: u64,
+    /// System-call entries the budget check turned away, each made again
+    /// after the refill (ADR 0051, rule 1). Nothing was made in the entry;
+    /// it may be the entry of a call made again after a preemption point,
+    /// counted in `restarts` when that point stopped it.
+    pub budget_retries: u64,
     /// Times the core would have gone idle with batch work left: always 0.
     pub idle_with_work: u64,
     /// Remote calls the core served (`crate::smp::remote`).
@@ -314,6 +320,7 @@ impl PerCore {
                 ec_units: 0,
                 batch_counts: 0,
                 restarts: 0,
+                budget_retries: 0,
                 idle_with_work: 0,
                 served: 0,
             },
