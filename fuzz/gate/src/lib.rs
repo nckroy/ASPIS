@@ -80,9 +80,16 @@ use abnf::Limits;
 /// repository vector must be judged within these budgets
 /// (`tests/linear.rs`). The repository's grammars are linear, at about
 /// 12 ns a step uninstrumented, so only an input that needs the steps
-/// takes them. The costliest steps measured in C71, about 117 ns each in
-/// the instrumented build, are the quadratic matcher fixtures', which
-/// keep a smaller budget, [`SYNTHETIC_LIMITS`], as generated grammars do.
+/// takes them. But steps' costs differ by grammar. The quadratic matcher
+/// fixtures' took about 117 ns each in the instrumented build (C71), and
+/// they keep a smaller budget, [`SYNTHETIC_LIMITS`], as generated grammars
+/// do. The costliest measured since are `kernel-args`', about 250 ns each
+/// in the fuzz build on a laptop: `abnf-match`'s two matches of a 64 KiB
+/// line take its 2 M steps in about 0.5 s, a quarter of its timeout. No
+/// figure bounds every grammar: a step compares a literal with the input,
+/// so a long literal makes a step costlier. So
+/// `abnf-vectors`, which checks a file twice, checks with less,
+/// [`VECTORS_LIMITS`], and the 8 M a file is `tests/linear.rs`'.
 /// The load limits are the defaults, so the loader's
 /// own limits are what is fuzzed; the defaults' match budgets stay
 /// covered by `crates/abnf/tests/budgets.rs` (docs/design/call-language.md,
@@ -102,13 +109,50 @@ pub const FUZZ_LIMITS: Limits = Limits {
     depth: 768,
 };
 
+/// The budgets `abnf-vectors` checks a file with: [`FUZZ_LIMITS`] with
+/// 1 M steps a file, every match together. The target checks each file
+/// twice, to show the checker is deterministic, so one input takes at
+/// most 2 M steps, about 0.5 s at `kernel-args`' cost, a quarter of the
+/// 2 s timeout. With [`FUZZ_LIMITS`]' 8 M a file, a file of long
+/// `kernel-args` lines took 1.4 to 1.75 s a check, so two checks ran over
+/// the timeout. Every seed is still judged within 1 M: the costliest,
+/// a single line of `grammars/idl.vectors`, takes about 760,000 steps,
+/// and the costliest whole file, `grammars/names.vectors`, about 130,000.
+/// [`FUZZ_LIMITS`] keeps 8 M a file for `tests/linear.rs`, which judges
+/// every repository file whole.
+pub const VECTORS_LIMITS: Limits = Limits {
+    file_steps: 1_000_000,
+    ..FUZZ_LIMITS
+};
+
 /// The match budgets for grammars that aren't the repository's:
 /// `abnf-match`'s budget fixtures and `abnf-generated`'s and the
 /// differential's generated grammars. They are [`FUZZ_LIMITS`] with
-/// 250,000 steps a match and 1 M a file. A fixture's steps are the
-/// costliest measured (about 117 ns each instrumented), and a valid
-/// generated grammar can make a match exponential, so these grammars
-/// don't take the larger step budget that long repository vectors need.
+/// 250,000 steps a match and 1 M a file. A fixture's steps are costly
+/// (about 117 ns each instrumented), and a valid generated grammar can
+/// make a match exponential, so these grammars don't take the larger
+/// step budget that long repository vectors need.
+/// `abnf-generated` makes up to 38 matches a case (6 shortest derivations,
+/// and 16 inputs matched twice), so every match of a case takes its steps
+/// from one allowance of `file_steps`, as a vector file's do: a case
+/// takes at most 1 M steps in all, however many of its matches run out.
+/// The costliest case measured, of 1,163 seeds, regressions and corpus
+/// inputs, spent it all in about 74 ms in the fuzz binary on a laptop.
+/// At the fixtures' 117 ns a step it would take 117 ms, and at
+/// `kernel-args`' 250 ns, the costliest measured, 250 ms: at most a
+/// quarter of the 1 s timeout. Those grammars' literals are short, and a
+/// generated grammar's are at most 3 octets, against inputs of at most
+/// 64, so their steps compare little. Without the allowance a case could
+/// take 9.5 M, and the nightly found one of 7.6 M, which ran over the
+/// timeout on CI's runner. The allowance costs checks in costly cases:
+/// over the same inputs, 14 of 6,867 context-free verdicts (3 cases) and
+/// 77 of 6,856 comparisons of a constrained verdict with a context-free
+/// one (13 cases), the target's only check of the constrained matcher.
+/// An allowance of 2 M would cost 6 comparisons (3 cases), at about
+/// 150 ms a case at the costliest generated case's 74 ns a step.
+/// `abnf-match` makes at most four matches an input, and
+/// the differential, outside the fuzzer, one, so the per-match budget
+/// bounds them.
 pub const SYNTHETIC_LIMITS: Limits = Limits {
     steps_max: 250_000,
     file_steps: 1_000_000,
@@ -221,7 +265,8 @@ pub const ABNF_GRAMMAR: Target = Target {
     // The loader's limit is 1 MiB of grammar text.
     max_len: MIB + KIB,
     // Three loads of a grammar at the loader's limits, and up to 40
-    // matches of 100,000 steps: the slowest seed took 307 ms in C71.
+    // matches of 100,000 steps each and 500,000 in all
+    // (`abnf_targets::MATCH_STEPS`): the slowest seed took 307 ms in C71.
     timeout_s: 2,
     // libFuzzer holds its corpus in memory, and with inputs of up to
     // 1 MiB the process's peak RSS passed 512 MB within a minute in C71
@@ -272,9 +317,13 @@ pub const ABNF_VECTORS: Target = Target {
     extra_paths: &[],
     // No format limit.
     max_len: MIB,
-    // Two checks of up to 1 M steps each (FUZZ_LIMITS). With 4 M steps a
-    // file, the slowest seed took 279 ms in C71 (`kernel-args-vectors`,
-    // with its 4096-octet lines); 2 s leaves room for corpus inputs.
+    // Two checks of up to 1 M steps each (VECTORS_LIMITS). A file of long
+    // `kernel-args` lines, whose steps are the costliest measured, spends
+    // them in 0.4 to 0.5 s in the fuzz build on a laptop, a quarter of
+    // 2 s, as `abnf-match`'s two matches of a 64 KiB `kernel-args` line
+    // do; with FUZZ_LIMITS' 8 M a file it ran over 2 s. The slowest seed
+    // took 279 ms in C71 (`kernel-args-vectors`, with its 4096-octet
+    // lines).
     timeout_s: 2,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,
@@ -320,6 +369,8 @@ pub const ABNF_GENERATED: Target = Target {
     // The generator reads a few hundred octets at most; the rest is
     // ignored.
     max_len: 16 * KIB,
+    // A case's matches take at most 1 M steps in all (SYNTHETIC_LIMITS):
+    // a case that spent them took about 74 ms in the fuzz build.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,

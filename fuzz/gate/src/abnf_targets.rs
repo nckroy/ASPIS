@@ -14,6 +14,7 @@ use std::{
     collections::BTreeSet,
     fmt::{self, Write as _},
     hash::{DefaultHasher, Hasher},
+    sync::LazyLock,
 };
 
 use abnf::{
@@ -79,18 +80,28 @@ fn grammar_resolve(name: &str) -> Option<Vec<u8>> {
 }
 
 /// The match budgets for the matches `abnf-grammar` runs on what it
-/// loads: 100,000 steps each, and at most 40 matches an input, so 4 M
-/// steps in all, about half a second at the costliest steps measured
-/// (see [`SYNTHETIC_LIMITS`]). The steps fields don't bound loading, so the
-/// load limits stay the defaults.
+/// loads: 100,000 steps each. The steps fields don't bound loading, so
+/// the load limits stay the defaults.
 const GRAMMAR_LIMITS: Limits = Limits {
     steps_max: 100_000,
     ..FUZZ_LIMITS
 };
 
+/// The steps all of an input's matches take together, at most 40 matches
+/// ([`match_some`]). Without it they could take 40 times 100,000, 4 M
+/// steps: at the costliest steps measured, `kernel-args`', about 250 ns
+/// each in the fuzz build ([`FUZZ_LIMITS`]), about 1 s, over a quarter of
+/// the 2 s timeout before the loads' own time. 500,000 is about 0.13 s.
+/// A step compares a literal with the input, so an input of up to
+/// [`MATCHED_LITERAL_MAX`] octets keeps a step near that cost: grammars
+/// of 256 alternatives of up to 256 octets, matched against their own
+/// longest literals, spent the 500,000 in 10 to 20 ms in the test build,
+/// and the whole input took 42 to 66 ms in the fuzz build.
+const MATCH_STEPS: u64 = 500_000;
+
 /// The per-rule checks look at this many rules, and the matches at the
 /// first [`MATCHED_RULES`] of them, against at most [`MATCHED_LITERALS`]
-/// literals and the empty string.
+/// literals and the empty string ([`match_some`]).
 const CHECKED_RULES: usize = 16;
 const MATCHED_RULES: usize = 4;
 const MATCHED_LITERALS: usize = 4;
@@ -173,23 +184,51 @@ fn accessors(g: &Grammar, name: &str) -> String {
     )
 }
 
+/// The longest literal `abnf-grammar` matches against. A step compares a
+/// literal with the input, so a step's cost grows with the input's
+/// length, and this keeps it near the costliest measured
+/// ([`MATCH_STEPS`]).
+const MATCHED_LITERAL_MAX: usize = 256;
+
+/// How many literals RFC 5234's rules give (`BIT`'s and `HEXDIG`'s). Every
+/// load puts those rules' nodes first, so a grammar's literals start with
+/// these, and its own come after them.
+static BUILTIN_LITERALS: LazyLock<usize> = LazyLock::new(|| {
+    let opts = LoadOptions {
+        limits: GRAMMAR_LIMITS,
+        kind: Kind::Core,
+    };
+    Grammar::load("builtin", b"", &mut |_| None, &opts)
+        .expect("an empty grammar loads")
+        .literals()
+        .count()
+});
+
 /// The matches `abnf-grammar` runs on a loaded grammar: constraints only
-/// narrow a match.
+/// narrow a match. The inputs are the empty string and the first
+/// [`MATCHED_LITERALS`] distinct literals of at most
+/// [`MATCHED_LITERAL_MAX`] octets, the grammar's own before RFC 5234's,
+/// so a rule meets its own literals. The matches take their steps from
+/// one allowance, [`MATCH_STEPS`], and a match it runs out on ends with
+/// `Exhausted::Steps`, as one over its own budget does.
 fn match_some(g: &Grammar, names: &[&str]) {
+    let builtin = *BUILTIN_LITERALS;
+    let own = g.literals().skip(builtin);
     let mut inputs: Vec<&[u8]> = vec![b""];
-    for l in g.literals() {
+    for l in own.chain(g.literals().take(builtin)) {
         if inputs.len() > MATCHED_LITERALS {
             break;
         }
-        if !inputs.contains(&l) {
+        if l.len() <= MATCHED_LITERAL_MAX && !inputs.contains(&l) {
             inputs.push(l);
         }
     }
+    let mut allowance = MATCH_STEPS;
     for name in names.iter().take(MATCHED_RULES) {
         let r = g.rule(name).expect("checked by accessors");
         for input in &inputs {
-            let cf = g.matches(r, input);
-            let c = g.matches_constrained(r, input, &Context::default());
+            let cf = g.matches_within(r, input, None, &mut allowance);
+            let c = g.matches_within(r, input, Some(&Context::default()), &mut allowance);
             if let (Ok(true), Ok(false)) = (c, cf) {
                 panic!("{name}: {input:?} keeps the constraints but doesn't match");
             }
@@ -481,13 +520,15 @@ kinds! {
 
 /// The grammar a vector file is checked against: the first repository
 /// grammar that defines its `# rule:`, or else its first vector's rule;
-/// failing both, core.
+/// failing both, core. Each is loaded with
+/// [`VECTORS_LIMITS`](crate::VECTORS_LIMITS), so one
+/// check takes at most 1 M steps, and the two checks of a file 2 M.
 fn grammar_for(f: &VectorFile) -> &'static Grammar {
     f.rule
         .as_deref()
         .or(f.vectors.first().map(|v| v.rule.as_str()))
         .and_then(repo::defining)
-        .or_else(|| repo::loaded("core"))
+        .or_else(|| repo::for_vectors("core"))
         .expect("core is embedded")
 }
 
@@ -708,7 +749,14 @@ pub fn load_generated(text: &[u8], kind: Kind) -> Result<Grammar, GrammarError> 
     Grammar::load("generated", text, &mut repo::resolve, &opts)
 }
 
-fn run_generated(data: &[u8]) -> Vec<&'static str> {
+/// What one generated case gives: the verdicts its inputs reach, and the
+/// steps its matches took from the case's allowance.
+struct Generated {
+    kinds: Vec<&'static str>,
+    steps: u64,
+}
+
+fn run_generated(data: &[u8]) -> Generated {
     let c = generate::case(&mut generate::Bytes(data));
     // Generation is deterministic too: the differential's seeds rely on it.
     assert_eq!(
@@ -748,10 +796,45 @@ fn run_generated(data: &[u8]) -> Vec<&'static str> {
             "{what}: refused as too long, on at most 64 octets\n{text}"
         );
     };
-    let mut kinds = Vec::new();
+    // Every match of the case takes its steps from one allowance, the
+    // grammar's `file_steps` (1 M, SYNTHETIC_LIMITS), as a vector file's
+    // matches do in `vectors::check`. Each match also keeps its own budget
+    // of 250,000 steps. Without the allowance, a case of 6 shortest
+    // derivations and 16 inputs, each matched twice, could take 38 times
+    // that, 9.5 M steps: the nightly found a case of 7.6 M, which took
+    // 0.4 s in the fuzz build on a laptop and over the 1 s timeout on CI's
+    // runner (`regressions/abnf-generated/every-input-runs-out`). A match
+    // the allowance runs out on ends with `Exhausted::Steps`, as one over
+    // its own budget does, and the matches after it have no steps left.
+    //
+    // There is one allowance for the whole case, not one for each kind of
+    // match, since the bound that counts is the case's. Every match goes
+    // through `within`, which takes from it: a match that didn't would
+    // escape the bound, and `generated_steps` wouldn't count it. The
+    // matches spend the allowance in the order of their checks'
+    // strength, so a costly case loses the weakest checks. The shortest
+    // derivations go first: they must all match, and there are at most
+    // 6, short by construction. Each input's context-free match comes
+    // next: a derived input must match, and the verdicts are the kinds.
+    // The constrained matches come last, since their only check is
+    // agreement with the context-free verdict, so in a costly case they
+    // are the first to go (docs/design/call-language.md, "Match
+    // budgets", gives the cost). A constrained match runs only where the
+    // context-free one answered. Where that one ran out, no verdict would
+    // be compared with the constrained one, and the constrained match,
+    // which takes more steps, nearly always runs out too, spending steps
+    // that a later input could use. `vectors::check` likewise judges
+    // constraints only where the context-free match holds. The matcher
+    // checks an input's length before its first step, the same with
+    // constraints or without, so the check that no input is refused as
+    // too long loses nothing.
+    let file_steps = g.limits().file_steps;
+    let mut allowance = file_steps;
+    let mut within =
+        |r, input: &[u8], cx: Option<&Context>| g.matches_within(r, input, cx, &mut allowance);
     for (i, s) in c.shortest.iter().enumerate() {
         let r = g.rule(&c.rules[i].name).expect("every rule is defined");
-        let m = g.matches(r, s);
+        let m = within(r, s, None);
         work_only(&m, &c.rules[i].name);
         assert!(
             !matches!(m, Ok(false)),
@@ -759,23 +842,13 @@ fn run_generated(data: &[u8]) -> Vec<&'static str> {
             c.rules[i].name
         );
     }
+    let mut kinds = Vec::new();
+    let mut answered = Vec::new();
     for input in &c.inputs {
         let name = &c.rules[input.rule].name;
         let r = g.rule(name).expect("every rule is defined");
-        let cf = g.matches(r, &input.octets);
-        // No constraints, so where both give a verdict they are the same.
-        // With constraints on, the matcher runs its states in groups and
-        // takes more steps, so one may run out of budget where the other
-        // answers: that is no disagreement.
-        let c = g.matches_constrained(r, &input.octets, &Context::default());
+        let cf = within(r, &input.octets, None);
         work_only(&cf, name);
-        work_only(&c, name);
-        if let (Ok(a), Ok(b)) = (cf, c) {
-            assert_eq!(
-                a, b,
-                "{name}: constrained and context-free matches differ\n{text}"
-            );
-        }
         if input.origin == generate::Origin::Derived {
             assert!(
                 !matches!(cf, Ok(false)),
@@ -783,11 +856,30 @@ fn run_generated(data: &[u8]) -> Vec<&'static str> {
                 input.octets
             );
         }
-        if cf.is_ok() {
+        if let Ok(v) = cf {
             kinds.push(match_kind(&cf));
+            answered.push((input, r, v));
         }
     }
-    kinds
+    for (input, r, cf) in answered {
+        let name = &c.rules[input.rule].name;
+        // No constraints, so where both give a verdict they are the same.
+        // With constraints on, the matcher runs its states in groups and
+        // takes more steps, so it may run out of budget where the
+        // context-free match answered: that is no disagreement.
+        let full = within(r, &input.octets, Some(&Context::default()));
+        work_only(&full, name);
+        if let Ok(full) = full {
+            assert_eq!(
+                cf, full,
+                "{name}: constrained and context-free matches differ\n{text}"
+            );
+        }
+    }
+    Generated {
+        kinds,
+        steps: file_steps - allowance,
+    }
 }
 
 /// `abnf-generated`: libFuzzer's bytes drive [`generate::case`], and the
@@ -798,7 +890,16 @@ pub fn generated(data: &[u8]) {
 
 /// The match results a case's inputs reach.
 pub fn generated_kinds(data: &[u8]) -> Vec<&'static str> {
-    run_generated(data)
+    run_generated(data).kinds
+}
+
+/// The steps a case's matches take from its allowance, all of them
+/// together: at most its grammar's `file_steps` ([`SYNTHETIC_LIMITS`]),
+/// however many rules and inputs it has. Every match of the case takes
+/// from the allowance, so this is all the steps it matches with
+/// (`tests/bounds.rs`).
+pub fn generated_steps(data: &[u8]) -> u64 {
+    run_generated(data).steps
 }
 
 /// `abnf-generated`'s seeds: 64 byte strings from [`generate::SplitMix64`].
