@@ -228,7 +228,8 @@ pub struct Stats {
     pub switches: u64,
     /// Entries from EL0.
     pub entries: u64,
-    /// Budgets that ran out.
+    /// Timeslices ended: budgets that ran out, and yields, which use up
+    /// their head refill as seL4's MCS yield does.
     pub exhausted: u64,
     /// Timeout faults raised.
     pub timeouts: u64,
@@ -267,6 +268,10 @@ pub struct Stats {
     pub idle_with_work: u64,
     /// Remote calls the core served (`crate::smp::remote`).
     pub served: u64,
+    /// The part of `exhausted` that wasn't a yield: a budget that ran out
+    /// while the thread ran. A test that orders threads by their yields
+    /// reads it, since under TCG a slow host can use up a budget anywhere.
+    pub budget_outs: u64,
 }
 
 impl PerCore {
@@ -323,6 +328,7 @@ impl PerCore {
                 budget_retries: 0,
                 idle_with_work: 0,
                 served: 0,
+                budget_outs: 0,
             },
         }
     }

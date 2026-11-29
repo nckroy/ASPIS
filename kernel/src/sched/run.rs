@@ -426,6 +426,10 @@ pub fn budget_holds(t: Tcb, now: u64) -> bool {
 fn end_timeslice(t: Tcb, sc: Sc, can_fault: bool) {
     let now = timer::now();
     this_core().stats.exhausted += 1;
+    // Only a yield ends its timeslice without being able to fault.
+    if can_fault {
+        this_core().stats.budget_outs += 1;
+    }
     if sc.refills(|r| r.is_round_robin()) {
         enqueue_back(t);
         return;
