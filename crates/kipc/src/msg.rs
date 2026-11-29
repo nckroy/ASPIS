@@ -308,7 +308,14 @@ pub fn recv_slots(words: &[u64; buffer::RECV_SLOT_WORDS]) -> ([RecvSlot; MAX_CAP
 /// `aspis.kernel.*` interface (ADR 0065, rule 8) and may rename.
 ///
 /// The wait outcomes end a blocking operation; the errors refuse one at
-/// once, with nothing changed. C15 adds the word waits' errors.
+/// once, with nothing changed, but for one case of "unavailable", which
+/// C13b adds for the interrupt calls. It refuses at once, with nothing
+/// changed, when the MSI controller is absent or not driven by the kernel,
+/// isn't set up yet, has failed already, or has no vector free; after a
+/// wait for the ITS fails (kernel specification K39), the ITS has failed,
+/// and a request's device object stays in its first destination slot, a
+/// setup's tables in their slots, or an acknowledged LPI handler unmasked,
+/// which the failed ITS never reads. C15 adds the word waits' errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u64)]
 pub enum Status {
@@ -357,6 +364,11 @@ pub enum Status {
     NotMapped = 12,
     /// IPC buffer registration: the frame isn't RAM.
     NotRam = 13,
+    /// The MSI controller is absent, not driven by the kernel, not set up
+    /// yet, has failed, or has no vector free (C13b; kernel specification
+    /// K30, K39). The one error that can come after a change: a failed wait
+    /// for the ITS (the type's docs).
+    Unavailable = 14,
 }
 
 /// Set in x0 when a call that ended canceled, timed out or "object
@@ -367,7 +379,7 @@ pub const UNKNOWN_CALL: u64 = u64::MAX;
 
 impl Status {
     /// Every status, in number order.
-    pub const ALL: [Status; 14] = [
+    pub const ALL: [Status; 15] = [
         Status::Ok,
         Status::Canceled,
         Status::TimedOut,
@@ -382,6 +394,7 @@ impl Status {
         Status::CountAtMaximum,
         Status::NotMapped,
         Status::NotRam,
+        Status::Unavailable,
     ];
 
     /// The kernel's internal name (K30).
@@ -401,6 +414,7 @@ impl Status {
             Status::CountAtMaximum => "count_at_maximum",
             Status::NotMapped => "not_mapped",
             Status::NotRam => "not_ram",
+            Status::Unavailable => "unavailable",
         }
     }
 

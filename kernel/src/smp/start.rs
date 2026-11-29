@@ -50,7 +50,7 @@
 
 use crate::sched::percore;
 use core::arch::global_asm;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use kirq::MAX_CORES;
 use kirq::affinity::Affinity;
 use kmem::PAGE_SIZE;
@@ -94,6 +94,16 @@ pub fn online_mask() -> u64 {
 /// How many cores are online.
 pub fn online_count() -> usize {
     online_mask().count_ones() as usize
+}
+
+/// Set when [`start_secondaries`] has finished: every core in the core
+/// table is online, or will never be (C13b: setting the ITS up maps a
+/// collection to every core that will ever take an LPI).
+static SETTLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the bring-up has finished: no core will come online later.
+pub fn settled() -> bool {
+    SETTLED.load(Ordering::Acquire)
 }
 
 /// Marks the boot core online, in `sched::init`.
@@ -398,6 +408,7 @@ pub fn start_secondaries() {
             cores.len(),
             if cores.len() == 1 { "core" } else { "cores" }
         );
+        SETTLED.store(true, Ordering::Release);
         return;
     };
     let with_psci = psci_cores(irq);
@@ -445,6 +456,9 @@ pub fn start_secondaries() {
     for i in (0..total).filter(|&i| i != me && is_online(i)) {
         crate::sched::boot::add_control(i);
     }
+    // A core given up on parks if it starts later, and one whose CPU_ON
+    // failed never runs: none comes online after this.
+    SETTLED.store(true, Ordering::Release);
     crate::klog!(
         Info,
         "smp",

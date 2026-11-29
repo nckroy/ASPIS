@@ -30,7 +30,7 @@
 //! | 4 | CALL | x0 endpoint, x1 info, x2-x5, x7 deadline | x0 status, x1 info, x2-x5 the reply, x6 0 |
 //! | 5 | RECV | x0 endpoint, x6 reply object, x7 deadline | x0 status, x1 info, x2-x5, x6 badge or count |
 //! | 6 | REPLY | x6 reply object, x1 info, x2-x5 | x0 status |
-//! | 7 | REVOKE a capability | x0 its address | x0 status |
+//! | 7 | REVOKE a capability | x0 its address | x0 status, x1 the ITS tables it kept (C13b; K40) |
 //! | 8 | DELETE a capability | x0 its address | x0 status |
 //! | 9 | CANCEL a thread's wait | x0 the thread, with the write right | x0 status |
 //! | 10 | REPLY_RECV | x0 endpoint, x1 info, x2-x5, x6 reply object, x7 deadline | as RECV |
@@ -46,9 +46,20 @@
 //! | 20 | BIND_EC | x0 thread, x1 eventcount | x0 status |
 //! | 21 | UNBIND_EC | x0 thread | x0 status |
 //! | 22 | SET_IPC_BUFFER | x0 thread, x1 frame, x2 the buffer's address, 0 to unregister | x0 status |
+//! | 64 | IRQ_GET (C13b) | x0 interrupt control, x1 INTID (bits 32-63 reserved), x2 bit 0 edge-triggered and bits 8-15 the target core (the rest reserved), x3 the destination slot, at depth 64 | x0 status |
+//! | 65 | IRQ_ACK | x0 handler | x0 status |
+//! | 66 | IRQ_SET_EC | x0 handler, x1 eventcount, with the write right | x0 status |
+//! | 67 | IRQ_CLEAR | x0 handler | x0 status |
+//! | 68 | SPI_PEND (tests only): sets an SPI pending through `GICD_ISPENDR`, as a device's line would | x0 INTID | x0 status |
+//! | 69 | MSI_ALLOC | x0 interrupt control, x1 the requester ID (segment << 16 \| bus << 8 \| device << 3 \| function; bits 32-63 reserved), x2 the count (bits 0-31, 1 to 64) \| the core set << 32 (bits past the core table reserved), x3 the untyped capability for an ITS device's table (0 on GICv2m), x4 the first destination slot, at depth 64: through the ITS it gets the device's object and the count slots after it the handlers; through GICv2m it and the slots after it get the handlers, the count rounded up to a power of two | x0 status, x1 the doorbell's physical address, x2 vector 0's data, x3 the handlers made |
+//! | 70 | MSI_WRITE (tests only): writes a handler's data to its doorbell, a 32-bit store, as its device would | x0 handler | x0 status |
+//! | 71 | ITS_SETUP | x0 interrupt control, x1 the untyped capability the ITS's tables are made from | x0 status; x1 the size in bits the tables need, on "invalid argument" for a piece too small (K38) |
+//! | 72 | ITS_TEST (tests only) | x0 the operation: 0 make the next wait for the ITS fail, 1 restore a failed ITS, 2 read the queue's positions when the last device object was freed, 3 make the next IRQ_GET's trigger readback differ (the next one that decodes takes it, refused or not) | x0 status; for 2, x1 `GITS_CREADR`, x2 `GITS_CWRITER`, x3 the offset after the teardown's last `SYNC` |
 //!
-//! REVOKE, DELETE, CANCEL_BADGED_SENDS, WS_REMOVE, UNBIND_EC and
-//! SET_IPC_BUFFER are long operations with preemption points: one stopped
+//! Calls 23 to 31 and 73 to 79 are kept for later chunks, and C15 takes 32
+//! to 63. C13b's calls, 64 to 72, are decoded in `crate::irq::syscall`.
+//! REVOKE, DELETE, CANCEL_BADGED_SENDS, WS_REMOVE, UNBIND_EC,
+//! SET_IPC_BUFFER, IRQ_SET_EC, IRQ_CLEAR, MSI_ALLOC and ITS_SETUP are long operations with preemption points: one stopped
 //! there is made again when the thread next runs, picking up the progress
 //! recorded in the objects (the restart, `crate::sched::entry`). CANCEL has
 //! no long part to restart: a take-back's walk runs in batches. Nor has
@@ -97,6 +108,17 @@ pub const WS_WAIT: u64 = 19;
 pub const BIND_EC: u64 = 20;
 pub const UNBIND_EC: u64 = 21;
 pub const SET_IPC_BUFFER: u64 = 22;
+// C13b's (64 to 72; 73 to 79 are kept for later chunks, and C15 takes 32
+// to 63).
+pub const IRQ_GET: u64 = 64;
+pub const IRQ_ACK: u64 = 65;
+pub const IRQ_SET_EC: u64 = 66;
+pub const IRQ_CLEAR: u64 = 67;
+pub const SPI_PEND: u64 = 68;
+pub const MSI_ALLOC: u64 = 69;
+pub const MSI_WRITE: u64 = 70;
+pub const ITS_SETUP: u64 = 71;
+pub const ITS_TEST: u64 = 72;
 
 /// `DAIF` at the last trap, for the SError test (K77).
 pub static LAST_DAIF: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -131,6 +153,7 @@ fn budget() -> Budget<TrapPending> {
 pub fn handle(t: Tcb) {
     LAST_DAIF.store(crate::sched::boot::daif(), Ordering::Relaxed);
     let (num, a) = t.with(|b| (b.ctx.x[8], [b.ctx.x[0], b.ctx.x[1], b.ctx.x[2], b.ctx.x[3]]));
+    use crate::irq::syscall as irq;
     let args = Args::of(t);
     match num {
         END => {
@@ -193,6 +216,32 @@ pub fn handle(t: Tcb) {
                 restart(t);
             }
         }
+        IRQ_GET => irq::get(t, a[0], a[1], a[2], a[3]),
+        IRQ_ACK => irq::ack(t, a[0]),
+        IRQ_SET_EC => {
+            if irq::set_eventcount(t, a[0], a[1], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        IRQ_CLEAR => {
+            if irq::clear(t, a[0], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        SPI_PEND => irq::spi_pend(t, a[0]),
+        MSI_ALLOC => {
+            let x4 = t.with(|b| b.ctx.x[4]);
+            if irq::msi_alloc(t, a[0], [a[1], a[2], a[3], x4], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        MSI_WRITE => irq::msi_write(t, a[0]),
+        ITS_SETUP => {
+            if irq::its_setup(t, a[0], a[1], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        ITS_TEST => irq::its_test(t, a[0]),
         _ => set_x0(t, UNKNOWN_CALL),
     }
 }
@@ -225,7 +274,15 @@ fn long(t: Tcb, num: u64, addr: u64) {
         crate::cap::delete_with(slot, &mut budget())
     };
     match r {
-        Ok(()) => set_status(t, Status::Ok),
+        Ok(()) => {
+            set_status(t, Status::Ok);
+            // A revocation leaves the ITS's shared tables, and says how
+            // many (C13b; K40): C17's revoke result carries the count.
+            if num == REVOKE {
+                let kept = kcap::mdb::kept_children(&crate::cap::DirectSlots, slot);
+                t.with(|b| b.ctx.x[1] = kept as u64);
+            }
+        }
         Err(_) => restart(t),
     }
 }

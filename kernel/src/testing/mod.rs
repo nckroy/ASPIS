@@ -14,6 +14,7 @@
 //! values into [`report`]'s log.
 
 pub mod driver;
+pub mod dtb;
 pub mod report;
 pub mod trap;
 pub mod user;

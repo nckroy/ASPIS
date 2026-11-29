@@ -9,8 +9,8 @@ mod common;
 use common::Lcg;
 use kcap::SlotRef;
 use kcap::cap::{
-    Binding, Cap, FrameSize, Kind, Mapping, RECORD_SLOTS, SlotArray, THREAD_SLOTS, ZombieKind,
-    wait_set_slots,
+    Binding, Cap, FrameSize, HANDLER_SLOTS, ItsRole, Kind, Mapping, RECORD_SLOTS, SlotArray,
+    THREAD_SLOTS, ZombieKind, wait_set_slots,
 };
 use kcap::rights::Rights;
 use kcap::slot::{MAX_DEPTH, Slot};
@@ -271,12 +271,12 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
-    for tag in 13..32 {
+    // Tags 13 to 19 are C15's, 20 to 23 C13b's.
+    for tag in (13..20).chain(24..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
-    // An unknown zombie kind.
+    // An unknown zombie kind: code 6 is C15's.
     assert_eq!(Cap::decode([6 | 6 << 5, 0]), None);
-    assert_eq!(Cap::decode([6 | 7 << 5, 0]), None);
     // A stray bit above each kind's fields.
     let caps = [
         Cap::Untyped {
@@ -940,4 +940,236 @@ fn c14_roles_round_trip_and_fit_one_kind() {
     );
     assert!(ec.same_object(&b) && !ec.same_object(&ws));
     assert_eq!(ws.object(), Some((0x4000_1000, 4096)));
+}
+
+#[test]
+fn encode_decode_new_kinds() {
+    // C13b's kinds, at their extremes.
+    round_trip(Cap::IrqControl);
+    assert_eq!(Cap::IrqControl.encode(), [20, 0]);
+    for ptr in [0, 128, 0x2000_0080, TOP - 128] {
+        round_trip(Cap::IrqHandler { ptr });
+        for n in 0..=HANDLER_SLOTS {
+            round_trip(Cap::Zombie {
+                kind: ZombieKind::IrqHandler,
+                ptr,
+                n,
+            });
+        }
+    }
+    for role in [
+        ItsRole::CommandQueue,
+        ItsRole::DeviceTable,
+        ItsRole::CollectionTable,
+    ] {
+        for bits in 12u8..=21 {
+            for ptr in [0, 1 << bits, TOP - (1 << bits)] {
+                round_trip(Cap::ItsTable { ptr, bits, role });
+            }
+        }
+    }
+    for bits in 9u8..=12 {
+        for ptr in [0, 1 << bits, TOP - (1 << bits)] {
+            round_trip(Cap::ItsDevice { ptr, bits });
+        }
+    }
+    // Zombie code 7 is the handler's.
+    assert_eq!(
+        Cap::decode([6 | 7 << 5, 2]),
+        Some(Cap::Zombie {
+            kind: ZombieKind::IrqHandler,
+            ptr: 0,
+            n: 2
+        })
+    );
+    // Out of range: misaligned, sizes out of range, a role of 3, a zombie
+    // past its two slots.
+    let bad = [
+        Cap::IrqHandler { ptr: 64 },
+        Cap::ItsTable {
+            ptr: 0x800,
+            bits: 12,
+            role: ItsRole::CommandQueue,
+        },
+        Cap::ItsTable {
+            ptr: 0,
+            bits: 11,
+            role: ItsRole::CommandQueue,
+        },
+        Cap::ItsTable {
+            ptr: 0,
+            bits: 22,
+            role: ItsRole::DeviceTable,
+        },
+        Cap::ItsDevice { ptr: 256, bits: 9 },
+        Cap::ItsDevice { ptr: 0, bits: 8 },
+        Cap::ItsDevice { ptr: 0, bits: 13 },
+        Cap::Zombie {
+            kind: ZombieKind::IrqHandler,
+            ptr: 0,
+            n: 3,
+        },
+        Cap::Zombie {
+            kind: ZombieKind::IrqHandler,
+            ptr: 64,
+            n: 0,
+        },
+    ];
+    for c in bad {
+        assert!(!c.is_valid(), "{c:x?}");
+    }
+    // Where the words can hold the bad value, decode refuses it: a
+    // misaligned pointer's low bits have no place in them.
+    for i in [2, 3, 5, 6, 7] {
+        assert_eq!(Cap::decode(bad[i].encode()), None, "{:x?}", bad[i]);
+    }
+    let [w0, w1] = Cap::ItsTable {
+        ptr: 0x1000,
+        bits: 12,
+        role: ItsRole::CommandQueue,
+    }
+    .encode();
+    assert_eq!(Cap::decode([w0 | 3 << 5, w1]), None, "role 3");
+    // Non-canonical words: a stray bit past each encoding's fields, or in
+    // word 1.
+    let caps = [
+        Cap::IrqControl,
+        Cap::IrqHandler { ptr: TOP - 128 },
+        Cap::ItsTable {
+            ptr: TOP - (1 << 21),
+            bits: 21,
+            role: ItsRole::CollectionTable,
+        },
+        Cap::ItsDevice {
+            ptr: TOP - 4096,
+            bits: 12,
+        },
+    ];
+    for c in caps {
+        let [w0, w1] = c.encode();
+        assert_eq!(Cap::decode([w0 | 1 << 63, w1]), None, "{c:x?}");
+        assert_eq!(Cap::decode([w0, 1]), None, "{c:x?}");
+    }
+    assert_eq!(Cap::decode([20 | 1 << 5, 0]), None);
+    // What each is.
+    let h = Cap::IrqHandler { ptr: 0x2000_0080 };
+    assert!(h.has_slots() && !h.has_queue() && !h.is_binding());
+    assert_eq!(h.object(), Some((0x2000_0080, 128)));
+    assert_eq!(
+        h.zombie(),
+        Some(Cap::Zombie {
+            kind: ZombieKind::IrqHandler,
+            ptr: 0x2000_0080,
+            n: 2
+        })
+    );
+    assert_eq!(
+        SlotArray::of(ZombieKind::IrqHandler, 0x2000_0080),
+        Some(SlotArray {
+            base: 0x2000_0080,
+            count: 2
+        })
+    );
+    assert!(!ZombieKind::IrqHandler.is_queue());
+    assert_eq!(Cap::IrqControl.object(), None);
+    assert!(Cap::IrqControl.same_object(&Cap::IrqControl));
+    assert!(!Cap::IrqControl.same_object(&h));
+    assert!(h.same_object(&Cap::IrqHandler { ptr: 0x2000_0080 }));
+    assert!(!h.same_object(&Cap::IrqHandler { ptr: 0x2000_0100 }));
+    let t = Cap::ItsTable {
+        ptr: 0x4000_0000,
+        bits: 19,
+        role: ItsRole::DeviceTable,
+    };
+    assert!(t.is_its_table() && !t.has_slots() && t.zombie().is_none());
+    assert_eq!(t.object(), Some((0x4000_0000, 1 << 19)));
+    let d = Cap::ItsDevice {
+        ptr: 0x4008_0000,
+        bits: 10,
+    };
+    assert!(!d.is_its_table() && !d.has_slots() && d.zombie().is_none());
+    assert!(!t.same_object(&d));
+    // Identify: three kinds and no rights; an ITS table, which no lookup
+    // reaches, names none.
+    use kcap::ops::identify;
+    assert_eq!(identify(&Cap::IrqControl), (Kind::IrqControl, Rights::NONE));
+    assert_eq!(identify(&h), (Kind::IrqHandler, Rights::NONE));
+    assert_eq!(identify(&d), (Kind::ItsDevice, Rights::NONE));
+    assert_eq!(identify(&t), (Kind::Null, Rights::NONE));
+    // Masking rights changes nothing.
+    for c in [Cap::IrqControl, h, t, d] {
+        assert_eq!(c.masked(Rights::NONE), c);
+    }
+}
+
+#[test]
+fn eventcount_round_trip_every_role_and_set_size() {
+    // Every eventcount role C14 has, with every set size its role takes,
+    // round-trips; and the zombie field's codes 0 to 7 each decode to their
+    // kind, or to none for code 6, which is C15's. A rebase that moves a
+    // field or reuses a code fails here at once.
+    let roles = [
+        None,
+        Some(Binding::BoundEventcount),
+        Some(Binding::WaitSetEntry),
+    ];
+    for binding in roles {
+        let sizes: Vec<u8> = if binding == Some(Binding::WaitSetEntry) {
+            (7..=12).collect()
+        } else {
+            vec![0]
+        };
+        for set_bits in sizes {
+            for rights in all_rights() {
+                let c = Cap::Eventcount {
+                    ptr: TOP - 64,
+                    rights,
+                    binding,
+                    set_bits,
+                };
+                round_trip(c);
+                let [w0, _] = c.encode();
+                assert_eq!(
+                    (w0 >> 51) & 7,
+                    match binding {
+                        None => 0,
+                        Some(Binding::BoundEventcount) => 4,
+                        _ => 6,
+                    }
+                );
+                assert_eq!((w0 >> 54) & 15, set_bits as u64);
+            }
+        }
+    }
+    let ptr = 0x10_0000;
+    let kinds = [
+        Some(ZombieKind::CNode { radix: 0 }),
+        Some(ZombieKind::AddressSpace),
+        Some(ZombieKind::Thread),
+        Some(ZombieKind::Endpoint),
+        Some(ZombieKind::Eventcount),
+        Some(ZombieKind::WaitSet { bits: 0 }),
+        None,
+        Some(ZombieKind::IrqHandler),
+    ];
+    for (code, want) in kinds.into_iter().enumerate() {
+        let w0 = 6 | (code as u64) << 5 | (ptr >> 6) << 14;
+        // The CNode's and the wait set's sizes ride in bits 8-13: give each
+        // a valid one.
+        let size = match want {
+            Some(ZombieKind::CNode { .. }) => 1,
+            Some(ZombieKind::WaitSet { .. }) => 7,
+            _ => 0,
+        };
+        let got = Cap::decode([w0 | size << 8, 0]).map(|c| match c {
+            Cap::Zombie { kind, .. } => kind,
+            other => panic!("{other:x?}"),
+        });
+        let want = want.map(|k| match k {
+            ZombieKind::CNode { .. } => ZombieKind::CNode { radix: 1 },
+            ZombieKind::WaitSet { .. } => ZombieKind::WaitSet { bits: 7 },
+            k => k,
+        });
+        assert_eq!(got, want, "zombie code {code}");
+    }
 }

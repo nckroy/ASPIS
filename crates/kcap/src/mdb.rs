@@ -13,11 +13,13 @@
 //!
 //! **Descendants.** b descends from a when b lies in the contiguous run of
 //! slots after a, each deeper than a, with no barrier at a's depth or
-//! shallower, and related to a: inside a's range when a is untyped;
-//! otherwise naming the same object, and carrying a's badge when a is a
-//! badged endpoint (as seL4's `isMDBParentOf` checks badges). With the
-//! depths and barriers kept as below, the run is exactly a's subtree; the
-//! relation is a second check.
+//! shallower, and related to a: inside a's range when a is untyped; an
+//! interrupt handler, or a handler's zombie, when a is interrupt control,
+//! as seL4's `sameRegionAs` relates `IRQControl` to every `IRQHandler`
+//! (C13b); otherwise naming the same object, and carrying a's badge when
+//! a is a badged endpoint (as seL4's `isMDBParentOf` checks badges). With
+//! the depths and barriers kept as below, the run is exactly a's subtree;
+//! the relation is a second check.
 //!
 //! **Deleting a slot that has children** leaves the children where they
 //! are, at their depth, and records a *barrier* on the next slot: the
@@ -41,8 +43,12 @@
 //! object (seL4's `isFinalCapability`).
 
 use crate::SlotRef;
-use crate::cap::Cap;
+use crate::cap::{Cap, ZombieKind};
 use crate::slot::{self, MAX_DEPTH, Mem, Slot};
+
+/// The most descendants a revocation steps past: the ITS's three shared
+/// tables, which can't be derived, so no more exist (C13b; K40).
+pub const MAX_KEPT: usize = 3;
 
 /// Why an insertion failed. Nothing was changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +65,17 @@ fn related(a: &Cap, b: &Cap) -> bool {
             Some((ob, _)) => ob >= base && ob - base < 1 << bits,
             None => false,
         },
+        // A handler's zombie too, so a revocation of interrupt control steps
+        // a handler it made a zombie, or one a deferral left, to its end: no
+        // untyped memory holds a handler (C13b).
+        Cap::IrqControl => matches!(
+            b,
+            Cap::IrqHandler { .. }
+                | Cap::Zombie {
+                    kind: ZombieKind::IrqHandler,
+                    ..
+                }
+        ),
         Cap::Null | Cap::Zombie { .. } => false,
         _ => {
             a.same_object(b)
@@ -86,6 +103,56 @@ pub fn first_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
     let p = slot::read(mem, parent);
     let next = p.next?;
     derives_from(&p, &slot::read(mem, next)).then_some(next)
+}
+
+/// The first descendant of `parent` that a revocation deletes: the first
+/// that isn't an ITS table, stepping past at most [`MAX_KEPT`] of them
+/// (C13b; K40). `None` when only those are left. A run with more tables
+/// than that is a kernel bug, reported through [`Mem::corrupt`], since
+/// stopping there would leave deletable descendants behind a revocation
+/// that reports success.
+pub fn first_deletable_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
+    let p = slot::read(mem, parent);
+    let mut at = p.next?;
+    for _ in 0..MAX_KEPT {
+        let s = slot::read(mem, at);
+        if !derives_from(&p, &s) {
+            return None;
+        }
+        if !s.cap.is_its_table() {
+            return Some(at);
+        }
+        at = s.next?;
+    }
+    let s = slot::read(mem, at);
+    if !derives_from(&p, &s) {
+        return None;
+    }
+    if s.cap.is_its_table() {
+        mem.corrupt(at);
+    }
+    Some(at)
+}
+
+/// How many of `parent`'s descendants are ITS tables, among the first
+/// [`MAX_KEPT`] + 1 of its run: after a revocation, the run holds only
+/// them, and this is the number it kept (C13b; K40).
+pub fn kept_children<M: Mem>(mem: &M, parent: SlotRef) -> usize {
+    let p = slot::read(mem, parent);
+    let mut at = p.next;
+    let mut kept = 0;
+    for _ in 0..=MAX_KEPT {
+        let Some(x) = at else { break };
+        let s = slot::read(mem, x);
+        if !derives_from(&p, &s) {
+            break;
+        }
+        if s.cap.is_its_table() {
+            kept += 1;
+        }
+        at = s.next;
+    }
+    kept
 }
 
 /// Whether anything derives from the capability in `slot`.

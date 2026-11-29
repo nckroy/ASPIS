@@ -207,7 +207,8 @@ fn status_and_delivered_bit() {
             "not_holder",
             "count_at_maximum",
             "not_mapped",
-            "not_ram"
+            "not_ram",
+            "unavailable"
         ]
     );
     assert_eq!(Status::of_res(Res::None), Status::Ok);

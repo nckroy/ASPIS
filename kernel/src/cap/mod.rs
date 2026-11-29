@@ -10,7 +10,8 @@
 //!
 //! - [`DirectSlots`]: slot memory, through the direct map;
 //! - [`KernelHooks`]: what deleting a binding or the last capability to an
-//!   object does to the hardware: unmapping a frame, releasing an ASID;
+//!   object does to the hardware: unmapping a frame, releasing an ASID,
+//!   masking and resetting an interrupt (C13b);
 //! - [`IrqPending`]: the pending-interrupt check at preemption points,
 //!   `ISR_EL1.I` (C13a).
 //!
@@ -47,9 +48,12 @@
 //!   [`Preempted`] or [`Error::Preempted`], lookups from the calling
 //!   thread's root CNode instead of [`boot::root`], and an address space's
 //!   finish deactivating it on every core, not only this one.
-//! - **C13b:** the interrupt handler kind, with one binding slot, and the
-//!   interrupt control capability, which can't be derived. K40: the finish
-//!   of a handler, and what a revoke reports when an ITS table refuses it.
+//! - **C13b:** the interrupt handler kind, an entry of the interrupt table
+//!   with two slots, whose zombify and finish hooks [`KernelHooks`] passes
+//!   to [`crate::irq::handler`]; its slot 1 holds a plain copy of its
+//!   eventcount, with no binding role. Interrupt control, in root slot 6,
+//!   can't be derived. K40: a revoke steps past the ITS's shared tables,
+//!   and `kcap::mdb::kept_children` counts what it left.
 //! - **C14:** [`KernelHooks`] passes C14's kinds to [`crate::ipc`]: an
 //!   endpoint's or an eventcount's last capability becomes a queue zombie,
 //!   which its drain hook steps one waiter at a time, then its finish; a
@@ -194,7 +198,8 @@ impl Hooks for KernelHooks {
         // Untyped memory goes back at its parent's next reset.
         //
         // The units: 1, but for a reply object or a scheduling context,
-        // whose take-back ends its holder's wait (K23).
+        // whose take-back ends its holder's wait (K23), and an ITS device,
+        // which counts its events (C13b).
         match *cap {
             Cap::Zombie {
                 kind: ZombieKind::AddressSpace,
@@ -218,6 +223,20 @@ impl Hooks for KernelHooks {
             | Cap::SchedContext { .. }
             | Cap::SchedControl { .. }
             | Cap::Reply { .. } => crate::sched::finish(cap),
+            // C13b's interrupt handler: its SPI goes back to the boot
+            // defaults, and its entry is free.
+            Cap::Zombie {
+                kind: ZombieKind::IrqHandler,
+                ..
+            } => crate::irq::handler::finish(cap),
+            // An ITS device's object: its device is unmapped from the ITS,
+            // and its handlers lose it, before its memory goes back (C13b;
+            // ADR 0055, rule 4). 1 unit and one per event, at most 65.
+            Cap::ItsDevice { .. } => crate::irq::its::finish_device(cap),
+            // The ITS's shared tables live in a kernel page that no lookup
+            // reaches and no object's slots hold, and a revocation steps
+            // past them, so no deletion reaches one (C13b; K40).
+            Cap::ItsTable { .. } => panic!("deletion reached an ITS table, {cap:x?}"),
             _ => 1,
         }
     }
@@ -227,6 +246,9 @@ impl Hooks for KernelHooks {
             // A wait set's wait ends, and its entries leave their trees
             // (C14).
             Cap::WaitSet { .. } => crate::ipc::zombify(cap),
+            // An interrupt handler's interrupt is masked before its slots
+            // are cleared (C13b).
+            Cap::IrqHandler { .. } => crate::irq::handler::zombify(cap),
             // A thread stops for good before its zombie clears its slots:
             // the units of the waits that ends (K23).
             _ => crate::sched::zombify(cap),

@@ -9,12 +9,14 @@
 //!
 //! C11 has no threads, so no system call reaches these yet. C12 and C14
 //! decode invocations and call them with slots found by [`crate::lookup`].
+//! C13b adds the interrupt handler's capability, and the ITS's tables and
+//! devices, which only the kernel makes.
 //! Each checks everything before it changes anything, except where it says
 //! otherwise.
 
 use kmem::untyped::{ObjectType, RetypeError, Untyped};
 
-use crate::cap::{Binding, Cap, FrameSize, Kind, Mapping, SlotArray, guard_ok};
+use crate::cap::{Binding, Cap, FrameSize, ItsRole, Kind, Mapping, SlotArray, guard_ok};
 use crate::derive::{DeriveError, derive};
 use crate::mdb::{self, InsertError};
 use crate::preempt::{Budget, Pending, Preempted};
@@ -43,7 +45,8 @@ pub enum Error {
     InvalidData,
     /// The capability is of the wrong kind for the operation.
     WrongKind,
-    /// Retype can't make that type through a capability (a page table).
+    /// Retype can't make that type through a capability: a page table, or
+    /// an ITS table or ITS device, which only the kernel makes (C13b).
     BadType,
     /// Destination slots outside the CNode, or more than the fan-out limit.
     BadRange,
@@ -232,14 +235,15 @@ pub fn mutate<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef, guard: Guard) -> 
 
 /// Moves the capability in `src` into the empty slot `dst`, keeping its
 /// place in the tree. A zombie and a binding never move (module docs of
-/// [`crate::delete`]).
+/// [`crate::delete`]), and neither does an ITS table, which the kernel
+/// finds in its header slot (C13b; K40).
 pub fn move_cap<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef) -> Result<(), Error> {
     check_dest(mem, src, dst)?;
     let cap = slot::cap(mem, src);
     if cap.is_null() {
         return Err(Error::Empty);
     }
-    if cap.is_zombie() || cap.is_binding() {
+    if cap.is_zombie() || cap.is_binding() || cap.is_its_table() {
         return Err(Error::NotDerivable);
     }
     mdb::move_slot(mem, src, dst);
@@ -315,8 +319,21 @@ fn new_cap(ty: ObjectType, pa: u64, device: bool) -> Option<Cap> {
             bits,
             rights: Rights::ALL,
         },
-        ObjectType::PageTable => return None,
+        // Only the kernel makes these, and gives them their capabilities
+        // itself: `retype_its_table` and `retype_its_device` (C13b).
+        ObjectType::PageTable | ObjectType::ItsTable(_) | ObjectType::ItsDevice(_) => {
+            return None;
+        }
     })
+}
+
+/// Whether a retype through a capability can make `ty`: everything but a
+/// page table, an ITS table and an ITS device.
+const fn retypable(ty: ObjectType) -> bool {
+    !matches!(
+        ty,
+        ObjectType::PageTable | ObjectType::ItsTable(_) | ObjectType::ItsDevice(_)
+    )
 }
 
 fn untyped_of<M: Mem>(mem: &M, s: SlotRef) -> Result<Untyped, Error> {
@@ -372,8 +389,8 @@ pub fn retype<M: Mem, P: Pending>(
     count: u64,
     budget: &mut Budget<P>,
 ) -> Result<(), Error> {
-    let mut u = untyped_of(mem, ut)?;
-    if matches!(ty, ObjectType::PageTable) {
+    untyped_of(mem, ut)?;
+    if !retypable(ty) {
         return Err(Error::BadType);
     }
     let Cap::CNode { ptr, radix, .. } = *dest else {
@@ -387,6 +404,25 @@ pub fn retype<M: Mem, P: Pending>(
         return Err(Error::BadRange);
     }
     let slots = (first..end).map(|i| SlotRef(ptr).offset(i));
+    retype_slots(mem, ut, ty, slots, count, budget, |pa, device| {
+        new_cap(ty, pa, device)
+    })
+}
+
+/// Retype's work once its type and destination are checked: makes `count`
+/// objects of type `ty` from `ut` into the empty slots `slots`, with the
+/// capabilities `make` gives for each object's address, each a child of
+/// `ut`.
+fn retype_slots<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    ty: ObjectType,
+    slots: impl Iterator<Item = SlotRef> + Clone,
+    count: u64,
+    budget: &mut Budget<P>,
+    make: impl Fn(u64, bool) -> Option<Cap>,
+) -> Result<(), Error> {
+    let mut u = untyped_of(mem, ut)?;
     for s in slots.clone() {
         if s == ut || !slot::is_empty(mem, s) {
             return Err(Error::DestNotEmpty);
@@ -408,12 +444,92 @@ pub fn retype<M: Mem, P: Pending>(
     store_watermark(mem, ut, &u);
     let size = 1u64 << ty.size_bits();
     for (i, s) in slots.enumerate() {
-        let Some(cap) = new_cap(ty, base + i as u64 * size, u.is_device()) else {
+        let Some(cap) = make(base + i as u64 * size, u.is_device()) else {
             return Err(Error::BadType);
         };
         insert_derived(mem, ut, s, cap)?;
     }
     Ok(())
+}
+
+/// Makes one of the ITS's shared tables, of `2^bits` bytes, from the
+/// untyped capability in `ut`, into the empty slot `dst` of the kernel's
+/// own page, which no lookup reaches, as a child of `ut` (C13b; K38 and
+/// K40). It is a retype like any other: it resets the piece first if
+/// nothing derives from `ut`, and may stop at a preemption point with its
+/// progress in the watermark. A revocation steps past the table, so the
+/// piece is never reset while the ITS uses it. Returns its capability.
+pub fn retype_its_table<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    role: ItsRole,
+    bits: u8,
+    dst: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Cap, Error> {
+    let ty = ObjectType::ItsTable(bits);
+    retype_slots(
+        mem,
+        ut,
+        ty,
+        core::iter::once(dst),
+        1,
+        budget,
+        |ptr, device| (!device).then_some(Cap::ItsTable { ptr, bits, role }),
+    )?;
+    Ok(slot::cap(mem, dst))
+}
+
+/// Makes an ITS device of `2^bits` bytes from the untyped capability in
+/// `ut` into the empty slot `dst`, as a child of `ut` (C13b), for an MSI
+/// request through the ITS. Returns its capability.
+pub fn retype_its_device<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    bits: u8,
+    dst: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Cap, Error> {
+    let ty = ObjectType::ItsDevice(bits);
+    retype_slots(
+        mem,
+        ut,
+        ty,
+        core::iter::once(dst),
+        1,
+        budget,
+        |ptr, device| (!device).then_some(Cap::ItsDevice { ptr, bits }),
+    )?;
+    Ok(slot::cap(mem, dst))
+}
+
+/// Puts a capability to the interrupt handler whose entry is at `entry`
+/// into the empty slot `dst`, as a child of the interrupt control
+/// capability in `control` (C13b; ADR 0055, rule 1), as seL4's
+/// `IRQControl_Get` inserts its handler capability. The kernel has checked
+/// the interrupt, and its entry is free or, on the ITS path, already live;
+/// an SPI's or a GICv2m handler's entry is written live by the caller once
+/// the capability is issued, so a refusal leaves it free. Nothing of the
+/// entry but its address is read. Returns the capability.
+pub fn issue_handler<M: Mem>(
+    mem: &mut M,
+    control: SlotRef,
+    entry: u64,
+    dst: SlotRef,
+) -> Result<Cap, Error> {
+    check_dest(mem, control, dst)?;
+    match slot::cap(mem, control) {
+        Cap::IrqControl => {}
+        Cap::Null => return Err(Error::Empty),
+        _ => return Err(Error::WrongKind),
+    }
+    let cap = Cap::IrqHandler { ptr: entry };
+    if !cap.is_valid() {
+        return Err(Error::InvalidData);
+    }
+    check_depth(mem, control)?;
+    mdb::insert_child(mem, control, dst, cap)?;
+    Ok(cap)
 }
 
 /// Clears what was retyped from the piece `u`, whose capability is in `ut`,

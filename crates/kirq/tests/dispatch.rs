@@ -14,7 +14,10 @@ const LINES: u32 = 288;
 #[test]
 fn special_intids_are_spurious() {
     for n in 1020..1024 {
-        assert_eq!(classify(Intid(n), Some(Intid(27)), LINES), Action::Spurious);
+        assert_eq!(
+            classify(Intid(n), Some(Intid(27)), LINES, 0),
+            Action::Spurious
+        );
         assert!(Intid(n).is_special());
     }
 }
@@ -22,13 +25,13 @@ fn special_intids_are_spurious() {
 #[test]
 fn the_kernels_interrupts() {
     let timer = Some(Intid(27));
-    assert_eq!(classify(Intid(0), timer, LINES), Action::RemoteCall);
-    assert_eq!(classify(Intid(1), timer, LINES), Action::Reschedule);
-    assert_eq!(classify(Intid(2), timer, LINES), Action::Stop);
-    assert_eq!(classify(Intid(27), timer, LINES), Action::Timer);
+    assert_eq!(classify(Intid(0), timer, LINES, 0), Action::RemoteCall);
+    assert_eq!(classify(Intid(1), timer, LINES, 0), Action::Reschedule);
+    assert_eq!(classify(Intid(2), timer, LINES, 0), Action::Stop);
+    assert_eq!(classify(Intid(27), timer, LINES, 0), Action::Timer);
     // Without an armed timer, its PPI is anyone's.
     assert_eq!(
-        classify(Intid(27), None, LINES),
+        classify(Intid(27), None, LINES, 0),
         Action::Unclaimed(Intid(27))
     );
 }
@@ -38,13 +41,13 @@ fn everything_else_is_unclaimed() {
     let timer = Some(Intid(27));
     for n in (3..16).chain(16..27).chain(28..32).chain([32, 100, 287]) {
         assert_eq!(
-            classify(Intid(n), timer, LINES),
+            classify(Intid(n), timer, LINES, 0),
             Action::Unclaimed(Intid(n))
         );
     }
     // The largest distributor reaches SPI 1019.
     assert_eq!(
-        classify(Intid(1019), timer, 1020),
+        classify(Intid(1019), timer, 1020, 0),
         Action::Unclaimed(Intid(1019))
     );
 }
@@ -55,10 +58,64 @@ fn intids_beyond_the_lines_are_extended() {
     // LPIs: no enable register is indexed for them.
     let timer = Some(Intid(27));
     for n in [288, 1019, 1056, 1119, 4096, 4200, 5119, 8192, 0xff_ffff] {
-        assert_eq!(classify(Intid(n), timer, LINES), Action::Extended(Intid(n)));
+        assert_eq!(
+            classify(Intid(n), timer, LINES, 0),
+            Action::Extended(Intid(n))
+        );
     }
     // Special INTIDs stay spurious, whatever the lines.
-    assert_eq!(classify(Intid(1023), timer, 32), Action::Spurious);
+    assert_eq!(classify(Intid(1023), timer, 32, 0), Action::Spurious);
+}
+
+#[test]
+fn the_lpis_the_kernel_took_are_lpis() {
+    // C13b: 8192 LPIs from INTID 8192, on QEMU's GICv3.
+    let timer = Some(Intid(27));
+    for n in [8192, 9000, 16383] {
+        assert_eq!(
+            classify(Intid(n), timer, LINES, 8192),
+            Action::Lpi(Intid(n))
+        );
+    }
+    // Past them, or with none taken, an LPI is extended.
+    for (n, lpis) in [(16384, 8192), (8192, 0), (0xff_ffff, 8192)] {
+        assert_eq!(
+            classify(Intid(n), timer, LINES, lpis),
+            Action::Extended(Intid(n))
+        );
+    }
+    // SPIs stay unclaimed, for their handlers' path, and the rest is as
+    // before.
+    assert_eq!(
+        classify(Intid(100), timer, LINES, 8192),
+        Action::Unclaimed(Intid(100))
+    );
+    assert_eq!(classify(Intid(1023), timer, LINES, 8192), Action::Spurious);
+    assert_eq!(
+        classify(Intid(4096), timer, LINES, 8192),
+        Action::Extended(Intid(4096))
+    );
+}
+
+#[test]
+fn trigger_and_target_words() {
+    // GICD_ICFGR: INTID 33's two bits are 3:2, the upper one edge.
+    let (_, shift) = regs::icfgr(Intid(33));
+    assert_eq!(regs::icfgr_with(0, shift, true), 0b1000);
+    assert_eq!(regs::icfgr_with(0xffff_ffff, shift, false), !0b1000);
+    // The reserved lower bit is kept.
+    assert_eq!(regs::icfgr_with(0b0100, shift, true), 0b1100);
+    assert!(regs::icfgr_is_edge(0b1000, shift));
+    assert!(!regs::icfgr_is_edge(0b0100, shift));
+    // GICD_ITARGETSR: INTID 34's byte is bits 23:16.
+    let (_, shift) = regs::byte(gicd::ITARGETSR, Intid(34));
+    assert_eq!(shift, 16);
+    assert_eq!(regs::itargetsr_with(0x0101_0101, shift, 0x04), 0x0104_0101);
+    assert!(regs::itargetsr_took(0x0104_0101, shift, 0x04));
+    assert!(!regs::itargetsr_took(0x0101_0101, shift, 0x04));
+    assert!(!regs::itargetsr_took(0x0100_0101, shift, 0));
+    // A byte that took an extra interface didn't take the route.
+    assert!(!regs::itargetsr_took(0x0105_0101, shift, 0x04));
 }
 
 #[test]

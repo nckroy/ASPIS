@@ -1142,3 +1142,148 @@ crate::kernel_test!(kernel_devices_are_found_for_certain, {
     // SAFETY: written only by `init`.
     assert_eq!(d.all(), unsafe { DEVICES.get() }.all());
 });
+
+/// An MSI child of [`gic_tree`]'s GIC: its name, `compatible`, `reg` as
+/// `(base, size)` or `None` for none, and whether it is enabled.
+type MsiChild<'a> = (&'a str, &'a [u8], Option<(u32, u32)>, bool);
+
+/// A tree with a GICv2 at `0x800_0000` and, as its children, the MSI frames
+/// `children` gives. An empty `ranges` makes their addresses physical, as
+/// QEMU's `virt` gives.
+fn gic_tree(d: &mut crate::testing::dtb::Dtb, children: &[MsiChild<'_>]) {
+    d.begin("");
+    d.cells("#address-cells", &[2]);
+    d.cells("#size-cells", &[2]);
+    d.begin("intc@8000000");
+    d.prop("compatible", b"arm,cortex-a15-gic\0");
+    d.cells("#address-cells", &[2]);
+    d.cells("#size-cells", &[2]);
+    d.prop("ranges", &[]);
+    d.cells(
+        "reg",
+        &[0, 0x800_0000, 0, 0x1_0000, 0, 0x801_0000, 0, 0x1_0000],
+    );
+    for &(name, compatible, reg, enabled) in children {
+        d.begin(name);
+        d.prop("compatible", compatible);
+        d.prop("msi-controller", &[]);
+        if let Some((base, size)) = reg {
+            d.cells("reg", &[0, base, 0, size]);
+        }
+        if !enabled {
+            d.prop("status", b"disabled\0");
+        }
+        d.end();
+    }
+    d.end();
+    d.end();
+}
+
+crate::kernel_test!(disabled_msi_children_are_withheld, {
+    // A disabled child's frames stay out of device untyped memory, as an
+    // enabled one's do, but only the enabled one is in the layout (C13b;
+    // kernel specification, "Boot memory"). The withholding mustn't depend
+    // on the child being enabled: a disabled ITS's GITS_CBASER handed out
+    // as device untyped memory would let a process aim devices' MSIs.
+    const V2M: (u32, u32) = (0x802_0000, 0x1000);
+    const ITS: (u32, u32) = (0x808_0000, 0x2_0000);
+    let mut t = crate::testing::dtb::Dtb::new();
+    gic_tree(
+        &mut t,
+        &[
+            ("v2m@8020000", b"arm,gic-v2m-frame\0", Some(V2M), true),
+            ("its@8080000", b"arm,gic-v3-its\0", Some(ITS), false),
+        ],
+    );
+    let fdt = fdt::Fdt::new(t.finish()).expect("the test's device tree doesn't parse");
+    let mut d = devices::KernelDevices::new();
+    assert_eq!(d.find(Some(&fdt)), Ok(()));
+    assert_eq!(d.uart, None);
+    for (base, size) in [V2M, ITS] {
+        let (base, size) = (base as u64, size as u64);
+        assert!(
+            d.all()
+                .iter()
+                .any(|&(b, s)| b <= base && base + size <= b + s),
+            "the frame at {base:#x} isn't withheld"
+        );
+    }
+    let layout = d.layout.expect("no layout");
+    assert_eq!(layout.msi_frames().count(), 1);
+    let first = layout.msi_frames().next().expect("no MSI frame recorded");
+    assert_eq!(first.frame.base, V2M.0 as u64);
+    assert!(layout.its().is_none());
+    // An MSI child with no reg can't be withheld, so it stops the boot,
+    // enabled or not.
+    for enabled in [true, false] {
+        let mut t = crate::testing::dtb::Dtb::new();
+        gic_tree(
+            &mut t,
+            &[("v2m@8020000", b"arm,gic-v2m-frame\0", None, enabled)],
+        );
+        let fdt = fdt::Fdt::new(t.finish()).expect("the test's device tree doesn't parse");
+        assert!(matches!(d.find(Some(&fdt)), Err(FindError::NoReg(_))));
+    }
+});
+
+crate::kernel_test!(the_uart_is_the_enabled_one_stdout_path_names, {
+    // Two PL011s, the first disabled. `/chosen`'s stdout-path names the
+    // second by alias or by path, with or without options, and with none
+    // the first enabled one is taken (`uart::node`; kernel specification,
+    // "Reserved interrupts"). The device-tree crate's own `stdout()` keeps
+    // the options, and its `find_compatible` ignores `status`.
+    fn tree(t: &mut crate::testing::dtb::Dtb, stdout: Option<&[u8]>, second: bool) {
+        t.begin("");
+        t.cells("#address-cells", &[2]);
+        t.cells("#size-cells", &[2]);
+        if let Some(path) = stdout {
+            t.begin("chosen");
+            t.prop("stdout-path", path);
+            t.end();
+        }
+        t.begin("aliases");
+        t.prop("serial0", b"/pl011@9010000\0");
+        t.end();
+        for (name, base, enabled) in [
+            ("pl011@9000000", 0x900_0000, false),
+            ("pl011@9010000", 0x901_0000, second),
+        ] {
+            t.begin(name);
+            t.prop("compatible", b"arm,pl011\0arm,primecell\0");
+            t.cells("reg", &[0, base, 0, 0x1000]);
+            if !enabled {
+                t.prop("status", b"disabled\0");
+            }
+            t.end();
+        }
+        t.end();
+    }
+    let paths: [Option<&[u8]>; 5] = [
+        Some(b"serial0:115200n8\0"),
+        Some(b"serial0\0"),
+        Some(b"/pl011@9010000:115200\0"),
+        Some(b"/pl011@9010000\0"),
+        None,
+    ];
+    for path in paths {
+        let mut t = crate::testing::dtb::Dtb::new();
+        tree(&mut t, path, true);
+        let fdt = fdt::Fdt::new(t.finish()).expect("the test's device tree doesn't parse");
+        let n = crate::uart::node(&fdt).map(|n| n.name);
+        assert_eq!(n, Some("pl011@9010000"), "{path:?}");
+        assert_eq!(crate::uart::find(&fdt), Ok(Some((0x901_0000, 0x1000))));
+    }
+    // stdout-path naming the disabled one isn't taken, and with every
+    // PL011 disabled there is none.
+    let mut t = crate::testing::dtb::Dtb::new();
+    tree(&mut t, Some(b"/pl011@9000000:115200\0"), true);
+    let fdt = fdt::Fdt::new(t.finish()).expect("the test's device tree doesn't parse");
+    assert_eq!(
+        crate::uart::node(&fdt).map(|n| n.name),
+        Some("pl011@9010000")
+    );
+    let mut t = crate::testing::dtb::Dtb::new();
+    tree(&mut t, Some(b"serial0:115200n8\0"), false);
+    let fdt = fdt::Fdt::new(t.finish()).expect("the test's device tree doesn't parse");
+    assert!(crate::uart::node(&fdt).is_none());
+});

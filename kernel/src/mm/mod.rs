@@ -143,9 +143,9 @@ struct State {
     report: Report,
 }
 
-/// The most interrupt-controller frames mapped: the distributor, and the
-/// CPU interface or every redistributor region.
-const GIC_MAPPED: usize = 1 + kirq::layout::MAX_REDIST_REGIONS;
+/// The most interrupt-controller frames mapped: the distributor, the CPU
+/// interface or every redistributor region, and the MSI frames.
+const GIC_MAPPED: usize = kirq::layout::MAX_MAPPED;
 
 /// Set once [`init`] and [`seal`] have begun: each runs once.
 static INIT_DONE: AtomicBool = AtomicBool::new(false);
@@ -232,6 +232,7 @@ impl FrameSource for BootFrames<'_> {
         let pa = match self.alloc.alloc(None) {
             Ok(pa) => pa,
             Err(AllocError::Exhausted) => return None,
+            Err(AllocError::Full) => panic!("the boot allocator's taken set is full"),
             // ADR 0048, rule 1: after boot, the kernel never allocates
             // memory that no job supplied.
             Err(AllocError::Sealed) => panic!("the boot allocator is sealed"),
@@ -438,8 +439,9 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
 
 /// Takes a zeroed page of usable RAM from the boot allocator, after the
 /// switch to the kernel's own tables and before the seal, for a boot
-/// object: the boot CNodes now; later chunks' boot objects, other cores'
-/// stacks and the LPI tables (kernel specification, "Boot memory"). Boot
+/// object: the boot CNodes and the scheduler's boot objects, and later
+/// chunks' boot objects; a larger one takes a run ([`boot_run`]) (kernel
+/// specification, "Boot memory"). Other cores' pages come from [`init`]. Boot
 /// objects belong to no job and are never destroyed (ADR 0048, rule 2), so
 /// the page never comes back.
 ///
@@ -457,6 +459,7 @@ pub fn boot_page() -> u64 {
     let pa = match alloc.alloc(None) {
         Ok(pa) => pa,
         Err(AllocError::Exhausted) => panic!("no usable RAM left for the boot objects"),
+        Err(AllocError::Full) => panic!("the boot allocator's taken set is full"),
         Err(AllocError::Sealed) => panic!("the boot allocator is sealed"),
     };
     let Some(va) = layout::direct_va(pa) else {
@@ -471,6 +474,45 @@ pub fn boot_page() -> u64 {
     pa
 }
 
+/// Takes a zeroed run of `pages` pages of usable RAM, its base aligned to
+/// `align`, from the boot allocator, after the switch and before the seal,
+/// for a boot object larger than a page: the interrupt table, and the LPI
+/// tables (C13b; kernel specification, "Boot memory"). As [`boot_page`],
+/// the run never comes back.
+pub fn boot_run(pages: u64, align: u64) -> u64 {
+    assert!(
+        INIT_DONE.load(Ordering::Relaxed),
+        "mm::boot_run runs before mm::init"
+    );
+    // SAFETY: during boot, on one CPU; the reference lives only for this
+    // call, and no other reference to the allocator is live.
+    let alloc = unsafe { BOOT_ALLOC.get_mut() };
+    let pa = match alloc.alloc_run(pages, align) {
+        Ok(pa) => pa,
+        Err(AllocError::Exhausted) => {
+            panic!("no run of {pages} usable pages, aligned to {align:#x}, for a boot object")
+        }
+        Err(AllocError::Full) => panic!(
+            "every run of {pages} usable pages, aligned to {align:#x}, would split the boot allocator's free set past its {} ranges, or its taken set past {}",
+            kmem::memmap::CLASS_RANGES,
+            kmem::boot_alloc::TAKEN_RANGES
+        ),
+        Err(AllocError::Sealed) => panic!("the boot allocator is sealed"),
+    };
+    let len = pages * PAGE_SIZE;
+    let Some(va) = layout::direct_va(pa).filter(|_| layout::direct_va(pa + len - 1).is_some())
+    else {
+        // `classify` leaves RAM beyond the direct map out of usable memory.
+        panic!("boot run {pa:#x} is beyond the direct map");
+    };
+    // SAFETY: a run of usable RAM the boot allocator just handed out, which
+    // nothing uses, mapped read-write as normal memory in the direct map.
+    unsafe { arch::zero(va, len) };
+    // The zeroes are visible before the run is used.
+    arch::dsb_ishst();
+    pa
+}
+
 /// Builds the boot capability space and seals the boot allocator (ADR 0048,
 /// rule 1; kernel specification, "What the root server receives"):
 ///
@@ -478,14 +520,16 @@ pub fn boot_page() -> u64 {
 ///    page that keeps the boot CNodes' original capabilities, and a fixed
 ///    [`crate::cap::boot::UNTYPED_CNODES`] untyped CNodes, enough for
 ///    [`untyped::MAX_PIECES`] pieces whatever the pages taken do to the free
-///    set; and the scheduler's boot objects' pages (C12);
+///    set; the scheduler's boot objects' pages (C12); and the interrupt
+///    table and the LPI tables (C13b, [`crate::irq::reserve`], with
+///    [`boot_run`]);
 /// 2. seals the boot allocator;
 /// 3. divides what is left, and the device memory, into pieces, zeroing the
 ///    RAM, and puts an untyped capability to each piece in the untyped
 ///    CNodes.
 ///
-/// Later chunks make their boot objects, other cores' stacks and the LPI
-/// tables before this.
+/// Other cores' pages are taken earlier, in [`init`]; later chunks take
+/// their boot objects in step 1.
 pub fn seal() {
     // A second seal would give the same memory out twice as untyped
     // memory (ADR 0048, rule 1); a seal before `init` would give it all.
@@ -504,12 +548,16 @@ pub fn seal() {
         thread: boot_page(),
         context: boot_page(),
     };
+    // The interrupt table (C13b), from boot memory, as seL4's interrupt
+    // state table is.
+    crate::irq::reserve();
     // SAFETY: the one call, after `init` has returned; it holds the only
     // references to these until it returns.
     let (alloc, state, c) = unsafe { (BOOT_ALLOC.get_mut(), STATE.get_mut(), CLASSIFIED.get()) };
     alloc.seal();
     let mut space = crate::cap::boot::BootSpace::new(root, originals, cnodes);
     crate::cap::boot::place_scheduling(sched);
+    crate::cap::boot::place_interrupt_control();
     let t = untyped::build(alloc.free(), &c.device, |piece| space.add_untyped(&piece));
     state.report.untyped_bytes = t.ram_bytes;
     state.report.ram_pieces = t.ram;

@@ -4,7 +4,7 @@
 # 0049. Capability spaces, rights, badges and revocation
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-26
+- **Date:** 2026-11-25, updated 2026-11-29
 
 ## Context
 
@@ -32,7 +32,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - Each copy, badged copy, transfer and retype is recorded as a child of the capability it came from, in a derivation tree modeled on seL4's ([0047](0047-the-kernel-follows-sel4.md), rule 3).
    - **Revoking** a capability deletes all its descendants, wherever they have been passed, and leaves the capability itself. **Deleting** a capability removes that one slot. Both are preemptible ([0052](0052-smp-bring-up-and-the-kernel-lock.md), rule 2).
    - **Every binding holds a capability.** When the kernel keeps a lasting reference to an object from a capability presented to it, it keeps a copy of that capability, recorded as its child. This covers a wait-set entry's eventcount, a thread's bound eventcount, its fault endpoint and its timeout endpoint, and an interrupt handler's eventcount. It also covers a mapping's memory object: Map keeps a copy of the memory-object capability presented, as the mapping's own, and revoking or deleting that copy unmaps the range, as revoking an seL4 frame capability unmaps the frame ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 3). Revoking or deleting a binding's copy removes the binding, so a revoked session's eventcount stops reaching its client's wait sets, and a revoked memory-object capability stops reaching its client's address space. The [kernel specification](../design/kernel-specification.md#kernel-bindings-that-hold-capabilities) says where the copies live.
-   - **The one exception is hardware state.** A revocation leaves in place an interrupt translation service (ITS) table that the hardware still uses ([0055](0055-interrupt-objects.md), rule 4). How the revocation reports that is open in the [kernel specification](../design/kernel-specification.md#derivation-and-revocation).
+   - **The one exception is hardware state.** A revocation leaves in place an interrupt translation service (ITS) table that the hardware still uses ([0055](0055-interrupt-objects.md), rule 4). The kernel holds those tables' capabilities itself, so no deletion names them. A revocation that reaches them deletes every other descendant and reports how many it left ([kernel specification](../design/kernel-specification.md#k40-a-revocation-that-meets-an-its-table)).
    - When the last capability to an object is deleted, the object is destroyed. Its memory can be retyped again once every object made from the same untyped piece is gone, as in seL4. That is why jobs hold memory in page-sized pieces ([0058](0058-jobs-and-budgets.md), rule 4). The objects the kernel makes at boot belong to no job and are never destroyed ([0048](0048-kernel-memory-and-address-spaces.md), rules 1 and 2).
 5. **A manager tells sessions apart by badge.**
    - At bind, the manager makes a badged copy of its endpoint capability for the new session, keeps it, and hands the client a copy derived from it. The badge names the session.
@@ -43,7 +43,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
 6. **Capabilities move in messages, up to three per message.** Sending one needs the grant right on the endpoint, and a reply carries them only under the rule for replies ([0054](0054-ipc-endpoints.md), rule 7). This departs from seL4, which transfers at most one capability per message ([0047](0047-the-kernel-follows-sel4.md), rule 3).
 7. **Copying a capability table is a library operation.**
    - The kernel interface library copies a capability space's slots one by one, as children of the originals, so revoking an original also reaches the copy. The kernel needs no table-copy call.
-   - Capabilities that can't be derived, such as an untyped capability with children and the control capabilities, are skipped or refused. Which of the two is D95's choice, with the rest of what `fork` copies, including how binding credentials stay with the parent ([0025](0025-twelve-factor-app-contract.md), rule 5; the backlog's conflict between it and [0012](0012-posix-compatibility-layer.md), rule 4).
+   - Capabilities that can't be derived, such as an untyped capability with children, interrupt control and a zombie, are skipped or refused ([kernel specification](../design/kernel-specification.md#derivation-and-revocation), "What can't be derived"). Which of the two is D95's choice, with the rest of what `fork` copies, including how binding credentials stay with the parent ([0025](0025-twelve-factor-app-contract.md), rule 5; the backlog's conflict between it and [0012](0012-posix-compatibility-layer.md), rule 4).
    - If measurements show that copying slot by slot is too slow, a batch call can be added to the raw system-call ABI without changing the interface ([0059](0059-the-kernel-interface-library.md), rule 2).
 
 ## Consequences

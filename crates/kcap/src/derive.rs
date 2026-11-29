@@ -16,7 +16,9 @@ pub enum DeriveError {
     /// that has children, which must be revoked first, as in seL4. A
     /// scheduling-control capability copies like any other, as in seL4
     /// 17.0.0's `deriveCap`, whose default case returns the capability
-    /// unchanged (C12); C13b decides interrupt control's, which seL4 nulls.
+    /// unchanged (C12). Interrupt control doesn't, as seL4's `deriveCap`
+    /// nulls `IRQControl`, and nor does an ITS table, which only the kernel
+    /// holds (C13b; K40).
     NotDerivable,
 }
 
@@ -35,10 +37,16 @@ pub enum DeriveError {
 /// eventcount or of its IPC buffer's frame (C14), and a wait-set entry's
 /// copy of its eventcount (C14), copy the same way: the copy is the plain
 /// capability, without its role, and a child of the kept copy.
+///
+/// An interrupt handler and an ITS device copy unchanged, as seL4's
+/// `IRQHandler` does (C13b). The copy a handler keeps of its eventcount is
+/// a plain eventcount capability, made as any copy is.
 pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
     match *cap {
         Cap::Null => Err(DeriveError::Empty),
-        Cap::Zombie { .. } => Err(DeriveError::NotDerivable),
+        Cap::Zombie { .. } | Cap::IrqControl | Cap::ItsTable { .. } => {
+            Err(DeriveError::NotDerivable)
+        }
         Cap::Untyped { .. } if has_children => Err(DeriveError::NotDerivable),
         Cap::Frame {
             base,

@@ -137,6 +137,14 @@ pub fn key(cap: &Cap) -> ObjKey {
             kind: ZombieKind::WaitSet { .. },
             ..
         } => 11,
+        Cap::IrqControl => return (12, 0, 0),
+        Cap::IrqHandler { .. }
+        | Cap::Zombie {
+            kind: ZombieKind::IrqHandler,
+            ..
+        } => 13,
+        Cap::ItsTable { .. } => 14,
+        Cap::ItsDevice { .. } => 15,
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));
@@ -332,6 +340,29 @@ pub fn dev() -> SlotRef {
     sl(17)
 }
 
+/// Where the tests put the kernel's interrupt table (C13b): outside every
+/// untyped piece, as the kernel's boot memory is. Entry i is a handler's
+/// 128 bytes at `IRQ_TABLE + 128 i`.
+pub const IRQ_TABLE: u64 = 0x2000_0000;
+/// The entries the tests' table holds.
+pub const IRQ_ENTRIES: u64 = 64;
+/// The kernel page whose slots hold the ITS's shared tables (C13b; K40):
+/// four slots, which no lookup reaches.
+pub const ITS_HEADER: u64 = 0x2100_0000;
+/// Root slot 6 holds interrupt control, as the kernel's does (C13b).
+pub const CONTROL: u64 = 6;
+
+/// Entry i of the tests' interrupt table.
+pub fn entry(i: u64) -> u64 {
+    assert!(i < IRQ_ENTRIES);
+    IRQ_TABLE + i * 128
+}
+
+/// Slot i of the kernel's ITS header page.
+pub fn its_slot(i: u64) -> SlotRef {
+    SlotRef(ITS_HEADER).offset(i)
+}
+
 /// A boot capability space: a root CNode of 256 slots, whose slot 1 holds
 /// its own capability, slot 16 a RAM piece and slot 17 a device piece, all
 /// roots of the tree. A 56-bit guard of zeros makes a slot's address its
@@ -468,6 +499,26 @@ impl World {
         restarts
     }
 
+    /// Puts interrupt control in root slot 6, a root of the tree, as the
+    /// kernel's boot does (C13b).
+    pub fn with_control(mut self) -> World {
+        let s = self.slot(CONTROL);
+        mdb::insert_root(&mut self.mem, s, Cap::IrqControl);
+        self.log.live.insert(key(&Cap::IrqControl));
+        self
+    }
+
+    /// Makes a handler for entry `i` into root slot `dst`, a child of
+    /// interrupt control, and records it as live (C13b).
+    pub fn handler(&mut self, i: u64, dst: u64) -> SlotRef {
+        let d = self.slot(dst);
+        let c = self.slot(CONTROL);
+        let cap = ops::issue_handler(&mut self.mem, c, entry(i), d)
+            .unwrap_or_else(|e| panic!("handler {i} into {dst}: {e:?}"));
+        self.log.live.insert(key(&cap));
+        d
+    }
+
     /// Revokes a slot under a mode, restarting until it is done. Returns the
     /// number of restarts.
     pub fn revoke_mode(&mut self, s: SlotRef, mode: Mode) -> usize {
@@ -501,7 +552,9 @@ impl World {
     ///   record, a thread's binding only in its role's slot of a thread, and
     ///   a wait-set entry's only in an entry's slot of a wait set;
     /// - a queue zombie (C14) holds no slots, and nothing is ever read from
-    ///   its object as a slot.
+    ///   its object as a slot;
+    /// - an ITS table lies only in the kernel's header page, and a handler's
+    ///   zombie only in the interrupt table (C13b).
     pub fn check(&self) {
         let full = self.mem.full();
         if let Err(e) = mdb::verify(&self.mem, full.iter().copied()) {
@@ -516,13 +569,19 @@ impl World {
             })
             .collect();
         // (base, count, kind): 0 a CNode, 1 an address-space record, 2 a
-        // thread, 3 a wait set.
-        let mut arrays: Vec<(u64, u64, u8)> = vec![(BOOT, 1 << BOOT_RADIX, 0)];
+        // thread, 3 a wait set, 4 an interrupt handler's entry, 5 the
+        // kernel's ITS header page.
+        let mut arrays: Vec<(u64, u64, u8)> = vec![(BOOT, 1 << BOOT_RADIX, 0), (ITS_HEADER, 4, 5)];
         for (s, c) in &caps {
             if let Cap::Zombie { kind, ptr, n } = c {
                 let (b, _) = c.object().unwrap_or((0, 0));
+                // A handler's entry lies in the kernel's boot memory.
+                let in_table = *kind == ZombieKind::IrqHandler
+                    && (IRQ_TABLE..IRQ_TABLE + IRQ_ENTRIES * 128).contains(&b);
                 assert!(
-                    pieces.iter().any(|&(pb, ps)| b >= pb && b - pb < ps) || *ptr == BOOT,
+                    pieces.iter().any(|&(pb, ps)| b >= pb && b - pb < ps)
+                        || *ptr == BOOT
+                        || in_table,
                     "zombie at {:#x} lies in no untyped piece",
                     s.0
                 );
@@ -545,6 +604,7 @@ impl World {
                     ZombieKind::AddressSpace => 1,
                     ZombieKind::Thread => 2,
                     ZombieKind::WaitSet { .. } => 3,
+                    ZombieKind::IrqHandler => 4,
                     ZombieKind::Endpoint | ZombieKind::Eventcount => continue,
                 };
                 arrays.push((a.base, a.count, k));
@@ -564,6 +624,10 @@ impl World {
                 let a = SlotArray::of_wait_set(*ptr, *bits);
                 arrays.push((a.base, a.count, 3));
             }
+            if let Cap::IrqHandler { ptr } = c {
+                let a = SlotArray::of_handler(*ptr);
+                arrays.push((a.base, a.count, 4));
+            }
         }
         arrays.sort();
         arrays.dedup();
@@ -572,6 +636,10 @@ impl World {
                 .iter()
                 .find(|&&(b, n, _)| s.0 >= b && s.0 - b < n * 32)
                 .unwrap_or_else(|| panic!("slot {:#x} ({c:x?}) lies in no live object", s.0));
+            // An ITS table lives only in the kernel's header page.
+            if c.is_its_table() {
+                assert_eq!(home.2, 5, "ITS table {c:x?} outside the kernel's page");
+            }
             if c.is_binding() {
                 match c.binding() {
                     None => {

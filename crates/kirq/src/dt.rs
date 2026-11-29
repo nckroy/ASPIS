@@ -3,8 +3,9 @@
 
 //! Decoding the device-tree properties the kernel's interrupt code reads,
 //! from their raw big-endian bytes: GIC interrupt specifiers (the Linux
-//! binding `arm,gic.yaml` and `arm,gic-v3.yaml`), cpu nodes' `reg`, and
-//! `status`. The kernel's device-tree crate decodes only one- and two-cell
+//! binding `arm,gic.yaml` and `arm,gic-v3.yaml`), cpu nodes' `reg`,
+//! `status`, and `/chosen`'s `stdout-path`, whose console's SPI the kernel
+//! reserves. The kernel's device-tree crate decodes only one- and two-cell
 //! interrupt specifiers, and the GIC's have three.
 
 use crate::affinity::Affinity;
@@ -96,6 +97,16 @@ pub fn cpu_affinity(reg: &[u8], address_cells: u32) -> Option<Affinity> {
     Affinity::from_dt_reg(v)
 }
 
+/// The path or alias `/chosen`'s `stdout-path` names, without the options
+/// that may follow a ':' (Devicetree Specification 0.4, section 3.6), as in
+/// "serial0:115200n8". `None` if it isn't UTF-8 or names nothing.
+pub fn stdout_path(prop: &[u8]) -> Option<&str> {
+    let s = prop.strip_suffix(&[0]).unwrap_or(prop);
+    let s = core::str::from_utf8(s).ok()?;
+    let path = s.split(':').next().unwrap_or(s);
+    (!path.is_empty()).then_some(path)
+}
+
 /// Whether a node is enabled: it has no `status`, or its `status` is
 /// "okay" (or the older "ok"), with or without the trailing NUL.
 pub fn is_enabled(status: Option<&[u8]>) -> bool {
@@ -106,4 +117,27 @@ pub fn is_enabled(status: Option<&[u8]>) -> bool {
             s == b"okay" || s == b"ok"
         }
     }
+}
+
+/// The SPI that entry 0 of an `interrupts` property names, under a GIC with
+/// `interrupt_cells` cells per specifier: `None` if it can't be decoded or
+/// isn't an SPI (type 0). A GICv3 node may give 4 cells, the fourth a PPI
+/// partition's phandle, which an SPI's specifier leaves 0; the first three
+/// are read as with 3. The kernel reserves its own UART's SPI with it, so
+/// no handler is made for a line the kernel drives (C13b; kernel
+/// specification, "Interrupt handlers").
+pub fn spi_of(prop: &[u8], interrupt_cells: u32) -> Option<Intid> {
+    let stride = 4 * interrupt_cells as usize;
+    if interrupt_cells < 3 || prop.len() < stride || !prop.len().is_multiple_of(stride) {
+        return None;
+    }
+    let s = gic_specifier(&prop[..12], 3, 0).ok()?;
+    s.intid.is_spi().then_some(s.intid)
+}
+
+/// A node's `phandle`, one cell, or `None` if it has none or it isn't one
+/// cell. The MSI controllers' phandles are what a host bridge's `msi-map`
+/// and `msi-parent` name (C13b).
+pub fn phandle(prop: Option<&[u8]>) -> Option<u32> {
+    prop.and_then(be_u32)
 }

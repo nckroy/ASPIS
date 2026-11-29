@@ -55,6 +55,24 @@ fn field(addr: u64, below: u32, bits: u32) -> u64 {
     addr.checked_shr(below).unwrap_or(0) & mask(bits)
 }
 
+/// A slot a lookup reached, and where it is in the CNode that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub slot: SlotRef,
+    /// The CNode's radix: it holds 2^`radix` slots.
+    pub radix: u32,
+    /// The slot's index in it.
+    pub index: u64,
+}
+
+impl Located {
+    /// The slot `k` after this one, if the CNode holds it.
+    pub fn after(&self, k: u64) -> Option<SlotRef> {
+        let i = self.index.checked_add(k)?;
+        (i < 1 << self.radix).then(|| self.slot.offset(k))
+    }
+}
+
 /// Resolves the low `depth` bits of `addr` from `root`: the slot reached,
 /// and how many bits are left when it stopped at a capability that isn't a
 /// CNode.
@@ -64,6 +82,16 @@ pub fn resolve<M: Mem>(
     addr: u64,
     depth: u32,
 ) -> Result<(SlotRef, u32), LookupError> {
+    resolve_located(mem, root, addr, depth).map(|(l, bits)| (l.slot, bits))
+}
+
+/// [`resolve`], with the CNode the slot is in.
+fn resolve_located<M: Mem>(
+    mem: &M,
+    root: Cap,
+    addr: u64,
+    depth: u32,
+) -> Result<(Located, u32), LookupError> {
     let mut node = root;
     let mut bits = depth;
     loop {
@@ -87,13 +115,18 @@ pub fn resolve<M: Mem>(
         }
         let index = field(addr, bits - level, radix);
         let s = SlotRef(ptr).offset(index);
+        let here = Located {
+            slot: s,
+            radix,
+            index,
+        };
         bits -= level;
         if bits == 0 {
-            return Ok((s, 0));
+            return Ok((here, 0));
         }
         let next = slot::cap(mem, s);
         if !matches!(next, Cap::CNode { .. }) {
-            return Ok((s, bits));
+            return Ok((here, bits));
         }
         node = next;
     }
@@ -112,6 +145,25 @@ pub fn lookup_slot<M: Mem>(
     }
     match resolve(mem, root, addr, depth)? {
         (s, 0) => Ok(s),
+        (_, bits_left) => Err(LookupError::DepthMismatch { bits_left }),
+    }
+}
+
+/// [`lookup_slot`], with where the slot is in its CNode: for a call that
+/// fills a run of slots of one CNode from the one it names, as seL4's
+/// `Untyped_Retype` checks its destination window against the CNode's
+/// size (`msi_alloc`, C13b).
+pub fn locate_slot<M: Mem>(
+    mem: &M,
+    root: Cap,
+    addr: u64,
+    depth: u32,
+) -> Result<Located, LookupError> {
+    if !(1..=64).contains(&depth) {
+        return Err(LookupError::BadDepth);
+    }
+    match resolve_located(mem, root, addr, depth)? {
+        (l, 0) => Ok(l),
         (_, bits_left) => Err(LookupError::DepthMismatch { bits_left }),
     }
 }
