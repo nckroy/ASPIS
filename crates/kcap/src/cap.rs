@@ -22,6 +22,10 @@
 //! | Reply object | tag, rights (5-8), pointer >> 7 (9-49) | 0 |
 //! | Eventcount | tag, rights (5-8), pointer >> 6 (9-50), binding (51-53), wait set's size bits (54-57) | 0 |
 //! | Wait set | tag, rights (5-8), size bits (9-12), pointer >> 7 (13-53) | 0 |
+//! | Interrupt control | tag | 0 |
+//! | Interrupt handler | tag, entry pointer >> 7 (5-45) | 0 |
+//! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
+//! | ITS device | tag, size bits (5-8), pointer >> 9 (9-47) | 0 |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
@@ -35,7 +39,18 @@
 //! buffer (slot 7, a frame's copy), and a wait-set entry's copy of its
 //! eventcount, which records its set's size so its unbind step finds the
 //! set by rounding its slot's address down (kernel specification K07).
-//! C13b adds the interrupt handler's eventcount.
+//! C13b's interrupt handler keeps a plain copy of its eventcount in its
+//! slot 1, with no role: nothing points back from the eventcount to the
+//! handler, so deleting the copy needs no unbind step, and the interrupt
+//! path checks the slot holds an eventcount (kernel specification K07).
+//!
+//! **Interrupts** (C13b; ADR 0055). Interrupt control names the interrupt
+//! controller, not memory. A handler names its entry of the kernel's
+//! interrupt table, taken from boot memory: an object with two slots, so its
+//! last capability becomes a zombie. The ITS's shared tables are made from
+//! untyped memory into slots of a kernel page that no lookup reaches, and
+//! never copy (K40). An ITS device is made from untyped memory too, and
+//! copies like any object.
 //!
 //! Physical and virtual addresses are below 2^48. Every other bit is zero,
 //! and [`Cap::decode`] refuses words that don't re-encode to themselves, so
@@ -43,9 +58,10 @@
 //! (ADR 0050, rule 1).
 
 use kmem::untyped::{
-    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, MAX_BITS, MAX_RADIX,
-    MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MIN_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS,
-    MIN_WAIT_SET_BITS, REPLY_BITS, THREAD_BITS,
+    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS,
+    MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MIN_BITS,
+    MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS,
+    REPLY_BITS, THREAD_BITS,
 };
 use kmem::{BLOCK_1G, BLOCK_2M, PAGE_SIZE};
 
@@ -65,6 +81,11 @@ const TAG_SCHED_CONTROL: u64 = 9;
 const TAG_REPLY: u64 = 10;
 const TAG_EVENTCOUNT: u64 = 11;
 const TAG_WAIT_SET: u64 = 12;
+// Tags 13 to 19 are C15's.
+const TAG_IRQ_CONTROL: u64 = 20;
+const TAG_IRQ_HANDLER: u64 = 21;
+const TAG_ITS_TABLE: u64 = 22;
+const TAG_ITS_DEVICE: u64 = 23;
 
 /// Slots in a thread: slot 0 is the park slot; slots 1 to 7 hold its root
 /// CNode, address space, fault endpoint, timeout endpoint, scheduling
@@ -82,6 +103,13 @@ pub const RECORD_HEADER: u64 = 32;
 /// Slots in an address space's record: the park slot, then the binding
 /// slots.
 pub const RECORD_SLOTS: u64 = (RECORD_OFFSET - RECORD_HEADER) / SLOT_SIZE;
+
+/// log2 of an interrupt handler's entry: 128 bytes (C13b; kernel
+/// specification K07). The kernel checks it agrees with `kirq`'s.
+pub const HANDLER_BITS: u32 = 7;
+/// Slots in a handler's entry: slot 0 is the park slot, and slot 1 holds the
+/// bound eventcount's copy.
+pub const HANDLER_SLOTS: u64 = 2;
 
 /// The largest guard: seL4 on 64-bit keeps the guard size in six bits.
 pub const MAX_GUARD_BITS: u8 = 63;
@@ -232,7 +260,9 @@ impl Binding {
 }
 
 /// Which object a zombie is finishing: the kinds that have slots, and the
-/// kinds that have queues of waiting threads (C14).
+/// kinds that have queues of waiting threads (C14). Its code is three bits
+/// of word 0: 0 to 5 C11's to C14's, 6 C15's, 7 C13b's. A later kind
+/// widens the field into bit 56, which no zombie uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ZombieKind {
     /// A CNode of `2^radix` slots.
@@ -248,6 +278,8 @@ pub enum ZombieKind {
     /// An eventcount with its waiters still to release (C14): a queue
     /// zombie.
     Eventcount,
+    /// An interrupt handler: its entry's two slots (C13b).
+    IrqHandler,
 }
 
 impl ZombieKind {
@@ -288,6 +320,38 @@ pub enum Kind {
     Reply,
     Eventcount,
     WaitSet,
+    // C13b's kinds. An ITS table names none: no lookup reaches one, so
+    // identify never meets it.
+    IrqControl,
+    IrqHandler,
+    ItsDevice,
+}
+
+/// Which of the ITS's shared tables an ITS table is (C13b; K38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItsRole {
+    CommandQueue,
+    DeviceTable,
+    CollectionTable,
+}
+
+impl ItsRole {
+    const fn code(self) -> u64 {
+        match self {
+            ItsRole::CommandQueue => 0,
+            ItsRole::DeviceTable => 1,
+            ItsRole::CollectionTable => 2,
+        }
+    }
+
+    const fn from_code(code: u64) -> Option<ItsRole> {
+        match code {
+            0 => Some(ItsRole::CommandQueue),
+            1 => Some(ItsRole::DeviceTable),
+            2 => Some(ItsRole::CollectionTable),
+            _ => None,
+        }
+    }
 }
 
 /// A capability, decoded.
@@ -372,6 +436,22 @@ pub enum Cap {
     /// A wait set of `2^bits` bytes (C14; ADR 0053, rule 4; K33). The write
     /// right adds and removes entries, the read right waits (K32).
     WaitSet { ptr: u64, bits: u8, rights: Rights },
+    /// The interrupt control capability (C13b; ADR 0055, rule 1): it makes
+    /// handlers, asks for MSIs and sets the ITS up. It names no memory, and
+    /// doesn't copy, as seL4's `deriveCap` nulls `IRQControl`; it can be
+    /// moved. Handlers, their copies and their zombies descend from it.
+    IrqControl,
+    /// An interrupt handler (C13b; ADR 0055, rules 1 to 3): its entry of
+    /// the kernel's interrupt table, 128 bytes at `ptr`. It carries no
+    /// rights, as in seL4.
+    IrqHandler { ptr: u64 },
+    /// One of the ITS's shared tables, of `2^bits` bytes (C13b; K38 and
+    /// K40). It lives only in a kernel page that no lookup reaches, can't be
+    /// derived, and a revocation steps past it.
+    ItsTable { ptr: u64, bits: u8, role: ItsRole },
+    /// An ITS device of `2^bits` bytes: its header and its interrupt
+    /// translation table (C13b). It carries no rights, as untyped memory.
+    ItsDevice { ptr: u64, bits: u8 },
 }
 
 impl Cap {
@@ -485,7 +565,21 @@ impl Cap {
                     | ((ptr & ADDR_MASK) >> 7) << 13,
                 0,
             ],
+            Cap::IrqControl => [TAG_IRQ_CONTROL, 0],
+            Cap::IrqHandler { ptr } => [TAG_IRQ_HANDLER | ((ptr & ADDR_MASK) >> 7) << 5, 0],
+            Cap::ItsTable { ptr, bits, role } => [
+                TAG_ITS_TABLE
+                    | role.code() << 5
+                    | (bits as u64 & 63) << 7
+                    | ((ptr & ADDR_MASK) >> 12) << 13,
+                0,
+            ],
+            Cap::ItsDevice { ptr, bits } => [
+                TAG_ITS_DEVICE | (bits as u64 & 15) << 5 | ((ptr & ADDR_MASK) >> 9) << 9,
+                0,
+            ],
             Cap::Zombie { kind, ptr, n } => {
+                // Code 6 is C15's.
                 let (code, radix) = match kind {
                     ZombieKind::CNode { radix } => (0, radix),
                     ZombieKind::AddressSpace => (1, 0),
@@ -493,6 +587,7 @@ impl Cap {
                     ZombieKind::Endpoint => (3, 0),
                     ZombieKind::Eventcount => (4, 0),
                     ZombieKind::WaitSet { bits } => (5, bits),
+                    ZombieKind::IrqHandler => (7, 0),
                 };
                 [
                     TAG_ZOMBIE
@@ -580,6 +675,19 @@ impl Cap {
                 bits: ((w0 >> 9) & 15) as u8,
                 rights: Rights::from_bits((w0 >> 5) as u8),
             },
+            TAG_IRQ_CONTROL => Cap::IrqControl,
+            TAG_IRQ_HANDLER => Cap::IrqHandler {
+                ptr: ((w0 >> 5) & mask(41)) << 7,
+            },
+            TAG_ITS_TABLE => Cap::ItsTable {
+                ptr: ((w0 >> 13) & mask(36)) << 12,
+                bits: ((w0 >> 7) & 63) as u8,
+                role: ItsRole::from_code((w0 >> 5) & 3)?,
+            },
+            TAG_ITS_DEVICE => Cap::ItsDevice {
+                ptr: ((w0 >> 9) & mask(39)) << 9,
+                bits: ((w0 >> 5) & 15) as u8,
+            },
             TAG_ZOMBIE => Cap::Zombie {
                 kind: match (w0 >> 5) & 7 {
                     0 => ZombieKind::CNode {
@@ -592,6 +700,7 @@ impl Cap {
                     5 => ZombieKind::WaitSet {
                         bits: ((w0 >> 8) & 63) as u8,
                     },
+                    7 => ZombieKind::IrqHandler,
                     _ => return None,
                 },
                 ptr: ((w0 >> 14) & mask(42)) << 6,
@@ -676,6 +785,16 @@ impl Cap {
             Cap::WaitSet { ptr, bits, .. } => {
                 (MIN_WAIT_SET_BITS..=MAX_WAIT_SET_BITS).contains(&bits) && aligned(ptr, bits as u32)
             }
+            Cap::IrqControl => true,
+            Cap::IrqHandler { ptr } => aligned(ptr, HANDLER_BITS),
+            Cap::ItsTable { ptr, bits, .. } => {
+                (MIN_ITS_TABLE_BITS..=MAX_ITS_TABLE_BITS).contains(&bits)
+                    && aligned(ptr, bits as u32)
+            }
+            Cap::ItsDevice { ptr, bits } => {
+                (MIN_ITS_DEVICE_BITS..=MAX_ITS_DEVICE_BITS).contains(&bits)
+                    && aligned(ptr, bits as u32)
+            }
             Cap::Zombie { kind, ptr, n } => match kind {
                 ZombieKind::CNode { radix } => {
                     (MIN_RADIX..=MAX_RADIX).contains(&radix)
@@ -693,6 +812,7 @@ impl Cap {
                 }
                 ZombieKind::Endpoint => aligned(ptr, ENDPOINT_BITS as u32) && n <= 1,
                 ZombieKind::Eventcount => aligned(ptr, EVENTCOUNT_BITS as u32) && n <= 1,
+                ZombieKind::IrqHandler => aligned(ptr, HANDLER_BITS) && n <= HANDLER_SLOTS,
             },
         }
     }
@@ -712,12 +832,18 @@ impl Cap {
             Cap::Reply { .. } => Kind::Reply,
             Cap::Eventcount { .. } => Kind::Eventcount,
             Cap::WaitSet { .. } => Kind::WaitSet,
+            Cap::IrqControl => Kind::IrqControl,
+            Cap::IrqHandler { .. } => Kind::IrqHandler,
+            Cap::ItsDevice { .. } => Kind::ItsDevice,
+            // No lookup reaches one (module docs).
+            Cap::ItsTable { .. } => Kind::Null,
         }
     }
 
     /// The capability's rights. Untyped, CNode, scheduling-context and
     /// scheduling-control capabilities carry none, as in seL4, and nor does
-    /// a zombie.
+    /// a zombie; nor do C13b's interrupt control, handler, ITS table and
+    /// ITS device capabilities.
     pub const fn rights(&self) -> Rights {
         match *self {
             Cap::Frame { rights, .. }
@@ -931,6 +1057,12 @@ impl Cap {
             Cap::Reply { ptr, .. } => Some((ptr, 1 << REPLY_BITS)),
             Cap::Eventcount { ptr, .. } => Some((ptr, 1 << EVENTCOUNT_BITS)),
             Cap::WaitSet { ptr, bits, .. } => Some((ptr, 1 << bits)),
+            // Interrupt control names the interrupt controller, not memory.
+            Cap::IrqControl => None,
+            Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
+            Cap::ItsTable { ptr, bits, .. } | Cap::ItsDevice { ptr, bits } => {
+                Some((ptr, 1 << bits))
+            }
             Cap::Zombie { kind, ptr, .. } => Some((
                 ptr,
                 match kind {
@@ -940,6 +1072,7 @@ impl Cap {
                     ZombieKind::WaitSet { bits } => 1 << bits,
                     ZombieKind::Endpoint => 1 << ENDPOINT_BITS,
                     ZombieKind::Eventcount => 1 << EVENTCOUNT_BITS,
+                    ZombieKind::IrqHandler => 1 << HANDLER_BITS,
                 },
             )),
         }
@@ -950,10 +1083,14 @@ impl Cap {
     /// their rights, badges, guards or mappings. A zombie is never the same
     /// object as anything: it is always the last capability to its object.
     /// Two scheduling-control capabilities are the same object when they
-    /// name the same core.
+    /// name the same core, and two interrupt control capabilities always
+    /// are: there is one interrupt controller.
     pub fn same_object(&self, other: &Cap) -> bool {
         if let (Cap::SchedControl { core: a }, Cap::SchedControl { core: b }) = (self, other) {
             return a == b;
+        }
+        if let (Cap::IrqControl, Cap::IrqControl) = (self, other) {
+            return true;
         }
         let same_kind = matches!(
             (self, other),
@@ -967,17 +1104,30 @@ impl Cap {
                 | (Cap::Reply { .. }, Cap::Reply { .. })
                 | (Cap::Eventcount { .. }, Cap::Eventcount { .. })
                 | (Cap::WaitSet { .. }, Cap::WaitSet { .. })
+                | (Cap::IrqHandler { .. }, Cap::IrqHandler { .. })
+                | (Cap::ItsTable { .. }, Cap::ItsTable { .. })
+                | (Cap::ItsDevice { .. }, Cap::ItsDevice { .. })
         );
         same_kind && self.object() == other.object()
     }
 
     /// Whether the object has slots of its own: a CNode, an address space,
-    /// a thread or a wait set.
+    /// a thread, a wait set or an interrupt handler (C13b).
     pub const fn has_slots(&self) -> bool {
         matches!(
             self,
-            Cap::CNode { .. } | Cap::AddressSpace { .. } | Cap::Thread { .. } | Cap::WaitSet { .. }
+            Cap::CNode { .. }
+                | Cap::AddressSpace { .. }
+                | Cap::Thread { .. }
+                | Cap::WaitSet { .. }
+                | Cap::IrqHandler { .. }
         )
+    }
+
+    /// Whether this is one of the ITS's shared tables, which a revocation
+    /// steps past (C13b; K40).
+    pub const fn is_its_table(&self) -> bool {
+        matches!(self, Cap::ItsTable { .. })
     }
 
     /// Whether the object may have a queue of waiting threads: an endpoint
@@ -1024,6 +1174,11 @@ impl Cap {
                 ptr,
                 n: 1,
             }),
+            Cap::IrqHandler { ptr } => Some(Cap::Zombie {
+                kind: ZombieKind::IrqHandler,
+                ptr,
+                n: HANDLER_SLOTS,
+            }),
             _ => None,
         }
     }
@@ -1045,6 +1200,8 @@ pub const fn guard_ok(radix: u8, guard_size: u8, guard: u64) -> bool {
 /// binding slots its mappings use. A thread's is its first eight slots, of
 /// which slot 0 is the park slot ([`THREAD_SLOTS`]). A wait set's is its
 /// first half, of which slot 0 is the park slot ([`wait_set_slots`]). An
+/// interrupt handler's is its entry's two slots, of which slot 0 is the
+/// park slot and slot 1 holds its eventcount's copy ([`HANDLER_SLOTS`]). An
 /// endpoint or an eventcount has none: its zombie is a queue zombie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotArray {
@@ -1065,6 +1222,7 @@ impl SlotArray {
             ZombieKind::AddressSpace => Some(SlotArray::of_address_space(ptr)),
             ZombieKind::Thread => Some(SlotArray::of_thread(ptr)),
             ZombieKind::WaitSet { bits } => Some(SlotArray::of_wait_set(ptr, bits)),
+            ZombieKind::IrqHandler => Some(SlotArray::of_handler(ptr)),
             ZombieKind::Endpoint | ZombieKind::Eventcount => None,
         }
     }
@@ -1090,6 +1248,14 @@ impl SlotArray {
         SlotArray {
             base: ptr,
             count: wait_set_slots(bits),
+        }
+    }
+
+    /// The array of an interrupt handler whose entry is at `ptr` (C13b).
+    pub const fn of_handler(ptr: u64) -> SlotArray {
+        SlotArray {
+            base: ptr,
+            count: HANDLER_SLOTS,
         }
     }
 

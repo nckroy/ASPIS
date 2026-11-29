@@ -4,7 +4,7 @@
 # 0055. Interrupt objects for user-space drivers
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-11-29
 
 ## Context
 
@@ -29,7 +29,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
    - **The kernel allocates no memory for MSI after boot** ([0048](0048-kernel-memory-and-address-spaces.md), rule 1). The redistributors' LPI tables come from memory the kernel takes at boot, sized for a number of LPIs fixed at boot, and last until the node stops. The ITS's tables are kernel objects made from untyped memory the caller supplies. The root server supplies the shared tables from the root job's memory before the first MSI through the ITS. A request for a new device's MSIs supplies that device's translation table.
    - **Each ITS table belongs to the job whose untyped memory it is made from**, and counts against it ([0058](0058-jobs-and-budgets.md), rule 5).
    - **The hardware never reads memory that has become another object.** Before the kernel frees a device's translation table, whether it is deleted directly, or the memory it was made from is revoked, or its job ends, it unmaps the device in the ITS and waits for the ITS to finish. The device's handler capabilities then stop working.
-   - **The ITS's shared tables can't be deleted while the ITS uses them.** A deletion of the command queue, the device table or the collection table fails, directly or through a revocation, so in practice they last until the node stops. This is an exception to a revocation that deletes every descendant ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4). How such a revocation reports it is open in the kernel specification.
+   - **The ITS's shared tables can't be deleted while the ITS uses them.** The kernel keeps their capabilities in its own memory, so no deletion can name them, and a revocation that reaches them deletes everything else and leaves them, so in practice they last until the node stops. This is an exception to a revocation that deletes every descendant ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4). The revocation reports how many it left ([kernel specification](../design/kernel-specification.md#k40-a-revocation-that-meets-an-its-table)).
 5. **Interrupt controllers beyond the GIC are handled in user space.**
    - **The Pi 4's second-level controller.** Its summary interrupt reaches the kernel through the GIC like any other. A user-space driver reads the controller, and advances an eventcount for each source that fired, which the drivers of those devices wait on. That driver comes with C63.
    - **MSI controllers outside the GIC**, such as the BCM2711's PCIe root complex, are handled the same way. The root complex's MSI interrupt is a shared peripheral interrupt with a handler like any other. The PCIe driver programs devices with the root complex's own MSI address and data, and advances an eventcount for each device's MSI.
@@ -37,7 +37,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
 
 ## Consequences
 
-- **D21 is settled.** Every item it asked for is decided here. The kernel specification lists the details still open: how the number of LPIs is chosen, the ITS's table sizes, how an MSI request names its device, which core an interrupt targets, what bounds a wait for the ITS, and how a revocation that meets an ITS table reports it.
+- **D21 is settled.** Every item it asked for is decided here. The kernel specification settles the details (C13b): how the number of LPIs is chosen, the ITS's table sizes, how an MSI request names its device, which core an interrupt targets, what bounds a wait for the ITS, and how a revocation that meets an ITS table reports it. What authority an MSI request needs over its device stays open for C20.
 - **Drivers use one primitive.** An interrupt is an eventcount, so a driver can wait on it with other eventcounts, or with its requests in one call. The count tells it how many interrupts fired since it last looked.
 - **The kernel knows two controllers**, GICv2 and GICv3, with GICv2m and the ITS. On the Pi 4, a PCIe device's interrupt costs one more hop, through a user-space driver.
 - **The ITS's memory is paid for by those who use it**, and ending a driver's job is safe for the ITS (rule 4).

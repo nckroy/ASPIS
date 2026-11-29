@@ -19,17 +19,13 @@ const DR: usize = 0x00;
 const FR: usize = 0x18;
 const FR_TXFF: u32 = 1 << 5;
 
-/// The `(base, size)` of the PL011 the kernel drives: the one
-/// `/chosen/stdout-path` names, else the first in the device tree. `None`
+/// The `(base, size)` of the PL011 the kernel drives ([`node`]): the one
+/// `/chosen/stdout-path` names, else the first enabled one. `None`
 /// if there is none. An error if there is one whose physical address the
 /// kernel can't read for certain: it must neither write to a wrong address
 /// nor give its UART away ([`crate::mm::devices`]).
 pub fn find(fdt: &fdt::Fdt<'_>) -> Result<Option<(u64, u64)>, crate::mm::FindError> {
-    let chosen = fdt.chosen().stdout().filter(|n| {
-        n.compatible()
-            .is_some_and(|c| c.all().any(|s| s == "arm,pl011"))
-    });
-    let Some(node) = chosen.or_else(|| fdt.find_compatible(&["arm,pl011"])) else {
+    let Some(node) = node(fdt) else {
         return Ok(None);
     };
     const WHAT: &str = "the UART";
@@ -38,6 +34,28 @@ pub fn find(fdt: &fdt::Fdt<'_>) -> Result<Option<(u64, u64)>, crate::mm::FindErr
     };
     let base = reg.starting_address as u64;
     Ok((base != 0).then_some((base, reg.size.unwrap_or(4096) as u64)))
+}
+
+/// The node of the PL011 the kernel drives ([`find`]): the enabled one
+/// `/chosen/stdout-path` names, by path or alias, with any ':' options
+/// dropped ([`kirq::dt::stdout_path`]); else the first enabled one in the
+/// device tree. C13b reserves its SPI, so no handler takes the kernel's own
+/// line, and `mm::devices` withholds its frame. The device-tree crate's own
+/// `stdout()` keeps the options, so "serial0:115200n8" would name nothing,
+/// and its `find_compatible` ignores `status`.
+pub fn node<'b, 'a>(fdt: &'b fdt::Fdt<'a>) -> Option<fdt::node::FdtNode<'b, 'a>> {
+    let pl011 = |n: &fdt::node::FdtNode<'b, 'a>| {
+        n.compatible()
+            .is_some_and(|c| c.all().any(|s| s == "arm,pl011"))
+            && kirq::dt::is_enabled(n.property("status").map(|p| p.value))
+    };
+    let chosen = fdt
+        .find_node("/chosen")
+        .and_then(|c| c.property("stdout-path"))
+        .and_then(|p| kirq::dt::stdout_path(p.value))
+        .and_then(|path| fdt.find_node(path))
+        .filter(|n| pl011(n));
+    chosen.or_else(|| fdt.all_nodes().find(|n| pl011(n)))
 }
 
 /// Starts writing to the UART, which `map` maps as device memory and

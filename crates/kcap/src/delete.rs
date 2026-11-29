@@ -22,6 +22,18 @@
 //! stays the first descendant until its object is finished. So a preempted
 //! revoke, restarted, does exactly what an unpreempted one does.
 //!
+//! **The ITS's shared tables** (C13b; ADR 0049, rule 4; K40). The one
+//! exception to deleting every descendant: a revocation steps past an ITS
+//! table, at most three of them, and leaves it in place, since the ITS
+//! reads it for as long as it is enabled. It succeeds, and
+//! [`mdb::kept_children`] reports how many it left. The tables stay among
+//! the descendants of their untyped capability or, once it is gone, of its
+//! nearest surviving ancestor, so no piece that holds them is ever reset
+//! under the ITS; with no ancestor left, no untyped capability covers their
+//! memory. No lookup names a table's slot and no object's slot array holds
+//! one, so no deletion reaches one either, and a table can't be copied or
+//! moved ([`crate::ops::move_cap`]).
+//!
 //! **Zombies.** Zombie(o, n) means that slots `[0, n)` of o's slot array are
 //! still to clear; slots `n` and up are empty, but for the zombie's own slot
 //! if it lies there. Because the zombie stays in the tree, o's untyped
@@ -77,7 +89,8 @@
 //! with its place in the tree. A park slot never holds a binding, so a
 //! binding never moves: its unbind hook may find its object from the slot's
 //! address. A binding's unbind runs when it is deleted, or first made a
-//! zombie (C12, C13b and C14 must keep that rule for the bindings they add).
+//! zombie (C12 and C14 keep that rule for the bindings they add; C13b adds
+//! none: a handler's copy of its eventcount is a plain copy).
 //!
 //! **Anyone may step any zombie.** Each zombie needs only its own object, so
 //! a revocation that reaches a waiting zombie through the tree may step it
@@ -110,7 +123,9 @@ pub trait Hooks {
     /// deactivates an address space and releases its ASID; a CNode, a
     /// frame and untyped memory need nothing. C12's reply object and
     /// scheduling context may take a context back, which ends its holder's
-    /// wait. Returns the units it took, at least 1.
+    /// wait. C13b's interrupt handler's zombie frees its interrupt, and an
+    /// ITS device unmaps its device from the ITS before its memory can be
+    /// reset. Returns the units it took, at least 1.
     fn finish(&mut self, cap: &Cap) -> u32;
 
     /// A binding is being removed from `slot`: the capability is about to be
@@ -131,8 +146,8 @@ pub trait Hooks {
     /// when it makes its zombie; its units count the waits it ends, a
     /// take-back's included (C14). A wait set's wait ends "object destroyed",
     /// and its entries leave their eventcounts' trees: one unit and one per
-    /// entry it unlinks (C14). A CNode, an address space, an endpoint and
-    /// an eventcount need nothing.
+    /// entry it unlinks (C14). An interrupt handler is masked (C13b). A
+    /// CNode, an address space, an endpoint and an eventcount need nothing.
     fn zombify(&mut self, _cap: &Cap) -> u32 {
         1
     }
@@ -330,13 +345,17 @@ pub fn delete<M: Mem, H: Hooks, P: Pending>(
 /// If `r` itself lies in a descendant's object, the revoke deletes it
 /// partway and stops, as seL4's does. Its remaining descendants stay under
 /// its parent.
+///
+/// It steps past the ITS's shared tables and leaves them (module docs), so
+/// when it ends, `r`'s descendants are only those: [`mdb::kept_children`]
+/// counts them.
 pub fn revoke<M: Mem, H: Hooks, P: Pending>(
     mem: &mut M,
     hooks: &mut H,
     r: SlotRef,
     budget: &mut Budget<P>,
 ) -> Result<(), Preempted> {
-    while let Some(d) = mdb::first_child(mem, r) {
+    while let Some(d) = mdb::first_deletable_child(mem, r) {
         let units = delete_unit(mem, hooks, d);
         budget.tick(units)?;
     }

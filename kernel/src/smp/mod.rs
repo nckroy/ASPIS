@@ -19,7 +19,7 @@ pub mod start;
 #[cfg(aspis_test_build)]
 mod tests;
 
-pub use start::{is_online, online_count, start_secondaries};
+pub use start::{is_online, online_count, settled, start_secondaries};
 
 use crate::mm::BootCell;
 use ksched::smp::psci::{Absent, Conduit};

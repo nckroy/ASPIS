@@ -15,9 +15,23 @@
 //! (an extended PPI or SPI, or an LPI) is logged and ended, never indexed
 //! into the per-line registers. FIQs are never used: `PSTATE.F` stays set.
 //!
+//! **Interrupt handlers** (C13b; ADR 0055, rules 1 to 3): `mm::seal` takes
+//! the interrupt table from boot memory ([`reserve`]), and root slot 6
+//! holds interrupt control, which makes a handler for an SPI ([`handler`]).
+//! An SPI whose entry isn't free (a live, dying or dead handler) takes the
+//! handler's path in [`handle`] instead of the unclaimed one. The decoded calls are [`syscall`]'s.
+//!
+//! **MSIs** (C13b; ADR 0055, rule 4): [`init`] reads the GICv2m frames that
+//! `mm::init` mapped ([`v2m`]) and the PCIe host bridges' `msi-map`
+//! ([`msi`]), and interrupt control's `msi_alloc` makes handlers for a
+//! device's MSIs ([`msi::alloc`]). On a GICv3 with an ITS, [`reserve`]
+//! quiesces and probes the ITS and takes the LPI tables, each core gives
+//! its redistributor those tables as it starts, and the root server sets
+//! the ITS up with memory it supplies ([`its`]).
+//!
 //! The pure parts, register layouts, the device tree's GIC node, the
-//! redistributor walk, the SGI encodings and the dispatch, are in the
-//! `kirq` crate, which is tested on the host.
+//! redistributor walk, the SGI encodings, the dispatch and the handlers'
+//! state machine, are in the `kirq` crate, which is tested on the host.
 //!
 //! [`init`] runs on the boot core before any other core starts, and each
 //! secondary core calls [`Irq::init_cpu`] for itself as it starts (C12;
@@ -32,8 +46,29 @@
 mod arch;
 mod gicv2;
 mod gicv3;
+pub mod handler;
+#[cfg(aspis_test_build)]
+mod handler_tests;
+// C17's entry table calls `setup` and `alloc`; until then only the test
+// trap does.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+pub mod its;
+#[cfg(aspis_test_build)]
+mod its_tests;
+// C17's entry table calls `alloc`; until then only the test trap does.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+pub mod msi;
+#[cfg(aspis_test_build)]
+mod msi_tests;
+mod state;
+// C17's entry table calls these; until then only the test trap does.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+pub mod syscall;
 #[cfg(aspis_test_build)]
 mod tests;
+mod v2m;
+
+pub use state::reserve;
 
 use crate::mm::BootCell;
 use arch::Mmio;
@@ -160,6 +195,9 @@ pub enum SendError {
     Sgi(SgiError),
 }
 
+// One `Gic` lives in one static for the kernel's life, and is never moved,
+// so the size of its larger variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Gic {
     V2(GicV2),
     V3(GicV3),
@@ -169,6 +207,14 @@ enum Gic {
 pub struct Irq {
     gic: Gic,
     cores: Cores,
+    /// The SPI of the UART the kernel drives, which no handler may take
+    /// (C13b; kernel specification, "Interrupt handlers").
+    uart_spi: Option<Intid>,
+    /// The GICv2m frames the kernel uses (C13b).
+    v2m: v2m::Frames,
+    /// The PCIe host bridges MSI requests are translated through (C13b;
+    /// K35).
+    bridges: msi::Bridges,
 }
 
 /// Set once [`init`] has begun, and once it has finished.
@@ -194,15 +240,73 @@ const WAIT_SPINS: u32 = 1 << 20;
 
 /// Spins until `done`, at most [`WAIT_SPINS`] times, and panics naming the
 /// bit `what` if it never is.
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+fn wait_until(what: &str, done: impl FnMut() -> bool) {
+    if !wait_bounded(done) {
+        panic!("the GIC's {what} didn't clear in time");
+    }
+}
+
+/// Spins until `done`, at most [`WAIT_SPINS`] times, and says whether it
+/// was: the runtime waits of C13b's handlers, which log a wait that runs
+/// out and go on (kernel specification, "Interrupt handlers").
+fn wait_bounded(mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..WAIT_SPINS {
         if done() {
-            return;
+            return true;
         }
         core::hint::spin_loop();
     }
-    panic!("the GIC's {what} didn't clear in time");
+    false
 }
+
+/// A test build's hook that makes one later call of an operation fail, as
+/// hardware that refuses it would, so the tests reach the paths that undo
+/// it (C13b): 0 is off, and n makes the n-th call from now fail. A
+/// production build's has no state, and no call fails.
+pub struct FailAt {
+    #[cfg(aspis_test_build)]
+    n: AtomicU32,
+}
+
+impl FailAt {
+    pub const fn new() -> FailAt {
+        FailAt {
+            #[cfg(aspis_test_build)]
+            n: AtomicU32::new(0),
+        }
+    }
+
+    /// Makes the `n`-th call from now fail; 0 turns the hook off.
+    #[cfg(aspis_test_build)]
+    pub fn set(&self, n: u32) {
+        self.n.store(n, Ordering::Relaxed);
+    }
+
+    /// Whether a call is still to fail.
+    #[cfg(aspis_test_build)]
+    pub fn armed(&self) -> bool {
+        self.n.load(Ordering::Relaxed) != 0
+    }
+
+    /// Counts one call, and says whether it is the one to fail.
+    pub fn now(&self) -> bool {
+        #[cfg(aspis_test_build)]
+        {
+            let step = |n: u32| n.checked_sub(1);
+            self.n
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, step)
+                == Ok(1)
+        }
+        #[cfg(not(aspis_test_build))]
+        {
+            false
+        }
+    }
+}
+
+/// In test builds, makes a later [`Irq::set_target`] find its route didn't
+/// take, the old one kept, as an SPI whose target is fixed would.
+pub static TARGET_FAILS: FailAt = FailAt::new();
 
 /// The redistributors' identification registers, at physical addresses
 /// that the device window maps.
@@ -215,6 +319,83 @@ impl RedistRegs for MappedRedists {
     fn typer(&mut self, rd: u64) -> u64 {
         redist_frame(rd).read64(gicr::TYPER)
     }
+}
+
+/// In test builds, how many redistributors [`quiesce_redists`] walked.
+#[cfg(aspis_test_build)]
+pub static REDISTS_QUIESCED: AtomicU32 = AtomicU32::new(0);
+
+/// Turns off what firmware or an earlier kernel left a GICv3's
+/// redistributors using, before the seal (C13b; ADR 0055, rule 4; kernel
+/// specification, "MSI and the GICv3 ITS", "The ITS at boot"): at every
+/// redistributor of the layout's regions, up to each region's
+/// `GICR_TYPER.Last`, not only the core table's, so none keeps reading a
+/// property table or writing a pending table in memory the seal hands out
+/// as untyped memory. It clears `GICR_CTLR.EnableLPIs` and waits for RWP,
+/// as Linux's `redist_disable_lpis` does, and, where `GICR_TYPER.VLPIS` is
+/// set, clears `GICR_VPENDBASER.Valid` and waits for Dirty to clear, as
+/// Linux's `its_clear_vpend_valid` does. Whether EnableLPIs can be cleared
+/// is implementation defined (IHI 0069), and one that stays set, or a
+/// virtual pending table that stays dirty, stops the boot, naming the
+/// redistributor, as an ITS that won't quiesce does: stopping before the
+/// seal is the one way to keep that memory from being handed out.
+pub(crate) fn quiesce_redists(layout: &kirq::layout::GicLayout) {
+    let mut walked = 0u32;
+    redist::walk(
+        layout.redistributor_regions(),
+        layout.stride,
+        &mut MappedRedists,
+        |rd, typer| {
+            walked += 1;
+            let f = redist_frame(rd);
+            let ctlr = f.read32(gicr::CTLR);
+            if ctlr & gicr::CTLR_ENABLE_LPIS != 0 {
+                f.write32(gicr::CTLR, ctlr & !gicr::CTLR_ENABLE_LPIS);
+                let off = wait_bounded(|| {
+                    f.read32(gicr::CTLR) & (gicr::CTLR_RWP | gicr::CTLR_ENABLE_LPIS) == 0
+                });
+                if !off {
+                    panic!(
+                        "the redistributor at {rd:#x} keeps LPIs enabled from before the kernel, and may be using memory the kernel hands out"
+                    );
+                }
+            }
+            if typer & gicr::TYPER_VLPIS != 0 {
+                let v = map(
+                    Frame {
+                        base: rd + gicr::VLPI_FRAME,
+                        size: 0x1_0000,
+                    },
+                    "a redistributor's VLPI frame",
+                );
+                let pend = v.read64(gicr::VPENDBASER);
+                if pend & gicr::VPENDBASER_VALID != 0 {
+                    v.write64(gicr::VPENDBASER, pend & !gicr::VPENDBASER_VALID);
+                    if !wait_bounded(|| v.read64(gicr::VPENDBASER) & gicr::VPENDBASER_DIRTY == 0) {
+                        panic!(
+                            "the redistributor at {rd:#x} keeps a virtual LPI pending table from before the kernel, and may be using memory the kernel hands out"
+                        );
+                    }
+                }
+            }
+            false
+        },
+    );
+    #[cfg(aspis_test_build)]
+    REDISTS_QUIESCED.store(walked, Ordering::Relaxed);
+    #[cfg(not(aspis_test_build))]
+    let _ = walked;
+}
+
+/// The physical `RD_base` of the redistributor of the core with affinity
+/// `a`, from the layout's regions.
+fn find_redist(layout: &kirq::layout::GicLayout, a: Affinity) -> Option<u64> {
+    redist::find(
+        layout.redistributor_regions(),
+        layout.stride,
+        &mut MappedRedists,
+        a,
+    )
 }
 
 /// The redistributor at physical `RD_base` `rd`: its `RD_base` and
@@ -286,23 +467,37 @@ pub fn init(fdt: Option<&fdt::Fdt<'_>>) {
             let mut rd = [None; MAX_CORES];
             for (i, slot) in rd.iter_mut().enumerate().take(cores.len()) {
                 let a = cores.affinity(i);
-                let Some(pa) = redist::find(
-                    layout.redistributor_regions(),
-                    layout.stride,
-                    &mut MappedRedists,
-                    a,
-                ) else {
+                let Some(pa) = find_redist(layout, a) else {
                     panic!(
                         "the core with affinity {:#x} has no redistributor",
                         a.mpidr()
                     );
                 };
-                *slot = Some(redist_frame(pa));
+                *slot = Some((redist_frame(pa), pa));
             }
-            Gic::V3(GicV3::new(dist, rd))
+            let lpis = state::table().and_then(|t| t.lpi);
+            Gic::V3(GicV3::new(dist, rd, lpis))
         }
     };
-    let irq = Irq { gic, cores };
+    let Some(table) = state::table() else {
+        panic!("irq::init runs before mm::seal took the interrupt table");
+    };
+    let lines = match &gic {
+        Gic::V2(g) => g.lines(),
+        Gic::V3(g) => g.lines(),
+    };
+    let irq = Irq {
+        gic,
+        cores,
+        uart_spi: uart_spi(fdt),
+        v2m: v2m::Frames::discover(fdt, layout, lines),
+        bridges: msi::Bridges::from_device_tree(fdt),
+    };
+    assert_eq!(
+        table.geometry.spis,
+        kirq::handler::Table::new(irq.lines(), 0).spis,
+        "the interrupt table doesn't match the distributor's lines"
+    );
     irq.init_dist();
     let found = irq.init_cpu(irq.cores.boot());
     log_cpu_init(irq.cores.boot(), found);
@@ -326,6 +521,98 @@ pub fn init(fdt: Option<&fdt::Fdt<'_>>) {
         if n == 1 { "core" } else { "cores" },
         get().map_or(0, |i| i.cores.boot())
     );
+    crate::klog!(
+        Info,
+        "interrupts",
+        "interrupt table: {} entries, {} KiB of boot memory",
+        table.geometry.entries(),
+        table.bytes() / 1024
+    );
+    if let Some(i) = get().and_then(|i| i.uart_spi) {
+        crate::klog!(
+            Info,
+            "interrupts",
+            "the UART's SPI {} is reserved for the kernel",
+            i.0
+        );
+    }
+    log_msi(layout);
+    its::log_boot();
+    its::check_cores();
+}
+
+/// Logs what the MSI paths found at [`init`] and won't use (C13b): every
+/// ITS but the one the kernel drives, which `its::probe` quiesced, and host
+/// bridges whose MSIs can't be translated. Each frame stays out of device
+/// untyped memory all the same; `v2m::Frames::discover` logs the GICv2m
+/// frames it leaves unused.
+fn log_msi(layout: &kirq::layout::GicLayout) {
+    let driven = layout.its().map(|m| m.frame.base);
+    for m in layout.itses().filter(|m| Some(m.frame.base) != driven) {
+        crate::klog!(
+            Notice,
+            "interrupts",
+            "the ITS at {:#x} is quiesced and left unused: {}",
+            m.frame.base,
+            if m.controller {
+                "the kernel drives the first ITS only"
+            } else {
+                "it isn't marked msi-controller"
+            }
+        );
+    }
+    let refused = get().map_or(0, |i| i.bridges.refused);
+    if refused > 0 {
+        crate::klog!(
+            Notice,
+            "interrupts",
+            "{refused} PCIe host bridge(s) serve no MSIs: their msi-map, msi-parent or bus-range is malformed, or there are more than {}",
+            kirq::msi::MAX_BRIDGES
+        );
+    }
+}
+
+/// The SPI of the UART the kernel drives: entry 0 of its node's
+/// `interrupts`, under the GIC's `#interrupt-cells` (C13b). Its
+/// `interrupt-parent` is its own, else the root's, since the kernel reads
+/// its UART only as a child of `/`, as the timer's (`crate::timer`); the
+/// SPI is reserved only when that parent is the GIC the kernel drives.
+/// `None`, logged, if the UART has interrupts the kernel can't read as one
+/// of the GIC's SPIs: it may then make a handler for the UART's line.
+fn uart_spi(fdt: &fdt::Fdt<'_>) -> Option<Intid> {
+    let node = crate::uart::node(fdt)?;
+    let parent = |n: fdt::node::FdtNode<'_, '_>| {
+        n.property("interrupt-parent")
+            .and_then(|p| dt::be_u32(p.value))
+    };
+    let unread = |why: &str| -> Option<Intid> {
+        crate::klog!(
+            Notice,
+            "interrupts",
+            "the UART {}'s interrupt isn't reserved: {why}",
+            node.name
+        );
+        None
+    };
+    let Some(prop) = node.property("interrupts") else {
+        if node.property("interrupts-extended").is_some() {
+            return unread("the kernel doesn't read interrupts-extended");
+        }
+        return None;
+    };
+    let phandle = parent(node).or_else(|| fdt.find_node("/").and_then(parent));
+    if phandle.is_some() && phandle != crate::mm::gic_phandle() {
+        return unread("its interrupt-parent isn't the interrupt controller");
+    }
+    let cells = fdt
+        .find_compatible(&["arm,cortex-a15-gic", "arm,gic-400", "arm,gic-v3"])
+        .and_then(|g| g.property("#interrupt-cells"))
+        .and_then(|p| dt::be_u32(p.value))
+        .unwrap_or(3);
+    match dt::spi_of(prop.value, cells) {
+        Some(i) => Some(i),
+        None => unread("its interrupts aren't an SPI the kernel can decode"),
+    }
 }
 
 /// What setting up one core's interface found, for [`log_cpu_init`].
@@ -346,6 +633,9 @@ pub fn log_cpu_init(core: usize, found: CpuInit) {
             "core {core}'s redistributor has LPIs enabled, and won't disable them"
         );
     }
+    // A core whose redistributor can't take the LPI tables turns the ITS
+    // off (K37).
+    its::check_cores();
 }
 
 impl Irq {
@@ -442,10 +732,18 @@ impl Irq {
         }
     }
 
-    pub fn disable(&self, i: Intid) {
+    /// Disables interrupt `i` after boot, with a bounded wait for `RWP` on
+    /// a GICv3, the distributor's for an SPI or this core's
+    /// redistributor's for an SGI or PPI: whether it ended in time. The
+    /// caller logs one that didn't, and goes on (kernel specification,
+    /// "The kernel's interrupt controller").
+    pub fn disable_bounded(&self, i: Intid) -> bool {
         match &self.gic {
-            Gic::V2(g) => g.disable(i),
-            Gic::V3(g) => g.disable(i, self.this_core()),
+            Gic::V2(g) => {
+                g.disable(i);
+                true
+            }
+            Gic::V3(g) => g.disable_bounded(i, self.this_core()),
         }
     }
 
@@ -460,6 +758,125 @@ impl Irq {
         match &self.gic {
             Gic::V2(g) => g.is_pending(i),
             Gic::V3(g) => g.is_pending(i, self.this_core()),
+        }
+    }
+
+    /// The distributor's frame.
+    fn dist(&self) -> Mmio {
+        match &self.gic {
+            Gic::V2(g) => g.dist(),
+            Gic::V3(g) => g.dist(),
+        }
+    }
+
+    /// The interrupts no handler may be made for (C13b): every SGI and
+    /// PPI, anything at or past the lines, the SPIs of the GICv2m frames,
+    /// whose handlers only an MSI request makes, and the kernel's UART's
+    /// SPI.
+    pub fn reserved(&self) -> kirq::handler::Reserved<'_> {
+        kirq::handler::Reserved {
+            lines: self.lines(),
+            v2m: self.v2m.ranges(),
+            uart: self.uart_spi,
+        }
+    }
+
+    /// The GICv2m frames the kernel uses (C13b).
+    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
+    pub fn v2m_frames(&self) -> impl Iterator<Item = v2m::Frame> + '_ {
+        self.v2m.iter()
+    }
+
+    /// Sets `i`'s pending state, as a device's line or an MSI would.
+    #[cfg(aspis_test_build)]
+    pub fn set_pending(&self, i: Intid) {
+        match &self.gic {
+            Gic::V2(g) => g.set_pending(i),
+            Gic::V3(g) => g.set_pending(i, self.this_core()),
+        }
+    }
+
+    /// Clears `i`'s pending state.
+    pub fn clear_pending(&self, i: Intid) {
+        match &self.gic {
+            Gic::V2(g) => g.clear_pending(i),
+            Gic::V3(g) => g.clear_pending(i, self.this_core()),
+        }
+    }
+
+    /// Disables SPI `i` for a handler (C13b), with a bounded wait for the
+    /// distributor on a GICv3: whether it ended in time. A GICv2 has no
+    /// `RWP`, so its disable takes effect some time after the write; the
+    /// fire path covers a fire in between.
+    pub fn disable_spi(&self, i: Intid) -> bool {
+        match &self.gic {
+            Gic::V2(g) => {
+                g.disable(i);
+                true
+            }
+            Gic::V3(g) => g.disable_spi_bounded(i),
+        }
+    }
+
+    /// Sets SPI `i`'s trigger in `GICD_ICFGR`, edge-triggered or
+    /// level-triggered, and reads it back, as Linux's `gic_configure_irq`
+    /// does (C13b): some SPIs' trigger is fixed. Returns whether it took;
+    /// if it didn't, the old word is written back. The SPI must be
+    /// disabled.
+    pub fn set_trigger(&self, i: Intid, edge: bool) -> bool {
+        let d = self.dist();
+        let (off, shift) = regs::icfgr(i);
+        let old = d.read32(off);
+        d.write32(off, regs::icfgr_with(old, shift, edge));
+        let took = regs::icfgr_is_edge(d.read32(off), shift) == edge;
+        if !took {
+            d.write32(off, old);
+        }
+        took
+    }
+
+    /// Whether SPI `i` is edge-triggered in `GICD_ICFGR`.
+    #[cfg(aspis_test_build)]
+    pub fn is_edge(&self, i: Intid) -> bool {
+        let (off, shift) = regs::icfgr(i);
+        regs::icfgr_is_edge(self.dist().read32(off), shift)
+    }
+
+    /// Routes SPI `i` to core `core`: its `GICD_ITARGETSR` byte, read back
+    /// (GICv2), or its `GICD_IROUTER` (GICv3). Returns whether it took; if
+    /// it didn't, the old route is kept (C13b). A test build's
+    /// [`TARGET_FAILS`] makes it not take, the old route written back as a
+    /// readback that differed would have it.
+    pub fn set_target(&self, i: Intid, core: usize) -> bool {
+        let forced = TARGET_FAILS.now();
+        match &self.gic {
+            Gic::V2(g) => g.set_target(i, core, forced),
+            Gic::V3(g) => {
+                let old = g.route(i);
+                g.set_route(i, self.cores.affinity(core));
+                if forced {
+                    g.set_route_word(i, old);
+                }
+                !forced
+            }
+        }
+    }
+
+    /// Whether SPI `i` is routed to core `core` (test builds).
+    #[cfg(aspis_test_build)]
+    pub fn targets(&self, i: Intid, core: usize) -> bool {
+        match &self.gic {
+            Gic::V2(g) => g.targets(i, core),
+            Gic::V3(g) => g.route(i) == self.cores.affinity(core).irouter(),
+        }
+    }
+
+    /// Core `core`'s redistributor (GICv3): its physical `RD_base` and its
+    /// `GICR_TYPER`, which name it to the ITS (C13b).
+    pub fn redistributor(&self, core: usize) -> (u64, u64) {
+        match &self.gic {
+            Gic::V3(g) => (g.rd_pa(core), g.rd(core).read64(gicr::TYPER)),
+            Gic::V2(_) => panic!("a GICv2 has no redistributors"),
         }
     }
 
@@ -497,6 +914,8 @@ pub struct Stats {
     pub unclaimed: u64,
     /// INTIDs beyond the distributor's lines, logged and ended.
     pub extended: u64,
+    /// Interrupts a handler took, live or not (C13b).
+    pub handled: u64,
 }
 
 struct Counters {
@@ -508,6 +927,7 @@ struct Counters {
     stale_timer: AtomicU64,
     unclaimed: AtomicU64,
     extended: AtomicU64,
+    handled: AtomicU64,
 }
 
 static COUNTERS: [Counters; MAX_CORES] = [const {
@@ -520,6 +940,7 @@ static COUNTERS: [Counters; MAX_CORES] = [const {
         stale_timer: AtomicU64::new(0),
         unclaimed: AtomicU64::new(0),
         extended: AtomicU64::new(0),
+        handled: AtomicU64::new(0),
     }
 }; MAX_CORES];
 
@@ -551,6 +972,7 @@ pub fn stats_of(core: usize) -> Stats {
         stale_timer: r(&c.stale_timer),
         unclaimed: r(&c.unclaimed),
         extended: r(&c.extended),
+        handled: r(&c.handled),
     }
 }
 
@@ -577,6 +999,11 @@ pub static STOPPED: AtomicU32 = AtomicU32::new(0);
 static LOGGED: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
 /// Whether an INTID beyond the lines has been logged: only the first is.
 static EXTENDED_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Set once an unclaimed interrupt's disable logged a wait for `RWP` that
+/// ran out.
+static RWP_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Whether an LPI with no handler has been logged: only the first is.
+static LPI_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Takes the highest-priority pending interrupt, if any, and acts on it:
 /// one interrupt per entry, as seL4's `getActiveIRQ`. If more are pending,
@@ -591,7 +1018,8 @@ pub fn handle() -> Action {
     let me = me();
     let counters = &COUNTERS[me];
     let (raw, intid) = irq.ack();
-    let action = classify(intid, crate::timer::intid(), irq.lines());
+    let lpis = state::table().map_or(0, |t| t.geometry.lpis);
+    let action = classify(intid, crate::timer::intid(), irq.lines(), lpis);
     match action {
         // Nothing was acknowledged: no end of interrupt.
         Action::Spurious => {
@@ -624,9 +1052,21 @@ pub fn handle() -> Action {
         } else {
             &counters.stale_timer
         }),
+        // An SPI with a handler takes its path (C13b).
+        Action::Unclaimed(i) if handler::fire(irq, i) => count(&counters.handled),
         Action::Unclaimed(i) => {
-            // As seL4 masks an interrupt with no bound notification.
-            irq.disable(i);
+            // As seL4 masks an interrupt with no bound notification. After
+            // boot a wait for RWP that runs out is logged once and the
+            // path goes on, as a handler's disable does: a free entry's SPI
+            // whose disable was only posted may fire here again.
+            if !irq.disable_bounded(i) && !RWP_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::klog!(
+                    Error,
+                    "interrupts",
+                    "RWP didn't clear in time after disabling INTID {}, which has no handler; going on",
+                    i.0
+                );
+            }
             count(&counters.unclaimed);
             let word = (i.0 / 32) as usize;
             if word < LOGGED.len()
@@ -640,9 +1080,26 @@ pub fn handle() -> Action {
                 );
             }
         }
+        // An LPI the kernel took whose entry is live, dying or dead takes
+        // its handler's path (C13b).
+        Action::Lpi(i) if handler::fire(irq, i) => count(&counters.handled),
+        // A free LPI: its property byte is disabled, as every free LPI's
+        // is, and the stale fire logged once.
+        Action::Lpi(i) => {
+            its::mask(0, i, 0, false);
+            count(&counters.unclaimed);
+            if !LPI_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::klog!(
+                    Warning,
+                    "interrupts",
+                    "LPI {} has no handler; disabled",
+                    i.0
+                );
+            }
+        }
         // Not disabled: the per-line arrays don't cover it, and the kernel
         // disabled what it could at setup. The end of interrupt still drops
-        // the priority, for an LPI too.
+        // the priority.
         Action::Extended(i) => {
             count(&counters.extended);
             if !EXTENDED_LOGGED.swap(true, Ordering::Relaxed) {

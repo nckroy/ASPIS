@@ -80,20 +80,6 @@ fn deliver(sgi: Sgi, before: &Stats) {
 
 /// Test accessors.
 impl Irq {
-    fn set_pending(&self, i: Intid) {
-        match &self.gic {
-            Gic::V2(g) => g.set_pending(i),
-            Gic::V3(g) => g.set_pending(i, self.this_core()),
-        }
-    }
-
-    fn clear_pending(&self, i: Intid) {
-        match &self.gic {
-            Gic::V2(g) => g.clear_pending(i),
-            Gic::V3(g) => g.clear_pending(i, self.this_core()),
-        }
-    }
-
     fn pmr(&self) -> u8 {
         match &self.gic {
             Gic::V2(g) => g.pmr(),
@@ -663,4 +649,33 @@ crate::kernel_test!(the_panic_stop_spares_the_panicking_core, {
     window();
     assert_eq!(stats(), before);
     assert_eq!(handle(), Action::Spurious);
+});
+
+crate::kernel_test!(redistributors_quiesced_before_the_seal, {
+    // `reserve`, inside `mm::seal` before the boot allocator is sealed,
+    // went over every redistributor of the layout's regions, not only the
+    // core table's, and none of them stopped the boot with LPIs left
+    // enabled (C13b; kernel specification, "The ITS at boot"). A GICv2 has
+    // none.
+    let layout = crate::mm::gic_layout().expect("no GIC layout");
+    let walked = REDISTS_QUIESCED.load(Ordering::Relaxed);
+    if !irq().is_v3() {
+        assert_eq!(walked, 0);
+        return;
+    }
+    let mut n = 0u32;
+    redist::walk(
+        layout.redistributor_regions(),
+        layout.stride,
+        &mut MappedRedists,
+        |_, _| {
+            n += 1;
+            false
+        },
+    );
+    assert_eq!(walked, n, "the boot didn't reach every redistributor");
+    assert!(
+        n as usize >= irq().cores().len(),
+        "fewer redistributors than cores"
+    );
 });

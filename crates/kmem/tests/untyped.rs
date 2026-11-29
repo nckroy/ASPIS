@@ -7,9 +7,10 @@ mod common;
 
 use common::Lcg;
 use kmem::untyped::{
-    EVENTCOUNT_BITS, MAX_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS,
-    MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType,
-    RetypeError, THREAD_BITS, Untyped, decompose, wait_set_entries,
+    EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX,
+    MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_ITS_DEVICE_BITS,
+    MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RetypeError,
+    THREAD_BITS, Untyped, decompose, wait_set_entries,
 };
 
 const KIB: u64 = 1024;
@@ -219,6 +220,39 @@ fn eventcounts_and_wait_sets_have_their_sizes() {
     // The kernel keeps none of them in MMIO.
     let mut d = Untyped::new(0x900_0000, 21, true).unwrap();
     for ty in [ObjectType::Eventcount, ObjectType::WaitSet(7)] {
+        assert_eq!(d.retype(ty, 1), Err(RetypeError::DeviceMemory));
+    }
+}
+
+#[test]
+fn its_tables_and_devices_have_their_sizes() {
+    // C13b: an ITS shared table is 4 KiB to 2 MiB, an ITS device 512 bytes
+    // to 4 KiB (kernel specification K38).
+    assert_eq!((MIN_ITS_TABLE_BITS, MAX_ITS_TABLE_BITS), (12, 21));
+    assert_eq!((MIN_ITS_DEVICE_BITS, MAX_ITS_DEVICE_BITS), (9, 12));
+    for bits in MIN_ITS_TABLE_BITS..=MAX_ITS_TABLE_BITS {
+        assert!(ObjectType::ItsTable(bits).size_ok());
+        assert_eq!(ObjectType::ItsTable(bits).size_bits(), bits);
+    }
+    for bits in MIN_ITS_DEVICE_BITS..=MAX_ITS_DEVICE_BITS {
+        assert!(ObjectType::ItsDevice(bits).size_ok());
+        assert_eq!(ObjectType::ItsDevice(bits).size_bits(), bits);
+    }
+    for bits in [0, 11, 22, u8::MAX] {
+        assert!(!ObjectType::ItsTable(bits).size_ok());
+    }
+    for bits in [0, 8, 13, u8::MAX] {
+        assert!(!ObjectType::ItsDevice(bits).size_ok());
+    }
+    // QEMU's tables in a 1 MiB piece, largest first, each aligned.
+    let mut u = Untyped::new(0x4010_0000, 20, false).unwrap();
+    assert_eq!(u.retype(ObjectType::ItsTable(19), 1), Ok(0x4010_0000));
+    assert_eq!(u.retype(ObjectType::ItsTable(16), 2), Ok(0x4018_0000));
+    assert_eq!(u.retype(ObjectType::ItsDevice(9), 1), Ok(0x401a_0000));
+    // Never from device memory: the ITS reads them from RAM.
+    let mut d = Untyped::new(0x900_0000, 21, true).unwrap();
+    for ty in [ObjectType::ItsTable(12), ObjectType::ItsDevice(9)] {
+        assert!(!ty.allowed_from_device());
         assert_eq!(d.retype(ty, 1), Err(RetypeError::DeviceMemory));
     }
 }

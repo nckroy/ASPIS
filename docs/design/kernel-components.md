@@ -3,7 +3,7 @@
 
 # Inside the kernel
 
-*2026-11-24, updated 2026-11-27. C4's third level for the kernel box of [Inside a node](node-components.md). It follows ADRs 0047 to 0061, and 0062 to 0068 where they touch the kernel. Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)).*
+*2026-11-24, updated 2026-11-29. C4's third level for the kernel box of [Inside a node](node-components.md). It follows ADRs 0047 to 0061, and 0062 to 0068 where they touch the kernel. Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)).*
 
 The ASPIS kernel is a capability microkernel ([0002](../decisions/0002-capability-security-model.md), rule 1). It follows seL4 17.0.0 with MCS enabled wherever a record leaves the kernel's design open. It follows seL4's design, not its code, and departs from it only where [0047](../decisions/0047-the-kernel-follows-sel4.md), rule 3 lists ([0047](../decisions/0047-the-kernel-follows-sel4.md), rules 1 to 3). It never waits for anything outside itself, so no pager, server or remote node can stall it (rule 4).
 
@@ -142,13 +142,13 @@ Records 0047 to 0061 settle the kernel's design questions: the memory model, cap
 | Backlog | What is open | Questions |
 |---|---|---|
 | D150 | Kernel memory bookkeeping: small records and pieces of a job's memory. ASID allocation (K01) was settled with C10 | K01–K06 |
-| D151 | Bindings that hold capabilities, and object sizes. K07 was settled in part with C11; the thread's slots and size, the timeout endpoint's removal (K08 in part), the context's size (K15) and a fault in flight (K50) with C12. The endpoint's, eventcount's and wait set's sizes, the wait-set half of K08, K29 and K33 with C14. The handler's slots stay open | K07, K08, K15, K29, K33, K50 |
+| D151 | Bindings that hold capabilities, and object sizes. K07 was settled in part with C11; the thread's slots and size, the timeout endpoint's removal (K08 in part), the context's size (K15) and a fault in flight (K50) with C12. The endpoint's, eventcount's and wait set's sizes, the wait-set half of K08, K29 and K33 with C14. The handler's slots and size with C13b | K07, K08, K15, K29, K33, K50 |
 | D152 | Rights on wait sets, jobs and the main thread; capabilities from listing; identify; capability identity. K11 was settled with C11, and the rights on wait sets (K32) with C14 | K11, K32, K42, K53, K63, K75 |
 | D153 | The share check, who configures scheduling contexts, priority bands and firmware without PSCI, and when the kernel unmasks SError, were settled with C12, but for how a shared server's starter learns its callers' highest priority (K16, C19's). The SGIs and the panic stop (K26, K27) were settled with C13a | K13, K14, K16, K21, K26, K27, K77 |
 | D154 | How waits end: deadlines, cancellation and suspension. Stranded servers, deadlines and suspension (K17 to K20) were settled with C12, and C14 filled in its waits' cancels and its messages to suspended threads. Memory requests and the fetch timeout stay open | K17–K20, K51, K52 |
-| D155 | Long operations and ordered queues. K22, and K23 in part, were settled with C11; batches of interrupt work (K24), and K23 and K25 further, with C12; eventcounts on the work list, the endpoint and eventcount queues, K23 further and restarted advances (K31) with C14. Word-wait queues and listing stay open | K22–K25, K31, K34, K41 |
-| D156 | The private ABI and the kernel's messages. The registers, info word and IPC buffer (K28), and the results of destroyed waits with the kernel's internal error names (K30), were settled in part with C14; the numbers and the IDL's errors stay with C17 | K28, K30, K49, K58–K60, K76 |
-| D157 | MSI and the GICv3 ITS | K35–K40 |
+| D155 | Long operations and ordered queues. K22, and K23 in part, were settled with C11; batches of interrupt work (K24), and K23 and K25 further, with C12; eventcounts on the work list, the endpoint and eventcount queues, K23 further and restarted advances (K31) with C14; interrupt advances with C13b. Word-wait queues and listing stay open | K22–K25, K31, K34, K41 |
+| D156 | The private ABI and the kernel's messages. The registers, info word and IPC buffer (K28), and the results of destroyed waits with the kernel's internal error names (K30), were settled in part with C14, and K30's `unavailable` with C13b; the numbers and the IDL's errors stay with C17 | K28, K30, K49, K58–K60, K76 |
+| D157 | MSI and the GICv3 ITS. Settled with C13b, but for the authority an MSI request needs over its device (K35, C20's) | K35–K40 |
 | D158 | The pager protocol and reclaim at a limit | K43–K48, K54–K57, K74 |
 | D159 | Spawn, the startup block and the capability-table copy | K09, K62, K64–K67 |
 | D160 | The debugging mechanism. K70's minimum, no per-thread hardware debug state, was settled with C12 | K68–K72 |

@@ -35,7 +35,8 @@
 //! | 3 | Kept for the first thread's address space (C17 loads the root server's image) |
 //! | 4 | The scheduling-control CNode (C12): slot n holds core n's scheduling control |
 //! | 5 | The first thread's scheduling context (C12), bound to it |
-//! | 6 to 15 | Kept for later boot capabilities: C13's interrupt control, C15's boot memory objects, C16's root job |
+//! | 6 | Interrupt control (C13b), a root of the tree: it doesn't copy, as in seL4 |
+//! | 7 to 15 | Kept for later boot capabilities: C15's boot memory objects, C16's root job |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 to 127 | Free: the tests use them now, and later the root server |
 //!
@@ -45,6 +46,12 @@
 //! There are always 16, which hold [`MAX_PIECES`], the most the kernel
 //! makes. Taking their pages from the free set can split it into more
 //! pieces, so a fixed count is what always fits.
+//!
+//! **Interrupt control** (C13b; ADR 0055, rule 1) names no memory, so it
+//! has no original: root slot 6 holds it as a root of the tree
+//! ([`place_interrupt_control`]). It can't be copied, as seL4's `deriveCap`
+//! refuses `IRQControl`, but it can be moved. Every handler descends from
+//! it.
 //!
 //! C19: the root server receives the root CNode's capability, and the
 //! layout of root slots 2 to 15.
@@ -81,6 +88,8 @@ pub const FIRST_THREAD: u64 = 2;
 pub const SCHED_CONTROL: u64 = 4;
 /// The root slot of the first thread's scheduling context (C12).
 pub const FIRST_CONTEXT: u64 = 5;
+/// The root slot of interrupt control (C13b).
+pub const IRQ_CONTROL: u64 = 6;
 /// The originals of the scheduler's boot objects (C12).
 pub const ORIGINAL_SCHED_CONTROL: u64 = 17;
 pub const ORIGINAL_FIRST_THREAD: u64 = 18;
@@ -229,6 +238,12 @@ pub fn place_scheduling(p: crate::sched::boot::Pages) {
             panic!("can't copy boot object {o} into root slot {r}: {e:?}");
         }
     }
+}
+
+/// Places interrupt control in root slot [`IRQ_CONTROL`], as a root of the
+/// derivation tree (C13b; module docs).
+pub fn place_interrupt_control() {
+    mdb::insert_root(&mut DirectSlots, root_slot(IRQ_CONTROL), Cap::IrqControl);
 }
 
 /// Calls `f` with the slot and capability of every untyped capability in

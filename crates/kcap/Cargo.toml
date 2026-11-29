@@ -64,3 +64,7 @@ path = "tests/threads.rs"
 [[test]]
 name = "queues"
 path = "tests/queues.rs"
+
+[[test]]
+name = "interrupts"
+path = "tests/interrupts.rs"

@@ -11,7 +11,7 @@ mod common;
 use common::{BOOT, FakeMem, World};
 use kcap::SlotRef;
 use kcap::cap::Cap;
-use kcap::lookup::{LookupError, lookup_cap, lookup_slot, resolve};
+use kcap::lookup::{Located, LookupError, locate_slot, lookup_cap, lookup_slot, resolve};
 use kcap::mdb;
 use kcap::rights::Rights;
 
@@ -192,4 +192,53 @@ fn the_boot_layout_resolves_by_index() {
         Err(LookupError::GuardMismatch { bits_left: 64 })
     );
     assert_eq!(w.slot(1), SlotRef(BOOT).offset(1));
+}
+
+#[test]
+fn a_located_slot_knows_its_cnode() {
+    // Two radix-2 CNodes back to back in memory, as one retype makes them,
+    // in slots 3 and 4 of a radix-4 root with no guard: the address of
+    // A's last slot plus one names B's first, which is the next slot in
+    // memory, but not of A.
+    let mut mem = FakeMem::default();
+    let root = cnode(0x1000, 4, 0, 0);
+    let a = cnode(0x2000, 2, 0, 0);
+    let b = cnode(0x2000 + 4 * 32, 2, 0, 0);
+    mdb::insert_root(&mut mem, SlotRef(0x1000).offset(3), a);
+    mdb::insert_root(&mut mem, SlotRef(0x1000).offset(4), b);
+    let last_of_a = 0b0011_11;
+    let l = locate_slot(&mem, root, last_of_a, 6).unwrap();
+    assert_eq!(
+        l,
+        Located {
+            slot: SlotRef(0x2000).offset(3),
+            radix: 2,
+            index: 3
+        }
+    );
+    assert_eq!(
+        lookup_slot(&mem, root, last_of_a + 1, 6),
+        Ok(SlotRef(0x2000).offset(4))
+    );
+    assert_eq!(l.after(0), Some(l.slot));
+    assert_eq!(l.after(1), None, "the run crosses into the next CNode");
+    let first_of_a = locate_slot(&mem, root, 0b0011_00, 6).unwrap();
+    assert_eq!(first_of_a.after(3), Some(SlotRef(0x2000).offset(3)));
+    assert_eq!(first_of_a.after(4), None);
+    assert_eq!(first_of_a.after(u64::MAX), None);
+    // At a shallower depth, the root's own slot and radix.
+    assert_eq!(
+        locate_slot(&mem, root, 0b0011, 4),
+        Ok(Located {
+            slot: SlotRef(0x1000).offset(3),
+            radix: 4,
+            index: 3
+        })
+    );
+    // The same refusals as a slot lookup.
+    assert_eq!(locate_slot(&mem, root, 0, 0), Err(LookupError::BadDepth));
+    assert_eq!(
+        locate_slot(&mem, root, 0b0011_00, 5),
+        Err(LookupError::DepthMismatch { bits_left: 1 })
+    );
 }

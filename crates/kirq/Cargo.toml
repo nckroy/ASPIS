@@ -41,3 +41,23 @@ path = "tests/dispatch.rs"
 [[test]]
 name = "timer"
 path = "tests/timer.rs"
+
+[[test]]
+name = "handler"
+path = "tests/handler.rs"
+
+[[test]]
+name = "lpi"
+path = "tests/lpi.rs"
+
+[[test]]
+name = "its"
+path = "tests/its.rs"
+
+[[test]]
+name = "msi"
+path = "tests/msi.rs"
+
+[[test]]
+name = "abi"
+path = "tests/abi.rs"

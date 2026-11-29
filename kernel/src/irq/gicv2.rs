@@ -28,6 +28,9 @@ pub struct GicV2 {
     /// Whether the GIC lacks the Security Extensions, so the kernel sets
     /// the groups itself.
     own_groups: bool,
+    /// Whether `GICD_TYPER.CPUNumber` is 0: one CPU interface, whose
+    /// `ITARGETSR` is read-only.
+    uniprocessor: bool,
     /// Each core's CPU-interface mask, recorded by its `init_cpu`; 0 until
     /// then, and 0 on a uniprocessor GIC, which has no masks.
     masks: [AtomicU8; MAX_CORES],
@@ -41,6 +44,7 @@ impl GicV2 {
             cpu,
             lines: regs::lines(typer),
             own_groups: typer & gicd::TYPER_SECURITY_EXTN == 0,
+            uniprocessor: (typer >> gicd::TYPER_CPU_NUMBER_SHIFT) & 7 == 0,
             masks: [const { AtomicU8::new(0) }; MAX_CORES],
         }
     }
@@ -201,8 +205,8 @@ impl GicV2 {
         self.set_bit(gicd::ISPENDR, i);
     }
 
-    /// Clears `i`'s pending state; for an SGI, from every source.
-    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
+    /// Clears `i`'s pending state; for an SGI, from every source. A
+    /// handler's finish clears its SPI's (C13b).
     pub fn clear_pending(&self, i: Intid) {
         if i.is_sgi() {
             let (off, shift) = regs::byte(gicd::CPENDSGIR, i);
@@ -250,8 +254,38 @@ impl GicV2 {
     }
 
     /// The core mask `init_cpu` recorded for `core`.
-    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
     pub fn mask(&self, core: usize) -> u8 {
         self.masks[core].load(Ordering::Relaxed)
+    }
+
+    /// Routes SPI `i` to core `core`, through its byte of `GICD_ITARGETSR`,
+    /// and reads it back (C13b; kernel specification, "Interrupt
+    /// handlers"). Returns whether the byte took exactly the core's mask;
+    /// if it didn't, or a test build's `forced` says to act as if it
+    /// didn't, the old word is written back. On a uniprocessor GIC the
+    /// register is read-only and every SPI goes to the one core, so nothing
+    /// is written.
+    pub fn set_target(&self, i: Intid, core: usize, forced: bool) -> bool {
+        if self.uniprocessor {
+            return !forced;
+        }
+        let mask = self.mask(core);
+        let (off, shift) = regs::byte(gicd::ITARGETSR, i);
+        let old = self.dist.read32(off);
+        self.dist
+            .write32(off, regs::itargetsr_with(old, shift, mask));
+        let took = !forced && regs::itargetsr_took(self.dist.read32(off), shift, mask);
+        if !took {
+            self.dist.write32(off, old);
+        }
+        took
+    }
+
+    /// Whether SPI `i`'s `GICD_ITARGETSR` byte names core `core`, or the
+    /// GIC is a uniprocessor one (test builds).
+    #[cfg(aspis_test_build)]
+    pub fn targets(&self, i: Intid, core: usize) -> bool {
+        let (off, shift) = regs::byte(gicd::ITARGETSR, i);
+        self.uniprocessor || regs::itargetsr_took(self.dist.read32(off), shift, self.mask(core))
     }
 }

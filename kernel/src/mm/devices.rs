@@ -16,12 +16,13 @@
 //! node's own frames is which ([`kirq::layout::GicLayout`]), for the
 //! mapping and the driver (C13a; kernel specification, "The kernel's
 //! interrupt controller"). A node whose layout the kernel can't read stops
-//! the boot too.
+//! the boot too. From C13b the layout records the node's MSI children too,
+//! GICv2m frames and ITSes, so `mm::init` maps them in the device window.
 
 use fdt::Fdt;
 use fdt::node::FdtNode;
 use fdt::standard_nodes::MemoryRegion;
-use kirq::layout::{GicKind, GicLayout, LayoutError};
+use kirq::layout::{GicKind, GicLayout, LayoutError, MsiKind};
 
 /// The most `reg` ranges kept. QEMU's `virt` has at most a handful: the
 /// UART, the GIC's distributor, CPU or redistributor and virtualization
@@ -210,11 +211,54 @@ impl KernelDevices {
             return Err(FindError::Translated("a frame of the interrupt controller"));
         }
         for child in gic.children().filter(is_child) {
-            let regs = child
-                .reg()
-                .ok_or(FindError::NoReg("a frame of the interrupt controller"))?;
+            // Every child's frames stay out of device untyped memory, a
+            // disabled child's too: whatever is there isn't the root
+            // server's to have.
+            const CHILD: &str = "a frame of the interrupt controller";
+            let named = |e: FindError| {
+                crate::klog!(
+                    Error,
+                    "memory",
+                    "the interrupt controller's child {} can't be recorded",
+                    child.name
+                );
+                e
+            };
+            let regs = child.reg().ok_or(FindError::NoReg(CHILD)).map_err(named)?;
+            let mut first = None;
             for r in regs {
                 self.push_gic(r);
+                first.get_or_insert(self.gic[self.gic_len - 1]);
+            }
+            // The layout records each enabled MSI child, used or not, for
+            // the mapping and the MSI paths (C13b; kernel specification,
+            // "MSI and the GICv3 ITS"): its kind, its first frame, its
+            // phandle, and whether it is marked `msi-controller`. A
+            // disabled one is withheld but never touched. One the layout
+            // can't record stops the boot (`kirq::layout`'s module docs).
+            let kind = child
+                .compatible()
+                .and_then(|cs| cs.all().find_map(MsiKind::from_compatible))
+                .ok_or(FindError::NoReg(CHILD))
+                .map_err(named)?;
+            let reg = first.ok_or(FindError::NoReg(CHILD)).map_err(named)?;
+            let phandle = kirq::dt::phandle(child.property("phandle").map(|p| p.value));
+            let controller = child.property("msi-controller").is_some();
+            let status = child.property("status").map(|p| p.value);
+            if let Some(l) = self.layout.as_mut() {
+                let recorded = l
+                    .add_msi_child(kind, reg, phandle, controller, status)
+                    .map_err(FindError::Gic)
+                    .map_err(named)?;
+                if !recorded {
+                    crate::klog!(
+                        Notice,
+                        "interrupts",
+                        "the interrupt controller's child {} at {:#x} is disabled: its frames are withheld, and never touched",
+                        child.name,
+                        reg.0
+                    );
+                }
             }
         }
         Ok(())

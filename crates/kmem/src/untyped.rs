@@ -45,8 +45,8 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
     })
 }
 
-/// What a retype makes (C10's, C11's, C12's and C14's objects; later
-/// chunks add theirs).
+/// What a retype makes (C10's, C11's, C12's, C13b's and C14's objects;
+/// later chunks add theirs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectType {
     /// A smaller piece of untyped memory, of `2^bits` bytes.
@@ -95,6 +95,16 @@ pub enum ObjectType {
     /// it holds, `2^(bits - 6) - 1`, at most 60, as a CNode's radix sets its
     /// slots (C14; ADR 0053, rule 4; kernel specification K33).
     WaitSet(u8),
+    /// One of the ITS's shared tables, of `2^bits` bytes from
+    /// [`MIN_ITS_TABLE_BITS`] to [`MAX_ITS_TABLE_BITS`]: its command queue,
+    /// device table or collection table (C13b; kernel specification K38).
+    /// Only the kernel makes one, when the root server sets the ITS up.
+    ItsTable(u8),
+    /// An ITS device, of `2^bits` bytes from [`MIN_ITS_DEVICE_BITS`] to
+    /// [`MAX_ITS_DEVICE_BITS`]: a 256-byte header, then the device's
+    /// interrupt translation table (C13b). Only the kernel makes one, for an
+    /// MSI request.
+    ItsDevice(u8),
 }
 
 /// The size of an address space object, in bits: 8 KiB.
@@ -121,6 +131,14 @@ pub const EVENTCOUNT_BITS: u8 = 6;
 pub const MIN_WAIT_SET_BITS: u8 = 7;
 /// The largest wait set, in bits: 4 KiB, 60 entries (K33; ADR 0053, rule 4).
 pub const MAX_WAIT_SET_BITS: u8 = 12;
+/// The smallest and largest ITS shared table, in bits: 4 KiB, one ITS page,
+/// to 2 MiB, the largest flat device table (C13b; K38).
+pub const MIN_ITS_TABLE_BITS: u8 = 12;
+pub const MAX_ITS_TABLE_BITS: u8 = 21;
+/// The smallest and largest ITS device, in bits: 512 bytes to 4 KiB
+/// (C13b).
+pub const MIN_ITS_DEVICE_BITS: u8 = 9;
+pub const MAX_ITS_DEVICE_BITS: u8 = 12;
 /// The most entries a wait set holds (ADR 0053, rule 4).
 pub const MAX_WAIT_SET_ENTRIES: u64 = 60;
 
@@ -156,6 +174,7 @@ impl ObjectType {
             ObjectType::Reply => REPLY_BITS,
             ObjectType::Eventcount => EVENTCOUNT_BITS,
             ObjectType::WaitSet(bits) => bits,
+            ObjectType::ItsTable(bits) | ObjectType::ItsDevice(bits) => bits,
         }
     }
 
@@ -163,8 +182,9 @@ impl ObjectType {
     /// [`MIN_BITS`] to [`MAX_BITS`], a CNode radix from [`MIN_RADIX`] to
     /// [`MAX_RADIX`], a scheduling context's size from
     /// [`MIN_SCHED_CONTEXT_BITS`] to [`MAX_SCHED_CONTEXT_BITS`], a wait
-    /// set's from [`MIN_WAIT_SET_BITS`] to [`MAX_WAIT_SET_BITS`]. Other
-    /// types take no size.
+    /// set's from [`MIN_WAIT_SET_BITS`] to [`MAX_WAIT_SET_BITS`], an ITS
+    /// table's and an ITS device's within their bounds. Other types take no
+    /// size.
     pub const fn size_ok(self) -> bool {
         match self {
             ObjectType::Untyped(bits) => bits >= MIN_BITS && bits <= MAX_BITS,
@@ -173,13 +193,17 @@ impl ObjectType {
                 bits >= MIN_SCHED_CONTEXT_BITS && bits <= MAX_SCHED_CONTEXT_BITS
             }
             ObjectType::WaitSet(bits) => bits >= MIN_WAIT_SET_BITS && bits <= MAX_WAIT_SET_BITS,
+            ObjectType::ItsTable(bits) => bits >= MIN_ITS_TABLE_BITS && bits <= MAX_ITS_TABLE_BITS,
+            ObjectType::ItsDevice(bits) => {
+                bits >= MIN_ITS_DEVICE_BITS && bits <= MAX_ITS_DEVICE_BITS
+            }
             _ => true,
         }
     }
 
     /// Whether device untyped memory can make it. Device memory makes only
     /// frames and smaller device untyped pieces: the kernel never keeps its
-    /// own records in MMIO.
+    /// own records in MMIO, and the ITS reads its tables from RAM.
     pub const fn allowed_from_device(self) -> bool {
         matches!(
             self,

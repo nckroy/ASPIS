@@ -69,6 +69,15 @@ pub mod gicd {
     /// `GICD_CTLR` bit 6 on a GICv3: `DS`, one security state. It reads 1
     /// on QEMU with `secure=off`.
     pub const CTLR_DS: u32 = 1 << 6;
+    /// `GICD_TYPER` bits 15:11 on a GICv3: `num_LPIs`. Not 0 means the GIC
+    /// takes at most 2^(`num_LPIs` + 1) LPIs; 0 means `IDbits` alone bounds
+    /// them (C13b; kernel specification K37).
+    pub const TYPER_NUM_LPIS_SHIFT: u32 = 11;
+    /// `GICD_TYPER` bit 17 on a GICv3: `LPIS`, the GIC supports LPIs.
+    pub const TYPER_LPIS: u32 = 1 << 17;
+    /// `GICD_TYPER` bits 23:19 on a GICv3: `IDbits`, the interrupt ID bits
+    /// less one.
+    pub const TYPER_IDBITS_SHIFT: u32 = 19;
     /// `GICD_SGIR` bits 25:24: `TargetListFilter`.
     pub const SGIR_FILTER_SHIFT: u32 = 24;
     /// `GICD_SGIR` bits 23:16: `CPUTargetList`.
@@ -105,6 +114,10 @@ pub mod gicr {
     /// 64 bits.
     pub const TYPER: usize = 0x0008;
     pub const WAKER: usize = 0x0014;
+    /// 64 bits: the LPI property table (C13b).
+    pub const PROPBASER: usize = 0x0070;
+    /// 64 bits: this redistributor's LPI pending table (C13b).
+    pub const PENDBASER: usize = 0x0078;
     pub const PIDR2: usize = 0xffe8;
     /// The second frame, `SGI_base`, from `RD_base`.
     pub const SGI_FRAME: usize = 0x1_0000;
@@ -127,10 +140,24 @@ pub mod gicr {
     pub const CTLR_ENABLE_LPIS: u32 = 1 << 0;
     /// `GICR_CTLR` bit 3: a write to `ICENABLER0` is still in progress.
     pub const CTLR_RWP: u32 = 1 << 3;
+    /// The third frame, `VLPI_base`, from `RD_base`, where `GICR_TYPER.VLPIS`
+    /// is set (GICv4).
+    pub const VLPI_FRAME: u64 = 0x2_0000;
+    /// In `VLPI_base`: `GICR_VPENDBASER`, the virtual LPI pending table's
+    /// base, with its Valid bit 63 and its Dirty bit 60.
+    pub const VPENDBASER: usize = 0x0078;
+    pub const VPENDBASER_VALID: u64 = 1 << 63;
+    pub const VPENDBASER_DIRTY: u64 = 1 << 60;
     /// `GICR_TYPER` bits 31:27 on a GICv3.1: `PPInum`. 1 or 2 means 32 or
     /// 64 extended PPIs, from INTID 1056, whose bits follow the PPIs' in
     /// `SGI_base`'s `ICENABLER`, `ICPENDR` and `ICACTIVER` arrays.
     pub const TYPER_PPINUM_SHIFT: u32 = 27;
+    /// `GICR_TYPER` bit 0: `PLPIS`, this redistributor supports physical
+    /// LPIs (C13b).
+    pub const TYPER_PLPIS: u64 = 1 << 0;
+    /// `GICR_TYPER` bits 23:8: `Processor_Number`, which names the
+    /// redistributor to the ITS where `GITS_TYPER.PTA` is clear (C13b).
+    pub const TYPER_PROCESSOR_NUMBER_SHIFT: u32 = 8;
     /// `GICR_TYPER` bit 1: direct virtual LPIs, two more frames.
     pub const TYPER_VLPIS: u64 = 1 << 1;
     /// `GICR_TYPER` bit 4: the last redistributor in its region.
@@ -139,6 +166,27 @@ pub mod gicr {
     pub const WAKER_PROCESSOR_SLEEP: u32 = 1 << 1;
     /// `GICR_WAKER` bit 2: the redistributor's interface is quiescent.
     pub const WAKER_CHILDREN_ASLEEP: u32 = 1 << 2;
+}
+
+/// A GICv2m MSI frame (`arm,gic-v2m-frame`; Arm's Server Base System
+/// Architecture, the GICv2m extension), as Linux's `irq-gic-v2m.c` uses it
+/// (C13b).
+pub mod v2m {
+    /// `MSI_TYPER`: the frame's SPIs, its first INTID in bits 25:16 and its
+    /// count in bits 9:0.
+    pub const MSI_TYPER: usize = 0x0008;
+    /// `MSI_SETSPI_NS`: the doorbell. A 32-bit write of an SPI's INTID sets
+    /// that SPI pending.
+    pub const MSI_SETSPI_NS: usize = 0x0040;
+    /// `MSI_IIDR`.
+    pub const IIDR: usize = 0x0fcc;
+    /// The frame's size: one 4 KiB page.
+    pub const SIZE: u64 = 0x1000;
+    /// `MSI_TYPER` bits 25:16, the first INTID.
+    pub const TYPER_BASE_SHIFT: u32 = 16;
+    pub const TYPER_BASE_MASK: u32 = 0x3ff;
+    /// `MSI_TYPER` bits 9:0, the number of SPIs.
+    pub const TYPER_NUMBER_MASK: u32 = 0x3ff;
 }
 
 /// The GICv3 CPU interface's system registers (`ICC_*_EL1`).
@@ -251,6 +299,36 @@ pub const fn icfgr(intid: Intid) -> (usize, u32) {
         gicd::ICFGR + 4 * (intid.0 as usize / 16),
         2 * (intid.0 % 16),
     )
+}
+
+/// `GICD_ICFGR`'s word with `intid`'s trigger set: the upper of its two
+/// bits, at `shift + 1` ([`icfgr`]), set for edge and clear for level. The
+/// lower bit is reserved on both versions and is kept (C13b).
+pub const fn icfgr_with(old: u32, shift: u32, edge: bool) -> u32 {
+    let bit = 1 << (shift + 1);
+    if edge { old | bit } else { old & !bit }
+}
+
+/// Whether a `GICD_ICFGR` word read back gives the trigger asked for at
+/// `shift` ([`icfgr`]). Some SPIs' trigger is fixed, and their bit doesn't
+/// change, as Linux's `gic_configure_irq` finds by reading it back (C13b).
+pub const fn icfgr_is_edge(word: u32, shift: u32) -> bool {
+    word & 1 << (shift + 1) != 0
+}
+
+/// `GICD_ITARGETSR`'s word with the byte at `shift` ([`byte`]) set to
+/// `mask`, a core's CPU interface mask (GICv2, C13b).
+pub const fn itargetsr_with(old: u32, shift: u32, mask: u8) -> u32 {
+    (old & !(0xff << shift)) | (mask as u32) << shift
+}
+
+/// Whether a `GICD_ITARGETSR` word read back targets the byte at `shift`
+/// at exactly the interfaces in `mask`, as [`itargetsr_with`] wrote it: a
+/// byte with an extra interface would deliver the SPI to that core too,
+/// against K36's one core for each vector. On a uniprocessor GIC the
+/// register is read-only, and the kernel doesn't write it (C13b).
+pub const fn itargetsr_took(word: u32, shift: u32, mask: u8) -> bool {
+    mask != 0 && (word >> shift) as u8 == mask
 }
 
 /// The offset of `GICD_IROUTER<n>` for SPI `intid`.

@@ -173,8 +173,14 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         cap(boot::root_slot(boot::FIRST_CONTEXT)),
         Cap::SchedContext { bits: 12, .. }
     ));
+    // C13b's interrupt control, a root of the tree.
+    assert_eq!(cap(boot::root_slot(boot::IRQ_CONTROL)), Cap::IrqControl);
+    assert!(!mdb::has_children(
+        &DirectSlots,
+        boot::root_slot(boot::IRQ_CONTROL)
+    ));
     for i in (3..4)
-        .chain(6..FIRST_UNTYPED_CNODE)
+        .chain(7..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
     {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");

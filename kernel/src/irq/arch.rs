@@ -176,6 +176,14 @@ pub fn dsb_ishst() {
     unsafe { asm!("dsb ishst", options(nostack, preserves_flags)) };
 }
 
+/// Completes every earlier memory access, in the full system (`DSB SY`):
+/// before a redistributor enables its LPIs, so it reads the tables' final
+/// contents (C13b).
+pub fn dsb_sy() {
+    // SAFETY: a barrier.
+    unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
+}
+
 /// Orders every earlier memory access before every later one, in the
 /// inner-shareable domain (`DMB ISH`): after a GICv2 acknowledge, so the
 /// handler reads what an SGI's sender wrote. Not `nomem`, so the compiler

@@ -8,15 +8,17 @@
 //! "The kernel's interrupt controller", "The timer and deadlines" and
 //! "Cross-core signals and TLB maintenance". It serves ADR 0007's two GIC
 //! versions (GICv2, the Pi 4's GIC-400, and GICv3), ADR 0052, rule 4's
-//! software-generated interrupts, and ADR 0055's interrupt objects, which
-//! build on it in C13b.
+//! software-generated interrupts, and ADR 0055's interrupt objects (C13b:
+//! "Interrupt handlers" and "MSI and the GICv3 ITS").
 //!
 //! Nothing here touches hardware. The kernel does the MMIO and the system
 //! register accesses; this crate gives it register offsets and bits, the
 //! layout of the device tree's GIC node, the redistributor walk (with the
 //! register reads passed in), the encodings of the SGI registers, the
-//! classification of an acknowledged interrupt, and the virtual timer's
-//! interrupt. The crate is `no_std`, has
+//! classification of an acknowledged interrupt, the virtual timer's
+//! interrupt, and from C13b the handlers' state machine, the LPI tables,
+//! the ITS's encodings and commands, the naming of a device for MSIs, and
+//! the packed arguments of the interrupt calls. The crate is `no_std`, has
 //! no `unsafe`, allocates nothing, and never panics on its input.
 //!
 //! - [`intid`]: interrupt IDs and their ranges.
@@ -28,6 +30,11 @@
 //! - [`sgi`]: the kernel's SGIs (K26) and how each GIC sends them.
 //! - [`dispatch`]: what the kernel does with an acknowledged interrupt.
 //! - [`timer`]: the virtual timer's interrupt and compare value.
+//! - [`handler`]: the interrupt table and each handler's state (C13b).
+//! - [`lpi`]: the number of LPIs, their tables and their bitmap (C13b).
+//! - [`its`]: the ITS's registers, tables and commands (C13b).
+//! - [`msi`]: naming a device for MSIs, and GICv2m's SPIs (C13b).
+//! - [`abi`]: the interrupt calls' packed arguments (C13b).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -38,11 +45,16 @@
     clippy::unreachable
 )]
 
+pub mod abi;
 pub mod affinity;
 pub mod dispatch;
 pub mod dt;
+pub mod handler;
 pub mod intid;
+pub mod its;
 pub mod layout;
+pub mod lpi;
+pub mod msi;
 pub mod redist;
 pub mod regs;
 pub mod sgi;
@@ -53,6 +65,11 @@ pub mod timer;
 /// it as the kernel's core bound: the per-core window, the ASID allocator
 /// and `ksched`'s lock are sized by it, and the kernel checks they agree.
 pub const MAX_CORES: usize = 8;
+
+// A core set is a `u8`, one bit per core (`abi::MsiAllocArgs::cores`), and
+// a handler's entry keeps its core in three bits (`handler::Entry`): both
+// hold only up to 8 cores, so a larger bound must widen them first.
+const _: () = assert!(MAX_CORES <= 8);
 
 /// The one priority the kernel gives every interrupt it enables: Linux's
 /// `GICD_INT_DEF_PRI`. The kernel never nests interrupts, so none needs a

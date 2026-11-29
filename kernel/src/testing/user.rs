@@ -317,6 +317,27 @@ global_asm!(
     "    b.hi 2b",
     "    b 1b",
     "",
+    // trap_regs_report(x0 to x4 arguments, x5 the call's number, x7):
+    // makes trap call x5, reports its x0, x1, x2 and x3, then ends. For
+    // the calls that return three values, as MSI_ALLOC and ITS_TEST do
+    // (C13b).
+    ".global aspis_user_trap_regs_report",
+    "aspis_user_trap_regs_report:",
+    "    mov x8, x5",
+    "    svc #0x7e57",
+    "    mov x19, x1",
+    "    mov x20, x2",
+    "    mov x21, x3",
+    "    TRAP 2",
+    "    mov x0, x19",
+    "    TRAP 2",
+    "    mov x0, x20",
+    "    TRAP 2",
+    "    mov x0, x21",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
     ".global aspis_user_blob_end",
     "aspis_user_blob_end:",
 );
@@ -344,6 +365,7 @@ unsafe extern "C" {
     static aspis_user_revoke_report: u8;
     static aspis_user_count_report: u8;
     static aspis_user_load_loop: u8;
+    static aspis_user_trap_regs_report: u8;
 }
 
 /// An EL0 test program.
@@ -399,6 +421,9 @@ pub enum Program {
     CountReport,
     /// Forever loads from x0, reports the value, and spins x1 times.
     LoadLoop,
+    /// Makes trap call x5 with x0 to x4 and x7 as the test wrote them;
+    /// reports its x0, x1, x2 and x3, then ends.
+    TrapRegsReport,
 }
 
 /// The blob, the marker included.
@@ -434,6 +459,7 @@ impl Program {
             Program::RevokeReport => &raw const aspis_user_revoke_report,
             Program::CountReport => &raw const aspis_user_count_report,
             Program::LoadLoop => &raw const aspis_user_load_loop,
+            Program::TrapRegsReport => &raw const aspis_user_trap_regs_report,
         };
         p as u64 - (&raw const aspis_user_blob) as u64
     }

@@ -5,7 +5,8 @@
 
 use kirq::affinity::{Affinity, MPIDR_AFFINITY_MASK};
 use kirq::dt::{
-    DtError, Specifier, be_u32, be_u32_or_u64, cpu_affinity, gic_specifier, is_enabled,
+    DtError, Specifier, be_u32, be_u32_or_u64, cpu_affinity, gic_specifier, is_enabled, phandle,
+    spi_of, stdout_path,
 };
 use kirq::intid::Intid;
 
@@ -127,4 +128,51 @@ fn status_and_cells() {
     assert_eq!(be_u32_or_u64(&[0, 0, 0, 0, 0, 2, 0, 0]), Some(0x2_0000));
     assert_eq!(be_u32_or_u64(&[0, 2, 0, 0]), Some(0x2_0000));
     assert_eq!(be_u32_or_u64(&[0; 6]), None);
+}
+
+#[test]
+fn uart_spi_from_interrupts() {
+    // QEMU virt's pl011: `interrupts = <0 1 4>`, SPI 1, INTID 33 (C13b).
+    assert_eq!(spi_of(&cells(&[0, 1, 4]), 3), Some(Intid(33)));
+    // A PPI is no SPI; nor is a specifier the kernel can't decode.
+    assert_eq!(spi_of(&cells(&[1, 13, 4]), 3), None);
+    assert_eq!(spi_of(&cells(&[0, 1]), 3), None);
+    assert_eq!(spi_of(&cells(&[0, 1, 4]), 2), None);
+    assert_eq!(spi_of(&cells(&[2, 1, 4]), 3), None);
+    assert_eq!(spi_of(&[], 3), None);
+    // A GICv3 node's four-cell form: the first three, whatever the fourth.
+    assert_eq!(spi_of(&cells(&[0, 1, 4, 0]), 4), Some(Intid(33)));
+    assert_eq!(
+        spi_of(&cells(&[0, 1, 4, 0, 0, 2, 4, 0]), 4),
+        Some(Intid(33))
+    );
+    assert_eq!(spi_of(&cells(&[0, 1, 4]), 4), None);
+    assert_eq!(spi_of(&cells(&[0, 1, 4, 0, 0]), 4), None);
+}
+
+#[test]
+fn msi_controllers_phandles() {
+    // QEMU's v2m@8020000 and its@8080000 children carry one-cell phandles,
+    // which the host bridge's msi-map names.
+    assert_eq!(phandle(Some(&cells(&[0x8006]))), Some(0x8006));
+    assert_eq!(phandle(None), None);
+    assert_eq!(phandle(Some(&cells(&[1, 2]))), None);
+    assert_eq!(phandle(Some(&[0, 1])), None);
+}
+
+#[test]
+fn stdout_path_drops_options() {
+    // QEMU virt's, with no options; the usual alias with options; a path
+    // with options; the NUL optional.
+    assert_eq!(stdout_path(b"/pl011@9000000\0"), Some("/pl011@9000000"));
+    assert_eq!(stdout_path(b"serial0:115200n8\0"), Some("serial0"));
+    assert_eq!(
+        stdout_path(b"/pl011@9000000:115200"),
+        Some("/pl011@9000000")
+    );
+    assert_eq!(stdout_path(b"serial1"), Some("serial1"));
+    // Nothing named, or not UTF-8.
+    assert_eq!(stdout_path(b"\0"), None);
+    assert_eq!(stdout_path(b":115200\0"), None);
+    assert_eq!(stdout_path(&[0xff, 0]), None);
 }
