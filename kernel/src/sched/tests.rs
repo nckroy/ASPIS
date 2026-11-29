@@ -288,21 +288,43 @@ mod heapless_reports {
 }
 
 crate::kernel_test!(equal_priorities_take_turns, {
-    // With yield: the two threads alternate.
-    let mut sc = scratch();
-    let mut spec = Spec::of(Program::YieldReport);
-    spec.budget_us = 400;
-    spec.args[0] = 1;
-    let a = spawn(&mut sc, spec);
-    spec.args[0] = 2;
-    let b = spawn(&mut sc, spec);
-    N.store(20, Ordering::Relaxed);
-    assert!(run_until(reports_n, ms(5_000)), "too few reports");
-    let r = heapless_reports::collect();
-    for w in r[..20].windows(2) {
-        assert_ne!(w[0].thread, w[1].thread, "a yield didn't pass the turn");
+    // With yield: the two threads alternate. Each yield uses up its head
+    // refill, so the other thread, whose refill came first, runs next. That
+    // holds only while every turn ends in a yield: under TCG the virtual
+    // count runs in real time, so a host that stalls can use up a budget
+    // between a report and its yield, and the other thread then reports
+    // twice. So the budget is large beside a turn's work, and an attempt
+    // in which a budget ran out is made again, up to three times.
+    let mut alternated = false;
+    for attempt in 1..=3 {
+        let mut sc = scratch();
+        let mut spec = Spec::of(Program::YieldReport);
+        spec.budget_us = 2_000;
+        spec.period_us = 5_000;
+        spec.args[0] = 1;
+        spawn(&mut sc, spec);
+        spec.args[0] = 2;
+        spawn(&mut sc, spec);
+        let outs = this_core().stats.budget_outs;
+        N.store(20, Ordering::Relaxed);
+        assert!(run_until(reports_n, ms(5_000)), "too few reports");
+        let r = heapless_reports::collect();
+        let clean = this_core().stats.budget_outs == outs;
+        testkit::finish(sc);
+        if clean {
+            for w in r[..20].windows(2) {
+                assert_ne!(w[0].thread, w[1].thread, "a yield didn't pass the turn");
+            }
+            alternated = true;
+            break;
+        }
+        crate::klog!(
+            Warning,
+            "test",
+            "equal_priorities_take_turns: a budget ran out in attempt {attempt}; trying again"
+        );
     }
-    testkit::finish(sc);
+    assert!(alternated, "a budget ran out in each of three attempts");
     // With budgets that run out: both spinners run, in turns.
     let mut sc = scratch();
     let mut spec = Spec::of(Program::SpinReport);
@@ -318,7 +340,6 @@ crate::kernel_test!(equal_priorities_take_turns, {
     assert!(report::count_of(a2.tcb.0) > 0 && report::count_of(b2.tcb.0) > 0);
     assert!(turns >= 2, "the spinners didn't take turns");
     assert!(this_core().stats.exhausted > exhausted);
-    let _ = (a, b);
     testkit::finish(sc);
 });
 
