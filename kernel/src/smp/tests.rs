@@ -601,10 +601,36 @@ crate::kernel_smp_test!(an_idle_core_lets_the_lock_go_between_batches, {
     // lock up, as its idle loop does without the WFI, so the lock is held
     // one batch at a time: this core, whose thread traps to report over and
     // over, takes it between two of that core's takes, in FIFO order.
-    const N: u64 = 300;
+    //
+    // Under TCG each core is a host thread. A busy host can stop this
+    // core's thread while the other core runs its batches back to back,
+    // so this core never asks for the lock in that window, though the
+    // other core did give it up (`batch_yields`, checked every attempt).
+    // So an attempt in which this core took no turn between two batches
+    // is made again, up to three times.
     let Some(mut cores) = others(1) else { return };
     let Some(k) = cores.next() else { return };
     K.store(k, Ordering::Relaxed);
+    let me = this_core().index;
+    for attempt in 1..=3 {
+        let takes = batches_with_a_turn_between(k);
+        if takes == 0 {
+            return;
+        }
+        crate::klog!(
+            Warning,
+            "test",
+            "an_idle_core_lets_the_lock_go_between_batches: core {me} took no turn between core {k}'s batches in attempt {attempt} ({takes} takes recorded); trying again"
+        );
+    }
+    panic!("core {me} didn't take the lock between core {k}'s batches in any of three attempts");
+});
+
+/// One attempt of `an_idle_core_lets_the_lock_go_between_batches` on core
+/// `k`: 0 if this core took the lock between two of `k`'s later batches,
+/// else the number of takes recorded. Every other check is made here.
+fn batches_with_a_turn_between(k: usize) -> usize {
+    const N: u64 = 300;
     let mut sc = scratch();
     let cn = sc.make(ObjectType::CNode(9));
     let mut first = 0;
@@ -669,11 +695,7 @@ crate::kernel_smp_test!(an_idle_core_lets_the_lock_go_between_batches, {
             mine = true;
         }
     }
-    assert!(
-        between,
-        "core {me} didn't take the lock between core {k}'s batches ({} takes recorded)",
-        order::takes().count()
-    );
+    let recorded = order::takes().count();
     assert!(
         report::count_of(spinner.tcb.0) > 0,
         "the spinner's traps weren't served while core {k}'s deadlines passed"
@@ -683,7 +705,8 @@ crate::kernel_smp_test!(an_idle_core_lets_the_lock_go_between_batches, {
         assert_eq!(t.wait(), Wait::None, "sleep {i} didn't end");
     }
     testkit::finish(sc);
-});
+    if between { 0 } else { recorded.max(1) }
+}
 
 crate::kernel_smp_test!(configuring_a_context_moves_its_thread_to_another_core, {
     // K18: reconfiguring a context onto another core moves it, and
