@@ -85,6 +85,49 @@
 //! memory of its own. ADR 0047, rule 3 lists this departure, and the kernel
 //! specification gives the argument that it ends.
 //!
+//! **Zombies that drain first** (C15). An address space's and a memory
+//! object's zombie has a drain phase before its slots: Zombie(o, c + 1),
+//! for an object of c slots, means o still has items to drain (an address
+//! space's mapping records and page tables; a memory object's IPC-buffer
+//! registrations, mappings, clones, waiters and pages). Each step asks the
+//! drain hook for one item, as a queue zombie's does, and the step that
+//! leaves none lowers the count to c, from which the slot rules above
+//! clear its slots. The drain never reads the object's words as slots. A
+//! memory object's drain item may delete a capability whose object is
+//! already drained, such as a killed clone's mapping copy, with
+//! [`delete_leaf`]: finishing such an object only clears its empty slots,
+//! so the deletion is a leaf step. An address space's drain item is the
+//! one that nests: it takes one [`delete_unit`] of one mapping record's
+//! copy, which may be its memory object's last capability. That object's
+//! zombie then sits in the record's slot, and each later drain item of the
+//! space takes one step of it, its own drain included. That step may take
+//! one unit of one other object's drain, a killed clone's killer's, and
+//! either may take one leaf deletion, or one [`delete_unit`] of a mapping
+//! copy's descendant, which has no drain, or, in a clone's own unit, one
+//! [`delete_unit`] of its slot 1, its copy of its read-through root's
+//! capability (K78). That copy may be the root's last capability, whose
+//! zombie then sits in the clone's slot 1, and each later unit steps it,
+//! the root's drain included; a root is never a clone, so nothing nests
+//! below it but its pager endpoint's queue zombie. No drain item takes a
+//! unit of a clone tearing itself down, so a chain of clones nests nothing.
+//! So a step nests at most five levels below the space's, each bounded,
+//! and none deeper (kernel specification, "Zombies that drain first").
+//! Rules 4 and 5 also cover a memory object whose slot holds another's last
+//! capability, when no drain empties that slot first.
+//! [`Hooks::drain`] reports no units, so a drain step counts as one unit
+//! whatever it nests.
+//!
+//! **Bindings that unbind in steps** (C15). A binding's unbind may take
+//! several steps ([`Hooks::unbind_step`]): a mapping's copy clears its
+//! page-table entries in units, keeping its cursor in its mapping record;
+//! a memory object's copy of its pager's endpoint drops its queued page
+//! requests one per unit, keeping its cursor in the object; and a
+//! read-through clone's copy of its root's capability cuts the read-through
+//! in units, keeping its cursor in the clone (K78). Until its
+//! last step the copy stays in its slot, and every rule here treats it as a
+//! capability not yet removed: a delete or revoke that reaches it again
+//! takes its next step.
+//!
 //! **What moves.** Only zombies and the contents of park slots move, each
 //! with its place in the tree. A park slot never holds a binding, so a
 //! binding never moves: its unbind hook may find its object from the slot's
@@ -106,6 +149,18 @@ use crate::cap::{Cap, SlotArray};
 use crate::mdb;
 use crate::preempt::{Budget, Pending, Preempted};
 use crate::slot::{self, Mem};
+
+/// What one step of a binding's unbind did (C15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unbound {
+    /// The binding is unbound, and may be removed: the units it took, at
+    /// least 1.
+    Done(u32),
+    /// More steps are left, and the binding stays in its slot: the units
+    /// this step took, at least 1. The hook keeps its own progress, in the
+    /// binding's object, so the next step goes on.
+    More(u32),
+}
 
 /// The kernel's work when a deletion removes a binding or the last
 /// capability to an object.
@@ -135,6 +190,14 @@ pub trait Hooks {
     /// Returns the units it took, at least 1.
     fn unbind(&mut self, slot: SlotRef, cap: &Cap) -> u32;
 
+    /// One step of removing a binding from `slot` (C15): a binding whose
+    /// unbind takes several steps returns [`Unbound::More`] until its last,
+    /// and stays in its slot meanwhile (module docs). By default an unbind
+    /// is one step: [`Hooks::unbind`].
+    fn unbind_step(&mut self, slot: SlotRef, cap: &Cap) -> Unbound {
+        Unbound::Done(self.unbind(slot, cap))
+    }
+
     /// The last capability to an object with slots or a queue, `cap`, is
     /// about to become a zombie: before any of the object's slots is
     /// cleared or any waiter released (C12, C14). Returns the units of work
@@ -153,8 +216,12 @@ pub trait Hooks {
     }
 
     /// One step of the queue zombie `zombie` (an endpoint's or an
-    /// eventcount's, C14): release one waiter, if any is left. Returns
-    /// true when none is left, and the object may be finished.
+    /// eventcount's, C14), or of the drain phase of a zombie that drains
+    /// first (an address space's or a memory object's, C15): release one
+    /// waiter, or drain one item, if any is left. Returns true when none is
+    /// left: a queue zombie's object may then be finished, and a draining
+    /// zombie goes on to its slots. Each call does one item, of bounded
+    /// work.
     fn drain(&mut self, _zombie: &Cap) -> bool {
         true
     }
@@ -180,7 +247,12 @@ fn remove<M: Mem, H: Hooks>(mem: &mut M, hooks: &mut H, s: SlotRef, cap: Cap) ->
     let last = mdb::is_final(mem, s);
     let mut units = 1u32;
     if cap.is_binding() {
-        units = add(units, hooks.unbind(s, &cap));
+        match hooks.unbind_step(s, &cap) {
+            Unbound::Done(more) => units = add(units, more),
+            // Not unbound yet: the binding stays, with nothing else done
+            // (module docs).
+            Unbound::More(more) => return add(units, more),
+        }
     }
     match (last, cap.zombie()) {
         (true, Some(z)) => {
@@ -226,6 +298,13 @@ fn step<M: Mem, H: Hooks>(mem: &mut M, hooks: &mut H, s: SlotRef, outer: SlotRef
         mem.corrupt(s);
     };
     let set_n = |mem: &mut M, n| slot::set_cap(mem, s, Cap::Zombie { kind, ptr, n });
+    // The drain phase first (C15): one item a step, then the slots.
+    if kind.drains_first() && n > array.count {
+        if hooks.drain(&zombie) {
+            set_n(mem, array.count);
+        }
+        return 1;
+    }
     // Rule 1: every slot is clear.
     if n == 0 {
         let units = hooks.finish(&zombie);
@@ -300,10 +379,70 @@ fn swap_or_corrupt<M: Mem>(mem: &mut M, a: SlotRef, b: SlotRef) {
     mdb::swap_slots(mem, a, b);
 }
 
+/// Why [`delete_leaf`] refused a capability. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotLeaf;
+
+/// The most steps [`delete_leaf`] takes: the delete, the drain's step and
+/// a memory object's two slots, with room for a few unbind steps.
+const LEAF_STEPS: u32 = 16;
+/// The most slots an object deleted as a leaf may have.
+const LEAF_SLOTS: u64 = 8;
+
+/// Deletes the capability in `s` to its end at once, as one item of a
+/// drain (C15; module docs): a killed clone's mapping copy, deleted by its
+/// original's drain. Returns the units it took.
+///
+/// It is refused, with nothing changed, unless the deletion is a leaf: the
+/// capability isn't a zombie, and if it is the last to its object, the
+/// object has no queue and at most [`LEAF_SLOTS`] slots, all empty. The
+/// object must already be drained, so its drain hook finds nothing; the
+/// caller knows that, since it drained the object itself. A deletion that
+/// still hasn't ended after [`LEAF_STEPS`] steps broke that rule, and is
+/// reported to [`Mem::corrupt`].
+pub fn delete_leaf<M: Mem, H: Hooks>(
+    mem: &mut M,
+    hooks: &mut H,
+    s: SlotRef,
+) -> Result<u32, NotLeaf> {
+    let cap = slot::cap(mem, s);
+    if cap.is_null() {
+        return Ok(1);
+    }
+    if cap.is_zombie() {
+        return Err(NotLeaf);
+    }
+    if mdb::is_final(mem, s) {
+        if cap.has_queue() {
+            return Err(NotLeaf);
+        }
+        if let Some(Cap::Zombie { kind, ptr, .. }) = cap.zombie() {
+            let Some(array) = SlotArray::of(kind, ptr) else {
+                return Err(NotLeaf);
+            };
+            if array.count > LEAF_SLOTS
+                || (0..array.count)
+                    .any(|i| array.slot(i) != s && !slot::is_empty(mem, array.slot(i)))
+            {
+                return Err(NotLeaf);
+            }
+        }
+    }
+    let mut units = 0u32;
+    for _ in 0..LEAF_STEPS {
+        units = units.saturating_add(delete_unit(mem, hooks, s));
+        if slot::is_empty(mem, s) {
+            return Ok(units);
+        }
+    }
+    mem.corrupt(s)
+}
+
 /// Deletes the capability in `s`, with everything only it reaches. On
 /// [`Preempted`], call again with the same slot to go on.
 ///
-/// [`Preempted`] always leaves `s` holding the deletion's zombie: the unit
+/// [`Preempted`] always leaves `s` holding the deletion's zombie, or a
+/// binding whose unbind has steps left (C15): the unit
 /// that empties the slot still counts against the budget, but a preemption
 /// point after it finds the deletion done, and it returns `Ok`, as seL4's
 /// `finaliseSlot` takes its last preemption point before `emptySlot`.

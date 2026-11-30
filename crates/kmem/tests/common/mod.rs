@@ -87,6 +87,13 @@ impl Frames {
             ..Self::new()
         }
     }
+
+    /// Every page handed out so far, in order.
+    pub fn taken(&self) -> Vec<u64> {
+        (0..self.count as u64)
+            .map(|i| Self::new().next + i * 4096)
+            .collect()
+    }
 }
 
 impl Default for Frames {

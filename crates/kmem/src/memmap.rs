@@ -111,9 +111,12 @@ pub struct Classified {
     /// The kernel image, initial image and boot information, kept whole and
     /// mapped read-only in the direct map.
     pub kept: ClassSet,
-    /// The boot framebuffer: mapped only in the device window.
+    /// The boot framebuffer: in the kernel's map, only in the device
+    /// window, never the direct map; user space maps it as its boot memory
+    /// object (C15).
     pub framebuffer: ClassSet,
-    /// The seed's page: mapped nowhere.
+    /// The seed's page: mapped nowhere in the kernel's map; user space maps
+    /// it as its boot memory object, which the kernel never reads (C15).
     pub seed: ClassSet,
     /// Firmware, ACPI, unusable and unknown memory: mapped nowhere, never
     /// given out.

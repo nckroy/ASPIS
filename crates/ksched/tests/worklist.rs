@@ -54,6 +54,13 @@ fn tags() {
     assert!(Tagged::new(0x1001, 1).is_none());
     assert!(Tagged::new(0x1000, 8).is_none());
     assert_eq!(Tagged::from_raw(t.raw()), Some(t));
+    // The kinds are distinct, and each fits the tag bits (C15 adds the
+    // pending-page record's).
+    let kinds = [Tagged::WALK, Tagged::EVENTCOUNT, Tagged::PENDING];
+    for (i, &k) in kinds.iter().enumerate() {
+        assert!(!kinds[..i].contains(&k));
+        assert_eq!(Tagged::new(0x80, k).map(Tagged::tag), Some(k));
+    }
 }
 
 #[test]

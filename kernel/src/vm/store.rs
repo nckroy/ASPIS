@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The store `kvm` runs over in the kernel (`kvm::store::VmStore`).
+//!
+//! Records are reached through the direct map, a word at a time with
+//! volatile accesses, under the kernel lock: memory objects' records and
+//! address spaces' records are retyped from RAM untyped memory, slab pages
+//! and frames come from the root job's pool ([`super::pool`]), threads'
+//! kept bytes are in threads, and the boot memory objects' records are
+//! boot pages, as is the word-wait table. All of that is usable RAM, which
+//! the direct map covers read-write, and `kvm` reads and writes it.
+//!
+//! `kvm` also reads, and never writes, the pages of the contiguous boot
+//! objects inside the direct map, the initial image, the device tree and
+//! the boot information, which are kept ranges the direct map covers
+//! read-only (`crate::mm::kernel_map`): a word wait's word, a Supply's
+//! source, and the page a copy-on-write break of a read-through clone of
+//! one copies. They are immutable, so nothing writes them. It never touches
+//! the seed's page, the framebuffer or device memory, which lie outside
+//! the direct map: `kvm::clone`, `kvm::pager`, `kvm::wordwait` and
+//! `kvm::buffer` refuse them with "not RAM" first.
+
+use crate::cap::{DirectSlots, KernelHooks};
+use crate::mm::arch;
+use crate::mm::phys::{DirectMem, Window};
+use crate::mm::space::AddressSpace;
+use core::sync::atomic::{AtomicU64, Ordering};
+use kcap::cap::Cap;
+use kvm::job::{Charges, Class, JobMem, Use};
+use kvm::{Job, PhysWords};
+
+/// The kernel's store: a view of the direct map, the pool and the
+/// hardware.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KStore;
+
+/// The head of the list of dead mapping records waiting for their slots to
+/// empty (`kvm::mapping`). Under the kernel lock.
+static REAP: AtomicU64 = AtomicU64::new(0);
+
+impl PhysWords for KStore {
+    fn read(&self, pa: u64) -> u64 {
+        // SAFETY: a word of a kernel record, a slab page, a frame from the
+        // pool, a thread or an address space, usable RAM the direct map
+        // covers; or a word of a contiguous boot object inside the direct
+        // map, which it covers read-only, and which is only read. Aligned to
+        // 8, under the kernel lock (module docs).
+        unsafe { core::ptr::read_volatile(DirectMem.va(pa) as *const u64) }
+    }
+
+    fn write(&mut self, pa: u64, v: u64) {
+        // SAFETY: as for `read`, but never a boot object's page: `kvm`
+        // writes only usable RAM, which the direct map covers read-write.
+        unsafe { core::ptr::write_volatile(DirectMem.va(pa) as *mut u64, v) }
+    }
+}
+
+impl JobMem for KStore {
+    fn take_page(&mut self, job: Job, usage: Use) -> Option<u64> {
+        super::pool::take(job, usage)
+    }
+
+    fn give_page(&mut self, job: Job, usage: Use, pa: u64) {
+        super::pool::give(job, usage, pa)
+    }
+
+    fn charged(&self, job: Job) -> Charges {
+        super::pool::charged(job)
+    }
+
+    fn partial(&self, job: Job, class: Class) -> u64 {
+        super::pool::partial(job, class)
+    }
+
+    fn set_partial(&mut self, job: Job, class: Class, pa: u64) {
+        super::pool::set_partial(job, class, pa)
+    }
+
+    // Until C16 every object, address space and thread is the root job's,
+    // and the relations between jobs answer yes (kernel specification,
+    // "The root job until C16").
+
+    fn job_of_untyped(&self, _cap: &Cap) -> Job {
+        super::pool::root_job()
+    }
+
+    fn job_of_thread(&self, _tcb: u64) -> Job {
+        super::pool::root_job()
+    }
+
+    fn same_or_descendant(&self, _job: Job, _ancestor: Job) -> bool {
+        true
+    }
+}
+
+impl kvm::store::VmStore for KStore {
+    type Slots = DirectSlots;
+    type Hooks = KernelHooks;
+    type Tables = DirectMem;
+
+    fn slots(&self) -> DirectSlots {
+        DirectSlots
+    }
+
+    fn hooks(&self) -> KernelHooks {
+        KernelHooks
+    }
+
+    fn tables(&self) -> DirectMem {
+        DirectMem
+    }
+
+    fn before_entries(&mut self) {
+        arch::dsb_ishst();
+    }
+
+    fn entries_stored(&mut self) {
+        arch::dsb_ishst();
+        arch::isb();
+    }
+
+    fn invalidate(&mut self, space: u64, va: u64) {
+        // The ASID in the space's word, whatever its generation: a space
+        // that ran on another core across a rollover may still have
+        // entries under it. A space that never had one has none cached.
+        let asid = kmem::asid::asid_of(AddressSpace::from_object(space).asid_word());
+        arch::dsb_ishst();
+        if let Some(asid) = asid {
+            arch::tlbi_vae1is(asid, va);
+        }
+        arch::dsb_ish();
+        arch::isb();
+    }
+
+    fn sync_icache(&mut self, pa: u64) {
+        crate::mm::space::sync_icache_page(pa);
+    }
+
+    fn retire_space(&mut self, space: u64) {
+        AddressSpace::from_object(space).retire();
+    }
+
+    fn now(&self) -> u64 {
+        crate::timer::now()
+    }
+
+    fn reap_head(&self) -> u64 {
+        REAP.load(Ordering::Relaxed)
+    }
+
+    fn set_reap_head(&mut self, pa: u64) {
+        REAP.store(pa, Ordering::Relaxed);
+    }
+
+    // The pager protocol's effects (`super::pager`).
+
+    fn begin_page_wait(&mut self, t: u64, deadline: u64) {
+        super::pager::begin_wait(crate::sched::object::Tcb(t), deadline);
+    }
+
+    fn send_request(&mut self, t: u64, ep: &Cap) {
+        super::pager::send(crate::sched::object::Tcb(t), ep);
+    }
+
+    fn withdraw_request(&mut self, t: u64) {
+        super::pager::withdraw(crate::sched::object::Tcb(t));
+    }
+
+    fn end_page_wait(&mut self, t: u64, end: kvm::pager::WaitEnd) {
+        super::pager::end_wait(crate::sched::object::Tcb(t), end);
+    }
+
+    fn queue_pending(&mut self, p: kvm::Pend) {
+        super::pager::queue(p);
+    }
+
+    fn unqueue_pending(&mut self, p: kvm::Pend) {
+        super::pager::unqueue(p);
+    }
+
+    fn copy_page(&mut self, dst: u64, src: u64) {
+        let (d, s) = (DirectMem.va(dst), DirectMem.va(src));
+        // SAFETY: two distinct 4 KiB pages in the direct map. `dst` is a
+        // frame from the pool, usable RAM, which no entry maps: a pending
+        // page's frame, or a copy-on-write break's new frame. `src` is a
+        // resident page of the pager's own object, found through its mapping
+        // records (K43), or the shared or read-through frame a break copies,
+        // which no writable entry maps (K47); either may be a page of a
+        // contiguous boot object inside the direct map, which it covers
+        // read-only, and which is only read (module docs). Other threads may
+        // write a Supply's source meanwhile; the copy is then of a page
+        // mid-write, the pager's own doing.
+        unsafe {
+            core::ptr::copy_nonoverlapping(s as *const u8, d as *mut u8, kmem::PAGE_SIZE as usize)
+        };
+    }
+
+    fn buffer_unregistered(&mut self, tcb: u64) {
+        // The kill of the clone the buffer was in (`kvm::buffer::unregister`):
+        // messages are cut to their register words until another is
+        // registered, as deleting the copy in slot 7 would do.
+        crate::ipc::object::with_ipc(crate::sched::object::Tcb(tcb), |s| {
+            s.buf_va = 0;
+            s.buf_pa = 0;
+        });
+    }
+
+    // Word waits' effects (`super::word`).
+
+    fn word_bucket(&self, i: u64) -> u64 {
+        super::word::bucket(i)
+    }
+
+    fn next_arrival(&mut self) -> u64 {
+        super::word::next_arrival()
+    }
+
+    fn begin_word_wait(&mut self, t: u64) {
+        super::word::begin(crate::sched::object::Tcb(t));
+    }
+
+    fn end_word_wait(&mut self, t: u64, end: kvm::wordwait::WordEnd) {
+        super::word::end(crate::sched::object::Tcb(t), end);
+    }
+}

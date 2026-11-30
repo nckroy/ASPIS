@@ -368,3 +368,177 @@ fn reserved_encodings_read_as_holes() {
     assert_eq!(t.walk(0x1000), Walk::Invalid { level: 3 });
     assert!(leaves(&t).is_empty());
 }
+
+const RO: UserPerm = UserPerm {
+    write: false,
+    exec: false,
+};
+
+#[test]
+fn change_rewrites_one_page_and_refuses_another_address() {
+    // C15: Clean's write-protect and Query's access-flag clear rewrite a
+    // leaf in place.
+    use kmem::desc::user_reperm;
+    use kmem::table::ChangeError;
+    let mem = FakeMem::new();
+    let t = Tables::new(&mem, ROOT, Half::User);
+    let mut src = Frames::new();
+    t.map(0x40_0000, 0x8000_0000, PAGE_SIZE, &mut user_rw, &mut src)
+        .unwrap();
+    let old = t
+        .change(0x40_0000, |d, l| user_reperm(d, l, RO, false))
+        .unwrap();
+    assert_eq!(old, user_rw(0x8000_0000, 3).unwrap());
+    let Walk::Leaf { leaf, .. } = t.walk(0x40_0000) else {
+        panic!("unmapped")
+    };
+    assert!(!leaf.el0_write && !leaf.access_flag && leaf.pa == 0x8000_0000);
+    // Another frame, or W^X, is refused and changes nothing.
+    assert_eq!(
+        t.change(0x40_0000, |_, _| user_rw(0x9000_0000, 3)),
+        Err(ChangeError::Refused)
+    );
+    assert_eq!(
+        t.change(0x40_0000, |_, _| user_leaf(
+            0x8000_0000,
+            3,
+            UserPerm {
+                write: true,
+                exec: true
+            },
+            false
+        )),
+        Err(ChangeError::Refused)
+    );
+    let Walk::Leaf { leaf: again, .. } = t.walk(0x40_0000) else {
+        panic!()
+    };
+    assert_eq!(again, leaf);
+    assert_eq!(
+        t.change(0x41_0000, |d, _| Ok(d)),
+        Err(ChangeError::NotMapped)
+    );
+    assert_eq!(
+        t.change(0x40_0800, |d, _| Ok(d)),
+        Err(ChangeError::OutOfRange)
+    );
+    assert_eq!(
+        t.change(USER_TOP, |d, _| Ok(d)),
+        Err(ChangeError::OutOfRange)
+    );
+}
+
+#[test]
+fn scan_steps_over_absent_tables() {
+    // C15: a walk's cost follows the tables present, never the range's
+    // length: three pages spread over 2^48 bytes take a few visits each.
+    let mem = FakeMem::new();
+    let t = Tables::new(&mem, ROOT, Half::User);
+    let mut src = Frames::new();
+    let pages = [0x1000, 0x40_0000_0000, USER_TOP - PAGE_SIZE];
+    for (i, &va) in pages.iter().enumerate() {
+        t.map(
+            va,
+            0x8000_0000 + i as u64 * PAGE_SIZE,
+            PAGE_SIZE,
+            &mut user_rw,
+            &mut src,
+        )
+        .unwrap();
+    }
+    let mut at = 0;
+    let mut found = Vec::new();
+    let mut visits = 0u64;
+    loop {
+        let s = t.scan(at, USER_TOP, 10_000);
+        visits += s.visits as u64;
+        match s.leaf {
+            Some((va, leaf)) => {
+                found.push(va);
+                assert!(leaf.pxn, "the tables' PXNTable is in the leaf");
+                at = s.resume;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(found, pages);
+    // Each table's 512 entries are visited at most once, and each descent
+    // into or out of a table costs at most four more, so whatever the
+    // range, the visits are bounded by the tables present.
+    let tables = src.taken().len() as u64 + 1;
+    assert!(
+        visits <= tables * (512 + 8),
+        "{visits} visits for {tables} tables"
+    );
+    // A budget stops the scan with where to go on.
+    let s = t.scan(PAGE_SIZE * 2, USER_TOP, 3);
+    assert!(s.leaf.is_none() && (3..=3 + 4).contains(&s.visits) && s.resume > PAGE_SIZE * 2);
+    let s2 = t.scan(s.resume, USER_TOP, 10_000);
+    assert_eq!(s2.leaf.map(|(va, _)| va), Some(pages[1]));
+    // A block that starts before the scan's start is stepped over.
+    let mem = FakeMem::new();
+    let t = Tables::new(&mem, ROOT, Half::User);
+    t.map(0, 0, BLOCK_2M, &mut user_rw, &mut Frames::new())
+        .unwrap();
+    assert!(t.scan(PAGE_SIZE, BLOCK_2M * 2, 100).leaf.is_none());
+    assert_eq!(
+        t.scan(0, BLOCK_2M, 100).leaf.map(|(va, l)| (va, l.level)),
+        Some((0, 2))
+    );
+}
+
+#[test]
+fn teardown_frees_every_table_leaf_first() {
+    // C15: an address space's tables go back to its job one per step,
+    // each only once nothing below it is a table.
+    let mem = FakeMem::new();
+    let t = Tables::new(&mem, ROOT, Half::User);
+    let mut src = Frames::new();
+    for va in [0x1000u64, 0x20_0000, 0x40_0000_0000] {
+        t.map(va, 0x8000_0000, PAGE_SIZE, &mut user_rw, &mut src)
+            .unwrap();
+        t.unmap(va, PAGE_SIZE, &mut |_, _| {}).unwrap();
+    }
+    let made: Vec<u64> = src.taken();
+    let mut freed = Vec::new();
+    while let Some(f) = t.teardown_step() {
+        assert_eq!(f.leaves, 0, "a leaf was left in {:#x}", f.table);
+        // Nothing still reachable from the root points into a freed table.
+        assert!(!freed.contains(&f.table));
+        freed.push(f.table);
+        for &g in &freed {
+            assert!(!reachable(&mem, ROOT, 0, g), "{g:#x} still reachable");
+        }
+    }
+    freed.sort();
+    let mut made = made;
+    made.sort();
+    assert_eq!(freed, made);
+    assert!(leaves(&t).is_empty());
+    // A table that still holds a leaf says so.
+    let mem = FakeMem::new();
+    let t = Tables::new(&mem, ROOT, Half::User);
+    t.map(
+        0x1000,
+        0x8000_0000,
+        PAGE_SIZE,
+        &mut user_rw,
+        &mut Frames::new(),
+    )
+    .unwrap();
+    let f = t.teardown_step().unwrap();
+    assert_eq!((f.level, f.leaves), (3, 1));
+}
+
+/// Whether `target` is a table reachable from `table` at `level`.
+fn reachable(mem: &FakeMem, table: u64, level: u8, target: u64) -> bool {
+    if level == 3 {
+        return false;
+    }
+    (0..512).any(|i| match kmem::desc::decode(mem.read(table, i), level) {
+        kmem::desc::Entry::Table { pa, .. } => {
+            pa == target || reachable(mem, pa, level + 1, target)
+        }
+        _ => false,
+    })
+}

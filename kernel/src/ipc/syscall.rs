@@ -144,12 +144,12 @@ pub fn cancel_badged_sends<P: Pending>(
 }
 
 /// Registers the page at `va` of the thread at `thread` as its IPC buffer,
-/// backed by the frame at `frame`; `va` 0 unregisters it (K29). The thread
-/// capability needs the write right.
+/// backed by the memory object at `mo` (C15; a frame in C14); `va` 0
+/// unregisters it (K29). The thread capability needs the write right.
 pub fn set_ipc_buffer<P: Pending>(
     t: Tcb,
     thread: u64,
-    frame: u64,
+    mo: u64,
     va: u64,
     budget: &mut Budget<P>,
 ) -> Result<(), Preempted> {
@@ -160,7 +160,7 @@ pub fn set_ipc_buffer<P: Pending>(
     let slot = if va == 0 {
         None
     } else {
-        match lookup(t, frame) {
+        match lookup(t, mo) {
             Ok((s, _)) => Some(s),
             Err(s) => return refuse(t, s),
         }
@@ -254,10 +254,13 @@ fn written_thread(t: Tcb, thread: u64) -> Result<Tcb, Status> {
 /// specification, "IPC deadlines and cancellation"). The thread capability
 /// needs the write right. Canceling the caller's own caller only takes the
 /// caller's context away: it is still ready, and sees the status when it
-/// next runs.
+/// next runs. It ends the thread's fault attempt too, as every cancel does,
+/// so the access a page waiter repeats has a fresh fetch timeout (kernel
+/// specification, "C15's units and help-first rule";
+/// [`crate::sched::thread::cancel_thread`]).
 pub fn cancel(t: Tcb, thread: u64) {
     let r = written_thread(t, thread).and_then(|target| {
-        crate::sched::donation::cancel(target).map_err(|_| Status::InvalidArgument)
+        crate::sched::thread::cancel_thread(target).map_err(|_| Status::InvalidArgument)
     });
     set_status(t, r.err().unwrap_or(Status::Ok));
 }

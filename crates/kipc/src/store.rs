@@ -53,6 +53,11 @@ pub enum Role {
     /// endpoint, or a timeout or context-withdrawn fault on its timeout
     /// endpoint (kernel specification, "Fault delivery").
     Fault,
+    /// A page request the thread carries, waiting on a page in donation's
+    /// `Other` (C15; ADR 0057, rule 6): a one-way message that donates
+    /// nothing, made from the thread's page-wait record when the pager
+    /// receives it. The carrier keeps waiting on the page after.
+    PageRequest,
 }
 
 /// A thread's endpoint fields: in the kernel, part of the thread's IPC
@@ -162,6 +167,10 @@ pub enum Transfer {
     /// A fault message, composed from the sender's fault record, with the
     /// badge of the endpoint copy it is sent on.
     Fault { badge: u64 },
+    /// A page request (C15), composed from the carrier's page-wait record,
+    /// with the badge of the memory object's copy of the pager's endpoint.
+    /// The kernel also marks the request received (`kvm::pager::received`).
+    PageRequest { badge: u64 },
 }
 
 /// What a thread gets besides its status when its wait ends, or when it
@@ -221,4 +230,9 @@ pub trait IpcStore: Store {
     /// `t`'s send was canceled under a released badge: its PC goes back to
     /// its `SVC`, so it makes the call again, as seL4's Restart state does.
     fn restart(&mut self, t: Tcb);
+    /// `t`'s page request left its endpoint's queue unreceived, by a
+    /// canceled badge or the endpoint's destruction (C15): the request is
+    /// dropped, and its waiters, `t` among them, repeat their access
+    /// (`kvm::pager::drop_request`). `t`'s page wait isn't donation's to end.
+    fn request_dropped(&mut self, t: Tcb);
 }

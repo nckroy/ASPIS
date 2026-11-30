@@ -34,9 +34,18 @@ pub enum DeriveError {
 /// specification K42).
 ///
 /// A thread's copy of an endpoint or a scheduling context (C12), of an
-/// eventcount or of its IPC buffer's frame (C14), and a wait-set entry's
-/// copy of its eventcount (C14), copy the same way: the copy is the plain
-/// capability, without its role, and a child of the kept copy.
+/// eventcount or of its IPC buffer's frame (C14), a wait-set entry's copy
+/// of its eventcount (C14), and a mapping record's copy of its memory
+/// object, a thread's copy of its IPC buffer's memory object, a memory
+/// object's copy of its pager's endpoint and a read-through clone's copy of
+/// its root's capability (C15), copy the same way: the copy is the plain
+/// capability, without its role, and a child of the kept copy. A copy of a
+/// mapping's copy is the memory-object capability without its role; a copy
+/// of a read-through clone's is a plain read-only one; a clone of the clone
+/// keeps its own copy beside it, made by
+/// [`crate::ops::bind_read_through_beside`] (K78). A pager capability
+/// copies as a pager capability; the memory-object capabilities it yields
+/// are made by [`crate::ops::derive_memory_object`].
 ///
 /// An interrupt handler and an ITS device copy unchanged, as seL4's
 /// `IRQHandler` does (C13b). The copy a handler keeps of its eventcount is
@@ -93,6 +102,32 @@ pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
         } => Ok(Cap::SchedContext {
             ptr,
             bits,
+            binding: None,
+        }),
+        Cap::MemoryObject {
+            ptr,
+            rights,
+            binding: Some(_),
+            ..
+        } => Ok(Cap::MemoryObject {
+            ptr,
+            rights,
+            binding: None,
+            page: 0,
+        }),
+        Cap::DeviceMemory {
+            base,
+            bits,
+            rights,
+            non_cacheable,
+            pages,
+            binding: Some(_),
+        } => Ok(Cap::DeviceMemory {
+            base,
+            bits,
+            rights,
+            non_cacheable,
+            pages,
             binding: None,
         }),
         other => Ok(other),

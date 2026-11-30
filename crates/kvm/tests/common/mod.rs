@@ -1,0 +1,1471 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The host model kvm's tests run over: physical memory in vectors, and a
+//! tree of jobs, each with its own pool of pages, behind `JobMem`, so the
+//! charges and the relations between jobs are checked as C16 will keep
+//! them. It checks the seam's rules as it goes: a page taken is zero, a
+//! page given back belongs to the job and use it names, and nothing is
+//! read or written outside a page some job handed out or the test made.
+//!
+//! It models a TLB too: every access a test makes through the model
+//! (`touch`, a fault the kernel resolves, `read_word`, `write_word`) caches
+//! the leaf it walked, and only an `invalidate` of that page, or the
+//! space's retirement, drops it. A cached translation that the tables no
+//! longer allow, a frame or right gone or the access flag cleared, is a
+//! missing invalidation, and so is a frame given back while one reaches
+//! it ([`Sys::check`], [`Sys::check_tlb`]).
+
+#![allow(dead_code)]
+
+pub mod pager_actions;
+pub mod world;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kcap::cap::Cap;
+use kvm::job::{Charges, Class, JobMem, Use};
+use kvm::{Job, PAGE_SIZE, PhysWords};
+
+/// The first job: the root job's stand-in, as C15's kernel has it.
+pub const J1: Job = Job(0x1000);
+/// A second job, a child of the first.
+pub const J2: Job = Job(0x2000);
+/// A third, unrelated to the others: a child of no one here.
+pub const J3: Job = Job(0x3000);
+
+/// Where each job's pool starts.
+const fn pool_base(j: Job) -> u64 {
+    0x10_0000_0000 * (j.0 >> 12)
+}
+
+/// A job's state in the model.
+#[derive(Clone, Debug, Default)]
+pub struct JobState {
+    pub parent: Option<Job>,
+    /// The most frames it may hold at once, if set: a model of a job whose
+    /// frames run out before its kernel memory does.
+    pub frame_limit: Option<u64>,
+    pub free: Vec<u64>,
+    pub size: u64,
+    pub charges: Charges,
+    pub partial: [u64; 3],
+}
+
+/// Physical memory and jobs.
+#[derive(Clone, Debug, Default)]
+pub struct Host {
+    /// Pages that hold something, by address. Others read as zero.
+    pub pages: BTreeMap<u64, Vec<u64>>,
+    pub jobs: BTreeMap<Job, JobState>,
+    /// Every page a job has handed out, with its job and use.
+    pub taken: BTreeMap<u64, (Job, Use)>,
+    /// Pages the test made itself, outside every pool: records retyped
+    /// from untyped memory, such as memory objects.
+    pub own: BTreeSet<u64>,
+    /// The job each untyped piece belongs to, by base.
+    pub untyped_jobs: BTreeMap<u64, Job>,
+    /// The job each thread belongs to.
+    pub thread_jobs: BTreeMap<u64, Job>,
+}
+
+impl Host {
+    /// J1 with `pages1` pages, and J2, its child, with `pages2`.
+    pub fn two_jobs(pages1: u64, pages2: u64) -> Host {
+        let mut h = Host::default();
+        h.add_job(J1, None, pages1);
+        h.add_job(J2, Some(J1), pages2);
+        h
+    }
+
+    /// Adds job `j` with `pages` free pages, a child of `parent`.
+    pub fn add_job(&mut self, j: Job, parent: Option<Job>, pages: u64) {
+        let base = pool_base(j);
+        // Taken from the end, so the lowest address goes first.
+        let free = (0..pages).rev().map(|i| base + i * PAGE_SIZE).collect();
+        self.jobs.insert(
+            j,
+            JobState {
+                parent,
+                free,
+                size: pages,
+                ..JobState::default()
+            },
+        );
+    }
+
+    /// Gives the test its own page at `pa`, outside every pool.
+    pub fn own_page(&mut self, pa: u64) {
+        assert_eq!(pa % PAGE_SIZE, 0);
+        self.own.insert(pa);
+    }
+
+    /// The job's free pages.
+    pub fn free(&self, j: Job) -> u64 {
+        self.jobs[&j].free.len() as u64
+    }
+
+    /// Checks that each job's free and charged pages add up to its pool,
+    /// and that the free pages are zero.
+    pub fn check(&self) {
+        for (j, st) in &self.jobs {
+            assert_eq!(
+                st.free.len() as u64 + st.charges.total(),
+                st.size,
+                "job {j:?}: {} free, {:?} charged, of {}",
+                st.free.len(),
+                st.charges,
+                st.size
+            );
+            for &p in &st.free {
+                assert!(self.page_is_zero(p), "free page {p:#x} of {j:?} isn't zero");
+            }
+            let held = self.taken.values().filter(|(tj, _)| tj == j).count() as u64;
+            assert_eq!(
+                held,
+                st.charges.total(),
+                "job {j:?}: charges don't match pages held"
+            );
+        }
+    }
+
+    pub fn page_is_zero(&self, pa: u64) -> bool {
+        self.pages
+            .get(&pa)
+            .is_none_or(|p| p.iter().all(|&w| w == 0))
+    }
+
+    fn page(&self, pa: u64) -> u64 {
+        let page = pa & !(PAGE_SIZE - 1);
+        assert!(
+            self.taken.contains_key(&page) || self.own.contains(&page),
+            "access at {pa:#x}, in a page nobody holds"
+        );
+        page
+    }
+}
+
+impl PhysWords for Host {
+    fn read(&self, pa: u64) -> u64 {
+        assert_eq!(pa % 8, 0, "misaligned read at {pa:#x}");
+        let page = self.page(pa);
+        self.pages
+            .get(&page)
+            .map_or(0, |p| p[((pa - page) / 8) as usize])
+    }
+
+    fn write(&mut self, pa: u64, v: u64) {
+        assert_eq!(pa % 8, 0, "misaligned write at {pa:#x}");
+        let page = self.page(pa);
+        let p = self
+            .pages
+            .entry(page)
+            .or_insert_with(|| vec![0; (PAGE_SIZE / 8) as usize]);
+        p[((pa - page) / 8) as usize] = v;
+    }
+}
+
+fn charge(c: &mut Charges, usage: Use, up: bool) {
+    let n = match usage {
+        Use::Frame => &mut c.frames,
+        Use::Slab => &mut c.slab_pages,
+        Use::Table => &mut c.tables,
+    };
+    if up {
+        *n += 1;
+    } else {
+        *n = n.checked_sub(1).expect("uncharged below zero");
+    }
+}
+
+impl JobMem for Host {
+    fn take_page(&mut self, job: Job, usage: Use) -> Option<u64> {
+        let st = self.jobs.get_mut(&job).expect("no such job");
+        if usage == Use::Frame && st.frame_limit.is_some_and(|l| st.charges.frames >= l) {
+            return None;
+        }
+        let pa = st.free.pop()?;
+        charge(&mut st.charges, usage, true);
+        assert!(self.page_is_zero(pa), "page {pa:#x} left the pool dirty");
+        self.taken.insert(pa, (job, usage));
+        Some(pa)
+    }
+
+    fn give_page(&mut self, job: Job, usage: Use, pa: u64) {
+        assert_eq!(
+            self.taken.remove(&pa),
+            Some((job, usage)),
+            "page {pa:#x} given back to {job:?} as {usage:?}"
+        );
+        // Zeroed on its way back.
+        self.pages.remove(&pa);
+        let st = self.jobs.get_mut(&job).expect("no such job");
+        charge(&mut st.charges, usage, false);
+        st.free.push(pa);
+    }
+
+    fn charged(&self, job: Job) -> Charges {
+        self.jobs.get(&job).map(|s| s.charges).unwrap_or_default()
+    }
+
+    fn partial(&self, job: Job, class: Class) -> u64 {
+        self.jobs[&job].partial[class.index()]
+    }
+
+    fn set_partial(&mut self, job: Job, class: Class, pa: u64) {
+        self.jobs.get_mut(&job).expect("no such job").partial[class.index()] = pa;
+    }
+
+    fn job_of_untyped(&self, cap: &Cap) -> Job {
+        let (base, _) = cap.object().unwrap_or((0, 0));
+        self.untyped_jobs.get(&base).copied().unwrap_or(J1)
+    }
+
+    fn job_of_thread(&self, tcb: u64) -> Job {
+        self.thread_jobs.get(&tcb).copied().unwrap_or(J1)
+    }
+
+    fn same_or_descendant(&self, job: Job, ancestor: Job) -> bool {
+        if ancestor == Job::NONE {
+            return true;
+        }
+        let mut at = Some(job);
+        while let Some(j) = at {
+            if j == ancestor {
+                return true;
+            }
+            at = self.jobs.get(&j).and_then(|s| s.parent);
+        }
+        false
+    }
+}
+
+/// A small seeded generator (Knuth's MMIX constants), so failures repeat.
+#[derive(Clone, Copy, Debug)]
+pub struct Lcg(pub u64);
+
+impl Lcg {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+
+    /// A number below `n`, which must not be 0.
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// The number of seeded runs: the per-change count, times
+/// `KSCHED_RUNS_SCALE` if it is set, as the nightly workflow sets it: the
+/// variable C12's and C14's seeded tests read, so one setting scales all.
+pub fn runs(per_change: u64) -> u64 {
+    let scale = std::env::var("KSCHED_RUNS_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    per_change.saturating_mul(scale)
+}
+
+// ---------------------------------------------------------------------
+// The whole store: the model above, shared, so that the capability slots,
+// the deletion hooks and the translation tables, which `kvm` reaches
+// through handles of their own, see the same memory as the records.
+// ---------------------------------------------------------------------
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use kcap::SlotRef;
+use kcap::delete::{Hooks, Unbound};
+use kcap::preempt::{Always, Budget, Never, Pending};
+use kcap::rights::Rights;
+use kvm::store::VmStore;
+use kvm::{Obj, object, space};
+
+/// The hardware effects the store recorded, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// `before_entries`: the stores before it are visible before any entry
+    /// stored after it.
+    Fence,
+    Stored,
+    Invalidate {
+        space: u64,
+        va: u64,
+    },
+    SyncIcache {
+        pa: u64,
+    },
+    Retire {
+        space: u64,
+    },
+    Copy {
+        dst: u64,
+        src: u64,
+    },
+}
+
+/// A translation a core's TLB may hold for a leaf: what the leaf allowed
+/// when an access walked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cached {
+    pub pa: u64,
+    pub size: u64,
+    pub write: bool,
+    pub exec: bool,
+}
+
+/// A thread's page wait, as the model's kernel keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageWait {
+    /// Waiting, with its deadline.
+    Waiting(u64),
+    /// Ended, as the pager protocol said.
+    Ended(kvm::pager::WaitEnd),
+}
+
+/// What the model records beside memory.
+#[derive(Clone, Debug, Default)]
+pub struct Log {
+    pub effects: Vec<Effect>,
+    pub finished: Vec<Cap>,
+    pub now: u64,
+    pub reap: u64,
+    /// Where the next object the test makes goes.
+    pub next: u64,
+    /// The pager endpoints' queue, in arrival order: (carrier, endpoint,
+    /// badge). The model's kernel serves one queue a pager, first come
+    /// first served, which a priority order refines.
+    pub requests: Vec<(u64, u64, u64)>,
+    /// Each thread's page wait, as the store's effects left it.
+    pub waits: BTreeMap<u64, PageWait>,
+    /// Every page wait's end, in order.
+    pub ended: Vec<(u64, kvm::pager::WaitEnd)>,
+    /// The work list of decided pending-page records, first in first out.
+    pub work: std::collections::VecDeque<kvm::Pend>,
+    /// A pager waiting to receive on an endpoint: the next request sent
+    /// there is delivered at once, as `kipc` delivers to a waiting
+    /// receiver, and recorded here.
+    pub receiving: Option<u64>,
+    pub delivered: Vec<kvm::pager::Request>,
+    /// The threads whose IPC buffers a kill unregistered in place.
+    pub unregistered: Vec<u64>,
+    /// The word-wait table's first bucket, in the test's own memory: the
+    /// kernel takes its table at boot.
+    pub words: u64,
+    /// The last word-wait arrival number given.
+    pub arrival: u64,
+    /// The threads in a word wait, as the store's effects left them.
+    pub word_waiting: BTreeSet<u64>,
+    /// Every word wait's end, in order.
+    pub word_ended: Vec<(u64, kvm::wordwait::WordEnd)>,
+    /// The pages written since the last fence, as a weakly ordered core's
+    /// stores may still be on their way: the kernel's pool clears a page's
+    /// link word as it hands it out, and copies and fills write the rest.
+    /// A new entry that maps one of them, or links one as a table, before a
+    /// fence is a bug (kernel specification, "Cross-core signals and TLB
+    /// maintenance").
+    pub unfenced: BTreeSet<u64>,
+    /// The model's TLB: by space and the leaf's first address, what an
+    /// access cached (module docs).
+    pub tlb: BTreeMap<(u64, u64), Cached>,
+    /// The drain and unbind hook calls in progress, one inside another,
+    /// and the most there have been: how deep a deletion step nests
+    /// (kernel specification, "Zombies that drain first").
+    pub hook_depth: u32,
+    pub max_hook_depth: u32,
+}
+
+/// The model, shared: every handle `kvm` asks for is a copy of it.
+#[derive(Clone)]
+pub struct Sys(pub Rc<RefCell<(Host, Log)>>);
+
+/// Where the objects the tests make live: outside every pool.
+pub const OWN: u64 = 0x1_0000_0000;
+
+impl Sys {
+    /// The model with J1 holding `pages1` pages and J2, its child,
+    /// `pages2`.
+    pub fn new(pages1: u64, pages2: u64) -> Sys {
+        let log = Log {
+            next: OWN,
+            now: 1000,
+            ..Log::default()
+        };
+        let sys = Sys(Rc::new(RefCell::new((Host::two_jobs(pages1, pages2), log))));
+        let words = sys.alloc(kvm::wordwait::BUCKETS * 8, PAGE_SIZE);
+        sys.log(|l| l.words = words);
+        sys
+    }
+
+    pub fn host<R>(&self, f: impl FnOnce(&mut Host) -> R) -> R {
+        f(&mut self.0.borrow_mut().0)
+    }
+
+    pub fn log<R>(&self, f: impl FnOnce(&mut Log) -> R) -> R {
+        f(&mut self.0.borrow_mut().1)
+    }
+
+    /// `bytes` of the test's own memory, aligned to `align` (at most a
+    /// page's, or the size), zero.
+    pub fn alloc(&self, bytes: u64, align: u64) -> u64 {
+        let at = self.log(|l| {
+            let at = l.next.next_multiple_of(align);
+            l.next = at + bytes;
+            at
+        });
+        let first = at & !(PAGE_SIZE - 1);
+        let mut p = first;
+        while p < at + bytes {
+            self.host(|h| h.own_page(p));
+            p += PAGE_SIZE;
+        }
+        at
+    }
+
+    /// A free capability slot, in the test's own memory.
+    pub fn slot(&self) -> SlotRef {
+        SlotRef(self.alloc(32, 32))
+    }
+
+    /// Puts `cap` in a new slot, as a root of the derivation tree.
+    pub fn root_cap(&self, cap: Cap) -> SlotRef {
+        let s = self.slot();
+        kcap::mdb::insert_root(&mut self.clone(), s, cap);
+        s
+    }
+
+    /// The capability in `slot`.
+    pub fn cap(&self, slot: SlotRef) -> Cap {
+        kcap::slot::cap(self, slot)
+    }
+
+    /// An address space of `job`, and its capability with every right.
+    pub fn space(&self, job: Job) -> (SlotRef, u64) {
+        let base = self.alloc(8192, 8192);
+        space::init(&mut self.clone(), base, job);
+        let s = self.root_cap(Cap::AddressSpace {
+            base,
+            rights: Rights::ALL,
+        });
+        (s, base)
+    }
+
+    /// An anonymous memory object of `pages` pages of `job`, and its
+    /// capability with every right.
+    pub fn anonymous(&self, pages: u64, job: Job) -> (SlotRef, Obj) {
+        let o = Obj(self.alloc(512, 512));
+        object::create(&mut self.clone(), o, object::Kind::Anonymous, pages, job);
+        let s = self.root_cap(Cap::MemoryObject {
+            ptr: o.0,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0,
+        });
+        (s, o)
+    }
+
+    /// A boot memory object of `pages` pages at `base`, with `flags`.
+    pub fn boot(&self, base: u64, pages: u64, flags: object::Flags) -> (SlotRef, Obj) {
+        let o = Obj(self.alloc(512, 512));
+        object::create_boot(&mut self.clone(), o, base, pages, flags);
+        let s = self.root_cap(Cap::MemoryObject {
+            ptr: o.0,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0,
+        });
+        (s, o)
+    }
+
+    /// A device memory object of `2^bits` bytes at `base`.
+    pub fn device(&self, base: u64, bits: u8) -> SlotRef {
+        self.root_cap(Cap::DeviceMemory {
+            base,
+            bits,
+            rights: Rights::ALL,
+            non_cacheable: false,
+            pages: 0,
+            binding: None,
+        })
+    }
+
+    /// A thread's 2 KiB, for its slots and kept bytes, of `job`.
+    pub fn thread(&self, job: Job) -> u64 {
+        let t = self.alloc(2048, 2048);
+        self.host(|h| h.thread_jobs.insert(t, job));
+        t
+    }
+
+    /// A copy of the capability in `src` with `rights`.
+    pub fn mint(&self, src: SlotRef, rights: Rights) -> SlotRef {
+        let d = self.slot();
+        kcap::ops::mint(&mut self.clone(), src, d, rights, kcap::ops::MintData::None)
+            .expect("mint");
+        d
+    }
+
+    /// Deletes the capability in `slot` to its end, then reaps.
+    pub fn delete(&self, slot: SlotRef) {
+        self.delete_with(slot, &mut Budget::new(Never));
+    }
+
+    /// Deletes under `budget`, calling again after each preemption, as the
+    /// kernel's restart does, counting the preemptions.
+    pub fn delete_with<P: Pending>(&self, slot: SlotRef, budget: &mut Budget<P>) -> u32 {
+        let mut n = 0;
+        while kcap::delete::delete(&mut self.clone(), &mut self.clone(), slot, budget).is_err() {
+            n += 1;
+            kvm::hooks::after_delete(&mut self.clone());
+        }
+        kvm::hooks::after_delete(&mut self.clone());
+        n
+    }
+
+    /// Revokes under `budget`, calling again after each preemption, as the
+    /// kernel's restart does, counting the preemptions.
+    pub fn revoke_with<P: Pending>(&self, slot: SlotRef, budget: &mut Budget<P>) -> u32 {
+        let mut n = 0;
+        while kcap::delete::revoke(&mut self.clone(), &mut self.clone(), slot, budget).is_err() {
+            n += 1;
+            kvm::hooks::after_delete(&mut self.clone());
+        }
+        kvm::hooks::after_delete(&mut self.clone());
+        n
+    }
+
+    /// Revokes every descendant of the capability in `slot`, then reaps.
+    pub fn revoke(&self, slot: SlotRef) {
+        while kcap::delete::revoke(
+            &mut self.clone(),
+            &mut self.clone(),
+            slot,
+            &mut Budget::new(Never),
+        )
+        .is_err()
+        {}
+        kvm::hooks::after_delete(&mut self.clone());
+    }
+
+    /// The effects recorded since the last call.
+    pub fn take_effects(&self) -> Vec<Effect> {
+        self.log(|l| std::mem::take(&mut l.effects))
+    }
+
+    /// Checks the model's per-job accounting, and every given space and
+    /// object with `kvm::check`.
+    pub fn check(&self, spaces: &[u64], objects: &[Obj]) {
+        self.host(|h| h.check());
+        self.check_tlb();
+        for &sp in spaces {
+            kvm::check::space(self, sp).unwrap_or_else(|e| panic!("space {sp:#x}: {e:?}"));
+        }
+        for &o in objects {
+            kvm::check::object(self, o).unwrap_or_else(|e| panic!("object {:#x}: {e:?}", o.0));
+        }
+        self.check_frames(objects);
+    }
+
+    /// `kvm::check` ties each entry to the frame its object's index or
+    /// share record names; this ties those to the pools (`kvm::check`'s
+    /// module docs: no entry maps a frame that is free). Every frame a live
+    /// object owns is taken, as a frame, by the object's job, and every
+    /// share record's by the job the record names; and no frame is held
+    /// twice, by two objects or by an object and a share record.
+    pub fn check_frames(&self, objects: &[Obj]) {
+        let taken = self.host(|h| h.taken.clone());
+        let mut held: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut hold = |frame: u64, by: (u64, u64), job: Job| {
+            assert_eq!(
+                taken.get(&frame),
+                Some(&(job, Use::Frame)),
+                "frame {frame:#x}, held by {by:x?}, isn't taken as {job:?}'s frame"
+            );
+            if let Some(was) = held.insert(frame, by) {
+                assert_eq!(was, by, "frame {frame:#x} is held twice");
+            }
+        };
+        for &o in objects {
+            let Some(r) = object::read(self, o) else {
+                continue;
+            };
+            if r.flags.destroyed || r.flags.kind == object::Kind::Contiguous {
+                continue;
+            }
+            let mut at = 0;
+            while at < r.size {
+                let n = kvm::index::next(self, &r.index, at, r.size, u32::MAX);
+                let Some((page, e)) = n.found else {
+                    break;
+                };
+                match e {
+                    kvm::index::Entry::Resident { frame, .. } => hold(frame, (o.0, page), r.job),
+                    kvm::index::Entry::Shared(sh) => {
+                        let rec = kvm::share::read(self, kvm::Share(sh));
+                        hold(rec.frame, (sh, 0), rec.job);
+                    }
+                    _ => {}
+                }
+                at = page + 1;
+            }
+        }
+    }
+
+    pub fn free(&self, j: Job) -> u64 {
+        self.host(|h| h.free(j))
+    }
+
+    pub fn charged(&self, j: Job) -> Charges {
+        self.host(|h| h.charged(j))
+    }
+
+    /// An access walked the tables for `va` of `space`: the TLB caches the
+    /// leaf it found, if one is valid with its access flag set. A real
+    /// access would have hit a translation already cached for the page, so
+    /// a stale one there fails here, before the walk replaces it.
+    pub fn tlb_fill(&self, space: u64, va: u64) {
+        let hit: Vec<_> = self
+            .stale_tlb()
+            .into_iter()
+            .filter(|&((sp, base), c)| sp == space && base <= va && va < base + c.size)
+            .collect();
+        assert!(
+            hit.is_empty(),
+            "an access at {va:#x} would hit a translation the tables no longer allow, a missing invalidation: {hit:x?}"
+        );
+        if let Some(l) = leaf(self, space, va)
+            && l.access_flag
+        {
+            let size = l.size();
+            let c = Cached {
+                pa: l.pa,
+                size,
+                write: l.el0_write,
+                exec: !l.uxn,
+            };
+            self.log(|lg| lg.tlb.insert((space, va & !(size - 1)), c));
+        }
+    }
+
+    /// The cached translations the tables no longer allow: each is an
+    /// entry cleared or changed without its invalidation.
+    pub fn stale_tlb(&self) -> Vec<((u64, u64), Cached)> {
+        let tlb = self.log(|l| l.tlb.clone());
+        tlb.into_iter()
+            .filter(|&((space, base), c)| match leaf(self, space, base) {
+                None => true,
+                Some(l) => {
+                    l.pa != c.pa
+                        || l.size() != c.size
+                        || !l.access_flag
+                        || (c.write && !l.el0_write)
+                        || (c.exec && l.uxn)
+                }
+            })
+            .collect()
+    }
+
+    /// Fails on any stale cached translation ([`Sys::stale_tlb`]).
+    pub fn check_tlb(&self) {
+        let stale = self.stale_tlb();
+        assert!(
+            stale.is_empty(),
+            "the TLB still holds translations the tables no longer allow, a missing invalidation: {stale:x?}"
+        );
+    }
+}
+
+impl PhysWords for Sys {
+    fn read(&self, pa: u64) -> u64 {
+        self.0.borrow().0.read(pa)
+    }
+
+    fn write(&mut self, pa: u64, v: u64) {
+        let mut h = self.0.borrow_mut();
+        h.0.write(pa, v);
+        h.1.unfenced.insert(pa & !(PAGE_SIZE - 1));
+    }
+}
+
+impl JobMem for Sys {
+    fn take_page(&mut self, job: Job, usage: Use) -> Option<u64> {
+        let p = self.host(|h| h.take_page(job, usage))?;
+        // As the kernel's pool clears the page's link word.
+        self.log(|l| l.unfenced.insert(p));
+        Some(p)
+    }
+
+    fn give_page(&mut self, job: Job, usage: Use, pa: u64) {
+        // No cached translation may still reach a page that goes back.
+        let reach: Vec<_> = self.log(|l| {
+            l.tlb
+                .iter()
+                .filter(|(_, c)| c.pa <= pa && pa < c.pa + c.size)
+                .map(|(k, c)| (*k, *c))
+                .collect()
+        });
+        assert!(
+            reach.is_empty(),
+            "page {pa:#x} goes back to {job:?} while the TLB reaches it: {reach:x?}"
+        );
+        self.host(|h| h.give_page(job, usage, pa))
+    }
+
+    fn charged(&self, job: Job) -> Charges {
+        self.0.borrow().0.charged(job)
+    }
+
+    fn partial(&self, job: Job, class: Class) -> u64 {
+        self.0.borrow().0.partial(job, class)
+    }
+
+    fn set_partial(&mut self, job: Job, class: Class, pa: u64) {
+        self.host(|h| h.set_partial(job, class, pa))
+    }
+
+    fn job_of_untyped(&self, cap: &Cap) -> Job {
+        self.0.borrow().0.job_of_untyped(cap)
+    }
+
+    fn job_of_thread(&self, tcb: u64) -> Job {
+        self.0.borrow().0.job_of_thread(tcb)
+    }
+
+    fn same_or_descendant(&self, job: Job, ancestor: Job) -> bool {
+        self.0.borrow().0.same_or_descendant(job, ancestor)
+    }
+}
+
+impl kcap::slot::Mem for Sys {
+    fn read(&self, slot: SlotRef) -> [u64; 4] {
+        let h = self.0.borrow();
+        core::array::from_fn(|i| h.0.read(slot.0 + 8 * i as u64))
+    }
+
+    fn write(&mut self, slot: SlotRef, words: [u64; 4]) {
+        let mut h = self.0.borrow_mut();
+        for (i, w) in words.into_iter().enumerate() {
+            h.0.write(slot.0 + 8 * i as u64, w);
+        }
+    }
+
+    fn clear(&mut self, pa: u64, len: u64) {
+        let mut h = self.0.borrow_mut();
+        for off in (0..len).step_by(8) {
+            h.0.write(pa + off, 0);
+        }
+    }
+
+    fn corrupt(&self, slot: SlotRef) -> ! {
+        panic!("slot {:#x} is corrupt", slot.0)
+    }
+}
+
+impl kmem::table::PhysMem for Sys {
+    fn read(&self, table: u64, i: usize) -> u64 {
+        self.0.borrow().0.read(table + 8 * i as u64)
+    }
+
+    fn write(&self, table: u64, i: usize, v: u64) {
+        let mut h = self.0.borrow_mut();
+        let at = table + 8 * i as u64;
+        // A new entry or table link: what it points at must have been
+        // fenced since it was last written.
+        if h.0.read(at) & 1 == 0 && v & 1 == 1 {
+            let pa = v & 0x0000_ffff_ffff_f000;
+            assert!(
+                !h.1.unfenced.contains(&pa),
+                "an entry at {at:#x} maps {pa:#x} before its contents were fenced"
+            );
+        }
+        h.0.write(at, v)
+    }
+}
+
+impl Hooks for Sys {
+    fn unbind(&mut self, slot: SlotRef, cap: &Cap) -> u32 {
+        match self.unbind_step(slot, cap) {
+            Unbound::Done(n) | Unbound::More(n) => n,
+        }
+    }
+
+    fn unbind_step(&mut self, slot: SlotRef, cap: &Cap) -> Unbound {
+        self.hook_in();
+        let u = kvm::hooks::unbind_step(self, slot, cap);
+        self.hook_out();
+        if let Some(u) = u {
+            return u;
+        }
+        // A thread's copy of its IPC buffer's object, in its slot 7.
+        if cap.binding() == Some(kcap::cap::Binding::IpcBuffer) {
+            let tcb = slot.0 & !((1 << kmem::untyped::THREAD_BITS) - 1);
+            kvm::buffer::detach(self, tcb, cap);
+        }
+        Unbound::Done(1)
+    }
+
+    fn drain(&mut self, zombie: &Cap) -> bool {
+        self.hook_in();
+        let done = kvm::hooks::drain(self, zombie).unwrap_or(true);
+        self.hook_out();
+        done
+    }
+
+    fn finish(&mut self, cap: &Cap) -> u32 {
+        self.log(|l| l.finished.push(*cap));
+        1
+    }
+}
+
+impl VmStore for Sys {
+    type Slots = Sys;
+    type Hooks = Sys;
+    type Tables = Sys;
+
+    fn slots(&self) -> Sys {
+        self.clone()
+    }
+
+    fn hooks(&self) -> Sys {
+        self.clone()
+    }
+
+    fn tables(&self) -> Sys {
+        self.clone()
+    }
+
+    fn before_entries(&mut self) {
+        self.log(|l| {
+            l.effects.push(Effect::Fence);
+            l.unfenced.clear();
+        });
+    }
+
+    fn entries_stored(&mut self) {
+        self.log(|l| l.effects.push(Effect::Stored));
+    }
+
+    fn invalidate(&mut self, space: u64, va: u64) {
+        self.log(|l| {
+            l.effects.push(Effect::Invalidate { space, va });
+            l.tlb
+                .retain(|&(sp, base), c| sp != space || va < base || va >= base + c.size);
+        });
+    }
+
+    fn sync_icache(&mut self, pa: u64) {
+        self.log(|l| l.effects.push(Effect::SyncIcache { pa }));
+    }
+
+    fn retire_space(&mut self, space: u64) {
+        self.log(|l| {
+            l.effects.push(Effect::Retire { space });
+            l.tlb.retain(|&(sp, _), _| sp != space);
+        });
+    }
+
+    fn now(&self) -> u64 {
+        self.0.borrow().1.now
+    }
+
+    fn reap_head(&self) -> u64 {
+        self.0.borrow().1.reap
+    }
+
+    fn set_reap_head(&mut self, pa: u64) {
+        self.log(|l| l.reap = pa);
+    }
+
+    fn begin_page_wait(&mut self, t: u64, deadline: u64) {
+        self.log(|l| l.waits.insert(t, PageWait::Waiting(deadline)));
+    }
+
+    fn send_request(&mut self, t: u64, ep: &Cap) {
+        let Cap::Endpoint { ptr, badge, .. } = *ep else {
+            panic!("a request sent on {ep:?}");
+        };
+        if self.log(|l| l.receiving.take() == Some(ptr)) {
+            let r = kvm::pager::received(&mut self.clone(), t).expect("a carrier");
+            self.log(|l| l.delivered.push(r));
+            return;
+        }
+        self.log(|l| {
+            assert!(
+                !l.requests.iter().any(|q| q.0 == t),
+                "thread {t:#x} queued twice"
+            );
+            l.requests.push((t, ptr, badge))
+        });
+    }
+
+    fn withdraw_request(&mut self, t: u64) {
+        self.log(|l| l.requests.retain(|q| q.0 != t));
+    }
+
+    fn end_page_wait(&mut self, t: u64, end: kvm::pager::WaitEnd) {
+        self.log(|l| {
+            assert!(
+                matches!(l.waits.get(&t), Some(PageWait::Waiting(_))),
+                "thread {t:#x} ends a page wait it isn't in"
+            );
+            assert!(
+                !l.requests.iter().any(|q| q.0 == t),
+                "thread {t:#x} still carries a request"
+            );
+            l.waits.insert(t, PageWait::Ended(end));
+            l.ended.push((t, end));
+        });
+        // The kernel raises the fault at once, which ends the fault's
+        // attempt; a thread that repeats its access keeps it.
+        if end != kvm::pager::WaitEnd::Resume {
+            kvm::fault::clear(&mut self.clone(), t);
+        }
+    }
+
+    fn queue_pending(&mut self, p: kvm::Pend) {
+        let mut w = kvm::pager::wlinks(self, p);
+        assert!(!w.queued, "record {:#x} queued twice", p.0);
+        w.queued = true;
+        kvm::pager::set_wlinks(&mut self.clone(), p, w);
+        self.log(|l| l.work.push_back(p));
+    }
+
+    fn unqueue_pending(&mut self, p: kvm::Pend) {
+        let mut w = kvm::pager::wlinks(self, p);
+        w.queued = false;
+        kvm::pager::set_wlinks(&mut self.clone(), p, w);
+        self.log(|l| l.work.retain(|&q| q != p));
+    }
+
+    fn copy_page(&mut self, dst: u64, src: u64) {
+        for off in (0..PAGE_SIZE).step_by(8) {
+            let v = PhysWords::read(self, src + off);
+            PhysWords::write(self, dst + off, v);
+        }
+        self.log(|l| l.effects.push(Effect::Copy { dst, src }));
+    }
+
+    fn buffer_unregistered(&mut self, tcb: u64) {
+        self.log(|l| l.unregistered.push(tcb));
+    }
+
+    fn word_bucket(&self, i: u64) -> u64 {
+        assert!(i < kvm::wordwait::BUCKETS, "bucket {i} past the table");
+        self.log(|l| l.words + 8 * i)
+    }
+
+    fn next_arrival(&mut self) -> u64 {
+        self.log(|l| {
+            l.arrival += 1;
+            l.arrival
+        })
+    }
+
+    fn begin_word_wait(&mut self, t: u64) {
+        self.log(|l| {
+            assert!(l.word_waiting.insert(t), "thread {t:#x} waits on two words");
+        });
+    }
+
+    fn end_word_wait(&mut self, t: u64, end: kvm::wordwait::WordEnd) {
+        assert!(
+            !kvm::wordwait::is_waiting(self, t),
+            "thread {t:#x} ends its word wait still linked"
+        );
+        self.log(|l| {
+            assert!(
+                l.word_waiting.remove(&t),
+                "thread {t:#x} ends a word wait it isn't in"
+            );
+            l.word_ended.push((t, end));
+        });
+    }
+}
+
+impl Sys {
+    /// A drain or unbind hook call begins: one level deeper.
+    fn hook_in(&self) {
+        self.log(|l| {
+            l.hook_depth += 1;
+            l.max_hook_depth = l.max_hook_depth.max(l.hook_depth);
+        });
+    }
+
+    /// A drain or unbind hook call ends.
+    fn hook_out(&self) {
+        self.log(|l| l.hook_depth -= 1);
+    }
+
+    /// Ends the word wait of `t` at its deadline or a cancel, as donation
+    /// does: `cancel_other` takes it out of its tree.
+    pub fn end_word_wait_by_donation(&self, t: u64) {
+        kvm::wordwait::cancel(&mut self.clone(), t);
+        self.log(|l| {
+            assert!(
+                l.word_waiting.remove(&t),
+                "thread {t:#x} isn't in a word wait"
+            );
+        });
+    }
+
+    /// The word-wait ends recorded since the last call.
+    pub fn take_word_ends(&self) -> Vec<(u64, kvm::wordwait::WordEnd)> {
+        self.log(|l| std::mem::take(&mut l.word_ended))
+    }
+
+    /// Checks the word-wait table, and that the waiters it holds are the
+    /// threads the store's effects left waiting.
+    pub fn check_words(&self) {
+        let n = kvm::check::words(self).unwrap_or_else(|e| panic!("words: {e:?}"));
+        assert_eq!(n, self.log(|l| l.word_waiting.len()), "word waiters");
+    }
+}
+
+/// The ID `aspis.kernel.fault`'s keys name, as the kernel passes it: the
+/// tests' stand-in, since kvm doesn't know the IDL.
+pub const FAULT_ID: [u8; 32] = [0xfa; 32];
+
+impl Sys {
+    /// A pager-backed memory object of `pages` pages of `job`, with the
+    /// default fetch timeout `timeout`, immutable or not, whose pager
+    /// endpoint's copy carries `badge`: its pager capability, the object,
+    /// and the endpoint's own capability, from which the copy derives.
+    pub fn pager(
+        &self,
+        pages: u64,
+        job: Job,
+        timeout: u64,
+        immutable: bool,
+        badge: u64,
+    ) -> (SlotRef, Obj, SlotRef) {
+        let o = Obj(self.alloc(512, 512));
+        object::create(&mut self.clone(), o, object::Kind::PagerBacked, pages, job);
+        let mut r = object::read(self, o).expect("made");
+        r.param = timeout;
+        r.flags.immutable = immutable;
+        object::write(&mut self.clone(), o, &r);
+        let rights = if immutable {
+            Rights::READ
+        } else {
+            Rights::from_bits(Rights::READ.bits() | Rights::WRITE.bits())
+        };
+        let pc = self.root_cap(Cap::Pager { ptr: o.0, rights });
+        let ep = self.alloc(64, 64);
+        let es = self.root_cap(Cap::Endpoint {
+            ptr: ep,
+            rights: Rights::ALL,
+            badge,
+            binding: None,
+        });
+        kcap::ops::bind_copy(
+            &mut self.clone(),
+            es,
+            SlotRef(o.0 + 0x20),
+            kcap::cap::Binding::PagerEndpoint,
+        )
+        .expect("bind the pager endpoint");
+        (pc, o, es)
+    }
+
+    /// The endpoint the pager endpoint's copy of `o` names.
+    pub fn endpoint_of(&self, o: Obj) -> u64 {
+        match kcap::slot::cap(self, SlotRef(o.0 + 0x20)) {
+            Cap::Endpoint { ptr, .. } => ptr,
+            c => panic!("no pager endpoint: {c:?}"),
+        }
+    }
+
+    /// The carriers queued, in order.
+    pub fn queued(&self) -> Vec<u64> {
+        self.log(|l| l.requests.iter().map(|q| q.0).collect())
+    }
+
+    /// The pager receives the first request queued: the model's `kipc`
+    /// delivery, which calls `kvm::pager::received`.
+    pub fn receive(&self) -> Option<kvm::pager::Request> {
+        let t = self.log(|l| (!l.requests.is_empty()).then(|| l.requests.remove(0)))?;
+        Some(kvm::pager::received(&mut self.clone(), t.0).expect("a carrier"))
+    }
+
+    /// The page wait of `t`.
+    pub fn wait_of(&self, t: u64) -> Option<PageWait> {
+        self.log(|l| l.waits.get(&t).copied())
+    }
+
+    /// Runs the work list's units to its end, as a core's batches do.
+    pub fn run_work(&self) -> usize {
+        let mut n = 0;
+        while let Some(p) = self.log(|l| l.work.front().copied()) {
+            n += 1;
+            kvm::pager::work_unit(&mut self.clone(), p);
+            assert!(n < 1 << 16, "the work list never empties");
+        }
+        n
+    }
+
+    /// Faults `access` at `va` by thread `t` in `space`, with PC `pc`, as
+    /// the kernel's abort entry does, under no preemption.
+    pub fn fault(
+        &self,
+        t: u64,
+        space: u64,
+        pc: u64,
+        va: u64,
+        access: kvm::fault::Access,
+    ) -> kvm::fault::Fault {
+        self.fault_with(t, space, pc, va, access, &mut Budget::new(Never))
+    }
+
+    /// [`Sys::fault`] under `budget`.
+    pub fn fault_with<P: Pending>(
+        &self,
+        t: u64,
+        space: u64,
+        pc: u64,
+        va: u64,
+        access: kvm::fault::Access,
+        budget: &mut Budget<P>,
+    ) -> kvm::fault::Fault {
+        let esr = match access {
+            kvm::fault::Access::Write => 0x9200_0047,
+            kvm::fault::Access::Read => 0x9200_0007,
+            kvm::fault::Access::Exec => 0x8200_0007,
+        };
+        let f = kvm::fault::fault(
+            &mut self.clone(),
+            t,
+            space,
+            pc,
+            esr,
+            va,
+            access,
+            &FAULT_ID,
+            budget,
+        );
+        // The retried access walks the tables again.
+        if f == kvm::fault::Fault::Retry {
+            self.tlb_fill(space, va);
+        }
+        f
+    }
+
+    /// Moves the model's clock to `now`.
+    pub fn set_now(&self, now: u64) {
+        self.log(|l| l.now = now);
+    }
+}
+
+/// Read, read-write and read-execute, as Map's rights word names them.
+pub const R: u64 = 1;
+pub const RW: u64 = 3;
+pub const RX: u64 = 5;
+
+/// A fetch timeout the tests name.
+pub const T: u64 = 1000;
+
+/// Maps `pages` pages of the object whose capability is in `src`, from
+/// page `offset`, at `va` of the space whose capability is in `space`.
+pub fn map(
+    sys: &Sys,
+    src: SlotRef,
+    space: SlotRef,
+    va: u64,
+    offset: u64,
+    pages: u64,
+    rights: u64,
+) -> Result<kvm::Map, kvm::Status> {
+    map_t(sys, src, space, va, offset, pages, rights, T)
+}
+
+/// [`map`], with a fetch timeout word.
+#[allow(clippy::too_many_arguments)]
+pub fn map_t(
+    sys: &Sys,
+    src: SlotRef,
+    space: SlotRef,
+    va: u64,
+    offset: u64,
+    pages: u64,
+    rights: u64,
+    timeout: u64,
+) -> Result<kvm::Map, kvm::Status> {
+    let a = kvm::mapping::MapArgs {
+        va,
+        offset,
+        pages,
+        rights,
+        timeout,
+    };
+    kvm::mapping::map(&mut sys.clone(), src, &sys.cap(space), &a)
+}
+
+/// Unmaps, calling again after each preemption; the number of calls.
+pub fn unmap_with<P: Pending>(
+    sys: &Sys,
+    space: SlotRef,
+    va: u64,
+    pages: u64,
+    budget: &mut Budget<P>,
+) -> (Result<(), kvm::Status>, u32) {
+    let cap = sys.cap(space);
+    let mut calls = 1;
+    loop {
+        match kvm::mapping::unmap(&mut sys.clone(), &cap, va, pages, budget) {
+            Ok(r) => {
+                kvm::hooks::after_delete(&mut sys.clone());
+                return (r, calls);
+            }
+            Err(_) => calls += 1,
+        }
+    }
+}
+
+/// Unmaps to the end.
+pub fn unmap(sys: &Sys, space: SlotRef, va: u64, pages: u64) -> Result<(), kvm::Status> {
+    unmap_with(sys, space, va, pages, &mut Budget::new(Never)).0
+}
+
+/// Faults `access` at `va` of `space`, as the fault path resolves it.
+pub fn touch(sys: &Sys, space: u64, va: u64, access: kvm::fault::Access) -> kvm::fault::Outcome {
+    let out = kvm::fault::resolve(&mut sys.clone(), space, va, access);
+    // The retried access walks the tables again.
+    if matches!(
+        out,
+        kvm::fault::Outcome::Mapped | kvm::fault::Outcome::Spurious
+    ) {
+        sys.tlb_fill(space, va);
+    }
+    out
+}
+
+/// The leaf that maps `va` in `space`, if one does.
+pub fn leaf(sys: &Sys, space: u64, va: u64) -> Option<kmem::desc::Leaf> {
+    let t = kmem::table::Tables::new(sys, space, kmem::desc::Half::User);
+    match t.walk(va) {
+        kmem::table::Walk::Leaf { leaf, .. } => Some(leaf),
+        kmem::table::Walk::Invalid { .. } => None,
+    }
+}
+
+/// The frame of page `page` of the anonymous object `o`, taken from its
+/// job if it has none.
+pub fn page_of(sys: &Sys, o: Obj, page: u64) -> u64 {
+    let job = object::read(sys, o).expect("an object").job;
+    object::anonymous_page(&mut sys.clone(), o, job, page).expect("a frame")
+}
+
+/// The resident frame of page `page` of `o`, if it has one.
+pub fn frame(sys: &Sys, o: Obj, page: u64) -> Option<u64> {
+    let r = object::read(sys, o)?;
+    object::resident_frame(sys, &r, page)
+}
+
+/// A budget that checks after every unit, and always finds one pending.
+pub fn every() -> Budget<Always> {
+    Budget::with_threshold(Always, 1)
+}
+
+// ---------------------------------------------------------------------
+// Clones (ADR 0057, rule 4).
+// ---------------------------------------------------------------------
+
+impl Sys {
+    /// Clones `pages` pages from `offset` of the object whose capability
+    /// is in `src` into a new clone of `job`, as the kernel's call does:
+    /// every check, then the retype (a record of the test's own memory),
+    /// then the clone, made again after each preemption, with every check
+    /// repeated. The status, the clone's capability and record if the
+    /// checks passed, and the calls made.
+    pub fn clone_with<P: Pending>(
+        &self,
+        src: SlotRef,
+        job: Job,
+        offset: u64,
+        pages: u64,
+        budget: &mut Budget<P>,
+    ) -> (kvm::Status, Option<(SlotRef, Obj)>, u32) {
+        let plan = match kvm::clone::check(self, src, job, offset, pages) {
+            Ok(p) => p,
+            Err(e) => return (e, None, 1),
+        };
+        let x = Obj(self.alloc(512, 512));
+        let dst = self.root_cap(Cap::MemoryObject {
+            ptr: x.0,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0,
+        });
+        let mut calls = 1;
+        let mut r = kvm::clone::start(&mut self.clone(), x, &plan, job, offset, pages, budget);
+        while r.is_err() {
+            calls += 1;
+            // Made again: every check, then the clone it made.
+            let plan = kvm::clone::check(self, src, job, offset, pages)
+                .expect("every check passes when made again");
+            assert!(kvm::clone::is_clone_of(self, x, plan.source, offset, pages));
+            r = kvm::clone::continue_clone(
+                &mut self.clone(),
+                plan.source,
+                x,
+                offset,
+                pages,
+                budget,
+            );
+        }
+        match r {
+            Ok(st) => (st, Some((dst, x)), calls),
+            Err(_) => panic!("preempted after the loop"),
+        }
+    }
+
+    /// [`Sys::clone_with`] with no preemption.
+    pub fn clone_of(
+        &self,
+        src: SlotRef,
+        job: Job,
+        offset: u64,
+        pages: u64,
+    ) -> Result<(SlotRef, Obj), kvm::Status> {
+        match self.clone_with(src, job, offset, pages, &mut Budget::new(Never)) {
+            (kvm::Status::Ok, Some(c), _) => Ok(c),
+            (e, _, _) => Err(e),
+        }
+    }
+
+    /// Decommits, made again after each preemption; the calls made.
+    pub fn decommit_with<P: Pending>(
+        &self,
+        mo: SlotRef,
+        first: u64,
+        count: u64,
+        budget: &mut Budget<P>,
+    ) -> (Result<(), kvm::Status>, u32) {
+        let cap = self.cap(mo);
+        let mut calls = 1;
+        loop {
+            match kvm::clone::decommit(&mut self.clone(), &cap, first, count, budget) {
+                Ok(r) => return (r, calls),
+                Err(_) => calls += 1,
+            }
+        }
+    }
+
+    /// Decommits to the end.
+    pub fn decommit(&self, mo: SlotRef, first: u64, count: u64) -> Result<(), kvm::Status> {
+        self.decommit_with(mo, first, count, &mut Budget::new(Never))
+            .0
+    }
+
+    /// Makes page `page` of the pager-backed or anonymous object `o`
+    /// resident in a frame of its job filled with `value`, as a Supply
+    /// would: the tests' shortcut to a resident root page.
+    pub fn put_page(&self, o: Obj, page: u64, value: u64) -> u64 {
+        let r = object::read(self, o).expect("an object");
+        let f = self.clone().take_page(r.job, Use::Frame).expect("a frame");
+        for off in (0..PAGE_SIZE).step_by(8) {
+            PhysWords::write(&mut self.clone(), f + off, value);
+        }
+        let mut root = r.index;
+        kvm::index::set(
+            &mut self.clone(),
+            r.job,
+            &mut root,
+            page,
+            kvm::index::Entry::Resident {
+                frame: f,
+                dirty: false,
+                accessed: false,
+                pins: 0,
+            },
+        )
+        .expect("an index node");
+        object::set_index_root(&mut self.clone(), o, &root);
+        let mut r = object::read(self, o).expect("an object");
+        r.resident += 1;
+        object::write(&mut self.clone(), o, &r);
+        f
+    }
+
+    /// The first word a thread of `space` reads at `va`, faulting it in
+    /// for reading first: what the access sees.
+    pub fn read_word(&self, space: u64, va: u64) -> u64 {
+        self.check_tlb();
+        let out = touch(self, space, va, kvm::fault::Access::Read);
+        assert!(
+            matches!(
+                out,
+                kvm::fault::Outcome::Mapped | kvm::fault::Outcome::Spurious
+            ),
+            "a read at {va:#x}: {out:?}"
+        );
+        let l = leaf(self, space, va).expect("mapped");
+        PhysWords::read(self, l.pa + (va & (PAGE_SIZE - 1) & !7))
+    }
+
+    /// Writes `v` at `va` of `space`, faulting the page in for writing
+    /// first, as a thread's store does: the outcome of the last fault.
+    pub fn write_word(&self, space: u64, va: u64, v: u64) -> kvm::fault::Outcome {
+        self.check_tlb();
+        let mut out = kvm::fault::Outcome::Mapped;
+        for _ in 0..4 {
+            if let Some(l) = leaf(self, space, va)
+                && l.el0_write
+                && l.access_flag
+            {
+                self.tlb_fill(space, va);
+                PhysWords::write(&mut self.clone(), l.pa + (va & (PAGE_SIZE - 1) & !7), v);
+                return out;
+            }
+            out = touch(self, space, va, kvm::fault::Access::Write);
+            if !matches!(
+                out,
+                kvm::fault::Outcome::Mapped | kvm::fault::Outcome::Spurious
+            ) {
+                return out;
+            }
+        }
+        panic!("a write at {va:#x} never mapped: {out:?}");
+    }
+
+    /// Checks [`Sys::check`], and that the share records the objects'
+    /// entries point at count them.
+    pub fn check_all(&self, spaces: &[u64], objects: &[Obj]) {
+        self.check(spaces, objects);
+        kvm::check::shares(self, objects).unwrap_or_else(|e| panic!("shares: {e:?}"));
+    }
+}
+
+/// The thread at `t`'s slot 7.
+pub fn slot7(t: u64) -> SlotRef {
+    SlotRef(t + kcap::cap::Binding::IpcBuffer.thread_slot() * kcap::SLOT_SIZE)
+}
+
+/// Registers an IPC buffer as the kernel does: a page the object doesn't
+/// own made its own first, the check, the copy in slot 7, then the pin
+/// and the link.
+pub fn register_buffer(
+    sys: &Sys,
+    base: u64,
+    t: u64,
+    va: u64,
+    src: SlotRef,
+) -> Result<kvm::buffer::Registration, kvm::Status> {
+    kvm::buffer::prepare(
+        &mut sys.clone(),
+        base,
+        t,
+        va,
+        &sys.cap(src),
+        &mut Budget::new(Never),
+    )
+    .expect("no preemption")?;
+    let reg = kvm::buffer::check(&sys.clone(), base, t, va, &sys.cap(src))?;
+    kcap::ops::bind_ipc_buffer(&mut sys.clone(), src, slot7(t), reg.page).expect("bind");
+    kvm::buffer::attach(&mut sys.clone(), t, &reg)?;
+    Ok(reg)
+}

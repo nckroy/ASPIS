@@ -20,11 +20,12 @@ use super::object;
 use super::syscall::{self, Args};
 use super::testkit::{
     answer_fault, badged, buf, caller_of, caller_thread, check, copy_with, endpoint_obj, epc,
-    give_buffer, idle_thread, idle_thread_in, info, many, on_this_core, others, queue, queue_len,
-    queued_at, reply_obj, rpc, scratch, set_buf, set_words, slots_of, status, tcb, words, x,
+    fault_received, give_buffer, idle_thread, idle_thread_in, info, many, on_this_core, others,
+    queue, queue_len, queued_at, reply_obj, rpc, scratch, set_buf, set_words, slots_of, status,
+    tcb, words, x,
 };
+use crate::cap;
 use crate::cap::testkit::Scratch;
-use crate::cap::{self, map};
 use crate::sched::fault::Kind;
 use crate::sched::object::{Tcb, UserContext, Wait, flag};
 use crate::sched::percore::this_core;
@@ -34,6 +35,7 @@ use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::trap::{CANCEL_BADGED_SENDS, DELETE, FORCE_PREEMPT};
 use crate::testing::user::Program;
+use crate::vm::testkit as vm;
 use core::sync::atomic::{AtomicU64, Ordering};
 use kcap::SlotRef;
 use kcap::cap::{Binding, Cap};
@@ -41,8 +43,7 @@ use kcap::ops::MintData;
 use kcap::preempt::{Always, Budget};
 use kcap::rights::Rights;
 use kipc::Outcome::{Blocked, Done};
-use kipc::msg::{Info, Status, buffer, fault};
-use kmem::desc::UserPerm;
+use kipc::msg::{Info, Status, buffer};
 use kmem::untyped::ObjectType;
 use ksched::donation::Reply;
 
@@ -944,12 +945,6 @@ fn sc_of(s: SlotRef) -> crate::sched::object::Sc {
     }
 }
 
-/// A fault message's body word `i` in the buffer page at `pa`, as the value
-/// the kernel wrote big-endian.
-fn body(pa: u64, i: u64) -> u64 {
-    u64::from_be_bytes(buf(pa, buffer::BUFFER_WORDS + 8 * i).to_ne_bytes())
-}
-
 crate::kernel_test!(ipc_faults_over_endpoints, {
     // ADR 0056, rules 1 and 2; kernel specification, "Fault delivery": a
     // fault reaches a waiting handler as a message, donating the thread's
@@ -974,11 +969,25 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     watch(h);
     assert!(run_until(w_not_receiving, ms(2_000)), "no fault came");
     assert_eq!((status(h), x(h, 6)), (OK, 0xfa17));
-    assert_eq!(Info::decode(x(h, 1)), fault::info());
-    assert_eq!(words(h), [fault::word0(Kind::Unmapped as u16), 0, 0, 0]);
+    // A request of aspis.kernel.fault/1 (C15), with no capabilities.
+    let i = Info::decode(x(h, 1));
+    assert_eq!((i.label, i.caps), (0, 0));
+    assert!(
+        i.len as u64 > 32,
+        "the handler has a buffer, so the body came"
+    );
+    assert_eq!(words(h), [kmsg::word0(Kind::Unmapped as u16), 0, 0, 0]);
     let pc = u.tcb.with(|b| b.ctx.pc);
-    assert_eq!((body(hpa, 0), body(hpa, 2)), (pc, UNMAPPED_VA));
-    assert_eq!(body(hpa, 1), u.tcb.state().fault.esr);
+    let (site, f) = fault_received(h, Some(hpa)).expect("not a fault message");
+    assert_eq!(
+        f,
+        kmsg::Fault::Unmapped {
+            address: UNMAPPED_VA,
+            access: kmsg::Access::Read
+        }
+    );
+    assert_eq!((site.pc, site.far), (pc, Some(UNMAPPED_VA)));
+    assert_eq!(site.esr, u.tcb.state().fault.esr);
     for i in 0..3 {
         assert_eq!(buf(hpa, buffer::BADGES + 8 * i), 0, "badge word {i}");
     }
@@ -1007,12 +1016,17 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     watch(h);
     assert!(run_until(w_not_receiving, ms(2_000)), "no udf fault");
     assert_eq!((status(h), x(h, 6)), (OK, 0xfa17));
+    assert_eq!(words(h), [kmsg::word0(Kind::UserException as u16), 0, 0, 0]);
+    let (site, f) = fault_received(h, Some(hpa)).expect("not a fault message");
+    assert_eq!(site.esr >> 26, 0, "not an unknown-instruction syndrome");
     assert_eq!(
-        words(h),
-        [fault::word0(Kind::UserException as u16), 0, 0, 0]
+        f,
+        kmsg::Fault::UserException {
+            class: 0,
+            iss: kmsg::iss(site.esr)
+        }
     );
-    assert_eq!(body(hpa, 1) >> 26, 0, "not an unknown-instruction syndrome");
-    assert_eq!(body(hpa, 2), 0, "a stale fault address reached the handler");
+    assert_eq!(site.far, None, "a stale fault address reached the handler");
     assert_eq!(z.tcb.state().fault.addr, 0);
     let mut regs: UserContext = thread::read_registers(z.thread).unwrap();
     regs.pc += 4;
@@ -1031,7 +1045,7 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     watch(h2);
     assert!(run_until(w_not_receiving, ms(2_000)));
     assert_eq!((status(h2), Info::decode(x(h2, 1)).len), (OK, 32));
-    assert_eq!(x(h2, 2), fault::word0(Kind::UnknownSyscall as u16));
+    assert_eq!(x(h2, 2), kmsg::word0(Kind::UnknownSyscall as u16));
     assert_eq!(endpoint::reply(h2, r, false, 0), Ok(()));
     watch(v.tcb);
     assert!(run_until(w_done, ms(2_000)));
@@ -1069,10 +1083,13 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     assert!(run_until(w_not_receiving, ms(5_000)), "no timeout fault");
     assert_eq!(
         (x(h, 2), x(h, 6)),
-        (fault::word0(Kind::Timeout as u16), 0x7e)
+        (kmsg::word0(Kind::Timeout as u16), 0x7e)
     );
-    assert_eq!(body(hpa, 2), 0xbad);
-    assert!(body(hpa, 3) > 0, "no time used");
+    let Some((_, kmsg::Fault::Timeout { badge, used })) = fault_received(h, Some(hpa)) else {
+        panic!("not a timeout fault");
+    };
+    assert_eq!(badge, 0xbad);
+    assert!(used > 0, "no time used");
     assert!(h.sc().is_none(), "a timeout fault donated");
     assert_eq!(w4.tcb.wait(), Wait::Call);
     assert_eq!(endpoint::reply(h, r4, false, 0), Ok(()));
@@ -1172,33 +1189,27 @@ fn restore_depth(s: SlotRef, d: u16) {
 
 crate::kernel_test!(ipc_buffer_registration, {
     // K29; ADR 0048, rule 5: every check before anything changes, and the
-    // copy in slot 7 pins the page until it is revoked.
+    // copy in slot 7 pins the page until it is revoked. C15: the capability
+    // is a memory object's, the page is found through the space's mapping
+    // records and must be resident in the object.
     let mut sc = Scratch::with_device(20);
     make_room();
     report::clear();
     let s = space(&mut sc);
     let (_, m) = idle_thread(&mut sc, 10);
     let (ts, t) = idle_thread_in(&mut sc, s, 10);
-    let rw = UserPerm {
-        write: true,
-        exec: false,
-    };
-    let ro = UserPerm {
-        write: false,
-        exec: false,
-    };
     let va = super::testkit::BUF_VA;
-    let f = sc.make(ObjectType::Frame4K);
-    map(f, s, va, rw, sc.ram).unwrap();
-    let fro = sc.make(ObjectType::Frame4K);
-    map(fro, s, va + 0x1000, ro, sc.ram).unwrap();
-    let other = sc.make(ObjectType::Frame4K);
-    let dev = sc.make_from(sc.dev(), ObjectType::Frame4K);
+    let f = vm::anonymous(&mut sc, 1);
+    vm::map(f, s, va, 0, 1, vm::RW).unwrap();
+    let fro = vm::anonymous(&mut sc, 1);
+    vm::map(fro, s, va + 0x1000, 0, 1, vm::R).unwrap();
+    let other = vm::anonymous(&mut sc, 1);
+    let dev = vm::device(&mut sc, 12);
     let weak = sc.take();
     cap::mint(f, weak, Rights::READ, MintData::None).unwrap();
     let thread_addr = sc.addr_of(ts);
-    let set = |frame: SlotRef, at: u64| {
-        let a = sc.addr_of(frame);
+    let set = |mo: SlotRef, at: u64| {
+        let a = sc.addr_of(mo);
         syscall::set_ipc_buffer(m, thread_addr, a, at, &mut cap::budget()).unwrap();
         status(m).0
     };
@@ -1208,21 +1219,30 @@ crate::kernel_test!(ipc_buffer_registration, {
     assert_eq!(set(other, va), Status::InvalidArgument);
     assert_eq!(set(dev, va), Status::NotRam);
     assert_eq!(set(weak, va), Status::MissingRight);
+    // Mapped, but never touched: the page isn't resident in the object.
+    assert_eq!(set(f, va), Status::NotResident);
     assert_eq!(object::ipc(t).buf_pa, 0);
     assert!(t.slot_cap(7).is_null());
+    vm::fault_in(s, va, kvm::fault::Access::Write);
     assert_eq!(set(f, va), Status::Ok);
-    let pa = cap::cap(f).object().unwrap().0;
+    let pa = vm::frame(f, 0).unwrap();
+    let fptr = crate::cap::testkit::base(f);
     assert_eq!((object::ipc(t).buf_va, object::ipc(t).buf_pa), (va, pa));
     assert!(matches!(
         t.slot_cap(7),
-        Cap::Frame { binding: Some(Binding::IpcBuffer), base, .. } if base == pa
+        Cap::MemoryObject { binding: Some(Binding::IpcBuffer), ptr, page: 0, .. } if ptr == fptr
     ));
-    // Revoking the frame's capability unregisters it.
+    // Revoking the object's capability unregisters it, and takes the
+    // mapping with it.
     cap::revoke(f);
     assert_eq!(object::ipc(t).buf_pa, 0);
     assert!(t.slot_cap(7).is_null());
+    assert_eq!(
+        vm::touch(s, va, kvm::fault::Access::Read),
+        kvm::fault::Outcome::Unmapped
+    );
     // Registered again, then unregistered with address 0.
-    map(f, s, va, rw, sc.ram).unwrap();
+    vm::map(f, s, va, 0, 1, vm::RW).unwrap();
     let deep = sc.take();
     let (e, _) = endpoint_obj(&mut sc);
     let deep_e = sc.take();
@@ -1230,12 +1250,14 @@ crate::kernel_test!(ipc_buffer_registration, {
     // buffer page.
     let weak_t = sc.take();
     cap::mint(ts, weak_t, Rights::READ, MintData::None).unwrap();
-    let g = sc.make(ObjectType::Frame4K);
+    let g = vm::anonymous(&mut sc, 1);
     let g_va = va + 0x2000;
-    map(g, s, g_va, rw, sc.ram).unwrap();
-    let gpa = cap::cap(g).object().unwrap().0;
-    let set = |frame: SlotRef, at: u64| {
-        let a = sc.addr_of(frame);
+    vm::map(g, s, g_va, 0, 1, vm::RW).unwrap();
+    vm::fault_in(s, g_va, kvm::fault::Access::Write);
+    let gpa = vm::frame(g, 0).unwrap();
+    let gptr = crate::cap::testkit::base(g);
+    let set = |mo: SlotRef, at: u64| {
+        let a = sc.addr_of(mo);
         syscall::set_ipc_buffer(m, thread_addr, a, at, &mut cap::budget()).unwrap();
         status(m).0
     };
@@ -1270,25 +1292,25 @@ crate::kernel_test!(ipc_buffer_registration, {
         syscall::set_ipc_buffer(m, wa, ga, at, &mut cap::budget()).unwrap();
         assert_eq!(status(m), (Status::MissingRight, false));
         assert_eq!((object::ipc(t).buf_va, object::ipc(t).buf_pa), (va, pa));
-        assert!(matches!(t.slot_cap(7), Cap::Frame { base, .. } if base == pa));
+        assert!(matches!(t.slot_cap(7), Cap::MemoryObject { ptr, .. } if ptr == fptr));
     }
     // K29: replacing a registered buffer deletes the old copy first, then
-    // keeps a copy of the new one. Revoking the old frame afterwards
+    // keeps a copy of the new one. Revoking the old object afterwards
     // leaves the new registration.
     assert_eq!(set(g, g_va), Status::Ok);
     assert_eq!((object::ipc(t).buf_va, object::ipc(t).buf_pa), (g_va, gpa));
     assert!(matches!(
         t.slot_cap(7),
-        Cap::Frame { binding: Some(Binding::IpcBuffer), base, .. } if base == gpa
+        Cap::MemoryObject { binding: Some(Binding::IpcBuffer), ptr, .. } if ptr == gptr
     ));
     cap::revoke(f);
     assert_eq!((object::ipc(t).buf_va, object::ipc(t).buf_pa), (g_va, gpa));
-    assert!(matches!(t.slot_cap(7), Cap::Frame { base, .. } if base == gpa));
-    map(f, s, va, rw, sc.ram).unwrap();
+    assert!(matches!(t.slot_cap(7), Cap::MemoryObject { ptr, .. } if ptr == gptr));
+    vm::map(f, s, va, 0, 1, vm::RW).unwrap();
     assert_eq!(set(f, 0), Status::Ok);
     assert!(t.slot_cap(7).is_null() && object::ipc(t).buf_pa == 0);
     // Destroying the thread deletes its copy.
-    assert_eq!(set(f, va), Status::Ok);
+    assert_eq!(set(g, g_va), Status::Ok);
     cap::delete(ts);
     testkit::finish(sc);
 });
@@ -1631,4 +1653,133 @@ crate::kernel_smp_test!(ipc_server_never_replies, {
     );
     assert!(run_until(walks_done, ms(2_000)));
     testkit::finish(sc);
+});
+
+crate::kernel_test!(ipc_fault_of_maps_every_kind, {
+    // K49; kernel specification, "Fault delivery": each fault record
+    // becomes its kind's message, with the fields packed in `extra` unpacked
+    // as `crate::sched::fault::Kind` documents them, and the site's words
+    // the record's own.
+    use super::message::fault_of;
+    use crate::sched::object::FaultRecord;
+    use kmsg::{CapProblem, DeadlineCause, DebugEvent, Fault, MemoryCause, MemoryNeed};
+    const AT: u64 = 0x70_0000;
+    let mut key = [0x44u8; 36];
+    key[34..].copy_from_slice(&7u16.to_be_bytes());
+    let page = kvm::pager::Details {
+        esr: 0,
+        far: 0,
+        badge: 0xb0,
+        access: kvm::fault::Access::Read,
+        cause: 0,
+        key,
+    };
+    let rec = |kind: Kind, extra: u64| FaultRecord {
+        kind: kind as u64,
+        esr: 0x9200_0007,
+        pc: 0x40_1000,
+        addr: AT,
+        extra,
+    };
+    let memory = |need, cause| Fault::Memory {
+        address: AT,
+        need,
+        cause,
+    };
+    let cases = [
+        (
+            rec(Kind::Capability, 1),
+            Fault::Capability {
+                address: AT,
+                problem: CapProblem::Empty,
+            },
+        ),
+        (
+            rec(Kind::Capability, 2),
+            Fault::Capability {
+                address: AT,
+                problem: CapProblem::WrongKind,
+            },
+        ),
+        (
+            rec(Kind::Capability, 3),
+            Fault::Capability {
+                address: AT,
+                problem: CapProblem::MissingRight,
+            },
+        ),
+        // The memory fault the kernel raises until C16, and every other
+        // need and cause.
+        (
+            rec(Kind::Memory, 1 | 5 << 8),
+            memory(MemoryNeed::Frame, MemoryCause::NoRequest),
+        ),
+        (
+            rec(Kind::Memory, 2 | 1 << 8),
+            memory(MemoryNeed::KernelMemory, MemoryCause::AtLimit),
+        ),
+        (
+            rec(Kind::Memory, 1 | 2 << 8),
+            memory(MemoryNeed::Frame, MemoryCause::Refused),
+        ),
+        (
+            rec(Kind::Memory, 2 | 3 << 8),
+            memory(MemoryNeed::KernelMemory, MemoryCause::TimedOut),
+        ),
+        (
+            rec(Kind::Memory, 1 | 4 << 8),
+            memory(MemoryNeed::Frame, MemoryCause::Canceled),
+        ),
+        (
+            rec(Kind::PageDeadline, 1),
+            Fault::PageDeadline {
+                address: AT,
+                badge: 0xb0,
+                cause: DeadlineCause::TimedOut,
+            },
+        ),
+        (
+            rec(Kind::PageDeadline, 2),
+            Fault::PageDeadline {
+                address: AT,
+                badge: 0xb0,
+                cause: DeadlineCause::Canceled,
+            },
+        ),
+        (
+            rec(Kind::PageUnavailable, 0),
+            Fault::PageUnavailable {
+                address: AT,
+                badge: 0xb0,
+                key: kmsg::Key::from_octets(&key).expect("a key"),
+            },
+        ),
+        (
+            rec(Kind::Withdrawn, 0),
+            Fault::ContextWithdrawn { badge: AT },
+        ),
+        (
+            rec(Kind::Timeout, 1234),
+            Fault::Timeout {
+                badge: AT,
+                used: 1234,
+            },
+        ),
+        (
+            rec(Kind::Debug, 0),
+            Fault::Debug {
+                event: DebugEvent::Breakpoint,
+                address: AT,
+            },
+        ),
+        (
+            rec(Kind::UnknownSyscall, 0),
+            Fault::UnknownSyscall { number: AT },
+        ),
+    ];
+    for (r, want) in cases {
+        let (site, got) = fault_of(&r, &page);
+        assert_eq!(got, want, "kind {}, extra {:#x}", r.kind, r.extra);
+        assert_eq!(site, kmsg::Site::new(r.pc, r.esr, r.addr));
+    }
 });

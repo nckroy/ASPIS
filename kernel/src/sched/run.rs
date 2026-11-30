@@ -677,6 +677,9 @@ pub fn timer_fired() {
 /// The end of every kernel entry from EL0, and the idle loop (module docs).
 pub fn exit() -> ! {
     loop {
+        // C15: the page faults owed after a page wait's timeout or cancel,
+        // raised before anything runs (`crate::vm::pager`).
+        crate::vm::pager::raise_owed();
         let now = timer::now();
         // Each step takes this core's data afresh: no reference to it is
         // held across a call that takes it again.
@@ -699,6 +702,7 @@ pub fn exit() -> ! {
             }
         }
         batch(now);
+        crate::vm::pager::raise_owed();
         // The batch's commit may have used the budget up (a head left below
         // the minimum merges into a refill not yet ready): the slice ends
         // here, not on the next entry.

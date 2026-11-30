@@ -13,8 +13,12 @@
 //!   read-only;
 //! - nothing is both writable and executable at any exception level.
 //!
-//! The kernel sets the access flag in every leaf, and uses no hardware
-//! access-flag or dirty-bit management (`TCR_EL1.HA` and `HD` stay 0).
+//! The kernel uses no hardware access-flag or dirty-bit management
+//! (`TCR_EL1.HA` and `HD` stay 0). It sets the access flag in every kernel
+//! leaf, and in every user leaf but those a pager's Query clears, whose
+//! next access takes an access-flag fault that sets it again: the kernel
+//! manages the flag in software, as Linux does without FEAT_HAFDBS (C15;
+//! kernel specification K48).
 
 use crate::PAGE_SHIFT;
 
@@ -92,6 +96,60 @@ pub struct KernelPerm {
 pub struct UserPerm {
     pub write: bool,
     pub exec: bool,
+}
+
+/// The memory type of a user mapping (C15). The kernel chooses it from
+/// the memory object, never from the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserMem {
+    /// RAM: normal write-back, inner shareable, matching the direct map.
+    Normal,
+    /// MMIO: Device-nGnRE, never executable.
+    Device,
+    /// Device memory mapped normal non-cacheable, such as the boot
+    /// framebuffer's, matching the kernel's own mapping of it, so no alias
+    /// has mismatched attributes. Never executable.
+    NonCacheable,
+}
+
+impl UserMem {
+    /// Whether the memory isn't RAM in the direct map, so the kernel must
+    /// never reach it on a user's behalf ([`DEVICE_BIT`]).
+    pub const fn is_device(self) -> bool {
+        !matches!(self, UserMem::Normal)
+    }
+
+    const fn attr_index(self) -> u8 {
+        match self {
+            UserMem::Normal => MAIR_NORMAL,
+            UserMem::Device => MAIR_DEVICE,
+            UserMem::NonCacheable => MAIR_NC,
+        }
+    }
+}
+
+/// How a user leaf maps its memory, beyond its permissions (C15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserAttrs {
+    pub mem: UserMem,
+    /// The access flag. Clear only when a pager's Query cleared it, so the
+    /// next access takes an access-flag fault (kernel specification K48).
+    pub access_flag: bool,
+}
+
+impl UserAttrs {
+    /// RAM, or Device-nGnRE for `device`, with the access flag set: what
+    /// [`user_leaf`] makes.
+    pub const fn of(device: bool) -> UserAttrs {
+        UserAttrs {
+            mem: if device {
+                UserMem::Device
+            } else {
+                UserMem::Normal
+            },
+            access_flag: true,
+        }
+    }
 }
 
 /// Why a leaf can't be made.
@@ -183,18 +241,31 @@ pub fn kernel_leaf(pa: u64, level: u8, mem: MemType, perm: KernelPerm) -> Result
 /// carries [`DEVICE_BIT`], so the kernel's walk reports it as "not RAM"
 /// (ADR 0048, rule 5).
 ///
-/// C15: device memory objects may later choose normal non-cacheable or
-/// write-combining memory for framebuffer-like devices.
+/// C15: the boot framebuffer's memory object, a contiguous boot object
+/// marked non-cacheable, maps normal non-cacheable instead, through
+/// [`user_leaf_with`].
 pub fn user_leaf(pa: u64, level: u8, perm: UserPerm, device: bool) -> Result<u64, LeafError> {
+    user_leaf_with(pa, level, perm, UserAttrs::of(device))
+}
+
+/// A leaf of a user address space with a memory type and access flag
+/// chosen by the kernel (C15): [`user_leaf`]'s rules, and memory that isn't
+/// RAM (device or non-cacheable) is never executable and carries
+/// [`DEVICE_BIT`].
+pub fn user_leaf_with(
+    pa: u64,
+    level: u8,
+    perm: UserPerm,
+    attrs: UserAttrs,
+) -> Result<u64, LeafError> {
     let mut d = leaf_base(pa, level)?;
     if perm.write && perm.exec {
         return Err(LeafError::WriteExecute);
     }
-    if perm.exec && device {
+    if perm.exec && attrs.mem.is_device() {
         return Err(LeafError::DeviceExecute);
     }
-    let attr = if device { MAIR_DEVICE } else { MAIR_NORMAL };
-    d |= (attr as u64) << ATTR_SHIFT;
+    d |= (attrs.mem.attr_index() as u64) << ATTR_SHIFT;
     d |= NG | PXN | AP_EL0;
     if !perm.exec {
         d |= UXN;
@@ -202,10 +273,35 @@ pub fn user_leaf(pa: u64, level: u8, perm: UserPerm, device: bool) -> Result<u64
     if !perm.write {
         d |= AP_RO;
     }
-    if device {
+    if attrs.mem.is_device() {
         d |= DEVICE_BIT;
     }
+    if !attrs.access_flag {
+        d &= !AF;
+    }
     Ok(d)
+}
+
+/// A user leaf `d` with new permissions and access flag, at the same
+/// address and with the same memory type (C15): Clean's write-protect, a
+/// dirty-tracking write fault's raise, and Query's access-flag clear and
+/// the fault that sets it again. W^X still holds, and device memory still
+/// never executes. `d` must be a user leaf at `level`: a valid page or
+/// block, accessible at EL0 and not global; anything else is
+/// [`LeafError::BadLevel`].
+pub fn user_reperm(d: u64, level: u8, perm: UserPerm, access_flag: bool) -> Result<u64, LeafError> {
+    let Entry::Leaf(leaf) = decode(d, level) else {
+        return Err(LeafError::BadLevel);
+    };
+    if leaf.global || !leaf.el0_read {
+        return Err(LeafError::BadLevel);
+    }
+    let mem = match leaf.attr_index {
+        MAIR_NORMAL => UserMem::Normal,
+        MAIR_NC => UserMem::NonCacheable,
+        _ => UserMem::Device,
+    };
+    user_leaf_with(leaf.pa, level, perm, UserAttrs { mem, access_flag })
 }
 
 /// A decoded leaf: a page or a block.

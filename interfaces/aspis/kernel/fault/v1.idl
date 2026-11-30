@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Faults: the requests the kernel sends to a thread's fault handler (ADR
+//! 0056, rules 1 to 3; docs/design/call-language.md, "Messages the kernel
+//! sends"; kernel specification, "Fault delivery").
+//!
+//! C15 writes it. Each fault kind is a method, whose number is the kind
+//! the kernel records. A fault is sent as a call on the faulting thread's
+//! behalf, on the common call header with a deadline of 0 and an all-zero
+//! request ID, and the badge of the thread's copy of the endpoint names
+//! the thread. The handler's reply resumes the thread; the kernel reads
+//! none of it (ADR 0056, rule 2). Handlers read these requests tolerantly,
+//! skipping tail fields they don't know (kernel specification K76).
+//!
+//! The object ID is a placeholder until D35 assigns the reserved numbers
+//! (call-language note, L02).
+
+use aspis.rpc/1.0.{error_key};
+
+[id(aspis.kernel.fault), object_id(reserved(0x0120)), version(1.0), local]
+interface fault {
+    /// A page-unavailable fault's key when the clone reads a page through
+    /// to a pager-backed original that was destroyed (kernel
+    /// specification K46).
+    error original_destroyed = 1;
+
+    /// A page-unavailable fault's key when the page's object has no pager
+    /// endpoint any more (kernel specification, "Kernel bindings that hold
+    /// capabilities").
+    error no_pager = 2;
+
+    /// The access that faulted.
+    enum access: u8 {
+        read = 1,
+        write = 2,
+        execute = 3,
+    }
+
+    /// What a capability fault found at the address.
+    enum cap_problem: u8 {
+        /// No capability there.
+        empty = 1,
+        /// A capability of the wrong type.
+        wrong_kind = 2,
+        /// A capability without a right the operation needs.
+        missing_right = 3,
+    }
+
+    /// Why a page-deadline fault ended the wait (ADR 0056, rule 4).
+    enum deadline_cause: u8 {
+        /// The mapping's fetch timeout passed.
+        timed_out = 1,
+        /// The wait was canceled.
+        canceled = 2,
+    }
+
+    /// What a memory fault's memory was for.
+    enum memory_need: u8 {
+        /// The page's frame.
+        frame = 1,
+        /// Kernel memory for the fault: a page table, a page-index node, a
+        /// pending-page record or a share record.
+        kernel_memory = 2,
+    }
+
+    /// Why a memory fault's memory couldn't be had (ADR 0058, rules 6 and
+    /// 7).
+    enum memory_cause: u8 {
+        /// The job is at its limit and has nothing left to evict.
+        at_limit = 1,
+        /// The memory server refused.
+        refused = 2,
+        /// The wait for memory timed out.
+        timed_out = 3,
+        /// The wait for memory was canceled.
+        canceled = 4,
+        /// The job has no memory endpoint, so no request was sent (C15,
+        /// until C16's memory requests).
+        no_request = 5,
+    }
+
+    /// The kind of a debug event (ADR 0061, rule 3).
+    enum debug_event: u8 {
+        breakpoint = 1,
+        watchpoint = 2,
+        single_step = 3,
+    }
+
+    /// What every fault carries (kernel specification K49): the program
+    /// counter, the raw `ESR_EL1` as the CPU wrote it, 0 for a fault that
+    /// is no exception (timeout and context withdrawn), and `FAR_EL1` only
+    /// where the architecture defines it, absent otherwise, since a core
+    /// keeps the address of the last abort it took, which may be another
+    /// job's.
+    [closed]
+    struct site {
+        pc: u64,
+        esr: u64,
+        far: u64?,
+    }
+
+    /// A capability address didn't resolve, or lacked a right.
+    @1 capability(site: site, address: u64, problem: cap_problem);
+
+    /// An access hit no mapping, or a mapping without the right.
+    @2 unmapped(site: site, address: u64, access: access);
+
+    /// The pager reported that it can't supply the page (ADR 0057, rule
+    /// 7), or the kernel can't: the key names why. The badge is the
+    /// object's endpoint copy's, or 0 with the kernel's own keys,
+    /// `no_pager` and `original_destroyed`.
+    @3 page_unavailable(site: site, address: u64, badge: u64, key: error_key);
+
+    /// The page wasn't supplied before the mapping's fetch timeout passed,
+    /// or the wait was canceled (ADR 0056, rule 4). The badge is the
+    /// object's.
+    @4 page_deadline(site: site, address: u64, badge: u64, cause: deadline_cause);
+
+    /// Memory the fault needed couldn't be had (ADR 0058, rules 6 and 7).
+    @5 memory(site: site, address: u64, need: memory_need, cause: memory_cause);
+
+    /// An instruction faulted: the syndrome's exception class and its
+    /// instruction-specific syndrome.
+    @6 user_exception(site: site, class: u8, iss: u32);
+
+    /// A call the kernel doesn't know: the `SVC`'s immediate until C17's
+    /// ABI.
+    @7 unknown_syscall(site: site, number: u64);
+
+    /// A scheduling context's budget ran out (ADR 0051, rule 1): its badge
+    /// and the time it used, in counts of the virtual count.
+    @8 timeout(site: site, badge: u64, used: u64);
+
+    /// The kernel took a caller's scheduling context back from a passive
+    /// server (ADR 0054, rule 6): the context's badge.
+    @9 context_withdrawn(site: site, badge: u64);
+
+    /// A breakpoint, a watchpoint or a single step (ADR 0061, rule 3), and
+    /// its address.
+    @10 debug(site: site, event: debug_event, address: u64);
+}

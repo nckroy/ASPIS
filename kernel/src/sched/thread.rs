@@ -429,6 +429,9 @@ pub fn write_registers(thread: SlotRef, regs: &UserContext) -> Result<(), Error>
         b.ctx = *regs;
         b.ctx.spsr = (regs.spsr & SPSR_NZCV) | SPSR_EL0;
     });
+    // C15: a fault the thread repeats after this is a new one, with a fresh
+    // fetch timeout (`kvm::fault`, "The fault attempt").
+    kvm::fault::clear(&mut crate::vm::store::KStore, t.0);
     Ok(())
 }
 
@@ -446,8 +449,10 @@ pub fn cancel(thread: SlotRef) -> Result<(), Error> {
     cancel_thread(t)
 }
 
-/// [`cancel`], on the thread itself.
+/// [`cancel`], on the thread itself. A cancel ends the thread's fault
+/// attempt too, so the access it repeats has a fresh fetch timeout (C15).
 pub fn cancel_thread(t: Tcb) -> Result<(), Error> {
+    kvm::fault::clear(&mut crate::vm::store::KStore, t.0);
     match donation::cancel(t) {
         Ok(()) => Ok(()),
         Err(_) => Err(Error::NotWaiting),

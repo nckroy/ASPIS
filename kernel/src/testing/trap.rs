@@ -45,7 +45,7 @@
 //! | 19 | WS_WAIT | x0 wait set, x7 deadline | x0 status; on ok, x1 the mask |
 //! | 20 | BIND_EC | x0 thread, x1 eventcount | x0 status |
 //! | 21 | UNBIND_EC | x0 thread | x0 status |
-//! | 22 | SET_IPC_BUFFER | x0 thread, x1 frame, x2 the buffer's address, 0 to unregister | x0 status |
+//! | 22 | SET_IPC_BUFFER | x0 thread, x1 memory object (C15; a frame in C14), x2 the buffer's address, 0 to unregister | x0 status |
 //! | 64 | IRQ_GET (C13b) | x0 interrupt control, x1 INTID (bits 32-63 reserved), x2 bit 0 edge-triggered and bits 8-15 the target core (the rest reserved), x3 the destination slot, at depth 64 | x0 status |
 //! | 65 | IRQ_ACK | x0 handler | x0 status |
 //! | 66 | IRQ_SET_EC | x0 handler, x1 eventcount, with the write right | x0 status |
@@ -57,14 +57,47 @@
 //! | 72 | ITS_TEST (tests only) | x0 the operation: 0 make the next wait for the ITS fail, 1 restore a failed ITS, 2 read the queue's positions when the last device object was freed, 3 make the next IRQ_GET's trigger readback differ (the next one that decodes takes it, refused or not) | x0 status; for 2, x1 `GITS_CREADR`, x2 `GITS_CWRITER`, x3 the offset after the teardown's last `SYNC` |
 //!
 //! Calls 23 to 31 and 73 to 79 are kept for later chunks, and C15 takes 32
-//! to 63. C13b's calls, 64 to 72, are decoded in `crate::irq::syscall`.
+//! to 63, below. C13b's calls, 64 to 72, are decoded in
+//! `crate::irq::syscall`.
+//!
+//! C15's calls (`crate::vm::syscall`), offsets and lengths in pages:
+//!
+//! | x8 | Call | Arguments | After |
+//! |---|---|---|---|
+//! | 32 | POOL_GIVE | x0 a root RAM untyped capability with nothing derived from it | x0 status |
+//! | 33 | POOL_INFO | — | x1 free pages, x2 frames charged, x3 slab pages |
+//! | 34 | MO_CREATE | x0 untyped, x1 pages, x2 destination slot | x0 status |
+//! | 37 | DEVICE_CREATE | x0 device untyped, x1 size bits, x2 destination slot | x0 status |
+//! | 38 | MAP | x0 memory object, x1 address space, x2 address, x3 offset, x4 pages, x5 rights (1 read, 2 write, 4 execute), x6 fetch timeout, or `u64::MAX` for the default | x0 status |
+//! | 39 | UNMAP | x0 address space, x1 address, x2 pages | x0 status |
+//! | 40 | LIST | x0 address space, x1 cursor, x2 destination slot or 0 | x0 status, x1 count, x2 next cursor, x3 the yield's status; descriptions in the IPC buffer |
+//! | 41 | CLONE | x0 source memory object, x1 untyped, x2 offset, x3 pages, x4 destination slot | x0 status |
+//! | 42 | DECOMMIT | x0 memory object (write), x1 offset, x2 pages | x0 status |
+//! | 35 | PAGER_CREATE | x0 untyped, x1 endpoint (write), x2 pages, x3 default fetch timeout, x4 flags (bit 0 immutable), x5 destination slot | x0 status; the pager capability |
+//! | 36 | MO_DERIVE | x0 pager capability, x1 destination slot, x2 rights (1 read, 2 write) | x0 status |
+//! | 43 | SUPPLY | x0 pager, x1 offset, x2 pages (1 to 64), x3 the source's address in the caller's space | x0 status, x1 supplied, x2 not pending (masks) |
+//! | 44 | FAIL | x0 pager, x1 offset, x2 pages (1 to 64), x3 to x7 the error key, five big-endian words, the last 4 octets zero | x0 status, x1 failed, x2 not pending |
+//! | 45 | READ_AHEAD | x0 pager, x1 offset, x2 pages (1 to 64) | x0 status, x1 marked, x2 skipped for memory |
+//! | 46 | QUERY | x0 pager, x1 offset, x2 pages (1 to 64), x3 flags (bit 0 clear accessed) | x0 status, x1 dirty, x2 accessed, x3 resident |
+//! | 47 | CLEAN | x0 pager, x1 offset, x2 pages | x0 status |
+//! | 48 | EVICT | x0 pager, x1 offset, x2 pages | x0 status |
+//! | 49 | WORD_WAIT | x0 the word's address in the caller's space, x1 its size (4 or 8), x2 the value expected, x7 deadline | x0 status |
+//! | 50 | WORD_WAKE | x0 the word's address, x1 the most waiters to wake | x0 status, x1 how many it woke |
+//! | 51 | MO_INFO | x0 memory object or pager | x0 status, x1 pages, x2 flags, x3 resident pages |
+//!
 //! REVOKE, DELETE, CANCEL_BADGED_SENDS, WS_REMOVE, UNBIND_EC,
-//! SET_IPC_BUFFER, IRQ_SET_EC, IRQ_CLEAR, MSI_ALLOC and ITS_SETUP are long operations with preemption points: one stopped
-//! there is made again when the thread next runs, picking up the progress
-//! recorded in the objects (the restart, `crate::sched::entry`). CANCEL has
-//! no long part to restart: a take-back's walk runs in batches. Nor has
-//! EC_ADVANCE: its wakes past a preemption point go to the core's work list
-//! (K31).
+//! SET_IPC_BUFFER, IRQ_SET_EC, IRQ_CLEAR, MSI_ALLOC, ITS_SETUP, MO_CREATE,
+//! PAGER_CREATE, DEVICE_CREATE, UNMAP, CLONE, DECOMMIT, CLEAN, EVICT and
+//! QUERY with clearing are long operations with preemption points: one
+//! stopped there is made again when the thread next runs, picking up the
+//! progress recorded in the objects (the restart, `crate::sched::entry`).
+//! SUPPLY, FAIL, READ_AHEAD and QUERY first help a long operation on their
+//! range, and are made again only if that help is stopped, having done
+//! nothing of their own. CANCEL has no long part to restart: a take-back's
+//! walk runs in batches. Nor has EC_ADVANCE: its wakes past a preemption
+//! point go to the core's work list (K31). Nor has WORD_WAKE: at a
+//! preemption point it returns how many it woke, and the caller wakes the
+//! rest with another call.
 
 use crate::ipc::endpoint::set_status;
 use crate::ipc::syscall::{self, Args};
@@ -73,9 +106,11 @@ use crate::sched::entry::restart;
 use crate::sched::object::{Ended, Tcb, Wait, flag};
 use crate::sched::percore::this_core;
 use crate::sched::run::{self, Stop};
+use crate::vm::syscall as vm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use kcap::preempt::{Budget, Pending};
 use kipc::msg::{Status, UNKNOWN_CALL};
+use kvm::mapping::MapArgs;
 
 /// The SVC immediate of the test trap.
 pub const IMM: u64 = 0x7e57;
@@ -108,6 +143,27 @@ pub const WS_WAIT: u64 = 19;
 pub const BIND_EC: u64 = 20;
 pub const UNBIND_EC: u64 = 21;
 pub const SET_IPC_BUFFER: u64 = 22;
+pub const POOL_GIVE: u64 = 32;
+pub const POOL_INFO: u64 = 33;
+pub const MO_CREATE: u64 = 34;
+pub const PAGER_CREATE: u64 = 35;
+pub const MO_DERIVE: u64 = 36;
+pub const DEVICE_CREATE: u64 = 37;
+pub const MAP: u64 = 38;
+pub const UNMAP: u64 = 39;
+pub const LIST: u64 = 40;
+pub const CLONE: u64 = 41;
+pub const DECOMMIT: u64 = 42;
+pub const SUPPLY: u64 = 43;
+pub const FAIL: u64 = 44;
+pub const READ_AHEAD: u64 = 45;
+pub const QUERY: u64 = 46;
+pub const CLEAN: u64 = 47;
+pub const EVICT: u64 = 48;
+pub const WORD_WAIT: u64 = 49;
+pub const WORD_WAKE: u64 = 50;
+pub const MO_INFO: u64 = 51;
+
 // C13b's (64 to 72; 73 to 79 are kept for later chunks, and C15 takes 32
 // to 63).
 pub const IRQ_GET: u64 = 64;
@@ -154,6 +210,7 @@ pub fn handle(t: Tcb) {
     LAST_DAIF.store(crate::sched::boot::daif(), Ordering::Relaxed);
     let (num, a) = t.with(|b| (b.ctx.x[8], [b.ctx.x[0], b.ctx.x[1], b.ctx.x[2], b.ctx.x[3]]));
     use crate::irq::syscall as irq;
+    let more = t.with(|b| [b.ctx.x[4], b.ctx.x[5], b.ctx.x[6]]);
     let args = Args::of(t);
     match num {
         END => {
@@ -242,6 +299,80 @@ pub fn handle(t: Tcb) {
             }
         }
         ITS_TEST => irq::its_test(t, a[0]),
+        POOL_GIVE => vm::pool_give(t, a[0]),
+        POOL_INFO => vm::pool_info(t),
+        MO_CREATE => {
+            if vm::mo_create(t, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        DEVICE_CREATE => {
+            if vm::device_create(t, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        MAP => {
+            let m = MapArgs {
+                va: a[2],
+                offset: a[3],
+                pages: more[0],
+                rights: more[1],
+                timeout: more[2],
+            };
+            vm::map(t, a[0], a[1], &m);
+        }
+        UNMAP => {
+            if vm::unmap(t, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        LIST => vm::list(t, a[0], a[1], a[2]),
+        CLONE => {
+            if vm::clone(t, a[0], a[1], a[2], a[3], more[0], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        DECOMMIT => {
+            if vm::decommit(t, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        MO_INFO => vm::mo_info(t, a[0]),
+        PAGER_CREATE => {
+            if vm::pager_create(t, a[0], a[1], a[2], a[3], more[0], more[1], &mut budget()).is_err()
+            {
+                restart(t);
+            }
+        }
+        MO_DERIVE => vm::mo_derive(t, a[0], a[1], a[2]),
+        SUPPLY => {
+            if vm::supply(t, a[0], a[1], a[2], a[3], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        FAIL => {
+            let key = t.with(|b| [b.ctx.x[3], b.ctx.x[4], b.ctx.x[5], b.ctx.x[6], b.ctx.x[7]]);
+            if vm::fail(t, a[0], a[1], a[2], &key, &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        READ_AHEAD => {
+            if vm::read_ahead(t, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        QUERY => {
+            if vm::query(t, a[0], a[1], a[2], a[3], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        CLEAN | EVICT => {
+            if vm::clean_or_evict(t, num == EVICT, a[0], a[1], a[2], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        WORD_WAIT => crate::vm::word::wait(t, a[0], a[1], a[2], args.deadline),
+        WORD_WAKE => crate::vm::word::wake(t, a[0], a[1], &mut budget()),
         _ => set_x0(t, UNKNOWN_CALL),
     }
 }

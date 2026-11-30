@@ -4,7 +4,7 @@
 # 0048. Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-11-29
 
 ## Context
 
@@ -37,8 +37,8 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
 2. **The kernel presents boot memory as objects.**
    - The initial image, the device tree and the boot information become resident immutable memory objects ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 1), so the root server can map executables in place ([0037](0037-initial-image-format-and-contents.md), rule 4).
    - The kernel interface library's pages, which the kernel's image carries but never executes, become the library's resident immutable memory object ([0059](0059-the-kernel-interface-library.md), rule 3).
-   - The framebuffer becomes a device memory object, beside the framebuffer's kernel object ([0042](0042-log-ring-and-panic-path.md), rule 6).
-   - The seed's page becomes a frame that the kernel never maps. D42 decides how it reaches the entropy service ([0041](0041-boot-abi.md), rule 4).
+   - The framebuffer becomes a resident memory object, beside the framebuffer's kernel object ([0042](0042-log-ring-and-panic-path.md), rule 6). It is mapped normal non-cacheable, as the kernel maps the framebuffer, and never executable. It lies outside the direct map (rule 4), and a GOP framebuffer is rarely aligned as a device memory object must be, so it isn't one.
+   - The seed's page becomes a resident memory object outside the direct map (rule 4). The kernel never reads it or maps it executable: it refuses with "not RAM" every call that would make it touch the page (rule 5). D42 decides how the seed reaches the entropy service, and who reads and clears it ([0041](0041-boot-abi.md), rule 4).
    - All of these go to the root server, with the root job, the root server's first thread and its IPC buffer, its capability space, its address space and the control capabilities.
    - **Boot objects belong to no job, and are never destroyed.** They are made from memory the kernel kept for itself, so none of them is ever untyped memory, and they count against no reservation or limit ([0058](0058-jobs-and-budgets.md), rule 1).
 3. **Pages are 4 KiB.** The translation granule is 4 KiB everywhere, with 2 MiB and 1 GiB block mappings where a range allows. Addresses are 48 bits in each half.
@@ -50,9 +50,9 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
 5. **The kernel never dereferences a user address, and never takes a page fault in kernel mode.**
    - It reads arguments from registers, and messages from the calling thread's IPC buffer through its own direct map.
    - **A thread's IPC buffer is pinned** ([0054](0054-ipc-endpoints.md), rule 3). It is a resident page of RAM in a memory object of the thread's own job or an ancestor's, so it can't outlive the thread. The root server's first thread uses the buffer the kernel gave it at boot (rule 2). The pinned frame is its object's own, never shared copy-on-write. Eviction, decommit and reclaim skip it, and destroying its object, or ending that object's job, unregisters the buffer first ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 8). It stays charged to its memory object's job ([0058](0058-jobs-and-budgets.md), rule 5).
-   - **Other user memory is reached by walking the tables in software.** For a word wait ([0053](0053-eventcounts.md), rule 6), or a debugger's read or write ([0061](0061-debugging.md), rule 3), the kernel walks the address space's tables and reaches the frame through its direct map.
+   - **Other user memory is reached through the address space's mappings.** For a word wait ([0053](0053-eventcounts.md), rule 6), a Supply's source ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6), or a debugger's read or write ([0061](0061-debugging.md), rule 3), the kernel finds the mapping that covers the address, and the memory object and page it maps, and reaches the frame through its direct map. Mappings are made lazily, so whether a page is resident is its memory object's to say, not the page tables'.
      - If the page isn't resident, the call fails at once with "not resident", and holds no lock. The caller touches the page in user mode, which is an ordinary page fault that goes to the pager under a deadline ([0056](0056-faults-and-page-fetch-deadlines.md), rule 4), and retries.
-     - If the address is mapped to a device memory object, the call fails at once with "not RAM". So the kernel never touches MMIO on a user's behalf.
+     - If the address is mapped to a device memory object, or to a boot memory object outside the direct map (the seed's page and the framebuffer, rule 2), the call fails at once with "not RAM". So the kernel never touches MMIO, or the seed, on a user's behalf.
    - **The kernel writes only where the process could.** A debugger writes only through a mapping with the write right, except into the private clone that holds software breakpoints ([0061](0061-debugging.md), rules 3 and 4). So code in an immutable object never changes.
    - **The kernel writes only into a frame its object owns.** A page shared copy-on-write is copied first, charged to the written object's job, as any write is ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4). If that job can't pay, the call fails at once with "no memory". Every kernel write marks the page dirty, as a user write does, so the pager's write-back sees it ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 8).
    - The order of these steps is in the [kernel specification](../design/kernel-specification.md#access-to-user-memory).

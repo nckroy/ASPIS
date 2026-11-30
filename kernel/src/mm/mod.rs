@@ -24,7 +24,7 @@
 //! Before the other cores start, only the boot core runs.
 
 pub(crate) mod arch;
-mod boot_objects;
+pub(crate) mod boot_objects;
 pub mod boot_window;
 mod devices;
 mod kernel_map;
@@ -520,9 +520,10 @@ pub fn boot_run(pages: u64, align: u64) -> u64 {
 ///    page that keeps the boot CNodes' original capabilities, and a fixed
 ///    [`crate::cap::boot::UNTYPED_CNODES`] untyped CNodes, enough for
 ///    [`untyped::MAX_PIECES`] pieces whatever the pages taken do to the free
-///    set; the scheduler's boot objects' pages (C12); and the interrupt
-///    table and the LPI tables (C13b, [`crate::irq::reserve`], with
-///    [`boot_run`]);
+///    set; the scheduler's boot objects' pages (C12); the interrupt table
+///    and the LPI tables (C13b, [`crate::irq::reserve`], with
+///    [`boot_run`]); and the root job's record, the boot memory objects'
+///    records and the word-wait table's two pages (C15);
 /// 2. seals the boot allocator;
 /// 3. divides what is left, and the device memory, into pieces, zeroing the
 ///    RAM, and puts an untyped capability to each piece in the untyped
@@ -551,6 +552,9 @@ pub fn seal() {
     // The interrupt table (C13b), from boot memory, as seL4's interrupt
     // state table is.
     crate::irq::reserve();
+    // The root job's record, the boot memory objects' records and the
+    // word-wait table (C15).
+    let vm = crate::vm::boot::take_pages();
     // SAFETY: the one call, after `init` has returned; it holds the only
     // references to these until it returns.
     let (alloc, state, c) = unsafe { (BOOT_ALLOC.get_mut(), STATE.get_mut(), CLASSIFIED.get()) };
@@ -558,6 +562,7 @@ pub fn seal() {
     let mut space = crate::cap::boot::BootSpace::new(root, originals, cnodes);
     crate::cap::boot::place_scheduling(sched);
     crate::cap::boot::place_interrupt_control();
+    crate::vm::boot::place(vm);
     let t = untyped::build(alloc.free(), &c.device, |piece| space.add_untyped(&piece));
     state.report.untyped_bytes = t.ram_bytes;
     state.report.ram_pieces = t.ram;

@@ -37,6 +37,20 @@ pub enum Kind {
     /// No mapping for the access, or one without the right (C15 sends a
     /// missing page of a memory object to its pager instead).
     Unmapped = 2,
+    /// The pager failed the page, or the object has no pager (C15; ADR
+    /// 0057, rule 7). The key and the object's badge are in the thread's
+    /// page-wait record (`kvm::pager::details`).
+    PageUnavailable = 3,
+    /// The page wasn't supplied before the mapping's fetch timeout, or the
+    /// wait was canceled (C15; ADR 0056, rule 4). The record's `extra`
+    /// holds the cause, 1 timed out or 2 canceled.
+    PageDeadline = 4,
+    /// The job responsible had no free memory for the page, or for the
+    /// kernel memory it needed (C15; ADR 0058, rule 6). The record's
+    /// `extra` holds what for (1 a frame, 2 kernel memory) in bits 0 to 7,
+    /// and why in bits 8 to 15, `aspis.kernel.fault/1`'s `memory_cause`:
+    /// until C16 always 5, no request (K51).
+    Memory = 5,
     UserException = 6,
     UnknownSyscall = 7,
     Timeout = 8,
@@ -49,6 +63,9 @@ impl Kind {
         match self {
             Kind::Capability => "capability",
             Kind::Unmapped => "unmapped",
+            Kind::PageUnavailable => "page unavailable",
+            Kind::PageDeadline => "page deadline",
+            Kind::Memory => "memory",
             Kind::UserException => "user exception",
             Kind::UnknownSyscall => "unknown system call",
             Kind::Timeout => "timeout",
@@ -61,6 +78,9 @@ impl Kind {
         Some(match v {
             1 => Kind::Capability,
             2 => Kind::Unmapped,
+            3 => Kind::PageUnavailable,
+            4 => Kind::PageDeadline,
+            5 => Kind::Memory,
             6 => Kind::UserException,
             7 => Kind::UnknownSyscall,
             8 => Kind::Timeout,
@@ -79,6 +99,12 @@ pub fn has_endpoint(t: Tcb, role: Binding) -> bool {
 /// `t` raises a fault of `kind`, with its syndrome and address, at its
 /// current PC.
 pub fn raise(t: Tcb, kind: Kind, esr: u64, addr: u64) {
+    raise_with(t, kind, esr, addr, 0)
+}
+
+/// [`raise`], with what the kind adds in the record's `extra`: a memory
+/// fault's need and cause (C15).
+pub fn raise_with(t: Tcb, kind: Kind, esr: u64, addr: u64, extra: u64) {
     let pc = t.with(|b| b.ctx.pc);
     t.update(|s| {
         s.fault = FaultRecord {
@@ -86,7 +112,7 @@ pub fn raise(t: Tcb, kind: Kind, esr: u64, addr: u64) {
             esr,
             pc,
             addr,
-            extra: 0,
+            extra,
         }
     });
     if has_endpoint(t, Binding::FaultEndpoint) {

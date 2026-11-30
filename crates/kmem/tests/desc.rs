@@ -249,3 +249,114 @@ fn violates_wx_catches_every_writable_executable_combination() {
     l.el0_write = true;
     assert!(violates_wx(&l), "EL0-writable and EL0-executable");
 }
+
+#[test]
+fn user_leaves_take_the_kernels_memory_type_and_access_flag() {
+    // C15: the memory type follows the memory object, and a cleared access
+    // flag is the only leaf without it (K48).
+    use kmem::desc::{UserAttrs, UserMem, user_leaf_with};
+    for level in LEVELS {
+        let pa = level_size(level);
+        for (write, exec) in perms() {
+            let perm = UserPerm { write, exec };
+            for mem in [UserMem::Normal, UserMem::Device, UserMem::NonCacheable] {
+                for access_flag in [true, false] {
+                    let r = user_leaf_with(pa, level, perm, UserAttrs { mem, access_flag });
+                    if write && exec {
+                        assert_eq!(r, Err(LeafError::WriteExecute));
+                        continue;
+                    }
+                    if exec && mem != UserMem::Normal {
+                        assert_eq!(r, Err(LeafError::DeviceExecute));
+                        continue;
+                    }
+                    let d = r.unwrap();
+                    let Entry::Leaf(l) = decode(d, level) else {
+                        panic!("{d:#x} isn't a leaf");
+                    };
+                    assert_eq!(l.access_flag, access_flag);
+                    assert_eq!(l.device_bit, mem != UserMem::Normal);
+                    let attr = match mem {
+                        UserMem::Normal => MAIR_NORMAL,
+                        UserMem::Device => MAIR_DEVICE,
+                        UserMem::NonCacheable => MAIR_NC,
+                    };
+                    assert_eq!(l.attr_index, attr);
+                    assert!(!violates_wx(&l) && !l.global && l.pxn);
+                    assert_eq!((l.el0_write, l.uxn), (write, !exec));
+                }
+            }
+            // user_leaf is the RAM-or-device case with the flag set.
+            for device in [false, true] {
+                assert_eq!(
+                    user_leaf(pa, level, perm, device),
+                    user_leaf_with(pa, level, perm, UserAttrs::of(device))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reperm_keeps_the_address_type_and_wx() {
+    use kmem::desc::{UserAttrs, UserMem, user_leaf_with, user_reperm};
+    let ro = UserPerm {
+        write: false,
+        exec: false,
+    };
+    let rw = UserPerm {
+        write: true,
+        exec: false,
+    };
+    let rx = UserPerm {
+        write: false,
+        exec: true,
+    };
+    let wx = UserPerm {
+        write: true,
+        exec: true,
+    };
+    let page = user_leaf(0x8000, 3, ro, false).unwrap();
+    // Raise to writable, clear the access flag, then set it again.
+    let w = user_reperm(page, 3, rw, true).unwrap();
+    assert_eq!(w, user_leaf(0x8000, 3, rw, false).unwrap());
+    let cleared = user_reperm(w, 3, rw, false).unwrap();
+    let Entry::Leaf(l) = decode(cleared, 3) else {
+        panic!()
+    };
+    assert!(!l.access_flag && l.el0_write && l.pa == 0x8000);
+    assert_eq!(user_reperm(cleared, 3, rw, true), Ok(w));
+    assert_eq!(user_reperm(page, 3, wx, true), Err(LeafError::WriteExecute));
+    assert!(user_reperm(page, 3, rx, true).is_ok());
+    // Device memory stays device, and never executes.
+    let nc = user_leaf_with(
+        0x9000,
+        3,
+        ro,
+        UserAttrs {
+            mem: UserMem::NonCacheable,
+            access_flag: true,
+        },
+    )
+    .unwrap();
+    let nw = user_reperm(nc, 3, rw, true).unwrap();
+    assert_eq!(nw & DEVICE_BIT, DEVICE_BIT);
+    assert_eq!(user_reperm(nc, 3, rx, true), Err(LeafError::DeviceExecute));
+    // Not a user leaf: an invalid entry, a table, a kernel leaf.
+    assert_eq!(user_reperm(0, 3, ro, true), Err(LeafError::BadLevel));
+    assert_eq!(
+        user_reperm(table_desc(0x1000, Half::User), 2, ro, true),
+        Err(LeafError::BadLevel)
+    );
+    let k = kernel_leaf(
+        0x1000,
+        3,
+        MemType::Normal,
+        KernelPerm {
+            write: true,
+            exec: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(user_reperm(k, 3, ro, true), Err(LeafError::BadLevel));
+}

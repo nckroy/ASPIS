@@ -22,6 +22,9 @@
 //! | Reply object | tag, rights (5-8), pointer >> 7 (9-49) | 0 |
 //! | Eventcount | tag, rights (5-8), pointer >> 6 (9-50), binding (51-53), wait set's size bits (54-57) | 0 |
 //! | Wait set | tag, rights (5-8), size bits (9-12), pointer >> 7 (13-53) | 0 |
+//! | Memory object | tag, rights (5-8), binding (9-12), pointer >> 9 (13-51) | an IPC buffer's page, in pages; otherwise 0 |
+//! | Pager | tag, rights (5-8), pointer >> 9 (13-51) | 0 |
+//! | Device memory | tag, rights (5-8), non-cacheable (9), size bits (10-15), base >> 12 (16-51), binding (52-55) | a page count, reserved: always 0 from C15 |
 //! | Interrupt control | tag | 0 |
 //! | Interrupt handler | tag, entry pointer >> 7 (5-45) | 0 |
 //! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
@@ -52,6 +55,27 @@
 //! never copy (K40). An ITS device is made from untyped memory too, and
 //! copies like any object.
 //!
+//! C15 adds memory objects (ADR 0057). A pager capability and a
+//! memory-object capability that name one record are one object
+//! ([`Cap::same_object`]). A mapping record keeps a copy of its memory
+//! object's capability, or of a device memory object's, in its first 32
+//! bytes, in the mapping role, so its unbind step finds the record by
+//! rounding its slot's address down to 128 bytes; a thread keeps its IPC
+//! buffer's memory object in slot 7, with the page's offset in word 1; and
+//! a pager-backed memory object keeps its pager's endpoint in its slot 1,
+//! in the pager-endpoint role (kernel specification K07 and K29); and a
+//! read-through clone keeps, in its slot 1, a read-only copy of the
+//! memory-object capability it was cloned from, in the read-through role,
+//! a child of it; a clone of such a clone keeps another copy beside the
+//! cloned clone's (K78).
+//!
+//! **Binding codes** are four bits ([`Binding`]). The roles' fields are
+//! narrower in the kinds that hold few roles, so each kind maps its own
+//! field: an endpoint's two bits hold 1 for a fault endpoint, 2 for a
+//! timeout endpoint and 3 for a pager endpoint; a scheduling context's
+//! and an eventcount's hold their roles' codes; a memory object's and a
+//! device memory object's four bits hold the code itself.
+//!
 //! Physical and virtual addresses are below 2^48. Every other bit is zero,
 //! and [`Cap::decode`] refuses words that don't re-encode to themselves, so
 //! a corrupt slot is caught rather than misread. No encoding holds an ID
@@ -59,9 +83,9 @@
 
 use kmem::untyped::{
     ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS,
-    MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MIN_BITS,
-    MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS,
-    REPLY_BITS, THREAD_BITS,
+    MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MEMORY_OBJECT_BITS,
+    MIN_BITS, MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS,
+    MIN_WAIT_SET_BITS, REPLY_BITS, THREAD_BITS,
 };
 use kmem::{BLOCK_1G, BLOCK_2M, PAGE_SIZE};
 
@@ -81,11 +105,26 @@ const TAG_SCHED_CONTROL: u64 = 9;
 const TAG_REPLY: u64 = 10;
 const TAG_EVENTCOUNT: u64 = 11;
 const TAG_WAIT_SET: u64 = 12;
-// Tags 13 to 19 are C15's.
+const TAG_MEMORY_OBJECT: u64 = 13;
+const TAG_PAGER: u64 = 14;
+const TAG_DEVICE_MEMORY: u64 = 15;
+// Tags 16 to 19 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
 const TAG_ITS_DEVICE: u64 = 23;
+
+/// Slots in a memory object's record: slot 0 is the park slot, slot 1 holds
+/// a pager-backed object's copy of its pager's endpoint (C15; kernel
+/// specification K07).
+pub const MEMORY_OBJECT_SLOTS: u64 = 2;
+/// The pages a memory object may hold: 2^36, six levels of its page index
+/// (C15; kernel specification, "Memory objects and mappings").
+pub const MAX_OBJECT_PAGES: u64 = 1 << 36;
+/// Where a mapping record's copy of its memory object's capability lies:
+/// its first 32 bytes, so its slot's address rounded down to the record's
+/// 128 bytes finds the record (C15).
+pub const MAPPING_RECORD_BITS: u32 = 7;
 
 /// Slots in a thread: slot 0 is the park slot; slots 1 to 7 hold its root
 /// CNode, address space, fault endpoint, timeout endpoint, scheduling
@@ -188,11 +227,23 @@ pub enum Binding {
     /// A wait-set entry's copy of its eventcount, in one of the wait set's
     /// slots (C14; ADR 0053, rule 4). Not a thread's.
     WaitSetEntry,
+    /// A mapping record's copy of its memory object's capability, or of a
+    /// device memory object's, in the record's first 32 bytes (C15; ADR
+    /// 0057, rule 3). Not a thread's.
+    Mapping,
+    /// A pager-backed memory object's copy of its pager's endpoint, in the
+    /// object's slot 1 (C15; ADR 0057, rule 6). Not a thread's.
+    PagerEndpoint,
+    /// A read-through clone's copy of its root's memory-object capability,
+    /// read only, in the clone's slot 1 (C15; ADR 0049, rule 4; ADR 0057,
+    /// rule 4; kernel specification K78). Not a thread's.
+    ReadThrough,
 }
 
 impl Binding {
-    /// The role's code, in three bits. A frame records its one role in a
-    /// bit of its own instead.
+    /// The role's code, in four bits (module docs). A frame records its one
+    /// role in a bit of its own instead, and an endpoint its roles in a
+    /// field of two ([`Binding::endpoint_code`]).
     const fn code(b: Option<Binding>) -> u64 {
         match b {
             None => 0,
@@ -202,6 +253,9 @@ impl Binding {
             Some(Binding::BoundEventcount) => 4,
             Some(Binding::IpcBuffer) => 5,
             Some(Binding::WaitSetEntry) => 6,
+            Some(Binding::Mapping) => 7,
+            Some(Binding::PagerEndpoint) => 8,
+            Some(Binding::ReadThrough) => 9,
         }
     }
 
@@ -213,18 +267,49 @@ impl Binding {
             4 => Some(Binding::BoundEventcount),
             5 => Some(Binding::IpcBuffer),
             6 => Some(Binding::WaitSetEntry),
+            7 => Some(Binding::Mapping),
+            8 => Some(Binding::PagerEndpoint),
+            9 => Some(Binding::ReadThrough),
+            _ => None,
+        }
+    }
+
+    /// An endpoint's role in its two-bit field: 1 a fault endpoint, 2 a
+    /// timeout endpoint, 3 a pager endpoint (C15). Any other role doesn't
+    /// fit an endpoint, and encodes as none ([`Cap::is_valid`] refuses it).
+    const fn endpoint_code(b: Option<Binding>) -> u64 {
+        match b {
+            Some(Binding::FaultEndpoint) => 1,
+            Some(Binding::TimeoutEndpoint) => 2,
+            Some(Binding::PagerEndpoint) => 3,
+            _ => 0,
+        }
+    }
+
+    const fn from_endpoint_code(code: u64) -> Option<Binding> {
+        match code {
+            1 => Some(Binding::FaultEndpoint),
+            2 => Some(Binding::TimeoutEndpoint),
+            3 => Some(Binding::PagerEndpoint),
             _ => None,
         }
     }
 
     /// Whether a thread keeps copies in this role, in one of its slots.
     pub const fn is_thread_role(self) -> bool {
-        !matches!(self, Binding::WaitSetEntry)
+        !matches!(
+            self,
+            Binding::WaitSetEntry
+                | Binding::Mapping
+                | Binding::PagerEndpoint
+                | Binding::ReadThrough
+        )
     }
 
-    /// The thread slot that holds a copy in this role. A wait-set entry
-    /// isn't a thread's ([`Binding::is_thread_role`]): for it this is 0, the
-    /// park slot, which never holds a binding, so it names no binding slot.
+    /// The thread slot that holds a copy in this role. A wait-set entry, a
+    /// mapping, a pager endpoint and a read-through root aren't a thread's
+    /// ([`Binding::is_thread_role`]): for them this is 0, the park slot,
+    /// which never holds a binding, so it names no binding slot.
     pub const fn thread_slot(self) -> u64 {
         match self {
             Binding::FaultEndpoint => 3,
@@ -232,15 +317,29 @@ impl Binding {
             Binding::Context => 5,
             Binding::BoundEventcount => 6,
             Binding::IpcBuffer => 7,
-            Binding::WaitSetEntry => 0,
+            Binding::WaitSetEntry
+            | Binding::Mapping
+            | Binding::PagerEndpoint
+            | Binding::ReadThrough => 0,
         }
     }
 
     const fn fits_endpoint(b: Option<Binding>) -> bool {
         matches!(
             b,
-            None | Some(Binding::FaultEndpoint | Binding::TimeoutEndpoint)
+            None | Some(Binding::FaultEndpoint | Binding::TimeoutEndpoint | Binding::PagerEndpoint)
         )
+    }
+
+    const fn fits_memory_object(b: Option<Binding>) -> bool {
+        matches!(
+            b,
+            None | Some(Binding::IpcBuffer | Binding::Mapping | Binding::ReadThrough)
+        )
+    }
+
+    const fn fits_device_memory(b: Option<Binding>) -> bool {
+        matches!(b, None | Some(Binding::Mapping))
     }
 
     const fn fits_context(b: Option<Binding>) -> bool {
@@ -278,6 +377,9 @@ pub enum ZombieKind {
     /// An eventcount with its waiters still to release (C14): a queue
     /// zombie.
     Eventcount,
+    /// A memory object (C15): it drains first, its mappings, IPC buffers,
+    /// clones, waiters and pages, then clears its two slots.
+    MemoryObject,
     /// An interrupt handler: its entry's two slots (C13b).
     IrqHandler,
 }
@@ -289,6 +391,15 @@ impl ZombieKind {
     /// specification, "Derivation and revocation"; ADR 0052, rule 2).
     pub const fn is_queue(self) -> bool {
         matches!(self, ZombieKind::Endpoint | ZombieKind::Eventcount)
+    }
+
+    /// Whether the zombie drains before it clears its slots (C15): an
+    /// address space's mapping records and page tables, and a memory
+    /// object's mappings, IPC buffers, clones, waiters and pages, go one
+    /// item per step, as a queue zombie's waiters do. While it drains its
+    /// count is its slots plus one ([`Cap::zombie`]).
+    pub const fn drains_first(self) -> bool {
+        matches!(self, ZombieKind::AddressSpace | ZombieKind::MemoryObject)
     }
 }
 
@@ -320,6 +431,9 @@ pub enum Kind {
     Reply,
     Eventcount,
     WaitSet,
+    MemoryObject,
+    Pager,
+    DeviceMemory,
     // C13b's kinds. An ITS table names none: no lookup reaches one, so
     // identify never meets it.
     IrqControl,
@@ -436,6 +550,42 @@ pub enum Cap {
     /// A wait set of `2^bits` bytes (C14; ADR 0053, rule 4; K33). The write
     /// right adds and removes entries, the read right waits (K32).
     WaitSet { ptr: u64, bits: u8, rights: Rights },
+    /// A memory object, by its 512-byte record (C15; ADR 0057). The read
+    /// right maps it readable, the write right writable. `binding` is set
+    /// only on a mapping record's copy, on a thread's copy of its IPC
+    /// buffer's object, whose `page` is the buffer's page in the object,
+    /// or on a read-through clone's copy of its root's, which has the read
+    /// right alone (K78); `page` is 0 on every other memory-object
+    /// capability.
+    MemoryObject {
+        ptr: u64,
+        rights: Rights,
+        binding: Option<Binding>,
+        page: u64,
+    },
+    /// A pager capability (C15; ADR 0057, rules 5 and 6): the same record
+    /// as its memory object, so the two are one object. Its rights are the
+    /// ceiling of the memory-object capabilities derived from it: read and
+    /// write, write cleared for an immutable object.
+    Pager { ptr: u64, rights: Rights },
+    /// A device memory object (C15; ADR 0057, rule 1): `2^bits` bytes of
+    /// device memory at `base`, with no record. `binding` is set only on a
+    /// mapping record's copy. `non_cacheable` (maps normal non-cacheable)
+    /// and `pages` (an exact length in pages, 0 for the whole range) are
+    /// reserved: DEVICE_CREATE's retype makes both 0, and every copy keeps
+    /// them, so from C15 a device memory object maps Device-nGnRE whole.
+    /// The boot framebuffer, which they were meant for, is a contiguous
+    /// memory object instead, since a GOP framebuffer is rarely aligned as
+    /// a device memory object must be (kernel specification, "What the root
+    /// server receives").
+    DeviceMemory {
+        base: u64,
+        bits: u8,
+        rights: Rights,
+        non_cacheable: bool,
+        pages: u64,
+        binding: Option<Binding>,
+    },
     /// The interrupt control capability (C13b; ADR 0055, rule 1): it makes
     /// handlers, asks for MSIs and sets the ITS up. It names no memory, and
     /// doesn't copy, as seL4's `deriveCap` nulls `IRQControl`; it can be
@@ -526,7 +676,7 @@ impl Cap {
                 TAG_ENDPOINT
                     | (rights.bits() as u64) << 5
                     | ((ptr & ADDR_MASK) >> 6) << 9
-                    | Binding::code(binding) << 51,
+                    | Binding::endpoint_code(binding) << 51,
                 badge,
             ],
             Cap::Thread { ptr, rights } => [
@@ -554,7 +704,7 @@ impl Cap {
                 TAG_EVENTCOUNT
                     | (rights.bits() as u64) << 5
                     | ((ptr & ADDR_MASK) >> 6) << 9
-                    | Binding::code(binding) << 51
+                    | (Binding::code(binding) & 7) << 51
                     | (set_bits as u64 & 15) << 54,
                 0,
             ],
@@ -578,8 +728,39 @@ impl Cap {
                 TAG_ITS_DEVICE | (bits as u64 & 15) << 5 | ((ptr & ADDR_MASK) >> 9) << 9,
                 0,
             ],
+            Cap::MemoryObject {
+                ptr,
+                rights,
+                binding,
+                page,
+            } => [
+                TAG_MEMORY_OBJECT
+                    | (rights.bits() as u64) << 5
+                    | (Binding::code(binding) & 15) << 9
+                    | ((ptr & ADDR_MASK) >> 9) << 13,
+                page,
+            ],
+            Cap::Pager { ptr, rights } => [
+                TAG_PAGER | (rights.bits() as u64) << 5 | ((ptr & ADDR_MASK) >> 9) << 13,
+                0,
+            ],
+            Cap::DeviceMemory {
+                base,
+                bits,
+                rights,
+                non_cacheable,
+                pages,
+                binding,
+            } => [
+                TAG_DEVICE_MEMORY
+                    | (rights.bits() as u64) << 5
+                    | (non_cacheable as u64) << 9
+                    | (bits as u64 & 63) << 10
+                    | ((base & ADDR_MASK) >> 12) << 16
+                    | (Binding::code(binding) & 15) << 52,
+                pages,
+            ],
             Cap::Zombie { kind, ptr, n } => {
-                // Code 6 is C15's.
                 let (code, radix) = match kind {
                     ZombieKind::CNode { radix } => (0, radix),
                     ZombieKind::AddressSpace => (1, 0),
@@ -587,6 +768,7 @@ impl Cap {
                     ZombieKind::Endpoint => (3, 0),
                     ZombieKind::Eventcount => (4, 0),
                     ZombieKind::WaitSet { bits } => (5, bits),
+                    ZombieKind::MemoryObject => (6, 0),
                     ZombieKind::IrqHandler => (7, 0),
                 };
                 [
@@ -646,7 +828,7 @@ impl Cap {
                 ptr: ((w0 >> 9) & mask(42)) << 6,
                 rights: Rights::from_bits((w0 >> 5) as u8),
                 badge: w1,
-                binding: Binding::from_code((w0 >> 51) & 3),
+                binding: Binding::from_endpoint_code((w0 >> 51) & 3),
             },
             TAG_THREAD => Cap::Thread {
                 ptr: ((w0 >> 9) & mask(37)) << 11,
@@ -688,6 +870,24 @@ impl Cap {
                 ptr: ((w0 >> 9) & mask(39)) << 9,
                 bits: ((w0 >> 5) & 15) as u8,
             },
+            TAG_MEMORY_OBJECT => Cap::MemoryObject {
+                ptr: ((w0 >> 13) & mask(39)) << 9,
+                rights: Rights::from_bits((w0 >> 5) as u8),
+                binding: Binding::from_code((w0 >> 9) & 15),
+                page: w1,
+            },
+            TAG_PAGER => Cap::Pager {
+                ptr: ((w0 >> 13) & mask(39)) << 9,
+                rights: Rights::from_bits((w0 >> 5) as u8),
+            },
+            TAG_DEVICE_MEMORY => Cap::DeviceMemory {
+                base: ((w0 >> 16) & mask(36)) << 12,
+                bits: ((w0 >> 10) & 63) as u8,
+                rights: Rights::from_bits((w0 >> 5) as u8),
+                non_cacheable: w0 & 1 << 9 != 0,
+                pages: w1,
+                binding: Binding::from_code((w0 >> 52) & 15),
+            },
             TAG_ZOMBIE => Cap::Zombie {
                 kind: match (w0 >> 5) & 7 {
                     0 => ZombieKind::CNode {
@@ -700,6 +900,7 @@ impl Cap {
                     5 => ZombieKind::WaitSet {
                         bits: ((w0 >> 8) & 63) as u8,
                     },
+                    6 => ZombieKind::MemoryObject,
                     7 => ZombieKind::IrqHandler,
                     _ => return None,
                 },
@@ -795,6 +996,36 @@ impl Cap {
                 (MIN_ITS_DEVICE_BITS..=MAX_ITS_DEVICE_BITS).contains(&bits)
                     && aligned(ptr, bits as u32)
             }
+            Cap::MemoryObject {
+                ptr, binding, page, ..
+            } => {
+                aligned(ptr, MEMORY_OBJECT_BITS as u32)
+                    && Binding::fits_memory_object(binding)
+                    && if matches!(binding, Some(Binding::IpcBuffer)) {
+                        page < MAX_OBJECT_PAGES
+                    } else {
+                        page == 0
+                    }
+                    // A read-through clone's copy reads, and does nothing
+                    // else (K78).
+                    && (!matches!(binding, Some(Binding::ReadThrough))
+                        || self.rights().bits() == Rights::READ.bits())
+            }
+            Cap::Pager { ptr, .. } => aligned(ptr, MEMORY_OBJECT_BITS as u32),
+            Cap::DeviceMemory {
+                base,
+                bits,
+                non_cacheable,
+                pages,
+                binding,
+                ..
+            } => {
+                (MIN_BITS..=MAX_BITS).contains(&bits)
+                    && aligned(base, bits as u32)
+                    && Binding::fits_device_memory(binding)
+                    && pages <= 1 << (bits - MIN_BITS)
+                    && (non_cacheable || pages == 0)
+            }
             Cap::Zombie { kind, ptr, n } => match kind {
                 ZombieKind::CNode { radix } => {
                     (MIN_RADIX..=MAX_RADIX).contains(&radix)
@@ -802,7 +1033,10 @@ impl Cap {
                         && n <= 1 << radix
                 }
                 ZombieKind::AddressSpace => {
-                    aligned(ptr, ADDRESS_SPACE_BITS as u32) && n <= RECORD_SLOTS
+                    aligned(ptr, ADDRESS_SPACE_BITS as u32) && n <= RECORD_SLOTS + 1
+                }
+                ZombieKind::MemoryObject => {
+                    aligned(ptr, MEMORY_OBJECT_BITS as u32) && n <= MEMORY_OBJECT_SLOTS + 1
                 }
                 ZombieKind::Thread => aligned(ptr, THREAD_BITS as u32) && n <= THREAD_SLOTS,
                 ZombieKind::WaitSet { bits } => {
@@ -832,6 +1066,9 @@ impl Cap {
             Cap::Reply { .. } => Kind::Reply,
             Cap::Eventcount { .. } => Kind::Eventcount,
             Cap::WaitSet { .. } => Kind::WaitSet,
+            Cap::MemoryObject { .. } => Kind::MemoryObject,
+            Cap::Pager { .. } => Kind::Pager,
+            Cap::DeviceMemory { .. } => Kind::DeviceMemory,
             Cap::IrqControl => Kind::IrqControl,
             Cap::IrqHandler { .. } => Kind::IrqHandler,
             Cap::ItsDevice { .. } => Kind::ItsDevice,
@@ -852,7 +1089,10 @@ impl Cap {
             | Cap::Thread { rights, .. }
             | Cap::Reply { rights, .. }
             | Cap::Eventcount { rights, .. }
-            | Cap::WaitSet { rights, .. } => rights,
+            | Cap::WaitSet { rights, .. }
+            | Cap::MemoryObject { rights, .. }
+            | Cap::Pager { rights, .. }
+            | Cap::DeviceMemory { rights, .. } => rights,
             _ => Rights::NONE,
         }
     }
@@ -915,6 +1155,36 @@ impl Cap {
                 bits,
                 rights: rights.mask(mask),
             },
+            Cap::MemoryObject {
+                ptr,
+                rights,
+                binding,
+                page,
+            } => Cap::MemoryObject {
+                ptr,
+                rights: rights.mask(mask),
+                binding,
+                page,
+            },
+            Cap::Pager { ptr, rights } => Cap::Pager {
+                ptr,
+                rights: rights.mask(mask),
+            },
+            Cap::DeviceMemory {
+                base,
+                bits,
+                rights,
+                non_cacheable,
+                pages,
+                binding,
+            } => Cap::DeviceMemory {
+                base,
+                bits,
+                rights: rights.mask(mask),
+                non_cacheable,
+                pages,
+                binding,
+            },
             other => other,
         }
     }
@@ -930,9 +1200,12 @@ impl Cap {
     /// Whether the capability is a binding the kernel keeps: a frame mapped
     /// in an address space (C11); a thread's copy of its fault endpoint,
     /// timeout endpoint or scheduling context (C12), of its bound
-    /// eventcount or its IPC buffer's frame (C14); or a wait-set entry's
-    /// copy of its eventcount (C14). Deleting it, or making it a zombie,
-    /// runs its unbind hook first.
+    /// eventcount or its IPC buffer's frame (C14); a wait-set entry's copy
+    /// of its eventcount (C14); a mapping record's copy of its memory
+    /// object, a thread's copy of its IPC buffer's memory object, a memory
+    /// object's copy of its pager's endpoint, or a read-through clone's
+    /// copy of its root's capability (C15). Deleting it, or
+    /// making it a zombie, runs its unbind hook first.
     pub const fn is_binding(&self) -> bool {
         matches!(
             self,
@@ -951,6 +1224,12 @@ impl Cap {
             } | Cap::Eventcount {
                 binding: Some(_),
                 ..
+            } | Cap::MemoryObject {
+                binding: Some(_),
+                ..
+            } | Cap::DeviceMemory {
+                binding: Some(_),
+                ..
             }
         )
     }
@@ -962,7 +1241,9 @@ impl Cap {
             Cap::Endpoint { binding, .. }
             | Cap::SchedContext { binding, .. }
             | Cap::Eventcount { binding, .. }
-            | Cap::Frame { binding, .. } => binding,
+            | Cap::Frame { binding, .. }
+            | Cap::MemoryObject { binding, .. }
+            | Cap::DeviceMemory { binding, .. } => binding,
             _ => None,
         }
     }
@@ -1036,6 +1317,94 @@ impl Cap {
                 bits,
                 binding: Some(role),
             }),
+            (
+                Cap::Endpoint {
+                    ptr, rights, badge, ..
+                },
+                Binding::PagerEndpoint,
+            ) => Some(Cap::Endpoint {
+                ptr,
+                rights,
+                badge,
+                binding: Some(role),
+            }),
+            (Cap::MemoryObject { ptr, rights, .. }, Binding::Mapping) => Some(Cap::MemoryObject {
+                ptr,
+                rights,
+                binding: Some(role),
+                page: 0,
+            }),
+            (
+                Cap::DeviceMemory {
+                    base,
+                    bits,
+                    rights,
+                    non_cacheable,
+                    pages,
+                    ..
+                },
+                Binding::Mapping,
+            ) => Some(Cap::DeviceMemory {
+                base,
+                bits,
+                rights,
+                non_cacheable,
+                pages,
+                binding: Some(role),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The same memory-object capability as a thread's copy of its IPC
+    /// buffer's object, with the buffer's page `page`, or `None` if it isn't
+    /// a memory object or the page is out of range (C15; K29). A device
+    /// memory object never backs a buffer: the kernel writes into it.
+    pub const fn as_ipc_buffer(self, page: u64) -> Option<Cap> {
+        match self {
+            Cap::MemoryObject { ptr, rights, .. } if page < MAX_OBJECT_PAGES => {
+                Some(Cap::MemoryObject {
+                    ptr,
+                    rights,
+                    binding: Some(Binding::IpcBuffer),
+                    page,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The same memory-object capability as a read-through clone's copy of
+    /// its root's, with the read right alone, or `None` if it isn't a
+    /// memory object or lacks the read right (C15; K78). Unlike
+    /// [`Cap::with_binding`], it changes the rights: the copy only ever
+    /// reads through.
+    pub const fn as_read_through(self) -> Option<Cap> {
+        match self {
+            Cap::MemoryObject { ptr, rights, .. } if rights.contains(Rights::READ) => {
+                Some(Cap::MemoryObject {
+                    ptr,
+                    rights: rights.mask(Rights::READ),
+                    binding: Some(Binding::ReadThrough),
+                    page: 0,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A memory-object capability derived from a pager capability, with
+    /// the pager capability's rights masked by `mask`: a derive only drops
+    /// rights (C15; ADR 0049, rule 2; ADR 0057, rule 5). `None` for any
+    /// other capability.
+    pub const fn memory_object_of_pager(self, mask: Rights) -> Option<Cap> {
+        match self {
+            Cap::Pager { ptr, rights } => Some(Cap::MemoryObject {
+                ptr,
+                rights: rights.mask(mask),
+                binding: None,
+                page: 0,
+            }),
             _ => None,
         }
     }
@@ -1057,6 +1426,10 @@ impl Cap {
             Cap::Reply { ptr, .. } => Some((ptr, 1 << REPLY_BITS)),
             Cap::Eventcount { ptr, .. } => Some((ptr, 1 << EVENTCOUNT_BITS)),
             Cap::WaitSet { ptr, bits, .. } => Some((ptr, 1 << bits)),
+            Cap::MemoryObject { ptr, .. } | Cap::Pager { ptr, .. } => {
+                Some((ptr, 1 << MEMORY_OBJECT_BITS))
+            }
+            Cap::DeviceMemory { base, bits, .. } => Some((base, 1 << bits)),
             // Interrupt control names the interrupt controller, not memory.
             Cap::IrqControl => None,
             Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
@@ -1072,6 +1445,7 @@ impl Cap {
                     ZombieKind::WaitSet { bits } => 1 << bits,
                     ZombieKind::Endpoint => 1 << ENDPOINT_BITS,
                     ZombieKind::Eventcount => 1 << EVENTCOUNT_BITS,
+                    ZombieKind::MemoryObject => 1 << MEMORY_OBJECT_BITS,
                     ZombieKind::IrqHandler => 1 << HANDLER_BITS,
                 },
             )),
@@ -1084,13 +1458,23 @@ impl Cap {
     /// object as anything: it is always the last capability to its object.
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
-    /// are: there is one interrupt controller.
+    /// are: there is one interrupt controller. A pager capability and a
+    /// memory-object capability that name one record are one object, as
+    /// seL4's `sameObjectAs` relates kinds (C15): its object is destroyed
+    /// only when no capability of either kind is left.
     pub fn same_object(&self, other: &Cap) -> bool {
         if let (Cap::SchedControl { core: a }, Cap::SchedControl { core: b }) = (self, other) {
             return a == b;
         }
         if let (Cap::IrqControl, Cap::IrqControl) = (self, other) {
             return true;
+        }
+        if let (
+            Cap::MemoryObject { ptr: a, .. } | Cap::Pager { ptr: a, .. },
+            Cap::MemoryObject { ptr: b, .. } | Cap::Pager { ptr: b, .. },
+        ) = (self, other)
+        {
+            return a == b;
         }
         let same_kind = matches!(
             (self, other),
@@ -1107,12 +1491,14 @@ impl Cap {
                 | (Cap::IrqHandler { .. }, Cap::IrqHandler { .. })
                 | (Cap::ItsTable { .. }, Cap::ItsTable { .. })
                 | (Cap::ItsDevice { .. }, Cap::ItsDevice { .. })
+                | (Cap::DeviceMemory { .. }, Cap::DeviceMemory { .. })
         );
         same_kind && self.object() == other.object()
     }
 
     /// Whether the object has slots of its own: a CNode, an address space,
-    /// a thread, a wait set or an interrupt handler (C13b).
+    /// a thread, a wait set, an interrupt handler (C13b) or a memory object
+    /// (C15).
     pub const fn has_slots(&self) -> bool {
         matches!(
             self,
@@ -1121,6 +1507,8 @@ impl Cap {
                 | Cap::Thread { .. }
                 | Cap::WaitSet { .. }
                 | Cap::IrqHandler { .. }
+                | Cap::MemoryObject { .. }
+                | Cap::Pager { .. }
         )
     }
 
@@ -1139,9 +1527,11 @@ impl Cap {
 
     /// The zombie that finishes this capability's object when its last
     /// capability is deleted: for an object with slots, with every slot
-    /// still to clear; for an endpoint or an eventcount, a queue zombie
-    /// with its waiters still to release (n = 1, C14). `None` for other
-    /// kinds, whose objects finish at once.
+    /// still to clear, and one more for an address space or a memory
+    /// object, which drain first ([`ZombieKind::drains_first`], C15); for
+    /// an endpoint or an eventcount, a queue zombie with its waiters still
+    /// to release (n = 1, C14). `None` for other kinds, whose objects
+    /// finish at once: a device memory object has no record (C15).
     pub const fn zombie(&self) -> Option<Cap> {
         match *self {
             Cap::CNode { ptr, radix, .. } => Some(Cap::Zombie {
@@ -1152,7 +1542,12 @@ impl Cap {
             Cap::AddressSpace { base, .. } => Some(Cap::Zombie {
                 kind: ZombieKind::AddressSpace,
                 ptr: base,
-                n: RECORD_SLOTS,
+                n: RECORD_SLOTS + 1,
+            }),
+            Cap::MemoryObject { ptr, .. } | Cap::Pager { ptr, .. } => Some(Cap::Zombie {
+                kind: ZombieKind::MemoryObject,
+                ptr,
+                n: MEMORY_OBJECT_SLOTS + 1,
             }),
             Cap::Thread { ptr, .. } => Some(Cap::Zombie {
                 kind: ZombieKind::Thread,
@@ -1201,8 +1596,10 @@ pub const fn guard_ok(radix: u8, guard_size: u8, guard: u64) -> bool {
 /// which slot 0 is the park slot ([`THREAD_SLOTS`]). A wait set's is its
 /// first half, of which slot 0 is the park slot ([`wait_set_slots`]). An
 /// interrupt handler's is its entry's two slots, of which slot 0 is the
-/// park slot and slot 1 holds its eventcount's copy ([`HANDLER_SLOTS`]). An
-/// endpoint or an eventcount has none: its zombie is a queue zombie.
+/// park slot and slot 1 holds its eventcount's copy ([`HANDLER_SLOTS`]). A
+/// memory object's is its record's first two slots: slot 0 is the park
+/// slot, slot 1 a pager-backed object's pager endpoint (C15). An endpoint
+/// or an eventcount has none: its zombie is a queue zombie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotArray {
     pub base: u64,
@@ -1222,8 +1619,17 @@ impl SlotArray {
             ZombieKind::AddressSpace => Some(SlotArray::of_address_space(ptr)),
             ZombieKind::Thread => Some(SlotArray::of_thread(ptr)),
             ZombieKind::WaitSet { bits } => Some(SlotArray::of_wait_set(ptr, bits)),
+            ZombieKind::MemoryObject => Some(SlotArray::of_memory_object(ptr)),
             ZombieKind::IrqHandler => Some(SlotArray::of_handler(ptr)),
             ZombieKind::Endpoint | ZombieKind::Eventcount => None,
+        }
+    }
+
+    /// The array of a memory object at `ptr` (C15).
+    pub const fn of_memory_object(ptr: u64) -> SlotArray {
+        SlotArray {
+            base: ptr,
+            count: MEMORY_OBJECT_SLOTS,
         }
     }
 

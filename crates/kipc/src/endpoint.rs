@@ -36,6 +36,13 @@
 //! behalf (kernel specification, "Fault delivery"): queued as
 //! [`Role::Fault`], delivered by donation's `deliver`, donating for a fault
 //! on the fault endpoint and not for a timeout or context-withdrawn fault.
+//!
+//! **Page requests** (C15) travel as one-way sends the kernel makes on the
+//! faulting thread's behalf: queued as [`Role::PageRequest`] while the
+//! thread waits on its page, delivered by ending the pager's receive as a
+//! send does, donating nothing ([`page_request`]). Canceling a badge's
+//! sends, or destroying the endpoint, drops a queued request
+//! ([`IpcStore::request_dropped`]).
 
 use crate::eventcount;
 use crate::msg::{Info, Status};
@@ -240,6 +247,12 @@ fn deliver_queued<S: IpcStore>(s: &mut S, e: Ep, x: Tcb, rec: IpcRec, v: Tcb) {
             let _ = donation::deliver(s, x, v);
             s.transfer(x, v, Transfer::Fault { badge: rec.badge });
         }
+        // A page request donates nothing: the receiver's wait ends as a
+        // send's would, and the carrier keeps waiting on its page.
+        Role::PageRequest => {
+            let _ = donation::wake(s, v, Res::Replied);
+            s.transfer(x, v, Transfer::PageRequest { badge: rec.badge });
+        }
         Role::Recv => {}
     }
 }
@@ -361,6 +374,21 @@ pub fn send_fault<S: IpcStore>(s: &mut S, t: Tcb, e: Ep, badge: u64) {
         return;
     }
     enqueue(s, e, t, Role::Fault, 0, badge, false);
+}
+
+/// `PageRequest(t)`: `t`, which waits on a page in donation's `Other`,
+/// carries its page request on the pager's endpoint `e`, under the memory
+/// object's copy's `badge` (C15; ADR 0057, rule 6). A waiting pager gets
+/// it at once, its receive ending as a send's does; otherwise `t` joins the
+/// queue as a sender at its priority now, as a new arrival (K44). No
+/// context is donated, and `t`'s wait isn't donation's to end.
+pub fn page_request<S: IpcStore>(s: &mut S, t: Tcb, e: Ep, badge: u64) {
+    if let Some(v) = take_receiver(s, e) {
+        let _ = donation::wake(s, v, Res::Replied);
+        s.transfer(t, v, Transfer::PageRequest { badge });
+        return;
+    }
+    enqueue(s, e, t, Role::PageRequest, 0, badge, false);
 }
 
 /// The receive that follows the checks and donation's `recv`: `t` waits in
@@ -517,9 +545,14 @@ pub fn cancel_badged<S: IpcStore, P: Pending>(
 ) -> Result<(), Preempted> {
     while let Some(x) = first_badged(s, e, badge) {
         let rec = leave(s, x);
-        let _ = donation::wake(s, x, Res::None);
-        if rec.role != Role::Fault {
-            s.restart(x);
+        if rec.role == Role::PageRequest {
+            // C15: the request is dropped; its waiters repeat their access.
+            s.request_dropped(x);
+        } else {
+            let _ = donation::wake(s, x, Res::None);
+            if rec.role != Role::Fault {
+                s.restart(x);
+            }
         }
         budget.tick(1)?;
     }
@@ -544,6 +577,13 @@ pub fn drain<S: IpcStore>(s: &mut S, e: Ep) -> bool {
         return true;
     };
     let rec = leave(s, x);
+    if rec.role == Role::PageRequest {
+        // Defensive, as a fault's: the memory object's copy of the endpoint
+        // keeps it alive while a request may be queued, and its unbind
+        // drops them first (C15).
+        s.request_dropped(x);
+        return head(s, e).is_none();
+    }
     if rec.role == Role::Recv {
         eventcount::unlink_waits(s, x);
     }
@@ -601,6 +641,7 @@ pub fn check<S: IpcStore>(s: &mut S, eps: &[Ep], threads: &[Tcb]) -> Result<(), 
                     Role::Recv => matches!(st, TState::Recv(_)),
                     Role::Send | Role::Call => st == TState::Send,
                     Role::Fault => matches!(st, TState::Fault(_)),
+                    Role::PageRequest => st == TState::Other,
                 };
             if !ok {
                 return Err(Violation::Queued);
@@ -615,11 +656,14 @@ pub fn check<S: IpcStore>(s: &mut S, eps: &[Ep], threads: &[Tcb]) -> Result<(), 
         }
     }
     for &t in threads {
-        let queued = s.ipc(t).ep.is_some();
-        let waits = matches!(
-            s.thread(t).state,
-            TState::Send | TState::Fault(_) | TState::Recv(_)
-        );
+        let rec = s.ipc(t);
+        let queued = rec.ep.is_some();
+        // A page request's carrier waits in `Other` (C15).
+        let waits =
+            matches!(
+                s.thread(t).state,
+                TState::Send | TState::Fault(_) | TState::Recv(_)
+            ) || (queued && rec.role == Role::PageRequest && s.thread(t).state == TState::Other);
         if queued != waits {
             return Err(Violation::Waiting);
         }

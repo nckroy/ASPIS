@@ -9,11 +9,12 @@
 //! belong to no job, count against no reservation or limit, and are never
 //! destroyed (ADR 0058, rule 1).
 //!
-//! C15: the initial image, the device tree and the boot information become
-//! resident immutable memory objects, the framebuffer a device memory
-//! object, and the seed's page a frame the kernel never maps. C11: the root
-//! server gets capabilities to them. The kernel interface library's pages
-//! (ADR 0059, rule 3) join them when the library exists.
+//! C15 makes each a resident memory object ([`crate::vm::boot`]): the
+//! initial image, the device tree and the boot information immutable, the
+//! framebuffer's non-cacheable, and the seed's outside the direct map, so
+//! the kernel never touches its page. The root server gets capabilities to
+//! them in root slots 8 to 12. The kernel interface library's pages (ADR
+//! 0059, rule 3) join them when the library exists.
 
 use super::BootCell;
 use bootinfo::BootInfo;
@@ -102,7 +103,6 @@ pub fn record(info: &BootInfo<'_>, info_range: (u64, u64), c: &Classified) {
 }
 
 /// Calls `f` for each boot object.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn for_each(mut f: impl FnMut(&BootObject)) {
     // SAFETY: the table is written only by `record`, during boot.
     let t = unsafe { OBJECTS.get() };

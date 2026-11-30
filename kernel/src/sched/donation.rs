@@ -36,9 +36,9 @@
 //! a send or call queued on an endpoint is `Send` (C14); a fault queued on
 //! the fault endpoint, and a timeout or context-withdrawn fault, is
 //! `Fault`; a test sleep and C14's eventcount and wait-set waits are
-//! `Other`, the waits the kernel keeps itself. C15's page wait and C16's
-//! memory request join `Other`, each with its own cancel in
-//! [`KStore::cancel_other`] (K17).
+//! `Other`, the waits the kernel keeps itself. C15's page wait joins
+//! `Other`, with its own cancel in [`KStore::cancel_other`] (K17), and C16's
+//! memory request will too.
 
 use super::fault::{self, Kind};
 use super::object::{FaultRecord, ReplyObj, Rp, Sc, Tcb, Wait, flag, reply_word};
@@ -154,7 +154,9 @@ impl Store for KStore {
             Wait::FaultSend => TState::Fault(FaultKind::Endpoint),
             Wait::TimeoutSend => TState::Fault(FaultKind::Timeout),
             Wait::WithdrawnSend => TState::Fault(FaultKind::Withdrawn),
-            Wait::TestSleep | Wait::Eventcount | Wait::Set => TState::Other,
+            Wait::TestSleep | Wait::Eventcount | Wait::Set | Wait::Page | Wait::Word => {
+                TState::Other
+            }
         };
         let delivered = wait == Wait::Call && s.flags & flag::FAULT_DELIVERED != 0;
         ThreadRec {
@@ -186,7 +188,7 @@ impl Store for KStore {
             TState::Send => Wait::Send,
             TState::Fault(k) => queued_wait(k),
             TState::Other => match old {
-                Wait::TestSleep | Wait::Eventcount | Wait::Set => old,
+                Wait::TestSleep | Wait::Eventcount | Wait::Set | Wait::Page | Wait::Word => old,
                 w => panic!(
                     "thread {:#x} starts a wait the kernel keeps from {w:?}; the kernel sets it first",
                     t.0
@@ -319,12 +321,17 @@ impl Store for KStore {
     /// send, a receive, an eventcount or a wait-set wait leaves its
     /// endpoint's queue or its eventcounts' trees (C14's IPC); a test sleep
     /// needs nothing more, since its deadline leaves its tree when the wait
-    /// ends. C15's page wait and C16's memory request add their cancels
-    /// here.
+    /// ends. C15's page wait and word wait have their cancels here, and
+    /// C16's memory request adds its own.
     fn cancel_other(&mut self, t: d::Tcb) {
         let t = Tcb(t.0);
         match t.wait() {
             Wait::Send | Wait::Receive | Wait::Eventcount | Wait::Set => crate::ipc::cancel_wait(t),
+            // C15: the page wait leaves its record, a carrier its
+            // endpoint's queue (`kvm::pager::detach`).
+            Wait::Page => crate::vm::pager::cancel_other(t),
+            // C15: a word wait leaves the word-wait table.
+            Wait::Word => crate::vm::word::cancel_other(t),
             _ => {}
         }
     }
@@ -370,14 +377,18 @@ impl Store for KStore {
         crate::ipc::fault::send_timeout(t);
     }
 
-    /// A deadline belongs to a system call's wait: when that wait ends,
+    /// A deadline belongs to a system call's wait or a page wait, whose
+    /// deadline is its fault attempt's ([`Wait::has_deadline`]): when that
+    /// wait ends,
     /// whether the thread is then ready or sending a fault, as a walk
     /// leaves a stranded server, its deadline leaves its tree.
     fn changed(&mut self, t: d::Tcb) {
         let t = Tcb(t.0);
-        if !t.wait().is_call() {
+        if !t.wait().has_deadline() {
             run::deadline_remove(t);
         }
+        // C15: a page wait that a timeout or a cancel ended owes a fault.
+        crate::vm::pager::changed(t);
         run::place(t);
     }
 
@@ -559,6 +570,7 @@ pub fn work_cost() -> u32 {
     match item.tag() {
         Tagged::WALK => d::step_cost(&mut KStore, d::Reply(item.addr())),
         Tagged::EVENTCOUNT => crate::ipc::eventcount::unit_cost(item.addr()),
+        Tagged::PENDING => kvm::pager::UNIT_COST,
         tag => panic!("work-list item {:#x} has tag {tag}", item.addr()),
     }
 }
@@ -586,6 +598,8 @@ pub fn work_unit() -> bool {
             this_core().stats.ec_units += 1;
             crate::ipc::eventcount::work_unit(item.addr());
         }
+        // C15: one waiter of a decided pending-page record (K74).
+        Tagged::PENDING => crate::vm::pager::work_unit(item.addr()),
         tag => panic!("work-list item {:#x} has tag {tag}", item.addr()),
     }
     true
@@ -649,6 +663,8 @@ pub fn destroy_thread(thread: Tcb) -> u32 {
     stall_holder(thread.state().home);
     let units = d::destroy_cost(&mut KStore, t(thread));
     d::destroy_thread(&mut KStore::begin(), t(thread));
+    // C15: a page fault it was owed goes with it.
+    crate::vm::pager::forget(thread);
     units
 }
 

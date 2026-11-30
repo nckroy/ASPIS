@@ -164,6 +164,17 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
+    // store(x0, x1): stores x1 at the address x0, reports x1, then ends
+    // (C15: an EL0 store goes through the TLB, as no kernel-side write
+    // does).
+    ".global aspis_user_store",
+    "aspis_user_store:",
+    "    str x1, [x0]",
+    "    mov x0, x1",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
     // udf(): an undefined instruction, a user exception with no fault
     // address; if its handler resumes it past the instruction, reports
     // 0xdf and ends.
@@ -274,6 +285,26 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
+    // trap_all(x0 to x7 arguments, x8 the call's number): makes trap call
+    // x8 with every argument register as the test wrote it, reports its x0
+    // to x3, then ends (C15's calls, which take up to eight arguments and
+    // return up to four results).
+    ".global aspis_user_trap_all",
+    "aspis_user_trap_all:",
+    "    svc #0x7e57",
+    "    mov x19, x1",
+    "    mov x20, x2",
+    "    mov x21, x3",
+    "    TRAP 2",
+    "    mov x0, x19",
+    "    TRAP 2",
+    "    mov x0, x20",
+    "    TRAP 2",
+    "    mov x0, x21",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
     // revoke_report(x0 address): revokes the capability at x0, reports the
     // result, then ends.
     ".global aspis_user_revoke_report",
@@ -338,6 +369,36 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
+    // pager(x0 endpoint, x1 pager capability, x2 reply object, x3 page,
+    // x4 source address): C15's test pager. Forever: receives a page
+    // request on x0, reports the header's first word, supplies page x3 of
+    // its object from its own page at x4, and reports Supply's status. A
+    // receive whose status isn't ok reports 0xbad.
+    ".global aspis_user_pager",
+    "aspis_user_pager:",
+    "    mov x19, x0",
+    "    mov x20, x1",
+    "    mov x21, x2",
+    "    mov x22, x3",
+    "    mov x23, x4",
+    "1:  mov x0, x19",
+    "    mov x6, x21",
+    "    mov x7, #0",
+    "    TRAP 5",
+    "    cbnz x0, 9f",
+    "    mov x0, x2",
+    "    TRAP 2",
+    "    mov x0, x20",
+    "    mov x1, x22",
+    "    mov x2, #1",
+    "    mov x3, x23",
+    "    TRAP 43",
+    "    TRAP 2",
+    "    b 1b",
+    "9:  mov x0, #0xbad",
+    "    TRAP 2",
+    "    b .",
+    "",
     ".global aspis_user_blob_end",
     "aspis_user_blob_end:",
 );
@@ -356,16 +417,19 @@ unsafe extern "C" {
     static aspis_user_brk: u8;
     static aspis_user_svc_unknown: u8;
     static aspis_user_load: u8;
+    static aspis_user_store: u8;
     static aspis_user_udf: u8;
     static aspis_user_serve: u8;
     static aspis_user_call_report: u8;
     static aspis_user_call_count: u8;
     static aspis_user_trap_report: u8;
     static aspis_user_trap_value_report: u8;
+    static aspis_user_trap_all: u8;
     static aspis_user_revoke_report: u8;
     static aspis_user_count_report: u8;
     static aspis_user_load_loop: u8;
     static aspis_user_trap_regs_report: u8;
+    static aspis_user_pager: u8;
 }
 
 /// An EL0 test program.
@@ -395,6 +459,8 @@ pub enum Program {
     SvcUnknown,
     /// Loads from x0, reports the value, ends.
     Load,
+    /// Stores x1 at x0, reports x1, ends.
+    Store,
     /// An undefined instruction; resumed past it, reports 0xdf and ends.
     Udf,
     /// A server's loop on the endpoint at x0 with the reply object at x2,
@@ -414,6 +480,9 @@ pub enum Program {
     /// Makes trap call x5 with x0 to x3 and x7 as the test wrote them;
     /// reports its x0, then its x1, then ends.
     TrapValueReport,
+    /// Makes trap call x8 (the spec's `call`) with x0 to x7 as the test
+    /// wrote them; reports its x0 to x3, then ends (C15).
+    TrapAll,
     /// Revokes the capability at x0, reports the result, ends.
     RevokeReport,
     /// Counts from 1, reports the count, and spins x1 times: forever, or,
@@ -424,6 +493,11 @@ pub enum Program {
     /// Makes trap call x5 with x0 to x4 and x7 as the test wrote them;
     /// reports its x0, x1, x2 and x3, then ends.
     TrapRegsReport,
+    /// C15's test pager: forever receives a page request on the endpoint
+    /// at x0 with the reply object at x2, reports the request's first
+    /// header word, supplies page x3 of the object whose pager capability
+    /// is at x1 from its own page at x4, and reports Supply's status.
+    Pager,
 }
 
 /// The blob, the marker included.
@@ -450,16 +524,19 @@ impl Program {
             Program::Brk => &raw const aspis_user_brk,
             Program::SvcUnknown => &raw const aspis_user_svc_unknown,
             Program::Load => &raw const aspis_user_load,
+            Program::Store => &raw const aspis_user_store,
             Program::Udf => &raw const aspis_user_udf,
             Program::Serve => &raw const aspis_user_serve,
             Program::CallReport => &raw const aspis_user_call_report,
             Program::CallCount => &raw const aspis_user_call_count,
             Program::TrapReport => &raw const aspis_user_trap_report,
             Program::TrapValueReport => &raw const aspis_user_trap_value_report,
+            Program::TrapAll => &raw const aspis_user_trap_all,
             Program::RevokeReport => &raw const aspis_user_revoke_report,
             Program::CountReport => &raw const aspis_user_count_report,
             Program::LoadLoop => &raw const aspis_user_load_loop,
             Program::TrapRegsReport => &raw const aspis_user_trap_regs_report,
+            Program::Pager => &raw const aspis_user_pager,
         };
         p as u64 - (&raw const aspis_user_blob) as u64
     }

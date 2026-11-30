@@ -9,12 +9,12 @@
 #   document-only changes (the project owner's rule; ADR 0036, rule 3).
 #   Documents are Markdown files anywhere, and everything under docs/.
 # - "specs=true" or "specs=false": whether it touches the TLA+ specs, the
-#   code that TLC's trace validation runs (crates/ksched/ and crates/kipc/,
-#   and the crates kipc builds on, crates/kcap/ and crates/kmem/), or what
-#   defines
-#   the tlc job: xtask/, the workflows and the shared setup action under
-#   .github/, and the toolchain, the workspace manifest and the lock file,
-#   which build the Rust that writes the traces. CI runs TLC only then (the
+#   code that TLC's trace validation runs (crates/ksched/, crates/kipc/ and
+#   crates/kvm/, and the crates they build on, crates/kcap/ and
+#   crates/kmem/), or what defines the tlc job: xtask/, the workflows and
+#   the shared setup action under .github/, and the toolchain, the
+#   workspace manifest and the lock file, which build the Rust that writes
+#   the traces. CI runs TLC only then (the
 #   call-language specification's "Per change").
 #
 # Any other path, or a missing or unknown base, counts as both, so the
@@ -53,7 +53,7 @@ for f in $files; do
 	*) code=true ;;
 	esac
 	case $f in
-	specs/* | crates/ksched/* | crates/kipc/* | crates/kcap/* | crates/kmem/* | \
+	specs/* | crates/ksched/* | crates/kipc/* | crates/kvm/* | crates/kcap/* | crates/kmem/* | \
 		xtask/* | .github/workflows/* | .github/actions/* | \
 		rust-toolchain.toml | Cargo.toml | Cargo.lock) specs=true ;;
 	esac

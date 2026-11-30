@@ -118,6 +118,9 @@ pub mod role {
     pub const FAULT: u64 = 3;
     /// The sender's capability has the grant right.
     pub const GRANT: u64 = 1 << 2;
+    /// A page request a waiting thread carries (C15), beside the role's
+    /// two bits, which are then 0.
+    pub const PAGE: u64 = 1 << 3;
     pub const PRIO_SHIFT: u32 = 8;
 }
 

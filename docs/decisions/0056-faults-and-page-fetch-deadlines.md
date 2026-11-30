@@ -4,7 +4,7 @@
 # 0056. Typed faults, and the deadline for fetching a page
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-11-29
 
 ## Context
 
@@ -32,7 +32,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
    |---|---|
    | Capability | A capability address didn't resolve, or lacked a right |
    | Unmapped | An access hit no mapping, or a mapping without the needed right |
-   | Page unavailable | The pager reported that it can't supply a page ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 7) |
+   | Page unavailable | The pager reported that it can't supply a page ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 7), or the kernel can't: the page's object is a read-through clone whose original was destroyed, or whose copy of the original's capability was revoked or deleted ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4), or it has no pager endpoint |
    | Page deadline | The page wasn't supplied before the mapping's fetch timeout passed, or the wait for it was canceled (rule 4). The fault says which |
    | Memory | Memory the fault needed couldn't be had: the paying job couldn't get more and had nothing left to evict, the memory server refused, or the wait for memory timed out or was canceled ([0058](0058-jobs-and-budgets.md), rules 6 and 7). The fault says which |
    | User exception | An instruction faulted: undefined, misaligned, floating point, and the rest |
@@ -42,13 +42,13 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
    | Debug | A breakpoint, a watchpoint or a single step ([0061](0061-debugging.md), rule 3) |
 
    - Fault messages are IPC messages, defined in the IDL with generated grammars ([0013](0013-abnf-for-protocols-and-calls.md), rule 2; [0059](0059-the-kernel-interface-library.md), rule 2). They are requests of the `[local]` interface `aspis.kernel.fault/1`, one method per kind, on the common call header ([0064](0064-the-call-header-and-wire-encoding.md), rule 9). The [kernel specification](../design/kernel-specification.md#fault-delivery) lists each kind's fields.
-   - A page-unavailable fault carries the pager's error key: the interface ID, major and code of a typed error, 36 octets ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 1 and 2). The full error stays with the pager.
+   - A page-unavailable fault carries an error key: the interface ID, major and code of a typed error, 36 octets ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 1 and 2). It is the pager's key from its Fail, whose full error stays with the pager; or one of `aspis.kernel.fault/1`'s own, `original_destroyed` and `no_pager`, with badge 0, which no pager can send.
    - New kinds are added as the kernel grows. A handler that doesn't know a kind treats it as fatal, and doesn't reply (rule 2).
    - A context-withdrawn fault leaves the server with no scheduling context. Its handler may give it one to clean up with, or reset it.
 4. **The mapping sets the fetch timeout.**
    - **Every mapping carries a fetch timeout**, always finite, so no fault waits without limit ([0004](0004-network-transparency-and-failure.md), rules 3 and 4).
    - **The mapper chooses it.** If the mapper doesn't, the mapping takes the default that the pager set on the pager-backed object its pages come from, or for a clone, on the object at the root of its chain of clones ([0057](0057-memory-objects-and-the-pager-protocol.md), rules 4 and 5). A mapping whose pages come from no pager, such as an anonymous object's, has no default, so its mapper must name one.
-   - **It bounds the thread's whole wait on a fault**: for any memory the fault needs (the page's frame, page tables and mapping records), then for the pager.
+   - **It bounds the thread's whole wait on a fault**: for any memory the fault needs (the page's frame, page-index nodes, a pending-page record and page tables), then for the pager.
    - **It ends only that thread's wait.** Other threads waiting on the page keep waiting, and a page that arrives late is kept.
    - **A wait on a fault can be canceled**, by a holder of the thread's capability with the write right, as any wait ([0054](0054-ipc-endpoints.md), rule 6). The thread takes its fault at once, marked canceled.
    - **A page request donates no scheduling context**, so the pager runs on its own ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6).

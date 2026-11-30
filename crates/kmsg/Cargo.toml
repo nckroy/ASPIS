@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "kmsg"
+description = "The messages the ASPIS kernel sends: faults and page requests, through the generated bindings of aspis.kernel.fault and aspis.kernel.pager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/kmsg 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The generated bindings, without `alloc`: the kernel has no heap.
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "kmsg"
+path = "tests/kmsg.rs"

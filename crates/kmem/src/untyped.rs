@@ -45,8 +45,8 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
     })
 }
 
-/// What a retype makes (C10's, C11's, C12's, C13b's and C14's objects;
-/// later chunks add theirs).
+/// What a retype makes (C10's, C11's, C12's, C13b's, C14's and C15's
+/// objects; later chunks add theirs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectType {
     /// A smaller piece of untyped memory, of `2^bits` bytes.
@@ -95,6 +95,22 @@ pub enum ObjectType {
     /// it holds, `2^(bits - 6) - 1`, at most 60, as a CNode's radix sets its
     /// slots (C14; ADR 0053, rule 4; kernel specification K33).
     WaitSet(u8),
+    /// An anonymous memory object: a 512-byte record, its two capability
+    /// slots first (slot 0 the park slot, slot 1 a pager-backed object's
+    /// copy of its pager's endpoint), then its page index's root, its
+    /// lists and its op record. Its frames, page-index nodes and other
+    /// small records come from its job, never from this piece (C15; ADR
+    /// 0057, rule 1; kernel specification K02 and K07).
+    MemoryObject,
+    /// A pager-backed memory object: the same 512-byte record, whose
+    /// retype yields the pager capability, from which the pager derives
+    /// memory-object capabilities (C15; ADR 0057, rules 5 and 6).
+    PagerObject,
+    /// A device memory object of `2^bits` bytes, from [`MIN_BITS`] to
+    /// [`MAX_BITS`], made only from device untyped memory. It has no
+    /// record: its capability names the range, as a frame's does, so the
+    /// kernel never keeps a record in MMIO (C15; ADR 0057, rule 1).
+    DeviceMemory(u8),
     /// One of the ITS's shared tables, of `2^bits` bytes from
     /// [`MIN_ITS_TABLE_BITS`] to [`MAX_ITS_TABLE_BITS`]: its command queue,
     /// device table or collection table (C13b; kernel specification K38).
@@ -141,6 +157,9 @@ pub const MIN_ITS_DEVICE_BITS: u8 = 9;
 pub const MAX_ITS_DEVICE_BITS: u8 = 12;
 /// The most entries a wait set holds (ADR 0053, rule 4).
 pub const MAX_WAIT_SET_ENTRIES: u64 = 60;
+/// The size of a memory object's record, in bits: 512 bytes (C15; kernel
+/// specification K07).
+pub const MEMORY_OBJECT_BITS: u8 = 9;
 
 /// The entries a wait set of `2^bits` bytes holds: its first half is
 /// `2^(bits - 6)` capability slots, of which slot 0 is the park slot, so
@@ -174,6 +193,8 @@ impl ObjectType {
             ObjectType::Reply => REPLY_BITS,
             ObjectType::Eventcount => EVENTCOUNT_BITS,
             ObjectType::WaitSet(bits) => bits,
+            ObjectType::MemoryObject | ObjectType::PagerObject => MEMORY_OBJECT_BITS,
+            ObjectType::DeviceMemory(bits) => bits,
             ObjectType::ItsTable(bits) | ObjectType::ItsDevice(bits) => bits,
         }
     }
@@ -193,6 +214,7 @@ impl ObjectType {
                 bits >= MIN_SCHED_CONTEXT_BITS && bits <= MAX_SCHED_CONTEXT_BITS
             }
             ObjectType::WaitSet(bits) => bits >= MIN_WAIT_SET_BITS && bits <= MAX_WAIT_SET_BITS,
+            ObjectType::DeviceMemory(bits) => bits >= MIN_BITS && bits <= MAX_BITS,
             ObjectType::ItsTable(bits) => bits >= MIN_ITS_TABLE_BITS && bits <= MAX_ITS_TABLE_BITS,
             ObjectType::ItsDevice(bits) => {
                 bits >= MIN_ITS_DEVICE_BITS && bits <= MAX_ITS_DEVICE_BITS
@@ -202,8 +224,9 @@ impl ObjectType {
     }
 
     /// Whether device untyped memory can make it. Device memory makes only
-    /// frames and smaller device untyped pieces: the kernel never keeps its
-    /// own records in MMIO, and the ITS reads its tables from RAM.
+    /// frames, device memory objects and smaller device untyped pieces: the
+    /// kernel never keeps its own records in MMIO, and the ITS reads its
+    /// tables from RAM.
     pub const fn allowed_from_device(self) -> bool {
         matches!(
             self,
@@ -211,7 +234,14 @@ impl ObjectType {
                 | ObjectType::Frame4K
                 | ObjectType::Frame2M
                 | ObjectType::Frame1G
+                | ObjectType::DeviceMemory(_)
         )
+    }
+
+    /// Whether only device untyped memory can make it: a device memory
+    /// object names device memory, never RAM (C15).
+    pub const fn device_only(self) -> bool {
+        matches!(self, ObjectType::DeviceMemory(_))
     }
 }
 
@@ -228,6 +258,9 @@ pub enum RetypeError {
     NoRoom,
     /// Device untyped memory can't make that type.
     DeviceMemory,
+    /// RAM untyped memory can't make that type: a device memory object
+    /// (C15).
+    NotDevice,
 }
 
 /// A piece of untyped memory.
@@ -310,6 +343,9 @@ impl Untyped {
         }
         if self.device && !ty.allowed_from_device() {
             return Err(RetypeError::DeviceMemory);
+        }
+        if !self.device && ty.device_only() {
+            return Err(RetypeError::NotDevice);
         }
         let bits = ty.size_bits();
         if bits > self.bits {

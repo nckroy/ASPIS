@@ -12,24 +12,32 @@ use super::boot::{self, FIRST_FREE, FIRST_UNTYPED_CNODE, RADIX, ROOT_SELF, SLOTS
 use super::testkit::{Scratch, base, watermark};
 use super::*;
 use crate::mm::space::{self, AddressSpace};
+use crate::vm::testkit::{self as vm, R as RO, RW};
 use kcap::cap::SlotArray;
 use kcap::lookup::LookupError;
+use kcap::mdb;
 use kcap::preempt::Always;
 use kcap::slot::Slot;
-use kmem::BLOCK_2M;
 use kmem::layout::DIRECT_MAP_BASE;
 use kmem::table::Walk;
 use kmem::user::{Access, UserError};
+use kvm::fault::Access as Fault;
 
-const RO: UserPerm = UserPerm {
-    write: false,
-    exec: false,
-};
-const RW: UserPerm = UserPerm {
-    write: true,
-    exec: false,
-};
 const VA: u64 = 0x40_0000;
+
+/// Maps one page of the memory object in `mo` at `va` of the space in
+/// `space` with `rights` (C15: memory objects replace frame mapping).
+fn map(mo: SlotRef, space: SlotRef, va: u64, rights: u64) -> Result<(), kipc::msg::Status> {
+    vm::map(mo, space, va, 0, 1, rights)
+}
+
+/// A one-page anonymous memory object from the scratch's piece, its page
+/// written with `v` through the direct map.
+fn object_with(sc: &mut Scratch, v: u64) -> SlotRef {
+    let mo = vm::anonymous(sc, 1);
+    poke(vm::page(mo, 0), v);
+    mo
+}
 
 fn finished() -> u64 {
     FINISHED.load(Ordering::Relaxed)
@@ -103,7 +111,7 @@ fn verify_zombies(slots: impl Iterator<Item = SlotRef>) {
 /// from `seeds` (each a slot array's base and count): `mdb::verify` needs
 /// every slot a link can lead to.
 fn verify(sc: &Scratch, seeds: &[(u64, u64)]) {
-    const MAX: usize = 16;
+    const MAX: usize = 48;
     let boot_cnodes: [u64; UNTYPED_CNODES + 1] = core::array::from_fn(|i| {
         let r = if i == 0 {
             ROOT_SELF
@@ -134,8 +142,28 @@ fn verify(sc: &Scratch, seeds: &[(u64, u64)]) {
         for k in 0..count {
             match cap(SlotRef(b).offset(k)) {
                 Cap::CNode { ptr, radix, .. } => add(&mut arrays, &mut n, (ptr, 1 << radix)),
-                Cap::AddressSpace { base, .. } => {
+                Cap::AddressSpace { base, .. }
+                | Cap::Zombie {
+                    kind: ZombieKind::AddressSpace,
+                    ptr: base,
+                    ..
+                } => {
                     let a = SlotArray::of_address_space(base);
+                    add(&mut arrays, &mut n, (a.base, a.count));
+                    // C15: each mapping record's slot.
+                    let mut at = kvm::space::first(&KStore, base);
+                    while let Some(m) = at {
+                        add(&mut arrays, &mut n, (m.0, 1));
+                        at = kvm::space::next(&KStore, m);
+                    }
+                }
+                Cap::MemoryObject { ptr, .. }
+                | Cap::Zombie {
+                    kind: ZombieKind::MemoryObject,
+                    ptr,
+                    ..
+                } => {
+                    let a = SlotArray::of_memory_object(ptr);
                     add(&mut arrays, &mut n, (a.base, a.count));
                 }
                 _ => {}
@@ -180,10 +208,26 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         boot::root_slot(boot::IRQ_CONTROL)
     ));
     for i in (3..4)
-        .chain(7..FIRST_UNTYPED_CNODE)
+        .chain(7..boot::BOOT_MEMORY)
+        .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
     {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");
+    }
+    // C15's boot memory objects: each a copy of its original.
+    for i in 0..boot::BOOT_MEMORY_OBJECTS as u64 {
+        let c = cap(boot::root_slot(boot::BOOT_MEMORY + i));
+        assert!(
+            c.is_null() || matches!(c, Cap::MemoryObject { binding: None, .. }),
+            "root slot {} holds {c:x?}",
+            boot::BOOT_MEMORY + i
+        );
+        if !c.is_null() {
+            assert_eq!(
+                mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_BOOT_MEMORY + i)),
+                Some(boot::root_slot(boot::BOOT_MEMORY + i))
+            );
+        }
     }
     for i in FIRST_UNTYPED_CNODE..FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 {
         assert!(matches!(
@@ -225,6 +269,21 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         }
         slots += 1;
         last_slot = Some(s);
+    });
+    // C15: the pieces the root job's pool holds were boot pieces too, moved
+    // out of their slots, with their place in the tree.
+    crate::vm::pool::for_each_piece(|c| {
+        let Cap::Untyped {
+            bits,
+            device: false,
+            ..
+        } = c
+        else {
+            panic!("the pool holds {c:x?}");
+        };
+        ram += 1;
+        bytes += 1u64 << bits;
+        slots += 1;
     });
     assert_eq!(
         (ram, dev, bytes),
@@ -369,7 +428,7 @@ crate::kernel_test!(copy_mint_move_and_identify, {
     sc.finish();
 });
 
-crate::kernel_test!(revoking_a_frame_unmaps_it_everywhere, {
+crate::kernel_test!(revoking_a_memory_object_unmaps_it_everywhere, {
     const P1: u64 = 0x1234_5678_9abc_def0;
     const P2: u64 = 0x0fed_cba9_8765_4321;
     let mut sc = Scratch::new(17);
@@ -377,15 +436,15 @@ crate::kernel_test!(revoking_a_frame_unmaps_it_everywhere, {
         sc.make(ObjectType::AddressSpace),
         sc.make(ObjectType::AddressSpace),
     );
-    let (f, g) = (sc.make(ObjectType::Frame4K), sc.make(ObjectType::Frame4K));
-    poke(base(f), P1);
-    poke(base(g), P2);
-    // B maps a copy of the frame: its binding is a grandchild of the
-    // original, which a revoke still reaches.
+    let (f, g) = (object_with(&mut sc, P1), object_with(&mut sc, P2));
+    // B maps a copy of the object: its mapping's copy is a grandchild of
+    // the original, which a revoke still reaches.
     let f2 = sc.take();
     assert_eq!(copy(f, f2), Ok(()));
-    assert_eq!(map(f, ca, VA, RO, sc.ram), Ok(()));
-    assert_eq!(map(f2, cb, VA, RO, sc.ram), Ok(()));
+    assert_eq!(map(f, ca, VA, RO), Ok(()));
+    assert_eq!(map(f2, cb, VA, RO), Ok(()));
+    vm::fault_in(ca, VA, Fault::Read);
+    vm::fault_in(cb, VA, Fault::Read);
     let (a, b) = (
         AddressSpace::from_object(base(ca)),
         AddressSpace::from_object(base(cb)),
@@ -402,13 +461,14 @@ crate::kernel_test!(revoking_a_frame_unmaps_it_everywhere, {
     revoke(f);
     assert_eq!(unbound() - u, 2);
     assert!(cap(f2).is_null());
-    assert_eq!(identify(f), (Kind::Frame, Rights::ALL));
+    assert_eq!(identify(f), (Kind::MemoryObject, Rights::ALL));
     assert!(!mdb::has_children(&DirectSlots, f));
     // Unmapped in the active space, in hardware and in software.
     assert_eq!(arch::at_s1e0r(VA) & arch::PAR_F, arch::PAR_F);
     assert_eq!(a.translate(VA, Access::Read), Err(UserError::NotResident));
-    // Remapped to another frame: the old translation is gone from the TLB.
-    assert_eq!(map(g, ca, VA, RO, sc.ram), Ok(()));
+    // Remapped to another object: the old translation is gone from the TLB.
+    assert_eq!(map(g, ca, VA, RO), Ok(()));
+    vm::fault_in(ca, VA, Fault::Read);
     assert_eq!(
         unsafe { arch::ldtr_u64(VA) },
         P2,
@@ -426,30 +486,40 @@ crate::kernel_test!(revoking_a_frame_unmaps_it_everywhere, {
 crate::kernel_test!(deleting_an_address_space_unbinds_and_releases_its_asid, {
     let mut sc = Scratch::new(17);
     let s = sc.make(ObjectType::AddressSpace);
-    let (f1, f2) = (sc.make(ObjectType::Frame4K), sc.make(ObjectType::Frame4K));
-    assert_eq!(map(f1, s, VA, RW, sc.ram), Ok(()));
-    assert_eq!(map(f2, s, VA + PAGE_SIZE, RO, sc.ram), Ok(()));
+    let (f1, f2) = (vm::anonymous(&mut sc, 1), vm::anonymous(&mut sc, 1));
+    assert_eq!(map(f1, s, VA, RW), Ok(()));
+    assert_eq!(map(f2, s, VA + PAGE_SIZE, RO), Ok(()));
+    vm::fault_in(s, VA, Fault::Write);
+    vm::fault_in(s, VA + PAGE_SIZE, Fault::Read);
     let space = AddressSpace::from_object(base(s));
     space.activate();
     assert!(kmem::asid::asid_of(space.asid_word()).is_some());
+    let tables = vm::charges().tables;
+    assert!(tables >= 3);
     let (fin, unb) = (finished(), unbound());
-    // The space's only capability: deleting it destroys the space.
+    // The space's only capability: deleting it destroys the space, its
+    // mappings first, then its tables (C15).
     delete(s);
     assert!(cap(s).is_null());
     assert_eq!((finished() - fin, unbound() - unb), (1, 2));
+    assert_eq!(
+        vm::charges().tables,
+        tables - 3,
+        "the space's tables weren't freed"
+    );
     // Deactivated, and its ASID released.
     assert_eq!(
         arch::ttbr0(),
         crate::mm::phys::kernel_pa(crate::entry::zero_table())
     );
     assert_eq!(space.asid_word(), 0);
-    // The frames survive, unmapped, and map again elsewhere.
+    // The objects survive, unmapped, and map again elsewhere.
     for f in [f1, f2] {
-        assert_eq!(identify(f), (Kind::Frame, Rights::ALL));
+        assert_eq!(identify(f), (Kind::MemoryObject, Rights::ALL));
         assert!(!mdb::has_children(&DirectSlots, f));
     }
     let t = sc.make(ObjectType::AddressSpace);
-    assert_eq!(map(f1, t, VA, RW, sc.ram), Ok(()));
+    assert_eq!(map(f1, t, VA, RW), Ok(()));
     verify(&sc, &[]);
     sc.finish();
 });
@@ -460,15 +530,15 @@ crate::kernel_test!(revoking_the_untyped_destroys_a_cspace_tree, {
     let c1 = sc.make_from(u, ObjectType::CNode(4));
     let c2 = sc.make_from(u, ObjectType::CNode(3));
     let ep = sc.make_from(u, ObjectType::Endpoint);
-    let fr = sc.make_from(u, ObjectType::Frame4K);
+    let fr = vm::anonymous_from(&mut sc, u, 1);
     let asp = sc.make_from(u, ObjectType::AddressSpace);
-    assert_eq!(map(fr, asp, VA, RW, u), Ok(()));
+    assert_eq!(map(fr, asp, VA, RW), Ok(()));
     let in_cnode = |c: SlotRef, i: u64| match cap(c) {
         Cap::CNode { ptr, .. } => SlotRef(ptr).offset(i),
         x => panic!("{x:x?}"),
     };
     // Only the CNodes reach the objects: C1 holds the address space, C2 and
-    // a capability to itself; C2 holds the endpoint and the frame.
+    // a capability to itself; C2 holds the endpoint and the memory object.
     let (in1, in2) = (|i| in_cnode(c1, i), |i| in_cnode(c2, i));
     let (a1, a2, a3, b1, b2) = (in1(2), in1(3), in1(5), in2(1), in2(2));
     assert_eq!(move_cap(asp, a1), Ok(()));
@@ -486,8 +556,8 @@ crate::kernel_test!(revoking_the_untyped_destroys_a_cspace_tree, {
     verify(&sc, &[c1_slots]);
     let unb = unbound();
     revoke(u);
-    // C1, C2, the address space, the endpoint and the frame, once each;
-    // the frame's mapping unbound.
+    // C1, C2, the address space, the endpoint and the memory object, once
+    // each; the object's mapping unbound.
     assert_eq!((finished() - fin, unbound() - unb), (5, 1));
     assert!(!mdb::has_children(&DirectSlots, u));
     // The piece resets on its next retype, and makes from its start.
@@ -498,60 +568,46 @@ crate::kernel_test!(revoking_the_untyped_destroys_a_cspace_tree, {
     sc.finish();
 });
 
-crate::kernel_test!(map_takes_tables_only_from_the_space_s_own_piece, {
-    let mut sc = Scratch::with_device(17);
-    // A child piece, which doesn't contain the space.
-    let q = sc.make(ObjectType::Untyped(12));
+crate::kernel_test!(map_takes_records_and_tables_from_the_space_s_job, {
+    // ADR 0048, rule 1; C15: Map takes the mapping's record, and each fault
+    // the page tables it needs, from the space's job (until C16, the root
+    // job's pool), never from a piece the caller presents.
+    let mut sc = Scratch::new(17);
     let s = sc.make(ObjectType::AddressSpace);
-    let f = sc.make(ObjectType::Frame4K);
-    let empty = sc.take();
+    let f = vm::anonymous(&mut sc, 1);
     let w = watermark(sc.ram);
-    for (tables, e) in [
-        (q, Error::BadRegion),
-        (sc.dev(), Error::BadRegion),
-        (f, Error::WrongKind),
-        (empty, Error::Empty),
-    ] {
-        assert_eq!(map(f, s, VA, RW, tables), Err(MapFailure::Cap(e)));
-    }
-    // Refused, unchanged: nothing bound, mapped or taken.
+    let before = vm::charges();
+    assert_eq!(map(f, s, VA, RW), Ok(()));
+    // Lazy: no table, no frame; a record, from a slab page.
     let space = AddressSpace::from_object(base(s));
-    assert!(!mdb::has_children(&DirectSlots, f));
     assert_eq!(space.tables().walk(VA), Walk::Invalid { level: 0 });
-    assert_eq!(watermark(sc.ram), w);
-    // The space's own piece gives it three tables, levels 1 to 3, from its
-    // watermark.
-    assert_eq!(map(f, s, VA, RW, sc.ram), Ok(()));
-    assert_eq!(watermark(sc.ram), w + 3 * PAGE_SIZE);
+    assert_eq!(vm::charges().tables, before.tables);
+    assert_eq!(vm::charges().frames, before.frames);
+    // The first access: a frame and three tables, levels 1 to 3.
+    vm::fault_in(s, VA, Fault::Write);
+    assert_eq!(vm::charges().tables, before.tables + 3);
+    assert_eq!(vm::charges().frames, before.frames + 1);
+    assert_eq!(watermark(sc.ram), w, "the scratch's piece paid");
     verify(&sc, &[]);
     sc.finish();
 });
 
-crate::kernel_test!(large_frames_map_as_one_leaf_at_an_aligned_address, {
-    // 8 MiB: the scratch CNode and the space, the 2 MiB frame at its
-    // alignment, and room after it for the tables.
-    let mut sc = Scratch::new(23);
+crate::kernel_test!(unmap_refuses_to_cut_and_removes_whole_mappings, {
+    // C15: a mapping is a range of pages of its object; Unmap removes the
+    // mappings wholly inside its range, and refuses one that would cut a
+    // mapping in two.
+    let mut sc = Scratch::new(17);
     let s = sc.make(ObjectType::AddressSpace);
-    let big = sc.make(ObjectType::Frame2M);
-    // Map needs the address aligned to the frame's size, as seL4 does, so
-    // every mapping is one leaf and unbinding it clears one entry.
-    assert_eq!(
-        map(big, s, VA + PAGE_SIZE, RW, sc.ram),
-        Err(MapFailure::Cap(Error::BadMapping))
-    );
-    assert_eq!(map(big, s, VA, RW, sc.ram), Ok(()));
+    let big = vm::anonymous(&mut sc, 512);
+    assert_eq!(vm::map(big, s, VA, 0, 512, RW), Ok(()));
+    vm::fault_in(s, VA, Fault::Write);
+    vm::fault_in(s, VA + 511 * PAGE_SIZE, Fault::Write);
     let space = AddressSpace::from_object(base(s));
-    match space.tables().walk(VA) {
-        Walk::Leaf { leaf, .. } => {
-            assert_eq!(leaf.level, 2);
-            assert_eq!(leaf.pa, base(big));
-        }
-        w => panic!("{w:?}"),
-    }
-    // An unmap that would cut it is refused; a whole one removes it.
-    assert_eq!(unmap(s, VA, PAGE_SIZE), Err(MapFailure::CutsMapping));
-    assert_eq!(unmap(s, VA + BLOCK_2M, BLOCK_2M), Ok(0));
-    assert_eq!(unmap(s, VA, BLOCK_2M), Ok(1));
+    assert_eq!(vm::unmap(s, VA, 1), Err(kipc::msg::Status::InvalidArgument));
+    assert_eq!(vm::unmap(s, VA + 0x20_0000, 512), Ok(()));
+    assert_eq!(vm::mappings(s), 1);
+    assert_eq!(vm::unmap(s, VA, 512), Ok(()));
+    assert_eq!(vm::mappings(s), 0);
     assert!(matches!(space.tables().walk(VA), Walk::Invalid { .. }));
     assert!(!mdb::has_children(&DirectSlots, big));
     sc.finish();
@@ -611,20 +667,20 @@ fn sender(addrs: &[u64], grant: bool, endpoint: u64) -> Send<'_> {
 }
 
 /// The objects and bindings one destruction of [`nested_tree`] finishes and
-/// unbinds: three CNodes, the address space, two endpoints and two frames;
-/// the two mappings.
+/// unbinds: three CNodes, the address space, two endpoints and two memory
+/// objects; the two mappings.
 const TREE: (u64, u64) = (8, 2);
 
 /// Makes, from the untyped capability in `u`, a capability space that only
 /// the CNode capability it returns reaches, and the slot arrays inside it:
 ///
 /// - C1 holds an address space and C2;
-/// - C2 holds an endpoint, a frame and C3;
-/// - C3 holds an endpoint and a frame, and with `cycle` a copy of C1's
-///   capability, so that C1 reaches itself.
+/// - C2 holds an endpoint, a memory object and C3;
+/// - C3 holds an endpoint and a memory object, and with `cycle` a copy of
+///   C1's capability, so that C1 reaches itself.
 ///
-/// Both frames are mapped in the address space, so its record holds their
-/// bindings.
+/// Both objects are mapped in the address space, so its mapping records
+/// hold copies of their capabilities (C15).
 fn nested_tree(sc: &mut Scratch, u: SlotRef, cycle: bool) -> (SlotRef, [(u64, u64); 4]) {
     let c1 = sc.make_from(u, ObjectType::CNode(4));
     let c2 = sc.make_from(u, ObjectType::CNode(3));
@@ -634,12 +690,9 @@ fn nested_tree(sc: &mut Scratch, u: SlotRef, cycle: bool) -> (SlotRef, [(u64, u6
         sc.make_from(u, ObjectType::Endpoint),
         sc.make_from(u, ObjectType::Endpoint),
     );
-    let (f1, f2) = (
-        sc.make_from(u, ObjectType::Frame4K),
-        sc.make_from(u, ObjectType::Frame4K),
-    );
-    assert_eq!(map(f1, asp, VA, RW, u), Ok(()));
-    assert_eq!(map(f2, asp, VA + PAGE_SIZE, RO, u), Ok(()));
+    let (f1, f2) = (vm::anonymous_from(sc, u, 1), vm::anonymous_from(sc, u, 1));
+    assert_eq!(map(f1, asp, VA, RW), Ok(()));
+    assert_eq!(map(f2, asp, VA + PAGE_SIZE, RO), Ok(()));
     let arrays = [slots_of(c1), slots_of(c2), slots_of(c3), slots_of(asp)];
     // Every destination first: a moved CNode capability's old slot no longer
     // names the CNode.
@@ -797,14 +850,15 @@ crate::kernel_test!(badged_sessions_revoke_what_the_manager_derived, {
         assert_eq!(copy(c, in_cnode(client, 8 + k as u64)), Ok(()));
         assert_eq!(identify(c), (Kind::Endpoint, send));
     }
-    // The manager shares a frame with session 1 the same way, and the
-    // client maps its copy: the binding is part of the session too.
-    let f = sc.make(ObjectType::Frame4K);
+    // The manager shares a memory object with session 1 the same way, and
+    // the client maps its copy: the mapping is part of the session too.
+    let f = vm::anonymous(&mut sc, 1);
     let s = sc.make(ObjectType::AddressSpace);
     let shared = sc.take();
     assert_eq!(copy(f, shared), Ok(()));
     assert_eq!(copy(shared, in_cnode(client, 4)), Ok(()));
-    assert_eq!(map(in_cnode(client, 4), s, VA, RW, sc.ram), Ok(()));
+    assert_eq!(map(in_cnode(client, 4), s, VA, RW), Ok(()));
+    vm::fault_in(s, VA, Fault::Read);
     let space = AddressSpace::from_object(base(s));
     assert!(space.translate(VA, Access::Read).is_ok());
 
@@ -812,7 +866,7 @@ crate::kernel_test!(badged_sessions_revoke_what_the_manager_derived, {
     revoke(kept[1]);
     revoke(shared);
     delete(shared);
-    // Session 1 is gone: its endpoint copies, its frame copy and mapping.
+    // Session 1 is gone: its endpoint copies, its object's copy and mapping.
     assert!(cap(in_cnode(client, 1)).is_null() && cap(in_cnode(client, 9)).is_null());
     assert!(cap(in_cnode(client, 4)).is_null());
     assert_eq!(unbound() - unb, 1);
@@ -1038,12 +1092,14 @@ crate::kernel_test!(identify_reports_kind_and_rights, {
     assert_eq!(mint(ep, b1, Rights::READ, MintData::Badge(1)), Ok(()));
     assert_eq!(mint(ep, b2, Rights::READ, MintData::Badge(2)), Ok(()));
     assert_eq!(identify(b1), identify(b2));
-    // A binding is a frame capability with the rights it was mapped with.
+    // A mapping's copy is a memory-object capability with the rights of
+    // the capability mapped (C15).
+    let mo = vm::anonymous(&mut sc, 1);
     let ro = sc.take();
-    assert_eq!(mint(fr, ro, Rights::READ, MintData::None), Ok(()));
-    assert_eq!(map(ro, asp, VA, RO, sc.ram), Ok(()));
+    assert_eq!(mint(mo, ro, Rights::READ, MintData::None), Ok(()));
+    assert_eq!(map(ro, asp, VA, RO), Ok(()));
     let binding = mdb::first_child(&DirectSlots, ro).expect("no binding");
-    assert_eq!(identify(binding), (Kind::Frame, Rights::READ));
+    assert_eq!(identify(binding), (Kind::MemoryObject, Rights::READ));
     // A zombie, a deletion in progress, names nothing: like an empty slot.
     let full = sc.make(ObjectType::CNode(2));
     for i in 0..4 {
@@ -1094,6 +1150,8 @@ crate::kernel_test!(boot_cnodes_are_never_destroyed, {
     assert_eq!((cap(root_copy), cap(first_ut)), (root_cap, ut_cap));
     let mut pieces = 0;
     boot::for_each_untyped(|_, _| pieces += 1);
+    // C15: and those the root job's pool holds.
+    crate::vm::pool::for_each_piece(|_| pieces += 1);
     assert_eq!(pieces, crate::mm::report().untyped_caps);
     assert_eq!(mdb::verify(&DirectSlots, boot_slots()), Ok(()));
     verify_zombies(boot_slots());
@@ -1134,36 +1192,36 @@ crate::kernel_test!(a_swept_zombie_is_finished_where_it_waits, {
 });
 
 crate::kernel_test!(unmap_takes_copies_of_the_mapping_with_it, {
-    // A copy derived from a mapping's binding goes with the mapping when it
-    // is unmapped (kernel specification K42); a copy of the frame itself
+    // A copy derived from a mapping's copy goes with the mapping when it is
+    // unmapped (kernel specification K42); a copy of the object itself
     // stays.
     let mut sc = Scratch::new(17);
     let s = sc.make(ObjectType::AddressSpace);
-    let f = sc.make(ObjectType::Frame4K);
-    assert_eq!(map(f, s, VA, RO, sc.ram), Ok(()));
+    let f = vm::anonymous(&mut sc, 1);
+    assert_eq!(map(f, s, VA, RO), Ok(()));
     let binding = mdb::first_child(&DirectSlots, f).expect("no binding");
-    let (from_binding, from_frame) = (sc.take(), sc.take());
+    let (from_binding, from_object) = (sc.take(), sc.take());
     assert_eq!(copy(binding, from_binding), Ok(()));
-    assert_eq!(copy(f, from_frame), Ok(()));
+    assert_eq!(copy(f, from_object), Ok(()));
     let unb = unbound();
-    assert_eq!(unmap(s, VA, PAGE_SIZE), Ok(1));
+    assert_eq!(vm::unmap(s, VA, 1), Ok(()));
     assert_eq!(unbound() - unb, 1);
-    assert!(cap(binding).is_null() && cap(from_binding).is_null());
-    assert_eq!(identify(from_frame), (Kind::Frame, Rights::ALL));
-    // A plain delete of a binding leaves what derives from it under the
-    // frame, and a sibling's revoke doesn't reach it.
-    assert_eq!(map(from_frame, s, VA, RO, sc.ram), Ok(()));
-    let binding = mdb::first_child(&DirectSlots, from_frame).expect("no binding");
+    assert!(cap(from_binding).is_null());
+    assert_eq!(identify(from_object), (Kind::MemoryObject, Rights::ALL));
+    // A plain delete of a mapping's copy leaves what derives from it under
+    // the object, and a sibling's revoke doesn't reach it.
+    assert_eq!(map(from_object, s, VA, RO), Ok(()));
+    let binding = mdb::first_child(&DirectSlots, from_object).expect("no binding");
     let kept = sc.take();
     assert_eq!(copy(binding, kept), Ok(()));
     let other = sc.take();
     assert_eq!(copy(f, other), Ok(()));
-    delete(from_frame);
+    delete(from_object);
     revoke(other);
-    assert_eq!(identify(kept), (Kind::Frame, Rights::ALL));
+    assert_eq!(identify(kept), (Kind::MemoryObject, Rights::ALL));
     assert!(
         !cap(binding).is_null(),
-        "a sibling's revoke unmapped the frame"
+        "a sibling's revoke unmapped the object"
     );
     revoke(f);
     assert!(cap(kept).is_null() && cap(binding).is_null());

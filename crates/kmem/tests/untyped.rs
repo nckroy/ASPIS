@@ -329,3 +329,43 @@ fn a_device_piece_is_never_cleared() {
     assert_eq!(u.reset_step(4 * KIB), None);
     assert_eq!(u.watermark(), 0);
 }
+
+#[test]
+fn memory_objects_have_their_sizes_and_sources() {
+    // C15: a memory object's or a pager object's record is 512 bytes, from
+    // RAM only; a device memory object is a range of device memory, from
+    // device untyped only (ADR 0057, rule 1).
+    use kmem::untyped::MEMORY_OBJECT_BITS;
+    assert_eq!(MEMORY_OBJECT_BITS, 9);
+    assert_eq!(ObjectType::MemoryObject.size_bits(), 9);
+    assert_eq!(ObjectType::PagerObject.size_bits(), 9);
+    let mut ram = Untyped::new(0x4000_0000, 16, false).unwrap();
+    assert_eq!(ram.retype(ObjectType::MemoryObject, 2), Ok(0x4000_0000));
+    assert_eq!(ram.retype(ObjectType::PagerObject, 1), Ok(0x4000_0400));
+    assert_eq!(
+        ram.retype(ObjectType::DeviceMemory(12), 1),
+        Err(RetypeError::NotDevice)
+    );
+    let mut dev = Untyped::new(0x900_0000, 21, true).unwrap();
+    assert_eq!(
+        dev.retype(ObjectType::MemoryObject, 1),
+        Err(RetypeError::DeviceMemory)
+    );
+    assert_eq!(
+        dev.retype(ObjectType::PagerObject, 1),
+        Err(RetypeError::DeviceMemory)
+    );
+    assert_eq!(dev.retype(ObjectType::DeviceMemory(12), 1), Ok(0x900_0000));
+    // Each aligned to its size.
+    assert_eq!(dev.retype(ObjectType::DeviceMemory(16), 1), Ok(0x901_0000));
+    for bits in [MIN_BITS - 1, MAX_BITS + 1] {
+        assert_eq!(
+            dev.retype(ObjectType::DeviceMemory(bits), 1),
+            Err(RetypeError::BadSize)
+        );
+    }
+    assert_eq!(
+        dev.retype(ObjectType::DeviceMemory(22), 1),
+        Err(RetypeError::TooBig)
+    );
+}

@@ -301,6 +301,25 @@ fn every_interface_is_embedded() {
             );
         }
     }
+    // A shadowed fixture's files are left out, and its real interface,
+    // the same path under `interfaces/`, must be embedded.
+    for dir in idl_repo::SHADOWED {
+        let real = dir.replace("crates/idl/tests/data/interfaces", "interfaces");
+        assert!(
+            INTERFACES
+                .iter()
+                .any(|i| i.path.starts_with(&format!("{real}/"))),
+            "{dir} is shadowed, but {real} isn't embedded"
+        );
+        let prefix = format!("{dir}/");
+        let mut gone = 0;
+        for w in want.iter_mut() {
+            let before = w.len();
+            w.retain(|p| !p.starts_with(&prefix));
+            gone += before - w.len();
+        }
+        assert!(gone > 0, "{dir} is shadowed but tracks no files");
+    }
     assert_eq!(have, want, "idl_repo::INTERFACES and the tracked files");
     // Each interface's wire minors are its minors, or none for a
     // `[kernel]` interface.

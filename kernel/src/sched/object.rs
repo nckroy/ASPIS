@@ -15,7 +15,8 @@
 //! | 0x220 | 528 | FP and SIMD: q0 to q31, `FPCR`, `FPSR` |
 //! | 0x430 | 208 | [`SchedState`] |
 //! | 0x500 | 192 | C14's IPC state: the endpoint queue's and the eventcount's nodes, a queued sender's message, the IPC buffer and the bound eventcount (`crate::ipc::object::IpcState`) |
-//! | 0x5c0 | 576 | Kept for C15 (page wait), C16 (the job's thread list) and C70 (debug state) |
+//! | 0x5c0 | 256 | C15's state: the page wait and the fault it is owed (`kvm::pager`, to 0x627), the fault attempt (`kvm::fault::ATTEMPT`), the word-wait node and key (`kvm::wordwait`, 0x640 to 0x677) and the IPC-buffer registration's links (`kvm::buffer::LINKS`) |
+//! | 0x6c0 | 320 | Kept for C16 (the job's thread list) and C70 (debug state) |
 //!
 //! While a thread runs at EL0, `SP_EL1` points at its saved context, so the
 //! EL0 vectors store its registers straight into it, as seL4's AArch64 entry
@@ -35,6 +36,16 @@
 
 use crate::mm::phys::{DirectMem, Window};
 use core::mem::{offset_of, size_of};
+
+// C15's kept bytes, at `kvm`'s offsets (module docs): in order, none
+// overlapping another, C14's IPC state or the bytes kept from 0x6c0.
+const _: () = {
+    assert!(kvm::pager::T_STATE == 0x5c0);
+    assert!(kvm::pager::T_KEY + 40 <= kvm::fault::ATTEMPT);
+    assert!(kvm::fault::ATTEMPT + 24 <= kvm::wordwait::T_LINKS);
+    assert!(kvm::wordwait::T_KEY + 24 <= kvm::buffer::LINKS);
+    assert!(kvm::buffer::LINKS + 16 <= 0x6c0);
+};
 use kcap::SlotRef;
 use kcap::cap::{Cap, SlotArray};
 use kmem::untyped::THREAD_BITS;
@@ -109,8 +120,17 @@ pub enum Wait {
     Eventcount = 8,
     /// Waiting on a wait set (C14).
     Set = 9,
-    // C15: Page. C16: Memory. Each chunk fills in its own cancel, through
-    // `super::donation`'s `cancel_other` (K17).
+    /// Waiting on a page of a memory object (C15; ADR 0057, rule 6): a
+    /// wait the kernel keeps, with the fault attempt's deadline, whose
+    /// cancel is `crate::vm::pager::cancel_other`. It ends with no result:
+    /// the thread repeats its access, or takes a page fault.
+    Page = 10,
+    /// Waiting on a word of user memory (C15; ADR 0053, rule 6): a system
+    /// call's wait the kernel keeps, in the word-wait table, whose cancel
+    /// is `crate::vm::word::cancel_other`.
+    Word = 11,
+    // C16: Memory. It fills in its own cancel, through `super::donation`'s
+    // `cancel_other` (K17).
 }
 
 impl Wait {
@@ -125,6 +145,8 @@ impl Wait {
             7 => Wait::Send,
             8 => Wait::Eventcount,
             9 => Wait::Set,
+            10 => Wait::Page,
+            11 => Wait::Word,
             _ => Wait::None,
         }
     }
@@ -143,7 +165,15 @@ impl Wait {
                 | Wait::Send
                 | Wait::Eventcount
                 | Wait::Set
+                | Wait::Word
         )
+    }
+
+    /// Whether the wait keeps its deadline in its core's tree while it
+    /// lasts: a system call's, and a page wait's, whose deadline is its
+    /// fault attempt's (C15).
+    pub const fn has_deadline(self) -> bool {
+        self.is_call() || matches!(self, Wait::Page)
     }
 }
 

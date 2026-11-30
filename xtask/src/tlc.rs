@@ -15,14 +15,15 @@
 //!   checked there, so TLC's state files never land in `specs/`.
 //! - **What it runs.** Per change, the per-change models, each with its own
 //!   `.cfg` beside its spec, then trace validation: the `donation_traces`
-//!   test of `crates/ksched`, and the `endpoint_traces` and
-//!   `eventcount_traces` tests of `crates/kipc` (C14), write seeded traces
-//!   of the Rust, and `SchedDonationTrace.tla`, `IpcEndpointTrace.tla` and
-//!   `EventcountTrace.tla` check them step by step. `--nightly` runs the
+//!   test of `crates/ksched`, the `endpoint_traces` and
+//!   `eventcount_traces` tests of `crates/kipc` (C14), and the
+//!   `pager_traces` test of `crates/kvm` (C15) write seeded traces of the
+//!   Rust, and `SchedDonationTrace.tla`, `IpcEndpointTrace.tla`,
+//!   `EventcountTrace.tla` and `PagerTrace.tla` check them step by step. `--nightly` runs the
 //!   nightly in three shards, which [`NIGHTLY_MODELS`] assigns: shard 1 is
 //!   the per-change models, trace validation with longer traces, and the
-//!   cheaper nightly models; shard 2 is the costliest model, and shard 3
-//!   the next two.
+//!   cheaper nightly models; shard 2 is the costliest model, after C15's
+//!   four, and shard 3 the next two.
 //!   `--shard i/3` runs shard i alone, as each of `nightly.yml`'s `tlc`
 //!   jobs does; without it, the three run in turn. Within a shard the
 //!   nightly models run cheapest first, so a run past its budget is killed
@@ -48,7 +49,7 @@ const JAR_URL: &str = "https://github.com/tlaplus/tlaplus/releases/download/v1.7
 const JAR_SHA256: &str = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
 
 /// The per-change models: (spec, config). Each config is `specs/<config>.cfg`.
-const CI_MODELS: [(&str, &str); 13] = [
+const CI_MODELS: [(&str, &str); 17] = [
     ("SchedDonation", "SchedDonation"),
     ("SchedDonation", "SchedDonationTwo"),
     ("SchedDonation", "SchedDonationRefine"),
@@ -64,6 +65,12 @@ const CI_MODELS: [(&str, &str); 13] = [
     ("Eventcount", "EventcountSets"),
     ("Eventcount", "EventcountSetsLife"),
     ("Eventcount", "EventcountBound"),
+    // C15's pager protocol.
+    ("Pager", "Pager"),
+    ("Pager", "PagerDestroy"),
+    ("Pager", "PagerLife"),
+    // C15's snapshot clones and their shares.
+    ("PagerShare", "PagerShare"),
 ];
 
 /// The nightly's shards, each a job of `nightly.yml` on a runner of its
@@ -73,15 +80,25 @@ const SHARDS: usize = 3;
 /// The nightly models: (spec, config, shard), each in the one shard this
 /// table names. Shard 1 runs the per-change models and trace validation
 /// first. Within a shard, the models are listed cheapest first. The times
-/// are on an Apple M-series machine with 4 workers, on 2026-11-28
-/// (specs/README.md, "Running them"); CI's runners took 2.3 to 4.3 times
+/// are on an Apple M-series machine with 4 workers, on 2026-11-28, and
+/// on 2026-11-29 for C15's (specs/README.md, "Running them"); CI's runners
+/// took 2.3 to 4.3 times
 /// as long, and the shards are planned at 4.5 times, with a third of each
 /// budget left free.
-const NIGHTLY_MODELS: [(&str, &str, usize); 7] = [
+const NIGHTLY_MODELS: [(&str, &str, usize); 11] = [
     ("Eventcount", "EventcountSets.nightly", 1), // 26 s
     ("SchedDonation", "SchedDonationRefine.nightly", 1), // 40 s
     ("Eventcount", "EventcountBound.nightly", 1), // 74 s
     ("IpcEndpoint", "IpcEndpoint.nightly", 1),   // 123 s
+    // C15's four, measured to completion on 2026-11-29: shard 2 then
+    // takes 482 s there, so about 36 of its 60 minutes at 4.5 times
+    // (specs/README.md). K78's cut is estimated to take
+    // `PagerDestroy.nightly` to about 14 s; `PagerLife.nightly` leaves it
+    // out, and takes less than before, unmeasured.
+    ("PagerShare", "PagerShare.nightly", 2), // under 1 s
+    ("Pager", "PagerDestroy.nightly", 2),    // 6 s; about 14 s with the cut
+    ("Pager", "Pager.nightly", 2),           // 55 s
+    ("Pager", "PagerLife.nightly", 2),       // 111 s; less without R's end
     ("SchedDonation", "SchedDonation.nightly", 2), // 309 s
     ("SchedDonation", "SchedDonationQueue.nightly", 3), // 154 s
     ("SchedDonation", "SchedDonationLive.nightly", 3), // 248 s
@@ -100,7 +117,7 @@ struct Traced {
     module: &'static str,
 }
 
-static TRACED: [Traced; 3] = [
+static TRACED: [Traced; 4] = [
     Traced {
         krate: "ksched",
         test: "donation_traces",
@@ -124,6 +141,15 @@ static TRACED: [Traced; 3] = [
         count: "KIPC_TRACES",
         steps: "KIPC_TRACE_STEPS",
         module: "EventcountTraces",
+    },
+    // C15's pager protocol.
+    Traced {
+        krate: "kvm",
+        test: "pager_traces",
+        out: "KVM_TRACE_OUT",
+        count: "KVM_TRACES",
+        steps: "KVM_TRACE_STEPS",
+        module: "PagerTraces",
     },
 ];
 

@@ -23,13 +23,12 @@ use idl_rt::{
 
 #[test]
 fn every_module_conforms_at_every_minor() {
-    let modules = common::modules();
     let (mut checks, mut unjudged, mut runs) = (0, 0, 0);
     let mut failures = Vec::new();
     for (name, path) in common::all_idl_files() {
         let c = common::check(&path);
         let (major, v) = (c.unit().major(), c.unit().version.minor);
-        let mine: Vec<&Module> = modules
+        let mine: Vec<&Module> = common::modules_in(&path)
             .iter()
             .copied()
             .filter(|m| m.name == name && m.major == major)

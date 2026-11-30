@@ -757,6 +757,9 @@ crate::kernel_test!(unknown_svc_faults_or_suspends, {
     );
     let f = u.tcb.state().fault;
     assert_eq!((f.kind, f.addr), (Kind::UnknownSyscall as u64, 1));
+    // The raw ESR_EL1 (K49): EC 0x15, IL set, the immediate in the ISS.
+    assert_eq!(f.esr >> 25, 0x2b, "not the raw syndrome: {:#x}", f.esr);
+    assert_eq!(f.esr & 0xffff, 1);
     assert_eq!(u.tcb.wait(), Wait::None);
     // With one: it waits sending the fault; the reply resumes it after the
     // call.

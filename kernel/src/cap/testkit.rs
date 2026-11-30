@@ -10,6 +10,11 @@
 //! pieces, which destroys everything made from them, resets them, and
 //! checks that they are free and zero again, with nothing deriving from
 //! them, and that root slots 32 to 127 are empty. So tests run in any order.
+//!
+//! C15: the root job's pool, where frames, page tables and kernel records
+//! come from, is fed once, before the first scratch takes its piece
+//! (`crate::vm::testkit::ensure_pool`), and [`Scratch::finish`] checks
+//! that every page the test's objects took went back to it.
 
 use super::boot::{self, FIRST_FREE, RADIX, SLOTS};
 use super::{cap, retype};
@@ -71,12 +76,17 @@ pub struct Scratch {
     /// The root slot that holds the scratch CNode.
     pub root_index: u64,
     next: u64,
+    /// What the root job's pool had charged when the scratch was made
+    /// (C15).
+    charges: kvm::job::Charges,
 }
 
 impl Scratch {
     /// A scratch CNode of 128 slots from a free RAM piece of at least
     /// `2^min_bits` bytes, in the first free root slot.
     pub fn new(min_bits: u8) -> Scratch {
+        crate::vm::testkit::ensure_pool();
+        let charges = crate::vm::testkit::charges();
         let ram = free_piece(false, min_bits);
         let root_index = (FIRST_FREE..SLOTS)
             .find(|&i| cap(boot::root_slot(i)).is_null())
@@ -94,6 +104,7 @@ impl Scratch {
             dev: None,
             root_index,
             next: 0,
+            charges,
         }
     }
 
@@ -187,5 +198,11 @@ impl Scratch {
                 "root slot {i} isn't empty"
             );
         }
+        // Every frame, table and record the test's objects took is back.
+        assert_eq!(
+            crate::vm::testkit::charges(),
+            self.charges,
+            "the test's objects left pages charged to the root job"
+        );
     }
 }

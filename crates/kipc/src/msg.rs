@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Messages: the registers, the info word, the IPC buffer's layout and the
-//! receive slots (kernel specification K28); the results and the kernel's
-//! internal error names (K30); and the provisional fault message (kernel
-//! specification, "Fault delivery").
+//! receive slots (kernel specification K28); and the results and the
+//! kernel's internal error names (K30). The messages the kernel sends,
+//! faults and page requests, are `crates/kmsg`'s, encoded through the
+//! generated bindings of `aspis.kernel.fault/1` and `aspis.kernel.pager/1`
+//! (C15; kernel specification, "Fault delivery"), so this crate, whose
+//! traces TLC checks, doesn't depend on the IDL's crates.
 //!
 //! **The layout is seL4's AArch64 layout, with lengths in octets** (ADR
 //! 0054, rule 3; ADR 0064, rule 2). A message is one octet string of up to
@@ -315,7 +318,8 @@ pub fn recv_slots(words: &[u64; buffer::RECV_SLOT_WORDS]) -> ([RecvSlot; MAX_CAP
 /// wait for the ITS fails (kernel specification K39), the ITS has failed,
 /// and a request's device object stays in its first destination slot, a
 /// setup's tables in their slots, or an acknowledged LPI handler unmasked,
-/// which the failed ITS never reads. C15 adds the word waits' errors.
+/// which the failed ITS never reads. C15 adds the memory objects' errors,
+/// the word waits' among them, after C13b's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u64)]
 pub enum Status {
@@ -362,13 +366,27 @@ pub enum Status {
     /// IPC buffer registration: no mapping at the address, or the thread
     /// has no address space.
     NotMapped = 12,
-    /// IPC buffer registration: the frame isn't RAM.
+    /// IPC buffer registration: the frame isn't RAM. C15: a word wait, a
+    /// Supply's source or an IPC buffer in a device memory object, or in
+    /// the seed's object outside the direct map.
     NotRam = 13,
     /// The MSI controller is absent, not driven by the kernel, not set up
     /// yet, has failed, or has no vector free (C13b; kernel specification
     /// K30, K39). The one error that can come after a change: a failed wait
     /// for the ITS (the type's docs).
     Unavailable = 14,
+    /// The page isn't resident in the memory object the address's mapping
+    /// names (C15; K30): for a word wait, a Supply's source or an IPC
+    /// buffer. Whether it is in this space's tables doesn't matter.
+    NotResident = 15,
+    /// A word wait's address isn't aligned to the word's size (C15; K30).
+    Misaligned = 16,
+    /// The job responsible has no free memory (C15; K30). C16 adds the
+    /// memory request.
+    NoMemory = 17,
+    /// A word wait found another value, and returned at once (C15; K30;
+    /// ADR 0053, rule 6).
+    ValueChanged = 18,
 }
 
 /// Set in x0 when a call that ended canceled, timed out or "object
@@ -379,7 +397,7 @@ pub const UNKNOWN_CALL: u64 = u64::MAX;
 
 impl Status {
     /// Every status, in number order.
-    pub const ALL: [Status; 15] = [
+    pub const ALL: [Status; 19] = [
         Status::Ok,
         Status::Canceled,
         Status::TimedOut,
@@ -395,6 +413,10 @@ impl Status {
         Status::NotMapped,
         Status::NotRam,
         Status::Unavailable,
+        Status::NotResident,
+        Status::Misaligned,
+        Status::NoMemory,
+        Status::ValueChanged,
     ];
 
     /// The kernel's internal name (K30).
@@ -415,6 +437,10 @@ impl Status {
             Status::NotMapped => "not_mapped",
             Status::NotRam => "not_ram",
             Status::Unavailable => "unavailable",
+            Status::NotResident => "not_resident",
+            Status::Misaligned => "misaligned",
+            Status::NoMemory => "no_memory",
+            Status::ValueChanged => "value_changed",
         }
     }
 
@@ -461,74 +487,5 @@ impl Status {
             Res::TimedOut => Status::TimedOut,
             Res::Destroyed => Status::ObjectDestroyed,
         }
-    }
-}
-
-/// The fault message the kernel composes, provisional until C15 writes
-/// `aspis.kernel.fault/1` in the IDL and generated encoders replace this
-/// (kernel specification, "Fault delivery"; ADR 0064, rule 9).
-///
-/// A request on the common call header: word 0, a deadline of 0 and an
-/// all-zero request ID in the four register words; then a body of four
-/// words, which the kernel writes into the handler's IPC buffer as
-/// big-endian octets ([`body_octets`]). Length 64, label 0, no
-/// capabilities. Without a handler buffer, the handler gets the header
-/// alone, cut to 32 octets.
-pub mod fault {
-    use super::Info;
-
-    /// The call header's protocol version.
-    pub const VERSION: u64 = 1;
-    /// The message type: a request.
-    pub const TYPE_REQUEST: u64 = 1;
-    /// The header's length in words: an IPC request's four.
-    pub const HEADER_WORDS: u64 = 4;
-    /// The message's words: the header and a body of four.
-    pub const WORDS: usize = 8;
-    /// The message's length in octets.
-    pub const LEN: u64 = WORDS as u64 * super::WORD;
-
-    /// The fields the kernel keeps in a thread's fault record.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct Fields {
-        /// The method: the fault kind's number in the record.
-        pub method: u16,
-        pub pc: u64,
-        /// The raw `ESR_EL1` (K49 is open).
-        pub syndrome: u64,
-        /// The faulting address, the call's number, or a context's badge.
-        pub addr: u64,
-        /// The time used, for a timeout fault, in counts.
-        pub extra: u64,
-    }
-
-    /// Word 0, as a register value: `version << 56 | type << 48 | flags
-    /// << 32 | method << 16 | header_words << 8`, flags 0 (call-language
-    /// specification, "Word 0").
-    pub const fn word0(method: u16) -> u64 {
-        VERSION << 56 | TYPE_REQUEST << 48 | (method as u64) << 16 | HEADER_WORDS << 8
-    }
-
-    /// The message's eight words, as values: words 0 to 3 travel in
-    /// registers, words 4 to 7 in the handler's buffer.
-    pub const fn encode(f: &Fields) -> [u64; WORDS] {
-        [word0(f.method), 0, 0, 0, f.pc, f.syndrome, f.addr, f.extra]
-    }
-
-    /// The info word the handler receives.
-    pub const fn info() -> Info {
-        Info {
-            label: 0,
-            len: LEN as u16,
-            caps: 0,
-            unwrapped: 0,
-            advance: false,
-        }
-    }
-
-    /// A body word as the octets the kernel writes into the buffer: its
-    /// big-endian encoding (ADR 0062, rule 2).
-    pub const fn body_octets(w: u64) -> [u8; 8] {
-        w.to_be_bytes()
     }
 }

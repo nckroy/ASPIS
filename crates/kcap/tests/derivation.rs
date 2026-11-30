@@ -5,7 +5,9 @@
 //! true source, recorded when it is made. Revoking a capability must delete
 //! exactly its descendants in the model, never a sibling's, even after the
 //! capabilities between them were deleted. The holders here are slots: two
-//! holders never touch each other's.
+//! holders never touch each other's. A copy may also be inserted beside its
+//! source, as a clone of a read-through clone keeps its copy (C15; K78):
+//! its true source is then its sibling's.
 
 mod common;
 
@@ -14,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Lcg, World, sl};
 use kcap::SlotRef;
 use kcap::cap::{Cap, Mapping, SlotArray};
+use kcap::derive::derive;
 use kcap::mdb;
 use kcap::ops::{self, Error, MintData, copy, mint, move_cap};
 use kcap::rights::Rights;
@@ -109,6 +112,41 @@ fn deleting_a_capability_whose_source_is_gone_keeps_the_barrier() {
 }
 
 #[test]
+fn a_sibling_descends_from_its_siblings_ancestors_after_they_go() {
+    // E, with C a copy of it in 43; then A = copy(E) in 40, B = copy(A) in
+    // 41, and S beside B in 42. Deleting A leaves B and S under E alone:
+    // revoking C reaches neither, and revoking E reaches both.
+    let mut w = World::new();
+    let e = w.make(ObjectType::Endpoint, 32);
+    copy(&mut w.mem, e, sl(43)).unwrap();
+    copy(&mut w.mem, e, sl(40)).unwrap();
+    copy(&mut w.mem, sl(40), sl(41)).unwrap();
+    let cap = derive(&w.cap(sl(41)), false).unwrap();
+    mdb::insert_sibling(&mut w.mem, sl(41), sl(42), cap).unwrap();
+    assert_eq!(w.depth(sl(42)), w.depth(sl(41)));
+    assert_eq!(w.descendants(sl(40)), [sl(41), sl(42)]);
+    assert!(w.descendants(sl(41)).is_empty());
+    // Nothing goes beside a capability that has children.
+    let before = w.mem.snapshot();
+    let cap = derive(&w.cap(sl(40)), false).unwrap();
+    assert_eq!(
+        mdb::insert_sibling(&mut w.mem, sl(40), sl(44), cap),
+        Err(mdb::InsertError::HasChildren)
+    );
+    assert_eq!(w.mem.snapshot(), before);
+    w.delete(sl(40));
+    assert!(w.descendants(sl(43)).is_empty());
+    w.revoke(sl(43));
+    assert!(!w.empty(sl(41)) && !w.empty(sl(42)));
+    let mut under: Vec<SlotRef> = w.descendants(e);
+    under.sort();
+    assert_eq!(under, [sl(41), sl(42), sl(43)]);
+    w.revoke(e);
+    assert!(w.empty(sl(41)) && w.empty(sl(42)) && w.empty(sl(43)));
+    w.check();
+}
+
+#[test]
 fn an_address_space_holds_126_mappings_and_refuses_the_127th() {
     let mut w = World::new();
     let f = w.make(ObjectType::Frame4K, 32);
@@ -160,6 +198,12 @@ impl Model {
 
     fn derive(&mut self, src: SlotRef, dst: SlotRef) {
         self.parent.insert(dst, Some(src));
+    }
+
+    /// A copy beside `src`: its true source is `src`'s.
+    fn beside(&mut self, src: SlotRef, dst: SlotRef) {
+        let p = self.parent.get(&src).copied().flatten();
+        self.parent.insert(dst, p);
     }
 
     fn moved(&mut self, src: SlotRef, dst: SlotRef) {
@@ -216,7 +260,7 @@ fn run_model(seed: u64, steps: usize) {
             continue;
         };
         match rng.below(10) {
-            0..=3 => {
+            0..=2 => {
                 let data = match w.cap(src) {
                     Cap::Endpoint { badge: 0, .. } if rng.below(2) == 0 => {
                         MintData::Badge(1 + rng.below(3))
@@ -225,6 +269,21 @@ fn run_model(seed: u64, steps: usize) {
                 };
                 if mint(&mut w.mem, src, dst, Rights::ALL, data).is_ok() {
                     m.derive(src, dst);
+                }
+            }
+            3 => {
+                // A copy beside its source, which must have no children.
+                if let Ok(cap) = derive(&w.cap(src), mdb::has_children(&w.mem, src)) {
+                    let had = mdb::has_children(&w.mem, src);
+                    let before = w.mem.snapshot();
+                    let r = mdb::insert_sibling(&mut w.mem, src, dst, cap);
+                    if had {
+                        assert_eq!(r, Err(mdb::InsertError::HasChildren), "seed {seed}");
+                        assert_eq!(w.mem.snapshot(), before, "seed {seed} step {step}");
+                    } else {
+                        assert_eq!(r, Ok(()), "seed {seed} step {step}");
+                        m.beside(src, dst);
+                    }
                 }
             }
             4 => {

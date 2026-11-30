@@ -10,6 +10,8 @@
 //! depth, and a new capability is inserted right after its parent, one level
 //! deeper. seL4 instead marks some capabilities revocable and makes a plain
 //! copy its source's sibling, so revoking a plain copy reaches nothing.
+//! One kernel binding is inserted as its source's sibling instead
+//! ("Siblings", below).
 //!
 //! **Descendants.** b descends from a when b lies in the contiguous run of
 //! slots after a, each deeper than a, with no barrier at a's depth or
@@ -36,9 +38,18 @@
 //! then deleted, deepens by one per link, and a derivation past
 //! [`MAX_DEPTH`] is refused.
 //!
+//! **Siblings** (C15; kernel specification K78). [`insert_sibling`] puts a
+//! capability right after one that has no children, at its depth, with no
+//! barrier. Naming the same object, it lies in exactly the runs its sibling
+//! lies in, so it descends from what its sibling descends from, and from
+//! nothing else. A clone of a read-through clone keeps its copy of the
+//! root's capability this way, beside the cloned clone's, and a chain of
+//! clones keeps one depth however long it grows.
+//!
 //! **Every capability to one object is contiguous** in the list: an object's
 //! first capability is inserted after the untyped it came from, every copy
-//! after its source, and a removal keeps the rest together. So a capability
+//! after its source, and a sibling after the capability it follows, and a
+//! removal keeps the rest together. So a capability
 //! is final, the last to its object, when neither neighbor names the same
 //! object (seL4's `isFinalCapability`).
 
@@ -55,6 +66,9 @@ pub const MAX_KEPT: usize = 3;
 pub enum InsertError {
     /// The new capability would sit deeper than [`MAX_DEPTH`].
     TooDeep,
+    /// The capability a sibling would follow has children, which would
+    /// become the sibling's.
+    HasChildren,
 }
 
 /// Whether `b`, deeper than `a` and in its run, is related to `a` so that it
@@ -200,6 +214,46 @@ pub fn insert_child<M: Mem>(
     );
     p.next = Some(new);
     slot::write(mem, parent, &p);
+    if let Some(n) = next {
+        let mut ns = slot::read(mem, n);
+        ns.prev = Some(new);
+        slot::write(mem, n, &ns);
+    }
+    Ok(())
+}
+
+/// Inserts `cap` into the empty slot `new` as a sibling of the capability
+/// in `sib`: right after it in the list, at its depth, with no barrier
+/// (module docs, "Siblings"). It then descends from exactly what `sib`
+/// descends from, and from nothing else, and has no descendants. `sib`
+/// must have no children, which would otherwise become `cap`'s. `cap` must
+/// name `sib`'s object, with its kind and badge, so that it relates to
+/// every capability as `sib` does. It is never deeper than `sib`, so it
+/// is never refused for depth.
+pub fn insert_sibling<M: Mem>(
+    mem: &mut M,
+    sib: SlotRef,
+    new: SlotRef,
+    cap: Cap,
+) -> Result<(), InsertError> {
+    if has_children(mem, sib) {
+        return Err(InsertError::HasChildren);
+    }
+    let mut s = slot::read(mem, sib);
+    let next = s.next;
+    slot::write(
+        mem,
+        new,
+        &Slot {
+            cap,
+            prev: Some(sib),
+            next,
+            depth: s.depth,
+            barrier: None,
+        },
+    );
+    s.next = Some(new);
+    slot::write(mem, sib, &s);
     if let Some(n) = next {
         let mut ns = slot::read(mem, n);
         ns.prev = Some(new);

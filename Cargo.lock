@@ -105,7 +105,9 @@ dependencies = [
  "kipc",
  "kirq",
  "kmem",
+ "kmsg",
  "ksched",
+ "kvm",
 ]
 
 [[package]]
@@ -566,6 +568,15 @@ name = "kmem"
 version = "0.1.0"
 
 [[package]]
+name = "kmsg"
+version = "0.1.0"
+dependencies = [
+ "abnf",
+ "aspis-interfaces",
+ "idl-rt",
+]
+
+[[package]]
 name = "ksched"
 version = "0.1.0"
 
@@ -579,6 +590,16 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "kvm"
+version = "0.1.0"
+dependencies = [
+ "kcap",
+ "kipc",
+ "kmem",
+ "ksched",
 ]
 
 [[package]]

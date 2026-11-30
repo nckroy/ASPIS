@@ -12,7 +12,7 @@ use super::eventcount::ec_cap;
 use super::object;
 use super::waitset::ws_cap;
 use crate::cap::testkit::Scratch;
-use crate::cap::{self, boot as cboot, map};
+use crate::cap::{self, boot as cboot};
 use crate::sched::object::{Rp, Tcb};
 use crate::sched::percore::this_core;
 use crate::sched::testkit::{first_thread, make_room};
@@ -24,7 +24,6 @@ use kipc::endpoint::EpCap;
 use kipc::msg::{Info, Status};
 use kipc::{Ec, Outcome, Ws};
 use kmem::PAGE_SIZE;
-use kmem::desc::UserPerm;
 use kmem::untyped::ObjectType;
 use ksched::donation::Reply;
 
@@ -110,23 +109,20 @@ pub fn badged(sc: &mut Scratch, e: SlotRef, badge: u64, rights: kcap::rights::Ri
     s
 }
 
-/// Maps a new frame at `BUF_VA + i` pages of the address space in `space`,
-/// and registers it as the IPC buffer of the thread in `thread`. Returns
-/// the frame's slot and its physical address.
+/// Maps a new one-page memory object at `BUF_VA + i` pages of the address
+/// space in `space`, faults its page in, and registers it as the IPC
+/// buffer of the thread in `thread` (C15). Returns the object's slot and
+/// its page's frame.
 pub fn give_buffer(sc: &mut Scratch, space: SlotRef, thread: SlotRef, i: u64) -> (SlotRef, u64) {
-    let f = sc.make(ObjectType::Frame4K);
+    let f = crate::vm::testkit::anonymous(sc, 1);
     let va = BUF_VA + i * PAGE_SIZE;
-    let rw = UserPerm {
-        write: true,
-        exec: false,
-    };
-    map(f, space, va, rw, sc.ram).unwrap_or_else(|e| panic!("can't map a buffer: {e:?}"));
+    crate::vm::testkit::map(f, space, va, 0, 1, crate::vm::testkit::RW)
+        .unwrap_or_else(|e| panic!("can't map a buffer: {e:?}"));
+    crate::vm::testkit::fault_in(space, va, kvm::fault::Access::Write);
     let t = tcb(thread);
     let r = super::buffer::set(t, Some(f), va, &mut cap::budget());
     assert_eq!(r, Ok(Ok(())), "can't register the buffer");
-    let Some((pa, _)) = cap::cap(f).object() else {
-        panic!("no frame")
-    };
+    let pa = crate::vm::testkit::frame(f, 0).expect("the buffer's page");
     assert_eq!(object::ipc(t).buf_pa, pa);
     (f, pa)
 }
@@ -171,6 +167,34 @@ pub fn set_words(t: Tcb, w: [u64; 4]) {
 /// `t`'s message registers.
 pub fn words(t: Tcb) -> [u64; 4] {
     t.with(|b| [b.ctx.x[2], b.ctx.x[3], b.ctx.x[4], b.ctx.x[5]])
+}
+
+/// The fault message `h` received, read as a handler's generated decoder
+/// reads it (C15): its register words, then the octets in its buffer page
+/// at `pa`, for the info word's length. `None` if it isn't a fault the
+/// kernel sends.
+pub fn fault_received(h: Tcb, pa: Option<u64>) -> Option<(kmsg::Site, kmsg::Fault)> {
+    let (m, len) = received(h, pa);
+    kmsg::decode_fault(m.get(..len)?)
+}
+
+/// The kernel's message `h` received, a page request among them: its
+/// octets and its length, the header from its registers and the body from
+/// its buffer's page `pa`, if it has one.
+pub fn received(h: Tcb, pa: Option<u64>) -> ([u8; kmsg::MAX_LEN], usize) {
+    let len = usize::from(Info::decode(x(h, 1)).len);
+    let mut m = [0u8; kmsg::MAX_LEN];
+    for (i, w) in words(h).iter().enumerate() {
+        m[i * 8..i * 8 + 8].copy_from_slice(&w.to_be_bytes());
+    }
+    if let Some(pa) = pa {
+        for i in 0..len.saturating_sub(kmsg::HEADER).div_ceil(8) {
+            let v = buf(pa, kipc::msg::buffer::BUFFER_WORDS + 8 * i as u64);
+            let at = kmsg::HEADER + 8 * i;
+            m[at..at + 8].copy_from_slice(&v.to_ne_bytes());
+        }
+    }
+    (m, len)
 }
 
 /// The status in `t`'s x0, with its delivered bit.

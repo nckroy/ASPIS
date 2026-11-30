@@ -3,7 +3,7 @@
 
 # Key flows
 
-*2026-11-24, updated 2026-11-26. The dynamic views: ten flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together.*
+*2026-11-24, updated 2026-11-29. The dynamic views: ten flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together.*
 
 Each flow follows the accepted decisions it cites. Where a step depends on something not yet decided, the diagram says so in a note rather than guessing.
 
@@ -374,7 +374,7 @@ sequenceDiagram
     T->>K: map object X<br/>through a capability
     K-->>T: mapped
     T->>K: page fault on<br/>an absent page
-    K->>P: forward the fault<br/>over IPC
+    K->>P: one-way page request<br/>(aspis.kernel.pager/1)
     alt the page is in<br/>local storage
         P->>S: read the page
         S-->>P: page
@@ -390,8 +390,8 @@ sequenceDiagram
             K-->>T: resume
         else the deadline<br/>passes
             Note right of RN: No page by<br/>the deadline
-            Note over K,P: Who sets the deadline is open
-            K->>FH: typed fault, not<br/>an endless block
+            Note over K,P: The mapping's fetch<br/>timeout passes
+            K->>FH: page-deadline fault,<br/>not an endless block
             Note over T,FH: In POSIX, libc raises SIGBUS
         end
     end
@@ -400,14 +400,11 @@ sequenceDiagram
 **Notes**
 
 - **Steps 1–2.** A process maps an object into an address space through a capability. A global address is an object ID plus a byte offset ([0005](../decisions/0005-single-level-store.md), rule 1).
-- **Steps 3–8.** The kernel forwards a page fault on a mapped object to that object's pager over IPC, and the pager supplies the page from local storage ([0005](../decisions/0005-single-level-store.md), rule 2).
+- **Steps 3–8.** The kernel turns a page fault on a mapped object into a one-way page request to that object's pager, and the pager supplies the page from local storage ([0005](../decisions/0005-single-level-store.md), rule 2).
 - **Steps 9–14.** For a remote object, the pager fetches the page through the network server ([0005](../decisions/0005-single-level-store.md), rule 2). The kernel itself knows nothing about the network ([0004](../decisions/0004-network-transparency-and-failure.md), rule 5). Every operation that may cross the network carries a deadline, and requests carry IDs ([0004](../decisions/0004-network-transparency-and-failure.md), rule 3).
-- **Step 15.** If the page can't be fetched by its deadline, the kernel delivers a typed fault to the thread's fault handler instead of blocking forever ([0004](../decisions/0004-network-transparency-and-failure.md), rule 4). In a POSIX process, libc turns it into `SIGBUS`, the signal POSIX already uses when a mapped file is truncated ([the POSIX note](posix-compatibility.md#48-signals)). The kernel gains no POSIX-specific feature for this ([0012](../decisions/0012-posix-compatibility-layer.md), rule 1): delivering faults to a user-level handler is a general primitive ([the POSIX note](posix-compatibility.md#5-what-the-kernel-must-provide)).
+- **Step 15.** If the page can't be fetched by its deadline, the mapping's fetch timeout, the kernel delivers a typed fault, a page-deadline fault, to the thread's fault handler instead of blocking forever ([0004](../decisions/0004-network-transparency-and-failure.md), rule 4). In a POSIX process, libc turns it into `SIGBUS`, the signal POSIX already uses when a mapped file is truncated ([the POSIX note](posix-compatibility.md#48-signals)). The kernel gains no POSIX-specific feature for this ([0012](../decisions/0012-posix-compatibility-layer.md), rule 1): delivering faults to a user-level handler is a general primitive ([the POSIX note](posix-compatibility.md#5-what-the-kernel-must-provide)).
+- **Settled since.** The pager protocol is [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md)'s: step 4 is a one-way page request of `aspis.kernel.pager/1`, which the pager answers with Supply or Fail ([the kernel specification](kernel-specification.md#the-pager-protocol)). The mapping sets the page fetch's deadline, its fetch timeout, and the kernel enforces it with a page-deadline fault ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 4). The kinds of typed fault and how a thread's fault handler is set are [0056](../decisions/0056-faults-and-page-fetch-deadlines.md)'s, rules 1 and 3, and `aspis.kernel.fault/1`'s ([Fault delivery](kernel-specification.md#fault-delivery)). A crashed pager's faults end too: once its endpoint copy goes, a fault takes a page-unavailable fault with the kernel's key `no_pager`, and before then the fetch timeout ends the wait with a page-deadline fault (C15; [Losing the pager](kernel-specification.md#the-pager-protocol)).
 - **Open.**
-  - The pager protocol, which [0005](../decisions/0005-single-level-store.md) calls early, critical work (Consequences).
-  - Who sets a page fetch's deadline. The kernel enforces it, but knows nothing about the network ([0004](../decisions/0004-network-transparency-and-failure.md), rules 4 and 5).
-  - The kinds of typed fault, and how a thread's fault handler is set.
-  - What a fault returns when the object's pager has crashed. The deadline in [0004](../decisions/0004-network-transparency-and-failure.md), rule 4, covers remote pages, and no decision yet covers a failed local pager.
   - Coherence for shared remote objects: leases or tokens, under a protocol the design session still has to define ([0005](../decisions/0005-single-level-store.md), rule 4).
 
 ## 7. Logging in at dm

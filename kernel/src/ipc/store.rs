@@ -44,6 +44,9 @@ fn nz(v: u64) -> Option<u64> {
 }
 
 const fn role_of(flags: u64) -> Role {
+    if flags & role::PAGE != 0 {
+        return Role::PageRequest;
+    }
     match flags & role::MASK {
         role::SEND => Role::Send,
         role::CALL => Role::Call,
@@ -58,6 +61,7 @@ const fn role_num(r: Role) -> u64 {
         Role::Send => role::SEND,
         Role::Call => role::CALL,
         Role::Fault => role::FAULT,
+        Role::PageRequest => role::PAGE,
     }
 }
 
@@ -304,6 +308,12 @@ impl IpcStore for KStore {
     fn restart(&mut self, t: DTcb) {
         crate::sched::entry::restart(Tcb(t.0));
     }
+
+    /// A page request left its endpoint's queue unreceived (C15): the pager
+    /// protocol drops it.
+    fn request_dropped(&mut self, t: DTcb) {
+        crate::vm::pager::dropped(Tcb(t.0));
+    }
 }
 
 /// How many times core `k`'s work list holds the eventcount at `e`: 0 or 1
@@ -337,6 +347,7 @@ pub struct WorkItems;
 impl WorkStore for WorkItems {
     fn wlinks(&self, item: Tagged) -> WLinks {
         match item.tag() {
+            Tagged::PENDING => crate::vm::pager::wlinks(item.addr()),
             Tagged::EVENTCOUNT => {
                 let a = item.addr();
                 WLinks {
@@ -351,6 +362,7 @@ impl WorkStore for WorkItems {
 
     fn set_wlinks(&mut self, item: Tagged, l: WLinks) {
         match item.tag() {
+            Tagged::PENDING => crate::vm::pager::set_wlinks(item.addr(), l),
             Tagged::EVENTCOUNT => {
                 let a = item.addr();
                 object::set(a, ec_word::WNEXT, l.next);
