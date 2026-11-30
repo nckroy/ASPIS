@@ -42,7 +42,6 @@ fn generated_entries_by_name() {
 
 #[test]
 fn decode_entries_over_every_vector_and_mutations() {
-    let modules = common::modules();
     let mut runs = 0;
     for (name, path) in common::all_idl_files() {
         let c = common::check(&path);
@@ -52,7 +51,7 @@ fn decode_entries_over_every_vector_and_mutations() {
             else {
                 continue;
             };
-            for module in modules
+            for module in common::modules_in(&path)
                 .iter()
                 .filter(|x| x.name == name && x.major == major && x.minor >= m)
             {
@@ -91,7 +90,6 @@ fn decode_entries_over_every_vector_and_mutations() {
 
 #[test]
 fn the_differential_over_generated_values() {
-    let modules = common::modules();
     let mut runs = 0;
     for (name, path) in common::all_idl_files() {
         let c = common::check(&path);
@@ -100,7 +98,7 @@ fn the_differential_over_generated_values() {
             let g = common::grammar(&path.with_file_name(format!("v{major}.{m}.abnf")));
             let s = Schema::new(&c, m);
             let mut rng = common::Rng(u64::from(m) << 16 | name.len() as u64);
-            for module in modules
+            for module in common::modules_in(&path)
                 .iter()
                 .filter(|x| x.name == name && x.major == major && x.minor >= m)
             {

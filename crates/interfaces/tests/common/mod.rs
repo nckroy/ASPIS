@@ -37,6 +37,20 @@ pub fn modules() -> Vec<&'static Module> {
         .collect()
 }
 
+/// The generated modules of the root that holds `path`: crates/interfaces'
+/// for the repository's root, crates/idl-fixtures' for the compiler's
+/// fixtures. A fixture may share an interface's name, as the fixture
+/// `aspis.kernel.pager` shares C15's, so a file is read only by the
+/// modules generated from its own root.
+pub fn modules_in(path: &Path) -> Vec<&'static Module> {
+    let own = if path.starts_with(repo().join("interfaces")) {
+        aspis_interfaces::MODULES
+    } else {
+        idl_fixtures::MODULES
+    };
+    own.to_vec()
+}
+
 /// Every `v<M>.idl` under a root, with the interface's name from its
 /// path. Paths with a space are iCloud's copies, and are skipped.
 pub fn idl_files(root: &Path) -> Vec<(String, PathBuf)> {

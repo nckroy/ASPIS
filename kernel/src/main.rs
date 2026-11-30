@@ -57,6 +57,11 @@ mod testing;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod timer;
 mod uart;
+// C15's memory objects, mappings and faults. Until C17's system calls
+// reach it, only the fault path, the boot and the in-QEMU tests use most of
+// it.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+mod vm;
 
 use bootinfo::{BootInfo, MemoryType, initfs_check, start};
 use console::{Console, FbState};

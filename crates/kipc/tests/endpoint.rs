@@ -672,3 +672,111 @@ fn suspended_receiver_gets_message_k20() {
     assert_eq!(h.received(2).len(), 1);
     h.check();
 }
+
+// ---------------------------------------------------------------------------
+// C15: page requests, which waiting threads carry and which donate nothing.
+
+#[test]
+fn page_request_delivered_at_once_donates_nothing() {
+    let mut h = host(2, 1);
+    // Thread 2, the pager, waits to receive on its own context.
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
+        Ok(Outcome::Blocked)
+    );
+    donation::wait_other(&mut h, t(1));
+    endpoint::page_request(&mut h, t(1), ep(1), 0x51);
+    assert_eq!(
+        h.received(2),
+        vec![(1, Transfer::PageRequest { badge: 0x51 })]
+    );
+    // The pager's receive ended as a send's does; the carrier still waits
+    // on its page, and nothing was donated.
+    assert_eq!(h.threads[2].state, TState::Ready);
+    assert_eq!(h.threads[1].state, TState::Other);
+    assert_eq!(h.threads[2].sc, Some(c(2)));
+    assert_eq!(h.replies[1].state, RState::Idle);
+    h.check();
+}
+
+#[test]
+fn queued_page_request_is_received_later() {
+    let mut h = host(2, 1);
+    donation::wait_other(&mut h, t(1));
+    endpoint::page_request(&mut h, t(1), ep(1), 3);
+    h.check();
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
+        Ok(Outcome::Done)
+    );
+    assert_eq!(h.received(2), vec![(1, Transfer::PageRequest { badge: 3 })]);
+    assert_eq!(h.threads[1].state, TState::Other);
+    assert_eq!(h.ipcs[1].ep, None);
+    h.check();
+}
+
+#[test]
+fn badge_cancel_drops_page_requests() {
+    let mut h = host(3, 1);
+    donation::wait_other(&mut h, t(1));
+    endpoint::page_request(&mut h, t(1), ep(1), 9);
+    let sent = badged(1, 9, Rights::ALL);
+    assert_eq!(
+        endpoint::send(&mut h, t(2), sent, info(1, 0), true),
+        Ok(Outcome::Blocked)
+    );
+    let mut b = Budget::new(Never);
+    assert_eq!(endpoint::cancel_badged(&mut h, ep(1), 9, &mut b), Ok(()));
+    // The send restarts; the page request is dropped, and its carrier's
+    // wait is the pager protocol's, still `Other`.
+    assert_eq!(h.dropped, vec![t(1)]);
+    assert_eq!(h.restarts, vec![t(2)]);
+    assert_eq!(h.threads[1].state, TState::Other);
+    assert_eq!(h.ipcs[1].ep, None);
+    h.check();
+}
+
+#[test]
+fn endpoint_drain_drops_a_queued_page_request() {
+    let mut h = host(2, 1);
+    donation::wait_other(&mut h, t(1));
+    endpoint::page_request(&mut h, t(1), ep(1), 0);
+    assert!(endpoint::drain(&mut h, ep(1)));
+    assert_eq!(h.dropped, vec![t(1)]);
+    assert_eq!(h.threads[1].state, TState::Other);
+    h.check();
+}
+
+#[test]
+fn page_requests_queue_by_priority_then_arrival() {
+    // K44: a request keeps its place at its carrier's priority, behind the
+    // requests of the same priority that came first.
+    let mut h = host(4, 1);
+    for (i, p) in [(1, 1), (2, 3), (3, 1)] {
+        h.prio[i] = p;
+        donation::wait_other(&mut h, t(i));
+        endpoint::page_request(&mut h, t(i), ep(1), i as u64);
+    }
+    let queued = |h: &mut Host| {
+        let mut out = [t(0); 4];
+        let n = endpoint::queued(h, ep(1), &mut out);
+        out[..n].to_vec()
+    };
+    assert_eq!(queued(&mut h), [t(2), t(1), t(3)]);
+    // A carrier whose priority changes moves its request, as a new arrival
+    // at its new priority.
+    h.prio[3] = 3;
+    endpoint::requeue(&mut h, t(3));
+    assert_eq!(queued(&mut h), [t(2), t(3), t(1)]);
+    h.prio[2] = 1;
+    endpoint::requeue(&mut h, t(2));
+    assert_eq!(queued(&mut h), [t(3), t(1), t(2)]);
+    // The pager receives them in that order.
+    let mut got = vec![];
+    for _ in 0..3 {
+        endpoint::recv(&mut h, t(4), cap(1), r(1)).unwrap();
+        got.push(h.received(4).last().expect("received").0);
+    }
+    assert_eq!(got, [3, 1, 2]);
+    h.check();
+}

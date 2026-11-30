@@ -21,18 +21,20 @@
 //! reached only through its pin: the physical address registration checked
 //! (K29; [`super::buffer`]), which the copy in thread slot 7 keeps alive. So
 //! the kernel never dereferences a user address, and never faults here (ADR
-//! 0048, rule 5). C15 adds the dirty mark on the receiver's page.
+//! 0048, rule 5). Each receipt into a buffer marks its page dirty in its
+//! memory object (C15).
 
 use super::object;
 use crate::cap::DirectSlots;
 use crate::mm::phys::{DirectMem, Window};
-use crate::sched::object::Tcb;
+use crate::sched::fault::Kind;
+use crate::sched::object::{FaultRecord, Tcb};
 use kcap::SlotRef;
 use kcap::cap::Cap;
 use kcap::lookup;
 use kcap::transfer::Send;
 use kipc::MAX_CAPS;
-use kipc::msg::{self, Info, RecvSlot, buffer, fault};
+use kipc::msg::{self, Info, RecvSlot, buffer};
 use kipc::store::{Transfer, Value};
 
 /// The IPC buffer page of `t`, by its physical address, if it has one.
@@ -80,6 +82,11 @@ fn badges(pa: u64, badges: &[u64; MAX_CAPS]) {
 /// donation's result empty, so nothing else writes it. A reply's status is
 /// donation's, written as the caller's wait ended.
 pub fn transfer(from: Tcb, to: Tcb, what: Transfer) {
+    // C15: whatever is written into the receiver's buffer marks its page
+    // dirty (K29).
+    if buffer_of(to).is_some() {
+        super::buffer::written(to);
+    }
     match what {
         Transfer::Message {
             ep,
@@ -95,6 +102,19 @@ pub fn transfer(from: Tcb, to: Tcb, what: Transfer) {
         Transfer::Reply { info, grant } => message(from, to, 0, info, 0, grant),
         Transfer::Fault { badge } => {
             fault_message(from, to, badge);
+            received(to);
+        }
+        // C15: a page request, which the carrier keeps waiting after.
+        Transfer::PageRequest { badge } => {
+            // `kipc` transfers a page request only from its carrier, which
+            // always carries one; a receiver must never read the last
+            // message's words as a request.
+            let Some((req, _)) = crate::vm::pager::message(from) else {
+                panic!("thread {:#x} sent a page request it doesn't carry", from.0);
+            };
+            let mut m = [0u8; kmsg::MAX_LEN];
+            let len = kmsg::page_request(&req, &mut m);
+            kernel_message(to, &m, len, badge);
             received(to);
         }
     }
@@ -197,30 +217,126 @@ fn resolve(to: Tcb, s: &RecvSlot) -> Option<SlotRef> {
     lookup::lookup_slot(&DirectSlots, cnode, s.index, s.depth).ok()
 }
 
+/// The fault `f` records, as `aspis.kernel.fault/1` gives it (C15; kernel
+/// specification, "Fault delivery"; K49): the PC, the raw syndrome and
+/// `FAR_EL1` where the architecture defines it, then what the kind adds.
+/// The record keeps the address, or the call's number, or a context's
+/// badge, in `addr`, and the time used, or a capability fault's problem,
+/// in `extra`.
+///
+/// A page fault's badge and key are in the thread's page-wait record
+/// (C15), which `page` gives (`kvm::pager::details`).
+pub fn fault_of(f: &FaultRecord, page: &kvm::pager::Details) -> (kmsg::Site, kmsg::Fault) {
+    use kmsg::{CapProblem, DebugEvent, Fault};
+    let site = kmsg::Site::new(f.pc, f.esr, f.addr);
+    let fault = match Kind::from_record(f.kind) {
+        Some(Kind::Capability) => Fault::Capability {
+            address: f.addr,
+            problem: match f.extra {
+                2 => CapProblem::WrongKind,
+                3 => CapProblem::MissingRight,
+                _ => CapProblem::Empty,
+            },
+        },
+        Some(Kind::Unmapped) => Fault::Unmapped {
+            address: f.addr,
+            access: kmsg::access_of(f.esr),
+        },
+        // C15: the pager's key, or the kernel's own, checked nonzero when
+        // it was kept (kernel specification K74), so the fallback, the
+        // kernel's `no_pager`, is never taken.
+        Some(Kind::PageUnavailable) => Fault::PageUnavailable {
+            address: f.addr,
+            badge: page.badge,
+            key: kmsg::Key::from_octets(&page.key).unwrap_or(kmsg::Key::NO_PAGER),
+        },
+        Some(Kind::PageDeadline) => Fault::PageDeadline {
+            address: f.addr,
+            badge: page.badge,
+            cause: if f.extra == 2 {
+                kmsg::DeadlineCause::Canceled
+            } else {
+                kmsg::DeadlineCause::TimedOut
+            },
+        },
+        // C15: the need and the cause in `extra` (`crate::sched::fault`).
+        Some(Kind::Memory) => Fault::Memory {
+            address: f.addr,
+            need: if f.extra & 0xff == kmsg::MemoryNeed::Frame as u64 {
+                kmsg::MemoryNeed::Frame
+            } else {
+                kmsg::MemoryNeed::KernelMemory
+            },
+            cause: match (f.extra >> 8) & 0xff {
+                1 => kmsg::MemoryCause::AtLimit,
+                2 => kmsg::MemoryCause::Refused,
+                3 => kmsg::MemoryCause::TimedOut,
+                4 => kmsg::MemoryCause::Canceled,
+                _ => kmsg::MemoryCause::NoRequest,
+            },
+        },
+        Some(Kind::UnknownSyscall) => Fault::UnknownSyscall { number: f.addr },
+        Some(Kind::Timeout) => Fault::Timeout {
+            badge: f.addr,
+            used: f.extra,
+        },
+        Some(Kind::Withdrawn) => Fault::ContextWithdrawn { badge: f.addr },
+        // A `BRK`: the address is the PC (K70).
+        Some(Kind::Debug) => Fault::Debug {
+            event: DebugEvent::Breakpoint,
+            address: f.addr,
+        },
+        Some(Kind::UserException) | None => Fault::UserException {
+            class: kmsg::exception_class(f.esr),
+            iss: kmsg::iss(f.esr),
+        },
+    };
+    (site, fault)
+}
+
 /// The fault message of `from`'s fault record, sent on an endpoint copy
-/// with `badge` (provisional until C15 writes `aspis.kernel.fault/1`;
-/// kernel specification, "Fault delivery"). Its header travels in x2 to
-/// x5; its body, as big-endian octets, in the handler's buffer, or not at
-/// all without one. It carries no capabilities, so the buffer's badge words
-/// are zero.
+/// with `badge`: a request of `aspis.kernel.fault/1`, encoded by its
+/// generated binding through `kmsg` (C15; kernel specification, "Fault
+/// delivery"). Its first 32 octets, the call header, travel in x2 to x5 as
+/// big-endian words; the rest, the method's request, in the handler's
+/// buffer as octets, a word at a time in memory order, or not at all
+/// without one, when the length says only the header came. It carries no
+/// capabilities, so the buffer's badge words are zero.
 fn fault_message(from: Tcb, to: Tcb, badge: u64) {
     let f = from.with(|b| b.s.fault);
-    let words = fault::encode(&fault::Fields {
-        method: f.kind as u16,
-        pc: f.pc,
-        syndrome: f.esr,
-        addr: f.addr,
-        extra: f.extra,
-    });
+    let page = kvm::pager::details(&crate::vm::KStore, from.0);
+    let (site, fault) = fault_of(&f, &page);
+    let mut m = [0u8; kmsg::MAX_LEN];
+    let len = kmsg::fault(&site, &fault, &mut m);
+    kernel_message(to, &m, len, badge);
+}
+
+/// Writes a message the kernel sends, `len` octets of `m`, a request of a
+/// `[local]` interface, into `to`'s registers and buffer, with `badge`: a
+/// fault message, or a page request (C15).
+fn kernel_message(to: Tcb, m: &[u8; kmsg::MAX_LEN], len: usize, badge: u64) {
+    let words = kmsg::register_words(m);
     let tb = buffer_of(to);
     if let Some(tb) = tb {
-        for (i, &w) in words[msg::REG_WORDS as usize..].iter().enumerate() {
-            let v = u64::from_ne_bytes(fault::body_octets(w));
-            write(tb, buffer::BUFFER_WORDS + i as u64 * msg::WORD, v);
+        // The octets past the header, zero past the length.
+        let (body, _) = m[kmsg::HEADER..len.next_multiple_of(8)].as_chunks::<8>();
+        for (i, &o) in body.iter().enumerate() {
+            write(
+                tb,
+                buffer::BUFFER_WORDS + i as u64 * msg::WORD,
+                u64::from_ne_bytes(o),
+            );
         }
         badges(tb, &[0; MAX_CAPS]);
     }
-    let info = fault::info().as_sent(tb.is_some());
+    let info = Info {
+        label: 0,
+        len: len as u16,
+        caps: 0,
+        unwrapped: 0,
+        advance: false,
+    }
+    .as_sent(tb.is_some());
     to.with(|b| {
         for (w, &r) in msg::regs::MSG.iter().enumerate() {
             b.ctx.x[r] = words[w];

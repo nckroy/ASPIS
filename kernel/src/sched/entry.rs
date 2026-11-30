@@ -25,8 +25,10 @@
 //!   and entry table replace both, and keep the budget check's retry and
 //!   the restart of a call stopped at a preemption point ([`restart`]).
 //! - **Aborts**, data or instruction, from EL0: the fault status code says
-//!   which. A translation, access-flag or permission fault, or an address
-//!   size fault, is an unmapped fault, with the address and the access. An
+//!   which. A translation, access-flag or permission fault goes to the
+//!   memory objects' fault path (C15; `crate::vm::fault`), which maps the
+//!   page lazily, or raises an unmapped or a memory fault; an address size
+//!   fault is an unmapped fault, with the address and the access. An
 //!   alignment fault, a synchronous external abort, a parity or ECC error,
 //!   or a TLB conflict is a user exception (kernel specification, "Fault
 //!   delivery").
@@ -93,7 +95,7 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         let pc = Tcb(entered).with(|b| b.ctx.pc);
         panic!("SError from EL0: thread {entered:#x}, ESR {esr:#x}, ELR {pc:#x}");
     }
-    let svc = kind == SYNC && esr >> 26 == ec::SVC64;
+    let svc = kind == SYNC && (esr >> 26) & 0x3f == ec::SVC64;
     // The count at the trap, for a system call's budget check ([`svc`]).
     let trapped = crate::timer::now();
     c.entering.store(
@@ -111,6 +113,10 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         super::run::exit()
     }
     let t = Tcb(entered);
+    // C15: any entry but an abort may end the thread's fault attempt.
+    if !(kind == SYNC && matches!((esr >> 26) & 0x3f, ec::DABT_LOWER | ec::IABT_LOWER)) {
+        crate::vm::fault::entered(t, kind == IRQ);
+    }
     match kind {
         SYNC => sync(t, esr, far, trapped),
         IRQ => {
@@ -123,8 +129,9 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
 
 fn sync(t: Tcb, esr: u64, far: u64, trapped: u64) {
     let far = far_valid(esr, far);
-    match esr >> 26 {
-        ec::SVC64 => svc(t, esr & 0xffff, trapped),
+    // EC is bits 31:26, without ISS2's bits 55:32.
+    match (esr >> 26) & 0x3f {
+        ec::SVC64 => svc(t, esr, trapped),
         ec::DABT_LOWER | ec::IABT_LOWER => abort(t, esr, far),
         ec::BRK64 => fault::raise(t, Kind::Debug, esr, t.with(|b| b.ctx.pc)),
         _ => fault::raise(t, Kind::UserException, esr, far),
@@ -141,7 +148,7 @@ fn sync(t: Tcb, esr: u64, far: u64, trapped: u64) {
 /// stale one would leak one address space's layout to another.
 pub const fn far_valid(esr: u64, far: u64) -> u64 {
     const FNV: u64 = 1 << 10;
-    match esr >> 26 {
+    match (esr >> 26) & 0x3f {
         ec::DABT_LOWER | ec::IABT_LOWER if esr & FNV == 0 => far,
         ec::PC_ALIGN | ec::WATCHPOINT_LOWER => far,
         _ => 0,
@@ -164,7 +171,8 @@ pub const fn far_valid(esr: u64, far: u64) -> u64 {
 /// 0052, rule 2); a host that deschedules virtual CPUs can make it longer,
 /// and time past the cap is charged to no context (kernel specification,
 /// "Scheduling contexts and budgets").
-fn svc(t: Tcb, imm: u64, trapped: u64) {
+fn svc(t: Tcb, esr: u64, trapped: u64) {
+    let imm = esr & 0xffff;
     let at = trapped.max(this_core().dispatch);
     if !super::run::budget_holds(t, at) || forced_budget_end() {
         retry(t);
@@ -177,7 +185,9 @@ fn svc(t: Tcb, imm: u64, trapped: u64) {
         crate::testing::trap::handle(t);
         return;
     }
-    fault::raise(t, Kind::UnknownSyscall, 0x15 << 26 | imm, imm);
+    // The fault message carries the raw ESR_EL1, IL set as the CPU wrote
+    // it (kernel specification, "The fault message"; K49).
+    fault::raise(t, Kind::UnknownSyscall, esr, imm);
 }
 
 /// Whether a test made this budget check fail
@@ -225,7 +235,7 @@ pub const fn is_unmapped(fsc: u64) -> bool {
 
 fn abort(t: Tcb, esr: u64, far: u64) {
     if is_unmapped(esr & 0x3f) {
-        fault::raise(t, Kind::Unmapped, esr, far);
+        crate::vm::fault::abort(t, esr, far);
     } else {
         fault::raise(t, Kind::UserException, esr, far);
     }

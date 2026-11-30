@@ -92,6 +92,8 @@ pub struct Host {
     // The effects, as the kernel would carry them out.
     pub transfers: Vec<(Tcb, Tcb, Transfer)>,
     pub restarts: Vec<Tcb>,
+    /// Page requests dropped from a queue unreceived (C15).
+    pub dropped: Vec<Tcb>,
     pub got: Vec<Option<Value>>,
     /// Flips at each report of a bound eventcount's advance to the thread,
     /// as `specs/Eventcount.tla`'s `rp` does.
@@ -134,6 +136,7 @@ impl Host {
             tep: vec![None; nt + 1],
             transfers: Vec::new(),
             restarts: Vec::new(),
+            dropped: Vec::new(),
             got: vec![None; nt + 1],
             rp: vec![false; nt + 1],
             dbit: vec![false; nt + 1],
@@ -459,5 +462,8 @@ impl IpcStore for Host {
     fn restart(&mut self, x: Tcb) {
         self.restarts.push(x);
         self.rw[x.0 as usize] = true;
+    }
+    fn request_dropped(&mut self, x: Tcb) {
+        self.dropped.push(x);
     }
 }

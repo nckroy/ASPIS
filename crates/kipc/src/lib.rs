@@ -23,8 +23,7 @@
 //! target is computed with checked arithmetic.
 //!
 //! - [`msg`]: the message info word, the IPC buffer's layout, receive
-//!   slots, the results and error names, and the provisional fault message
-//!   (K28, K30).
+//!   slots, and the results and error names (K28, K30).
 //! - [`store`]: the objects' records and the effects the kernel supplies,
 //!   as an extension of `ksched::donation`'s store.
 //! - [`endpoint`]: synchronous endpoints, their priority-ordered queues and
@@ -38,7 +37,10 @@
 //! tests write traces of their states that TLC checks against the spec's
 //! steps (ADR 0068, rule 10), as `ksched`'s donation traces are.
 
-#![no_std]
+// The `host` feature builds the crate with std, for other crates' host
+// tests: it exports the host store kipc's own tests use ([`host`]). The
+// kernel never enables it.
+#![cfg_attr(not(feature = "host"), no_std)]
 #![forbid(unsafe_code)]
 #![deny(
     clippy::panic,
@@ -49,8 +51,14 @@
 
 pub mod endpoint;
 pub mod eventcount;
+#[cfg(feature = "host")]
+pub mod host;
 pub mod msg;
 pub mod store;
+
+// The host store names this crate `kipc`, as kipc's tests do.
+#[cfg(feature = "host")]
+extern crate self as kipc;
 
 pub use endpoint::cancel_wait;
 pub use eventcount::wait_cost;

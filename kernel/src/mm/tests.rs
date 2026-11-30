@@ -337,6 +337,13 @@ crate::kernel_test!(untyped_memory_is_the_rest_of_ram, {
         }
         ram += u.size();
     });
+    // C15: the pieces the root job's pool holds were boot pieces too; their
+    // pages are handed out, so they aren't all zero.
+    crate::vm::pool::for_each_piece(|p| {
+        if let kcap::cap::Cap::Untyped { bits, .. } = p {
+            ram += 1 << bits;
+        }
+    });
     assert_eq!(ram + taken.total(), c.usable.total());
     assert_eq!(ram, report().untyped_bytes);
     assert_eq!(report().dropped_pieces, 0);
@@ -448,35 +455,25 @@ crate::kernel_test!(boot_allocator_is_sealed, {
 // in any order and leave untyped memory as the boot left it: free and zero.
 
 mod user_space {
-    use super::super::space::{self, AddressSpace, Frame, UntypedTables};
+    use super::super::space::{self, AddressSpace};
     use super::super::user::{read_user, write_user};
     use super::*;
     use crate::cap::testkit::{Scratch, base, watermark};
-    use crate::cap::{self as caps, MapFailure};
+    use crate::cap::{self as caps};
+    use crate::vm::testkit::{self as vm, R as RO, RW, RX};
     use kcap::SlotRef;
-    use kcap::cap::{Cap, SlotArray};
+    use kcap::cap::Cap;
     use kcap::ops::{Error, MintData};
     use kcap::rights::Rights;
+    use kipc::msg::Status;
     use kmem::desc::UserPerm;
+    use kmem::table::FrameSource;
     use kmem::untyped::{ObjectType, RetypeError};
     use kmem::user::{Access, UserError};
+    use kvm::fault::Access as Fault;
 
-    const RW: UserPerm = UserPerm {
-        write: true,
-        exec: false,
-    };
-    const RO: UserPerm = UserPerm {
-        write: false,
-        exec: false,
-    };
-    const RX: UserPerm = UserPerm {
-        write: false,
-        exec: true,
-    };
-    const WX: UserPerm = UserPerm {
-        write: true,
-        exec: true,
-    };
+    /// Map's rights word for read, write and execute: always refused.
+    const WX: u64 = 7;
 
     /// Two read-write frames, one after the other.
     const RW_VA: u64 = 0x40_0000;
@@ -496,7 +493,7 @@ mod user_space {
 
     /// Writes `v` through the direct map at physical address `pa`.
     fn poke(pa: u64, v: u64) {
-        // SAFETY: a RAM frame the test retyped, in the direct map.
+        // SAFETY: a RAM frame of a test's object, in the direct map.
         unsafe { core::ptr::write_volatile((DIRECT_MAP_BASE + pa) as *mut u64, v) };
     }
 
@@ -506,25 +503,19 @@ mod user_space {
         unsafe { core::ptr::read_volatile((DIRECT_MAP_BASE + pa) as *const u8) }
     }
 
-    /// How many mappings the address space in `space` holds: its full
-    /// binding slots.
-    fn bindings(space: SlotRef) -> usize {
-        let a = SlotArray::of_address_space(base(space));
-        (1..a.count)
-            .filter(|&i| !caps::cap(a.slot(i)).is_null())
-            .count()
-    }
-
-    /// The test address space: two RAM frames read-write at `RW_VA`, one
-    /// read-execute at `RX_VA`, and a device frame at `DEVICE_VA`, all made
-    /// from untyped memory, tables included, and mapped through their
-    /// capabilities.
+    /// The test address space (C15: memory objects, mapped lazily, each
+    /// page faulted in from the kernel's side as a first access would): a
+    /// two-page object read-write at `RW_VA`, a one-page object
+    /// read-execute at `RX_VA`, and a device memory object at `DEVICE_VA`.
+    /// Its tables, records and frames come from the root job's pool.
     struct Fixture {
         sc: Scratch,
         space_cap: SlotRef,
         space: AddressSpace,
-        rw: [SlotRef; 2],
-        rx: SlotRef,
+        /// The read-write object's frames.
+        rw: [u64; 2],
+        /// The read-execute object's frame.
+        rx: u64,
         device: SlotRef,
     }
 
@@ -532,37 +523,39 @@ mod user_space {
         fn new() -> Self {
             let mut sc = Scratch::with_device(17);
             let space_cap = sc.make(ObjectType::AddressSpace);
-            let rw = [sc.make(ObjectType::Frame4K), sc.make(ObjectType::Frame4K)];
-            let rx = sc.make(ObjectType::Frame4K);
-            let dev = sc.dev();
-            let device = sc.make_from(dev, ObjectType::Frame4K);
-            for (va, f, perm) in [
-                (RW_VA, rw[0], RW),
-                (RW_VA + PAGE_SIZE, rw[1], RW),
-                (RX_VA, rx, RX),
-                (DEVICE_VA, device, RW),
+            let rw_mo = vm::anonymous(&mut sc, 2);
+            let rx_mo = vm::anonymous(&mut sc, 1);
+            let device = vm::device(&mut sc, 12);
+            for (mo, va, pages, rights, access) in [
+                (rw_mo, RW_VA, 2, RW, Fault::Write),
+                (rx_mo, RX_VA, 1, RX, Fault::Exec),
+                (device, DEVICE_VA, 1, RW, Fault::Write),
             ] {
-                caps::map(f, space_cap, va, perm, sc.ram)
+                vm::map(mo, space_cap, va, 0, pages, rights)
                     .unwrap_or_else(|e| panic!("can't map {va:#x}: {e:?}"));
+                for i in 0..pages {
+                    vm::fault_in(space_cap, va + i * PAGE_SIZE, access);
+                }
             }
+            let frame = |mo, page| vm::frame(mo, page).expect("resident");
             Fixture {
                 space: AddressSpace::from_object(base(space_cap)),
+                rw: [frame(rw_mo, 0), frame(rw_mo, 1)],
+                rx: frame(rx_mo, 0),
                 sc,
                 space_cap,
-                rw,
-                rx,
                 device,
             }
         }
 
-        /// Maps the frame capability in `f` into the test space.
-        fn map(&self, f: SlotRef, va: u64, perm: UserPerm) -> Result<(), MapFailure> {
-            caps::map(f, self.space_cap, va, perm, self.sc.ram)
+        /// Maps one page of the object in `mo` into the test space.
+        fn map(&self, mo: SlotRef, va: u64, rights: u64) -> Result<(), Status> {
+            vm::map(mo, self.space_cap, va, 0, 1, rights)
         }
 
-        /// A frame of RAM, mapped nowhere.
-        fn frame(&mut self) -> SlotRef {
-            self.sc.make(ObjectType::Frame4K)
+        /// A one-page anonymous object, mapped nowhere.
+        fn object(&mut self) -> SlotRef {
+            vm::anonymous(&mut self.sc, 1)
         }
 
         /// Revokes and resets the pieces: the space is destroyed, which
@@ -570,6 +563,16 @@ mod user_space {
         fn finish(self) {
             self.sc.finish();
             assert!(!self.space.is_active());
+        }
+    }
+
+    /// Tables for a test that writes an entry by hand, from the root job's
+    /// pool, so the space's drain gives them back.
+    struct PoolTables;
+
+    impl FrameSource for PoolTables {
+        fn table(&mut self) -> Option<u64> {
+            crate::vm::pool::take(crate::vm::pool::root_job(), kvm::job::Use::Table)
         }
     }
 
@@ -642,12 +645,12 @@ mod user_space {
         let fx = Fixture::new();
         let s = &fx.space;
         let read = |va| s.translate(va, Access::Read);
-        assert_eq!(read(RW_VA + 0x10), Ok(base(fx.rw[0]) + 0x10));
+        assert_eq!(read(RW_VA + 0x10), Ok(fx.rw[0] + 0x10));
         assert_eq!(
             s.translate(RW_VA + PAGE_SIZE + 8, Access::Write),
-            Ok(base(fx.rw[1]) + 8)
+            Ok(fx.rw[1] + 8)
         );
-        assert_eq!(read(RX_VA + 0x123), Ok(base(fx.rx) + 0x123));
+        assert_eq!(read(RX_VA + 0x123), Ok(fx.rx + 0x123));
         // Device memory is never reached on a user's behalf.
         assert_eq!(read(DEVICE_VA), Err(UserError::NotRam));
         assert_eq!(
@@ -679,8 +682,8 @@ mod user_space {
         let mut back = [0u8; 32];
         assert_eq!(read_user(s, va, &mut back), Ok(()));
         assert_eq!(back, msg);
-        assert_eq!(peek(base(fx.rw[0]) + PAGE_SIZE - 16), 1);
-        assert_eq!(peek(base(fx.rw[1])), 17);
+        assert_eq!(peek(fx.rw[0] + PAGE_SIZE - 16), 1);
+        assert_eq!(peek(fx.rw[1]), 17);
 
         // A read-only mapping can't be written.
         assert_eq!(write_user(s, RX_VA, &msg), Err(UserError::NoRight));
@@ -691,7 +694,7 @@ mod user_space {
             write_user(s, edge, &[0xee; 32]),
             Err(UserError::NotResident)
         );
-        assert!((0..16).all(|i| peek(base(fx.rw[1]) + PAGE_SIZE - 16 + i) == 0));
+        assert!((0..16).all(|i| peek(fx.rw[1] + PAGE_SIZE - 16 + i) == 0));
         let mut buf = [0x55u8; 32];
         assert_eq!(read_user(s, edge, &mut buf), Err(UserError::NotResident));
         assert!(buf.iter().all(|&b| b == 0x55));
@@ -702,75 +705,69 @@ mod user_space {
 
         // A writable user mapping of a boot object, as a mapping bug might
         // make: the kernel reads it, but never stores through the direct
-        // map's read-only alias, which would fault. No capability names a
-        // boot object until C15, so the test maps it with the internal
-        // encoder, and unmaps it by hand.
+        // map's read-only alias, which would fault. Map refuses to make one
+        // (the boot information's object is immutable), so the test writes
+        // the entry by hand, and clears it by hand.
         let info_pa = state().boot_info - DIRECT_MAP_BASE;
         let page = info_pa & !(PAGE_SIZE - 1);
-        let boot = Frame::new(page, PAGE_SIZE, false);
-        let mut src = UntypedTables {
-            slot: fx.sc.ram,
-            space: base(fx.space_cap),
+        let rw = UserPerm {
+            write: true,
+            exec: false,
         };
-        assert_eq!(s.map(SPARE_VA, boot, RW, &mut src), Ok(()));
+        let r = s.tables().map(
+            SPARE_VA,
+            page,
+            PAGE_SIZE,
+            &mut |pa, level| desc::user_leaf(pa, level, rw, false),
+            &mut PoolTables,
+        );
+        assert_eq!(r, Ok(()));
+        arch::dsb_ishst();
         let at = SPARE_VA + (info_pa - page);
         assert_eq!(write_user(s, at, &msg), Err(UserError::NoRight));
         let mut head = [0u8; 8];
         assert_eq!(read_user(s, at, &mut head), Ok(()));
         assert!((0..8).all(|i| head[i] == peek(info_pa + i as u64)));
-        assert_eq!(s.unmap(SPARE_VA, PAGE_SIZE), Ok(1));
+        assert_eq!(s.tables().unmap(SPARE_VA, PAGE_SIZE, &mut |_, _| {}), Ok(1));
+        arch::dsb_ish();
         fx.finish();
     });
 
     crate::kernel_test!(writable_and_executable_user_mappings_are_refused, {
         let mut fx = Fixture::new();
-        let f = fx.frame();
-        assert_eq!(
-            fx.map(f, SPARE_VA, WX),
-            Err(MapFailure::Cap(Error::BadMapping))
-        );
+        let f = fx.object();
+        assert_eq!(fx.map(f, SPARE_VA, WX), Err(Status::InvalidArgument));
         assert_eq!(
             fx.map(fx.device, SPARE_VA, RX),
-            Err(MapFailure::Cap(Error::BadMapping))
+            Err(Status::InvalidArgument)
         );
         // A mapping never replaces another.
-        assert_eq!(
-            fx.map(f, RW_VA, RO),
-            Err(MapFailure::Table(MapError::Occupied))
-        );
-        assert_eq!(fx.space.translate(RW_VA, Access::Read), Ok(base(fx.rw[0])));
+        assert_eq!(fx.map(f, RW_VA, RO), Err(Status::Busy));
+        assert_eq!(fx.space.translate(RW_VA, Access::Read), Ok(fx.rw[0]));
 
-        // Rights: a frame without write can't be mapped writable, one
+        // Rights: an object without write can't be mapped writable, one
         // without read can't be mapped at all, and an address space without
         // write can't be mapped into or unmapped from (ADR 0049, rule 2).
-        let ro_frame = fx.sc.take();
-        caps::mint(f, ro_frame, Rights::READ, MintData::None).expect("mint");
-        let wo_frame = fx.sc.take();
-        caps::mint(f, wo_frame, Rights::WRITE, MintData::None).expect("mint");
+        let ro_obj = fx.sc.take();
+        caps::mint(f, ro_obj, Rights::READ, MintData::None).expect("mint");
+        let wo_obj = fx.sc.take();
+        caps::mint(f, wo_obj, Rights::WRITE, MintData::None).expect("mint");
         let ro_space = fx.sc.take();
         caps::mint(fx.space_cap, ro_space, Rights::READ, MintData::None).expect("mint");
+        assert_eq!(fx.map(ro_obj, SPARE_VA, RW), Err(Status::MissingRight));
+        assert_eq!(fx.map(wo_obj, SPARE_VA, RO), Err(Status::MissingRight));
         assert_eq!(
-            fx.map(ro_frame, SPARE_VA, RW),
-            Err(MapFailure::Cap(Error::MissingRight))
+            vm::map(f, ro_space, SPARE_VA, 0, 1, RO),
+            Err(Status::MissingRight)
         );
-        assert_eq!(
-            fx.map(wo_frame, SPARE_VA, RO),
-            Err(MapFailure::Cap(Error::MissingRight))
-        );
-        assert_eq!(
-            caps::map(f, ro_space, SPARE_VA, RO, fx.sc.ram),
-            Err(MapFailure::Cap(Error::MissingRight))
-        );
-        assert_eq!(
-            caps::unmap(ro_space, RW_VA, PAGE_SIZE),
-            Err(MapFailure::Cap(Error::MissingRight))
-        );
+        assert_eq!(vm::unmap(ro_space, RW_VA, 1), Err(Status::MissingRight));
         // Nothing was mapped or bound.
         assert_eq!(fx.space.tables().walk(SPARE_VA), Walk::Invalid { level: 3 });
-        assert_eq!(bindings(fx.space_cap), 4);
+        assert_eq!(vm::mappings(fx.space_cap), 3);
         // A read-only copy maps read-only.
-        assert_eq!(fx.map(ro_frame, SPARE_VA, RO), Ok(()));
-        assert_eq!(bindings(fx.space_cap), 5);
+        assert_eq!(fx.map(ro_obj, SPARE_VA, RO), Ok(()));
+        assert_eq!(vm::mappings(fx.space_cap), 4);
+        vm::check(fx.space_cap);
         fx.finish();
     });
 
@@ -778,24 +775,27 @@ mod user_space {
         use core::sync::atomic::Ordering;
         let syncs = || space::ICACHE_SYNCS.load(Ordering::Relaxed);
         let mut fx = Fixture::new();
-        // Read-only and read-write mappings need no instruction-cache
+        // Read-only and read-write pages need no instruction-cache
         // maintenance.
         let before = syncs();
-        let ro = fx.frame();
+        let ro = fx.object();
         fx.map(ro, SPARE_VA, RO)
             .unwrap_or_else(|e| panic!("can't map: {e:?}"));
+        vm::fault_in(fx.space_cap, SPARE_VA, Fault::Read);
         assert_eq!(syncs(), before);
-        // An executable mapping of RAM does, before its descriptor is
-        // stored: one sync for one frame.
-        let rx = fx.frame();
+        // An executable page does, before its entry is stored: one sync for
+        // one page, at its first fault.
+        let rx = fx.object();
         fx.map(rx, SPARE_VA + PAGE_SIZE, RX)
             .unwrap_or_else(|e| panic!("can't map: {e:?}"));
+        assert_eq!(syncs(), before);
+        vm::fault_in(fx.space_cap, SPARE_VA + PAGE_SIZE, Fault::Exec);
         assert_eq!(syncs(), before + 1);
         // A refused one needs none.
-        let wx = fx.frame();
+        let wx = fx.object();
         assert_eq!(
             fx.map(wx, SPARE_VA + 2 * PAGE_SIZE, WX),
-            Err(MapFailure::Cap(Error::BadMapping))
+            Err(Status::InvalidArgument)
         );
         assert_eq!(syncs(), before + 1);
         fx.finish();
@@ -866,16 +866,18 @@ mod user_space {
         const P1: u64 = 0x1111_2222_3333_4444;
         const P2: u64 = 0x5555_6666_7777_8888;
         let mut fx = Fixture::new();
-        let (f1, f2) = (fx.frame(), fx.frame());
-        poke(base(f1), P1);
-        poke(base(f2), P2);
+        let (f1, f2) = (fx.object(), fx.object());
+        poke(vm::page(f1, 0), P1);
+        poke(vm::page(f2, 0), P2);
         assert_eq!(fx.map(f1, SPARE_VA, RO), Ok(()));
+        vm::fault_in(fx.space_cap, SPARE_VA, Fault::Read);
         fx.space.activate();
         // SAFETY: mapped readable at EL0 in the active space. Test only: the
         // kernel never dereferences a user address (ADR 0048, rule 5).
         assert_eq!(unsafe { arch::ldtr_u64(SPARE_VA) }, P1);
-        assert_eq!(caps::unmap(fx.space_cap, SPARE_VA, PAGE_SIZE), Ok(1));
+        assert_eq!(vm::unmap(fx.space_cap, SPARE_VA, 1), Ok(()));
         assert_eq!(fx.map(f2, SPARE_VA, RO), Ok(()));
+        vm::fault_in(fx.space_cap, SPARE_VA, Fault::Read);
         // SAFETY: as above.
         assert_eq!(
             unsafe { arch::ldtr_u64(SPARE_VA) },
@@ -897,11 +899,13 @@ mod user_space {
             sc.make(ObjectType::AddressSpace),
             sc.make(ObjectType::AddressSpace),
         );
-        let (fa, fb) = (sc.make(ObjectType::Frame4K), sc.make(ObjectType::Frame4K));
-        poke(base(fa), PA);
-        poke(base(fb), PB);
-        assert_eq!(caps::map(fa, ca, RW_VA, RO, sc.ram), Ok(()));
-        assert_eq!(caps::map(fb, cb, RW_VA, RO, sc.ram), Ok(()));
+        let (fa, fb) = (vm::anonymous(&mut sc, 1), vm::anonymous(&mut sc, 1));
+        poke(vm::page(fa, 0), PA);
+        poke(vm::page(fb, 0), PB);
+        assert_eq!(vm::map(fa, ca, RW_VA, 0, 1, RO), Ok(()));
+        assert_eq!(vm::map(fb, cb, RW_VA, 0, 1, RO), Ok(()));
+        vm::fault_in(ca, RW_VA, Fault::Read);
+        vm::fault_in(cb, RW_VA, Fault::Read);
         let (a, b) = (
             AddressSpace::from_object(base(ca)),
             AddressSpace::from_object(base(cb)),

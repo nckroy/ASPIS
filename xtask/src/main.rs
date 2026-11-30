@@ -430,7 +430,8 @@ pub fn grub() -> PathBuf {
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
 /// the test-build marker, the test trap's or the EL0 test programs' markers,
-/// the test trap's `svc #0x7e57`, or a semihosting call (`hlt #0xf000`).
+/// the test trap's `svc #0x7e57`, or a semihosting call (`hlt #0xf000`) in
+/// what it loads ([`loaded`]).
 /// The test build's marker, the test trap's (C12) and the EL0 test
 /// programs' (C12): production images hold none of them.
 const TEST_MARKERS: [&[u8]; 3] = [
@@ -443,6 +444,88 @@ const TEST_MARKERS: [&[u8]; 3] = [
 /// little-endian, at a 4-byte-aligned offset.
 fn svc_trap() -> [u8; 4] {
     (0xd400_0001u32 | 0x7e57 << 5).to_le_bytes()
+}
+
+/// The parts of an image that are loaded, where [`check_production`] looks
+/// for the test trap's `svc` and a semihosting `hlt`: an ELF file's
+/// allocated sections; a PE image's sections, with the kernel ELF its
+/// `.kernel` section carries (ADR 0035) read as an ELF file; anything else
+/// whole. The EL0 test programs are read-only data, so data is searched
+/// too; only what is never loaded, such as the kernel's DWARF, is left
+/// out, since a word of it may hold either instruction's encoding by
+/// chance.
+fn loaded(bytes: &[u8]) -> Vec<&[u8]> {
+    let u16_at = |o: usize| {
+        bytes
+            .get(o..o + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    let u32_at = |o: usize| {
+        bytes
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let u64_at = |o: usize| {
+        bytes
+            .get(o..o + 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    };
+    fn bad<T>() -> T {
+        fail("an image's headers are malformed: check-production can't read them")
+    }
+    if bytes.starts_with(b"\x7fELF") {
+        // ELF64: the section headers' offset, size and count.
+        let shoff = u64_at(0x28).unwrap_or_else(bad) as usize;
+        let shentsize = u16_at(0x3a).unwrap_or_else(bad) as usize;
+        let shnum = u16_at(0x3c).unwrap_or_else(bad) as usize;
+        let mut code = Vec::new();
+        for i in 0..shnum {
+            let h = shoff + i * shentsize;
+            let kind = u32_at(h + 4).unwrap_or_else(bad);
+            let flags = u64_at(h + 8).unwrap_or_else(bad);
+            let (off, size) = (
+                u64_at(h + 0x18).unwrap_or_else(bad) as usize,
+                u64_at(h + 0x20).unwrap_or_else(bad) as usize,
+            );
+            // SHF_ALLOC, and not SHT_NOBITS.
+            if flags & 0x2 != 0 && kind != 8 {
+                code.push(bytes.get(off..off + size).unwrap_or_else(bad));
+            }
+        }
+        code
+    } else if bytes.starts_with(b"MZ") {
+        let pe = u32_at(0x3c).unwrap_or_else(bad) as usize;
+        if bytes.get(pe..pe + 4) != Some(&b"PE\0\0"[..]) {
+            bad::<()>();
+        }
+        let n = u16_at(pe + 6).unwrap_or_else(bad) as usize;
+        let table = pe + 24 + u16_at(pe + 20).unwrap_or_else(bad) as usize;
+        let mut code = Vec::new();
+        for i in 0..n {
+            let h = table + 40 * i;
+            let name = bytes.get(h..h + 8).unwrap_or_else(bad);
+            let size = u32_at(h + 16).unwrap_or_else(bad) as usize;
+            let off = u32_at(h + 20).unwrap_or_else(bad) as usize;
+            let raw = bytes.get(off..off + size).unwrap_or_else(bad);
+            if name == b".kernel\0" {
+                if !raw.starts_with(b"\x7fELF") {
+                    fail("aspis.efi's .kernel section holds no ELF");
+                }
+                code.extend(loaded(raw));
+            } else {
+                code.push(raw);
+            }
+        }
+        code
+    } else {
+        vec![bytes]
+    }
+}
+
+/// Whether some part of `code` holds the instruction `insn` at a 4-byte
+/// aligned offset in it.
+fn holds(code: &[&[u8]], insn: [u8; 4]) -> bool {
+    code.iter().any(|c| c.as_chunks::<4>().0.contains(&insn))
 }
 
 /// Checks that the test images hold what [`check_production`] looks for,
@@ -459,7 +542,7 @@ fn check_test_markers() {
                 ));
             }
         }
-        if !bytes.as_chunks::<4>().0.contains(&svc_trap()) {
+        if !holds(&loaded(&bytes), svc_trap()) {
             fail(format!(
                 "the test {name} lacks the test trap's svc: check-production can't see it"
             ));
@@ -482,10 +565,11 @@ fn check_production() {
                 ));
             }
         }
-        if bytes.as_chunks::<4>().0.contains(&hlt_f000) {
+        let code = loaded(&bytes);
+        if holds(&code, hlt_f000) {
             fail(format!("{name} holds a semihosting call"));
         }
-        if bytes.as_chunks::<4>().0.contains(&svc_trap) {
+        if holds(&code, svc_trap) {
             fail(format!("{name} holds the test trap's svc"));
         }
     }
@@ -562,6 +646,10 @@ fn test(host_only: bool) {
                 "ksched",
                 "-p",
                 "kipc",
+                "-p",
+                "kvm",
+                "-p",
+                "kmsg",
                 "-p",
                 "initfs",
                 "-p",
@@ -932,6 +1020,10 @@ fn lint() {
         "-p",
         "kipc",
         "-p",
+        "kvm",
+        "-p",
+        "kmsg",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -999,15 +1091,16 @@ fn lint() {
             .args(["--", "-D", "warnings"]),
     );
     // The crates the catalog and generated bindings run are no_std (ADR
-    // 0067, rule 11), and so are ksched and kipc, the kernel's: build them
-    // for a target without std, so a dependency that pulls std in fails
-    // here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
+    // 0067, rule 11), and so are ksched, kipc, kvm and kmsg, the kernel's:
+    // build them for a target without std, so a dependency that pulls std
+    // in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
     // rule 2).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "abnf", "-p", "idl-rt", "-p", "idl", "-p", "ksched"])
-            .args(["-p", "kipc", "-p", "aspis-interfaces", "-p", "aspis-crypto"])
+            .args(["-p", "kipc", "-p", "kvm", "-p", "kmsg"])
+            .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );

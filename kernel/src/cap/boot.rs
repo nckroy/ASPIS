@@ -20,7 +20,9 @@
 //! CNode's original in slot 0 and the untyped CNodes' in slots 1 to 16.
 //! From C12 it also holds the scheduler's boot objects' originals: the
 //! scheduling-control CNode's in slot 17, the first thread's in slot 18 and
-//! its scheduling context's in slot 19 ([`place_scheduling`]).
+//! its scheduling context's in slot 19 ([`place_scheduling`]). From C15 it
+//! holds the boot memory objects' originals in slots 24 to 28
+//! ([`place_boot_memory`]).
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -36,7 +38,8 @@
 //! | 4 | The scheduling-control CNode (C12): slot n holds core n's scheduling control |
 //! | 5 | The first thread's scheduling context (C12), bound to it |
 //! | 6 | Interrupt control (C13b), a root of the tree: it doesn't copy, as in seL4 |
-//! | 7 to 15 | Kept for later boot capabilities: C15's boot memory objects, C16's root job |
+//! | 7 and 13 to 15 | Kept for later boot capabilities: C16's root job |
+//! | 8 to 12 | The boot memory objects (C15; `crate::vm::boot`): the initial image, the device tree, the boot information, the framebuffer and the seed's page |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 to 127 | Free: the tests use them now, and later the root server |
 //!
@@ -94,9 +97,19 @@ pub const IRQ_CONTROL: u64 = 6;
 pub const ORIGINAL_SCHED_CONTROL: u64 = 17;
 pub const ORIGINAL_FIRST_THREAD: u64 = 18;
 pub const ORIGINAL_FIRST_CONTEXT: u64 = 19;
+/// The root slot of the first boot memory object (C15): the initial image,
+/// then the device tree, the boot information, the framebuffer and the
+/// seed's page.
+pub const BOOT_MEMORY: u64 = 8;
+/// How many boot memory objects there may be.
+pub const BOOT_MEMORY_OBJECTS: usize = 5;
+/// The originals of the boot memory objects (C15).
+pub const ORIGINAL_BOOT_MEMORY: u64 = 24;
 
 const _: () = assert!(UNTYPED_CNODES as u64 * SLOTS >= MAX_PIECES as u64);
 const _: () = assert!(FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 <= FIRST_FREE);
+const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
+const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
 
 /// The root CNode's physical address with bit 0 set, once
 /// [`BootSpace::new`] has run; 0 before. The bit keeps a root CNode at
@@ -244,6 +257,21 @@ pub fn place_scheduling(p: crate::sched::boot::Pages) {
 /// derivation tree (C13b; module docs).
 pub fn place_interrupt_control() {
     mdb::insert_root(&mut DirectSlots, root_slot(IRQ_CONTROL), Cap::IrqControl);
+}
+
+/// Places the boot memory objects' capabilities (C15; `crate::vm::boot`):
+/// each original a root of the tree in the originals page, slots 24 to 28,
+/// and a copy in root slots 8 to 12. A kind the boot didn't give leaves its
+/// slots empty.
+pub fn place_boot_memory(caps: &[Option<Cap>; BOOT_MEMORY_OBJECTS]) {
+    for (i, c) in caps.iter().enumerate() {
+        let Some(c) = *c else { continue };
+        let (o, r) = (ORIGINAL_BOOT_MEMORY + i as u64, BOOT_MEMORY + i as u64);
+        mdb::insert_root(&mut DirectSlots, original(o), c);
+        if let Err(e) = ops::copy(&mut DirectSlots, original(o), root_slot(r)) {
+            panic!("can't copy boot memory object {i} into root slot {r}: {e:?}");
+        }
+    }
 }
 
 /// Calls `f` with the slot and capability of every untyped capability in

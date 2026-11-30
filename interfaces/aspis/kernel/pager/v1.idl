@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Page requests: the requests the kernel sends to a pager (ADR 0057, rule
+//! 6; docs/design/call-language.md, "Messages the kernel sends"; kernel
+//! specification, "The pager protocol").
+//!
+//! C15 writes it. A request is one-way: the kernel sends it on the
+//! object's pager endpoint, with the object's badge, on the common call
+//! header with a deadline of 0 and an all-zero request ID, and donates no
+//! scheduling context. The pager answers through its pager capability,
+//! with Supply or Fail, never with a reply (ADR 0057, rules 6 and 7).
+//! Pagers read these requests tolerantly, skipping tail fields they don't
+//! know (kernel specification K76).
+//!
+//! The object ID is a placeholder until D35 assigns the reserved numbers
+//! (call-language note, L02).
+
+[id(aspis.kernel.pager), object_id(reserved(0x0121)), version(1.0), local]
+interface pager {
+    /// Most pages the kernel suggests supplying from one request.
+    const max_suggested: u32 = 64;
+
+    /// The access that faulted.
+    enum access: u8 {
+        read = 1,
+        write = 2,
+        execute = 3,
+    }
+
+    /// A page of the object is missing: its offset in the object in octets,
+    /// a multiple of 4096; the pages the kernel suggests supplying from it,
+    /// 1 to `max_suggested`; and the access that faulted.
+    [oneway]
+    @1 page_request(offset: u64, length: u32, access: access);
+}

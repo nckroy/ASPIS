@@ -73,6 +73,44 @@ pub enum UnmapError {
     OutOfRange,
 }
 
+/// Why [`Tables::change`] failed. In every case nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeError {
+    /// The address isn't page-aligned, or leaves its half.
+    OutOfRange,
+    /// No leaf maps the address.
+    NotMapped,
+    /// The new descriptor isn't a leaf of the same address, level and
+    /// memory type, or breaks W^X.
+    Refused,
+}
+
+/// What [`Tables::scan`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scan {
+    /// The first leaf that starts at or after the scan's start and before
+    /// its end, with its first virtual address, if the scan reached one.
+    pub leaf: Option<(u64, Leaf)>,
+    /// Where to scan from next: past the leaf found, or where the visits ran
+    /// out, or the end.
+    pub resume: u64,
+    /// The tables and absent entries visited: the scan's cost in units.
+    pub visits: u32,
+}
+
+/// A table for [`Tables::teardown_step`] to free: its parent's entry is
+/// cleared, and nothing under `root` reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Freed {
+    /// The table's physical address.
+    pub table: u64,
+    /// Its level, 1 to 3.
+    pub level: u8,
+    /// The valid leaves it still held. A caller that keeps the rule that
+    /// every leaf is cleared before its frame is freed finds 0 (C15).
+    pub leaves: u32,
+}
+
 /// What a walk found at a virtual address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Walk {
@@ -198,6 +236,150 @@ impl<'a, M: PhysMem> Tables<'a, M> {
     /// Walks the tables for `va`: see [`walk`].
     pub fn walk(&self, va: u64) -> Walk {
         walk(self.mem, self.root, va)
+    }
+
+    /// Rewrites the leaf that maps the page at `va` with `f(old)`, and
+    /// returns the old descriptor (C15): a permission or access-flag change,
+    /// through [`desc::user_reperm`]. The new descriptor must be a leaf of
+    /// the same address, level and memory type, and keep W^X; otherwise
+    /// nothing changes. The kernel issues the TLB invalidation (kernel
+    /// specification, "Cross-core signals and TLB maintenance").
+    pub fn change(
+        &self,
+        va: u64,
+        f: impl FnOnce(u64, u8) -> Result<u64, LeafError>,
+    ) -> Result<u64, ChangeError> {
+        if va & (PAGE_SIZE - 1) != 0 || !in_half(self.half, va, PAGE_SIZE) {
+            return Err(ChangeError::OutOfRange);
+        }
+        let Step::Leaf {
+            va: lv,
+            table,
+            level,
+            ..
+        } = step(self.mem, self.root, va)
+        else {
+            return Err(ChangeError::NotMapped);
+        };
+        let i = index(lv, level);
+        let old = self.mem.read(table, i);
+        let new = f(old, level).map_err(|_| ChangeError::Refused)?;
+        match (desc::decode(old, level), desc::decode(new, level)) {
+            (Entry::Leaf(a), Entry::Leaf(b))
+                if a.pa == b.pa
+                    && a.attr_index == b.attr_index
+                    && a.device_bit == b.device_bit
+                    && a.global == b.global
+                    && !desc::violates_wx(&b) => {}
+            _ => return Err(ChangeError::Refused),
+        }
+        self.mem.write(table, i, new);
+        Ok(old)
+    }
+
+    /// The first leaf that starts in `[from, end)`, stepping over absent
+    /// tables and entries at their level, so the cost follows the tables
+    /// present, never the length of the range (C15; kernel specification,
+    /// "The kernel lock and long operations"). Each table's entries are
+    /// visited at most once, and each descent costs a visit a level. It
+    /// stops once it has made `max_visits` visits, or at most four more to
+    /// finish a descent, with where to go on in [`Scan::resume`].
+    /// Addresses are within the half; `from` is page-aligned.
+    pub fn scan(&self, from: u64, end: u64, max_visits: u32) -> Scan {
+        let mut at = from;
+        let mut visits = 0u32;
+        'outer: while at < end && visits < max_visits {
+            // Down from the root to the deepest table on `at`'s path: one
+            // visit a level.
+            let mut table = self.root;
+            let mut level = 0u8;
+            loop {
+                visits = visits.saturating_add(1);
+                match desc::decode(self.mem.read(table, index(at, level)), level) {
+                    Entry::Table { pa, .. } if level < 3 => {
+                        table = pa;
+                        level += 1;
+                    }
+                    _ => break,
+                }
+            }
+            // Across that table's entries, one visit each, to a table or a
+            // leaf, or the table's end.
+            let size = desc::level_size(level);
+            loop {
+                match desc::decode(self.mem.read(table, index(at, level)), level) {
+                    Entry::Table { .. } if level < 3 => continue 'outer,
+                    Entry::Leaf(mut leaf) => {
+                        let lv = at & !(size - 1);
+                        let next = lv.saturating_add(size);
+                        if lv >= from {
+                            let (pxn, uxn) = path_xn(self.mem, self.root, at, level);
+                            leaf.pxn |= pxn;
+                            leaf.uxn |= uxn;
+                            return Scan {
+                                leaf: Some((lv, leaf)),
+                                resume: next.min(end),
+                                visits,
+                            };
+                        }
+                        // A block that starts before the range: step past
+                        // it. User tables hold page leaves only, which
+                        // `kvm`'s range walks check, so they miss none.
+                        at = next;
+                    }
+                    // Absent: nothing is mapped in this entry's span.
+                    _ => at = (at & !(size - 1)).saturating_add(size),
+                }
+                let last = index(at.wrapping_sub(size), level) == ENTRIES - 1;
+                if at >= end || visits >= max_visits || last || at == u64::MAX {
+                    continue 'outer;
+                }
+                visits = visits.saturating_add(1);
+            }
+        }
+        Scan {
+            leaf: None,
+            resume: at.min(end),
+            visits,
+        }
+    }
+
+    /// One step of tearing the tables down, leaf-first (C15): finds a table
+    /// below the root that holds no table, clears its parent's entry, and
+    /// returns it for the caller to free; `None` when only the root is
+    /// left. Each step reads at most one table per level. The caller first
+    /// drops the address space from every core and invalidates its ASID, so
+    /// no walk cache holds a table it frees (kernel specification,
+    /// "Cross-core signals and TLB maintenance").
+    pub fn teardown_step(&self) -> Option<Freed> {
+        let mut parent = self.root;
+        let mut level = 0u8;
+        let mut slot = None;
+        loop {
+            let found =
+                (0..ENTRIES).find_map(|i| match desc::decode(self.mem.read(parent, i), level) {
+                    Entry::Table { pa, .. } if level < 3 => Some((i, pa)),
+                    _ => None,
+                });
+            match found {
+                Some((i, pa)) => {
+                    slot = Some((parent, i, pa));
+                    parent = pa;
+                    level += 1;
+                }
+                None => break,
+            }
+        }
+        let (above, i, table) = slot?;
+        let leaves = (0..ENTRIES)
+            .filter(|&j| matches!(desc::decode(self.mem.read(table, j), level), Entry::Leaf(_)))
+            .count() as u32;
+        self.mem.write(above, i, 0);
+        Some(Freed {
+            table,
+            level,
+            leaves,
+        })
     }
 
     /// Calls `f(va, leaf)` for every leaf, in address order. Each leaf's PXN
@@ -339,6 +521,22 @@ pub fn walk(mem: &impl PhysMem, root: u64, va: u64) -> Walk {
     }
     // Level 3 never holds a table.
     Walk::Invalid { level: 3 }
+}
+
+/// The hierarchical execute-never bits of the tables above `va`'s leaf at
+/// `level`.
+fn path_xn(mem: &impl PhysMem, root: u64, va: u64, level: u8) -> (bool, bool) {
+    let (mut pxn, mut uxn) = (false, false);
+    let mut table = root;
+    for l in 0..level {
+        if let Entry::Table { pa, pxn: p, uxn: u } = desc::decode(mem.read(table, index(va, l)), l)
+        {
+            pxn |= p;
+            uxn |= u;
+            table = pa;
+        }
+    }
+    (pxn, uxn)
 }
 
 fn visit(

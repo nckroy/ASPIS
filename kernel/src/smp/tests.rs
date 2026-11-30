@@ -17,7 +17,7 @@
 //! and pass.
 
 use crate::cap::testkit::Scratch;
-use crate::cap::{self, DirectSlots, map, unmap};
+use crate::cap::{self, DirectSlots};
 use crate::mm::phys::{DirectMem, Window};
 use crate::sched::object::{Ended, Sc, Tcb, Wait, flag};
 use crate::sched::percore::{self, ENTERING_SVC, this_core};
@@ -32,7 +32,6 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use kcap::cap::Cap;
 use kcap::mdb;
 use kirq::MAX_CORES;
-use kmem::desc::UserPerm;
 use kmem::untyped::ObjectType;
 
 use super::lock::order;
@@ -892,20 +891,16 @@ crate::kernel_smp_test!(taking_a_context_back_from_another_core, {
     testkit::finish(sc);
 });
 
-/// A data page holding `value`, mapped read-write at [`DATA_VA`] in `s`.
+/// A data page holding `value`, mapped read-write at [`DATA_VA`] in `s`:
+/// a one-page anonymous memory object, which faults in at the first load.
 fn data_page(sc: &mut Scratch, s: kcap::SlotRef, value: u64) {
-    let f = sc.make(ObjectType::Frame4K);
-    let Some((pa, _)) = cap::cap(f).object() else {
-        panic!("no data frame")
-    };
-    // SAFETY: a RAM frame the test just retyped, in the direct map, which
-    // nothing else uses yet.
+    let f = crate::vm::testkit::anonymous(sc, 1);
+    let pa = crate::vm::testkit::page(f, 0);
+    // SAFETY: the object's page, a frame of the pool the test just took,
+    // in the direct map, which nothing maps yet.
     unsafe { (DirectMem.va(pa) as *mut u64).write_volatile(value) };
-    let rw = UserPerm {
-        write: true,
-        exec: false,
-    };
-    map(f, s, DATA_VA, rw, sc.ram).unwrap_or_else(|e| panic!("can't map the data: {e:?}"));
+    crate::vm::testkit::map(f, s, DATA_VA, 0, 1, crate::vm::testkit::RW)
+        .unwrap_or_else(|e| panic!("can't map the data: {e:?}"));
 }
 
 crate::kernel_smp_test!(unmap_reaches_other_cores_without_an_ipi, {
@@ -926,7 +921,7 @@ crate::kernel_smp_test!(unmap_reaches_other_cores_without_an_ipi, {
     assert!(report::values_of(u.tcb.0).all(|v| v == 0x5eed));
     let before = crate::irq::stats_of(k);
     let calls = served(k);
-    assert_eq!(unmap(s, DATA_VA, 4096), Ok(1));
+    assert_eq!(crate::vm::testkit::unmap(s, DATA_VA, 1), Ok(()));
     assert!(
         run_until(w0_suspended, ms(2_000)),
         "the thread didn't fault"

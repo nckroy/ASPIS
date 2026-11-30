@@ -13,6 +13,8 @@ members = [
     "crates/kirq",
     "crates/ksched",
     "crates/kipc",
+    "crates/kvm",
+    "crates/kmsg",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -46,6 +48,8 @@ kcap = { path = "crates/kcap" }
 kirq = { path = "crates/kirq" }
 ksched = { path = "crates/ksched" }
 kipc = { path = "crates/kipc" }
+kmsg = { path = "crates/kmsg" }
+kvm = { path = "crates/kvm" }
 initfs = { path = "crates/initfs" }
 glyph-atlas = { path = "crates/glyph-atlas" }
 abnf = { path = "crates/abnf" }
@@ -55,6 +59,9 @@ abnf = { path = "crates/abnf" }
 idl-rt = { path = "crates/idl-rt", default-features = false }
 idl = { path = "crates/idl" }
 idl-fixtures = { path = "crates/idl-fixtures" }
+# The generated bindings; the kernel's message encoders (crates/kmsg) use
+# them without `alloc` (C15).
+aspis-interfaces = { path = "crates/interfaces" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,

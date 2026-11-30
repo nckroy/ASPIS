@@ -48,6 +48,17 @@ fn modules() -> Vec<&'static Module> {
         .collect()
 }
 
+/// The generated modules of a root: crates/interfaces' for the
+/// repository's, crates/idl-fixtures' for the compiler's fixtures, since a
+/// fixture may share an interface's name, as `aspis.kernel.pager` does.
+fn modules_of(root: usize) -> &'static [&'static Module] {
+    if root == 0 {
+        aspis_interfaces::MODULES
+    } else {
+        idl_fixtures::MODULES
+    }
+}
+
 /// Every `v<M>.idl` under a root, with the interface's name from its
 /// path. Paths with a space are iCloud's copies, and are skipped.
 fn idl_files(root: &Path) -> Vec<(String, PathBuf)> {
@@ -93,15 +104,14 @@ fn check(path: &Path) -> idl::Checked {
 
 #[test]
 fn generated_decoders_agree_with_every_vector() {
-    let modules = modules();
     let mut checked = 0;
     let mut failures = Vec::new();
-    for root in roots() {
-        for (name, path) in idl_files(&root) {
+    for (ri, root) in roots().iter().enumerate() {
+        for (name, path) in idl_files(root) {
             let c = check(&path);
             let (major, v) = (c.unit().major(), c.unit().version.minor);
             assert_eq!(c.unit().name, name, "{}", path.display());
-            let mine: Vec<&Module> = modules
+            let mine: Vec<&Module> = modules_of(ri)
                 .iter()
                 .copied()
                 .filter(|m| m.name == name && m.major == major)

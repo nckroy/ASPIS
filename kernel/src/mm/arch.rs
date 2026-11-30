@@ -319,8 +319,11 @@ const IC_BY_LINE_MAX: u64 = 64 * 1024;
 /// held other code before it was reset and retyped, or that the kernel or
 /// the stub wrote with data stores (kernel specification, "Cross-core
 /// signals and TLB maintenance"). The instruction caches the kernel's
-/// targets have are physically indexed, so maintenance through the direct
-/// map reaches every alias.
+/// targets have are physically indexed (`CTR_EL0.L1Ip` PIPT), so
+/// maintenance by line through the direct map reaches every alias. A core
+/// whose L1 instruction cache reports VIPT (`L1Ip` 0b10, as Cortex-A53 and
+/// A55 may) could keep a user alias's lines, so there it invalidates them
+/// all, as Linux's `sync_icache_aliases` does.
 ///
 /// # Safety
 ///
@@ -339,7 +342,10 @@ pub unsafe fn sync_icache(va: u64, len: u64) {
     }
     dsb_ish();
     if ctr & CTR_DIC == 0 {
-        if len > IC_BY_LINE_MAX {
+        // L1Ip, bits 15:14: 0b10 is VIPT, whose aliases a line's
+        // invalidation by one address may miss.
+        let vipt = (ctr >> 14) & 0b11 == 0b10;
+        if vipt || len > IC_BY_LINE_MAX {
             // SAFETY: invalidating instruction caches changes no data.
             unsafe { asm!("ic ialluis", options(nostack, preserves_flags)) };
         } else {

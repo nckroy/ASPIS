@@ -83,7 +83,18 @@ macro_rules! repo_interface {
     };
 }
 
-/// Every interface major in the two roots, each with its wire minors.
+/// The compiler's fixtures that a real interface of the same name and
+/// major shadows. The compiler recognizes an interface the kernel calls by
+/// its name (`idl::layout::KERNEL_CALLED`), so its fixture for one must
+/// use a real name, and once the real interface exists the two can't share
+/// one namespace: an input frame names a module by name, major and minor
+/// alone. The real interface is embedded and fuzzed; the fixture is left
+/// to the compiler's own tests. `tests/targets.rs` checks that each one
+/// here has its real interface in [`INTERFACES`].
+pub const SHADOWED: &[&str] = &["crates/idl/tests/data/interfaces/aspis/kernel/pager"];
+
+/// Every interface major in the two roots, each with its wire minors,
+/// less the [`SHADOWED`] fixtures.
 pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
     // A `[kernel]` interface: no wire grammar.
@@ -93,14 +104,21 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         []
     ),
-    // The bootstrap protocol; its binding is committed in idl-rt.
-    repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
+    // `[local]` interfaces of messages the kernel sends (C15).
     repo_interface!(
-        "aspis.kernel.pager",
-        "crates/idl/tests/data/interfaces/aspis/kernel/pager",
+        "aspis.kernel.fault",
+        "interfaces/aspis/kernel/fault",
         1,
         [0]
     ),
+    repo_interface!(
+        "aspis.kernel.pager",
+        "interfaces/aspis/kernel/pager",
+        1,
+        [0]
+    ),
+    // The bootstrap protocol; its binding is committed in idl-rt.
+    repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
     repo_interface!(
         "org.example.base",
         "crates/idl/tests/data/interfaces/org/example/base",
@@ -184,11 +202,16 @@ pub fn interface(name: &str, major: u16) -> Option<&'static Interface> {
 
 /// Every generated module: `aspis-interfaces`' (aspis.rpc's is idl-rt's
 /// committed binding) and `idl-fixtures'`, which include the fixtures'
-/// bindings of earlier minors.
+/// bindings of earlier minors. A fixture's module whose name and major a
+/// real interface has is left out, as its file is ([`SHADOWED`]).
 pub static MODULES: LazyLock<Vec<&'static Module>> = LazyLock::new(|| {
-    aspis_interfaces::MODULES
-        .iter()
-        .chain(idl_fixtures::MODULES)
+    let real = aspis_interfaces::MODULES;
+    real.iter()
+        .chain(
+            idl_fixtures::MODULES
+                .iter()
+                .filter(|f| !real.iter().any(|m| m.name == f.name && m.major == f.major)),
+        )
         .copied()
         .collect()
 });

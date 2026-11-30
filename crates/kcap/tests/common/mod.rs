@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kcap::SlotRef;
 use kcap::cap::{Binding, Cap, SlotArray, ZombieKind};
-use kcap::delete::{self, Hooks};
+use kcap::delete::{self, Hooks, Unbound};
 use kcap::mdb;
 use kcap::ops::{self, Error};
 use kcap::preempt::{Budget, Pending, Preempted};
+use kcap::rights::Rights;
 use kcap::slot::{self, Mem};
 use kmem::untyped::ObjectType;
 
@@ -137,14 +138,23 @@ pub fn key(cap: &Cap) -> ObjKey {
             kind: ZombieKind::WaitSet { .. },
             ..
         } => 11,
-        Cap::IrqControl => return (12, 0, 0),
+        // A pager capability and a memory-object capability on one record
+        // are one object (C15).
+        Cap::MemoryObject { .. }
+        | Cap::Pager { .. }
+        | Cap::Zombie {
+            kind: ZombieKind::MemoryObject,
+            ..
+        } => 12,
+        Cap::DeviceMemory { .. } => 13,
+        Cap::IrqControl => return (14, 0, 0),
         Cap::IrqHandler { .. }
         | Cap::Zombie {
             kind: ZombieKind::IrqHandler,
             ..
-        } => 13,
-        Cap::ItsTable { .. } => 14,
-        Cap::ItsDevice { .. } => 15,
+        } => 15,
+        Cap::ItsTable { .. } => 16,
+        Cap::ItsDevice { .. } => 17,
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));
@@ -180,6 +190,14 @@ pub struct Log {
     /// The units each binding's unbind reports, by the address of the
     /// object it names. 1 if absent.
     pub unbind_units: BTreeMap<u64, u32>,
+    /// The steps each binding's unbind has left before its last, by its
+    /// slot's address (C15): each is an [`Unbound::More`]. 0 if absent.
+    pub unbind_steps: BTreeMap<u64, u32>,
+    /// Steps of multi-step unbinds that weren't the last (C15).
+    pub unbind_more: u64,
+    /// Drain steps of zombies that drain first, by the object's address,
+    /// that found an item (C15).
+    pub drained_first: BTreeMap<u64, u64>,
 }
 
 impl Hooks for Log {
@@ -207,10 +225,23 @@ impl Hooks for Log {
     }
 
     fn drain(&mut self, zombie: &Cap) -> bool {
-        let Cap::Zombie { kind, ptr, n: 1 } = *zombie else {
-            panic!("drain of {zombie:x?}, which isn't a queue zombie with waiters");
+        let Cap::Zombie { kind, ptr, n } = *zombie else {
+            panic!("drain of {zombie:x?}, which isn't a zombie");
         };
-        assert!(kind.is_queue(), "drain of {zombie:x?}");
+        match SlotArray::of(kind, ptr) {
+            // A zombie that drains first, in its drain phase (C15).
+            Some(a) => assert!(
+                kind.drains_first() && n == a.count + 1,
+                "drain of {zombie:x?}, which isn't draining"
+            ),
+            None => assert!(
+                kind.is_queue() && n == 1,
+                "drain of {zombie:x?}, which isn't a queue zombie with waiters"
+            ),
+        }
+        if kind.drains_first() && self.waiters.get(&ptr).is_some_and(|&w| w > 0) {
+            *self.drained_first.entry(ptr).or_default() += 1;
+        }
         assert!(
             self.live.contains(&key(zombie)),
             "drain of {zombie:x?}, which isn't live"
@@ -226,12 +257,36 @@ impl Hooks for Log {
         }
     }
 
+    fn unbind_step(&mut self, slot: SlotRef, cap: &Cap) -> Unbound {
+        if let Some(left) = self.unbind_steps.get_mut(&slot.0)
+            && *left > 0
+        {
+            *left -= 1;
+            self.unbind_more += 1;
+            self.order.push('m');
+            return Unbound::More(1);
+        }
+        Unbound::Done(self.unbind(slot, cap))
+    }
+
     fn unbind(&mut self, slot: SlotRef, cap: &Cap) -> u32 {
         assert!(
             cap.is_binding(),
             "unbind of {cap:x?}, which isn't a binding"
         );
         match cap.binding() {
+            // A mapping record's copy, in the record's first 32 bytes (C15).
+            Some(Binding::Mapping) => {
+                assert_eq!(slot.0 % 128, 0, "{cap:x?} isn't at a record's start");
+            }
+            // A memory object's copy of its pager's endpoint, in its slot 1
+            // (C15).
+            // A read-through clone's copy of its root's capability, in its
+            // slot 1 too, read only (C15; K78).
+            Some(Binding::PagerEndpoint | Binding::ReadThrough) => {
+                let array = SlotArray::of_memory_object(slot.0 & !0x1ff);
+                assert_eq!(slot, array.slot(1), "{cap:x?}");
+            }
             // A frame's binding sits in a binding slot of an address-space
             // record.
             None => {
@@ -314,6 +369,16 @@ pub const RAM_BITS: u8 = 26;
 /// A device piece.
 pub const DEV: u64 = 0x0900_0000;
 pub const DEV_BITS: u8 = 21;
+/// Where the tests keep mapping records (C15): 128-byte records, each with
+/// its memory object's copy in its first 32 bytes, as the kernel's slab
+/// pages hold them. Outside every untyped piece.
+pub const SLAB: u64 = 0x2000_0000;
+pub const SLAB_LEN: u64 = 1 << 20;
+
+/// Mapping record `i`'s slot.
+pub fn record(i: u64) -> SlotRef {
+    SlotRef(SLAB + i * 128)
+}
 
 /// Slot `i` of the boot root CNode.
 pub fn sl(i: u64) -> SlotRef {
@@ -343,7 +408,7 @@ pub fn dev() -> SlotRef {
 /// Where the tests put the kernel's interrupt table (C13b): outside every
 /// untyped piece, as the kernel's boot memory is. Entry i is a handler's
 /// 128 bytes at `IRQ_TABLE + 128 i`.
-pub const IRQ_TABLE: u64 = 0x2000_0000;
+pub const IRQ_TABLE: u64 = 0x2200_0000;
 /// The entries the tests' table holds.
 pub const IRQ_ENTRIES: u64 = 64;
 /// The kernel page whose slots hold the ITS's shared tables (C13b; K40):
@@ -569,9 +634,13 @@ impl World {
             })
             .collect();
         // (base, count, kind): 0 a CNode, 1 an address-space record, 2 a
-        // thread, 3 a wait set, 4 an interrupt handler's entry, 5 the
-        // kernel's ITS header page.
-        let mut arrays: Vec<(u64, u64, u8)> = vec![(BOOT, 1 << BOOT_RADIX, 0), (ITS_HEADER, 4, 5)];
+        // thread, 3 a wait set, 4 a memory object, 5 the mapping records, 6
+        // an interrupt handler's entry, 7 the kernel's ITS header page.
+        let mut arrays: Vec<(u64, u64, u8)> = vec![
+            (BOOT, 1 << BOOT_RADIX, 0),
+            (SLAB, SLAB_LEN / 32, 5),
+            (ITS_HEADER, 4, 7),
+        ];
         for (s, c) in &caps {
             if let Cap::Zombie { kind, ptr, n } = c {
                 let (b, _) = c.object().unwrap_or((0, 0));
@@ -604,7 +673,8 @@ impl World {
                     ZombieKind::AddressSpace => 1,
                     ZombieKind::Thread => 2,
                     ZombieKind::WaitSet { .. } => 3,
-                    ZombieKind::IrqHandler => 4,
+                    ZombieKind::MemoryObject => 4,
+                    ZombieKind::IrqHandler => 6,
                     ZombieKind::Endpoint | ZombieKind::Eventcount => continue,
                 };
                 arrays.push((a.base, a.count, k));
@@ -626,6 +696,10 @@ impl World {
             }
             if let Cap::IrqHandler { ptr } = c {
                 let a = SlotArray::of_handler(*ptr);
+                arrays.push((a.base, a.count, 6));
+            }
+            if let Cap::MemoryObject { ptr, .. } | Cap::Pager { ptr, .. } = c {
+                let a = SlotArray::of_memory_object(*ptr);
                 arrays.push((a.base, a.count, 4));
             }
         }
@@ -638,7 +712,7 @@ impl World {
                 .unwrap_or_else(|| panic!("slot {:#x} ({c:x?}) lies in no live object", s.0));
             // An ITS table lives only in the kernel's header page.
             if c.is_its_table() {
-                assert_eq!(home.2, 5, "ITS table {c:x?} outside the kernel's page");
+                assert_eq!(home.2, 7, "ITS table {c:x?} outside the kernel's page");
             }
             if c.is_binding() {
                 match c.binding() {
@@ -648,14 +722,33 @@ impl World {
                     Some(Binding::WaitSetEntry) => {
                         assert_eq!(home.2, 3, "entry {c:x?} isn't in a wait set")
                     }
-
+                    Some(Binding::Mapping) => assert!(
+                        home.2 == 5 && s.0 % 128 == 0,
+                        "mapping copy {c:x?} isn't at a mapping record's start"
+                    ),
+                    Some(Binding::PagerEndpoint) => assert_eq!(
+                        (home.2, s.0),
+                        (4, home.0 + 32),
+                        "pager endpoint {c:x?} isn't in a memory object's slot 1"
+                    ),
+                    Some(Binding::ReadThrough) => {
+                        assert_eq!(
+                            (home.2, s.0),
+                            (4, home.0 + 32),
+                            "read-through copy {c:x?} isn't in a memory object's slot 1"
+                        );
+                        assert_eq!(c.rights(), Rights::READ, "{c:x?} reads only");
+                    }
                     Some(role) => assert_eq!(
                         (home.2, s.0),
                         (2, home.0 + role.thread_slot() * 32),
                         "binding {c:x?} isn't in its slot of a thread"
                     ),
                 }
-                assert_ne!(s.0, home.0, "binding at {:#x} is in a park slot", s.0);
+                // Mapping records have no park slot (C15).
+                if home.2 != 5 {
+                    assert_ne!(s.0, home.0, "binding at {:#x} is in a park slot", s.0);
+                }
             }
         }
     }

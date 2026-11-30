@@ -37,10 +37,10 @@
 //!
 //! **Seams for later chunks.** C13b: an interrupt's advance
 //! ([`eventcount::advance_for_interrupt`]), and the handler's eventcount
-//! binding. C15: memory objects behind IPC buffers
-//! ([`buffer::Backing`]), the receiver's page marked dirty, word waits on
-//! the same nodes, trees and costs, and `aspis.kernel.fault/1` in place of
-//! the provisional fault message. C16: the job check of a buffer, and
+//! binding. C15 has put memory objects behind IPC buffers ([`buffer`]),
+//! marks the receiver's page dirty, and sends `aspis.kernel.fault/1`; its
+//! later stages add word waits on the same nodes, trees and costs, and page
+//! requests on endpoint queues. C16: the job check of a buffer, and
 //! memory requests as one-way kernel messages. C17: the system-call entry
 //! and numbers around [`syscall`]. C70: a debugger reads a thread's wait
 //! and its IPC state.

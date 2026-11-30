@@ -118,8 +118,14 @@ pub fn unbind(slot: SlotRef, cap: &Cap) -> u32 {
         // and a receive goes on on the endpoint alone; the IPC buffer is
         // unregistered (K29).
         Some(Binding::BoundEventcount) => crate::ipc::unbind_bound(t),
-        Some(Binding::IpcBuffer) => crate::ipc::buffer::unbind(t),
-        Some(Binding::WaitSetEntry) | None => panic!(
+        Some(Binding::IpcBuffer) => crate::ipc::buffer::unbind(t, cap),
+        Some(
+            Binding::WaitSetEntry
+            | Binding::Mapping
+            | Binding::PagerEndpoint
+            | Binding::ReadThrough,
+        )
+        | None => panic!(
             "unbind of {cap:x?} at {:#x}, which isn't a thread's binding",
             slot.0
         ),

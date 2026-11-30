@@ -3,7 +3,10 @@
 
 //! The capability operations C11 provides to the kernel: copy, mint,
 //! mutate, move, retype through untyped capabilities, the kernel's frame
-//! bindings and identify (ADR 0049; kernel specification, "Capability
+//! bindings and identify, and C15's memory-object bindings, a read-through
+//! clone's copy of its root's capability among them, and its clones'
+//! copies beside it (K78), and the derive of memory-object capabilities
+//! from a pager capability (ADR 0049; kernel specification, "Capability
 //! spaces and lookup", "Derivation and revocation", "Kernel bindings that
 //! hold capabilities").
 //!
@@ -35,7 +38,8 @@ pub enum Error {
     /// The source and the destination are the same slot.
     SameSlot,
     /// The capability can't be derived (a zombie, or untyped memory with
-    /// children), or moved (a zombie or a binding).
+    /// children), or derived beside a capability that has children, or
+    /// moved (a zombie or a binding).
     NotDerivable,
     /// The capability would sit deeper than the tree allows.
     TooDeep,
@@ -81,6 +85,7 @@ impl From<InsertError> for Error {
     fn from(e: InsertError) -> Error {
         match e {
             InsertError::TooDeep => Error::TooDeep,
+            InsertError::HasChildren => Error::NotDerivable,
         }
     }
 }
@@ -318,6 +323,28 @@ fn new_cap(ty: ObjectType, pa: u64, device: bool) -> Option<Cap> {
             ptr: pa,
             bits,
             rights: Rights::ALL,
+        },
+        // C15: an anonymous memory object; a pager-backed object, whose
+        // retype yields the pager capability, with read and write as the
+        // ceiling of what it derives (ADR 0057, rule 5); a device memory
+        // object, which names device memory and has no record.
+        ObjectType::MemoryObject => Cap::MemoryObject {
+            ptr: pa,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0,
+        },
+        ObjectType::PagerObject => Cap::Pager {
+            ptr: pa,
+            rights: Rights::READ.union(Rights::WRITE),
+        },
+        ObjectType::DeviceMemory(bits) => Cap::DeviceMemory {
+            base: pa,
+            bits,
+            rights: Rights::ALL,
+            non_cacheable: false,
+            pages: 0,
+            binding: None,
         },
         // Only the kernel makes these, and gives them their capabilities
         // itself: `retype_its_table` and `retype_its_device` (C13b).
@@ -694,6 +721,96 @@ pub fn bind_entry<M: Mem>(
     set_bits: u8,
 ) -> Result<Cap, Error> {
     bind_as(mem, src, dst, |c| c.as_wait_set_entry(set_bits))
+}
+
+/// Keeps a copy of the memory-object or device-memory capability in `src`
+/// in the empty slot `dst`, the first 32 bytes of a mapping record, as the
+/// mapping's binding, a child of `src` (C15; ADR 0057, rule 3; kernel
+/// specification K07). The kernel checks the rights the mapping needs
+/// first. Returns the binding.
+pub fn bind_mapping_copy<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef) -> Result<Cap, Error> {
+    bind_as(mem, src, dst, |c| c.with_binding(Binding::Mapping))
+}
+
+/// Keeps a copy of the memory-object capability in `src` in a thread's
+/// slot 7, `dst`, as its IPC buffer's binding, with the buffer's page
+/// `page` in the object, a child of `src` (C15; kernel specification K29).
+/// Returns the binding.
+pub fn bind_ipc_buffer<M: Mem>(
+    mem: &mut M,
+    src: SlotRef,
+    dst: SlotRef,
+    page: u64,
+) -> Result<Cap, Error> {
+    bind_as(mem, src, dst, |c| c.as_ipc_buffer(page))
+}
+
+/// Keeps a read-only copy of the memory-object capability in `src` in the
+/// empty slot `dst`, slot 1 of a read-through clone, as the clone's
+/// binding to its root, a child of `src` at one level deeper (C15; ADR
+/// 0049, rule 4; ADR 0057, rule 4; kernel specification K78). `src` is the
+/// capability presented to Clone. Fails with [`Error::WrongKind`] for
+/// anything but a memory object with the read right,
+/// [`Error::DestNotEmpty`] or [`Error::TooDeep`], with nothing changed.
+/// Returns the binding.
+pub fn bind_read_through<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef) -> Result<Cap, Error> {
+    bind_as(mem, src, dst, Cap::as_read_through)
+}
+
+/// Keeps another read-only copy of a read-through clone's copy, the one in
+/// `sib`, in the empty slot `dst`, slot 1 of a clone of that clone, as its
+/// sibling: at its depth, descending from what it descends from (C15; ADR
+/// 0049, rule 4; ADR 0047, rule 3; kernel specification K78). So revoking
+/// anything the first clone's copy derives from reaches it, deleting `sib`
+/// leaves it in place, and a chain of clones never deepens the tree. Fails
+/// with [`Error::Empty`] for an empty `sib`, [`Error::WrongKind`] for
+/// anything but a read-through copy, [`Error::DestNotEmpty`], or
+/// [`Error::NotDerivable`] if `sib` has children, with nothing changed.
+/// Returns the binding.
+pub fn bind_read_through_beside<M: Mem>(
+    mem: &mut M,
+    sib: SlotRef,
+    dst: SlotRef,
+) -> Result<Cap, Error> {
+    check_dest(mem, sib, dst)?;
+    let cap = slot::cap(mem, sib);
+    match cap {
+        Cap::Null => return Err(Error::Empty),
+        Cap::MemoryObject {
+            binding: Some(Binding::ReadThrough),
+            ..
+        } => {}
+        _ => return Err(Error::WrongKind),
+    }
+    let binding = derive(&cap, false)?
+        .as_read_through()
+        .ok_or(Error::WrongKind)?;
+    mdb::insert_sibling(mem, sib, dst, binding)?;
+    Ok(binding)
+}
+
+/// Makes a memory-object capability from the pager capability in `pager`,
+/// with its rights masked by `rights`, in the empty slot `dst`, as a child
+/// of the pager capability (C15; ADR 0057, rule 5). A derive only drops
+/// rights (ADR 0049, rule 2). The new capability names the same object,
+/// and sits right after the pager capability, so the object's capabilities
+/// stay one contiguous run in the tree.
+pub fn derive_memory_object<M: Mem>(
+    mem: &mut M,
+    pager: SlotRef,
+    dst: SlotRef,
+    rights: Rights,
+) -> Result<Cap, Error> {
+    check_dest(mem, pager, dst)?;
+    let cap = match slot::cap(mem, pager) {
+        Cap::Null => return Err(Error::Empty),
+        c @ Cap::Pager { .. } => c,
+        _ => return Err(Error::WrongKind),
+    };
+    let new = cap.memory_object_of_pager(rights).ok_or(Error::WrongKind)?;
+    check_depth(mem, pager)?;
+    insert_derived(mem, pager, dst, new)?;
+    Ok(new)
 }
 
 /// Derives the capability in `src`, gives the copy its role with `role`,

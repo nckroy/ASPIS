@@ -12,16 +12,17 @@
 use super::object::{Tcb, UserContext, Wait, flag};
 use super::percore::this_core;
 use super::{boot, context, thread};
+use crate::cap;
 use crate::cap::boot as cboot;
 use crate::cap::testkit::Scratch;
-use crate::cap::{self, map};
 use crate::mm::phys::{DirectMem, Window};
 use crate::testing::user::{Program, blob};
 use crate::testing::{driver, report};
+use crate::vm::testkit as vm;
 use kcap::SlotRef;
 use kcap::cap::Cap;
-use kmem::desc::UserPerm;
 use kmem::untyped::ObjectType;
+use kvm::fault::Access;
 
 /// Where the test programs are mapped, read-only and executable.
 pub const CODE_VA: u64 = 0x40_0000;
@@ -73,6 +74,8 @@ pub struct Spec {
     pub args: [u64; 3],
     /// x3 to x7, for the programs that take more arguments (C14).
     pub more: [u64; 5],
+    /// x8: the trap call [`Program::TrapAll`] makes (C15).
+    pub call: u64,
     pub priority: u8,
     pub budget_us: u64,
     pub period_us: u64,
@@ -89,6 +92,7 @@ impl Spec {
             program,
             args: [0; 3],
             more: [0; 5],
+            call: 0,
             priority: 10,
             budget_us: 200,
             period_us: 1_000,
@@ -116,31 +120,27 @@ pub struct User {
 }
 
 /// An address space with the test programs mapped at [`CODE_VA`] and a
-/// stack page at [`STACK_VA`].
+/// stack page at [`STACK_VA`] (C15: each a one-page anonymous memory
+/// object). The code page is written through the direct map and faulted in
+/// from the kernel's side, as a first instruction fetch would; the stack
+/// page faults in at its first access, if a program makes one.
 pub fn space(sc: &mut Scratch) -> SlotRef {
     let s = sc.make(ObjectType::AddressSpace);
-    let code = sc.make(ObjectType::Frame4K);
-    let stack = sc.make(ObjectType::Frame4K);
+    let code = vm::anonymous(sc, 1);
+    let stack = vm::anonymous(sc, 1);
     let b = blob();
     assert!(b.len() <= 4096, "the test programs take {} bytes", b.len());
-    let Some((pa, _)) = cap::cap(code).object() else {
-        panic!("no code frame")
-    };
-    // SAFETY: a RAM frame the test just retyped, in the direct map, which
-    // nothing else uses yet; the blob is read-only data of the kernel.
+    let pa = vm::page(code, 0);
+    // SAFETY: the code object's page, a frame of the pool the test just
+    // took, in the direct map, which nothing maps yet; the blob is
+    // read-only data of the kernel.
     unsafe {
         core::ptr::copy_nonoverlapping(b.as_ptr(), DirectMem.va(pa) as *mut u8, b.len());
     }
-    let rx = UserPerm {
-        write: false,
-        exec: true,
-    };
-    let rw = UserPerm {
-        write: true,
-        exec: false,
-    };
-    map(code, s, CODE_VA, rx, sc.ram).unwrap_or_else(|e| panic!("can't map the code: {e:?}"));
-    map(stack, s, STACK_VA, rw, sc.ram).unwrap_or_else(|e| panic!("can't map the stack: {e:?}"));
+    vm::map(code, s, CODE_VA, 0, 1, vm::RX).unwrap_or_else(|e| panic!("can't map the code: {e:?}"));
+    vm::map(stack, s, STACK_VA, 0, 1, vm::RW)
+        .unwrap_or_else(|e| panic!("can't map the stack: {e:?}"));
+    vm::fault_in(s, CODE_VA, Access::Exec);
     s
 }
 
@@ -167,6 +167,7 @@ pub fn spawn_in(sc: &mut Scratch, s: SlotRef, spec: Spec) -> User {
     };
     regs.x[..3].copy_from_slice(&spec.args);
     regs.x[3..8].copy_from_slice(&spec.more);
+    regs.x[8] = spec.call;
     thread::write_registers(t, &regs).unwrap();
     thread::resume(t).unwrap();
     User {

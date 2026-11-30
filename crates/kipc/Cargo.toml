@@ -15,6 +15,11 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+# The host store, for other crates' host tests (src/host.rs). Builds with
+# std; the kernel never enables it.
+host = []
+
 [dependencies]
 kcap.workspace = true
 ksched.workspace = true

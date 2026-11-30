@@ -76,7 +76,7 @@ fn passed(deadline: u64) -> bool {
 
 /// Ends an operation (module docs): a refusal or a return writes x0; a
 /// wait gets its deadline, or times out at once if it has passed.
-pub(super) fn conclude(t: Tcb, r: Ret, deadline: u64) -> Ret {
+pub(crate) fn conclude(t: Tcb, r: Ret, deadline: u64) -> Ret {
     match r {
         Err(s) => set_status(t, s),
         Ok(Outcome::Done) => set_status(t, Status::Ok),

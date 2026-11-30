@@ -3,11 +3,12 @@
 
 //! The message layout (kernel specification K28) and the results (K30):
 //! the info word, the buffer's offsets, the receive slots' checks, the
-//! status words and the provisional fault message.
+//! status words, with C15's memory-object errors after C14's. The fault
+//! message is `crates/kmsg`'s (C15).
 
 use kipc::msg::{
     DELIVERED, Info, MAX_WORDS, REG_OCTETS, RecvSlot, Status, UNKNOWN_CALL, buffer, cap_count,
-    fault, recv_slots, regs,
+    recv_slots, regs,
 };
 use kipc::{MAX_CAPS, MAX_LEN};
 use ksched::donation::Res;
@@ -148,32 +149,6 @@ fn buffer_layout_fits_a_page_without_overlap() {
 }
 
 #[test]
-fn fault_header_word0_bits() {
-    let w = fault::word0(8);
-    // Octet 0 the version, octet 1 the type, octets 2-3 the flags, 4-5 the
-    // method, 6 the header's words, 7 reserved: the big-endian reading.
-    assert_eq!(w.to_be_bytes(), [1, 1, 0, 0, 0, 8, 4, 0]);
-    let f = fault::Fields {
-        method: 2,
-        pc: 0x40_1000,
-        syndrome: 0x9200_0047,
-        addr: 0xdead_0000,
-        extra: 7,
-    };
-    let m = fault::encode(&f);
-    assert_eq!(m[0], fault::word0(2));
-    assert_eq!(&m[1..4], &[0, 0, 0], "deadline 0, an all-zero request ID");
-    assert_eq!(&m[4..], &[0x40_1000, 0x9200_0047, 0xdead_0000, 7]);
-    let i = fault::info();
-    assert_eq!((i.len as u64, i.caps, i.label), (fault::LEN, 0, 0));
-    assert_eq!(fault::LEN, 64);
-    assert_eq!(
-        fault::body_octets(0x0102_0304_0506_0708),
-        [1, 2, 3, 4, 5, 6, 7, 8]
-    );
-}
-
-#[test]
 fn status_and_delivered_bit() {
     for (n, s) in Status::ALL.iter().enumerate() {
         assert_eq!(*s as u64, n as u64);
@@ -208,7 +183,11 @@ fn status_and_delivered_bit() {
             "count_at_maximum",
             "not_mapped",
             "not_ram",
-            "unavailable"
+            "unavailable",
+            "not_resident",
+            "misaligned",
+            "no_memory",
+            "value_changed"
         ]
     );
     assert_eq!(Status::of_res(Res::None), Status::Ok);

@@ -253,30 +253,33 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
             }
         }
     }
-    for n in [0, RECORD_SLOTS] {
+    // An address space drains first (C15): its count is its slots plus
+    // one while it drains.
+    for n in [0, RECORD_SLOTS, RECORD_SLOTS + 1] {
         round_trip(Cap::Zombie {
             kind: ZombieKind::AddressSpace,
             ptr: TOP - (1 << 13),
             n,
         });
     }
-    // n past the slot count is invalid.
+    // n past the drain phase is invalid.
     let z = Cap::Zombie {
         kind: ZombieKind::AddressSpace,
         ptr: 0,
-        n: RECORD_SLOTS + 1,
+        n: RECORD_SLOTS + 2,
     };
     assert_eq!(Cap::decode(z.encode()), None);
 }
 
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
-    // Tags 13 to 19 are C15's, 20 to 23 C13b's.
-    for tag in (13..20).chain(24..32) {
+    // Tags 13 to 15 are C15's, 20 to 23 C13b's; 16 to 19 are unused.
+    for tag in (16..20).chain(24..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
-    // An unknown zombie kind: code 6 is C15's.
-    assert_eq!(Cap::decode([6 | 6 << 5, 0]), None);
+    // Every zombie code, 0 to 7, now names a kind: 6 is C15's memory
+    // object, 7 C13b's handler (eventcount_round_trip_every_role_and_set_size
+    // checks each).
     // A stray bit above each kind's fields.
     let caps = [
         Cap::Untyped {
@@ -613,9 +616,13 @@ fn thread_context_control_and_reply_fields_round_trip() {
     assert_eq!(b.binding(), Some(Binding::Context));
     round_trip(b);
     assert_eq!(ep.with_binding(Binding::Context), None);
-    // A raw context role in an endpoint's word is refused.
+    // An endpoint's two-bit field holds its own values (C15): 3 is the
+    // pager endpoint, not the context's code.
     let [w0, w1] = ep.encode();
-    assert_eq!(Cap::decode([w0 | 3 << 51, w1]), None);
+    assert_eq!(
+        Cap::decode([w0 | 3 << 51, w1]).and_then(|c| c.binding()),
+        Some(Binding::PagerEndpoint)
+    );
     assert_eq!(
         (
             Binding::FaultEndpoint.thread_slot(),
@@ -786,14 +793,15 @@ fn eventcount_and_wait_set_fields_round_trip() {
     let [w0, w1] = ws.encode();
     assert_eq!(Cap::decode([w0 | 1 << 54, w1]), None);
     assert_eq!(Cap::decode([w0, 1]), None);
-    // A zombie kind past the known ones is refused.
+    // Codes 0 to 7 all name kinds now (C15's 6, C13b's 7), so a zombie
+    // kind past them would need bit 56, which is refused.
     let [z0, z1] = Cap::Zombie {
         kind: ZombieKind::Eventcount,
         ptr: 0,
         n: 1,
     }
     .encode();
-    assert_eq!(Cap::decode([(z0 & !(7 << 5)) | 6 << 5, z1]), None);
+    assert_eq!(Cap::decode([z0 | 1 << 56, z1]), None);
 }
 
 #[test]
@@ -1106,8 +1114,7 @@ fn encode_decode_new_kinds() {
 fn eventcount_round_trip_every_role_and_set_size() {
     // Every eventcount role C14 has, with every set size its role takes,
     // round-trips; and the zombie field's codes 0 to 7 each decode to their
-    // kind, or to none for code 6, which is C15's. A rebase that moves a
-    // field or reuses a code fails here at once.
+    // kind. A rebase that moves a field or reuses a code fails here at once.
     let roles = [
         None,
         Some(Binding::BoundEventcount),
@@ -1149,7 +1156,7 @@ fn eventcount_round_trip_every_role_and_set_size() {
         Some(ZombieKind::Endpoint),
         Some(ZombieKind::Eventcount),
         Some(ZombieKind::WaitSet { bits: 0 }),
-        None,
+        Some(ZombieKind::MemoryObject),
         Some(ZombieKind::IrqHandler),
     ];
     for (code, want) in kinds.into_iter().enumerate() {
@@ -1172,4 +1179,323 @@ fn eventcount_round_trip_every_role_and_set_size() {
         });
         assert_eq!(got, want, "zombie code {code}");
     }
+}
+
+#[test]
+fn c15_kinds_round_trip_at_their_extremes() {
+    use kcap::cap::{MAX_OBJECT_PAGES, MEMORY_OBJECT_SLOTS};
+    for ptr in [0, 512, TOP - 512] {
+        for rights in all_rights() {
+            round_trip(Cap::MemoryObject {
+                ptr,
+                rights,
+                binding: None,
+                page: 0,
+            });
+            round_trip(Cap::Pager { ptr, rights });
+        }
+        let mo = Cap::MemoryObject {
+            ptr,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0,
+        };
+        let m = mo.with_binding(Binding::Mapping).unwrap();
+        assert!(m.is_binding() && m.binding() == Some(Binding::Mapping));
+        round_trip(m);
+        for page in [0, 1, MAX_OBJECT_PAGES - 1] {
+            let b = mo.as_ipc_buffer(page).unwrap();
+            assert_eq!(b.binding(), Some(Binding::IpcBuffer));
+            round_trip(b);
+        }
+        assert_eq!(mo.as_ipc_buffer(MAX_OBJECT_PAGES), None);
+        for n in 0..=MEMORY_OBJECT_SLOTS + 1 {
+            round_trip(Cap::Zombie {
+                kind: ZombieKind::MemoryObject,
+                ptr,
+                n,
+            });
+        }
+        assert_eq!(
+            Cap::decode(
+                Cap::Zombie {
+                    kind: ZombieKind::MemoryObject,
+                    ptr,
+                    n: MEMORY_OBJECT_SLOTS + 2,
+                }
+                .encode()
+            ),
+            None
+        );
+        assert_eq!(mo.kind(), Kind::MemoryObject);
+        assert_eq!(
+            Cap::Pager {
+                ptr,
+                rights: Rights::ALL
+            }
+            .kind(),
+            Kind::Pager
+        );
+        assert_eq!(mo.object(), Some((ptr, 512)));
+    }
+    for bits in [12u8, 20, 47] {
+        let base = TOP - (1 << bits);
+        let max = 1u64 << (bits - 12);
+        for (nc, pages) in [(false, 0), (true, 0), (true, 1), (true, max)] {
+            let d = Cap::DeviceMemory {
+                base,
+                bits,
+                rights: Rights::ALL,
+                non_cacheable: nc,
+                pages,
+                binding: None,
+            };
+            round_trip(d);
+            assert_eq!(d.kind(), Kind::DeviceMemory);
+            assert_eq!(d.object(), Some((base, 1 << bits)));
+            assert_eq!(d.zombie(), None, "a device memory object has no record");
+            let m = d.with_binding(Binding::Mapping).unwrap();
+            round_trip(m);
+            assert_eq!(d.as_ipc_buffer(0), None, "never an IPC buffer");
+        }
+    }
+}
+
+#[test]
+fn c15_stray_fields_are_refused() {
+    let mo = Cap::MemoryObject {
+        ptr: 0x4000,
+        rights: Rights::ALL,
+        binding: None,
+        page: 0,
+    };
+    let [w0, w1] = mo.encode();
+    // A page without the IPC-buffer role; a role that doesn't fit; the bit
+    // past the pointer; a misaligned pointer.
+    assert_eq!(Cap::decode([w0, 1]), None);
+    for code in [1u64, 2, 3, 4, 6, 8, 9, 15] {
+        assert_eq!(Cap::decode([w0 | code << 9, w1]), None, "code {code}");
+    }
+    assert_eq!(Cap::decode([w0 | 1 << 52, w1]), None);
+    assert!(
+        !Cap::MemoryObject {
+            ptr: 0x4100,
+            rights: Rights::ALL,
+            binding: None,
+            page: 0
+        }
+        .is_valid()
+    );
+    let pager = Cap::Pager {
+        ptr: 0x4000,
+        rights: Rights::ALL,
+    };
+    let [p0, _] = pager.encode();
+    assert_eq!(Cap::decode([p0, 1]), None);
+    assert_eq!(Cap::decode([p0 | 1 << 9, 0]), None);
+    let d = Cap::DeviceMemory {
+        base: 0x900_0000,
+        bits: 21,
+        rights: Rights::ALL,
+        non_cacheable: true,
+        pages: 512,
+        binding: None,
+    };
+    let [d0, _] = d.encode();
+    // More pages than the range; pages without the non-cacheable mark; a
+    // role that doesn't fit; a size out of range; the bit past the role.
+    assert_eq!(Cap::decode([d0, 513]), None);
+    assert_eq!(Cap::decode([d0 & !(1 << 9), 1]), None);
+    assert_eq!(Cap::decode([d0 | 5 << 52, 512]), None);
+    assert_eq!(Cap::decode([(d0 & !(63 << 10)) | 11 << 10, 0]), None);
+    assert_eq!(Cap::decode([d0 | 1 << 56, 512]), None);
+    // An eventcount's three-bit field can't hold C15's roles.
+    let ec = Cap::Eventcount {
+        ptr: 0x40,
+        rights: Rights::ALL,
+        binding: None,
+        set_bits: 0,
+    };
+    assert_eq!(ec.with_binding(Binding::Mapping), None);
+    let [e0, e1] = ec.encode();
+    assert_eq!(Cap::decode([e0 | 7 << 51, e1]), None);
+}
+
+#[test]
+fn endpoint_roles_take_their_local_values() {
+    // C15: the endpoint's two bits hold 1, 2 and 3 for its three roles.
+    let ep = Cap::Endpoint {
+        ptr: 0x40,
+        rights: Rights::ALL,
+        badge: 7,
+        binding: None,
+    };
+    for (role, v) in [
+        (Binding::FaultEndpoint, 1u64),
+        (Binding::TimeoutEndpoint, 2),
+        (Binding::PagerEndpoint, 3),
+    ] {
+        let b = ep.with_binding(role).unwrap();
+        round_trip(b);
+        assert_eq!((b.encode()[0] >> 51) & 3, v, "{role:?}");
+    }
+    for role in [
+        Binding::PagerEndpoint,
+        Binding::Mapping,
+        Binding::WaitSetEntry,
+        Binding::ReadThrough,
+    ] {
+        assert!(!role.is_thread_role(), "{role:?}");
+        assert_eq!(role.thread_slot(), 0, "{role:?}");
+    }
+    // No endpoint value holds the read-through role (K78).
+    let rt = Cap::Endpoint {
+        ptr: 0x40,
+        rights: Rights::ALL,
+        badge: 7,
+        binding: Some(Binding::ReadThrough),
+    };
+    assert!(!rt.is_valid());
+    assert_eq!(ep.with_binding(Binding::ReadThrough), None);
+    // Only an endpoint takes the pager endpoint's role, and only a memory
+    // object or a device memory object the mapping's.
+    let mo = Cap::MemoryObject {
+        ptr: 0x200,
+        rights: Rights::ALL,
+        binding: None,
+        page: 0,
+    };
+    assert_eq!(mo.with_binding(Binding::PagerEndpoint), None);
+    assert_eq!(ep.with_binding(Binding::Mapping), None);
+    assert_eq!(mo.with_binding(Binding::IpcBuffer), None, "needs the page");
+}
+
+#[test]
+fn a_pager_and_its_memory_objects_are_one_object() {
+    let p = Cap::Pager {
+        ptr: 0x1000,
+        rights: Rights::READ,
+    };
+    let m = Cap::MemoryObject {
+        ptr: 0x1000,
+        rights: Rights::WRITE,
+        binding: Some(Binding::Mapping),
+        page: 0,
+    };
+    let other = Cap::MemoryObject {
+        ptr: 0x1200,
+        rights: Rights::ALL,
+        binding: None,
+        page: 0,
+    };
+    assert!(p.same_object(&m) && m.same_object(&p) && m.same_object(&m));
+    assert!(!p.same_object(&other) && !other.same_object(&p));
+    let d = Cap::DeviceMemory {
+        base: 0x1000,
+        bits: 12,
+        rights: Rights::ALL,
+        non_cacheable: false,
+        pages: 0,
+        binding: None,
+    };
+    assert!(d.same_object(&d) && !d.same_object(&m) && !m.same_object(&d));
+    // Both kinds end in one memory-object zombie, which drains first.
+    assert_eq!(p.zombie(), m.zombie());
+    let Some(Cap::Zombie { kind, n, .. }) = p.zombie() else {
+        panic!()
+    };
+    assert!(kind.drains_first() && n == 3);
+    assert!(ZombieKind::AddressSpace.drains_first());
+    assert!(!ZombieKind::Thread.drains_first() && !ZombieKind::Endpoint.drains_first());
+    // A derive from the pager capability only drops rights (ADR 0049,
+    // rule 2).
+    let full = Cap::Pager {
+        ptr: 0x1000,
+        rights: Rights::READ.union(Rights::WRITE),
+    };
+    let mo = full.memory_object_of_pager(Rights::ALL).unwrap();
+    assert_eq!(mo.rights(), Rights::READ.union(Rights::WRITE));
+    assert_eq!(
+        p.memory_object_of_pager(Rights::ALL).unwrap().rights(),
+        Rights::READ
+    );
+    assert_eq!(m.memory_object_of_pager(Rights::ALL), None);
+    assert_eq!(SlotArray::of_memory_object(0x1000).count, 2);
+}
+
+#[test]
+fn read_through_role_round_trips_in_a_memory_object() {
+    // C15, K78: code 9 in a memory object's four-bit field, read only.
+    let mo = Cap::MemoryObject {
+        ptr: 0x200,
+        rights: Rights::ALL,
+        binding: None,
+        page: 0,
+    };
+    let b = mo.as_read_through().unwrap();
+    assert_eq!(
+        b,
+        Cap::MemoryObject {
+            ptr: 0x200,
+            rights: Rights::READ,
+            binding: Some(Binding::ReadThrough),
+            page: 0,
+        }
+    );
+    assert!(b.is_binding());
+    assert_eq!(b.binding(), Some(Binding::ReadThrough));
+    round_trip(b);
+    assert_eq!((b.encode()[0] >> 9) & 15, 9);
+    // A page, or any right but read alone, is refused.
+    let [w0, _] = b.encode();
+    assert_eq!(Cap::decode([w0, 1]), None);
+    for rights in all_rights() {
+        let c = Cap::MemoryObject {
+            ptr: 0x200,
+            rights,
+            binding: Some(Binding::ReadThrough),
+            page: 0,
+        };
+        assert_eq!(c.is_valid(), rights == Rights::READ, "{c:x?}");
+    }
+    // No other kind takes the role.
+    let dev = Cap::DeviceMemory {
+        base: 0x1000,
+        bits: 12,
+        rights: Rights::READ,
+        non_cacheable: false,
+        pages: 0,
+        binding: Some(Binding::ReadThrough),
+    };
+    assert!(!dev.is_valid());
+    let ec = Cap::Eventcount {
+        ptr: 0x40,
+        rights: Rights::READ,
+        binding: Some(Binding::ReadThrough),
+        set_bits: 0,
+    };
+    assert!(!ec.is_valid());
+    // A copy of the copy is a plain read-only capability, which the role
+    // makes a clone of the clone's copy again.
+    let d = kcap::derive::derive(&b, false).unwrap();
+    assert_eq!(
+        d,
+        Cap::MemoryObject {
+            ptr: 0x200,
+            rights: Rights::READ,
+            binding: None,
+            page: 0,
+        }
+    );
+    assert_eq!(d.as_read_through(), Some(b));
+    // The role needs a memory object with the read right.
+    let p = Cap::Pager {
+        ptr: 0x200,
+        rights: Rights::READ,
+    };
+    assert_eq!(p.as_read_through(), None);
+    assert_eq!(mo.masked(Rights::WRITE).as_read_through(), None);
+    assert_eq!(mo.with_binding(Binding::ReadThrough), None);
+    assert!(!Binding::ReadThrough.is_thread_role());
+    assert_eq!(Binding::ReadThrough.thread_slot(), 0);
 }

@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "kvm"
+description = "The ASPIS kernel's memory objects, mappings, clones, pager protocol and word waits (ADRs 0056 and 0057), tested on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/slab 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+kcap.workspace = true
+kipc.workspace = true
+kmem.workspace = true
+ksched.workspace = true
+
+[dev-dependencies]
+# kipc's host store, which C15's later stages run the pager protocol over.
+kipc = { workspace = true, features = ["host"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "args"
+path = "tests/args.rs"
+
+[[test]]
+name = "job"
+path = "tests/job.rs"
+
+[[test]]
+name = "slab"
+path = "tests/slab.rs"
+
+[[test]]
+name = "index"
+path = "tests/index.rs"
+
+[[test]]
+name = "object"
+path = "tests/object.rs"
+
+[[test]]
+name = "mapping"
+path = "tests/mapping.rs"
+
+[[test]]
+name = "fault"
+path = "tests/fault.rs"
+
+[[test]]
+name = "listing"
+path = "tests/listing.rs"
+
+[[test]]
+name = "ipc_buffer"
+path = "tests/ipc_buffer.rs"
+
+[[test]]
+name = "pager"
+path = "tests/pager.rs"
+
+[[test]]
+name = "range"
+path = "tests/range.rs"
+
+[[test]]
+name = "pager_random"
+path = "tests/pager_random.rs"
+
+[[test]]
+name = "pager_traces"
+path = "tests/pager_traces.rs"
+
+[[test]]
+name = "clone"
+path = "tests/clone.rs"
+
+[[test]]
+name = "decommit"
+path = "tests/decommit.rs"
+
+[[test]]
+name = "destroy"
+path = "tests/destroy.rs"
+
+[[test]]
+name = "wordwait"
+path = "tests/wordwait.rs"
+
+[[test]]
+name = "read_through"
+path = "tests/read_through.rs"
