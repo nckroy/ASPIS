@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# Test vectors for object-id.abnf, the object ID text form (ADR 0070,
+# rule 2). crates/object-id's parsers read every object-id-text and
+# id-authority-text line too.
+#
+# Each vector is one line: "ok" or "err", an optional "@" and the rule it
+# tests, a tab, then the text, with \t, \\, \" and \xHH escapes. Lines
+# with no "@rule" test object-id-text. Lines starting with "#", and empty
+# lines, are ignored.
+#
+# rule: object-id-text
+
+# ---- Well-known IDs (ADR 0070, rules 4 to 6) ------------------------------
+# aspis.rpc: the reserved authority, 0x0001, version 1, class interface.
+ok	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+# aspis.kernel.fault, 0x0120.
+ok	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000120-01-0006-0000000000
+# The catalog object, 0x8000, class node_service.
+ok	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000008000-01-000c-0000000000
+# A node object, 0xf000, under a version 8 node authority.
+ok	34f23246-5b0d-8c23-8276-172c1e4d02b9-000000000000f000-01-0001-0000000000
+
+# ---- Minted IDs -----------------------------------------------------------
+ok	0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0101-0102030405
+ok	0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-ffffffffffffffff-01-0007-abcdef0189
+
+# ---- The form is positional: any value of each field ----------------------
+ok	00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000
+ok	ffffffff-ffff-ffff-ffff-ffffffffffff-ffffffffffffffff-ff-ffff-ffffffffff
+ok	0123abcd-4567-89ef-0123-456789abcdef-0123456789abcdef-02-0000-9876543210
+ok	01234567-89ab-cdef-0123-456789abcdef-fedcba9876543210-7f-ffff-0000000001
+
+# ---- Length ---------------------------------------------------------------
+err	
+err	-
+# 71 and 73 characters.
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-00000000000
+# The interim form: 64 hex digits, no hyphens.
+err	ffffffffffffffffffffffffffffffff00000000000000010100060000000000
+# A field one digit short, another one long.
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-000000000000001-01-0006-00000000000
+# A bare UUID.
+err	ffffffff-ffff-ffff-ffff-ffffffffffff
+# Leading and trailing space, a trailing newline.
+err	\x20ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000\x20
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000\x0a
+
+# ---- Uppercase, in each field ---------------------------------------------
+err	FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF-0000000000000001-01-0006-0000000000
+err	Ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-fffffffffffF-0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-000000000000000A-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-0A-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-000C-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-000000000B
+
+# ---- Not hex digits -------------------------------------------------------
+err	gfffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-000000000000000g-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-000000000z
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-00000000.0
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-00000000_0
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-00000000\xc3\xa9
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-000000000\x00
+
+# ---- Hyphens --------------------------------------------------------------
+# A hyphen moved one place left, then one right.
+err	fffffff-fffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-010-006-0000000000
+# A doubled hyphen in place of a digit.
+err	ffffffff--fff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+# A digit in place of a hyphen.
+err	ffffffff-ffff-ffff-ffff-ffffffffffff00000000000000001-01-0006-0000000000
+# Other separators.
+err	ffffffff-ffff-ffff-ffff-ffffffffffff.0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff_0000000000000001-01-0006-0000000000
+err	ffffffff-ffff-ffff-ffff-ffffffffffff/0000000000000001-01-0006-0000000000
+
+# ---- Other UUID spellings aren't the form ---------------------------------
+err	{ffffffff-ffff-ffff-ffff-ffffffffffff}-0000000000000001-01-0006-00000000
+err	urn:uuid:ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000
+
+# ---- The authority alone (id-authority-text) ------------------------------
+ok@id-authority-text	ffffffff-ffff-ffff-ffff-ffffffffffff
+ok@id-authority-text	00000000-0000-0000-0000-000000000000
+ok@id-authority-text	5c146b14-3c52-8afd-938a-375d0df1fbf6
+err@id-authority-text	5C146B14-3C52-8AFD-938A-375D0DF1FBF6
+err@id-authority-text	5c146b143c528afd938a375d0df1fbf6
+err@id-authority-text	{5c146b14-3c52-8afd-938a-375d0df1fbf6}
+err@id-authority-text	urn:uuid:5c146b14-3c52-8afd-938a-375d0df1fbf6
+err@id-authority-text	5c146b14-3c52-8afd-938a-375d0df1fbf
+err@id-authority-text	5c146b14-3c52-8afd-938a-375d0df1fbf6-
+err@id-authority-text	
+
+# ---- The fields alone -----------------------------------------------------
+ok@id-sequence-text	000000000000f001
+err@id-sequence-text	f001
+ok@id-version-text	01
+err@id-version-text	1
+ok@id-class-text	0006
+err@id-class-text	006
+ok@id-random-text	0000000000
+err@id-random-text	000000000
+ok@hex	a
+ok@hex	9
+err@hex	A
+err@hex	g

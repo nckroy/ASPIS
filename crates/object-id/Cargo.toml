@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-object-id"
+description = "ASPIS's object IDs: the 32-octet ID, its text form, the class registry, the well-known table, sequence blocks and authority derivation (ADR 0070)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/text 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+# A user that only parses and prints IDs, such as the IDL runtime, turns
+# the default off and takes no cryptography (ADR 0070, rule 11).
+[features]
+default = ["authority"]
+# Authority derivation (ADR 0070, rules 8 and 9), with SHA3-256 from
+# aspis-crypto (ADR 0069, rule 2).
+authority = ["dep:aspis-crypto"]
+
+[dependencies]
+aspis-crypto = { workspace = true, optional = true, features = ["sha3"] }
+
+# The tests take SHA-256 for RFC 9562's UUIDv8 example, a real composite
+# key, and the ABNF checker for the grammar's vectors.
+[dev-dependencies]
+abnf.workspace = true
+aspis-crypto = { workspace = true, features = ["sha2", "sha3", "composite"] }
+
+[[test]]
+name = "text"
+path = "tests/text.rs"
+
+[[test]]
+name = "uuid"
+path = "tests/uuid.rs"
+
+[[test]]
+name = "authority"
+path = "tests/authority.rs"
+required-features = ["authority"]
+
+[[test]]
+name = "sequence"
+path = "tests/sequence.rs"
+
+[[test]]
+name = "registry"
+path = "tests/registry.rs"
+
+[[test]]
+name = "grammar"
+path = "tests/grammar.rs"

@@ -27,6 +27,11 @@ alloc = []
 # never stops idlc from regenerating it.
 rpc = []
 
+[dependencies]
+# The object ID text form (ADR 0070, rule 2), without authority
+# derivation, so no cryptography.
+aspis-object-id.workspace = true
+
 [dev-dependencies]
 abnf.workspace = true
 

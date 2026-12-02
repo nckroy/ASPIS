@@ -4,7 +4,7 @@
 # 0067. The ASPIS IDL
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-01
 
 ## Context
 
@@ -35,7 +35,7 @@ This record edits no accepted record. The [call-language specification](../desig
 2. **Files and the header** ([Files and the interface header](../design/call-language.md#files-and-the-interface-header)).
    - One UTF-8 file per interface major, under a new top-level `interfaces/` that mirrors the dotted name: `interfaces/aspis/catalog/v1.idl`. It is MPL-2.0 code.
    - It begins `edition 2026;`, so later editions can change defaults. `use` lines import another major's types.
-   - The header has the owner's shape. `id(...)` holds the full dotted name ([0063](0063-names-and-the-canonical-call-text.md), rule 1), and the label after `interface` must equal its last label. `object_id(...)` holds the 32-octet ID, written `reserved(n)` or `hex(...)` until D34 fixes the ID text form. `version(M.m)` is the newest minor described.
+   - The header has the owner's shape. `id(...)` holds the full dotted name ([0063](0063-names-and-the-canonical-call-text.md), rule 1), and the label after `interface` must equal its last label. `object_id(...)` holds the 32-octet ID, written `reserved(n)` or in [0070](0070-the-object-id-format.md)'s text form (rule 2). `version(M.m)` is the newest minor described.
 3. **Types** ([Types](../design/call-language.md#types)).
    - `bool`, `u8` to `u64`, `i8` to `i64`, `f32`, `f64`, `id`, `uuid`, `string<N>`, `bytes<N>`, `seq<T, N>`, `array<T, N>`, `T?`, structs, unions, enums, flags, `cap<...>` and `slot<...>` ([0066](0066-capability-parameters-and-server-streams.md), rule 1), and `stream<T>` as a result; also constants and aliases.
    - Every variable-length type declares its maximum. The compiler checks each method's worst-case size and capability count ([0064](0064-the-call-header-and-wire-encoding.md), rule 14; [0066](0066-capability-parameters-and-server-streams.md), rule 3), and decoders never allocate without a bound.
@@ -78,7 +78,7 @@ This record edits no accepted record. The [call-language specification](../desig
 - **One source for every interface artifact.** ASPIS's and applications' interfaces pass the same compiler and checks, and every method's worst-case size is known at compile time.
 - **C07 comes before C17 and C18.** CLAUDE.md's layout gains `interfaces/`.
 - **This record settles D28.** Syntax and ABNF: rules 2, 4 and 11. Types: rules 3 and 4. Annotations: rule 5. Bindings: rule 10.
-- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), the ID text form ([L01](../design/call-language.md#l01-the-object-id-text-form)), reserved numbers ([L02](../design/call-language.md#l02-reserved-numbers)), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)).
+- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), the kernel interface list ([L02](../design/call-language.md#l02-reserved-numbers); D29, C17), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)).
 
 ## References
 

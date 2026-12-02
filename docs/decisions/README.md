@@ -36,7 +36,7 @@ These come from the project brief and aren't re-decided here:
 
 | # | Decision | Status | Date |
 |---|---|---|---|
-| [0001](0001-object-identifiers.md) | Object identifiers: 256 bits, self-certifying, no clock | Accepted | 2026-11-24, updated 2026-11-25 |
+| [0001](0001-object-identifiers.md) | Object identifiers: 256 bits, self-certifying, no clock | Accepted | 2026-11-24, updated 2026-12-01 |
 | [0002](0002-capability-security-model.md) | Capabilities in the kernel; object IDs are names | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0003](0003-hybrid-post-quantum-cryptography.md) | Hybrid post-quantum cryptography | Accepted | 2026-11-24, updated 2026-11-27 |
 | [0004](0004-network-transparency-and-failure.md) | Network transparency: scope and failure semantics | Accepted | 2026-11-24 |
@@ -48,21 +48,21 @@ These come from the project brief and aren't re-decided here:
 | [0010](0010-svg-core-primitive.md) | SVG as a core primitive: the native SVG layer and Display SVG | Accepted | 2026-11-24 |
 | [0011](0011-dm-window-system.md) | dm: the window system, built on Display SVG | Accepted | 2026-11-24 |
 | [0012](0012-posix-compatibility-layer.md) | POSIX compatibility: a user-space personality on ASPIS APIs | Accepted | 2026-11-24 |
-| [0013](0013-abnf-for-protocols-and-calls.md) | ABNF for protocols, formats, and every RPC and IPC call | Accepted | 2026-11-24, updated 2026-11-26 |
+| [0013](0013-abnf-for-protocols-and-calls.md) | ABNF for protocols, formats, and every RPC and IPC call | Accepted | 2026-11-24, updated 2026-12-01 |
 | [0014](0014-versioned-object-apis.md) | Versioned object APIs | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0015](0015-jwt-tokens-and-oidc-identity.md) | Security tokens: JWTs, with OpenID Connect for user and workload identity | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0016](0016-authorization-sparse-merkle-tree.md) | Authorization store: a sparse Merkle tree, revoked by branch | Accepted | 2026-11-24, updated 2026-11-25 |
-| [0017](0017-openid-federation-membership.md) | Joining OpenID Federation topologies | Accepted | 2026-11-24, updated 2026-11-25 |
+| [0017](0017-openid-federation-membership.md) | Joining OpenID Federation topologies | Accepted | 2026-11-24, updated 2026-12-01 |
 | [0018](0018-cedar-policy-language.md) | Cedar as the realm's policy language and engine | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0019](0019-authzen-decision-protocol.md) | AuthZEN for requesting and receiving authorization decisions | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0020](0020-realm-certificate-authority.md) | The realm as its own certificate authority, with hybrid post-quantum certificates | Accepted | 2026-11-24, updated 2026-11-27 |
-| [0021](0021-entropy-before-keys.md) | Entropy: no key before the generator is seeded | Accepted | 2026-11-24 |
-| [0022](0022-spiffe-and-wimse-workload-identity.md) | Workload identity that conforms to SPIFFE and WIMSE | Accepted | 2026-11-24, updated 2026-11-25 |
+| [0021](0021-entropy-before-keys.md) | Entropy: no key before the generator is seeded | Accepted | 2026-11-24, updated 2026-12-01 |
+| [0022](0022-spiffe-and-wimse-workload-identity.md) | Workload identity that conforms to SPIFFE and WIMSE | Accepted | 2026-11-24, updated 2026-12-01 |
 | [0023](0023-copyright-notices.md) | Copyright notices | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0024](0024-diagrams-mermaid-and-c4.md) | Diagrams: Mermaid, with the C4 model for context diagrams | Accepted | 2026-11-24 |
 | [0025](0025-twelve-factor-app-contract.md) | Twelve-factor apps: the app's contract as native APIs | Accepted | 2026-11-24, updated 2026-11-25 |
-| [0026](0026-realm-as-cloud-provider.md) | The realm as a virtual cloud provider for twelve-factor apps | Accepted | 2026-11-24, updated 2026-11-25 |
-| [0027](0027-applications-extend-the-system.md) | Applications extend the system through objects and versioned interfaces | Accepted | 2026-11-24, updated 2026-11-25 |
+| [0026](0026-realm-as-cloud-provider.md) | The realm as a virtual cloud provider for twelve-factor apps | Accepted | 2026-11-24, updated 2026-12-01 |
+| [0027](0027-applications-extend-the-system.md) | Applications extend the system through objects and versioned interfaces | Accepted | 2026-11-24, updated 2026-12-01 |
 | [0028](0028-discovery-and-realm-catalog.md) | Discovery: a realm catalog of interfaces, types and objects, updated in real time | Accepted | 2026-11-24, updated 2026-11-26 |
 | [0029](0029-founding-node-self-signed-certificate.md) | The founding node's initial certificate is self-signed | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0030](0030-bind-tokens-sessions-and-group-memberships.md) | What managers accept, when sessions end, and where group memberships come from | Superseded by [0015](0015-jwt-tokens-and-oidc-identity.md) and [0018](0018-cedar-policy-language.md) | 2026-11-24 |
@@ -85,7 +85,7 @@ These come from the project brief and aren't re-decided here:
 | [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25 |
+| [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-11-28 |
 | [0052](0052-smp-bring-up-and-the-kernel-lock.md) | SMP: PSCI bring-up and one kernel lock | Accepted | 2026-11-25 |
 | [0053](0053-eventcounts.md) | Eventcounts | Accepted | 2026-11-25, updated 2026-11-27 |
@@ -94,14 +94,15 @@ These come from the project brief and aren't re-decided here:
 | [0056](0056-faults-and-page-fetch-deadlines.md) | Typed faults, and the deadline for fetching a page | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0057](0057-memory-objects-and-the-pager-protocol.md) | Memory objects and the pager protocol | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25 |
+| [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25 |
 | [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25 |
 | [0062](0062-core-rules-big-endian-fixed-width.md) | Core rules: big-endian, fixed-width binary conventions | Accepted | 2026-11-25, updated 2026-11-26 |
-| [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-11-26 |
+| [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0064](0064-the-call-header-and-wire-encoding.md) | The call header and the wire encoding | Accepted | 2026-11-25 |
-| [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) | Typed errors and minor versions on the wire | Accepted | 2026-11-25 |
+| [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) | Typed errors and minor versions on the wire | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0066](0066-capability-parameters-and-server-streams.md) | Capability parameters and server streams | Accepted | 2026-11-25 |
-| [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25 |
+| [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-11-26 |
 | [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2026-11-27 |
+| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29 |

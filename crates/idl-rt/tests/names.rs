@@ -10,8 +10,8 @@ use std::{fs, path::Path};
 
 use abnf::{Context, Grammar, LoadOptions, vectors};
 use idl_rt::names::{
-    ActionTarget, ErrorRef, MAX_ACTION_REF, is_label, is_member_name, is_name, parse_action_ref,
-    parse_error_ref, parse_interface_ref,
+    ActionTarget, ErrorRef, MAX_ACTION_REF, is_label, is_member_name, is_name, is_object_id_text,
+    parse_action_ref, parse_error_ref, parse_interface_ref,
 };
 
 fn grammars() -> std::path::PathBuf {
@@ -231,7 +231,9 @@ fn borrowed_parts() {
     );
     let a = parse_action_ref(b"aspis.catalog/1/@discover").unwrap();
     assert_eq!(a.target, ActionTarget::Group("discover"));
-    let id = "0123456789abcdef".repeat(4);
+    // aspis.catalog's ID, reserved(0x0201), in its text form (ADR 0070,
+    // rule 2).
+    let id = "ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-0000000000";
     let text = format!("{id}/1!#17");
     let e = parse_error_ref(text.as_bytes()).unwrap();
     assert!(matches!(
@@ -243,4 +245,9 @@ fn borrowed_parts() {
         }
     ));
     assert!(parse_error_ref(format!("{id}/1!#0").as_bytes()).is_err());
+    // The interim form, 64 hex digits, is gone.
+    let interim = "0123456789abcdef".repeat(4);
+    assert!(parse_error_ref(format!("{interim}/1!#17").as_bytes()).is_err());
+    assert!(is_object_id_text(id.as_bytes()));
+    assert!(!is_object_id_text(interim.as_bytes()));
 }

@@ -3,12 +3,12 @@
 
 # The nightly QEMU matrix (C68; ADR 0036, rule 4): each CPU with each GIC,
 # at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2.
-# Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz
-# target for 10 minutes on the merged, cached corpus, in two shards, and
-# the ABNF differential on 20,000 generated cases; and TLC with the nightly
-# constants (C12, C14, C15; ADR 0068, rule 10), in three shards, the first
-# after crates/ksched's, crates/kipc's and crates/kvm's seeded host tests at
-# 20 times their per-change runs.
+# Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
+# for 10 minutes, or its share of its shard's budget, on the merged, cached
+# corpus, in two shards, and the ABNF differential on 20,000 generated
+# cases; and TLC with the nightly constants (C12, C14, C15; ADR 0068,
+# rule 10), in three shards, the first after crates/ksched's, crates/kipc's and
+# crates/kvm's seeded host tests at 20 times their per-change runs.
 
 name: Nightly
 
@@ -35,16 +35,16 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # two shards: `--shard i/2` runs every second target from the i-th, 7
-  # and 7 of the 14. The harness merges each target's corpus after its
-  # run, and each shard saves its own targets' corpora under its own
-  # cache key, for the next night and for every pull request's replay,
-  # which restores both. `--budget 4200` caps a shard's fuzzing at 70
-  # minutes: up to 7 targets a shard get 10 minutes each, and each one
-  # more shortens the others' share. Corpus loads, merges, the builds and
-  # coverage come on top. A third shard comes when a shard's share gets
-  # too short (docs/design/call-language.md, "Seams for later",
-  # `--shard`; `tests/harness.rs`'s `nightly_shards` fails then).
+  # two shards: `--shard i/2` runs every second target from the i-th, 8 and
+  # 7 of the 15. The harness merges each target's corpus after its run, and
+  # each shard saves its own targets' corpora under its own cache key, for
+  # the next night and for every pull request's replay, which restores both.
+  # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets a
+  # shard get 10 minutes each, and each one more shortens the others' share,
+  # so the first shard's 8 get 525 s. Corpus loads, merges, the builds and
+  # coverage come on top. A third shard comes when a shard's share gets too
+  # short (docs/design/call-language.md, "Seams for later", `--shard`;
+  # `tests/harness.rs`'s `nightly_shards` fails then).
   # The step's own timeout fails the step, rather than canceling the job,
   # so the corpus, coverage and findings are still saved.
   #

@@ -4,7 +4,7 @@
 # 0021. Entropy: no key before the generator is seeded
 
 - **Status:** Accepted
-- **Date:** 2026-11-24
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -42,7 +42,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 3. **Nothing needs randomness before the gate.**
    - The boot stub uses the firmware's seed only for what it does itself.
    - The kernel uses no randomness.
-   - Objects that exist before the gate are the node's well-known objects, named from [0001](0001-object-identifiers.md)'s reserved sequence range.
+   - The only IDs used before the gate are reserved IDs ([0001](0001-object-identifiers.md), rule 7). Objects under the node's authority get IDs once the genesis key exists ([0001](0001-object-identifiers.md), rule 4).
 4. **Only justified estimates are credited.**
    - **Hardware generators that ASPIS drivers read** (virtio-rng, the Pi 4's SoC generator, and `RNDRRS` where the CPU has FEAT_RNG) are physical sources. Each is credited at its estimated rate once SP 800-90B health tests pass on its output.
    - **The firmware's seed** is credited only up to a limit set for each platform. ASPIS can't test it, so it never counts as the physical source that rule 5 requires.
@@ -52,6 +52,8 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - This covers genesis keys ([0001](0001-object-identifiers.md)), CA keys ([0020](0020-realm-certificate-authority.md)), federation keys ([0017](0017-openid-federation-membership.md)) and the tree-signing key ([0016](0016-authorization-sparse-merkle-tree.md)).
    - They are generated only when a physical source has contributed to the DRBG's state, as SP 800-90C's RBG2(P) requires, and immediately after a reseed with fresh entropy.
    - If no physical source is healthy, the request waits, and the node reports what it is waiting for.
+   - On a first boot the key service mints the genesis key as soon as this rule allows.
+   - The genesis key is stored durably before any ID under its authority is written durably, and before enrollment. A crash between minting and storing loses only a key that nothing references, and the next boot mints again.
 6. **Creating a realm is a ceremony.**
    - Creating a realm mints its CA root and intermediates, its federation keys and its tree-signing key. It is never an automatic step of a node's first boot.
    - It is an explicit ceremony, on a node that meets rule 5.
@@ -82,7 +84,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 - **The Pi 4 needs a driver before it can enroll.** Its SoC generator's noise source isn't publicly documented, so its credit rate starts conservatively.
 - **Cloned SD cards are safe**, because images hold no keys and persisted seeds are never credited.
 - **Time is the other first-boot gate.** The Pi 4 has no battery-backed clock, so enrollment also waits for authenticated time ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7; [0020](0020-realm-certificate-authority.md)).
-- **[0001](0001-object-identifiers.md) needs one more answer:** what fills the random field of IDs that exist before the gate.
+- **IDs before the gate need no randomness.** Only reserved IDs are used before the gate (rule 3), and they, like the node's well-known IDs, have the random field 0 ([0070](0070-the-object-id-format.md), rule 6). Rule 5 orders storing the genesis key before any ID under its authority is written.
 - **Reproducible tests** need a seed hook in test builds that production builds can't contain.
 
 ## References

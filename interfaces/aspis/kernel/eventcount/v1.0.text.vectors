@@ -16,7 +16,7 @@ ok@m-advance--reply	ok {"result":"0"}
 ok@m-advance--reply	ok
 ok@m-advance--reply	failed aspis.kernel.eventcount/1!overflow
 ok@m-advance--reply	refused aspis.rpc/1!malformed
-ok@m-advance--reply	indeterminate 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/1!#17
+ok@m-advance--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-advance--results	{"result":"1"}
 ok@m-advance--reply	ok {"result":"1"}
 ok@m-advance--results	{"result":"18446744073709551615"}
@@ -64,7 +64,7 @@ ok@m-wait--results	{"result":"0"}
 ok@m-wait--reply	ok {"result":"0"}
 ok@m-wait--reply	ok
 ok@m-wait--reply	refused aspis.rpc/1!malformed
-ok@m-wait--reply	indeterminate 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/1!#17
+ok@m-wait--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-wait--results	{"result":"1"}
 ok@m-wait--reply	ok {"result":"1"}
 ok@m-wait--results	{"result":"18446744073709551615"}
@@ -92,7 +92,7 @@ ok@m-read--results	{"result":"0"}
 ok@m-read--reply	ok {"result":"0"}
 ok@m-read--reply	ok
 ok@m-read--reply	refused aspis.rpc/1!malformed
-ok@m-read--reply	indeterminate 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/1!#17
+ok@m-read--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-read--results	{"result":"1"}
 ok@m-read--reply	ok {"result":"1"}
 ok@m-read--results	{"result":"18446744073709551615"}

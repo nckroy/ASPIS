@@ -4,7 +4,7 @@
 # 0026. The realm as a virtual cloud provider for twelve-factor apps
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -57,7 +57,7 @@ Much of what a cloud provider runs, a realm already runs:
      - a secret store;
      - a log router.
    - Each has versioned interfaces ([0014](0014-versioned-object-apis.md)), authenticates with its workload identity, and asks its node's PDP for decisions ([0018](0018-cedar-policy-language.md), [0019](0019-authzen-decision-protocol.md)).
-2. **Apps, deploys, builds and releases are objects.** Each is a new class in [0001](0001-object-identifiers.md)'s registry.
+2. **Apps, deploys, builds and releases are objects.** Each is a new class in [0070](0070-the-object-id-format.md)'s registry (rule 3).
    - An **app** names one codebase: a repository, and optionally a directory within it. It has many deploys.
    - A **deploy** is a running instance of an app. It holds its config vars, bindings, routes, formation, current release and minting authority (rule 11). It is named in the realm's namespace, for example `//<realm>/apps/<app>/<deploy>`, so Cedar's entity hierarchy can grant access by app or by subtree.
    - A **build** is immutable. It comes from one commit of its app's codebase.
@@ -127,6 +127,7 @@ Much of what a cloud provider runs, a realm already runs:
 11. **Each deploy has its own minting authority.**
     - A deploy's principals are minted under an authority of its own, as each external issuer's are ([0017](0017-openid-federation-membership.md), rule 5). There is one principal per process type.
     - Revoking a deploy is then a single branch revocation in the principal tree.
+    - The authority derives from the deploy object's ID, so a recreated deploy gets a new one ([0070](0070-the-object-id-format.md), rule 9).
     - An instance uses its process type's identity URI and holds its own key ([0022](0022-spiffe-and-wimse-workload-identity.md)).
 12. **The App API.**
     - The API is resource-oriented, with two bindings, as AuthZEN has ([0019](0019-authzen-decision-protocol.md), rule 2):

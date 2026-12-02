@@ -4,10 +4,12 @@
 //! The runtime of IDL-generated ASPIS bindings (ADR 0067, rule 10).
 //!
 //! It holds what generated code shares, and what the PDP, the token
-//! library and the catalog parse. It is `no_std`, forbids `unsafe`, and
-//! has no dependencies, because it decodes input from across a trust
-//! boundary (ADR 0068, rule 2). The design is
-//! docs/design/call-language.md ("Back ends", "Crates").
+//! library and the catalog parse. It is `no_std` and forbids `unsafe`,
+//! because it decodes input from across a trust boundary (ADR 0068, rule
+//! 2). Its one dependency is `aspis-object-id`, without its `authority`
+//! feature, for the object ID text form (ADR 0070, rules 2 and 11). That
+//! crate is `no_std` too, forbids `unsafe`, and then has no dependencies.
+//! The design is docs/design/call-language.md ("Back ends", "Crates").
 //!
 //! - [`wire`]: the core codecs, open-struct tails, and the decoding and
 //!   encoding contexts; [`view`]: borrowed views and unknown carriers;

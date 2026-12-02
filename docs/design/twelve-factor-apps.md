@@ -3,7 +3,7 @@
 
 # Twelve-factor apps, and the realm as their cloud
 
-*2026-11-24. Input to the design session. The decisions it led to are recorded in [ADR 0025](../decisions/0025-twelve-factor-app-contract.md) and [ADR 0026](../decisions/0026-realm-as-cloud-provider.md).*
+*2026-11-24, updated 2026-12-01. Input to the design session. The decisions it led to are recorded in [ADR 0025](../decisions/0025-twelve-factor-app-contract.md) and [ADR 0026](../decisions/0026-realm-as-cloud-provider.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Twelve-factor today](#2-twelve-factor-today)
@@ -450,7 +450,7 @@ erDiagram
 | Route | Hostname, optional path prefix, public or internal, and certificates | Yes |
 | Instance | Release, process type, node, job and state (§7.3) | Lifecycle only |
 
-Each is an object with an ID ([0001](../decisions/0001-object-identifiers.md)), so each needs a class in the ID format's class registry.
+Each is an object with an ID ([0001](../decisions/0001-object-identifiers.md)), so each has a class of its own in [0070](../decisions/0070-the-object-id-format.md)'s registry (rule 3).
 
 ### 5.4 The App API
 

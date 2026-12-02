@@ -4,7 +4,7 @@
 # 0027. Applications extend the system through objects and versioned interfaces
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -74,7 +74,7 @@ Both would have let a native application offer functionality outside the object 
      Nothing else is reserved for built-in code.
 4. **Types without new ID classes.**
    - An application defines a type with a type object, minted under its own authority. The type object names the type's manager and its interfaces.
-   - Objects of an application's type use a general-purpose class from [0001](0001-object-identifiers.md)'s registry. Their type is an attribute, which their manager reports through the base interface, as AEGIS recorded an object's type in its volume table of contents.
+   - Objects of an application's type use the general-purpose class from [0070](0070-the-object-id-format.md)'s registry (rule 3). Their type is an attribute, which their manager reports through the base interface, as AEGIS recorded an object's type in its volume table of contents.
 5. **Realm-wide reach.**
    - Objects an application creates are minted under an authority the realm assigns to its deploy ([0026](0026-realm-as-cloud-provider.md), rule 11). The control plane holds the authority's counter, and gives instances blocks of sequence numbers ([0001](0001-object-identifiers.md), rule 4).
    - The location service ([0004](0004-network-transparency-and-failure.md), rule 5) resolves the authority to the deploy's ready instances. A bind to any of the application's objects therefore reaches it from anywhere in the realm, as a bind to a system object does.

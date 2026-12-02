@@ -120,7 +120,12 @@ fn integers_bytes_ids_and_caps() {
     let got = write(|w| w.uuid(&uuid));
     assert_eq!(got, "\"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"");
     assert!(matches(&g, "json-uuid", &got));
+    // An ID is its text form (ADR 0070, rule 2).
     let got = write(|w| w.id(&[0xab; 32]));
+    assert_eq!(
+        got,
+        "\"abababab-abab-abab-abab-abababababab-abababababababab-ab-abab-ababababab\""
+    );
     assert!(matches(&g, "json-id", &got));
     assert_eq!(write(|w| w.cap(2)), r#"{"cap":2}"#);
 }

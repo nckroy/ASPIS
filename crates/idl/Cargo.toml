@@ -22,6 +22,9 @@ workspace = true
 # Loads each generated grammar and labels its vectors (ADR 0062, rule 8).
 abnf.workspace = true
 idl-rt.workspace = true
+# Object IDs: the text form, and the octets reserved(n) stands for (ADR
+# 0070, rules 2 and 5), without authority derivation.
+aspis-object-id.workspace = true
 # SHA3-256 for the lock (ADR 0067, rule 7), from the crypto wrapper and
 # only its SHA-3 family (ADR 0069, rule 2).
 aspis-crypto = { workspace = true, features = ["sha3"] }

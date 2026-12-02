@@ -4,7 +4,7 @@
 # 0017. Joining OpenID Federation topologies
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -52,6 +52,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - issues post-quantum-signed ASPIS tokens for use inside the realm.
 5. **Each external issuer gets its own minting authority.**
    - Principals created from one external issuer's identities are minted under an authority dedicated to that issuer. An authority needn't be a node: [0001](0001-object-identifiers.md)'s reserved ASPIS authority is the precedent.
+   - The authority derives from the object ID of the issuer's trust registration in the registry, so an issuer trusted again after a revocation gets a new one ([0070](0070-the-object-id-format.md), rule 9).
    - Distrusting an issuer is then one branch revocation in the principal tree.
    - Leaving a topology revokes, in a single epoch, the branches of the issuers trusted only through it.
 6. **Federation keys per class of topology.**

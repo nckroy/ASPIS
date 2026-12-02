@@ -14,8 +14,8 @@ edition 2026;
 //! Pagers read these requests tolerantly, skipping tail fields they don't
 //! know (kernel specification K76).
 //!
-//! The object ID is a placeholder until D35 assigns the reserved numbers
-//! (call-language note, L02).
+//! Its object ID is `reserved(0x0121)`, its number in ADR 0070's
+//! well-known table (rule 5).
 
 [id(aspis.kernel.pager), object_id(reserved(0x0121)), version(1.0), local]
 interface pager {

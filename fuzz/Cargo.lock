@@ -98,6 +98,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-object-id"
+version = "0.1.0"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -399,6 +403,7 @@ dependencies = [
  "abnf",
  "aspis-crypto",
  "aspis-interfaces",
+ "aspis-object-id",
  "fuzz-alloc",
  "idl",
  "idl-fixtures",
@@ -552,6 +557,7 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+ "aspis-object-id",
  "idl-rt",
 ]
 
@@ -566,6 +572,9 @@ dependencies = [
 [[package]]
 name = "idl-rt"
 version = "0.1.0"
+dependencies = [
+ "aspis-object-id",
+]
 
 [[package]]
 name = "inout"

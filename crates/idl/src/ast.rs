@@ -51,13 +51,14 @@ impl IfaceRef {
     }
 }
 
-/// `id-lit`: an object ID, until D34 gives its text form (L01).
+/// `id-lit`: an object ID (ADR 0067, rule 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdLit {
-    /// `reserved(n)`: the reserved authority with sequence number n (L02).
+    /// `reserved(n)`: the reserved authority with sequence number n, an
+    /// interface number of ADR 0070's well-known table (rule 5).
     Reserved(IntLit),
-    /// `hex(...)`: the 32 octets.
-    Hex([u8; 32]),
+    /// The ID in its text form, `object-id-text` (ADR 0070, rule 2).
+    Text(aspis_object_id::ObjectId),
 }
 
 /// One argument of an attribute.

@@ -11,7 +11,7 @@ m-get--args--key---value = %x22 m-get--args--key---value---digits %x22
 m-get--args--key---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-get--args--secret = %x22 %s"secret" %x22 ":" json-null
-m-get--call = %s"org.example.kinds/1/get" SP id-text [ SP m-get--args ]
+m-get--call = %s"org.example.kinds/1/get" SP object-id-text [ SP m-get--args ]
 
 ; method 1 "get": the reply
 m-get--results = "{" m-get--results--result m-get--results---a1 "}"
@@ -29,7 +29,7 @@ m-put--args = "{" m-put--args--item "," m-put--args--shape "," m-put--args--ev "
 m-put--args--item = %x22 %s"item" %x22 ":" r-thing
 m-put--args--shape = %x22 %s"shape" %x22 ":" t-shape
 m-put--args--ev = %x22 %s"ev" %x22 ":" r-event
-m-put--call = %s"org.example.kinds/1/put" SP id-text [ SP m-put--args ]
+m-put--call = %s"org.example.kinds/1/put" SP object-id-text [ SP m-put--args ]
 
 ; method 2 "put": the reply
 m-put--results = "{" m-put--results--ok m-put--results---a1 "}"
@@ -56,7 +56,7 @@ m-tail--args--after---value---digits = json-uint
 m-tail--args--lvl = %x22 %s"lvl" %x22 ":" t-level
 m-tail--args---b0 = m-tail--args--after m-tail--args---a1 / m-tail--args--lvl
 m-tail--args---a1 = [ "," m-tail--args--lvl ]
-m-tail--call = %s"org.example.kinds/1/tail" SP id-text [ SP m-tail--args ]
+m-tail--call = %s"org.example.kinds/1/tail" SP object-id-text [ SP m-tail--args ]
 
 ; method 3 "tail": the reply
 m-tail--results = "{" *1( m-tail--results---unknowns ) "}"
@@ -78,7 +78,7 @@ m-give--args--a = %x22 %s"a" %x22 ":" json-cap
 m-give--args--b = %x22 %s"b" %x22 ":" json-cap
 m-give--args--c = %x22 %s"c" %x22 ":" json-cap
 m-give--args---a1 = [ "," m-give--args--b ] "," m-give--args--c
-m-give--call = %s"org.example.kinds/1/give" SP id-text [ SP m-give--args ]
+m-give--call = %s"org.example.kinds/1/give" SP object-id-text [ SP m-give--args ]
 
 ; method 4 "give": the reply
 m-give--results = "{" m-give--results--result m-give--results---a1 "}"
@@ -99,7 +99,7 @@ m-big--args--a = %x22 %s"a" %x22 ":" json-cap
 m-big--args--b = %x22 %s"b" %x22 ":" json-cap
 m-big--args--data = %x22 %s"data" %x22 ":" m-big--args--data---value
 m-big--args--data---value = %x22 ( *1364json-b64-4 [ json-b64-2 / json-b64-3 ] / 1365json-b64-4 [ json-b64-2 ] ) %x22
-m-big--call = %s"org.example.kinds/1/big" SP id-text [ SP m-big--args ]
+m-big--call = %s"org.example.kinds/1/big" SP object-id-text [ SP m-big--args ]
 
 ; method 5 "big": the reply
 m-big--results = "{" m-big--results--n m-big--results---a1 "}"
@@ -117,7 +117,7 @@ m-big--reply = %s"ok" [ SP m-big--results ] / outcome-word SP error-ref
 ; method 6 "notify": the request, strict
 m-notify--args = "{" m-notify--args--ec "}"
 m-notify--args--ec = %x22 %s"ec" %x22 ":" json-cap
-m-notify--call = %s"org.example.kinds/1/notify" SP id-text [ SP m-notify--args ]
+m-notify--call = %s"org.example.kinds/1/notify" SP object-id-text [ SP m-notify--args ]
 
 ; method 6 "notify": the reply
 m-notify--results = "{" *1( m-notify--results---unknowns ) "}"
@@ -131,7 +131,7 @@ m-notify--reply = %s"ok" [ SP m-notify--results ] / outcome-word SP error-ref
 ; method 8 "later_op": the request, strict
 m-later-op--args = "{" m-later-op--args--x "}"
 m-later-op--args--x = %x22 %s"x" %x22 ":" r-later
-m-later-op--call = %s"org.example.kinds/1/later_op" SP id-text [ SP m-later-op--args ]
+m-later-op--call = %s"org.example.kinds/1/later_op" SP object-id-text [ SP m-later-op--args ]
 
 ; method 8 "later_op": the reply
 m-later-op--results = "{" m-later-op--results--result m-later-op--results---a1 "}"
@@ -149,7 +149,7 @@ m-newest--args = "{" m-newest--args--m "," m-newest--args--f "," m-newest--args-
 m-newest--args--m = %x22 %s"m" %x22 ":" t-mode
 m-newest--args--f = %x22 %s"f" %x22 ":" t-perms
 m-newest--args--w = %x22 %s"w" %x22 ":" t-wide
-m-newest--call = %s"org.example.kinds/1/newest" SP id-text [ SP m-newest--args ]
+m-newest--call = %s"org.example.kinds/1/newest" SP object-id-text [ SP m-newest--args ]
 
 ; method 9 "newest": the reply
 m-newest--results = "{" m-newest--results--result m-newest--results---a1 "}"
@@ -170,7 +170,7 @@ m-count--args--n = %x22 %s"n" %x22 ":" m-count--args--n---value
 m-count--args--n---value = json-uint
     ; constraint: at most 65535
     ; constraint: not 0
-m-count--call = %s"org.example.kinds/1/count" SP id-text [ SP m-count--args ]
+m-count--call = %s"org.example.kinds/1/count" SP object-id-text [ SP m-count--args ]
 
 ; method 10 "count": the reply
 m-count--results = "{" m-count--results--ids m-count--results---a1 "}"

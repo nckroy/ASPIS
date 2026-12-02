@@ -1,0 +1,398 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The reserved authority and the well-known table (ADR 0070, rules 4
+//! to 6).
+//!
+//! The reserved authority, [`RESERVED_AUTHORITY`], is RFC 9562's Max
+//! UUID. Its IDs are identical on every node (ADR 0001, rule 7). It and
+//! every node's authority share one space of numbers below 2^16, with
+//! disjoint ranges, so a number alone names a role and its range fixes
+//! its class ([`TABLE`]). Every reserved ID and every node-authority ID
+//! below 2^16 has the random field 0 (rule 6), so each is a pure function
+//! of its authority and number: [`reserved`] and [`node`] compute them.
+//!
+//! A well-known number names a lasting role, never a per-boot instance
+//! (ADR 0001, rule 4). A reserved node-service ID always means the
+//! caller's own node's service, and is never a principal (ADR 0001, rule
+//! 7). No ID under a node's authority exists before its genesis key does
+//! (ADR 0001, rule 4; ADR 0021, rule 3).
+//!
+//! [`TABLE`] must match the table in ADR 0070, rule 5, row for row.
+//! `cargo xtask idl` checks it. A chunk that binds a held number edits
+//! both in place.
+
+use crate::{Class, ObjectId, Random, Uuid};
+
+/// The reserved authority: RFC 9562's Max UUID (ADR 0070, rule 4).
+pub const RESERVED_AUTHORITY: Uuid = Uuid::MAX;
+
+/// `aspis.rpc`, the system errors (ADR 0065, rule 6). Published.
+pub const RPC: u16 = 0x0001;
+/// Held for `aspis.base`, the base discovery interface (ADR 0014, rule
+/// 5).
+pub const BASE: u16 = 0x0002;
+/// Held for the endpoint's kernel interface.
+pub const KERNEL_ENDPOINT: u16 = 0x0100;
+/// Held for the reply object's kernel interface.
+pub const KERNEL_REPLY: u16 = 0x0101;
+/// Held for the wait set's kernel interface.
+pub const KERNEL_WAIT_SET: u16 = 0x0102;
+/// `aspis.kernel.eventcount`, the call-language note's example.
+pub const KERNEL_EVENTCOUNT: u16 = 0x0103;
+/// Held for the thread's kernel interface.
+pub const KERNEL_THREAD: u16 = 0x0104;
+/// Held for the scheduling context's kernel interface.
+pub const KERNEL_SCHED_CONTEXT: u16 = 0x0105;
+/// Held for scheduling control's kernel interface.
+pub const KERNEL_SCHED_CONTROL: u16 = 0x0106;
+/// Held for the capability space's kernel interface.
+pub const KERNEL_CSPACE: u16 = 0x0107;
+/// Held for untyped memory's kernel interface.
+pub const KERNEL_UNTYPED: u16 = 0x0108;
+/// Held for the address space's kernel interface.
+pub const KERNEL_ADDRESS_SPACE: u16 = 0x0109;
+/// Held for the memory object's kernel interface.
+pub const KERNEL_MEMORY: u16 = 0x010a;
+/// Held for the pager object's kernel interface.
+pub const KERNEL_PAGER_OBJECT: u16 = 0x010b;
+/// Held for the job's kernel interface, `aspis.kernel.job`, which C17
+/// confirms.
+pub const KERNEL_JOB: u16 = 0x010c;
+/// Held for the interrupt controller's kernel interface.
+pub const KERNEL_INTERRUPT_CONTROL: u16 = 0x010d;
+/// Held for the interrupt handler's kernel interface.
+pub const KERNEL_INTERRUPT_HANDLER: u16 = 0x010e;
+/// Held for the ITS (interrupt translation service) device's kernel
+/// interface.
+pub const KERNEL_ITS_DEVICE: u16 = 0x010f;
+/// Held for the log ring's kernel interface.
+pub const KERNEL_LOG_RING: u16 = 0x0110;
+/// Held for the boot framebuffer's kernel interface.
+pub const KERNEL_BOOT_FRAMEBUFFER: u16 = 0x0111;
+/// Held for the device memory object's kernel interface.
+pub const KERNEL_DEVICE_MEMORY: u16 = 0x0112;
+/// `aspis.kernel.fault`. Published.
+pub const KERNEL_FAULT: u16 = 0x0120;
+/// `aspis.kernel.pager`. Published.
+pub const KERNEL_PAGER: u16 = 0x0121;
+/// `aspis.kernel.memory_request`, which C16 writes.
+pub const KERNEL_MEMORY_REQUEST: u16 = 0x0122;
+/// `aspis.catalog`, the interface (not the catalog object, [`CATALOG`]).
+pub const CATALOG_INTERFACE: u16 = 0x0201;
+/// `aspis.memory`, the memory server's interface (ADR 0058, rule 6).
+pub const MEMORY: u16 = 0x0202;
+/// Held for the entropy service's interface (C21 names it).
+pub const ENTROPY_INTERFACE: u16 = 0x0203;
+/// Held for the key service's interface (C25 names it).
+pub const KEY_INTERFACE: u16 = 0x0204;
+/// Held for the root server's interface (C19 names it).
+pub const ROOT_INTERFACE: u16 = 0x0205;
+/// The catalog object, a node service (ADR 0028, rule 3).
+pub const CATALOG: u16 = 0x8000;
+/// The entropy service, a node service.
+pub const ENTROPY_SERVICE: u16 = 0x8001;
+/// The memory server, a node service.
+pub const MEMORY_SERVER: u16 = 0x8002;
+/// The key service, a node service.
+pub const KEY_SERVICE: u16 = 0x8003;
+/// The node object, under the node's authority.
+pub const NODE: u16 = 0xf000;
+/// The node's root directory, under the node's authority.
+pub const ROOT_DIRECTORY: u16 = 0xf001;
+
+/// Which authority a row's numbers are under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Authority {
+    /// The reserved authority, [`RESERVED_AUTHORITY`].
+    Reserved,
+    /// Each node's own authority (ADR 0070, rule 8).
+    Node,
+}
+
+impl Authority {
+    /// The name ADR 0070's table writes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Node => "node",
+        }
+    }
+}
+
+/// What a row is (ADR 0070, rule 5, "Use").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Use {
+    /// An interface, bound to the row's name.
+    Interface,
+    /// Kept for the interface or object the table's notes give, whose
+    /// name a later chunk confirms.
+    Held,
+    /// A built-in type.
+    Type,
+    /// A node service.
+    NodeService,
+    /// A per-node well-known object.
+    NodeObject,
+    /// Free, in a range whose authority is fixed, and whose class is too
+    /// where the row gives one, as it does in every range of the reserved
+    /// authority.
+    Spare,
+    /// No class yet.
+    Unassigned,
+    /// Never assigned.
+    Never,
+}
+
+impl Use {
+    /// The name ADR 0070's table writes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interface => "interface",
+            Self::Held => "held",
+            Self::Type => "type",
+            Self::NodeService => "node service",
+            Self::NodeObject => "node object",
+            Self::Spare => "spare",
+            Self::Unassigned => "unassigned",
+            Self::Never => "never",
+        }
+    }
+}
+
+/// One row of the well-known table: the numbers `first` to `last`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Assignment {
+    /// The row's first number.
+    pub first: u16,
+    /// The row's last number, `first` for a single number.
+    pub last: u16,
+    /// The authority the numbers are under, if any yet.
+    pub authority: Option<Authority>,
+    /// The class of every ID in the row, if fixed.
+    pub class: Option<Class>,
+    /// What the row is.
+    pub usage: Use,
+    /// The interface name, for a bound number only.
+    pub name: Option<&'static str>,
+}
+
+/// A row, in [`TABLE`]'s shorthand.
+const fn row(
+    first: u16,
+    last: u16,
+    authority: Option<Authority>,
+    class: Option<Class>,
+    usage: Use,
+    name: Option<&'static str>,
+) -> Assignment {
+    Assignment {
+        first,
+        last,
+        authority,
+        class,
+        usage,
+        name,
+    }
+}
+
+const R: Option<Authority> = Some(Authority::Reserved);
+const N: Option<Authority> = Some(Authority::Node);
+const IFACE: Option<Class> = Some(Class::INTERFACE);
+const SERVICE: Option<Class> = Some(Class::NODE_SERVICE);
+
+/// A held interface number.
+const fn held(n: u16) -> Assignment {
+    row(n, n, R, IFACE, Use::Held, None)
+}
+
+/// A bound interface number.
+const fn bound(n: u16, name: &'static str) -> Assignment {
+    row(n, n, R, IFACE, Use::Interface, Some(name))
+}
+
+/// A range of spare interface numbers.
+const fn spare(first: u16, last: u16) -> Assignment {
+    row(first, last, R, IFACE, Use::Spare, None)
+}
+
+/// A node service's number.
+const fn service(n: u16) -> Assignment {
+    row(n, n, R, SERVICE, Use::NodeService, None)
+}
+
+/// A per-node well-known object's number.
+const fn node_object_row(n: u16, class: Class) -> Assignment {
+    row(n, n, N, Some(class), Use::NodeObject, None)
+}
+
+/// The well-known table (ADR 0070, rule 5), in number order. It covers
+/// every number below 2^16, with no gap or overlap.
+pub const TABLE: &[Assignment] = &[
+    row(0x0000, 0x0000, None, None, Use::Never, None),
+    bound(RPC, "aspis.rpc"),
+    held(BASE),
+    spare(0x0003, 0x00ff),
+    held(KERNEL_ENDPOINT),
+    held(KERNEL_REPLY),
+    held(KERNEL_WAIT_SET),
+    bound(KERNEL_EVENTCOUNT, "aspis.kernel.eventcount"),
+    held(KERNEL_THREAD),
+    held(KERNEL_SCHED_CONTEXT),
+    held(KERNEL_SCHED_CONTROL),
+    held(KERNEL_CSPACE),
+    held(KERNEL_UNTYPED),
+    held(KERNEL_ADDRESS_SPACE),
+    held(KERNEL_MEMORY),
+    held(KERNEL_PAGER_OBJECT),
+    held(KERNEL_JOB),
+    held(KERNEL_INTERRUPT_CONTROL),
+    held(KERNEL_INTERRUPT_HANDLER),
+    held(KERNEL_ITS_DEVICE),
+    held(KERNEL_LOG_RING),
+    held(KERNEL_BOOT_FRAMEBUFFER),
+    held(KERNEL_DEVICE_MEMORY),
+    spare(0x0113, 0x011f),
+    bound(KERNEL_FAULT, "aspis.kernel.fault"),
+    bound(KERNEL_PAGER, "aspis.kernel.pager"),
+    bound(KERNEL_MEMORY_REQUEST, "aspis.kernel.memory_request"),
+    spare(0x0123, 0x01ff),
+    spare(0x0200, 0x0200),
+    bound(CATALOG_INTERFACE, "aspis.catalog"),
+    bound(MEMORY, "aspis.memory"),
+    held(ENTROPY_INTERFACE),
+    held(KEY_INTERFACE),
+    held(ROOT_INTERFACE),
+    spare(0x0206, 0x0fff),
+    row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
+    row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
+    service(CATALOG),
+    service(ENTROPY_SERVICE),
+    service(MEMORY_SERVER),
+    service(KEY_SERVICE),
+    row(0x8004, 0x8fff, R, SERVICE, Use::Spare, None),
+    row(0x9000, 0xefff, None, None, Use::Unassigned, None),
+    node_object_row(NODE, Class::NODE),
+    node_object_row(ROOT_DIRECTORY, Class::DIRECTORY),
+    row(0xf002, 0xffff, N, None, Use::Spare, None),
+];
+
+/// Stands in for a number [`TABLE`] doesn't cover. It covers every one,
+/// as the tests check, so [`lookup`] never returns this.
+const UNCOVERED: Assignment = row(0, 0, None, None, Use::Never, None);
+
+/// The row that holds `n`.
+pub fn lookup(n: u16) -> &'static Assignment {
+    TABLE
+        .iter()
+        .find(|a| a.first <= n && n <= a.last)
+        .unwrap_or(&UNCOVERED)
+}
+
+/// The interface name bound to `n`, if `n` is bound.
+pub fn name_of(n: u16) -> Option<&'static str> {
+    lookup(n).name
+}
+
+/// The number bound to the interface `name`, if one is.
+pub fn number_of(name: &str) -> Option<u16> {
+    TABLE.iter().find(|a| a.name == Some(name)).map(|a| a.first)
+}
+
+/// Whether `n` is an interface number, `0x0001`–`0x0fff`: what the IDL's
+/// `reserved(n)` may name (ADR 0070, rule 5).
+pub const fn is_interface_number(n: u16) -> bool {
+    matches!(n, 0x0001..=0x0fff)
+}
+
+/// The ID of a well-known number: random field 0, version 1 (ADR 0070,
+/// rules 5 and 6).
+const fn well_known(authority: Uuid, n: u16, class: Class) -> ObjectId {
+    ObjectId::from_parts(
+        authority,
+        n as u64,
+        ObjectId::VERSION_1,
+        class,
+        Random::ZERO,
+    )
+}
+
+/// The ID that the IDL's `reserved(n)` names: the reserved authority,
+/// sequence n, version 1, class interface, random 0 (ADR 0070, rule 5).
+/// `None` unless `n` is an interface number. A spare number gives an ID
+/// too; `cargo xtask idl` refuses one in `interfaces/` until the table
+/// assigns it.
+pub const fn interface(n: u16) -> Option<ObjectId> {
+    if is_interface_number(n) {
+        Some(well_known(RESERVED_AUTHORITY, n, Class::INTERFACE))
+    } else {
+        None
+    }
+}
+
+/// The reserved ID of `n`, with the class the table fixes for it: an
+/// interface, a built-in type or a node service. `None` for a number
+/// whose row isn't under the reserved authority or has no class.
+pub fn reserved(n: u16) -> Option<ObjectId> {
+    let a = lookup(n);
+    match (a.authority, a.class) {
+        (Some(Authority::Reserved), Some(class)) => Some(well_known(RESERVED_AUTHORITY, n, class)),
+        _ => None,
+    }
+}
+
+/// The well-known ID of `n` under a node's authority, with the class the
+/// table fixes for it. `None` unless the row is a node object with a
+/// class, or unless `authority` is a version 8 UUID, as every node's is
+/// (ADR 0070, rule 8).
+///
+/// Call it only once the key service reports the node's authority: no ID
+/// under it exists before the genesis key does (ADR 0001, rule 4; ADR
+/// 0050, rule 6).
+pub fn node(authority: Uuid, n: u16) -> Option<ObjectId> {
+    let a = lookup(n);
+    match (a.authority, a.class) {
+        (Some(Authority::Node), Some(class)) if authority.is_v8() => {
+            Some(well_known(authority, n, class))
+        }
+        _ => None,
+    }
+}
+
+/// `aspis.rpc`'s ID: `reserved(0x0001)`.
+pub const fn rpc() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, RPC, Class::INTERFACE)
+}
+
+/// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`
+/// interface's, which is `reserved(0x0201)`.
+pub const fn catalog() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, CATALOG, Class::NODE_SERVICE)
+}
+
+/// The entropy service's ID, on every node.
+pub const fn entropy_service() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, ENTROPY_SERVICE, Class::NODE_SERVICE)
+}
+
+/// The memory server's ID, on every node.
+pub const fn memory_server() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, MEMORY_SERVER, Class::NODE_SERVICE)
+}
+
+/// The key service's ID, on every node.
+pub const fn key_service() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, KEY_SERVICE, Class::NODE_SERVICE)
+}
+
+/// The node object's ID under the node's `authority`, or `None` if that
+/// isn't a version 8 UUID.
+pub fn node_object(authority: Uuid) -> Option<ObjectId> {
+    node(authority, NODE)
+}
+
+/// The node's root directory's ID under the node's `authority`, or `None`
+/// if that isn't a version 8 UUID.
+pub fn root_directory(authority: Uuid) -> Option<ObjectId> {
+    node(authority, ROOT_DIRECTORY)
+}

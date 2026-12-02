@@ -107,6 +107,30 @@ fn diagnostics_carry_line_and_column() {
     assert_eq!(d[0].line_col(src), (4, 11));
 }
 
+/// An object ID's text form with an uppercase digit, in its first nine
+/// characters or later, is refused by the text form's parser, which
+/// points at the digit and says why (ADR 0070, rule 2).
+#[test]
+fn an_uppercase_object_id_points_at_the_digit() {
+    let id = "0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0006-0102030405";
+    let head = "edition 2026;\n[id(org.example.t), object_id(";
+    let src = |id: &str| format!("{head}{id}), version(1.0)]\ninterface t {{}}\n").into_bytes();
+    assert!(parse(&src(id), &Limits::default()).is_ok());
+    for at in [0, 9, 40, 71] {
+        let mut bad = id.as_bytes().to_vec();
+        bad[at] = b'E';
+        let bad = String::from_utf8(bad).unwrap();
+        let d = parse(&src(&bad), &Limits::default()).unwrap_err();
+        assert_eq!(d.code, Code::Syntax, "{bad}");
+        assert_eq!(d.span.start as usize, head.len() + at, "{bad}");
+        assert!(
+            d.message.contains("an uppercase hex digit"),
+            "{}",
+            d.message
+        );
+    }
+}
+
 fn wrap(body: &str) -> Vec<u8> {
     format!("edition 2026;\n[id(a.b)] interface b {{\n{body}\n}}\n").into_bytes()
 }

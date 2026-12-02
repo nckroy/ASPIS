@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The class registry and the well-known table hold together (ADR 0070,
+//! rules 3 to 6). Whether they match the record's tables is `cargo xtask
+//! idl`'s check.
+
+use std::collections::BTreeSet;
+
+use aspis_object_id::{
+    Class, ObjectId, Random, Uuid,
+    class::REGISTRY,
+    well_known::{self, Authority, TABLE, Use},
+};
+
+fn v8() -> Uuid {
+    "34f23246-5b0d-8c23-8276-172c1e4d02b9".parse().unwrap()
+}
+
+#[test]
+fn classes_are_unique_sorted_and_in_their_ranges() {
+    let mut names = BTreeSet::new();
+    for pair in REGISTRY.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "{:?} then {:?}", pair[0], pair[1]);
+    }
+    for &(class, name) in REGISTRY {
+        assert_ne!(class, Class(0), "0x0000 is never assigned");
+        assert!(class.is_system() || class.is_platform(), "{name}");
+        assert!(names.insert(name), "{name} twice");
+        assert_eq!(class.name(), Some(name));
+        assert_eq!(Class::from_name(name), Some(class));
+        assert!(
+            name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            "{name}"
+        );
+    }
+    assert_eq!(Class(0).name(), None);
+    assert_eq!(Class(0x0200).name(), None);
+    assert_eq!(Class::from_name("nothing"), None);
+}
+
+#[test]
+fn the_table_covers_every_number_once() {
+    let mut next: u32 = 0;
+    for a in TABLE {
+        assert_eq!(
+            u32::from(a.first),
+            next,
+            "a gap or overlap at {:#06x}",
+            a.first
+        );
+        assert!(a.first <= a.last);
+        next = u32::from(a.last) + 1;
+    }
+    assert_eq!(next, 1 << 16);
+    for n in 0..=u16::MAX {
+        let a = well_known::lookup(n);
+        assert!(a.first <= n && n <= a.last);
+    }
+}
+
+#[test]
+fn rows_are_consistent() {
+    let mut names = BTreeSet::new();
+    for a in TABLE {
+        let what = format!("{:#06x}", a.first);
+        // Only bound interfaces have names, each once.
+        assert_eq!(a.name.is_some(), a.usage == Use::Interface, "{what}");
+        if let Some(name) = a.name {
+            assert!(names.insert(name), "{name} twice");
+            assert_eq!(a.first, a.last, "{what}");
+            assert!(name.starts_with("aspis."), "{name}");
+            assert_eq!(well_known::number_of(name), Some(a.first));
+            assert_eq!(well_known::name_of(a.first), Some(name));
+        }
+        // Each row's class is registered, and its use fits its class.
+        if let Some(class) = a.class {
+            assert!(class.name().is_some(), "{what}");
+        }
+        match a.usage {
+            Use::Interface | Use::Held => {
+                assert_eq!(a.authority, Some(Authority::Reserved), "{what}");
+                assert_eq!(a.class, Some(Class::INTERFACE), "{what}");
+                assert_eq!(a.first, a.last, "{what}");
+            }
+            Use::Type => assert_eq!(a.class, Some(Class::TYPE), "{what}"),
+            Use::NodeService => assert_eq!(a.class, Some(Class::NODE_SERVICE), "{what}"),
+            Use::NodeObject => assert_eq!(a.authority, Some(Authority::Node), "{what}"),
+            Use::Spare => {
+                // The authority is fixed; the class is too in every
+                // range of the reserved authority.
+                assert!(a.authority.is_some(), "{what}");
+                if a.authority == Some(Authority::Reserved) {
+                    assert!(a.class.is_some(), "{what}");
+                }
+            }
+            Use::Unassigned | Use::Never => {
+                assert_eq!((a.authority, a.class), (None, None), "{what}");
+            }
+        }
+        // Interfaces sit in 0x0001-0x0fff, and nothing else does.
+        let interface = a.class == Some(Class::INTERFACE);
+        assert_eq!(
+            interface,
+            well_known::is_interface_number(a.first) && well_known::is_interface_number(a.last),
+            "{what}"
+        );
+    }
+    // The numbers kept for C16, and those already published.
+    assert_eq!(
+        well_known::name_of(0x0122),
+        Some("aspis.kernel.memory_request")
+    );
+    assert_eq!(well_known::lookup(0x010c).usage, Use::Held);
+    assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));
+    assert_eq!(well_known::name_of(0x0120), Some("aspis.kernel.fault"));
+    assert_eq!(well_known::name_of(0x0121), Some("aspis.kernel.pager"));
+    assert_eq!(well_known::name_of(0x0103), Some("aspis.kernel.eventcount"));
+    assert_eq!(well_known::name_of(0x0201), Some("aspis.catalog"));
+    assert_eq!(well_known::name_of(0x0202), Some("aspis.memory"));
+    assert_eq!(well_known::number_of("aspis.nothing"), None);
+}
+
+#[test]
+fn reserved_and_node_ids_follow_the_table() {
+    let mut ids = BTreeSet::new();
+    for n in 0..=u16::MAX {
+        let a = well_known::lookup(n);
+        let interface = well_known::interface(n);
+        let reserved = well_known::reserved(n);
+        let node = well_known::node(v8(), n);
+        // interface(n) exactly for interface numbers, as the IDL's
+        // reserved(n) is.
+        assert_eq!(interface.is_some(), well_known::is_interface_number(n));
+        if let Some(id) = interface {
+            assert_eq!(reserved, Some(id));
+        }
+        // reserved(n) exactly where the row is under the reserved
+        // authority with a class; node(a, n) where under a node's.
+        assert_eq!(
+            reserved.is_some(),
+            a.authority == Some(Authority::Reserved) && a.class.is_some(),
+            "{n:#06x}"
+        );
+        assert_eq!(
+            node.is_some(),
+            a.authority == Some(Authority::Node) && a.class.is_some(),
+            "{n:#06x}"
+        );
+        for (id, auth) in [(reserved, well_known::RESERVED_AUTHORITY), (node, v8())] {
+            let Some(id) = id else { continue };
+            assert_eq!(id.authority(), auth);
+            assert_eq!(id.sequence(), u64::from(n));
+            assert_eq!(id.version(), ObjectId::VERSION_1);
+            assert_eq!(Some(id.class()), a.class);
+            assert_eq!(id.random(), Random::ZERO, "ADR 0070, rule 6");
+            assert!(id.is_well_known());
+            // One number gives one ID, and no two numbers the same one.
+            assert!(ids.insert(id), "{n:#06x}");
+        }
+    }
+    // A node ID needs a node's authority, a version 8 UUID.
+    assert_eq!(well_known::node(Uuid::MAX, well_known::NODE), None);
+    assert_eq!(well_known::node(Uuid::NIL, well_known::NODE), None);
+    // Spare node numbers have no class yet, so no ID.
+    assert_eq!(well_known::node(v8(), 0xf002), None);
+}
+
+#[test]
+fn named_constructors() {
+    let reserved = |n| well_known::reserved(n).unwrap();
+    assert_eq!(well_known::rpc(), reserved(well_known::RPC));
+    assert_eq!(well_known::rpc().class(), Class::INTERFACE);
+    assert_eq!(well_known::catalog(), reserved(well_known::CATALOG));
+    assert_eq!(well_known::catalog().class(), Class::NODE_SERVICE);
+    assert_ne!(
+        well_known::catalog(),
+        reserved(well_known::CATALOG_INTERFACE),
+        "the catalog object isn't the aspis.catalog interface"
+    );
+    assert_eq!(
+        well_known::entropy_service(),
+        reserved(well_known::ENTROPY_SERVICE)
+    );
+    assert_eq!(
+        well_known::memory_server(),
+        reserved(well_known::MEMORY_SERVER)
+    );
+    assert_eq!(well_known::key_service(), reserved(well_known::KEY_SERVICE));
+    let node = well_known::node_object(v8()).unwrap();
+    assert_eq!(node, well_known::node(v8(), well_known::NODE).unwrap());
+    assert_eq!(node.class(), Class::NODE);
+    let root = well_known::root_directory(v8()).unwrap();
+    assert_eq!(root.class(), Class::DIRECTORY);
+    assert_eq!(root.sequence(), 0xf001);
+    assert_eq!(well_known::node_object(Uuid::MAX), None);
+    // Reserved IDs sort after every derived authority's (ADR 0070,
+    // Consequences).
+    assert!(node < well_known::rpc());
+}

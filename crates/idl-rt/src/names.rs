@@ -105,8 +105,8 @@ pub enum ErrorRef<'a> {
         major: u16,
         error: &'a str,
     },
-    /// `<id-text>/1!#17`. The ID is in the interim text form, 64 lowercase
-    /// hex digits, until D34 (L01).
+    /// `<object-id-text>/1!#17`: the interface's ID in its text form (ADR
+    /// 0070, rule 2).
     Code {
         interface_id: &'a str,
         major: u16,
@@ -197,11 +197,10 @@ pub fn number(s: &[u8]) -> Option<(u16, usize)> {
     u16::try_from(v).ok().map(|v| (v, digits))
 }
 
-/// `id-text`: 64 lowercase hex digits (interim, until D34).
-pub fn is_id_text(s: &[u8]) -> bool {
-    s.len() == 64
-        && s.iter()
-            .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+/// `object-id-text`: an object ID's text form, 72 characters of lowercase
+/// hex and hyphens (ADR 0070, rule 2), as `aspis-object-id` parses it.
+pub fn is_object_id_text(s: &[u8]) -> bool {
+    aspis_object_id::ObjectId::parse_text(s).is_ok()
 }
 
 fn text(s: &[u8]) -> Result<&str, ParseError> {
@@ -262,7 +261,7 @@ pub fn parse_error_ref(s: &[u8]) -> Result<ErrorRef<'_>, ParseError> {
         .iter()
         .position(|&b| b == b'/')
         .ok_or(ParseError { at: s.len() })?;
-    if is_id_text(&s[..slash]) {
+    if is_object_id_text(&s[..slash]) {
         let (major, n) = number(&s[slash + 1..]).ok_or(ParseError { at: slash + 1 })?;
         let at = slash + 1 + n;
         return match &s[at..] {

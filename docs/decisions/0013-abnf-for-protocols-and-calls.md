@@ -4,7 +4,7 @@
 # 0013. ABNF for protocols, formats, and every RPC and IPC call
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-26
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -21,7 +21,7 @@ ABNF is the IETF's grammar notation: RFC 5234, extended by RFC 7405 for case-sen
    - every RPC and IPC call: the message header, each method's request and reply, and error replies, except the private system-call ABI between the kernel and its interface library ([0059](0059-the-kernel-interface-library.md), rule 2);
    - every network protocol message;
    - every machine-read text format, including:
-     - the object ID text form ([0001](0001-object-identifiers.md));
+     - the object ID text form ([0001](0001-object-identifiers.md); [0070](0070-the-object-id-format.md), rule 2);
      - names and paths;
      - token claim values ([0015](0015-jwt-tokens-and-oidc-identity.md));
      - configuration files.

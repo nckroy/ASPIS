@@ -7,15 +7,15 @@
 # octets, with \t, \\ and \xHH escapes. "errc" vectors match the
 # context-free grammar and break a constraint (ADR 0062, rule 8).
 ok@m-ping--args	{}
-ok@m-ping--call	org.example.base/1/ping 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef {}
-ok@m-ping--call	org.example.base/1/ping 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+ok@m-ping--call	org.example.base/1/ping 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-ping--call	org.example.base/1/ping 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
 err@m-ping--args	{ }
-err@m-ping--call	org.example.base/1/ping 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef { }
+err@m-ping--call	org.example.base/1/ping 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
 ok@m-ping--results	{"result":0}
 ok@m-ping--reply	ok {"result":0}
 ok@m-ping--reply	ok
 ok@m-ping--reply	refused aspis.rpc/1!malformed
-ok@m-ping--reply	indeterminate 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/1!#17
+ok@m-ping--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-ping--results	{"result":1}
 ok@m-ping--reply	ok {"result":1}
 ok@m-ping--results	{"result":255}

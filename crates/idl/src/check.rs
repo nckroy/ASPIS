@@ -211,12 +211,39 @@ impl<'m> Checker<'m> {
             }
             Some(_) => {}
         }
-        if ast::attr(&iface.attrs, "object_id").is_none() {
-            self.err(
+        match ast::attr(&iface.attrs, "object_id").map(|a| a.args.as_deref()) {
+            None => self.err(
                 span,
                 Code::Header,
-                "the header needs object_id(reserved(n)) or object_id(hex(...))",
-            );
+                "the header needs object_id(reserved(n)) or object_id(<object ID text>)",
+            ),
+            // reserved(n) names an interface number of ADR 0070's
+            // well-known table: 0x0001 to 0x0fff (rule 5). That bounds n
+            // below 2^16, as ADR 0001, rule 4 does.
+            Some(Some([AttrArg::Id(IdLit::Reserved(n), s)])) => {
+                let interface = n
+                    .value
+                    .and_then(|v| u16::try_from(v).ok())
+                    .is_some_and(aspis_object_id::well_known::is_interface_number);
+                if !interface {
+                    self.err(
+                        *s,
+                        Code::Header,
+                        "reserved(n) takes an interface number, 0x0001 to 0x0fff (ADR 0070, rule 5)",
+                    );
+                }
+            }
+            Some(Some([AttrArg::Id(IdLit::Text(id), s)])) => {
+                if let Some(why) = crate::ids::text_problem(id) {
+                    self.err(
+                        *s,
+                        Code::Header,
+                        format!("object_id({id}) can't name an interface: {why}"),
+                    );
+                }
+            }
+            // attrs() reports any other shape.
+            Some(_) => {}
         }
     }
 
@@ -260,11 +287,8 @@ impl<'m> Checker<'m> {
             | "sensitive" | "nonzero" | "closed" | "refused" => args.is_none(),
             "version" | "since" | "deprecated" => matches!(args, Some([AttrArg::Version(..)])),
             "id" | "type" => matches!(args, Some([AttrArg::Name(..)])),
-            "object_id" => match args {
-                Some([AttrArg::Id(IdLit::Reserved(n), _)]) => n.value.is_some_and(|v| u64::try_from(v).is_ok()),
-                Some([AttrArg::Id(IdLit::Hex(_), _)]) => true,
-                _ => false,
-            },
+            // The header check judges the ID itself.
+            "object_id" => matches!(args, Some([AttrArg::Id(..)])),
             "parents" => args.is_some_and(|a| a.iter().all(|x| matches!(x, AttrArg::Name(..)))),
             "groups" | "group" => args.is_some_and(|a| a.iter().all(|x| matches!(x, AttrArg::Member(..)))),
             "requires" => args.is_some_and(|a| {
@@ -278,7 +302,7 @@ impl<'m> Checker<'m> {
             let shape = match name {
                 "version" | "since" | "deprecated" => "a version, M.m",
                 "id" | "type" => "one dotted name",
-                "object_id" => "reserved(n), n a u64, or hex(...)",
+                "object_id" => "reserved(n), or an object ID's text form",
                 "parents" => "dotted type names",
                 "groups" | "group" => "group names",
                 "requires" => "rights: read, write, grant, grant_reply",

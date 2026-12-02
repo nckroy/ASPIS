@@ -20,7 +20,7 @@ m-capability--args---a1 = "," m-capability--args--address m-capability--args---a
 m-capability--args---a2 = "," m-capability--args--problem m-capability--args---a3
 m-capability--args---a3 = *1( "," m-capability--args---unknowns )
     ; constraint: ascending m-capability--args---unknown-tag
-m-capability--call = %s"aspis.kernel.fault/1/capability" SP id-text [ SP m-capability--args ]
+m-capability--call = %s"aspis.kernel.fault/1/capability" SP object-id-text [ SP m-capability--args ]
 
 ; method 1 "capability": the reply
 m-capability--results = "{" *1( m-capability--results---unknowns ) "}"
@@ -47,7 +47,7 @@ m-unmapped--args---a1 = "," m-unmapped--args--address m-unmapped--args---a2
 m-unmapped--args---a2 = "," m-unmapped--args--access m-unmapped--args---a3
 m-unmapped--args---a3 = *1( "," m-unmapped--args---unknowns )
     ; constraint: ascending m-unmapped--args---unknown-tag
-m-unmapped--call = %s"aspis.kernel.fault/1/unmapped" SP id-text [ SP m-unmapped--args ]
+m-unmapped--call = %s"aspis.kernel.fault/1/unmapped" SP object-id-text [ SP m-unmapped--args ]
 
 ; method 2 "unmapped": the reply
 m-unmapped--results = "{" *1( m-unmapped--results---unknowns ) "}"
@@ -79,7 +79,7 @@ m-page-unavailable--args---a2 = "," m-page-unavailable--args--badge m-page-unava
 m-page-unavailable--args---a3 = "," m-page-unavailable--args--key m-page-unavailable--args---a4
 m-page-unavailable--args---a4 = *1( "," m-page-unavailable--args---unknowns )
     ; constraint: ascending m-page-unavailable--args---unknown-tag
-m-page-unavailable--call = %s"aspis.kernel.fault/1/page_unavailable" SP id-text [ SP m-page-unavailable--args ]
+m-page-unavailable--call = %s"aspis.kernel.fault/1/page_unavailable" SP object-id-text [ SP m-page-unavailable--args ]
 
 ; method 3 "page_unavailable": the reply
 m-page-unavailable--results = "{" *1( m-page-unavailable--results---unknowns ) "}"
@@ -111,7 +111,7 @@ m-page-deadline--args---a2 = "," m-page-deadline--args--badge m-page-deadline--a
 m-page-deadline--args---a3 = "," m-page-deadline--args--cause m-page-deadline--args---a4
 m-page-deadline--args---a4 = *1( "," m-page-deadline--args---unknowns )
     ; constraint: ascending m-page-deadline--args---unknown-tag
-m-page-deadline--call = %s"aspis.kernel.fault/1/page_deadline" SP id-text [ SP m-page-deadline--args ]
+m-page-deadline--call = %s"aspis.kernel.fault/1/page_deadline" SP object-id-text [ SP m-page-deadline--args ]
 
 ; method 4 "page_deadline": the reply
 m-page-deadline--results = "{" *1( m-page-deadline--results---unknowns ) "}"
@@ -140,7 +140,7 @@ m-memory--args---a2 = "," m-memory--args--need m-memory--args---a3
 m-memory--args---a3 = "," m-memory--args--cause m-memory--args---a4
 m-memory--args---a4 = *1( "," m-memory--args---unknowns )
     ; constraint: ascending m-memory--args---unknown-tag
-m-memory--call = %s"aspis.kernel.fault/1/memory" SP id-text [ SP m-memory--args ]
+m-memory--call = %s"aspis.kernel.fault/1/memory" SP object-id-text [ SP m-memory--args ]
 
 ; method 5 "memory": the reply
 m-memory--results = "{" *1( m-memory--results---unknowns ) "}"
@@ -168,7 +168,7 @@ m-user-exception--args---a1 = "," m-user-exception--args--class m-user-exception
 m-user-exception--args---a2 = "," m-user-exception--args--iss m-user-exception--args---a3
 m-user-exception--args---a3 = *1( "," m-user-exception--args---unknowns )
     ; constraint: ascending m-user-exception--args---unknown-tag
-m-user-exception--call = %s"aspis.kernel.fault/1/user_exception" SP id-text [ SP m-user-exception--args ]
+m-user-exception--call = %s"aspis.kernel.fault/1/user_exception" SP object-id-text [ SP m-user-exception--args ]
 
 ; method 6 "user_exception": the reply
 m-user-exception--results = "{" *1( m-user-exception--results---unknowns ) "}"
@@ -193,7 +193,7 @@ m-unknown-syscall--args---unknowns = m-unknown-syscall--args---unknown *( "," m-
 m-unknown-syscall--args---a1 = "," m-unknown-syscall--args--number m-unknown-syscall--args---a2
 m-unknown-syscall--args---a2 = *1( "," m-unknown-syscall--args---unknowns )
     ; constraint: ascending m-unknown-syscall--args---unknown-tag
-m-unknown-syscall--call = %s"aspis.kernel.fault/1/unknown_syscall" SP id-text [ SP m-unknown-syscall--args ]
+m-unknown-syscall--call = %s"aspis.kernel.fault/1/unknown_syscall" SP object-id-text [ SP m-unknown-syscall--args ]
 
 ; method 7 "unknown_syscall": the reply
 m-unknown-syscall--results = "{" *1( m-unknown-syscall--results---unknowns ) "}"
@@ -223,7 +223,7 @@ m-timeout--args---a1 = "," m-timeout--args--badge m-timeout--args---a2
 m-timeout--args---a2 = "," m-timeout--args--used m-timeout--args---a3
 m-timeout--args---a3 = *1( "," m-timeout--args---unknowns )
     ; constraint: ascending m-timeout--args---unknown-tag
-m-timeout--call = %s"aspis.kernel.fault/1/timeout" SP id-text [ SP m-timeout--args ]
+m-timeout--call = %s"aspis.kernel.fault/1/timeout" SP object-id-text [ SP m-timeout--args ]
 
 ; method 8 "timeout": the reply
 m-timeout--results = "{" *1( m-timeout--results---unknowns ) "}"
@@ -248,7 +248,7 @@ m-context-withdrawn--args---unknowns = m-context-withdrawn--args---unknown *( ",
 m-context-withdrawn--args---a1 = "," m-context-withdrawn--args--badge m-context-withdrawn--args---a2
 m-context-withdrawn--args---a2 = *1( "," m-context-withdrawn--args---unknowns )
     ; constraint: ascending m-context-withdrawn--args---unknown-tag
-m-context-withdrawn--call = %s"aspis.kernel.fault/1/context_withdrawn" SP id-text [ SP m-context-withdrawn--args ]
+m-context-withdrawn--call = %s"aspis.kernel.fault/1/context_withdrawn" SP object-id-text [ SP m-context-withdrawn--args ]
 
 ; method 9 "context_withdrawn": the reply
 m-context-withdrawn--results = "{" *1( m-context-withdrawn--results---unknowns ) "}"
@@ -275,7 +275,7 @@ m-debug--args---a1 = "," m-debug--args--event m-debug--args---a2
 m-debug--args---a2 = "," m-debug--args--address m-debug--args---a3
 m-debug--args---a3 = *1( "," m-debug--args---unknowns )
     ; constraint: ascending m-debug--args---unknown-tag
-m-debug--call = %s"aspis.kernel.fault/1/debug" SP id-text [ SP m-debug--args ]
+m-debug--call = %s"aspis.kernel.fault/1/debug" SP object-id-text [ SP m-debug--args ]
 
 ; method 10 "debug": the reply
 m-debug--results = "{" *1( m-debug--results---unknowns ) "}"

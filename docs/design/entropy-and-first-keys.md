@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md).*
+*2026-11-24, updated 2026-12-01. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
@@ -92,7 +92,7 @@ sequenceDiagram
 |---|---|---|---|
 | Boot stub | Anything it randomizes itself | The firmware's seed | Yes, using that seed only |
 | Kernel | Nothing | — | — |
-| Root server and early servers | Object IDs ([0001](../decisions/0001-object-identifiers.md)) | No randomness: these are well-known IDs from the reserved sequence range | Yes |
+| Root server and early servers | Object IDs ([0001](../decisions/0001-object-identifiers.md)) | No randomness: before the gate only reserved IDs are used, and their random field is 0 ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0070](../decisions/0070-the-object-id-format.md), rule 6) | Yes |
 | Entropy service | Its own DRBG | Seed material | It is the gate |
 | Key service, first boot | The genesis key, which is permanent, and the first operational keys | 192-bit strength, prediction resistance and a physical source | No: it waits |
 | ID minting | 40 random bits for each ID | Uniqueness, not secrecy | No |
@@ -116,7 +116,7 @@ Both come after the gate, provided nothing can produce a key before the entropy 
   - But it puts a DRBG and its hash function in the kernel, against [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) rule 6, and it enlarges the trusted computing base.
 - **In a user-space entropy service** (chosen).
   - Cryptography stays out of the kernel.
-  - Every consumer must wait for the service. That works because neither the kernel nor the early servers need randomness: the objects they create have well-known IDs.
+  - Every consumer must wait for the service. That works because neither the kernel nor the early servers need randomness: the only IDs used before the gate are reserved IDs, whose random field is 0 ([0070](../decisions/0070-the-object-id-format.md), rule 6).
 
 ### 4.2 Crediting sources
 
@@ -148,7 +148,7 @@ Both come after the gate, provided nothing can produce a key before the entropy 
      - Nothing that runs before the gate needs randomness.
 2. **0001's random bits, before the gate and before storage.**
    - An ID's sequence number needs a durably reserved block ([0001](../decisions/0001-object-identifiers.md), rule 4), and its 40 random bits need the generator. Early in boot, neither storage nor the generator is ready.
-   - **Resolution:** objects that exist before the gate are the node's well-known objects, named from the reserved sequence range. The design session settles what fills their random field.
+   - **Resolution:** the only IDs used before the gate are reserved IDs, such as the node services'. The node's own well-known objects take IDs under its authority once the genesis key exists, and every reserved and well-known ID has the random field 0 ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0070](../decisions/0070-the-object-id-format.md), rule 6).
 3. **Cloned images.**
    - Pi clusters are often built by flashing one image onto many cards. If that image held a genesis key or a credited seed, every node would share it.
    - **Resolution:**
@@ -170,7 +170,7 @@ Both come after the gate, provided nothing can produce a key before the entropy 
 - **Credit rates** for each source on each platform, including jitter measurements on the Pi 4.
 - **The Pi 4's SoC generator.** Its noise source isn't publicly documented, so how far can it be credited?
 - **The reseed interval.**
-- **IDs minted before the gate:** what fills the random field of the node's well-known objects.
+- **IDs minted before the gate:** what fills the random field of the node's well-known objects. Decided: 0 ([0070](../decisions/0070-the-object-id-format.md), rule 6), and only reserved IDs are used before the gate ([0021](../decisions/0021-entropy-before-keys.md), rule 3).
 - **The realm-creation ceremony:** whether it should demand a full-entropy (RBG3) source, such as an HSM, for the root key. Decided: [0021](../decisions/0021-entropy-before-keys.md), rules 5 and 6. The ceremony demands a node that meets rule 5, with a physical source and prediction resistance, not an RBG3 source; entropy from an HSM may be mixed in but is never credited.
 - **Reproducible tests:** a seed-injection hook for test builds only, and how production builds are kept free of it. Decided: [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6–8. Only builds compiled with `--cfg aspis_test_build` contain the hook, and CI checks that production images hold no test code.
 - **The persisted seed:** where it lives in the store, and when it is rewritten.

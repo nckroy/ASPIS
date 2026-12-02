@@ -220,6 +220,134 @@ fn names_agreement_catches_a_lenient_parser() {
 }
 
 #[test]
+fn object_id_agreement_catches_a_lenient_parser() {
+    use aspis_object_id::{ObjectId, Uuid};
+    use oracle::{ID_FORM, UUID_FORM};
+    common::on_big_stack(|| {
+        // A parser that also reads uppercase, as RFC 9562 does on input,
+        // which ADR 0070, rule 2 doesn't allow.
+        let lenient = |i: &[u8]| ObjectId::parse_text(&i.to_ascii_lowercase()).is_ok();
+        let upper = Uuid::MAX.to_text().to_ascii_uppercase();
+        let input = [&upper[..], b"-0000000000000001-01-0006-0000000000"].concat();
+        let real = |i: &[u8]| ObjectId::parse_text(i).is_ok();
+        assert!(!panics(|| oracle::check_text_agreement(
+            &ID_FORM, &input, real
+        )));
+        assert!(panics(|| oracle::check_text_agreement(
+            &ID_FORM, &input, lenient
+        )));
+        // And a UUID parser that refuses the Max UUID.
+        let strict = |i: &[u8]| Uuid::parse_text(i).is_ok_and(|u| u != Uuid::MAX);
+        let max = Uuid::MAX.to_text();
+        let real = |i: &[u8]| Uuid::parse_text(i).is_ok();
+        assert!(!panics(|| oracle::check_text_agreement(
+            &UUID_FORM, &max, real
+        )));
+        assert!(panics(|| oracle::check_text_agreement(
+            &UUID_FORM, &max, strict
+        )));
+        // An over-long input is refused without asking the grammar.
+        let long = vec![b'0'; fuzz_gate::AGREEMENT_MAX + 1];
+        assert!(panics(|| oracle::check_text_agreement(
+            &ID_FORM,
+            &long,
+            |_| true
+        )));
+    });
+}
+
+#[test]
+fn object_id_faults_catch_a_wrong_error() {
+    use aspis_object_id::{ObjectId, TextError, TextErrorKind};
+    use oracle::ID_FORM;
+    let parse = |i: &[u8]| ObjectId::parse_text(i).map(|_| ());
+    // Two faults: an uppercase digit at 0 and a `g` at 40. The parser
+    // names the first.
+    let mut input = aspis_object_id::well_known::rpc().to_text();
+    input[0] = b'F';
+    input[40] = b'g';
+    assert!(!panics(|| oracle::check_text_fault(
+        &ID_FORM,
+        &input,
+        parse(&input)
+    )));
+    // An error that names the last fault, one with the wrong kind, one
+    // past the input, and a refusal of a good text are each caught.
+    let wrong = |at, kind| Err(TextError { at, kind });
+    for verdict in [
+        wrong(40, TextErrorKind::NotHexDigit),
+        wrong(0, TextErrorKind::NotHexDigit),
+        wrong(73, TextErrorKind::Uppercase),
+    ] {
+        assert!(panics(|| oracle::check_text_fault(
+            &ID_FORM, &input, verdict
+        )));
+    }
+    let good = aspis_object_id::well_known::rpc().to_text();
+    assert!(panics(|| oracle::check_text_fault(
+        &ID_FORM,
+        &good,
+        wrong(0, TextErrorKind::Length)
+    )));
+    // A short input is a length fault at its end, and only that.
+    assert!(!panics(|| oracle::check_text_fault(
+        &ID_FORM,
+        b"ffff",
+        wrong(4, TextErrorKind::Length)
+    )));
+    assert!(panics(|| oracle::check_text_fault(
+        &ID_FORM,
+        b"ffff",
+        wrong(0, TextErrorKind::Length)
+    )));
+}
+
+#[test]
+fn object_id_round_trip_and_order_catch_a_wrong_renderer() {
+    use aspis_object_id::ObjectId;
+    common::on_big_stack(|| {
+        let real = |id: &ObjectId| id.to_text().to_vec();
+        let id = ObjectId::from_octets([0xab; 32]);
+        assert!(!panics(|| oracle::check_id_round_trip(&id, real)));
+        // A renderer that writes uppercase, which the grammar refuses.
+        let upper = |id: &ObjectId| id.to_text().to_ascii_uppercase();
+        assert!(panics(|| oracle::check_id_round_trip(&id, upper)));
+        // One that drops the random field's last octet, writing zeros:
+        // the text is the form, but reads back differently.
+        let lossy = |id: &ObjectId| {
+            let mut o = id.octets();
+            o[31] = 0;
+            ObjectId::from_octets(o).to_text().to_vec()
+        };
+        assert!(panics(|| oracle::check_id_round_trip(&id, lossy)));
+        // And one that writes the sequence little-endian: each text is
+        // the form, but 0x0100's sorts below 0x0001's.
+        let a = ObjectId::from_parts(
+            aspis_object_id::Uuid::MAX,
+            0x0100,
+            1,
+            aspis_object_id::Class::INTERFACE,
+            aspis_object_id::Random::ZERO,
+        );
+        let b = ObjectId::from_parts(
+            aspis_object_id::Uuid::MAX,
+            0x0001,
+            1,
+            aspis_object_id::Class::INTERFACE,
+            aspis_object_id::Random::ZERO,
+        );
+        let little = |id: &ObjectId| {
+            let s = id.sequence().swap_bytes();
+            ObjectId::from_parts(id.authority(), s, id.version(), id.class(), id.random())
+                .to_text()
+                .to_vec()
+        };
+        assert!(!panics(|| oracle::check_id_order(&a, &b, real)));
+        assert!(panics(|| oracle::check_id_order(&a, &b, little)));
+    });
+}
+
+#[test]
 fn idl_agreement_catches_a_wrong_parser() {
     common::on_big_stack(|| {
         // A parser that flips its verdict.
@@ -453,8 +581,9 @@ fn long_name_runs_are_left_unjudged() {
             oracle::idl_file_verdict
         )));
         // Running out of steps is still a finding on an input whose name
-        // runs don't explain it: the 64 hex digits of an `object_id`, or
-        // of an interface ID's text, are a run of name octets too.
+        // runs don't explain it: the hex groups of an `object_id`, or of an
+        // interface ID's text form, are runs of name octets too, of at most
+        // 16 octets (ADR 0070, rule 2).
         for i in idl_repo::INTERFACES {
             assert!(!oracle::name_runs_explain_exhaustion(i.idl), "{}", i.path);
             assert!(panics(|| {
@@ -465,7 +594,7 @@ fn long_name_runs_are_left_unjudged() {
                 Some(true)
             );
         }
-        let id_text = "0123456789abcdef".repeat(4);
+        let id_text = "ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000";
         assert!(panics(|| {
             oracle::names_verdict(
                 "names",

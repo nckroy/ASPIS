@@ -7,7 +7,11 @@
 //!
 //! Both grammars use only C06's constraint vocabulary, so both checkers
 //! load them strictly. The wire grammar says `; uses: core`; the text
-//! grammar `; uses: core, names, json`.
+//! grammar `; uses: core, names, json`. A text grammar's
+//! `object-id-text` comes through `names`, which uses `object-id`; both
+//! checkers resolve `uses` transitively. The header doesn't name
+//! `object-id` itself, which keeps every generated grammar's header as
+//! it was before C09.
 //!
 //! Rule names are one to one with what they name:
 //!
@@ -634,7 +638,13 @@ pub fn text(s: &Schema<'_>, preamble: &str) -> String {
         pending: Vec::new(),
     };
     let unit = s.model.unit(s.root);
-    let target = if s.is_kernel() { "\"-\"" } else { "id-text" };
+    // The names grammar's target: the object's ID in its text form (ADR
+    // 0070, rule 2), or "-" for a [kernel] call.
+    let target = if s.is_kernel() {
+        "\"-\""
+    } else {
+        "object-id-text"
+    };
     for top in s.tops() {
         w.r.comment(&describe(s, top));
         match top {

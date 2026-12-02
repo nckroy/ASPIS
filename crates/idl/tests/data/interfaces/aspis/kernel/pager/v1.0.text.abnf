@@ -22,7 +22,7 @@ m-page-request--args---a1 = "," m-page-request--args--length m-page-request--arg
 m-page-request--args---a2 = [ "," m-page-request--args--access ] m-page-request--args---a3
 m-page-request--args---a3 = *1( "," m-page-request--args---unknowns )
     ; constraint: ascending m-page-request--args---unknown-tag
-m-page-request--call = %s"aspis.kernel.pager/1/page_request" SP id-text [ SP m-page-request--args ]
+m-page-request--call = %s"aspis.kernel.pager/1/page_request" SP object-id-text [ SP m-page-request--args ]
 
 ; method 2 "query": the request, read tolerantly (the kernel sends it)
 m-query--args = "{" m-query--args--key m-query--args---a1 "}"
@@ -36,7 +36,7 @@ m-query--args---unknown-tag = json-uint
 m-query--args---unknowns = m-query--args---unknown *( "," m-query--args---unknown )
 m-query--args---a1 = *1( "," m-query--args---unknowns )
     ; constraint: ascending m-query--args---unknown-tag
-m-query--call = %s"aspis.kernel.pager/1/query" SP id-text [ SP m-query--args ]
+m-query--call = %s"aspis.kernel.pager/1/query" SP object-id-text [ SP m-query--args ]
 
 ; method 2 "query": the reply
 m-query--results = "{" m-query--results--result m-query--results---a1 "}"

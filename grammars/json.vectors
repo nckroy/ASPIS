@@ -145,9 +145,13 @@ err@json-float	1.5e+0x
 err@json-float	"nan"
 
 # ---- IDs and UUIDs -------------------------------------------------------
-ok@json-id	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-err@json-id	"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
-err@json-id	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"
+ok@json-id	"ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-0000000000"
+ok@json-id	"0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0101-0102030405"
+err@json-id	"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF-0000000000000201-01-0006-0000000000"
+err@json-id	"ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-000000000"
+err@json-id	ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-0000000000
+# The interim form, 64 hex digits, is gone.
+err@json-id	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ok@json-uuid	"f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
 err@json-uuid	"F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6"
 err@json-uuid	"f81d4fae7dec11d0a76500a0c91e6bf6"
