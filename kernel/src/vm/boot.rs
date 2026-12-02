@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot memory objects, the root job's record and the word-wait table
+//! The boot memory objects, the root job's record and capability, and the
+//! word-wait table
 //! (kernel specification, "Boot memory", "What the root server receives";
 //! ADR 0048, rule 2; ADR 0041, rule 4; ADR 0021, rule 1; K34).
 //!
@@ -35,7 +36,8 @@ use kmem::PAGE_SIZE;
 use kvm::Obj;
 use kvm::object::{self, Flags};
 
-/// The pages [`place`] needs: the root job's record, two pages; one for
+/// The pages [`place`] needs: the root job's record and its store's slots,
+/// two pages (C16; [`super::pool`]); one for
 /// the boot memory objects' records, eight to a page; and the word-wait
 /// table's two (K34).
 #[derive(Clone, Copy, Debug)]
@@ -88,10 +90,11 @@ fn flags_of(kind: Kind) -> Flags {
     }
 }
 
-/// Sets up the root job's pool and makes the boot memory objects, once the
-/// boot capability space exists (module docs).
+/// Makes the root job's record and its capability (C16), and the boot
+/// memory objects, once the boot capability space exists (module docs).
 pub fn place(p: Pages) {
     pool::init(p.job_header, p.job_slots);
+    cboot::place_root_job(p.job_header);
     super::word::init(p.words);
     let mut caps: [Option<Cap>; BOOT_MEMORY_OBJECTS] = [None; BOOT_MEMORY_OBJECTS];
     boot_objects::for_each(|o| {

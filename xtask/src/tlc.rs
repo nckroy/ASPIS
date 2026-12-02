@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! `cargo xtask tlc [--nightly [--shard i/3]] [--list]`: the TLA+ specs in
+//! `cargo xtask tlc [--nightly] [--shard i/3] [--list]`: the TLA+ specs in
 //! `specs/`, checked with TLC (ADR 0068, rule 10; call-language
 //! specification, "Model checking").
 //!
@@ -14,26 +14,32 @@
 //! - **Where it runs.** The specs are copied into `build/tla/run/` and
 //!   checked there, so TLC's state files never land in `specs/`.
 //! - **What it runs.** Per change, the per-change models, each with its own
-//!   `.cfg` beside its spec, then trace validation: the `donation_traces`
+//!   `.cfg` beside its spec, and trace validation: the `donation_traces`
 //!   test of `crates/ksched`, the `endpoint_traces` and
 //!   `eventcount_traces` tests of `crates/kipc` (C14), and the
-//!   `pager_traces` test of `crates/kvm` (C15) write seeded traces of the
-//!   Rust, and `SchedDonationTrace.tla`, `IpcEndpointTrace.tla`,
-//!   `EventcountTrace.tla` and `PagerTrace.tla` check them step by step. `--nightly` runs the
-//!   nightly in three shards, which [`NIGHTLY_MODELS`] assigns: shard 1 is
-//!   the per-change models, trace validation with longer traces, and the
-//!   cheaper nightly models; shard 2 is the costliest model, after C15's
-//!   four, and shard 3 the next two.
-//!   `--shard i/3` runs shard i alone, as each of `nightly.yml`'s `tlc`
-//!   jobs does; without it, the three run in turn. Within a shard the
-//!   nightly models run cheapest first, so a run past its budget is killed
-//!   in its costliest. `--list` prints what the run would check, and exits.
-//! - **Its budget.** 10 minutes per change, and 60 for each nightly shard,
-//!   from that shard's start. A run past it is killed, and fails. So
-//!   `--nightly` without `--shard` has up to 3 hours; on CI's runners it
-//!   would take about 80 minutes. TLC uses at most min(4, cores / 2)
-//!   workers, never `auto`, at low priority (`nice -n 10`), since other
-//!   work shares the machine.
+//!   `pager_traces` and `share_traces` tests of `crates/kvm` (C15, C16),
+//!   and the `job_traces` test of `crates/kjob` (C16) write seeded traces
+//!   of the Rust, and `SchedDonationTrace.tla`, `IpcEndpointTrace.tla`,
+//!   `EventcountTrace.tla`, `PagerTrace.tla`, `PagerShareTrace.tla` and
+//!   `JobTrace.tla` check them step by step.
+//! - **The per-change shards** (C16). [`CI_MODELS`] and [`TRACED`] put
+//!   each per-change model and trace validation in one of three shards,
+//!   which `ci.yml`'s `tlc` job runs as parallel jobs: `--shard i/3` runs
+//!   shard i alone. Without `--shard`, the three run in turn, so
+//!   `cargo xtask tlc` still checks every per-change model.
+//! - **The nightly shards.** `--nightly` runs the nightly in three shards:
+//!   nightly shard i runs per-change shard i, its traces 200 steps long,
+//!   then the nightly models [`NIGHTLY_MODELS`] assigns it, cheapest first,
+//!   or an unmeasured one last, so a run past its budget is killed in its
+//!   costliest. `--nightly --shard i/3` runs nightly shard i alone, as each
+//!   of `nightly.yml`'s `tlc` jobs does. `--list` prints what the run would
+//!   check, and exits.
+//! - **Its budget.** 10 minutes for each per-change shard, and 60 for each
+//!   nightly shard, each from that shard's start. A run past it is killed,
+//!   and fails. So `cargo xtask tlc` without `--shard` has up to 30
+//!   minutes, and `--nightly` without `--shard` up to 3 hours. TLC uses at
+//!   most min(4, cores / 2) workers, never `auto`, at low priority
+//!   (`nice -n 10`), since other work shares the machine.
 
 use crate::{build_dir, fail, root};
 use sha2::{Digest, Sha256};
@@ -48,66 +54,114 @@ const JAR_URL: &str = "https://github.com/tlaplus/tlaplus/releases/download/v1.7
 /// for it; it was computed from the asset on 2026-11-26.
 const JAR_SHA256: &str = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
 
-/// The per-change models: (spec, config). Each config is `specs/<config>.cfg`.
-const CI_MODELS: [(&str, &str); 17] = [
-    ("SchedDonation", "SchedDonation"),
-    ("SchedDonation", "SchedDonationTwo"),
-    ("SchedDonation", "SchedDonationRefine"),
-    ("SchedDonation", "SchedDonationDestroy"),
-    ("SchedDonation", "SchedDonationSuspend"),
-    // C14's queued sends and faults.
-    ("SchedDonation", "SchedDonationQueue"),
-    // C14's endpoints and eventcounts.
-    ("IpcEndpoint", "IpcEndpoint"),
-    ("IpcEndpoint", "IpcEndpointDestroy"),
-    ("IpcEndpoint", "IpcEndpointLife"),
-    ("Eventcount", "Eventcount"),
-    ("Eventcount", "EventcountSets"),
-    ("Eventcount", "EventcountSetsLife"),
-    ("Eventcount", "EventcountBound"),
-    // C15's pager protocol.
-    ("Pager", "Pager"),
-    ("Pager", "PagerDestroy"),
-    ("Pager", "PagerLife"),
-    // C15's snapshot clones and their shares.
-    ("PagerShare", "PagerShare"),
+/// The per-change shards, each a job of `ci.yml`'s `tlc` matrix on a
+/// runner of its own, with a budget of its own (C16).
+const CI_SHARDS: usize = 3;
+
+/// The per-change models: (spec, config, shard). Each config is
+/// `specs/<config>.cfg`. The shards are planned from main's CI run
+/// 46354705047 and the Apple M-series machine's times, each
+/// at 4.5 times the latter, or CI's own where that is longer, within
+/// 400 s, a third of the 10-minute budget left free: on 2026-11-29 the
+/// shards took 48, 41 and 36 s on that machine, so about 225, 205 and
+/// 200 s on CI; with C16's job models, on 2026-11-30, they took 50, 62
+/// and 65 s, so about 225, 280 and 295 s; with C16's raw revokes
+/// and untyped pages, on 2026-12-01, 72, 75 and 58 s, so about 325, 340
+/// and 260 s, each local total within 88 s (specs/README.md, "Running
+/// them").
+const CI_MODELS: [(&str, &str, usize); 25] = [
+    // Shard 1: the costliest donation models, 212 s on CI and 48 s on the
+    // M-series machine.
+    ("SchedDonation", "SchedDonation", 1),
+    ("SchedDonation", "SchedDonationRefine", 1),
+    ("SchedDonation", "SchedDonationSuspend", 1),
+    // C16's raw revokes of pieces, 23 s.
+    ("Job", "JobRevoke", 1),
+    // Shard 2: the other donation models, C14's queued sends and faults
+    // among them, and C14's endpoints, 135 s on CI and 41 s on the
+    // M-series machine.
+    ("SchedDonation", "SchedDonationTwo", 2),
+    ("SchedDonation", "SchedDonationDestroy", 2),
+    ("SchedDonation", "SchedDonationQueue", 2),
+    ("IpcEndpoint", "IpcEndpoint", 2),
+    ("IpcEndpoint", "IpcEndpointDestroy", 2),
+    ("IpcEndpoint", "IpcEndpointLife", 2),
+    // C16's stops and resumes, 2 s, and the jobs' liveness, 28 s with
+    // C16's untyped page.
+    ("Job", "JobStop", 2),
+    ("Job", "JobLife", 2),
+    // C16's memory requests, each about 1 s, here rather than in shard 3,
+    // which their trace validation joins.
+    ("MemoryRequest", "MemoryRequest", 2),
+    ("MemoryRequest", "MemoryRequestEnd", 2),
+    ("MemoryRequest", "MemoryRequestLife", 2),
+    // Shard 3: C14's eventcounts, C15's pager protocol and snapshot
+    // clones, and every trace validation, 92 s on CI before C16's
+    // PagerShareTrace, and 36 s on the M-series machine with it.
+    ("Eventcount", "Eventcount", 3),
+    ("Eventcount", "EventcountSets", 3),
+    ("Eventcount", "EventcountSetsLife", 3),
+    ("Eventcount", "EventcountBound", 3),
+    ("Pager", "Pager", 3),
+    ("Pager", "PagerDestroy", 3),
+    ("Pager", "PagerLife", 3),
+    ("PagerShare", "PagerShare", 3),
+    // C16's accounts and ends, 20 s with its one page and one
+    // untyped page.
+    ("Job", "Job", 3),
+    // C16's negative test of JobTrace's raw-revoke labels, a few
+    // states, under 1 s.
+    ("JobTraceReject", "JobTraceReject", 3),
 ];
 
 /// The nightly's shards, each a job of `nightly.yml` on a runner of its
-/// own, with a budget of its own.
-const SHARDS: usize = 3;
+/// own, with a budget of its own. Nightly shard i runs per-change shard i
+/// first.
+const NIGHTLY_SHARDS: usize = 3;
 
 /// The nightly models: (spec, config, shard), each in the one shard this
-/// table names. Shard 1 runs the per-change models and trace validation
-/// first. Within a shard, the models are listed cheapest first. The times
-/// are on an Apple M-series machine with 4 workers, on 2026-11-28, and
-/// on 2026-11-29 for C15's (specs/README.md, "Running them"); CI's runners
-/// took 2.3 to 4.3 times
-/// as long, and the shards are planned at 4.5 times, with a third of each
-/// budget left free.
-const NIGHTLY_MODELS: [(&str, &str, usize); 11] = [
+/// table names, after that shard's per-change models and traces. Within
+/// a shard, the models are listed cheapest first, but for `Job.nightly`,
+/// not yet measured, which runs last in its shard. The
+/// times are on an
+/// Apple M-series machine with 4 workers, on 2026-11-28, and on
+/// 2026-11-29 for C15's (specs/README.md, "Running them"); CI's runners
+/// took 2.3 to 4.3 times as long, and the shards are planned at 4.5
+/// times, with a third of each budget left free: about 34, 34 and 35
+/// minutes, with the per-change shard each starts with as measured on
+/// 2026-12-01, and C16's
+/// `MemoryRequest.nightly` (shard 1) and `Job.nightly` (shard 2), which
+/// are unmeasured.
+const NIGHTLY_MODELS: [(&str, &str, usize); 13] = [
     ("Eventcount", "EventcountSets.nightly", 1), // 26 s
     ("SchedDonation", "SchedDonationRefine.nightly", 1), // 40 s
     ("Eventcount", "EventcountBound.nightly", 1), // 74 s
-    ("IpcEndpoint", "IpcEndpoint.nightly", 1),   // 123 s
-    // C15's four, measured to completion on 2026-11-29: shard 2 then
-    // takes 482 s there, so about 36 of its 60 minutes at 4.5 times
-    // (specs/README.md). K78's cut is estimated to take
-    // `PagerDestroy.nightly` to about 14 s; `PagerLife.nightly` leaves it
-    // out, and takes less than before, unmeasured.
+    // Moved from shard 2 with C16's split, so shard 2, which now starts
+    // with per-change shard 2, keeps a third of its budget free.
+    ("Pager", "PagerLife.nightly", 1), // 111 s; less without R's end
+    ("IpcEndpoint", "IpcEndpoint.nightly", 1), // 123 s
+    // C16's: unmeasured (specs/README.md). Four threads and two pages.
+    ("MemoryRequest", "MemoryRequest.nightly", 1),
+    // C15's other three, measured to completion on 2026-11-29. K78's cut
+    // is estimated to take `PagerDestroy.nightly` to about 14 s.
     ("PagerShare", "PagerShare.nightly", 2), // under 1 s
     ("Pager", "PagerDestroy.nightly", 2),    // 6 s; about 14 s with the cut
     ("Pager", "Pager.nightly", 2),           // 55 s
-    ("Pager", "PagerLife.nightly", 2),       // 111 s; less without R's end
     ("SchedDonation", "SchedDonation.nightly", 2), // 309 s
+    // C16's: unmeasured (specs/README.md). Three pages, one page of
+    // root-job untyped memory and two threads: J2's thread is the
+    // per-change Job.cfg's. Its constants grew late in C16, so it
+    // runs last, where a blow-up can't starve the models before it; the
+    // first nightly after C16 merges measures it.
+    ("Job", "Job.nightly", 2),
     ("SchedDonation", "SchedDonationQueue.nightly", 3), // 154 s
-    ("SchedDonation", "SchedDonationLive.nightly", 3), // 248 s
+    ("SchedDonation", "SchedDonationLive.nightly", 3),  // 248 s
 ];
 
 /// A trace validation: the crate and test that write the traces, the
-/// environment variables that set where and how many, and the module the
+/// environment variables that set where and how many, the module the
 /// traces are written as, which the trace spec of the same name without
-/// its final `s` extends.
+/// its final `s` extends, and its per-change shard.
 struct Traced {
     krate: &'static str,
     test: &'static str,
@@ -115,9 +169,10 @@ struct Traced {
     count: &'static str,
     steps: &'static str,
     module: &'static str,
+    shard: usize,
 }
 
-static TRACED: [Traced; 4] = [
+static TRACED: [Traced; 7] = [
     Traced {
         krate: "ksched",
         test: "donation_traces",
@@ -125,6 +180,7 @@ static TRACED: [Traced; 4] = [
         count: "KSCHED_TRACES",
         steps: "KSCHED_TRACE_STEPS",
         module: "SchedDonationTraces",
+        shard: 3,
     },
     Traced {
         krate: "kipc",
@@ -133,6 +189,7 @@ static TRACED: [Traced; 4] = [
         count: "KIPC_TRACES",
         steps: "KIPC_TRACE_STEPS",
         module: "IpcEndpointTraces",
+        shard: 3,
     },
     Traced {
         krate: "kipc",
@@ -141,6 +198,7 @@ static TRACED: [Traced; 4] = [
         count: "KIPC_TRACES",
         steps: "KIPC_TRACE_STEPS",
         module: "EventcountTraces",
+        shard: 3,
     },
     // C15's pager protocol.
     Traced {
@@ -150,6 +208,38 @@ static TRACED: [Traced; 4] = [
         count: "KVM_TRACES",
         steps: "KVM_TRACE_STEPS",
         module: "PagerTraces",
+        shard: 3,
+    },
+    // C15's snapshot clones and their shares, whose trace validation C16
+    // took on (specs/README.md).
+    Traced {
+        krate: "kvm",
+        test: "share_traces",
+        out: "KVM_SHARE_TRACE_OUT",
+        count: "KVM_TRACES",
+        steps: "KVM_TRACE_STEPS",
+        module: "PagerShareTraces",
+        shard: 3,
+    },
+    // C16's jobs: accounts, pieces, stops and ends.
+    Traced {
+        krate: "kjob",
+        test: "job_traces",
+        out: "KJOB_TRACE_OUT",
+        count: "KJOB_TRACES",
+        steps: "KJOB_TRACE_STEPS",
+        module: "JobTraces",
+        shard: 3,
+    },
+    // C16's memory requests.
+    Traced {
+        krate: "kvm",
+        test: "memreq_traces",
+        out: "KVM_MEMREQ_TRACE_OUT",
+        count: "KVM_TRACES",
+        steps: "KVM_TRACE_STEPS",
+        module: "MemoryRequestTraces",
+        shard: 3,
     },
 ];
 
@@ -166,43 +256,46 @@ enum Step {
     Trace(&'static Traced),
 }
 
-/// A run: per change, or nightly shard i.
+/// A run: per-change shard i, or nightly shard i.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Part {
-    PerChange,
-    Shard(usize),
+    PerChange(usize),
+    Nightly(usize),
 }
 
 impl Part {
     fn name(self) -> String {
         match self {
-            Part::PerChange => "per change".into(),
-            Part::Shard(i) => format!("nightly shard {i}/{SHARDS}"),
+            Part::PerChange(i) => format!("per-change shard {i}/{CI_SHARDS}"),
+            Part::Nightly(i) => format!("nightly shard {i}/{NIGHTLY_SHARDS}"),
         }
     }
 
     fn budget(self) -> Duration {
         Duration::from_secs(match self {
-            Part::PerChange => 600,
-            Part::Shard(_) => 3600,
+            Part::PerChange(_) => 600,
+            Part::Nightly(_) => 3600,
         })
     }
 
     fn trace_steps(self) -> u64 {
         match self {
-            Part::PerChange => TRACE_STEPS,
-            Part::Shard(_) => NIGHTLY_TRACE_STEPS,
+            Part::PerChange(_) => TRACE_STEPS,
+            Part::Nightly(_) => NIGHTLY_TRACE_STEPS,
         }
     }
 
-    /// What it checks, in order.
+    /// What it checks, in order: per-change shard i's models, then its
+    /// trace validations, then, nightly, shard i's nightly models.
     fn steps(self) -> Vec<Step> {
-        let mut steps = vec![];
-        if matches!(self, Part::PerChange | Part::Shard(1)) {
-            steps.extend(CI_MODELS.iter().map(|&(spec, cfg)| Step::Model(spec, cfg)));
-            steps.extend(TRACED.iter().map(Step::Trace));
-        }
-        if let Part::Shard(i) = self {
+        let (Part::PerChange(i) | Part::Nightly(i)) = self;
+        let mut steps: Vec<Step> = CI_MODELS
+            .iter()
+            .filter(|m| m.2 == i)
+            .map(|&(spec, cfg, _)| Step::Model(spec, cfg))
+            .collect();
+        steps.extend(TRACED.iter().filter(|t| t.shard == i).map(Step::Trace));
+        if let Part::Nightly(i) = self {
             steps.extend(
                 NIGHTLY_MODELS
                     .iter()
@@ -214,24 +307,26 @@ impl Part {
     }
 }
 
-/// `--shard i/n`'s shard i. The shards are [`NIGHTLY_MODELS`]'s, so n must
-/// be their number.
-fn parse_shard(spec: &str) -> Result<usize, String> {
-    let bad = || format!("--shard {spec}: give i/{SHARDS}, 1 <= i <= {SHARDS}");
+/// `--shard i/n`'s shard i, where n is the number of shards of the run
+/// it selects: [`CI_SHARDS`] per change, [`NIGHTLY_SHARDS`] nightly.
+fn parse_shard(spec: &str, shards: usize) -> Result<usize, String> {
+    let bad = || format!("--shard {spec}: give i/{shards}, 1 <= i <= {shards}");
     let (i, n) = spec.split_once('/').ok_or_else(bad)?;
     let (i, n): (usize, usize) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
-    if n != SHARDS || i == 0 || i > n {
+    if n != shards || i == 0 || i > n {
         return Err(bad());
     }
     Ok(i)
 }
 
-/// The runs that `--nightly` and `--shard` select.
+/// The runs that `--nightly` and `--shard` select: one shard, or every
+/// shard in turn.
 fn parts(nightly: bool, shard: Option<usize>) -> Vec<Part> {
     match (nightly, shard) {
-        (false, _) => vec![Part::PerChange],
-        (true, Some(i)) => vec![Part::Shard(i)],
-        (true, None) => (1..=SHARDS).map(Part::Shard).collect(),
+        (false, Some(i)) => vec![Part::PerChange(i)],
+        (false, None) => (1..=CI_SHARDS).map(Part::PerChange).collect(),
+        (true, Some(i)) => vec![Part::Nightly(i)],
+        (true, None) => (1..=NIGHTLY_SHARDS).map(Part::Nightly).collect(),
     }
 }
 
@@ -427,7 +522,7 @@ fn tlc(java: &Path, jar: &Path, dir: &Path, spec: &str, cfg: &str, deadlock_ok: 
     c
 }
 
-const USAGE: &str = "usage: cargo xtask tlc [--nightly [--shard i/3]] [--list]";
+const USAGE: &str = "usage: cargo xtask tlc [--nightly] [--shard i/3] [--list]";
 
 /// `cargo xtask tlc` with its options.
 pub fn run(args: &[String]) {
@@ -437,16 +532,13 @@ pub fn run(args: &[String]) {
         match a.as_str() {
             "--nightly" => nightly = true,
             "--list" => list = true,
-            "--shard" => {
-                let spec = it.next().unwrap_or_else(|| fail(USAGE));
-                shard = Some(parse_shard(spec).unwrap_or_else(|e| fail(e)));
-            }
+            "--shard" => shard = Some(it.next().unwrap_or_else(|| fail(USAGE)).clone()),
             _ => fail(USAGE),
         }
     }
-    if shard.is_some() && !nightly {
-        fail("--shard is for --nightly");
-    }
+    // The shard's number is checked against the run's own count.
+    let shards = if nightly { NIGHTLY_SHARDS } else { CI_SHARDS };
+    let shard = shard.map(|spec| parse_shard(&spec, shards).unwrap_or_else(|e| fail(e)));
     let parts = parts(nightly, shard);
     if list {
         for part in parts {
@@ -589,46 +681,89 @@ mod tests {
             .collect()
     }
 
+    /// The trace validations each part checks, by module.
+    fn traces(part: Part) -> Vec<&'static str> {
+        part.steps()
+            .into_iter()
+            .filter_map(|s| match s {
+                Step::Trace(t) => Some(t.module),
+                Step::Model(..) => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn shard_parses() {
-        assert_eq!(parse_shard("1/3"), Ok(1));
-        assert_eq!(parse_shard("3/3"), Ok(3));
+        assert_eq!(parse_shard("1/3", 3), Ok(1));
+        assert_eq!(parse_shard("3/3", 3), Ok(3));
         for bad in ["0/3", "4/3", "1/2", "2/4", "1", "a/3", "1/3/3", ""] {
-            assert!(parse_shard(bad).is_err(), "{bad}");
+            assert!(parse_shard(bad, 3).is_err(), "{bad}");
         }
+        // n is the selected run's count of shards.
+        assert!(parse_shard("2/3", 2).is_err());
+    }
+
+    /// Every per-change model and trace validation is in exactly one
+    /// per-change shard, and every shard has a model; `cargo xtask tlc`
+    /// without `--shard` runs all three.
+    #[test]
+    fn per_change_models_in_one_shard_each() {
+        let shards = parts(false, None);
+        assert_eq!(
+            shards,
+            (1..=CI_SHARDS).map(Part::PerChange).collect::<Vec<_>>()
+        );
+        for &(_, cfg, i) in &CI_MODELS {
+            assert!((1..=CI_SHARDS).contains(&i), "{cfg} is in shard {i}");
+            let holders = shards.iter().filter(|&&p| models(p).contains(&cfg)).count();
+            assert_eq!(holders, 1, "{cfg} is in {holders} shards");
+        }
+        for t in &TRACED {
+            assert!(
+                (1..=CI_SHARDS).contains(&t.shard),
+                "{} is in shard {}",
+                t.module,
+                t.shard
+            );
+            let holders = shards
+                .iter()
+                .filter(|&&p| traces(p).contains(&t.module))
+                .count();
+            assert_eq!(holders, 1, "{} is in {holders} shards", t.module);
+        }
+        for &p in &shards {
+            assert!(!models(p).is_empty(), "{} has no model", p.name());
+        }
+        assert_eq!(parts(false, Some(2)), [Part::PerChange(2)]);
     }
 
     /// Every nightly model is in exactly one shard, every shard has one,
-    /// and only shard 1 runs the per-change models and trace validation.
+    /// and nightly shard i starts with per-change shard i, its models and
+    /// its trace validations, and nothing else per change.
     #[test]
     fn nightly_models_in_one_shard_each() {
         let shards: Vec<Part> = parts(true, None);
-        assert_eq!(shards.len(), SHARDS);
+        assert_eq!(shards.len(), NIGHTLY_SHARDS);
         for &(_, cfg, _) in &NIGHTLY_MODELS {
             let holders = shards.iter().filter(|&&p| models(p).contains(&cfg)).count();
             assert_eq!(holders, 1, "{cfg} is in {holders} shards");
         }
-        for &p in &shards {
+        for (k, &p) in shards.iter().enumerate() {
+            let i = k + 1;
             assert!(
-                NIGHTLY_MODELS.iter().any(|m| Part::Shard(m.2) == p),
+                NIGHTLY_MODELS.iter().any(|m| m.2 == i),
                 "{} has no nightly model",
                 p.name()
             );
-            let traces = p
-                .steps()
-                .iter()
-                .filter(|s| matches!(s, Step::Trace(_)))
-                .count();
-            let per_change = CI_MODELS
-                .iter()
-                .filter(|m| models(p).contains(&m.1))
-                .count();
-            let first = p == Part::Shard(1);
-            assert_eq!(traces, if first { TRACED.len() } else { 0 });
-            assert_eq!(per_change, if first { CI_MODELS.len() } else { 0 });
+            let per = Part::PerChange(i);
+            let n = models(per).len();
+            assert_eq!(models(p)[..n], models(per)[..], "{}", p.name());
+            assert_eq!(traces(p), traces(per), "{}", p.name());
+            for &(_, cfg, j) in &CI_MODELS {
+                assert_eq!(models(p).contains(&cfg), i == j, "{cfg} in {}", p.name());
+            }
         }
-        assert_eq!(parts(false, None), [Part::PerChange]);
-        assert_eq!(parts(true, Some(2)), [Part::Shard(2)]);
+        assert_eq!(parts(true, Some(2)), [Part::Nightly(2)]);
     }
 
     /// Every model config in `specs/` is run, per change or in a shard,
@@ -656,8 +791,8 @@ mod tests {
         }
         for (spec, cfg) in CI_MODELS
             .iter()
-            .copied()
-            .chain(NIGHTLY_MODELS.iter().map(|m| (m.0, m.1)))
+            .chain(NIGHTLY_MODELS.iter())
+            .map(|m| (m.0, m.1))
         {
             assert!(
                 root().join(format!("specs/{cfg}.cfg")).exists(),

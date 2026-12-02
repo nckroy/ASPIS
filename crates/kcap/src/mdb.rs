@@ -10,8 +10,9 @@
 //! depth, and a new capability is inserted right after its parent, one level
 //! deeper. seL4 instead marks some capabilities revocable and makes a plain
 //! copy its source's sibling, so revoking a plain copy reaches nothing.
-//! One kernel binding is inserted as its source's sibling instead
-//! ("Siblings", below).
+//! One kernel binding is inserted as its source's sibling instead, and C16
+//! inserts a job listing's thread and child-job capabilities as siblings
+//! of their objects' anchors ("Siblings" and "Anchors", below).
 //!
 //! **Descendants.** b descends from a when b lies in the contiguous run of
 //! slots after a, each deeper than a, with no barrier at a's depth or
@@ -46,20 +47,81 @@
 //! root's capability this way, beside the cloned clone's, and a chain of
 //! clones keeps one depth however long it grows.
 //!
+//! **Siblings before** (C16; kernel specification K41).
+//! [`insert_sibling_before`] puts a capability right before another, at its
+//! depth, and moves that one's barrier onto it. A slot's barrier only
+//! limits which earlier capabilities' runs it lies in, so the new one lies
+//! in exactly the runs the other lay in, as the first of them, and
+//! descends from what the other descends from; the other, now right after
+//! a capability of its own depth with no barrier between, keeps its runs
+//! and its descendants. The new one has none: the next slot is no deeper.
+//! It is never refused for depth. A job's listing inserts its thread
+//! capabilities this way, before each thread's anchor, and its child-job
+//! capabilities before each child's, so the capabilities after the anchor,
+//! the process's own to the thread or the manager's to the child job,
+//! can't reach them, and revoking what the object came from still does
+//! (ADR 0049, rule 4, and ADR 0047, rule 3, list them as the second
+//! exception to "every copy is a child").
+//!
 //! **Every capability to one object is contiguous** in the list: an object's
 //! first capability is inserted after the untyped it came from, every copy
-//! after its source, and a sibling after the capability it follows, and a
-//! removal keeps the rest together. So a capability
+//! after its source, and a sibling after the capability it follows or
+//! before the anchor it precedes, and a removal keeps the rest together.
+//! So a capability
 //! is final, the last to its object, when neither neighbor names the same
 //! object (seL4's `isFinalCapability`).
+//!
+//! **Anchors** (C16; kernel specification K41). Each thread keeps, in its
+//! anchor word ([`THREAD_ANCHOR`]), the slot of the first capability to it
+//! in the list's order, its zombie included: the first of its contiguous
+//! run. Each job keeps one too ([`JOB_ANCHOR`]), for its job and
+//! job-memory capabilities, which are one object and so one run, and its
+//! zombie. Every function here that puts a capability into the list,
+//! moves it or removes it keeps the word: a capability to an anchored
+//! object whose predecessor isn't one is the first of the run, so the
+//! insertions and moves write the word when the capability they placed is
+//! that; a removal of the first passes the word to the next if it names
+//! the object, else clears it. A copy goes after its source, so it never
+//! changes the word. The word costs O(1) per change, and lets a job's
+//! listing find a slot in the run without a lookup. The root job's word is
+//! kept too, though no listing names it: it is no job's child.
+//!
+//! **Piece bindings go after their descendants** (C16; ADR 0047, rule 3;
+//! kernel specification, "Derivation and revocation"). A job's reserved
+//! or borrowed piece is a binding, the child of its giver's untyped
+//! capability, and the process's copy is the binding's child, so a
+//! revocation of the giver, or of anything above, reaches it. A child
+//! job's reserved piece may be made from untyped memory of the parent's
+//! piece, so these bindings nest along the job tree. seL4's `cteRevoke`
+//! deletes in list order, which would delete an outer binding before an
+//! inner one, and move the outer piece's pages back to its giver while the
+//! inner piece still counts them. So a revocation's next deletion steps
+//! into such a binding while it has descendants ([`first_deletable_child`]),
+//! and deletes it only once it has none. What a revocation deletes doesn't
+//! change, only the order. A device piece's binding is stepped into too:
+//! its unbind moves no count, but it takes the piece out of its job's tree,
+//! which the job's end walks, so a binding deleted before its copy would
+//! let the job end while the copy, which names it, is still alive.
 
 use crate::SlotRef;
-use crate::cap::{Cap, ZombieKind};
+use crate::cap::{Cap, JOB_ANCHOR, THREAD_ANCHOR, ZombieKind};
 use crate::slot::{self, MAX_DEPTH, Mem, Slot};
 
 /// The most descendants a revocation steps past: the ITS's three shared
 /// tables, which can't be derived, so no more exist (C13b; K40).
 pub const MAX_KEPT: usize = 3;
+
+/// The most piece bindings that nest, one inside the next, on a path down
+/// the derivation tree (C16; module docs, "Piece bindings go after their
+/// descendants"): one per level of the job tree below the root job, whose
+/// depth `kjob` limits to 32. A borrowed piece's giver is the root job's
+/// untyped memory, which never lies below a binding, so borrowed pieces
+/// never nest; a reserved piece nests only inside its parent's reserved
+/// piece; a device piece nests only inside a device piece of an ancestor
+/// of its job, since `kjob` gives a job's device copy only to the job's
+/// descendants and never back to the job. Device memory never derives from
+/// RAM, so no path mixes the two. A deeper nest is a kernel bug.
+pub const MAX_PIECE_NESTING: usize = 32;
 
 /// Why an insertion failed. Nothing was changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +131,9 @@ pub enum InsertError {
     /// The capability a sibling would follow has children, which would
     /// become the sibling's.
     HasChildren,
+    /// The capability a sibling would precede names another object, or is
+    /// a zombie (C16): the sibling wouldn't relate to everything as it does.
+    Unrelated,
 }
 
 /// Whether `b`, deeper than `a` and in its run, is related to `a` so that it
@@ -119,13 +184,43 @@ pub fn first_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
     derives_from(&p, &slot::read(mem, next)).then_some(next)
 }
 
-/// The first descendant of `parent` that a revocation deletes: the first
-/// that isn't an ITS table, stepping past at most [`MAX_KEPT`] of them
-/// (C13b; K40). `None` when only those are left. A run with more tables
-/// than that is a kernel bug, reported through [`Mem::corrupt`], since
-/// stopping there would leave deletable descendants behind a revocation
-/// that reports success.
+/// The first descendant of `parent` that a revocation deletes, `None` when
+/// none is left (C13b; K40; C16):
+///
+/// - the first that isn't an ITS table, stepping past at most [`MAX_KEPT`]
+///   of them; a run with more tables than that is a kernel bug, reported
+///   through [`Mem::corrupt`], since stopping there would leave deletable
+///   descendants behind a revocation that reports success;
+/// - but if that is a piece's binding, of any role, with descendants of its
+///   own, the first of those it deletes, found the same way, so a binding
+///   goes only after everything below it (module docs, "Piece bindings go
+///   after their descendants"). The steps are a loop, at most
+///   [`MAX_PIECE_NESTING`] of them, each O([`MAX_KEPT`]), so the work under
+///   the kernel lock stays bounded (ADR 0052, rule 2). A deeper nest, or a
+///   binding whose only descendants are ITS tables, is reported through
+///   [`Mem::corrupt`]: the ITS's tables are made only from the root job's
+///   memory, and nothing below a binding is the root job's.
 pub fn first_deletable_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
+    let mut at = first_deletable_in_run(mem, parent)?;
+    for _ in 0..MAX_PIECE_NESTING {
+        if slot::cap(mem, at).piece_role().is_none() || !has_children(mem, at) {
+            return Some(at);
+        }
+        match first_deletable_in_run(mem, at) {
+            Some(d) => at = d,
+            None => mem.corrupt(at),
+        }
+    }
+    if slot::cap(mem, at).piece_role().is_some() && has_children(mem, at) {
+        mem.corrupt(at);
+    }
+    Some(at)
+}
+
+/// The first descendant of `parent` that isn't an ITS table, stepping past
+/// at most [`MAX_KEPT`] of them; `None` when only those are left
+/// ([`first_deletable_child`]).
+fn first_deletable_in_run<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
     let p = slot::read(mem, parent);
     let mut at = p.next?;
     for _ in 0..MAX_KEPT {
@@ -219,6 +314,7 @@ pub fn insert_child<M: Mem>(
         ns.prev = Some(new);
         slot::write(mem, n, &ns);
     }
+    note_placed(mem, new);
     Ok(())
 }
 
@@ -259,6 +355,57 @@ pub fn insert_sibling<M: Mem>(
         ns.prev = Some(new);
         slot::write(mem, n, &ns);
     }
+    note_placed(mem, new);
+    Ok(())
+}
+
+/// Inserts `cap` into the empty slot `new` as a sibling of the capability
+/// in `at`, right before it in the list, at its depth (module docs,
+/// "Siblings before"; C16). `new` takes over `at`'s barrier, and `at` is
+/// left with none, so `new` lies in exactly the runs `at` lay in, and
+/// descends from exactly what `at` descends from; `at` keeps its runs and
+/// its descendants, and `new` has none. `cap` must name `at`'s object, with
+/// its badge if an endpoint, so that it relates to every capability as `at`
+/// does, and `at` hold no zombie, else [`InsertError::Unrelated`] with
+/// nothing changed. It is never deeper than `at`, so it is never refused
+/// for depth. When `at` is a thread's or a job's anchor, `new` becomes it:
+/// C16's job listing is its one caller ([`crate::ops::list_thread`],
+/// [`crate::ops::list_job`]).
+pub fn insert_sibling_before<M: Mem>(
+    mem: &mut M,
+    at: SlotRef,
+    new: SlotRef,
+    cap: Cap,
+) -> Result<(), InsertError> {
+    let mut a = slot::read(mem, at);
+    let other_badge = matches!(
+        (a.cap, cap),
+        (Cap::Endpoint { badge: x, .. }, Cap::Endpoint { badge: y, .. }) if x != y
+    );
+    if a.cap.is_zombie() || !a.cap.same_object(&cap) || other_badge {
+        return Err(InsertError::Unrelated);
+    }
+    let prev = a.prev;
+    slot::write(
+        mem,
+        new,
+        &Slot {
+            cap,
+            prev,
+            next: Some(at),
+            depth: a.depth,
+            barrier: a.barrier,
+        },
+    );
+    a.prev = Some(new);
+    a.barrier = None;
+    slot::write(mem, at, &a);
+    if let Some(p) = prev {
+        let mut ps = slot::read(mem, p);
+        ps.next = Some(new);
+        slot::write(mem, p, &ps);
+    }
+    note_placed(mem, new);
     Ok(())
 }
 
@@ -266,12 +413,88 @@ pub fn insert_sibling<M: Mem>(
 /// parent: the kernel's boot capabilities.
 pub fn insert_root<M: Mem>(mem: &mut M, new: SlotRef, cap: Cap) {
     slot::write(mem, new, &Slot::unlinked(cap, 0));
+    note_placed(mem, new);
+}
+
+/// The anchor word of the object whose run of capabilities `cap` belongs
+/// to, if that object keeps one (module docs, "Anchors"): a thread's, for a
+/// thread capability or a thread's zombie; a job's, for a job or job-memory
+/// capability or a job's zombie (C16). The word's address names the object.
+const fn anchor_word(cap: &Cap) -> Option<u64> {
+    match *cap {
+        Cap::Thread { ptr, .. }
+        | Cap::Zombie {
+            kind: ZombieKind::Thread,
+            ptr,
+            ..
+        } => Some(ptr + THREAD_ANCHOR),
+        Cap::Job { ptr, .. }
+        | Cap::JobMemory { ptr }
+        | Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr,
+            ..
+        } => Some(ptr + JOB_ANCHOR),
+        _ => None,
+    }
+}
+
+/// Whether the slot `s`, if any, holds a capability whose object keeps the
+/// anchor word at `word`.
+fn holds_anchored<M: Mem>(mem: &M, s: Option<SlotRef>, word: u64) -> bool {
+    s.is_some_and(|s| anchor_word(&slot::read(mem, s).cap) == Some(word))
+}
+
+fn read_anchor<M: Mem>(mem: &M, word: u64) -> Option<SlotRef> {
+    slot::decode_link(mem.read_word(word) & ((1 << 44) - 1))
+}
+
+/// The slot of the first capability to the thread whose record is at
+/// `thread`, in the list's order, its zombie included, or `None` when it
+/// has none (module docs, "Anchors"; C16). The caller checks the slot
+/// holds what it expects: the word belongs to the thread, and kcap alone
+/// writes it.
+pub fn anchor<M: Mem>(mem: &M, thread: u64) -> Option<SlotRef> {
+    read_anchor(mem, thread + THREAD_ANCHOR)
+}
+
+/// The slot of the first capability to the job whose record is at `job`,
+/// a job or job-memory capability or its zombie, in the list's order, or
+/// `None` when it has none (module docs, "Anchors"; C16; K41). The caller
+/// checks the slot holds what it expects, as for [`anchor`].
+pub fn job_anchor<M: Mem>(mem: &M, job: u64) -> Option<SlotRef> {
+    read_anchor(mem, job + JOB_ANCHOR)
+}
+
+fn set_anchor<M: Mem>(mem: &mut M, word: u64, anchor: Option<SlotRef>) {
+    mem.write_word(word, slot::encode_link(anchor));
+}
+
+/// Keeps the anchor word once the capability in `s` has been placed or
+/// moved there with its links: if its object keeps one, and the slot before
+/// it isn't the same object's, it is the first of the object's run (module
+/// docs, "Anchors").
+fn note_placed<M: Mem>(mem: &mut M, s: SlotRef) {
+    let sl = slot::read(mem, s);
+    if let Some(w) = anchor_word(&sl.cap)
+        && !holds_anchored(mem, sl.prev, w)
+    {
+        set_anchor(mem, w, Some(s));
+    }
 }
 
 /// Removes a slot from the tree and empties it. Its children stay where they
 /// are, and the next slot takes a barrier (module docs).
 pub fn unlink<M: Mem>(mem: &mut M, slot: SlotRef) {
     let s = slot::read(mem, slot);
+    // The first of a thread's or a job's run passes the anchor on, or
+    // clears it (module docs, "Anchors").
+    if let Some(w) = anchor_word(&s.cap)
+        && !holds_anchored(mem, s.prev, w)
+    {
+        let next = s.next.filter(|&n| holds_anchored(mem, Some(n), w));
+        set_anchor(mem, w, next);
+    }
     if let Some(p) = s.prev {
         let mut ps = slot::read(mem, p);
         ps.next = s.next;
@@ -354,6 +577,11 @@ pub fn permute<M: Mem>(mem: &mut M, moves: &[(SlotRef, SlotRef)]) {
         s.prev = map(s.prev);
         s.next = map(s.next);
         slot::write(mem, nb, &s);
+    }
+    // The order is unchanged, so each anchored object's first capability
+    // is the same one, perhaps in another slot (module docs, "Anchors").
+    for &(_, to) in moves {
+        note_placed(mem, to);
     }
 }
 

@@ -16,7 +16,9 @@
 //! | 0x430 | 208 | [`SchedState`] |
 //! | 0x500 | 192 | C14's IPC state: the endpoint queue's and the eventcount's nodes, a queued sender's message, the IPC buffer and the bound eventcount (`crate::ipc::object::IpcState`) |
 //! | 0x5c0 | 256 | C15's state: the page wait and the fault it is owed (`kvm::pager`, to 0x627), the fault attempt (`kvm::fault::ATTEMPT`), the word-wait node and key (`kvm::wordwait`, 0x640 to 0x677) and the IPC-buffer registration's links (`kvm::buffer::LINKS`) |
-//! | 0x6c0 | 320 | Kept for C16 (the job's thread list) and C70 (debug state) |
+//! | 0x6c0 | 8 | The anchor word: the slot of the first capability to the thread, which `kcap` keeps (C16; `kcap::cap::THREAD_ANCHOR`, kernel specification K41) |
+//! | 0x6c8 | 120 | C16's job words (`kjob::object`): the thread's job, its join number, its links in its job's thread tree, and its job-stopped flag at 0x6f8 |
+//! | 0x740 | 192 | Kept for C70 (debug state) |
 //!
 //! While a thread runs at EL0, `SP_EL1` points at its saved context, so the
 //! EL0 vectors store its registers straight into it, as seL4's AArch64 entry
@@ -45,6 +47,13 @@ const _: () = {
     assert!(kvm::fault::ATTEMPT + 24 <= kvm::wordwait::T_LINKS);
     assert!(kvm::wordwait::T_KEY + 24 <= kvm::buffer::LINKS);
     assert!(kvm::buffer::LINKS + 16 <= 0x6c0);
+    // C16's anchor word, which `kcap` keeps, is the first of the bytes
+    // kept from 0x6c0.
+    assert!(kcap::cap::THREAD_ANCHOR == 0x6c0);
+    // C16's job words follow it, up to 0x740 (`kjob::object`).
+    assert!(kjob::object::THREAD_JOB == 0x6c8);
+    assert!(kjob::object::THREAD_FLAGS == 0x6f8);
+    assert!(kjob::object::THREAD_END == 0x740);
 };
 use kcap::SlotRef;
 use kcap::cap::{Cap, SlotArray};
@@ -129,8 +138,11 @@ pub enum Wait {
     /// call's wait the kernel keeps, in the word-wait table, whose cancel
     /// is `crate::vm::word::cancel_other`.
     Word = 11,
-    // C16: Memory. It fills in its own cancel, through `super::donation`'s
-    // `cancel_other` (K17).
+    /// Waiting on its paying job's memory request (C16; ADR 0058, rule 6;
+    /// K51): a wait the kernel keeps, with the fault attempt's deadline,
+    /// whose cancel is `crate::job::memreq::cancel_other`. It ends with no
+    /// result: the thread repeats its access, or takes a memory fault.
+    Memory = 12,
 }
 
 impl Wait {
@@ -147,6 +159,7 @@ impl Wait {
             9 => Wait::Set,
             10 => Wait::Page,
             11 => Wait::Word,
+            12 => Wait::Memory,
             _ => Wait::None,
         }
     }
@@ -170,10 +183,10 @@ impl Wait {
     }
 
     /// Whether the wait keeps its deadline in its core's tree while it
-    /// lasts: a system call's, and a page wait's, whose deadline is its
-    /// fault attempt's (C15).
+    /// lasts: a system call's, and a page wait's or a memory wait's, whose
+    /// deadline is its fault attempt's (C15, C16).
     pub const fn has_deadline(self) -> bool {
-        self.is_call() || matches!(self, Wait::Page)
+        self.is_call() || matches!(self, Wait::Page | Wait::Memory)
     }
 }
 
@@ -489,6 +502,17 @@ impl Tcb {
 
     pub fn wait(self) -> Wait {
         Wait::from_u8(self.with(|b| b.s.wait))
+    }
+
+    /// Whether its job-stopped flag is set (C16; `kjob::object`): its job,
+    /// or an ancestor, is stopped, and it doesn't run whatever its own
+    /// suspended flag says (kernel specification, "Suspending a thread").
+    pub fn job_stopped(self) -> bool {
+        let p = DirectMem.va(self.0 + kjob::object::THREAD_FLAGS) as *const u64;
+        // SAFETY: a word of a thread object, 2 KiB of RAM retyped from
+        // untyped memory (or a boot page) in the direct map, aligned to 8,
+        // which only the kernel touches, under the kernel lock.
+        unsafe { core::ptr::read_volatile(p) & kjob::object::THREAD_STOPPED != 0 }
     }
 
     pub fn sc(self) -> Option<Sc> {

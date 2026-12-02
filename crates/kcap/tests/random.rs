@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Random capability spaces: a seeded generator makes objects, copies,
-//! mints, moves (nesting CNodes, cycles included), mappings and wait-set
-//! entries, and interleaves deletes and revokes, some left partway as a
+//! mints, moves (nesting CNodes, cycles included), threads' bindings of
+//! frames and wait-set entries, job listings' thread capabilities beside
+//! their threads' anchors (C16), and interleaves deletes and revokes, some left partway as a
 //! preemption would leave them. Endpoints and eventcounts get waiters, so
 //! their deletion drains queue zombies (C14). The tree is checked after
 //! every step. At the end, revoking the pieces finishes everything, each
@@ -13,7 +14,7 @@ mod common;
 
 use common::{Lcg, Mode, World, budget, ram, root, sl};
 use kcap::SlotRef;
-use kcap::cap::{Cap, Mapping, SlotArray};
+use kcap::cap::{Binding, Cap, SlotArray};
 use kcap::delete;
 use kcap::mdb;
 use kcap::ops::{self, Error, MintData};
@@ -73,6 +74,7 @@ fn run(seed: u64, steps: usize) {
     let mut made = 0;
     let mut bound = 0;
     let mut waiters = 0;
+    let mut listed = 0;
     for step in 0..steps {
         let slots = reachable(&w);
         let full: Vec<SlotRef> = slots.iter().copied().filter(|&s| !w.empty(s)).collect();
@@ -94,7 +96,10 @@ fn run(seed: u64, steps: usize) {
                 let ty = match rng.below(9) {
                     0 | 1 => ObjectType::Endpoint,
                     2 => ObjectType::CNode(1 + rng.below(3) as u8),
-                    3 => ObjectType::AddressSpace,
+                    // An address space keeps only its park slot (K07);
+                    // a thread binds frames (below).
+                    3 if rng.below(2) == 0 => ObjectType::AddressSpace,
+                    3 => ObjectType::Thread,
                     4 | 5 => ObjectType::Frame4K,
                     6 => ObjectType::Eventcount,
                     7 => ObjectType::WaitSet(7 + rng.below(3) as u8),
@@ -173,31 +178,53 @@ fn run(seed: u64, steps: usize) {
                     Err(e) => panic!("step {step}: entry: {e:?}"),
                 }
             }
-            // Map a frame into an address space.
+            // Bind a frame as a thread's IPC buffer, in its slot 7: C11's
+            // frame mappings went with C16 (kernel specification K07).
             66..=71 => {
                 let frames: Vec<SlotRef> = full
                     .iter()
                     .copied()
                     .filter(|&s| matches!(w.cap(s), Cap::Frame { .. }))
                     .collect();
-                let spaces: Vec<SlotRef> = full
+                let threads: Vec<SlotRef> = full
                     .iter()
                     .copied()
-                    .filter(|&s| matches!(w.cap(s), Cap::AddressSpace { .. }))
+                    .filter(|&s| matches!(w.cap(s), Cap::Thread { .. }))
                     .collect();
-                let (Some(f), Some(a)) = (pick(&mut rng, &frames), pick(&mut rng, &spaces)) else {
+                let (Some(f), Some(t)) = (pick(&mut rng, &frames), pick(&mut rng, &threads)) else {
                     continue;
                 };
-                let m = Mapping {
-                    va: rng.below(1 << 20) << 12,
-                    write: false,
-                    exec: rng.below(2) == 0,
+                let Cap::Thread { ptr, .. } = w.cap(t) else {
+                    unreachable!()
                 };
-                match ops::bind_mapping(&mut w.mem, f, a, m) {
+                let dst = SlotArray::of_thread(ptr).slot(Binding::IpcBuffer.thread_slot());
+                match ops::bind_copy(&mut w.mem, f, dst, Binding::IpcBuffer) {
                     Ok(_) => bound += 1,
-                    Err(Error::MissingRight) | Err(Error::NoBindingSlot) => {}
-                    Err(Error::BadMapping) => {}
-                    Err(e) => panic!("step {step}: map: {e:?}"),
+                    Err(Error::DestNotEmpty) => {}
+                    Err(e) => panic!("step {step}: bind: {e:?}"),
+                }
+            }
+            // List a thread, as a job's listing does: a capability to it,
+            // inserted before its anchor (C16; kernel specification K41).
+            72..=74 => {
+                let threads: Vec<u64> = full
+                    .iter()
+                    .filter_map(|&s| match w.cap(s) {
+                        Cap::Thread { ptr, .. } => Some(ptr),
+                        _ => None,
+                    })
+                    .collect();
+                let (Some(t), Some(dst)) = (pick(&mut rng, &threads), pick(&mut rng, &empty))
+                else {
+                    continue;
+                };
+                let rights = Rights::from_bits(rng.below(16) as u8);
+                match ops::list_thread(&mut w.mem, t, dst, rights) {
+                    Ok(c) => {
+                        assert_eq!(mdb::anchor(&w.mem, t), Some(dst), "{c:x?}");
+                        listed += 1;
+                    }
+                    Err(e) => panic!("step {step}: list: {e:?}"),
                 }
             }
             // Delete or revoke, to the end or partway.
@@ -231,6 +258,7 @@ fn run(seed: u64, steps: usize) {
         w.check();
     }
     assert!(made > steps / 10, "only {made} objects made");
+    assert!(listed > 0, "no thread listed");
     // Revoking the pieces finishes everything made from them. Each revoke
     // is preempted at random, and the tree is checked at every restart.
     for &i in &PIECES {

@@ -76,7 +76,7 @@ pub const KERNEL_DEVICE_MEMORY: u16 = 0x0112;
 pub const KERNEL_FAULT: u16 = 0x0120;
 /// `aspis.kernel.pager`. Published.
 pub const KERNEL_PAGER: u16 = 0x0121;
-/// `aspis.kernel.memory_request`, which C16 writes.
+/// `aspis.kernel.memory_request`. Published.
 pub const KERNEL_MEMORY_REQUEST: u16 = 0x0122;
 /// `aspis.catalog`, the interface (not the catalog object, [`CATALOG`]).
 pub const CATALOG_INTERFACE: u16 = 0x0201;

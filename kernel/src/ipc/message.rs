@@ -104,16 +104,28 @@ pub fn transfer(from: Tcb, to: Tcb, what: Transfer) {
             fault_message(from, to, badge);
             received(to);
         }
-        // C15: a page request, which the carrier keeps waiting after.
+        // C15: a page request, which the carrier keeps waiting after. C16:
+        // a memory request rides the same role, as its carrier's memory
+        // wait says (`kvm::memreq::waiting_on`).
         Transfer::PageRequest { badge } => {
-            // `kipc` transfers a page request only from its carrier, which
-            // always carries one; a receiver must never read the last
-            // message's words as a request.
-            let Some((req, _)) = crate::vm::pager::message(from) else {
-                panic!("thread {:#x} sent a page request it doesn't carry", from.0);
-            };
             let mut m = [0u8; kmsg::MAX_LEN];
-            let len = kmsg::page_request(&req, &mut m);
+            let len = if kvm::memreq::waiting_on(&crate::vm::KStore, from.0).is_some() {
+                let Some(req) = crate::job::memreq::message(from) else {
+                    panic!(
+                        "thread {:#x} sent a memory request it doesn't carry",
+                        from.0
+                    );
+                };
+                kmsg::memory_request(&req, &mut m)
+            } else {
+                // `kipc` transfers a page request only from its carrier,
+                // which always carries one; a receiver must never read the
+                // last message's words as a request.
+                let Some((req, _)) = crate::vm::pager::message(from) else {
+                    panic!("thread {:#x} sent a page request it doesn't carry", from.0);
+                };
+                kmsg::page_request(&req, &mut m)
+            };
             kernel_message(to, &m, len, badge);
             received(to);
         }

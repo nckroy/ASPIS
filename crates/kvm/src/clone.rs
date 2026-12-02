@@ -452,9 +452,10 @@ pub enum Owned {
 /// Why [`own_page`] made no page the object's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotOwned {
-    /// The object's job has no free memory: for the frame, or for an index
-    /// node. Nothing changed (K51).
-    Memory(crate::fault::Need),
+    /// The object's job has no free page: for the frame, or for an index
+    /// node. Nothing changed (K51). The paying job is the writer's
+    /// object's.
+    Memory(crate::fault::Short),
     /// The object is destroyed.
     Gone,
     /// The page isn't resident where the object reads it: its root's page
@@ -483,7 +484,7 @@ pub fn own_page<S: VmStore, P: Pending>(
     only: Option<(u64, u64)>,
     budget: &mut Budget<P>,
 ) -> Result<Result<Owned, NotOwned>, Preempted> {
-    use crate::fault::Need;
+    use crate::fault::{Need, Short};
     use crate::object::Held;
     // One op an object: any other runs first.
     range::run(s, o, budget)?;
@@ -514,7 +515,7 @@ pub fn own_page<S: VmStore, P: Pending>(
         _ => return Ok(Err(NotOwned::NotResident)),
     };
     let Some(frame) = job::take_frame(s, rec.job) else {
-        return Ok(Err(NotOwned::Memory(Need::Frame)));
+        return Ok(Err(NotOwned::Memory(Short::one(Need::Frame, rec.job))));
     };
     s.copy_page(frame, old);
     let mut root = rec.index;
@@ -526,7 +527,7 @@ pub fn own_page<S: VmStore, P: Pending>(
     };
     if index::set(s, rec.job, &mut root, p, own).is_err() {
         job::give_frame(s, rec.job, frame);
-        return Ok(Err(NotOwned::Memory(Need::KernelMemory)));
+        return Ok(Err(NotOwned::Memory(Short::one(Need::Record, rec.job))));
     }
     object::set_index_root(s, o, &root);
     object::add_resident(s, o, true);

@@ -717,9 +717,11 @@ fn syncs(rd: [Option<RdBase>; MAX_CORES], set: u8) -> impl Iterator<Item = Comma
 ///   untyped memory;
 /// - "unavailable" without an ITS the kernel uses, or after a failure;
 /// - "busy" once it is set up, or while a core may still start;
-/// - "invalid argument" for device memory, or a piece too small for the
-///   tables not made yet, from its watermark, with the size in bits they
-///   need.
+/// - "invalid argument" for device memory, for untyped memory of any job
+///   but the root job (C16: the tables belong to the root job, which never
+///   ends, so no job's end or take-back meets them), or a piece too small
+///   for the tables not made yet, from its watermark, with the size in
+///   bits they need.
 pub fn setup<P: Pending>(
     control: SlotRef,
     ut: SlotRef,
@@ -736,7 +738,15 @@ pub fn setup<P: Pending>(
             base,
             bits,
             watermark,
-        } => (base, bits, watermark),
+            job,
+            ..
+        } => {
+            // The root job's untyped memory names no job (K04).
+            if job != 0 {
+                return Ok(Err(Status::InvalidArgument.into()));
+            }
+            (base, bits, watermark)
+        }
         Cap::Untyped { .. } => return Ok(Err(Status::InvalidArgument.into())),
         Cap::Null => return Ok(Err(Status::InvalidCapability.into())),
         _ => return Ok(Err(Status::WrongKind.into())),
@@ -886,7 +896,8 @@ const fn lpi(base: u32, e: u32) -> Intid {
 /// - "unavailable" when the ITS isn't set up or has failed, or no run of
 ///   `count` LPIs is free;
 /// - "busy" when the device has MSIs already, or a destination isn't
-///   empty.
+///   empty, or (C16) the untyped memory lies in a piece being taken back;
+/// - "job dying" (C16) when the untyped memory's job is dying.
 ///
 /// A wait that fails (K39) makes the request fail "unavailable", with the
 /// device object left in `dst(0)`: deleting it frees it, with no command.
@@ -901,11 +912,17 @@ pub fn alloc<P: Pending>(
     let Some(ut) = untyped else {
         return Ok(Err(Status::InvalidArgument));
     };
-    match cap::cap(ut) {
+    let u = cap::cap(ut);
+    match u {
         Cap::Untyped { device: false, .. } => {}
         Cap::Untyped { .. } => return Ok(Err(Status::InvalidArgument)),
         Cap::Null => return Ok(Err(Status::InvalidCapability)),
         _ => return Ok(Err(Status::WrongKind)),
+    }
+    // C16: never from a dying job's memory, nor from inside a piece being
+    // taken back, as every retype (kernel specification, "Job memory").
+    if let Err(s) = crate::job::check_untyped(&u) {
+        return Ok(Err(s));
     }
     let checked = with(|its| -> Result<u8, Status> {
         if its.state != ItsState::Enabled {

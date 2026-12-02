@@ -18,39 +18,44 @@
 //! 4. the share check: the context's job's contexts on that core stay within
 //!    the job's share of it (K13).
 //!
-//! **The share stand-in.** Until C16 makes jobs, every context belongs to
-//! the root job, whose share is the whole of each core, and the sums live
-//! here, one per core. C16 moves them into job objects.
+//! **Shares live in jobs** (C16; `kjob::share`): a context counts against
+//! the share of the job its untyped memory belonged to at its retype (K14),
+//! the root job for the first thread's, whose share is the whole of each
+//! core; a child job's share is carved from its parent's, and counts in
+//! its parent's sum as a context does (K13).
 
 use super::Error;
 use super::object::{Sc, capacity, sc_flag};
 use super::percore::this_core;
 use super::run::{self, MIN_DISPATCH_US, Stop};
 use crate::cap;
-use crate::mm::BootCell;
+use crate::job::KJobs;
 use kcap::SlotRef;
 use kcap::cap::Cap;
 use kirq::MAX_CORES;
 use ksched::refill::{Invalid, MIN_REFILLS};
-use ksched::share::{Share, Used};
+use ksched::share::{Refused, Share, Used};
 use ksched::time;
-
-/// The root job's bandwidth on each core: the stand-in for C16's jobs.
-static ROOT_USED: BootCell<[Used; MAX_CORES]> = BootCell::new([Used::EMPTY; MAX_CORES]);
 
 /// The root job's share of each core: the whole core.
 pub const ROOT_SHARE: Share = Share::WHOLE;
 
-fn with_used<R>(f: impl FnOnce(&mut [Used; MAX_CORES]) -> R) -> R {
-    // SAFETY: under the kernel lock; the reference lives only for `f`,
-    // which doesn't call this again.
-    f(unsafe { ROOT_USED.get_mut() })
-}
-
 /// The root job's bandwidth on `core`, for the tests.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn used(core: usize) -> Used {
-    with_used(|u| u[core])
+    match kjob::share::used(&KJobs, crate::job::root(), core) {
+        Ok(u) => u,
+        Err(e) => panic!("the root job's use of core {core} is corrupt: {e:?}"),
+    }
+}
+
+/// A share refusal of `kjob`'s, as the scheduler's.
+fn refused(e: kjob::Error) -> Error {
+    match e {
+        kjob::Error::AtLimit => Error::Share(Refused::PastShare),
+        kjob::Error::Invalid => Error::Share(Refused::TooFine),
+        e => panic!("a share check failed: {e:?}"),
+    }
 }
 
 /// Whether core `core` is online: the boot core, and each core PSCI
@@ -94,31 +99,32 @@ pub fn configure(
     if max > capacity(bits) {
         return Err(Error::TooManyRefills);
     }
-    // The share check, before anything changes (ADR 0058, rule 8).
-    let old = c.with(|h| {
-        (h.flags & sc_flag::CONFIGURED != 0).then_some((h.core as usize, h.budget_us, h.period_us))
+    // The share check, before anything changes (ADR 0058, rule 8), against
+    // the share of the context's job (C16; K14).
+    let (old, job) = c.with(|h| {
+        (
+            (h.flags & sc_flag::CONFIGURED != 0).then_some((
+                h.core as usize,
+                h.budget_us,
+                h.period_us,
+            )),
+            crate::job::of_context(h.job),
+        )
     });
-    with_used(|used| -> Result<(), Error> {
-        match old {
-            Some((oc, ob, op)) if oc == core => {
-                used[core] = used[core]
-                    .reconfigure(ROOT_SHARE, (ob, op), (budget_us, period_us))
-                    .map_err(Error::Share)?;
-            }
-            Some((oc, ob, op)) => {
-                used[core] = used[core]
-                    .admit(ROOT_SHARE, budget_us, period_us)
-                    .map_err(Error::Share)?;
-                used[oc] = used[oc].release(ob, op);
-            }
-            None => {
-                used[core] = used[core]
-                    .admit(ROOT_SHARE, budget_us, period_us)
-                    .map_err(Error::Share)?;
-            }
+    let m = &mut KJobs;
+    match old {
+        Some((oc, ob, op)) if oc == core => {
+            kjob::share::reconfigure(m, job, core, (ob, op), (budget_us, period_us))
+                .map_err(refused)?;
         }
-        Ok(())
-    })?;
+        Some((oc, ob, op)) => {
+            kjob::share::admit(m, job, core, budget_us, period_us).map_err(refused)?;
+            kjob::share::release(m, job, oc, ob, op).map_err(refused)?;
+        }
+        None => {
+            kjob::share::admit(m, job, core, budget_us, period_us).map_err(refused)?;
+        }
+    }
     // The thread on the context stops, with its time charged, and is put
     // back where it belongs afterwards.
     let holder = c.with(|h| h.holder);
@@ -193,7 +199,12 @@ pub fn finish(ptr: u64) -> u32 {
         h.home
     );
     if h.flags & sc_flag::CONFIGURED != 0 {
-        with_used(|u| u[h.core as usize] = u[h.core as usize].release(h.budget_us, h.period_us));
+        let job = crate::job::of_context(h.job);
+        if let Err(e) =
+            kjob::share::release(&mut KJobs, job, h.core as usize, h.budget_us, h.period_us)
+        {
+            panic!("can't release a context's share: {e:?}");
+        }
     }
     c.with(|h| h.flags = 0);
     units

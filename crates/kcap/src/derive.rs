@@ -25,21 +25,18 @@ pub enum DeriveError {
 /// The capability a copy of `cap` gets, before any rights are dropped.
 /// `has_children` says whether anything derives from `cap`.
 ///
-/// A frame binding's copy is the frame without its mapping, as seL4's
-/// `Arch_deriveCap` clears a frame capability's mapped address. The copy is
-/// a child of the binding, so revoking the binding, or anything it derives
-/// from, reaches it. Deleting the binding alone doesn't: the copy stays
-/// under the frame capability. The kernel's Unmap revokes each binding
-/// before it deletes it, so unmapping reaches the copy too (kernel
-/// specification K42).
-///
-/// A thread's copy of an endpoint or a scheduling context (C12), of an
-/// eventcount or of its IPC buffer's frame (C14), a wait-set entry's copy
-/// of its eventcount (C14), and a mapping record's copy of its memory
-/// object, a thread's copy of its IPC buffer's memory object, a memory
-/// object's copy of its pager's endpoint and a read-through clone's copy of
-/// its root's capability (C15), copy the same way: the copy is the plain
-/// capability, without its role, and a child of the kept copy. A copy of a
+/// A binding's copy is the plain capability, without its role, as seL4's
+/// `Arch_deriveCap` clears a frame capability's mapped address: a thread's
+/// copy of an endpoint or a scheduling context (C12), of an eventcount or
+/// of its IPC buffer's frame (C14), a wait-set entry's copy of its
+/// eventcount (C14), and a mapping record's copy of its memory object, a
+/// thread's copy of its IPC buffer's memory object, a memory object's copy
+/// of its pager's endpoint and a read-through clone's copy of its root's
+/// capability (C15). The copy is a child of the binding, so revoking the
+/// binding, or anything it derives from, reaches it. Deleting the binding
+/// alone doesn't: the copy stays under the capability the binding was made
+/// from. The kernel's Unmap revokes each mapping's copy before it deletes
+/// it, so unmapping reaches the copy too (kernel specification K42). A copy of a
 /// mapping's copy is the memory-object capability without its role; a copy
 /// of a read-through clone's is a plain read-only one; a clone of the clone
 /// keeps its own copy beside it, made by
@@ -50,6 +47,12 @@ pub enum DeriveError {
 /// An interrupt handler and an ITS device copy unchanged, as seL4's
 /// `IRQHandler` does (C13b). The copy a handler keeps of its eventcount is
 /// a plain eventcount capability, made as any copy is.
+///
+/// C16: a job's copy of its memory endpoint is a binding like the others.
+/// An object piece's untyped capability copies as a plain untyped
+/// capability of the same job, without its role: that copy is the one its
+/// process retypes from ([`crate::cap::Piece`]). Every untyped copy keeps
+/// its job. A job and a job-memory capability copy unchanged.
 pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
     match *cap {
         Cap::Null => Err(DeriveError::Empty),
@@ -57,19 +60,32 @@ pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
             Err(DeriveError::NotDerivable)
         }
         Cap::Untyped { .. } if has_children => Err(DeriveError::NotDerivable),
+        Cap::Untyped {
+            base,
+            bits,
+            device,
+            watermark,
+            job,
+            piece: Some(_),
+        } => Ok(Cap::Untyped {
+            base,
+            bits,
+            device,
+            watermark,
+            job,
+            piece: None,
+        }),
         Cap::Frame {
             base,
             size,
             device,
             rights,
-            mapping,
-            binding,
-        } if mapping.is_some() || binding.is_some() => Ok(Cap::Frame {
+            binding: Some(_),
+        } => Ok(Cap::Frame {
             base,
             size,
             device,
             rights,
-            mapping: None,
             binding: None,
         }),
         Cap::Eventcount {

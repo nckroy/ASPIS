@@ -8,7 +8,8 @@
 //! `kcap` holds the logic, tested on the host. This module gives it what it
 //! needs from the kernel:
 //!
-//! - [`DirectSlots`]: slot memory, through the direct map;
+//! - [`DirectSlots`]: slot memory, and threads' and jobs' anchor words
+//!   (C16), through the direct map;
 //! - [`KernelHooks`]: what deleting a binding or the last capability to an
 //!   object does to the hardware: a mapping's entries cleared, an address
 //!   space's tables freed and its ASID released (C15, through `kvm`), and
@@ -69,12 +70,24 @@
 //!   a copy of the memory object's capability, whose unbind clears the
 //!   mapping's entries in steps, and an address space's and a memory
 //!   object's zombies drain first ([`KernelHooks`], through `kvm::hooks`).
-//!   The address space's record keeps its binding slots, which nothing
-//!   fills any more, for `kcap`'s frame binding, until that binding goes.
+//!   C16 took `kcap`'s frame binding, and the address space's binding
+//!   slots, which nothing filled any more, out: its record keeps only its
+//!   park slot (kernel specification K07).
 //!   The boot memory objects are in root slots 8 to 12 ([`boot`]).
-//! - **C16:** the job's pieces replace the root job's pool behind
-//!   `kvm::job::JobMem`; the job kinds; ending a job by revoking its pieces;
-//!   taking an empty piece back with [`reset_with`].
+//! - **C16:** the job kinds are in `kcap`: a job and its job-memory
+//!   capability are one object, whose zombie drains first, and only
+//!   `kcap::ops::retype_job` makes one; an untyped capability names its job;
+//!   [`DirectSlots`] keeps each thread's and each job's anchor word, which
+//!   a job's listing inserts its thread and child-job capabilities before
+//!   (`kcap::ops::list_thread`, `kcap::ops::list_job`).
+//!   [`KernelHooks`] passes a job's zombie's drain, its end, to
+//!   [`crate::job`], with "park" when the drain is nested inside that end,
+//!   and the unbinds of a job's memory endpoint copy and of its pieces'
+//!   bindings, of every role.
+//!   A retype from untyped memory of a dying job, or from inside a piece
+//!   being taken back, is refused ([`retype_with`]); a new thread joins the
+//!   job of its untyped memory, and a new scheduling context counts against
+//!   that job's share (K14).
 //! - **C17:** the capability-table copy, as a library operation built on
 //!   [`copy`] (K09); the ABI numbers for kinds and errors (K28, K30);
 //!   publishing identify (K75).
@@ -95,7 +108,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use kcap::SlotRef;
 use kcap::cap::{Binding, Cap, Kind, ZombieKind};
 
-use kcap::delete::{self, Hooks, Unbound};
+use kcap::delete::{self, Drain, Hooks, Unbound};
 use kcap::lookup::{self, LookupError};
 use kcap::ops::{self, Error, Guard, MintData};
 use kcap::preempt::{Budget, Pending, Preempted};
@@ -165,6 +178,24 @@ impl Mem for DirectSlots {
             slot.0,
             self.read(slot)
         )
+    }
+
+    fn read_word(&self, pa: u64) -> u64 {
+        assert!(pa.is_multiple_of(8), "record word {pa:#x} is misaligned");
+        // SAFETY: a word of a kernel record (C16): a thread's or a job's
+        // anchor word, which kcap keeps, or, through `crate::job::KJobs`, a
+        // word of a job record, a thread's job words, a piece record or
+        // the link word of a free page in the node's store. Each is RAM
+        // made by retype, a slab page, or a boot page, in the direct map,
+        // read-write, aligned to 8, which only the kernel writes, under the
+        // kernel lock.
+        unsafe { core::ptr::read_volatile(DirectMem.va(pa) as *const u64) }
+    }
+
+    fn write_word(&mut self, pa: u64, value: u64) {
+        assert!(pa.is_multiple_of(8), "record word {pa:#x} is misaligned");
+        // SAFETY: as for `read_word`.
+        unsafe { core::ptr::write_volatile(DirectMem.va(pa) as *mut u64, value) }
     }
 }
 
@@ -256,7 +287,39 @@ impl Hooks for KernelHooks {
         // (`kvm::hooks::drain`).
         // An endpoint's or an eventcount's queue zombie releases one waiter
         // a step (C14).
+        // C16: a job's zombie drains its end, through `drain_step`, which
+        // kcap calls for every kind that drains first; this is only the
+        // queue zombies' and C15's.
+        if let Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr,
+            ..
+        } = *zombie
+        {
+            return crate::job::drain(ptr).0 == Drain::Done;
+        }
         kvm::hooks::drain(&mut KStore, zombie).unwrap_or_else(|| crate::ipc::drain(zombie))
+    }
+
+    fn drain_step(&mut self, zombie: &Cap) -> (Drain, u32) {
+        // C16: a job's zombie drains its end, one unit a step, with the
+        // units the unit took; a step nested inside a job unit parks the
+        // zombie in the job's park slot, and the end goes on from the
+        // node's list of deferred ends (kernel specification, "Ending a
+        // job").
+        if let Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr,
+            ..
+        } = *zombie
+        {
+            return crate::job::drain(ptr);
+        }
+        if self.drain(zombie) {
+            (Drain::Done, 1)
+        } else {
+            (Drain::More, 1)
+        }
     }
 
     fn unbind_step(&mut self, slot: SlotRef, cap: &Cap) -> Unbound {
@@ -284,9 +347,22 @@ impl Hooks for KernelHooks {
             Some(Binding::PagerEndpoint | Binding::ReadThrough) => {
                 panic!("unbind of {cap:x?} at {:#x} past kvm", slot.0)
             }
+            // A job's memory endpoint (C16): its request, received or not,
+            // ends, and its waiters repeat their access.
+            Some(Binding::MemoryEndpoint) => {
+                crate::job::unbind_memory_endpoint(slot);
+                1
+            }
             // A thread's binding (C12, C14, C15's IPC buffer): its role says
             // what to undo.
             Some(_) => crate::sched::unbind(slot, cap),
+            // A job's piece binding, of any role (C16): it leaves its job.
+            // Every role is a binding, so a revoke of its giver, or of
+            // anything above, runs this too (`kcap::cap::Piece`).
+            None if matches!(cap, Cap::Untyped { .. }) => {
+                crate::job::unbind_piece(slot, cap);
+                1
+            }
             // A frame's mapping: nothing has made one since C15's memory
             // objects.
             None => panic!("unbind of {cap:x?} at {:#x}, which isn't a binding", slot.0),
@@ -341,12 +417,28 @@ pub fn lookup_cap(addr: u64) -> Result<(SlotRef, Cap), LookupError> {
 
 /// Copies the capability in `src` into the empty slot `dst`, as its child.
 pub fn copy(src: SlotRef, dst: SlotRef) -> Result<(), Error> {
+    check_job(src)?;
     ops::copy(&mut DirectSlots, src, dst)
 }
 
 /// Copies with rights dropped to `rights`, and a badge or a guard set.
 pub fn mint(src: SlotRef, dst: SlotRef, rights: Rights, data: MintData) -> Result<(), Error> {
+    check_job(src)?;
     ops::mint(&mut DirectSlots, src, dst, rights, data)
+}
+
+/// C16: an untyped capability of a dying job, or inside a piece being taken
+/// back, is neither copied nor retyped (kernel specification, "Job
+/// memory"). `kcap`'s errors have no job statuses, so the kernel's own
+/// callers see "bad region" for a dying job and "in use" for a piece being
+/// taken back; the system calls check first, with their statuses
+/// (`crate::job::check_untyped`).
+fn check_job(src: SlotRef) -> Result<(), Error> {
+    match crate::job::check_untyped(&cap(src)) {
+        Ok(()) => Ok(()),
+        Err(kipc::msg::Status::Busy) => Err(Error::InUse),
+        Err(_) => Err(Error::BadRegion),
+    }
 }
 
 /// Moves a CNode capability with a new guard.
@@ -354,8 +446,14 @@ pub fn mutate(src: SlotRef, dst: SlotRef, guard: Guard) -> Result<(), Error> {
     ops::mutate(&mut DirectSlots, src, dst, guard)
 }
 
-/// Moves a capability, keeping its place in the tree.
+/// Moves a capability, keeping its place in the tree. C16: an untyped
+/// capability of a dying job, or inside a piece being taken back, doesn't
+/// move, so no untyped capability appears in a slot a take-back's walk or
+/// an end's revocation has passed ([`check_job`]). Other capabilities move
+/// freely (kernel specification, "Job memory", "Retype and copy check the
+/// job").
 pub fn move_cap(src: SlotRef, dst: SlotRef) -> Result<(), Error> {
+    check_job(src)?;
     ops::move_cap(&mut DirectSlots, src, dst)
 }
 
@@ -370,9 +468,11 @@ pub fn identify(slot: SlotRef) -> (Kind, Rights) {
 /// Under `budget`; on [`Error::Preempted`], call again to go on.
 ///
 /// A memory object is made only by C15's calls, which give it its size
-/// (`crate::vm::syscall::mo_create`): its type is refused here. A new
+/// (`crate::vm::syscall::mo_create`): its type is refused here, as a job's
+/// is, which only JOB_CHILD makes (`crate::job::ops::make_child`). A new
 /// address space is the job's of its untyped memory, which pays for its
-/// tables and mapping records (C15; until C16, the root job).
+/// tables and mapping records (C15); a new thread joins that job, and a new
+/// scheduling context counts against its share (C16; K14).
 pub fn retype_with<P: Pending>(
     ut: SlotRef,
     ty: ObjectType,
@@ -381,19 +481,31 @@ pub fn retype_with<P: Pending>(
     count: u64,
     budget: &mut Budget<P>,
 ) -> Result<(), Error> {
-    if matches!(ty, ObjectType::MemoryObject | ObjectType::PagerObject) {
+    if matches!(
+        ty,
+        ObjectType::MemoryObject | ObjectType::PagerObject | ObjectType::Job
+    ) {
         return Err(Error::BadType);
     }
+    check_job(ut)?;
     let dest = cap(dest);
     ops::retype(&mut DirectSlots, ut, ty, &dest, first, count, budget)?;
-    if matches!(ty, ObjectType::AddressSpace)
-        && let Cap::CNode { ptr, .. } = dest
-    {
-        let job = kvm::job::JobMem::job_of_untyped(&KStore, &cap(ut));
-        for i in first..first + count {
-            if let Cap::AddressSpace { base, .. } = cap(SlotRef(ptr).offset(i)) {
-                kvm::space::init(&mut KStore, base, job);
+    let Cap::CNode { ptr, .. } = dest else {
+        return Ok(());
+    };
+    let job = crate::job::of_untyped(&cap(ut));
+    for i in first..first + count {
+        match cap(SlotRef(ptr).offset(i)) {
+            Cap::AddressSpace { base, .. } if matches!(ty, ObjectType::AddressSpace) => {
+                kvm::space::init(&mut KStore, base, kvm::Job(job.0));
             }
+            Cap::Thread { ptr: t, .. } if matches!(ty, ObjectType::Thread) => {
+                crate::job::thread_made(crate::sched::object::Tcb(t), job);
+            }
+            Cap::SchedContext { ptr: c, .. } if matches!(ty, ObjectType::SchedContext(_)) => {
+                crate::sched::object::Sc(c).with(|h| h.job = job.0);
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -464,6 +576,12 @@ pub fn revoke(slot: SlotRef) {
 
 /// Transfers up to three capabilities from the sender's space into the
 /// receive slots (ADR 0049, rule 6): the IPC path's (`crate::ipc::message`).
+/// C16: an untyped capability of a dying job, or inside a piece being
+/// taken back, is a copy the kernel refuses, so the transfer stops there,
+/// as at any capability it can't derive (kernel specification, "Job
+/// memory").
 pub fn transfer(send: &Send<'_>, recv: &[SlotRef]) -> Transferred {
-    transfer::transfer(&mut DirectSlots, send, recv)
+    transfer::transfer_checked(&mut DirectSlots, send, recv, |c| {
+        crate::job::check_untyped(c).is_ok()
+    })
 }

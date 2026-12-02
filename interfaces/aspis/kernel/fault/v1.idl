@@ -68,16 +68,19 @@ interface fault {
     /// Why a memory fault's memory couldn't be had (ADR 0058, rules 6 and
     /// 7).
     enum memory_cause: u8 {
-        /// The job is at its limit and has nothing left to evict.
+        /// The memory server refused, and a limit bound when it received
+        /// the request: the paying job's or an ancestor's. It refuses only
+        /// when nothing is left to evict.
         at_limit = 1,
-        /// The memory server refused.
+        /// The memory server refused, with no limit binding; or the paying
+        /// job is ending, and no request was sent.
         refused = 2,
         /// The wait for memory timed out.
         timed_out = 3,
         /// The wait for memory was canceled.
         canceled = 4,
-        /// The job has no memory endpoint, so no request was sent (C15,
-        /// until C16's memory requests).
+        /// No request was sent: the paying job has no memory endpoint, or
+        /// the memory is a boot object's, which no job's record covers.
         no_request = 5,
     }
 

@@ -26,8 +26,9 @@
 //! The kernel's writes into a buffer mark its page dirty ([`written`]), so
 //! a pager's Clean and Query see them.
 //!
-//! **Until C16** every buffer is the root job's, so the job check
-//! (`kvm::buffer::check`) passes.
+//! **The job check** (ADR 0054, rule 3; K29): the object's job must be the
+//! thread's or an ancestor's, so the buffer's page outlives the thread's
+//! job (`kvm::buffer::check`, through `crate::job`'s relations since C16).
 
 use crate::cap::{self, DirectSlots};
 use crate::mm::phys::{DirectMem, Window};
@@ -173,4 +174,15 @@ pub fn write_word(pa: u64, off: u64, v: u64) {
     // the direct map read-write, kept alive by the thread's copy in slot 7
     // (K29).
     unsafe { core::ptr::write_volatile(p, v) }
+}
+
+/// Reads the word at offset `off` of the buffer page at `pa`, for a call
+/// that takes more than its registers hold (C16's listings' paths).
+pub fn read_word(pa: u64, off: u64) -> u64 {
+    debug_assert!(off.is_multiple_of(8) && off < kipc::msg::buffer::SIZE);
+    let p = DirectMem.va(pa + off) as *const u64;
+    // SAFETY: a registered buffer's page, RAM that registration found in
+    // the direct map read-write, kept alive by the thread's copy in slot 7
+    // (K29).
+    unsafe { core::ptr::read_volatile(p) }
 }

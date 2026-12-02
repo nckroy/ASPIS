@@ -27,13 +27,15 @@
 //!                                           idlc builds idl-rt without it)
 //! cargo xtask fuzz-dict                     a libFuzzer dictionary per
 //!                                           grammar, in build/fuzz/dict
-//! cargo xtask tlc [--nightly [--shard i/3]] the TLA+ specs in specs/, with
+//! cargo xtask tlc [--nightly] [--shard i/3] the TLA+ specs in specs/, with
 //!     [--list]                              TLC, and trace validation of
-//!                                           ksched's donation and kipc's
-//!                                           endpoints and eventcounts
-//!                                           (--nightly: the nightly's
-//!                                           three shards, or shard i;
-//!                                           --list: print what would run)
+//!                                           ksched's, kipc's, kvm's and
+//!                                           kjob's traces: the three
+//!                                           per-change
+//!                                           shards, or shard i (--nightly:
+//!                                           the nightly's three shards, or
+//!                                           shard i; --list: print what
+//!                                           would run)
 //! cargo xtask grub                          GRUB 2.14 arm64-efi, in Docker
 //! cargo xtask fuzz <command>                the fuzz targets (fuzz/README.md)
 //! ```
@@ -649,6 +651,8 @@ fn test(host_only: bool) {
                 "-p",
                 "kvm",
                 "-p",
+                "kjob",
+                "-p",
                 "kmsg",
                 "-p",
                 "initfs",
@@ -1024,6 +1028,8 @@ fn lint() {
         "-p",
         "kvm",
         "-p",
+        "kjob",
+        "-p",
         "kmsg",
         "-p",
         "initfs",
@@ -1109,7 +1115,7 @@ fn lint() {
             .args(["--", "-D", "warnings"]),
     );
     // The crates the catalog and generated bindings run are no_std (ADR
-    // 0067, rule 11), and so are ksched, kipc, kvm and kmsg, the kernel's:
+    // 0067, rule 11), and so are ksched, kipc, kvm, kjob and kmsg, the kernel's:
     // build them for a target without std, so a dependency that pulls std
     // in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
     // rule 2), and aspis-object-id (ADR 0070, rule 11).
@@ -1117,7 +1123,7 @@ fn lint() {
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "abnf", "-p", "idl-rt", "-p", "idl", "-p", "ksched"])
-            .args(["-p", "kipc", "-p", "kvm", "-p", "kmsg"])
+            .args(["-p", "kipc", "-p", "kvm", "-p", "kjob", "-p", "kmsg"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["-p", "aspis-object-id"])
             .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])

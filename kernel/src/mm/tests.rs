@@ -281,6 +281,7 @@ fn each_piece(mut f: impl FnMut(&kmem::untyped::Untyped)) {
             bits,
             device,
             watermark,
+            ..
         } = c
         else {
             return;

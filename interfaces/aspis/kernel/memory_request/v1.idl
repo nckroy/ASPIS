@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Memory requests: the requests the kernel sends to a job's memory
+//! endpoint when a fault finds no free page in the job that pays for it
+//! (ADR 0058, rules 6 and 7; docs/design/call-language.md, "Messages the
+//! kernel sends"; kernel specification, "Memory requests and reclaim",
+//! K51 and K54).
+//!
+//! C16 writes it. A request is one-way: the kernel sends it on the paying
+//! job's memory endpoint, with the badge of the job's copy of that
+//! endpoint, on the common call header with a deadline of 0 and an
+//! all-zero request ID, and donates no scheduling context. The paying job
+//! is the faulting object's job, or the address space's for its tables,
+//! never the faulting thread's (ADR 0058, rule 6). A job has at most one
+//! request outstanding: later faults join it, and send nothing. The memory
+//! server answers through the job's job-memory capability, naming the
+//! request's `seq`, with "lent", "freed" or "refused", never with a reply.
+//! Memory servers read these requests tolerantly, skipping tail fields
+//! they don't know (kernel specification K76).
+//!
+//! Its object ID is `reserved(0x0122)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.kernel.memory_request), object_id(reserved(0x0122)), version(1.0), local]
+interface memory_request {
+    /// `limit_up` when no job's limit binds, and only the pool is short.
+    /// A job is at most 32 generations below the root job.
+    const no_limit: u8 = 255;
+
+    /// What the pages are for.
+    enum memory_use: u8 {
+        /// A page frame of a memory object.
+        frame = 1,
+        /// A slab page for small kernel records: page-index nodes,
+        /// pending-page records, mapping records and share records.
+        kernel_record = 2,
+        /// Translation tables of an address space.
+        table = 3,
+    }
+
+    /// The paying job needs memory: `seq`, the request's sequence number,
+    /// which the answer names, so a late answer never resolves a later
+    /// request; `pages`, the most pages any one of its faults needs (1 to
+    /// 3), as the request stood when the memory server received it, so a
+    /// fault that joins later isn't counted, and a fault still short after
+    /// the answer faults again; `use`, what the first fault needs them
+    /// for; and the job whose limit binds, if one does: `limit_badge`, the
+    /// badge of that job's copy of its memory endpoint, 0 when it has
+    /// none, and `limit_up`, its generations up from the paying job, 0 for
+    /// the paying job itself, or `no_limit` when no limit binds.
+    [oneway]
+    @1 memory_request(seq: u32, pages: u32, use: memory_use, limit_badge: u64, limit_up: u8);
+}

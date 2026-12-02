@@ -64,7 +64,7 @@ fn dest(t: Tcb, addr: u64) -> Result<SlotRef, Status> {
 
 /// A retype's refusal, as a status: an untyped piece without room is "no
 /// memory".
-const fn retype_status(e: Error) -> Status {
+pub(crate) const fn retype_status(e: Error) -> Status {
     match e {
         Error::Empty => Status::InvalidCapability,
         Error::WrongKind => Status::WrongKind,
@@ -84,6 +84,11 @@ pub(crate) fn retype_into<P: Pending>(
     dst: SlotRef,
     budget: &mut Budget<P>,
 ) -> Result<Result<(), Status>, Preempted> {
+    // C16: untyped memory of a dying job, or inside a piece being taken
+    // back, makes nothing (kernel specification, "Job memory").
+    if let Err(s) = crate::job::check_untyped(&crate::cap::cap(ut)) {
+        return Ok(Err(s));
+    }
     let view = Cap::CNode {
         ptr: dst.0,
         radix: 0,
@@ -97,15 +102,18 @@ pub(crate) fn retype_into<P: Pending>(
     }
 }
 
-/// POOL_GIVE: gives the root job's pool the RAM untyped capability at `ut`
-/// (`super::pool::give_piece`).
+/// POOL_GIVE: gives the node's store, the root job's, the RAM untyped
+/// capability at `ut` (`super::pool::give_piece`): JOB_GIVE_ROOT without
+/// its check of the root job's capability, which C15's tests keep using.
+/// The test trap's only.
 pub fn pool_give(t: Tcb, ut: u64) {
     let s = lookup(t, ut).and_then(|(s, _)| pool::give_piece(s));
     set_status(t, s.err().unwrap_or(Status::Ok));
 }
 
-/// POOL_INFO: the pool's free pages, and the frames and slab pages charged
-/// to the root job.
+/// POOL_INFO: the root job's free pages, the pool, and the frames and slab
+/// pages charged to it: the root job's JOB_INFO, in C15's shape, read with
+/// no capability. The test trap's only.
 pub fn pool_info(t: Tcb) {
     let c = KStore.charged(pool::root_job());
     results(t, Status::Ok, [pool::free_pages(), c.frames, c.slab_pages]);

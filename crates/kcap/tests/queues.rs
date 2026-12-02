@@ -472,7 +472,6 @@ fn bindings_in_thread_slots_6_and_7() {
     assert!(matches!(
         w.cap(sl(61)),
         Cap::Frame {
-            mapping: None,
             binding: None,
             rights: Rights::ALL,
             ..

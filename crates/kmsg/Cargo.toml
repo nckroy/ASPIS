@@ -3,7 +3,7 @@
 
 [package]
 name = "kmsg"
-description = "The messages the ASPIS kernel sends: faults and page requests, through the generated bindings of aspis.kernel.fault and aspis.kernel.pager"
+description = "The messages the ASPIS kernel sends: faults, page requests and memory requests, through the generated bindings of aspis.kernel.fault, aspis.kernel.pager and aspis.kernel.memory_request"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

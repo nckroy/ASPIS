@@ -28,9 +28,10 @@
 //!   core, so it needs a whole core's share (ADR 0051, rule 1 with ADR 0058,
 //!   rule 8).
 //!
-//! Until C16 makes jobs, every context belongs to the root job, whose share
-//! is the whole of each core ([`Share::WHOLE`]). C16 keeps a [`Used`] per
-//! job and core, with shares carved from the parent's.
+//! C16 keeps a [`Used`] per job and core in the job's record
+//! (`kjob::share`), with shares carved from the parent's: a child's share
+//! counts in its parent's sum exactly as a context does. The root job's
+//! share is the whole of each core ([`Share::WHOLE`]).
 
 /// A job's share of one core: `budget_us` in every `period_us` (ADR 0058,
 /// rule 8). A budget past the period counts as the whole core; a period of
@@ -42,7 +43,7 @@ pub struct Share {
 }
 
 impl Share {
-    /// A whole core: the root job's share of each core until C16.
+    /// A whole core: the root job's share of each core.
     pub const WHOLE: Share = Share {
         budget_us: 1,
         period_us: 1,
@@ -120,6 +121,19 @@ impl Used {
     /// How many contexts count in it.
     pub const fn count(self) -> u32 {
         self.count
+    }
+
+    /// The sum as [`Used::fraction`] and [`Used::count`] gave it, read back
+    /// from a job's record (C16; K13), or `None` if the words hold no sum
+    /// this type keeps: a zero denominator, one past [`MAX_DEN`], a fraction
+    /// not reduced, or a nonzero sum with no contexts.
+    pub fn from_parts(num: u128, den: u128, count: u32) -> Option<Used> {
+        let ok = den != 0
+            && den <= MAX_DEN
+            && gcd(num, den) == 1
+            && (num == 0 || count != 0)
+            && (num != 0 || den == 1);
+        ok.then_some(Used { num, den, count })
     }
 
     /// Whether the sum is at most the share: `num / den ≤ budget / period`.

@@ -104,6 +104,7 @@ dependencies = [
  "kcap",
  "kipc",
  "kirq",
+ "kjob",
  "kmem",
  "kmsg",
  "ksched",
@@ -574,6 +575,15 @@ name = "kirq"
 version = "0.1.0"
 
 [[package]]
+name = "kjob"
+version = "0.1.0"
+dependencies = [
+ "kcap",
+ "kmem",
+ "ksched",
+]
+
+[[package]]
 name = "kmem"
 version = "0.1.0"
 
@@ -608,6 +618,7 @@ version = "0.1.0"
 dependencies = [
  "kcap",
  "kipc",
+ "kjob",
  "kmem",
  "ksched",
 ]

@@ -49,8 +49,8 @@
 //! and an entry's in its set, found by rounding down to `2^k`.
 //!
 //! **A thread's IPC state** takes the first 192 of its 768 kept bytes, at
-//! 0x500 ([`IpcState`]); the rest stays kept for C15 (page wait), C16 (the
-//! job's thread list) and C70.
+//! 0x500 ([`IpcState`]); C15's page wait follows at 0x5C0, C16's job words
+//! at 0x6C0, and C70 keeps the 192 bytes from 0x740.
 
 use crate::mm::phys::{DirectMem, Window};
 use crate::sched::object::{TCB_SIZE, Tcb};

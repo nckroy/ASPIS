@@ -22,6 +22,12 @@
 //! stays the first descendant until its object is finished. So a preempted
 //! revoke, restarted, does exactly what an unpreempted one does.
 //!
+//! The one change to the order (C16; ADR 0047, rule 3): a job's piece's
+//! binding, of any role, is deleted only once nothing derives from it. The first descendant is found by stepping into such a binding while
+//! it has descendants ([`mdb::first_deletable_child`]), so nested pieces
+//! unbind from the innermost out, and each binding's unbind hook runs with
+//! nothing below it. What is deleted is the same.
+//!
 //! **The ITS's shared tables** (C13b; ADR 0049, rule 4; K40). The one
 //! exception to deleting every descendant: a revocation steps past an ITS
 //! table, at most three of them, and leaves it in place, since the ITS
@@ -48,7 +54,8 @@
 //! 4. e holds the last capability to an object p with slots: unbind it if it
 //!    is a binding, and make it Zombie(p) in place.
 //! 5. e holds Zombie(p, m):
-//!    - if p is a queue zombie, step e once, in place (below);
+//!    - if p is a queue zombie, or a job zombie still draining, step e
+//!      once, in place (below);
 //!    - if m = 0, step e once, in place: p is finished there;
 //!    - else if s lies among o's own slots, step e once, in place. This is
 //!      depth one at most: e lies in o, so never among p's slots;
@@ -86,7 +93,7 @@
 //! specification gives the argument that it ends.
 //!
 //! **Zombies that drain first** (C15). An address space's and a memory
-//! object's zombie has a drain phase before its slots: Zombie(o, c + 1),
+//! object's zombie, and from C16 a job's, has a drain phase before its slots: Zombie(o, c + 1),
 //! for an object of c slots, means o still has items to drain (an address
 //! space's mapping records and page tables; a memory object's IPC-buffer
 //! registrations, mappings, clones, waiters and pages). Each step asks the
@@ -114,8 +121,34 @@
 //! and none deeper (kernel specification, "Zombies that drain first").
 //! Rules 4 and 5 also cover a memory object whose slot holds another's last
 //! capability, when no drain empties that slot first.
-//! [`Hooks::drain`] reports no units, so a drain step counts as one unit
-//! whatever it nests.
+//! [`Hooks::drain`] reports no units, so C15's drain steps count as one
+//! unit whatever they nest.
+//!
+//! **A job's zombie** (C16) drains first too: Zombie(j, 11) means job j's
+//! end still has work, and each step takes one unit of it (kernel
+//! specification, "Ending a job"). The end is iterative, deepest job
+//! first, with its cursor in the job's record, so no end nests inside
+//! another. A job whose last capability lies in its own memory, or in a
+//! descendant's, makes its zombie inside its own end's revocation: the
+//! drain can't run inside itself, so it answers [`Drain::Park`], and the
+//! step moves the zombie into the job's park slot, slot 0, where the end
+//! deletes it as its last step. A drain met inside any job's unit answers
+//! "park" too, and the job's end waits on the node's list of deferred ends
+//! (`kjob::op`), which the next job call or job drain drives, so no job's
+//! unit runs inside another's, however jobs' last capabilities lie in
+//! each other's memory. A unit may revoke one slot of an object piece's
+//! subtree: one [`delete_unit`], which meets C15's zombies, and so their
+//! five levels, or a job zombie, which parks. So a job's drain step nests
+//! one level above C15's five, and no deeper. A job zombie still draining
+//! is stepped where it is, as a queue zombie is, and never deferred into
+//! another object's park slot: its own park slot stays empty until its
+//! zombie parks there. The job's ten slots then clear by the rules above:
+//! its memory endpoint's copy unbinds, and a piece's binding, which the
+//! end has already deleted, or a revocation of its giver, is gone.
+//!
+//! A drain step reports its units ([`Hooks::drain_step`]): a job's unit
+//! may delete an object whose finish ends waits, so it counts them as the
+//! deletion's own steps do.
 //!
 //! **Bindings that unbind in steps** (C15). A binding's unbind may take
 //! several steps ([`Hooks::unbind_step`]): a mapping's copy clears its
@@ -145,7 +178,7 @@
 //! finishes it.
 
 use crate::SlotRef;
-use crate::cap::{Cap, SlotArray};
+use crate::cap::{Cap, JOB_SLOTS, SlotArray, ZombieKind};
 use crate::mdb;
 use crate::preempt::{Budget, Pending, Preempted};
 use crate::slot::{self, Mem};
@@ -217,7 +250,8 @@ pub trait Hooks {
 
     /// One step of the queue zombie `zombie` (an endpoint's or an
     /// eventcount's, C14), or of the drain phase of a zombie that drains
-    /// first (an address space's or a memory object's, C15): release one
+    /// first (an address space's or a memory object's, C15; a job's, C16,
+    /// whose drain is its end): release one
     /// waiter, or drain one item, if any is left. Returns true when none is
     /// left: a queue zombie's object may then be finished, and a draining
     /// zombie goes on to its slots. Each call does one item, of bounded
@@ -225,6 +259,36 @@ pub trait Hooks {
     fn drain(&mut self, _zombie: &Cap) -> bool {
         true
     }
+
+    /// One step of the drain phase of a zombie that drains first, as
+    /// [`Hooks::drain`], with one more answer (C16): [`Drain::Park`], when
+    /// the drain can't run here because this step is nested inside that
+    /// same drain's own work, as a job's end is when it revokes a piece
+    /// that holds the job's last capability. The step then moves the
+    /// zombie into its object's park slot, if that is empty, so the slot it
+    /// sat in can clear and the outer work goes on; the object's own drain
+    /// finishes the zombie there at its end (module docs, "A job's
+    /// zombie"). Returns the units the step took, at least 1. By default a
+    /// drain step is [`Hooks::drain`], one unit.
+    fn drain_step(&mut self, zombie: &Cap) -> (Drain, u32) {
+        if self.drain(zombie) {
+            (Drain::Done, 1)
+        } else {
+            (Drain::More, 1)
+        }
+    }
+}
+
+/// What one step of a draining zombie's drain did ([`Hooks::drain_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drain {
+    /// Nothing is left to drain: the zombie goes on to its slots.
+    Done,
+    /// Items are left; the zombie stays where it is.
+    More,
+    /// The drain is already running further out on this path, and can't
+    /// be stepped from inside itself: park the zombie (C16).
+    Park,
 }
 
 /// One unit of deleting the slot `s`: delete or zombify its capability, or
@@ -300,10 +364,28 @@ fn step<M: Mem, H: Hooks>(mem: &mut M, hooks: &mut H, s: SlotRef, outer: SlotRef
     let set_n = |mem: &mut M, n| slot::set_cap(mem, s, Cap::Zombie { kind, ptr, n });
     // The drain phase first (C15): one item a step, then the slots.
     if kind.drains_first() && n > array.count {
-        if hooks.drain(&zombie) {
-            set_n(mem, array.count);
+        let (d, units) = hooks.drain_step(&zombie);
+        match d {
+            Drain::Done => set_n(mem, array.count),
+            Drain::More => {}
+            // C16: out of the way, into the object's own park slot, with
+            // its place in the tree, where its drain finishes it. Rule 5
+            // never defers anything into a draining job's park slot, so it
+            // is empty; were it not, its contents swap into s, keeping
+            // their place in the tree, and the clearing that reached s
+            // deletes them there, so the step still makes progress.
+            Drain::Park => {
+                let park = array.park();
+                if park != s {
+                    if slot::is_empty(mem, park) {
+                        mdb::move_slot(mem, s, park);
+                    } else {
+                        mdb::swap_slots(mem, s, park);
+                    }
+                }
+            }
         }
-        return 1;
+        return units.max(1);
     }
     // Rule 1: every slot is clear.
     if n == 0 {
@@ -317,8 +399,16 @@ fn step<M: Mem, H: Hooks>(mem: &mut M, hooks: &mut H, s: SlotRef, outer: SlotRef
         // Rule 2.
         Cap::Null => set_n(mem, n - 1),
         // Rule 5, for a queue zombie: it has no slots, so it is stepped
-        // where it is, whoever started the deletion.
+        // where it is, whoever started the deletion. A job zombie still
+        // draining too (C16): its step only drains, and never delegates,
+        // and a deferral would put another capability in its park slot,
+        // which its drain may need.
         Cap::Zombie { kind: pk, .. } if pk.is_queue() => return step(mem, hooks, e, outer),
+        Cap::Zombie {
+            kind: ZombieKind::Job,
+            n: pn,
+            ..
+        } if pn > JOB_SLOTS => return step(mem, hooks, e, outer),
         // Rule 5.
         Cap::Zombie {
             kind: pk,
@@ -471,7 +561,8 @@ pub fn delete<M: Mem, H: Hooks, P: Pending>(
 /// Deletes every descendant of the capability in `r`, and leaves `r`. On
 /// [`Preempted`], call again with the same slot to go on.
 ///
-/// Each unit takes the first descendant afresh and takes one unit of
+/// Each unit takes the first descendant afresh, an object piece's binding
+/// only once nothing derives from it (module docs), and takes one unit of
 /// deleting it. A descendant made a zombie keeps its place, so it stays the
 /// first descendant until its object, and every object that only it
 /// reached, is finished. The one exception is a cycle the descendant's slot

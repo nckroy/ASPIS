@@ -527,11 +527,11 @@ pub const IDL_FRONT_END: Target = Target {
 /// The generated decoders (C07): the generic decoding runtime, through
 /// every generated module (aspis.rpc, the bootstrap protocol; the
 /// catalog's two minors; a `[kernel]` interface; aspis.kernel.fault and
-/// aspis.kernel.pager, the `[local]` interfaces the kernel sends (C15);
-/// and the compiler's fixtures, which cover every type kind and older
-/// minors' bindings, less the one a real interface shadows,
-/// [`idl_repo::SHADOWED`]), against each minor's generated grammar and the
-/// dynamic codec. Each module's grammar is its own, so `grammar` is None.
+/// aspis.kernel.pager, the `[local]` interfaces the kernel sends (C15),
+/// and aspis.kernel.memory_request (C16); and the compiler's fixtures,
+/// which cover every type kind and older minors' bindings, less the one a
+/// real interface shadows, [`idl_repo::SHADOWED`]), against each minor's
+/// generated grammar and the dynamic codec. Each module's grammar is its own, so `grammar` is None.
 pub const IDL_DECODE: Target = Target {
     name: "idl-decode",
     chunk: "C07",

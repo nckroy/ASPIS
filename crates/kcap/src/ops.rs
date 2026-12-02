@@ -13,13 +13,18 @@
 //! C11 has no threads, so no system call reaches these yet. C12 and C14
 //! decode invocations and call them with slots found by [`crate::lookup`].
 //! C13b adds the interrupt handler's capability, and the ITS's tables and
-//! devices, which only the kernel makes.
+//! devices, which only the kernel makes. C16 adds the job, which only the
+//! kernel's make-child operation makes ([`retype_job`]); a job's untyped
+//! piece, a binding made from its giver's untyped capability as seL4
+//! copies one ([`bind_piece`]); and the thread and child-job capabilities
+//! a job's listing yields, siblings inserted before the object's anchor
+//! ([`list_thread`], [`list_job`]).
 //! Each checks everything before it changes anything, except where it says
 //! otherwise.
 
 use kmem::untyped::{ObjectType, RetypeError, Untyped};
 
-use crate::cap::{Binding, Cap, FrameSize, ItsRole, Kind, Mapping, SlotArray, guard_ok};
+use crate::cap::{Binding, Cap, FrameSize, ItsRole, Kind, MAX_JOB_PIECE_BITS, Piece, guard_ok};
 use crate::derive::{DeriveError, derive};
 use crate::mdb::{self, InsertError};
 use crate::preempt::{Budget, Pending, Preempted};
@@ -56,11 +61,6 @@ pub enum Error {
     BadRange,
     /// A right the operation needs is missing.
     MissingRight,
-    /// A virtual address out of range, or not aligned to the frame's size,
-    /// or a mapping both writable and executable.
-    BadMapping,
-    /// The address space has no free binding slot.
-    NoBindingSlot,
     /// The untyped memory isn't where the operation needs it.
     BadRegion,
     /// Something still derives from the untyped capability, so its piece
@@ -86,6 +86,7 @@ impl From<InsertError> for Error {
         match e {
             InsertError::TooDeep => Error::TooDeep,
             InsertError::HasChildren => Error::NotDerivable,
+            InsertError::Unrelated => Error::WrongKind,
         }
     }
 }
@@ -149,21 +150,10 @@ pub(crate) fn insert_derived<M: Mem>(
 ) -> Result<(), Error> {
     mdb::insert_child(mem, src, dst, new)?;
     let source = slot::cap(mem, src);
-    if let Cap::Untyped {
-        base, bits, device, ..
-    } = source
+    if let Cap::Untyped { bits, .. } = source
         && source.same_object(&new)
     {
-        slot::set_cap(
-            mem,
-            src,
-            Cap::Untyped {
-                base,
-                bits,
-                device,
-                watermark: 1 << bits,
-            },
-        );
+        slot::set_cap(mem, src, source.with_watermark(1 << bits));
     }
     Ok(())
 }
@@ -264,22 +254,26 @@ pub const fn identify(cap: &Cap) -> (Kind, Rights) {
 }
 
 /// The capability retype gives an object of type `ty` at `pa`: every right,
-/// no badge, no guard, an empty watermark.
-fn new_cap(ty: ObjectType, pa: u64, device: bool) -> Option<Cap> {
+/// no badge, no guard, an empty watermark. A smaller untyped piece is of
+/// `job`, its parent's job (C16).
+fn new_cap(ty: ObjectType, pa: u64, device: bool, job: u64) -> Option<Cap> {
     let frame = |size| Cap::Frame {
         base: pa,
         size,
         device,
         rights: Rights::ALL,
-        mapping: None,
         binding: None,
     };
     Some(match ty {
+        // A piece larger than a job's names none, and is the root job's:
+        // only the root job holds one (C16; K04).
         ObjectType::Untyped(bits) => Cap::Untyped {
             base: pa,
             bits,
             device,
             watermark: 0,
+            job: if bits <= MAX_JOB_PIECE_BITS { job } else { 0 },
+            piece: None,
         },
         ObjectType::Frame4K => frame(FrameSize::Small),
         ObjectType::Frame2M => frame(FrameSize::Large),
@@ -347,19 +341,28 @@ fn new_cap(ty: ObjectType, pa: u64, device: bool) -> Option<Cap> {
             binding: None,
         },
         // Only the kernel makes these, and gives them their capabilities
-        // itself: `retype_its_table` and `retype_its_device` (C13b).
-        ObjectType::PageTable | ObjectType::ItsTable(_) | ObjectType::ItsDevice(_) => {
+        // itself: `retype_its_table` and `retype_its_device` (C13b), and
+        // `retype_job` (C16).
+        ObjectType::PageTable
+        | ObjectType::ItsTable(_)
+        | ObjectType::ItsDevice(_)
+        | ObjectType::Job => {
             return None;
         }
     })
 }
 
 /// Whether a retype through a capability can make `ty`: everything but a
-/// page table, an ITS table and an ITS device.
+/// page table, an ITS table, an ITS device and a job, which only the
+/// kernel's make-child operation makes, so that every job but the root has
+/// a parent (C16; ADR 0058, rule 1).
 const fn retypable(ty: ObjectType) -> bool {
     !matches!(
         ty,
-        ObjectType::PageTable | ObjectType::ItsTable(_) | ObjectType::ItsDevice(_)
+        ObjectType::PageTable
+            | ObjectType::ItsTable(_)
+            | ObjectType::ItsDevice(_)
+            | ObjectType::Job
     )
 }
 
@@ -370,6 +373,7 @@ fn untyped_of<M: Mem>(mem: &M, s: SlotRef) -> Result<Untyped, Error> {
             bits,
             device,
             watermark,
+            ..
         } => match Untyped::from_parts(base, bits, device, watermark) {
             Some(u) => Ok(u),
             None => mem.corrupt(s),
@@ -379,17 +383,11 @@ fn untyped_of<M: Mem>(mem: &M, s: SlotRef) -> Result<Untyped, Error> {
     }
 }
 
+/// Writes `u`'s watermark back into the untyped capability in `s`, keeping
+/// its job and its piece role (C16).
 fn store_watermark<M: Mem>(mem: &mut M, s: SlotRef, u: &Untyped) {
-    slot::set_cap(
-        mem,
-        s,
-        Cap::Untyped {
-            base: u.base(),
-            bits: u.bits(),
-            device: u.is_device(),
-            watermark: u.watermark(),
-        },
-    );
+    let cap = slot::cap(mem, s).with_watermark(u.watermark());
+    slot::set_cap(mem, s, cap);
 }
 
 /// The chunk a reset clears between preemption checks: 64 KiB, which counts
@@ -431,8 +429,9 @@ pub fn retype<M: Mem, P: Pending>(
         return Err(Error::BadRange);
     }
     let slots = (first..end).map(|i| SlotRef(ptr).offset(i));
+    let job = slot::cap(mem, ut).untyped_job().unwrap_or(0);
     retype_slots(mem, ut, ty, slots, count, budget, |pa, device| {
-        new_cap(ty, pa, device)
+        new_cap(ty, pa, device, job)
     })
 }
 
@@ -530,6 +529,36 @@ pub fn retype_its_device<M: Mem, P: Pending>(
     Ok(slot::cap(mem, dst))
 }
 
+/// Makes a job's 2 KiB record from the untyped capability in `ut` into the
+/// empty slot `dst`, as a child of `ut`, with every right (C16; ADR 0058,
+/// rule 1): the make-child operation's retype, which the kernel calls once
+/// it has checked that `ut` is the parent job's. It is a retype like any
+/// other: it resets the piece first if nothing derives from `ut`, and may
+/// stop at a preemption point with its progress in the watermark. Device
+/// memory never holds a record. Returns its capability.
+pub fn retype_job<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    dst: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Cap, Error> {
+    retype_slots(
+        mem,
+        ut,
+        ObjectType::Job,
+        core::iter::once(dst),
+        1,
+        budget,
+        |ptr, device| {
+            (!device).then_some(Cap::Job {
+                ptr,
+                rights: Rights::ALL,
+            })
+        },
+    )?;
+    Ok(slot::cap(mem, dst))
+}
+
 /// Puts a capability to the interrupt handler whose entry is at `entry`
 /// into the empty slot `dst`, as a child of the interrupt control
 /// capability in `control` (C13b; ADR 0055, rule 1), as seL4's
@@ -585,8 +614,9 @@ fn reset_piece<M: Mem, P: Pending>(
 ///
 /// seL4 has no such call: there a reset happens only inside a retype. This
 /// one is kernel-internal, and no system call reaches it. The kernel's
-/// tests use it to leave a piece as the boot left it, free and zero; C16
-/// may use it when the memory server takes an empty piece back. On
+/// tests use it to leave a piece as the boot left it, free and zero. C16
+/// doesn't use it when a job's piece comes back: the giver's next retype
+/// resets it, as seL4's `resetUntypedCap` does ([`bind_piece`]). On
 /// [`Error::Preempted`], call again to go on.
 pub fn reset<M: Mem, P: Pending>(
     mem: &mut M,
@@ -608,8 +638,10 @@ pub fn reset<M: Mem, P: Pending>(
 /// so the address space descends from it: the piece can't then be reset
 /// while the address space lives, and once the address space is destroyed
 /// nothing reaches the table. So tables come from the memory of whoever made
-/// the address space (ADR 0048, rule 1). C16 takes them from the job's
-/// pieces instead.
+/// the address space (ADR 0048, rule 1). The kernel no longer calls it:
+/// from C15 an address space's tables come from its job's free pages, and
+/// from C16 those are a count over the node's store (`kjob`; kernel
+/// specification, "Job memory").
 pub fn take_page<M: Mem>(mem: &mut M, ut: SlotRef, inside: u64) -> Result<u64, Error> {
     let mut u = untyped_of(mem, ut)?;
     if u.is_device() || inside < u.base() || inside - u.base() >= u.size() {
@@ -621,77 +653,6 @@ pub fn take_page<M: Mem>(mem: &mut M, ut: SlotRef, inside: u64) -> Result<u64, E
     let pa = u.retype(ObjectType::PageTable, 1)?;
     store_watermark(mem, ut, &u);
     Ok(pa)
-}
-
-/// The first free binding slot of the address space at `base`: record slots
-/// 1 to 126. Slot 0 is the park slot.
-pub fn free_binding_slot<M: Mem>(mem: &M, base: u64) -> Option<SlotRef> {
-    let array = SlotArray::of_address_space(base);
-    (1..array.count)
-        .map(|i| array.slot(i))
-        .find(|&s| slot::is_empty(mem, s))
-}
-
-/// Records a frame mapping as a binding (ADR 0049, rule 4): a copy of the
-/// frame capability in `frame`, with the mapping, in a free binding slot of
-/// the address space in `space`, as a child of the frame capability. Returns
-/// the binding's slot and capability. The kernel then writes the page-table
-/// entry; if that fails, it unlinks the binding with [`mdb::unlink`], which
-/// runs no hook.
-///
-/// The frame needs the read right for any mapping and the write right for a
-/// writable one; the address space needs the write right. The virtual
-/// address must be aligned to the frame's size, as seL4 requires, so every
-/// mapping is one leaf, and a mapping is never both writable and executable
-/// (ADR 0048, rule 6).
-pub fn bind_mapping<M: Mem>(
-    mem: &mut M,
-    frame: SlotRef,
-    space: SlotRef,
-    mapping: Mapping,
-) -> Result<(SlotRef, Cap), Error> {
-    let Cap::AddressSpace { base, rights } = slot::cap(mem, space) else {
-        return Err(Error::WrongKind);
-    };
-    if !rights.contains(Rights::WRITE) {
-        return Err(Error::MissingRight);
-    }
-    let fc = slot::cap(mem, frame);
-    let Cap::Frame { rights: fr, .. } = fc else {
-        return Err(Error::WrongKind);
-    };
-    if !fr.contains(Rights::READ) || (mapping.write && !fr.contains(Rights::WRITE)) {
-        return Err(Error::MissingRight);
-    }
-    let derived = derive(&fc, false)?;
-    let Cap::Frame {
-        base: fb,
-        size,
-        device,
-        rights: dr,
-        ..
-    } = derived
-    else {
-        return Err(Error::WrongKind);
-    };
-    if (mapping.write && mapping.exec) || (device && mapping.exec) {
-        return Err(Error::BadMapping);
-    }
-    let binding = Cap::Frame {
-        base: fb,
-        size,
-        device,
-        rights: dr,
-        mapping: Some(mapping),
-        binding: None,
-    };
-    if !binding.is_valid() {
-        return Err(Error::BadMapping);
-    }
-    let dst = free_binding_slot(mem, base).ok_or(Error::NoBindingSlot)?;
-    check_depth(mem, frame)?;
-    insert_derived(mem, frame, dst, binding)?;
-    Ok((dst, binding))
 }
 
 /// Keeps a copy of the capability in `src` in a thread's slot `dst`, as the
@@ -787,6 +748,181 @@ pub fn bind_read_through_beside<M: Mem>(
         .ok_or(Error::WrongKind)?;
     mdb::insert_sibling(mem, sib, dst, binding)?;
     Ok(binding)
+}
+
+/// Puts a capability to the thread whose record is at `thread`, with
+/// `rights`, into the empty slot `dst`, as the sibling of the thread's
+/// anchor, inserted before it ([`mdb::insert_sibling_before`]; C16; ADR
+/// 0049, rule 4; ADR 0047, rule 3; kernel specification K41). The kernel
+/// calls it for a job listing with the write right, which is the authority
+/// for `rights` (ADR 0058, rule 9), as a retype's is for a new object's.
+///
+/// The capability lies in exactly the runs the anchor lay in, so revoking
+/// anything the thread's first capability derives from reaches it, and
+/// revoking or deleting any of the process's own capabilities to the
+/// thread doesn't. It becomes the thread's anchor.
+///
+/// Fails with [`Error::Empty`] when the thread has no anchor, or its
+/// anchor holds its zombie: the thread is being destroyed. Fails with
+/// [`Error::DestNotEmpty`] for a full `dst`. Nothing is changed then.
+pub fn list_thread<M: Mem>(
+    mem: &mut M,
+    thread: u64,
+    dst: SlotRef,
+    rights: Rights,
+) -> Result<Cap, Error> {
+    let Some(anchor) = mdb::anchor(mem, thread) else {
+        return Err(Error::Empty);
+    };
+    if !matches!(slot::cap(mem, anchor), Cap::Thread { ptr, .. } if ptr == thread) {
+        return Err(Error::Empty);
+    }
+    check_dest(mem, anchor, dst)?;
+    let cap = Cap::Thread {
+        ptr: thread,
+        rights,
+    };
+    mdb::insert_sibling_before(mem, anchor, dst, cap)?;
+    Ok(cap)
+}
+
+/// Puts a capability to the job whose record is at `job`, with `rights`
+/// masked by its anchor's, into the empty slot `dst`, as the sibling of
+/// the job's anchor, inserted before it ([`mdb::insert_sibling_before`];
+/// C16; ADR 0049, rule 4; ADR 0047, rule 3; kernel specification K41). The
+/// kernel calls it for a listing of the job's parent, with the listing
+/// capability's rights as `rights`, so the new capability carries no right
+/// that both the listing capability and the job's first capability lack.
+///
+/// The anchor is the first capability to the job, normally the one the
+/// make-child operation returned, a child of the parent's untyped memory
+/// the record came from. The new capability lies in exactly the runs the
+/// anchor lay in, so revoking anything the anchor derives from reaches it,
+/// and revoking the capabilities after it doesn't, the listing capability
+/// among them. It becomes the job's anchor. It adds no depth, so it is
+/// never refused for depth.
+///
+/// Fails with [`Error::Empty`] when the job has no anchor, or its anchor
+/// holds its zombie, and with [`Error::WrongKind`] when the anchor is a
+/// job-memory capability: a job capability placed before that narrower
+/// one would widen what the run's first capability allows (K41). Fails
+/// with [`Error::DestNotEmpty`] for a full `dst`. Nothing is changed then.
+pub fn list_job<M: Mem>(mem: &mut M, job: u64, dst: SlotRef, rights: Rights) -> Result<Cap, Error> {
+    let Some(anchor) = mdb::job_anchor(mem, job) else {
+        return Err(Error::Empty);
+    };
+    let ar = match slot::cap(mem, anchor) {
+        Cap::Job { ptr, rights } if ptr == job => rights,
+        Cap::JobMemory { ptr } if ptr == job => return Err(Error::WrongKind),
+        _ => return Err(Error::Empty),
+    };
+    check_dest(mem, anchor, dst)?;
+    let cap = Cap::Job {
+        ptr: job,
+        rights: rights & ar,
+    };
+    mdb::insert_sibling_before(mem, anchor, dst, cap)?;
+    Ok(cap)
+}
+
+/// The deepest a giver may sit for [`bind_piece`]: the binding goes one
+/// level below it, the process's copy two, and a retype from the copy
+/// needs the copy above [`slot::MAX_DEPTH`], so the job can retype from
+/// every piece it is given.
+pub const MAX_GIVER_DEPTH: u16 = slot::MAX_DEPTH - 3;
+
+/// Makes a job's reserved or borrowed piece from the giver's untyped
+/// capability in `giver`, as seL4 copies an untyped capability: a
+/// full-size copy, marked as the piece's binding of the job whose record
+/// is at `job`, in role `role`, inserted into the empty slot `node`, a
+/// job's piece slot, as the giver's child (C16; ADR 0058, rules 3 and 4;
+/// ADR 0047, rule 3; kernel specification, "Job memory"). Returns the
+/// giver's watermark before the copy.
+///
+/// The insertion marks the giver full, as seL4's `setUntypedCapAsFull`
+/// does. So while the binding exists the giver has a child and no room:
+/// a copy, mint or transfer of it fails, since [`derive`] refuses untyped
+/// memory with children, and a retype from it fails for room, as in seL4.
+/// Once the binding is deleted the giver has no children, and its next
+/// retype resets it from the full watermark ([`retype`]), clearing what
+/// the job left.
+///
+/// The giver's memory below its old watermark may hold what was made from
+/// it before; the caller gives the process's copy, the binding's child,
+/// that watermark, so the copy's first retype resets it, as seL4 does for
+/// a copied untyped capability, and no reset happens here.
+///
+/// The kernel checks the giver's job, and that the job may take the piece,
+/// first. Fails, with nothing changed, with:
+///
+/// - [`Error::Empty`] for an empty `giver`;
+/// - [`Error::WrongKind`] for anything but RAM untyped memory that isn't
+///   itself a piece's binding: device memory is given as a device piece,
+///   by a move;
+/// - [`Error::InvalidData`] for a device role, or a `job` no piece can
+///   name;
+/// - [`Error::BadRegion`] for a giver larger than [`MAX_JOB_PIECE_BITS`]
+///   (untyped memory is never smaller than a page, 2^12 bytes);
+/// - [`Error::NotDerivable`] for a giver with children, as seL4's
+///   `ensureNoChildren`;
+/// - [`Error::TooDeep`] for a giver deeper than [`MAX_GIVER_DEPTH`];
+/// - [`Error::SameSlot`] or [`Error::DestNotEmpty`] for `node`.
+pub fn bind_piece<M: Mem>(
+    mem: &mut M,
+    giver: SlotRef,
+    node: SlotRef,
+    job: u64,
+    role: Piece,
+) -> Result<u64, Error> {
+    check_dest(mem, giver, node)?;
+    let (base, bits, watermark) = match slot::cap(mem, giver) {
+        Cap::Null => return Err(Error::Empty),
+        Cap::Untyped {
+            base,
+            bits,
+            device: false,
+            watermark,
+            piece: None,
+            ..
+        } => (base, bits, watermark),
+        _ => return Err(Error::WrongKind),
+    };
+    if role == Piece::Device {
+        return Err(Error::InvalidData);
+    }
+    if bits > MAX_JOB_PIECE_BITS {
+        return Err(Error::BadRegion);
+    }
+    let binding = Cap::piece(base, bits, job, role).ok_or(Error::InvalidData)?;
+    if mdb::has_children(mem, giver) {
+        return Err(Error::NotDerivable);
+    }
+    if slot::read(mem, giver).depth > MAX_GIVER_DEPTH {
+        return Err(Error::TooDeep);
+    }
+    insert_derived(mem, giver, node, binding)?;
+    Ok(watermark)
+}
+
+/// Makes a job-memory capability from the job capability in `job`, which
+/// must have the write right, in the empty slot `dst`, as its child (C16;
+/// ADR 0058, rule 9; kernel specification K53). It names the same record,
+/// so revoking the job capability it was made from revokes it, and it sits
+/// right after its source, so the job's capabilities stay one contiguous
+/// run. Fails with [`Error::WrongKind`] for anything but a job capability,
+/// [`Error::MissingRight`] without the write right, [`Error::DestNotEmpty`]
+/// or [`Error::TooDeep`], with nothing changed.
+pub fn derive_job_memory<M: Mem>(mem: &mut M, job: SlotRef, dst: SlotRef) -> Result<Cap, Error> {
+    check_dest(mem, job, dst)?;
+    let cap = match slot::cap(mem, job) {
+        Cap::Null => return Err(Error::Empty),
+        c @ Cap::Job { .. } => c,
+        _ => return Err(Error::WrongKind),
+    };
+    let new = cap.job_memory_of().ok_or(Error::MissingRight)?;
+    check_depth(mem, job)?;
+    insert_derived(mem, job, dst, new)?;
+    Ok(new)
 }
 
 /// Makes a memory-object capability from the pager capability in `pager`,

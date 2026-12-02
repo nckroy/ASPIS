@@ -7,9 +7,9 @@
 mod common;
 
 use common::{World, ram, sl};
-use kcap::cap::{Cap, Kind, Mapping, ZombieKind};
+use kcap::cap::{Cap, Kind, ZombieKind};
 use kcap::mdb;
-use kcap::ops::{self, Error, Guard, MintData, copy, identify, mint, move_cap, mutate};
+use kcap::ops::{Error, Guard, MintData, copy, identify, mint, move_cap, mutate};
 use kcap::rights::Rights;
 use kcap::slot;
 use kmem::untyped::ObjectType;
@@ -192,17 +192,12 @@ fn zombies_and_bindings_neither_move_nor_copy() {
     mdb::insert_root(&mut w.mem, z, zombie);
     assert_eq!(move_cap(&mut w.mem, z, sl(41)), Err(Error::NotDerivable));
     assert_eq!(copy(&mut w.mem, z, sl(41)), Err(Error::NotDerivable));
-    // A binding: copying it gives the frame without its mapping, a child of
+    // A binding: copying it gives the frame without its role, a child of
     // the binding; moving it is refused.
     let f = w.make(ObjectType::Frame4K, 32);
-    let space = w.make(ObjectType::AddressSpace, 33);
-    let m = Mapping {
-        va: 0x1000,
-        write: true,
-        exec: false,
-    };
-    let (b, binding) = ops::bind_mapping(&mut w.mem, f, space, m).unwrap();
-    assert!(binding.is_binding());
+    let thread = w.make(ObjectType::Thread, 33);
+    let b = common::bind_frame(&mut w, f, thread).unwrap();
+    assert!(w.cap(b).is_binding());
     assert_eq!(move_cap(&mut w.mem, b, sl(42)), Err(Error::NotDerivable));
     copy(&mut w.mem, b, sl(42)).unwrap();
     assert_eq!(w.cap(sl(42)), w.cap(f));

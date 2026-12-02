@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The kernel's messages follow their IDL (C15; ADR 0056, rule 3; ADR
-//! 0064, rule 9): each fault and page request the encoders write decodes
+//! The kernel's messages follow their IDL (C15, C16; ADR 0056, rule 3;
+//! ADR 0058, rule 6; ADR 0064, rule 9): each fault, page request and
+//! memory request the encoders write decodes
 //! with the generated decoders, matches the generated grammar of its
 //! method's request, and carries the kernel's header.
 
@@ -13,7 +14,7 @@ use abnf::{Grammar, Kind, LoadOptions};
 use aspis_interfaces::aspis::kernel::fault::v1 as fault_v1;
 use kmsg::{
     Access, CapProblem, DeadlineCause, DebugEvent, Fault, HEADER, Key, MAX_LEN, MemoryCause,
-    MemoryNeed, PageRequest, Site,
+    MemoryNeed, MemoryRequest, MemoryUse, PageRequest, Site,
 };
 
 fn repo() -> PathBuf {
@@ -224,6 +225,58 @@ fn page_request_follows_the_idl() {
         assert_eq!(kmsg::decode_fault(&out[..n]), None);
     }
     assert_eq!(kmsg::MAX_SUGGESTED, 64);
+}
+
+#[test]
+fn memory_request_follows_the_idl() {
+    let g = grammar("interfaces/aspis/kernel/memory_request/v1.0.abnf");
+    for r in [
+        MemoryRequest {
+            seq: 1,
+            pages: 1,
+            usage: MemoryUse::Frame,
+            limit_badge: 0,
+            limit_up: kmsg::NO_LIMIT,
+        },
+        MemoryRequest {
+            seq: u32::MAX,
+            pages: 3,
+            usage: MemoryUse::Table,
+            limit_badge: u64::MAX,
+            limit_up: 0,
+        },
+        MemoryRequest {
+            seq: 0x8000_0001,
+            pages: u32::MAX,
+            usage: MemoryUse::KernelRecord,
+            limit_badge: 0xb0b,
+            limit_up: 32,
+        },
+    ] {
+        let mut out = [0u8; MAX_LEN];
+        let n = kmsg::memory_request(&r, &mut out);
+        assert_eq!(kmsg::decode_memory_request(&out[..n]), Some(r));
+        assert!(matches(&g, "memory_request", &out[HEADER..n]));
+        assert_eq!(kmsg::method_of(&out[..n]), Some(1));
+        // A memory request's body doesn't decode as method 1 of the
+        // faults. The interface is the endpoint's, not the message's.
+        assert_eq!(kmsg::decode_fault(&out[..n]), None);
+    }
+    // A use the kernel doesn't send is refused.
+    let mut out = [0u8; MAX_LEN];
+    let n = kmsg::memory_request(
+        &MemoryRequest {
+            seq: 1,
+            pages: 1,
+            usage: MemoryUse::Frame,
+            limit_badge: 0,
+            limit_up: 0,
+        },
+        &mut out,
+    );
+    out[HEADER + 8] = 4;
+    assert_eq!(kmsg::decode_memory_request(&out[..n]), None);
+    assert_eq!(kmsg::NO_LIMIT, 255);
 }
 
 #[test]

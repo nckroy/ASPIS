@@ -39,8 +39,8 @@
 //! since the mapping copy is still there.
 //!
 //! **The job check.** The object's job must be the thread's or an
-//! ancestor's (K29), through the job seam, which answers yes for the one
-//! root job until C16. A boot object counts as every job's.
+//! ancestor's (K29), through the job seam, which C16's job tree answers
+//! (`JobMem::same_or_descendant`). A boot object counts as every job's.
 
 use kcap::cap::{Binding, Cap};
 use kcap::rights::Rights;

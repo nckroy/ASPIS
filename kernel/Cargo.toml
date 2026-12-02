@@ -23,5 +23,6 @@ ksched.workspace = true
 kipc.workspace = true
 kmsg.workspace = true
 kvm.workspace = true
+kjob.workspace = true
 glyph-atlas.workspace = true
 fdt = "0.1.5"

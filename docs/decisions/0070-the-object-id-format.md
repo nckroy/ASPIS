@@ -4,7 +4,7 @@
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-11-29, updated 2026-12-02
 
 ## Context
 
@@ -17,7 +17,7 @@ Accepted records constrain the answers:
 - **The same text** appears in call targets and error references ([`grammars/names.abnf`](../../grammars/names.abnf); [0063](0063-names-and-the-canonical-call-text.md), rule 9), in Cedar entity UIDs, in JSON strings ([0067](0067-the-aspis-idl.md), rule 8) and in the IDL's `object_id(...)` (rule 2). A name is two or more labels of lowercase letters, digits and `_` ([0063](0063-names-and-the-canonical-call-text.md), rule 1). A text made of hex groups joined by `-` can never parse as a name, or as the kernel target `-`.
 - **RFC 9562** (May 2024) is still the current UUID (universally unique identifier) standard. The RFC Editor lists nothing that obsoletes or updates it.
 - **Classes.** 0001 names file, directory, process, thread, endpoint, type, principal, node and realm. [0026](0026-realm-as-cloud-provider.md), rule 2 adds app, deploy, build and release, and the [twelve-factor note §5.3](../design/twelve-factor-apps.md#53-objects) adds binding, route and instance. Interfaces are objects ([0014](0014-versioned-object-apis.md), rule 2). Application types share one general-purpose class ([0027](0027-applications-extend-the-system.md), rule 4).
-- **Reserved IDs in use.** A lock's canonical form keeps `reserved(n)`, so n is inside every published hash ([0067](0067-the-aspis-idl.md), rule 7). Published today: `aspis.rpc` 1.0 (`0x0001`), `aspis.kernel.fault` 1.0 (`0x0120`), `aspis.kernel.pager` 1.0 (`0x0121`), and the call-language note's example `aspis.catalog` 1.0 (`0x0201`). The note's other example, `aspis.kernel.eventcount`, uses `0x0103` and has no published minor.
+- **Reserved IDs in use.** A lock's canonical form keeps `reserved(n)`, so n is inside every published hash ([0067](0067-the-aspis-idl.md), rule 7). Published today: `aspis.rpc` 1.0 (`0x0001`), `aspis.kernel.fault` 1.0 (`0x0120`), `aspis.kernel.pager` 1.0 (`0x0121`), `aspis.kernel.memory_request` 1.0 (`0x0122`), and the call-language note's example `aspis.catalog` 1.0 (`0x0201`). The note's other example, `aspis.kernel.eventcount`, uses `0x0103` and has no published minor.
 - **The genesis key** is the composite signature key of [0003](0003-hybrid-post-quantum-cryptography.md), rule 2. It only certifies operational keys, and the key-encapsulation keys are operational. 0001, rule 3 said the node's UUID hashes "the hybrid key bundle", which didn't match.
 
 Two conflicts sat inside this work, and edits of 0001, 0021 and 0050 settle them in the same change:
@@ -116,7 +116,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0113–0x011f | reserved | interface | spare | — | Kernel object interfaces |
    | 0x0120 | reserved | interface | interface | `aspis.kernel.fault` | Published |
    | 0x0121 | reserved | interface | interface | `aspis.kernel.pager` | Published |
-   | 0x0122 | reserved | interface | interface | `aspis.kernel.memory_request` | C16 writes it |
+   | 0x0122 | reserved | interface | interface | `aspis.kernel.memory_request` | Published |
    | 0x0123–0x01ff | reserved | interface | spare | — | Interfaces the kernel calls |
    | 0x0200 | reserved | interface | spare | — | System interfaces |
    | 0x0201 | reserved | interface | interface | `aspis.catalog` | The call-language note's example, which C51 replaces. Published |

@@ -8,9 +8,9 @@
 
 mod common;
 
-use common::{MODES, Mode, ObjKey, World, budget, key, ram, root, sl};
+use common::{MODES, Mode, ObjKey, World, bind_frame, budget, key, ram, root, sl};
 use kcap::SlotRef;
-use kcap::cap::{Cap, Mapping, SlotArray};
+use kcap::cap::{Binding, Cap, SlotArray};
 use kcap::delete;
 use kcap::mdb;
 use kcap::ops::{self, MintData, copy, mint, move_cap};
@@ -39,14 +39,9 @@ fn cslot(c: Cap, i: u64) -> SlotRef {
     SlotRef(ptr).offset(i)
 }
 
-/// Maps `frame` into `space` at `va`, read-only.
-fn map(w: &mut World, frame: SlotRef, space: SlotRef, va: u64) -> SlotRef {
-    let m = Mapping {
-        va,
-        write: false,
-        exec: false,
-    };
-    ops::bind_mapping(&mut w.mem, frame, space, m).unwrap().0
+/// Binds `frame` as the IPC buffer of the thread in `thread`.
+fn bind(w: &mut World, frame: SlotRef, thread: SlotRef) -> SlotRef {
+    bind_frame(w, frame, thread).unwrap()
 }
 
 /// What a scenario ends with, for comparing the three ways.
@@ -194,45 +189,49 @@ fn deep_nesting_needs_no_recursion() {
 }
 
 #[test]
-fn address_spaces_in_a_cnode_unbind_their_mappings() {
+fn threads_in_a_cnode_unbind_their_bindings() {
     let w = three_ways(|w, mode| {
         let p = piece(w, 20, 20);
         let cn = into(w, p, ObjectType::CNode(2), root(), 32);
         let c = w.cap(cn);
         let f = w.make(ObjectType::Frame4K, 33);
+        let e = w.make(ObjectType::Endpoint, 34);
         let mut bindings = Vec::new();
         for i in 0..3 {
-            let s = into(w, p, ObjectType::AddressSpace, c, i);
-            for k in 0..4 {
-                bindings.push(map(w, f, s, 0x10_0000 + k * 0x1000));
-            }
+            let t = into(w, p, ObjectType::Thread, c, i);
+            bindings.push(bind(w, f, t));
+            let (ptr, _) = w.cap(t).object().unwrap();
+            let s3 = SlotArray::of_thread(ptr).slot(Binding::FaultEndpoint.thread_slot());
+            ops::bind_copy(&mut w.mem, e, s3, Binding::FaultEndpoint).unwrap();
+            bindings.push(s3);
         }
         w.delete_mode(cn, mode);
-        assert_eq!(w.log.unbound.len(), 12);
+        assert_eq!(w.log.unbound.len(), 6);
         for b in &bindings {
             assert!(w.log.unbound.iter().any(|(s, _)| s == b));
         }
-        // The frame survives; its bindings are gone.
+        // The frame and the endpoint survive; their bindings are gone.
         assert!(!mdb::has_children(&w.mem, f));
-        // CNode and three address spaces finished.
+        assert!(!mdb::has_children(&w.mem, e));
+        // CNode and three threads finished.
         assert_eq!(w.log.finished.len(), 4);
     });
-    assert_eq!(w.log.unbound.len(), 12);
+    assert_eq!(w.log.unbound.len(), 6);
 }
 
 #[test]
-fn revoking_a_frame_unbinds_every_mapping_even_with_a_copy_elsewhere() {
+fn revoking_a_frame_unbinds_every_binding_even_with_a_copy_elsewhere() {
     three_ways(|w, mode| {
         let f = w.make(ObjectType::Frame4K, 32);
         copy(&mut w.mem, f, sl(33)).unwrap();
-        let a = w.make(ObjectType::AddressSpace, 34);
-        let b = w.make(ObjectType::AddressSpace, 35);
-        map(w, f, a, 0x1000);
-        map(w, f, b, 0x1000);
-        // A mapping made from the copy is a descendant of the original too.
-        map(w, sl(33), b, 0x2000);
+        let a = w.make(ObjectType::Thread, 34);
+        let b = w.make(ObjectType::Thread, 35);
+        let c = w.make(ObjectType::Thread, 36);
+        bind(w, f, a);
+        let one = bind(w, f, b);
+        // A binding made from the copy is a descendant of the original too.
+        bind(w, sl(33), c);
         // Deleting one binding unbinds it, though it isn't final.
-        let one = SlotArray::of_address_space(w.cap(b).object().unwrap().0).slot(1);
         w.delete_mode(one, mode);
         assert_eq!(w.log.unbound.len(), 1);
         w.revoke_mode(f, mode);
@@ -366,9 +365,9 @@ fn revoking_an_untyped_finishes_everything_once_and_it_resets() {
         let ac = w.cap(a);
         let b = into(w, p, ObjectType::CNode(2), ac, 7);
         let bc = w.cap(b);
-        let s = into(w, p, ObjectType::AddressSpace, bc, 1);
+        let t = into(w, p, ObjectType::Thread, bc, 1);
         let f = into(w, p, ObjectType::Frame4K, bc, 2);
-        map(w, f, s, 0x4000);
+        bind(w, f, t);
         let e = into(w, p, ObjectType::Endpoint, ac, 0);
         mint(&mut w.mem, e, cslot(bc, 3), Rights::ALL, MintData::Badge(9)).unwrap();
         copy(&mut w.mem, a, sl(33)).unwrap();

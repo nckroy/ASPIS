@@ -12,7 +12,7 @@
 mod common;
 
 use common::*;
-use kvm::fault::{self, Access, Need, Outcome};
+use kvm::fault::{self, Access, Need, Outcome, Short};
 use kvm::index::{self, Entry};
 use kvm::{PAGE_SIZE, PhysWords, object, space};
 
@@ -90,7 +90,7 @@ fn no_free_frame_is_a_memory_fault_that_takes_nothing_from_another_job() {
     let free1 = sys.free(J1);
     assert_eq!(
         touch(&sys, base, VA, Access::Read),
-        Outcome::Memory(Need::Frame)
+        Outcome::Memory(Short::one(Need::Frame, J2))
     );
     assert_eq!(sys.free(J1), free1, "another job paid");
     assert_eq!(sys.charged(J2).total(), 0);
@@ -104,7 +104,7 @@ fn no_free_frame_is_a_memory_fault_that_takes_nothing_from_another_job() {
     map(&sys, mo, sp, VA, 0, 1, RW).expect("map");
     assert_eq!(
         touch(&sys, base, VA, Access::Read),
-        Outcome::Memory(Need::KernelMemory)
+        Outcome::Memory(Short::one(Need::Record, J2))
     );
     assert_eq!(sys.charged(J2).total(), 0, "the frame was kept");
     sys.check(&[base], &[o]);
@@ -120,7 +120,11 @@ fn no_table_memory_is_a_memory_fault_for_kernel_memory() {
     map(&sys, mo, sp, VA, 0, 1, RW).expect("map");
     assert_eq!(
         touch(&sys, base, VA, Access::Write),
-        Outcome::Memory(Need::KernelMemory)
+        Outcome::Memory(Short {
+            need: Need::Table,
+            job: J2,
+            pages: 3,
+        })
     );
     // The tables taken went back; the frame is the object's page now.
     assert_eq!(sys.charged(J2).tables, 0);

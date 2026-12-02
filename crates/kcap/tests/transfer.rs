@@ -12,7 +12,7 @@ use kcap::cap::{Cap, ZombieKind};
 use kcap::mdb;
 use kcap::ops::{MintData, mint};
 use kcap::rights::Rights;
-use kcap::transfer::{Send, Transferred, transfer};
+use kcap::transfer::{Send, Transferred, transfer, transfer_checked};
 use kmem::untyped::ObjectType;
 
 /// A receiver's CNode in root slot 50, and its slots.
@@ -177,4 +177,26 @@ fn transfer_stops_at_the_first_that_can_t_move() {
     assert_eq!(t.count, 0);
     assert!(w.empty(rslot(r, 4)));
     assert_eq!(w.cap(rslot(r, 0)), w.cap(f));
+}
+
+#[test]
+fn a_capability_the_kernel_refuses_stops_the_transfer_there() {
+    // C16: the kernel refuses untyped copies of a dying job, or from
+    // inside a piece being taken back; the transfer stops at the first,
+    // as at a capability it can't derive.
+    let mut w = World::new();
+    let transit = w.make(ObjectType::Endpoint, 32);
+    let r = receiver(&mut w);
+    w.make(ObjectType::Frame4K, 33);
+    w.make(ObjectType::Endpoint, 34);
+    w.make(ObjectType::Frame4K, 35);
+    let recv = [rslot(r, 0), rslot(r, 1), rslot(r, 2)];
+    let tp = ep_ptr(&w, transit);
+    let t = transfer_checked(&mut w.mem, &send(&[33, 34, 35], true, tp), &recv, |c| {
+        !matches!(c, Cap::Endpoint { .. })
+    });
+    assert_eq!(t.count, 1);
+    assert!(!w.empty(rslot(r, 0)));
+    assert!(w.empty(rslot(r, 1)) && w.empty(rslot(r, 2)));
+    w.check();
 }

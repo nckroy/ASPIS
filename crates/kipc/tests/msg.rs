@@ -187,7 +187,10 @@ fn status_and_delivered_bit() {
             "not_resident",
             "misaligned",
             "no_memory",
-            "value_changed"
+            "value_changed",
+            "job_dying",
+            "at_limit",
+            "too_deep"
         ]
     );
     assert_eq!(Status::of_res(Res::None), Status::Ok);

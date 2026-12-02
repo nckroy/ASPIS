@@ -44,11 +44,15 @@
 //!    rule 6). Its tables come from the space's job. A page mapped
 //!    executable first has its instructions made coherent.
 //!
-//! Every page a fault takes comes from the job responsible: the frame from
-//! the object's job, the index nodes too, the tables from the space's. If
-//! that job has no free memory, the fault is a memory fault at once,
-//! "frame" or "kernel memory": the places C16 turns into memory requests
-//! (K51). Nothing taken for a fault that fails is kept, but a frame that
+//! Every page a fault takes comes from the job responsible, the paying job
+//! (ADR 0058, rule 6): the frame from the object's job, the index nodes
+//! too, the tables from the space's, a copy-on-write's frame from the
+//! writer's object's. If that job has no free page, the fault asks for
+//! memory ([`Outcome::Memory`], with a [`Short`] that names the paying
+//! job, the use and the pages): it waits on the paying job's memory
+//! request ([`crate::memreq`]; K51), or takes a memory fault at once when
+//! the job has no memory endpoint, is dying, or the fault's deadline has
+//! passed. Nothing taken for a fault that fails is kept, but a frame that
 //! became the object's page stays its page.
 //!
 //! **The fault attempt** ([`Attempt`]). A fault's fetch timeout is armed at
@@ -97,14 +101,38 @@ pub enum Access {
     Exec,
 }
 
-/// What memory a memory fault lacked (ADR 0058, rules 6 and 7;
-/// `aspis.kernel.fault/1`'s `memory_need`).
+/// What memory a fault lacked (ADR 0058, rules 6 and 7): the uses of
+/// `aspis.kernel.memory_request/1`'s `memory_use`. A memory fault's
+/// `memory_need` (`aspis.kernel.fault/1`) says "kernel memory" for both a
+/// record and a table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
     /// A frame for the page.
     Frame,
-    /// Kernel memory: a page table, an index node, a record.
-    KernelMemory,
+    /// A slab page for kernel records: index nodes, a pending-page record.
+    Record,
+    /// Translation tables of the address space.
+    Table,
+}
+
+/// What a fault that found no free page asks for (K51, K54): the paying
+/// job, what for, and how many pages, 1 to 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Short {
+    pub need: Need,
+    pub job: crate::Job,
+    pub pages: u64,
+}
+
+impl Short {
+    /// One page of `need`, paid by `job`.
+    pub const fn one(need: Need, job: crate::Job) -> Short {
+        Short {
+            need,
+            job,
+            pages: 1,
+        }
+    }
 }
 
 /// What a fault came to.
@@ -117,9 +145,9 @@ pub enum Outcome {
     Spurious,
     /// No live mapping allows the access: an unmapped fault.
     Unmapped,
-    /// The job responsible has no free memory: a memory fault, with the
-    /// cause "no request" until C16 (K51).
-    Memory(Need),
+    /// The paying job has no free page: a memory request, or a memory
+    /// fault at once (module docs; K51).
+    Memory(Short),
     /// A pager-backed page that isn't resident: the pager protocol's page
     /// request, for page `page` of `obj`, through the mapping `map`. For a
     /// clone's page read through, `obj` is its root.
@@ -335,8 +363,10 @@ fn anonymous<S: VmStore>(
         Held::Own(Entry::Pending(_) | Entry::Absent) => Page::Out(Outcome::Unmapped),
         Held::Absent => match object::anonymous_page(s, o, rec.job, p) {
             Ok(frame) => Page::At(frame, Placed::Full(UserMem::Normal)),
-            Err(PageError::NoFrame) => Page::Out(Outcome::Memory(Need::Frame)),
-            Err(PageError::NoNodes) => Page::Out(Outcome::Memory(Need::KernelMemory)),
+            Err(PageError::NoFrame) => Page::Out(Outcome::Memory(Short::one(Need::Frame, rec.job))),
+            Err(PageError::NoNodes) => {
+                Page::Out(Outcome::Memory(Short::one(Need::Record, rec.job)))
+            }
             Err(PageError::NotOwned) => Page::Out(Outcome::Unmapped),
         },
         // K46: checked before anything of the root's is mapped.
@@ -541,7 +571,11 @@ fn map_page<S: VmStore>(
             }
             None => {
                 give_back(s, job, &mut taken);
-                return Outcome::Memory(Need::KernelMemory);
+                return Outcome::Memory(Short {
+                    need: Need::Table,
+                    job,
+                    pages: need as u64,
+                });
             }
         }
     }
@@ -574,7 +608,9 @@ fn map_page<S: VmStore>(
         }
         // Mapped meanwhile: nothing is lost, and the access is retried.
         Err(MapError::Occupied) => Outcome::Spurious,
-        Err(MapError::NoMemory) => Outcome::Memory(Need::KernelMemory),
+        // The tables were taken first, so this isn't reached; were it,
+        // one table is short.
+        Err(MapError::NoMemory) => Outcome::Memory(Short::one(Need::Table, job)),
         Err(_) => Outcome::Unmapped,
     }
 }
@@ -640,10 +676,13 @@ pub enum Fault {
     Retry,
     /// No live mapping allows the access: an unmapped fault.
     Unmapped,
-    /// A memory fault, with the cause "no request" until C16 (K51).
-    Memory(Need),
-    /// The thread waits on a page ([`crate::pager`]): the kernel has
-    /// started its wait already, through the store.
+    /// A memory fault at once, with what it needed and why: the paying
+    /// job has no memory endpoint, is dying, or the fault's deadline has
+    /// passed (K51).
+    Memory(Need, crate::memreq::Cause),
+    /// The thread waits on a page ([`crate::pager`]) or on memory
+    /// ([`crate::memreq`]): the kernel has started its wait already,
+    /// through the store.
     Wait,
     /// A page-unavailable fault at once, with the key in the thread's
     /// page-fault details ([`crate::pager::details`]).
@@ -668,7 +707,10 @@ pub enum Fault {
 ///    before this fault has passed: then a page-deadline fault;
 /// 3. the fault is resolved ([`resolve`]); a pager-backed page that isn't
 ///    resident fails at once if the deadline has passed or the timeout is
-///    0, and otherwise waits on a page request ([`crate::pager::request`]).
+///    0, and otherwise waits on a page request ([`crate::pager::request`]);
+///    a paying job with no free page is asked for memory
+///    ([`crate::memreq::request`]), which waits, helps a decided request's
+///    work and retries, or fails at once.
 ///
 /// The attempt is cleared unless the access is retried after a help or
 /// waits. `key_interface` is `aspis.kernel.fault`'s ID, for the kernel's
@@ -733,7 +775,12 @@ pub fn fault<S: VmStore, P: Pending>(
     let out = match resolved {
         Outcome::Mapped | Outcome::Spurious => Fault::Retry,
         Outcome::Unmapped => Fault::Unmapped,
-        Outcome::Memory(n) => Fault::Memory(n),
+        Outcome::Memory(short) => match memory(s, tcb, short, esr, far, deadline) {
+            // The attempt stays armed: its deadline is the wait's, or the
+            // retry's.
+            f @ (Fault::Wait | Fault::Retry) => return f,
+            f => f,
+        },
         Outcome::OriginalDestroyed => {
             let site = pager::Site {
                 esr,
@@ -762,13 +809,37 @@ pub fn fault<S: VmStore, P: Pending>(
                 // The attempt stays armed: its deadline is the wait's.
                 pager::Requested::Wait => return Fault::Wait,
                 pager::Requested::Unavailable => Fault::PageUnavailable,
-                pager::Requested::Memory(n) => Fault::Memory(n),
+                pager::Requested::Memory(short) => {
+                    match memory(s, tcb, short, esr, far, deadline) {
+                        f @ (Fault::Wait | Fault::Retry) => return f,
+                        f => f,
+                    }
+                }
                 pager::Requested::Retry => Fault::Retry,
             }
         }
     };
     clear(s, tcb);
     out
+}
+
+/// A fault that found no free page in the paying job asks for memory
+/// ([`crate::memreq::request`]): it waits on the job's memory request, or
+/// helps a decided one's work and is retried, or takes a memory fault at
+/// once.
+fn memory<S: VmStore>(
+    s: &mut S,
+    tcb: u64,
+    short: Short,
+    esr: u64,
+    far: u64,
+    deadline: u64,
+) -> Fault {
+    match crate::memreq::request(s, tcb, short, esr, far, deadline) {
+        crate::memreq::Requested::Wait => Fault::Wait,
+        crate::memreq::Requested::Retry => Fault::Retry,
+        crate::memreq::Requested::Fault(cause) => Fault::Memory(short.need, cause),
+    }
 }
 
 /// The object whose op a fault on page `page` of `o` helps first, if any:

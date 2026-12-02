@@ -6,12 +6,12 @@
 
 mod common;
 
-use common::Lcg;
 use kcap::SlotRef;
 use kcap::cap::{
-    Binding, Cap, FrameSize, HANDLER_SLOTS, ItsRole, Kind, Mapping, RECORD_SLOTS, SlotArray,
-    THREAD_SLOTS, ZombieKind, wait_set_slots,
+    Binding, Cap, FrameSize, HANDLER_SLOTS, ItsRole, JOB_SLOTS, Kind, MAX_JOB_PIECE_BITS, Piece,
+    RECORD_SLOTS, SlotArray, THREAD_SLOTS, ZombieKind, wait_set_slots,
 };
+use kcap::derive::derive;
 use kcap::rights::Rights;
 use kcap::slot::{MAX_DEPTH, Slot};
 
@@ -50,6 +50,8 @@ fn untyped_fields_round_trip() {
                         bits,
                         device,
                         watermark,
+                        job: 0,
+                        piece: None,
                     });
                 }
             }
@@ -63,6 +65,8 @@ fn untyped_fields_round_trip() {
             bits,
             device: false,
             watermark,
+            job: 0,
+            piece: None,
         };
         assert!(!c.is_valid());
         assert_eq!(Cap::decode(c.encode()), None, "{c:x?}");
@@ -131,7 +135,6 @@ fn cnode_fields_round_trip() {
 
 #[test]
 fn frame_fields_round_trip() {
-    let mut rng = Lcg(0xf4a3);
     for size in [FrameSize::Small, FrameSize::Large, FrameSize::Huge] {
         let n = size.bytes();
         // A base with bit 12 set, which must not touch any other field.
@@ -144,76 +147,31 @@ fn frame_fields_round_trip() {
         for base in bases {
             for device in [false, true] {
                 for rights in all_rights() {
-                    let mut mappings = vec![None];
-                    for _ in 0..3 {
-                        let va = (rng.below(TOP / n)) * n;
-                        let write = rng.below(2) == 0;
-                        mappings.push(Some(Mapping {
-                            va,
-                            write,
-                            exec: !write && rng.below(2) == 0,
-                        }));
-                    }
-                    mappings.push(Some(Mapping {
-                        va: 0,
-                        write: false,
-                        exec: false,
-                    }));
-                    mappings.push(Some(Mapping {
-                        va: TOP - n,
-                        write: true,
-                        exec: false,
-                    }));
-                    for mapping in mappings {
-                        let c = Cap::Frame {
-                            base,
-                            size,
-                            device,
-                            rights,
-                            mapping,
-                            binding: None,
-                        };
-                        round_trip(c);
-                        // The decoded fields are the ones put in.
-                        let Some(Cap::Frame {
-                            base: b, rights: r, ..
-                        }) = Cap::decode(c.encode())
-                        else {
-                            panic!()
-                        };
-                        assert_eq!((b, r), (base, rights));
-                    }
+                    let c = Cap::Frame {
+                        base,
+                        size,
+                        device,
+                        rights,
+                        binding: None,
+                    };
+                    round_trip(c);
+                    // The decoded fields are the ones put in.
+                    let Some(Cap::Frame {
+                        base: b, rights: r, ..
+                    }) = Cap::decode(c.encode())
+                    else {
+                        panic!()
+                    };
+                    assert_eq!((b, r), (base, rights));
                 }
             }
         }
     }
-    // A writable and executable mapping, or one past the top, is invalid.
-    let wx = Cap::Frame {
-        base: 0,
-        size: FrameSize::Small,
-        device: false,
-        rights: Rights::ALL,
-        mapping: Some(Mapping {
-            va: 0x1000,
-            write: true,
-            exec: true,
-        }),
-        binding: None,
-    };
-    assert_eq!(Cap::decode(wx.encode()), None);
-    let unaligned = Cap::Frame {
-        base: 0,
-        size: FrameSize::Large,
-        device: false,
-        rights: Rights::ALL,
-        mapping: Some(Mapping {
-            va: 0x1000,
-            write: false,
-            exec: false,
-        }),
-        binding: None,
-    };
-    assert_eq!(Cap::decode(unaligned.encode()), None);
+    // C11's frame mappings went with C16 (kernel specification K07): a
+    // word 1 that held one is refused.
+    for w1 in [1, 0x1000 | 1, 0x1000 | 3, 0x1000 | 5] {
+        assert_eq!(Cap::decode([3, w1]), None, "{w1:#x}");
+    }
     // Size code 3 is unknown.
     assert_eq!(Cap::decode([3 | 3 << 6, 0]), None);
 }
@@ -273,13 +231,16 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
-    // Tags 13 to 15 are C15's, 20 to 23 C13b's; 16 to 19 are unused.
-    for tag in (16..20).chain(24..32) {
+    // Tags 13 to 15 are C15's, 16 and 17 C16's, 20 to 23 C13b's; 18, 19
+    // and 24 to 31 are unused.
+    for tag in (18..20).chain(24..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
-    // Every zombie code, 0 to 7, now names a kind: 6 is C15's memory
-    // object, 7 C13b's handler (eventcount_round_trip_every_role_and_set_size
-    // checks each).
+    // Zombie codes 0 to 8 name kinds: 6 is C15's memory object, 7 C13b's
+    // handler (eventcount_round_trip_every_role_and_set_size checks each),
+    // 8 C16's job, with bit 56 set
+    // (the_job_zombie_widens_the_kind_field_into_bit_56). Codes 9 to 15 are
+    // unused.
     // A stray bit above each kind's fields.
     let caps = [
         Cap::Untyped {
@@ -287,6 +248,8 @@ fn unknown_tags_and_stray_bits_are_refused() {
             bits: 20,
             device: false,
             watermark: 0,
+            job: 0,
+            piece: None,
         },
         Cap::CNode {
             ptr: 0x1000,
@@ -299,7 +262,6 @@ fn unknown_tags_and_stray_bits_are_refused() {
             size: FrameSize::Small,
             device: false,
             rights: Rights::ALL,
-            mapping: None,
             binding: None,
         },
         Cap::AddressSpace {
@@ -337,13 +299,18 @@ fn unknown_tags_and_stray_bits_are_refused() {
             bits: 12,
             rights: Rights::ALL,
         },
+        Cap::Job {
+            ptr: 0x800,
+            rights: Rights::ALL,
+        },
+        Cap::JobMemory { ptr: 0x800 },
     ];
 
     for c in caps {
         let [w0, w1] = c.encode();
         assert_eq!(Cap::decode([w0 | 1 << 63, w1]), None, "{c:x?}");
     }
-    // An address space has nothing in word 1; a frame without a mapping
+    // An address space has nothing in word 1; a frame without a role
     // nothing either.
     let [w0, _] = caps[3].encode();
     assert_eq!(Cap::decode([w0, 8]), None);
@@ -430,6 +397,8 @@ fn identify_reports_kind_and_rights_only() {
                 bits: 12,
                 device: false,
                 watermark: 0,
+                job: 0,
+                piece: None,
             },
             Kind::Untyped,
             Rights::NONE,
@@ -450,7 +419,6 @@ fn identify_reports_kind_and_rights_only() {
                 size: FrameSize::Small,
                 device: false,
                 rights: r,
-                mapping: None,
                 binding: None,
             },
             Kind::Frame,
@@ -518,11 +486,12 @@ fn slot_arrays_have_their_geometry() {
     assert_eq!((a.base, a.count), (0x1000, 8));
     assert_eq!(a.park(), SlotRef(0x1000));
     assert!(a.contains(SlotRef(0x10e0)) && !a.contains(SlotRef(0x1100)));
-    // An address space's slots fill its record after a 32-byte header.
+    // An address space's one slot, its park slot, follows its record's
+    // 32-byte header (K07).
     let s = SlotArray::of_address_space(0x4000_2000);
     assert_eq!(s.base, 0x4000_3020);
-    assert_eq!(s.count, 127);
-    assert_eq!(s.slot(126).0 + 32, 0x4000_4000);
+    assert_eq!(s.count, 1);
+    assert_eq!(s.park(), SlotRef(0x4000_3020));
 }
 
 #[test]
@@ -616,8 +585,8 @@ fn thread_context_control_and_reply_fields_round_trip() {
     assert_eq!(b.binding(), Some(Binding::Context));
     round_trip(b);
     assert_eq!(ep.with_binding(Binding::Context), None);
-    // An endpoint's two-bit field holds its own values (C15): 3 is the
-    // pager endpoint, not the context's code.
+    // An endpoint's field holds its own values (C15): 3 is the pager
+    // endpoint, not the context's code.
     let [w0, w1] = ep.encode();
     assert_eq!(
         Cap::decode([w0 | 3 << 51, w1]).and_then(|c| c.binding()),
@@ -793,8 +762,9 @@ fn eventcount_and_wait_set_fields_round_trip() {
     let [w0, w1] = ws.encode();
     assert_eq!(Cap::decode([w0 | 1 << 54, w1]), None);
     assert_eq!(Cap::decode([w0, 1]), None);
-    // Codes 0 to 7 all name kinds now (C15's 6, C13b's 7), so a zombie
-    // kind past them would need bit 56, which is refused.
+    // Codes 0 to 7 name kinds (C15's 6, C13b's 7), and C16's job is 8,
+    // with bit 56 set; an eventcount's code with bit 56 set is 12, which
+    // names none.
     let [z0, z1] = Cap::Zombie {
         kind: ZombieKind::Eventcount,
         ptr: 0,
@@ -817,7 +787,6 @@ fn c14_roles_round_trip_and_fit_one_kind() {
         size: FrameSize::Small,
         device: false,
         rights: Rights::ALL,
-        mapping: None,
         binding: None,
     };
     // The bound eventcount's role, in thread slot 6.
@@ -833,30 +802,15 @@ fn c14_roles_round_trip_and_fit_one_kind() {
     round_trip(f);
     assert_eq!(f.encode()[1], 8, "the role is word 1's bit 3 alone");
     assert_eq!(Binding::IpcBuffer.thread_slot(), 7);
-    // A mapped frame takes no IPC-buffer role, and a frame with both is
-    // refused.
-    let mapped = Cap::Frame {
-        base: 0x4000_1000,
-        size: FrameSize::Small,
-        device: false,
-        rights: Rights::ALL,
-        mapping: Some(Mapping {
-            va: 0x1000,
-            write: true,
-            exec: false,
-        }),
-        binding: None,
-    };
-    assert_eq!(mapped.with_binding(Binding::IpcBuffer), None);
-    let [w0, w1] = mapped.encode();
-    assert_eq!(Cap::decode([w0, w1 | 8]), None);
+    // The role is the only bit word 1 holds.
+    let [w0, w1] = f.encode();
+    assert_eq!(Cap::decode([w0, w1 | 1]), None);
     // A frame takes no other role in its bit, nor any but its own.
     let wrong = Cap::Frame {
         base: 0x4000_1000,
         size: FrameSize::Small,
         device: false,
         rights: Rights::ALL,
-        mapping: None,
         binding: Some(Binding::Context),
     };
 
@@ -1323,7 +1277,9 @@ fn c15_stray_fields_are_refused() {
 
 #[test]
 fn endpoint_roles_take_their_local_values() {
-    // C15: the endpoint's two bits hold 1, 2 and 3 for its three roles.
+    // C15: the endpoint's field holds 1, 2 and 3 for its first three
+    // roles; C16 widened it to three bits, 51 to 53, for 4, a job's memory
+    // endpoint.
     let ep = Cap::Endpoint {
         ptr: 0x40,
         rights: Rights::ALL,
@@ -1334,16 +1290,26 @@ fn endpoint_roles_take_their_local_values() {
         (Binding::FaultEndpoint, 1u64),
         (Binding::TimeoutEndpoint, 2),
         (Binding::PagerEndpoint, 3),
+        (Binding::MemoryEndpoint, 4),
     ] {
         let b = ep.with_binding(role).unwrap();
         round_trip(b);
-        assert_eq!((b.encode()[0] >> 51) & 3, v, "{role:?}");
+        assert!(b.is_binding(), "{role:?}");
+        assert_eq!((b.encode()[0] >> 51) & 7, v, "{role:?}");
     }
+    // Field values 5 to 7 name no role.
+    let [w0, w1] = ep.encode();
+    for v in 5u64..8 {
+        assert_eq!(Cap::decode([w0 | v << 51, w1]), None, "role value {v}");
+    }
+    // Bit 54, above the widened field, is stray.
+    assert_eq!(Cap::decode([w0 | 1 << 54, w1]), None);
     for role in [
         Binding::PagerEndpoint,
         Binding::Mapping,
         Binding::WaitSetEntry,
         Binding::ReadThrough,
+        Binding::MemoryEndpoint,
     ] {
         assert!(!role.is_thread_role(), "{role:?}");
         assert_eq!(role.thread_slot(), 0, "{role:?}");
@@ -1498,4 +1464,282 @@ fn read_through_role_round_trips_in_a_memory_object() {
     assert_eq!(mo.with_binding(Binding::ReadThrough), None);
     assert!(!Binding::ReadThrough.is_thread_role());
     assert_eq!(Binding::ReadThrough.thread_slot(), 0);
+}
+
+#[test]
+fn jobs_round_trip_and_are_one_object_with_their_job_memory() {
+    // C16: a job and its job-memory capability, by the record's address
+    // shifted right by 11, in bits 9 to 45.
+    for ptr in [0, 1 << 11, TOP - (1 << 11)] {
+        for rights in all_rights() {
+            let j = Cap::Job { ptr, rights };
+            round_trip(j);
+            assert_eq!(j.kind(), Kind::Job);
+            assert_eq!(j.rights(), rights);
+            assert_eq!(j.object(), Some((ptr, 1 << 11)));
+        }
+        let m = Cap::JobMemory { ptr };
+        round_trip(m);
+        assert_eq!(m.kind(), Kind::JobMemory);
+        assert_eq!(m.rights(), Rights::NONE, "its kind fixes what it allows");
+        assert_eq!(m.masked(Rights::NONE), m);
+    }
+    for bad in [0x400, 0x800 + 8, TOP] {
+        assert!(
+            !Cap::Job {
+                ptr: bad,
+                rights: Rights::ALL
+            }
+            .is_valid(),
+            "{bad:#x}"
+        );
+        assert!(!Cap::JobMemory { ptr: bad }.is_valid(), "{bad:#x}");
+    }
+    // One object: the same zombie, whichever is last.
+    let j = Cap::Job {
+        ptr: 0x4000,
+        rights: Rights::READ,
+    };
+    let m = Cap::JobMemory { ptr: 0x4000 };
+    let other = Cap::JobMemory { ptr: 0x4800 };
+    assert!(j.same_object(&m) && m.same_object(&j) && m.same_object(&m));
+    assert!(!j.same_object(&other) && !other.same_object(&j));
+    assert!(j.has_slots() && m.has_slots() && !j.has_queue());
+    assert_eq!(j.zombie(), m.zombie());
+    assert_eq!(
+        j.zombie(),
+        Some(Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr: 0x4000,
+            n: JOB_SLOTS + 1,
+        })
+    );
+    assert!(ZombieKind::Job.drains_first() && !ZombieKind::Job.is_queue());
+    assert_eq!(
+        SlotArray::of(ZombieKind::Job, 0x4000),
+        Some(SlotArray::of_job(0x4000))
+    );
+    assert_eq!(SlotArray::of_job(0x4000).count, 10);
+    // Only a job capability with the write right makes a job-memory one.
+    assert_eq!(j.job_memory_of(), None);
+    assert_eq!(
+        Cap::Job {
+            ptr: 0x4000,
+            rights: Rights::WRITE,
+        }
+        .job_memory_of(),
+        Some(m)
+    );
+    assert_eq!(m.job_memory_of(), None);
+    // Both copy unchanged.
+    assert_eq!(derive(&j, false), Ok(j));
+    assert_eq!(derive(&m, true), Ok(m));
+}
+
+#[test]
+fn the_job_zombie_widens_the_kind_field_into_bit_56() {
+    for n in [0, JOB_SLOTS, JOB_SLOTS + 1] {
+        for ptr in [0, TOP - (1 << 11)] {
+            let z = Cap::Zombie {
+                kind: ZombieKind::Job,
+                ptr,
+                n,
+            };
+            round_trip(z);
+            let [w0, _] = z.encode();
+            assert_eq!((w0 >> 5) & 7, 0, "code 8's low bits");
+            assert_eq!(w0 >> 56, 1, "code 8's high bit");
+            assert_eq!(z.object(), Some((ptr, 1 << 11)));
+        }
+    }
+    // Past the drain phase, and misaligned, are refused.
+    for z in [
+        Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr: 0,
+            n: JOB_SLOTS + 2,
+        },
+        Cap::Zombie {
+            kind: ZombieKind::Job,
+            ptr: 0x400,
+            n: 0,
+        },
+    ] {
+        assert!(!z.is_valid());
+        assert_eq!(Cap::decode(z.encode()), None, "{z:x?}");
+    }
+    // The earlier kinds keep bit 56 clear, and codes 9 to 15 name nothing.
+    let cn = Cap::Zombie {
+        kind: ZombieKind::IrqHandler,
+        ptr: 0x2000_0080,
+        n: 0,
+    };
+    let [w0, w1] = cn.encode();
+    assert_eq!(w0 >> 56, 0);
+    for low in 1u64..8 {
+        let w = (w0 & !(7 << 5)) | low << 5 | 1 << 56;
+        assert_eq!(Cap::decode([w, w1]), None, "code {}", 8 + low);
+    }
+}
+
+#[test]
+fn untyped_capabilities_carry_their_job_and_piece_role() {
+    // C16 (K04): a piece of at most 2^26 bytes names its job in word 1,
+    // the record's address >> 11 above a 27-bit watermark.
+    let jobs = [0, 1 << 11, TOP - (1 << 11)];
+    for bits in [12u8, 20, MAX_JOB_PIECE_BITS] {
+        for job in jobs {
+            for watermark in [0, 1, 1 << bits] {
+                for device in [false, true] {
+                    let u = Cap::Untyped {
+                        base: TOP - (1 << bits),
+                        bits,
+                        device,
+                        watermark,
+                        job,
+                        piece: None,
+                    };
+                    round_trip(u);
+                    assert_eq!(u.untyped_job(), Some(job));
+                    let [_, w1] = u.encode();
+                    assert_eq!(w1 >> 27 << 11, job);
+                    assert_eq!(w1 & ((1 << 27) - 1), watermark);
+                }
+            }
+        }
+    }
+    // A larger piece is the root job's: its job field is refused, and its
+    // word 1 is its whole watermark.
+    let big = Cap::Untyped {
+        base: 0,
+        bits: MAX_JOB_PIECE_BITS + 1,
+        device: false,
+        watermark: 1 << (MAX_JOB_PIECE_BITS + 1),
+        job: 0,
+        piece: None,
+    };
+    round_trip(big);
+    assert_eq!(big.encode()[1], 1 << (MAX_JOB_PIECE_BITS + 1));
+    let bits = MAX_JOB_PIECE_BITS + 1;
+    let bad = |job, piece, device: bool, bits: u8| Cap::Untyped {
+        base: 0,
+        bits,
+        device,
+        watermark: 0,
+        job,
+        piece,
+    };
+    for c in [
+        // A job on a piece larger than 2^26 bytes.
+        bad(1 << 11, None, false, bits),
+        // A misaligned job.
+        bad(0x400, None, false, 20),
+        // An object piece of the root job.
+        bad(0, Some(Piece::Reserved), false, 20),
+        // An object piece larger than a job's.
+        bad(1 << 11, Some(Piece::Borrowed), false, bits),
+        // A device piece of RAM, and a RAM piece of device memory.
+        bad(1 << 11, Some(Piece::Device), false, 20),
+        bad(1 << 11, Some(Piece::Reserved), true, 20),
+        bad(1 << 11, Some(Piece::Borrowed), true, 20),
+    ] {
+        assert!(!c.is_valid(), "{c:x?}");
+        // A larger piece's word 1 has no job field, so its encoding may be
+        // another, valid, capability; never this one.
+        assert_ne!(Cap::decode(c.encode()), Some(c), "{c:x?}");
+    }
+    // The three roles, in bits 48 to 50; the other values are stray.
+    for (role, v) in [
+        (Piece::Reserved, 0b001u64),
+        (Piece::Borrowed, 0b011),
+        (Piece::Device, 0b101),
+    ] {
+        let p = Cap::piece(1 << 20, 20, 1 << 11, role).unwrap();
+        round_trip(p);
+        assert_eq!((p.encode()[0] >> 48) & 7, v, "{role:?}");
+        let Cap::Untyped {
+            watermark,
+            piece,
+            device,
+            job,
+            ..
+        } = p
+        else {
+            panic!()
+        };
+        assert_eq!(watermark, 1 << 20, "a piece is marked full");
+        assert_eq!((piece, job), (Some(role), 1 << 11));
+        assert_eq!(device, role == Piece::Device);
+        // Every role's binding unbinds: a revoke of its giver, or of
+        // anything above, may delete it (C16). Only the object pieces'
+        // bindings go after their descendants in a revocation.
+        assert!(p.is_binding());
+        assert_eq!(p.piece_role(), Some(role));
+        assert_eq!(p.is_object_piece(), role != Piece::Device);
+        // Its copy is a plain untyped capability of the same job.
+        let Ok(Cap::Untyped {
+            piece: None,
+            job: 0x800,
+            ..
+        }) = derive(&p, false)
+        else {
+            panic!("{:x?}", derive(&p, false))
+        };
+        // Setting its watermark keeps the job and the role.
+        assert_eq!(p.with_watermark(0).untyped_job(), Some(1 << 11));
+        assert_eq!(
+            p.with_watermark(0),
+            Cap::Untyped {
+                base: 1 << 20,
+                bits: 20,
+                device: role == Piece::Device,
+                watermark: 0,
+                job: 1 << 11,
+                piece: Some(role),
+            }
+        );
+    }
+    let [w0, w1] = Cap::piece(1 << 20, 20, 1 << 11, Piece::Reserved)
+        .unwrap()
+        .encode();
+    for v in [0b010u64, 0b100, 0b110, 0b111] {
+        let w = (w0 & !(7 << 48)) | v << 48;
+        assert_eq!(Cap::decode([w, w1]), None, "role bits {v:#b}");
+    }
+    assert_eq!(Cap::decode([w0 | 1 << 51, w1]), None, "bit 51 is stray");
+    assert_eq!(
+        Cap::piece(0, MAX_JOB_PIECE_BITS + 1, 1 << 11, Piece::Reserved),
+        None
+    );
+    assert_eq!(Cap::piece(0, 20, 0, Piece::Reserved), None);
+    assert_eq!(Cap::piece(0x1000, 20, 1 << 11, Piece::Reserved), None);
+    assert_eq!(Cap::Null.untyped_job(), None);
+}
+
+#[test]
+fn a_jobs_memory_endpoint_role_fits_only_an_endpoint() {
+    let ep = Cap::Endpoint {
+        ptr: 0x40,
+        rights: Rights::ALL,
+        badge: 9,
+        binding: None,
+    };
+    let b = ep.with_binding(Binding::MemoryEndpoint).unwrap();
+    assert_eq!(b.binding(), Some(Binding::MemoryEndpoint));
+    assert_eq!(derive(&b, false), Ok(ep), "its copy drops the role");
+    let mo = Cap::MemoryObject {
+        ptr: 0x200,
+        rights: Rights::ALL,
+        binding: Some(Binding::MemoryEndpoint),
+        page: 0,
+    };
+    assert!(!mo.is_valid());
+    assert_eq!(Cap::decode(mo.encode()), None);
+    let ec = Cap::Eventcount {
+        ptr: 0x40,
+        rights: Rights::ALL,
+        binding: None,
+        set_bits: 0,
+    };
+    assert_eq!(ec.with_binding(Binding::MemoryEndpoint), None);
 }

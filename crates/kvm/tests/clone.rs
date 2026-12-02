@@ -12,7 +12,7 @@ mod common;
 use common::*;
 use kcap::preempt::{Budget, Never};
 use kcap::rights::Rights;
-use kvm::fault::{Access, Need, Outcome};
+use kvm::fault::{Access, Need, Outcome, Short};
 use kvm::index::{self, Entry};
 use kvm::range;
 use kvm::{Obj, PAGE_SIZE, PhysWords, Status, object, share};
@@ -571,6 +571,8 @@ fn revoking_the_clones_untyped_mid_clone_drops_the_op() {
         bits: 12,
         device: false,
         watermark: 512,
+        job: 0,
+        piece: None,
     });
     let x = Obj(kcap::slot::cap(&sys, ut).object().expect("ut").0);
     let xs = sys.slot();
@@ -618,7 +620,7 @@ fn cow_without_memory_is_a_memory_fault_and_changes_nothing() {
     sys.host(|h| h.jobs.get_mut(&J2).expect("J2").frame_limit = Some(held));
     assert_eq!(
         touch(&sys, cb, VB, Access::Write),
-        Outcome::Memory(Need::Frame)
+        Outcome::Memory(Short::one(Need::Frame, J2))
     );
     assert!(matches!(entry(&sys, c, 0), Entry::Shared(_)));
     assert_eq!(sys.read_word(cb, VB), 1);

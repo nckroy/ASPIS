@@ -1,75 +1,56 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The root job's stand-in, until C16 (kernel specification, "The root job
-//! until C16"; ADR 0048, rule 1; ADR 0058, rule 1).
+//! The root job's record and the node's store of free pages (C16; kernel
+//! specification, "Job memory"; ADR 0048, rule 1; ADR 0058, rule 1).
 //!
 //! Every page a memory object, an address space or a kernel record needs
-//! comes from the job responsible ([`kvm::job::JobMem`]). Until C16 there is
-//! one job, the root job, whose free memory is a pool of whole pages, fed
-//! from untyped memory the root server gives it ([`give_piece`], the test
-//! build's POOL_GIVE call; C16's job capability later).
+//! comes from the job responsible ([`kvm::job::JobMem`]), and every job's
+//! free pages are a count over one store for the node, which the root job
+//! holds (`kjob::store`; K03). C15's stand-in pool became that store: this
+//! module keeps the root job's record, a boot object, and the calls C15's
+//! tests and the test trap's POOL_GIVE and POOL_INFO make, now served by
+//! `kjob` for the root job. The rest of jobs is [`crate::job`]'s.
 //!
-//! **The record** is two boot pages, a boot object. The first is its
-//! header:
+//! **The record** is a boot page, of which the root job's 2 KiB record is
+//! the first half (`kjob::object`), and the store's 128 boot-piece slots
+//! are a second boot page. Boot pieces given to the store keep their place
+//! in the derivation tree in those slots, where no lookup reaches them, so
+//! nothing can revoke or retype them (`kjob::store::give`). The store holds
+//! fault pages only: a job's untyped pieces are made from their givers'
+//! untyped memory, never from the store (`kjob::piece`).
 //!
-//! | Word | Field |
-//! |---|---|
-//! | 0 | The head of the list of pages given back, threaded through each page's first word |
-//! | 1 | How many pages that list holds |
-//! | 2 | How many pieces the pool holds |
-//! | 3 | The first piece that may still have untaken pages |
-//! | 4, 5, 6 | Pages charged: frames, slab pages, tables |
-//! | 7, 8, 9 | The heads of the lists of partial slab pages, by class |
-//!
-//! The rest is kept for C16. The second page holds 128 capability slots,
-//! one for each piece given: an untyped capability moved there, keeping its
-//! place in the derivation tree, which no lookup reaches, so nothing can
-//! revoke or retype it. A piece's next untaken page is its watermark,
-//! advanced one page a take, so the pool keeps no runs.
-//!
-//! **Every page leaves the pool zero.** Untyped memory above its watermark
-//! is zero; a page given back is zeroed on its way in ([`give`]), its first
-//! word then linking the list, and that word is cleared as it is taken.
+//! **Every page leaves the store zero.** Untyped memory above its
+//! watermark is zero; a page given back is zeroed on its way in
+//! (`kjob::accounts::give_page`, through [`crate::cap::DirectSlots`]'s
+//! clear, which makes the zeroes visible to every table walker first), its
+//! first word then linking its list, and that word is cleared as it is
+//! taken.
 
-use super::store::KStore;
 use crate::cap::DirectSlots;
-use crate::mm::arch;
-use crate::mm::phys::{DirectMem, Window};
+use crate::job::KJobs;
 use core::sync::atomic::{AtomicU64, Ordering};
 use kcap::SlotRef;
 use kcap::cap::Cap;
-use kcap::mdb;
 use kcap::slot;
 use kipc::msg::Status;
-use kmem::PAGE_SIZE;
+use kvm::Job;
 use kvm::job::{Charges, Class, Use};
-use kvm::{Job, PhysWords};
 
-/// The most pieces the pool holds: one page of slots.
-pub const MAX_PIECES: u64 = 128;
+/// The most boot pieces the store holds: one page of slots.
+pub const MAX_PIECES: u64 = kjob::store::MAX_BOOT_PIECES;
 
-const W_FREE: u64 = 0;
-const W_FREE_COUNT: u64 = 8;
-const W_PIECES: u64 = 16;
-const W_CURSOR: u64 = 24;
-const W_FRAMES: u64 = 32;
-const W_SLAB: u64 = 40;
-const W_TABLES: u64 = 48;
-const W_PARTIAL: u64 = 56;
-
-/// The header page's address, with bit 0 set once [`init`] has run.
+/// The root job's record's address, with bit 0 set once [`init`] has run.
 static HEADER: AtomicU64 = AtomicU64::new(0);
-/// The slots page's address.
-static SLOTS: AtomicU64 = AtomicU64::new(0);
 
-/// Sets the pool up in two zeroed boot pages, at boot.
+/// Makes the root job's record in the zeroed boot page `header`, with its
+/// store's slots in the zeroed boot page `slots`, at boot.
 pub fn init(header: u64, slots: u64) {
     assert!(
         HEADER.swap(header | 1, Ordering::Relaxed) == 0,
         "the root job's record is made twice"
     );
-    SLOTS.store(slots, Ordering::Relaxed);
+    kjob::accounts::init_root(&mut KJobs, kjob::Job(header), slots);
 }
 
 fn header() -> u64 {
@@ -78,182 +59,127 @@ fn header() -> u64 {
     h & !1
 }
 
-/// The root job, by its record's address: the job of every memory object,
-/// address space and thread until C16.
+/// The root job, by its record's address.
 pub fn root_job() -> Job {
     Job(header())
 }
 
-fn word(off: u64) -> u64 {
-    KStore.read(header() + off)
+fn root() -> kjob::Job {
+    kjob::Job(header())
 }
 
-fn set_word(off: u64, v: u64) {
-    KStore.write(header() + off, v)
-}
-
-/// The slot that holds piece `i`.
-fn piece_slot(i: u64) -> SlotRef {
-    SlotRef(SLOTS.load(Ordering::Relaxed)).offset(i)
-}
-
-fn counter(usage: Use) -> u64 {
+const fn use_of(usage: Use) -> kjob::Use {
     match usage {
-        Use::Frame => W_FRAMES,
-        Use::Slab => W_SLAB,
-        Use::Table => W_TABLES,
+        Use::Frame => kjob::Use::Frame,
+        Use::Slab => kjob::Use::Slab,
+        Use::Table => kjob::Use::Table,
     }
 }
 
-/// Every charge is the root job's until C16: a page taken for no job, as a
-/// boot object would ask, is a kernel bug.
-fn check_job(job: Job) {
-    debug_assert_eq!(job, root_job(), "a page for a job that isn't the root job");
-}
-
-/// A zeroed page for `usage`, charged to the root job, or `None` when the
-/// pool is empty (module docs).
+/// A zeroed page for `usage` from `job`'s free pages, charged to it, or
+/// `None` when it has none. [`Job::NONE`], a boot object's, never takes a
+/// page: a boot object's own records are boot pages. An address space the
+/// kernel builds at boot takes its tables from the root job instead, so it
+/// is set up with the root job's word (module [`super`], C17's seam).
 pub fn take(job: Job, usage: Use) -> Option<u64> {
-    check_job(job);
-    let head = word(W_FREE);
-    let pa = if head != 0 {
-        // The given-back list first: its link word is all that isn't zero.
-        set_word(W_FREE, KStore.read(head));
-        KStore.write(head, 0);
-        set_word(W_FREE_COUNT, word(W_FREE_COUNT) - 1);
-        head
-    } else {
-        from_pieces()?
-    };
-    let c = counter(usage);
-    set_word(c, word(c) + 1);
-    Some(pa)
-}
-
-/// The next untaken page of the first piece that has one.
-fn from_pieces() -> Option<u64> {
-    let pieces = word(W_PIECES);
-    let mut i = word(W_CURSOR);
-    while i < pieces {
-        let s = piece_slot(i);
-        if let Cap::Untyped {
-            base,
-            bits,
-            device: false,
-            watermark,
-        } = slot::cap(&DirectSlots, s)
-            && watermark + PAGE_SIZE <= 1 << bits
-        {
-            slot::set_cap(
-                &mut DirectSlots,
-                s,
-                Cap::Untyped {
-                    base,
-                    bits,
-                    device: false,
-                    watermark: watermark + PAGE_SIZE,
-                },
-            );
-            return Some(base + watermark);
-        }
-        i += 1;
-        set_word(W_CURSOR, i);
+    if job == Job::NONE {
+        debug_assert!(false, "a page taken for a boot object");
+        return None;
     }
-    None
+    kjob::accounts::take_page(&mut KJobs, root(), kjob::Job(job.0), use_of(usage))
 }
 
-/// Returns the page at `pa`, taken for `usage`, to the root job: zeroed,
-/// with the zeroes visible to every table walker before it is used again,
-/// then on the given-back list.
+/// Returns the page at `pa`, taken for `usage`, to `job`'s free pages:
+/// zeroed, with the zeroes visible to every table walker before it is used
+/// again, then in the store.
 pub fn give(job: Job, usage: Use, pa: u64) {
-    check_job(job);
-    // SAFETY: a page of a piece the pool holds, usable RAM in the direct
-    // map, which its last user has let go of: every entry that mapped it
-    // was cleared and invalidated first (`kvm`'s one rule for frees).
-    unsafe { arch::zero(DirectMem.va(pa), PAGE_SIZE) };
-    arch::dsb_ishst();
-    KStore.write(pa, word(W_FREE));
-    set_word(W_FREE, pa);
-    set_word(W_FREE_COUNT, word(W_FREE_COUNT) + 1);
-    let c = counter(usage);
-    set_word(c, word(c).saturating_sub(1));
+    if job == Job::NONE {
+        debug_assert!(false, "a page given back for a boot object");
+        return;
+    }
+    kjob::accounts::give_page(&mut KJobs, root(), kjob::Job(job.0), use_of(usage), pa);
 }
 
-/// What is charged to the root job.
+/// What is charged to `job`.
 pub fn charged(job: Job) -> Charges {
-    check_job(job);
+    if job == Job::NONE {
+        return Charges::default();
+    }
+    let a = kjob::accounts::accounts(&KJobs, kjob::Job(job.0));
     Charges {
-        frames: word(W_FRAMES),
-        slab_pages: word(W_SLAB),
-        tables: word(W_TABLES),
+        frames: a.frames,
+        slab_pages: a.slab,
+        tables: a.tables,
     }
 }
 
-/// The head of the root job's list of partial slab pages of `class`.
+/// The head of `job`'s list of partial slab pages of `class`.
 pub fn partial(job: Job, class: Class) -> u64 {
-    check_job(job);
-    word(W_PARTIAL + 8 * class.index() as u64)
+    if job == Job::NONE {
+        return 0;
+    }
+    kjob::accounts::partial(&KJobs, kjob::Job(job.0), class.index() as u64)
 }
 
 /// Sets that head.
 pub fn set_partial(job: Job, class: Class, pa: u64) {
-    check_job(job);
-    set_word(W_PARTIAL + 8 * class.index() as u64, pa)
-}
-
-/// The pool's free pages: those given back, and those its pieces haven't
-/// handed out yet.
-pub fn free_pages() -> u64 {
-    let mut n = word(W_FREE_COUNT);
-    for i in word(W_CURSOR)..word(W_PIECES) {
-        if let Cap::Untyped {
-            bits, watermark, ..
-        } = slot::cap(&DirectSlots, piece_slot(i))
-        {
-            n += ((1u64 << bits) - watermark) / PAGE_SIZE;
-        }
+    if job == Job::NONE {
+        debug_assert!(false, "a slab page of a boot object");
+        return;
     }
-    n
+    kjob::accounts::set_partial(&mut KJobs, kjob::Job(job.0), class.index() as u64, pa)
 }
 
-/// Gives the pool the RAM untyped capability in `ut` (the test build's
-/// POOL_GIVE; C16's job capability later): it must be a root of the
+/// The root job's free pages: the pool, the store's pages no other job
+/// holds. Root-job untyped memory outside the store isn't counted
+/// (kernel specification, "Job memory").
+pub fn free_pages() -> u64 {
+    kjob::accounts::accounts(&KJobs, root()).free
+}
+
+/// Gives the store the RAM untyped capability in `ut` (JOB_GIVE_ROOT, after
+/// its check of the root job's capability, and the test trap's POOL_GIVE,
+/// which checks no job capability): it must be a root of the
 /// derivation tree, a boot piece, with nothing derived from it and its
-/// watermark at 0, so all of its memory is free and zero. It moves into
-/// the record's slots, keeping its place in the tree, where no lookup can
-/// name it. "busy" once the pool holds [`MAX_PIECES`].
+/// watermark at 0, so all of its memory is free and zero. It moves into the
+/// store's slots, keeping its place in the tree, where no lookup can name
+/// it, and its pages are the root job's, free and reserved (`kjob`'s
+/// invariant 4). "busy" once the store holds [`MAX_PIECES`].
 pub fn give_piece(ut: SlotRef) -> Result<(), Status> {
     let s = slot::read(&DirectSlots, ut);
     match s.cap {
         Cap::Untyped {
             device: false,
             watermark: 0,
+            job: 0,
+            piece: None,
             ..
-        } if s.depth == 0 && !mdb::has_children(&DirectSlots, ut) => {}
+        } if s.depth == 0 && !kcap::mdb::has_children(&DirectSlots, ut) => {}
         Cap::Untyped { .. } => return Err(Status::InvalidArgument),
         Cap::Null => return Err(Status::InvalidCapability),
         _ => return Err(Status::WrongKind),
     }
-    let n = word(W_PIECES);
-    if n == MAX_PIECES {
+    if pieces() == MAX_PIECES {
         return Err(Status::Busy);
     }
-    kcap::ops::move_cap(&mut DirectSlots, ut, piece_slot(n))
-        .map_err(|_| Status::InvalidArgument)?;
-    set_word(W_PIECES, n + 1);
+    let pages = kjob::store::give(&mut KJobs, root(), ut).map_err(|_| Status::InvalidArgument)?;
+    kjob::accounts::give_root(&mut KJobs, root(), pages);
     Ok(())
 }
 
-/// How many pieces the pool holds.
+/// How many boot pieces the store holds.
 pub fn pieces() -> u64 {
-    word(W_PIECES)
+    kjob::store::boot_count(&KJobs, root())
 }
 
-/// Calls `f` with each piece the pool holds, for the tests that account
-/// for every boot piece.
+/// Calls `f` with each boot piece the store holds, for the tests that
+/// account for every boot piece.
 #[cfg(aspis_test_build)]
 pub fn for_each_piece(mut f: impl FnMut(Cap)) {
-    for i in 0..word(W_PIECES) {
-        f(slot::cap(&DirectSlots, piece_slot(i)));
+    for i in 0..pieces() {
+        f(slot::cap(
+            &DirectSlots,
+            kjob::store::boot_slot(&KJobs, root(), i),
+        ));
     }
 }

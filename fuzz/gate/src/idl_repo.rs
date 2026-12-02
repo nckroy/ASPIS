@@ -111,6 +111,14 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // The `[local]` interface of the requests the kernel sends to a job's
+    // memory endpoint (C16).
+    repo_interface!(
+        "aspis.kernel.memory_request",
+        "interfaces/aspis/kernel/memory_request",
+        1,
+        [0]
+    ),
     repo_interface!(
         "aspis.kernel.pager",
         "interfaces/aspis/kernel/pager",

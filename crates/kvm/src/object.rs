@@ -38,7 +38,7 @@
 //! | 0x150 | 16 | Its other pending-page records: received, read ahead, or decided with waiters left ([`crate::pager`]) |
 //! | 0x160 | 8 | A clone's first page in the object it was cloned from |
 //! | 0x168 | 16 | A read-through clone's cut cursor: mapping record, address ([`crate::reader`]; K78) |
-//! | 0x178 | 136 | Kept for C16 (the job's list of objects) and later |
+//! | 0x178 | 136 | Spare: a job keeps no list of its objects (kernel specification K07) |
 //!
 //! Retype leaves the record zero, which is no object: the kernel writes
 //! its kind before the capability is handed out.
@@ -72,7 +72,7 @@ const BUFFERS: u64 = 0x140;
 const HELD: u64 = 0x150;
 const SOURCE_OFFSET: u64 = 0x160;
 const CUT: u64 = 0x168;
-/// Where the part kept for C16 and later starts.
+/// Where the spare part starts.
 pub const KEPT: u64 = 0x178;
 
 /// What kind of object it is.

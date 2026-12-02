@@ -6,7 +6,9 @@
 //! Records are reached through the direct map, a word at a time with
 //! volatile accesses, under the kernel lock: memory objects' records and
 //! address spaces' records are retyped from RAM untyped memory, slab pages
-//! and frames come from the root job's pool ([`super::pool`]), threads'
+//! and frames come from the paying job's free pages in the node's store
+//! ([`super::pool`], `crate::job`), jobs' memory-request records are in
+//! their job objects, threads'
 //! kept bytes are in threads, and the boot memory objects' records are
 //! boot pages, as is the word-wait table. All of that is usable RAM, which
 //! the direct map covers read-write, and `kvm` reads and writes it.
@@ -30,7 +32,7 @@ use kcap::cap::Cap;
 use kvm::job::{Charges, Class, JobMem, Use};
 use kvm::{Job, PhysWords};
 
-/// The kernel's store: a view of the direct map, the pool and the
+/// The kernel's store: a view of the direct map, the jobs and the
 /// hardware.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KStore;
@@ -77,20 +79,48 @@ impl JobMem for KStore {
         super::pool::set_partial(job, class, pa)
     }
 
-    // Until C16 every object, address space and thread is the root job's,
-    // and the relations between jobs answer yes (kernel specification,
-    // "The root job until C16").
+    // C16's jobs (`crate::job`): an untyped capability names its job, a
+    // thread joined its job at its retype, and the relations walk the job
+    // tree, at most 32 steps.
 
-    fn job_of_untyped(&self, _cap: &Cap) -> Job {
-        super::pool::root_job()
+    fn job_of_untyped(&self, cap: &Cap) -> Job {
+        Job(crate::job::of_untyped(cap).0)
     }
 
-    fn job_of_thread(&self, _tcb: u64) -> Job {
-        super::pool::root_job()
+    fn job_of_thread(&self, tcb: u64) -> Job {
+        Job(crate::job::of_thread(tcb).0)
     }
 
-    fn same_or_descendant(&self, _job: Job, _ancestor: Job) -> bool {
-        true
+    fn same_or_descendant(&self, job: Job, ancestor: Job) -> bool {
+        crate::job::same_or_descendant(kjob::Job(job.0), kjob::Job(ancestor.0))
+    }
+
+    // Memory requests (`kvm::memreq`; K51): each job's record is 128 bytes
+    // of its object, and its memory endpoint's copy is its slot 1. A boot
+    // object's job, `Job::NONE`, sends none.
+
+    fn request_record(&self, job: Job) -> Option<u64> {
+        (job != Job::NONE).then_some(job.0 + kjob::object::REQUEST)
+    }
+
+    fn memory_endpoint(&self, job: Job) -> Option<kcap::SlotRef> {
+        if job == Job::NONE {
+            return None;
+        }
+        let s = kcap::SlotRef(job.0).offset(kcap::cap::JOB_MEMORY_ENDPOINT_SLOT);
+        (!kcap::slot::is_empty(&DirectSlots, s)).then_some(s)
+    }
+
+    fn dying(&self, job: Job) -> bool {
+        crate::job::dying(kjob::Job(job.0))
+    }
+
+    fn limit_info(&self, job: Job, pages: u64) -> Option<(Job, u8)> {
+        if job == Job::NONE {
+            return None;
+        }
+        kjob::accounts::limit_info(&crate::job::KJobs, kjob::Job(job.0), pages)
+            .map(|(j, up)| (Job(j.0), up))
     }
 }
 
@@ -177,6 +207,24 @@ impl kvm::store::VmStore for KStore {
 
     fn unqueue_pending(&mut self, p: kvm::Pend) {
         super::pager::unqueue(p);
+    }
+
+    // Memory requests' effects (`crate::job::memreq`; C16).
+
+    fn begin_memory_wait(&mut self, t: u64, deadline: u64) {
+        crate::job::memreq::begin_wait(crate::sched::object::Tcb(t), deadline);
+    }
+
+    fn end_memory_wait(&mut self, t: u64, end: kvm::memreq::End) {
+        crate::job::memreq::end_wait(crate::sched::object::Tcb(t), end);
+    }
+
+    fn queue_memory(&mut self, rec: u64) {
+        crate::job::memreq::queue(rec);
+    }
+
+    fn unqueue_memory(&mut self, rec: u64) {
+        crate::job::memreq::unqueue(rec);
     }
 
     fn copy_page(&mut self, dst: u64, src: u64) {

@@ -13,23 +13,14 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{Lcg, World, sl};
+use common::{Lcg, World, bind_frame, sl};
 use kcap::SlotRef;
-use kcap::cap::{Cap, Mapping, SlotArray};
+use kcap::cap::{Binding, Cap, SlotArray};
 use kcap::derive::derive;
 use kcap::mdb;
-use kcap::ops::{self, Error, MintData, copy, mint, move_cap};
+use kcap::ops::{MintData, copy, mint, move_cap};
 use kcap::rights::Rights;
 use kmem::untyped::ObjectType;
-
-fn map(w: &mut World, frame: SlotRef, space: SlotRef, va: u64) -> Result<SlotRef, Error> {
-    let m = Mapping {
-        va,
-        write: false,
-        exec: false,
-    };
-    ops::bind_mapping(&mut w.mem, frame, space, m).map(|(s, _)| s)
-}
 
 #[test]
 fn a_sibling_s_revoke_misses_copies_whose_source_was_deleted() {
@@ -52,18 +43,19 @@ fn a_sibling_s_revoke_misses_copies_whose_source_was_deleted() {
 }
 
 #[test]
-fn a_sibling_s_revoke_misses_a_mapping_whose_frame_copy_was_deleted() {
-    // A maps its copy of a frame and drops the copy; B revokes its own
-    // copy. A's mapping stays until the frame itself is revoked.
+fn a_sibling_s_revoke_misses_a_binding_whose_frame_copy_was_deleted() {
+    // A binds its copy of a frame, as a thread's IPC buffer, and drops the
+    // copy; B revokes its own copy. A's binding stays until the frame
+    // itself is revoked.
     let mut w = World::new();
     let f = w.make(ObjectType::Frame4K, 32);
-    let space = w.make(ObjectType::AddressSpace, 33);
+    let thread = w.make(ObjectType::Thread, 33);
     copy(&mut w.mem, f, sl(40)).unwrap();
     copy(&mut w.mem, f, sl(41)).unwrap();
-    let b = map(&mut w, sl(40), space, 0x1000).unwrap();
+    let b = bind_frame(&mut w, sl(40), thread).unwrap();
     w.delete(sl(40));
     w.revoke(sl(41));
-    assert!(w.log.unbound.is_empty(), "B's revoke unmapped A's mapping");
+    assert!(w.log.unbound.is_empty(), "B's revoke unbound A's binding");
     assert!(!w.empty(b));
     w.revoke(f);
     assert_eq!(w.log.unbound.len(), 1);
@@ -147,30 +139,15 @@ fn a_sibling_descends_from_its_siblings_ancestors_after_they_go() {
 }
 
 #[test]
-fn an_address_space_holds_126_mappings_and_refuses_the_127th() {
+fn an_address_space_holds_only_its_park_slot() {
+    // Its mappings' copies live in their mapping records (C15), so its
+    // record keeps no binding slot (kernel specification K07).
     let mut w = World::new();
-    let f = w.make(ObjectType::Frame4K, 32);
     let space = w.make(ObjectType::AddressSpace, 33);
-    let mut bindings = BTreeSet::new();
-    for i in 1..=126u64 {
-        bindings.insert(map(&mut w, f, space, i << 12).unwrap());
-    }
-    assert_eq!(bindings.len(), 126);
-    let before = w.mem.snapshot();
-    assert_eq!(map(&mut w, f, space, 127 << 12), Err(Error::NoBindingSlot));
-    assert_eq!(
-        w.mem.snapshot(),
-        before,
-        "a refused mapping changed the tree"
-    );
-    w.revoke(f);
-    assert_eq!(w.log.unbound.len(), 126);
-    let unbound: BTreeSet<SlotRef> = w.log.unbound.iter().map(|&(s, _)| s).collect();
-    assert_eq!(unbound, bindings, "a binding was unbound twice, or never");
     let array = SlotArray::of_address_space(w.cap(space).object().unwrap().0);
-    for i in 0..array.count {
-        assert!(w.empty(array.slot(i)));
-    }
+    assert_eq!(array.count, 1);
+    assert_eq!(array.slot(0), array.park());
+    w.delete(space);
     w.check();
 }
 
@@ -231,8 +208,15 @@ fn run_model(seed: u64, steps: usize) {
     let mut rng = Lcg(seed);
     let mut w = World::new();
     let mut m = Model::default();
-    let space = w.make(ObjectType::AddressSpace, 33);
-    let array = SlotArray::of_address_space(w.cap(space).object().unwrap().0);
+    // Four threads, whose slot 7 holds a frame's binding.
+    let bindings: Vec<SlotRef> = (33..37)
+        .map(|i| {
+            let t = w.make(ObjectType::Thread, i);
+            let (ptr, _) = w.cap(t).object().unwrap();
+            SlotArray::of_thread(ptr).slot(Binding::IpcBuffer.thread_slot())
+        })
+        .collect();
+    let threads: Vec<SlotRef> = (33..37).map(sl).collect();
     // Three endpoints and two frames, in holder slots.
     for (i, ty) in [
         ObjectType::Endpoint,
@@ -250,7 +234,7 @@ fn run_model(seed: u64, steps: usize) {
     let holders: Vec<SlotRef> = (40..100).map(sl).collect();
     for step in 0..steps {
         let mut slots: Vec<SlotRef> = holders.clone();
-        slots.extend((1..array.count).map(|i| array.slot(i)));
+        slots.extend(bindings.iter().copied());
         let full: Vec<SlotRef> = slots.iter().copied().filter(|&s| !w.empty(s)).collect();
         let empty: Vec<SlotRef> = holders.iter().copied().filter(|&s| w.empty(s)).collect();
         let pick = |rng: &mut Lcg, v: &[SlotRef]| {
@@ -292,9 +276,9 @@ fn run_model(seed: u64, steps: usize) {
                 }
             }
             5 => {
-                if matches!(w.cap(src), Cap::Frame { mapping: None, .. }) {
-                    let va = (1 + rng.below(1 << 16)) << 12;
-                    if let Ok(b) = map(&mut w, src, space, va) {
+                if matches!(w.cap(src), Cap::Frame { binding: None, .. }) {
+                    let t = threads[rng.below(threads.len() as u64) as usize];
+                    if let Ok(b) = bind_frame(&mut w, src, t) {
                         m.derive(src, b);
                     }
                 }
