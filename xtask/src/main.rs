@@ -673,6 +673,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-crypto",
                 "-p",
+                "aspis-object-id",
+                "-p",
                 "xtask",
             ]),
     );
@@ -1046,11 +1048,27 @@ fn lint() {
         "-p",
         "aspis-crypto",
         "-p",
+        "aspis-object-id",
+        "-p",
         "xtask",
         "--",
         "-D",
         "warnings",
     ]));
+    // aspis-object-id without its `authority` feature, as the IDL runtime
+    // builds it: parsing and printing IDs take no cryptography (ADR 0070,
+    // rule 11).
+    run_cmd(
+        cargo()
+            .args([
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "-p",
+                "aspis-object-id",
+            ])
+            .args(["--no-default-features", "--", "-D", "warnings"]),
+    );
     // Each crypto family alone, as a user such as the IDL compiler builds
     // it (ADR 0069, rule 2): every target still compiles, nothing is left
     // unused, and the family alone builds without std.
@@ -1094,14 +1112,24 @@ fn lint() {
     // 0067, rule 11), and so are ksched, kipc, kvm and kmsg, the kernel's:
     // build them for a target without std, so a dependency that pulls std
     // in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
-    // rule 2).
+    // rule 2), and aspis-object-id (ADR 0070, rule 11).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "abnf", "-p", "idl-rt", "-p", "idl", "-p", "ksched"])
             .args(["-p", "kipc", "-p", "kvm", "-p", "kmsg"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
+            .args(["-p", "aspis-object-id"])
             .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+    // aspis-object-id without `authority` too (ADR 0070, rule 11), on its
+    // own: naming it in the build below would turn `authority` on for the
+    // crates there that take it without.
+    run_cmd(
+        cargo()
+            .args(["check", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-object-id", "--no-default-features"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     run_cmd(

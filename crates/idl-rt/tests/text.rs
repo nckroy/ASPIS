@@ -12,6 +12,9 @@ use idl_rt::{
     text::{ErrorName, Target, call_text, reply_error, reply_ok},
 };
 
+/// The text form of an ID whose octets are all 0xab (ADR 0070, rule 2).
+const AB: &str = "abababab-abab-abab-abab-abababababab-abababababababab-ab-abab-ababababab";
+
 fn names() -> Grammar {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammars");
     let src = fs::read(dir.join("names.abnf")).unwrap();
@@ -58,12 +61,13 @@ fn calls() {
         }),
     )
     .unwrap();
-    let want = format!("aspis.catalog/1/list {} {{}}", "ab".repeat(32));
+    // The target is the ID's text form (ADR 0070, rule 2).
+    let want = format!("aspis.catalog/1/list {AB} {{}}");
     assert_eq!(&buf[..n], want.as_bytes());
     assert!(matches(&g, "call-text", &buf[..n]));
     // Without arguments, the default form.
     let n = call_text(&mut buf, "aspis.catalog/1/list", Target::Object(&id), None).unwrap();
-    let want = format!("aspis.catalog/1/list {}", "ab".repeat(32));
+    let want = format!("aspis.catalog/1/list {AB}");
     assert_eq!(&buf[..n], want.as_bytes());
     assert!(matches(&g, "call-text", &buf[..n]));
     // Too small a buffer.
@@ -115,7 +119,10 @@ fn replies() {
     assert_eq!(&buf[..n], b"refused aspis.catalog/1!stream_expired");
     assert!(matches(&g, "reply-text", &buf[..n]));
     let n = reply_error(&mut buf, Outcome::Indeterminate, &key, None).unwrap();
-    let want = format!("indeterminate {}/1!#24", "01".repeat(32));
+    let want = format!(
+        "indeterminate {}/1!#24",
+        "01010101-0101-0101-0101-010101010101-0101010101010101-01-0101-0101010101"
+    );
     assert_eq!(&buf[..n], want.as_bytes());
     assert!(matches(&g, "reply-text", &buf[..n]));
 }

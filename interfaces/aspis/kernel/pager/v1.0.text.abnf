@@ -22,7 +22,7 @@ m-page-request--args---a1 = "," m-page-request--args--length m-page-request--arg
 m-page-request--args---a2 = "," m-page-request--args--access m-page-request--args---a3
 m-page-request--args---a3 = *1( "," m-page-request--args---unknowns )
     ; constraint: ascending m-page-request--args---unknown-tag
-m-page-request--call = %s"aspis.kernel.pager/1/page_request" SP id-text [ SP m-page-request--args ]
+m-page-request--call = %s"aspis.kernel.pager/1/page_request" SP object-id-text [ SP m-page-request--args ]
 
 ; access
 t-access---number = json-uint

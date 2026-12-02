@@ -1,6 +1,6 @@
 ; SPDX-FileCopyrightText: 2026 Nicole Roy
 ; SPDX-License-Identifier: MPL-2.0
-; uses: core, names
+; uses: core, names, object-id
 ;
 ; The ASPIS IDL, edition 2026 (ADR 0067). This grammar is normative: the
 ; IDL's hand-written parser, crates/idl, accepts exactly what it accepts,
@@ -70,7 +70,7 @@ attrs        = "[" s attr *( s "," s attr ) s "]"
 attr         = member-name [ "(" s attr-arg *( s "," s attr-arg ) s ")" ]
 attr-arg     = version-lit / int-lit / interface-name / member-name / id-lit
 version-lit  = number "." number
-id-lit       = %s"reserved(" s int-lit s ")" / %s"hex(" 64( DIGIT / %x61-66 ) ")"
+id-lit       = %s"reserved(" s int-lit s ")" / object-id-text  ; ADR 0070, rules 2 and 5
 int-lit      = [ "-" ] ( "0" / %x31-39 *DIGIT ) / %s"0x" 1*( DIGIT / %x61-66 )
 ordinal      = "0" / %x31-39 *4DIGIT
                ; constraint: in 1..65535

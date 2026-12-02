@@ -1,20 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The `idl-` and `crypto-` targets' limits, and `abnf-generated`'s and
-//! `abnf-vectors`', hold on their seeds ("The gate for each target", item 1;
-//! fuzz/README.md, "Passing the gate", step 2). This
-//! test build (opt-level 1) is faster than the fuzz build, which adds
-//! debug assertions, overflow checks and coverage instrumentation: on
-//! `idl-front-end`'s costliest seed the fuzz binary took about twice as
-//! long. So each time here is multiplied by [`FUZZ_BUILD`] first, or by
-//! the factor measured on the target's costliest seed where that is
-//! larger ([`fuzz_build`]). The README sets a timeout so the slowest seed takes under a quarter of it
-//! on the machine that measures; this test holds the slowest seed to
-//! half, so a CI runner up to twice as slow still passes. The peak
-//! memory stays under half the bound. It prints each target's slowest
-//! three seeds and peak, as `fuzz measure` does. `fuzz replay` runs the
-//! same seeds in the fuzz binary, under the timeout itself.
+//! The `idl-` and `crypto-` targets' limits, and `abnf-generated`'s,
+//! `abnf-vectors`' and `object-id-text`'s, hold on their seeds ("The
+//! gate for each target", item 1; fuzz/README.md, "Passing the gate",
+//! step 2). This test build (opt-level 1) is faster than the fuzz
+//! build, which adds debug assertions, overflow checks and coverage
+//! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
+//! took about twice as long. So each time here is multiplied by
+//! [`FUZZ_BUILD`] first, or by the factor measured on the target's
+//! costliest seed where that is larger ([`fuzz_build`]). The README
+//! sets a timeout so the slowest seed takes under a quarter of it on
+//! the machine that measures; this test holds the slowest seed to half,
+//! so a CI runner up to twice as slow still passes. The peak memory
+//! stays under half the bound. It prints each target's slowest three
+//! seeds and peak, as `fuzz measure` does. `fuzz replay` runs the same
+//! seeds in the fuzz binary, under the timeout itself.
 //!
 //! `idl-front-end`'s costliest seed is `dense-minors`
 //! (`idl_targets::dense_minors_file`): the largest file of its kind that
@@ -112,6 +113,7 @@ fn targets_stay_within_their_bounds() {
                 || t.name.starts_with("crypto-")
                 || t.name == "abnf-generated"
                 || t.name == "abnf-vectors"
+                || t.name == "object-id-text"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

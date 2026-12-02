@@ -1,0 +1,14 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+
+; The object ID text form (ADR 0070, rule 2).
+; DIGIT is the RFC 5234 core rule. Only lowercase hex is allowed.
+
+object-id-text    = id-authority-text "-" id-sequence-text "-" id-version-text
+                    "-" id-class-text "-" id-random-text
+id-authority-text = 8hex "-" 4hex "-" 4hex "-" 4hex "-" 12hex  ; octets 0-15, an RFC 9562 UUID string
+id-sequence-text  = 16hex                                       ; octets 16-23
+id-version-text   = 2hex                                        ; octet 24, any value
+id-class-text     = 4hex                                        ; octets 25-26
+id-random-text    = 10hex                                       ; octets 27-31
+hex               = DIGIT / %x61-66                             ; 0-9 a-f

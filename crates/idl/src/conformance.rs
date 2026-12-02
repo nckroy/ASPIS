@@ -58,11 +58,8 @@ use crate::{
     Checked,
     schema::{Schema, Top},
     value,
-    vectors::{Budget, FILE_BUDGET, escape, samples},
+    vectors::{Budget, FILE_BUDGET, TARGET, escape, samples},
 };
-
-/// The ID the runner calls methods on in the call text.
-const TARGET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// Mutations of each ok vector.
 pub const MUTATIONS: usize = 24;

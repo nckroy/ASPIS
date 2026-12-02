@@ -6,7 +6,10 @@ edition 2026;
 //! recognized by its name (ADR 0063, rule 3). Its requests are read
 //! tolerantly, and its dispatcher refuses nothing.
 
-[id(aspis.kernel.pager), object_id(hex(00000000000000000000000000000000000000000000000000000000000000c1)), version(1.0), local]
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+[id(aspis.kernel.pager), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100c1-01-0006-c1c1c1c1c1), version(1.0), local]
 interface pager {
     /// What the kernel asks for.
     enum access: u8 {

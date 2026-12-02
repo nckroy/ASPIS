@@ -4,7 +4,7 @@
 # 0022. Workload identity that conforms to SPIFFE and WIMSE
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-01
 
 ## Context
 
@@ -28,7 +28,7 @@ The analysis finds the two compatible with ASPIS, given the rules below.
 2. **Identity URIs use the `spiffe` scheme.** Node and workload certificates carry the identity URI as their URI subjectAltName ([0020](0020-realm-certificate-authority.md), rule 5).
    - A principal's identity URI is `spiffe://<realm-domain>/<object-id-text>`. The same URI is both a SPIFFE ID and a WIMSE identifier.
    - The URI renders the principal's object ID, and the registry keeps the principal's metadata.
-   - The object ID's text form ([0001](0001-object-identifiers.md), [0013](0013-abnf-for-protocols-and-calls.md)) uses only SPIFFE path characters.
+   - The object ID's text form ([0001](0001-object-identifiers.md), [0013](0013-abnf-for-protocols-and-calls.md)) uses only SPIFFE path characters. [0070](0070-the-object-id-format.md), rule 2 gives it: lowercase hex digits and `-`, in one path segment.
 3. **Certificates are X.509-SVIDs.**
    - Node and workload certificates ([0020](0020-realm-certificate-authority.md)) already meet X.509-SVID and the WIMSE certificate profile.
    - The RPC CA's certificate also carries `spiffe://<realm-domain>` as its URI SAN, which makes it a SPIFFE signing certificate.
@@ -64,7 +64,7 @@ The analysis finds the two compatible with ASPIS, given the rules below.
 - **Interoperability without a second identity model.** ASPIS workloads can work with service meshes, SPIRE-managed clusters, cloud workload identity federation and WIMSE-aware services. Every identity is still a principal's object ID.
 - **Composite signatures remain a barrier for peers.** Mutual TLS with an X.509-SVID needs a peer that verifies composite signatures. Until peers can, they get tokens signed with ML-DSA-65 or classical keys, which are weaker at the edge, as [0017](0017-openid-federation-membership.md) already notes for classical trust.
 - **New work:** a Workload Endpoint server in the POSIX personality, which brings in a gRPC stack, and an RPC binding for proof tokens.
-- **The ID format gains a constraint:** its text form must be safe in a SPIFFE path.
+- **The ID format gains a constraint:** its text form must be safe in a SPIFFE path. [0070](0070-the-object-id-format.md)'s form is.
 - **More keys to manage.** The realm holds an ML-DSA-65 key and a classical key for external token formats, each with its own rotation.
 - **Drafts may move.** WIMSE is still in working-group drafts, so changes there may ripple into ASPIS's profile.
 

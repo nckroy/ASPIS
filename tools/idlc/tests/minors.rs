@@ -48,10 +48,11 @@ fn worst_case(version: &str) -> String {
     let mut s = String::from(
         "// SPDX-FileCopyrightText: 2026 Nicole Roy\n// SPDX-License-Identifier: MPL-2.0\nedition 2026;\n",
     );
+    // A minted interface ID, in the text form (ADR 0070, rule 2).
+    let id = "0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100a1-01-0006-0000000000";
     writeln!(
         s,
-        "[id(org.example.x), object_id(hex({}a1)), version({version})]\ninterface x {{",
-        "0".repeat(62)
+        "[id(org.example.x), object_id({id}), version({version})]\ninterface x {{"
     )
     .unwrap();
     s += "[closed] enum big: u16 { ";

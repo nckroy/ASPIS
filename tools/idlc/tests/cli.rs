@@ -147,7 +147,7 @@ fn check_write_makes_a_new_files_lock_and_grammars() {
         &idl,
         "// SPDX-FileCopyrightText: 2026 Example\n// SPDX-License-Identifier: Apache-2.0\n\
          edition 2026;\n\
-         [id(org.example.tiny), object_id(hex(00000000000000000000000000000000000000000000000000000000000000d1)), version(1.0)]\n\
+         [id(org.example.tiny), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100d1-01-0006-0000000000), version(1.0)]\n\
          interface tiny {\n    @1 echo(x: string<8>) -> string<8>;\n}\n",
     )
     .unwrap();
@@ -178,11 +178,14 @@ fn a_module_path_clash_fails() {
         format!(
             "// SPDX-FileCopyrightText: 2026 Example\n// SPDX-License-Identifier: Apache-2.0\n\
              edition 2026;\n\
-             [id({name}), object_id(hex({id})), version(1.0)]\n\
+             [id({name}), object_id({id}), version(1.0)]\n\
              interface {last} {{\n    @1 echo(x: string<8>) -> string<8>;\n}}\n"
         )
     };
-    let id = |b: &str| format!("{}{b}", "0".repeat(62));
+    // Minted interface IDs, in the text form (ADR 0070, rule 2).
+    let id = |b: &str| {
+        format!("0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100{b}-01-0006-0000000000")
+    };
     let parent = root.join("org/example/v1.idl");
     let child = root.join("org/example/v1/v1.idl");
     fs::create_dir_all(child.parent().unwrap()).unwrap();

@@ -77,13 +77,48 @@ fn header() {
         &iface_with("id(t), object_id(reserved(1)), version(1.0)", body),
         Code::Attribute,
     );
-    refused(
-        &iface_with(
-            "id(org.example.t), object_id(reserved(-1)), version(1.0)",
+    // reserved(n) takes an interface number, 0x0001 to 0x0fff, of ADR
+    // 0070's well-known table (rule 5); so n is below 2^16.
+    let object_id = |id: &str| {
+        iface_with(
+            &format!("id(org.example.t), object_id({id}), version(1.0)"),
             body,
-        ),
-        Code::Attribute,
-    );
+        )
+    };
+    for n in [
+        "-1",
+        "0",
+        "0x1000",
+        "0x8000",
+        "0xffff",
+        "65536",
+        "0x10000000000000000",
+    ] {
+        refused(&object_id(&format!("reserved({n})")), Code::Header);
+    }
+    for n in ["1", "0x0fff", "0x0122"] {
+        accepted(&object_id(&format!("reserved({n})")));
+    }
+    // An ID in its text form (ADR 0070, rule 2): a minted interface ID
+    // passes. A well-known number is written reserved(n); the authority is
+    // a version 8 UUID; the version is 1; the class is interface.
+    let auth = "0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90";
+    accepted(&object_id(&format!(
+        "{auth}-0000000000010000-01-0006-0102030405"
+    )));
+    for id in [
+        format!("{auth}-000000000000ffff-01-0006-0102030405"),
+        "ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-0000000000".into(),
+        "00000000-0000-0000-0000-000000000000-0000000000010000-01-0006-0102030405".into(),
+        "0e8a3c1f-5b7d-4e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0006-0102030405".into(),
+        "0e8a3c1f-5b7d-8e2a-5c4f-6d1b3a5e7c90-0000000000010000-01-0006-0102030405".into(),
+        "0e8a3c1f-5b7d-8e2a-dc4f-6d1b3a5e7c90-0000000000010000-01-0006-0102030405".into(),
+        format!("{auth}-0000000000010000-02-0006-0102030405"),
+        format!("{auth}-0000000000010000-01-0007-0102030405"),
+        format!("{auth}-0000000000010000-01-0000-0102030405"),
+    ] {
+        refused(&object_id(&id), Code::Header);
+    }
     refused(
         &iface("[type(org.example.thing)] object widget { a: u8 }"),
         Code::Header,

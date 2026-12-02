@@ -6,7 +6,7 @@
 
 ; method 1 "ping": the request, strict
 m-ping--args = "{" "}"
-m-ping--call = %s"org.example.base/1/ping" SP id-text [ SP m-ping--args ]
+m-ping--call = %s"org.example.base/1/ping" SP object-id-text [ SP m-ping--args ]
 
 ; method 1 "ping": the reply
 m-ping--results = "{" m-ping--results--result m-ping--results---a1 "}"

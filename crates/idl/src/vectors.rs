@@ -36,6 +36,7 @@ use alloc::{
 use core::cell::Cell;
 
 use abnf::{Context, Exhausted, Grammar, RuleId};
+use aspis_object_id::well_known;
 use idl_rt::json::JsonWriter;
 
 use crate::{
@@ -1074,8 +1075,11 @@ pub fn escape(octets: &[u8]) -> String {
 
 // ---- Text vectors -----------------------------------------------------------
 
-/// The ID the text vectors call methods on.
-const TARGET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// The ID the text vectors, and the conformance runner's call texts,
+/// call methods on, in its text form (ADR 0070, rule 2): a file minted
+/// under an example version 8 authority.
+pub(crate) const TARGET: &str =
+    "0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405";
 
 /// The most octets of JSON one sample may write.
 const MAX_JSON: usize = 1 << 16;
@@ -1186,7 +1190,11 @@ pub fn text(
                             these.push(ok(o, reply.clone(), text));
                         }
                         these.push(ok(o, reply.clone(), "refused aspis.rpc/1!malformed".into()));
-                        these.push(ok(o, reply, format!("indeterminate {TARGET}/1!#17")));
+                        these.push(ok(
+                            o,
+                            reply,
+                            format!("indeterminate {}/1!#17", well_known::rpc()),
+                        ));
                     }
                 }
                 _ => {}

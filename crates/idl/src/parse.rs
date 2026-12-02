@@ -16,6 +16,7 @@
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 
+use aspis_object_id::{ObjectId, TextErrorKind};
 use idl_rt::names::{self, is_label, is_member_name};
 
 use crate::{
@@ -1006,35 +1007,53 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `id-lit = %s"reserved(" s int-lit s ")" / %s"hex(" 64( DIGIT /
-    /// %x61-66 ) ")"`.
+    /// `id-lit = %s"reserved(" s int-lit s ")" / object-id-text`: a
+    /// well-known number, or an ID in its text form, which
+    /// `aspis-object-id` parses (ADR 0070, rules 2 and 5). The text form
+    /// is fixed-width, 72 octets, so it never ends early.
     fn id_lit(&mut self) -> R<IdLit> {
         if self.c.eat_lit(b"reserved(") {
             self.s()?;
             let n = self.int_lit()?;
             self.s()?;
             self.expect(b')')?;
-            Ok(IdLit::Reserved(n))
-        } else if self.c.eat_lit(b"hex(") {
-            let rest = &self.c.src[self.c.pos..];
-            let mut id = [0u8; 32];
-            for (i, b) in id.iter_mut().enumerate() {
-                let nibble = |c: Option<&u8>| match c {
-                    Some(&c) if c.is_ascii_digit() => Some(c - b'0'),
-                    Some(&c) if (b'a'..=b'f').contains(&c) => Some(c - b'a' + 10),
-                    _ => None,
-                };
-                match (nibble(rest.get(2 * i)), nibble(rest.get(2 * i + 1))) {
-                    (Some(h), Some(l)) => *b = h << 4 | l,
-                    _ => return Err(self.c.error("expected 64 lowercase hex digits")),
-                }
-            }
-            self.c.pos += 64;
-            self.expect(b')')?;
-            Ok(IdLit::Hex(id))
-        } else {
-            Err(self.c.error("expected reserved(n) or hex(...)"))
+            return Ok(IdLit::Reserved(n));
         }
+        let rest = &self.c.src[self.c.pos..];
+        let text = &rest[..rest.len().min(ObjectId::TEXT_LEN)];
+        match ObjectId::parse_text(text) {
+            Ok(id) => {
+                self.c.pos += ObjectId::TEXT_LEN;
+                Ok(IdLit::Text(id))
+            }
+            Err(e) => {
+                // At the first octet the text form refuses, saying what is
+                // wrong there.
+                self.c.pos += e.at;
+                let what = match e.kind {
+                    TextErrorKind::Length => "the text ends early",
+                    TextErrorKind::Uppercase => "an uppercase hex digit",
+                    TextErrorKind::NotHexDigit => "not a hex digit",
+                    TextErrorKind::MissingHyphen => "not the hyphen expected",
+                };
+                Err(self.c.error(format!(
+                    "expected reserved(n), or an object ID's text form: 72 characters, 64 lowercase hex digits with hyphens at fixed places (ADR 0070, rule 2); here, {what}"
+                )))
+            }
+        }
+    }
+
+    /// Whether an object ID's text form starts here: eight hex digits and
+    /// a hyphen, which no other attribute argument starts with, since none
+    /// holds a `-` (ADR 0070, rule 2). Uppercase is taken here so that the
+    /// text form's parser refuses it, at the uppercase digit.
+    fn at_object_id_text(&self) -> bool {
+        (0..8).all(|k| {
+            matches!(
+                self.c.peek_at(k),
+                Some(b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+            )
+        }) && self.c.peek_at(8) == Some(b'-')
     }
 
     // ---- Attributes ----------------------------------------------------------
@@ -1093,6 +1112,10 @@ impl<'a> Parser<'a> {
     /// id-lit`.
     fn attr_arg(&mut self) -> R<AttrArg> {
         let start = self.c.pos;
+        if self.at_object_id_text() {
+            let id = self.id_lit()?;
+            return Ok(AttrArg::Id(id, self.span_from(start)));
+        }
         match self.c.peek() {
             Some(b'0'..=b'9') if !self.c.at(b"0x") => {
                 let digits = self.c.src[start..]
@@ -1116,7 +1139,7 @@ impl<'a> Parser<'a> {
             Some(b'a'..=b'z' | b'_') => {
                 let word = self.c.peek_word();
                 let paren = self.c.after_word() == Some(b'(');
-                if (word == "reserved" || word == "hex") && paren {
+                if word == "reserved" && paren {
                     let id = self.id_lit()?;
                     Ok(AttrArg::Id(id, self.span_from(start)))
                 } else if self.c.after_word() == Some(b'.') {

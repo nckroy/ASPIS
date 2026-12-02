@@ -105,7 +105,10 @@ fn run_names(data: &[u8]) -> Parsed<'_> {
             ErrorRef::Code {
                 interface_id, code, ..
             } => {
-                assert!(names::is_id_text(interface_id.as_bytes()), "error-ref's ID");
+                assert!(
+                    names::is_object_id_text(interface_id.as_bytes()),
+                    "error-ref's ID"
+                );
                 assert_ne!(code, 0, "error code 0");
             }
         }
@@ -164,8 +167,9 @@ fn name_of(n: usize) -> String {
     s
 }
 
-/// A 64-digit interface ID, in the interim text form.
-const ID_TEXT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// An interface ID in its text form (ADR 0070, rule 2): `aspis.rpc`'s,
+/// `reserved(0x0001)`.
+const ID_TEXT: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000";
 
 /// `idl-names`' generated seeds: every line of `grammars/names.vectors`,
 /// and the limits: a label of 63 and 64 octets, a name of 255 and 256, a

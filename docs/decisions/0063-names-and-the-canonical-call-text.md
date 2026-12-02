@@ -4,7 +4,7 @@
 # 0063. Names and the canonical call text
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-26
+- **Date:** 2026-11-25, updated 2026-12-01
 
 ## Context
 
@@ -58,7 +58,7 @@ The grammar, vectors and examples are in the [call-language specification](../de
 ## Consequences
 
 - **This record settles D12.** Method names beside numbers: rules 4 and 6. The call text's ABNF: rules 9 and 10, given in full in `grammars/names.abnf`; C07 generates each method's argument and result rules ([0067](0067-the-aspis-idl.md), rule 9). Names and interface references: rules 1, 5 and 7.
-- **What stays open** is in the specification: [L01](../design/call-language.md#l01-the-object-id-text-form) (the object-ID text form, D34), [L02](../design/call-language.md#l02-reserved-numbers) (reserved numbers, D29, D35), [L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership) (application IDs and prefix ownership, D110), [L09](../design/call-language.md#l09-tracing) (the log record, D84), [L10](../design/call-language.md#l10-scope-semantics) and [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor) (scope semantics and growing groups, D85), [L12](../design/call-language.md#l12-cedar-schema-details) (Cedar schema details, C31) and [L15](../design/call-language.md#l15-the-https-binding) (HTTPS paths, D116).
+- **What stays open** is in the specification: [L02](../design/call-language.md#l02-reserved-numbers) (the kernel interface list, D29, C17), [L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership) (application IDs and prefix ownership, D110), [L09](../design/call-language.md#l09-tracing) (the log record, D84), [L10](../design/call-language.md#l10-scope-semantics) and [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor) (scope semantics and growing groups, D85), [L12](../design/call-language.md#l12-cedar-schema-details) (Cedar schema details, C31) and [L15](../design/call-language.md#l15-the-https-binding) (HTTPS paths, D116).
 - **Two choices depart from the D12 research.** Methods stop at 65,279, leaving the top range to protocol methods. A failed reply is an outcome and an error reference, not `timed_out` or `canceled` words, which are `aspis.rpc` errors.
 - **Two design notes follow it.** The [discovery note §4.6](../design/extensibility-and-discovery.md#46-names) points here instead of its sketch grammar, and the [policy note](../design/policy-and-decisions.md) uses `aspis::Action`, `aspis::principal` and `aspis.principal`.
 

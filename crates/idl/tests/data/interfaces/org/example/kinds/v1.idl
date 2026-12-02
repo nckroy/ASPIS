@@ -5,10 +5,13 @@ edition 2026;
 //! A test fixture, not an interface of ASPIS: every construct the
 //! compiler knows, across three minors, for its tests.
 
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
 use org.example.base/1.0.{point, pair};
 
 /// The fixture's interface.
-[id(org.example.kinds), object_id(hex(00000000000000000000000000000000000000000000000000000000000000a1)), version(1.2), groups(read, write, extra)]
+[id(org.example.kinds), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100a1-01-0006-a1a1a1a1a1), version(1.2), groups(read, write, extra)]
 interface kinds {
     /// Most items in a list.
     const max_items: u16 = 4;

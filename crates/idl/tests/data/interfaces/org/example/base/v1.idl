@@ -5,7 +5,10 @@ edition 2026;
 //! A test fixture, not an interface of ASPIS: types that
 //! `org.example.kinds` imports, across two minors.
 
-[id(org.example.base), object_id(hex(00000000000000000000000000000000000000000000000000000000000000b1)), version(1.1)]
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+[id(org.example.base), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100b1-01-0006-b1b1b1b1b1), version(1.1)]
 interface base {
     /// A point. `z` came in 1.1.
     struct point {

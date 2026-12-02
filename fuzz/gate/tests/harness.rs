@@ -469,9 +469,10 @@ fn a_change_selects_its_targets() {
         ]
     );
     // crates/abnf is the reference matcher, so it selects kargs-parse,
-    // whose oracle matches against kernel-args.abnf, and the idl-
-    // targets, whose oracles match against names.abnf, idl.abnf and the
-    // generated grammars.
+    // whose oracle matches against kernel-args.abnf, the idl- targets,
+    // whose oracles match against names.abnf, idl.abnf and the generated
+    // grammars, and object-id-text, whose oracle matches against
+    // object-id.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -484,7 +485,8 @@ fn a_change_selects_its_targets() {
             "idl-names",
             "idl-front-end",
             "idl-decode",
-            "idl-generated"
+            "idl-generated",
+            "object-id-text"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -544,6 +546,20 @@ fn a_change_selects_its_targets() {
         with(&["idl-names", "idl-front-end"])
     );
     assert_eq!(names(&["grammars/core.abnf"]), with(&idl4));
+    // The object ID text form, which names.abnf, json.abnf and idl.abnf
+    // use, and its library, which idl-rt and idl use (ADR 0070), select
+    // their own target, object-id-text, and the IDL targets.
+    assert_eq!(
+        names(&["grammars/object-id.abnf"]),
+        with(&["idl-names", "idl-front-end", "object-id-text"])
+    );
+    assert_eq!(
+        names(&["grammars/object-id.vectors"]),
+        with(&["object-id-text"])
+    );
+    let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
+    assert_eq!(names(&["crates/object-id/src/text.rs"]), id5);
+    assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id5);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
@@ -602,6 +618,25 @@ fn dictionary_entries() {
             "{}",
             t.name
         );
+    }
+    // The pieces of the object ID text form fit an entry, so render keeps
+    // every one (a whole text, 72 octets, wouldn't fit), and each is in
+    // the dictionaries of the targets that read IDs.
+    let pieces = dict::object_id_pieces();
+    assert!(!pieces.is_empty());
+    for p in &pieces {
+        assert!(!p.is_empty() && p.len() <= dict::MAX_ENTRY, "{p:?}");
+        for d in [
+            dict::idl_names(),
+            dict::idl_front_end(),
+            dict::object_id_text(),
+        ] {
+            assert!(d.contains(p), "{p:?}");
+        }
+    }
+    // object-id-text's own entries all fit too, so none is dropped.
+    for e in dict::object_id_text() {
+        assert!(!e.is_empty() && e.len() <= dict::MAX_ENTRY, "{e:?}");
     }
 }
 
@@ -730,6 +765,7 @@ fn coverage_is_counted_on_the_parsers() {
     for name in ["crypto-decode", "crypto-aead", "crypto-differential"] {
         assert_eq!(dirs(name), ["crates/crypto/src"], "{name}");
     }
+    assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
     // The extra paths select a target, but aren't counted in its coverage.
     for t in TARGETS {
         for p in t.extra_paths {

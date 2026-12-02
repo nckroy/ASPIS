@@ -10,8 +10,9 @@
 //!
 //! It also checks that `grammars/core.abnf` and `grammars/names.abnf` are
 //! byte for byte the blocks in docs/design/call-language.md ("The core
-//! grammar" and "The names grammar"), so the note and the files can't
-//! drift apart.
+//! grammar" and "The names grammar"), and that `grammars/object-id.abnf`,
+//! after its license lines, is the block in ADR 0070, rule 2, so the
+//! documents and the files can't drift apart.
 
 use std::{collections::BTreeSet, fs, process::Command};
 
@@ -50,23 +51,43 @@ pub fn tracked(paths: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The first abnf block under a heading of the call-language note.
-fn block_in_note(heading: &str) -> Option<String> {
-    let note = fs::read_to_string(root().join("docs/design/call-language.md")).ok()?;
-    let mut lines = note
+/// The first abnf block after the line that starts with `marker` in the
+/// Markdown file `doc`: a heading, or a list item such as an ADR's rule.
+/// A block indented inside a list item loses its indent, which every
+/// line but an empty one must carry.
+fn block_in_doc(doc: &str, marker: &str) -> Option<String> {
+    let text = fs::read_to_string(root().join(doc)).ok()?;
+    let mut lines = text
         .lines()
-        .skip_while(|l| *l != heading)
-        .skip_while(|l| *l != "```abnf")
-        .skip(1);
+        .skip_while(|l| !l.starts_with(marker))
+        .skip_while(|l| l.trim_start() != "```abnf");
+    let fence = lines.next()?;
+    let indent = &fence[..fence.len() - "```abnf".len()];
     let mut block = String::new();
-    for l in lines.by_ref() {
-        if l == "```" {
+    for l in lines {
+        if l.strip_prefix(indent) == Some("```") {
             return Some(block);
         }
-        block.push_str(l);
+        if !l.is_empty() {
+            block.push_str(l.strip_prefix(indent)?);
+        }
         block.push('\n');
     }
     None
+}
+
+/// A grammar file's text after its license lines: the leading `; SPDX-`
+/// comments and the empty lines after them.
+fn after_license(text: &[u8]) -> &[u8] {
+    let mut rest = text;
+    while rest.starts_with(b"; SPDX-") || rest.starts_with(b"\n") {
+        let end = rest
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(rest.len(), |i| i + 1);
+        rest = &rest[end..];
+    }
+    rest
 }
 
 /// Checks every grammar and its vectors, and fails if any disagree.
@@ -76,22 +97,37 @@ pub fn check() {
     let files = tracked(&roots);
     let mut failed = false;
 
-    // The files the note gives in full (ADR 0062; ADR 0063, rule 1).
-    for (file, heading) in [
-        ("grammars/core.abnf", "### The core grammar"),
-        ("grammars/names.abnf", "### The names grammar"),
+    // The files the documents give in full: the call-language note's
+    // (ADR 0062; ADR 0063, rule 1), whole, and ADR 0070's text form
+    // (rule 2), after the file's license lines.
+    const NOTE: &str = "docs/design/call-language.md";
+    const ADR_0070: &str = "docs/decisions/0070-the-object-id-format.md";
+    for (file, doc, marker, whole) in [
+        ("grammars/core.abnf", NOTE, "### The core grammar", true),
+        ("grammars/names.abnf", NOTE, "### The names grammar", true),
+        (
+            "grammars/object-id.abnf",
+            ADR_0070,
+            "2. **The text form**",
+            false,
+        ),
     ] {
         let text = fs::read(root().join(file)).unwrap_or_default();
-        match block_in_note(heading) {
+        let text = if whole {
+            &text[..]
+        } else {
+            after_license(&text)
+        };
+        match block_in_doc(doc, marker) {
             Some(block) if block.as_bytes() == text => {}
             Some(_) => {
-                println!("FAIL {file}: differs from the block in docs/design/call-language.md");
+                println!("FAIL {file}: differs from the block in {doc}");
                 failed = true;
             }
             None => {
                 println!(
-                    "FAIL docs/design/call-language.md: no abnf block under \"{}\"",
-                    heading.trim_start_matches("### ")
+                    "FAIL {doc}: no abnf block under \"{}\"",
+                    marker.trim_start_matches("### ")
                 );
                 failed = true;
             }

@@ -15,5 +15,9 @@ workspace = true
 
 [dependencies]
 abnf = { workspace = true }
+# `cargo xtask idl` checks ADR 0070's tables against the library, and the
+# interfaces' object IDs, which it reads with the IDL front end.
+aspis-object-id.workspace = true
+idl.workspace = true
 initfs = { workspace = true, features = ["std"] }
 sha2.workspace = true

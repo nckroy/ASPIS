@@ -14,6 +14,7 @@ use abnf::{
     constraint::{self, Constraint, ConstraintError},
     vectors::{Report, Tag, VectorFile, Verdict},
 };
+use aspis_object_id::{ObjectId, TextError, TextErrorKind};
 use kargs::{Arg, MAX_LEN, Value};
 
 use crate::{AGREEMENT_MAX, repo};
@@ -66,8 +67,9 @@ pub fn name_run_steps(input: &[u8]) -> u64 {
 /// matcher running out of steps: [`name_run_steps`] reaches the step
 /// budget [`ORACLE_LIMITS`](crate::ORACLE_LIMITS) gives an input of its
 /// length. A run costs at most `4n` steps an octet, against a budget of
-/// 1,000 an octet, so only runs of a few hundred octets can: never the
-/// 64 hex digits of an `object_id` or an interface ID's text.
+/// 1,000 an octet, so only runs of a few hundred octets can: never an
+/// `object_id`'s or an interface ID's text form, whose hex runs are at
+/// most 16 octets (ADR 0070, rule 2).
 pub fn name_runs_explain_exhaustion(input: &[u8]) -> bool {
     let l = &crate::ORACLE_LIMITS;
     name_run_steps(input) >= l.steps_base + l.steps_per_octet * input.len() as u64
@@ -566,4 +568,134 @@ pub fn check_report(f: &VectorFile, r: &Report) {
     }
     assert_eq!(agree, r.agree, "the count of agreeing vectors");
     assert_eq!(errc, r.errc, "the count of agreeing errc vectors");
+}
+
+// ---- The object ID text form (C09) -------------------------------------
+
+/// One of the two text forms `object-id-text` reads (ADR 0070, rule 2):
+/// its rule in `grammars/object-id.abnf`, its length, and where its
+/// hyphens sit. Every other place holds a lowercase hex digit.
+pub struct TextForm {
+    /// The rule of `grammars/object-id.abnf` that gives the form.
+    pub rule: &'static str,
+    /// The form's length in octets.
+    pub len: usize,
+    /// The offsets of the form's hyphens.
+    pub hyphens: &'static [usize],
+}
+
+/// An object ID's text: 72 octets, the authority's UUID string and four
+/// more fields, each after a hyphen.
+pub const ID_FORM: TextForm = TextForm {
+    rule: "object-id-text",
+    len: 72,
+    hyphens: &[8, 13, 18, 23, 36, 53, 56, 61],
+};
+
+/// An authority's text, an RFC 9562 UUID string in lowercase: 36 octets.
+pub const UUID_FORM: TextForm = TextForm {
+    rule: "id-authority-text",
+    len: 36,
+    hyphens: &[8, 13, 18, 23],
+};
+
+/// The object ID parsers' agreement (ADR 0070, rule 2; "The gate for each
+/// target", item 3): `accepts` takes the input exactly when
+/// `grammars/object-id.abnf` matches it as the form's rule. The forms
+/// are fixed-length, so every input a target takes is judged; one over
+/// [`AGREEMENT_MAX`] octets must be refused without asking the grammar.
+pub fn check_text_agreement(form: &TextForm, input: &[u8], accepts: impl Fn(&[u8]) -> bool) {
+    let subject = accepts(input);
+    if input.len() > AGREEMENT_MAX {
+        assert!(!subject, "an input of {} octets is accepted", input.len());
+        return;
+    }
+    let grammar = grammar_accepts("object-id", form.rule, input);
+    assert_eq!(
+        subject,
+        grammar,
+        "as {}, the parser {} the input, but the grammar {} it",
+        form.rule,
+        verb(subject),
+        verb(grammar)
+    );
+}
+
+/// The first fault in `input` as the form's text, found apart from the
+/// parser: the length first, then each octet from the left. `None` when
+/// the input is the form. This is the reference [`check_text_fault`]
+/// holds the parsers' errors to.
+pub fn text_fault(form: &TextForm, input: &[u8]) -> Option<TextError> {
+    if input.len() != form.len {
+        return Some(TextError {
+            at: input.len().min(form.len),
+            kind: TextErrorKind::Length,
+        });
+    }
+    input.iter().enumerate().find_map(|(at, &c)| {
+        let kind = if form.hyphens.contains(&at) {
+            (c != b'-').then_some(TextErrorKind::MissingHyphen)
+        } else if c.is_ascii_digit() || (b'a'..=b'f').contains(&c) {
+            None
+        } else if (b'A'..=b'F').contains(&c) {
+            Some(TextErrorKind::Uppercase)
+        } else {
+            Some(TextErrorKind::NotHexDigit)
+        };
+        kind.map(|kind| TextError { at, kind })
+    })
+}
+
+/// The error check ("The gate for each target", item 4): the parser's
+/// verdict on `input` is [`text_fault`]'s. A refusal names the first
+/// octet at fault and what is wrong there, at an offset no further than
+/// the input's end, and the parser accepts exactly the inputs with no
+/// fault.
+pub fn check_text_fault(form: &TextForm, input: &[u8], verdict: Result<(), TextError>) {
+    if let Err(e) = verdict {
+        assert!(
+            e.at <= input.len(),
+            "{}: the error is at {}, past the input's {} octets",
+            form.rule,
+            e.at,
+            input.len()
+        );
+    }
+    assert_eq!(
+        verdict.err(),
+        text_fault(form, input),
+        "{}: the parser's verdict isn't the first fault",
+        form.rule
+    );
+}
+
+/// The ID round trip (ADR 0070, rule 2; "The gate for each target",
+/// item 2): `render`'s text for any 32 octets is the form, which the
+/// grammar takes and the parser reads back to the same ID. The form is
+/// positional, so every value has one text and every text one value.
+pub fn check_id_round_trip(id: &ObjectId, render: impl Fn(&ObjectId) -> Vec<u8>) {
+    let text = render(id);
+    assert!(
+        grammar_accepts("object-id", ID_FORM.rule, &text),
+        "the text {:?} of {:?} isn't object-id-text",
+        String::from_utf8_lossy(&text),
+        id.as_octets()
+    );
+    assert_eq!(
+        ObjectId::parse_text(&text),
+        Ok(*id),
+        "the text {:?} reads back differently",
+        String::from_utf8_lossy(&text)
+    );
+}
+
+/// The text form keeps the binary order (ADR 0001, rule 2; ADR 0070,
+/// rule 2): two IDs' texts, as `render` writes them, compare bytewise as
+/// the IDs do.
+pub fn check_id_order(a: &ObjectId, b: &ObjectId, render: impl Fn(&ObjectId) -> Vec<u8>) {
+    assert_eq!(
+        a.cmp(b),
+        render(a).cmp(&render(b)),
+        "the texts of {a:?} and {b:?} are out of order"
+    );
 }

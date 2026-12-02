@@ -15,9 +15,10 @@
 //! so nothing about fuzzing enters the product lock file (ADR 0068,
 //! rule 3): not the engine, and not libcrux, `crypto-differential`'s
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
-//! `kargs`, C07's and `aspis-crypto` (with its `quic` feature), from their
-//! paths. It is `std` and host-only; the parsers it tests stay `no_std`
-//! and `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
+//! `kargs`, C07's, `aspis-crypto` (with its `quic` feature) and C09's
+//! `aspis-object-id`, from their paths. It is `std` and host-only; the
+//! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
+//! and so does this crate.
 
 #![forbid(unsafe_code)]
 
@@ -64,6 +65,7 @@ pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
 pub mod kargs_targets;
+pub mod object_id_targets;
 pub mod oracle;
 pub mod repo;
 pub mod seeds;
@@ -445,8 +447,15 @@ pub const IDL_NAMES: Target = Target {
         "grammars/names.abnf",
         "grammars/names.vectors",
     ],
-    // The grammars names.abnf uses, which its oracle loads.
-    extra_paths: &["grammars/json.abnf", "grammars/core.abnf"],
+    // The grammars names.abnf uses, which its oracle loads, and the
+    // object ID library, whose text form error-ref's parser takes (ADR
+    // 0070, rule 2).
+    extra_paths: &[
+        "grammars/json.abnf",
+        "grammars/core.abnf",
+        "grammars/object-id.abnf",
+        "crates/object-id",
+    ],
     max_len: idl_rt::names::MAX_ACTION_REF + KIB,
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
@@ -473,14 +482,17 @@ pub const IDL_FRONT_END: Target = Target {
         "interfaces",
         "crates/idl/tests/data/interfaces",
     ],
-    // The grammars idl.abnf uses, which its oracle loads; idlc, which
-    // regenerates the interfaces' committed files; aspis-crypto, whose
-    // SHA3-256 hashes each canonical form (ADR 0069, rule 2); and the
-    // root manifest, which pins sha3, as for the crypto- targets.
+    // The grammars idl.abnf uses, which its oracle loads; the object ID
+    // library, which parses an ID's text form (ADR 0070, rule 2); idlc,
+    // which regenerates the interfaces' committed files; aspis-crypto,
+    // whose SHA3-256 hashes each canonical form (ADR 0069, rule 2); and
+    // the root manifest, which pins sha3, as for the crypto- targets.
     extra_paths: &[
         "grammars/core.abnf",
         "grammars/names.abnf",
         "grammars/json.abnf",
+        "grammars/object-id.abnf",
+        "crates/object-id",
         "tools/idlc",
         "crates/crypto",
         "Cargo.toml",
@@ -531,13 +543,15 @@ pub const IDL_DECODE: Target = Target {
         "crates/idl/tests/data/interfaces",
     ],
     // The reference matcher, the crates whose modules are generated into
-    // OUT_DIR, the core grammar the generated grammars use, and idlc.
+    // OUT_DIR, the core grammar the generated grammars use, idlc, and the
+    // object ID library, which idl-rt and idl use (ADR 0070, rule 11).
     extra_paths: &[
         "crates/abnf",
         "crates/interfaces",
         "crates/idl-fixtures",
         "grammars/core.abnf",
         "tools/idlc",
+        "crates/object-id",
     ],
     // A body, spilled or not, up to idl-rt's 16 KiB cap
     // (`idl_rt::fuzz::MAX_MESSAGE`), after the frame and three octets:
@@ -572,12 +586,14 @@ pub const IDL_GENERATED: Target = Target {
         "interfaces",
         "crates/idl/tests/data/interfaces",
     ],
+    // As idl-decode's.
     extra_paths: &[
         "crates/abnf",
         "crates/interfaces",
         "crates/idl-fixtures",
         "grammars/core.abnf",
         "tools/idlc",
+        "crates/object-id",
     ],
     // The generator reads a few KiB at most (a budget of 256 values); the
     // rest is ignored, as for abnf-generated.
@@ -680,12 +696,48 @@ pub const CRYPTO_DIFFERENTIAL: Target = Target {
     dict: dict::crypto_differential,
 };
 
+/// The object ID text form's parsers (C09): an ID's text and an
+/// authority's UUID string, against `grammars/object-id.abnf`, and the
+/// class registry and well-known table's lookups on every ID it reads
+/// ([`object_id_targets`]).
+pub const OBJECT_ID_TEXT: Target = Target {
+    name: "object-id-text",
+    chunk: "C09",
+    adr: "0070, rule 2; 0068, rule 4",
+    paths: &[
+        "crates/object-id",
+        "grammars/object-id.abnf",
+        "grammars/object-id.vectors",
+    ],
+    // The grammar uses only RFC 5234's DIGIT, so it loads no other.
+    extra_paths: &[],
+    // The text form's fixed length plus 1 KiB.
+    max_len: aspis_object_id::ObjectId::TEXT_LEN + KIB,
+    // The two parsers run a few times each, the grammar's fixed-length
+    // rules match three times (two agreements and the round trip), and
+    // the registry's and the table's lookups run on up to three IDs. The
+    // slowest seed took 2 ms in the test build and 3 ms in the fuzz
+    // binary, both the first input, which loads the grammar; the others
+    // take about 0.1 ms. Peak memory, 0.6 MiB.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("object-id", "object-id-text")),
+    run: object_id_targets::text,
+    kinds: object_id_targets::TEXT_KINDS,
+    kinds_of: object_id_targets::text_kinds,
+    seeds: object_id_targets::text_seeds,
+    dict: dict::object_id_text,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four `idl-` rows, which wrap C07's own fuzz entry
 /// functions, and C08's are the three `crypto-` rows, which wrap
 /// `aspis_crypto::fuzz`'s (docs/design/call-language.md, "The harness",
-/// for why eight entries are three targets); each kernel interface gets a row of its own with C17,
+/// for why eight entries are three targets), and C09's is
+/// `object-id-text`, appended last so no earlier row changes shard; each
+/// kernel interface gets a row of its own with C17,
 /// wrapping [`idl_targets::decode_module`] for its module, and
 /// `crates/initfs` joins with C19. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
@@ -707,6 +759,7 @@ pub const TARGETS: &[Target] = &[
     CRYPTO_DECODE,
     CRYPTO_AEAD,
     CRYPTO_DIFFERENTIAL,
+    OBJECT_ID_TEXT,
 ];
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs

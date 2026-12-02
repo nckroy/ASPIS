@@ -42,12 +42,15 @@ macro_rules! repo_grammar {
 /// C06's vectors for constraint enforcement. A grammar that defines a
 /// rule comes before any later one that does, so [`defining`] finds the
 /// owner first, and each comes after the grammars its `; uses:` names.
+/// C09's `object-id`, the ID text form (ADR 0070, rule 2), comes right
+/// after `core`, before any grammar that uses it.
 /// C07's grammars (`json`, `names`, `idl`, `idl-lock`) are here as
 /// inputs to C06's checker, and `names` and `idl` as the references
 /// `idl-names` and `idl-front-end` agree with. The generated wire
 /// grammars are in [`crate::idl_repo`].
 pub const GRAMMARS: &[RepoGrammar] = &[
     repo_grammar!("core", "grammars"),
+    repo_grammar!("object-id", "grammars"),
     repo_grammar!("constraint", "grammars"),
     repo_grammar!("initfs", "grammars"),
     repo_grammar!("kernel-args", "grammars"),

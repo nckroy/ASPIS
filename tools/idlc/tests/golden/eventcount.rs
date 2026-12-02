@@ -19,7 +19,7 @@ pub mod v1 {
     /// The newest minor this module knows.
     pub const MINOR: u16 = 0;
     /// The interface's object ID.
-    pub const ID: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0];
+    pub const ID: [u8; 32] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 1, 3, 1, 0, 6, 0, 0, 0, 0, 0];
 
     /// The interface's metadata ("Rights a session needs", "Local methods and interfaces").
     pub static META: rt::meta::InterfaceMeta = rt::meta::InterfaceMeta {

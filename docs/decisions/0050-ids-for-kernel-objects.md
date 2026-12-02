@@ -4,7 +4,7 @@
 # 0050. User-space servers name the kernel objects they present
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-01
 
 ## Context
 
@@ -35,10 +35,11 @@ Claude drafted this record on 2026-11-25.
 3. **Processes and their first threads are named by the server that creates them.** That is the process manager for native processes, and the root server for the servers it starts before the process manager runs. The POSIX process server presents POSIX processes, whose pids are its own ([0012](0012-posix-compatibility-layer.md), rule 3).
 4. **Threads and endpoints that a program makes for itself carry no ID** until the program, or a server acting for it, presents them as objects. A debugger or a monitoring tool reaches a process's threads through the process's manager, which holds the process's job capability ([0058](0058-jobs-and-budgets.md)).
 5. **A manager names the objects it serves.** The endpoint capability a client gets at bind ([0014](0014-versioned-object-apis.md), rule 4) isn't named in their place. It carries no ID of its own unless a server presents the endpoint as an object, under 0001's endpoint class, as rule 4 allows.
-6. **Objects that exist before the entropy gate are the node's well-known objects**, named from 0001's reserved sequence range ([0021](0021-entropy-before-keys.md), rule 3; [0001](0001-object-identifiers.md), rule 4).
-   - D36 decides only the authority they are named under and what fills their random field. The servers that start them present them under those names.
-   - Until D36 is settled, the build names none of them, and they carry no ID.
-   - Objects made after the gate but before storage can't take a sequence number from a durably recorded block ([0001](0001-object-identifiers.md), rule 4). How they are named is still open ([design backlog, D161](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate); [kernel specification K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)).
+6. **Early objects are named by what they are** ([0021](0021-entropy-before-keys.md), rule 3; [0001](0001-object-identifiers.md), rules 4 and 7; [0070](0070-the-object-id-format.md), rule 5).
+   - **Node services** that every node runs, such as the catalog, the entropy service, the memory server and the key service, take reserved IDs. These are constants, so binds before the gate can name them.
+   - **Node-authority well-known objects,** such as the node object and the node's root directory, are presented once the key service reports the node's authority. That is right after genesis on a first boot, once the key service has stored the genesis key ([0021](0021-entropy-before-keys.md), rule 5), and once the key service has read the stored public key on a later boot. Until then they exist but carry no ID, and are reached only by capability (rule 2). Their IDs are functions of the authority, the number and the class, so nothing is stored or sent ahead of time.
+   - **Per-boot processes,** such as the root server and the servers it starts, carry no ID until they are named after the gate. A well-known number names a lasting role, never a per-boot instance ([0001](0001-object-identifiers.md), rule 4).
+   - Objects made after the gate but before storage can't take a sequence number from a durably recorded block ([0001](0001-object-identifiers.md), rule 4). Per-boot processes exist before the gate but take an ID only after it, so until storage runs they can't take one either. How both are named is still open ([design backlog, D161](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate); [kernel specification K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)).
 7. **Discovery covers the objects that have an ID.** Only they implement the base discovery interface, and only they are reached by enumeration ([0014](0014-versioned-object-apis.md), rule 5; [0027](0027-applications-extend-the-system.md), rule 2; [0028](0028-discovery-and-realm-catalog.md), rules 1 and 2).
    - A kernel object reached only by capability has no ID and no base interface. Its holders reach it through its kernel interface, by way of the kernel interface library ([0059](0059-the-kernel-interface-library.md), rule 1), until a server presents it (rule 2).
 
@@ -51,12 +52,12 @@ Claude drafted this record on 2026-11-25.
 - **A presenting server keeps the link between an ID and the object.** The kernel holds no ID, so the server maps each ID it mints to the capability it holds. The [kernel specification](../design/kernel-specification.md#kernel-objects-and-ids) says what the kernel offers for this.
 - **The "IDs for kernel objects" conflict is settled** ([design backlog](../design/design-backlog.md#conflicts-between-accepted-adrs)): by this record's reading of 0001 and the founding requirement, and by the edits to 0014, 0027 and 0028 that rule 7 relies on.
 - **This record settles D16.** Who mints the IDs of processes, threads and endpoints: the server that presents them (rules 2, 3 and 5). Whether other kernel objects carry IDs: only when a server presents them (rules 1 and 4). Who answers their base interface: that server (rule 2).
-- **D36 decides the rest of the early names**: the authority and the random field of the node's well-known objects. Naming objects made after the gate but before storage is a separate open question, which [D161](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) asks ([kernel specification K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)).
+- **D36 is settled** by rule 6, by the edits of [0001](0001-object-identifiers.md), rules 4, 5 and 7 and [0021](0021-entropy-before-keys.md), rules 3 and 5, and by [0070](0070-the-object-id-format.md)'s table: reserved IDs before the gate, node-authority IDs once the genesis key exists, and the random field 0 in both. Naming objects made after the gate but before storage is still open, which [D161](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) asks ([kernel specification K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)).
 
 ## References
 
 - [Founding requirements](README.md#founding-requirements)
-- [0001. Object identifiers](0001-object-identifiers.md); [0014. Versioned object APIs](0014-versioned-object-apis.md), rules 4 and 5; [0021. Entropy before keys](0021-entropy-before-keys.md), rule 3
+- [0001. Object identifiers](0001-object-identifiers.md); [0014. Versioned object APIs](0014-versioned-object-apis.md), rules 4 and 5; [0021. Entropy before keys](0021-entropy-before-keys.md), rule 3; [0070. The object ID format](0070-the-object-id-format.md), rule 5
 - [0027. Applications extend the system](0027-applications-extend-the-system.md), rules 2 and 5; [0028. Discovery and the realm catalog](0028-discovery-and-realm-catalog.md), rules 1 and 2
 - [0058. Jobs and budgets](0058-jobs-and-budgets.md); [0059. The kernel interface library](0059-the-kernel-interface-library.md), rule 1; [0060. Processes](0060-processes-native-spawn-and-elf.md); [0061. Debugging](0061-debugging.md)
 - [Design backlog: conflicts between accepted ADRs](../design/design-backlog.md#conflicts-between-accepted-adrs)

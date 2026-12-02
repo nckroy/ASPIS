@@ -10,7 +10,7 @@ m-list--args--query = %x22 %s"query" %x22 ":" r-query
 m-list--args--page = %x22 %s"page" %x22 ":" m-list--args--page---value
 m-list--args--page---value = %x22 ( *20json-b64-4 [ json-b64-2 / json-b64-3 ] / 21json-b64-4 [ json-b64-2 ] ) %x22
 m-list--args---a1 = [ "," m-list--args--page ]
-m-list--call = %s"aspis.catalog/1/list" SP id-text [ SP m-list--args ]
+m-list--call = %s"aspis.catalog/1/list" SP object-id-text [ SP m-list--args ]
 
 ; method 1 "list": the reply
 m-list--results = "{" m-list--results--at m-list--results---a1 "}"
@@ -40,7 +40,7 @@ m-watch--args--after---value = %x22 m-watch--args--after---value---digits %x22
 m-watch--args--after---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-watch--args---a1 = [ "," m-watch--args--after ]
-m-watch--call = %s"aspis.catalog/1/watch" SP id-text [ SP m-watch--args ]
+m-watch--call = %s"aspis.catalog/1/watch" SP object-id-text [ SP m-watch--args ]
 
 ; method 2 "watch": the reply
 m-watch--results = "{" m-watch--results--at m-watch--results---a1 "}"
@@ -68,7 +68,7 @@ m-register--args--length = %x22 %s"length" %x22 ":" m-register--args--length---v
 m-register--args--length---value = json-uint
     ; constraint: at most 4294967295
 m-register--args--proof = %x22 %s"proof" %x22 ":" json-null
-m-register--call = %s"aspis.catalog/1/register" SP id-text [ SP m-register--args ]
+m-register--call = %s"aspis.catalog/1/register" SP object-id-text [ SP m-register--args ]
 
 ; method 3 "register": the reply
 m-register--results = "{" m-register--results--result m-register--results---a1 "}"

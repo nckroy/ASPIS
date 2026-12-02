@@ -111,6 +111,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-object-id"
+version = "0.1.0"
+dependencies = [
+ "abnf",
+ "aspis-crypto",
+]
+
+[[package]]
 name = "aspis-stub"
 version = "0.1.0"
 dependencies = [
@@ -470,6 +478,7 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+ "aspis-object-id",
  "idl-rt",
 ]
 
@@ -486,6 +495,7 @@ name = "idl-rt"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-object-id",
 ]
 
 [[package]]
@@ -1139,6 +1149,8 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-object-id",
+ "idl",
  "initfs",
  "sha2",
 ]

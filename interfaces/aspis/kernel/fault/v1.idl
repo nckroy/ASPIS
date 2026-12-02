@@ -14,8 +14,8 @@ edition 2026;
 //! none of it (ADR 0056, rule 2). Handlers read these requests tolerantly,
 //! skipping tail fields they don't know (kernel specification K76).
 //!
-//! The object ID is a placeholder until D35 assigns the reserved numbers
-//! (call-language note, L02).
+//! Its object ID is `reserved(0x0120)`, its number in ADR 0070's
+//! well-known table (rule 5).
 
 use aspis.rpc/1.0.{error_key};
 

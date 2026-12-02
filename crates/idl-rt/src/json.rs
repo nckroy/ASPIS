@@ -396,12 +396,12 @@ impl<'b> JsonWriter<'b> {
         }
     }
 
-    /// `id`: 64 lowercase hex digits, until D34 gives the object-ID text
-    /// form (L01).
+    /// `id`: the object ID's text form, `object-id-text`, 72 characters
+    /// (ADR 0070, rule 2).
     pub fn id(&mut self, id: &[u8; 32]) {
         self.sep();
         self.push(b"\"");
-        self.hex(id);
+        self.push(&aspis_object_id::ObjectId::from_octets(*id).to_text());
         self.push(b"\"");
     }
 

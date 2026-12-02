@@ -1,9 +1,11 @@
 ; SPDX-FileCopyrightText: 2026 Nicole Roy
 ; SPDX-License-Identifier: MPL-2.0
-; uses: json
+; uses: json, object-id
 ;
 ; Names, references, action strings and the canonical call text (ADR 0063).
 ; Literal words use RFC 7405 %s"...": plain ABNF strings are case-insensitive.
+; Object IDs are object-id.abnf's text form, object-id-text, and hex is
+; its rule too (ADR 0070, rule 2).
 
 ; ---- Names --------------------------------------------------------
 name          = label 1*( "." label )
@@ -38,18 +40,16 @@ scope-token   = action-ref                    ; the ASPIS form of an RFC 6749 sc
 
 ; ---- Errors ---------------------------------------------------------
 error-ref     = interface-name "/" major "!" member-name
-              / id-text "/" major "!#" error-code-text  ; name not known
+              / object-id-text "/" major "!#" error-code-text  ; name not known
 error-code-text = number
                 ; constraint: in 1..65535
 
 ; ---- Canonical call text (output only) ---------------------------------
 call-text     = action-name SP target [ SP call-args ]
-target        = id-text / "-"                 ; "-": a [kernel] call, named by capability (ADR 0050)
-id-text       = 64hex                         ; interim; replaced by D34's object-ID text form
+target        = object-id-text / "-"          ; "-": a [kernel] call, named by capability (ADR 0050)
 call-args     = json-object                   ; per method, generated (ADR 0067)
 reply-text    = %s"ok" [ SP reply-results ]
               / outcome-word SP error-ref
 outcome-word  = %s"refused" / %s"failed" / %s"unreachable" / %s"indeterminate"
 reply-results = json-object                   ; per method, generated (ADR 0067)
 request-id-text = 32hex                       ; for log records and spans, not the call text
-hex           = DIGIT / %x61-66               ; 0-9 a-f, lowercase only

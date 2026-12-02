@@ -4,7 +4,7 @@
 # 0059. The kernel interface library
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-01
 
 ## Context
 
@@ -27,7 +27,7 @@ Claude drafted this record on 2026-11-25, with the project owner's choices: to e
 1. **The kernel's interfaces are written in the IDL**, under the reserved ASPIS authority ([0014](0014-versioned-object-apis.md), rule 2): one interface for each kind of kernel object, including the log ring and the boot framebuffer ([0042](0042-log-ring-and-panic-path.md), rules 5 and 6).
    - Their generated ABNF describes the calls' canonical text form ([0013](0013-abnf-for-protocols-and-calls.md), rule 5). They have no wire form of their own, because the only way to make the calls is the private ABI (rule 2). [0013](0013-abnf-for-protocols-and-calls.md), rule 3 says so (rule 7).
    - An interface may include operations that the library builds from several system calls, such as copying a capability table ([0049](0049-capability-spaces-rights-and-revocation.md)).
-   - Each is a `[kernel]` interface named `aspis.kernel.<object>`, such as `aspis.kernel.eventcount` ([0063](0063-names-and-the-canonical-call-text.md), rule 3). The pager capability's is `aspis.kernel.pager_object`, so no name collides with the interfaces the kernel calls (rule 2). D35 assigns their IDs under the reserved authority.
+   - Each is a `[kernel]` interface named `aspis.kernel.<object>`, such as `aspis.kernel.eventcount` ([0063](0063-names-and-the-canonical-call-text.md), rule 3). The pager capability's is `aspis.kernel.pager_object`, so no name collides with the interfaces the kernel calls (rule 2). [0070](0070-the-object-id-format.md)'s well-known table gives their numbers under the reserved authority (rule 5).
    - The kernel knows no object's ID ([0050](0050-ids-for-kernel-objects.md), rule 1), and a `[kernel]` call names its object only by capability, so the target in a call's canonical text is `-` ([0063](0063-names-and-the-canonical-call-text.md), rule 9).
    - Their failures are typed errors of their own interfaces, such as `aspis.kernel.eventcount/1!overflow`, declared in their IDL. The raw status numbers stay private (rule 2; [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 8).
    - The log ring's read is a lossy server stream ([0066](0066-capability-parameters-and-server-streams.md), rule 6).

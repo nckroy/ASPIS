@@ -649,7 +649,11 @@ impl Gen<'_, '_> {
         self.l("#![forbid(unsafe_code)]");
         self.use_rt();
         self.l("");
-        let id = crate::ids::octets(&id_lit(unit)).unwrap_or([0; 32]);
+        // The checker refuses an ID with no octets, so the fallback is
+        // never written.
+        let id = id_lit(unit)
+            .and_then(|l| crate::ids::octets(&l))
+            .unwrap_or([0; 32]);
         self.l("/// The interface's name.");
         self.l(format!("pub const NAME: &str = {};", lit(&unit.name)));
         self.l(format!("pub const MAJOR: u16 = {};", unit.major()));
@@ -2208,10 +2212,10 @@ fn generics(lt: bool, k: bool, lt_s: &str, k_s: &str) -> String {
 }
 
 /// The `object_id(...)` literal of a unit's header.
-fn id_lit(unit: &crate::model::Unit) -> ast::IdLit {
+fn id_lit(unit: &crate::model::Unit) -> Option<ast::IdLit> {
     match ast::attr(&unit.file.interface.attrs, "object_id").and_then(|a| a.args.as_deref()) {
-        Some([ast::AttrArg::Id(l, _)]) => l.clone(),
-        _ => ast::IdLit::Hex([0; 32]),
+        Some([ast::AttrArg::Id(l, _)]) => Some(l.clone()),
+        _ => None,
     }
 }
 

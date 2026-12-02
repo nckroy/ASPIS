@@ -23,7 +23,8 @@
 //!   lists sorted: `groups`, `group`, `requires`, `parents`, a
 //!   capability's qualifiers, and a `use` line's names. So reordering a
 //!   set is no change.
-//! - Integers in decimal, `reserved(n)` included; `hex(...)` as written.
+//! - Integers in decimal, `reserved(n)` included; an object ID's text form
+//!   as written (ADR 0070, rule 2), since it has one form per value.
 //!   Interface references always carry their minor. Bounds keep a
 //!   constant's name. An imported type is written by its bare name, which
 //!   its `use` line brings into scope.
@@ -32,7 +33,11 @@
 //!   empty detail block are left out, and results that are one field
 //!   named `result` are written as the bare type.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 use crate::{
     ast::{
@@ -346,14 +351,7 @@ fn arg(a: &AttrArg) -> String {
         AttrArg::Int(i) => int(i),
         AttrArg::Name(n, _) | AttrArg::Member(n, _) => n.clone(),
         AttrArg::Id(IdLit::Reserved(n), _) => format!("reserved({})", int(n)),
-        AttrArg::Id(IdLit::Hex(id), _) => {
-            let mut s = String::from("hex(");
-            for b in id {
-                s.push_str(&format!("{b:02x}"));
-            }
-            s.push(')');
-            s
-        }
+        AttrArg::Id(IdLit::Text(id), _) => id.to_string(),
     }
 }
 

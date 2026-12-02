@@ -6,13 +6,15 @@
 //! `call-text` and `reply-text`).
 //!
 //! A call is `action-name SP target [SP args]`, where the target is the
-//! object's ID as 64 lowercase hex digits until D34 gives the text form
-//! (L01), or `-` for a `[kernel]` call. A reply is `ok [SP results]`, or
+//! object's ID in its text form, `object-id-text` (ADR 0070, rule 2), or
+//! `-` for a `[kernel]` call. A reply is `ok [SP results]`, or
 //! `outcome-word SP error-ref`. Arguments and results are opt-in: the
 //! caller passes None for the default form, without them, or the writer
 //! of the JSON mapping's compact object, which generated code supplies,
 //! `{}` when empty. Everything goes into a caller's buffer, with no
 //! allocator.
+
+use aspis_object_id::ObjectId;
 
 use crate::{
     error::{ErrorKey, Outcome},
@@ -45,12 +47,9 @@ impl Out<'_> {
         Ok(())
     }
 
-    fn hex(&mut self, b: &[u8]) -> Result<(), Overflow> {
-        const H: &[u8; 16] = b"0123456789abcdef";
-        for &x in b {
-            self.put(&[H[usize::from(x >> 4)], H[usize::from(x & 15)]])?;
-        }
-        Ok(())
+    /// An object ID's text form, `object-id-text` (ADR 0070, rule 2).
+    fn id(&mut self, id: &[u8; 32]) -> Result<(), Overflow> {
+        self.put(&ObjectId::from_octets(*id).to_text())
     }
 
     fn decimal(&mut self, v: u64) -> Result<(), Overflow> {
@@ -90,7 +89,7 @@ pub fn call_text(
     o.put(action.as_bytes())?;
     o.put(b" ")?;
     match target {
-        Target::Object(id) => o.hex(id)?,
+        Target::Object(id) => o.id(id)?,
         Target::Kernel => o.put(b"-")?,
     }
     if let Some(args) = args {
@@ -125,7 +124,7 @@ pub struct ErrorName<'a> {
 
 /// Writes an error reply's text: `outcome-word SP error-ref`. The
 /// reference is `name/major!error` when the name is known, and
-/// `<id-text>/major!#code` otherwise. Returns its length.
+/// `<object-id-text>/major!#code` otherwise. Returns its length.
 pub fn reply_error(
     buf: &mut [u8],
     outcome: Outcome,
@@ -144,7 +143,7 @@ pub fn reply_error(
             o.put(n.error.as_bytes())?;
         }
         None => {
-            o.hex(&key.interface)?;
+            o.id(&key.interface)?;
             o.put(b"/")?;
             o.decimal(u64::from(key.major))?;
             o.put(b"!#")?;

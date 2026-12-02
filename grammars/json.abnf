@@ -1,6 +1,6 @@
 ; SPDX-FileCopyrightText: 2026 Nicole Roy
 ; SPDX-License-Identifier: MPL-2.0
-; uses: core
+; uses: core, object-id
 ;
 ; JSON as the canonical call text writes it (ADR 0063, rule 9; ADR 0067,
 ; rule 8): RFC 8259 values in compact form, with no insignificant
@@ -42,7 +42,7 @@ json-string   = %x22 *( json-unescaped / %x5C json-escape ) %x22
 json-unescaped = %x20-21 / %x23-5B / %x5D-7F / utf8-2 / text-3 / text-4
 json-escape   = %x22 / %x5C / %s"b" / %s"f" / %s"n" / %s"r" / %s"t"
               / %s"u00" ( "0" ( %x31-37 / %s"b" / %s"e" / %s"f" ) / "1" json-hexl )
-json-hexl     = DIGIT / %x61-66                ; lowercase only
+json-hexl     = DIGIT / %x61-66                ; lowercase only, object-id.abnf's hex
 
 ; ---- Typed values, as the IDL's JSON mapping writes them --------------
 ; A generated text grammar bounds an integer on a rule defined as
@@ -64,10 +64,10 @@ json-magnitude = json-uint                                 ; 0, 12, 1200
               / "0." *5"0" %x31-39 [ json-fraction ]        ; 0.000001
               / %x31-39 [ "." json-fraction ] %s"e" ( "+" / "-" ) json-uint-nz
 json-fraction = *DIGIT %x31-39                 ; no trailing zero
-; IDs, until D34's text form (L01), and UUIDs (RFC 9562), in lowercase.
-json-id       = %x22 64json-hexl %x22
-json-uuid     = %x22 8json-hexl "-" 4json-hexl "-" 4json-hexl "-" 4json-hexl
-                "-" 12json-hexl %x22
+; IDs in their text form (object-id.abnf; ADR 0070, rule 2), and UUIDs
+; (RFC 9562), in lowercase.
+json-id       = %x22 object-id-text %x22
+json-uuid     = %x22 id-authority-text %x22
 ; bytes: base64url without padding (RFC 4648, section 5). The unused
 ; bits of the last character are zero, so each value has one form.
 json-bytes    = %x22 *json-b64-4 [ json-b64-2 / json-b64-3 ] %x22

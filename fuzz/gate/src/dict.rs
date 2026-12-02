@@ -238,9 +238,68 @@ pub fn none() -> Vec<Vec<u8>> {
     Vec::new()
 }
 
+/// Pieces of object IDs' text form (ADR 0070, rule 2), none over
+/// [`MAX_ENTRY`] octets: a whole text is 72, which [`render`] would drop.
+/// The reserved authority's UUID (the Max UUID), with and without the
+/// hyphen after it; `aspis.rpc`'s tail; a version 8 authority; a minted
+/// sequence number; the version and the interface class with their
+/// hyphens; and the hyphen.
+pub fn object_id_pieces() -> Vec<Vec<u8>> {
+    use aspis_object_id::{Uuid, well_known};
+    let rpc = well_known::rpc().to_text();
+    let max = Uuid::MAX.to_text();
+    let mut d = vec![max.to_vec(), [&max[..], b"-"].concat()];
+    // `-0000000000000001-01-0006-0000000000`: everything after the
+    // authority.
+    d.push(rpc[Uuid::TEXT_LEN..].to_vec());
+    d.extend(words(&[
+        "0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90",
+        "-0000000000010000",
+        "-01-",
+        "-0006-",
+        "-",
+    ]));
+    d
+}
+
+/// `object-id-text`: the object ID grammar's literals; the pieces of the
+/// text form ([`object_id_pieces`]); the Nil UUID and the all-zero
+/// sequence and random fields; each registered class's field between its
+/// hyphens (ADR 0070, rule 3); the octets the parser judges apart from
+/// a lowercase digit: uppercase digits, the letters just past `f` and
+/// `F`, and the characters just outside `0`–`9`, `A`–`F` and `a`–`f`;
+/// and `{` and `}`, the braced UUID form's delimiters, which the vectors
+/// refuse (`grammars/object-id.vectors`).
+pub fn object_id_text() -> Vec<Vec<u8>> {
+    use aspis_object_id::{Uuid, class::REGISTRY};
+    let mut d = literals(&["object-id"]);
+    d.extend(object_id_pieces());
+    d.push(Uuid::NIL.to_text().to_vec());
+    d.extend(
+        REGISTRY
+            .iter()
+            .map(|(c, _)| format!("-{:04x}-", c.0).into_bytes()),
+    );
+    d.extend(words(&[
+        "0000000000000000",
+        "0000000000",
+        "A",
+        "F",
+        "g",
+        "G",
+        "/",
+        ":",
+        "@",
+        "`",
+        "{",
+        "}",
+    ]));
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
-/// separators and limits, the reserved words, an interface ID, and the
-/// embedded interfaces' references.
+/// separators and limits, the reserved words, pieces of an interface ID's
+/// text form, and the embedded interfaces' references.
 pub fn idl_names() -> Vec<Vec<u8>> {
     let mut d = literals(&["names"]);
     d.extend(words(&[
@@ -248,7 +307,7 @@ pub fn idl_names() -> Vec<Vec<u8>> {
     ]));
     d.extend(words(&idl_rt::names::CEDAR_RESERVED));
     d.extend(words(&idl_rt::names::RUST_RESERVED));
-    d.push(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_vec());
+    d.extend(object_id_pieces());
     d.extend(
         crate::idl_targets::interface_refs()
             .into_iter()
@@ -258,10 +317,11 @@ pub fn idl_names() -> Vec<Vec<u8>> {
 }
 
 /// `idl-front-end`: the IDL grammar's literals, the built-in types, the
-/// attributes the checker knows, the fragments of a file, and the
-/// embedded interfaces' references.
+/// attributes the checker knows, the fragments of a file, pieces of the
+/// object ID text form, and the embedded interfaces' references.
 pub fn idl_front_end() -> Vec<Vec<u8>> {
     let mut d = literals(&["idl"]);
+    d.extend(object_id_pieces());
     d.extend(words(&idl::parse::BUILTIN_TYPES));
     // The attributes the checker knows (crates/idl/src/check.rs reads the
     // table), and `json`, an argument of `format`.
@@ -272,6 +332,7 @@ pub fn idl_front_end() -> Vec<Vec<u8>> {
         "interface ",
         "[id(",
         "object_id(reserved(",
+        "object_id(",
         "version(1.",
         "since(1.",
         "deprecated(1.",

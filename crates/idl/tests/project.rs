@@ -118,8 +118,8 @@ fn projection_drops_what_is_newer() {
     assert!(at_1_1.contains("error(not_found, gone)"));
 }
 
-/// SHA3-256 against FIPS 202's example digests, and the interim reserved
-/// IDs.
+/// SHA3-256 against FIPS 202's example digests, and the IDs reserved(n)
+/// stands for (ADR 0070, rules 4 to 6).
 #[test]
 fn the_hash_and_the_reserved_ids() {
     let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -131,11 +131,31 @@ fn the_hash_and_the_reserved_ids() {
         hex(sha3_256(b"abc")),
         "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
     );
-    let id = ids::reserved(0x0201);
-    assert_eq!(&id[..16], &[0u8; 16]);
+    // The reserved authority is the Max UUID, then sequence n, version 1,
+    // class interface (0x0006) and random 0.
+    let id = ids::reserved(0x0201).unwrap();
+    assert_eq!(&id[..16], &[0xffu8; 16]);
     assert_eq!(&id[16..24], &0x0201u64.to_be_bytes());
     assert_eq!(id[24], 1);
-    assert_eq!(&id[25..], &[0u8; 7]);
+    assert_eq!(&id[25..27], &[0x00, 0x06]);
+    assert_eq!(&id[27..], &[0u8; 5]);
+    // Only interface numbers, 0x0001 to 0x0fff, are reserved(n)'s.
+    for n in [0, 0x1000, 0x8000, 0xffff, 1 << 16, u64::MAX] {
+        assert_eq!(ids::reserved(n), None, "{n:#x}");
+    }
+    assert!(ids::reserved(0x0fff).is_some());
+    // A text-form ID with a number below 2^16 is refused. Only under the
+    // reserved authority is it written reserved(n) instead (ADR 0070,
+    // rules 5 and 7).
+    let text_problem = |t: &str| ids::text_problem(&t.parse().unwrap()).unwrap();
+    assert!(
+        text_problem("ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000201-01-0006-0000000000")
+            .contains("written reserved(n)")
+    );
+    let node =
+        text_problem("0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000000005-01-0006-0000000000");
+    assert!(node.contains("no minted ID uses"), "{node}");
+    assert!(!node.contains("reserved(n)"), "{node}");
 }
 
 /// Every committed lock holds the hashes of its file's published minors,

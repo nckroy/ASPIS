@@ -19,6 +19,7 @@ members = [
     "crates/glyph-atlas",
     "crates/abnf",
     "crates/crypto",
+    "crates/object-id",
     "crates/idl-rt",
     "crates/idl",
     "crates/interfaces",
@@ -64,6 +65,10 @@ idl-fixtures = { path = "crates/idl-fixtures" }
 aspis-interfaces = { path = "crates/interfaces" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }
+# The object ID library (ADR 0070, rule 11), without its default
+# `authority` feature: a user that only parses and prints IDs, such as
+# idl-rt, takes no cryptography. One that derives authorities adds it.
+aspis-object-id = { path = "crates/object-id", default-features = false }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,
 # default features off, so none brings in std, getrandom or another source
 # of randomness. Only aspis-crypto uses them, apart from sha2, which the

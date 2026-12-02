@@ -197,7 +197,8 @@ fn rpc_is_published_and_error_key_refuses_code_0() {
     let json = |code: u16| {
         format!(
             "{{\"interface\":\"{}\",\"major\":1,\"code\":{code}}}",
-            "0".repeat(64)
+            // aspis.rpc's ID in its text form (ADR 0070, rule 2).
+            "ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000"
         )
     };
     assert!(

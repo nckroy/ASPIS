@@ -24,6 +24,9 @@ kargs = { path = "../../crates/kargs" }
 # C07's parsers and generated decoders, for the `idl-` targets.
 idl = { path = "../../crates/idl" }
 idl-rt = { path = "../../crates/idl-rt" }
+# C09's object ID library (ADR 0070), for `object-id-text` and the IDL
+# targets' dictionaries, without the authority derivation's SHA3-256.
+aspis-object-id = { path = "../../crates/object-id", default-features = false }
 aspis-interfaces = { path = "../../crates/interfaces" }
 idl-fixtures = { path = "../../crates/idl-fixtures" }
 # C08's parsers, for the `crypto-` targets, with QUIC's ciphers, so the

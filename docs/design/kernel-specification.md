@@ -3,7 +3,7 @@
 
 # The kernel specification
 
-*2026-11-25, updated 2026-11-29. The kernel specification: the mechanism behind the M2 kernel records, and every mechanism question still open. It follows ADRs 0047 to 0061, and records what C10, C11, C12, C13a, C13b, C14 and C15 settled.*
+*2026-11-25, updated 2026-12-01. The kernel specification: the mechanism behind the M2 kernel records, and every mechanism question still open. It follows ADRs 0047 to 0061, and records what C10, C11, C12, C13a, C13b, C14 and C15 settled.*
 
 This note is the kernel specification that [0047](../decisions/0047-the-kernel-follows-sel4.md), rule 5 names. The records say what is decided, what is guaranteed, and why. This note says how the kernel does it: each object's operations and their arguments, the order of steps inside the kernel, and the queue and allocation strategies.
 
@@ -440,6 +440,7 @@ The kernel stores, checks and returns no ID ([0050](../decisions/0050-ids-for-ke
 - **Threads without IDs are reached through the job.** The process's manager holds the job's capability, lists the threads in the job and its descendants with each thread's address space, and gets capabilities to them ([Job capabilities](#job-capabilities)).
 - **A kernel object without an ID** is inspected through its capability and its kernel interface ([0059](../decisions/0059-the-kernel-interface-library.md), rule 1).
 - **Two capabilities to one object.** seL4 has no operation that tells whether two capabilities name the same object, and ASPIS adds none, which settles [K11](#k11-telling-whether-two-capabilities-name-the-same-object). A server presents only objects it made or received through its own sessions, and keys its table by its own slot or by badge. A new operation would be a departure from seL4 that [0047](../decisions/0047-the-kernel-follows-sel4.md), rule 3 doesn't list.
+- **Early objects.** Node services that exist before the entropy gate, such as the entropy service and the memory server, take reserved IDs. The node object, the root directory and the node's other well-known objects take IDs under the node's authority once the key service reports it, and until then are reached only by capability. A per-boot process takes no well-known number ([0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0050](../decisions/0050-ids-for-kernel-objects.md), rule 6; [0070](../decisions/0070-the-object-id-format.md), rule 5).
 - **Objects made after the entropy gate but before storage** can't take a sequence number from a durably recorded block. How they are named is a decision, not mechanism ([K12](#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)).
 
 ## Threads and scheduling
@@ -1582,7 +1583,7 @@ A server that presents kernel objects it didn't make may receive a second capabi
 
 ### K12. Naming objects made after the entropy gate but before storage
 
-Objects made after the entropy gate but before storage runs can't take a sequence number from a durably recorded block ([0001](../decisions/0001-object-identifiers.md), rule 4). How are they named? This is a decision, not mechanism.
+Objects made after the entropy gate but before storage runs can't take a sequence number from a durably recorded block ([0001](../decisions/0001-object-identifiers.md), rule 4). How are they named? This is a decision, not mechanism. Per-boot processes, such as the root server, exist before the gate but take an ID only after it, so until storage runs they can't take a number from a durably recorded block either, and this question covers them too: a well-known number names a lasting role, never a per-boot instance ([0001](../decisions/0001-object-identifiers.md), rule 4; [0050](../decisions/0050-ids-for-kernel-objects.md), rule 6).
 
 - **Options:** none named.
 - **Blocks:** C19 and naming in M3, not the prototype.
