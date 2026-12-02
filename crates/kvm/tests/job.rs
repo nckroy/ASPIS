@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The job seam (kernel specification, "The root job until C16"): pages
-//! come zeroed and charged to the job that takes them, go back zeroed and
-//! uncharged, and each job's relation to another follows the tree, as
-//! C16's jobs will.
+//! The job seam (kernel specification, "Job memory"): pages come zeroed and
+//! charged to the job that takes them, go back zeroed and uncharged, and
+//! each job's relation to another follows the tree, as C16's jobs do.
 
 mod common;
 

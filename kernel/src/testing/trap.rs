@@ -56,8 +56,8 @@
 //! | 71 | ITS_SETUP | x0 interrupt control, x1 the untyped capability the ITS's tables are made from | x0 status; x1 the size in bits the tables need, on "invalid argument" for a piece too small (K38) |
 //! | 72 | ITS_TEST (tests only) | x0 the operation: 0 make the next wait for the ITS fail, 1 restore a failed ITS, 2 read the queue's positions when the last device object was freed, 3 make the next IRQ_GET's trigger readback differ (the next one that decodes takes it, refused or not) | x0 status; for 2, x1 `GITS_CREADR`, x2 `GITS_CWRITER`, x3 the offset after the teardown's last `SYNC` |
 //!
-//! Calls 23 to 31 and 73 to 79 are kept for later chunks, and C15 takes 32
-//! to 63, below. C13b's calls, 64 to 72, are decoded in
+//! Calls 23 to 31, 73 to 79 and 99 are kept for later chunks, C15 takes 32
+//! to 63 and C16 80 to 98, below. C13b's calls, 64 to 72, are decoded in
 //! `crate::irq::syscall`.
 //!
 //! C15's calls (`crate::vm::syscall`), offsets and lengths in pages:
@@ -85,10 +85,46 @@
 //! | 50 | WORD_WAKE | x0 the word's address, x1 the most waiters to wake | x0 status, x1 how many it woke |
 //! | 51 | MO_INFO | x0 memory object or pager | x0 status, x1 pages, x2 flags, x3 resident pages |
 //!
+//! C16's calls (`crate::job::syscall`): "job" is a job capability, with
+//! the right named; "pool" the root job's job-memory or write job
+//! capability; pages counted in 4 KiB pages. A listing's descriptions
+//! go into the caller's IPC buffer from its first buffer word, and
+//! JOB_LIST_THREADS and JOB_LIST_CHILDREN read the path to the job they
+//! list from there: a count of at most 32, then a join number per level.
+//!
+//! | x8 | Call | Arguments | After |
+//! |---|---|---|---|
+//! | 80 | JOB_CHILD | x0 the parent's job (write), x1 untyped memory of the parent, x2 destination slot, x3 the limit | x0 status |
+//! | 81 | JOB_CARVE | x0 the parent's job (write), x1 its child's job, x2 0 pages or 1 a piece, x3 the pages or the piece's giver: untyped memory of the parent of the piece's size (2^12 to 2^26 bytes) with nothing derived from it, x4 the piece's destination slot | x0 status, x1 pages moved |
+//! | 82 | JOB_LEND | x0 the pool, x1 the target's job (write) or job memory, x2 0 pages or 1 a piece, x3 the pages or the piece's giver: root-job untyped memory of the piece's size with nothing derived from it, x4 the piece's destination slot | x0 status, x1 pages moved |
+//! | 83 | JOB_TAKE_BACK | x0 the target's job (write) or job memory, x1 0 pages or 1 a piece, x2 the pages or the piece's base | x0 status, x1 pages moved (pages only) |
+//! | 84 | JOB_LIST_PIECES | x0 a job (read) or job memory, x1 the cursor, a base address | x0 status, x1 count, x2 next cursor; two words a piece |
+//! | 85 | JOB_GIVE_DEVICE | x0 the job (write), x1 a device untyped capability of at most 2^26 bytes with nothing derived from it, x2 the process copy's destination slot | x0 status |
+//! | 86 | JOB_SET_LIMIT | x0 the parent's job (write), x1 its child's job, x2 the limit | x0 status |
+//! | 87 | JOB_SET_SHARE | x0 the parent's job (write), x1 its child's job, x2 the core, x3 the budget and x4 the period in µs, a period of 0 for none | x0 status |
+//! | 88 | JOB_SET_MEMORY_EP | x0 the job (write), x1 a badged endpoint capability with the write right, or 0 to unset | x0 status |
+//! | 89 | JOB_STOP | x0 the job (write) | x0 status |
+//! | 90 | JOB_RESUME | x0 the job (write) | x0 status |
+//! | 91 | JOB_END | x0 the job (write) | x0 status |
+//! | 92 | JOB_LIST_THREADS | x0 the job (read; read and write to yield capabilities), x1 the cursor, x2 the first of a run of 16 empty destination slots for the threads, or 0, x3 the first of a run of 16 for their address spaces, or 0, apart from x2's run; the path in the buffer | x0 status ("invalid argument" for a run past the last address, or overlapping runs), x1 count, x2 next cursor, x3 the yields' status; two words a thread |
+//! | 93 | JOB_LIST_CHILDREN | x0 the job (read; read and write to yield capabilities), x1 the cursor, x2 the first of a run of 8 empty destination slots for the children's job capabilities, or 0; the path in the buffer | x0 status, x1 count, x2 next cursor, x3 the yields' status; seven words a child |
+//! | 94 | JOB_INFO | x0 a job (read) or job memory | x0 status, x1 free, x2 reserved, x3 borrowed; with a buffer, the accounts, the largest child limit, the flags and the shares |
+//! | 95 | JOB_DERIVE_MEMORY | x0 the job (write), x1 destination slot | x0 status |
+//! | 96 | MEM_ANSWER | x0 the paying job's job memory (or write job), x1 the sequence number, x2 1 lent, 2 freed, 3 refused | x0 status |
+//! | 97 | JOB_OWNS | x0 a job (read), x1 an untyped capability | x0 status, x1 1 if the untyped memory is the job's or a descendant's |
+//! | 98 | JOB_GIVE_ROOT | x0 the root job (write), x1 a RAM untyped boot piece with nothing derived from it | x0 status |
+//!
+//! POOL_GIVE stays as JOB_GIVE_ROOT without its capability check: it
+//! names no job, and needs only the untyped capability. POOL_INFO reads
+//! the root job's accounts in C15's shape, with no capability. Both are
+//! test-build calls, like the rest of this trap.
+//!
 //! REVOKE, DELETE, CANCEL_BADGED_SENDS, WS_REMOVE, UNBIND_EC,
 //! SET_IPC_BUFFER, IRQ_SET_EC, IRQ_CLEAR, MSI_ALLOC, ITS_SETUP, MO_CREATE,
-//! PAGER_CREATE, DEVICE_CREATE, UNMAP, CLONE, DECOMMIT, CLEAN, EVICT and
-//! QUERY with clearing are long operations with preemption points: one
+//! PAGER_CREATE, DEVICE_CREATE, UNMAP, CLONE, DECOMMIT, CLEAN, EVICT,
+//! QUERY with clearing, JOB_CHILD, JOB_TAKE_BACK of a piece,
+//! JOB_SET_MEMORY_EP, JOB_STOP, JOB_RESUME and JOB_END are long operations
+//! with preemption points: one
 //! stopped there is made again when the thread next runs, picking up the
 //! progress recorded in the objects (the restart, `crate::sched::entry`).
 //! SUPPLY, FAIL, READ_AHEAD and QUERY first help a long operation on their
@@ -101,6 +137,7 @@
 
 use crate::ipc::endpoint::set_status;
 use crate::ipc::syscall::{self, Args};
+use crate::job::syscall as job;
 use crate::sched::donation;
 use crate::sched::entry::restart;
 use crate::sched::object::{Ended, Tcb, Wait, flag};
@@ -110,6 +147,7 @@ use crate::vm::syscall as vm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use kcap::preempt::{Budget, Pending};
 use kipc::msg::{Status, UNKNOWN_CALL};
+use kjob::op::Want;
 use kvm::mapping::MapArgs;
 
 /// The SVC immediate of the test trap.
@@ -175,6 +213,27 @@ pub const MSI_ALLOC: u64 = 69;
 pub const MSI_WRITE: u64 = 70;
 pub const ITS_SETUP: u64 = 71;
 pub const ITS_TEST: u64 = 72;
+
+// C16's (80 to 98; 99 is kept for later chunks).
+pub const JOB_CHILD: u64 = 80;
+pub const JOB_CARVE: u64 = 81;
+pub const JOB_LEND: u64 = 82;
+pub const JOB_TAKE_BACK: u64 = 83;
+pub const JOB_LIST_PIECES: u64 = 84;
+pub const JOB_GIVE_DEVICE: u64 = 85;
+pub const JOB_SET_LIMIT: u64 = 86;
+pub const JOB_SET_SHARE: u64 = 87;
+pub const JOB_SET_MEMORY_EP: u64 = 88;
+pub const JOB_STOP: u64 = 89;
+pub const JOB_RESUME: u64 = 90;
+pub const JOB_END: u64 = 91;
+pub const JOB_LIST_THREADS: u64 = 92;
+pub const JOB_LIST_CHILDREN: u64 = 93;
+pub const JOB_INFO: u64 = 94;
+pub const JOB_DERIVE_MEMORY: u64 = 95;
+pub const MEM_ANSWER: u64 = 96;
+pub const JOB_OWNS: u64 = 97;
+pub const JOB_GIVE_ROOT: u64 = 98;
 
 /// `DAIF` at the last trap, for the SError test (K77).
 pub static LAST_DAIF: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -373,6 +432,44 @@ pub fn handle(t: Tcb) {
         }
         WORD_WAIT => crate::vm::word::wait(t, a[0], a[1], a[2], args.deadline),
         WORD_WAKE => crate::vm::word::wake(t, a[0], a[1], &mut budget()),
+        JOB_CHILD => {
+            if job::child(t, a, &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        JOB_CARVE => job::carve(t, a, more[0]),
+        JOB_LEND => job::lend(t, a, more[0]),
+        JOB_TAKE_BACK => {
+            if job::take_back(t, a, &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        JOB_LIST_PIECES => job::list_pieces(t, a),
+        JOB_GIVE_DEVICE => job::give_device(t, a),
+        JOB_SET_LIMIT => job::set_limit(t, a),
+        JOB_SET_SHARE => job::set_share(t, a, more[0]),
+        JOB_SET_MEMORY_EP => {
+            if job::set_memory_endpoint(t, a, &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        JOB_STOP | JOB_RESUME | JOB_END => {
+            let want = match num {
+                JOB_STOP => Want::Stop,
+                JOB_RESUME => Want::Resume,
+                _ => Want::End,
+            };
+            if job::run(t, want, a[0], &mut budget()).is_err() {
+                restart(t);
+            }
+        }
+        JOB_LIST_THREADS => job::list_threads(t, a),
+        JOB_LIST_CHILDREN => job::list_children(t, a),
+        JOB_INFO => job::info(t, a),
+        JOB_DERIVE_MEMORY => job::derive_memory(t, a),
+        MEM_ANSWER => job::answer(t, a),
+        JOB_OWNS => job::owns(t, a),
+        JOB_GIVE_ROOT => job::give_root(t, a),
         _ => set_x0(t, UNKNOWN_CALL),
     }
 }

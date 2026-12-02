@@ -26,8 +26,10 @@
 //! - [`lookup`]: seL4's guarded lookup (ADR 0049, rule 1).
 //! - [`derive`]: what a copy may be.
 //! - [`preempt`]: units of work and preemption points (ADR 0052, rule 2).
-//! - [`ops`]: copy, mint, mutate, move, retype, bindings and identify; and
-//!   C13b's interrupt handlers and ITS objects, which only the kernel makes.
+//! - [`ops`]: copy, mint, mutate, move, retype, bindings and identify;
+//!   C13b's interrupt handlers and ITS objects, which only the kernel makes;
+//!   and C16's jobs, job-memory capabilities, piece bindings, and listed
+//!   thread and child-job capabilities.
 //! - [`delete`]: complete, preemptible delete and revoke.
 //! - [`transfer`]: up to three capabilities per message (ADR 0049, rule 6).
 //!

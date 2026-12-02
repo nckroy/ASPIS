@@ -13,7 +13,7 @@
 //! |---|---|
 //! | 1 | Its job, which pays for its page tables and mapping records |
 //! | 2 | The root of its tree of mapping records; [`RETIRED`] once its drain has dropped it from every core and is freeing its tables |
-//! | 3 | Kept for C16 |
+//! | 3 | Spare: no C16 operation walks a job's address spaces (kernel specification K07) |
 //!
 //! **The tree.** Each address space keeps its mapping records in an
 //! intrusive red-black tree ([`ksched::tree`]) keyed by address, so a
@@ -53,8 +53,8 @@ const W_TREE: u64 = RECORD + 16;
 /// being freed. A record's address is 128-aligned, so it is never 1.
 pub const RETIRED: u64 = 1;
 
-/// Records the job of the address space at `space`, when it is made
-/// (until C16, the root job's stand-in).
+/// Records the job of the address space at `space`, when it is made: its
+/// untyped memory's job (C16).
 pub fn init<M: PhysWords>(mem: &mut M, space: u64, job: Job) {
     mem.write(space + W_JOB, job.0);
     mem.write(space + W_TREE, 0);

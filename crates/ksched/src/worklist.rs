@@ -34,6 +34,10 @@ impl Tagged {
     /// with waiters still to resume or fault (kernel specification, "The
     /// kernel lock and long operations"; K45, K74).
     pub const PENDING: u8 = 3;
+    /// C16: a job's memory-request record that an answer, its endpoint's
+    /// loss or its job's end decided, with waiters still to resume or fault
+    /// (kernel specification, "Memory requests and reclaim"; K23, K51).
+    pub const MEMREQ: u8 = 4;
 
     /// `addr`, aligned to 8 or more, with `tag` below 8. None otherwise.
     pub const fn new(addr: u64, tag: u8) -> Option<Tagged> {

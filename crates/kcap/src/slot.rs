@@ -36,6 +36,12 @@ pub trait Mem {
     /// Reports a slot that holds no valid capability or links. Kernel memory
     /// is corrupt: the kernel panics.
     fn corrupt(&self, slot: SlotRef) -> !;
+    /// Reads the word at `pa`, 8-byte aligned, in an object's record outside
+    /// its slots: a thread's or a job's anchor word, which the derivation
+    /// tree keeps ([`crate::mdb`], "Anchors"; C16).
+    fn read_word(&self, pa: u64) -> u64;
+    /// Writes the word at `pa`, as [`Mem::read_word`] reads it.
+    fn write_word(&mut self, pa: u64, value: u64);
 }
 
 /// The deepest a capability can sit in the derivation tree. A derivation
@@ -126,14 +132,17 @@ impl Slot {
     }
 }
 
-const fn encode_link(link: Option<SlotRef>) -> u64 {
+/// A link as a word holds it: the slot's address shifted right by 5, plus
+/// 1, or 0 for none (module docs). A thread's and a job's anchor words
+/// hold one too.
+pub(crate) const fn encode_link(link: Option<SlotRef>) -> u64 {
     match link {
         None => 0,
         Some(s) => ((s.0 >> 5) + 1) & LINK_MASK,
     }
 }
 
-const fn decode_link(w: u64) -> Option<SlotRef> {
+pub(crate) const fn decode_link(w: u64) -> Option<SlotRef> {
     if w == 0 {
         None
     } else {

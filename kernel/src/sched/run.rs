@@ -135,10 +135,14 @@ fn has_spaces(t: Tcb) -> bool {
 }
 
 /// Whether the thread may run once its context has budget (module docs).
+/// A thread whose job, or an ancestor, is stopped doesn't run, whatever its
+/// own suspended flag says, and its wait stays (C16; kernel specification,
+/// "Suspending a thread").
 pub fn eligible(t: Tcb) -> bool {
     let s = t.state();
     s.flags & flag::RESUMED != 0
         && s.flags & flag::DEAD == 0
+        && !t.job_stopped()
         && Wait::from_u8(s.wait) == Wait::None
         && s.sc != 0
         && Sc(s.sc).is_configured()

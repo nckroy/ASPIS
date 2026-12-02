@@ -3,7 +3,7 @@
 
 [package]
 name = "kvm"
-description = "The ASPIS kernel's memory objects, mappings, clones, pager protocol and word waits (ADRs 0056 and 0057), tested on the host"
+description = "The ASPIS kernel's memory objects, mappings, clones, pager protocol, word waits and memory requests (ADRs 0056, 0057 and 0058), tested on the host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,6 +24,8 @@ ksched.workspace = true
 [dev-dependencies]
 # kipc's host store, which C15's later stages run the pager protocol over.
 kipc = { workspace = true, features = ["host"] }
+# C16's jobs, which the snapshot clones' traces run over.
+kjob.workspace = true
 
 [lints]
 workspace = true
@@ -69,6 +71,14 @@ name = "pager"
 path = "tests/pager.rs"
 
 [[test]]
+name = "memreq"
+path = "tests/memreq.rs"
+
+[[test]]
+name = "memreq_traces"
+path = "tests/memreq_traces.rs"
+
+[[test]]
 name = "range"
 path = "tests/range.rs"
 
@@ -79,6 +89,10 @@ path = "tests/pager_random.rs"
 [[test]]
 name = "pager_traces"
 path = "tests/pager_traces.rs"
+
+[[test]]
+name = "share_traces"
+path = "tests/share_traces.rs"
 
 [[test]]
 name = "clone"

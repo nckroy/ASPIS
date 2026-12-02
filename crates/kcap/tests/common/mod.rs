@@ -31,6 +31,9 @@ pub struct FakeMem {
     /// words (C14): reading or writing a slot there panics, so a test sees
     /// any deletion that treats a queue object's words as slots.
     pub poisoned: BTreeMap<u64, u64>,
+    /// Words of objects' records outside their slots: threads' and jobs'
+    /// anchor words (C16). Never written reads as 0.
+    pub words: BTreeMap<u64, u64>,
 }
 
 impl FakeMem {
@@ -88,12 +91,27 @@ impl Mem for FakeMem {
         }
         // The memory may be retyped into anything now.
         self.poisoned.retain(|&b, _| !(b >= pa && b - pa < len));
+        self.words.retain(|&a, _| !(a >= pa && a - pa < len));
 
         self.cleared.push((pa, len));
     }
 
     fn corrupt(&self, s: SlotRef) -> ! {
         panic!("corrupt slot {:#x}: {:x?}", s.0, self.read(s))
+    }
+
+    fn read_word(&self, pa: u64) -> u64 {
+        assert_eq!(pa % 8, 0, "word {pa:#x} misaligned");
+        self.words.get(&pa).copied().unwrap_or(0)
+    }
+
+    fn write_word(&mut self, pa: u64, value: u64) {
+        assert_eq!(pa % 8, 0, "word {pa:#x} misaligned");
+        if value == 0 {
+            self.words.remove(&pa);
+        } else {
+            self.words.insert(pa, value);
+        }
     }
 }
 
@@ -155,6 +173,14 @@ pub fn key(cap: &Cap) -> ObjKey {
         } => 15,
         Cap::ItsTable { .. } => 16,
         Cap::ItsDevice { .. } => 17,
+        // A job capability and a job-memory capability on one record are
+        // one object (C16).
+        Cap::Job { .. }
+        | Cap::JobMemory { .. }
+        | Cap::Zombie {
+            kind: ZombieKind::Job,
+            ..
+        } => 18,
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));
@@ -287,12 +313,17 @@ impl Hooks for Log {
                 let array = SlotArray::of_memory_object(slot.0 & !0x1ff);
                 assert_eq!(slot, array.slot(1), "{cap:x?}");
             }
-            // A frame's binding sits in a binding slot of an address-space
-            // record.
-            None => {
-                let array = SlotArray::of_address_space(slot.0 & !0x1fff);
-                assert!(array.contains(slot) && slot != array.park());
+            // A job's copy of its memory endpoint, in its slot 1 (C16).
+            Some(Binding::MemoryEndpoint) => {
+                let array = SlotArray::of_job(slot.0 & !0x7ff);
+                assert_eq!(slot, array.slot(1), "{cap:x?}");
             }
+            // A device piece's binding, in a job's piece slot (C16).
+            None if matches!(cap, Cap::Untyped { .. }) => {}
+            // Every other binding has a role since C16 took C11's frame
+            // mappings, and the slots they used, out of the address
+            // space's record (kernel specification K07).
+            None => panic!("{cap:x?} is a binding without a role"),
             // A wait-set entry's copy sits in an entry's slot of its set,
             // which it finds from its own encoding (C14).
             Some(Binding::WaitSetEntry) => {
@@ -400,6 +431,17 @@ pub fn ram() -> SlotRef {
     sl(16)
 }
 
+/// Keeps a copy of the frame capability in `frame` in slot 7 of the
+/// thread whose capability is in `thread`, as its IPC buffer's binding, a
+/// child of `frame`: the binding the tests give a frame, since C16 took
+/// C11's frame mappings, and the binding slots they used, out of the
+/// address space's record (kernel specification K07). Returns the slot.
+pub fn bind_frame(w: &mut World, frame: SlotRef, thread: SlotRef) -> Result<SlotRef, Error> {
+    let (ptr, _) = w.cap(thread).object().expect("a thread");
+    let s = SlotArray::of_thread(ptr).slot(Binding::IpcBuffer.thread_slot());
+    ops::bind_copy(&mut w.mem, frame, s, Binding::IpcBuffer).map(|_| s)
+}
+
 /// The boot device piece's slot.
 pub fn dev() -> SlotRef {
     sl(17)
@@ -460,12 +502,16 @@ impl World {
             bits: RAM_BITS,
             device: false,
             watermark: 0,
+            job: 0,
+            piece: None,
         };
         let dev = Cap::Untyped {
             base: DEV,
             bits: DEV_BITS,
             device: true,
             watermark: 0,
+            job: 0,
+            piece: None,
         };
         mdb::insert_root(&mut w.mem, s16, ram);
         mdb::insert_root(&mut w.mem, s17, dev);
@@ -613,13 +659,20 @@ impl World {
     /// - every full slot lies in the boot root CNode, or among the slots of
     ///   a CNode or address space that a capability or zombie still names,
     ///   so no slot of a finished object holds anything;
-    /// - a frame's binding lies only in a binding slot of an address-space
-    ///   record, a thread's binding only in its role's slot of a thread, and
-    ///   a wait-set entry's only in an entry's slot of a wait set;
+    /// - a thread's binding lies only in its role's slot of a thread, and a
+    ///   wait-set entry's only in an entry's slot of a wait set;
     /// - a queue zombie (C14) holds no slots, and nothing is ever read from
     ///   its object as a slot;
     /// - an ITS table lies only in the kernel's header page, and a handler's
-    ///   zombie only in the interrupt table (C13b).
+    ///   zombie only in the interrupt table (C13b);
+    /// - a job's memory-endpoint copy lies only in a job's slot 1 (C16);
+    /// - every thread's and every job's anchor word names the first
+    ///   capability to it in the list's order, its zombie included (C16;
+    ///   `kcap::mdb`, "Anchors");
+    /// - a job's piece binding, of any role, lies only in a job's piece
+    ///   slots, and an object piece's binding is the only child of its
+    ///   parent, a RAM untyped capability of its range, when that parent
+    ///   is one (C16; `kcap::ops::bind_piece`).
     pub fn check(&self) {
         let full = self.mem.full();
         if let Err(e) = mdb::verify(&self.mem, full.iter().copied()) {
@@ -635,7 +688,8 @@ impl World {
             .collect();
         // (base, count, kind): 0 a CNode, 1 an address-space record, 2 a
         // thread, 3 a wait set, 4 a memory object, 5 the mapping records, 6
-        // an interrupt handler's entry, 7 the kernel's ITS header page.
+        // an interrupt handler's entry, 7 the kernel's ITS header page, 8 a
+        // job (C16).
         let mut arrays: Vec<(u64, u64, u8)> = vec![
             (BOOT, 1 << BOOT_RADIX, 0),
             (SLAB, SLAB_LEN / 32, 5),
@@ -675,6 +729,7 @@ impl World {
                     ZombieKind::WaitSet { .. } => 3,
                     ZombieKind::MemoryObject => 4,
                     ZombieKind::IrqHandler => 6,
+                    ZombieKind::Job => 8,
                     ZombieKind::Endpoint | ZombieKind::Eventcount => continue,
                 };
                 arrays.push((a.base, a.count, k));
@@ -702,7 +757,12 @@ impl World {
                 let a = SlotArray::of_memory_object(*ptr);
                 arrays.push((a.base, a.count, 4));
             }
+            if let Cap::Job { ptr, .. } | Cap::JobMemory { ptr } = c {
+                let a = SlotArray::of_job(*ptr);
+                arrays.push((a.base, a.count, 8));
+            }
         }
+        self.check_anchors(&caps);
         arrays.sort();
         arrays.dedup();
         for (s, c) in &caps {
@@ -716,6 +776,17 @@ impl World {
             }
             if c.is_binding() {
                 match c.binding() {
+                    // A piece's binding (C16), in a job's piece slots.
+                    None if matches!(c, Cap::Untyped { .. }) => {
+                        assert!(
+                            home.2 == 8
+                                && s.0 >= home.0 + 32 * kcap::cap::JOB_PIECE_SLOT
+                                && s.0 < home.0 + 32 * kcap::cap::JOB_SLOTS,
+                            "piece {c:x?} at {:#x} isn't in a job's piece slots",
+                            s.0
+                        );
+                        self.check_piece(*s, c);
+                    }
                     None => {
                         assert_eq!(home.2, 1, "binding at {:#x} isn't in an address space", s.0)
                     }
@@ -739,6 +810,11 @@ impl World {
                         );
                         assert_eq!(c.rights(), Rights::READ, "{c:x?} reads only");
                     }
+                    Some(Binding::MemoryEndpoint) => assert_eq!(
+                        (home.2, s.0),
+                        (8, home.0 + 32),
+                        "memory endpoint {c:x?} isn't in a job's slot 1"
+                    ),
                     Some(role) => assert_eq!(
                         (home.2, s.0),
                         (2, home.0 + role.thread_slot() * 32),
@@ -750,6 +826,96 @@ impl World {
                     assert_ne!(s.0, home.0, "binding at {:#x} is in a park slot", s.0);
                 }
             }
+        }
+    }
+
+    /// Checks an object piece's binding in `s` (C16): if its parent is a
+    /// RAM untyped capability of its range, its giver, the binding is that
+    /// giver's only child, and the giver is marked full
+    /// (`kcap::ops::bind_piece`). Every descendant of the binding names its
+    /// range's memory.
+    pub fn check_piece(&self, s: SlotRef, c: &Cap) {
+        if !c.is_object_piece() {
+            return;
+        }
+        let Some((base, size)) = c.object() else {
+            panic!("{c:x?}")
+        };
+        if let Some(p) = slot::read(&self.mem, s).prev
+            && let Cap::Untyped {
+                base: pb,
+                bits,
+                watermark,
+                piece: None,
+                ..
+            } = self.cap(p)
+            && (pb, 1u64 << bits) == (base, size)
+            && mdb::derives_from(&slot::read(&self.mem, p), &slot::read(&self.mem, s))
+        {
+            assert_eq!(watermark, size, "the giver of {c:x?} isn't full");
+            assert_eq!(
+                self.descendants(p).first(),
+                Some(&s),
+                "{c:x?} isn't its giver's first child"
+            );
+            let after = self.descendants(s).len() + 1;
+            assert_eq!(
+                self.descendants(p).len(),
+                after,
+                "the giver of {c:x?} has another child"
+            );
+        }
+    }
+
+    /// Checks every thread's and every job's anchor word: the first
+    /// capability to it in the list's order, its zombie included, and no
+    /// word for an object with no capability left (C16).
+    pub fn check_anchors(&self, caps: &[(SlotRef, Cap)]) {
+        use kcap::cap::{JOB_ANCHOR, THREAD_ANCHOR};
+        // The anchor word's address, and whether it is a job's.
+        let anchor_of = |c: &Cap| match *c {
+            Cap::Thread { ptr, .. }
+            | Cap::Zombie {
+                kind: ZombieKind::Thread,
+                ptr,
+                ..
+            } => Some((ptr + THREAD_ANCHOR, false)),
+            Cap::Job { ptr, .. }
+            | Cap::JobMemory { ptr }
+            | Cap::Zombie {
+                kind: ZombieKind::Job,
+                ptr,
+                ..
+            } => Some((ptr + JOB_ANCHOR, true)),
+            _ => None,
+        };
+        let mut words = BTreeSet::new();
+        for (s, c) in caps {
+            let Some((w, job)) = anchor_of(c) else {
+                continue;
+            };
+            words.insert(w);
+            let prev = slot::read(&self.mem, *s).prev;
+            let first = prev.is_none_or(|p| anchor_of(&self.cap(p)) != Some((w, job)));
+            if first {
+                let a = if job {
+                    mdb::job_anchor(&self.mem, w - JOB_ANCHOR)
+                } else {
+                    mdb::anchor(&self.mem, w - THREAD_ANCHOR)
+                };
+                assert_eq!(
+                    a,
+                    Some(*s),
+                    "the anchor at {w:#x} isn't its object's first capability, at {:#x}",
+                    s.0
+                );
+            }
+        }
+        for (&pa, &word) in self.mem.words.iter() {
+            assert!(
+                words.contains(&pa),
+                "the anchor word at {pa:#x} is {word:#x}, but its object has no capability"
+            );
         }
     }
 

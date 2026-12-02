@@ -99,13 +99,16 @@ pub trait VmStore: Records {
     /// `Other`, on its core's deadline tree (ADR 0056, rule 4).
     fn begin_page_wait(&mut self, t: u64, deadline: u64);
 
-    /// The thread at `t`, waiting on a page, carries its page request: it
-    /// is queued on the pager's endpoint, whose copy `ep` is, as a sender
-    /// that donates nothing, or delivered at once to a waiting pager (ADR
-    /// 0057, rule 6). A delivery calls [`crate::pager::received`] back.
+    /// The thread at `t`, waiting on a page or on memory, carries its page
+    /// request or its job's memory request: it is queued on the endpoint
+    /// whose copy `ep` is, the pager's or the paying job's memory
+    /// endpoint, as a sender that donates nothing, or delivered at once to
+    /// a waiting receiver (ADR 0057, rule 6; ADR 0058, rule 6). A delivery
+    /// calls [`crate::pager::received`] or [`crate::memreq::received`]
+    /// back, as the thread's wait says.
     fn send_request(&mut self, t: u64, ep: &kcap::cap::Cap);
 
-    /// The thread at `t` no longer carries its page request: it leaves the
+    /// The thread at `t` no longer carries its request: it leaves the
     /// endpoint's queue. Its wait goes on.
     fn withdraw_request(&mut self, t: u64);
 
@@ -121,6 +124,27 @@ pub trait VmStore: Records {
 
     /// Takes `p` off the work list it is on.
     fn unqueue_pending(&mut self, p: crate::Pend);
+
+    // Memory requests' effects ([`crate::memreq`]; C16, K51): the memory
+    // wait is the kernel's, as a page wait is.
+
+    /// The thread at `t`, running, starts a memory wait with `deadline`,
+    /// its fault attempt's: a wait the kernel keeps, donation's `Other`,
+    /// on its core's deadline tree (ADR 0056, rule 4).
+    fn begin_memory_wait(&mut self, t: u64, deadline: u64);
+
+    /// The memory wait of the thread at `t` ends as `end` says: it repeats
+    /// its access, or takes a memory fault whose details its wait state
+    /// holds ([`crate::memreq::details`]). It is out of its record already.
+    fn end_memory_wait(&mut self, t: u64, end: crate::memreq::End);
+
+    /// Puts the decided memory-request record at `rec` on this core's work
+    /// list, which ends its waiters' waits one per unit. Called only when
+    /// it is on none ([`crate::memreq::wlinks`]).
+    fn queue_memory(&mut self, rec: u64);
+
+    /// Takes the record at `rec` off the work list it is on.
+    fn unqueue_memory(&mut self, rec: u64);
 
     /// Copies the 4 KiB page at `src` into the one at `dst`, both RAM,
     /// through the direct map (kernel specification K43; a copy-on-write

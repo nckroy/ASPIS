@@ -8,8 +8,9 @@
 //! `kvm` holds the logic, tested on the host. This module gives it what it
 //! needs from the kernel:
 //!
-//! - [`store::KStore`]: records through the direct map, the root job's pool
-//!   ([`pool`]), the capability slots and deletion hooks of [`crate::cap`],
+//! - [`store::KStore`]: records through the direct map, the jobs' free
+//!   pages in the node's store ([`pool`], [`crate::job`]), the capability
+//!   slots and deletion hooks of [`crate::cap`],
 //!   the translation tables, and the barriers and TLB maintenance of each
 //!   change (kernel specification, "Cross-core signals and TLB
 //!   maintenance");
@@ -26,11 +27,17 @@
 //!
 //! # Seams for later chunks
 //!
-//! - **C16:** jobs replace the root job's pool ([`pool`]) behind
-//!   `kvm::job::JobMem`, with no call site changed; memory requests replace
-//!   the memory faults a fault takes at once (K51).
+//! - **C16:** jobs replaced the root job's pool ([`pool`]) behind
+//!   `kvm::job::JobMem`, with no call site changed, and a fault that finds
+//!   no free page waits on its paying job's memory request (K51;
+//!   [`crate::job`]).
 //! - **C17:** the entry table calls [`syscall`]'s functions, with the
-//!   numbers of their results (K28, K30).
+//!   numbers of their results (K28, K30). The root server's address space,
+//!   which the kernel builds at boot, belongs to no job, but its tables and
+//!   mapping records come from the root job (ADR 0048, rule 1; kernel
+//!   specification, "Mapping and unmapping"): C17 sets it up with
+//!   `kvm::space::init(.., pool::root_job())`, since a space whose job word
+//!   is 0 would take no page ([`pool::take`]).
 
 pub mod boot;
 #[cfg(aspis_test_build)]

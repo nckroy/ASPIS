@@ -4,8 +4,9 @@
 //! The kernel's virtual-memory logic (C15): memory objects, mappings,
 //! copy-on-write clones, the pager protocol and word waits (ADR 0057,
 //! memory objects and the pager protocol; ADR 0056, faults and page-fetch
-//! deadlines; ADR 0053, rule 6, word waits), kept apart from the kernel so
-//! that it can be tested on the host.
+//! deadlines; ADR 0053, rule 6, word waits), and C16's memory requests
+//! (ADR 0058, rules 6 and 7), kept apart from the kernel so that it can be
+//! tested on the host.
 //!
 //! The mechanism is in `docs/design/kernel-specification.md`, sections
 //! "Untyped memory and kernel records", "Memory objects and mappings",
@@ -30,8 +31,8 @@
 //! - [`args`]: every C15 call's arguments, checked first (kernel
 //!   specification, "Until C17: the test trap").
 //! - [`job`]: the job seam C16 fills: taking and returning pages, charges,
-//!   and the relations between jobs (kernel specification, "The root job
-//!   until C16").
+//!   the relations between jobs, and what a memory request needs of the
+//!   paying job (kernel specification, "Job memory").
 //! - [`slab`]: small kernel records in per-job slab pages (K02).
 //! - [`index`]: a memory object's page index, a radix tree of 512-byte
 //!   nodes.
@@ -45,6 +46,10 @@
 //!   attempt that arms a fault's fetch timeout.
 //! - [`pager`]: the pager protocol: page requests, page waits, Supply,
 //!   Fail, Read-ahead and Query (K43 to K45, K74), which `specs/Pager.tla`
+//!   models.
+//! - [`memreq`]: memory requests: a fault that finds no free page in its
+//!   paying job waits on the job's one memory request, which the memory
+//!   server answers (C16; K51, K54), which `specs/MemoryRequest.tla`
 //!   models.
 //! - [`range`]: long operations on a range of an object, Evict, Clean,
 //!   Query with clearing, Decommit, the copy-on-write break and Clone's
@@ -83,6 +88,7 @@ pub mod index;
 pub mod job;
 pub mod list;
 pub mod mapping;
+pub mod memreq;
 pub mod object;
 pub mod pager;
 pub mod range;
@@ -95,8 +101,7 @@ pub mod wordwait;
 
 pub use kipc::msg::Status;
 
-/// A job, by its record's physical address (C16's job object; until C16,
-/// the root job's stand-in). [`Job::NONE`] is no job: a boot memory
+/// A job, by its record's physical address (C16's job object). [`Job::NONE`] is no job: a boot memory
 /// object's, which counts as every job's ancestor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Job(pub u64);

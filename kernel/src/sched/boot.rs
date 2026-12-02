@@ -171,6 +171,8 @@ pub fn init() {
         s.mcp = FIRST_THREAD_PRIORITY;
         s.core = core as u8;
     });
+    // It joins the root job, whose process the root server is (C16).
+    crate::job::thread_made(t, crate::job::root());
     let ts = cboot::root_slot(cboot::FIRST_THREAD);
     let cs = cboot::root_slot(cboot::FIRST_CONTEXT);
     if let Err(e) = context::configure(ctl, cs, FIRST_CONTEXT_US, FIRST_CONTEXT_US, 0, 0) {

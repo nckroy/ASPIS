@@ -387,6 +387,18 @@ pub enum Status {
     /// A word wait found another value, and returned at once (C15; K30;
     /// ADR 0053, rule 6).
     ValueChanged = 18,
+    /// The job, or an ancestor, is ending or has ended (C16; kernel
+    /// specification, "Ending a job"): it is refused gives, children,
+    /// retypes and copies of its untyped memory, and every operation on an
+    /// ended job.
+    JobDying = 19,
+    /// The change would take a job's subtree past its limit, or an
+    /// ancestor's, or a share past its parent's (C16; ADR 0058, rules 4
+    /// and 8).
+    AtLimit = 20,
+    /// A new job would sit more than 32 levels below the root job (C16;
+    /// kernel specification, "Job capabilities").
+    TooDeep = 21,
 }
 
 /// Set in x0 when a call that ended canceled, timed out or "object
@@ -397,7 +409,7 @@ pub const UNKNOWN_CALL: u64 = u64::MAX;
 
 impl Status {
     /// Every status, in number order.
-    pub const ALL: [Status; 19] = [
+    pub const ALL: [Status; 22] = [
         Status::Ok,
         Status::Canceled,
         Status::TimedOut,
@@ -417,6 +429,9 @@ impl Status {
         Status::Misaligned,
         Status::NoMemory,
         Status::ValueChanged,
+        Status::JobDying,
+        Status::AtLimit,
+        Status::TooDeep,
     ];
 
     /// The kernel's internal name (K30).
@@ -441,6 +456,9 @@ impl Status {
             Status::Misaligned => "misaligned",
             Status::NoMemory => "no_memory",
             Status::ValueChanged => "value_changed",
+            Status::JobDying => "job_dying",
+            Status::AtLimit => "at_limit",
+            Status::TooDeep => "too_deep",
         }
     }
 

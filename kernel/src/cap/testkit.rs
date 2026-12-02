@@ -165,6 +165,8 @@ impl Scratch {
     /// `ut`, in the next free slots, and returns the first slot.
     pub fn try_make(&mut self, ut: SlotRef, ty: ObjectType, count: u64) -> Result<SlotRef, Error> {
         let i = self.next;
+        // Say so plainly, rather than as the retype's BadRange.
+        assert!(i + count <= SLOTS, "the scratch CNode is full");
         retype(ut, ty, self.cnode(), i, count)?;
         self.next += count;
         Ok(self.slot(i))

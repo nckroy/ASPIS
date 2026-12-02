@@ -10,12 +10,12 @@
 //!
 //! | Kind | Word 0 | Word 1 |
 //! |---|---|---|
-//! | Untyped | tag, device (5), size bits (6-11), base (12-47, in place) | watermark |
+//! | Untyped | tag, device (5), size bits (6-11), base (12-47, in place), piece (48-50) | watermark; for a piece of at most 2^26 bytes, the watermark (0-26) and its job's pointer >> 11 (27-63) |
 //! | CNode | tag, radix (5-10), guard size (11-16), pointer >> 6 (17-58) | guard |
-//! | Frame | tag, device (5), size code (6-7), rights (8-11), base >> 12 (16-51) | 0; or a binding's mapping: VA, with bit 0 set, write in bit 1, execute in bit 2; or bit 3 alone, a thread's IPC buffer (C14) |
+//! | Frame | tag, device (5), size code (6-7), rights (8-11), base >> 12 (16-51) | 0; or bit 3 alone, a thread's IPC buffer (C14) |
 //! | Address space | tag, rights (5-8), base (13-47, in place) | 0 |
-//! | Endpoint | tag, rights (5-8), pointer >> 6 (9-50), binding (51-52) | badge, 0 if unbadged |
-//! | Zombie | tag, zombie kind (5-7), radix or size bits (8-13), pointer >> 6 (14-55) | slots still to clear; for an endpoint or an eventcount, 1 while waiters are left |
+//! | Endpoint | tag, rights (5-8), pointer >> 6 (9-50), binding (51-53) | badge, 0 if unbadged |
+//! | Zombie | tag, zombie kind (5-7 and 56), radix or size bits (8-13), pointer >> 6 (14-55) | slots still to clear; for an endpoint or an eventcount, 1 while waiters are left |
 //! | Thread | tag, rights (5-8), pointer >> 11 (9-45) | 0 |
 //! | Scheduling context | tag, size bits (5-8), binding (9-10), pointer >> 8 (11-50) | 0 |
 //! | Scheduling control | tag, core (5-12) | 0 |
@@ -25,6 +25,8 @@
 //! | Memory object | tag, rights (5-8), binding (9-12), pointer >> 9 (13-51) | an IPC buffer's page, in pages; otherwise 0 |
 //! | Pager | tag, rights (5-8), pointer >> 9 (13-51) | 0 |
 //! | Device memory | tag, rights (5-8), non-cacheable (9), size bits (10-15), base >> 12 (16-51), binding (52-55) | a page count, reserved: always 0 from C15 |
+//! | Job | tag, rights (5-8), pointer >> 11 (9-45) | 0 |
+//! | Job memory | tag, pointer >> 11 (9-45) | 0 |
 //! | Interrupt control | tag | 0 |
 //! | Interrupt handler | tag, entry pointer >> 7 (5-45) | 0 |
 //! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
@@ -32,7 +34,7 @@
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
-//! ([`Binding`]), as a frame's binding records its mapping, so its unbind
+//! ([`Binding`]), so its unbind
 //! step depends only on the capability, never on the slot's index (kernel
 //! specification, "Derivation and revocation", "What moves"). The thread is
 //! the object that holds the slot: its address rounded down to the thread's
@@ -69,10 +71,29 @@
 //! a child of it; a clone of such a clone keeps another copy beside the
 //! cloned clone's (K78).
 //!
+//! C16 adds jobs (ADR 0058). A job capability and a job-memory capability
+//! that name one 2 KiB job record are one object ([`Cap::same_object`]),
+//! as a memory object and its pager capability are: the job-memory kind is
+//! the memory server's narrower capability, which lends, takes back, reads
+//! accounts, lists pieces and answers memory requests, and nothing else
+//! (kernel specification K53). A job keeps its memory endpoint's copy in its slot
+//! 1, in the memory-endpoint role, and its first eight object pieces'
+//! untyped capabilities in slots 2 to 9 ([`JOB_SLOTS`]). An untyped
+//! capability of at most 2^26 bytes names its job in word 1, beside its
+//! watermark, so the job it charges is found from the capability alone
+//! (K04); a larger one is the root job's. An object piece's capability,
+//! which only the job holds, is marked in word 0 ([`Piece`]): a binding,
+//! made from its giver's untyped capability as seL4 copies one, and the
+//! giver's child ([`crate::ops::bind_piece`]). The copy its process
+//! retypes from is a plain untyped capability of the job, the binding's
+//! child. A job keeps an anchor word, as a thread does ([`JOB_ANCHOR`]),
+//! so that a listing of its parent can place a job capability before it.
+//!
 //! **Binding codes** are four bits ([`Binding`]). The roles' fields are
 //! narrower in the kinds that hold few roles, so each kind maps its own
-//! field: an endpoint's two bits hold 1 for a fault endpoint, 2 for a
-//! timeout endpoint and 3 for a pager endpoint; a scheduling context's
+//! field: an endpoint's three bits hold 1 for a fault endpoint, 2 for a
+//! timeout endpoint, 3 for a pager endpoint and 4 for a job's memory
+//! endpoint (C16, which widened the field from two bits); a scheduling context's
 //! and an eventcount's hold their roles' codes; a memory object's and a
 //! device memory object's four bits hold the code itself.
 //!
@@ -82,15 +103,15 @@
 //! (ADR 0050, rule 1).
 
 use kmem::untyped::{
-    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS,
+    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, JOB_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS,
     MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MEMORY_OBJECT_BITS,
     MIN_BITS, MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS,
     MIN_WAIT_SET_BITS, REPLY_BITS, THREAD_BITS,
 };
 use kmem::{BLOCK_1G, BLOCK_2M, PAGE_SIZE};
 
+use crate::SLOT_BITS;
 use crate::rights::Rights;
-use crate::{SLOT_BITS, SLOT_SIZE};
 
 const TAG_NULL: u64 = 0;
 const TAG_UNTYPED: u64 = 1;
@@ -108,7 +129,9 @@ const TAG_WAIT_SET: u64 = 12;
 const TAG_MEMORY_OBJECT: u64 = 13;
 const TAG_PAGER: u64 = 14;
 const TAG_DEVICE_MEMORY: u64 = 15;
-// Tags 16 to 19 are unused.
+const TAG_JOB: u64 = 16;
+const TAG_JOB_MEMORY: u64 = 17;
+// Tags 18, 19 and 24 to 31 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
@@ -131,17 +154,50 @@ pub const MAPPING_RECORD_BITS: u32 = 7;
 /// context, bound eventcount (C14) and IPC buffer (C14, K29) (kernel
 /// specification K07).
 pub const THREAD_SLOTS: u64 = 8;
+/// Where a thread keeps its anchor word, from its start: the slot of the
+/// first capability to it in the derivation tree's order, as a link is
+/// kept ([`crate::mdb`], "Anchors"), or 0 for none. It is the first word
+/// of the 320 bytes C15 kept at 0x6C0 (C16; kernel specification K41).
+pub const THREAD_ANCHOR: u64 = 0x6C0;
+
+/// Slots in a job's record (C16; kernel specification K07): slot 0 is the
+/// park slot, slot 1 holds its memory endpoint's copy
+/// ([`Binding::MemoryEndpoint`]), and slots 2 to 9 hold its first eight
+/// object pieces' untyped capabilities ([`JOB_PIECE_SLOT`]).
+pub const JOB_SLOTS: u64 = 10;
+/// The job slot that holds its memory endpoint's copy (C16).
+pub const JOB_MEMORY_ENDPOINT_SLOT: u64 = 1;
+/// Where a job keeps its anchor word, from its record's start: the slot of
+/// the first capability to it in the derivation tree's order, a job or
+/// job-memory capability or its zombie, kept as [`THREAD_ANCHOR`] is
+/// ([`crate::mdb`], "Anchors"), or 0 for none. It is the record's spare
+/// word at 0x238, which `kjob`'s layout names (C16; kernel specification
+/// K41).
+pub const JOB_ANCHOR: u64 = 0x238;
+/// The first job slot that holds an object piece's untyped capability
+/// (C16); the job's later pieces live in piece records.
+pub const JOB_PIECE_SLOT: u64 = 2;
+/// The largest untyped piece that names its job in its capability: 2^26
+/// bytes, 64 MiB. Its watermark then fits word 1's low 27 bits, and the job
+/// record's address, shifted right by [`JOB_BITS`], the other 37 (C16;
+/// kernel specification K04). A job's pieces are never larger.
+pub const MAX_JOB_PIECE_BITS: u8 = 26;
+/// The bits of word 1 an untyped capability of at most
+/// [`MAX_JOB_PIECE_BITS`] keeps its watermark in.
+const WATERMARK_BITS: u32 = MAX_JOB_PIECE_BITS as u32 + 1;
 
 /// Addresses are below 2^48.
 const ADDR_MASK: u64 = (1 << 48) - 1;
 /// Where an address space's record starts, past its level-0 table.
 pub const RECORD_OFFSET: u64 = 4096;
-/// The record's header: the ASID word, then three words kept for C15 and
-/// C16.
+/// The record's header: the ASID word, C15's job and mapping-tree words,
+/// and a spare word (`kvm::space`).
 pub const RECORD_HEADER: u64 = 32;
-/// Slots in an address space's record: the park slot, then the binding
-/// slots.
-pub const RECORD_SLOTS: u64 = (RECORD_OFFSET - RECORD_HEADER) / SLOT_SIZE;
+/// Slots in an address space's record: the park slot alone. Its mappings'
+/// copies live in their mapping records (C15), so C11's binding slots,
+/// which nothing bound into from C15, went with C16 (kernel specification
+/// K07). The rest of the record's page is spare.
+pub const RECORD_SLOTS: u64 = 1;
 
 /// log2 of an interrupt handler's entry: 128 bytes (C13b; kernel
 /// specification K07). The kernel checks it agrees with `kirq`'s.
@@ -197,19 +253,12 @@ impl FrameSize {
     }
 }
 
-/// A frame binding's mapping (C11; C15's mapping records replace it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Mapping {
-    /// The virtual address, aligned to the frame's size.
-    pub va: u64,
-    pub write: bool,
-    pub exec: bool,
-}
-
 /// The role of a copy the kernel keeps (module docs). Each role fits one
 /// kind: the endpoints' roles an endpoint, the context's a scheduling
 /// context, the eventcount's roles an eventcount, the IPC buffer's a frame
-/// (C15: a memory object).
+/// (C15: a memory object). An object piece's untyped capability is a
+/// binding too (C16), with no code here: it records its role in
+/// [`Piece`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Binding {
     /// The thread's fault endpoint, in thread slot 3.
@@ -238,12 +287,16 @@ pub enum Binding {
     /// read only, in the clone's slot 1 (C15; ADR 0049, rule 4; ADR 0057,
     /// rule 4; kernel specification K78). Not a thread's.
     ReadThrough,
+    /// A job's copy of its memory endpoint's capability, badged, in the
+    /// job's slot 1 (C16; ADR 0058, rule 6; kernel specification K51). Not
+    /// a thread's.
+    MemoryEndpoint,
 }
 
 impl Binding {
     /// The role's code, in four bits (module docs). A frame records its one
     /// role in a bit of its own instead, and an endpoint its roles in a
-    /// field of two ([`Binding::endpoint_code`]).
+    /// field of three bits, 51 to 53 (C16; [`Binding::endpoint_code`]).
     const fn code(b: Option<Binding>) -> u64 {
         match b {
             None => 0,
@@ -256,6 +309,7 @@ impl Binding {
             Some(Binding::Mapping) => 7,
             Some(Binding::PagerEndpoint) => 8,
             Some(Binding::ReadThrough) => 9,
+            Some(Binding::MemoryEndpoint) => 10,
         }
     }
 
@@ -270,18 +324,21 @@ impl Binding {
             7 => Some(Binding::Mapping),
             8 => Some(Binding::PagerEndpoint),
             9 => Some(Binding::ReadThrough),
+            10 => Some(Binding::MemoryEndpoint),
             _ => None,
         }
     }
 
-    /// An endpoint's role in its two-bit field: 1 a fault endpoint, 2 a
-    /// timeout endpoint, 3 a pager endpoint (C15). Any other role doesn't
-    /// fit an endpoint, and encodes as none ([`Cap::is_valid`] refuses it).
+    /// An endpoint's role in its three-bit field: 1 a fault endpoint, 2 a
+    /// timeout endpoint, 3 a pager endpoint (C15), 4 a job's memory
+    /// endpoint (C16). Any other role doesn't fit an endpoint, and encodes
+    /// as none ([`Cap::is_valid`] refuses it).
     const fn endpoint_code(b: Option<Binding>) -> u64 {
         match b {
             Some(Binding::FaultEndpoint) => 1,
             Some(Binding::TimeoutEndpoint) => 2,
             Some(Binding::PagerEndpoint) => 3,
+            Some(Binding::MemoryEndpoint) => 4,
             _ => 0,
         }
     }
@@ -291,6 +348,7 @@ impl Binding {
             1 => Some(Binding::FaultEndpoint),
             2 => Some(Binding::TimeoutEndpoint),
             3 => Some(Binding::PagerEndpoint),
+            4 => Some(Binding::MemoryEndpoint),
             _ => None,
         }
     }
@@ -303,13 +361,15 @@ impl Binding {
                 | Binding::Mapping
                 | Binding::PagerEndpoint
                 | Binding::ReadThrough
+                | Binding::MemoryEndpoint
         )
     }
 
     /// The thread slot that holds a copy in this role. A wait-set entry, a
-    /// mapping, a pager endpoint and a read-through root aren't a thread's
-    /// ([`Binding::is_thread_role`]): for them this is 0, the park slot,
-    /// which never holds a binding, so it names no binding slot.
+    /// mapping, a pager endpoint, a read-through root and a job's memory
+    /// endpoint aren't a thread's ([`Binding::is_thread_role`]): for them
+    /// this is 0, the park slot, which never holds a binding, so it names
+    /// no binding slot.
     pub const fn thread_slot(self) -> u64 {
         match self {
             Binding::FaultEndpoint => 3,
@@ -320,14 +380,20 @@ impl Binding {
             Binding::WaitSetEntry
             | Binding::Mapping
             | Binding::PagerEndpoint
-            | Binding::ReadThrough => 0,
+            | Binding::ReadThrough
+            | Binding::MemoryEndpoint => 0,
         }
     }
 
     const fn fits_endpoint(b: Option<Binding>) -> bool {
         matches!(
             b,
-            None | Some(Binding::FaultEndpoint | Binding::TimeoutEndpoint | Binding::PagerEndpoint)
+            None | Some(
+                Binding::FaultEndpoint
+                    | Binding::TimeoutEndpoint
+                    | Binding::PagerEndpoint
+                    | Binding::MemoryEndpoint
+            )
         )
     }
 
@@ -359,9 +425,10 @@ impl Binding {
 }
 
 /// Which object a zombie is finishing: the kinds that have slots, and the
-/// kinds that have queues of waiting threads (C14). Its code is three bits
-/// of word 0: 0 to 5 C11's to C14's, 6 C15's, 7 C13b's. A later kind
-/// widens the field into bit 56, which no zombie uses.
+/// kinds that have queues of waiting threads (C14). Its code is four bits
+/// of word 0, bits 5 to 7 and 56: 0 to 5 C11's to C14's, 6 C15's, 7
+/// C13b's, 8 C16's. C16 widened the field into bit 56, which the zombie's
+/// pointer, in bits 14 to 55, leaves free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ZombieKind {
     /// A CNode of `2^radix` slots.
@@ -382,6 +449,10 @@ pub enum ZombieKind {
     MemoryObject,
     /// An interrupt handler: its entry's two slots (C13b).
     IrqHandler,
+    /// A job (C16): it drains first, which ends the job and everything it
+    /// made, its child jobs included, then clears its ten slots
+    /// ([`JOB_SLOTS`]; kernel specification, "Ending a job").
+    Job,
 }
 
 impl ZombieKind {
@@ -396,10 +467,98 @@ impl ZombieKind {
     /// Whether the zombie drains before it clears its slots (C15): an
     /// address space's mapping records and page tables, and a memory
     /// object's mappings, IPC buffers, clones, waiters and pages, go one
-    /// item per step, as a queue zombie's waiters do. While it drains its
-    /// count is its slots plus one ([`Cap::zombie`]).
+    /// item per step, as a queue zombie's waiters do; a job's drain is its
+    /// end, one unit a step (C16). While it drains its count is its slots
+    /// plus one ([`Cap::zombie`]).
     pub const fn drains_first(self) -> bool {
-        matches!(self, ZombieKind::AddressSpace | ZombieKind::MemoryObject)
+        matches!(
+            self,
+            ZombieKind::AddressSpace | ZombieKind::MemoryObject | ZombieKind::Job
+        )
+    }
+
+    /// The kind's code, in four bits (the type's docs), and the radix or
+    /// size bits it carries, 0 for a kind that has none.
+    const fn code(self) -> (u64, u8) {
+        match self {
+            ZombieKind::CNode { radix } => (0, radix),
+            ZombieKind::AddressSpace => (1, 0),
+            ZombieKind::Thread => (2, 0),
+            ZombieKind::Endpoint => (3, 0),
+            ZombieKind::Eventcount => (4, 0),
+            ZombieKind::WaitSet { bits } => (5, bits),
+            ZombieKind::MemoryObject => (6, 0),
+            ZombieKind::IrqHandler => (7, 0),
+            ZombieKind::Job => (8, 0),
+        }
+    }
+
+    const fn from_code(code: u64, bits: u8) -> Option<ZombieKind> {
+        Some(match code {
+            0 => ZombieKind::CNode { radix: bits },
+            1 => ZombieKind::AddressSpace,
+            2 => ZombieKind::Thread,
+            3 => ZombieKind::Endpoint,
+            4 => ZombieKind::Eventcount,
+            5 => ZombieKind::WaitSet { bits },
+            6 => ZombieKind::MemoryObject,
+            7 => ZombieKind::IrqHandler,
+            8 => ZombieKind::Job,
+            _ => return None,
+        })
+    }
+}
+
+/// The role of an object piece's untyped capability, which the job holds in
+/// its record (C16; ADR 0047, rule 3; kernel specification, "Job memory").
+/// Every role's capability is a binding ([`Cap::is_binding`]): deleting
+/// it runs its unbind hook, which takes the piece out of its job.
+///
+/// A reserved or borrowed piece is made from its giver's untyped
+/// capability, as seL4 copies one, and is the giver's child in the
+/// derivation tree ([`crate::ops::bind_piece`]): a reserved piece from
+/// untyped memory of the parent job, a borrowed one from the pool's
+/// untyped memory, which is the root job's. So pieces nest along the job
+/// tree, and a holder of an ancestor capability can revoke a piece and
+/// everything made from it; a revocation deletes such a binding only once
+/// its descendants are gone ([`crate::mdb::first_deletable_child`]). A
+/// device piece is device memory moved into the binding with its place in
+/// the tree kept. Its process gets a child copy, a plain untyped capability
+/// of the job, and retypes from that. The role is word 0's bits 48 to 50:
+/// bit 48 marks a piece, bit 49 a borrowed one, bit 50 a device one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Piece {
+    /// RAM carved from the job's reservation (ADR 0058, rule 3).
+    Reserved,
+    /// RAM lent from the node's pool, above the reservation (ADR 0058,
+    /// rule 4): the memory server may take it back once it is empty.
+    Borrowed,
+    /// Device memory, given to the job so that its device memory objects
+    /// end with it. It counts against no reservation or limit (ADR 0058,
+    /// rule 2).
+    Device,
+}
+
+impl Piece {
+    /// The role's three bits, from bit 48 (the type's docs).
+    const fn bits(p: Option<Piece>) -> u64 {
+        match p {
+            None => 0,
+            Some(Piece::Reserved) => 1,
+            Some(Piece::Borrowed) => 0b011,
+            Some(Piece::Device) => 0b101,
+        }
+    }
+
+    const fn from_bits(b: u64) -> Option<Piece> {
+        match b {
+            1 => Some(Piece::Reserved),
+            0b011 => Some(Piece::Borrowed),
+            0b101 => Some(Piece::Device),
+            // 0 is no piece; anything else re-encodes differently, and
+            // decode refuses it.
+            _ => None,
+        }
     }
 }
 
@@ -439,6 +598,9 @@ pub enum Kind {
     IrqControl,
     IrqHandler,
     ItsDevice,
+    // C16's kinds.
+    Job,
+    JobMemory,
 }
 
 /// Which of the ITS's shared tables an ITS table is (C13b; K38).
@@ -475,11 +637,18 @@ pub enum Cap {
     Null,
     /// Untyped memory: a piece of `2^bits` bytes at `base`, with its
     /// watermark, as seL4 keeps it in the capability (ADR 0048, rule 1).
+    /// `job` is the record of the job its objects are charged to, 0 for the
+    /// root job; only a piece of at most [`MAX_JOB_PIECE_BITS`] names a
+    /// job, and a larger one is always the root job's (C16; K04). Retype
+    /// and copy keep the job. `piece` is set only on an object piece's
+    /// capability, which its job keeps ([`Piece`]); a copy drops it.
     Untyped {
         base: u64,
         bits: u8,
         device: bool,
         watermark: u64,
+        job: u64,
+        piece: Option<Piece>,
     },
     /// A CNode of `2^radix` slots at `ptr`, with the guard that lookup
     /// consumes before its index (ADR 0049, rule 1).
@@ -489,23 +658,24 @@ pub enum Cap {
         guard_size: u8,
         guard: u64,
     },
-    /// A frame. `mapping` is set only on a binding: the copy that a mapping
-    /// keeps in an address space's record (ADR 0049, rule 4). `binding` is
-    /// set only on the copy a thread keeps of its IPC buffer's frame, in
-    /// thread slot 7 (C14; K29); a frame never has both.
+    /// A frame. `binding` is set only on the copy a thread keeps of its
+    /// IPC buffer's frame, in thread slot 7 (C14; K29). C11's frame
+    /// mappings, a frame's copy in an address space's record, went with
+    /// C16: memory objects are what a space maps (C15; K07).
     Frame {
         base: u64,
         size: FrameSize,
         device: bool,
         rights: Rights,
-        mapping: Option<Mapping>,
         binding: Option<Binding>,
     },
     /// An address space: its level-0 table, then its record.
     AddressSpace { base: u64, rights: Rights },
     /// An endpoint, with its badge (0 is unbadged; ADR 0049, rule 3). Its
     /// operations are C14's. `binding` is set only on a thread's copy of
-    /// its fault or timeout endpoint (C12).
+    /// its fault or timeout endpoint (C12), a memory object's copy of its
+    /// pager's endpoint (C15), or a job's copy of its memory endpoint
+    /// (C16).
     Endpoint {
         ptr: u64,
         rights: Rights,
@@ -602,6 +772,17 @@ pub enum Cap {
     /// An ITS device of `2^bits` bytes: its header and its interrupt
     /// translation table (C13b). It carries no rights, as untyped memory.
     ItsDevice { ptr: u64, bits: u8 },
+    /// A job, by its 2 KiB record (C16; ADR 0058). The read right lists
+    /// and reads; the write right does everything else (kernel
+    /// specification K53, "Rights by object type").
+    Job { ptr: u64, rights: Rights },
+    /// A job-memory capability (C16; ADR 0058, rule 9; kernel
+    /// specification K53): the same record as its job, so the two are one
+    /// object. It lends, takes back, reads accounts, lists pieces and
+    /// answers memory requests, and nothing else, so it carries no rights: its kind fixes
+    /// what it allows. It is made from a job capability with the write
+    /// right ([`Cap::job_memory_of`]).
+    JobMemory { ptr: u64 },
 }
 
 impl Cap {
@@ -616,12 +797,20 @@ impl Cap {
                 bits,
                 device,
                 watermark,
+                job,
+                piece,
             } => [
                 TAG_UNTYPED
                     | (device as u64) << 5
                     | (bits as u64 & 63) << 6
-                    | (base & ADDR_MASK & !mask(12)),
-                watermark,
+                    | (base & ADDR_MASK & !mask(12))
+                    | Piece::bits(piece) << 48,
+                if bits <= MAX_JOB_PIECE_BITS {
+                    (watermark & mask(WATERMARK_BITS))
+                        | ((job & ADDR_MASK) >> JOB_BITS) << WATERMARK_BITS
+                } else {
+                    watermark
+                },
             ],
             Cap::CNode {
                 ptr,
@@ -640,18 +829,9 @@ impl Cap {
                 size,
                 device,
                 rights,
-                mapping,
                 binding,
             } => {
-                let w1 = match mapping {
-                    None => 0,
-                    Some(m) => {
-                        (m.va & ADDR_MASK & !mask(12))
-                            | (m.write as u64) << 1
-                            | (m.exec as u64) << 2
-                            | 1
-                    }
-                } | (matches!(binding, Some(Binding::IpcBuffer)) as u64) << 3;
+                let w1 = (matches!(binding, Some(Binding::IpcBuffer)) as u64) << 3;
                 [
                     TAG_FRAME
                         | (device as u64) << 5
@@ -679,6 +859,11 @@ impl Cap {
                     | Binding::endpoint_code(binding) << 51,
                 badge,
             ],
+            Cap::Job { ptr, rights } => [
+                TAG_JOB | (rights.bits() as u64) << 5 | ((ptr & ADDR_MASK) >> JOB_BITS) << 9,
+                0,
+            ],
+            Cap::JobMemory { ptr } => [TAG_JOB_MEMORY | ((ptr & ADDR_MASK) >> JOB_BITS) << 9, 0],
             Cap::Thread { ptr, rights } => [
                 TAG_THREAD | (rights.bits() as u64) << 5 | ((ptr & ADDR_MASK) >> 11) << 9,
                 0,
@@ -761,21 +946,13 @@ impl Cap {
                 pages,
             ],
             Cap::Zombie { kind, ptr, n } => {
-                let (code, radix) = match kind {
-                    ZombieKind::CNode { radix } => (0, radix),
-                    ZombieKind::AddressSpace => (1, 0),
-                    ZombieKind::Thread => (2, 0),
-                    ZombieKind::Endpoint => (3, 0),
-                    ZombieKind::Eventcount => (4, 0),
-                    ZombieKind::WaitSet { bits } => (5, bits),
-                    ZombieKind::MemoryObject => (6, 0),
-                    ZombieKind::IrqHandler => (7, 0),
-                };
+                let (code, radix) = kind.code();
                 [
                     TAG_ZOMBIE
-                        | code << 5
+                        | (code & 7) << 5
                         | (radix as u64 & 63) << 8
-                        | ((ptr & ADDR_MASK) >> 6) << 14,
+                        | ((ptr & ADDR_MASK) >> 6) << 14
+                        | (code >> 3 & 1) << 56,
                     n,
                 ]
             }
@@ -788,12 +965,25 @@ impl Cap {
         let [w0, w1] = w;
         let cap = match w0 & 31 {
             TAG_NULL => Cap::Null,
-            TAG_UNTYPED => Cap::Untyped {
-                base: w0 & ADDR_MASK & !mask(12),
-                bits: ((w0 >> 6) & 63) as u8,
-                device: w0 & 1 << 5 != 0,
-                watermark: w1,
-            },
+            TAG_UNTYPED => {
+                let bits = ((w0 >> 6) & 63) as u8;
+                let (watermark, job) = if bits <= MAX_JOB_PIECE_BITS {
+                    (
+                        w1 & mask(WATERMARK_BITS),
+                        (w1 >> WATERMARK_BITS) << JOB_BITS,
+                    )
+                } else {
+                    (w1, 0)
+                };
+                Cap::Untyped {
+                    base: w0 & ADDR_MASK & !mask(12),
+                    bits,
+                    device: w0 & 1 << 5 != 0,
+                    watermark,
+                    job,
+                    piece: Piece::from_bits((w0 >> 48) & 7),
+                }
+            }
             TAG_CNODE => Cap::CNode {
                 ptr: ((w0 >> 17) & mask(42)) << 6,
                 radix: ((w0 >> 5) & 63) as u8,
@@ -805,15 +995,6 @@ impl Cap {
                 size: FrameSize::from_code((w0 >> 6) & 3)?,
                 device: w0 & 1 << 5 != 0,
                 rights: Rights::from_bits((w0 >> 8) as u8),
-                mapping: if w1 & 1 == 0 {
-                    None
-                } else {
-                    Some(Mapping {
-                        va: w1 & ADDR_MASK & !mask(12),
-                        write: w1 & 2 != 0,
-                        exec: w1 & 4 != 0,
-                    })
-                },
                 binding: if w1 & 8 == 0 {
                     None
                 } else {
@@ -828,7 +1009,14 @@ impl Cap {
                 ptr: ((w0 >> 9) & mask(42)) << 6,
                 rights: Rights::from_bits((w0 >> 5) as u8),
                 badge: w1,
-                binding: Binding::from_endpoint_code((w0 >> 51) & 3),
+                binding: Binding::from_endpoint_code((w0 >> 51) & 7),
+            },
+            TAG_JOB => Cap::Job {
+                ptr: ((w0 >> 9) & mask(37)) << JOB_BITS,
+                rights: Rights::from_bits((w0 >> 5) as u8),
+            },
+            TAG_JOB_MEMORY => Cap::JobMemory {
+                ptr: ((w0 >> 9) & mask(37)) << JOB_BITS,
             },
             TAG_THREAD => Cap::Thread {
                 ptr: ((w0 >> 9) & mask(37)) << 11,
@@ -889,21 +1077,10 @@ impl Cap {
                 binding: Binding::from_code((w0 >> 52) & 15),
             },
             TAG_ZOMBIE => Cap::Zombie {
-                kind: match (w0 >> 5) & 7 {
-                    0 => ZombieKind::CNode {
-                        radix: ((w0 >> 8) & 63) as u8,
-                    },
-                    1 => ZombieKind::AddressSpace,
-                    2 => ZombieKind::Thread,
-                    3 => ZombieKind::Endpoint,
-                    4 => ZombieKind::Eventcount,
-                    5 => ZombieKind::WaitSet {
-                        bits: ((w0 >> 8) & 63) as u8,
-                    },
-                    6 => ZombieKind::MemoryObject,
-                    7 => ZombieKind::IrqHandler,
-                    _ => return None,
-                },
+                kind: ZombieKind::from_code(
+                    (w0 >> 5) & 7 | (w0 >> 56 & 1) << 3,
+                    ((w0 >> 8) & 63) as u8,
+                )?,
                 ptr: ((w0 >> 14) & mask(42)) << 6,
                 n: w1,
             },
@@ -921,12 +1098,26 @@ impl Cap {
             Cap::Untyped {
                 base,
                 bits,
+                device,
                 watermark,
-                ..
+                job,
+                piece,
             } => {
                 (MIN_BITS..=MAX_BITS).contains(&bits)
                     && aligned(base, bits as u32)
                     && watermark <= 1 << bits
+                    // Only a piece of at most 2^26 bytes names a job (K04).
+                    && (job == 0 || (bits <= MAX_JOB_PIECE_BITS && aligned(job, JOB_BITS as u32)))
+                    // An object piece is a job's, never the root job's,
+                    // and its role says whether it is device memory.
+                    && match piece {
+                        None => true,
+                        Some(p) => {
+                            job != 0
+                                && bits <= MAX_JOB_PIECE_BITS
+                                && device == matches!(p, Piece::Device)
+                        }
+                    }
             }
             Cap::CNode {
                 ptr,
@@ -941,22 +1132,9 @@ impl Cap {
             Cap::Frame {
                 base,
                 size,
-                mapping,
                 binding,
                 ..
-            } => {
-                aligned(base, size.bytes().trailing_zeros())
-                    && Binding::fits_frame(binding)
-                    && !(mapping.is_some() && binding.is_some())
-                    && match mapping {
-                        None => true,
-                        Some(m) => {
-                            aligned(m.va, size.bytes().trailing_zeros())
-                                && m.va + size.bytes() <= 1 << 48
-                                && !(m.write && m.exec)
-                        }
-                    }
-            }
+            } => aligned(base, size.bytes().trailing_zeros()) && Binding::fits_frame(binding),
             Cap::AddressSpace { base, .. } => aligned(base, ADDRESS_SPACE_BITS as u32),
             Cap::Endpoint { ptr, binding, .. } => {
                 aligned(ptr, ENDPOINT_BITS as u32) && Binding::fits_endpoint(binding)
@@ -1012,6 +1190,7 @@ impl Cap {
                         || self.rights().bits() == Rights::READ.bits())
             }
             Cap::Pager { ptr, .. } => aligned(ptr, MEMORY_OBJECT_BITS as u32),
+            Cap::Job { ptr, .. } | Cap::JobMemory { ptr } => aligned(ptr, JOB_BITS as u32),
             Cap::DeviceMemory {
                 base,
                 bits,
@@ -1047,6 +1226,7 @@ impl Cap {
                 ZombieKind::Endpoint => aligned(ptr, ENDPOINT_BITS as u32) && n <= 1,
                 ZombieKind::Eventcount => aligned(ptr, EVENTCOUNT_BITS as u32) && n <= 1,
                 ZombieKind::IrqHandler => aligned(ptr, HANDLER_BITS) && n <= HANDLER_SLOTS,
+                ZombieKind::Job => aligned(ptr, JOB_BITS as u32) && n <= JOB_SLOTS + 1,
             },
         }
     }
@@ -1072,6 +1252,8 @@ impl Cap {
             Cap::IrqControl => Kind::IrqControl,
             Cap::IrqHandler { .. } => Kind::IrqHandler,
             Cap::ItsDevice { .. } => Kind::ItsDevice,
+            Cap::Job { .. } => Kind::Job,
+            Cap::JobMemory { .. } => Kind::JobMemory,
             // No lookup reaches one (module docs).
             Cap::ItsTable { .. } => Kind::Null,
         }
@@ -1080,7 +1262,8 @@ impl Cap {
     /// The capability's rights. Untyped, CNode, scheduling-context and
     /// scheduling-control capabilities carry none, as in seL4, and nor does
     /// a zombie; nor do C13b's interrupt control, handler, ITS table and
-    /// ITS device capabilities.
+    /// ITS device capabilities, nor C16's job-memory capability, whose kind
+    /// fixes what it allows.
     pub const fn rights(&self) -> Rights {
         match *self {
             Cap::Frame { rights, .. }
@@ -1092,7 +1275,8 @@ impl Cap {
             | Cap::WaitSet { rights, .. }
             | Cap::MemoryObject { rights, .. }
             | Cap::Pager { rights, .. }
-            | Cap::DeviceMemory { rights, .. } => rights,
+            | Cap::DeviceMemory { rights, .. }
+            | Cap::Job { rights, .. } => rights,
             _ => Rights::NONE,
         }
     }
@@ -1106,14 +1290,12 @@ impl Cap {
                 size,
                 device,
                 rights,
-                mapping,
                 binding,
             } => Cap::Frame {
                 base,
                 size,
                 device,
                 rights: rights.mask(mask),
-                mapping,
                 binding,
             },
             Cap::AddressSpace { base, rights } => Cap::AddressSpace {
@@ -1170,6 +1352,10 @@ impl Cap {
                 ptr,
                 rights: rights.mask(mask),
             },
+            Cap::Job { ptr, rights } => Cap::Job {
+                ptr,
+                rights: rights.mask(mask),
+            },
             Cap::DeviceMemory {
                 base,
                 bits,
@@ -1197,22 +1383,22 @@ impl Cap {
         matches!(self, Cap::Zombie { .. })
     }
 
-    /// Whether the capability is a binding the kernel keeps: a frame mapped
-    /// in an address space (C11); a thread's copy of its fault endpoint,
+    /// Whether the capability is a binding the kernel keeps: a thread's copy of its fault endpoint,
     /// timeout endpoint or scheduling context (C12), of its bound
     /// eventcount or its IPC buffer's frame (C14); a wait-set entry's copy
     /// of its eventcount (C14); a mapping record's copy of its memory
     /// object, a thread's copy of its IPC buffer's memory object, a memory
     /// object's copy of its pager's endpoint, or a read-through clone's
-    /// copy of its root's capability (C15). Deleting it, or
-    /// making it a zombie, runs its unbind hook first.
+    /// copy of its root's capability (C15); a job's copy of its memory
+    /// endpoint, and a job's untyped piece of every role (C16; [`Piece`]):
+    /// a revoke of its giver, or of anything above, may delete it, and its
+    /// unbind hook takes it out of its job and moves its accounts back.
+    /// Deleting a binding, or making it a zombie, runs its unbind hook
+    /// first.
     pub const fn is_binding(&self) -> bool {
         matches!(
             self,
             Cap::Frame {
-                mapping: Some(_),
-                ..
-            } | Cap::Frame {
                 binding: Some(_),
                 ..
             } | Cap::Endpoint {
@@ -1230,12 +1416,29 @@ impl Cap {
             } | Cap::DeviceMemory {
                 binding: Some(_),
                 ..
-            }
+            } | Cap::Untyped { piece: Some(_), .. }
         )
     }
 
-    /// The role of a copy the kernel keeps (module docs), if it is one. A
-    /// frame's mapping has no role: it is an address space's binding.
+    /// The role of a job's untyped piece, if this is one's binding (C16;
+    /// [`Piece`]).
+    pub const fn piece_role(&self) -> Option<Piece> {
+        match *self {
+            Cap::Untyped { piece, .. } => piece,
+            _ => None,
+        }
+    }
+
+    /// Whether this is an object piece's binding: a reserved or a borrowed
+    /// one, made from a giver of RAM (C16; [`Piece`]). Only such a binding
+    /// is its giver's child, and moves pages to its job and back. A
+    /// revocation deletes every piece's binding, a device piece's too, only
+    /// after its descendants ([`crate::mdb::first_deletable_child`]).
+    pub const fn is_object_piece(&self) -> bool {
+        matches!(self.piece_role(), Some(Piece::Reserved | Piece::Borrowed))
+    }
+
+    /// The role of a copy the kernel keeps (module docs), if it is one.
     pub const fn binding(&self) -> Option<Binding> {
         match *self {
             Cap::Endpoint { binding, .. }
@@ -1270,7 +1473,7 @@ impl Cap {
     /// The same capability as a thread's copy in role `role`, or `None` if
     /// the role doesn't fit its kind. Only an endpoint takes the endpoints'
     /// roles, only a scheduling context the context's, only an eventcount
-    /// the bound eventcount's, and only an unmapped frame the IPC buffer's.
+    /// the bound eventcount's, and only a frame the IPC buffer's.
     /// A wait-set entry's role needs its set's size: see
     /// [`Cap::as_wait_set_entry`].
     pub const fn with_binding(self, role: Binding) -> Option<Cap> {
@@ -1289,7 +1492,6 @@ impl Cap {
                     size,
                     device,
                     rights,
-                    mapping: None,
                     ..
                 },
                 Binding::IpcBuffer,
@@ -1298,7 +1500,6 @@ impl Cap {
                 size,
                 device,
                 rights,
-                mapping: None,
                 binding: Some(role),
             }),
             (
@@ -1321,7 +1522,7 @@ impl Cap {
                 Cap::Endpoint {
                     ptr, rights, badge, ..
                 },
-                Binding::PagerEndpoint,
+                Binding::PagerEndpoint | Binding::MemoryEndpoint,
             ) => Some(Cap::Endpoint {
                 ptr,
                 rights,
@@ -1409,6 +1610,73 @@ impl Cap {
         }
     }
 
+    /// A job-memory capability to the job of a job capability with the
+    /// write right, or `None` for anything else (C16; kernel specification
+    /// K53): the memory server's narrower capability, which only the job's
+    /// manager may make.
+    pub const fn job_memory_of(self) -> Option<Cap> {
+        match self {
+            Cap::Job { ptr, rights } if rights.contains(Rights::WRITE) => {
+                Some(Cap::JobMemory { ptr })
+            }
+            _ => None,
+        }
+    }
+
+    /// The job record an untyped capability's objects are charged to, 0 for
+    /// the root job (C16; K04), or `None` if it isn't untyped memory.
+    pub const fn untyped_job(&self) -> Option<u64> {
+        match *self {
+            Cap::Untyped { job, .. } => Some(job),
+            _ => None,
+        }
+    }
+
+    /// The same untyped capability with its watermark set to `watermark`,
+    /// keeping its job and its piece role; any other capability unchanged.
+    pub const fn with_watermark(self, watermark: u64) -> Cap {
+        match self {
+            Cap::Untyped {
+                base,
+                bits,
+                device,
+                job,
+                piece,
+                ..
+            } => Cap::Untyped {
+                base,
+                bits,
+                device,
+                watermark,
+                job,
+                piece,
+            },
+            other => other,
+        }
+    }
+
+    /// An object piece's untyped capability (C16; [`Piece`]): `2^bits`
+    /// bytes at `base`, of the job whose record is at `job`, marked full so
+    /// that only its process's child copy retypes. It is a full-size copy
+    /// of its giver, for a reserved or borrowed piece, or the device
+    /// capability itself, moved, for a device piece. `None` if the piece
+    /// doesn't fit a job's: larger than [`MAX_JOB_PIECE_BITS`], misaligned,
+    /// or with no job.
+    pub fn piece(base: u64, bits: u8, job: u64, role: Piece) -> Option<Cap> {
+        if bits > MAX_JOB_PIECE_BITS {
+            return None;
+        }
+        let cap = Cap::Untyped {
+            base,
+            bits,
+            device: matches!(role, Piece::Device),
+            watermark: 1 << bits,
+            job,
+            piece: Some(role),
+        };
+        cap.is_valid().then_some(cap)
+    }
+
     /// The memory the object occupies, `(base, size)`. A zombie's object
     /// still occupies its memory. `None` for the null capability.
     pub const fn object(&self) -> Option<(u64, u64)> {
@@ -1436,6 +1704,7 @@ impl Cap {
             Cap::ItsTable { ptr, bits, .. } | Cap::ItsDevice { ptr, bits } => {
                 Some((ptr, 1 << bits))
             }
+            Cap::Job { ptr, .. } | Cap::JobMemory { ptr } => Some((ptr, 1 << JOB_BITS)),
             Cap::Zombie { kind, ptr, .. } => Some((
                 ptr,
                 match kind {
@@ -1447,6 +1716,7 @@ impl Cap {
                     ZombieKind::Eventcount => 1 << EVENTCOUNT_BITS,
                     ZombieKind::MemoryObject => 1 << MEMORY_OBJECT_BITS,
                     ZombieKind::IrqHandler => 1 << HANDLER_BITS,
+                    ZombieKind::Job => 1 << JOB_BITS,
                 },
             )),
         }
@@ -1454,14 +1724,15 @@ impl Cap {
 
     /// Whether both capabilities name the same object, as seL4's
     /// `sameObjectAs`: the same kind at the same place and size, whatever
-    /// their rights, badges, guards or mappings. A zombie is never the same
+    /// their rights, badges, guards or roles. A zombie is never the same
     /// object as anything: it is always the last capability to its object.
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
     /// are: there is one interrupt controller. A pager capability and a
     /// memory-object capability that name one record are one object, as
     /// seL4's `sameObjectAs` relates kinds (C15): its object is destroyed
-    /// only when no capability of either kind is left.
+    /// only when no capability of either kind is left. So are a job
+    /// capability and a job-memory capability that name one record (C16).
     pub fn same_object(&self, other: &Cap) -> bool {
         if let (Cap::SchedControl { core: a }, Cap::SchedControl { core: b }) = (self, other) {
             return a == b;
@@ -1472,6 +1743,13 @@ impl Cap {
         if let (
             Cap::MemoryObject { ptr: a, .. } | Cap::Pager { ptr: a, .. },
             Cap::MemoryObject { ptr: b, .. } | Cap::Pager { ptr: b, .. },
+        ) = (self, other)
+        {
+            return a == b;
+        }
+        if let (
+            Cap::Job { ptr: a, .. } | Cap::JobMemory { ptr: a },
+            Cap::Job { ptr: b, .. } | Cap::JobMemory { ptr: b },
         ) = (self, other)
         {
             return a == b;
@@ -1497,8 +1775,8 @@ impl Cap {
     }
 
     /// Whether the object has slots of its own: a CNode, an address space,
-    /// a thread, a wait set, an interrupt handler (C13b) or a memory object
-    /// (C15).
+    /// a thread, a wait set, an interrupt handler (C13b), a memory object
+    /// (C15) or a job (C16).
     pub const fn has_slots(&self) -> bool {
         matches!(
             self,
@@ -1509,6 +1787,8 @@ impl Cap {
                 | Cap::IrqHandler { .. }
                 | Cap::MemoryObject { .. }
                 | Cap::Pager { .. }
+                | Cap::Job { .. }
+                | Cap::JobMemory { .. }
         )
     }
 
@@ -1527,8 +1807,9 @@ impl Cap {
 
     /// The zombie that finishes this capability's object when its last
     /// capability is deleted: for an object with slots, with every slot
-    /// still to clear, and one more for an address space or a memory
-    /// object, which drain first ([`ZombieKind::drains_first`], C15); for
+    /// still to clear, and one more for an address space, a memory object
+    /// or a job, which drain first ([`ZombieKind::drains_first`], C15 and
+    /// C16); for
     /// an endpoint or an eventcount, a queue zombie with its waiters still
     /// to release (n = 1, C14). `None` for other kinds, whose objects
     /// finish at once: a device memory object has no record (C15).
@@ -1574,6 +1855,11 @@ impl Cap {
                 ptr,
                 n: HANDLER_SLOTS,
             }),
+            Cap::Job { ptr, .. } | Cap::JobMemory { ptr } => Some(Cap::Zombie {
+                kind: ZombieKind::Job,
+                ptr,
+                n: JOB_SLOTS + 1,
+            }),
             _ => None,
         }
     }
@@ -1591,14 +1877,14 @@ pub const fn guard_ok(radix: u8, guard_size: u8, guard: u64) -> bool {
 
 /// The slot array of an object with slots: where its slots start, and how
 /// many there are. A CNode's array is the CNode. An address space's is its
-/// record's slots: slot 0 is the park slot, and slots 1 to 126 are the
-/// binding slots its mappings use. A thread's is its first eight slots, of
+/// record's one slot, the park slot ([`RECORD_SLOTS`]). A thread's is its first eight slots, of
 /// which slot 0 is the park slot ([`THREAD_SLOTS`]). A wait set's is its
 /// first half, of which slot 0 is the park slot ([`wait_set_slots`]). An
 /// interrupt handler's is its entry's two slots, of which slot 0 is the
 /// park slot and slot 1 holds its eventcount's copy ([`HANDLER_SLOTS`]). A
 /// memory object's is its record's first two slots: slot 0 is the park
-/// slot, slot 1 a pager-backed object's pager endpoint (C15). An endpoint
+/// slot, slot 1 a pager-backed object's pager endpoint (C15). A job's is
+/// its record's first ten slots ([`JOB_SLOTS`], C16). An endpoint
 /// or an eventcount has none: its zombie is a queue zombie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotArray {
@@ -1621,7 +1907,16 @@ impl SlotArray {
             ZombieKind::WaitSet { bits } => Some(SlotArray::of_wait_set(ptr, bits)),
             ZombieKind::MemoryObject => Some(SlotArray::of_memory_object(ptr)),
             ZombieKind::IrqHandler => Some(SlotArray::of_handler(ptr)),
+            ZombieKind::Job => Some(SlotArray::of_job(ptr)),
             ZombieKind::Endpoint | ZombieKind::Eventcount => None,
+        }
+    }
+
+    /// The array of a job whose record is at `ptr` (C16).
+    pub const fn of_job(ptr: u64) -> SlotArray {
+        SlotArray {
+            base: ptr,
+            count: JOB_SLOTS,
         }
     }
 

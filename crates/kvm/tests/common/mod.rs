@@ -3,8 +3,8 @@
 
 //! The host model kvm's tests run over: physical memory in vectors, and a
 //! tree of jobs, each with its own pool of pages, behind `JobMem`, so the
-//! charges and the relations between jobs are checked as C16 will keep
-//! them. It checks the seam's rules as it goes: a page taken is zero, a
+//! charges and the relations between jobs are checked as C16 keeps them,
+//! or over `kjob`'s jobs (`Sys::with_kjob`). It checks the seam's rules as it goes: a page taken is zero, a
 //! page given back belongs to the job and use it names, and nothing is
 //! read or written outside a page some job handed out or the test made.
 //!
@@ -39,6 +39,73 @@ const fn pool_base(j: Job) -> u64 {
     0x10_0000_0000 * (j.0 >> 12)
 }
 
+/// kjob's memory, for a model whose jobs are kjob's (C16): its records and
+/// its store's link words, in a word map apart from the host's pages.
+#[derive(Clone, Debug, Default)]
+pub struct KjobMem(pub BTreeMap<u64, u64>);
+
+impl kcap::slot::Mem for KjobMem {
+    fn read(&self, s: kcap::SlotRef) -> [u64; 4] {
+        core::array::from_fn(|i| self.read_word(s.0 + 8 * i as u64))
+    }
+
+    fn write(&mut self, s: kcap::SlotRef, w: [u64; 4]) {
+        for (i, v) in w.into_iter().enumerate() {
+            self.write_word(s.0 + 8 * i as u64, v);
+        }
+    }
+
+    fn clear(&mut self, pa: u64, len: u64) {
+        let gone: Vec<u64> = self.0.range(pa..pa + len).map(|(&a, _)| a).collect();
+        for a in gone {
+            self.0.remove(&a);
+        }
+    }
+
+    fn corrupt(&self, s: kcap::SlotRef) -> ! {
+        panic!("kjob's slot {:#x} is corrupt", s.0)
+    }
+
+    fn read_word(&self, pa: u64) -> u64 {
+        self.0.get(&pa).copied().unwrap_or(0)
+    }
+
+    fn write_word(&mut self, pa: u64, v: u64) {
+        if v == 0 {
+            self.0.remove(&pa);
+        } else {
+            self.0.insert(pa, v);
+        }
+    }
+}
+
+/// The model's jobs as kjob's: a root job whose store holds 4096 pages,
+/// and each model job a kjob job, its pages carved from its parent's
+/// reservation. Pages then come from kjob's store, and the charges are
+/// kjob's counts.
+#[derive(Clone, Debug)]
+pub struct Kjob {
+    pub mem: KjobMem,
+    pub map: BTreeMap<Job, kjob::Job>,
+}
+
+/// kjob's root job.
+pub const KJOB_ROOT: kjob::Job = kjob::Job(0x10_0000);
+
+impl Kjob {
+    fn job(&self, j: Job) -> kjob::Job {
+        *self.map.get(&j).expect("a kjob job")
+    }
+}
+
+const fn kuse(u: Use) -> kjob::Use {
+    match u {
+        Use::Frame => kjob::Use::Frame,
+        Use::Slab => kjob::Use::Slab,
+        Use::Table => kjob::Use::Table,
+    }
+}
+
 /// A job's state in the model.
 #[derive(Clone, Debug, Default)]
 pub struct JobState {
@@ -67,6 +134,17 @@ pub struct Host {
     pub untyped_jobs: BTreeMap<u64, Job>,
     /// The job each thread belongs to.
     pub thread_jobs: BTreeMap<u64, Job>,
+    /// The jobs as kjob's, if [`Host::back_with_kjob`] made them so.
+    pub kjob: Option<Kjob>,
+    /// Each job's memory-request record, in the test's own memory, once
+    /// it has a memory endpoint ([`Sys::set_memory_endpoint`]; C16).
+    pub requests: BTreeMap<Job, u64>,
+    /// The slot that holds each job's copy of its memory endpoint, while
+    /// it has one.
+    pub memory_eps: BTreeMap<Job, kcap::SlotRef>,
+    /// The jobs whose end has begun (kernel specification, "Ending a
+    /// job").
+    pub dying: BTreeSet<Job>,
 }
 
 impl Host {
@@ -94,6 +172,84 @@ impl Host {
         );
     }
 
+    /// Makes the model's jobs kjob's, before any page is taken: each job's
+    /// pool becomes its kjob free count, carved from its parent's.
+    pub fn back_with_kjob(&mut self) {
+        use kjob::accounts;
+        assert!(self.taken.is_empty(), "kjob's jobs come first");
+        let mut k = Kjob {
+            mem: KjobMem::default(),
+            map: BTreeMap::new(),
+        };
+        let m = &mut k.mem;
+        accounts::init_root(m, KJOB_ROOT, 0x10_1000);
+        let boot = kcap::SlotRef(0x10_2000);
+        kcap::mdb::insert_root(
+            m,
+            boot,
+            Cap::Untyped {
+                base: 0x80_0000_0000,
+                bits: 24,
+                device: false,
+                watermark: 0,
+                job: 0,
+                piece: None,
+            },
+        );
+        let pages = kjob::store::give(m, KJOB_ROOT, boot).expect("the boot piece");
+        accounts::give_root(m, KJOB_ROOT, pages);
+        // Parents first: the jobs are numbered in order.
+        let jobs: Vec<(Job, Option<Job>, u64)> = self
+            .jobs
+            .iter()
+            .map(|(&j, st)| (j, st.parent, st.size))
+            .collect();
+        for (i, &(j, parent, _)) in jobs.iter().enumerate() {
+            let kj = kjob::Job(0x20_0000 + 0x800 * i as u64);
+            let kp = parent.map_or(KJOB_ROOT, |p| k.map[&p]);
+            accounts::make_child(&mut k.mem, kp, kj, u64::MAX).expect("a kjob job");
+            k.map.insert(j, kj);
+        }
+        // Each job's pages, and its descendants', carved down the tree.
+        let below = |j: Job| -> u64 {
+            jobs.iter()
+                .filter(|&&(x, _, _)| self.same_or_descendant(x, j))
+                .map(|&(_, _, n)| n)
+                .sum()
+        };
+        for &(j, _, _) in &jobs {
+            accounts::carve_pages(&mut k.mem, k.map[&j], below(j)).expect("carve");
+        }
+        for st in self.jobs.values_mut() {
+            st.free.clear();
+        }
+        self.kjob = Some(k);
+    }
+
+    /// Lends `n` pages from kjob's pool to `j`, as the memory server does
+    /// (ADR 0058, rule 4): refused at a limit. The job's pool grows by
+    /// them.
+    pub fn lend(&mut self, j: Job, n: u64) -> Result<(), kjob::Error> {
+        let k = self.kjob.as_mut().expect("kjob's jobs lend");
+        let kj = k.job(j);
+        kjob::accounts::lend_pages(&mut k.mem, KJOB_ROOT, kj, n)?;
+        self.jobs.get_mut(&j).expect("a job").size += n;
+        Ok(())
+    }
+
+    /// Sets `j`'s limit in kjob (ADR 0058, rule 4).
+    pub fn set_limit(&mut self, j: Job, limit: u64) -> Result<(), kjob::Error> {
+        let k = self.kjob.as_mut().expect("kjob's jobs have limits");
+        let kj = k.job(j);
+        kjob::accounts::set_limit(&mut k.mem, kj, limit)
+    }
+
+    /// kjob's accounts of `j`.
+    pub fn accounts(&self, j: Job) -> kjob::accounts::Accounts {
+        let k = self.kjob.as_ref().expect("kjob's jobs");
+        kjob::accounts::accounts(&k.mem, k.job(j))
+    }
+
     /// Gives the test its own page at `pa`, outside every pool.
     pub fn own_page(&mut self, pa: u64) {
         assert_eq!(pa % PAGE_SIZE, 0);
@@ -102,12 +258,36 @@ impl Host {
 
     /// The job's free pages.
     pub fn free(&self, j: Job) -> u64 {
-        self.jobs[&j].free.len() as u64
+        match &self.kjob {
+            Some(k) => kjob::accounts::accounts(&k.mem, k.job(j)).free,
+            None => self.jobs[&j].free.len() as u64,
+        }
     }
 
     /// Checks that each job's free and charged pages add up to its pool,
     /// and that the free pages are zero.
     pub fn check(&self) {
+        if let Some(k) = &self.kjob {
+            let mut mem = k.mem.clone();
+            let jobs: Vec<kjob::Job> = k.map.values().copied().collect();
+            kjob::check::invariants(&mut mem, KJOB_ROOT, &jobs)
+                .unwrap_or_else(|e| panic!("kjob's invariants: {e:?}"));
+            for (j, &kj) in &k.map {
+                let held = self.taken.values().filter(|(tj, _)| tj == j).count() as u64;
+                let a = kjob::accounts::accounts(&k.mem, kj);
+                assert_eq!(
+                    held,
+                    a.charged(),
+                    "job {j:?}: kjob's charges don't match pages held"
+                );
+                assert_eq!(
+                    a.free + a.charged(),
+                    self.jobs[j].size,
+                    "job {j:?}: kjob's pool"
+                );
+            }
+            return;
+        }
         for (j, st) in &self.jobs {
             assert_eq!(
                 st.free.len() as u64 + st.charges.total(),
@@ -180,6 +360,20 @@ fn charge(c: &mut Charges, usage: Use, up: bool) {
 
 impl JobMem for Host {
     fn take_page(&mut self, job: Job, usage: Use) -> Option<u64> {
+        if let Some(k) = &mut self.kjob {
+            let kj = k.job(job);
+            let frames = kjob::accounts::accounts(&k.mem, kj).frames;
+            if usage == Use::Frame && self.jobs[&job].frame_limit.is_some_and(|l| frames >= l) {
+                return None;
+            }
+            let pa = kjob::accounts::take_page(&mut k.mem, KJOB_ROOT, kj, kuse(usage))?;
+            assert!(
+                self.page_is_zero(pa),
+                "page {pa:#x} left kjob's store dirty"
+            );
+            self.taken.insert(pa, (job, usage));
+            return Some(pa);
+        }
         let st = self.jobs.get_mut(&job).expect("no such job");
         if usage == Use::Frame && st.frame_limit.is_some_and(|l| st.charges.frames >= l) {
             return None;
@@ -199,12 +393,25 @@ impl JobMem for Host {
         );
         // Zeroed on its way back.
         self.pages.remove(&pa);
+        if let Some(k) = &mut self.kjob {
+            let kj = k.job(job);
+            kjob::accounts::give_page(&mut k.mem, KJOB_ROOT, kj, kuse(usage), pa);
+            return;
+        }
         let st = self.jobs.get_mut(&job).expect("no such job");
         charge(&mut st.charges, usage, false);
         st.free.push(pa);
     }
 
     fn charged(&self, job: Job) -> Charges {
+        if let Some(k) = &self.kjob {
+            let a = kjob::accounts::accounts(&k.mem, k.job(job));
+            return Charges {
+                frames: a.frames,
+                slab_pages: a.slab,
+                tables: a.tables,
+            };
+        }
         self.jobs.get(&job).map(|s| s.charges).unwrap_or_default()
     }
 
@@ -237,6 +444,28 @@ impl JobMem for Host {
             at = self.jobs.get(&j).and_then(|s| s.parent);
         }
         false
+    }
+
+    fn request_record(&self, job: Job) -> Option<u64> {
+        self.requests.get(&job).copied()
+    }
+
+    fn memory_endpoint(&self, job: Job) -> Option<kcap::SlotRef> {
+        self.memory_eps.get(&job).copied()
+    }
+
+    fn dying(&self, job: Job) -> bool {
+        // A job or any ancestor.
+        self.dying.iter().any(|&d| self.same_or_descendant(job, d))
+    }
+
+    /// kjob's answer for a model whose jobs are kjob's; with no limits
+    /// otherwise.
+    fn limit_info(&self, job: Job, pages: u64) -> Option<(Job, u8)> {
+        let k = self.kjob.as_ref()?;
+        let (kj, up) = kjob::accounts::limit_info(&k.mem, k.job(job), pages)?;
+        let j = k.map.iter().find(|(_, v)| **v == kj).map(|(j, _)| *j)?;
+        Some((j, up))
     }
 }
 
@@ -320,6 +549,15 @@ pub struct Cached {
     pub exec: bool,
 }
 
+/// A thread's memory wait, as the model's kernel keeps it (C16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemWait {
+    /// Waiting, with its deadline.
+    Waiting(u64),
+    /// Ended, as the memory request said.
+    Ended(kvm::memreq::End),
+}
+
 /// A thread's page wait, as the model's kernel keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageWait {
@@ -355,6 +593,19 @@ pub struct Log {
     pub delivered: Vec<kvm::pager::Request>,
     /// The threads whose IPC buffers a kill unregistered in place.
     pub unregistered: Vec<u64>,
+    /// The memory endpoints' queue, in arrival order: (carrier, endpoint,
+    /// badge), as `requests` is the pagers' (C16).
+    pub mem_requests: Vec<(u64, u64, u64)>,
+    /// Each thread's memory wait, as the store's effects left it.
+    pub mem_waits: BTreeMap<u64, MemWait>,
+    /// Every memory wait's end, in order.
+    pub mem_ended: Vec<(u64, kvm::memreq::End)>,
+    /// The work list of decided memory-request records, first in first
+    /// out.
+    pub mem_work: std::collections::VecDeque<u64>,
+    /// The memory requests delivered at once to a memory server waiting
+    /// on `receiving`.
+    pub mem_delivered: Vec<kvm::memreq::Request>,
     /// The word-wait table's first bucket, in the test's own memory: the
     /// kernel takes its table at boot.
     pub words: u64,
@@ -400,6 +651,13 @@ impl Sys {
         let sys = Sys(Rc::new(RefCell::new((Host::two_jobs(pages1, pages2), log))));
         let words = sys.alloc(kvm::wordwait::BUCKETS * 8, PAGE_SIZE);
         sys.log(|l| l.words = words);
+        sys
+    }
+
+    /// As [`Sys::new`], with the jobs kjob's ([`Host::back_with_kjob`]).
+    pub fn with_kjob(pages1: u64, pages2: u64) -> Sys {
+        let sys = Sys::new(pages1, pages2);
+        sys.host(|h| h.back_with_kjob());
         sys
     }
 
@@ -739,6 +997,22 @@ impl JobMem for Sys {
     fn same_or_descendant(&self, job: Job, ancestor: Job) -> bool {
         self.0.borrow().0.same_or_descendant(job, ancestor)
     }
+
+    fn request_record(&self, job: Job) -> Option<u64> {
+        self.0.borrow().0.request_record(job)
+    }
+
+    fn memory_endpoint(&self, job: Job) -> Option<SlotRef> {
+        self.0.borrow().0.memory_endpoint(job)
+    }
+
+    fn dying(&self, job: Job) -> bool {
+        self.0.borrow().0.dying(job)
+    }
+
+    fn limit_info(&self, job: Job, pages: u64) -> Option<(Job, u8)> {
+        self.0.borrow().0.limit_info(job, pages)
+    }
 }
 
 impl kcap::slot::Mem for Sys {
@@ -763,6 +1037,14 @@ impl kcap::slot::Mem for Sys {
 
     fn corrupt(&self, slot: SlotRef) -> ! {
         panic!("slot {:#x} is corrupt", slot.0)
+    }
+
+    fn read_word(&self, pa: u64) -> u64 {
+        self.0.borrow().0.read(pa)
+    }
+
+    fn write_word(&mut self, pa: u64, value: u64) {
+        self.0.borrow_mut().0.write(pa, value)
     }
 }
 
@@ -800,6 +1082,20 @@ impl Hooks for Sys {
         self.hook_out();
         if let Some(u) = u {
             return u;
+        }
+        // A job's copy of its memory endpoint: its request ends (C16).
+        if cap.binding() == Some(kcap::cap::Binding::MemoryEndpoint) {
+            let job = self.host(|h| {
+                h.memory_eps
+                    .iter()
+                    .find(|(_, s)| **s == slot)
+                    .map(|(j, _)| *j)
+            });
+            if let Some(j) = job {
+                self.host(|h| h.memory_eps.remove(&j));
+                kvm::memreq::endpoint_gone(self, j);
+            }
+            return Unbound::Done(1);
         }
         // A thread's copy of its IPC buffer's object, in its slot 7.
         if cap.binding() == Some(kcap::cap::Binding::IpcBuffer) {
@@ -889,6 +1185,22 @@ impl VmStore for Sys {
         let Cap::Endpoint { ptr, badge, .. } = *ep else {
             panic!("a request sent on {ep:?}");
         };
+        // A memory request (C16): its own queue.
+        if kvm::memreq::waiting_on(self, t).is_some() {
+            if self.log(|l| l.receiving.take() == Some(ptr)) {
+                let r = kvm::memreq::received(&mut self.clone(), t).expect("a carrier");
+                self.log(|l| l.mem_delivered.push(r));
+                return;
+            }
+            self.log(|l| {
+                assert!(
+                    !l.mem_requests.iter().any(|q| q.0 == t),
+                    "thread {t:#x} queued twice"
+                );
+                l.mem_requests.push((t, ptr, badge))
+            });
+            return;
+        }
         if self.log(|l| l.receiving.take() == Some(ptr)) {
             let r = kvm::pager::received(&mut self.clone(), t).expect("a carrier");
             self.log(|l| l.delivered.push(r));
@@ -904,7 +1216,10 @@ impl VmStore for Sys {
     }
 
     fn withdraw_request(&mut self, t: u64) {
-        self.log(|l| l.requests.retain(|q| q.0 != t));
+        self.log(|l| {
+            l.requests.retain(|q| q.0 != t);
+            l.mem_requests.retain(|q| q.0 != t);
+        });
     }
 
     fn end_page_wait(&mut self, t: u64, end: kvm::pager::WaitEnd) {
@@ -940,6 +1255,51 @@ impl VmStore for Sys {
         w.queued = false;
         kvm::pager::set_wlinks(&mut self.clone(), p, w);
         self.log(|l| l.work.retain(|&q| q != p));
+    }
+
+    fn begin_memory_wait(&mut self, t: u64, deadline: u64) {
+        self.log(|l| {
+            assert!(
+                !matches!(l.waits.get(&t), Some(PageWait::Waiting(_))),
+                "thread {t:#x} waits on a page and on memory"
+            );
+            l.mem_waits.insert(t, MemWait::Waiting(deadline))
+        });
+    }
+
+    fn end_memory_wait(&mut self, t: u64, end: kvm::memreq::End) {
+        self.log(|l| {
+            assert!(
+                matches!(l.mem_waits.get(&t), Some(MemWait::Waiting(_))),
+                "thread {t:#x} ends a memory wait it isn't in"
+            );
+            assert!(
+                !l.mem_requests.iter().any(|q| q.0 == t),
+                "thread {t:#x} still carries a memory request"
+            );
+            l.mem_waits.insert(t, MemWait::Ended(end));
+            l.mem_ended.push((t, end));
+        });
+        // The kernel raises the fault at once, which ends the fault's
+        // attempt; a thread that repeats its access keeps it.
+        if end != kvm::memreq::End::Repeat {
+            kvm::fault::clear(&mut self.clone(), t);
+        }
+    }
+
+    fn queue_memory(&mut self, rec: u64) {
+        let mut w = kvm::memreq::wlinks(self, rec);
+        assert!(!w.queued, "memory-request record {rec:#x} queued twice");
+        w.queued = true;
+        kvm::memreq::set_wlinks(&mut self.clone(), rec, w);
+        self.log(|l| l.mem_work.push_back(rec));
+    }
+
+    fn unqueue_memory(&mut self, rec: u64) {
+        let mut w = kvm::memreq::wlinks(self, rec);
+        w.queued = false;
+        kvm::memreq::set_wlinks(&mut self.clone(), rec, w);
+        self.log(|l| l.mem_work.retain(|&q| q != rec));
     }
 
     fn copy_page(&mut self, dst: u64, src: u64) {
@@ -1157,6 +1517,155 @@ impl Sys {
     /// Moves the model's clock to `now`.
     pub fn set_now(&self, now: u64) {
         self.log(|l| l.now = now);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Memory requests (C16; `kvm::memreq`): each job's record and its copy of
+// its memory endpoint, in the test's own memory, and the memory server's
+// side of the model's kernel.
+// ---------------------------------------------------------------------
+
+impl Sys {
+    /// Sets `job`'s memory endpoint: a new endpoint, whose capability is
+    /// returned, and the job's copy of it with `badge`, a binding child of
+    /// it. The job's memory-request record is made the first time. Any
+    /// copy it had goes first, ending its request.
+    pub fn set_memory_endpoint(&self, job: Job, badge: u64) -> SlotRef {
+        self.unset_memory_endpoint(job);
+        if self.host(|h| !h.requests.contains_key(&job)) {
+            let rec = self.alloc(kvm::memreq::RECORD_BYTES, kvm::memreq::RECORD_BYTES);
+            self.host(|h| h.requests.insert(job, rec));
+        }
+        let ep = self.alloc(64, 64);
+        let es = self.root_cap(Cap::Endpoint {
+            ptr: ep,
+            rights: Rights::ALL,
+            badge,
+            binding: None,
+        });
+        let copy = self.slot();
+        kcap::ops::bind_copy(
+            &mut self.clone(),
+            es,
+            copy,
+            kcap::cap::Binding::MemoryEndpoint,
+        )
+        .expect("bind the memory endpoint");
+        self.host(|h| h.memory_eps.insert(job, copy));
+        es
+    }
+
+    /// Unsets `job`'s memory endpoint, if it has one: its copy is deleted,
+    /// and its unbind ends the job's request.
+    pub fn unset_memory_endpoint(&self, job: Job) {
+        if let Some(copy) = self.host(|h| h.memory_eps.get(&job).copied()) {
+            self.delete(copy);
+        }
+    }
+
+    /// `job`'s memory-request record's address.
+    pub fn request_rec(&self, job: Job) -> u64 {
+        self.host(|h| h.requests[&job])
+    }
+
+    /// `job`'s memory-request record.
+    pub fn request_of(&self, job: Job) -> kvm::memreq::ReqRec {
+        kvm::memreq::read(self, self.request_rec(job))
+    }
+
+    /// The memory requests' carriers queued, in order.
+    pub fn mem_queued(&self) -> Vec<u64> {
+        self.log(|l| l.mem_requests.iter().map(|q| q.0).collect())
+    }
+
+    /// The memory server receives the first memory request queued: the
+    /// model's `kipc` delivery, which calls `kvm::memreq::received`.
+    pub fn mem_receive(&self) -> Option<kvm::memreq::Request> {
+        let t = self.log(|l| (!l.mem_requests.is_empty()).then(|| l.mem_requests.remove(0)))?;
+        Some(kvm::memreq::received(&mut self.clone(), t.0).expect("a carrier"))
+    }
+
+    /// The memory wait of `t`.
+    pub fn mem_wait_of(&self, t: u64) -> Option<MemWait> {
+        self.log(|l| l.mem_waits.get(&t).copied())
+    }
+
+    /// The memory-wait ends recorded since the last call.
+    pub fn take_mem_ends(&self) -> Vec<(u64, kvm::memreq::End)> {
+        self.log(|l| std::mem::take(&mut l.mem_ended))
+    }
+
+    /// Runs the memory work list's units to its end, as a core's batches
+    /// do.
+    pub fn run_mem_work(&self) -> usize {
+        let mut n = 0;
+        while let Some(r) = self.log(|l| l.mem_work.front().copied()) {
+            n += 1;
+            kvm::memreq::work_unit(&mut self.clone(), r);
+            assert!(n < 1 << 16, "the memory work list never empties");
+        }
+        n
+    }
+
+    /// Checks every memory-request record against the model's kernel:
+    /// each waiter waits on it and is linked once, its count is right, an
+    /// outstanding request is queued or received, a queued carrier waits on
+    /// it, a decided record is on the work list, and an idle one has no
+    /// waiter (`specs/MemoryRequest.tla`'s invariants).
+    pub fn check_requests(&self) {
+        use kvm::memreq::{self, RState};
+        let recs: Vec<(Job, u64)> =
+            self.host(|h| h.requests.iter().map(|(j, r)| (*j, *r)).collect());
+        for (j, rec) in recs {
+            let r = memreq::read(self, rec);
+            let mut n = 0;
+            let mut t = r.first;
+            while t != 0 {
+                assert_eq!(
+                    memreq::waiting_on(self, t),
+                    Some(rec),
+                    "waiter {t:#x} of {j:?}"
+                );
+                assert!(
+                    matches!(self.mem_wait_of(t), Some(MemWait::Waiting(_))),
+                    "waiter {t:#x} of {j:?} isn't in a memory wait"
+                );
+                n += 1;
+                assert!(n <= 1 << 16, "{j:?}'s waiters loop");
+                t = memreq::next_waiter(self, t);
+            }
+            assert_eq!(n, r.waiters, "{j:?}'s waiters' count");
+            let queued: Vec<u64> = self
+                .mem_queued()
+                .into_iter()
+                .filter(|&q| memreq::waiting_on(self, q) == Some(rec))
+                .collect();
+            let on_work = self.log(|l| l.mem_work.contains(&rec));
+            match r.state {
+                RState::Idle => {
+                    assert!(!on_work, "{j:?} is idle on the work list");
+                    assert_eq!(r.waiters, 0, "{j:?} is idle with waiters");
+                    assert_eq!(r.carrier, 0, "{j:?} is idle with a carrier");
+                }
+                RState::Queued => {
+                    assert_ne!(r.carrier, 0, "{j:?}'s queued request has no carrier");
+                    assert_eq!(memreq::waiting_on(self, r.carrier), Some(rec));
+                }
+                RState::Received => assert_eq!(r.carrier, 0),
+                RState::Repeat | RState::Refused => {
+                    assert!(r.waiters > 0, "{j:?} is decided with no waiter");
+                    assert!(on_work, "{j:?}'s decided record isn't on the work list");
+                }
+            }
+            // Only a queued request's carrier is in the queue, once.
+            let want: Vec<u64> = if r.state == RState::Queued {
+                vec![r.carrier]
+            } else {
+                vec![]
+            };
+            assert_eq!(queued, want, "{j:?}'s queued carriers");
+        }
     }
 }
 

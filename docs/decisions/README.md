@@ -82,9 +82,9 @@ These come from the project brief and aren't re-decided here:
 | [0044](0044-stub-undoes-grubs-command-line.md) | The stub undoes GRUB's rewriting of the command line | Superseded by [0041](0041-boot-abi.md) | 2026-11-25 |
 | [0045](0045-linking-the-kernel-and-stub-on-stable-rust.md) | Linking the kernel and the stub on stable Rust | Superseded by [0035](0035-toolchain-image-linkage-and-esp-layout.md) | 2026-11-25 |
 | [0046](0046-fallback-fonts-for-wgl4-symbols.md) | Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks | Accepted | 2026-11-25 |
-| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-11-29 |
+| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-02 |
+| [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-12-02 |
+| [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-02 |
 | [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-11-28 |
 | [0052](0052-smp-bring-up-and-the-kernel-lock.md) | SMP: PSCI bring-up and one kernel lock | Accepted | 2026-11-25 |
@@ -93,7 +93,7 @@ These come from the project brief and aren't re-decided here:
 | [0055](0055-interrupt-objects.md) | Interrupt objects for user-space drivers | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0056](0056-faults-and-page-fetch-deadlines.md) | Typed faults, and the deadline for fetching a page | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0057](0057-memory-objects-and-the-pager-protocol.md) | Memory objects and the pager protocol | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-11-29 |
+| [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-12-02 |
 | [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25 |
 | [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25 |
@@ -105,4 +105,4 @@ These come from the project brief and aren't re-decided here:
 | [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-11-26 |
 | [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2026-11-27 |
-| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29 |
+| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2026-12-02 |

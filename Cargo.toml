@@ -14,6 +14,7 @@ members = [
     "crates/ksched",
     "crates/kipc",
     "crates/kvm",
+    "crates/kjob",
     "crates/kmsg",
     "crates/initfs",
     "crates/glyph-atlas",
@@ -51,6 +52,7 @@ ksched = { path = "crates/ksched" }
 kipc = { path = "crates/kipc" }
 kmsg = { path = "crates/kmsg" }
 kvm = { path = "crates/kvm" }
+kjob = { path = "crates/kjob" }
 initfs = { path = "crates/initfs" }
 glyph-atlas = { path = "crates/glyph-atlas" }
 abnf = { path = "crates/abnf" }

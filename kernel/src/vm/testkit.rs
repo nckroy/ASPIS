@@ -6,8 +6,9 @@
 //! mapping them, and faulting their pages in from the kernel's side, as a
 //! thread's first access would.
 //!
-//! The pool is fed once, with one free RAM piece of 8 MiB or more, which
-//! stays in it for good, as a root server's would until C16. Each scratch
+//! The pool, the root job's free pages, is fed once, with one free RAM
+//! piece of 8 MiB or more given to the node's store, which stays in it for
+//! good, as the root server's JOB_GIVE_ROOT would (C16). Each scratch
 //! records the pool's charges when it is made and checks, when it
 //! finishes, that every page went back.
 

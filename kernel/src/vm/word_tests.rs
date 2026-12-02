@@ -244,6 +244,11 @@ crate::kernel_smp_test!(vm_word_waiter_destroyed_leaves_the_others, {
         assert!(report::values_of(waker.tcb.0).eq([Status::Ok as u64, 1]));
         assert!(report::values_of(woken.tcb.0).eq([Status::Ok as u64]));
         check_words(left);
+        // The waker's context goes with it: on one core, every context is
+        // the boot core's, and two wakers' 20% each beside the waiters'
+        // and the first thread's would pass the root job's share.
+        cap::delete(waker.thread);
+        cap::delete(waker.context);
     }
     vm::check(s);
     testkit::finish(sc);

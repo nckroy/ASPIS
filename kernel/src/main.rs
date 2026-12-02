@@ -42,6 +42,11 @@ mod ipc;
 // panic path and the in-QEMU tests use it.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod irq;
+// C16's jobs. Until C17's system calls reach them, only the boot, the
+// capability layer's hooks, the fault path and the in-QEMU tests use most
+// of it.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+mod job;
 mod log;
 mod mm;
 // C12's threads and scheduling. Until C17's system calls reach it, only the

@@ -34,8 +34,8 @@
 //! page by rounding its address down to 4 KiB.
 //!
 //! Every take and give is a few words written: constant work under the
-//! kernel lock (ADR 0052, rule 2). C16 takes the pages from the job's
-//! pieces instead, behind the same [`JobMem`].
+//! kernel lock (ADR 0052, rule 2). The pages are the job's free pages, a
+//! count over the node's store from C16, behind [`JobMem`].
 
 use crate::job::{Class, Use};
 use crate::store::Records;

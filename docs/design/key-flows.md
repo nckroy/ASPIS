@@ -3,7 +3,7 @@
 
 # Key flows
 
-*2026-11-24, updated 2026-12-01. The dynamic views: ten flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together.*
+*2026-11-24, updated 2026-12-02. The dynamic views: eleven flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together.*
 
 Each flow follows the accepted decisions it cites. Where a step depends on something not yet decided, the diagram says so in a note rather than guessing.
 
@@ -17,6 +17,7 @@ Each flow follows the accepted decisions it cites. Where a step depends on somet
 8. [Revoking a branch](#8-revoking-a-branch)
 9. [Deploying a change](#9-deploying-a-change)
 10. [Finding a provider, binding and watching](#10-finding-a-provider-binding-and-watching)
+11. [A fault that needs memory](#11-a-fault-that-needs-memory)
 
 ## 1. Boot to the entropy gate
 
@@ -83,7 +84,7 @@ sequenceDiagram
   - **No runtime services.** The stub doesn't call `SetVirtualAddressMap`, and the memory map marks the firmware's runtime regions as reserved. After `ExitBootServices`, no firmware code runs at ASPIS's request ([0039](../decisions/0039-no-uefi-runtime-services.md), rules 1 and 2).
 - **Step 10.** From its first message, the kernel draws its console as text on the boot framebuffer, and also writes it to the serial UART and a log ring. Without a linear framebuffer, the console uses the UART until a display driver starts ([0009](../decisions/0009-text-as-graphics-console.md), rules 1–3). The ring keeps every level. The UART and the framebuffer show records at or above the `log.level` kernel argument. Reading the ring needs a capability, which the kernel gives only to the root server ([0042](../decisions/0042-log-ring-and-panic-path.md), rules 1, 4 and 5).
 - **Steps 11–12.** The kernel starts the root server from the initial image ([the entropy note](entropy-and-first-keys.md#3-where-the-first-keys-and-certificates-are-minted)). The kernel holds no generator and uses no randomness ([0021](../decisions/0021-entropy-before-keys.md), rules 1 and 3). The initial image is in an ASPIS format, with a SHA-512 digest for each entry and each file aligned so that executables are mapped in place. It carries everything the root server starts before storage is up: the root server and its boot manifest, the entropy service and the RNG drivers, the memory server, `bootfb`, the key service, the drivers the storage and network servers need, and those servers ([0037](../decisions/0037-initial-image-format-and-contents.md), rules 1, 4 and 5). The root server checks each entry against its own digest before it starts or reads it ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 7; [0040](../decisions/0040-the-stub-checks-the-initial-image.md), rule 5).
-- **Steps 13–17.** The root server starts the entropy service first ([0021](../decisions/0021-entropy-before-keys.md), rule 1), and the memory server second, before any driver. The memory server holds the node's pool of untyped memory, which the root server held until then ([0058](../decisions/0058-jobs-and-budgets.md), rule 4). The RNG drivers read virtio-rng on QEMU, the Pi 4's SoC generator and `RNDRRS` where the CPU has FEAT_RNG. CPU timing jitter is a further, non-physical source (rules 4 and 12). `bootfb` gets a capability to the framebuffer memory and adopts it. The kernel keeps drawing its console until Display SVG claims the display ([0009](../decisions/0009-text-as-graphics-console.md), rule 4). The kernel tracks the boot framebuffer's state: Kernel while the kernel draws its console, Adopted once Display SVG has claimed the display, and Retired once a hardware display driver has changed the scan-out. A panic is drawn on it until it is retired ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 6). The key service, the network server and anything that mints IDs start after the entropy service and the RNG drivers ([0021](../decisions/0021-entropy-before-keys.md), Consequences). Until a decision point runs, the capabilities the root server hands out are the only authority ([0018](../decisions/0018-cedar-policy-language.md), rule 5). The only IDs used before the gate are reserved IDs, such as the entropy service's and the memory server's ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rule 7).
+- **Steps 13–17.** The root server starts the entropy service first ([0021](../decisions/0021-entropy-before-keys.md), rule 1), and the memory server second, before any driver. The memory server holds the node's pool of pages and pieces, which the root server held until then: pages of the kernel's store, and root-job untyped memory, which it splits into power-of-two pieces and reuses itself, as seL4's user-level allocators do ([0058](../decisions/0058-jobs-and-budgets.md), rule 4). The RNG drivers read virtio-rng on QEMU, the Pi 4's SoC generator and `RNDRRS` where the CPU has FEAT_RNG. CPU timing jitter is a further, non-physical source (rules 4 and 12). `bootfb` gets a capability to the framebuffer memory and adopts it. The kernel keeps drawing its console until Display SVG claims the display ([0009](../decisions/0009-text-as-graphics-console.md), rule 4). The kernel tracks the boot framebuffer's state: Kernel while the kernel draws its console, Adopted once Display SVG has claimed the display, and Retired once a hardware display driver has changed the scan-out. A panic is drawn on it until it is retired ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 6). The key service, the network server and anything that mints IDs start after the entropy service and the RNG drivers ([0021](../decisions/0021-entropy-before-keys.md), Consequences). Until a decision point runs, the capabilities the root server hands out are the only authority ([0018](../decisions/0018-cedar-policy-language.md), rule 5). The only IDs used before the gate are reserved IDs, such as the entropy service's and the memory server's ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rule 7).
 - **Steps 18–20.** Requests wait until the root DRBG, HMAC_DRBG with SHA-512 at a security strength of 256 bits, has been instantiated with at least 384 bits of credited min-entropy. No request gets weaker output instead, and once the gate opens the service never blocks again ([0021](../decisions/0021-entropy-before-keys.md), rules 1, 2 and 8). Hardware generators are credited once SP 800-90B health tests pass on their output, the firmware's seed only up to a limit set for each platform, and jitter only at a rate measured on that platform (rule 4). In a test build only, the entropy service also accepts a fixed seed from a kernel argument and credits it, so a test run can be replayed. A production build doesn't recognize that argument ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6 and 7).
 - **Settled since this flow was first drawn.** The boot information's layout ([0041](../decisions/0041-boot-abi.md)), the initial image's format and contents ([0037](../decisions/0037-initial-image-format-and-contents.md)) and how the stub checks it ([0040](../decisions/0040-the-stub-checks-the-initial-image.md)) were open here, and are now decided. So are names before the gate: only reserved IDs are used before it, such as the entropy service's and the memory server's, and the node's own well-known objects take IDs under its authority once the key service mints or reads the genesis key, with the random field 0 ([0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0050](../decisions/0050-ids-for-kernel-objects.md), rule 6; [0070](../decisions/0070-the-object-id-format.md), rule 6).
 - **Open.**
@@ -640,3 +641,57 @@ sequenceDiagram
   - The catalog's query interface: fixed kinds of query, or selectors composed as an IDL value. A query is never a string in a query language ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 7; [the discovery note](extensibility-and-discovery.md#8-open-questions)).
   - How quickly changes must reach replicas and watchers ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 6).
   - The location service's architecture and replication, and its protocol for deploy authorities ([0027](../decisions/0027-applications-extend-the-system.md), Consequences; [0028](../decisions/0028-discovery-and-realm-catalog.md), Consequences).
+
+## 11. A fault that needs memory
+
+A fault takes each page it needs from the job responsible. When that job has none free, the kernel asks the job's memory server for more, on the faulting thread's behalf, and waits for nothing ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). This flow follows two threads of one job J through the three answers: memory lent, memory freed by eviction at a limit, and a refusal.
+
+```mermaid
+---
+config:
+  sequence:
+    messageAlign: left
+    boxMargin: 16
+---
+sequenceDiagram
+    autonumber
+    participant T1 as Thread 1
+    participant T2 as Thread 2
+    participant FH as Fault handler
+    participant K as Kernel
+    participant MS as Memory server
+    participant P as Pager
+    T1->>K: page fault on a page<br/>of J's object
+    Note over K: J has no free page
+    K->>MS: one-way memory request<br/>(aspis.kernel.memory_request/1)
+    T2->>K: page fault, also<br/>paid by J
+    Note over T2,K: Thread 2 joins the<br/>request, and sends nothing
+    alt below every limit
+        MS->>K: lend pages to J,<br/>through job memory
+        MS->>K: answer: lent
+        K-->>T1: repeat the access
+        K-->>T2: repeat the access
+    else J, or an ancestor, at its limit
+        MS->>P: evict J's least<br/>recently used pages
+        P->>K: clean pages first, then<br/>dirty ones written back
+        MS->>K: answer: freed
+        K-->>T1: repeat the access
+        K-->>T2: repeat the access
+    else nothing can be evicted
+        MS->>K: answer: refused
+        K->>FH: memory fault for each<br/>thread, at limit or refused
+    end
+```
+
+**Notes**
+
+- **Steps 1–2.** A fault takes its pages from the paying job: the object's job for a frame and its page tracking, and the address space's for page tables ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). When that job has no free page, the kernel sends a one-way memory request of `aspis.kernel.memory_request/1` to the job's memory endpoint. Thread 1 carries it, queued as a sender that donates no scheduling context, so the memory server runs on its own and the kernel waits for nothing ([0047](../decisions/0047-the-kernel-follows-sel4.md), rule 4). The badge names the job, and the body the pages needed, what they are for, and the job whose limit binds, if any ([Memory requests and reclaim](kernel-specification.md#memory-requests-and-reclaim)).
+- **Step 3.** A job has at most one request out. A later fault paid by the same job joins it and sends nothing, so the memory server is never flooded ([K51](kernel-specification.md#k51-memory-waits-on-the-fault-path)).
+- **Steps 4–7.** Below every limit, the memory server lends J pages from the pool, through the job-memory capability it holds to each job it lends to, which lends, takes back, reads accounts, lists pieces and answers memory requests, and nothing else ([0058](../decisions/0058-jobs-and-budgets.md), rules 4 and 9). Its answer names the request's sequence number, so a late answer never resolves a later request. Each waiting thread repeats its access, and finds a free page.
+- **Steps 8–12.** At a limit, or when reclaim from other jobs found too little, the memory server lends nothing more. It has the pagers of J's own objects evict J's least recently used pages: clean pages first, then dirty pages written back under its deadline ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). Evicting a job's own pages for its own fault takes nothing from its reservation, so a reader that touches a cache's pages can't make the cache's faults fail while the cache has pages it can evict.
+- **Steps 13–14.** Only when nothing can be evicted does the memory server refuse. Each waiting thread takes a typed memory fault, marked "at limit" or "refused", which its fault handler or runtime can act on. Nothing kills the job ([0058](../decisions/0058-jobs-and-budgets.md), rules 6 and 7; [0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 3).
+- **Every wait ends.** The mapping's fetch timeout bounds the wait for memory, and a cancel ends it at once: the thread takes a memory fault, marked timed out or canceled, and a request the memory server hasn't received passes to the next waiting thread or is withdrawn ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 4). Ending J, or unsetting its memory endpoint, ends the request, and its waiters repeat their access ([Ending a job](kernel-specification.md#ending-a-job)).
+- **Settled since.** C16 built the kernel's half of this flow. The memory server is C83's, in M3; until it runs, the root server plays its part (C19).
+- **Open.**
+  - The memory server's policy: its reclaim order across jobs, whose pages it evicts under an ancestor's limit, and how pagers register with it ([K55](kernel-specification.md#k55-reclaim-under-an-ancestors-limit), [K54](kernel-specification.md#k54-reclaim-at-a-limit); C83).
+  - `aspis.memory/1`, which a runtime calls when an explicit call fails with "no memory": its methods and errors are C83's ([0058](../decisions/0058-jobs-and-budgets.md), rule 6).

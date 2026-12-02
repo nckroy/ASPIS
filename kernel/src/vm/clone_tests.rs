@@ -8,8 +8,8 @@
 //! threads that read what each mapping shows.
 //!
 //! Every step is ordered by handshakes (a thread's end or fault), never by
-//! elapsed time. Every object is the root job's until C16, so the tests of
-//! two jobs are the host's.
+//! elapsed time. Every object here is the root job's: the tests of two
+//! jobs are the host's, and the job module's (`crate::job::tests`).
 
 use super::store::KStore;
 use super::testkit::{self as vm, RW};

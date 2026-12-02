@@ -14,6 +14,7 @@ use common::{J1, PageWait, every};
 use kcap::preempt::{Budget, Never};
 use kvm::fault::{Access, Fault, Need};
 use kvm::index::Entry;
+use kvm::memreq::Cause as MemCause;
 use kvm::pager::{self, Cause, Detached, Masks, PState, WaitEnd};
 use kvm::{PAGE_SIZE, PhysWords, Status};
 
@@ -136,7 +137,10 @@ fn no_free_frame_is_a_memory_fault_and_takes_nothing() {
     let w = World::new(2, 4, Some(1));
     assert_eq!(w.touch(0, 0, Access::Read), Fault::Wait);
     let before = w.sys.charged(J1);
-    assert_eq!(w.touch(1, 1, Access::Read), Fault::Memory(Need::Frame));
+    assert_eq!(
+        w.touch(1, 1, Access::Read),
+        Fault::Memory(Need::Frame, MemCause::NoRequest)
+    );
     assert_eq!(w.sys.charged(J1), before, "a memory fault takes nothing");
     assert_eq!(w.entry(1), Entry::Absent);
     w.check();
@@ -171,7 +175,7 @@ fn a_frame_without_kernel_memory_is_a_memory_fault_and_takes_nothing() {
     let taken = starve(&w, J1, 1);
     assert_eq!(
         w.touch(0, 0, Access::Read),
-        Fault::Memory(Need::KernelMemory)
+        Fault::Memory(Need::Record, MemCause::NoRequest)
     );
     assert_eq!(w.sys.charged(J1), before, "a memory fault takes nothing");
     assert_eq!(w.entry(0), Entry::Absent);
@@ -229,7 +233,7 @@ fn a_waiters_table_shortage_after_supply_is_its_own() {
     let taken = starve(&w, common::J2, 0);
     assert_eq!(
         w.touch(0, 1, Access::Read),
-        Fault::Memory(Need::KernelMemory),
+        Fault::Memory(Need::Table, MemCause::NoRequest),
         "J2 can't pay for thread 0's tables"
     );
     assert!(matches!(w.entry(1), Entry::Resident { .. }));

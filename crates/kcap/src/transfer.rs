@@ -56,6 +56,19 @@ pub struct Send<'a> {
 /// - Transfer stops at the first capability with no receive slot left, an
 ///   occupied slot, or one that can't be derived, as in seL4.
 pub fn transfer<M: Mem>(mem: &mut M, send: &Send<'_>, recv: &[SlotRef]) -> Transferred {
+    transfer_checked(mem, send, recv, |_| true)
+}
+
+/// [`transfer`], with the kernel's own check of each capability it would
+/// derive: one that `allow` refuses stops the transfer there, as one that
+/// can't be derived does (C16: untyped memory of a dying job, or inside a
+/// piece being taken back).
+pub fn transfer_checked<M: Mem>(
+    mem: &mut M,
+    send: &Send<'_>,
+    recv: &[SlotRef],
+    mut allow: impl FnMut(&Cap) -> bool,
+) -> Transferred {
     let mut out = Transferred::default();
     if !send.grant {
         return out;
@@ -82,7 +95,7 @@ pub fn transfer<M: Mem>(mem: &mut M, send: &Send<'_>, recv: &[SlotRef]) -> Trans
         let Some(&dst) = recv.get(next_slot) else {
             break;
         };
-        if !slot::is_empty(mem, dst) || dst == src {
+        if !slot::is_empty(mem, dst) || dst == src || !allow(&cap) {
             break;
         }
         let Ok(new) = derive(&cap, mdb::has_children(mem, src)) else {

@@ -1708,8 +1708,8 @@ crate::kernel_test!(ipc_fault_of_maps_every_kind, {
                 problem: CapProblem::MissingRight,
             },
         ),
-        // The memory fault the kernel raises until C16, and every other
-        // need and cause.
+        // The memory fault the kernel raises with no memory endpoint, and
+        // every other need and cause.
         (
             rec(Kind::Memory, 1 | 5 << 8),
             memory(MemoryNeed::Frame, MemoryCause::NoRequest),

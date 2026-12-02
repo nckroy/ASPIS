@@ -146,7 +146,15 @@ pub fn space(sc: &mut Scratch) -> SlotRef {
 
 /// A thread running `spec` in the address space `s`, resumed.
 pub fn spawn_in(sc: &mut Scratch, s: SlotRef, spec: Spec) -> User {
-    let t = sc.make(ObjectType::Thread);
+    let ram = sc.ram;
+    spawn_from(sc, ram, s, spec)
+}
+
+/// [`spawn_in`], with the thread made from the untyped memory in `ut`, so
+/// it joins that memory's job (C16); its context is made from the
+/// scratch's RAM, and counts against the root job's share.
+pub fn spawn_from(sc: &mut Scratch, ut: SlotRef, s: SlotRef, spec: Spec) -> User {
+    let t = sc.make_from(ut, ObjectType::Thread);
     let c = sc.make(ObjectType::SchedContext(8));
     context::configure(
         spec.core.map_or_else(control, control_of),

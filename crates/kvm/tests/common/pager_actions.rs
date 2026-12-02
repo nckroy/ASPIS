@@ -308,7 +308,7 @@ impl Harness {
                     Fault::Retry => St::Run,
                     Fault::Wait => St::Wait,
                     Fault::Unmapped => St::Faulted("unmapped"),
-                    Fault::Memory(_) => {
+                    Fault::Memory(..) => {
                         self.see("memory fault");
                         St::Faulted("memfault")
                     }

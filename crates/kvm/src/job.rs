@@ -3,20 +3,16 @@
 
 //! The job seam: where every page a memory operation needs comes from, who
 //! pays for it, and how jobs relate (ADR 0048, rule 1; ADR 0057, rules 1
-//! and 4; ADR 0058; kernel specification, "The root job until C16").
+//! and 4; ADR 0058; kernel specification, "Job memory").
 //!
-//! Jobs are C16's. C15 already names the job responsible at every place it
-//! takes or returns memory, and checks every relation between jobs that a
-//! record asks for, through [`JobMem`], so C16 changes no call site: it
-//! implements [`JobMem`] over the job's pieces, with reservations, limits
-//! and borrowing (kernel specification K03 to K06), and gives the
-//! relations a real tree of jobs.
-//!
-//! Until C16 the kernel has one job, the root job's stand-in, whose free
-//! memory is a pool of whole pages fed from untyped memory the root server
-//! gives it (a test-build call), and whose relations answer yes. The host
-//! tests implement [`JobMem`] with a real tree of jobs, each with its own
-//! pool, so the refusals and the per-job charges are tested now.
+//! C15 named the job responsible at every place it takes or returns
+//! memory, and checked every relation between jobs that a record asks for,
+//! through [`JobMem`], so C16 changed no call site: the kernel implements
+//! [`JobMem`] over `kjob`, whose jobs hold free pages as a count over the
+//! node's store, with reservations, limits and borrowing (kernel
+//! specification K03 to K06), and answers the relations from the real
+//! tree of jobs. The host tests implement [`JobMem`] with a tree of jobs,
+//! each with its own pool, or over `kjob` (`Sys::with_kjob`).
 //!
 //! **Who pays.** Every call site names the job responsible (kernel
 //! specification, "Memory objects and mappings"): the object's job for its
@@ -24,10 +20,16 @@
 //! job for its page tables and mapping records, of any object; the frame's
 //! own job for its share record (K47); the clone's job for its index
 //! nodes; the writer's object's job for a copy-on-write. A take that finds
-//! no free memory is a memory fault on the fault path, or "no memory" on
-//! an explicit call, at once: the places C16 turns into memory requests
-//! (K51).
+//! no free memory on the fault path asks the paying job for memory, through
+//! its memory-request record and memory endpoint ([`crate::memreq`];
+//! K51); on an explicit call it is "no memory" at once.
+//!
+//! **Memory requests** (C16). The seam also gives the fault path what a
+//! memory request needs of the paying job: its record, its memory
+//! endpoint's slot, whether it is dying, and the job whose limit binds
+//! (kernel specification K51 and K54).
 
+use kcap::SlotRef;
 use kcap::cap::Cap;
 
 use crate::Job;
@@ -102,8 +104,8 @@ impl Charges {
     }
 }
 
-/// The job seam (module docs). The kernel's root-job stand-in implements it
-/// until C16; C16's jobs implement it after.
+/// The job seam (module docs). The kernel implements it over `kjob`'s jobs
+/// (C16), and the host tests over their model.
 pub trait JobMem {
     /// A zeroed page from `job`'s free memory for `usage`, charged to it, or
     /// `None` if it has no free memory.
@@ -135,6 +137,25 @@ pub trait JobMem {
     /// from [`Job::NONE`], a boot object's, so a boot object is every job's
     /// ancestor.
     fn same_or_descendant(&self, job: Job, ancestor: Job) -> bool;
+
+    /// The address of `job`'s memory-request record, 128 bytes of its job
+    /// object ([`crate::memreq`]), or `None` for a job that sends no
+    /// memory request: [`Job::NONE`], a boot object's.
+    fn request_record(&self, job: Job) -> Option<u64>;
+
+    /// The slot that holds `job`'s copy of its memory endpoint, slot 1 of
+    /// its job object, or `None` if it has none (ADR 0058, rule 6).
+    fn memory_endpoint(&self, job: Job) -> Option<SlotRef>;
+
+    /// Whether `job`, or an ancestor, is ending: a fault it pays for takes
+    /// a memory fault at once, and sends no request (kernel specification,
+    /// "Ending a job").
+    fn dying(&self, job: Job) -> bool;
+
+    /// The nearest job, from `job` up, whose subtree would pass its limit
+    /// with `pages` more, and its generations up from `job`; `None` when
+    /// no limit binds, and only the pool is short (ADR 0058, rule 4; K54).
+    fn limit_info(&self, job: Job, pages: u64) -> Option<(Job, u8)>;
 }
 
 /// A frame for an object of `job`: a zeroed page, charged to it (ADR 0057,

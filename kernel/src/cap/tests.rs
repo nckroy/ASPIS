@@ -207,8 +207,20 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         &DirectSlots,
         boot::root_slot(boot::IRQ_CONTROL)
     ));
+    // C16's root job, a copy of its original.
+    assert_eq!(
+        cap(boot::root_slot(boot::ROOT_JOB)),
+        Cap::Job {
+            ptr: crate::vm::pool::root_job().0,
+            rights: kcap::rights::Rights::ALL
+        }
+    );
+    assert_eq!(
+        mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_ROOT_JOB)),
+        Some(boot::root_slot(boot::ROOT_JOB))
+    );
     for i in (3..4)
-        .chain(7..boot::BOOT_MEMORY)
+        .chain(8..boot::BOOT_MEMORY)
         .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
     {
@@ -251,6 +263,7 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
             bits,
             device,
             watermark,
+            ..
         } = c
         else {
             panic!("{c:x?} isn't untyped");
@@ -570,8 +583,8 @@ crate::kernel_test!(revoking_the_untyped_destroys_a_cspace_tree, {
 
 crate::kernel_test!(map_takes_records_and_tables_from_the_space_s_job, {
     // ADR 0048, rule 1; C15: Map takes the mapping's record, and each fault
-    // the page tables it needs, from the space's job (until C16, the root
-    // job's pool), never from a piece the caller presents.
+    // the page tables it needs, from the space's job (here the root job's
+    // free pages), never from a piece the caller presents.
     let mut sc = Scratch::new(17);
     let s = sc.make(ObjectType::AddressSpace);
     let f = vm::anonymous(&mut sc, 1);

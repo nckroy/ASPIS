@@ -310,9 +310,14 @@ impl IpcStore for KStore {
     }
 
     /// A page request left its endpoint's queue unreceived (C15): the pager
-    /// protocol drops it.
+    /// protocol drops it. A memory request (C16) rides the same role, and
+    /// its job's record withdraws it (`kvm::memreq::drop_request`).
     fn request_dropped(&mut self, t: DTcb) {
-        crate::vm::pager::dropped(Tcb(t.0));
+        if kvm::memreq::waiting_on(&crate::vm::KStore, t.0).is_some() {
+            crate::job::memreq::dropped(Tcb(t.0));
+        } else {
+            crate::vm::pager::dropped(Tcb(t.0));
+        }
     }
 }
 
@@ -348,6 +353,7 @@ impl WorkStore for WorkItems {
     fn wlinks(&self, item: Tagged) -> WLinks {
         match item.tag() {
             Tagged::PENDING => crate::vm::pager::wlinks(item.addr()),
+            Tagged::MEMREQ => kvm::memreq::wlinks(&crate::vm::KStore, item.addr()),
             Tagged::EVENTCOUNT => {
                 let a = item.addr();
                 WLinks {
@@ -363,6 +369,7 @@ impl WorkStore for WorkItems {
     fn set_wlinks(&mut self, item: Tagged, l: WLinks) {
         match item.tag() {
             Tagged::PENDING => crate::vm::pager::set_wlinks(item.addr(), l),
+            Tagged::MEMREQ => kvm::memreq::set_wlinks(&mut crate::vm::KStore, item.addr(), l),
             Tagged::EVENTCOUNT => {
                 let a = item.addr();
                 object::set(a, ec_word::WNEXT, l.next);

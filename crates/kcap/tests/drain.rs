@@ -462,6 +462,12 @@ impl Mem for Shared {
     fn corrupt(&self, s: SlotRef) -> ! {
         self.0.borrow().corrupt(s)
     }
+    fn read_word(&self, pa: u64) -> u64 {
+        self.0.borrow().read_word(pa)
+    }
+    fn write_word(&mut self, pa: u64, value: u64) {
+        self.0.borrow_mut().write_word(pa, value)
+    }
 }
 
 /// Hooks whose drain of one memory object deletes, one per item, the

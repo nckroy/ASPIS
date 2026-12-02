@@ -16,6 +16,9 @@
 //!   badge's sends, or the object's teardown. The core's work list resumes
 //!   or faults each waiter, one per unit ([`work_unit`]), as
 //!   `ksched::worklist`'s `PENDING` items.
+//! - **The owed list** is shared with C16's memory waits
+//!   (`crate::job::memreq`): a memory wait a timeout or a cancel ended
+//!   owes a memory fault, raised the same way, at the same point.
 //! - **A timeout or a cancel** ends a page wait through donation, as any
 //!   wait ends: its `cancel_other` detaches the thread
 //!   ([`cancel_other`]), and once donation has ended the wait, its
@@ -130,6 +133,14 @@ pub fn cancel_other(t: Tcb) {
 /// wait's result, and it joins the owed list; a destroyed thread is owed
 /// nothing.
 pub fn changed(t: Tcb) {
+    // C16: a memory wait that a timeout or a cancel ended owes a memory
+    // fault, on the same list (`crate::job::memreq`).
+    if crate::job::memreq::owed(t) {
+        if t.wait() == Wait::None {
+            changed_memory(t);
+        }
+        return;
+    }
     let owed = pager::twait(&KStore, t.0);
     if !matches!(owed, TWait::OwedDeadline | TWait::OwedUnavailable) || t.wait() != Wait::None {
         return;
@@ -154,6 +165,35 @@ pub fn changed(t: Tcb) {
     if owed == TWait::OwedDeadline {
         pager::owe(&mut KStore, t.0, cause);
     }
+    push_owed(t);
+}
+
+/// [`changed`] for a memory wait (C16): as a page wait's, the cause follows
+/// the wait's result, unless the request was refused before the thread's
+/// unit, which set it already (`kvm::memreq::detach`).
+fn changed_memory(t: Tcb) {
+    if stranded(t) {
+        kvm::memreq::clear_wait(&mut KStore, t.0);
+        kvm::fault::clear(&mut KStore, t.0);
+        return;
+    }
+    let d = ksched::donation::Store::thread(&crate::sched::donation::KStore, DTcb(t.0));
+    let cause = match d.result {
+        Res::Canceled => kvm::memreq::Cause::Canceled,
+        Res::TimedOut => kvm::memreq::Cause::TimedOut,
+        _ => {
+            kvm::memreq::clear_wait(&mut KStore, t.0);
+            return;
+        }
+    };
+    if kvm::memreq::details(&KStore, t.0).cause.is_none() {
+        kvm::memreq::owe(&mut KStore, t.0, cause);
+    }
+    push_owed(t);
+}
+
+/// Puts `t` on the owed list, once.
+fn push_owed(t: Tcb) {
     // Once on the list: a second change before it is raised finds it there.
     let link = t.0 + pager::T_KERNEL;
     if kvm::PhysWords::read(&KStore, link) != 0 {
@@ -190,6 +230,16 @@ pub fn raise_owed() {
         OWED.store(if next == END { 0 } else { next }, Ordering::Relaxed);
         kvm::PhysWords::write(&mut KStore, link, 0);
         let t = Tcb(t);
+        // C16: a memory fault, owed the same way.
+        if crate::job::memreq::owed(t) {
+            if t.wait() != Wait::None || stranded(t) {
+                kvm::memreq::clear_wait(&mut KStore, t.0);
+                kvm::fault::clear(&mut KStore, t.0);
+            } else {
+                crate::job::memreq::raise(t);
+            }
+            continue;
+        }
         let owed = pager::twait(&KStore, t.0);
         if !matches!(owed, TWait::OwedDeadline | TWait::OwedUnavailable) {
             continue;
@@ -239,6 +289,10 @@ pub fn forget(t: Tcb) {
         TWait::OwedDeadline | TWait::OwedUnavailable
     ) {
         pager::clear_wait(&mut KStore, t.0);
+    }
+    // C16: a memory fault it was owed.
+    if crate::job::memreq::owed(t) {
+        kvm::memreq::clear_wait(&mut KStore, t.0);
     }
 }
 

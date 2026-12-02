@@ -48,8 +48,8 @@ pub enum Kind {
     /// The job responsible had no free memory for the page, or for the
     /// kernel memory it needed (C15; ADR 0058, rule 6). The record's
     /// `extra` holds what for (1 a frame, 2 kernel memory) in bits 0 to 7,
-    /// and why in bits 8 to 15, `aspis.kernel.fault/1`'s `memory_cause`:
-    /// until C16 always 5, no request (K51).
+    /// and why in bits 8 to 15, `aspis.kernel.fault/1`'s `memory_cause`
+    /// (C16: the memory request's outcome, `crate::job::memreq`; K51).
     Memory = 5,
     UserException = 6,
     UnknownSyscall = 7,

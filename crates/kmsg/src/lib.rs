@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The messages the kernel sends: faults to a thread's fault handler and
-//! page requests to a pager (C15; ADR 0056, rules 1 to 3; ADR 0057, rule
-//! 6; ADR 0064, rule 9; docs/design/call-language.md, "Messages the kernel
-//! sends"; kernel specification, "Fault delivery" and "The pager
-//! protocol").
+//! The messages the kernel sends: faults to a thread's fault handler, page
+//! requests to a pager (C15) and memory requests to a job's memory
+//! endpoint (C16; ADR 0056, rules 1 to 3; ADR 0057, rule 6; ADR 0058,
+//! rule 6; ADR 0064, rule 9; docs/design/call-language.md, "Messages the
+//! kernel sends"; kernel specification, "Fault delivery", "The pager
+//! protocol" and "Memory requests and reclaim").
 //!
 //! Each is a request of a `[local]` interface written in the IDL,
-//! `aspis.kernel.fault/1` (`interfaces/aspis/kernel/fault/v1.idl`) or
-//! `aspis.kernel.pager/1` (`interfaces/aspis/kernel/pager/v1.idl`), and
-//! its body is encoded by that interface's generated binding, from
+//! `aspis.kernel.fault/1` (`interfaces/aspis/kernel/fault/v1.idl`),
+//! `aspis.kernel.pager/1` (`interfaces/aspis/kernel/pager/v1.idl`) or
+//! `aspis.kernel.memory_request/1`
+//! (`interfaces/aspis/kernel/memory_request/v1.idl`), and its body is
+//! encoded by that interface's generated binding, from
 //! `aspis-interfaces`, so the kernel's messages and every handler's
 //! decoder come from one source (ADR 0059, rule 2). The bindings build
 //! `no_std`, without `alloc` and without `unsafe`, so the kernel calls them
@@ -41,6 +44,7 @@
 )]
 
 use aspis_interfaces::aspis::kernel::fault::v1 as fault_v1;
+use aspis_interfaces::aspis::kernel::memory_request::v1 as memory_v1;
 use aspis_interfaces::aspis::kernel::pager::v1 as pager_v1;
 use idl_rt::view::Unknown;
 use idl_rt::wire::{DecodeCx, EncodeCx, Mode, Reader, Writer, decode_all};
@@ -177,9 +181,13 @@ pub enum MemoryNeed {
     KernelMemory = 2,
 }
 
-/// Why a memory fault's memory couldn't be had (ADR 0058, rules 6 and 7).
-/// C15 sends only [`MemoryCause::NoRequest`]: no job has a memory endpoint
-/// before C16 (kernel specification K51).
+/// Why a memory fault's memory couldn't be had (ADR 0058, rules 6 and 7;
+/// kernel specification K51, "Memory requests and reclaim"): the memory
+/// server refused, with a limit binding when it received the request (the
+/// paying job's or an ancestor's) or none; the paying job is ending, which
+/// is "refused" with no request sent; the wait timed out or was canceled;
+/// or no request was sent, the paying job having no memory endpoint, or
+/// the memory being a boot object's, which no job's record covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MemoryCause {
@@ -342,6 +350,36 @@ pub struct PageRequest {
     pub access: Access,
 }
 
+/// What a memory request's pages are for: `aspis.kernel.memory_request/1`'s
+/// `memory_use`. A fault's `memory_need` says "kernel memory" for both a
+/// kernel record and a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MemoryUse {
+    Frame = 1,
+    KernelRecord = 2,
+    Table = 3,
+}
+
+/// A memory request's fields (ADR 0058, rule 6; kernel specification K51
+/// and K54): its sequence number, which the answer names; the pages the
+/// paying job's faults need; what the first needs them for; and the job
+/// whose limit binds: the badge of its memory endpoint's copy, 0 for
+/// none, and its generations up from the paying job, [`NO_LIMIT`] when no
+/// limit binds. The badge is the message's: the paying job's memory
+/// endpoint copy's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRequest {
+    pub seq: u32,
+    pub pages: u32,
+    pub usage: MemoryUse,
+    pub limit_badge: u64,
+    pub limit_up: u8,
+}
+
+/// `limit_up` when no job's limit binds: `no_limit`.
+pub const NO_LIMIT: u8 = memory_v1::consts::NO_LIMIT;
+
 /// The interface ID of `aspis.kernel.fault`, which the kernel's own error
 /// keys name, and which a pager's Fail may not name (kernel specification
 /// K74).
@@ -488,6 +526,27 @@ pub fn page_request(p: &PageRequest, out: &mut [u8; MAX_LEN]) -> usize {
         offset: p.offset,
         length: p.length,
         access: pager_v1::types::Access(p.access as u8),
+        unknown_: Unknown::default(),
+    };
+    match req.encode(&mut w, &EncodeCx::ANY) {
+        Ok(()) => HEADER + w.len(),
+        Err(_) => HEADER,
+    }
+}
+
+/// Writes the memory request `r` into `out`, and returns its length in
+/// octets. It never fails.
+pub fn memory_request(r: &MemoryRequest, out: &mut [u8; MAX_LEN]) -> usize {
+    use memory_v1::methods::memory_request as m;
+    header(out, m::NUMBER);
+    let (_, body) = out.split_at_mut(HEADER);
+    let mut w = Writer::new(body);
+    let req = m::Request {
+        seq: r.seq,
+        pages: r.pages,
+        r#use: memory_v1::types::MemoryUse(r.usage as u8),
+        limit_badge: r.limit_badge,
+        limit_up: r.limit_up,
         unknown_: Unknown::default(),
     };
     match req.encode(&mut w, &EncodeCx::ANY) {
@@ -685,5 +744,33 @@ pub fn decode_page_request(msg: &[u8]) -> Option<PageRequest> {
         offset: r.offset,
         length: r.length,
         access: access(r.access.0)?,
+    })
+}
+
+/// Decodes a memory request, as a memory server's generated decoder reads
+/// it, tolerantly. `None` if it isn't one the kernel sends, or holds a use
+/// this crate doesn't know.
+pub fn decode_memory_request(msg: &[u8]) -> Option<MemoryRequest> {
+    use memory_v1::methods::memory_request as m;
+    if method_of(msg)? != m::NUMBER {
+        return None;
+    }
+    let mut cx = DecodeCx::new(memory_v1::MINOR, Mode::Tolerant, 0);
+    let r = decode_all(msg.get(HEADER..)?, &mut cx, |r: &mut Reader<'_>, cx| {
+        m::Request::decode(r, cx)
+    })
+    .ok()?;
+    let usage = match r.r#use.0 {
+        1 => MemoryUse::Frame,
+        2 => MemoryUse::KernelRecord,
+        3 => MemoryUse::Table,
+        _ => return None,
+    };
+    Some(MemoryRequest {
+        seq: r.seq,
+        pages: r.pages,
+        usage,
+        limit_badge: r.limit_badge,
+        limit_up: r.limit_up,
     })
 }

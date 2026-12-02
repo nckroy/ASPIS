@@ -207,12 +207,19 @@ jobs:
           if-no-files-found: ignore
 
   # TLC over the TLA+ specs, with CI-sized constants, and trace validation
-  # of ksched's donation, kipc's endpoints and eventcounts and kvm's pager
-  # protocol, when a spec or the traced code changes (crates/ksched/,
-  # crates/kipc/, crates/kvm/, and the crates they build on, crates/kcap/
-  # and crates/kmem/; the paths are tools/ci/code-changed.sh's) (ADR 0068,
-  # rule 10; call-language specification, "Per change"), within one
-  # 10-minute budget that `cargo xtask tlc` enforces.
+  # of ksched's donation, kipc's endpoints and eventcounts, kvm's pager
+  # protocol and snapshot clones, and kjob's jobs, when a spec or the traced
+  # code changes (crates/ksched/, crates/kipc/, crates/kvm/, crates/kjob/,
+  # and the crates they build on, crates/kcap/ and crates/kmem/; the paths are
+  # tools/ci/code-changed.sh's) (ADR 0068, rule 10; call-language
+  # specification, "Per change"). It runs in a matrix of three shards, each
+  # on its own runner (C16): `cargo xtask tlc --shard i/3` runs the models
+  # and trace validations that xtask/src/tlc.rs's CI_MODELS and TRACED
+  # tables assign to shard i, within a 10-minute budget of its own, which
+  # xtask enforces. Planned at 4.5 times a laptop's times, they take about
+  # 325, 340 and 260 s (specs/README.md, "Running them"). The job's
+  # timeout is longer, so xtask's budget is what fails a shard that runs
+  # long.
   #
   # The JRE is the runner image's Eclipse Temurin 21 (or, failing that,
   # Ubuntu's OpenJDK 21), under GPL-2.0-only WITH Classpath-exception-2.0. It runs only here, is never linked into ASPIS
@@ -220,11 +227,15 @@ jobs:
   # call-language specification's "CI-only tools and ADR 0008, rule 4").
   # TLC itself is MIT.
   tlc:
-    name: Model checking
+    name: Model checking (shard ${{ matrix.shard }}/3)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.specs != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The runner's Java 21, with no setup action: the Temurin 21 the image
@@ -254,7 +265,12 @@ jobs:
         with:
           path: build/tla/tla2tools.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-      - run: cargo xtask tlc
+      - name: TLC, the shard's models and trace validations
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cargo xtask tlc --shard "$SHARD/3" --list
+          cargo xtask tlc --shard "$SHARD/3"
 
   reproducible:
     name: Reproducible images

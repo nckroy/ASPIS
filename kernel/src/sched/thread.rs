@@ -477,6 +477,9 @@ pub fn zombify(t: Tcb) -> u32 {
     let units = donation::destroy_thread(t);
     run::dequeue(t);
     run::deadline_remove(t);
+    // C16: it leaves its job's threads, so a listing no longer finds it and
+    // its job's end can see the job empty.
+    crate::job::thread_destroyed(t);
     units
 }
 

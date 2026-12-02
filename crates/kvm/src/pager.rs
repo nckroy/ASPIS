@@ -15,8 +15,8 @@
 //! buffers nothing: the request is the carrier's, and its message is made
 //! from the record when the pager receives it ([`received`]). Threads that
 //! touch the page while it is pending join the wait, and send nothing. A
-//! job with no free memory gets a memory fault at once, and nothing is
-//! kept (K51). An object whose pager endpoint is gone, or going, gets a
+//! job with no free memory keeps nothing, and the fault asks it for memory
+//! (`crate::memreq`; K51). An object whose pager endpoint is gone, or going, gets a
 //! page-unavailable fault with the kernel's key `no_pager`.
 //!
 //! **The record** (128 bytes, a slab record of the object's job):
@@ -77,7 +77,7 @@ use kcap::delete::Unbound;
 use kcap::preempt::{Budget, Pending, Preempted};
 use kcap::slot;
 
-use crate::fault::{Access, Need};
+use crate::fault::{Access, Need, Short};
 use crate::index::{self, Entry};
 use crate::job::{self, Class};
 use crate::mapping::{self, Target};
@@ -553,9 +553,9 @@ pub enum Requested {
     /// A page-unavailable fault at once: the object has no pager endpoint.
     /// The key is in the thread's details.
     Unavailable,
-    /// A memory fault at once: the object's job has no free memory for
-    /// the frame or the record (K51). Nothing was taken.
-    Memory(Need),
+    /// The object's job has no free page for the frame or the record: the
+    /// fault asks it for memory (K51). Nothing was taken.
+    Memory(Short),
     /// The page is resident after all: the access is retried.
     Retry,
 }
@@ -632,17 +632,17 @@ pub fn request<S: VmStore>(
             };
             // The frame first, then the record, from the object's job.
             let Some(frame) = job::take_frame(s, rec.job) else {
-                return Requested::Memory(Need::Frame);
+                return Requested::Memory(Short::one(Need::Frame, rec.job));
             };
             let Some(pa) = slab::take(s, rec.job, Class::C128) else {
                 job::give_frame(s, rec.job, frame);
-                return Requested::Memory(Need::KernelMemory);
+                return Requested::Memory(Short::one(Need::Record, rec.job));
             };
             let p = Pend(pa);
             if index::set(s, rec.job, &mut root, page, Entry::Pending(pa)).is_err() {
                 slab::give(s, pa);
                 job::give_frame(s, rec.job, frame);
-                return Requested::Memory(Need::KernelMemory);
+                return Requested::Memory(Short::one(Need::Record, rec.job));
             }
             object::set_index_root(s, o, &root);
             let badge = badge_of(&ep);

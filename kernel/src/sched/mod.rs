@@ -123,7 +123,8 @@ pub fn unbind(slot: SlotRef, cap: &Cap) -> u32 {
             Binding::WaitSetEntry
             | Binding::Mapping
             | Binding::PagerEndpoint
-            | Binding::ReadThrough,
+            | Binding::ReadThrough
+            | Binding::MemoryEndpoint,
         )
         | None => panic!(
             "unbind of {cap:x?} at {:#x}, which isn't a thread's binding",

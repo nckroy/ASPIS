@@ -7,10 +7,10 @@
 
 mod common;
 
-use common::{MODES, World, sl};
-use kcap::cap::{Cap, Mapping};
+use common::{MODES, World, bind_frame, sl};
+use kcap::cap::Cap;
 use kcap::mdb;
-use kcap::ops::{self, Error, MintData, copy, mint};
+use kcap::ops::{Error, MintData, copy, mint};
 use kcap::rights::Rights;
 use kmem::untyped::ObjectType;
 
@@ -117,17 +117,13 @@ fn the_badge_is_set_once_through_every_copy() {
 fn bindings_made_from_a_session_go_with_it() {
     let mut w = World::new();
     // The manager shares a frame with a session the same way: it keeps a
-    // copy and hands the client a copy of that. The client maps it.
+    // copy and hands the client a copy of that. The client binds it, as a
+    // thread's IPC buffer.
     let f = w.make(ObjectType::Frame4K, 32);
-    let space = w.make(ObjectType::AddressSpace, 33);
+    let thread = w.make(ObjectType::Thread, 33);
     copy(&mut w.mem, f, sl(40)).unwrap();
     copy(&mut w.mem, sl(40), sl(60)).unwrap();
-    let m = Mapping {
-        va: 0x40_0000,
-        write: true,
-        exec: false,
-    };
-    let (b, _) = ops::bind_mapping(&mut w.mem, sl(60), space, m).unwrap();
+    let b = bind_frame(&mut w, sl(60), thread).unwrap();
     w.revoke(sl(40));
     assert!(w.empty(sl(60)) && w.empty(b));
     assert_eq!(w.log.unbound.len(), 1);

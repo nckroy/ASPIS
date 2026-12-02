@@ -6,9 +6,10 @@
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in two shards, and the ABNF differential on 20,000 generated
-# cases; and TLC with the nightly constants (C12, C14, C15; ADR 0068,
-# rule 10), in three shards, the first after crates/ksched's, crates/kipc's and
-# crates/kvm's seeded host tests at 20 times their per-change runs.
+# cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
+# rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
+# crates/kvm's and crates/kjob's seeded host tests at 20 times their
+# per-change runs.
 
 name: Nightly
 
@@ -188,17 +189,20 @@ jobs:
           if-no-files-found: ignore
 
   # TLC with the nightly constants, in a matrix of three shards, each on
-  # its own runner: `cargo xtask tlc --nightly --shard i/3` runs the
-  # models that xtask/src/tlc.rs's NIGHTLY_MODELS table assigns to shard
-  # i, cheapest first (specs/README.md, "Running them"). Shard 1 is the
-  # per-change models, trace validation with 200-step traces and the four
-  # cheaper nightly models; shard 2 is C15's four nightly models, then
-  # SchedDonation.nightly, and shard 3 SchedDonationQueue.nightly and
-  # SchedDonationLive.nightly. Each shard stops itself at 60 minutes, from
-  # its own start; planned at 4.5 times a laptop's times, they take about
-  # 29, 36 and 30. The step's timeout and the job's are longer, so xtask's
-  # budget is what fails a shard that runs long. The JRE is a CI-only
-  # tool, as in ci.yml's tlc job, and each shard sets it up.
+  # its own runner: `cargo xtask tlc --nightly --shard i/3` runs
+  # per-change shard i, its trace validations with 200-step traces, then
+  # the models that xtask/src/tlc.rs's NIGHTLY_MODELS table assigns to
+  # shard i, cheapest first (specs/README.md, "Running them"). Shard 1's
+  # nightly models are the five cheaper ones, PagerLife.nightly among
+  # them, then C16's MemoryRequest.nightly; shard 2's are C15's
+  # PagerShare.nightly, PagerDestroy.nightly and Pager.nightly, then
+  # SchedDonation.nightly, then C16's Job.nightly, last; and shard 3's
+  # SchedDonationQueue.nightly and SchedDonationLive.nightly.
+  # Each shard stops itself at 60 minutes, from its own start; planned at
+  # 4.5 times a laptop's times, they take about 34, 34 and 35, with C16's
+  # two models unmeasured. The step's timeout and the job's are longer,
+  # so xtask's budget is what fails a shard that runs long. The JRE is a
+  # CI-only tool, as in ci.yml's tlc job, and each shard sets it up.
   tlc:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04-arm
@@ -236,12 +240,13 @@ jobs:
           path: build/tla/tla2tools.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
       # In shard 1 only, outside its TLC budget: about a minute on CI for
-      # ksched and kipc; kvm's share (C15) is unmeasured, so the step has
-      # its own timeout, within the 10 minutes the job keeps beside TLC's.
-      - name: Seeded scheduler, IPC and memory runs, 20 times the per-change count
+      # ksched and kipc; kvm's share (C15) is unmeasured, and kjob's (C16)
+      # takes a few seconds, so the step has its own timeout, within the
+      # 10 minutes the job keeps beside TLC's.
+      - name: Seeded scheduler, IPC, memory and job runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

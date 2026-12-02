@@ -4,7 +4,7 @@
 # 0048. Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-29
+- **Date:** 2026-11-25, updated 2026-12-02
 
 ## Context
 
@@ -33,7 +33,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
    - **After boot, the kernel never allocates memory that no job supplied.** Every kernel object, page table, frame and kernel record made after boot is made from untyped memory. So the kernel's own memory never grows, and it can't run out at a bad moment.
    - **An object belongs to the job whose untyped memory it is made from** ([0058](0058-jobs-and-budgets.md), rule 1), as an seL4 object belongs to the untyped region it came from. Making an object needs untyped memory, not the job's capability. The one exception is a child job, which needs its parent's job capability, because it carves the parent's reservation, limit and CPU share ([0058](0058-jobs-and-budgets.md), rule 9).
    - **Memory that no caller supplies comes from the job responsible.** Map's page tables and mapping records come from the address space's job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 3). The root server's address space belongs to no job (rule 2), so its page tables and mapping records come from the root job. A fault's memory comes from the job [0058](0058-jobs-and-budgets.md), rule 6 names.
-   - How a job's memory is divided into pieces, and how the kernel keeps its small records in them, is in the [kernel specification](../design/kernel-specification.md#untyped-memory-and-kernel-records).
+   - **A job's memory is pages and untyped pieces.** Its free memory is a count of whole pages over one store of fault pages for the node, which its faults and the kernel's small records for it take. Its processes retype objects from untyped pieces, each made from its giver's untyped memory, as in seL4: a reserved piece from its parent job's, a borrowed one from the pool's ([0058](0058-jobs-and-budgets.md), rules 3 and 4). The [kernel specification](../design/kernel-specification.md#job-memory) gives the mechanism, and [Untyped memory and kernel records](../design/kernel-specification.md#untyped-memory-and-kernel-records) the small records.
 2. **The kernel presents boot memory as objects.**
    - The initial image, the device tree and the boot information become resident immutable memory objects ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 1), so the root server can map executables in place ([0037](0037-initial-image-format-and-contents.md), rule 4).
    - The kernel interface library's pages, which the kernel's image carries but never executes, become the library's resident immutable memory object ([0059](0059-the-kernel-interface-library.md), rule 3).
@@ -66,7 +66,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
 
 ## Consequences
 
-- **A job's memory is the untyped memory it holds**: its reservation, and whatever it has borrowed from the node's pool up to its limit ([0058](0058-jobs-and-budgets.md)). Kernel objects, page tables and capability spaces count against it, because they are made from it.
+- **A job's memory is the pages and untyped pieces it holds**: its reservation, and whatever it has borrowed from the node's pool up to its limit ([0058](0058-jobs-and-budgets.md)). Kernel objects, page tables and capability spaces count against it, because they are made from it.
 - **The kernel can't run out of memory at a bad moment.** A call that needs memory is given it by its caller, or fails at once. A fault that needs memory takes it from the responsible job, or asks for more without waiting ([0058](0058-jobs-and-budgets.md), rule 6).
 - **IPC buffers can't be evicted, and can't outlive their memory.** A registered buffer costs one resident page, and the kernel never writes a message into a frame that has been reused.
 - **Remote nodes can't reach the kernel's locks.** A slow or hostile pager can delay the faulting thread, which its deadline bounds, but never a system call. Words in pages shared between nodes don't work as locks, since a wake on one node can't reach a waiter on another; locks across nodes use leases or tokens ([0005](0005-single-level-store.md), rule 4).
@@ -77,7 +77,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
   - The translation granule: 4 KiB (rule 3).
   - The address-space layout: rule 4.
   - D145 for the first page tables: W^X and PXN from C10, PAN where the hardware has it, and no writable alias of the kernel's code (rule 6). Randomizing the kernel's placement, and the rest of D145, stay with C78.
-  - Open in the kernel specification, to be settled with the prototype of C10 to C16: how a job's small kernel records are kept in its pieces, and how the index of a job's pieces is paid for (rule 1).
+  - Settled with the prototype (rule 1): a job's small kernel records are kept in slab pages of its free pages (C15, [K02](../design/kernel-specification.md#k02-small-kernel-records)), and its free pages are a count over one store of fault pages for the node, so no per-job index of pages needs paying for, and its untyped pieces are indexed in a red-black tree, the first eight in the job's record and the rest in piece records from slab pages paid for by the giving job, or, for a device piece, by the job itself (C16, [K03](../design/kernel-specification.md#k03-the-index-of-a-jobs-pieces)). The boot split between fault pages and untyped memory stays open, for C19 and C83 (K03, [K04](../design/kernel-specification.md#k04-piece-sizes)).
 
 ## References
 

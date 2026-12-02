@@ -22,7 +22,8 @@
 //! scheduling-control CNode's in slot 17, the first thread's in slot 18 and
 //! its scheduling context's in slot 19 ([`place_scheduling`]). From C15 it
 //! holds the boot memory objects' originals in slots 24 to 28
-//! ([`place_boot_memory`]).
+//! ([`place_boot_memory`]), and from C16 the root job's in slot 20
+//! ([`place_root_job`]).
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -38,7 +39,8 @@
 //! | 4 | The scheduling-control CNode (C12): slot n holds core n's scheduling control |
 //! | 5 | The first thread's scheduling context (C12), bound to it |
 //! | 6 | Interrupt control (C13b), a root of the tree: it doesn't copy, as in seL4 |
-//! | 7 and 13 to 15 | Kept for later boot capabilities: C16's root job |
+//! | 7 | The root job (C16), with every right: a copy of its original |
+//! | 13 to 15 | Kept for later boot capabilities |
 //! | 8 to 12 | The boot memory objects (C15; `crate::vm::boot`): the initial image, the device tree, the boot information, the framebuffer and the seed's page |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 to 127 | Free: the tests use them now, and later the root server |
@@ -105,6 +107,10 @@ pub const BOOT_MEMORY: u64 = 8;
 pub const BOOT_MEMORY_OBJECTS: usize = 5;
 /// The originals of the boot memory objects (C15).
 pub const ORIGINAL_BOOT_MEMORY: u64 = 24;
+/// The root slot of the root job (C16).
+pub const ROOT_JOB: u64 = 7;
+/// The root job's original (C16).
+pub const ORIGINAL_ROOT_JOB: u64 = 20;
 
 const _: () = assert!(UNTYPED_CNODES as u64 * SLOTS >= MAX_PIECES as u64);
 const _: () = assert!(FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 <= FIRST_FREE);
@@ -208,6 +214,9 @@ impl BootSpace {
             bits: piece.bits(),
             device: piece.is_device(),
             watermark: 0,
+            // Boot memory is the root job's (C16; K04).
+            job: 0,
+            piece: None,
         };
         mdb::insert_root(&mut DirectSlots, slot, cap);
         self.count += 1;
@@ -271,6 +280,26 @@ pub fn place_boot_memory(caps: &[Option<Cap>; BOOT_MEMORY_OBJECTS]) {
         if let Err(e) = ops::copy(&mut DirectSlots, original(o), root_slot(r)) {
             panic!("can't copy boot memory object {i} into root slot {r}: {e:?}");
         }
+    }
+}
+
+/// Places the root job's capability (C16; `crate::job`), its record at
+/// `job`: its original, with every right, a root of the tree in the
+/// originals page, slot 20, and a copy in root slot 7, so no delete or
+/// revoke through the root CNode removes its last capability, and the root
+/// job is never destroyed (ADR 0058, rule 1).
+pub fn place_root_job(job: u64) {
+    let c = Cap::Job {
+        ptr: job,
+        rights: kcap::rights::Rights::ALL,
+    };
+    mdb::insert_root(&mut DirectSlots, original(ORIGINAL_ROOT_JOB), c);
+    if let Err(e) = ops::copy(
+        &mut DirectSlots,
+        original(ORIGINAL_ROOT_JOB),
+        root_slot(ROOT_JOB),
+    ) {
+        panic!("can't copy the root job into root slot {ROOT_JOB}: {e:?}");
     }
 }
 

@@ -45,7 +45,7 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
     })
 }
 
-/// What a retype makes (C10's, C11's, C12's, C13b's, C14's and C15's
+/// What a retype makes (C10's, C11's, C12's, C13b's, C14's, C15's and C16's
 /// objects; later chunks add theirs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectType {
@@ -60,13 +60,13 @@ pub enum ObjectType {
     /// A translation table, at any level: 4 KiB.
     PageTable,
     /// An address space: its level-0 table at offset 0, then a 4 KiB kernel
-    /// record. The record is a 32-byte header, whose first word is the ASID
-    /// word and whose other three are kept for C15 and C16, then 127
-    /// capability slots: slot 0 is the park slot that deletion uses, and
-    /// slots 1 to 126 hold the copies that the space's mappings keep (C11;
-    /// kernel specification, "Kernel bindings that hold capabilities"). The
-    /// level-0 table needs all 512 entries for a 48-bit lower half, so the
-    /// record can't live inside it.
+    /// record. The record is a 32-byte header, the ASID word, the space's
+    /// job, the root of its mapping records' tree and a spare word, then
+    /// one capability slot, the park slot that deletion uses (kernel
+    /// specification K07). Its mappings' copies live in their mapping
+    /// records (C15), so C11's binding slots went with C16. The level-0
+    /// table needs all 512 entries for a 48-bit lower half, so the record
+    /// can't live inside it, and the object stays 8 KiB.
     AddressSpace,
     /// A CNode of `2^radix` capability slots of 32 bytes each, with a radix
     /// from [`MIN_RADIX`] to [`MAX_RADIX`] (C11; ADR 0049, rule 1).
@@ -121,6 +121,14 @@ pub enum ObjectType {
     /// interrupt translation table (C13b). Only the kernel makes one, for an
     /// MSI request.
     ItsDevice(u8),
+    /// A job: a 2 KiB record, aligned to its size, its ten capability
+    /// slots first (slot 0 the park slot, slot 1 its memory endpoint's
+    /// copy, slots 2 to 9 its first object pieces), then its place in the
+    /// job tree, its accounts, its CPU shares and its long operation (C16;
+    /// ADR 0058, rule 1; kernel specification K07). Only the kernel's
+    /// make-child operation makes one, from the parent's memory: a plain
+    /// retype to a job is refused, so every job has a parent.
+    Job,
 }
 
 /// The size of an address space object, in bits: 8 KiB.
@@ -160,6 +168,9 @@ pub const MAX_WAIT_SET_ENTRIES: u64 = 60;
 /// The size of a memory object's record, in bits: 512 bytes (C15; kernel
 /// specification K07).
 pub const MEMORY_OBJECT_BITS: u8 = 9;
+/// The size of a job's record, in bits: 2 KiB, as a thread's (C16; kernel
+/// specification K07).
+pub const JOB_BITS: u8 = 11;
 
 /// The entries a wait set of `2^bits` bytes holds: its first half is
 /// `2^(bits - 6)` capability slots, of which slot 0 is the park slot, so
@@ -196,6 +207,7 @@ impl ObjectType {
             ObjectType::MemoryObject | ObjectType::PagerObject => MEMORY_OBJECT_BITS,
             ObjectType::DeviceMemory(bits) => bits,
             ObjectType::ItsTable(bits) | ObjectType::ItsDevice(bits) => bits,
+            ObjectType::Job => JOB_BITS,
         }
     }
 

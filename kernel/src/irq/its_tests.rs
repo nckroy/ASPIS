@@ -385,8 +385,8 @@ crate::kernel_smp_test!(its_sequence, {
 
 /// Step 15: `its_setup` (K38, K40). Refusals first, two of them through
 /// the test trap's ITS_SETUP; then a setup stopped at a preemption point,
-/// which makes no table; a retype from the piece before the restart, which
-/// makes the restart's refusal come before any table is made; and the
+/// which makes no table; retypes from the piece before the restart, which
+/// make the restart's refusal come before any table is made; and the
 /// piece's setup, through ITS_SETUP, stopped and made again from its
 /// `SVC`; then the tables in the kernel's slots, LPIs on every core, and
 /// the piece's watermark past exactly the tables.
@@ -443,19 +443,44 @@ fn step_setup(sc: &mut Scratch, s: SlotRef) -> SlotRef {
     };
     assert_eq!(its::state(), ItsState::Disabled);
     assert!(none_made());
-    // A retype from the piece before the restart finishes its reset and
-    // takes its first half: the device table alone would fit above it, the
-    // queue wouldn't. The restart is refused before it makes any table,
-    // with the size the tables need.
-    let half = sc.make_from(piece, ObjectType::Untyped(need - 1));
+    // Retypes from the piece before the restart finish its reset and take
+    // all of it but 2^(need - 1) bytes: the device table alone would fit
+    // above them, the queue wouldn't. The smallest free piece may be
+    // larger than the tables need, as the boot pieces depend on where the
+    // image lies, so the retypes halve what is left down to that. The
+    // restart is refused before it makes any table, with the size the
+    // tables need.
+    let bits = match cap::cap(piece) {
+        Cap::Untyped { bits, .. } => bits,
+        c => panic!("{c:x?} isn't untyped"),
+    };
+    // The scratch CNode is nearly full, so they go in the root CNode's
+    // free slots, which the test empties again below.
+    let mut taken = [SlotRef(0); 16];
+    for (t, b) in taken.iter_mut().zip((need - 1..bits).rev()) {
+        let i = (cboot::FIRST_FREE..cboot::SLOTS)
+            .find(|&i| cap::cap(cboot::root_slot(i)).is_null())
+            .expect("no free root slot");
+        cap::retype(
+            piece,
+            ObjectType::Untyped(b),
+            cboot::root_slot(cboot::ROOT_SELF),
+            i,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("can't take 2^{b} bytes of the piece: {e:?}"));
+        *t = cboot::root_slot(i);
+    }
     let e = setup(piece).unwrap_err();
     assert_eq!((e.status, e.need_bits), (Status::InvalidArgument, need));
     assert_eq!(its::state(), ItsState::Disabled);
     assert!(none_made(), "a refused setup made a table");
-    // With it deleted, the piece has no children again, so the setup's
+    // With them deleted, the piece has no children again, so the setup's
     // first retype resets it: through ITS_SETUP from EL0, stopped at its
     // preemption point and made again from its SVC.
-    cap::delete(half);
+    for t in taken.into_iter().filter(|t| t.0 != 0) {
+        cap::delete(t);
+    }
     let got: [u64; 2] = run_restarted(sc, s, call(CONTROL, boot_addr(piece)));
     assert_eq!(got, [Status::Ok as u64, 0]);
     assert_eq!(its::state(), ItsState::Enabled);
