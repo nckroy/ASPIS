@@ -369,6 +369,13 @@ crate::kernel_smp_test!(its_sequence, {
     step_teardown(&mut sc, s, id);
     step_tables_kept(&mut sc, s, piece, id);
     step_unbound_masks_until_ack(&mut sc, id);
+    done(sc);
+    // The scratch CNode never frees a slot. Steps 15 to 19 take 101 of
+    // its 128, and 2 more for each core but this one, since step 0 runs a
+    // thread on each (115 at 8 cores); step 20 takes 19 more, so it gets
+    // a scratch CNode of its own.
+    let mut sc = scratch(22);
+    let s = space(&mut sc);
     step_failure_and_restore(&mut sc, s, id);
     done(sc);
     let mut sc = scratch(22);
@@ -454,8 +461,9 @@ fn step_setup(sc: &mut Scratch, s: SlotRef) -> SlotRef {
         Cap::Untyped { bits, .. } => bits,
         c => panic!("{c:x?} isn't untyped"),
     };
-    // The scratch CNode is nearly full, so they go in the root CNode's
-    // free slots, which the test empties again below.
+    // The scratch CNode never frees a slot, and the steps after this one
+    // need nearly all of its 128, so they go in the root CNode's free
+    // slots, which the test empties again below.
     let mut taken = [SlotRef(0); 16];
     for (t, b) in taken.iter_mut().zip((need - 1..bits).rev()) {
         let i = (cboot::FIRST_FREE..cboot::SLOTS)

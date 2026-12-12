@@ -63,7 +63,7 @@ jobs:
   fuzz:
     name: Fuzz targets (shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -115,8 +115,12 @@ jobs:
           done
       # The seed is the run number, printed, so `cargo xtask fuzz run
       # <target> --time 600 --jobs 4 --seed <n>` repeats a target's run.
+      # The step took about 75 to 90 minutes in December 2026: the
+      # 70-minute budget, plus the build, the replays, the merges and
+      # coverage. Its 135-minute timeout keeps a third of itself free over
+      # the longest run.
       - name: Fuzz the shard's targets
-        timeout-minutes: 100
+        timeout-minutes: 135
         env:
           SEED: ${{ github.run_number }}
           SHARD: ${{ matrix.shard }}

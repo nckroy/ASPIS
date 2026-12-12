@@ -34,7 +34,7 @@ Measured on 2026-11-28, C15's nightly models on 2026-11-29, and the per-change s
 - xtask fetches `tla2tools.jar` into `build/tla/` and checks its pinned SHA-256 first.
 - It copies the specs into `build/tla/run/` and runs TLC there, so TLC's state files never land in `specs/`.
 - TLC gets at most min(4, cores / 2) workers, at low priority (`nice -n 10`).
-- It needs a JRE, 11 or later. CI uses the runner's Java 21, with no setup action: the Temurin 21 the image preinstalls, else Ubuntu's `openjdk-21-jre-headless`.
+- It needs a JRE, 11 or later. CI uses the runner's Java 21, with no setup action: the Temurin 21 the image preinstalls, else Ubuntu's `openjdk-21-jre-headless`. xtask gives Java half the machine's memory (`-XX:MaxRAMPercentage=50`) rather than its default quarter: the nightly's `JobTraces` module, 100 traces of 200 steps, needs more than 3 GiB, and ran out of memory on CI's 16 GiB runners in every nightly run from 2026-12-03 to 2026-12-11 (eight runs; 2026-12-07's didn't start).
 
 CI's `tlc` job, in its three shards, runs when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`: the specs, the code whose traces it validates, or what defines the job.
 

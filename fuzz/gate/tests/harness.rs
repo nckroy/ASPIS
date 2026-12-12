@@ -812,3 +812,101 @@ fn coverage_reports() {
     assert!((c.lines_percent() - 86.55).abs() < 0.01);
     assert_eq!(harness::coverage_totals("no totals"), None);
 }
+
+/// The hang CI saw on 2026-12-04 and 2026-12-08: after the harness's
+/// stop, the fork-mode parent says a job ended on the SIGINT and it is
+/// exiting, then never exits, and the harness kills it.
+const FORK_HUNG: &str = "\
+INFO: -fork=4: 1192 seed inputs, starting to fuzz in /tmp/libFuzzerTemp.FuzzWithFork7337.dir
+#2784215: cov: 8085 ft: 15248 corp: 1198 exec/s: 1545 oom/timeout/crash: 0/0/0 time: 514s job: 61 dft_time: 0
+==7337== libFuzzer: a child was interrupted; exiting
+Command terminated by signal 9
+real 2250.12
+user 2105.40
+sys 95.31
+";
+
+#[test]
+fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
+    let log = FORK_HUNG;
+    assert_eq!(inner_log(log, Some(0)), InnerLog::Absent);
+    assert_eq!(
+        log.lines().find_map(harness::fork_temp_dir),
+        Some("/tmp/libFuzzerTemp.FuzzWithFork7337.dir")
+    );
+    // /usr/bin/time outlives the kill: GNU time exits 137 (128 + SIGKILL)
+    // and BSD time 1, so the exit status alone never makes it clean.
+    for code in [Some(137), Some(1)] {
+        assert!(!harness::ended_cleanly(
+            code,
+            true,
+            true,
+            InnerLog::Absent,
+            log
+        ));
+    }
+    // The hung job's log, left in the parent's temporary directory, says
+    // it was stopped, or says nothing yet: clean.
+    let stopped = "INFO: Seed: 12\n==7615== libFuzzer: run interrupted; exiting\n".to_string();
+    let quiet = "INFO: Seed: 12\n#1024\tpulse  cov: 8085\n".to_string();
+    for jobs in [
+        vec![],
+        vec![stopped.clone()],
+        vec![quiet.clone(), stopped.clone()],
+    ] {
+        assert!(harness::killed_after_stop_cleanly(
+            true,
+            InnerLog::Absent,
+            log,
+            &jobs
+        ));
+    }
+    // A job that hung in its crash handler wrote no artifact, but its log
+    // reports the finding.
+    let crashed = "==7615== ERROR: libFuzzer: deadly signal\n".to_string();
+    assert!(harness::job_log_is_finding(&crashed));
+    assert!(!harness::job_log_is_finding(&stopped));
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        InnerLog::Absent,
+        log,
+        &[stopped.clone(), crashed]
+    ));
+    let summary = "SUMMARY: libFuzzer: timeout\n".to_string();
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        InnerLog::Absent,
+        log,
+        &[summary]
+    ));
+    // /usr/bin/time still reports the CPU time.
+    assert_eq!(harness::time_p(log), Some((2105.40 + 95.31, 2250.12)));
+    // Not without the harness's stop, nor without the parent's line.
+    assert!(!harness::killed_after_stop_cleanly(
+        false,
+        InnerLog::Absent,
+        log,
+        &[]
+    ));
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        InnerLog::Absent,
+        FORK,
+        &[]
+    ));
+    // A finding's inner log before the stop stays a finding.
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        InnerLog::BeforeStop,
+        log,
+        &[]
+    ));
+    // The line counts only in the parent's own lines, not a job's log.
+    let in_inner = format!("{}\n{}", harness::INNER_LOG, log);
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        InnerLog::Absent,
+        &in_inner,
+        &[]
+    ));
+}

@@ -511,6 +511,10 @@ fn tlc(java: &Path, jar: &Path, dir: &Path, spec: &str, cfg: &str, deadlock_ok: 
     let mut c = niced(java);
     c.current_dir(dir)
         .arg("-XX:+UseParallelGC")
+        // Half the machine's memory, not Java's default quarter: the
+        // nightly's JobTraces module, 100 traces of 200 steps, needs more
+        // than 3 GiB of heap, and CI's 16 GiB runners give 4.
+        .arg("-XX:MaxRAMPercentage=50")
         .arg("-cp")
         .arg(jar)
         .arg("tlc2.TLC")
