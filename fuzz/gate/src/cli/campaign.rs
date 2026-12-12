@@ -16,7 +16,11 @@
 //! regression and corpus input, so the harness gives it a generous
 //! `-max_total_time` as a backstop and stops it with SIGINT `--time`
 //! seconds after the corpus load ends ([`harness::fuzzing_starts`]).
-//! `/usr/bin/time` ignores SIGINT, so it still reports. Each record
+//! `/usr/bin/time` ignores SIGINT, so it still reports. Two watchdogs
+//! kill libFuzzer's processes, sparing `/usr/bin/time`: one
+//! [`harness::STOP_GRACE_S`] after a fork-mode parent says it is exiting
+//! ([`harness::CHILD_INTERRUPTED`]), which CI has seen hang, and one
+//! [`harness::BACKSTOP_GRACE_S`] past the backstop. Each record
 //! names the target binary's build, and `report` counts only the runs of
 //! the binary built now.
 
@@ -261,6 +265,7 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     // corpus at once.
     let log_path = logs.join(format!("{}-{}.log", t.name, opts.seed));
     let mut log = fs::File::create(&log_path).unwrap();
+    let fork_mode = opts.jobs > 1;
     let mut child = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -269,6 +274,29 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let group = child.id();
     let done = Arc::new(AtomicBool::new(false));
     let interrupted = Arc::new(AtomicBool::new(false));
+    // Set when a watchdog kills libFuzzer: after the parent said it was
+    // exiting (`stop_killed`), or past the backstop (`overran`).
+    let stop_killed = Arc::new(AtomicBool::new(false));
+    let overran = Arc::new(AtomicBool::new(false));
+    {
+        let (done, overran) = (done.clone(), overran.clone());
+        let name = t.name;
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(backstop + harness::BACKSTOP_GRACE_S));
+            if !done.load(Ordering::SeqCst) {
+                overran.store(true, Ordering::SeqCst);
+                eprintln!(
+                    "xtask fuzz: run {name}: still running {} s past its {backstop} s backstop: killed",
+                    harness::BACKSTOP_GRACE_S
+                );
+                kill_libfuzzer(group);
+            }
+        });
+    }
+    let mut stop_watch = false;
+    // The fork-mode parent's temporary directory, where the jobs it still
+    // waits for keep their logs (harness::fork_temp_dir).
+    let mut fork_dir: Option<PathBuf> = None;
     let mut started: Option<Instant> = None;
     // Whether a fork-mode parent has started printing a job's log, whose
     // lines are that job's, not the run's (harness::own_lines), and
@@ -284,6 +312,35 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
         writeln!(log, "{line}").unwrap();
         if !(line.contains("\tNEW ") || line.contains("\tREDUCE ")) {
             eprintln!("  {line}");
+        }
+        if fork_mode
+            && fork_dir.is_none()
+            && let Some(d) = harness::fork_temp_dir(&line)
+        {
+            fork_dir = Some(PathBuf::from(d));
+        }
+        // The parent says it is exiting after the stop: if it hasn't
+        // exited STOP_GRACE_S later, it hangs (harness::CHILD_INTERRUPTED).
+        if fork_mode
+            && !stop_watch
+            && inner == harness::InnerLog::Absent
+            && interrupted.load(Ordering::SeqCst)
+            && line.trim_end().ends_with(harness::CHILD_INTERRUPTED)
+        {
+            stop_watch = true;
+            let (done, stop_killed) = (done.clone(), stop_killed.clone());
+            let name = t.name;
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(harness::STOP_GRACE_S));
+                if !done.load(Ordering::SeqCst) {
+                    stop_killed.store(true, Ordering::SeqCst);
+                    eprintln!(
+                        "xtask fuzz: run {name}: libFuzzer said it was exiting but hadn't {} s later: killed",
+                        harness::STOP_GRACE_S
+                    );
+                    kill_libfuzzer(group);
+                }
+            });
         }
         if inner == harness::InnerLog::Absent
             && let Some(at) = harness::InnerLog::starts(&line, interrupted.load(Ordering::SeqCst))
@@ -311,14 +368,19 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let exit = child.wait().unwrap();
     done.store(true, Ordering::SeqCst);
     let fuzz_s = started.map_or(0.0, |at| at.elapsed().as_secs_f64());
-    let fork = opts.jobs > 1;
-    let clean = harness::ended_cleanly(
-        exit.code(),
-        interrupted.load(Ordering::SeqCst),
-        fork,
-        inner,
-        &text,
-    );
+    let fork = fork_mode;
+    let interrupted = interrupted.load(Ordering::SeqCst);
+    let killed = stop_killed.load(Ordering::SeqCst) || overran.load(Ordering::SeqCst);
+    // A killed parent leaves its temporary directory: keep the logs of
+    // the jobs it was still waiting for beside the run's, then remove it.
+    let job_logs = match (&fork_dir, killed) {
+        (Some(d), true) => keep_job_logs(d, &logs, t.name, opts.seed),
+        _ => vec![],
+    };
+    let clean = harness::ended_cleanly(exit.code(), interrupted, fork, inner, &text)
+        || (stop_killed.load(Ordering::SeqCst)
+            && !overran.load(Ordering::SeqCst)
+            && harness::killed_after_stop_cleanly(interrupted, inner, &text, &job_logs));
 
     let status = harness::last_status(&text);
     let (cpu_s, wall_s) = harness::time_p(&text).unwrap_or((0.0, 0.0));
@@ -377,6 +439,48 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
         );
     }
     Outcome { passed, fuzz_s }
+}
+
+/// Kills libFuzzer's processes, which run in the process group `group`
+/// that `/usr/bin/time` leads, but not `/usr/bin/time`, so it still
+/// reports the run's CPU time and its end closes the log.
+fn kill_libfuzzer(group: u32) {
+    let Ok(out) = Command::new("pgrep")
+        .args(["-g", &group.to_string()])
+        .output()
+    else {
+        return;
+    };
+    for pid in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        if pid != group.to_string() {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+    }
+}
+
+/// The logs a killed fork-mode parent left in its temporary directory
+/// `dir`, one a job it was still waiting for: copied into `logs` as
+/// `<target>-<seed>-job-<file>`, where CI uploads them, and returned.
+/// The directory is removed.
+fn keep_job_logs(dir: &Path, logs: &Path, name: &str, seed: u64) -> Vec<String> {
+    let mut kept = vec![];
+    let Ok(entries) = fs::read_dir(dir) else {
+        return kept;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "log")
+            && let Ok(text) = fs::read_to_string(&p)
+        {
+            let file = p.file_name().unwrap().to_string_lossy();
+            let to = logs.join(format!("{name}-{seed}-job-{file}"));
+            let _ = fs::write(&to, &text);
+            eprintln!("xtask fuzz: run {name}: kept a job's log: {}", to.display());
+            kept.push(text);
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
+    kept
 }
 
 /// `run <target> [--time s] [--jobs n] [--seed s]`.

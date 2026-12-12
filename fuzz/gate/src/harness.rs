@@ -226,6 +226,31 @@ pub const INNER_LOG: &str = "INFO: log from the inner process:";
 /// after its `==PID== ` (`InterruptCallback` in `FuzzerLoop.cpp`).
 pub const RUN_INTERRUPTED: &str = "libFuzzer: run interrupted; exiting";
 
+/// The end of the line libFuzzer's fork-mode parent prints when a job
+/// ended on SIGINT, after its `==PID== ` (`FuzzWithFork` in
+/// `FuzzerFork.cpp`): it stops its jobs and exits. On CI it has twice
+/// printed this after the harness's stop and then never exited, with a
+/// job still running, until the step's timeout killed the whole shard.
+/// So the harness kills it [`STOP_GRACE_S`] seconds after this line.
+pub const CHILD_INTERRUPTED: &str = "libFuzzer: a child was interrupted; exiting";
+
+/// How long the harness waits for libFuzzer to exit once its fork-mode
+/// parent has said it is exiting ([`CHILD_INTERRUPTED`]), before it kills
+/// libFuzzer's processes. Every job running at the stop got the SIGINT,
+/// and a job started after it stops at the stop file the parent's
+/// `StopJobs` writes, which a job checks on every iteration
+/// (`FuzzerFork.cpp`, `FuzzerLoop.cpp`), so an exit that takes this long
+/// is a hang. Only Linux sees this line: on macOS the parent reads a
+/// job's raw wait status, never 72, and prints the job's log instead
+/// ([`INNER_LOG`]).
+pub const STOP_GRACE_S: u64 = 120;
+
+/// How long past its `-max_total_time` backstop the harness lets a run
+/// go before it kills libFuzzer's processes and counts the run as
+/// unclean: the backstop stops the parent, which then has its jobs'
+/// 300 s at most and a merge to finish.
+pub const BACKSTOP_GRACE_S: u64 = 600;
+
 /// libFuzzer's exit status when SIGINT stops it: the harness's stop,
 /// in normal mode, and in fork mode on Linux.
 pub const INTERRUPTED: i32 = 72;
@@ -334,6 +359,47 @@ pub fn ended_cleanly(
 ) -> bool {
     let exited = exit == Some(0) || (interrupted && exit == Some(INTERRUPTED));
     exited && !(fork && inner_log_is_finding(inner, log))
+}
+
+/// Whether a fork-mode run that the harness killed after its stop still
+/// ended cleanly. The harness had stopped it (`interrupted`); the parent
+/// then said, in its own lines, that a job ended on the SIGINT and that it
+/// was exiting ([`CHILD_INTERRUPTED`]), but didn't exit within
+/// [`STOP_GRACE_S`]; its inner log, if any, is no finding
+/// ([`inner_log_is_finding`]); and no log of a job still in its temporary
+/// directory reports one ([`job_log_is_finding`]). Those are the jobs it
+/// was still waiting for, one of which hung. A job that hangs in its own
+/// crash handler, deadlocked on an allocator lock, leaves no artifact,
+/// but its log already says `ERROR: libFuzzer`. A finding a job reached
+/// and wrote just before the stop leaves an artifact, which counts on
+/// its own ([`RunRecord::finding`]).
+pub fn killed_after_stop_cleanly(
+    interrupted: bool,
+    inner: InnerLog,
+    log: &str,
+    job_logs: &[String],
+) -> bool {
+    interrupted
+        && own_lines(log).any(|l| l.trim_end().ends_with(CHILD_INTERRUPTED))
+        && !inner_log_is_finding(inner, log)
+        && !job_logs.iter().any(|j| job_log_is_finding(j))
+}
+
+/// Whether one job's own log, from the fork-mode parent's temporary
+/// directory, reports a finding: `ERROR: libFuzzer: …` or
+/// `SUMMARY: libFuzzer: …`, as [`inner_log_is_stop`] reads them.
+pub fn job_log_is_finding(log: &str) -> bool {
+    log.lines()
+        .any(|l| l.contains("ERROR: libFuzzer") || l.contains("SUMMARY: libFuzzer"))
+}
+
+/// The fork-mode parent's temporary directory, from its `starting to
+/// fuzz in <dir>` line, where each running job keeps its log
+/// (`<dir>/<job>.log`) until the parent has merged it.
+pub fn fork_temp_dir(line: &str) -> Option<&str> {
+    line.split_once(", starting to fuzz in ")
+        .map(|(_, d)| d.trim_end())
+        .filter(|d| !d.is_empty())
 }
 
 /// The last status in a libFuzzer log's own lines ([`own_lines`]). In
