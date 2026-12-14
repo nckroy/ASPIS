@@ -16,6 +16,7 @@
 pub mod driver;
 pub mod dtb;
 pub mod report;
+pub mod status;
 pub mod trap;
 pub mod user;
 
@@ -123,19 +124,35 @@ fn only() -> Option<&'static str> {
     })
 }
 
+/// The runner's last test, after every other in both phases: no system
+/// call returned a status that no method of the call declares (kernel
+/// specification K30; [`status`]).
+const LAST: TestCase = TestCase {
+    name: "every_returned_status_is_declared",
+    run: status::final_check,
+    phase: Phase::AllCores,
+};
+
 /// Runs every test of `phase`. A failing test panics; the panic path
 /// reports it and exits with a failure status. The phases share one count:
-/// the first prints "running", the last the result.
+/// the first prints "running", the last the result. The last test is
+/// always [`LAST`], whatever `test.only` chooses.
 pub fn run(phase: Phase) {
     let cases = cases();
     let chosen = |c: &&TestCase| only().is_none_or(|o| c.name.contains(o));
     if phase == Phase::BootCore {
-        let n = cases.iter().filter(chosen).count();
+        let n = cases.iter().filter(chosen).count() + 1;
         let mut line = crate::log::Line::new();
         let _ = core::fmt::write(&mut line, format_args!("running {n} tests\n"));
         uart::write(line.as_str());
     }
-    for case in cases.iter().filter(chosen).filter(|c| c.phase == phase) {
+    let last = (phase == Phase::AllCores).then_some(&LAST);
+    for case in cases
+        .iter()
+        .filter(chosen)
+        .filter(|c| c.phase == phase)
+        .chain(last)
+    {
         // SAFETY: the boot core's runner is its only writer, under the
         // kernel lock; the panic path only reads it.
         unsafe { CURRENT = Some(case.name) };
@@ -147,7 +164,7 @@ pub fn run(phase: Phase) {
     // SAFETY: as above.
     unsafe { CURRENT = None };
     if phase == Phase::AllCores {
-        let n = cases.iter().filter(chosen).count();
+        let n = cases.iter().filter(chosen).count() + 1;
         let mut line = crate::log::Line::new();
         let _ = core::fmt::write(
             &mut line,

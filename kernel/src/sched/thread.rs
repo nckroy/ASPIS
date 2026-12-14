@@ -7,9 +7,10 @@
 //! "Rights by object type").
 //!
 //! These are kernel functions over capabilities, as C11's capability
-//! operations are: C17's system calls decode invocations into them, and
-//! until then the in-QEMU tests call them. The read right reads a thread's
-//! registers; the write right does everything else.
+//! operations are: C17a's system calls decode invocations into them
+//! (`crate::syscall::thread`), and the in-QEMU tests call them too. The
+//! read right reads a thread's registers; the write right does everything
+//! else.
 //!
 //! - [`configure_space`]: the root CNode and address space, slots 1 and 2.
 //! - [`set_endpoint`]: the fault and timeout endpoints, slots 3 and 4, each
@@ -139,11 +140,13 @@ fn deleting(t: Tcb, i: u64) -> bool {
 /// Runs `f` with fresh budgets until it isn't preempted: a kernel-internal
 /// caller's loop, where a system call would restart from its `SVC`. Each
 /// call makes progress before it checks, so the loop ends.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 fn to_end(f: impl FnMut(&mut Budget<cap::IrqPending>) -> Result<(), Error>) -> Result<(), Error> {
     to_end_under(cap::budget, f)
 }
 
 /// [`to_end`], with each call's budget from `budget`.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 fn to_end_under<P: Pending>(
     mut budget: impl FnMut() -> Budget<P>,
     mut f: impl FnMut(&mut Budget<P>) -> Result<(), Error>,
@@ -165,11 +168,13 @@ fn to_end_under<P: Pending>(
 /// refusal comes before any change. `restart` says that this call is the
 /// same call made again after a preemption point stopped it: the kernel's
 /// own callers set it on every call but the first ([`configure_space`]).
-/// C17's system call is to set it when the call is made again from its
-/// `SVC`. How it learns that is still open (kernel specification K23):
-/// [`super::entry::restart`] only moves the PC back, so a call made again
-/// looks like a fresh one, and a mark kept for it mustn't outlive a write
-/// of the thread's registers, a cancel or any other entry. A restart
+/// C17a's system call sets it from the restart mark (K23-a;
+/// `crate::syscall::thread::configure_space`): when its caller's mark,
+/// which only a preempted configuration leaves and any other entry, a
+/// write of the caller's registers or a cancel clears, names this thread,
+/// and this thread is still marked half configured
+/// ([`flag::CONFIGURING`]) by that caller, which a configuration that
+/// ended clears and a new thread never has. A restart
 /// that finds slot 1 or 2 holding its deletion's zombie resumes the
 /// deletion first, since the deletion may already have emptied a source
 /// inside the old root, and checks each source only after it, an empty one
@@ -205,9 +210,16 @@ fn to_end_under<P: Pending>(
 /// waiting on them stay blocked, until revoking their untyped memory
 /// finishes them, as it finishes a revoke's cycle (`kcap::delete::revoke`);
 /// the run without preemption destroys them. Only a thread that replaces
-/// its own root, held nowhere else, meets this. Whether to finish what is
-/// left as work with no caller is still open, for C17 (kernel
-/// specification K23).
+/// its own root, held nowhere else, meets this. What is left is left to
+/// revocation, as K23-b settles (ADR 0047, rule 3): no kernel work with no
+/// caller finishes it. A thread that replaces its own root CNode or its own
+/// address space, and whose old one's deletion a preemption point stops,
+/// has its slot 1 or 2 holding that deletion's zombie, not a CNode or an
+/// address space, so the scheduler doesn't run it again
+/// (`crate::sched::run`'s `has_spaces`), and its manager finishes what is
+/// left by revoking its memory. A thread stopped so in its slot 1 couldn't
+/// make the call again anyway: its lookups go through slot 1 (C17a; kernel
+/// specification, "The kernel lock and long operations").
 pub fn configure_space_with<P: Pending>(
     thread: SlotRef,
     cnode: SlotRef,
@@ -247,6 +259,7 @@ pub fn configure_space_with<P: Pending>(
 }
 
 /// [`configure_space_with`], run to the end.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn configure_space(thread: SlotRef, cnode: SlotRef, space: SlotRef) -> Result<(), Error> {
     configure_space_under(thread, cnode, space, cap::budget)
 }
@@ -254,6 +267,7 @@ pub fn configure_space(thread: SlotRef, cnode: SlotRef, space: SlotRef) -> Resul
 /// [`configure_space`], with each call's budget from `budget`: the kernel's
 /// own restart loop, a first attempt and then restarts, which the tests
 /// drive with budgets that find an interrupt pending at every check.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub(crate) fn configure_space_under<P: Pending>(
     thread: SlotRef,
     cnode: SlotRef,
@@ -303,6 +317,7 @@ pub fn set_endpoint_with<P: Pending>(
 }
 
 /// [`set_endpoint_with`], run to the end.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn set_endpoint(thread: SlotRef, role: Binding, ep: Option<SlotRef>) -> Result<(), Error> {
     to_end(|b| set_endpoint_with(thread, role, ep, b))
 }
@@ -385,6 +400,32 @@ pub fn unbind_context(thread: SlotRef) -> Result<(), Error> {
     Ok(())
 }
 
+/// Unbinds the scheduling context in `sc` from the thread it is bound to,
+/// its home thread, as seL4's `SchedContext_Unbind`; with `from`, only if
+/// that is the thread in `from`, any thread capability, as seL4's
+/// `SchedContext_UnbindObject` (C17a). Deletes the thread's copy in slot
+/// 5, whose unbind step does the rest ([`unbind_context_step`]).
+/// [`Error::NotBound`] if the context has no home thread, or another.
+pub fn unbind_context_of(sc: SlotRef, from: Option<SlotRef>) -> Result<(), Error> {
+    let c = match cap::cap(sc) {
+        Cap::SchedContext { ptr, .. } => Sc(ptr),
+        Cap::Null => return Err(Error::Cap(ops::Error::Empty)),
+        _ => return Err(Error::WrongKind),
+    };
+    let named = match from {
+        Some(f) => Some(thread_of(f, Rights::NONE)?),
+        None => None,
+    };
+    let home = c.with(|h| h.home);
+    if home == 0 || named.is_some_and(|n| n.0 != home) {
+        return Err(Error::NotBound);
+    }
+    let t = Tcb(home);
+    crate::smp::remote::stall(t);
+    cap::delete(t.slot(5));
+    Ok(())
+}
+
 /// Suspends the thread: it stops being scheduled, and any wait it is in
 /// stays in place, its deadline running (ADR 0061, rule 3; K20).
 pub fn suspend(thread: SlotRef) -> Result<(), Error> {
@@ -432,6 +473,12 @@ pub fn write_registers(thread: SlotRef, regs: &UserContext) -> Result<(), Error>
     // C15: a fault the thread repeats after this is a new one, with a fresh
     // fetch timeout (`kvm::fault`, "The fault attempt").
     kvm::fault::clear(&mut crate::vm::store::KStore, t.0);
+    // C17a: its next `svc` is no longer the call it was to make again, so
+    // its restart mark goes (K23-a).
+    super::entry::clear_mark(t);
+    // Nor is its x0 a call's status (`crate::testing::status`).
+    #[cfg(aspis_test_build)]
+    crate::testing::status::forget(t);
     Ok(())
 }
 
@@ -444,6 +491,7 @@ pub fn write_registers(thread: SlotRef, regs: &UserContext) -> Result<(), Error>
 /// it has a refill; after a context-withdrawn fault it stays without a
 /// context until something gives it one (kernel specification, "Fault
 /// delivery"; K50).
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn cancel(thread: SlotRef) -> Result<(), Error> {
     let t = stalled(thread, Rights::WRITE)?;
     cancel_thread(t)
@@ -453,6 +501,8 @@ pub fn cancel(thread: SlotRef) -> Result<(), Error> {
 /// attempt too, so the access it repeats has a fresh fetch timeout (C15).
 pub fn cancel_thread(t: Tcb) -> Result<(), Error> {
     kvm::fault::clear(&mut crate::vm::store::KStore, t.0);
+    // C17a: so does its restart mark (K23-a).
+    super::entry::clear_mark(t);
     match donation::cancel(t) {
         Ok(()) => Ok(()),
         Err(_) => Err(Error::NotWaiting),

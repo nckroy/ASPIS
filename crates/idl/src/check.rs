@@ -24,7 +24,10 @@ use crate::{
         MemberKind, ResultsKind, Type, Value, Version,
     },
     diag::{Code, Diagnostic, Span},
-    layout::{self, Facts, KERNEL_CALLED, Types, is_kernel_object, result_fields, since_of},
+    layout::{
+        self, Facts, KERNEL_CALLED, KERNEL_NO_OBJECT, Types, is_kernel_object, result_fields,
+        since_of,
+    },
     model::{Model, TypeId, Unit},
 };
 
@@ -122,6 +125,7 @@ pub fn run(model: &Model, u: usize, limits: &crate::Limits) -> Vec<Diagnostic> {
             minor: 0,
         },
         diags: Vec::new(),
+        kernel: crate::kernel::Memo::default(),
     };
     c.header();
     c.names();
@@ -145,6 +149,10 @@ struct Checker<'m> {
     /// M.0.
     base: Version,
     diags: Vec<Diagnostic>,
+    /// What the `[kernel]` rules learned of the model's structs, shared by
+    /// every method's checks, so that a struct many parameters carry is
+    /// walked once (`crate::kernel::Memo`).
+    kernel: crate::kernel::Memo,
 }
 
 impl<'m> Checker<'m> {
@@ -165,6 +173,40 @@ impl<'m> Checker<'m> {
     fn header(&mut self) {
         let iface = &self.unit.file.interface;
         self.attrs(&iface.attrs, Item::Interface);
+        // A [kernel] interface's values are its own: the library's ABI
+        // and the buffer codecs are generated from one file (`crate::kernel`).
+        // Its enums and flags are open, since the kernel may report a value
+        // a later minor adds.
+        if self.kernel() {
+            for u in &self.unit.file.uses {
+                self.err(
+                    u.span,
+                    Code::Import,
+                    "a [kernel] interface imports nothing: its types are its own",
+                );
+            }
+            for m in &iface.members {
+                if matches!(m.kind, MemberKind::Enum { .. }) && ast::has_attr(&m.attrs, "closed") {
+                    self.err(
+                        m.span,
+                        Code::Type,
+                        "a [kernel] interface's enums and flags are open: the kernel may report a value a later minor adds",
+                    );
+                }
+                // Its structs travel as words or in the IPC buffer, whose
+                // layouts are the library's ABI and freeze with the
+                // major's 1.0 lock (kernel specification, "The entry
+                // table"): a field a later minor appended would move them.
+                if matches!(m.kind, MemberKind::Struct { .. }) && !ast::has_attr(&m.attrs, "closed")
+                {
+                    self.err(
+                        m.span,
+                        Code::Type,
+                        "a [kernel] interface's structs are [closed]: their layouts are the library's ABI, which freezes with the major",
+                    );
+                }
+            }
+        }
         let span = iface.name.span;
         match ast::attr(&iface.attrs, "id").and_then(|a| a.args.as_deref()) {
             Some([AttrArg::Name(n, s)]) => {
@@ -845,6 +887,26 @@ impl<'m> Checker<'m> {
                         "a capability can't be a sequence's or an array's element",
                     );
                 }
+                // A [kernel] interface's methods take capability addresses
+                // in the caller's space, never capabilities (ADR 0066,
+                // rule 1; call-language.md, "Capability types").
+                if self.kernel() {
+                    self.err(
+                        t.span,
+                        Code::Capability,
+                        "a [kernel] interface takes slot<...>, not cap<...>: its calls name capabilities by address",
+                    );
+                }
+                // A transferred endpoint is a session capability, typed by
+                // the interface served on it (ADR 0066, rule 1;
+                // call-language.md, "Capability types").
+                if r.name == "aspis.kernel.endpoint" {
+                    self.err(
+                        r.span,
+                        Code::Capability,
+                        "a transferred endpoint is a session: write cap<I/M>, the interface served on it, not cap<aspis.kernel.endpoint/...>",
+                    );
+                }
                 self.cap(r, quals);
             }
             BaseType::Slot(r, quals) => {
@@ -862,7 +924,7 @@ impl<'m> Checker<'m> {
                         "a slot can't be a sequence's or an array's element",
                     );
                 }
-                if !is_kernel_object(&r.name) {
+                if !is_kernel_object(&r.name) && !KERNEL_NO_OBJECT.contains(&r.name.as_str()) {
                     self.err(
                         r.span,
                         Code::Capability,
@@ -935,9 +997,40 @@ impl<'m> Checker<'m> {
         }
     }
 
-    /// A capability's interface and qualifiers ("Capability types"). The
-    /// interface isn't resolved: the kernel's are C17's (rule 13).
+    /// A capability's interface and qualifiers ("Capability types"). A
+    /// session capability's interface isn't resolved. A kernel object's is
+    /// checked against ADR 0070's well-known table, not by loading its
+    /// file: the name must be bound there to a kernel interface number,
+    /// and the major must be 1, the only one (rule 5). So no `use` line is
+    /// needed, and no file is read.
     fn cap(&mut self, r: &IfaceRef, quals: &[(ast::CapQual, Span)]) {
+        if KERNEL_NO_OBJECT.contains(&r.name.as_str()) {
+            self.err(
+                r.span,
+                Code::Capability,
+                format!(
+                    "{} names no kernel object: the library runs its methods, and no capability names it",
+                    r.name
+                ),
+            );
+        } else if is_kernel_object(&r.name) {
+            if layout::kernel_number(&r.name).is_none() {
+                self.err(
+                    r.span,
+                    Code::Reference,
+                    format!(
+                        "{} isn't a kernel interface: ADR 0070's well-known table binds no such name (rule 5)",
+                        r.name
+                    ),
+                );
+            } else if r.major != 1 {
+                self.err(
+                    r.span,
+                    Code::Reference,
+                    format!("{} has one major, 1", r.name),
+                );
+            }
+        }
         let mut seen = BTreeSet::new();
         for (q, s) in quals {
             if !seen.insert(*q) {
@@ -1202,7 +1295,7 @@ impl<'m> Checker<'m> {
                 }
             }
             match &m.kind {
-                MemberKind::Struct { fields, .. } => {
+                MemberKind::Struct { name, fields } => {
                     for f in fields {
                         let t = types.base(u, &f.ty);
                         self.elements(&mut types, &f.ty);
@@ -1210,6 +1303,14 @@ impl<'m> Checker<'m> {
                             self.err(f.span, Code::Type, "a closed type holds no open struct or open union, which a later minor could grow");
                         }
                         self.new_member_caps(&f.attrs, since, &t, f.span);
+                        // The Rust back end gives every struct of a
+                        // [kernel] interface, carried or not, a plain form
+                        // and its word layout (`crate::kernel`).
+                        if self.kernel()
+                            && let Some(why) = crate::kernel::field_problem(model, u, &f.ty)
+                        {
+                            self.err(f.span, Code::Type, format!("struct '{}''s field '{}' has no word layout, which every struct of a [kernel] interface has, carried or not: {why}", name.name, f.name.name));
+                        }
                     }
                 }
                 MemberKind::Union { arms, .. } => {
@@ -1277,17 +1378,365 @@ impl<'m> Checker<'m> {
                         self.elements(&mut types, &f.ty);
                         self.new_member_caps(&f.attrs, since, &t, f.span);
                     }
+                    if self.kernel() {
+                        self.kernel_abi(m, method);
+                    }
                 }
                 _ => {}
             }
         }
+        if self.kernel() {
+            self.kernel_codec_names();
+        }
         self.sizes();
+    }
+
+    /// No two methods of a `[kernel]` interface make codec functions of
+    /// one name in its generated `buffer` module
+    /// (`crate::kernel::codec_names`): a stream `m`'s item decoder,
+    /// `decode_m_item`, is also a method `m_item`'s result decoder.
+    fn kernel_codec_names(&mut self) {
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        for m in self.members() {
+            let MemberKind::Method(method) = &m.kind else {
+                continue;
+            };
+            for f in crate::kernel::codec_names(self.model, &self.kernel, self.u, method) {
+                if let Some(other) = seen.get(&f) {
+                    self.err(
+                        method.name.span,
+                        Code::Type,
+                        format!(
+                            "method '{}''s codec `{f}` is also method '{other}''s: the generated buffer module would define it twice",
+                            method.name.name
+                        ),
+                    );
+                } else {
+                    seen.insert(f, method.name.name.clone());
+                }
+            }
+        }
+    }
+
+    /// A `[kernel]` method's parameters and results travel as words, in
+    /// K28's regions, or as the one buffer-borne value of each direction,
+    /// and are optional only as a slot, a deadline or a stream's resume
+    /// position (`crate::kernel`; ADR 0059, rule 5). A `[static]` method
+    /// names no object, so no rights stand on it.
+    ///
+    /// A method's `In` and `Out` freeze with it: the library a newer kernel
+    /// carries is called by programs built against the method's first
+    /// minor (ADR 0059, rules 5 and 6; kernel specification, "The entry
+    /// table"). So no parameter or result field is newer than its method,
+    /// and no error with detail fields, which `Out` carries, is newer than
+    /// a method that lists it, or has a field newer than itself. A new
+    /// shape is a new method.
+    fn kernel_abi(&mut self, m: &Member, method: &ast::Method) {
+        let model = self.model;
+        let u = self.u;
+        let stream = method.results.as_ref().and_then(|r| r.stream.as_ref());
+        let since = since_of(&m.attrs, self.base);
+        for p in &method.params {
+            if since_of(&p.attrs, since) > since {
+                self.err(
+                    p.span,
+                    Code::Since,
+                    format!("parameter '{}' is newer than its [kernel] method, whose request's layout freezes with it: a new shape is a new method", p.name.name),
+                );
+            }
+        }
+        if let Some(ast::Results {
+            kind: ast::ResultsKind::Fields(fs),
+            ..
+        }) = &method.results
+        {
+            for f in fs {
+                if since_of(&f.attrs, since) > since {
+                    self.err(
+                        f.span,
+                        Code::Since,
+                        format!("result '{}' is newer than its [kernel] method, whose reply's layout freezes with it: a new shape is a new method", f.name.name),
+                    );
+                }
+            }
+        }
+        for e in &method.errors {
+            let Some(em) = self
+                .members()
+                .iter()
+                .find(|x| matches!(&x.kind, MemberKind::Error { name, .. } if name.name == e.name))
+            else {
+                continue;
+            };
+            let MemberKind::Error { code, fields, .. } = &em.kind else {
+                continue;
+            };
+            // The library's mask of declared codes is a u64: a code past
+            // it would come back as `aspis.rpc`'s `internal`.
+            if code.value.is_some_and(|c| !(0..64).contains(&c)) {
+                self.err(
+                    e.span,
+                    Code::Type,
+                    format!("error '{}''s code is past 63: a [kernel] method's mask of declared codes is one 64-bit word", e.name),
+                );
+            }
+            let Some(fields) = fields else {
+                continue;
+            };
+            if fields.is_empty() {
+                continue;
+            }
+            // Each detail field is one word of the method's `Out`: a word
+            // type, or an optional integer whose 0 means none.
+            for f in fields {
+                let word = crate::kernel::is_word(model, u, &f.ty)
+                    || (f.ty.optional && matches!(f.ty.base, BaseType::Int(_)));
+                if !word {
+                    self.err(
+                        f.span,
+                        Code::Type,
+                        format!("error '{}''s detail field '{}' isn't one word: a [kernel] method's reply carries each detail field in one word of its `Out`, as an integer, a bool, an enum, a flags type, or an optional integer whose 0 means none", e.name, f.name.name),
+                    );
+                }
+            }
+            let esince = since_of(&em.attrs, self.base);
+            if esince > since {
+                self.err(
+                    e.span,
+                    Code::Since,
+                    format!("error '{}' has detail fields, which the [kernel] method's reply carries, and is newer than the method: its reply's layout would change", e.name),
+                );
+            }
+            if fields.iter().any(|f| since_of(&f.attrs, esince) > esince) {
+                self.err(
+                    e.span,
+                    Code::Since,
+                    format!("error '{}' has a detail field newer than itself, which would change the [kernel] method's reply", e.name),
+                );
+            }
+        }
+        if ast::has_attr(&m.attrs, "static")
+            && let Some(a) = ast::attr(&m.attrs, "requires")
+        {
+            self.err(
+                a.span,
+                Code::Attribute,
+                "a [static] method names no object, so it requires no rights",
+            );
+        }
+        let dir = |c: &mut Self, request: bool, fields: Vec<(Span, &str, Type, bool)>| {
+            use crate::kernel::{Pass, Region};
+            let what = if request { "request" } else { "reply" };
+            let mut buffer = 0;
+            // K28's regions: a message, a delivery and receive slots.
+            let mut regions = [0usize; 3];
+            for (span, name, ty, ok_optional) in fields {
+                if ty.optional && !ok_optional {
+                    c.err(span, Code::Type, format!("'{name}': a [kernel] call's optional is a slot, `deadline: u64?`, or a stream method's `after: u64?`"));
+                    continue;
+                }
+                match crate::kernel::classify(model, &c.kernel, u, &ty) {
+                    Ok(Pass::Buffer(_)) => {
+                        buffer += 1;
+                        let max = crate::kernel::max_octets(model, &c.kernel, u, &ty);
+                        if max > crate::kernel::BUFFER_ROOM {
+                            c.err(span, Code::Size, format!("'{name}' may take {max} octets of the IPC buffer, over the {} a [kernel] call's value may fill", crate::kernel::BUFFER_ROOM));
+                        }
+                    }
+                    Ok(Pass::Region(r)) => {
+                        let (i, way) = match r {
+                            Region::Message => (0, true),
+                            Region::Delivery => (1, false),
+                            Region::ReceiveSlots => (2, true),
+                        };
+                        regions[i] += 1;
+                        if way != request {
+                            c.err(
+                                span,
+                                Code::Type,
+                                format!(
+                                    "'{name}' is K28's {r:?} region, which travels only in a {}",
+                                    if way { "request" } else { "reply" }
+                                ),
+                            );
+                        }
+                        if let Some(want) = crate::kernel::region_problem(model, u, &ty, r) {
+                            c.err(span, Code::Type, format!("'{name}' names K28's {r:?} region by its type's name, but {want}"));
+                        }
+                    }
+                    Ok(Pass::Words(_)) => {}
+                    Err(why) => c.err(
+                        span,
+                        Code::Type,
+                        format!("'{name}' can't travel in a [kernel] call: {why}"),
+                    ),
+                }
+            }
+            if buffer > 1 {
+                c.err(
+                    method.name.span,
+                    Code::Type,
+                    format!("method '{}''s {what} has {buffer} values for the IPC buffer: a [kernel] call carries at most one each way", method.name.name),
+                );
+            }
+            if regions.iter().any(|&n| n > 1) {
+                c.err(
+                    method.name.span,
+                    Code::Type,
+                    format!("method '{}''s {what} names one of K28's regions twice: each has one place in the IPC buffer", method.name.name),
+                );
+            }
+            // A message's or a delivery's data fills the message area,
+            // where a buffer-borne value goes too.
+            if buffer > 0 && regions[0] + regions[1] > 0 {
+                c.err(
+                    method.name.span,
+                    Code::Type,
+                    format!("method '{}''s {what} has a message or a delivery and a value for the IPC buffer: both fill the buffer's message area", method.name.name),
+                );
+            }
+        };
+        let params = method
+            .params
+            .iter()
+            .map(|p| {
+                let ok = crate::kernel::optional_ok(model, u, p, stream.is_some());
+                (p.span, p.name.name.as_str(), p.ty.clone(), ok)
+            })
+            .collect();
+        dir(self, true, params);
+        if let Some(r) = &method.results {
+            let span = method.name.span;
+            let results: Vec<(String, Type)> = crate::kernel::results(&r.kind);
+            let fields = results
+                .iter()
+                .map(|(n, t)| {
+                    (
+                        span,
+                        n.as_str(),
+                        t.clone(),
+                        crate::kernel::is_word(model, u, t),
+                    )
+                })
+                .collect();
+            dir(self, false, fields);
+            if let Some(s) = stream
+                && let Some(id) = model.resolve(u, s)
+                && let MemberKind::Struct { fields, .. } = &model.member(id).kind
+            {
+                for f in fields {
+                    if let Some(why) =
+                        crate::kernel::buffer_problem(model, &self.kernel, id.unit, &f.ty)
+                    {
+                        self.err(s.name.span, Code::Type, format!("a kernel stream's item travels in the IPC buffer, but its field '{}' can't: {why}", f.name.name));
+                    }
+                }
+                // The library reads a long item in pieces, resumed by the
+                // octets of its last field (kernel specification, "The log
+                // ring"; `rust::kernel`'s stream glue).
+                let last_octets = fields.last().is_some_and(|f| {
+                    crate::kernel::deref_base(model, id.unit, &f.ty)
+                        .is_some_and(|b| matches!(b, BaseType::String(_) | BaseType::Bytes(_)))
+                });
+                if !last_octets {
+                    self.err(s.name.span, Code::Type, "a kernel stream's item ends in a string or bytes, which the library reads in pieces");
+                }
+                // Each piece repeats the item's other fields and its last
+                // field's length word, which the runtime reads from the
+                // piece's area before the octets (`<m>_item_prefix`): they
+                // fit in it with room for a word of octets.
+                if let Some((_, init)) = fields.split_last() {
+                    let prefix = init.iter().fold(16u64, |a, f| {
+                        a.saturating_add(crate::kernel::max_octets(
+                            model,
+                            &self.kernel,
+                            id.unit,
+                            &f.ty,
+                        ))
+                    });
+                    if prefix > crate::kernel::BUFFER_ROOM {
+                        self.err(s.name.span, Code::Size, format!("a kernel stream's item repeats its other fields and its last field's length word in every piece: they may take {} octets, with a word of octets, over the {} of a piece", prefix, crate::kernel::BUFFER_ROOM));
+                    }
+                }
+                // The runtime puts an item's pieces together in a scratch of
+                // the item's largest size (`<M>_ITEM_MAX`), which its stream
+                // handle holds inline.
+                let whole = fields.iter().fold(0u64, |a, f| {
+                    a.saturating_add(crate::kernel::max_octets(
+                        model,
+                        &self.kernel,
+                        id.unit,
+                        &f.ty,
+                    ))
+                });
+                if whole > crate::kernel::STREAM_ITEM_MAX {
+                    self.err(s.name.span, Code::Size, format!("a kernel stream's item may take {whole} octets at its largest, over the {} a [kernel] stream's item may take whole: the runtime's stream handle holds the whole item", crate::kernel::STREAM_ITEM_MAX));
+                }
+            }
+            // A kernel stream's call takes only its resume position, and
+            // returns only the stream: the glue reads one item a call.
+            if stream.is_some() {
+                let only_after = matches!(
+                    &method.params[..],
+                    [p] if p.name.name == "after"
+                        && p.ty.optional
+                        && matches!(p.ty.base, BaseType::Int(ast::IntType::U64))
+                );
+                if !only_after {
+                    self.err(method.name.span, Code::Type, format!("kernel stream method '{}' takes one parameter, `after: u64?`, its resume position", method.name.name));
+                }
+                if !matches!(r.kind, ast::ResultsKind::None) {
+                    self.err(method.name.span, Code::Type, format!("kernel stream method '{}' returns only its stream: the library reads one item a call, and no other result", method.name.name));
+                }
+                // A stream is read from an object's capability: its handle
+                // keeps the capability's address for every read.
+                if let Some(a) = ast::attr(&m.attrs, "static") {
+                    self.err(a.span, Code::Attribute, format!("kernel stream method '{}' reads an object's stream, so it isn't [static]", method.name.name));
+                }
+            }
+        }
+        // Every word of the method's `In` and `Out`, its error detail
+        // words included, has a name of its own: the back end makes a
+        // struct field of each.
+        let results: Vec<(String, Type)> = method
+            .results
+            .as_ref()
+            .map(|r| crate::kernel::results(&r.kind))
+            .unwrap_or_default();
+        let ins = crate::kernel::in_words(model, &self.kernel, u, &method.params, stream.is_some());
+        let mut outs = crate::kernel::out_words(model, &self.kernel, u, &results, stream.is_some());
+        for e in &method.errors {
+            if let Some(MemberKind::Error {
+                fields: Some(fs), ..
+            }) = self
+                .members()
+                .iter()
+                .map(|x| &x.kind)
+                .find(|k| matches!(k, MemberKind::Error { name, .. } if name.name == e.name))
+            {
+                outs.extend(fs.iter().map(|f| format!("{}_{}", e.name, f.name.name)));
+            }
+        }
+        for (what, words) in [("request", ins), ("reply", outs)] {
+            let mut seen = BTreeSet::new();
+            for w in &words {
+                if !seen.insert(w.as_str()) {
+                    self.err(
+                        method.name.span,
+                        Code::Type,
+                        format!("method '{}''s {what} words name '{w}' twice: a flattened struct's field, a parameter, an error's detail field or a stream's word collide", method.name.name),
+                    );
+                }
+            }
+        }
     }
 
     /// No capability or slot inside a sequence's or an array's element,
     /// directly or nested (rule 6). And no element that encodes to zero
     /// octets, such as a closed struct with no fields: a decoder's work
-    /// would follow a count the sender picks, not the input's length.
+    /// would follow a count the sender picks, not the input's length. In a
+    /// `[kernel]` interface, no element that is an array longer than
+    /// [`crate::kernel::MAX_DEFAULT_ARRAY`].
     fn elements(&mut self, types: &mut Types<'_>, t: &Type) {
         match &t.base {
             BaseType::Seq(e, _) | BaseType::Array(e, _) => {
@@ -1304,6 +1753,21 @@ impl<'m> Checker<'m> {
                         e.span,
                         Code::Type,
                         "a sequence's or an array's element encodes to at least one octet",
+                    );
+                }
+                // A [kernel] interface's plain values are Rust arrays and
+                // `idl_rt::kernel` sequences, whose elements need a
+                // `Default`, which core gives only short arrays.
+                if self.kernel()
+                    && let Some(n) = crate::kernel::long_array(self.model, self.u, e)
+                {
+                    self.err(
+                        e.span,
+                        Code::Type,
+                        format!(
+                            "a [kernel] sequence's or array's element is an array of at most {} elements, not {n}: Rust gives a longer one no Default",
+                            crate::kernel::MAX_DEFAULT_ARRAY
+                        ),
                     );
                 }
                 self.elements(types, e);

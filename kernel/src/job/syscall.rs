@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! C16's calls, decoded (kernel specification, "Until C17: the test trap"):
-//! the surface the test trap calls now (`crate::testing::trap`, numbers 80
-//! to 98), and C17's entry table later, with the same decoded arguments.
+//! C16's calls, decoded (kernel specification, "The kernel interface
+//! library"): the surface C17a's dispatch table (`crate::syscall`, block
+//! 0x0c) and the test trap (`crate::testing::trap`, numbers 80 to 98) call,
+//! with the same decoded arguments.
 //!
 //! Capabilities are named by their address in the calling thread's
 //! capability space, as the IPC calls name them
@@ -290,12 +291,34 @@ pub fn run<P: Pending>(
     job: u64,
     budget: &mut Budget<P>,
 ) -> Result<(), Preempted> {
-    match cap_at(t, job) {
+    match cap_at(t, job).and_then(|c| contains_caller(t, &c, want).map(|()| c)) {
         Ok(c) => match ops::run(&c, want, budget)? {
             Ok(()) => set_status(t, Status::Ok),
             Err(s) => set_status(t, s),
         },
         Err(s) => set_status(t, s),
+    }
+    Ok(())
+}
+
+/// C17a (K23-d): JOB_STOP and JOB_END refuse a job that
+/// contains their caller, the caller's own job or an ancestor of it,
+/// "contains caller", before anything changes and before helping an
+/// operation in progress. A thread that stopped or ended its own job would
+/// stop itself partway through the operation, which then only another
+/// caller could finish. The check walks the caller's job's ancestors,
+/// bounded by `kjob::MAX_DEPTH`. JOB_RESUME isn't checked: a stopped
+/// thread makes no call. The capability's own checks come first, so a
+/// capability of the wrong kind, or without the write right, is refused as
+/// before; the root job, which contains every thread, is refused "contains
+/// caller".
+fn contains_caller(t: Tcb, cap: &Cap, want: Want) -> Result<(), Status> {
+    if !matches!(want, Want::Stop | Want::End) {
+        return Ok(());
+    }
+    let target = ops::job_of(cap, ops::Need::Write)?;
+    if super::same_or_descendant(super::of_thread(t.0), target) {
+        return Err(Status::ContainsCaller);
     }
     Ok(())
 }
@@ -373,44 +396,47 @@ pub fn list_children(t: Tcb, a: [u64; 4]) {
 }
 
 /// JOB_INFO (94): x0 a job or job memory. x1 its free pages, x2 its
-/// reservation, x3 its borrowed pages; with an IPC buffer, its accounts,
-/// its children's largest limit, its flags and its shares in the buffer:
+/// reservation, x3 its borrowed pages, and in the caller's IPC buffer its
+/// accounts, its children's largest limit, its flags and its shares:
 /// free, frames, slab pages, tables, reserved pieces, borrowed pieces,
 /// reserved, borrowed, limit, subtree, the largest child limit, the flags,
 /// the root job's untyped memory bound as reserved and as borrowed pieces
-/// (0 for other jobs), then each core's budget and period.
+/// (0 for other jobs), then each core's budget and period. The buffer
+/// words are part of the result (`aspis.kernel.job/1`'s `info`, whose
+/// `details` the library reads from the buffer after any success), so a
+/// caller with no registered buffer is refused "invalid argument" before
+/// anything is read, as every call with results in the buffer is.
 pub fn info(t: Tcb, a: [u64; 4]) {
     conclude(
         t,
         (|| {
+            let pa = buffer_page(t)?;
             let i = ops::info(&cap_at(t, a[0])?)?;
             let ac = i.accounts;
-            if let Ok(pa) = buffer_page(t) {
-                let words = [
-                    ac.free,
-                    ac.frames,
-                    ac.slab,
-                    ac.tables,
-                    ac.piece_reserved,
-                    ac.piece_borrowed,
-                    ac.reserved,
-                    ac.borrowed,
-                    ac.limit,
-                    ac.subtree,
-                    i.max_child_limit,
-                    i.flags,
-                    ac.bound_reserved,
-                    ac.bound_borrowed,
-                ];
-                for (k, &w) in words.iter().enumerate() {
-                    set_buffer_word(pa, k as u64, w);
-                }
-                for (c, &(b, p)) in i.shares.iter().enumerate() {
-                    set_buffer_word(pa, (words.len() + 2 * c) as u64, b);
-                    set_buffer_word(pa, (words.len() + 2 * c + 1) as u64, p);
-                }
-                crate::ipc::buffer::written(t);
+            let words = [
+                ac.free,
+                ac.frames,
+                ac.slab,
+                ac.tables,
+                ac.piece_reserved,
+                ac.piece_borrowed,
+                ac.reserved,
+                ac.borrowed,
+                ac.limit,
+                ac.subtree,
+                i.max_child_limit,
+                i.flags,
+                ac.bound_reserved,
+                ac.bound_borrowed,
+            ];
+            for (k, &w) in words.iter().enumerate() {
+                set_buffer_word(pa, k as u64, w);
             }
+            for (c, &(b, p)) in i.shares.iter().enumerate() {
+                set_buffer_word(pa, (words.len() + 2 * c) as u64, b);
+                set_buffer_word(pa, (words.len() + 2 * c + 1) as u64, p);
+            }
+            crate::ipc::buffer::written(t);
             Ok([ac.free, ac.reserved, ac.borrowed])
         })(),
     );

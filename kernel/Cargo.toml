@@ -24,5 +24,22 @@ kipc.workspace = true
 kmsg.workspace = true
 kvm.workspace = true
 kjob.workspace = true
+# The log ring's logic, tested on the host (C17a; ADR 0042).
+klog.workspace = true
+kabi.workspace = true
+# The kernel interface library's header, which the boot checks against the
+# embedded image, and, in test builds, its entry table and return words
+# (C17a).
+aspis-kil-format.workspace = true
 glyph-atlas.workspace = true
 fdt = "0.1.5"
+
+# In test builds, the library's status translation, which the status check
+# applies to every status a system call returns (C17a; K30;
+# kernel/src/testing/status.rs).
+[target.'cfg(aspis_test_build)'.dependencies]
+kinterface.workspace = true
+# The generated decoder of `log_ring/read`'s items, which the log ring's
+# tests read the kernel's records with (C17a; kernel/src/syscall/tests.rs).
+# kmsg already depends on it.
+aspis-interfaces.workspace = true

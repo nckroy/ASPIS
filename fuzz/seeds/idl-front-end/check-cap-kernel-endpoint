@@ -1,0 +1,5 @@
+edition 2026;
+[id(org.example.kc.ep), object_id(reserved(0x0f10)), version(1.0)]
+interface ep {
+    @1 m(a: cap<aspis.kernel.endpoint/1, write>);
+}

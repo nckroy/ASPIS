@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+# aspis.kernel.sched_control/1: SHA3-256 of each published minor's canonical form (ADR 0067, rule 7).
+1.0 sha3-256 5f8d63216424c2dd6b4fa9efde4e7c7e6d18b3ee2a1e36a6deeb3e9cc0213d33

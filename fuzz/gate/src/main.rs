@@ -38,15 +38,17 @@
 //!                                            for the binary built now
 //! cargo xtask fuzz coverage [<target>...]    line, region and function
 //!                                            coverage of each target's
-//!                                            crates, from its inputs
+//!                                            crates and generated code,
+//!                                            from its inputs
 //! cargo xtask fuzz nightly [--time s] [--budget s] [--jobs n] [--seed s]
 //!                          [--shard i/n]     build, replay, run each
 //!                                            target, merge its corpus,
 //!                                            and report coverage
 //! ```
 //!
-//! There is no `kernel` command yet: the kernel-call fuzzer is built once
-//! C17's interface library exists (docs/design/build-plan.md).
+//! There is no `kernel` command yet: the kernel-call fuzzer is a C71
+//! follow-up, now that C17a's interface library exists
+//! (docs/design/build-plan.md).
 //!
 //! cargo-fuzz is used for `build` only: `cargo fuzz run`, `tmin` and
 //! `coverage` write under fuzz/, which is in iCloud in the real checkout.
@@ -63,6 +65,7 @@ mod cli {
     pub mod campaign;
     pub mod coverage;
     pub mod differential;
+    pub mod generated;
     pub mod nightly;
 }
 

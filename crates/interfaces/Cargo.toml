@@ -33,6 +33,10 @@ idl-rt.workspace = true
 abnf.workspace = true
 idl.workspace = true
 idl-fixtures.workspace = true
+# The kernel's layouts the [kernel] interfaces' buffer codecs read.
+kipc.workspace = true
+kjob.workspace = true
+kvm.workspace = true
 
 [[test]]
 name = "vectors"
@@ -58,3 +62,7 @@ path = "tests/fuzz_entry.rs"
 name = "alloc"
 path = "tests/alloc.rs"
 required-features = ["alloc"]
+
+[[test]]
+name = "kernel"
+path = "tests/kernel.rs"

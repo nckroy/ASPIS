@@ -53,6 +53,9 @@ pub enum DeriveError {
 /// capability of the same job, without its role: that copy is the one its
 /// process retypes from ([`crate::cap::Piece`]). Every untyped copy keeps
 /// its job. A job and a job-memory capability copy unchanged.
+///
+/// C17a: a log-ring capability copies unchanged, as scheduling control
+/// does.
 pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
     match *cap {
         Cap::Null => Err(DeriveError::Empty),

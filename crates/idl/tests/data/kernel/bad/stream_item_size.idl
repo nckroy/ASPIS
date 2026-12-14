@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a stream whose item may take more than 4 KiB whole: a word, a length word and 4,089 octets, padded to 4,096.
+
+// expect: a kernel stream's item may take 4112 octets at its largest, over the 4096 a [kernel] stream's item may take whole
+
+[id(org.example.kc.stream_item_size), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface stream_item_size {
+    [closed] struct r { a: u64, t: bytes<4089> }
+    [lossy] @1 read(after: u64?) -> stream<r>;
+}

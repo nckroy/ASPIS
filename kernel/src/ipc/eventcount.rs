@@ -97,8 +97,8 @@ pub fn advance<P: Pending>(
 /// An advance for an interrupt, under the kernel lock (C13b's seam; K24):
 /// adds one at once and leaves every wake to this core's work list, unless
 /// the eventcount is on a list already. C13b's handler objects call it when
-/// their interrupt fires; until then only the tests do.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+/// their interrupt fires, and C17a's log ring when records are committed
+/// (`crate::log_ring::publish`).
 pub fn advance_for_interrupt(e: Ec) -> Result<u64, Status> {
     ec::advance_irq(&mut KStore, e)
 }

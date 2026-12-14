@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: optionals other than a slot, a deadline or a stream's resume position.
+
+// expect: 'limit': a [kernel] call's optional is a slot
+// expect: 'deadline': a [kernel] call's optional is a slot
+
+[id(org.example.kc.optional_values), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface optional_values {
+    @1 m(limit: u64?);
+    @2 n(deadline: u32?);
+}

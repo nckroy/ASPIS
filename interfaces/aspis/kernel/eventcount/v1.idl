@@ -2,29 +2,44 @@
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
-//! Eventcounts: the kernel's asynchronous primitive (ADR 0053).
-//!
-//! An example, not final: it is the eventcount example of
-//! docs/design/call-language.md ("Example: the eventcount interface"),
-//! which exercises the compiler. C17 writes the kernel's interfaces in the
-//! IDL, replaces this file and rewrites its lock.
+//! Eventcounts: the kernel's asynchronous primitive (ADR 0053; kernel
+//! specification, "Eventcount operations"). docs/design/call-language.md
+//! uses it as its example ("Example: the eventcount interface").
 
 [id(aspis.kernel.eventcount), object_id(reserved(0x0103)), version(1.0), kernel]
 interface eventcount {
-    /// The count is already 2^64 - 1, its maximum.
+    /// The object went away while the call waited on it, or before it could act.
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
     [refused]
-    error overflow = 1;
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// The count is already 2^64 - 1, its maximum (ADR 0053, rule 3).
+    [refused]
+    error overflow = 11;
 
     /// Adds one to the count, and wakes every waiter whose target it reaches.
+    /// Returns the count.
     [requires(write)]
-    @1 advance() -> u64 error(overflow);
+    @1 advance() -> u64 error(invalid_capability, wrong_kind, missing_right, overflow);
 
     /// Blocks until the count reaches `target`, or until `deadline`,
     /// an absolute value of the node's virtual count (ADR 0051, rule 5).
+    /// Returns the count.
     [requires(read), readonly]
-    @2 wait(target: u64, deadline: u64?) -> u64;
+    @2 wait(target: u64, deadline: u64?) -> u64 error(object_destroyed, invalid_capability, wrong_kind, missing_right);
 
     /// Returns the count.
     [requires(read), readonly]
-    @3 read() -> u64;
+    @3 read() -> u64 error(invalid_capability, wrong_kind, missing_right);
 }

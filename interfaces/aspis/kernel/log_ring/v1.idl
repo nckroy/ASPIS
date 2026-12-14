@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The kernel's log ring (ADR 0042, rule 5; kernel specification, "The log
+//! ring").
+//!
+//! Every capability to it names the one ring. The read right reads it. The
+//! ring is lossy: a writer never waits for a reader, so records a reader
+//! didn't read in time are overwritten, and reported as lost.
+
+[id(aspis.kernel.log_ring), object_id(reserved(0x0110)), version(1.0), kernel]
+interface log_ring {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// A record's level.
+    enum level: u8 {
+        debug = 0,
+        info = 1,
+        notice = 2,
+        warning = 3,
+        error = 4,
+        panic = 5,
+    }
+
+    /// One record.
+    [closed]
+    struct log_record {
+        sequence: u64,
+        /// The node's virtual count when it was written.
+        ticks: u64,
+        level: level,
+        /// The core that wrote it.
+        cpu: u16,
+        /// A short source tag.
+        tag: string<16>,
+        text: string<1024>,
+    }
+
+    /// Streams the ring's records, oldest first. Absent `after` starts at
+    /// the oldest record the ring still holds. An item's position is the
+    /// ring position just past the record, so resuming from it gives the
+    /// next one. Records overwritten before they were read are reported as
+    /// lost.
+    [requires(read), lossy, readonly]
+    @1 read(after: u64?) -> stream<log_record> error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Blocks until the ring's event count passes `count`, or until
+    /// `deadline`. The count advances at least once after any record is
+    /// committed; it is not a record count. Returns it.
+    [requires(read), readonly]
+    @2 wait(count: u64, deadline: u64?) -> u64 error(invalid_capability, wrong_kind, missing_right);
+}

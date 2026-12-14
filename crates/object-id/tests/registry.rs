@@ -111,7 +111,17 @@ fn rows_are_consistent() {
         well_known::name_of(0x0122),
         Some("aspis.kernel.memory_request")
     );
-    assert_eq!(well_known::lookup(0x010c).usage, Use::Held);
+    // C17a binds the kernel's interfaces, 0x0100 to 0x0114, and leaves
+    // 0x0115 to 0x011f spare.
+    assert_eq!(well_known::name_of(0x010c), Some("aspis.kernel.job"));
+    assert_eq!(well_known::name_of(0x0107), Some("aspis.kernel.cnode"));
+    assert_eq!(well_known::name_of(0x0113), Some("aspis.kernel.job_memory"));
+    assert_eq!(well_known::name_of(0x0114), Some("aspis.kernel.clock"));
+    for n in 0x0100..=0x0114 {
+        assert_eq!(well_known::lookup(n).usage, Use::Interface, "{n:#06x}");
+    }
+    assert_eq!(well_known::lookup(0x0115).usage, Use::Spare);
+    assert_eq!(well_known::lookup(0x011f).last, 0x011f);
     assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));
     assert_eq!(well_known::name_of(0x0120), Some("aspis.kernel.fault"));
     assert_eq!(well_known::name_of(0x0121), Some("aspis.kernel.pager"));

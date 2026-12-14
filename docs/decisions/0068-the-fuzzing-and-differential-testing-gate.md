@@ -4,7 +4,7 @@
 # 0068. The fuzzing and differential-testing gate
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-26
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -49,7 +49,7 @@ Checked on 2026-11-25: cargo-fuzz with `--sanitizer none` needs no nightly featu
     - catalog sequence numbers and list-then-watch (ADR 0028, rule 6), with C51.
 
     The specifications give the properties: the [kernel specification](../design/kernel-specification.md#model-checking) for the kernel's protocols, and the [call-language specification](../design/call-language.md#model-checking) for the rest. The reply cache, export reference counting, and C11's preemptible delete and revoke are recommended, not required.
-11. **The kernel-call fuzzer** runs nightly once the kernel interfaces' IDL (C07) and the interface library (C17) exist, in a test build on QEMU. It generates call sequences from the kernel interfaces' IDL, through the interface library ([0059](0059-the-kernel-interface-library.md), rule 4). The kernel never panics; every call returns a result or a typed error; [0047](0047-the-kernel-follows-sel4.md), rule 6's invariants hold after every call; faults are [0056](0056-faults-and-page-fetch-deadlines.md)'s typed faults. It doesn't block per-change CI.
+11. **The kernel-call fuzzer** runs nightly once the kernel interfaces' IDL (C07) and the interface library (C17a) exist, in a test build on QEMU. It generates call sequences from the kernel interfaces' IDL, through the interface library ([0059](0059-the-kernel-interface-library.md), rule 4). The kernel never panics; every call returns a result or a typed error; [0047](0047-the-kernel-follows-sel4.md), rule 6's invariants hold after every call; faults are [0056](0056-faults-and-page-fetch-deadlines.md)'s typed faults. It doesn't block per-change CI.
 12. **Partitions are injected** from C40, by an unprivileged host-side switch between QEMU nodes, on a seeded schedule of partitions, loss, delay, reordering, pauses and crashes. From each operation's logged outcome, host checkers verify that no request ran twice; that every success ran and every unreachable didn't ([0004](0004-network-transparency-and-failure.md), rule 3); that new binds fail closed once the root is stale ([0016](0016-authorization-sparse-merkle-tree.md), rule 7); and that revocation ends every session and proxy derived from it ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
 13. **Triage and disclosure** (the owner's decision).
     - A fix commits the finding's minimized input as a regression, replayed on every change. A finding that doesn't reproduce is itself a bug.

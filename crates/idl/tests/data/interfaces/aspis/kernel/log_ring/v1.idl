@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test fixture, not the kernel's log ring: a `[kernel]` interface with
+//! the shapes the checker takes and no real interface uses, so that what
+//! the `[kernel]` back end generates for them is compiled. idl-fixtures
+//! builds its bindings, and aspis-rt's tests its ABI module and glue
+//! (`idl::rust::abi`). It borrows the log ring's name and number, since a
+//! `[kernel]` interface's name is one ADR 0070's table binds (rule 5).
+
+[id(aspis.kernel.log_ring), object_id(reserved(0x0110)), version(1.0), kernel]
+interface log_ring {
+    /// No capability at an address the call names.
+    [refused]
+    error invalid_capability = 4;
+
+    /// An error whose detail fields are named after Rust keywords.
+    [refused]
+    error kw = 9 {
+        type: u64?,
+        match: bool,
+    };
+
+    /// An open enum.
+    enum level: u8 {
+        low = 0,
+        high = 1,
+    }
+
+    /// A struct of words, which flattens, with fields named after Rust
+    /// keywords.
+    [closed]
+    struct pair {
+        type: u64,
+        loop: level,
+    }
+
+    /// A struct with an array longer than 32 elements, whose Default is
+    /// written out.
+    [closed]
+    struct wide {
+        a: u64,
+        b: array<u8, 40>,
+    }
+
+    /// A stream's item.
+    [closed]
+    struct entry {
+        sequence: u64,
+        text: string<64>,
+    }
+
+    /// K28's receive slot.
+    [closed]
+    struct slot_name {
+        cnode: u64,
+        index: u64,
+        depth: u8,
+    }
+
+    /// K28's message.
+    [closed]
+    struct message {
+        label: u64,
+        data: bytes<960>,
+        caps: seq<u64, 3>,
+    }
+
+    /// K28's delivery.
+    [closed]
+    struct delivery {
+        label: u64,
+        data: bytes<960>,
+        transferred: u8,
+        unwrapped: u8,
+        badges: seq<u64, 3>,
+        advance: bool,
+        badge: u64,
+    }
+
+    /// A stream whose errors carry detail fields.
+    [requires(read), lossy]
+    @1 read(after: u64?) -> stream<entry> error(invalid_capability, kw);
+
+    /// A `[static]` method with a parameter named after a keyword, and
+    /// results with a long array.
+    [static]
+    @2 now(match: u64, deadline: u64?) -> (type: u64, loop: array<u8, 64>) error(kw);
+
+    /// A flattened struct, a buffer-borne struct and a sequence of structs,
+    /// with parameters named as the glue's locals would be without their
+    /// `_`.
+    [requires(write)]
+    @3 put(fn: pair, page: wide) -> seq<pair, 4> error(invalid_capability, kw);
+
+    /// K28's regions.
+    [requires(write)]
+    @4 call(msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(kw);
+
+    /// Optional slots, and bytes in a reply.
+    [requires(read)]
+    @5 find(o: slot<aspis.kernel.eventcount/1>?) -> (found: slot<aspis.kernel.eventcount/1>?, name: bytes<100>);
+
+    /// A word and bytes in a request, named as the glue's locals would be
+    /// without their `_`.
+    [requires(write)]
+    @6 swap(i: u64, area: bytes<16>) -> u64 error(invalid_capability);
+}

@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: two messages in one request: each region has one place.
+
+// expect: names one of K28's regions twice
+
+[id(org.example.kc.region_twice), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_twice {
+    [closed] struct message { label: u64, data: bytes<960>, caps: seq<u64, 3> }
+    @1 send(a: message, b: message);
+}

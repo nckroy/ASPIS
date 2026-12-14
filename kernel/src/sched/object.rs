@@ -232,10 +232,27 @@ pub mod flag {
     /// log nothing (K50).
     pub const DEAD: u8 = 1 << 3;
     /// It ended its test program (test builds).
+    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
     pub const DONE: u8 = 1 << 4;
     /// Its [`super::Wait::Call`] is a delivered fault's (C14): the fault
     /// record's kind says which, and the call ends with no result.
     pub const FAULT_DELIVERED: u8 = 1 << 5;
+    /// The restart mark, on the caller (C17a; K23-a): its last system call
+    /// was a `thread/configure_space` that a preemption point stopped, to
+    /// be made again from its `svc`, on the thread whose object
+    /// [`super::SchedState::mark`] names. Set only by
+    /// `crate::sched::entry::restart_for`, and consumed by the thread's
+    /// next `svc` that passes the budget check, whatever the call; cleared
+    /// by any other synchronous entry, a write of its registers and a
+    /// cancel.
+    pub const RESTART: u8 = 1 << 6;
+    /// On the target of a `thread/configure_space` that a preemption point
+    /// stopped (C17a; K23-a): its configuration is half done, by the
+    /// caller [`super::SchedState::configuring_by`] names. Cleared, with
+    /// that word, when a configuration of it ends with a result, whoever
+    /// made it. Retype makes a thread with both clear, so a thread made at
+    /// a destroyed one's address never takes a stale mark's restart path.
+    pub const CONFIGURING: u8 = 1 << 7;
 }
 
 /// A thread's scheduling state, at [`TCB_SCHED`].
@@ -274,8 +291,21 @@ pub struct SchedState {
     pub work: [u64; 2],
     /// A test's tag for the thread (test builds).
     pub test_tag: u64,
-    /// Kept: at least two spare words (K07).
-    pub spare: [u64; 2],
+    /// The restart mark's target (C17a; K23-a): the object of the thread
+    /// whose configuration this thread's last call left half done, while
+    /// [`flag::RESTART`] is set; 0 otherwise.
+    pub mark: u64,
+    /// While [`flag::CONFIGURING`] is set, the thread whose stopped
+    /// `thread/configure_space` of this one left it half done (C17a;
+    /// K23-a): only that caller's mark makes its next call a restart, so a
+    /// mark left before another caller finished the configuration, and
+    /// another left it half done again, gives a first attempt. 0
+    /// otherwise.
+    pub configuring_by: u64,
+    /// Kept: a spare word (K07). A test build's status check keeps its
+    /// record of the thread's system call here (`crate::testing::status`);
+    /// a production kernel never writes it.
+    pub spare: [u64; 1],
 }
 
 /// A thread's state after its slots.
@@ -333,8 +363,12 @@ pub struct ScHeader {
     pub _pad: [u8; 5],
     /// C16: the job whose share it counts against.
     pub job: u64,
+    /// C17a: `consumed` when `sched_context/consumed` or a timeout fault
+    /// last read it. Each reports the use since, and resets it, as seL4's
+    /// `schedContext_updateConsumed` does for both.
+    pub consumed_read: u64,
     /// Kept.
-    pub spare: [u64; 5],
+    pub spare: [u64; 4],
 }
 
 const _: () = assert!(size_of::<ScHeader>() as u64 == SC_HEADER);
@@ -395,6 +429,7 @@ pub struct Rp(pub u64);
 
 impl Rp {
     /// The reply object a capability names, if it names one.
+    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
     pub fn of(cap: &Cap) -> Option<Rp> {
         match *cap {
             Cap::Reply { ptr, .. } => Some(Rp(ptr)),

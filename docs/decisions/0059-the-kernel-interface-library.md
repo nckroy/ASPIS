@@ -4,7 +4,7 @@
 # 0059. The kernel interface library
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-01
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -24,7 +24,7 @@ Claude drafted this record on 2026-11-25, with the project owner's choices: to e
 
 ## Decision
 
-1. **The kernel's interfaces are written in the IDL**, under the reserved ASPIS authority ([0014](0014-versioned-object-apis.md), rule 2): one interface for each kind of kernel object, including the log ring and the boot framebuffer ([0042](0042-log-ring-and-panic-path.md), rules 5 and 6).
+1. **The kernel's interfaces are written in the IDL**, under the reserved ASPIS authority ([0014](0014-versioned-object-apis.md), rule 2): one interface for each kind of kernel object, including the log ring and the boot framebuffer ([0042](0042-log-ring-and-panic-path.md), rules 5 and 6), and `aspis.kernel.clock`, which names no object: the library's conversions between the virtual count and nanoseconds ([0051](0051-scheduling-timers-and-deadlines.md), rule 5).
    - Their generated ABNF describes the calls' canonical text form ([0013](0013-abnf-for-protocols-and-calls.md), rule 5). They have no wire form of their own, because the only way to make the calls is the private ABI (rule 2). [0013](0013-abnf-for-protocols-and-calls.md), rule 3 says so (rule 7).
    - An interface may include operations that the library builds from several system calls, such as copying a capability table ([0049](0049-capability-spaces-rights-and-revocation.md)).
    - Each is a `[kernel]` interface named `aspis.kernel.<object>`, such as `aspis.kernel.eventcount` ([0063](0063-names-and-the-canonical-call-text.md), rule 3). The pager capability's is `aspis.kernel.pager_object`, so no name collides with the interfaces the kernel calls (rule 2). [0070](0070-the-object-id-format.md)'s well-known table gives their numbers under the reserved authority (rule 5).
@@ -33,6 +33,7 @@ Claude drafted this record on 2026-11-25, with the project owner's choices: to e
    - The log ring's read is a lossy server stream ([0066](0066-capability-parameters-and-server-streams.md), rule 6).
 2. **The raw system-call ABI is private.**
    - The instruction, the call numbers and the use of registers belong to the kernel and the library, which are built together. The raw ABI isn't published, has no grammar and may change in any release.
+   - The message info word's bit layout and the IPC buffer's layout aren't part of it. `aspis-rt` builds the info word and places capabilities, badges and receive slots in the buffer itself (rule 8), so these are public ABI, frozen with `aspis.kernel.endpoint/1` and `aspis.kernel.reply/1` at 1.0 ([kernel specification K28](../design/kernel-specification.md#k28-message-and-buffer-layout)).
    - Messages the kernel itself sends to user-space servers aren't part of it. Fault messages, page requests and memory requests are IPC messages. They are defined in the IDL, with generated grammars, as every other IPC message is ([0013](0013-abnf-for-protocols-and-calls.md), rules 2 and 3).
    - The interfaces the kernel calls, `aspis.kernel.fault`, `aspis.kernel.pager` and `aspis.kernel.memory_request`, are implemented by user-space servers. They are `[local]` interfaces, not `[kernel]` ones, so they keep wire grammars, and no network server carries them ([0064](0064-the-call-header-and-wire-encoding.md), rule 9).
 3. **The library ships inside the kernel, and every address space maps the same copy.**
@@ -46,7 +47,7 @@ Claude drafted this record on 2026-11-25, with the project owner's choices: to e
 4. **The kernel accepts system calls only from the library.**
    - A system call from outside the library's code mapping (rule 3) becomes an unknown-system-call fault ([0056](0056-faults-and-page-fetch-deadlines.md)).
    - This stops programs from embedding the raw trap instruction, and so from coming to depend on the raw ABI. It is a stability measure, not a security boundary. A program could still set the registers itself and jump to the library's trap instruction, and would gain no authority by it, since every call is checked against the capabilities it names.
-   - Whether the kernel also checks that each call comes from the place in the library that makes that call, as Fuchsia's does, is still open. It is a question for the [kernel specification](../design/kernel-specification.md#open-questions).
+   - The kernel checks only the range, not that each call comes from the place in the library that makes that call, as Fuchsia's does. The build checks the library instead: every system-call instruction in its code must carry a known call number and lie inside the function that the entry table names for that number ([kernel specification K58](../design/kernel-specification.md#k58-whether-the-call-check-also-checks-the-calls-place)). So a program that jumps to one of the library's trap instructions makes only the call that function makes anyway.
 5. **Programs reach the library through an entry table, not by symbol.** The library starts with a table of the interfaces and major versions it supports. A program's runtime finds the library's address in its startup block ([0060](0060-processes-native-spawn-and-elf.md)), looks up the versions it was built for, and calls through them. The table holds no absolute address, so it works wherever the library is mapped, and a static program needs no dynamic linker. The [kernel specification](../design/kernel-specification.md#the-kernel-interface-library) gives the table's layout.
 6. **Each major version is supported for the period the API policy sets** ([0014](0014-versioned-object-apis.md), rule 7). The library carries every major version still in its period. The period itself is set with the API policy, and is still open ([design backlog, D115](../design/design-backlog.md#m7-workloads-and-discovery); [kernel specification K61](../design/kernel-specification.md#k61-support-period-of-the-librarys-major-versions)).
 7. **Only the private ABI goes without a wire grammar.** Every other IPC message, the kernel's own messages to servers included (rule 2), keeps a generated grammar that is normative for its wire format ([0013](0013-abnf-for-protocols-and-calls.md), rules 2 and 3).
@@ -56,12 +57,12 @@ Claude drafted this record on 2026-11-25, with the project owner's choices: to e
 
 ## Consequences
 
-- **The raw ABI can change freely.** Only the library, which is built with the kernel, needs to know it.
+- **The raw ABI can change freely**, except the info word's and the IPC buffer's layouts, which `aspis-rt` fills (rule 2). Only the library, which is built with the kernel, needs to know the rest.
 - **0013 and 0014 agree.** Every kernel interface has IDL, and ABNF for its canonical text form. Every IPC message, the kernel's fault messages and requests included, has a wire grammar. The one thing without a grammar is private to a pair of components that ship together. The [design backlog](../design/design-backlog.md#conflicts-between-accepted-adrs)'s conflict between the two is settled by the edits to 0013's rules 2 and 3 that rule 7 relies on.
 - **The check is cheap, and guards stability, not authority.** It keeps honest programs off the raw ABI. It doesn't stop a determined one, and doesn't need to.
 - **Old programs keep working** for as long as their major versions are in their support period, whatever happens to the raw ABI.
-- **C17 depends on the IDL compiler (C07)**, because the library's interfaces and `aspis-rt`'s wrappers are generated from the IDL.
-- **This record settles D29**, except for two things. Its name, packaging and mapping are rule 3's. Its interfaces are in the IDL under the reserved authority (rule 1). The kernel accepts calls only from it (rule 4). Early servers, relibc and `std` use it through `aspis-rt` (rule 8). Still open: the support period, which the API policy sets (rule 6; [design backlog, D115](../design/design-backlog.md#m7-workloads-and-discovery); [kernel specification K61](../design/kernel-specification.md#k61-support-period-of-the-librarys-major-versions)), and whether the kernel checks each call's place in the library, which the kernel specification settles with C17 (rule 4).
+- **C17a depends on the IDL compiler (C07)**, because the library's interfaces and `aspis-rt`'s wrappers are generated from the IDL.
+- **This record settles D29**, except for the support period. Its name, packaging and mapping are rule 3's. Its interfaces are in the IDL under the reserved authority (rule 1). The kernel accepts calls only from it (rule 4). Early servers, relibc and `std` use it through `aspis-rt` (rule 8). Still open: the support period, which the API policy sets (rule 6; [design backlog, D115](../design/design-backlog.md#m7-workloads-and-discovery); [kernel specification K61](../design/kernel-specification.md#k61-support-period-of-the-librarys-major-versions)). Whether the kernel checks each call's place in the library is settled: it checks the range only, and the build checks the library's trap instructions (rule 4; [kernel specification K58](../design/kernel-specification.md#k58-whether-the-call-check-also-checks-the-calls-place)).
 
 ## References
 

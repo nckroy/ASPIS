@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an interface the kernel calls, marked [kernel]: it is implemented in user space, so it is [local] and keeps its wire grammar.
+
+// expect: is an interface the kernel calls: it is [local], not [kernel]
+
+[id(aspis.kernel.pager), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface pager {
+    @1 m(a: u64);
+}

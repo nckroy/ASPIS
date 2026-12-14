@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an optional struct as a field of a buffer-borne struct, and a struct with an optional integer field.
+
+// expect: a [kernel] value is optional only as a slot
+
+[id(org.example.kc.optional_struct), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface optional_struct {
+    [closed] struct p { a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64? }
+    [closed] struct r { a: u64 }
+    [closed] struct q { a: u64, b: string<8>, c: r? }
+    @1 m(x: seq<p, 2>);
+    @2 n(x: seq<q, 2>);
+}

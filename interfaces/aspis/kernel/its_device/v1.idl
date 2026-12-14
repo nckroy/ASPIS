@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! An ITS device: the object behind a device's MSI vectors through the
+//! GICv3 ITS (ADR 0055; kernel specification, "MSI and the GICv3 ITS").
+//!
+//! It has no methods: it is named so `slot<>` can type it and identify can
+//! report it. Deleting it, with cnode's revoke or delete, frees its vectors
+//! and its table. It carries no rights.
+
+[id(aspis.kernel.its_device), object_id(reserved(0x010f)), version(1.0), kernel]
+interface its_device {
+
+}

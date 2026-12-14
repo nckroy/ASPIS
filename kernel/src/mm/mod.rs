@@ -522,8 +522,9 @@ pub fn boot_run(pages: u64, align: u64) -> u64 {
 ///    [`untyped::MAX_PIECES`] pieces whatever the pages taken do to the free
 ///    set; the scheduler's boot objects' pages (C12); the interrupt table
 ///    and the LPI tables (C13b, [`crate::irq::reserve`], with
-///    [`boot_run`]); and the root job's record, the boot memory objects'
-///    records and the word-wait table's two pages (C15);
+///    [`boot_run`]); the root job's record, the boot memory objects'
+///    records and the word-wait table's two pages (C15); and the log
+///    ring's eventcount (C17a; `crate::log_ring`);
 /// 2. seals the boot allocator;
 /// 3. divides what is left, and the device memory, into pieces, zeroing the
 ///    RAM, and puts an untyped capability to each piece in the untyped
@@ -555,6 +556,9 @@ pub fn seal() {
     // The root job's record, the boot memory objects' records and the
     // word-wait table (C15).
     let vm = crate::vm::boot::take_pages();
+    // The log ring's eventcount (C17a), a kernel record no capability
+    // names.
+    let log_ring = boot_page();
     // SAFETY: the one call, after `init` has returned; it holds the only
     // references to these until it returns.
     let (alloc, state, c) = unsafe { (BOOT_ALLOC.get_mut(), STATE.get_mut(), CLASSIFIED.get()) };
@@ -563,6 +567,7 @@ pub fn seal() {
     crate::cap::boot::place_scheduling(sched);
     crate::cap::boot::place_interrupt_control();
     crate::vm::boot::place(vm);
+    crate::log_ring::place(log_ring);
     let t = untyped::build(alloc.free(), &c.device, |piece| space.add_untyped(&piece));
     state.report.untyped_bytes = t.ram_bytes;
     state.report.ram_pieces = t.ram;

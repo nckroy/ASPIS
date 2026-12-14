@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a stream item with a field that can't travel, which as any struct's field of a [kernel] interface has no word layout.
+
+// expect: a kernel stream's item travels in the IPC buffer, but its field 'f' can't
+// expect: struct 'r''s field 'f' has no word layout
+
+[id(org.example.kc.stream_item_float), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface stream_item_float {
+    [closed] struct r { f: f32, t: string<64> }
+    [lossy] @1 read(after: u64?) -> stream<r>;
+}

@@ -19,9 +19,16 @@
 //!    component;
 //! 4. `llvm-cov report` (`report.txt`), `export -summary-only`
 //!    (`summary.json`) and `show -format=html` (`html/`), on the `src/`
-//!    of the target's crates only;
-//! 5. one table for all of them, printed and written to
-//!    `build/fuzz/coverage/summary.md`.
+//!    of the target's crates;
+//! 5. the code generated into `OUT_DIR` that the target counts
+//!    ([`generated`]): a whole file through `llvm-cov report`, or an
+//!    `idl-kernel-` row's own module of `interfaces.rs`, counted from
+//!    `llvm-cov show`'s line counts and `export`'s functions, each written
+//!    to `generated-<part>.txt` with what it misses, and in `html/`;
+//! 6. one table for all of them, a row for each target's crates and one
+//!    for each part of its generated code, then each crate and each whole
+//!    generated file over all the targets that count it, printed and
+//!    written to `build/fuzz/coverage/summary.md`.
 //!
 //! Lines, regions and functions are counted. Branch coverage needs an
 //! unstable `-Z` option, so it isn't.
@@ -34,10 +41,15 @@ use std::{
 
 use fuzz_gate::{
     Target,
+    crypto_repo::vectors::json,
     harness::{self, Coverage},
 };
 
-use crate::{cargo, fail, fuzz_build, host, output, replay_dirs, root, run_cmd, selected};
+use crate::{
+    cargo,
+    cli::generated::{self, GeneratedFile, Part},
+    fail, fuzz_build, host, output, replay_dirs, root, run_cmd, selected,
+};
 
 /// The coverage build's directory.
 fn target_dir() -> PathBuf {
@@ -80,8 +92,27 @@ fn build() {
     );
 }
 
+/// `llvm-cov <sub> <bin> -instr-profile=<profdata>`.
+fn llvm_cov(sub: &str, bin: &Path, profdata: &Path) -> Command {
+    let mut c = Command::new(llvm_tool("llvm-cov"));
+    c.arg(sub)
+        .arg(bin)
+        .arg(format!("-instr-profile={}", profdata.display()));
+    c
+}
+
+/// What one target's coverage measured: its crates', and each part of the
+/// generated code it counts, with the part's coverage or why there is
+/// none.
+struct Measured {
+    crates: Coverage,
+    generated: Vec<(Part, Result<Coverage, String>)>,
+    /// The generated files' paths in the coverage build, by part.
+    paths: Vec<Option<String>>,
+}
+
 /// One target's coverage, or why there is none.
-fn one(t: &Target) -> Result<Coverage, String> {
+fn one(t: &Target) -> Result<Measured, String> {
     let dir = fuzz_build().join("coverage").join(t.name);
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -133,37 +164,135 @@ fn one(t: &Target) -> Result<Coverage, String> {
         .map(|d| root().join(d))
         .collect();
     let cov = |sub: &str, extra: &[&str]| {
-        let mut c = Command::new(llvm_tool("llvm-cov"));
-        c.arg(sub)
-            .arg(&bin)
-            .arg(format!("-instr-profile={}", profdata.display()))
-            .args(extra)
-            .args(&sources);
+        let mut c = llvm_cov(sub, &bin, &profdata);
+        c.args(extra).args(&sources);
         c
     };
     let report = output(&mut cov("report", &["-show-branch-summary=false"]));
     fs::write(dir.join("report.txt"), &report).unwrap();
     let json = output(&mut cov("export", &["-summary-only"]));
     fs::write(dir.join("summary.json"), json).unwrap();
+    let crates = harness::coverage_totals(&report)
+        .ok_or_else(|| format!("llvm-cov report gave no totals:\n{report}"))?;
+    // The generated code the target counts, in the files this build maps.
+    let parts = generated::parts(t);
+    let mut paths = Vec::new();
+    let mut measured = Vec::new();
+    if !parts.is_empty() {
+        let all = output(llvm_cov("export", &bin, &profdata).arg("-summary-only"));
+        let names = guarded(|| generated::export_filenames(&all));
+        for p in parts {
+            let path = names.clone().and_then(|n| generated::find(&n, p.file()));
+            let c = path
+                .clone()
+                .and_then(|f| generated_part(&p, &f, &bin, &profdata, &dir));
+            paths.push(path.ok());
+            measured.push((p, c));
+        }
+    }
     let html = dir.join("html");
     let shown = cov(
         "show",
         &["-format=html", &format!("-output-dir={}", html.display())],
     )
+    .args(paths.iter().flatten())
     .status()
     .map_err(|e| e.to_string())?;
     if !shown.success() {
         return Err(format!("llvm-cov show failed: {shown}"));
     }
-    harness::coverage_totals(&report)
-        .ok_or_else(|| format!("llvm-cov report gave no totals:\n{report}"))
+    Ok(Measured {
+        crates,
+        generated: measured,
+        paths,
+    })
 }
 
-/// A crate's coverage over every target in `covering`: their merged
-/// profiles, with all their binaries, written to
-/// `build/fuzz/coverage/crates/<crate>/report.txt`.
-fn union(src: &str, covering: &[&Target]) -> Result<Coverage, String> {
-    let name = src.trim_end_matches("/src").replace('/', "-");
+/// Runs `f`, which parses `llvm-cov`'s output with a reader that panics
+/// on what it can't read, and gives the panic as an error.
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|_| "llvm-cov's output couldn't be read".to_string())
+}
+
+/// One part of the generated code a target counts, in the file `file`: a
+/// whole file through `llvm-cov report`, or a module through its line
+/// counts and functions ([`generated::count_slice`]), written with what it
+/// misses to `<dir>/generated-<part>.txt`.
+fn generated_part(
+    p: &Part,
+    file: &str,
+    bin: &Path,
+    profdata: &Path,
+    dir: &Path,
+) -> Result<Coverage, String> {
+    let Part::Module { path, .. } = p else {
+        let report = output(
+            llvm_cov("report", bin, profdata)
+                .arg("-show-branch-summary=false")
+                .arg(file),
+        );
+        fs::write(dir.join(format!("generated-{}.txt", p.slug())), &report).unwrap();
+        return generated::report_totals(&report);
+    };
+    let src = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let (lo, hi) = generated::module_lines(&src, path)
+        .ok_or_else(|| format!("{file} has no module {}", path.join("::")))?;
+    let subs = generated::submodules(&src, (lo, hi));
+    let counted: Vec<(usize, usize)> = subs
+        .iter()
+        .filter(|(n, _, _)| generated::WORD_CODEC.contains(&n.as_str()))
+        .map(|(_, a, b)| (*a, *b))
+        .collect();
+    if counted.is_empty() {
+        return Err(format!(
+            "{}'s module in {file} has none of {}",
+            path.join("::"),
+            generated::WORD_CODEC.join(", ")
+        ));
+    }
+    let show = output(
+        llvm_cov("show", bin, profdata)
+            .args([
+                "-show-line-counts",
+                "-show-instantiations=false",
+                "-use-color=false",
+            ])
+            .arg(file),
+    );
+    let export = output(
+        llvm_cov("export", bin, profdata)
+            .arg("-skip-expansions")
+            .arg(file),
+    );
+    let (whole, by_sub) = guarded(|| {
+        let lines = generated::line_counts(&show);
+        let export = json::parse(&export);
+        let by_sub: Vec<(String, usize, usize, generated::Slice)> = subs
+            .iter()
+            .map(|(n, a, b)| {
+                let s = generated::count_slice(&lines, &export, file, &[(*a, *b)]);
+                (n.clone(), *a, *b, s)
+            })
+            .collect();
+        (
+            generated::count_slice(&lines, &export, file, &counted),
+            by_sub,
+        )
+    })?;
+    let title = format!("{} in {file}, lines {lo}-{hi}", path.join("::"));
+    fs::write(
+        dir.join(format!("generated-{}.txt", p.slug())),
+        generated::slice_report(&title, &src, &by_sub, &whole),
+    )
+    .unwrap();
+    Ok(whole.coverage)
+}
+
+/// The coverage of `path`, a crate's `src/` or a generated file, over
+/// every target in `covering`: their merged profiles, with all their
+/// binaries, written to `build/fuzz/coverage/crates/<name>/report.txt`.
+fn union(name: &str, path: &Path, covering: &[&Target]) -> Result<Coverage, String> {
     let dir = fuzz_build().join("coverage/crates").join(name);
     fs::create_dir_all(&dir).unwrap();
     let profdata = dir.join("merged.profdata");
@@ -196,23 +325,51 @@ fn union(src: &str, covering: &[&Target]) -> Result<Coverage, String> {
     let report = output(
         cmd.arg(format!("-instr-profile={}", profdata.display()))
             .arg("-show-branch-summary=false")
-            .arg(root().join(src)),
+            .arg(path),
     );
     fs::write(dir.join("report.txt"), &report).unwrap();
     harness::coverage_totals(&report)
         .ok_or_else(|| format!("llvm-cov report gave no totals:\n{report}"))
 }
 
+/// A crate table row: `what` over `covering`, or "not measured".
+fn union_row(what: &str, name: &str, path: &Path, covering: &[&Target]) -> String {
+    match union(name, path, covering) {
+        Ok(v) => format!(
+            "| {what} | {} | {:.1} % ({}/{}) | {:.1} % ({}/{}) | {:.1} % ({}/{}) |\n",
+            covering.len(),
+            v.lines_percent(),
+            v.lines - v.lines_missed,
+            v.lines,
+            v.regions_percent(),
+            v.regions - v.regions_missed,
+            v.regions,
+            v.functions_percent(),
+            v.functions - v.functions_missed,
+            v.functions,
+        ),
+        Err(e) => {
+            eprintln!("xtask fuzz: coverage of {name}: {e}");
+            format!("| {what} | {} | not measured | | |\n", covering.len())
+        }
+    }
+}
+
 /// Measures `targets`' coverage, and writes the summary table. It returns
-/// the targets whose coverage couldn't be measured.
+/// the targets whose coverage, or a part of it, couldn't be measured.
 pub fn coverage_of(targets: &[&'static Target]) -> Vec<&'static str> {
     build();
     let mut table =
         String::from("| Target | Crates | Lines | Regions | Functions |\n|---|---|---|---|---|\n");
     let mut failed = Vec::new();
+    let mut partial = Vec::new();
+    // Each whole generated file, by its path, with the targets that count
+    // it.
+    let mut whole: Vec<(String, &'static GeneratedFile, Vec<&Target>)> = Vec::new();
     for t in targets {
         match one(t) {
-            Ok(c) => {
+            Ok(m) => {
+                let c = m.crates;
                 eprintln!(
                     "xtask fuzz: coverage {}: lines {:.1} %, regions {:.1} %, functions {:.1} %",
                     t.name,
@@ -220,24 +377,42 @@ pub fn coverage_of(targets: &[&'static Target]) -> Vec<&'static str> {
                     c.regions_percent(),
                     c.functions_percent()
                 );
-                table.push_str(&format!(
-                    "| `{}` | {} | {:.1} % ({}/{}) | {:.1} % ({}/{}) | {:.1} % ({}/{}) |\n",
-                    t.name,
-                    harness::coverage_dirs(t)
-                        .iter()
-                        .map(|d| format!("`{d}`"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    c.lines_percent(),
-                    c.lines - c.lines_missed,
-                    c.lines,
-                    c.regions_percent(),
-                    c.regions - c.regions_missed,
-                    c.regions,
-                    c.functions_percent(),
-                    c.functions - c.functions_missed,
-                    c.functions,
-                ));
+                let crates = harness::coverage_dirs(t)
+                    .iter()
+                    .map(|d| format!("`{d}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                table.push_str(&generated::table_row(t.name, &crates, &c));
+                for ((p, g), path) in m.generated.iter().zip(&m.paths) {
+                    match g {
+                        Ok(c) => {
+                            eprintln!(
+                                "xtask fuzz: coverage {} of {}: lines {:.1} %, regions {:.1} %, functions {:.1} %",
+                                t.name,
+                                p.slug(),
+                                c.lines_percent(),
+                                c.regions_percent(),
+                                c.functions_percent()
+                            );
+                            table.push_str(&generated::table_row(t.name, &p.label(), c));
+                            if let (Part::Whole(f), Some(path)) = (p, path) {
+                                match whole.iter_mut().find(|(q, _, _)| q == path) {
+                                    Some((_, _, ts)) => ts.push(t),
+                                    None => whole.push((path.clone(), f, vec![t])),
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("xtask fuzz: coverage {} of {}: {e}", t.name, p.slug());
+                            table.push_str(&format!(
+                                "| `{}` | {} | not measured | | |\n",
+                                t.name,
+                                p.label()
+                            ));
+                            partial.push(t.name);
+                        }
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("xtask fuzz: coverage {}: {e}", t.name);
@@ -262,28 +437,22 @@ pub fn coverage_of(targets: &[&'static Target]) -> Vec<&'static str> {
             .copied()
             .filter(|t| !failed.contains(&t.name) && harness::coverage_dirs(t).contains(c))
             .collect();
-        match union(c, &covering) {
-            Ok(v) => table.push_str(&format!(
-                "| `{c}` | {} | {:.1} % ({}/{}) | {:.1} % ({}/{}) | {:.1} % ({}/{}) |\n",
-                covering.len(),
-                v.lines_percent(),
-                v.lines - v.lines_missed,
-                v.lines,
-                v.regions_percent(),
-                v.regions - v.regions_missed,
-                v.regions,
-                v.functions_percent(),
-                v.functions - v.functions_missed,
-                v.functions,
-            )),
-            Err(e) => {
-                eprintln!("xtask fuzz: coverage of {c}: {e}");
-                table.push_str(&format!(
-                    "| `{c}` | {} | not measured | | |\n",
-                    covering.len()
-                ));
-            }
-        }
+        let name = c.trim_end_matches("/src").replace('/', "-");
+        table.push_str(&union_row(
+            &format!("`{c}`"),
+            &name,
+            &root().join(c),
+            &covering,
+        ));
+    }
+    // And each whole generated file's, likewise.
+    for (path, f, covering) in &whole {
+        table.push_str(&union_row(
+            &Part::Whole(f).label(),
+            &Part::Whole(f).slug(),
+            Path::new(path),
+            covering,
+        ));
     }
     fs::create_dir_all(fuzz_build().join("coverage")).unwrap();
     let summary = fuzz_build().join("coverage/summary.md");
@@ -293,6 +462,11 @@ pub fn coverage_of(targets: &[&'static Target]) -> Vec<&'static str> {
         "xtask fuzz: coverage reports in {}",
         fuzz_build().join("coverage").display()
     );
+    for t in partial {
+        if !failed.contains(&t) {
+            failed.push(t);
+        }
+    }
     failed
 }
 

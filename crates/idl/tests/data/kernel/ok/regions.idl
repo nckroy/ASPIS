@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: K28's regions, a
+//! message and receive slots in a request and a delivery in a reply, in
+//! every combination the checker takes, beside words, a deadline and a
+//! buffer-borne value where the message area is free (kernel
+//! specification K28; `idl::kernel`).
+
+[id(org.example.kc.regions), object_id(reserved(0x0f03)), version(1.0), kernel]
+interface regions {
+    /// K28's receive slot.
+    [closed]
+    struct slot_name {
+        cnode: u64,
+        index: u64,
+        depth: u8,
+    }
+
+    /// K28's message.
+    [closed]
+    struct message {
+        label: u64,
+        data: bytes<960>,
+        caps: seq<u64, 3>,
+    }
+
+    /// K28's delivery.
+    [closed]
+    struct delivery {
+        label: u64,
+        data: bytes<960>,
+        transferred: u8,
+        unwrapped: u8,
+        badges: seq<u64, 3>,
+        advance: bool,
+        badge: u64,
+    }
+
+    /// Receive slots through an alias.
+    alias slots = seq<slot_name, 3>;
+
+    /// A refusal with a detail field.
+    [refused]
+    error busy = 3 { type: u64? };
+
+    /// A message, alone and with a deadline, named after a keyword.
+    [requires(write)]
+    @1 send(type: message, deadline: u64?) error(busy);
+
+    /// A message, receive slots and a delivery.
+    [requires(write, grant)]
+    @2 call(msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(busy);
+
+    /// Receive slots through an alias, and a delivery among results.
+    [requires(read)]
+    @3 recv(loop: slots, deadline: u64?) -> (match: delivery, n: u64, s: slot<aspis.kernel.reply/1>?);
+
+    /// Receive slots beside a buffer-borne value: the slots have their own
+    /// words.
+    [requires(read)]
+    @4 slots_and_buffer(r: seq<slot_name, 3>, x: seq<u64, 8>) -> bool;
+
+    /// A message in, a buffer-borne value out.
+    [requires(write)]
+    @5 message_then_buffer(m: message) -> string<64>;
+
+    /// A buffer-borne value in, a delivery out.
+    [requires(read)]
+    @6 buffer_then_delivery(x: bytes<32>) -> delivery;
+
+    /// A `[static]` delivery.
+    [static]
+    @7 static() -> delivery;
+}

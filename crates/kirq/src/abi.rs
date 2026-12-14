@@ -3,7 +3,7 @@
 
 //! The packed arguments of the interrupt control capability's calls (C13b;
 //! kernel specification, "Interrupt handlers" and "MSI and the GICv3
-//! ITS"), decoded here so that the test build's traps and C17's calls
+//! ITS"), decoded here so that the test build's traps and C17a's calls
 //! decode them the same way. Every bit no field owns is reserved, and a
 //! call with one set fails "invalid argument", so a later meaning for it
 //! never changes what an old call did.

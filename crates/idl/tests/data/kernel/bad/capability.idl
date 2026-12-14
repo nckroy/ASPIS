@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a capability, where a [kernel] call names capabilities by address.
+
+// expect: a [kernel] interface takes slot<...>, not cap<...>
+
+[id(org.example.kc.capability), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface capability {
+    @1 m(a: cap<aspis.kernel.eventcount/1, read>);
+}

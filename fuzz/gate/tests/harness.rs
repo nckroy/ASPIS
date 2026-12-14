@@ -6,7 +6,7 @@
 //! smoke time boxes, dictionary escaping, and run records.
 
 use fuzz_gate::{
-    TARGETS, dict,
+    NIGHTLY_SHARDS, TARGETS, dict,
     harness::{self, InnerLog, RunRecord, Status},
 };
 
@@ -490,19 +490,48 @@ fn a_change_selects_its_targets() {
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
+    // C17a's 13 kernel rows decode with idl-rt's word codec, from
+    // modules aspis-interfaces generates with idl's back end, so those
+    // crates select them all; each interface's own directory selects only
+    // its row, and an interface with no row only the three C07 targets.
+    let kernel: Vec<&str> = TARGETS
+        .iter()
+        .map(|t| t.name)
+        .filter(|n| n.starts_with("idl-kernel-"))
+        .collect();
+    let with_kernel = |a: &[&'static str]| -> Vec<&str> {
+        a.iter().copied().chain(kernel.iter().copied()).collect()
+    };
     let idl3 = ["idl-front-end", "idl-decode", "idl-generated"];
     let idl4 = ["idl-names", "idl-front-end", "idl-decode", "idl-generated"];
-    assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl4);
-    assert_eq!(names(&["crates/idl/src/value.rs"]), idl3);
-    for p in ["crates/interfaces/build.rs", "crates/idl-fixtures/build.rs"] {
-        assert_eq!(names(&[p]), ["idl-decode", "idl-generated"], "{p}");
-    }
+    assert_eq!(names(&["crates/idl-rt/src/names.rs"]), with_kernel(&idl4));
+    assert_eq!(names(&["crates/idl/src/value.rs"]), with_kernel(&idl3));
+    assert_eq!(
+        names(&["crates/interfaces/build.rs"]),
+        with_kernel(&["idl-decode", "idl-generated"])
+    );
+    assert_eq!(
+        names(&["crates/idl-fixtures/build.rs"]),
+        ["idl-decode", "idl-generated"]
+    );
     assert_eq!(names(&["interfaces/aspis/rpc/v1.idl"]), idl3);
     assert_eq!(
-        names(&["crates/idl/tests/data/interfaces/org/example/kinds/v1.2.vectors"]),
-        idl3
+        names(&["interfaces/aspis/kernel/log_ring/v1.idl"]),
+        [
+            "idl-front-end",
+            "idl-decode",
+            "idl-generated",
+            "idl-kernel-log-ring"
+        ]
     );
-    assert_eq!(names(&["tools/idlc/src/main.rs"]), idl3);
+    assert_eq!(names(&["interfaces/aspis/kernel/clock/v1.idl"]), idl3);
+    // The fixtures lie under crates/idl, which the kernel rows' coverage
+    // is counted on, so they select those rows too.
+    assert_eq!(
+        names(&["crates/idl/tests/data/interfaces/org/example/kinds/v1.2.vectors"]),
+        with_kernel(&idl3)
+    );
+    assert_eq!(names(&["tools/idlc/src/main.rs"]), with_kernel(&idl3));
     // C08's crate selects its three targets, and the front end, which
     // hashes each canonical form with aspis-crypto's SHA3-256; so do its
     // vectors, which the crypto targets' seeds are made from.
@@ -557,9 +586,13 @@ fn a_change_selects_its_targets() {
         names(&["grammars/object-id.vectors"]),
         with(&["object-id-text"])
     );
+    // And the kernel rows, whose interfaces' numbers are its table's.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
-    assert_eq!(names(&["crates/object-id/src/text.rs"]), id5);
-    assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id5);
+    assert_eq!(names(&["crates/object-id/src/text.rs"]), with_kernel(&id5));
+    assert_eq!(
+        names(&["crates/object-id/src/well_known.rs"]),
+        with_kernel(&id5)
+    );
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
@@ -726,22 +759,93 @@ fn nightly_shards() {
     assert_eq!(harness::shard("4/3"), None);
     assert_eq!(harness::shard("1/0"), None);
     assert_eq!(harness::shard("x"), None);
-    // At most 8 targets a shard in the nightly's 2 shards, so each
-    // target's share of a shard's 4200 s budget stays at about 8 minutes
-    // or more (525 s at 8; up to 7 keep the full 600 s). At 17 targets a
-    // shard would hold 9 (466 s), and a third shard comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
-    for i in 1..=2 {
+    // At most 8 targets a shard in the nightly's NIGHTLY_SHARDS shards,
+    // so each target's share of a shard's 4200 s budget stays at about 8
+    // minutes or more (525 s at 8; up to 7 keep the full 600 s). C17a's
+    // 13 kernel rows took the table to 28, and the shards from 2 to 5, 6
+    // or 5 each. At 41 targets a shard would hold 9 (466 s), and a sixth
+    // shard comes (docs/design/call-language.md, "Seams for later",
+    // `--shard`).
+    let shards = NIGHTLY_SHARDS;
+    for i in 1..=shards {
         let n = (0..TARGETS.len())
-            .filter(|&k| harness::in_shard(k, (i, 2)))
+            .filter(|&k| harness::in_shard(k, (i, shards)))
             .count();
-        assert!(n <= 8, "shard {i}/2 holds {n} targets: add a third shard");
+        assert!(
+            n <= 8,
+            "shard {i}/{shards} holds {n} targets: add a shard (NIGHTLY_SHARDS)"
+        );
     }
     // Every target is in exactly one shard, for any count of shards.
     for n in 1..=TARGETS.len() + 1 {
         for k in 0..TARGETS.len() {
             let owners = (1..=n).filter(|&i| harness::in_shard(k, (i, n))).count();
             assert_eq!(owners, 1, "target {k}, {n} shards");
+        }
+    }
+}
+
+/// The nightly's fuzz matrix and both workflows' corpus restores agree
+/// with [`NIGHTLY_SHARDS`], the one place the shard count is kept: the
+/// matrix lists shards 1 to n and passes `--shard i/n`, and each workflow
+/// restores the cache of every shard, and no other.
+#[test]
+fn workflows_have_every_nightly_shard() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+    let nightly = read(".github/workflows/nightly.yml");
+    let ci = read(".github/workflows/ci.yml");
+    let n = NIGHTLY_SHARDS;
+    let matrix = format!(
+        "shard: [{}]",
+        (1..=n)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    assert!(nightly.contains(&matrix), "nightly.yml: no `{matrix}`");
+    // Both fuzz steps (the corpus keep and the run) name this count, and
+    // no fuzz step names another. TLC's shards are counted apart.
+    let fuzz_shards: Vec<&str> = nightly
+        .lines()
+        .filter(|l| l.contains("cargo xtask fuzz") && l.contains("--shard"))
+        .collect();
+    assert_eq!(fuzz_shards.len(), 2, "nightly.yml: {fuzz_shards:?}");
+    for l in &fuzz_shards {
+        assert!(
+            l.contains(&format!("--shard \"$SHARD/{n}\"")),
+            "nightly.yml: `{l}` doesn't say --shard \"$SHARD/{n}\""
+        );
+    }
+    assert!(
+        nightly.contains(&format!("(shard ${{{{ matrix.shard }}}}/{n})")),
+        "nightly.yml: the fuzz job's name"
+    );
+    for (file, text) in [("nightly.yml", &nightly), ("ci.yml", &ci)] {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for i in 1..=n + 1 {
+            let key = format!("key: fuzz-corpus-v2-s{i}-none");
+            let restore = format!("restore-keys: fuzz-corpus-v2-s{i}-");
+            assert_eq!(
+                text.matches(&key).count(),
+                usize::from(i <= n),
+                "{file}: `{key}`"
+            );
+            assert_eq!(
+                lines.iter().filter(|l| **l == restore).count(),
+                usize::from(i <= n),
+                "{file}: `{restore}`"
+            );
+            // Each restore key follows its own key, in the same step.
+            for (k, l) in lines.iter().enumerate() {
+                if *l == restore {
+                    assert_eq!(
+                        k.checked_sub(1).map(|j| lines[j]),
+                        Some(key.as_str()),
+                        "{file}: `{restore}` doesn't follow `{key}`"
+                    );
+                }
+            }
         }
     }
 }
@@ -766,6 +870,21 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/crypto/src"], "{name}");
     }
     assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
+    // C17a's kernel rows: their modules are generated into
+    // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
+    let kernel: Vec<_> = TARGETS
+        .iter()
+        .filter(|t| t.name.starts_with("idl-kernel-"))
+        .collect();
+    assert!(!kernel.is_empty());
+    for t in kernel {
+        assert_eq!(
+            harness::coverage_dirs(t),
+            ["crates/idl-rt/src", "crates/idl/src"],
+            "{}",
+            t.name
+        );
+    }
     // The extra paths select a target, but aren't counted in its coverage.
     for t in TARGETS {
         for p in t.extra_paths {

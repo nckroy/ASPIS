@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "kabi"
+description = "The private ABI between the ASPIS kernel and its kernel interface library: system-call numbers, the method table and the kind codes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/numbers 2.rs", would otherwise be built as test targets.
+# Declare each new file in tests/ here.
+autotests = false
+
+# No dependencies: the kernel, the library and xtask all take it, and
+# aspis-rt never does (ADR 0059, rule 2).
+[dependencies]
+
+[dev-dependencies]
+# The tests check the kind codes against kcap's tags, and the interface
+# numbers against ADR 0070's table.
+kcap.workspace = true
+aspis-object-id.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "numbers"
+path = "tests/numbers.rs"

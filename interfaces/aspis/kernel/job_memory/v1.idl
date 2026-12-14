@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Job memory: the narrow capability the memory server holds to each job
+//! it lends to (ADR 0058, rule 9; kernel specification, "Job
+//! capabilities").
+//!
+//! It names the same record as `aspis.kernel.job`, and carries no rights:
+//! its kind allows these methods, and nothing else. Each is one call with
+//! the job interface's method of the same name.
+
+[id(aspis.kernel.job_memory), object_id(reserved(0x0113)), version(1.0), kernel]
+interface job_memory {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job, or an ancestor, is ending or has ended.
+    [refused]
+    error job_dying = 19;
+
+    /// The change would take a job's subtree past its limit or an ancestor's,
+    /// or a share past its parent's (ADR 0058, rules 4 and 8).
+    [refused]
+    error at_limit = 20;
+
+    /// A giver lies too deep in the derivation tree for a piece made from it
+    /// (kernel specification, "Job memory").
+    [refused]
+    error too_deep = 21;
+
+    /// What a lend, a carve or a take-back moves.
+    enum unit: u8 {
+        /// Pages of a reservation or a pool: `amount` is the count.
+        pages = 0,
+        /// A piece: `amount` is the giver's capability address, or for a
+        /// take-back the piece's base address.
+        piece = 1,
+    }
+
+    /// A piece, as a listing describes it (two words).
+    [closed]
+    struct piece {
+        base: u64,
+        /// Its size in bits in bits 0 to 7, its role (1 reserved, 2
+        /// borrowed, 3 device) in bits 8 to 15, and whether it is certainly
+        /// empty in bit 16.
+        shape: u64,
+    }
+
+    /// One core's share: a budget and a period in microseconds, a period
+    /// of 0 for none.
+    [closed]
+    struct share {
+        budget: u64,
+        period: u64,
+    }
+
+    /// A job's accounts and shares, in pages (kernel specification, "Job
+    /// memory").
+    [closed]
+    struct job_details {
+        free: u64,
+        frames: u64,
+        slab: u64,
+        tables: u64,
+        piece_reserved: u64,
+        piece_borrowed: u64,
+        reserved: u64,
+        borrowed: u64,
+        limit: u64,
+        subtree: u64,
+        largest_child_limit: u64,
+        /// Bit 0 dying, bit 1 ended, bit 2 stopped.
+        flags: u64,
+        /// The root job's untyped memory bound as reserved and as borrowed
+        /// pieces; 0 for other jobs.
+        bound_reserved: u64,
+        bound_borrowed: u64,
+        shares: array<share, 8>,
+    }
+
+    /// An answer to a memory request (ADR 0058, rule 7).
+    enum answer: u8 {
+        lent = 1,
+        freed = 2,
+        refused = 3,
+    }
+
+    /// Lends from this pool, the root job's job memory or its job with
+    /// the write right, to `target`: pages, or a borrowed piece made from
+    /// the giver, root-job untyped memory with nothing derived from it,
+    /// into the empty slot at `destination`, counted as borrowed. Returns
+    /// the pages moved. The target is a job capability; `lend_memory` takes job memory instead.
+    @1 lend(target: slot<aspis.kernel.job/1, write>, unit: unit, [sensitive] amount: u64, [sensitive] destination: u64) -> u64 error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_memory, job_dying, at_limit, too_deep);
+
+    /// Lends from this pool, the root job's job memory or its job with
+    /// the write right, to `target`: pages, or a borrowed piece made from
+    /// the giver, root-job untyped memory with nothing derived from it,
+    /// into the empty slot at `destination`, counted as borrowed. Returns
+    /// the pages moved. The target is job memory; `lend` takes a job capability instead.
+    @2 lend_memory(target: slot<aspis.kernel.job_memory/1>, unit: unit, [sensitive] amount: u64, [sensitive] destination: u64) -> u64 error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_memory, job_dying, at_limit, too_deep);
+
+    /// Takes back free borrowed pages, or an empty borrowed piece by its
+    /// base address. Returns the pages moved. A long operation.
+    @3 take_back(unit: unit, amount: u64) -> u64 error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, job_dying);
+
+    /// Lists the job's pieces from base address `cursor` into the caller's
+    /// IPC buffer, at most 16. `next` is the next cursor, 0 at the end.
+    [readonly]
+    @4 list_pieces(cursor: u64) -> (pieces: seq<piece, 16>, next: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// The job's free pages, reservation and borrowed pages, and its
+    /// accounts, largest child limit, flags and shares in the caller's IPC
+    /// buffer.
+    [readonly]
+    @5 info() -> (free: u64, reserved: u64, borrowed: u64, details: job_details) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Answers the job's memory request `sequence` (kernel specification,
+    /// "Memory requests and reclaim").
+    @6 answer(sequence: u64, answer: answer) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+}

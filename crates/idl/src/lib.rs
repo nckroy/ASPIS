@@ -50,6 +50,7 @@ pub mod fuzz;
 pub mod generate;
 pub mod hash;
 pub mod ids;
+pub mod kernel;
 pub mod layout;
 mod lex;
 pub mod lock;

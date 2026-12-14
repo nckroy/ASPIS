@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Untyped memory: where every kernel object is made (ADR 0048; kernel
+//! specification, "Untyped memory and kernel records", "Memory objects
+//! and mappings").
+//!
+//! `retype` makes seL4's objects; the makers make ASPIS's memory objects,
+//! pagers and device memory. A new object belongs to the job whose untyped
+//! memory it is made from. Untyped capabilities carry no rights.
+
+[id(aspis.kernel.untyped), object_id(reserved(0x0108)), version(1.0), kernel]
+interface untyped {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [refused]
+    error not_ram = 13;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job, or an ancestor, is ending or has ended.
+    [refused]
+    error job_dying = 19;
+
+    /// The change would take a job's subtree past its limit or an ancestor's,
+    /// or a share past its parent's (ADR 0058, rules 4 and 8).
+    [refused]
+    error at_limit = 20;
+
+    /// The capability can't be copied or moved: a zombie, interrupt control,
+    /// untyped memory that has children (revoke them first, as seL4's
+    /// `RevokeFirst` says), or a binding the kernel keeps.
+    [refused]
+    error not_derivable = 22;
+
+    /// A capability's kind, as identify reports it and retype takes it:
+    /// the ADR 0070 number of the kind's interface, and `none` for an empty
+    /// slot, a zombie, or a kind with no interface yet, such as a frame
+    /// (K75). Open: a later kind is a new value.
+    enum kind: u16 {
+        none = 0,
+        endpoint = 0x0100,
+        reply = 0x0101,
+        wait_set = 0x0102,
+        eventcount = 0x0103,
+        thread = 0x0104,
+        sched_context = 0x0105,
+        sched_control = 0x0106,
+        cnode = 0x0107,
+        untyped = 0x0108,
+        address_space = 0x0109,
+        memory = 0x010a,
+        pager_object = 0x010b,
+        job = 0x010c,
+        interrupt_control = 0x010d,
+        interrupt_handler = 0x010e,
+        its_device = 0x010f,
+        log_ring = 0x0110,
+        /// No capability of this kind exists until C24 builds the object.
+        boot_framebuffer = 0x0111,
+        device_memory = 0x0112,
+        job_memory = 0x0113,
+    }
+
+    /// Flags of a pager-backed object.
+    flags pager_flags: u64 {
+        /// Its pages never change: its capabilities carry no write right.
+        immutable = 1,
+    }
+
+    /// Makes `count` objects of `type`, each of 2^`size_bits` octets where
+    /// the type's size varies, into consecutive empty slots of a CNode:
+    /// from `offset` in the CNode at `node_index`, `node_depth` in `root`,
+    /// or in `root` itself for a depth of 0, as seL4's Untyped_Retype.
+    /// `size_bits` is 0 for a type of fixed size, and `node_index` 0 for a
+    /// depth of 0, else invalid_argument.
+    /// `type` is one of untyped, cnode, address_space, endpoint, thread,
+    /// sched_context, reply, eventcount and wait_set; the library refuses
+    /// any other as invalid_argument. A long operation.
+    @1 retype(type: kind, size_bits: u8, root: slot<aspis.kernel.cnode/1>, [sensitive] node_index: u64, node_depth: u8, offset: u64, count: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, not_ram, no_memory, job_dying, at_limit, not_derivable);
+
+    /// Makes an anonymous memory object of `pages` pages into the empty
+    /// slot at `destination`. A long operation.
+    @2 make_memory(pages: u64, [sensitive] destination: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, not_ram, no_memory, job_dying, at_limit);
+
+    /// Makes a pager-backed memory object of `pages` pages, whose pager
+    /// endpoint is `endpoint` and whose mappings wait at most
+    /// `fetch_timeout` by default, into the empty slot at `destination`.
+    /// The slot receives the pager capability (ADR 0057, rule 5). A long
+    /// operation.
+    @3 make_pager(endpoint: slot<aspis.kernel.endpoint/1, write>, pages: u64, fetch_timeout: u64, flags: pager_flags, [sensitive] destination: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_ram, no_memory, job_dying, at_limit);
+
+    /// Makes a device memory object of 2^`size_bits` octets from device
+    /// untyped memory, into the empty slot at `destination`. A long
+    /// operation.
+    @4 make_device_memory(size_bits: u8, [sensitive] destination: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, not_ram, no_memory, job_dying);
+}

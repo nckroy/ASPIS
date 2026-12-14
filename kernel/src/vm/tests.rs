@@ -697,7 +697,7 @@ fn st(w: u64) -> Status {
 }
 
 crate::kernel_test!(vm_trap_decodes_every_c15_call, {
-    // The test trap (kernel specification, "Until C17: the test trap";
+    // The test trap (kernel specification, "The test trap";
     // `crate::testing::trap`'s table): each C15 call made from EL0, its
     // argument registers set to distinct values, reaches
     // `crate::vm::syscall` with each argument where the table says, and

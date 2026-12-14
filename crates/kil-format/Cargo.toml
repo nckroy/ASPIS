@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-kil-format"
+description = "The ASPIS kernel interface library's public formats: its entry table and its functions' return word"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/table 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# No dependencies: the library, aspis-rt, xtask and the kernel's tests all
+# read these formats, and none may bring anything else in.
+[dependencies]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "table"
+path = "tests/table.rs"
+
+[[test]]
+name = "word"
+path = "tests/word.rs"

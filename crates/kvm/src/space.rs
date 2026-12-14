@@ -13,7 +13,7 @@
 //! |---|---|
 //! | 1 | Its job, which pays for its page tables and mapping records |
 //! | 2 | The root of its tree of mapping records; [`RETIRED`] once its drain has dropped it from every core and is freeing its tables |
-//! | 3 | Spare: no C16 operation walks a job's address spaces (kernel specification K07) |
+//! | 3 | The address of its executable mapping of the kernel interface library's code, 0 for none ([`library`]; C17a). No C16 operation walks a job's address spaces, so this word, spare until C17a, was free (kernel specification K07) |
 //!
 //! **The tree.** Each address space keeps its mapping records in an
 //! intrusive red-black tree ([`ksched::tree`]) keyed by address, so a
@@ -24,9 +24,18 @@
 //! record's to say, and whether it is resident is its memory object's
 //! (kernel specification, "Access to user memory").
 //!
+//! **The library's word.** The kernel's call check reads header word 3 to
+//! learn where the space maps the kernel interface library's code (ADR
+//! 0059, rule 3; kernel specification, "The kernel interface library"). An
+//! executable map of the library's exact code range sets it, at most once
+//! ([`crate::mapping::map`]); Unmap refuses that range, and nothing moves
+//! it. Only the drain clears it.
+//!
 //! **Destruction.** The last capability to an address space becomes a
 //! zombie that drains before it clears its slots ([`drain_step`]): first
-//! its mapping records, each copy's descendants revoked before the copy is
+//! the library's word is cleared, before any record is freed, so no other
+//! executable object can be mapped at its range while the word still names
+//! it; then its mapping records, each copy's descendants revoked before the copy is
 //! deleted, as Unmap does (kernel specification K42), one `kcap` unit a
 //! step; then, with every entry cleared, the space is dropped from every
 //! core and its ASID released; then its tables, leaf-first, one a step,
@@ -47,6 +56,7 @@ use crate::{Job, Map, PAGE_SIZE, PhysWords};
 pub const RECORD: u64 = kcap::cap::RECORD_OFFSET;
 const W_JOB: u64 = RECORD + 8;
 const W_TREE: u64 = RECORD + 16;
+const W_LIBRARY: u64 = RECORD + 24;
 
 /// The tree word of an address space whose drain has retired it: no
 /// mapping record is left, it is active on no core, and its tables are
@@ -58,6 +68,19 @@ pub const RETIRED: u64 = 1;
 pub fn init<M: PhysWords>(mem: &mut M, space: u64, job: Job) {
     mem.write(space + W_JOB, job.0);
     mem.write(space + W_TREE, 0);
+    mem.write(space + W_LIBRARY, 0);
+}
+
+/// The address at which `space` maps the kernel interface library's code
+/// executable, 0 for none (module docs). A library map at address 0 is
+/// refused, so 0 is never a mapping.
+pub fn library<M: PhysWords>(mem: &M, space: u64) -> u64 {
+    mem.read(space + W_LIBRARY)
+}
+
+/// Records `va` as `space`'s library code mapping, or 0 for none.
+pub fn set_library<M: PhysWords>(mem: &mut M, space: u64, va: u64) {
+    mem.write(space + W_LIBRARY, va);
 }
 
 /// The job that pays for `space`'s tables and mapping records.
@@ -212,10 +235,15 @@ pub fn check_tree<M: PhysWords>(mem: &M, space: u64, limit: usize) -> Result<usi
     tree::check(&View(mem), root(mem, space), limit)
 }
 
-/// One step of an address space's drain (module docs): one `kcap` unit on
-/// its first mapping record, the retirement, or one table freed. Returns
-/// true when nothing is left to drain.
+/// One step of an address space's drain (module docs): the library's word
+/// cleared, one `kcap` unit on its first mapping record, the retirement, or
+/// one table freed. Returns true when nothing is left to drain.
 pub fn drain_step<S: VmStore>(s: &mut S, space: u64) -> bool {
+    // First, before any record is freed (C17a; ADR 0059, rule 3).
+    if library(s, space) != 0 {
+        set_library(s, space, 0);
+        return false;
+    }
     match root_word(s, space) {
         RETIRED => {
             let t = s.tables();

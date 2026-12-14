@@ -8,7 +8,8 @@
 //!
 //! The kernel's clock is the virtual count itself, in counts of
 //! `CNTFRQ_EL0`. The kernel holds no nanoseconds or microseconds: the
-//! kernel interface library converts nanoseconds (C17, K19), and C12 owns
+//! kernel interface library converts nanoseconds, through
+//! `aspis.kernel.clock` (C17a, K19), and C12 owns
 //! the arithmetic for its budgets and periods.
 
 use crate::dt::{DtError, gic_specifier};

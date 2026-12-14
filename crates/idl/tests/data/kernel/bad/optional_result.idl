@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an optional integer result: its 0 would be ambiguous.
+
+// expect: 'result': a [kernel] call's optional is a slot
+
+[id(org.example.kc.optional_result), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface optional_result {
+    @1 m() -> u64?;
+}

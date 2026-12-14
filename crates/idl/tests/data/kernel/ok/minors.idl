@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: a `[kernel]`
+//! interface across three minors. A later minor adds methods, errors,
+//! enum and flags values and types, never a field of a method's `In` or
+//! `Out` (ADR 0059, rules 5 and 6; `idl::kernel`). Each minor's projection
+//! is generated and compiled too.
+
+[id(org.example.kc.minors), object_id(reserved(0x0f06)), version(1.2), kernel]
+interface minors {
+    /// An open enum that gains a value.
+    enum level: u8 {
+        low = 0,
+        [since(1.1)] high = 1,
+    }
+
+    /// Open flags that gain a value.
+    flags bits: u32 {
+        a = 1,
+        [since(1.2)] b = 2,
+    }
+
+    /// A struct added in a later minor.
+    [since(1.1), closed]
+    struct pair {
+        a: u64,
+        b: level,
+    }
+
+    /// An error with no detail, added later and listed by an older
+    /// method: its code joins the mask, and no word joins `Out`.
+    [since(1.1), refused]
+    error late = 4;
+
+    /// An error with detail fields, as old as the methods that list it.
+    [refused]
+    error early = 5 { n: u64? };
+
+    /// An error with detail fields, added with the methods that list it.
+    [since(1.2), refused]
+    error newer = 6 { type: u64, match: bits };
+
+    [requires(read)]
+    @1 first(x: level, deadline: u64?) -> bits error(early, late);
+
+    [since(1.1), requires(write)]
+    @2 second(p: pair) -> seq<pair, 4> error(early, late);
+
+    [since(1.2), static]
+    @3 third() -> (a: u64, b: bits) error(newer);
+
+    [since(1.2), requires(read)]
+    @4 fourth(type: bytes<64>) error(newer, early, late);
+}

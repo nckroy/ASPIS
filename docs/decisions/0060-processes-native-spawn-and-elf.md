@@ -4,7 +4,7 @@
 # 0060. Processes, native spawn and the executable format
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -51,7 +51,7 @@ Claude drafted this record on 2026-11-25.
 - **A program can't make the cache that holds its executable fail.** Touching the executable's pages charges the cache's job, and when that job can't get more memory, its pager evicts clean pages before any fault fails ([0058](0058-jobs-and-budgets.md), rules 6 and 7).
 - **The kernel never parses ELF.** A malformed executable is the process manager's problem, and its ELF parser is a fuzzing target (C71).
 - **Position-independent executables leave room for address-space randomization** (C78).
-- **D30 is settled except for dynamic linking**, which rule 6 leaves to a later record ([design backlog, D162](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K73](../design/kernel-specification.md#k73-dynamic-linking)). The capabilities a runtime needs and the startup block's layout are mechanism, which the kernel specification settles with C17.
+- **D30 is settled except for dynamic linking**, which rule 6 leaves to a later record ([design backlog, D162](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K73](../design/kernel-specification.md#k73-dynamic-linking)). The capabilities a runtime needs and the startup block's layout are mechanism, which the kernel specification settles: the project owner decided them on 2026-12-12, and C17b builds them. A few choices stay open for C17b: the startup block's exact bounds, and whether it gets an ABNF grammar with vectors and its decoder a fuzz target ([kernel specification K65](../design/kernel-specification.md#k65-the-startup-blocks-layout)).
 
 ## References
 

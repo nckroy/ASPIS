@@ -91,20 +91,28 @@ dependencies = [
  "idl",
  "idl-fixtures",
  "idl-rt",
+ "kipc",
+ "kjob",
+ "kvm",
 ]
 
 [[package]]
 name = "aspis-kernel"
 version = "0.1.0"
 dependencies = [
+ "aspis-interfaces",
+ "aspis-kil-format",
  "bootinfo",
  "fdt",
  "glyph-atlas",
+ "kabi",
  "kargs",
  "kcap",
+ "kinterface",
  "kipc",
  "kirq",
  "kjob",
+ "klog",
  "kmem",
  "kmsg",
  "ksched",
@@ -112,11 +120,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-kernel-interface"
+version = "0.1.0"
+dependencies = [
+ "aspis-kil-format",
+ "idl",
+ "idl-rt",
+ "kabi",
+ "kinterface",
+]
+
+[[package]]
+name = "aspis-kil-format"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+]
+
+[[package]]
+name = "aspis-rt"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-object-id",
+ "idl",
+ "idl-fixtures",
+ "idl-rt",
+ "kcap",
+ "kipc",
 ]
 
 [[package]]
@@ -532,6 +569,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kabi"
+version = "0.1.0"
+dependencies = [
+ "aspis-object-id",
+ "kcap",
+]
+
+[[package]]
 name = "kargs"
 version = "0.1.0"
 
@@ -563,6 +608,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kinterface"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-rt",
+ "kabi",
+ "kcap",
+ "kmem",
+]
+
+[[package]]
 name = "kipc"
 version = "0.1.0"
 dependencies = [
@@ -581,6 +638,16 @@ dependencies = [
  "kcap",
  "kmem",
  "ksched",
+]
+
+[[package]]
+name = "klog"
+version = "0.1.0"
+dependencies = [
+ "aspis-kil-format",
+ "aspis-rt",
+ "idl-rt",
+ "kipc",
 ]
 
 [[package]]
@@ -1160,9 +1227,12 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-kil-format",
  "aspis-object-id",
  "idl",
  "initfs",
+ "kabi",
+ "kipc",
  "sha2",
 ]
 

@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Endpoints: synchronous IPC with the kernel's message layout (ADR 0054;
+//! kernel specification, "Endpoint operations and messages", K28).
+//!
+//! An endpoint's own operations, through `slot<aspis.kernel.endpoint/1>`.
+//! A transferred endpoint is a session, typed by the interface served on
+//! it, `cap<I/M>` (ADR 0066, rule 1), so no `cap<>` names this interface.
+//! Capability addresses here are untyped, `[sensitive] u64`, since a
+//! message may carry a capability of any kind (call-language.md,
+//! "Capability types").
+//!
+//! The library builds the message's info word (its label, length and
+//! capability count) from `message`, mirrors the data's first 32 octets
+//! into registers x2 to x5, and puts the capabilities' addresses and the
+//! receive slots at their places in the IPC buffer (K28). A send, a
+//! non-blocking send or a call whose endpoint is gone ends as `aspis.rpc`'s
+//! `session_ended` before delivery, or `indeterminate` after, as
+//! call-language.md's "Kernel results" says; their capability errors are
+//! that too, so they list neither.
+
+[id(aspis.kernel.endpoint), object_id(reserved(0x0100)), version(1.0), kernel]
+interface endpoint {
+    /// The object went away while the call waited on it, or before it could act.
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The reply has no caller any more, or never had one.
+    [refused]
+    error no_caller = 9;
+
+    /// The replier doesn't hold the donated context of the call it answers.
+    [refused]
+    error not_holder = 10;
+
+    /// A slot named as seL4 names one: a CNode's capability address, an
+    /// index in it, and the bits the index consumes (K28).
+    [closed]
+    struct slot_name {
+        [sensitive] cnode: u64,
+        [sensitive] index: u64,
+        depth: u8,
+    }
+
+    /// A message to send (ADR 0054).
+    [closed]
+    struct message {
+        /// The label, at most 48 bits; more is invalid_argument.
+        label: u64,
+        /// Up to 960 octets.
+        data: bytes<960>,
+        /// The capability addresses of up to three capabilities to transfer.
+        [sensitive] caps: seq<u64, 3>,
+    }
+
+    /// What a receive, or a call's reply, delivers.
+    [closed]
+    struct delivery {
+        label: u64,
+        data: bytes<960>,
+        /// How many capabilities were transferred into the receive slots.
+        transferred: u8,
+        /// Bit i: capability i named the receiving endpoint itself, and its
+        /// badge came instead (ADR 0054, rule 5).
+        unwrapped: u8,
+        [sensitive] badges: seq<u64, 3>,
+        /// A bound eventcount's advance, not a message.
+        advance: bool,
+        /// The sender's badge, or the bound eventcount's count.
+        [sensitive] badge: u64,
+    }
+
+    /// Sends a message, blocking until a receiver takes it or until
+    /// `deadline`, an absolute value of the node's virtual count (ADR 0051,
+    /// rule 5).
+    [requires(write)]
+    @1 send(msg: message, deadline: u64?) error(wrong_kind, missing_right, invalid_argument);
+
+    /// Sends a message if a receiver waits, and otherwise drops it.
+    [requires(write)]
+    @2 nb_send(msg: message) error(wrong_kind, missing_right, invalid_argument);
+
+    /// Sends a message and waits for the reply, donating the caller's
+    /// scheduling context to a passive server (ADR 0054, rule 6). Calling
+    /// needs grant or grant-reply as well as write ("Rights by object
+    /// type").
+    [requires(write)]
+    @3 call(msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Receives a message, binding a call's reply to `reply`.
+    [requires(read)]
+    @4 recv(reply: slot<aspis.kernel.reply/1>, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Replies on `reply`, then receives, as seL4's ReplyRecv. "no caller"
+    /// is the one result that can follow the reply, and it doesn't stop the
+    /// receive.
+    [requires(read)]
+    @5 reply_recv(reply: slot<aspis.kernel.reply/1>, msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_caller, not_holder);
+
+    /// Cancels every queued send that carries this capability's badge, as
+    /// seL4's CancelBadgedSends. The capability must be badged and carry all
+    /// four rights. A long operation.
+    [requires(read, write, grant, grant_reply)]
+    @6 cancel_badged_sends() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+}

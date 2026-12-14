@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a stream with a parameter besides `after`.
+
+// expect: takes one parameter, `after: u64?`
+
+[id(org.example.kc.stream_params), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface stream_params {
+    [closed] struct r { a: u64, t: string<64> }
+    [lossy] @1 read(after: u64?, n: u64) -> stream<r>;
+}

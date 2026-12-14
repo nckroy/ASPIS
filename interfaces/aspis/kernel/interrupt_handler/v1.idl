@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Interrupt handlers: one interrupt's delivery to an eventcount (ADR
+//! 0055; kernel specification, "Interrupt handlers").
+
+[id(aspis.kernel.interrupt_handler), object_id(reserved(0x010e)), version(1.0), kernel]
+interface interrupt_handler {
+    /// The object is destroyed, or its destruction has begun.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The interrupt can't be unmasked: its ITS has failed (K39).
+    error unavailable = 14;
+
+    /// Acknowledges the interrupt, so the next one can arrive.
+    @1 ack() error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, unavailable);
+
+    /// Sets the eventcount the interrupt advances. A long operation.
+    @2 set_eventcount(eventcount: slot<aspis.kernel.eventcount/1, write>) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Clears the handler's eventcount. A long operation.
+    @3 clear() error(object_destroyed, invalid_capability, wrong_kind, invalid_argument);
+}

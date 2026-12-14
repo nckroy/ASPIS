@@ -1,0 +1,7 @@
+edition 2026;
+[id(org.example.kc.su), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface su {
+    union v { @1 a: u64 }
+    [closed] struct r { v: v, t: string<64> }
+    [lossy] @1 read(after: u64?) -> stream<r>;
+}

@@ -7,7 +7,7 @@
 #[doc = " docs/design/call-language.md (\"Example: the catalog across two"]
 #[doc = " minors\"), which exercises the compiler. The catalog's real interface is"]
 #[doc = " C51's, with D111 to D114; C51 replaces this file and rewrites its lock."]
-#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]
+#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]
 pub mod v1 {
     #![forbid(unsafe_code)]
     #[allow(unused_imports)]
@@ -40,6 +40,8 @@ pub mod v1 {
                 oneway: false,
                 idempotent: true,
                 readonly: true,
+                requires: rt::cap::Rights(0),
+                is_static: false,
                 request: rt::meta::BodyMeta { max: 357, caps: 0, may_spill: false },
                 reply: ::core::option::Option::Some(rt::meta::BodyMeta { max: 8282, caps: 0, may_spill: true }),
                 stream: ::core::option::Option::None,
@@ -52,6 +54,8 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: true,
+                requires: rt::cap::Rights(0),
+                is_static: false,
                 request: rt::meta::BodyMeta { max: 297, caps: 0, may_spill: false },
                 reply: ::core::option::Option::Some(rt::meta::BodyMeta { max: 24, caps: 0, may_spill: false }),
                 stream: ::core::option::Option::Some(rt::meta::StreamMeta { kind: rt::meta::StreamKind::Lossless, item_max: 83, entry_max: 96 }),
@@ -64,6 +68,8 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: false,
+                requires: rt::cap::Rights(0),
+                is_static: false,
                 request: rt::meta::BodyMeta { max: 8212, caps: 1, may_spill: true },
                 reply: ::core::option::Option::Some(rt::meta::BodyMeta { max: 12, caps: 0, may_spill: false }),
                 stream: ::core::option::Option::None,

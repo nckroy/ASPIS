@@ -14,6 +14,9 @@ err@m-advance--call	aspis.kernel.eventcount/1/advance - { }
 ok@m-advance--results	{"result":"0"}
 ok@m-advance--reply	ok {"result":"0"}
 ok@m-advance--reply	ok
+ok@m-advance--reply	failed aspis.kernel.eventcount/1!invalid_capability
+ok@m-advance--reply	failed aspis.kernel.eventcount/1!wrong_kind
+ok@m-advance--reply	failed aspis.kernel.eventcount/1!missing_right
 ok@m-advance--reply	failed aspis.kernel.eventcount/1!overflow
 ok@m-advance--reply	refused aspis.rpc/1!malformed
 ok@m-advance--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -63,6 +66,10 @@ err@m-wait--call	aspis.kernel.eventcount/1/wait - {"deadline":"1","target":"1"}
 ok@m-wait--results	{"result":"0"}
 ok@m-wait--reply	ok {"result":"0"}
 ok@m-wait--reply	ok
+ok@m-wait--reply	failed aspis.kernel.eventcount/1!object_destroyed
+ok@m-wait--reply	failed aspis.kernel.eventcount/1!invalid_capability
+ok@m-wait--reply	failed aspis.kernel.eventcount/1!wrong_kind
+ok@m-wait--reply	failed aspis.kernel.eventcount/1!missing_right
 ok@m-wait--reply	refused aspis.rpc/1!malformed
 ok@m-wait--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-wait--results	{"result":"1"}
@@ -91,6 +98,9 @@ err@m-read--call	aspis.kernel.eventcount/1/read - { }
 ok@m-read--results	{"result":"0"}
 ok@m-read--reply	ok {"result":"0"}
 ok@m-read--reply	ok
+ok@m-read--reply	failed aspis.kernel.eventcount/1!invalid_capability
+ok@m-read--reply	failed aspis.kernel.eventcount/1!wrong_kind
+ok@m-read--reply	failed aspis.kernel.eventcount/1!missing_right
 ok@m-read--reply	refused aspis.rpc/1!malformed
 ok@m-read--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-read--results	{"result":"1"}
@@ -111,6 +121,22 @@ err@m-read--results	{"result":1}
 err@m-read--reply	ok { "result":"1"}
 err@m-read--reply	OK {"result":"1"}
 err@m-read--reply	ok {"result":1}
+ok@e-object-destroyed	{}
+ok@e-object-destroyed	{"@1":"AQI"}
+err@e-object-destroyed	{ }
+err@e-object-destroyed	{ "@1":"AQI"}
+ok@e-invalid-capability	{}
+ok@e-invalid-capability	{"@1":"AQI"}
+err@e-invalid-capability	{ }
+err@e-invalid-capability	{ "@1":"AQI"}
+ok@e-wrong-kind	{}
+ok@e-wrong-kind	{"@1":"AQI"}
+err@e-wrong-kind	{ }
+err@e-wrong-kind	{ "@1":"AQI"}
+ok@e-missing-right	{}
+ok@e-missing-right	{"@1":"AQI"}
+err@e-missing-right	{ }
+err@e-missing-right	{ "@1":"AQI"}
 ok@e-overflow	{}
 ok@e-overflow	{"@1":"AQI"}
 err@e-overflow	{ }

@@ -16,6 +16,8 @@
 //!   [`cap`]: capability indexes and how they are sent.
 //! - [`error`] and [`envelope`]: outcomes, dispositions, error keys and
 //!   the error envelope's codec (ADR 0065).
+//! - [`kernel`]: the plain values of `[kernel]` interfaces, and the word
+//!   codec of those that travel in the IPC buffer (ADR 0059).
 //! - [`meta`]: interface metadata; [`rules`]: a generated module's codecs
 //!   by grammar rule name, for vector tests and conformance;
 //!   [`conformance`]: the subject the conformance runner drives.
@@ -41,6 +43,7 @@ pub mod envelope;
 pub mod error;
 pub mod fuzz;
 pub mod json;
+pub mod kernel;
 pub mod meta;
 pub mod names;
 #[cfg(feature = "rpc")]

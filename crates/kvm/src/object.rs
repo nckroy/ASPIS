@@ -38,7 +38,8 @@
 //! | 0x150 | 16 | Its other pending-page records: received, read ahead, or decided with waiters left ([`crate::pager`]) |
 //! | 0x160 | 8 | A clone's first page in the object it was cloned from |
 //! | 0x168 | 16 | A read-through clone's cut cursor: mapping record, address ([`crate::reader`]; K78) |
-//! | 0x178 | 136 | Spare: a job keeps no list of its objects (kernel specification K07) |
+//! | 0x178 | 16 | The kernel interface library's code segment: its first page and its length in pages; only the library's own record, which carries [`Flags::library`], holds them ([`create_library`]; C17a) |
+//! | 0x188 | 120 | Spare: a job keeps no list of its objects (kernel specification K07) |
 //!
 //! Retype leaves the record zero, which is no object: the kernel writes
 //! its kind before the capability is handed out.
@@ -72,8 +73,9 @@ const BUFFERS: u64 = 0x140;
 const HELD: u64 = 0x150;
 const SOURCE_OFFSET: u64 = 0x160;
 const CUT: u64 = 0x168;
+const CODE: u64 = 0x178;
 /// Where the spare part starts.
-pub const KEPT: u64 = 0x178;
+pub const KEPT: u64 = 0x188;
 
 /// What kind of object it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,13 @@ pub struct Flags {
     /// and the cut's walk of its mappings is under way, its cursor in the
     /// record ([`crate::reader`]; K78).
     pub cutting: bool,
+    /// The kernel interface library's boot object (ADR 0059, rule 3; C17a):
+    /// its record holds the code segment's range, and an executable mapping
+    /// of it follows the library's Map rules ([`crate::mapping::map`]).
+    /// Only [`create_library`] sets it, and nothing copies it: a clone's
+    /// record is a new one ([`ObjRec::new`]), so a clone of the library is
+    /// a plain anonymous object.
+    pub library: bool,
 }
 
 impl Flags {
@@ -166,6 +175,7 @@ impl Flags {
             pager_gone: false,
             killed: false,
             cutting: false,
+            library: false,
         }
     }
 
@@ -182,6 +192,7 @@ impl Flags {
             | (self.pager_gone as u64) << 16
             | (self.killed as u64) << 17
             | (self.cutting as u64) << 18
+            | (self.library as u64) << 19
     }
 
     /// The flags a word holds, or `None` for a word that holds no object.
@@ -202,6 +213,7 @@ impl Flags {
             pager_gone: w & 1 << 16 != 0,
             killed: w & 1 << 17 != 0,
             cutting: w & 1 << 18 != 0,
+            library: w & 1 << 19 != 0,
         };
         if f.encode() == w { Some(f) } else { None }
     }
@@ -551,18 +563,57 @@ pub fn create<M: PhysWords>(mem: &mut M, o: Obj, kind: Kind, size: u64, job: Job
 /// Makes the record at `o` a boot memory object (kernel specification,
 /// "What the root server receives"): `pages` resident pages from `base`,
 /// of no job, never paged and never destroyed. `flags` says whether it is
-/// immutable, outside the direct map or non-cacheable.
+/// immutable, outside the direct map or non-cacheable. It never makes the
+/// library's object: only [`create_library`] does.
 pub fn create_boot<M: PhysWords>(mem: &mut M, o: Obj, base: u64, pages: u64, flags: Flags) {
     let mut r = ObjRec::new(Kind::Contiguous, pages, Job::NONE);
     r.flags = Flags {
         kind: Kind::Contiguous,
         boot: true,
+        library: false,
         ..flags
     };
     r.param = base;
     // Every page is resident, so MO_INFO reports them all.
     r.resident = pages;
     write(mem, o, &r);
+}
+
+/// Makes the record at `o` the kernel interface library's boot object
+/// (ADR 0059, rule 3; kernel specification, "The kernel interface
+/// library"): a boot object of `pages` resident pages from `base`,
+/// immutable, carrying [`Flags::library`], whose code segment is
+/// `code_pages` pages from page `code_first`. Only the kernel's boot makes
+/// it, once.
+pub fn create_library<M: PhysWords>(
+    mem: &mut M,
+    o: Obj,
+    base: u64,
+    pages: u64,
+    code_first: u64,
+    code_pages: u64,
+) {
+    debug_assert!(code_pages != 0 && code_first + code_pages <= pages);
+    let mut r = ObjRec::new(Kind::Contiguous, pages, Job::NONE);
+    r.flags = Flags {
+        boot: true,
+        immutable: true,
+        library: true,
+        ..Flags::of(Kind::Contiguous)
+    };
+    r.param = base;
+    r.resident = pages;
+    write(mem, o, &r);
+    mem.write(o.0 + CODE, code_first);
+    mem.write(o.0 + CODE + 8, code_pages);
+}
+
+/// The library's code segment, its first page and its length in pages, if
+/// `o` is the library's object ([`create_library`]).
+pub fn library_code<M: PhysWords>(mem: &M, o: Obj) -> Option<(u64, u64)> {
+    let f = Flags::decode(mem.read(o.0 + FLAGS))?;
+    f.library
+        .then(|| (mem.read(o.0 + CODE), mem.read(o.0 + CODE + 8)))
 }
 
 /// Why [`anonymous_page`] has no frame for a page.

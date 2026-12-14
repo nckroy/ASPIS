@@ -19,12 +19,13 @@
 //! | 10 | The boot information, immutable |
 //! | 11 | The framebuffer, mapped normal non-cacheable as the kernel maps it, never executable, outside the direct map |
 //! | 12 | The seed's page, outside the direct map: the kernel refuses every call that would make it touch the page, so it never reads the seed. Who reads and clears it is D42's |
+//! | 13 | The kernel interface library's image, immutable, with the read right only (C17a; `crate::library`) |
 //!
 //! A slot whose object the boot didn't give is empty. The original of each
-//! capability is in the originals page, slots 24 to 28, a root of the
-//! derivation tree, and the root slot holds a copy, its child, as for the
-//! boot CNodes: no delete or revoke through the root CNode removes its
-//! last capability.
+//! capability is in the originals page, slots 24 to 28 and the library's
+//! 21, a root of the derivation tree, and the root slot holds a copy, its
+//! child, as for the boot CNodes: no delete or revoke through the root
+//! CNode removes its last capability.
 
 use super::pool;
 use super::store::KStore;
@@ -38,8 +39,8 @@ use kvm::object::{self, Flags};
 
 /// The pages [`place`] needs: the root job's record and its store's slots,
 /// two pages (C16; [`super::pool`]); one for
-/// the boot memory objects' records, eight to a page; and the word-wait
-/// table's two (K34).
+/// the boot memory objects' records, eight to a page, the library's at
+/// [`LIBRARY_RECORD`]; and the word-wait table's two (K34).
 #[derive(Clone, Copy, Debug)]
 pub struct Pages {
     pub job_header: u64,
@@ -47,6 +48,11 @@ pub struct Pages {
     pub records: u64,
     pub words: [u64; 2],
 }
+
+/// The index of the kernel interface library's record in the records page
+/// (C17a), past the five boot memory objects'.
+const LIBRARY_RECORD: u64 = 5;
+const _: () = assert!(LIBRARY_RECORD >= BOOT_MEMORY_OBJECTS as u64 && LIBRARY_RECORD < 8);
 
 /// Takes the pages, before the seal.
 pub fn take_pages() -> Pages {
@@ -90,8 +96,9 @@ fn flags_of(kind: Kind) -> Flags {
     }
 }
 
-/// Makes the root job's record and its capability (C16), and the boot
-/// memory objects, once the boot capability space exists (module docs).
+/// Makes the root job's record and its capability (C16), the boot memory
+/// objects, and the kernel interface library's object (C17a), once the boot
+/// capability space exists (module docs).
 pub fn place(p: Pages) {
     pool::init(p.job_header, p.job_slots);
     cboot::place_root_job(p.job_header);
@@ -116,4 +123,5 @@ pub fn place(p: Pages) {
         });
     });
     cboot::place_boot_memory(&caps);
+    crate::library::place(Obj(p.records + LIBRARY_RECORD * 512));
 }

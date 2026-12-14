@@ -11,6 +11,8 @@
 //! idlc lock [options] FILE                   publish the file's version
 //! idlc canon [options] FILE [MINOR]          print a canonical form
 //! idlc rust [options] [--runtime] FILE       print the Rust binding
+//! idlc abi [options] FILE                    print a [kernel] interface's
+//!                                            ABI module
 //! ```
 //!
 //! Options: `--root DIR` (repeatable; default `interfaces`) gives the
@@ -21,7 +23,10 @@
 //!
 //! `idlc rust` prints the module crates/interfaces' build script generates
 //! for the file; `--runtime` prints it as idl-rt includes it, which is how
-//! `crates/idl-rt/src/rpc/v1.rs` is made.
+//! `crates/idl-rt/src/rpc/v1.rs` is made. `idlc abi` prints a `[kernel]`
+//! interface major's ABI module: its table functions' `#[repr(C)]` request
+//! and result structs, which the kernel interface library and `aspis-rt`
+//! include (ADR 0059, rule 5).
 //!
 //! `idlc check`, for each `v<M>.idl`:
 //!
@@ -83,7 +88,8 @@ fn usage() -> ! {
         "usage: idlc check|build [--write] [--root DIR]... [--grammars DIR] [FILE...]\n       \
          idlc lock [--root DIR]... [--grammars DIR] FILE\n       \
          idlc canon [--root DIR]... FILE [MINOR]\n       \
-         idlc rust [--root DIR]... [--runtime] FILE"
+         idlc rust [--root DIR]... [--runtime] FILE\n       \
+         idlc abi [--root DIR]... FILE"
     );
     exit(2)
 }
@@ -153,6 +159,10 @@ fn main() {
         },
         "rust" => match rest.as_slice() {
             [f] => rust(&o, Path::new(f)),
+            _ => usage(),
+        },
+        "abi" => match rest.as_slice() {
+            [f] => abi(&o, Path::new(f)),
             _ => usage(),
         },
         _ => usage(),
@@ -724,6 +734,26 @@ fn rust(o: &Options, path: &Path) -> bool {
     print!(
         "{}",
         idl::rust::generate(&c, flavor, &module, &source, &generate::spdx_lines(&src))
+    );
+    true
+}
+
+/// Prints a `[kernel]` interface's ABI module (`idl::rust::abi`).
+fn abi(o: &Options, path: &Path) -> bool {
+    let Some((src, c)) = load(o, path) else {
+        return false;
+    };
+    if !c.unit().is_kernel() {
+        eprintln!("{}: not a [kernel] interface", path.display());
+        return false;
+    }
+    let source = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    print!(
+        "{}",
+        idl::rust::abi(&c, &source, &generate::spdx_lines(&src))
     );
     true
 }

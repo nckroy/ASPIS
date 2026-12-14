@@ -286,23 +286,26 @@ crate::kernel_test!(job_root_job_at_boot, {
 });
 
 crate::kernel_test!(job_trap_reads_the_root_job, {
-    // The test trap's JOB_INFO, from EL0, reads what POOL_INFO reads.
+    // The test trap's JOB_INFO, from EL0, reads what POOL_INFO reads, and
+    // the same counts again in the caller's IPC buffer. The buffer words
+    // are part of the result (`aspis.kernel.job/1`'s `info`), so a caller
+    // with no registered buffer is refused "invalid argument".
     let mut sc = scratch(16);
     let rcs = root_cap(&mut sc);
-    let mut spec = Spec::of(Program::TrapAll);
-    spec.call = crate::testing::trap::JOB_INFO;
-    spec.args[0] = sc.addr_of(rcs);
+    let s = test_space(&mut sc);
+    let regs = [sc.addr_of(rcs), 0, 0, 0, 0, 0, 0, 0];
+    let (r, _) = trap_job(&mut sc, s, crate::testing::trap::JOB_INFO, regs, false);
+    assert_eq!(r[0], Status::InvalidArgument as u64, "with no buffer");
     let free = crate::vm::pool::free_pages();
-    let u = testkit::spawn(&mut sc, spec);
-    watch(u.tcb);
-    assert!(run_until(w_suspended, ms(2_000)), "the call didn't end");
-    assert!(u.tcb.has(flag::DONE), "the thread faulted");
-    let v: [u64; 4] = core::array::from_fn(|i| report::values_of(u.tcb.0).nth(i).unwrap_or(0xbad));
+    let (v, pa) = trap_job(&mut sc, s, crate::testing::trap::JOB_INFO, regs, true);
     assert_eq!(v[0], Status::Ok as u64);
-    // Spawning took pages for the thread's space before the call read it.
+    // Spawning took pages for the thread before the call read it.
     assert!(v[1] <= free && v[1] > 0, "free pages {}", v[1]);
     assert_eq!(v[2], root_acc().reserved);
     assert_eq!(v[3], 0);
+    // The buffer's free, reserved and borrowed words match the registers.
+    let word = |i: u64| crate::ipc::testkit::buf(pa, buffer::BUFFER_WORDS + 8 * i);
+    assert_eq!((word(0), word(6), word(7)), (v[1], v[2], v[3]));
     testkit::finish(sc);
 });
 
@@ -557,6 +560,23 @@ crate::kernel_test!(job_children_nest_to_depth_32, {
         to_end(|| ops::make_child(&c(chain[31]), p, d, 10, &mut budget())),
         Err(Status::TooDeep)
     );
+    // The same through the call, JOB_CHILD, the test trap's alias of
+    // `job/make_child`: status 21, `too_deep`, which make_child declares,
+    // so the test build's status check, which sees every status the
+    // dispatch returns, passes it (K30; `crate::testing::status`).
+    let regs = [
+        sc.addr_of(chain[31]),
+        sc.addr_of(p),
+        sc.addr_of(d),
+        10,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let r = trap_job_with(&mut sc, s, tr::JOB_CHILD, regs, None).0;
+    assert_eq!(r[0], Status::TooDeep as u64, "JOB_CHILD at depth 32");
+    assert!(c(d).is_null(), "a 33rd level was made");
     // Untyped memory of another job makes no child.
     let ram = sc.ram;
     assert_eq!(
@@ -1498,8 +1518,7 @@ crate::kernel_smp_test!(job_silent_memory_server_delays_only_its_waiters, {
     assert!(run_until(w_memory_wait, ms(5_000)), "no memory wait");
     assert_eq!(queue_len(w.ep), 1);
     let mut spec = Spec::of(Program::TrapAll).on(k);
-    spec.call = crate::testing::trap::JOB_INFO;
-    spec.args[0] = sc.addr_of(w.rc);
+    spec.call = crate::testing::trap::POOL_INFO;
     let other = testkit::spawn(&mut sc, spec);
     watch(other.tcb);
     assert!(
@@ -1612,6 +1631,31 @@ crate::kernel_test!(job_msi_allocation_checks_the_untyped_memorys_job, {
         Ok(kjob::Unit::More)
     );
     refused(Status::JobDying);
+    // The same through the call, MSI_ALLOC, the test trap's alias of
+    // `interrupt_control/msi_alloc`, which only the ITS's routing makes
+    // from untyped memory: status 19, `job_dying`, which msi_alloc
+    // declares, so the test build's status check passes it (K30;
+    // `crate::testing::status`). x2 is the count, 1, and the core set,
+    // core 0.
+    if has_its {
+        let s = test_space(&mut sc);
+        let regs = [
+            cboot::address(cboot::IRQ_CONTROL, 0),
+            0,
+            1 | 1 << 32,
+            sc.addr_of(p),
+            sc.addr_of(slots[0]),
+            0,
+            0,
+            0,
+        ];
+        let r = trap_job_with(&mut sc, s, crate::testing::trap::MSI_ALLOC, regs, None).0;
+        assert_eq!(r[0], Status::JobDying as u64, "MSI_ALLOC from a dying job");
+        assert!(
+            slots.iter().all(|&s| c(s).is_null()),
+            "a destination was filled"
+        );
+    }
     assert_eq!(op(j, Want::End), Ok(()));
     assert!(c(p).is_null());
     check(&[]);

@@ -346,6 +346,43 @@ fn every_interface_is_embedded() {
     }
 }
 
+/// The embedded `[kernel]` conformance corpus is every tracked file of
+/// its `ok/` and `bad/`, byte for byte, and each is one of
+/// `idl-front-end`'s seeds.
+#[test]
+fn the_kernel_corpus_is_embedded() {
+    let want: BTreeSet<String> = tracked(&[
+        "crates/idl/tests/data/kernel/ok/*.idl",
+        "crates/idl/tests/data/kernel/bad/*.idl",
+    ])
+    .into_iter()
+    .collect();
+    assert!(want.len() >= 40, "the corpus has {} files", want.len());
+    let have: BTreeSet<String> = idl_repo::KERNEL_CORPUS
+        .iter()
+        .map(|c| c.path.to_string())
+        .collect();
+    assert_eq!(have, want, "idl_repo::KERNEL_CORPUS and the tracked files");
+    for c in idl_repo::KERNEL_CORPUS {
+        assert_eq!(
+            std::fs::read(root().join(c.path)).unwrap(),
+            c.idl,
+            "{}",
+            c.path
+        );
+    }
+    let seeds = idl_targets::front_end_seeds();
+    let corpus = idl_targets::kernel_corpus_seeds();
+    assert_eq!(corpus.len(), idl_repo::KERNEL_CORPUS.len());
+    for (name, bytes) in &corpus {
+        assert!(harness::valid_name(name), "{name}");
+        assert!(
+            seeds.iter().any(|(n, b)| n == name && b == bytes),
+            "{name} isn't a seed of idl-front-end"
+        );
+    }
+}
+
 #[test]
 fn every_module_has_an_interface_and_a_frame() {
     let mut frames = BTreeSet::new();
@@ -680,11 +717,16 @@ fn comment_cut_seeds_end_in_a_bad_comment() {
 /// The checker's refusals that the coverage review of the `idl-` targets'
 /// campaign found missing. Replay guards only the two stream files, which
 /// panic in the oracle without their rule; the other two are files the
-/// checker accepted, so their verdicts are pinned here. Every file under
-/// `fuzz/regressions/idl-front-end/` is listed, so a new one needs a row.
+/// checker accepted, so their verdicts are pinned here. So is C17a's
+/// `kernel-struct-fan-out`, a `[kernel]` file of structs that each hold
+/// the next twice, which the checker accepts, and which replay holds to
+/// the target's timeout: the checker once walked every path through it.
+/// Every file under `fuzz/regressions/idl-front-end/` is listed, so a new
+/// one needs a row.
 #[test]
 fn front_end_regressions_keep_their_verdicts() {
     let want = [
+        ("kernel-struct-fan-out", ["ok"]),
         ("closed-enum-with-no-value", ["type"]),
         ("second-use-line-names-no-type", ["import"]),
         ("stream-after-newer-than-method", ["since"]),
@@ -761,4 +803,136 @@ fn fuzz_build_uses_the_shipped_backends() {
         .filter(|c| !c.starts_with("chacha20_backend="))
         .collect();
     assert_eq!(cfgs(harness::CRYPTO_SHIPPED_BACKENDS), want);
+}
+
+/// A `[kernel]` interface has an `idl-kernel-` row exactly when its
+/// generated word codec has arms (`fuzz::WORD_ARMS`): a declared struct,
+/// enum or flags type, or a buffer-borne result;
+/// `idl_targets::KERNEL_WORD_ARMS` names every `[kernel]` interface and no
+/// other; and each row's target file runs its own interface's entry under
+/// its own row's memory bound (`fuzz_gate::idl_targets::kernel`;
+/// docs/design/call-language.md, "Trust-boundary parsers"). An interface
+/// that gains its first arm or loses its last fails this until its row is
+/// added or removed.
+#[test]
+fn kernel_rows_are_the_interfaces_with_word_arms() {
+    let kernel: BTreeSet<String> = idl_repo::LOADED
+        .iter()
+        .filter(|i| {
+            i.checked
+                .unit()
+                .file
+                .interface
+                .attrs
+                .iter()
+                .any(|a| a.name.name == "kernel")
+        })
+        .map(|i| {
+            let name = i.repo.name;
+            assert!(name.starts_with("aspis.kernel."), "{name}");
+            assert_eq!(i.repo.major, 1, "{name}: KERNEL_WORD_ARMS reads v1");
+            name.trim_start_matches("aspis.kernel.").to_string()
+        })
+        .collect();
+    let listed: BTreeSet<String> = idl_targets::KERNEL_WORD_ARMS
+        .iter()
+        .map(|(o, _)| o.to_string())
+        .collect();
+    assert_eq!(
+        listed, kernel,
+        "idl_targets::KERNEL_WORD_ARMS and the [kernel] interfaces"
+    );
+    let want: BTreeSet<String> = idl_targets::KERNEL_WORD_ARMS
+        .iter()
+        .filter(|(_, arms)| !arms.is_empty())
+        .map(|(o, _)| o.to_string())
+        .collect();
+    let have: BTreeSet<String> = TARGETS
+        .iter()
+        .filter_map(|t| t.name.strip_prefix("idl-kernel-"))
+        .map(|o| o.replace('-', "_"))
+        .collect();
+    assert_eq!(
+        have, want,
+        "idl-kernel- rows and the [kernel] interfaces with word codec arms"
+    );
+    for o in &want {
+        let name = format!("idl-kernel-{}", o.replace('_', "-"));
+        let file = format!("fuzz/fuzz_targets/{name}.rs");
+        let text = std::fs::read_to_string(root().join(&file)).unwrap();
+        let run = format!("fuzz_gate::idl_targets::kernel::{o}::run(data)");
+        let limit = format!(
+            "fuzz_gate::IDL_KERNEL_{}.malloc_limit_mb",
+            o.to_ascii_uppercase()
+        );
+        assert!(text.contains(&run), "{file}: no `{run}`");
+        assert!(text.contains(&limit), "{file}: no `{limit}`");
+    }
+    // No target file is left of a row that went (iCloud's conflict
+    // copies, whose names hold a space, aside).
+    for e in std::fs::read_dir(root().join("fuzz/fuzz_targets")).unwrap() {
+        let f = e.unwrap().file_name().to_string_lossy().into_owned();
+        if f.contains(' ') {
+            continue;
+        }
+        if let Some(o) = f
+            .strip_prefix("idl-kernel-")
+            .and_then(|f| f.strip_suffix(".rs"))
+        {
+            assert!(
+                want.contains(&o.replace('-', "_")),
+                "fuzz/fuzz_targets/{f}: no row"
+            );
+        }
+    }
+}
+
+/// Each arm of each `idl-kernel-` row accepts its first seed, the value
+/// all-zero words decode to, re-encoded, and holds it to its round trip
+/// (`fuzz::words`, generated by idl's `kernel_fuzz`). Every arm has that
+/// seed: one whose zero words don't decode, or whose encoding doesn't
+/// fit, would get none, so the count is checked against the row's arms.
+#[test]
+fn every_word_codec_arm_accepts_its_seed() {
+    for t in TARGETS.iter().filter(|t| t.name.starts_with("idl-kernel-")) {
+        assert_eq!(t.kinds, fuzz_gate::idl_targets::WORDS_KINDS, "{}", t.name);
+        let object = t.name["idl-kernel-".len()..].replace('-', "_");
+        let (_, want) = idl_targets::KERNEL_WORD_ARMS
+            .iter()
+            .find(|(o, _)| *o == object)
+            .unwrap_or_else(|| panic!("{}: not in KERNEL_WORD_ARMS", t.name));
+        let mut arms = 0;
+        for (name, data) in (t.seeds)() {
+            if name == "short"
+                || name.ends_with("-mid-word")
+                || name.ends_with("-empty")
+                || name.ends_with("-max")
+            {
+                continue;
+            }
+            arms += 1;
+            assert_eq!((t.kinds_of)(&data), ["ok"], "{}: {name}", t.name);
+        }
+        assert!(arms > 0, "{}: no arm", t.name);
+        assert_eq!(arms, want.len(), "{}: arms with a first seed", t.name);
+    }
+}
+
+/// The `idl-kernel-` rows' dictionary holds each sequence, string and
+/// bytes bound the `[kernel]` interfaces use, and one past it, read from
+/// their IDL files (`fuzz_gate::dict::idl_kernel_bounds`).
+#[test]
+fn the_kernel_dictionary_holds_every_bound() {
+    let bounds = fuzz_gate::dict::idl_kernel_bounds();
+    // Endpoint's capability addresses, badges and receive slots, the log
+    // record's tag, job's path, a message's data and the record's text.
+    for b in [3, 16, 32, 960, 1024] {
+        assert!(bounds.contains(&b), "{b} isn't among {bounds:?}");
+    }
+    let words = fuzz_gate::dict::idl_kernel_words();
+    for b in bounds {
+        for v in [b, b + 1] {
+            assert!(words.contains(&v.to_le_bytes().to_vec()), "{v}");
+        }
+    }
 }

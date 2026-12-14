@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Address spaces: their mappings, and the word waits on their memory
+//! (ADR 0048; ADR 0053, rule 6; ADR 0057, rule 3; kernel specification,
+//! "Address-space layout", "Word waits").
+//!
+//! Mapping is a memory object's operation (`aspis.kernel.memory`). The
+//! word waits name no object, so they are `[static]` (kernel
+//! specification, "Word waits").
+
+[id(aspis.kernel.address_space), object_id(reserved(0x0109)), version(1.0), kernel]
+interface address_space {
+    /// The word's memory object went away while the call waited on it, or
+    /// before it could act.
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// No mapping at the address, or the thread has no address space.
+    [refused]
+    error not_mapped = 12;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [refused]
+    error not_ram = 13;
+
+    /// The page isn't resident in the memory object the address's mapping names.
+    [refused]
+    error not_resident = 15;
+
+    /// The address isn't aligned to the word's size.
+    [refused]
+    error misaligned = 16;
+
+    /// The word held another value, so the call returned at once (ADR 0053,
+    /// rule 6).
+    [refused]
+    error value_changed = 18;
+
+    /// One mapping, as `list` describes it (K41): six words, as the kernel
+    /// writes them.
+    [closed]
+    struct mapping {
+        address: u64,
+        pages: u64,
+        /// The offset in the object, in pages.
+        offset: u64,
+        /// The rights in bits 0 to 2 (read, write, execute); the object's
+        /// kind in bits 4 to 7 (1 anonymous, 2 pager-backed, 3 contiguous,
+        /// 4 device memory); immutable in bit 8; a destroyed object in bit
+        /// 9, and one still being made in bit 10.
+        flags: u64,
+        fetch_timeout: u64,
+        [sensitive] pager_badge: u64,
+    }
+
+    /// Unmaps `pages` pages from `address`. The kernel interface library's
+    /// code mapping can't be unmapped (ADR 0059, rule 3). A long operation.
+    [requires(write)]
+    @1 unmap(address: u64, pages: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Lists the mappings from `cursor`, an address, into the caller's IPC
+    /// buffer: as many as one message holds. `next` is the next cursor, 0
+    /// at the end. With the write right too and an empty slot at
+    /// `destination` (0 for none), the first listed mapping's object comes
+    /// back there (K42), and `yielded` is that yield's status: 0, or why
+    /// not, as one of this interface's error codes. The kernel interface
+    /// library's code mapping yields none: invalid_argument.
+    [requires(read), readonly]
+    @2 list(cursor: u64, [sensitive] destination: u64) -> (mappings: seq<mapping, 19>, next: u64, yielded: u16) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Blocks while the `size`-octet word (4 or 8) at `address` in the
+    /// caller's space holds `expected`, until woken or until `deadline`
+    /// (ADR 0053, rule 6).
+    [static]
+    @3 word_wait(address: u64, size: u8, expected: u64, deadline: u64?) error(object_destroyed, invalid_argument, busy, not_mapped, not_ram, not_resident, misaligned, value_changed);
+
+    /// Wakes at most `count` threads waiting on the word at `address`.
+    /// Returns how many it woke.
+    [static]
+    @4 word_wake(address: u64, count: u64) -> u64 error(object_destroyed, invalid_argument, busy, not_mapped, not_ram, not_resident, misaligned);
+}

@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "kinterface"
+description = "The ASPIS kernel interface library's logic (ADR 0059): status translation, kinds, time conversions and the capability-table copy, tested on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/copy 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+aspis-kil-format.workspace = true
+# The private kind codes and interface numbers. The library is the only
+# user-space code that knows them (ADR 0059, rule 2).
+kabi.workspace = true
+
+[dev-dependencies]
+# The copy's tests run it over kcap's model of capability spaces, with
+# kcap's own test helpers (crates/kcap/tests/common).
+kcap.workspace = true
+kmem.workspace = true
+# The layout decoder is checked against the generated codec of
+# cnode/copy_table's layout.
+aspis-interfaces.workspace = true
+# copy_table's declared errors, from the generated ABI modules, are
+# checked against those of the calls it makes (K30).
+aspis-rt.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "status"
+path = "tests/status.rs"
+
+[[test]]
+name = "kind"
+path = "tests/kind.rs"
+
+[[test]]
+name = "clock"
+path = "tests/clock.rs"
+
+[[test]]
+name = "copy"
+path = "tests/copy.rs"

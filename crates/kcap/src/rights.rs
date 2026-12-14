@@ -31,7 +31,8 @@ impl Rights {
 
     /// The set in its four bits: read is bit 0, write bit 1, grant bit 2
     /// and grant-reply bit 3. The order is the kernel's own; seL4's
-    /// `seL4_CapRights_t` puts write below read. The ABI numbers are C17's.
+    /// `seL4_CapRights_t` puts write below read. C17a's ABI carries these
+    /// bits as they are (`kabi`).
     pub const fn bits(self) -> u8 {
         self.0
     }

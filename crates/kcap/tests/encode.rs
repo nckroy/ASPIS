@@ -231,9 +231,10 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
-    // Tags 13 to 15 are C15's, 16 and 17 C16's, 20 to 23 C13b's; 18, 19
-    // and 24 to 31 are unused.
-    for tag in (18..20).chain(24..32) {
+    // Tags 13 to 15 are C15's, 16 and 17 C16's, 18 C17a's, 20 to 23
+    // C13b's; 19 is kept for C24's boot framebuffer, and 24 to 31 are
+    // unused.
+    for tag in (19..20).chain(24..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
     // Zombie codes 0 to 8 name kinds: 6 is C15's memory object, 7 C13b's
@@ -1742,4 +1743,127 @@ fn a_jobs_memory_endpoint_role_fits_only_an_endpoint() {
         set_bits: 0,
     };
     assert_eq!(ec.with_binding(Binding::MemoryEndpoint), None);
+}
+
+#[test]
+fn the_log_ring_round_trips_with_its_rights_and_is_one_object() {
+    // C17a's kind: tag 18 and four bits of rights, nothing else.
+    for rights in all_rights() {
+        let c = Cap::LogRing { rights };
+        round_trip(c);
+        assert_eq!(c.encode(), [18 | (rights.bits() as u64) << 5, 0]);
+        let [w0, w1] = c.encode();
+        assert_eq!(Cap::decode([w0 | 1 << 9, w1]), None, "{c:x?}");
+        assert_eq!(Cap::decode([w0 | 1 << 63, w1]), None, "{c:x?}");
+        assert_eq!(Cap::decode([w0, 1]), None, "{c:x?}");
+        assert_eq!(kcap::ops::identify(&c), (Kind::LogRing, rights));
+        assert_eq!(c.masked(Rights::READ).rights(), rights.mask(Rights::READ));
+    }
+    let all = Cap::LogRing {
+        rights: Rights::ALL,
+    };
+    let read = Cap::LogRing {
+        rights: Rights::READ,
+    };
+    // One ring: no memory, no slots, no queue, no zombie, never a binding.
+    assert_eq!(all.object(), None);
+    assert!(all.same_object(&read) && !all.same_object(&Cap::IrqControl));
+    assert!(!all.has_slots() && !all.has_queue() && !all.is_binding());
+    assert_eq!(all.zombie(), None);
+    // It copies unchanged, with or without children.
+    assert_eq!(derive(&read, true), Ok(read));
+}
+
+#[test]
+fn kind_codes_are_the_tags() {
+    // The private ABI's kind codes are the tags (C17a; K75): each kind's
+    // code is the tag in its capability's word 0, and a zombie or an
+    // empty slot is 0.
+    let r = Rights::ALL;
+    let caps = [
+        Cap::Null,
+        Cap::Untyped {
+            base: 0,
+            bits: 12,
+            device: false,
+            watermark: 0,
+            job: 0,
+            piece: None,
+        },
+        Cap::CNode {
+            ptr: 0,
+            radix: 1,
+            guard_size: 0,
+            guard: 0,
+        },
+        Cap::Frame {
+            base: 0,
+            size: FrameSize::Small,
+            device: false,
+            rights: r,
+            binding: None,
+        },
+        Cap::AddressSpace { base: 0, rights: r },
+        Cap::Endpoint {
+            ptr: 0,
+            rights: r,
+            badge: 0,
+            binding: None,
+        },
+        Cap::Thread { ptr: 0, rights: r },
+        Cap::SchedContext {
+            ptr: 0,
+            bits: 8,
+            binding: None,
+        },
+        Cap::SchedControl { core: 0 },
+        Cap::Reply { ptr: 0, rights: r },
+        Cap::Eventcount {
+            ptr: 0,
+            rights: r,
+            binding: None,
+            set_bits: 0,
+        },
+        Cap::WaitSet {
+            ptr: 0,
+            bits: 7,
+            rights: r,
+        },
+        Cap::MemoryObject {
+            ptr: 0,
+            rights: r,
+            binding: None,
+            page: 0,
+        },
+        Cap::Pager { ptr: 0, rights: r },
+        Cap::DeviceMemory {
+            base: 0,
+            bits: 12,
+            rights: r,
+            non_cacheable: false,
+            pages: 0,
+            binding: None,
+        },
+        Cap::Job { ptr: 0, rights: r },
+        Cap::JobMemory { ptr: 0 },
+        Cap::LogRing { rights: r },
+        Cap::IrqControl,
+        Cap::IrqHandler { ptr: 0 },
+        Cap::ItsDevice { ptr: 0, bits: 9 },
+    ];
+    let mut codes = Vec::new();
+    for c in caps {
+        let code = c.kind().code();
+        assert_eq!(u64::from(code), c.encode()[0] & 31, "{c:x?}");
+        codes.push(code);
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes.len(), caps.len(), "two kinds share a code");
+    let zombie = Cap::Zombie {
+        kind: ZombieKind::Thread,
+        ptr: 0,
+        n: 0,
+    };
+    assert_eq!(zombie.kind().code(), 0);
 }

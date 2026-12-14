@@ -45,6 +45,7 @@ fn records_round_trip() {
             pager_gone: true,
             killed: true,
             cutting: true,
+            library: true,
         },
         size: kvm::MAX_PAGES,
         job: J2,
@@ -115,7 +116,7 @@ fn flags_refuse_stray_bits() {
     let f = Flags::of(Kind::Anonymous);
     assert_eq!(Flags::decode(f.encode()), Some(f));
     assert_eq!(Flags::decode(0), None, "no kind");
-    assert_eq!(Flags::decode(f.encode() | 1 << 19), None);
+    assert_eq!(Flags::decode(f.encode() | 1 << 20), None);
     assert_eq!(Flags::decode(f.encode() | 1 << 4), None);
 }
 
@@ -132,5 +133,5 @@ fn only_a_live_object_is_operated_on() {
         "destroyed comes first"
     );
     assert_eq!(object::BITS, 9);
-    assert_eq!(KEPT, 0x178);
+    assert_eq!(KEPT, 0x188);
 }

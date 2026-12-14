@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an error detail field that isn't one word of `Out`.
+
+// expect: error 'e''s detail field 's' isn't one word
+// expect: error 'e''s detail field 'b' isn't one word
+
+[id(org.example.kc.detail_not_word), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface detail_not_word {
+    error e = 7 { s: string<8>, b: bool? };
+    @1 m() error(e);
+}

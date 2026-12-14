@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Running threads from a test (test builds only; kernel
-//! specification, "Until C17: the test trap").
+//! specification, "The test trap").
 //!
 //! A test body runs on the boot stack, in `kernel_main`'s context. To run
 //! EL0 threads, [`run_until`] saves the body's callee-saved registers and

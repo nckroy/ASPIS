@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a message whose fields have K28's names and other types: the glue passes them to `put_message` as a u64, octets and u64 addresses.
+
+// expect: names K28's Message region by its type's name, but its fields are not K28's, label: u64, data: bytes<960>, caps: seq<u64, 3>
+
+[id(org.example.kc.region_message_types), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_message_types {
+    [closed] struct message { label: u32, data: bytes<960>, caps: seq<u32, 3> }
+    @1 send(m: message);
+}

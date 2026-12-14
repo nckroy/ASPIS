@@ -19,8 +19,8 @@
 //! - [`pager`]: the pager protocol's effects: page waits, page requests on
 //!   endpoints, the work list's units, and the faults owed after a page
 //!   wait's timeout or cancel;
-//! - [`syscall`]: C15's calls, decoded, which the test trap reaches now
-//!   (`crate::testing::trap`) and C17's entry table later;
+//! - [`syscall`]: C15's calls, decoded, which C17a's dispatch table
+//!   (`crate::syscall`) and the test trap (`crate::testing::trap`) reach;
 //! - [`word`]: word waits, in the table the kernel takes at boot (K34);
 //! - [`boot`]: the boot memory objects in root slots 8 to 12, the root
 //!   job's record, and the word-wait table's pages.
@@ -31,11 +31,11 @@
 //!   `kvm::job::JobMem`, with no call site changed, and a fault that finds
 //!   no free page waits on its paying job's memory request (K51;
 //!   [`crate::job`]).
-//! - **C17:** the entry table calls [`syscall`]'s functions, with the
-//!   numbers of their results (K28, K30). The root server's address space,
+//! - **C17a** calls [`syscall`]'s functions from its dispatch table
+//!   (`crate::syscall`; K28, K30). **C17b:** the root server's address space,
 //!   which the kernel builds at boot, belongs to no job, but its tables and
 //!   mapping records come from the root job (ADR 0048, rule 1; kernel
-//!   specification, "Mapping and unmapping"): C17 sets it up with
+//!   specification, "Mapping and unmapping"): C17b sets it up with
 //!   `kvm::space::init(.., pool::root_job())`, since a space whose job word
 //!   is 0 would take no page ([`pool::take`]).
 

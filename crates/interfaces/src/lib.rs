@@ -11,9 +11,13 @@
 //! across a trust boundary (ADR 0068, rule 2). The `alloc` feature adds
 //! owned values (`idl_rt::view::IntoOwned`).
 //!
-//! Which interfaces are here: `aspis.catalog` and
-//! `aspis.kernel.eventcount` are the design note's examples, which C51
-//! and C17 replace.
+//! Which interfaces are here: `aspis.catalog`, the design note's example,
+//! which C51 replaces; the `[local]` interfaces of messages the kernel
+//! sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
+//! per kernel object and the clock, whose modules hold plain values, a
+//! `buffer` module of codecs for the values that travel in the IPC buffer,
+//! and a `Calls` trait that aspis-rt implements (ADR 0059, rule 1).
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Memory objects: mapping, clones and decommit (ADR 0057; kernel
+//! specification, "Memory objects and mappings", "Copy-on-write clones",
+//! "Decommit").
+//!
+//! `aspis.kernel.device_memory` and `aspis.kernel.pager_object` share its
+//! map and info calls. Its `immutable` qualifier is checked through
+//! `info`'s flags, since identify reports kind and rights only.
+
+[id(aspis.kernel.memory), object_id(reserved(0x010a)), version(1.0), kernel]
+interface memory {
+    /// The object is destroyed, or its destruction has begun.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [refused]
+    error not_ram = 13;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job, or an ancestor, is ending or has ended.
+    [refused]
+    error job_dying = 19;
+
+    /// The change would take a job's subtree past its limit or an ancestor's,
+    /// or a share past its parent's (ADR 0058, rules 4 and 8).
+    [refused]
+    error at_limit = 20;
+
+    /// A mapping's rights. Execute is an attribute of a mapping, never a
+    /// capability's right.
+    flags map_rights: u8 {
+        read = 1,
+        write = 2,
+        execute = 4,
+    }
+
+    /// Maps `pages` pages of the object from page `offset` at `address` in
+    /// `space`, with `rights`. A page fetch waits at most `fetch_timeout`
+    /// counts, or the pager's default for `u64::MAX` (ADR 0056, rule 3).
+    /// The kernel interface library's code is mapped executable once, at
+    /// its code range, and never moved (ADR 0059, rule 3).
+    [requires(read)]
+    @1 map(space: slot<aspis.kernel.address_space/1, write>, address: u64, offset: u64, pages: u64, rights: map_rights, fetch_timeout: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_memory, job_dying);
+
+    /// Makes a copy-on-write clone of `pages` pages from `offset`, from
+    /// `memory`, into the empty slot at `destination` (ADR 0057, rule 4). A
+    /// long operation.
+    [requires(read)]
+    @2 clone(memory: slot<aspis.kernel.untyped/1>, offset: u64, pages: u64, [sensitive] destination: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_ram, no_memory, job_dying, at_limit);
+
+    /// Drops `pages` pages from `offset`, so they read as zero again. A long
+    /// operation.
+    [requires(write)]
+    @3 decommit(offset: u64, pages: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// The object's size in pages, its flags word (its kind in bits 0 and
+    /// 1: 1 anonymous, 2 pager-backed, 3 contiguous; immutable in bit 8;
+    /// destroyed in bit 9; being made in bit 11; a snapshot clone in bit
+    /// 12; a boot object in bit 13), and its resident pages.
+    [readonly]
+    @4 info() -> (pages: u64, flags: u64, resident: u64) error(object_destroyed, invalid_capability, wrong_kind, busy);
+}

@@ -85,22 +85,128 @@ macro_rules! repo_interface {
 
 /// The compiler's fixtures that a real interface of the same name and
 /// major shadows. The compiler recognizes an interface the kernel calls by
-/// its name (`idl::layout::KERNEL_CALLED`), so its fixture for one must
-/// use a real name, and once the real interface exists the two can't share
-/// one namespace: an input frame names a module by name, major and minor
-/// alone. The real interface is embedded and fuzzed; the fixture is left
-/// to the compiler's own tests. `tests/targets.rs` checks that each one
-/// here has its real interface in [`INTERFACES`].
-pub const SHADOWED: &[&str] = &["crates/idl/tests/data/interfaces/aspis/kernel/pager"];
+/// its name (`idl::layout::KERNEL_CALLED`), and a `[kernel]` interface by
+/// its ADR 0070 number, so its fixture for one must use a real name: the
+/// pager's, and the log ring's for the `[kernel]` shapes no real interface
+/// uses (C17a; `aspis-rt`'s `fixture` module). Once the real interface
+/// exists the two can't share one namespace: an input frame names a
+/// module by name, major and minor alone. The real interface is embedded
+/// and fuzzed; the fixture is left to the compiler's own tests.
+/// `tests/targets.rs` checks that each one here has its real interface in
+/// [`INTERFACES`].
+pub const SHADOWED: &[&str] = &[
+    "crates/idl/tests/data/interfaces/aspis/kernel/log_ring",
+    "crates/idl/tests/data/interfaces/aspis/kernel/pager",
+];
 
 /// Every interface major in the two roots, each with its wire minors,
 /// less the [`SHADOWED`] fixtures.
 pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
-    // A `[kernel]` interface: no wire grammar.
+    // The `[kernel]` interfaces (C17a): no wire grammar.
+    repo_interface!(
+        "aspis.kernel.address_space",
+        "interfaces/aspis/kernel/address_space",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.boot_framebuffer",
+        "interfaces/aspis/kernel/boot_framebuffer",
+        1,
+        []
+    ),
+    repo_interface!("aspis.kernel.clock", "interfaces/aspis/kernel/clock", 1, []),
+    repo_interface!("aspis.kernel.cnode", "interfaces/aspis/kernel/cnode", 1, []),
+    repo_interface!(
+        "aspis.kernel.device_memory",
+        "interfaces/aspis/kernel/device_memory",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.endpoint",
+        "interfaces/aspis/kernel/endpoint",
+        1,
+        []
+    ),
     repo_interface!(
         "aspis.kernel.eventcount",
         "interfaces/aspis/kernel/eventcount",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.interrupt_control",
+        "interfaces/aspis/kernel/interrupt_control",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.interrupt_handler",
+        "interfaces/aspis/kernel/interrupt_handler",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.its_device",
+        "interfaces/aspis/kernel/its_device",
+        1,
+        []
+    ),
+    repo_interface!("aspis.kernel.job", "interfaces/aspis/kernel/job", 1, []),
+    repo_interface!(
+        "aspis.kernel.job_memory",
+        "interfaces/aspis/kernel/job_memory",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.log_ring",
+        "interfaces/aspis/kernel/log_ring",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.memory",
+        "interfaces/aspis/kernel/memory",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.pager_object",
+        "interfaces/aspis/kernel/pager_object",
+        1,
+        []
+    ),
+    repo_interface!("aspis.kernel.reply", "interfaces/aspis/kernel/reply", 1, []),
+    repo_interface!(
+        "aspis.kernel.sched_context",
+        "interfaces/aspis/kernel/sched_context",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.sched_control",
+        "interfaces/aspis/kernel/sched_control",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.thread",
+        "interfaces/aspis/kernel/thread",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.untyped",
+        "interfaces/aspis/kernel/untyped",
+        1,
+        []
+    ),
+    repo_interface!(
+        "aspis.kernel.wait_set",
+        "interfaces/aspis/kernel/wait_set",
         1,
         []
     ),
@@ -211,7 +317,9 @@ pub fn interface(name: &str, major: u16) -> Option<&'static Interface> {
 /// Every generated module: `aspis-interfaces`' (aspis.rpc's is idl-rt's
 /// committed binding) and `idl-fixtures'`, which include the fixtures'
 /// bindings of earlier minors. A fixture's module whose name and major a
-/// real interface has is left out, as its file is ([`SHADOWED`]).
+/// real interface has is left out, as its file is ([`SHADOWED`]). So is
+/// a module with no rules, such as `aspis.kernel.its_device`'s, whose
+/// interface declares no types and no methods: it has nothing to decode.
 pub static MODULES: LazyLock<Vec<&'static Module>> = LazyLock::new(|| {
     let real = aspis_interfaces::MODULES;
     real.iter()
@@ -220,6 +328,7 @@ pub static MODULES: LazyLock<Vec<&'static Module>> = LazyLock::new(|| {
                 .iter()
                 .filter(|f| !real.iter().any(|m| m.name == f.name && m.major == f.major)),
         )
+        .filter(|m| !m.rules.is_empty())
         .copied()
         .collect()
 });
@@ -253,3 +362,21 @@ pub fn interface_of(m: &Module) -> Option<&'static Interface> {
 pub fn frame(m: &Module) -> String {
     format!("{}/{}.{}\n", m.name, m.major, m.minor)
 }
+
+/// One file of the `[kernel]` conformance corpus,
+/// `crates/idl/tests/data/kernel/` (ADR 0059, rule 5; ADR 0067, rule
+/// 10): a shape the checker takes, in `ok/`, or one it refuses, in
+/// `bad/`.
+pub struct KernelCase {
+    /// Its path in the repository.
+    pub path: &'static str,
+    pub idl: &'static [u8],
+}
+
+/// The `[kernel]` conformance corpus, every `.idl` file of its `ok/` and
+/// `bad/`, sorted, which `build.rs` lists and embeds, so a file added to
+/// the corpus is a seed of `idl-front-end` without a list to keep. The
+/// corpus sits under no interface root ([`INTERFACES`]), and its files
+/// import nothing. `tests/targets.rs` checks that this is every tracked
+/// file of the corpus.
+pub static KERNEL_CORPUS: &[KernelCase] = include!(concat!(env!("OUT_DIR"), "/kernel_corpus.rs"));

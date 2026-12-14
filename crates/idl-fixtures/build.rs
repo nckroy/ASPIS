@@ -8,6 +8,14 @@
 //! `v1_1`), so tests can read a newer minor's messages with a real older
 //! binding (ADR 0068, rule 6).
 //!
+//! It also generates, into `conformance.rs`, the bindings of the
+//! `[kernel]` conformance corpus, `crates/idl/tests/data/kernel/ok/`: one
+//! interface for each group of shapes the checker takes in a `[kernel]`
+//! interface, so the `[kernel]` back end's output for every one of them is
+//! compiled (ADR 0067, rule 10; `idl::kernel`). They sit in a tree of
+//! their own, `conformance`, with its own `MODULES`, since they are no
+//! interface root's: nothing else loads or fuzzes them.
+//!
 //! A path with a space in any component is one of iCloud's conflict
 //! copies, and is skipped.
 
@@ -38,25 +46,48 @@ fn main() {
         };
         let c = idl::check(&src, &mut resolve, &Limits::default())
             .unwrap_or_else(|d| panic!("{}: {d:?}", f.display()));
-        let unit = c.unit();
-        let source = f.file_name().unwrap_or_default().to_string_lossy();
-        let spdx = idl::generate::spdx_lines(&src);
-        let (major, v) = (unit.major(), unit.version.minor);
-        let module = format!("v{major}");
-        let code = idl::rust::generate(&c, Flavor::Crate, &module, &source, &spdx);
-        tree.add(&unit.name, &module, code);
-        for m in 0..v {
-            let p = c.project(m);
-            let module = format!("v{major}_{m}");
-            let code = idl::rust::generate(&p, Flavor::Crate, &module, &source, &spdx);
-            tree.add(&unit.name, &module, code);
-        }
+        add(&mut tree, &c, &f, &src);
     }
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("fixtures.rs");
-    fs::write(&out, tree.render()).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let fixtures = out.join("fixtures.rs");
+    fs::write(&fixtures, tree.render()).unwrap_or_else(|e| panic!("{}: {e}", fixtures.display()));
+
+    // The conformance corpus: no imports, so no resolver.
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../idl/tests/data/kernel/ok");
+    println!("cargo:rerun-if-changed={}", corpus.display());
+    let mut tree = Tree::default();
+    for f in walk(&corpus) {
+        println!("cargo:rerun-if-changed={}", f.display());
+        let src = fs::read(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        let c = idl::check(&src, &mut |_: &InterfaceRef<'_>| None, &Limits::default())
+            .unwrap_or_else(|d| panic!("{}: {d:?}", f.display()));
+        add(&mut tree, &c, &f, &src);
+    }
+    let conformance = out.join("conformance.rs");
+    fs::write(&conformance, tree.render())
+        .unwrap_or_else(|e| panic!("{}: {e}", conformance.display()));
 }
 
-/// Every `v<M>.idl` under a root, sorted.
+/// Adds a checked file's module at its version, and one per earlier
+/// minor, generated from that minor's projection.
+fn add(tree: &mut Tree, c: &idl::Checked, f: &Path, src: &[u8]) {
+    let unit = c.unit();
+    let source = f.file_name().unwrap_or_default().to_string_lossy();
+    let spdx = idl::generate::spdx_lines(src);
+    let (major, v) = (unit.major(), unit.version.minor);
+    let module = format!("v{major}");
+    let code = idl::rust::generate(c, Flavor::Crate, &module, &source, &spdx);
+    tree.add(&unit.name, &module, code);
+    for m in 0..v {
+        let p = c.project(m);
+        let module = format!("v{major}_{m}");
+        let code = idl::rust::generate(&p, Flavor::Crate, &module, &source, &spdx);
+        tree.add(&unit.name, &module, code);
+    }
+}
+
+/// Every `v<M>.idl` under a root, and every `.idl` file of the corpus,
+/// sorted.
 fn walk(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
@@ -72,7 +103,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if name.starts_with('v') && name.ends_with(".idl") {
+            } else if name.ends_with(".idl") {
                 out.push(p);
             }
         }

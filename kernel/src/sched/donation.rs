@@ -207,6 +207,12 @@ impl Store for KStore {
             TState::Recv(r) | TState::Call(r) => r.0,
             _ => 0,
         };
+        // A fault's wait: x0 holds no call's status
+        // (`crate::testing::status`).
+        #[cfg(aspis_test_build)]
+        if matches!(rec.state, TState::Fault(_)) {
+            crate::testing::status::forget(t);
+        }
         t.with(|b| {
             let s = &mut b.s;
             s.wait = wait as u8;
@@ -359,9 +365,10 @@ impl Store for KStore {
         crate::ipc::wait_cost(Tcb(t.0))
     }
 
-    /// A timeout fault carries the badge and the counts its context has
-    /// used; a context-withdrawn fault, the withdrawn context's badge
-    /// (kernel specification, "Fault delivery").
+    /// A timeout fault carries the badge, and its delivery the counts its
+    /// context has used (`crate::ipc::message`); a context-withdrawn fault,
+    /// the withdrawn context's badge (kernel specification, "Fault
+    /// delivery").
     fn send_fault(&mut self, t: d::Tcb, kind: FaultKind, badge: u64) {
         let t = Tcb(t.0);
         let k = match kind {
@@ -371,10 +378,6 @@ impl Store for KStore {
             // its record ([`fault::raise`]), never the protocol's.
             FaultKind::Endpoint => return,
         };
-        let used = match (kind, t.sc()) {
-            (FaultKind::Timeout, Some(c)) => c.with(|h| h.consumed),
-            _ => 0,
-        };
         let pc = t.with(|b| b.ctx.pc);
         t.update(|s| {
             s.fault = FaultRecord {
@@ -382,7 +385,7 @@ impl Store for KStore {
                 esr: 0,
                 pc,
                 addr: badge,
-                extra: used,
+                extra: 0,
             }
         });
         crate::ipc::fault::send_timeout(t);
@@ -704,6 +707,7 @@ pub fn destroy_sc(c: Sc) -> u32 {
 }
 
 /// Whether the walk tree is empty: no take-back is still being walked.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn no_walks() -> bool {
     WALK_ROOT.load(Ordering::Relaxed) == 0
 }

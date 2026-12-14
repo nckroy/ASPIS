@@ -1,0 +1,6 @@
+edition 2026;
+[id(org.example.kc.os), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface os {
+    [closed] struct s { a: u64 }
+    @1 m(a: s?);
+}

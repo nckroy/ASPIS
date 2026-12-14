@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: errors whose detail
+//! fields a `[kernel]` method's `Out` carries, one word each (K30;
+//! `idl::kernel`): every word type, optional integers whose 0 means none,
+//! names that are Rust keywords or the glue's own, the lowest and highest
+//! codes, and errors with no detail block or an empty one.
+
+[id(org.example.kc.errors), object_id(reserved(0x0f05)), version(1.0), kernel]
+interface errors {
+    enum level: u16 {
+        low = 1,
+    }
+    flags bits: u8 {
+        a = 1,
+    }
+
+    /// The lowest code, with no detail block.
+    [refused]
+    error zero = 1;
+
+    /// The highest code a method's mask holds, with an empty block.
+    [refused]
+    error top = 63 {};
+
+    /// Every word type.
+    [refused]
+    error words = 7 {
+        a: u8,
+        b: u16,
+        c: u32,
+        d: u64,
+        e: i8,
+        f: i16,
+        g: i32,
+        h: i64,
+        i: bool,
+        j: level,
+        k: bits,
+    };
+
+    /// Every optional integer.
+    [refused]
+    error optional = 8 {
+        a: u8?,
+        b: u16?,
+        c: u32?,
+        d: u64?,
+        e: i8?,
+        f: i16?,
+        g: i32?,
+        h: i64?,
+    };
+
+    /// Named after keywords and the glue's locals and helpers.
+    [refused]
+    error type = 9 {
+        match: u64,
+        own: u64?,
+        c: bool,
+        o: u8,
+        unknown: u8?,
+    };
+
+    /// A refusal whose name is a helper's.
+    [refused]
+    error own = 10 { w: u64 };
+
+    /// Every error at once, beside results.
+    [requires(read)]
+    @1 all(x: u64) -> (y: u64, z: bool) error(zero, top, words, optional, type, own);
+
+    /// A single result beside detail words.
+    @2 one() -> i32 error(words);
+
+    /// A `[static]` method's refusal.
+    [static]
+    @3 static(deadline: u64?) error(type, optional);
+
+    /// A buffer-borne result beside detail words.
+    @4 list() -> seq<u64, 8> error(optional);
+
+    /// Detail words of an error a method doesn't list are not in its
+    /// `Out`.
+    @5 none() error(zero);
+}

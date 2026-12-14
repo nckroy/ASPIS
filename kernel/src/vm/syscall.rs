@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! C15's calls, decoded (kernel specification, "Until C17: the test trap"):
-//! the surface the test trap calls now (`crate::testing::trap`), and C17's
-//! entry table later, with the same decoded arguments.
+//! C15's calls, decoded (kernel specification, "The kernel interface
+//! library"): the surface C17a's dispatch table (`crate::syscall`) and the
+//! test trap (`crate::testing::trap`) call, with the same decoded
+//! arguments.
 //!
 //! Capabilities are named by their address in the calling thread's
 //! capability space, as the IPC calls name them
@@ -25,6 +26,7 @@
 //! clearing first help a long operation on their range, and return
 //! [`Preempted`] only from that help, before any effect of their own.
 
+#[cfg(aspis_test_build)]
 use super::pool;
 use super::store::KStore;
 use crate::cap::DirectSlots;
@@ -106,6 +108,7 @@ pub(crate) fn retype_into<P: Pending>(
 /// capability at `ut` (`super::pool::give_piece`): JOB_GIVE_ROOT without
 /// its check of the root job's capability, which C15's tests keep using.
 /// The test trap's only.
+#[cfg(aspis_test_build)]
 pub fn pool_give(t: Tcb, ut: u64) {
     let s = lookup(t, ut).and_then(|(s, _)| pool::give_piece(s));
     set_status(t, s.err().unwrap_or(Status::Ok));
@@ -114,6 +117,7 @@ pub fn pool_give(t: Tcb, ut: u64) {
 /// POOL_INFO: the root job's free pages, the pool, and the frames and slab
 /// pages charged to it: the root job's JOB_INFO, in C15's shape, read with
 /// no capability. The test trap's only.
+#[cfg(aspis_test_build)]
 pub fn pool_info(t: Tcb) {
     let c = KStore.charged(pool::root_job());
     results(t, Status::Ok, [pool::free_pages(), c.frames, c.slab_pages]);
@@ -247,7 +251,8 @@ pub fn unmap<P: Pending>(
 /// listed mapping's object comes back there (K42), and x3 is that yield's
 /// status: 0 when it was made, or when there was none to make, else why
 /// not ("object destroyed" or "busy" for an object destroyed or being
-/// made, "invalid argument" for a mapping's copy at the deepest level).
+/// made, "invalid argument" for a mapping's copy at the deepest level, or
+/// for the space's executable library mapping, `kvm::mapping::yield_cap`).
 /// A thread without an IPC buffer can't list: "invalid argument".
 pub fn list(t: Tcb, space: u64, cursor: u64, dst: u64) {
     let r = (|| -> Result<(u64, u64, u64), Status> {

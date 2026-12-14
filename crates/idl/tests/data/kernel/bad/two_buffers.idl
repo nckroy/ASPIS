@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: two buffer-borne values in one direction.
+
+// expect: has 2 values for the IPC buffer
+
+[id(org.example.kc.two_buffers), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface two_buffers {
+    @1 m(x: seq<u64, 8>, y: bytes<16>) -> (a: string<8>, b: seq<u8, 2>);
+}

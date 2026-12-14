@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: every value that
+//! travels as one word of a `[kernel]` method's `In` or `Out` (ADR 0059,
+//! rule 5; `idl::kernel`), as parameters and results, with names that are
+//! Rust keywords or the generated glue's own names wherever a name stands.
+
+[id(org.example.kc.words), object_id(reserved(0x0f01)), version(1.0), kernel, groups(look)]
+interface words {
+    /// Every width of open enum.
+    enum e8: u8 {
+        a = 0,
+        b = 255,
+    }
+    enum e16: u16 {
+        a = 0,
+        b = 0xffff,
+    }
+    enum e32: u32 {
+        a = 1,
+    }
+
+    /// Open flags at two widths.
+    flags f8: u8 {
+        x = 1,
+        y = 0x80,
+    }
+    flags fw: u64 {
+        x = 1,
+        y = 0x8000000000000000,
+    }
+
+    /// A type named as the glue's own items and core's would be.
+    enum sized: u8 {
+        a = 1,
+    }
+    enum option: u8 {
+        a = 1,
+    }
+
+    /// A struct of eight words, the most that flattens, with every word
+    /// kind and fields named after Rust keywords.
+    [closed]
+    struct type {
+        fn: u8,
+        loop: i64,
+        match: bool,
+        ref: e16,
+        move: fw,
+        dyn: u32,
+        use: slot<aspis.kernel.eventcount/1, read>,
+        where: slot<aspis.kernel.memory/1>?,
+    }
+
+    /// A struct of one word.
+    [closed]
+    struct result {
+        ok: u64,
+    }
+
+    /// Structs named as the generated items are, and one through an
+    /// alias.
+    [closed]
+    struct calls {
+        calls: u64,
+    }
+    [closed]
+    struct results {
+        results: e8,
+    }
+    alias pair2 = result;
+    alias level2 = e16;
+    alias flag = bool;
+    alias held2 = held;
+
+    /// A struct of no words.
+    [closed]
+    struct nothing {}
+
+    /// A slot through an alias, and an optional one.
+    alias held = slot<aspis.kernel.thread/1, write>;
+
+    /// Every integer, both ways, with keyword names.
+    @1 ints(u: u8, v: u16, w: u32, x: u64, i: i8, j: i16, k: i32, l: i64) -> (u: u8, v: u16, w: u32, x: u64, i: i8, j: i16, k: i32, l: i64);
+
+    /// A bool, the enums and the flags, both ways.
+    @2 kinds(b: bool, a: e8, c: e16, d: e32, e: f8, f: f8, g: fw, h: sized) -> (b: bool, a: e8, c: e16, d: e32, e: f8, f: f8, g: fw, h: option);
+
+    /// Slots, optional slots and a deadline, named as the glue's locals
+    /// and helpers are without their `_`.
+    [requires(read, write)]
+    @3 own(own: slot<aspis.kernel.eventcount/1, read>, page: slot<aspis.kernel.memory/1>?, area: held, o: held?, deadline: u64?) -> (fail: slot<aspis.kernel.eventcount/1>, api: slot<aspis.kernel.memory/1>?, rt: held?);
+
+    /// Flattened structs both ways, and a single flattened result.
+    [requires(write)]
+    @4 type(type: type, r: result, n: nothing) -> type;
+
+    /// A single word result of each kind.
+    @5 match() -> bool;
+    @6 loop() -> e32;
+    @7 fn() -> slot<aspis.kernel.eventcount/1>?;
+    @8 ref() -> i8;
+    @9 mod() -> result;
+
+    /// A `[static]` method, with no object, and results.
+    [static]
+    @10 static(deadline: u64?) -> (c: u64, e: i32);
+
+    /// Nothing either way.
+    @11 nop();
+
+    /// A gap in the numbers: the table's slots 12 to 19 hold 0.
+    @20 last(w: u64) -> u64;
+
+    /// Methods named as the generated modules and items are.
+    @21 glue(x: calls) -> calls;
+    @22 plain(x: results) -> results;
+    @23 buffer() -> (x: u64);
+    @24 types(x: pair2) -> pair2;
+    @25 methods();
+    @26 errors();
+    @27 api();
+    @28 rt();
+    @29 stream();
+
+    /// One named result, and aliases of a flattened struct, an enum, a
+    /// bool and a slot.
+    @30 one(x: pair2, y: level2, z: flag, s: held2?) -> (r: pair2);
+    @31 aliased() -> (a: level2, b: flag, c: held2, d: held2?);
+
+    /// The other method attributes the checker takes on a `[kernel]`
+    /// method.
+    [oneway]
+    @32 fire(x: u64);
+    [idempotent, readonly, requires(read), group(look)]
+    @33 look(x: u64) -> u64;
+    [deprecated(1.0)]
+    @34 old() -> bool;
+
+    /// The highest method number: the table has 65280 functions.
+    @65279 highest();
+}

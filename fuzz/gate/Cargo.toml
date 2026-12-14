@@ -100,3 +100,7 @@ path = "tests/differential.rs"
 [[test]]
 name = "crypto"
 path = "tests/crypto.rs"
+
+[[test]]
+name = "coverage"
+path = "tests/coverage.rs"

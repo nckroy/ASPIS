@@ -113,3 +113,7 @@ path = "tests/wordwait.rs"
 [[test]]
 name = "read_through"
 path = "tests/read_through.rs"
+
+[[test]]
+name = "library"
+path = "tests/library.rs"

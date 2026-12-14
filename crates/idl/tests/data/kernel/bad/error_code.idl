@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an error code past the 64 a method's mask holds.
+
+// expect: error 'big''s code is past 63
+
+[id(org.example.kc.error_code), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface error_code {
+    error big = 64;
+    @1 m() error(big);
+}

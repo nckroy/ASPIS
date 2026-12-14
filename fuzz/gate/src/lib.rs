@@ -221,11 +221,13 @@ pub struct Target {
     /// on the `crates/<name>` among them.
     pub paths: &'static [&'static str],
     /// Paths whose change also selects the target for per-change fuzzing,
-    /// but whose code isn't counted in its coverage: the reference matcher
-    /// its oracle uses, crates whose code is generated into `OUT_DIR` (so
-    /// `src/` holds only an `include!`), tools that regenerate committed
-    /// files, and ASPIS crates the entry calls that have targets of their
-    /// own, such as `aspis-crypto`'s SHA3-256 for the IDL front end.
+    /// but whose `src/` isn't counted in its coverage: the reference
+    /// matcher its oracle uses, crates whose code is generated into
+    /// `OUT_DIR` (so `src/` holds only an `include!`; `coverage` counts the
+    /// generated files instead, `cli/generated.rs`), tools that regenerate
+    /// committed files, and ASPIS crates the entry calls that have targets
+    /// of their own, such as `aspis-crypto`'s SHA3-256 for the IDL front
+    /// end.
     pub extra_paths: &'static [&'static str],
     /// libFuzzer's `-max_len`: the format's limit plus 1 KiB, or 1 MiB for
     /// a format without one ("The gate for each target", item 1).
@@ -524,6 +526,20 @@ pub const IDL_FRONT_END: Target = Target {
     dict: dict::idl_front_end,
 };
 
+/// The paths besides its own that select `idl-decode`, `idl-generated`
+/// and each `idl-kernel-` row: the reference matcher, the crates whose
+/// modules are generated into OUT_DIR, the core grammar the generated
+/// grammars use, idlc, and the object ID library, which idl-rt and idl
+/// use (ADR 0070, rule 11).
+const IDL_DECODE_EXTRA_PATHS: &[&str] = &[
+    "crates/abnf",
+    "crates/interfaces",
+    "crates/idl-fixtures",
+    "grammars/core.abnf",
+    "tools/idlc",
+    "crates/object-id",
+];
+
 /// The generated decoders (C07): the generic decoding runtime, through
 /// every generated module (aspis.rpc, the bootstrap protocol; the
 /// catalog's two minors; a `[kernel]` interface; aspis.kernel.fault and
@@ -542,17 +558,7 @@ pub const IDL_DECODE: Target = Target {
         "interfaces",
         "crates/idl/tests/data/interfaces",
     ],
-    // The reference matcher, the crates whose modules are generated into
-    // OUT_DIR, the core grammar the generated grammars use, idlc, and the
-    // object ID library, which idl-rt and idl use (ADR 0070, rule 11).
-    extra_paths: &[
-        "crates/abnf",
-        "crates/interfaces",
-        "crates/idl-fixtures",
-        "grammars/core.abnf",
-        "tools/idlc",
-        "crates/object-id",
-    ],
+    extra_paths: IDL_DECODE_EXTRA_PATHS,
     // A body, spilled or not, up to idl-rt's 16 KiB cap
     // (`idl_rt::fuzz::MAX_MESSAGE`), after the frame and three octets:
     // the embedded interfaces declare bodies past 2 KiB, whose upper
@@ -586,15 +592,7 @@ pub const IDL_GENERATED: Target = Target {
         "interfaces",
         "crates/idl/tests/data/interfaces",
     ],
-    // As idl-decode's.
-    extra_paths: &[
-        "crates/abnf",
-        "crates/interfaces",
-        "crates/idl-fixtures",
-        "grammars/core.abnf",
-        "tools/idlc",
-        "crates/object-id",
-    ],
+    extra_paths: IDL_DECODE_EXTRA_PATHS,
     // The generator reads a few KiB at most (a budget of 256 values); the
     // rest is ignored, as for abnf-generated.
     max_len: idl_targets::FRAME_MAX + 3 + 16 * KIB,
@@ -730,16 +728,114 @@ pub const OBJECT_ID_TEXT: Target = Target {
     dict: dict::object_id_text,
 };
 
+/// The paths besides its own that select an `idl-kernel-` row: the crate
+/// its module is generated into, idlc, and the object ID library, which
+/// idl-rt and idl use. Not the reference matcher or the core grammar,
+/// since a `[kernel]` interface has no wire grammar, nor the fixtures.
+const KERNEL_EXTRA_PATHS: &[&str] = &["crates/interfaces", "tools/idlc", "crates/object-id"];
+
+/// One `[kernel]` interface's word codec (C17a; ADR 0068, rule 4;
+/// call-language's "Trust-boundary parsers"): its arms, each declared
+/// struct's and enum's `Words` decoder, flags types included, and each
+/// buffer-borne result's generated decoder, which the interface's
+/// generated `fuzz::words` holds to re-encoding: the decoders are strict,
+/// so an accepted value re-encodes to exactly the octets it was decoded
+/// from ([`idl_targets::kernel`]).
+/// A `[kernel]` interface has a row exactly when its generated
+/// `fuzz::WORD_ARMS` isn't empty ([`idl_targets::KERNEL_WORD_ARMS`]),
+/// which isn't the same as carrying a value in the IPC buffer: 5 rows'
+/// arms include a buffer decoder `aspis-rt` runs on what the kernel wrote
+/// (address_space, job, job_memory, log_ring and thread), and the others
+/// decode register results, as boot_framebuffer's `state` is read through
+/// `from_word`, or types `aspis-rt` only encodes or reads through its own
+/// code. There is no wire grammar, so `grammar` is None.
+/// Coverage is counted on idl-rt and idl, as for `idl-decode`, and on the
+/// row's own module, which is generated into `aspis-interfaces`' OUT_DIR:
+/// `coverage` reports its word codec's submodules on a row of their own
+/// (`cli/generated.rs`).
+macro_rules! kernel_row {
+    ($row:ident, $name:literal, $object:ident) => {
+        #[doc = concat!("`aspis.kernel.", stringify!($object), "`'s word codec ([`kernel_row`]).")]
+        pub const $row: Target = Target {
+            name: $name,
+            chunk: "C17a",
+            adr: "0068, rule 4; 0067, rule 10",
+            paths: &[
+                concat!("interfaces/aspis/kernel/", stringify!($object)),
+                "crates/idl-rt",
+                "crates/idl",
+            ],
+            extra_paths: KERNEL_EXTRA_PATHS,
+            // The arm's octet and the larger of a page, the IPC buffer's
+            // size, though a buffer-borne value is at most 928 octets of
+            // it, and a whole stream item, which a stream item arm decodes
+            // as `aspis-rt` assembles it from pieces
+            // (`idl::kernel::STREAM_ITEM_MAX`).
+            max_len: 1 + if idl_rt::kernel::buffer::SIZE as u64 > idl::kernel::STREAM_ITEM_MAX {
+                idl_rt::kernel::buffer::SIZE
+            } else {
+                idl::kernel::STREAM_ITEM_MAX as usize
+            },
+            // No grammar judges the input, and the codec is linear in it:
+            // every seed of the five largest rows (job, cnode, endpoint,
+            // log_ring, thread) took under 1 ms, and peaked at 0.1 MiB,
+            // in C17a (`cargo xtask fuzz measure`).
+            timeout_s: TIMEOUT_S,
+            rss_limit_mb: RSS_LIMIT_MB,
+            malloc_limit_mb: MALLOC_LIMIT_MB,
+            grammar: None,
+            run: idl_targets::kernel::$object::run,
+            kinds: idl_targets::WORDS_KINDS,
+            kinds_of: idl_targets::kernel::$object::kinds,
+            seeds: idl_targets::kernel::$object::seeds,
+            dict: dict::idl_kernel_words,
+        };
+    };
+}
+
+kernel_row!(IDL_KERNEL_ENDPOINT, "idl-kernel-endpoint", endpoint);
+kernel_row!(IDL_KERNEL_REPLY, "idl-kernel-reply", reply);
+kernel_row!(IDL_KERNEL_THREAD, "idl-kernel-thread", thread);
+kernel_row!(IDL_KERNEL_CNODE, "idl-kernel-cnode", cnode);
+kernel_row!(IDL_KERNEL_UNTYPED, "idl-kernel-untyped", untyped);
+kernel_row!(
+    IDL_KERNEL_ADDRESS_SPACE,
+    "idl-kernel-address-space",
+    address_space
+);
+kernel_row!(IDL_KERNEL_MEMORY, "idl-kernel-memory", memory);
+kernel_row!(
+    IDL_KERNEL_PAGER_OBJECT,
+    "idl-kernel-pager-object",
+    pager_object
+);
+kernel_row!(IDL_KERNEL_JOB, "idl-kernel-job", job);
+kernel_row!(IDL_KERNEL_LOG_RING, "idl-kernel-log-ring", log_ring);
+kernel_row!(
+    IDL_KERNEL_BOOT_FRAMEBUFFER,
+    "idl-kernel-boot-framebuffer",
+    boot_framebuffer
+);
+kernel_row!(
+    IDL_KERNEL_DEVICE_MEMORY,
+    "idl-kernel-device-memory",
+    device_memory
+);
+kernel_row!(IDL_KERNEL_JOB_MEMORY, "idl-kernel-job-memory", job_memory);
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
-/// parsers are the four `idl-` rows, which wrap C07's own fuzz entry
-/// functions, and C08's are the three `crypto-` rows, which wrap
+/// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
+/// and `idl-generated`, which wrap C07's own fuzz entry functions, and C08's are the three `crypto-` rows, which wrap
 /// `aspis_crypto::fuzz`'s (docs/design/call-language.md, "The harness",
 /// for why eight entries are three targets), and C09's is
-/// `object-id-text`, appended last so no earlier row changes shard; each
-/// kernel interface gets a row of its own with C17,
-/// wrapping [`idl_targets::decode_module`] for its module, and
-/// `crates/initfs` joins with C19. The order matters: the nightly deals
+/// `object-id-text`, appended last so no earlier row changes shard. Each
+/// `[kernel]` interface with word codec arms has a row of its own from
+/// C17a, the 13 `idl-kernel-` rows ([`kernel_row`]), appended after C09's
+/// for the same reason. The 8 `[kernel]` interfaces whose generated
+/// `fuzz::WORD_ARMS` is empty have none
+/// ([`idl_targets::KERNEL_WORD_ARMS`]). `crates/initfs` joins with C19,
+/// and C17b's ELF parser with C17b. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -760,7 +856,29 @@ pub const TARGETS: &[Target] = &[
     CRYPTO_AEAD,
     CRYPTO_DIFFERENTIAL,
     OBJECT_ID_TEXT,
+    IDL_KERNEL_ENDPOINT,
+    IDL_KERNEL_REPLY,
+    IDL_KERNEL_THREAD,
+    IDL_KERNEL_CNODE,
+    IDL_KERNEL_UNTYPED,
+    IDL_KERNEL_ADDRESS_SPACE,
+    IDL_KERNEL_MEMORY,
+    IDL_KERNEL_PAGER_OBJECT,
+    IDL_KERNEL_JOB,
+    IDL_KERNEL_LOG_RING,
+    IDL_KERNEL_BOOT_FRAMEBUFFER,
+    IDL_KERNEL_DEVICE_MEMORY,
+    IDL_KERNEL_JOB_MEMORY,
 ];
+
+/// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
+/// matrix runs `--shard i/n` for i from 1 to this, and both workflows
+/// restore one corpus cache per shard (`tests/harness.rs` checks both
+/// files against it). Five keep each shard at 6 or 5 of the 28 targets,
+/// so each gets the full 600 s inside its shard's 4,200 s budget; a shard
+/// past 8 targets fails `nightly_shards`, and a sixth comes
+/// (docs/design/call-language.md, "Seams for later", `--shard`).
+pub const NIGHTLY_SHARDS: usize = 5;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

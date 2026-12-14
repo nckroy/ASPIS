@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Every C15 call's arguments are checked before anything else (kernel
-//! specification, "Until C17: the test trap"): each bound at 0, at its
+//! specification, "The test trap"): each bound at 0, at its
 //! maximum, one past it, and at values that wrap.
 
 use kvm::args::{

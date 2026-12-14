@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an array past 32 elements as an element, which Rust gives no Default.
+
+// expect: a [kernel] sequence's or array's element is an array of at most 32 elements, not 33
+
+[id(org.example.kc.long_array_element), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface long_array_element {
+    alias big = array<u8, 33>;
+    @1 m() -> seq<big, 2>;
+}

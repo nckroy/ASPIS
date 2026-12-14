@@ -1,0 +1,6 @@
+edition 2026;
+use org.example.base/1.{point};
+[id(org.example.kc.u), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface u {
+    @1 m(a: u64);
+}

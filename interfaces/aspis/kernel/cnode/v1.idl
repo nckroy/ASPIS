@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! CNodes: the slots of a capability space, and the operations on them
+//! (ADR 0049; kernel specification, "Capability spaces and lookup",
+//! "Derivation and revocation", "Copying a capability table").
+//!
+//! Each operation is a CNode invocation, as seL4's are: the target is a
+//! CNode, and a slot in it is an index and the bits the index consumes.
+//! CNode capabilities carry no rights, as in seL4. `copy_table` is the
+//! library's own, made of the other calls (K09).
+
+[id(aspis.kernel.cnode), object_id(reserved(0x0107)), version(1.0), kernel]
+interface cnode {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct
+    /// map. Only `copy_table` returns it, for its `memory`.
+    [refused]
+    error not_ram = 13;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job, or an ancestor, is ending or has ended.
+    [refused]
+    error job_dying = 19;
+
+    /// The change would take a job's subtree past its limit or an
+    /// ancestor's (ADR 0058, rule 4). Only `copy_table` returns it, for
+    /// the CNodes it makes from `memory`.
+    [refused]
+    error at_limit = 20;
+
+    /// The capability can't be copied or moved: a zombie, interrupt control,
+    /// untyped memory that has children (revoke them first, as seL4's
+    /// `RevokeFirst` says), or a binding the kernel keeps.
+    [refused]
+    error not_derivable = 22;
+
+    /// A capability's kind, as identify reports it and retype takes it:
+    /// the ADR 0070 number of the kind's interface, and `none` for an empty
+    /// slot, a zombie, or a kind with no interface yet, such as a frame
+    /// (K75). Open: a later kind is a new value.
+    enum kind: u16 {
+        none = 0,
+        endpoint = 0x0100,
+        reply = 0x0101,
+        wait_set = 0x0102,
+        eventcount = 0x0103,
+        thread = 0x0104,
+        sched_context = 0x0105,
+        sched_control = 0x0106,
+        cnode = 0x0107,
+        untyped = 0x0108,
+        address_space = 0x0109,
+        memory = 0x010a,
+        pager_object = 0x010b,
+        job = 0x010c,
+        interrupt_control = 0x010d,
+        interrupt_handler = 0x010e,
+        its_device = 0x010f,
+        log_ring = 0x0110,
+        /// No capability of this kind exists until C24 builds the object.
+        boot_framebuffer = 0x0111,
+        device_memory = 0x0112,
+        job_memory = 0x0113,
+    }
+
+    /// Capability rights (ADR 0049, rule 2).
+    flags rights: u8 {
+        read = 1,
+        write = 2,
+        grant = 4,
+        grant_reply = 8,
+    }
+
+    /// A slot named as seL4 names one: a CNode's capability address, an
+    /// index in it, and the bits the index consumes (K28).
+    [closed]
+    struct slot_name {
+        [sensitive] cnode: u64,
+        [sensitive] index: u64,
+        depth: u8,
+    }
+
+    /// One CNode of a capability space's tree, for `copy_table`: its
+    /// address and depth in the source, which the copy uses in the
+    /// destination too, its radix and its guard.
+    [closed]
+    struct cnode_layout {
+        [sensitive] address: u64,
+        depth: u8,
+        radix: u8,
+        guard_size: u8,
+        guard: u64,
+    }
+
+    /// What `copy_table` does with a slot it can't copy.
+    enum copy_mode: u8 {
+        /// Stops, and returns the slot's error: failed, not refused, once
+        /// anything was copied.
+        refuse = 0,
+        /// Counts it, and goes on.
+        skip = 1,
+    }
+
+    /// What `copy_table` did.
+    [closed]
+    struct copied {
+        copied: u32,
+        skipped: u32,
+        /// The first slot skipped, or 0.
+        [sensitive] first_skipped: u64,
+    }
+
+    /// Revokes the capability in the slot: deletes everything derived from
+    /// it. A long operation. Returns how many ITS tables were kept (K40).
+    @1 revoke(index: u64, depth: u8) -> u64 error(invalid_capability, wrong_kind, invalid_argument);
+
+    /// Deletes the capability in the slot. A long operation.
+    @2 delete(index: u64, depth: u8) error(invalid_capability, wrong_kind, invalid_argument);
+
+    /// Copies `source`'s capability into the empty slot at `index`, a
+    /// child of it, with `rights` masked; a bit of `rights` that names no
+    /// right gets invalid_argument. Untyped memory of a dying job, or
+    /// inside a piece being taken back, doesn't copy or move.
+    @3 copy(index: u64, depth: u8, source: slot_name, rights: rights) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
+
+    /// Copies, with `rights` masked and `data` set: a badge for an
+    /// unbadged endpoint; for a CNode, the guard's size in bits 0 to 5 and
+    /// its value from bit 6; otherwise 0.
+    @4 mint(index: u64, depth: u8, source: slot_name, rights: rights, [sensitive] data: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
+
+    /// Moves `source`'s capability into the empty slot at `index`,
+    /// setting a CNode's guard from `data`, encoded as for `mint`. Any
+    /// other capability moves unchanged, with `data` 0.
+    @5 mutate(index: u64, depth: u8, source: slot_name, [sensitive] data: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
+
+    /// Moves `source`'s capability into the empty slot at `index`.
+    @6 move(index: u64, depth: u8, source: slot_name) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
+
+    /// The kind and rights of the capability in the slot, never its badge
+    /// or an ID (ADR 0047, rule 3; ADR 0050, rule 1; K75).
+    [readonly]
+    @7 identify(index: u64, depth: u8) -> (kind: kind, rights: rights) error(invalid_capability, wrong_kind, invalid_argument);
+
+    /// Copies the source capability space, rooted at this CNode, into
+    /// `dest`: the CNodes `layout` lists, made from `memory` through the
+    /// empty slot `scratch`, then every other slot, each copy a child of
+    /// its source. At most `limit` slots. A slot that can't be copied
+    /// stops the copy, or is counted, as `mode` says. Consistent only
+    /// while the source is held still (K09). What it made or copied before
+    /// an error stays, so an error after any change is reported failed,
+    /// whatever its declared outcome.
+    @8 copy_table(dest: slot<aspis.kernel.cnode/1>, memory: slot<aspis.kernel.untyped/1>, scratch: slot_name, layout: seq<cnode_layout, 16>, mode: copy_mode, limit: u32) -> copied error(invalid_capability, wrong_kind, invalid_argument, busy, not_ram, no_memory, job_dying, at_limit, not_derivable);
+}

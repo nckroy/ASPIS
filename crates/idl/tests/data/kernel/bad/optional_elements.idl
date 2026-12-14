@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a sequence and an array whose elements are optional, one as a parameter and one as a result: a word has no room for "none".
+
+// expect: a [kernel] sequence's elements aren't optional
+
+[id(org.example.kc.optional_elements), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface optional_elements {
+    @1 m(x: seq<u64?, 4>);
+    @2 n() -> array<bool?, 3>;
+}

@@ -13,7 +13,16 @@
 //!   module (`idl_rt::fuzz::decode`), against its generated grammar and
 //!   the dynamic codec (`idl::conformance::differential`);
 //! - `idl-generated`: the generated decoders and the dynamic codec on
-//!   valid structured messages from `idl::fuzz::generate`.
+//!   valid structured messages from `idl::fuzz::generate`;
+//! - `idl-kernel-<object>` (C17a): one `[kernel]` interface's word
+//!   codec each (`fuzz::words` in its generated module), whose arms are
+//!   each declared struct's and enum's `Words` decoder, flags types
+//!   included, and each buffer-borne result's generated decoder, so each
+//!   kernel interface's decoders get a campaign of their own
+//!   ("Trust-boundary parsers"). An interface has a row exactly when its
+//!   generated `fuzz::WORD_ARMS` isn't empty, which isn't the same as
+//!   carrying a value in the IPC buffer: 5 of the 13 rows' interfaces
+//!   pass only words in registers ([`KERNEL_WORD_ARMS`]).
 //!
 //! The catalog runs the front end on publishers' files, and every node
 //! runs the decoders on messages from across a trust boundary, so every
@@ -299,9 +308,31 @@ fn idl_file(head: &str, attrs: &str, body: &str) -> String {
     )
 }
 
+/// The `[kernel]` conformance corpus ([`idl_repo::KERNEL_CORPUS`]), each
+/// file as a seed named `kernel-ok-<stem>` or `kernel-bad-<stem>`: the
+/// shapes the checker takes in a `[kernel]` interface and those it
+/// refuses, which no interface under a root has.
+pub fn kernel_corpus_seeds() -> Vec<(String, Vec<u8>)> {
+    idl_repo::KERNEL_CORPUS
+        .iter()
+        .map(|c| {
+            let rel = c
+                .path
+                .strip_prefix("crates/idl/tests/data/kernel/")
+                .unwrap_or(c.path);
+            let name = rel
+                .trim_end_matches(".idl")
+                .replace(['/', '_'], "-")
+                .to_ascii_lowercase();
+            (format!("kernel-{name}"), c.idl.to_vec())
+        })
+        .collect()
+}
+
 /// `idl-front-end`'s generated seeds: every line of `grammars/idl.vectors`
 /// (every rule's, as C07's replay does), every embedded IDL file, each
-/// file's canonical form at each minor, and the front end's limits, each
+/// file's canonical form at each minor, every file of the `[kernel]`
+/// conformance corpus ([`kernel_corpus_seeds`]), and the front end's limits, each
 /// at the limit and one over: types nested 32 deep, 16 `use` lines, 64
 /// attributes, 4096 members, a file of `source` octets, a label of 63
 /// octets, 4096 names on a `use` line, 4096 errors in a method's list,
@@ -326,6 +357,7 @@ pub fn front_end_seeds() -> Vec<(String, Vec<u8>)> {
             ));
         }
     }
+    out.extend(kernel_corpus_seeds());
     let limits = Limits::default();
     for (what, n) in [("at", 0), ("over", 1)] {
         // Nesting: `seq<...>` inside `seq<...>`, as deep as the limit.
@@ -549,8 +581,8 @@ pub const FRAME_MAX: usize = MAX_NAME + 13;
 /// The module an input's frame names, and the rest of the input. The
 /// frame is the module's interface reference, with its own minor, and
 /// LF, as in `aspis.rpc/1.0`: a text frame keeps a committed regression
-/// pointing at the same module when C17 adds interfaces, where an index
-/// would shift.
+/// pointing at the same module when interfaces are added, as C17a's were,
+/// where an index would shift.
 pub fn split_frame(data: &[u8]) -> Option<(&'static Module, &[u8])> {
     let nl = data.iter().take(FRAME_MAX).position(|&b| b == b'\n')?;
     let r = names::parse_interface_ref(&data[..nl]).ok()?;
@@ -794,12 +826,6 @@ pub fn decode_with(subject: &dyn Subject, m: &'static Module, rest: &[u8]) -> Op
         }
     }
     Some(j)
-}
-
-/// `idl-decode` for one module: the seam for C17's per-kernel-interface
-/// targets, each a row whose entry calls this with its own module.
-pub fn decode_module(m: &'static Module, rest: &[u8]) {
-    let _ = decode_with(m, m, rest);
 }
 
 /// `idl-decode`: the generated decoders of every embedded module, the
@@ -1270,6 +1296,172 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
     out.push(("no-module".into(), b"org.example.none/1.0\n\0\0\0".to_vec()));
     out
 }
+
+// ---- idl-kernel-<object>: one `[kernel]` interface each (C17a) -----------
+
+/// The kinds an `idl-kernel-` row reaches: no input (`short`), and an
+/// arm that accepts its input or refuses it.
+pub const WORDS_KINDS: &[&str] = &["short", "ok", "malformed"];
+
+/// The kinds a row over the word codec, `words`, reaches.
+pub fn words_kinds(words: fn(&[u8]) -> Option<bool>, data: &[u8]) -> Vec<&'static str> {
+    match words(data) {
+        None => vec!["short"],
+        Some(true) => vec!["ok"],
+        Some(false) => vec!["malformed"],
+    }
+}
+
+/// A row over the word codec's generated seeds, for each of its `arms`
+/// (`seed` writes one):
+///
+/// - the words of the value all-zero words decode to, a counted
+///   decoder's with one element (accepted);
+/// - the arm's octet alone, and with a count or length word of
+///   `u64::MAX`, which no arm with a word to read accepts;
+/// - that first seed less its last octet, which ends mid-word;
+/// - no input at all, `short`.
+pub fn words_seeds(
+    arms: &[&str],
+    seed: fn(usize, &mut [u8]) -> Option<usize>,
+) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for (i, name) in arms.iter().enumerate() {
+        // `super::plain::SlotName` is `plain-slotname`: lowercase, each
+        // run of other characters one `-` (`harness::valid_name`).
+        let stem = name
+            .trim_start_matches("super::")
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+            .join("-");
+        let mut buf = vec![0u8; 1 + idl_rt::kernel::buffer::SIZE];
+        if let Some(n) = seed(i, &mut buf) {
+            buf.truncate(n);
+            if n > 1 {
+                out.push((format!("{stem}-mid-word"), buf[..n - 1].to_vec()));
+            }
+            out.push((stem.clone(), buf));
+        }
+        let pick = u8::try_from(i).unwrap_or(u8::MAX);
+        out.push((format!("{stem}-empty"), vec![pick]));
+        let mut max = vec![pick];
+        max.extend_from_slice(&u64::MAX.to_le_bytes());
+        out.push((format!("{stem}-max"), max));
+    }
+    out.push(("short".into(), Vec::new()));
+    out
+}
+
+/// The word codec's arms of every `[kernel]` interface, by the object's
+/// name: its generated `fuzz::WORD_ARMS`, empty for an interface that
+/// declares no struct, enum or flags type and has no buffer-borne result.
+/// An interface gets an `idl-kernel-` row exactly when its arms aren't
+/// empty (docs/design/call-language.md, "Trust-boundary parsers"):
+/// `tests/targets.rs` checks that this table names every `[kernel]`
+/// interface, and that the rows are those with arms, so an interface that
+/// gains its first arm fails the test until its row is added, and one
+/// that loses its last fails it until its row goes.
+macro_rules! kernel_word_arms {
+    ($($object:ident),+ $(,)?) => {
+        /// Every `[kernel]` interface's word codec arms ([`kernel_word_arms`]).
+        pub const KERNEL_WORD_ARMS: &[(&str, &[&str])] = &[
+            $((
+                stringify!($object),
+                aspis_interfaces::aspis::kernel::$object::v1::fuzz::WORD_ARMS,
+            ),)+
+        ];
+    };
+}
+
+kernel_word_arms!(
+    address_space,
+    boot_framebuffer,
+    clock,
+    cnode,
+    device_memory,
+    endpoint,
+    eventcount,
+    interrupt_control,
+    interrupt_handler,
+    its_device,
+    job,
+    job_memory,
+    log_ring,
+    memory,
+    pager_object,
+    reply,
+    sched_context,
+    sched_control,
+    thread,
+    untyped,
+    wait_set,
+);
+
+/// Each `idl-kernel-` row's functions, by the object's name: the
+/// [`Target`](crate::Target) table's fields are plain functions, so each
+/// row gets its own, over its own interface's word codec.
+macro_rules! kernel_rows {
+    ($($object:ident),+ $(,)?) => {
+        /// The `idl-kernel-` rows' entry, kinds and seeds functions, one
+        /// module per `[kernel]` interface with word codec arms (C17a).
+        pub mod kernel {
+            $(
+                pub mod $object {
+                    use aspis_interfaces::aspis::kernel::$object::v1 as m;
+
+                    /// The row's entry: the word codec (`fuzz::words`).
+                    pub fn run(data: &[u8]) {
+                        let _ = m::fuzz::words(data);
+                    }
+
+                    /// The kinds an input reaches.
+                    pub fn kinds(data: &[u8]) -> Vec<&'static str> {
+                        super::super::words_kinds(m::fuzz::words, data)
+                    }
+
+                    /// The row's generated seeds.
+                    pub fn seeds() -> Vec<(String, Vec<u8>)> {
+                        super::super::words_seeds(m::fuzz::WORD_ARMS, m::fuzz::words_seed)
+                    }
+                }
+            )+
+        }
+    };
+}
+
+// The 13 `[kernel]` interfaces with word codec arms. For 5, the arms
+// include a generated buffer decoder that `aspis-rt` runs on what the
+// kernel wrote: `address_space`, `job`, `job_memory` and `thread`
+// through `take_buffer`, and `log_ring`'s stream items. A struct's or
+// enum's `Words` decoder also reads a register result, through
+// `from_word`: `boot_framebuffer`'s one arm, `state`, reaches `aspis-rt`
+// only that way. Other arms decode types `aspis-rt` only encodes, such as
+// `memory`'s and `device_memory`'s `map_rights` and `untyped`'s `kind`,
+// or reads through its own code, such as `endpoint`'s and
+// `reply`'s deliveries (`ipc::take_delivery`); the rows hold the
+// generated codec to its contract all the same. The other 8 interfaces
+// declare no struct, enum or flags type and have no buffer-borne result,
+// so no arms and no row: `wait_set`, `eventcount`, `sched_context`,
+// `sched_control`, `interrupt_control`, `interrupt_handler` and `clock`,
+// and `its_device`, which declares nothing at all
+// ([`KERNEL_WORD_ARMS`]).
+kernel_rows!(
+    endpoint,
+    reply,
+    thread,
+    cnode,
+    untyped,
+    address_space,
+    memory,
+    pager_object,
+    job,
+    log_ring,
+    boot_framebuffer,
+    device_memory,
+    job_memory,
+);
 
 // ---- idl-generated -----------------------------------------------------
 

@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: two methods whose codecs in the generated buffer module share a name: a stream's item decoder and another method's result decoder, and a stream's prefix reader and another method's request encoder.
+
+// expect: method 'read_item''s codec `decode_read_item` is also method 'read''s
+// expect: method 'a_item_prefix''s codec `encode_a_item_prefix` is also method 'encode_a''s
+
+[id(org.example.kc.codec_names), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface codec_names {
+    [closed] struct r { a: u64, t: string<64> }
+    [lossy] @1 read(after: u64?) -> stream<r>;
+    @2 read_item() -> string<8>;
+    [lossy] @3 encode_a(after: u64?) -> stream<r>;
+    @4 a_item_prefix(x: bytes<8>);
+}

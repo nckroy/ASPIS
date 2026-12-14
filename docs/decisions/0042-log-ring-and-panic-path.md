@@ -4,7 +4,7 @@
 # 0042. The kernel log ring and the panic path
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -34,12 +34,12 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - up to 1024 bytes of UTF-8 text.
 3. **Writing never blocks.**
    - Only the kernel writes. A writer reserves space atomically, so CPUs don't wait for each other, and the oldest records are overwritten.
-   - A reader that falls behind sees a gap in the sequence numbers and learns how many records it lost.
+   - A reader that falls behind is told that it lost records, and the gap in the sequence numbers tells it about how many.
 4. **Where output goes.**
    - The ring keeps every level.
    - The UART and the framebuffer show records at or above the `log.level` argument, which is `info` by default.
 5. **Reading needs a capability.**
-   - The ring is a kernel object with a read-only interface: read from a sequence number, and wait for new records.
+   - The ring is a kernel object with a read-only interface: read one record at a time from a ring position, and wait for new records. Each read returns the position the next read starts at, and says whether records were lost when the reader fell behind; the gap in sequence numbers tells about how many (rule 3). Records keep their sequence numbers (rule 2), but a read names a position, which finds its record in constant time: the records have different lengths, so a read by sequence number would have to walk the ring from the oldest record ([kernel specification, "The log ring"](../design/kernel-specification.md#the-log-ring)).
    - The kernel gives the capability only to the root server. The root server passes it on: to the server that collects system logs (C74), to Display SVG to import the console's text (D55), and to debuggers.
    - The interface is written in the IDL with the other kernel interfaces (M2). Until then, M1 writes the ring and the UART only.
 6. **The kernel tracks the boot framebuffer's state:**
@@ -57,9 +57,9 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
 
 ## Consequences
 
-- **Readers never stall the kernel.** A slow log reader loses records and knows how many it lost. It never delays a CPU.
+- **Readers never stall the kernel.** A slow log reader loses records, and knows that it lost them and about how many. It never delays a CPU.
 - **The log is private by default.** Kernel messages can reveal memory layout. Only holders of the ring's capability can read them, and the root server decides who those are.
-- **Display SVG's import has a source.** It reads the console's text from the ring by sequence number (D55).
+- **Display SVG's import has a source.** It reads the console's text from the ring, by ring position (D55).
 - **A display driver's contract is fixed.** Before a hardware display driver takes over scan-out, it must retire the boot framebuffer. After that, panics go to the UART only, as [0009](0009-text-as-graphics-console.md)'s Consequences expect.
 - **Timestamps are counter ticks.** Turning them into wall-clock time is a reader's job, once the node has authenticated time.
 

@@ -90,6 +90,14 @@ pub trait VmStore: Records {
     /// Sets the head of that list.
     fn set_reap_head(&mut self, pa: u64);
 
+    /// The slot that holds the original capability to the kernel interface
+    /// library's object, which no lookup reaches: the parent of every
+    /// executable library mapping's copy, so no revocation a process can
+    /// make removes that mapping (ADR 0059, rule 3; ADR 0049, rule 4;
+    /// [`crate::mapping::map`]). The kernel's is its originals slot 21.
+    /// `None` refuses every executable map of the library.
+    fn library_original(&self) -> Option<kcap::SlotRef>;
+
     // The pager protocol's effects ([`crate::pager`]): the thread's wait,
     // the endpoint's queue and the core's work list are the kernel's
     // (`ksched::donation`, `kipc::endpoint`); the host model records them.

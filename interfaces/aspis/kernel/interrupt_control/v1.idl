@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Interrupt control: making interrupt handlers, and MSI through GICv2m
+//! and the ITS (ADR 0055; kernel specification, "Interrupt handlers", "MSI
+//! and the GICv3 ITS").
+//!
+//! seL4's IRQControl, with ASPIS's MSI calls.
+
+[id(aspis.kernel.interrupt_control), object_id(reserved(0x010d)), version(1.0), kernel]
+interface interrupt_control {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7 { need_bits: u8? };
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The MSI controller is absent, not driven by the kernel, not set up, has
+    /// failed, or has no vector free (ADR 0055; K39). The one error that can
+    /// come after a change.
+    error unavailable = 14;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job of the untyped memory given, or an ancestor, is ending or has
+    /// ended.
+    [refused]
+    error job_dying = 19;
+
+    /// Makes a handler for INTID `intid` into the empty slot at
+    /// `destination`, at depth 64. `mode` holds bit 0 edge-triggered and
+    /// the target core in bits 8 to 15; the rest are reserved.
+    @1 get(intid: u32, mode: u64, [sensitive] destination: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable);
+
+    /// Allocates `count` MSI vectors for the device with requester ID
+    /// `requester` (segment, bus, device and function). `count` is in bits
+    /// 0 to 31 (1 to 64) and the core set from bit 32. Through the ITS,
+    /// `table` is untyped memory for the device's table, and the device's
+    /// object goes to the slot at `destination` and the handlers to the
+    /// slots after it; through GICv2m the handlers go from `destination`,
+    /// their count rounded up to a power of two. `table` from a dying
+    /// job's untyped memory is refused `job_dying`. Returns the doorbell's
+    /// physical address, vector 0's data, and the handlers made. A long
+    /// operation.
+    @2 msi_alloc(requester: u32, count: u64, table: slot<aspis.kernel.untyped/1>?, [sensitive] destination: u64) -> (doorbell: u64, data: u64, handlers: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable, no_memory, job_dying);
+
+    /// Sets up the ITS's tables from `memory`. A piece too small is
+    /// invalid_argument, with the size in bits the tables need (K38). A
+    /// long operation.
+    @3 its_setup(memory: slot<aspis.kernel.untyped/1>) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable);
+}

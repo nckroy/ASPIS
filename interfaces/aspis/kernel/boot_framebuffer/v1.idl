@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The boot framebuffer's kernel object: the state that tells the panic
+//! path whether it may still draw (ADR 0042, rule 6; ADR 0009, rule 4).
+//!
+//! Written with C17a and not published: C24 builds the object and its
+//! calls, and publishes this interface then. The states only go forward:
+//! kernel, adopted, retired.
+
+[id(aspis.kernel.boot_framebuffer), object_id(reserved(0x0111)), version(1.0), kernel]
+interface boot_framebuffer {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// Who draws on the boot framebuffer (ADR 0042, rule 6).
+    enum state: u8 {
+        /// The kernel draws its console. A panic is drawn on it.
+        kernel = 0,
+        /// Display SVG has claimed the display, and the kernel has stopped
+        /// drawing. A panic is still drawn on it.
+        adopted = 1,
+        /// A hardware display driver has changed the scan-out. No panic is
+        /// drawn on it again.
+        retired = 2,
+    }
+
+    /// Moves from kernel to adopted: the kernel stops drawing.
+    [requires(write)]
+    @1 adopt() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Moves to retired, before a display driver changes the scan-out.
+    [requires(write)]
+    @2 retire() error(invalid_capability, wrong_kind, missing_right);
+
+    /// The state.
+    [requires(read), readonly]
+    @3 state() -> state error(invalid_capability, wrong_kind, missing_right);
+}

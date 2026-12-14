@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: a `[kernel]`
+//! interface with no methods, as `aspis.kernel.its_device` is, whose
+//! types no call carries: the glue implements no `Calls` for it, and its
+//! plain values and word layouts still build (`idl::rust::kernel`).
+
+[id(org.example.kc.types), object_id(reserved(0x0f07)), version(1.0), kernel]
+interface types {
+    const most: u8 = 4;
+
+    alias name = string<16>;
+
+    enum level: u32 {
+        low = 0,
+    }
+
+    [closed]
+    struct pair {
+        a: u64,
+        b: seq<name, most>,
+    }
+
+    /// A union, which no call may carry, declared all the same.
+    union either {
+        @1 a: u64,
+        @2 b: string<8>,
+    }
+
+    /// An object type, which no value may hold.
+    [type(org.example.kc.widget)]
+    object widget {
+        n: u64,
+    }
+
+    [refused]
+    error busy = 1 { n: u64? };
+}

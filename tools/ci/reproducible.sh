@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-# Builds aspis.efi and initfs.img twice, in different directories and as
-# different users, and fails if the bytes differ (ADR 0038, rule 1).
+# Builds aspis.efi, initfs.img and the kernel interface library twice, in
+# different directories and as different users, and fails if the bytes
+# differ (ADR 0038, rule 1).
 #
 # Run from the repository root, on a host with sudo (a CI runner).
 
@@ -35,7 +36,7 @@ sudo -u "$user" -H env SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" sh -c "
 "
 
 status=0
-for f in aspis.efi initfs.img; do
+for f in aspis.efi initfs.img aspis-kernel-interface.bin; do
     a=$(sha256sum "$root/build/production/$f" | cut -d' ' -f1)
     b=$(sudo sha256sum "$other/build/production/$f" | cut -d' ' -f1)
     echo "$f: $a"
@@ -48,7 +49,7 @@ if [ "$status" -ne 0 ]; then
     # Report the difference with diffoscope (ADR 0038, rule 1).
     sudo apt-get update -qq
     sudo apt-get install -y -qq diffoscope-minimal >/dev/null
-    for f in aspis.efi initfs.img kernel.elf; do
+    for f in aspis.efi initfs.img kernel.elf aspis-kernel-interface.elf; do
         sudo diffoscope --max-report-size 200000 "$root/build/production/$f" "$other/build/production/$f" || true
     done
 fi
