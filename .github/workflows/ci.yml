@@ -86,11 +86,16 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/mermaid" mermaid@latest puppeteer-core@25
           git ls-files -z '*.md' | NODE_PATH="$RUNNER_TEMP/mermaid/node_modules" xargs -0 node tools/ci/check-mermaid.js
 
+  # Each job's timeout is sized on PR #43's times on this runner, with C17b's
+  # additions, and at least a third left free, so a cold cache still fits:
+  # lint 3 min (about 4 with C17b), the tests 13.5 min (about 16), the two
+  # reproducible builds 4 min (about 5). A timeout catches a hang.
   lint:
     name: rustfmt and clippy
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -103,12 +108,14 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      # Host tests, the production-image check, the in-QEMU tests on the two
-      # per-change configurations, a boot through GRUB on each, and a
-      # forced panic (ADR 0036, rules 3 and 8).
+      # Host tests, the production-image check, the test images' marker
+      # check, the in-QEMU tests on the two per-change configurations, a
+      # boot through GRUB on each, a forced panic, and a boot whose
+      # root-server entry's digest doesn't match (ADR 0036, rules 3 and 8).
       - run: mkdir -p build && cargo xtask test 2>&1 | tee build/test.log
         shell: bash -o pipefail {0}
       - name: Screens and logs
@@ -296,12 +303,14 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
           qemu: "false"
       # Two builds, in different directories and as different users, must
-      # give the same aspis.efi, initfs.img and kernel interface library
-      # image, aspis-kernel-interface.bin (ADR 0038, rule 1).
+      # give the same aspis.efi, initfs.img, kernel interface library
+      # image, aspis-kernel-interface.bin, and production root server's
+      # ELF, programs/root-server.elf (ADR 0038, rule 1).
       - run: sh tools/ci/reproducible.sh

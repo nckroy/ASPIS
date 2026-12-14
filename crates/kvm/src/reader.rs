@@ -5,7 +5,7 @@
 //! ADR 0057, rule 4; kernel specification, "Kernel bindings that hold
 //! capabilities", K46, K78).
 //!
-//! **The copy.** Clone of a pager-backed or contiguous object keeps a copy
+//! **The copy.** Clone of a pager-backed or immutable contiguous object keeps a copy
 //! of the capability presented, read only, in the clone's slot 1, in the
 //! read-through role, as a child of the presented capability; a clone of
 //! a clone that reads through keeps another copy beside the cloned

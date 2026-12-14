@@ -31,7 +31,7 @@
 /// ```text
 /// kinds! {
 ///     pub const TABLE = ["extra", ...];      // names no function gives
-///     fn name_of(x: &Type) { Pattern => "name", ... }
+///     fn name_of(x: &Type) { Pattern => "name", ... }   // or pub fn
 ///     ...
 /// }
 /// ```
@@ -39,14 +39,14 @@ macro_rules! kinds {
     (
         $(#[$cm:meta])* $cvis:vis const $table:ident = [$($extra:literal),* $(,)?];
         $(
-            $(#[$fm:meta])* fn $f:ident($arg:ident: $ty:ty) {
+            $(#[$fm:meta])* $fvis:vis fn $f:ident($arg:ident: $ty:ty) {
                 $($pat:pat => $name:literal),+ $(,)?
             }
         )+
     ) => {
         $(#[$cm])* $cvis const $table: &[&str] = &[$($extra,)* $($($name,)+)+];
         $(
-            $(#[$fm])* fn $f($arg: $ty) -> &'static str {
+            $(#[$fm])* $fvis fn $f($arg: $ty) -> &'static str {
                 match $arg {
                     $($pat => $name,)+
                 }
@@ -65,6 +65,7 @@ pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
 pub mod kargs_targets;
+pub mod loader_targets;
 pub mod object_id_targets;
 pub mod oracle;
 pub mod repo;
@@ -823,6 +824,106 @@ kernel_row!(
 );
 kernel_row!(IDL_KERNEL_JOB_MEMORY, "idl-kernel-job-memory", job_memory);
 
+/// The ELF load policy (C17b; K79): `aspis_elf::plan` on any file, the
+/// placement of accepted plans, and the `object` crate's low-level reader
+/// as a second oracle ([`loader_targets`]). No grammar: ELF has none
+/// here.
+pub const ELF_LOAD_PLAN: Target = Target {
+    name: "elf-load-plan",
+    chunk: "C17b",
+    adr: "0068, rule 4; 0035, rule 5",
+    paths: &["crates/elf"],
+    extra_paths: &[],
+    // The root server's ELF is 37 KiB stripped, and test-root's, the
+    // largest committed seed, 205 KiB; 1 MiB holds programs of that kind
+    // with room, and a relocation table of 40,960 entries.
+    max_len: MIB,
+    // The plan, the second oracle and a placement of up to PLACE_MAX
+    // (8 MiB). The slowest seeds, the longest relocation table and a span
+    // of PLACE_MAX, took 1.3 ms in the test build and 8 ms in the
+    // fuzz binary. Peak memory, 16 MiB: the placement's two copies.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: loader_targets::elf_load_plan,
+    kinds: loader_targets::ELF_KINDS,
+    kinds_of: loader_targets::elf_load_plan_kinds,
+    seeds: loader_targets::elf_load_plan_seeds,
+    dict: dict::elf_load_plan,
+};
+
+/// The startup block's decoder (C17b; K65): the round trip, the values
+/// and the bounds, and the writer's refusals ([`loader_targets`]). No
+/// grammar (C17b).
+pub const STARTUP_BLOCK: Target = Target {
+    name: "startup-block",
+    chunk: "C17b",
+    adr: "0068, rule 4; 0060, rule 4",
+    paths: &["crates/startup-block"],
+    extra_paths: &[],
+    // The block is one page at most; 1 KiB past it reaches the length
+    // checks.
+    max_len: aspis_startup_block::PAGE + KIB,
+    // One decode with its round trip, and two writes of at most a page:
+    // under 0.1 ms a seed in the test build. Peak memory, near zero.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: loader_targets::startup_block,
+    kinds: loader_targets::BLOCK_KINDS,
+    kinds_of: loader_targets::startup_block_kinds,
+    seeds: loader_targets::startup_block_seeds,
+    dict: dict::startup_block,
+};
+
+/// The initial image's reader (C17b; ADR 0037, rule 2; K80): its own
+/// properties, the round trip by value, and a one-way match of
+/// `grammars/initfs.abnf` up to [`loader_targets::INITFS_GRAMMAR_MAX`]
+/// ([`loader_targets`]). The grammar's agreement is one way, so `grammar`
+/// is `None`, and the matcher is an extra path, as is the root manifest,
+/// which pins the SHA-512 the entries' digests are checked with.
+pub const INITFS_PARSE: Target = Target {
+    name: "initfs-parse",
+    chunk: "C17b",
+    adr: "0037, rule 2; 0068, rules 4 and 5",
+    paths: &[
+        "crates/initfs",
+        "grammars/initfs.abnf",
+        "grammars/initfs.vectors",
+    ],
+    extra_paths: &["crates/abnf", "Cargo.toml"],
+    // No format limit below the stub's; 1 MiB holds images of every
+    // shape with room, and the rebuild's bound skips larger rebuilds
+    // (`initfs::fuzz::REBUILD_MAX`).
+    max_len: MIB,
+    // The reader's checks, the rebuild of up to REBUILD_MAX (8 MiB), and
+    // the grammar's matches of up to INITFS_GRAMMAR_MAX (32 KiB). The
+    // costliest axis is the entry count, which only max_len bounds: the
+    // slowest seed, `max-entries`, the 8,191 entries 1 MiB holds with
+    // names that don't ascend, took 64 to 66 ms in the test build and 163
+    // to 168 ms in the fuzz binary, about half of it the reader's two
+    // quadratic duplicate checks, the parse's and the determinism check's
+    // (C17b's coverage review, which found the oracle quadratic too and
+    // timing out at 4,095 entries). That is under a quarter of 1 s here,
+    // but `tests/bounds.rs`, which holds the test build's time at the
+    // measured 2.6 times to half the timeout, would pass a CI runner three
+    // times as slow with 2% to spare. So the timeout is 2 s: the fuzz
+    // binary takes under a tenth of it here, and under a quarter on such a
+    // runner. `grammar-max` took 40 ms and 84 to 89 ms. Peak memory,
+    // 16 MiB, on `rebuild-max`: the rebuild's two images of 8 MiB.
+    timeout_s: 2,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: loader_targets::initfs_parse,
+    kinds: loader_targets::INITFS_KINDS,
+    kinds_of: loader_targets::initfs_parse_kinds,
+    seeds: loader_targets::initfs_parse_seeds,
+    dict: dict::initfs_parse,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -834,8 +935,9 @@ kernel_row!(IDL_KERNEL_JOB_MEMORY, "idl-kernel-job-memory", job_memory);
 /// C17a, the 13 `idl-kernel-` rows ([`kernel_row`]), appended after C09's
 /// for the same reason. The 8 `[kernel]` interfaces whose generated
 /// `fuzz::WORD_ARMS` is empty have none
-/// ([`idl_targets::KERNEL_WORD_ARMS`]). `crates/initfs` joins with C19,
-/// and C17b's ELF parser with C17b. The order matters: the nightly deals
+/// ([`idl_targets::KERNEL_WORD_ARMS`]). C17b's loader parsers, the ELF
+/// load policy, the startup block and `crates/initfs`, are the three rows
+/// after them ([`loader_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -869,12 +971,15 @@ pub const TARGETS: &[Target] = &[
     IDL_KERNEL_BOOT_FRAMEBUFFER,
     IDL_KERNEL_DEVICE_MEMORY,
     IDL_KERNEL_JOB_MEMORY,
+    ELF_LOAD_PLAN,
+    STARTUP_BLOCK,
+    INITFS_PARSE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Five keep each shard at 6 or 5 of the 28 targets,
+/// files against it). Five keep each shard at 7 or 6 of the 31 targets,
 /// so each gets the full 600 s inside its shard's 4,200 s budget; a shard
 /// past 8 targets fails `nightly_shards`, and a sixth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

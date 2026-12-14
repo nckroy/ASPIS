@@ -4,7 +4,7 @@
 # 0035. Toolchain, image linkage and the ESP layout
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -23,7 +23,7 @@ The project owner decided on 2026-11-25: the kernel travels as a payload, the to
 Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0045](0045-linking-the-kernel-and-stub-on-stable-rust.md)):
 
 - **`-C relocation-model=pie` isn't enough.** For `aarch64-unknown-none`, rustc links statically and produces an ordinary executable even with that flag. The linker needs `-pie` and `--no-dynamic-linker` too.
-- **The prebuilt `core` isn't position-independent.** Rust ships `core` for this target compiled without PIC, so some of its read-only data holds absolute pointers. A position-independent kernel then needs dynamic relocations in read-only sections, which the linker refuses unless given `-z notext`. Rebuilding `core` as PIC would take `build-std`, which is nightly-only.
+- **The prebuilt `core` isn't position-independent.** Rust ships `core` for this target compiled without position-independent code (PIC), so some of its read-only data holds absolute pointers. A position-independent kernel then needs dynamic relocations in read-only sections, which the linker refuses unless given `-z notext`. Rebuilding `core` as PIC would take `build-std`, which is nightly-only. For user programs, C17b found a stable remedy: fat link-time optimization (LTO) compiles the prebuilt `core` again, with the program's relocation model, so a program links with `-z text` (rule 5).
 - **The stub's debug record depends on build paths.** Even with debug information turned off in Cargo, lld-link writes a CodeView record naming a PDB, whose GUID it derives from the PDB's contents, which include absolute paths. So two builds of the same commit in different directories gave different `aspis.efi` files. `/DEBUG:NONE` removes the record.
 
 ## Decision
@@ -40,10 +40,11 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
    - The stub loads the kernel's segments at a physical address aligned to 2 MiB, zeroes its uninitialized data and applies its relocations for the chosen virtual base. The kernel never relocates itself.
    - Read-only protection starts after relocation. Some relocations land in the kernel's read-only data. The stub applies them while nothing is write-protected: the MMU is on under UEFI's identity map, and the kernel isn't running yet. The kernel maps its text and read-only data read-only only after that, when it builds its own page tables in C10, which also makes every mapping either writable or executable, never both ([0048](0048-kernel-memory-and-address-spaces.md), rule 6).
    - The build links the stub with `/version:1.0`, `/Brepro` and `/DEBUG:NONE`, so the image's major version is 1, its timestamp is deterministic, and no PDB or debug record is produced. So `aspis.efi` doesn't depend on where it was built. Debugging the stub uses symbols from a separate build when it needs them.
-   - The build order is: the kernel interface library, then the kernel, then `initfs.img`, then the stub that embeds both, then signing. The library is built once, checked and flattened, and both kernel flavors embed the same bytes ([0059](0059-the-kernel-interface-library.md), rule 3).
+   - The build order is: the kernel interface library, then the kernel, then the user programs, then `initfs.img`, which holds them, then the stub that embeds the kernel and the image's digest, then signing. The library is built once, checked and flattened, and both kernel flavors embed the same bytes ([0059](0059-the-kernel-interface-library.md), rule 3).
 4. **The stub may move the kernel.** Because the kernel is position-independent and the stub relocates it, the stub can choose its virtual base. Until C78, the base is fixed. Whether the stub randomizes it, using the firmware's seed for its own purpose as [0021](0021-entropy-before-keys.md), rule 3 allows, is decided with C78.
 5. **User-space programs are `no_std` until there is a std port.**
-   - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and linker script.
+   - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and link settings.
+   - Each program is a static position-independent executable (PIE), linked with `-pie`, `--no-dynamic-linker`, `-z text`, `-z max-page-size=4096`, `-z separate-loadable-segments` and `--build-id=none`, in the `user` profile, which turns on fat LTO. LTO compiles the prebuilt `core` with the program's relocation model, so no relocation lands in a read-only segment: the spawner maps read-only segments in place, and the stub's copy of the root server never patches a read-only page ([kernel specification, K79](../design/kernel-specification.md#k79-relocations-in-user-programs)). Each program's `build.rs` passes the flags, and the build checks every program against the load policy.
    - A Rust standard library for ASPIS needs a custom target, and so nightly, until `build-std` is stable. Whether and when to port it is decided when the POSIX personality or applications need it.
 6. **The EFI system partition has two slots.**
 

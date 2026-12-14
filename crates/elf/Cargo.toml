@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-elf"
+description = "The ASPIS ELF load policy: a pure function from a static PIE to a load plan (kernel specification K79, K66)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/reject 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+default = []
+# The ELF writer the tests, xtask's tests and the fuzz seeds build inputs
+# with. It allocates; the boot stub and spawners never turn it on.
+writer = []
+
+[dev-dependencies]
+# The tests use the writer.
+aspis-elf = { path = ".", features = ["writer"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "accept"
+path = "tests/accept.rs"
+
+[[test]]
+name = "reject"
+path = "tests/reject.rs"
+
+[[test]]
+name = "place"
+path = "tests/place.rs"
+
+[[test]]
+name = "oracle"
+path = "tests/oracle.rs"

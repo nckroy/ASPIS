@@ -25,5 +25,13 @@ kabi.workspace = true
 # The library's build reads its entry table (C17a).
 aspis-kil-format.workspace = true
 kipc.workspace = true
+# Every built user program must pass the ELF load policy (C17b).
+aspis-elf.workspace = true
+# The root server must also pass the stub's own refusals (C17b).
+bootinfo = { workspace = true, features = ["elf"] }
 initfs = { workspace = true, features = ["std"] }
 sha2.workspace = true
+
+[dev-dependencies]
+# The user-program check's tests build ELF files with its writer.
+aspis-elf = { workspace = true, features = ["writer"] }

@@ -25,6 +25,10 @@ aspis-kil-format.workspace = true
 # ADR 0070's names, for identify (K75).
 aspis-object-id.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
+# The startup block's decoder, which the start runs over its copy of the
+# block (K65; ADR 0068, rule 2: aspis-rt parses nothing itself), and the
+# default layout's constants.
+aspis-startup-block.workspace = true
 # Never kabi: the private call numbers and kind codes are the library's
 # and the kernel's alone (ADR 0059, rule 2).
 
@@ -40,6 +44,9 @@ idl-rt.workspace = true
 kipc.workspace = true
 # The kernel's lookups, which `cspace::resolve` is checked against.
 kcap.workspace = true
+# The kernel's retype arithmetic, which the untyped pool's watermarks are
+# checked against.
+kmem.workspace = true
 # The IDL compiler's fixtures' bindings, which the `[kernel]` fixtures'
 # generated glue implements (`fixture`).
 idl-fixtures.workspace = true
@@ -94,3 +101,35 @@ path = "tests/time.rs"
 [[test]]
 name = "stream"
 path = "tests/stream.rs"
+
+[[test]]
+name = "start"
+path = "tests/start.rs"
+
+[[test]]
+name = "slots"
+path = "tests/slots.rs"
+
+[[test]]
+name = "untyped"
+path = "tests/untyped.rs"
+
+[[test]]
+name = "untyped_destination"
+path = "tests/untyped_destination.rs"
+
+[[test]]
+name = "root_server_shape"
+path = "tests/root_server_shape.rs"
+
+[[test]]
+name = "id"
+path = "tests/id.rs"
+
+[[test]]
+name = "thread"
+path = "tests/thread.rs"
+
+[[test]]
+name = "window"
+path = "tests/window.rs"

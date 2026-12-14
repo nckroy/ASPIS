@@ -1,0 +1,541 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Every refusal, from the decoder or the writer, with at least one input
+//! each; every kind is reached.
+
+mod common;
+
+use std::collections::HashSet;
+
+use aspis_startup_block::{
+    Block, Cap, Environment, Error, Id, Image, Library, MainThread, PAGE, Piece, SelfRecord,
+    Writer, fuzz, kind,
+};
+use common::*;
+
+/// The minimum block's records: LIBRARY at 32, SELF at 56, ID at 136,
+/// MAIN_THREAD at 192, IMAGE at 272; 312 octets.
+const LIBRARY_AT: usize = 32;
+const SELF_AT: usize = 56;
+const MAIN_AT: usize = 192;
+const IMAGE_AT: usize = 272;
+
+fn put32(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put64(b: &mut [u8], at: usize, v: u64) {
+    b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// The minimum block, changed by `f`, decoded.
+#[track_caller]
+fn mutated(f: impl FnOnce(&mut Vec<u8>)) -> Error {
+    let mut b = minimum();
+    f(&mut b);
+    let e = Block::decode(&b).unwrap_err();
+    // The fuzz entry refuses it the same way.
+    assert_eq!(fuzz::decode(&b), Err(e));
+    e
+}
+
+/// A block written with the required records and `extra`'s, or the
+/// writer's refusal.
+fn written(
+    s: &SelfRecord,
+    m: &MainThread,
+    i: &Image,
+    l: Library,
+    extra: impl FnOnce(&mut Writer<'_>) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    w.library(l)?;
+    extra(&mut w)?;
+    w.self_record(s)?;
+    w.id(&Id::absent(0))?;
+    w.main_thread(m)?;
+    w.image(i)?;
+    let n = w.finish()?.len;
+    Ok(page[..n].to_vec())
+}
+
+#[track_caller]
+/// The writer's refusal of a block with `s`, `m`, `i` and `l`.
+fn writer_refuses(s: &SelfRecord, m: &MainThread, i: &Image, l: Library) -> Error {
+    written(s, m, i, l, |_| Ok(())).unwrap_err()
+}
+
+/// The layout comment above matches the minimum block.
+#[test]
+fn the_minimum_layout() {
+    let b = minimum();
+    assert_eq!(b.len(), 312);
+    for (at, ty) in [
+        (LIBRARY_AT, kind::LIBRARY),
+        (SELF_AT, kind::SELF),
+        (136, kind::ID),
+        (MAIN_AT, kind::MAIN_THREAD),
+        (IMAGE_AT, kind::IMAGE),
+    ] {
+        assert_eq!(&b[at..at + 4], &ty.to_le_bytes());
+    }
+}
+
+#[test]
+fn every_kind_is_reached() {
+    let mut seen = HashSet::new();
+    let mut see = |e: Error, want: Error| {
+        assert_eq!(e, want);
+        seen.insert(e);
+    };
+
+    // The header.
+    see(
+        Block::decode(&minimum()[..20]).unwrap_err(),
+        Error::Truncated,
+    );
+    see(
+        Block::decode(&minimum()[..300]).unwrap_err(),
+        Error::Truncated,
+    );
+    see(mutated(|b| b[0] = b'X'), Error::BadMagic);
+    see(mutated(|b| b[8] = 2), Error::BadMajor);
+    see(mutated(|b| b[12] = 40), Error::BadHeaderLength);
+    see(mutated(|b| b[14] = 1), Error::BadFlags);
+    see(mutated(|b| put32(b, 16, 24)), Error::BadTotalLength);
+    see(mutated(|b| put32(b, 16, 4104)), Error::BadTotalLength);
+    see(mutated(|b| put32(b, 16, 316)), Error::BadTotalLength);
+    see(mutated(|b| b[20] += 1), Error::BadRecordCount);
+    see(mutated(|b| b[24] = 1), Error::NonzeroReserved);
+    see(mutated(|b| b[31] = 1), Error::NonzeroReserved);
+    // Octets past the block.
+    see(mutated(|b| b.push(1)), Error::NonzeroPadding);
+
+    // Records' framing.
+    see(
+        mutated(|b| put32(b, LIBRARY_AT + 4, 4)),
+        Error::BadRecordLength,
+    );
+    see(
+        mutated(|b| put32(b, LIBRARY_AT + 4, 16)),
+        Error::BadRecordLength,
+    );
+    see(
+        mutated(|b| put32(b, LIBRARY_AT + 4, 0x1_0000)),
+        Error::BadRecordLength,
+    );
+    see(mutated(|b| put32(b, LIBRARY_AT, 0)), Error::BadRecordType);
+    see(mutated(|b| put32(b, IMAGE_AT, 3)), Error::OutOfOrder);
+    see(
+        mutated(|b| put32(b, IMAGE_AT, kind::MAIN_THREAD)),
+        Error::Repeated,
+    );
+    see(
+        mutated(|b| put32(b, IMAGE_AT, 0x8000_0010)),
+        Error::UnknownCritical,
+    );
+    // IMAGE turned into an unknown record: IMAGE is missing.
+    see(mutated(|b| put32(b, IMAGE_AT, 10)), Error::Missing);
+    // A record's padding: an unknown record of 3 octets, padded to 8.
+    let mut u = written(&child_self(), &main_thread(), &image(), library(), |_| {
+        Ok(())
+    })
+    .unwrap();
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    let b = Block::decode(&u).unwrap();
+    b.write_known(&mut w).unwrap();
+    w.record(11, &[1, 2, 3]).unwrap();
+    let n = w.finish().unwrap().len;
+    u = page[..n].to_vec();
+    assert_eq!(fuzz::decode(&u), Ok(()));
+    let last = u.len() - 1;
+    u[last] = 9;
+    see(Block::decode(&u).unwrap_err(), Error::NonzeroPadding);
+    see(mutated(|b| b[SELF_AT + 8 + 10] = 1), Error::NonzeroReserved);
+    // The ID's present word, 0 or 1.
+    see(mutated(|b| b[136 + 8] = 2), Error::BadId);
+    see(mutated(|b| b[136 + 8 + 7] = 1), Error::BadId);
+
+    // CAPS.
+    let mut max = maximum();
+    let caps_at = 32 + 24 + 8;
+    let entry = |i: usize| caps_at + 8 + i * 48;
+    let max0 = max.clone();
+    max[entry(1) + 9] = b'X';
+    see(Block::decode(&max).unwrap_err(), Error::BadName);
+    max = max0.clone();
+    max[entry(1) + 8] = 0;
+    see(Block::decode(&max).unwrap_err(), Error::BadName);
+    max = max0.clone();
+    max[entry(1) + 8] = 33;
+    see(Block::decode(&max).unwrap_err(), Error::BadName);
+    max = max0.clone();
+    // Entry 1's name made entry 0's.
+    let name0 = max[entry(0) + 9..entry(0) + 41].to_vec();
+    max[entry(1) + 9..entry(1) + 41].copy_from_slice(&name0);
+    see(Block::decode(&max).unwrap_err(), Error::DuplicateName);
+    max = max0.clone();
+    max[entry(2) + 41] = 1;
+    see(Block::decode(&max).unwrap_err(), Error::NonzeroReserved);
+    max = max0.clone();
+    put64(&mut max, entry(3), 0);
+    see(Block::decode(&max).unwrap_err(), Error::ZeroAddress);
+    max = max0.clone();
+    max[caps_at + 4] = 1;
+    see(Block::decode(&max).unwrap_err(), Error::NonzeroReserved);
+    max = max0.clone();
+    max[caps_at] = 65;
+    see(Block::decode(&max).unwrap_err(), Error::TooManyCaps);
+    // A short name with octets after it.
+    let short = written(&child_self(), &main_thread(), &image(), library(), |w| {
+        w.caps([Cap {
+            address: 16,
+            name: b"log",
+        }])
+    })
+    .unwrap();
+    let mut s = short.clone();
+    s[caps_at + 8 + 9 + 3] = b'x';
+    see(Block::decode(&s).unwrap_err(), Error::NonzeroPadding);
+
+    // UNTYPED.
+    let mut root = root_server();
+    let at = root
+        .windows(4)
+        .enumerate()
+        .skip(32)
+        .step_by(8)
+        .find(|(_, w)| *w == kind::UNTYPED.to_le_bytes())
+        .unwrap()
+        .0
+        + 8;
+    let root0 = root.clone();
+    root[at + 8..at + 12].copy_from_slice(&2049u32.to_le_bytes());
+    see(Block::decode(&root).unwrap_err(), Error::TooManyPieces);
+    root = root0.clone();
+    root[at + 16] = 11;
+    see(Block::decode(&root).unwrap_err(), Error::BadPiece);
+    root = root0.clone();
+    root[at + 16] = 48;
+    see(Block::decode(&root).unwrap_err(), Error::BadPiece);
+    root = root0.clone();
+    root[at + 16] = 0x40 | 12;
+    see(Block::decode(&root).unwrap_err(), Error::BadPiece);
+    root = root0.clone();
+    put64(&mut root, at, 0);
+    see(Block::decode(&root).unwrap_err(), Error::ZeroAddress);
+    root = root0.clone();
+    put64(&mut root, at, u64::MAX - 5);
+    see(Block::decode(&root).unwrap_err(), Error::BadRange);
+    root = root0.clone();
+    root[at + 12] = 1;
+    see(Block::decode(&root).unwrap_err(), Error::NonzeroReserved);
+
+    // SELF, through the writer, which makes the decoder's checks.
+    let (m, i, l) = (main_thread(), image(), library());
+    let bad = |f: fn(&mut SelfRecord)| {
+        let mut s = child_self();
+        f(&mut s);
+        writer_refuses(&s, &m, &i, l)
+    };
+    see(bad(|s| s.radix = 0), Error::BadSelf);
+    see(bad(|s| s.guard_size = 57), Error::BadSelf);
+    see(
+        bad(|s| {
+            s.guard_size = 4;
+            s.guard = 16
+        }),
+        Error::BadSelf,
+    );
+    see(bad(|s| s.first_free = 256), Error::BadSelf);
+    see(bad(|s| s.root_cnode = 0), Error::ZeroAddress);
+    // The main scheduling context is required (K64): only the fault
+    // endpoint and the manager session may be 0.
+    see(bad(|s| s.main_sc = 0), Error::ZeroAddress);
+    see(bad(|s| s.first_free = 0), Error::ZeroAddress);
+    // The root server's first free slot must be a root slot itself.
+    let mut r = root_self();
+    r.first_free = (35 << 7) | 1;
+    see(writer_refuses(&r, &m, &i, l), Error::BadSelf);
+    // And the decoder agrees.
+    see(mutated(|b| b[SELF_AT + 8 + 8] = 0), Error::BadSelf);
+
+    // MAIN_THREAD.
+    let s = child_self();
+    let bad = |f: fn(&mut MainThread)| {
+        let mut m = main_thread();
+        f(&mut m);
+        writer_refuses(&s, &m, &i, l)
+    };
+    see(bad(|m| m.stack_size = 0), Error::BadMainThread);
+    see(bad(|m| m.stack_base += 8), Error::Misaligned);
+    see(bad(|m| m.thread_pointer += 8), Error::Misaligned);
+    see(bad(|m| m.ipc_buffer = 0), Error::ZeroAddress);
+    see(bad(|m| m.stack_base = !0xfff), Error::BadMainThread);
+    see(
+        bad(|m| {
+            m.tls_template = 0x40_1000;
+            m.tls_filesz = 9;
+            m.tls_memsz = 8;
+            m.tls_align = 8
+        }),
+        Error::BadMainThread,
+    );
+    see(
+        bad(|m| {
+            m.tls_template = 0x40_1000;
+            m.tls_memsz = 8;
+            m.tls_align = 3
+        }),
+        Error::BadMainThread,
+    );
+    see(bad(|m| m.tls_memsz = 8), Error::ZeroAddress);
+    see(
+        bad(|m| {
+            m.tls_template = 0x40_1000;
+            m.tls_memsz = 8;
+            m.tls_align = 1 << 20
+        }),
+        Error::Misaligned,
+    );
+    see(
+        mutated(|b| put64(b, MAIN_AT + 8 + 8, 0)),
+        Error::BadMainThread,
+    );
+
+    // IMAGE.
+    let bad = |f: fn(&mut Image)| {
+        let mut i = image();
+        f(&mut i);
+        writer_refuses(&s, &m, &i, l)
+    };
+    see(bad(|i| i.phnum = 0), Error::BadImage);
+    see(bad(|i| i.phdrs = 0), Error::BadImage);
+    see(bad(|i| i.phnum = u64::MAX), Error::BadImage);
+    see(bad(|i| i.base = 0), Error::ZeroAddress);
+    see(bad(|i| i.base = 0x40_0800), Error::Misaligned);
+    see(mutated(|b| put64(b, IMAGE_AT + 8, 0)), Error::ZeroAddress);
+
+    // LIBRARY and ENVIRONMENT.
+    let i = image();
+    let bad_l = |l: Library| writer_refuses(&s, &m, &i, l);
+    see(
+        bad_l(Library {
+            base: 0,
+            size: 4096,
+        }),
+        Error::ZeroAddress,
+    );
+    see(
+        bad_l(Library {
+            base: 0x1000,
+            size: 0,
+        }),
+        Error::BadRange,
+    );
+    see(
+        bad_l(Library {
+            base: 0x1800,
+            size: 4096,
+        }),
+        Error::Misaligned,
+    );
+    see(
+        bad_l(Library {
+            base: !0xfff,
+            size: 0x2000,
+        }),
+        Error::BadRange,
+    );
+    see(mutated(|b| put64(b, LIBRARY_AT + 8, 0)), Error::ZeroAddress);
+    let env = |e: Environment| {
+        written(&s, &m, &i, l, |w| {
+            w.caps([])?;
+            w.memory_endpoint(8)?;
+            Ok(())
+        })
+        .and_then(|_| {
+            let mut page = [0u8; PAGE];
+            let mut w = Writer::new(&mut page);
+            w.library(l)?;
+            w.self_record(&s)?;
+            w.environment(e)
+        })
+        .unwrap_err()
+    };
+    see(
+        env(Environment {
+            address: 0,
+            length: 1,
+        }),
+        Error::ZeroAddress,
+    );
+    see(
+        env(Environment {
+            address: 0x1000,
+            length: 0,
+        }),
+        Error::BadRange,
+    );
+    see(
+        env(Environment {
+            address: 0x1001,
+            length: 1,
+        }),
+        Error::Misaligned,
+    );
+
+    // The writer's own refusals.
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    see(w.memory_endpoint(0).unwrap_err(), Error::ZeroAddress);
+    w.self_record(&s).unwrap();
+    see(w.library(l).unwrap_err(), Error::WriteOrder);
+    see(w.record(5, &[]).unwrap_err(), Error::WriteOrder);
+    see(
+        w.record(0x8000_0020, &[]).unwrap_err(),
+        Error::UnknownCritical,
+    );
+    see(
+        w.caps([Cap {
+            address: 1,
+            name: b"a",
+        }])
+        .unwrap_err(),
+        Error::WriteOrder,
+    );
+    see(
+        w.untyped(
+            80,
+            (0..2049).map(|_| Piece {
+                bits: 12,
+                device: false,
+            }),
+        )
+        .unwrap_err(),
+        Error::TooManyPieces,
+    );
+    see(
+        w.untyped(
+            80,
+            [
+                Piece {
+                    bits: 12,
+                    device: false,
+                },
+                Piece {
+                    bits: 9,
+                    device: false,
+                },
+            ]
+            .into_iter(),
+        )
+        .unwrap_err(),
+        Error::BadPiece,
+    );
+    // The refusal took the record back: UNTYPED can be written after all.
+    w.untyped(
+        80,
+        [Piece {
+            bits: 12,
+            device: true,
+        }]
+        .into_iter(),
+    )
+    .unwrap();
+    see(w.finish().unwrap_err(), Error::Missing);
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    w.library(l).unwrap();
+    see(
+        w.caps([
+            Cap {
+                address: 1,
+                name: b"log",
+            },
+            Cap {
+                address: 2,
+                name: b"log",
+            },
+        ])
+        .unwrap_err(),
+        Error::DuplicateName,
+    );
+    see(
+        w.caps([Cap {
+            address: 1,
+            name: b"self",
+        }])
+        .unwrap_err(),
+        Error::BadName,
+    );
+    see(
+        w.caps([Cap {
+            address: 0,
+            name: b"log",
+        }])
+        .unwrap_err(),
+        Error::ZeroAddress,
+    );
+    let names: Vec<String> = (0..64).map(long_name).collect();
+    w.caps(names.iter().map(|n| Cap {
+        address: 9,
+        name: n.as_bytes(),
+    }))
+    .unwrap();
+    w.self_record(&s).unwrap();
+    see(
+        w.untyped(
+            80,
+            (0..2048).map(|_| Piece {
+                bits: 12,
+                device: false,
+            }),
+        )
+        .unwrap_err(),
+        Error::TooLarge,
+    );
+    see(w.record(20, &[0; 1024]).unwrap_err(), Error::TooLarge);
+
+    let missing: Vec<&str> = Error::ALL
+        .iter()
+        .filter(|e| !seen.contains(e))
+        .map(|e| e.name())
+        .collect();
+    assert!(missing.is_empty(), "never reached: {missing:?}");
+}
+
+#[test]
+fn kinds_have_distinct_names() {
+    let names: HashSet<&str> = Error::ALL.iter().map(|e| e.name()).collect();
+    assert_eq!(names.len(), Error::ALL.len());
+}
+
+/// A CAPS or UNTYPED payload too short for its reserved field is a length
+/// error, not a reserved one: the minimum block with a record inserted
+/// raw, its count 0 and nothing after it.
+#[test]
+fn a_head_too_short_for_its_reserved_field_is_a_length_error() {
+    // (where, kind, payload length): CAPS after LIBRARY, UNTYPED after
+    // SELF.
+    for (at, ty, len) in [(SELF_AT, kind::CAPS, 4usize), (136, kind::UNTYPED, 12)] {
+        let mut b = minimum();
+        let padded = (8 + len).next_multiple_of(8);
+        let mut r = vec![0u8; padded];
+        put32(&mut r, 0, ty);
+        put32(&mut r, 4, (8 + len) as u32);
+        b.splice(at..at, r);
+        let total = u32::from_le_bytes(b[16..20].try_into().unwrap()) + padded as u32;
+        put32(&mut b, 16, total);
+        b[20] += 1;
+        assert_eq!(
+            Block::decode(&b).unwrap_err(),
+            Error::BadRecordLength,
+            "{ty}"
+        );
+        assert_eq!(fuzz::decode(&b), Err(Error::BadRecordLength));
+    }
+}

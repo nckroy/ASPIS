@@ -1,0 +1,452 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Windows: the process's own mappings of memory objects, through which it
+//! reads an executable or writes another process's pages (ADR 0057; the
+//! spawn engine's loading steps, kernel specification "Native spawn and
+//! program loading").
+//!
+//! - [`Ro`] maps pages of an **immutable** object read-only and lends them
+//!   as a `&[u8]`. Immutability is what makes the slice sound: the pages
+//!   can't change while it is borrowed. The object's `info` must show the
+//!   immutable flag (bit 8), its kind must not be pager-backed, and the
+//!   range must lie inside the object, before anything is mapped; so an
+//!   executable given to spawn is checked once, here (ADR 0060, rule 2).
+//!   A pager-backed object may be immutable, but its pager may evict its
+//!   pages and supply them again, and the kernel can't check that the
+//!   octets are the same (ADR 0057, rule 1); a fault on one would also
+//!   wait on that pager. So neither the slice nor the window's bounded
+//!   wait would hold, and an `Ro` refuses such an object. Reading
+//!   executables a file server pages is open, owned by C49 (kernel
+//!   specification, K82).
+//!
+//! Either window also relies on its capability staying: revoking the
+//! object's capability, or one it derives from, unmaps the window (ADR
+//! 0057, rule 3), and the next access faults in the holder's thread. A
+//! holder whose capability came from someone it doesn't trust, as a
+//! spawner's from its caller, must keep that caller from revoking it
+//! while the window lives (kernel specification, K83).
+//! - [`Rw`] maps pages read-write and copies octets in and out with
+//!   volatile accesses: another process, or the kernel, may use the same
+//!   pages, so no reference into them is ever made.
+//!
+//! **Areas.** A window lies in an [`Area`]: a range of the process's own
+//! address space that its holder alone maps and unmaps. Making one is the
+//! single promise ([`Area::new`] is `unsafe`); windows are then made inside
+//! it safely ([`Ro::map_in`], [`Rw::map_in`]), each owning its pages, and
+//! split and joined areas share one range among several windows. So a
+//! crate that maps many windows, such as the spawn engine, needs no
+//! `unsafe` of its own. [`Ro::map`] and [`Rw::map`] make the area and the
+//! window in one step.
+//!
+//! A window stays mapped until [`Ro::unmap`] or [`Rw::unmap`], which give
+//! its area back; dropping one leaves the mapping in place, which is sound
+//! (nothing reads it again) but keeps its area busy.
+//!
+//! **On a host** the calls go to the thread's backend, which maps
+//! nothing: the caller passes memory of its own at the window's address,
+//! and the backend sees the calls.
+
+use aspis_interfaces::aspis::kernel::{address_space::v1 as space, memory::v1 as memory};
+use idl_rt::error::CallError;
+
+use crate::kernel::{AddressSpace, Memory};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// A page.
+const PAGE: u64 = 4096;
+
+/// `memory/info`'s immutable flag (`aspis.kernel.memory`).
+pub const IMMUTABLE: u64 = 1 << 8;
+
+/// `memory/info`'s kind field, bits 0 and 1 (`aspis.kernel.memory`).
+pub const KIND_MASK: u64 = 0b11;
+
+/// `memory/info`'s kind for a pager-backed object.
+pub const KIND_PAGER_BACKED: u64 = 2;
+
+/// Whether `memory/info`'s flags word `flags` is a pager-backed object's.
+pub const fn pager_backed(flags: u64) -> bool {
+    flags & KIND_MASK == KIND_PAGER_BACKED
+}
+
+/// A memory call's error.
+pub type MemoryError = CallError<'static, memory::errors::Error<'static>>;
+/// An address-space call's error.
+pub type SpaceError = CallError<'static, space::errors::Error<'static>>;
+
+/// Why a window wasn't made. Nothing was mapped.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WindowError {
+    /// `memory/info` failed.
+    Info(MemoryError),
+    /// The object isn't immutable (an [`Ro`] only).
+    NotImmutable,
+    /// The object is pager-backed, whose pages its pager may supply again
+    /// with other octets (an [`Ro`] only; module docs).
+    PagerBacked,
+    /// The range is empty, overflows, or passes the object's end.
+    BadRange,
+    /// The map failed.
+    Map(MemoryError),
+}
+
+/// Checks that `[offset, offset + pages)` lies inside the object, and for
+/// an [`Ro`] that it is immutable and not pager-backed. Returns the
+/// object's pages.
+fn check(memory: Memory, offset: u64, pages: u64, immutable: bool) -> Result<u64, WindowError> {
+    let info = memory::Calls::info(&memory).map_err(WindowError::Info)?;
+    if immutable && info.flags & IMMUTABLE == 0 {
+        return Err(WindowError::NotImmutable);
+    }
+    if immutable && pager_backed(info.flags) {
+        return Err(WindowError::PagerBacked);
+    }
+    let end = offset.checked_add(pages).ok_or(WindowError::BadRange)?;
+    if pages == 0 || end > info.pages || pages.checked_mul(PAGE).is_none() {
+        return Err(WindowError::BadRange);
+    }
+    Ok(info.pages)
+}
+
+/// A range of the process's own address space set aside for windows:
+/// whoever holds an `Area` is the only one who maps or unmaps there
+/// (module docs). [`Area::new`] is the one promise, made once; windows are
+/// then made safely inside it ([`Ro::map_in`], [`Rw::map_in`]), each
+/// owning the pages it maps and giving them back when unmapped.
+/// [`Area::split`] and [`Area::join`] share an area out, so a spawner can
+/// hold several windows at once.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Area {
+    space: AddressSpace,
+    base: u64,
+    pages: u64,
+}
+
+impl Area {
+    /// The `pages` pages from `base`, page-aligned, of `space`. None if
+    /// `base` isn't page-aligned, `pages` is 0, or the range overflows.
+    ///
+    /// # Safety
+    ///
+    /// `space` is the calling process's own address space, and nothing
+    /// else maps or unmaps `[base, base + pages × 4096)` while the area,
+    /// or any area or window made from it, lives. On a host, that range is
+    /// memory the caller owns, valid for reads and writes for as long.
+    pub unsafe fn new(space: AddressSpace, base: u64, pages: u64) -> Option<Area> {
+        let len = pages.checked_mul(PAGE)?;
+        base.checked_add(len)?;
+        (base.is_multiple_of(PAGE) && pages > 0).then_some(Area { space, base, pages })
+    }
+
+    /// The address space it lies in.
+    pub fn space(&self) -> AddressSpace {
+        self.space
+    }
+
+    /// Its first page's address.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// Its length in pages, never 0.
+    pub fn pages(&self) -> u64 {
+        self.pages
+    }
+
+    /// Splits off its first `pages` pages, and the rest, if any. Refused,
+    /// with the area back, for 0 pages or more than it has.
+    pub fn split(self, pages: u64) -> Result<(Area, Option<Area>), Area> {
+        if pages == 0 || pages > self.pages {
+            return Err(self);
+        }
+        let rest = (pages < self.pages).then(|| Area {
+            space: self.space,
+            base: self.base + pages * PAGE,
+            pages: self.pages - pages,
+        });
+        Ok((
+            Area {
+                space: self.space,
+                base: self.base,
+                pages,
+            },
+            rest,
+        ))
+    }
+
+    /// Joins `next`, which starts where this area ends, in the same space.
+    /// Refused, with both back, otherwise.
+    pub fn join(self, next: Area) -> Result<Area, (Area, Area)> {
+        if self.space != next.space || self.base + self.pages * PAGE != next.base {
+            return Err((self, next));
+        }
+        Ok(Area {
+            space: self.space,
+            base: self.base,
+            pages: self.pages + next.pages,
+        })
+    }
+
+    /// Maps `self.pages` pages of `memory` from page `offset` over the
+    /// whole area, with `rights`. Nothing is mapped on an error.
+    fn map(
+        &self,
+        memory: Memory,
+        offset: u64,
+        rights: memory::types::MapRights,
+    ) -> Result<(), WindowError> {
+        memory::Calls::map(
+            &memory,
+            self.space.slot(),
+            self.base,
+            offset,
+            self.pages,
+            rights,
+            NO_PAGER_TIMEOUT,
+        )
+        .map_err(WindowError::Map)
+    }
+
+    /// Unmaps the area, and gives it back. On an error it is dropped: its
+    /// pages may still be mapped, so nothing may map there again.
+    fn unmap(self) -> Result<Area, SpaceError> {
+        space::Calls::unmap(&self.space, self.base, self.pages)?;
+        Ok(self)
+    }
+}
+
+/// The fetch timeout every map of the runtime and the spawn engine names:
+/// a mapping whose pages come from no pager must name one, and the kernel
+/// refuses the default there ("invalid argument"; kernel specification,
+/// "Mapping"). The longest it takes, 2^62 counts, as the kernel's root
+/// build names for the root server's mappings. It is meant for pages that
+/// come from no pager, which never wait on one, so there the value is
+/// never used: an [`Ro`] refuses a pager-backed object, and the spawn
+/// engine maps nothing else that a pager backs. A mapping of a
+/// pager-backed object, or of a clone that reads through one, would wait
+/// up to this long, so such a caller names a timeout of its own.
+pub const NO_PAGER_TIMEOUT: u64 = 1 << 62;
+
+/// A read-only window onto an immutable object (module docs).
+#[derive(Debug)]
+pub struct Ro {
+    area: Area,
+}
+
+impl Ro {
+    /// Maps `pages` pages of `memory`, from page `offset`, read-only at
+    /// `address` in `space`, after checking that the object is immutable,
+    /// not pager-backed, and the range inside it.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Area::new`], over `[address, address + pages × 4096)`:
+    /// `space` is the calling process's own, and nothing else maps or
+    /// unmaps the range while the window lives. On a host, memory the
+    /// caller owns, readable and unchanged while the window lives.
+    pub unsafe fn map(
+        memory: Memory,
+        space: AddressSpace,
+        address: u64,
+        offset: u64,
+        pages: u64,
+    ) -> Result<Ro, WindowError> {
+        // SAFETY: the caller's promise, which is `Area::new`'s.
+        let area = unsafe { Area::new(space, address, pages) }.ok_or(WindowError::BadRange)?;
+        Ro::map_in(area, memory, offset).map_err(|(_, e)| e)
+    }
+
+    /// Maps `area.pages()` pages of `memory`, from page `offset`, read-only
+    /// over the whole area, after checking that the object is immutable,
+    /// not pager-backed, and the range inside it. On an error, nothing is
+    /// mapped and the area comes back.
+    pub fn map_in(area: Area, memory: Memory, offset: u64) -> Result<Ro, (Area, WindowError)> {
+        if let Err(e) = check(memory, offset, area.pages, true) {
+            return Err((area, e));
+        }
+        match area.map(memory, offset, memory::types::MapRights::READ) {
+            Ok(()) => Ok(Ro { area }),
+            Err(e) => Err((area, e)),
+        }
+    }
+
+    /// The window's address.
+    pub fn address(&self) -> u64 {
+        self.area.base
+    }
+
+    /// The mapped octets.
+    pub fn bytes(&self) -> &[u8] {
+        let p = core::ptr::with_exposed_provenance::<u8>(self.area.base as usize);
+        // SAFETY: the area's promise: the range is the process's own and
+        // nobody else maps or unmaps it; it was mapped read-only from an
+        // immutable object that no pager backs (`check`), so no pager can
+        // supply its pages again, and it stays mapped and unchanged while
+        // `self` lives. The slice borrows `self`, so it can't outlive the window,
+        // and `unmap` takes `self`. Its length is `pages × 4096`, which
+        // `Area::new` kept from overflowing.
+        unsafe { core::slice::from_raw_parts(p, (self.area.pages * PAGE) as usize) }
+    }
+
+    /// Unmaps the window, and gives its area back (see [`Area`]'s
+    /// `unmap`: on an error the area is dropped).
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        self.area.unmap()
+    }
+}
+
+/// A read-write window (module docs).
+#[derive(Debug)]
+pub struct Rw {
+    area: Area,
+}
+
+/// Read and write, as a mapping's rights.
+const READ_WRITE: memory::types::MapRights =
+    memory::types::MapRights(memory::types::MapRights::READ.0 | memory::types::MapRights::WRITE.0);
+
+impl Rw {
+    /// Maps `pages` pages of `memory`, from page `offset`, read-write at
+    /// `address` in `space`, after checking that the range is inside the
+    /// object.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Area::new`], over `[address, address + pages × 4096)`:
+    /// `space` is the calling process's own, and nothing else maps or
+    /// unmaps the range while the window lives. On a host, memory the
+    /// caller owns, valid for reads and writes while the window lives.
+    pub unsafe fn map(
+        memory: Memory,
+        space: AddressSpace,
+        address: u64,
+        offset: u64,
+        pages: u64,
+    ) -> Result<Rw, WindowError> {
+        // SAFETY: the caller's promise, which is `Area::new`'s.
+        let area = unsafe { Area::new(space, address, pages) }.ok_or(WindowError::BadRange)?;
+        Rw::map_in(area, memory, offset).map_err(|(_, e)| e)
+    }
+
+    /// Maps `area.pages()` pages of `memory`, from page `offset`,
+    /// read-write over the whole area, after checking that the range is
+    /// inside the object. On an error, nothing is mapped and the area
+    /// comes back.
+    pub fn map_in(area: Area, memory: Memory, offset: u64) -> Result<Rw, (Area, WindowError)> {
+        if let Err(e) = check(memory, offset, area.pages, false) {
+            return Err((area, e));
+        }
+        match area.map(memory, offset, READ_WRITE) {
+            Ok(()) => Ok(Rw { area }),
+            Err(e) => Err((area, e)),
+        }
+    }
+
+    /// The window's address.
+    pub fn address(&self) -> u64 {
+        self.area.base
+    }
+
+    /// Its length in octets.
+    pub fn len(&self) -> u64 {
+        self.area.pages * PAGE
+    }
+
+    /// Whether it is empty: never, since a window has a page at least.
+    pub fn is_empty(&self) -> bool {
+        self.area.pages == 0
+    }
+
+    /// The pointer to octet `offset`, if `n` octets from there lie inside.
+    fn at(&self, offset: u64, n: usize) -> Option<*mut u8> {
+        let end = offset.checked_add(n as u64)?;
+        (end <= self.len()).then(|| {
+            core::ptr::with_exposed_provenance_mut::<u8>(self.area.base as usize)
+                .wrapping_add(offset as usize)
+        })
+    }
+
+    /// Copies octets from `offset` into `out`. Whether they lay inside the
+    /// window; nothing is read otherwise.
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> bool {
+        let Some(p) = self.at(offset, out.len()) else {
+            return false;
+        };
+        for (i, b) in out.iter_mut().enumerate() {
+            // SAFETY: the area's promise: the range is mapped readable
+            // while `self` lives, and `at` kept `offset + i` inside it.
+            // Volatile, since another process may write the pages.
+            *b = unsafe { p.add(i).read_volatile() };
+        }
+        true
+    }
+
+    /// Copies `data` into the window from `offset`. Whether it lay inside;
+    /// nothing is written otherwise.
+    pub fn write(&self, offset: u64, data: &[u8]) -> bool {
+        let Some(p) = self.at(offset, data.len()) else {
+            return false;
+        };
+        for (i, b) in data.iter().enumerate() {
+            // SAFETY: as for `read`, for writes.
+            unsafe { p.add(i).write_volatile(*b) };
+        }
+        true
+    }
+
+    /// Writes zeros over `n` octets from `offset`. Whether they lay
+    /// inside.
+    pub fn zero(&self, offset: u64, n: u64) -> bool {
+        let Ok(n) = usize::try_from(n) else {
+            return false;
+        };
+        let Some(p) = self.at(offset, n) else {
+            return false;
+        };
+        for i in 0..n {
+            // SAFETY: as for `write`.
+            unsafe { p.add(i).write_volatile(0) };
+        }
+        true
+    }
+
+    /// The little-endian word at `offset`.
+    pub fn read_word(&self, offset: u64) -> Option<u64> {
+        let mut w = [0u8; 8];
+        self.read(offset, &mut w).then(|| u64::from_le_bytes(w))
+    }
+
+    /// Writes the little-endian word `v` at `offset`. Whether it lay
+    /// inside.
+    pub fn write_word(&self, offset: u64, v: u64) -> bool {
+        self.write(offset, &v.to_le_bytes())
+    }
+
+    /// Stores the little-endian word `v` at `offset`, a multiple of 8, as
+    /// one single-copy-atomic store-release (`STLR` on AArch64): a reader
+    /// that loads the word and then has an acquire barrier sees every
+    /// write made before it, as K67's present word needs. Whether it lay
+    /// inside and was aligned; nothing is written otherwise.
+    pub fn store_word_release(&self, offset: u64, v: u64) -> bool {
+        if !offset.is_multiple_of(8) {
+            return false;
+        }
+        let Some(p) = self.at(offset, 8) else {
+            return false;
+        };
+        // SAFETY: as for `write`, for the 8 octets from `offset`; and `p`
+        // is 8-aligned, since the area's base is a page's and `offset` a
+        // multiple of 8, so it is a valid `AtomicU64`. The word's other
+        // accesses are atomic: the reader's loads, in another process.
+        let w = unsafe { AtomicU64::from_ptr(p.cast::<u64>()) };
+        w.store(v.to_le(), Ordering::Release);
+        true
+    }
+
+    /// Unmaps the window, and gives its area back (see [`Area`]'s
+    /// `unmap`: on an error the area is dropped).
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        self.area.unmap()
+    }
+}

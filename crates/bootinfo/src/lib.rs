@@ -14,14 +14,23 @@
 //! This crate is shared by the stub, which writes the structure with
 //! [`Writer`], and the kernel, which reads it with [`BootInfo::parse`].
 //! Neither side allocates, and parsing never panics on malformed input.
+//!
+//! The `elf` feature adds [`root`], which makes the root server's record
+//! from an `aspis-elf` load plan, with the stub's refusals (kernel
+//! specification K80). Only the stub turns it on: the kernel parses no ELF.
 
 #![no_std]
 
+#[cfg(feature = "elf")]
+pub mod root;
+
 /// `ASPISBI\0`.
 pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
-/// A new record type is a minor version; changing a record's meaning is a major one.
+/// A new record type or memory type is a minor version; changing a record's meaning is a
+/// major one (ADR 0041, rule 2).
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 0;
+/// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12.
+pub const VERSION_MINOR: u16 = 1;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -40,6 +49,10 @@ pub mod kind {
     pub const STUB: u32 = 9;
     /// Reserved for measured boot (C64). Not written yet.
     pub const TPM_EVENT_LOG: u32 = 10;
+    /// The root server's image ([`RootServerImage`]): where the stub
+    /// placed the initial image's `root-server` entry (K80). Not
+    /// critical: a kernel that doesn't know it starts no root server.
+    pub const ROOT_SERVER_IMAGE: u32 = 11;
 }
 
 /// ASPIS memory types in the memory map (ADR 0041, rule 3).
@@ -60,6 +73,9 @@ pub enum MemoryType {
     Seed = 10,
     /// Memory the firmware reported as unusable or persistent.
     Unusable = 11,
+    /// The pages the stub copied the root server into (K80): never usable
+    /// memory, since the root server's image object owns them.
+    RootServerImage = 12,
 }
 
 impl MemoryType {
@@ -76,6 +92,7 @@ impl MemoryType {
             9 => Self::Framebuffer,
             10 => Self::Seed,
             11 => Self::Unusable,
+            12 => Self::RootServerImage,
             _ => return None,
         })
     }
@@ -355,6 +372,340 @@ impl Stub {
     }
 }
 
+/// The root server's load bias until C78 randomizes it: the virtual base
+/// the stub relocates the root server for, 4 MiB, everything below it
+/// unmapped (K80; ADR 0041, rule 3). The kernel checks that it equals the
+/// spawners' default program base.
+pub const ROOT_SERVER_BASE: u64 = 0x40_0000;
+
+/// The root server's stack, which the kernel always gives it: the
+/// spawners' default (K65). The stub refuses a root server whose
+/// `PT_GNU_STACK` asks for more.
+pub const ROOT_SERVER_STACK: u64 = 256 << 10;
+
+/// A root server segment's rights, in [`RootSegment::flags`]. These are
+/// the record's own bits, not ELF's `PF_*`.
+pub mod segment_flags {
+    pub const R: u32 = 1;
+    pub const W: u32 = 2;
+    pub const X: u32 = 4;
+}
+
+/// One segment of the root server's image: 32 bytes. The pages
+/// `[phys, phys + size)` hold it, and it is mapped at `base + offset`.
+///
+/// | Offset | Size | Field |
+/// |---|---|---|
+/// | 0 | 8 | `phys` |
+/// | 8 | 8 | `offset` |
+/// | 16 | 8 | `size` |
+/// | 24 | 4 | `flags`, [`segment_flags`] |
+/// | 28 | 4 | Reserved, 0: a reader refuses any other value |
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RootSegment {
+    /// Its physical address, page-aligned.
+    pub phys: u64,
+    /// Its virtual address, as an offset from the record's base;
+    /// page-aligned.
+    pub offset: u64,
+    /// Its size, a nonzero multiple of 4096.
+    pub size: u64,
+    /// Its rights: [`segment_flags`].
+    pub flags: u32,
+}
+
+impl RootSegment {
+    pub const LEN: usize = 32;
+
+    fn write(&self, out: &mut [u8]) {
+        out[0..8].copy_from_slice(&self.phys.to_le_bytes());
+        out[8..16].copy_from_slice(&self.offset.to_le_bytes());
+        out[16..24].copy_from_slice(&self.size.to_le_bytes());
+        out[24..28].copy_from_slice(&self.flags.to_le_bytes());
+        out[28..32].fill(0);
+    }
+
+    fn read(b: &[u8]) -> Result<Self, RootServerError> {
+        let short = RootServerError::Length;
+        if u32_at(b, 28).ok_or(short)? != 0 {
+            return Err(RootServerError::Reserved);
+        }
+        Ok(Self {
+            phys: u64_at(b, 0).ok_or(short)?,
+            offset: u64_at(b, 8).ok_or(short)?,
+            size: u64_at(b, 16).ok_or(short)?,
+            flags: u32_at(b, 24).ok_or(short)?,
+        })
+    }
+
+    /// Whether `[at, at + len)` lies inside the segment's offsets.
+    fn holds(&self, at: u64, len: u64) -> bool {
+        match (at.checked_add(len), self.offset.checked_add(self.size)) {
+            (Some(end), Some(top)) => at >= self.offset && end <= top,
+            _ => false,
+        }
+    }
+}
+
+/// Why a root server record is malformed. [`RootServerError::field`]
+/// names what is wrong; the kernel panics with it, since the boot
+/// information is trusted (ADR 0068, rule 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootServerError {
+    /// The payload isn't 32 bytes plus 32 per segment.
+    Length,
+    /// No segment, or more than [`RootServerImage::MAX_SEGMENTS`].
+    Count,
+    /// A segment's reserved word isn't 0.
+    Reserved,
+    /// The base is 0 or not page-aligned.
+    Base,
+    /// The program headers' entry size isn't 56.
+    PhEntSize,
+    /// No program header, or more than [`RootServerImage::MAX_PHNUM`].
+    PhNum,
+    /// A segment's offset or physical address isn't page-aligned, or its
+    /// size is 0 or not a multiple of 4096.
+    SegmentAlignment,
+    /// A segment ends past the limit the caller gives, or its end
+    /// overflows.
+    Limit,
+    /// The segments aren't sorted by offset, or two share a page.
+    Order,
+    /// A segment isn't readable, is writable and executable, or has a
+    /// flag bit the record doesn't define (ADR 0048, rule 6).
+    Rights,
+    /// The segments aren't one contiguous allocation: their physical
+    /// addresses don't step as their offsets do.
+    Discontiguous,
+    /// The entry point isn't 4-aligned inside an executable segment.
+    Entry,
+    /// The program headers aren't inside a read-only segment.
+    Phdrs,
+}
+
+impl RootServerError {
+    /// What is wrong, as the record's field.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Length => "the record's length",
+            Self::Count => "the segment count",
+            Self::Reserved => "a segment's reserved word",
+            Self::Base => "the base",
+            Self::PhEntSize => "the program headers' entry size",
+            Self::PhNum => "the program header count",
+            Self::SegmentAlignment => "a segment's alignment or size",
+            Self::Limit => "a segment's end",
+            Self::Order => "the segments' order",
+            Self::Rights => "a segment's flags",
+            Self::Discontiguous => "the segments' physical addresses",
+            Self::Entry => "the entry point",
+            Self::Phdrs => "the program headers' place",
+        }
+    }
+}
+
+impl core::fmt::Display for RootServerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "bad root server record: {}", self.field())
+    }
+}
+
+/// The root server's image (ADR 0041, rule 3; kernel specification K80):
+/// 32 bytes, then 32 per segment.
+///
+/// | Offset | Size | Field |
+/// |---:|---:|---|
+/// | 0 | 8 | `base`: the load bias the stub relocated it for |
+/// | 8 | 8 | `entry`: the entry point, an offset from `base` |
+/// | 16 | 8 | `phdrs`: the program headers' address, an offset from `base` |
+/// | 24 | 2 | `phentsize`: 56 |
+/// | 26 | 2 | `phnum`: 1 to 32 |
+/// | 28 | 4 | the segment count, 1 to 32 |
+/// | 32 + 32i | 32 | segment `i`: [`RootSegment`] |
+///
+/// The segments lie in one allocation of memory type
+/// [`MemoryType::RootServerImage`], sorted by offset, page-aligned, with
+/// RELRO's pages a read-only segment of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootServerImage {
+    pub base: u64,
+    pub entry: u64,
+    pub phdrs: u64,
+    pub phentsize: u16,
+    pub phnum: u16,
+    count: usize,
+    segments: [RootSegment; Self::MAX_SEGMENTS],
+}
+
+impl RootServerImage {
+    /// The fixed part's length.
+    pub const LEN: usize = 32;
+    /// One segment's length.
+    pub const SEGMENT_LEN: usize = RootSegment::LEN;
+    /// At most this many segments: 16 `PT_LOAD`s, and RELRO's split can
+    /// cut a writable one in three.
+    pub const MAX_SEGMENTS: usize = 32;
+    /// The longest payload.
+    pub const MAX_LEN: usize = Self::LEN + Self::SEGMENT_LEN * Self::MAX_SEGMENTS;
+    /// The program headers' entry size, ELF64's.
+    pub const PHENTSIZE: u16 = 56;
+    /// At most this many program headers, `aspis-elf`'s bound.
+    pub const MAX_PHNUM: u16 = 32;
+
+    /// A record with no segments yet.
+    pub const fn new(base: u64, entry: u64, phdrs: u64, phentsize: u16, phnum: u16) -> Self {
+        Self {
+            base,
+            entry,
+            phdrs,
+            phentsize,
+            phnum,
+            count: 0,
+            segments: [RootSegment {
+                phys: 0,
+                offset: 0,
+                size: 0,
+                flags: 0,
+            }; Self::MAX_SEGMENTS],
+        }
+    }
+
+    /// Appends a segment, or `Full` past [`Self::MAX_SEGMENTS`].
+    pub fn push(&mut self, s: RootSegment) -> Result<(), Full> {
+        let slot = self.segments.get_mut(self.count).ok_or(Full)?;
+        *slot = s;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// The segments, in order.
+    pub fn segments(&self) -> &[RootSegment] {
+        &self.segments[..self.count]
+    }
+
+    /// The physical pages the segments span, `[first's phys, last's end)`,
+    /// or `None` with no segment or on overflow.
+    pub fn phys_span(&self) -> Option<(u64, u64)> {
+        let (first, last) = (self.segments().first()?, self.segments().last()?);
+        Some((first.phys, last.phys.checked_add(last.size)?))
+    }
+
+    /// Writes the payload into `out` and returns its length.
+    pub fn write(&self, out: &mut [u8; Self::MAX_LEN]) -> usize {
+        out.fill(0);
+        out[0..8].copy_from_slice(&self.base.to_le_bytes());
+        out[8..16].copy_from_slice(&self.entry.to_le_bytes());
+        out[16..24].copy_from_slice(&self.phdrs.to_le_bytes());
+        out[24..26].copy_from_slice(&self.phentsize.to_le_bytes());
+        out[26..28].copy_from_slice(&self.phnum.to_le_bytes());
+        out[28..32].copy_from_slice(&(self.count as u32).to_le_bytes());
+        for (i, s) in self.segments().iter().enumerate() {
+            let at = Self::LEN + i * Self::SEGMENT_LEN;
+            s.write(&mut out[at..at + Self::SEGMENT_LEN]);
+        }
+        Self::LEN + self.count * Self::SEGMENT_LEN
+    }
+
+    /// Reads a payload, checking its framing: the length, the segment
+    /// count and the reserved words. [`Self::check`] checks the rest.
+    pub fn read(p: &[u8]) -> Result<Self, RootServerError> {
+        let short = RootServerError::Length;
+        let count = u32_at(p, 28).ok_or(short)? as usize;
+        if count == 0 || count > Self::MAX_SEGMENTS {
+            return Err(RootServerError::Count);
+        }
+        if p.len() != Self::LEN + count * Self::SEGMENT_LEN {
+            return Err(short);
+        }
+        let mut r = Self::new(
+            u64_at(p, 0).ok_or(short)?,
+            u64_at(p, 8).ok_or(short)?,
+            u64_at(p, 16).ok_or(short)?,
+            u16_at(p, 24).ok_or(short)?,
+            u16_at(p, 26).ok_or(short)?,
+        );
+        for i in 0..count {
+            let at = Self::LEN + i * Self::SEGMENT_LEN;
+            let seg = RootSegment::read(p.get(at..at + Self::SEGMENT_LEN).ok_or(short)?)?;
+            r.push(seg).map_err(|_| RootServerError::Count)?;
+        }
+        Ok(r)
+    }
+
+    /// Checks what the record means, short of the memory map (ADR 0041,
+    /// rule 3; K80): the base nonzero and page-aligned; the program
+    /// headers' shape; every segment page-aligned, nonzero, readable,
+    /// never writable and executable, ending at most at `limit` once the
+    /// base is added; the segments sorted, sharing no page, and one
+    /// contiguous allocation; the entry point in an executable segment;
+    /// and the program headers in a read-only one. The kernel adds the
+    /// memory map's checks.
+    pub fn check(&self, limit: u64) -> Result<(), RootServerError> {
+        use RootServerError as E;
+        let page = PAGE_SIZE - 1;
+        if self.base == 0 || self.base & page != 0 {
+            return Err(E::Base);
+        }
+        if self.phentsize != Self::PHENTSIZE {
+            return Err(E::PhEntSize);
+        }
+        if self.phnum == 0 || self.phnum > Self::MAX_PHNUM {
+            return Err(E::PhNum);
+        }
+        let segs = self.segments();
+        let first = segs.first().ok_or(E::Count)?;
+        let mut prev_end: Option<u64> = None;
+        for s in segs {
+            if s.offset & page != 0 || s.phys & page != 0 || s.size == 0 || s.size & page != 0 {
+                return Err(E::SegmentAlignment);
+            }
+            let end = s.offset.checked_add(s.size).ok_or(E::Limit)?;
+            let top = self.base.checked_add(end).ok_or(E::Limit)?;
+            if top > limit {
+                return Err(E::Limit);
+            }
+            if prev_end.is_some_and(|p| s.offset < p) {
+                return Err(E::Order);
+            }
+            prev_end = Some(end);
+            let rw_x = segment_flags::W | segment_flags::X;
+            if s.flags & segment_flags::R == 0
+                || s.flags & rw_x == rw_x
+                || s.flags & !(segment_flags::R | rw_x) != 0
+            {
+                return Err(E::Rights);
+            }
+            // One allocation: each segment sits as far from the first in
+            // physical memory as in the address space.
+            let phys = first
+                .phys
+                .checked_add(s.offset - first.offset)
+                .ok_or(E::Discontiguous)?;
+            if s.phys != phys || s.phys.checked_add(s.size).is_none() {
+                return Err(E::Discontiguous);
+            }
+        }
+        // An instruction, 4-aligned, as aspis-elf requires of the entry
+        // point.
+        if self.entry & 3 != 0
+            || !segs
+                .iter()
+                .any(|s| s.flags & segment_flags::X != 0 && s.holds(self.entry, 4))
+        {
+            return Err(E::Entry);
+        }
+        let len = u64::from(self.phentsize) * u64::from(self.phnum);
+        if !segs
+            .iter()
+            .any(|s| s.flags == segment_flags::R && s.holds(self.phdrs, len))
+        {
+            return Err(E::Phdrs);
+        }
+        Ok(())
+    }
+}
+
 /// Why a buffer isn't valid boot information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -514,6 +865,15 @@ impl<'a> BootInfo<'a> {
 
     pub fn stub(&self) -> Option<Stub> {
         Stub::read(self.find(kind::STUB)?)
+    }
+
+    /// The root server's image: `None` when the stub wrote no record,
+    /// because the initial image has no root server, or an error naming
+    /// the field when the record's framing is malformed. The caller
+    /// checks its meaning with [`RootServerImage::check`].
+    pub fn root_server_image(&self) -> Option<Result<RootServerImage, RootServerError>> {
+        self.find(kind::ROOT_SERVER_IMAGE)
+            .map(RootServerImage::read)
     }
 }
 
@@ -755,7 +1115,30 @@ mod tests {
         };
         w.record(kind::KERNEL_PLACEMENT, &[&kp.to_bytes()]).unwrap();
         w.record(0x1234, &[b"unknown, skipped"]).unwrap();
+        let mut root = [0u8; RootServerImage::MAX_LEN];
+        let n = root_server().write(&mut root);
+        w.record(kind::ROOT_SERVER_IMAGE, &[&root[..n]]).unwrap();
         w.finish()
+    }
+
+    /// A root server of two segments: read-only data holding the program
+    /// headers, then code holding the entry point.
+    fn root_server() -> RootServerImage {
+        let mut r = RootServerImage::new(ROOT_SERVER_BASE, 0x1010, 0x40, 56, 4);
+        for (i, flags) in [segment_flags::R, segment_flags::R | segment_flags::X]
+            .into_iter()
+            .enumerate()
+        {
+            let i = i as u64;
+            r.push(RootSegment {
+                phys: 0x4800_0000 + i * 0x1000,
+                offset: i * 0x1000,
+                size: 0x1000,
+                flags,
+            })
+            .unwrap();
+        }
+        r
     }
 
     #[test]
@@ -769,7 +1152,37 @@ mod tests {
         assert_eq!(bi.memory_map().len(), 1);
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
-        assert_eq!(bi.records().count(), 4);
+        assert_eq!(bi.records().count(), 5);
+        let root = bi.root_server_image().unwrap().unwrap();
+        assert_eq!(root, root_server());
+        assert_eq!(root.check(ROOT_SERVER_BASE + (1 << 36)), Ok(()));
+        assert_eq!(root.phys_span(), Some((0x4800_0000, 0x4800_2000)));
+    }
+
+    #[test]
+    fn no_root_server_record() {
+        let mut buf = [0u8; 512];
+        let n = {
+            let mut w = Writer::new(&mut buf).unwrap();
+            w.memory_map_slot(0).unwrap();
+            w.record(kind::KERNEL_PLACEMENT, &[&[0u8; 32]]).unwrap();
+            w.finish()
+        };
+        assert!(
+            BootInfo::parse(&buf[..n])
+                .unwrap()
+                .root_server_image()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn memory_types() {
+        for v in 1..=12 {
+            assert_eq!(MemoryType::from_u32(v).map(|t| t as u32), Some(v));
+        }
+        assert_eq!(MemoryType::from_u32(13), None);
+        assert_eq!(MemoryType::from_u32(12), Some(MemoryType::RootServerImage));
     }
 
     #[test]
@@ -814,6 +1227,9 @@ mod tests {
             if let Ok(bi) = BootInfo::parse(&b[..cut]) {
                 let _ = bi.memory_map().iter().count();
                 let _ = (bi.framebuffer(), bi.stub(), bi.seed(), bi.initial_image());
+                if let Some(Ok(r)) = bi.root_server_image() {
+                    let _ = (r.check(u64::MAX), r.phys_span(), r.segments().len());
+                }
             }
         }
     }

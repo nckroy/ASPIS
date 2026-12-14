@@ -4,7 +4,7 @@
 # 0060. Processes, native spawn and the executable format
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -25,13 +25,13 @@ Claude drafted this record on 2026-11-25.
    - Spawn takes the executable, as a capability to an immutable memory object; the job to run in, given as untyped memory that belongs to that job; the initial capabilities, each with a name; and the environment block ([0025](0025-twelve-factor-app-contract.md), rule 4).
    - **Spawn is a builder session.** The named initial capabilities can outnumber one message's three, so a spawn begins, adds up to three named capabilities per call, and then starts the process ([0066](0066-capability-parameters-and-server-streams.md), rule 3).
    - **The spawner manages the job it spawns into.** It holds that job's capability, and refuses memory of a job it doesn't manage, so it can always reach every thread of a process it started (rule 7). The caller needs no capability to the job, and the process never gets one.
-   - Spawn returns the process's ID, absent for a process that isn't named yet ([0050](0050-ids-for-kernel-objects.md), rule 6), and a capability to the main thread. The [kernel specification](../design/kernel-specification.md#native-spawn-and-program-loading) lists what is open about these.
+   - Spawn returns the process's ID, absent for a process that isn't named yet ([0050](0050-ids-for-kernel-objects.md), rule 6), and a capability to the main thread. The [kernel specification](../design/kernel-specification.md#native-spawn-and-program-loading) gives the details.
 3. **The spawner loads the program, in the job given to spawn.**
    - Everything it makes for the process comes from that job's memory: address space, capability space, main thread and memory objects. So they count against that job, and end with it ([0058](0058-jobs-and-budgets.md), rules 5 and 10).
-   - **Read-only segments are mapped in place** from the executable's memory object. **Writable segments are clones of it**, made in the job. The executable is immutable, so cloning it needs only the read right, and the clone may belong to any job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4).
+   - **Read-only segments are mapped in place** from the executable's memory object, when their memory is all file data. **Other segments are clones of it**, made in the job: writable ones, and a read-only one with a zero-filled tail, which another toolchain may make (rule 5) and a mapping in place couldn't zero. The executable is immutable, so cloning it needs only the read right, and the clone may belong to any job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4).
    - **The program's own code doesn't run until everything is in place.**
 4. **A process starts with what spawn gives it, and nothing else.**
-   - Its initial capabilities are the ones named in spawn, the job's memory endpoint ([0058](0058-jobs-and-budgets.md), rule 6), and what its runtime needs to make its own threads (rule 7), which the [kernel specification](../design/kernel-specification.md#native-spawn-and-program-loading) lists as open.
+   - Its initial capabilities are the ones named in spawn, the job's memory endpoint ([0058](0058-jobs-and-budgets.md), rule 6), and what its runtime needs to make its own threads (rule 7), which the [kernel specification](../design/kernel-specification.md#native-spawn-and-program-loading) lists.
    - **A startup block delivers them**: a read-only, versioned page the spawner fills, which carries the initial capabilities, the environment block and what the runtime needs to start, such as the kernel interface library's address ([0059](0059-the-kernel-interface-library.md), rule 5) and the job's memory endpoint, on which the runtime asks for more memory ([0058](0058-jobs-and-budgets.md), rule 6). Its fields are in the [kernel specification](../design/kernel-specification.md#the-startup-block).
    - The main thread starts at the ELF entry point, with the startup block's address in `x0`. The runtime crate, `aspis-rt` ([0059](0059-the-kernel-interface-library.md), rule 8), sets its `TPIDR_EL0` from the block.
 5. **Executables are static ELF64 AArch64 programs, position-independent**, so the spawner can place them where it chooses. This applies to native programs and to POSIX programs.
@@ -47,11 +47,11 @@ Claude drafted this record on 2026-11-25.
 
 - **Spawn is the only way to start a native program**, and it hands over only the capabilities it names, the job's memory endpoint, and what the runtime needs to make its threads (rule 4). A process has no ambient authority.
 - **A process's memory is its job's.** The spawner pays nothing for it, and ending the job destroys it ([0058](0058-jobs-and-budgets.md), rule 10).
-- **Executables share pages.** Read-only segments are mapped from the executable's memory object, so every instance shares them, charged once, to the job that object belongs to ([0058](0058-jobs-and-budgets.md), rule 11). Each process pays only for its page tables and mapping records. An executable mapped in place from the initial image is part of a boot object, charged to no job ([0058](0058-jobs-and-budgets.md), rule 1).
+- **Executables share pages.** Read-only segments whose memory is all file data, as every ASPIS link makes them, are mapped from the executable's memory object, so every instance shares them, charged once, to the job that object belongs to ([0058](0058-jobs-and-budgets.md), rule 11). Each process pays only for its page tables and mapping records. An executable mapped in place from the initial image is part of a boot object, charged to no job ([0058](0058-jobs-and-budgets.md), rule 1).
 - **A program can't make the cache that holds its executable fail.** Touching the executable's pages charges the cache's job, and when that job can't get more memory, its pager evicts clean pages before any fault fails ([0058](0058-jobs-and-budgets.md), rules 6 and 7).
-- **The kernel never parses ELF.** A malformed executable is the process manager's problem, and its ELF parser is a fuzzing target (C71).
+- **The kernel never parses ELF.** A malformed executable is the process manager's problem, and its ELF parser, `aspis-elf`, is a fuzzing target, `elf-load-plan`, from C17b. The boot stub uses the same parser for the root server ([0041](0041-boot-abi.md), rule 3).
 - **Position-independent executables leave room for address-space randomization** (C78).
-- **D30 is settled except for dynamic linking**, which rule 6 leaves to a later record ([design backlog, D162](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K73](../design/kernel-specification.md#k73-dynamic-linking)). The capabilities a runtime needs and the startup block's layout are mechanism, which the kernel specification settles: the project owner decided them on 2026-12-12, and C17b builds them. A few choices stay open for C17b: the startup block's exact bounds, and whether it gets an ABNF grammar with vectors and its decoder a fuzz target ([kernel specification K65](../design/kernel-specification.md#k65-the-startup-blocks-layout)).
+- **D30 is settled except for dynamic linking**, which rule 6 leaves to a later record ([design backlog, D162](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K73](../design/kernel-specification.md#k73-dynamic-linking)). The capabilities a runtime needs and the startup block's layout are mechanism, which the kernel specification settles: the project owner decided them on 2026-12-12, and C17b built them. The kernel specification records the choices C17b made: the startup block's bounds, no ABNF grammar for it, and its decoder's fuzz target, `startup-block` ([kernel specification K65](../design/kernel-specification.md#k65-the-startup-blocks-layout)).
 
 ## References
 

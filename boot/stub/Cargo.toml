@@ -14,7 +14,13 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-bootinfo.workspace = true
+# With `elf`: the root server's record from its load plan (K80).
+bootinfo = { workspace = true, features = ["elf"] }
+# The ELF load policy every spawner applies, for the root server (K79,
+# K80; C17b). The stub's own elf.rs stays, for the kernel only.
+aspis-elf.workspace = true
+# The initial image's reader, to find the root server's entry (ADR 0037).
+initfs.workspace = true
 kargs.workspace = true
 uefi = { version = "0.41", default-features = false, features = ["panic_handler", "alloc", "global_allocator"] }
 uefi-raw = "0.17"

@@ -266,3 +266,24 @@ path = "fuzz_targets/idl-kernel-job-memory.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "elf-load-plan"
+path = "fuzz_targets/elf-load-plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "startup-block"
+path = "fuzz_targets/startup-block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "initfs-parse"
+path = "fuzz_targets/initfs-parse.rs"
+test = false
+doc = false
+bench = false

@@ -5,13 +5,14 @@
 //! name, the table follows the header, and padding is zero
 //! (ADR 0038, rule 1).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::string::String;
 use std::vec::Vec;
 
 use crate::{
-    DIGEST_LEN, ENTRY_LEN, HEADER_LEN, Kind, MAGIC, MIN_ALIGNMENT, NAME_MAX, VERSION_MAJOR,
-    VERSION_MINOR, is_valid_name, sha512,
+    DIGEST_LEN, ENTRY_LEN, HEADER_LEN, Kind, MAGIC, MIN_ALIGNMENT, NAME_MAX, ROOT_SERVER_NAME,
+    VERSION_MAJOR, VERSION_MINOR, is_valid_name, sha512,
 };
 
 /// The name the builder gives the boot manifest's entry. Readers find the
@@ -30,6 +31,9 @@ pub enum BuildError {
     DuplicateName(String),
     /// `add` was given [`Kind::Manifest`]; use [`Builder::manifest`].
     ManifestKind,
+    /// A reserved name with the wrong kind: [`ROOT_SERVER_NAME`] is the
+    /// root server's, an executable (ADR 0037, rule 3).
+    ReservedName(String),
     /// No manifest was given.
     MissingManifest,
     /// More than `u32::MAX` entries.
@@ -46,6 +50,9 @@ impl fmt::Display for BuildError {
             BuildError::DuplicateName(n) => write!(f, "duplicate entry name {n:?}"),
             BuildError::ManifestKind => {
                 f.write_str("the manifest is given with Builder::manifest, not add")
+            }
+            BuildError::ReservedName(n) => {
+                write!(f, "the entry name {n:?} is reserved for an executable")
             }
             BuildError::MissingManifest => f.write_str("the image has no manifest"),
             BuildError::TooManyEntries => f.write_str("too many entries"),
@@ -66,6 +73,9 @@ struct File {
 pub struct Builder {
     alignment: u32,
     files: Vec<File>,
+    /// The files' names, so `add` finds a duplicate in O(log n), not by a
+    /// scan: the fuzz oracle rebuilds images of thousands of entries.
+    names: BTreeSet<String>,
     manifest: Option<Vec<u8>>,
 }
 
@@ -81,6 +91,7 @@ impl Builder {
         Builder {
             alignment,
             files: Vec::new(),
+            names: BTreeSet::new(),
             manifest: None,
         }
     }
@@ -93,9 +104,13 @@ impl Builder {
         if !is_valid_name(name) {
             return Err(BuildError::BadName(name.into()));
         }
-        if name == MANIFEST_NAME || self.files.iter().any(|f| f.name == name) {
+        if name == MANIFEST_NAME || self.names.contains(name) {
             return Err(BuildError::DuplicateName(name.into()));
         }
+        if name == ROOT_SERVER_NAME && kind != Kind::Executable {
+            return Err(BuildError::ReservedName(name.into()));
+        }
+        self.names.insert(name.into());
         self.files.push(File {
             name: name.into(),
             kind,

@@ -4,7 +4,7 @@
 # 0058. Jobs, memory reservations and limits, and CPU shares
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-02
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -82,7 +82,7 @@ Claude drafted this record from those choices.
 ## Consequences
 
 - **Reservations are guarantees.** A job keeps its reservation whatever other jobs do, so apps can be sized predictably, and the realm's scheduler places instances by their reservations. Only the holders of its pieces' ancestors could revoke it, and they are trusted not to while it runs (rule 3).
-- **Fault pages and untyped memory are divided at boot.** The kernel's store of fault pages takes only whole, untouched boot pieces and never gives pages back, so the root server chooses the split between fault pages and untyped memory at boot, and later can move RAM into the store only as pieces it has never used, and never back out (C19; [kernel specification K04](../design/kernel-specification.md#k04-piece-sizes)).
+- **Fault pages and untyped memory are divided at boot.** The kernel's store of fault pages takes only whole, untouched boot pieces and never gives pages back, so the kernel puts one boot piece in the store for the root server's first page tables and mapping records, and the root server chooses the rest of the split at boot, and later can move RAM into the store only as pieces it has never used, and never back out (C19; [kernel specification K04](../design/kernel-specification.md#k04-piece-sizes)).
 - **Idle memory is shared.** The pool serves whichever jobs need it, and caches files until they do.
 - **A parent caps its subtree.** A job can't escape its limit by making children. But a child's limit bounds only what its objects allocate and write: pages its snapshot clones share with a parent's objects stay charged to the parent until every clone that shares them lets go ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4). A policy that sandboxes a forked child by its limit must count that.
 - **Running out is a fault, not a kill.** A job that can't get more memory gets a typed memory fault, which its runtime or fault handler can act on. No out-of-memory killer exists, in the kernel or out of it, unless a policy chooses to stop a job.

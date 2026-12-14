@@ -9,6 +9,29 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/root 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+default = []
+# The root server's record from an aspis-elf load plan, with the boot
+# stub's refusals (kernel specification K80). The stub turns it on; the
+# kernel, which parses no ELF, doesn't.
+elf = ["dep:aspis-elf"]
+
+[dependencies]
+aspis-elf = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests cover `root`, on ELF files from aspis-elf's writer.
+bootinfo = { path = ".", features = ["elf"] }
+aspis-elf = { workspace = true, features = ["writer"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "root"
+path = "tests/root.rs"

@@ -1,0 +1,1472 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The spawn engine against a model of the kernel (`common`): what a
+//! spawn makes and where, the refusals, the cleanup after a failure at
+//! every call, the ID's write and teardown; and each shape of executable
+//! the engine loads differently: a `PT_TLS` template, zero-filled pages
+//! past a clone, a writable segment with no file data, RELRO covering
+//! part of a clone or its zero pages, a stack size, and a read-only
+//! segment with a zero-filled tail.
+
+#![allow(clippy::result_large_err)]
+
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aspis_elf::writer::{Phdr, Rela, Writer, layout};
+use aspis_elf::{
+    DT_RELASZ, PF_R, PF_W, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PT_PHDR, PT_TLS, RELA_LEN,
+};
+use aspis_rt::abi::{cnode_v1, untyped_v1};
+use aspis_rt::kernel::{AddressSpace, Endpoint, Job, Object, SchedControl, Thread};
+use aspis_rt::slots::Slots;
+use aspis_rt::untyped::Piece;
+use aspis_rt::window::Area;
+use aspis_spawn::{
+    Begin, Config, Executable, IdError, Library, Process, Sched, SpawnError, Spawner, Start, slot,
+};
+use aspis_startup_block::layout::{
+    BLOCK, DEFAULT_STACK, ENVIRONMENT_BASE, IPC_BUFFER, LIBRARY_BASE, PROGRAM_BASE, STACK_GUARD,
+    START_TOP, TCB_IPC_BUFFER, TP_END,
+};
+use aspis_startup_block::{Block, SelfRecord};
+use common::{
+    ALL, Cap, G, IMMUTABLE, Loc, Obj, Pages, R, Shared, TestPage, W, World, install, kind,
+};
+
+/// The spawner's fixed slots.
+const EXE: u64 = 10;
+const JOB: u64 = 11;
+const MEMORY: u64 = 12;
+const CALLER: u64 = 13;
+const FAULT: u64 = 14;
+const LIBRARY: u64 = 15;
+const MEMORY_ENDPOINT: u64 = 17;
+const LOG: u64 = 20;
+const SVC: u64 = 21;
+
+/// The scheduling controls of cores 0 and 1.
+static CONTROLS: [SchedControl; 2] = [Object(16), Object(18)];
+
+/// The executable's offset in its object: past two pages of something
+/// else, as in the initial image.
+const EXE_OFFSET: u64 = 0x2000;
+
+/// The caller's thread's maximum controlled priority.
+const CALLER_MCP: u8 = 200;
+
+/// The canonical program, with nonzero octets past the data segment's
+/// file data, in its last page, for the tail's zeroing (K66).
+fn program() -> Vec<u8> {
+    program_writer().build()
+}
+
+/// [`program`]'s writer, for the shapes that change it.
+fn program_writer() -> Writer {
+    let mut w = Writer::program();
+    w.patch(layout::DATA + 0x40, &[0x33; 16]);
+    w.patch(layout::DATA + 0xff0, &[0x44; 16]);
+    w
+}
+
+/// A spawner's world: the model, its IPC buffer and window memory.
+struct Env {
+    world: Shared,
+    _page: TestPage,
+    window: Pages,
+    blocks: Pages,
+    exe: usize,
+}
+
+impl Env {
+    /// A world with a spawner's fixed objects, and fresh memory of
+    /// `2^bits` octets.
+    fn new(bits: u8, file: &[u8]) -> Env {
+        Env::with_window(bits, file, 16)
+    }
+
+    /// The same, with a window area of `window` pages.
+    fn with_window(bits: u8, file: &[u8], window: usize) -> Env {
+        let mut w = World::new();
+        let mut data = vec![0u8; EXE_OFFSET as usize];
+        data.extend_from_slice(file);
+        data.resize(data.len().next_multiple_of(4096), 0);
+        let pages = data.len() as u64 / 4096;
+        let exe = w.fixed(
+            EXE,
+            Obj::Memory {
+                pages,
+                flags: IMMUTABLE | 1,
+                data,
+            },
+            kind::MEMORY,
+            R,
+        );
+        w.fixed(JOB, Obj::Job, kind::JOB, R);
+        w.fixed(MEMORY, Obj::Untyped { bits }, kind::UNTYPED, ALL);
+        let caller = common::ThreadState {
+            mcp: CALLER_MCP,
+            ..Default::default()
+        };
+        w.fixed(CALLER, Obj::Thread(caller), kind::THREAD, 0);
+        w.fixed(FAULT, Obj::Endpoint, kind::ENDPOINT, W | G);
+        let mut lib = vec![0u8; 2 * 4096];
+        lib[4096..].fill(0xd4);
+        w.fixed(
+            LIBRARY,
+            Obj::Memory {
+                pages: 2,
+                flags: IMMUTABLE | 1,
+                data: lib,
+            },
+            kind::MEMORY,
+            R,
+        );
+        w.fixed(16, Obj::SchedControl, kind::SCHED_CONTROL, 0);
+        w.fixed(18, Obj::SchedControl, kind::SCHED_CONTROL, 0);
+        w.fixed(MEMORY_ENDPOINT, Obj::Endpoint, kind::ENDPOINT, ALL);
+        w.fixed(LOG, Obj::Endpoint, kind::ENDPOINT, W | G);
+        w.fixed(SVC, Obj::Endpoint, kind::ENDPOINT, ALL);
+        w.owned.insert(MEMORY);
+        w.seal();
+        let world = Rc::new(RefCell::new(w));
+        install(&world);
+        Env {
+            world,
+            _page: TestPage::install(),
+            window: Pages::new(window),
+            blocks: Pages::new(2),
+            exe,
+        }
+    }
+
+    fn spawner(&mut self) -> Spawner<'static> {
+        let s = SelfRecord {
+            root_cnode: 1,
+            radix: 8,
+            guard_size: 56,
+            guard: 0,
+            address_space: 2,
+            main_thread: 3,
+            main_sc: 4,
+            fault_endpoint: 0,
+            manager_session: 0,
+            first_free: 128,
+        };
+        let space = AddressSpace::from(idl_rt::kernel::Slot(common::SPACE));
+        // SAFETY: the test's own host memory, which only the model's
+        // mappings write, and which outlives the spawner.
+        let window = unsafe { Area::new(space, self.window.base(), self.window.len()) };
+        // SAFETY: as above.
+        let blocks = unsafe { Area::new(space, self.blocks.base(), self.blocks.len()) };
+        Spawner::new(Config {
+            slots: Slots::from_self(&s).expect("a child's shape"),
+            window: window.expect("aligned"),
+            blocks: blocks.expect("aligned"),
+            sched_control: &CONTROLS,
+            fault_endpoint: Object(FAULT),
+            library: Library {
+                object: Object(LIBRARY),
+                data_pages: 1,
+                code_pages: 1,
+            },
+        })
+    }
+
+    fn w(&self) -> std::cell::RefMut<'_, World> {
+        self.world.borrow_mut()
+    }
+}
+
+fn begin(give_untyped: bool) -> Begin {
+    Begin {
+        executable: Executable {
+            object: Object(EXE),
+            offset: EXE_OFFSET,
+            len: layout::LEN,
+        },
+        job: Job::from(idl_rt::kernel::Slot(JOB)),
+        memory: Piece {
+            slot: MEMORY,
+            bits: 16,
+        },
+        caller_thread: Thread::from(idl_rt::kernel::Slot(CALLER)),
+        memory_endpoint: Some(Endpoint::from(idl_rt::kernel::Slot(MEMORY_ENDPOINT))),
+        give_untyped,
+    }
+}
+
+fn start() -> Start {
+    Start {
+        priority: 100,
+        mcp: 150,
+        sc: Sched {
+            core: 1,
+            budget: 1000,
+            period: 10_000,
+        },
+        id: None,
+    }
+}
+
+const ENVIRONMENT: &[u8] = b"PATH=/bin";
+
+/// A whole spawn of the canonical program.
+fn spawn(sp: &mut Spawner<'_>, b: Begin, st: Start) -> Result<Process, SpawnError> {
+    let mut s = sp.begin(b)?;
+    s.add(&[("log", LOG), ("svc", SVC)])?;
+    s.environment(ENVIRONMENT)?;
+    s.start(st)
+}
+
+/// The spawner's slots from its first free one that hold a capability.
+fn spawner_held(w: &World) -> Vec<u64> {
+    w.spawner
+        .keys()
+        .copied()
+        .filter(|&a| a >= 128 && w.at(a).is_some())
+        .collect()
+}
+
+/// The capability ids whose parent is the caller's memory.
+fn memory_children(w: &World) -> usize {
+    let m = w.at_id(MEMORY).expect("the memory");
+    w.live().filter(|(_, c)| c.parent == Some(m)).count()
+}
+
+/// Nothing of a spawn is left: every object it made is gone, the caller's
+/// memory has no children, the spawner's slots are free, and no window is
+/// mapped.
+fn assert_clean(w: &World, windows: usize) {
+    assert_eq!(w.made().len(), 0, "objects left: {:?}", w.made());
+    assert_eq!(memory_children(w), 0);
+    assert_eq!(spawner_held(w), Vec::<u64>::new());
+    assert_eq!(w.maps_in(w.own_space).len(), windows);
+}
+
+/// The memory object a child's mapping at `address` maps.
+fn map_at(w: &World, space: usize, address: u64) -> common::Mapping {
+    w.maps_in(space)
+        .into_iter()
+        .find(|m| m.address == address)
+        .unwrap_or_else(|| panic!("no mapping at {address:#x}"))
+}
+
+fn le(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+/// The engine touches the IPC buffer through a window before it registers
+/// it: the kernel refuses a page never touched with `not_resident` (kvm's
+/// `buffer::check`), which the model checks with residency tracked. The
+/// model also refuses an untouched page itself, so the check bites.
+#[test]
+fn the_ipc_buffer_is_touched_before_it_is_registered() {
+    use aspis_rt::interfaces::thread::v1 as thread;
+    use aspis_rt::kernel::Memory;
+    use idl_rt::error::ErrorKind;
+    use idl_rt::kernel::Slot;
+
+    let file = program();
+    let mut env = Env::new(16, &file);
+    env.w().residency = true;
+    let mut sp = env.spawner();
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned, residency tracked");
+    {
+        let w = env.w();
+        let thread_obj = w.at(p.thread().address()).unwrap().obj;
+        let Obj::Thread(t) = &w.objects[thread_obj] else {
+            panic!("a thread")
+        };
+        let (ipc, _) = t.ipc.expect("registered");
+        assert!(
+            !w.lazy.contains(&(ipc, 0)),
+            "the IPC buffer's page resident"
+        );
+        assert!(
+            !w.lazy.is_empty(),
+            "the stack's pages, never written, untouched"
+        );
+    }
+
+    // A page no window wrote, mapped read-write in a thread's space.
+    let mut w = env.w();
+    let mem = w.object(Obj::Memory {
+        pages: 1,
+        flags: 1,
+        data: vec![0; 4096],
+    });
+    w.lazy.insert((mem, 0));
+    w.cap_at(Loc::Spawner(300), mem, kind::MEMORY, R | W, None);
+    let other = w.fixed(301, Obj::AddressSpace, kind::ADDRESS_SPACE, ALL);
+    let space_cap = w.at_id(301);
+    w.fixed(
+        302,
+        Obj::Thread(common::ThreadState {
+            space: space_cap,
+            ..Default::default()
+        }),
+        kind::THREAD,
+        ALL,
+    );
+    let cap = w.cap_at(Loc::Mapping, mem, kind::MEMORY, R, None);
+    w.mappings.push(common::Mapping {
+        space: other,
+        address: 0x1000,
+        object: mem,
+        offset: 0,
+        pages: 1,
+        rights: R | W,
+        cap,
+    });
+    drop(w);
+    let r = thread::Calls::set_ipc_buffer(
+        &Thread::from(Slot(302)),
+        Some(Memory::from(Slot(300)).slot()),
+        0x1000,
+    );
+    assert!(
+        matches!(
+            r.as_ref().map_err(|e| &e.kind),
+            Err(ErrorKind::App(thread::errors::Error::NotResident(_)))
+        ),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn spawns_the_canonical_program() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned");
+
+    let mut w = env.w();
+    // The memory has one child, the full-size untyped the spawn took.
+    assert_eq!(memory_children(&w), 1);
+    let thread_obj = w.at(p.thread().address()).unwrap().obj;
+    let Obj::Thread(t) = w.objects[thread_obj].clone() else {
+        panic!("a thread")
+    };
+
+    // K63: priorities against the caller's; K64: the SC bound and
+    // configured.
+    assert_eq!((t.mcp, t.priority), (150, 100));
+    assert!(t.resumed);
+    let sc = t.sc.expect("bound");
+    assert!(matches!(
+        w.objects[sc],
+        Obj::SchedContext {
+            configured: Some((1000, 10_000))
+        }
+    ));
+
+    // The registers: x0 the block, the entry point, the stack's top.
+    let r = t.registers.expect("written");
+    assert_eq!(r.x[0], BLOCK);
+    assert_eq!(r.pc, PROGRAM_BASE + layout::TEXT);
+    assert_eq!(p.entry(), r.pc);
+    assert_eq!(r.tpidr, 0);
+
+    // The thread's spaces: its root CNode with a guard of 56.
+    let cn_cap = w.cap(t.cnode.unwrap()).unwrap().clone();
+    assert_eq!(cn_cap.guard, 56);
+    let cnode = cn_cap.obj;
+    let space = w.cap(t.space.unwrap()).unwrap().obj;
+
+    // The child's slots (crate docs).
+    let c = |s: u64| -> Cap {
+        w.child(cnode, s)
+            .unwrap_or_else(|| panic!("slot {s}"))
+            .clone()
+    };
+    assert_eq!((c(1).kind, c(1).obj, c(1).guard), (kind::CNODE, cnode, 56));
+    assert_eq!(
+        (c(2).kind, c(2).obj, c(2).rights),
+        (kind::ADDRESS_SPACE, space, R | W)
+    );
+    assert_eq!(
+        (c(3).kind, c(3).obj, c(3).rights),
+        (kind::THREAD, thread_obj, 0)
+    );
+    assert_eq!(
+        (c(4).kind, c(4).obj, c(4).rights),
+        (kind::SCHED_CONTEXT, sc, 0)
+    );
+    let fault_obj = w.at(FAULT).unwrap().obj;
+    assert_eq!(
+        (c(5).kind, c(5).obj, c(5).rights, c(5).badge),
+        (kind::ENDPOINT, fault_obj, W | G, p.badge())
+    );
+    assert!(w.child(cnode, 6).is_none());
+    assert_eq!((c(7).kind, c(7).rights), (kind::EVENTCOUNT, R));
+    assert_eq!(c(8).obj, w.at(MEMORY_ENDPOINT).unwrap().obj);
+    assert_eq!(c(16).obj, w.at(LOG).unwrap().obj);
+    assert_eq!(c(16).rights, W | G);
+    assert_eq!(c(17).obj, w.at(SVC).unwrap().obj);
+    assert!(w.child(cnode, 18).is_none());
+    // The fault binding is the badged endpoint.
+    assert_eq!(w.cap(t.fault.unwrap()).unwrap().badge, p.badge());
+
+    // K64: the untyped pieces fill the memory past the skeleton.
+    let mut pieces = 0u64;
+    let mut n = 0;
+    for s in slot::FIRST_UNTYPED..slot::FIRST_FREE {
+        if let Some(u) = w.child(cnode, s) {
+            assert_eq!(s, slot::FIRST_UNTYPED + n);
+            let Obj::Untyped { bits, .. } = w.objects[u.obj] else {
+                panic!("untyped")
+            };
+            pieces += 1 << bits;
+            n += 1;
+        }
+    }
+    let skeleton = aspis_spawn::skeleton::watermark(
+        aspis_spawn::skeleton::Records {
+            segments: 2,
+            environment: true,
+        },
+        16,
+    )
+    .unwrap();
+    assert_eq!(pieces, (1 << 16) - skeleton.next_multiple_of(4096));
+    assert!(n > 0);
+
+    // The mappings (K66, K79): the read-only segments in place, the RELRO
+    // page read-only, the data segment read-write.
+    let exe = env.exe;
+    let m = map_at(&w, space, PROGRAM_BASE);
+    assert_eq!((m.object, m.offset, m.pages, m.rights), (exe, 2, 1, R));
+    let m = map_at(&w, space, PROGRAM_BASE + layout::TEXT);
+    assert_eq!((m.object, m.offset, m.pages, m.rights), (exe, 3, 1, R | 4));
+    let relro = map_at(&w, space, PROGRAM_BASE + layout::RELRO);
+    assert_ne!(relro.object, exe);
+    assert_eq!(relro.rights, R, "RELRO read-only from the start");
+    let data = map_at(&w, space, PROGRAM_BASE + layout::DATA);
+    assert_eq!(data.rights, R | W);
+    let lib = map_at(&w, space, LIBRARY_BASE);
+    assert_eq!((lib.offset, lib.pages, lib.rights), (0, 1, R));
+    let code = map_at(&w, space, LIBRARY_BASE + 4096);
+    assert_eq!((code.offset, code.pages, code.rights), (1, 1, R | 4));
+    let ipc = map_at(&w, space, IPC_BUFFER);
+    assert_eq!(ipc.rights, R | W);
+    assert_eq!(t.ipc, Some((ipc.object, IPC_BUFFER)));
+    let block = map_at(&w, space, BLOCK);
+    assert_eq!(block.rights, R);
+    let envm = map_at(&w, space, ENVIRONMENT_BASE);
+    assert_eq!(envm.rights, R);
+
+    // The relocations, through the spawner's windows (K79).
+    let relro_data = w.data(relro.object);
+    assert_eq!(le(&relro_data, 0), PROGRAM_BASE + layout::TEXT);
+    assert_eq!(le(&relro_data, 8), PROGRAM_BASE + layout::DATA);
+    assert_eq!(relro_data[0x10..0x30], [0x11; 0x20]);
+    let data_data = w.data(data.object);
+    assert_eq!(le(&data_data, 0), PROGRAM_BASE + layout::RELRO);
+    assert_eq!(data_data[8..16], [0x22; 8]);
+    // The tail past the file data, zeroed (K66).
+    assert!(data_data[0x10..].iter().all(|&o| o == 0));
+    assert!(relro_data[0x800..].iter().all(|&o| o == 0));
+
+    let main_stack = w
+        .maps_in(space)
+        .into_iter()
+        .find(|m| m.address + m.pages * 4096 == r.sp)
+        .expect("the stack");
+    assert_eq!(main_stack.rights, R | W);
+
+    // The environment.
+    assert_eq!(&w.data(envm.object)[..ENVIRONMENT.len()], ENVIRONMENT);
+
+    // The block (K65).
+    let page = w.data(block.object);
+    let b = Block::decode(&page).expect("a valid block");
+    assert_eq!(b.cap("log"), Some(16));
+    assert_eq!(b.cap("svc"), Some(17));
+    assert_eq!(b.memory_endpoint, Some(slot::MEMORY_ENDPOINT));
+    assert_eq!(b.self_.root_cnode, 1);
+    assert_eq!((b.self_.radix, b.self_.guard_size), (8, 56));
+    assert_eq!(b.self_.first_free, 128);
+    let u = b.untyped.expect("the pieces");
+    assert_eq!(u.len(), n as usize);
+    assert_eq!(u.iter().next().unwrap().0, slot::FIRST_UNTYPED);
+    let e = b.environment.expect("the environment");
+    assert_eq!(
+        (e.address, e.length),
+        (ENVIRONMENT_BASE, ENVIRONMENT.len() as u64)
+    );
+    assert!(!b.id.present);
+    assert_eq!(b.id.eventcount, slot::ID_EVENTCOUNT);
+    assert_eq!(b.main_thread.ipc_buffer, IPC_BUFFER);
+    assert_eq!(b.main_thread.stack_base + b.main_thread.stack_size, r.sp);
+    // The default stack, with its guard below it (K65), and the guard
+    // pages of the start area, all unmapped.
+    assert_eq!(b.main_thread.stack_size, DEFAULT_STACK);
+    assert_eq!(b.main_thread.guard_size, STACK_GUARD);
+    assert_eq!(
+        (main_stack.address, main_stack.pages * 4096),
+        (b.main_thread.stack_base, DEFAULT_STACK)
+    );
+    assert_start_area_guards(&w, space, &b);
+    assert_eq!(b.image.base, PROGRAM_BASE);
+    assert_eq!(b.library.base, LIBRARY_BASE);
+
+    // The thread-pointer area's control block (K65).
+    let tp = map_at(&w, space, b.main_thread.thread_pointer);
+    assert_eq!(tp.rights, R | W);
+    let tp_data = w.data(tp.object);
+    assert_eq!(le(&tp_data, 0), 0);
+    assert_eq!(le(&tp_data, TCB_IPC_BUFFER as usize), IPC_BUFFER);
+
+    // The spawner keeps the memory's child, the thread, the scheduling
+    // context (K64) and the eventcount, with every right, and its window
+    // onto the block: nothing else.
+    assert_eq!(spawner_held(&w).len(), 4);
+    let own_sc = w.at(p.sched_context().address()).expect("the spawner's SC");
+    assert_eq!((own_sc.kind, own_sc.obj), (kind::SCHED_CONTEXT, sc));
+    assert_eq!(w.at(p.thread().address()).unwrap().rights, ALL);
+    assert_eq!(w.maps_in(w.own_space).len(), 1);
+    drop(w);
+
+    // Teardown (K81): the child only; the caller's memory is free again.
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+    assert!(matches!(env.w().objects[thread_obj], Obj::Destroyed));
+
+    // And spawns again, from the same memory.
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned again");
+    assert_eq!(p.badge(), 2);
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+#[test]
+fn writes_the_id_once() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let mut p = spawn(&mut sp, begin(false), start()).expect("spawned");
+    let id = [0x5a; 32];
+    p.write_id(id).expect("written");
+    assert_eq!(p.write_id(id), Err(IdError::Present));
+    {
+        let mut w = env.w();
+        let space = {
+            let t = w.at(p.thread().address()).unwrap().obj;
+            let Obj::Thread(t) = &w.objects[t] else {
+                panic!()
+            };
+            w.cap(t.space.unwrap()).unwrap().obj
+        };
+        let block = map_at(&w, space, BLOCK);
+        let page = w.data(block.object);
+        let b = Block::decode(&page).expect("a valid block");
+        assert!(b.id.present);
+        assert_eq!(b.id.id, id);
+        // No untyped record without give_untyped.
+        assert!(b.untyped.is_none());
+        let ec = w.at(slot_of_eventcount(&w)).unwrap().obj;
+        assert!(matches!(w.objects[ec], Obj::Eventcount { count: 1 }));
+    }
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+
+    // An ID given at start is present from the first instruction.
+    let mut st = start();
+    st.id = Some(id);
+    let mut p = spawn(&mut sp, begin(false), st).expect("spawned");
+    assert_eq!(p.write_id(id), Err(IdError::Present));
+    sp.teardown(p).expect("torn down");
+}
+
+/// The spawner's eventcount slot.
+fn slot_of_eventcount(w: &World) -> u64 {
+    spawner_held(w)
+        .into_iter()
+        .find(|&a| w.at(a).unwrap().kind == kind::EVENTCOUNT)
+        .expect("the eventcount")
+}
+
+#[test]
+fn begin_refuses_before_any_retype() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let retypes = |w: &World| {
+        w.calls
+            .iter()
+            .filter(|c| c.interface == kind::UNTYPED)
+            .count()
+    };
+    let mut try_begin = |b: Begin| sp.begin(b).map(|_| ()).unwrap_err();
+
+    let mut b = begin(true);
+    b.executable.offset = 0x100;
+    assert_eq!(try_begin(b), SpawnError::BadRange);
+    b.executable.offset = EXE_OFFSET;
+    b.executable.len = 0;
+    assert_eq!(try_begin(b), SpawnError::BadRange);
+    b.executable.len = layout::LEN + 1;
+    assert_eq!(try_begin(b), SpawnError::BadRange);
+    b.executable.offset = 0x1000;
+    b.executable.len = layout::LEN + 0x1000 + 1;
+    assert_eq!(try_begin(b), SpawnError::BadRange);
+
+    // Not an ELF file: the executable's first page holds zeros.
+    let mut b = begin(true);
+    b.executable.offset = 0;
+    assert!(matches!(try_begin(b), SpawnError::BadExecutable(_)));
+
+    // Too small for the skeleton.
+    let mut b = begin(true);
+    b.memory.bits = 14;
+    assert_eq!(try_begin(b), SpawnError::MemoryTooSmall);
+    b.memory.bits = 11;
+    assert_eq!(try_begin(b), SpawnError::MemoryTooSmall);
+
+    // Not the job's.
+    env.w().owned.clear();
+    assert_eq!(try_begin(begin(true)), SpawnError::NotJobMemory);
+    env.w().owned.insert(MEMORY);
+
+    // Mutable.
+    if let Obj::Memory { flags, .. } = &mut env.w().objects[env.exe] {
+        *flags &= !IMMUTABLE;
+    }
+    assert_eq!(try_begin(begin(true)), SpawnError::NotImmutable);
+    // Immutable but pager-backed, kind 2 (K82).
+    if let Obj::Memory { flags, .. } = &mut env.w().objects[env.exe] {
+        *flags = IMMUTABLE | 2;
+    }
+    assert_eq!(try_begin(begin(true)), SpawnError::PagerBacked);
+    if let Obj::Memory { flags, .. } = &mut env.w().objects[env.exe] {
+        *flags = IMMUTABLE | 1;
+    }
+
+    assert_eq!(retypes(&env.w()), 0);
+    assert_clean(&env.w(), 0);
+
+    // The window area came back each time: a spawn still fits.
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned");
+    sp.teardown(p).expect("torn down");
+}
+
+#[test]
+fn memory_in_use_is_refused() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    // Something already made from the memory.
+    let child = {
+        let mut w = env.w();
+        let m = w.at_id(MEMORY).unwrap();
+        w.caps[m].as_mut().unwrap().watermark = 64;
+        let o = w.object(Obj::Eventcount { count: 0 });
+        w.cap_at(Loc::Spawner(250), o, kind::EVENTCOUNT, ALL, Some(m))
+    };
+    assert_eq!(
+        sp.begin(begin(true)).map(|_| ()).unwrap_err(),
+        SpawnError::MemoryInUse
+    );
+    {
+        let w = env.w();
+        assert_eq!(memory_children(&w), 1, "only what was there");
+        assert_eq!(spawner_held(&w), vec![250]);
+    }
+    env.w().delete_cap(child);
+    let p = spawn(&mut sp, begin(true), start()).expect("free again");
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+/// The engine trusts the memory's stated size, since no kernel call
+/// reports one (crate docs, "Begin"). A size above the true one finds no
+/// room, as kmem's `TooBig` does in the kernel, and is reported as
+/// `MemoryInUse` before anything is made. A size below it builds each
+/// process in part of the memory, so a second spawn from the same memory
+/// isn't detected: it is placed past the first, and one teardown leaves
+/// the other's child.
+#[test]
+fn the_stated_size_is_trusted() {
+    let file = program();
+    let mut env = Env::new(17, &file);
+    let mut sp = env.spawner();
+    let mut above = begin(true);
+    above.memory.bits = 18;
+    assert_eq!(
+        sp.begin(above).map(|_| ()).unwrap_err(),
+        SpawnError::MemoryInUse
+    );
+    assert_clean(&env.w(), 0);
+    let below = begin(true);
+    assert_eq!(below.memory.bits, 16);
+    let first = spawn(&mut sp, below, start()).expect("the first half");
+    let second = spawn(&mut sp, below, start()).expect("the second half, undetected");
+    assert_eq!(memory_children(&env.w()), 2);
+    sp.teardown(first).expect("torn down");
+    assert_eq!(memory_children(&env.w()), 1, "not free again");
+    sp.teardown(second).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+/// A copy of the memory marks its source capability full, and not the
+/// copy (kcap's `insert_derived`, seL4's `setUntypedCapAsFull`): a spawn
+/// from the source is refused and leaves both capabilities as they were;
+/// a spawn from the copy succeeds, and its teardown leaves the copy free
+/// again.
+#[test]
+fn memory_whose_copy_exists_is_refused() {
+    use aspis_rt::interfaces::cnode::v1 as cnode;
+    const COPY: u64 = 251;
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    cnode::Calls::copy(
+        &aspis_rt::kernel::CNode::from(idl_rt::kernel::Slot(common::ROOT)),
+        COPY,
+        64,
+        cnode::plain::SlotName {
+            cnode: common::ROOT,
+            index: MEMORY,
+            depth: 64,
+        },
+        cnode::types::Rights(0xf),
+    )
+    .expect("copied");
+    let caps = |w: &World| {
+        let m = w.at(MEMORY).unwrap().clone();
+        let c = w.at(COPY).unwrap().clone();
+        ((m.watermark, m.parent), (c.watermark, c.parent))
+    };
+    let before = caps(&env.w());
+    assert_eq!(before.0.0, 1 << 16, "the source is marked full");
+    assert_eq!(before.1.0, 0, "the copy is not");
+    env.w().calls.clear();
+    assert_eq!(
+        sp.begin(begin(true)).map(|_| ()).unwrap_err(),
+        SpawnError::MemoryInUse
+    );
+    {
+        let w = env.w();
+        assert_eq!(caps(&w), before, "both capabilities unchanged");
+        assert_eq!(memory_children(&w), 1, "the copy alone");
+        assert_eq!(spawner_held(&w), vec![COPY]);
+        assert_eq!(w.made().len(), 0);
+        assert_eq!(w.maps_in(w.own_space).len(), 0);
+    }
+
+    // From the copy.
+    env.w().owned.insert(COPY);
+    let mut b = begin(true);
+    b.memory.slot = COPY;
+    let p = spawn(&mut sp, b, start()).expect("spawned from the copy");
+    sp.teardown(p).expect("torn down");
+    {
+        let w = env.w();
+        let copy = w.at_id(COPY).unwrap();
+        assert!(!w.has_children(copy), "the copy is free again");
+        assert_eq!(w.made().len(), 0);
+        assert_eq!(spawner_held(&w), vec![COPY]);
+    }
+
+    // With the copy gone, the source is fresh again.
+    let copy = env.w().at_id(COPY).unwrap();
+    env.w().delete_cap(copy);
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned from the source");
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+#[test]
+fn priorities_above_the_callers_are_refused_after_the_retype() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let mut st = start();
+    st.mcp = CALLER_MCP + 1;
+    assert_eq!(
+        spawn(&mut sp, begin(true), st).unwrap_err(),
+        SpawnError::McpAboveCaller
+    );
+    assert_clean(&env.w(), 0);
+    let mut st = start();
+    st.priority = CALLER_MCP + 1;
+    assert_eq!(
+        spawn(&mut sp, begin(true), st).unwrap_err(),
+        SpawnError::PriorityAboveCaller
+    );
+    assert_clean(&env.w(), 0);
+    let mut st = start();
+    st.sc.core = 2;
+    assert_eq!(
+        spawn(&mut sp, begin(true), st).unwrap_err(),
+        SpawnError::BadCore
+    );
+    assert_clean(&env.w(), 0);
+    let p = spawn(&mut sp, begin(true), start()).expect("spawned");
+    sp.teardown(p).expect("torn down");
+}
+
+#[test]
+fn add_refuses_whole_calls() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let names: Vec<String> = (0..63).map(|i| format!("c{i}")).collect();
+    let mut s = sp.begin(begin(true)).expect("begun");
+    assert_eq!(
+        s.add(&[("ok", LOG), ("not ok", SVC)]),
+        Err(SpawnError::BadName)
+    );
+    assert_eq!(s.add(&[("", LOG)]), Err(SpawnError::BadName));
+    assert_eq!(
+        s.add(&[("a", LOG), ("a", SVC)]),
+        Err(SpawnError::DuplicateName)
+    );
+    s.add(&[("ok", LOG)])
+        .expect("none of the refused call was kept");
+    assert_eq!(s.add(&[("ok", SVC)]), Err(SpawnError::DuplicateName));
+    let many: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), SVC)).collect();
+    s.add(&many).expect("64 in all");
+    assert_eq!(
+        s.add(&[("more", SVC)]),
+        Err(SpawnError::TooManyCapabilities)
+    );
+    let p = s.start(start()).expect("spawned with 64");
+    {
+        let w = env.w();
+        let t = w.at(p.thread().address()).unwrap().obj;
+        let Obj::Thread(t) = &w.objects[t] else {
+            panic!()
+        };
+        let cnode = w.cap(t.cnode.unwrap()).unwrap().obj;
+        assert!(w.child(cnode, 79).is_some());
+    }
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+#[test]
+fn a_session_dropped_undoes_its_take() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let s = sp.begin(begin(true)).expect("begun");
+    assert_eq!(memory_children(&env.w()), 1);
+    drop(s);
+    assert_clean(&env.w(), 0);
+}
+
+/// Checks that a spawn whose call `i` failed left nothing, but a window
+/// whose unmap failed: it keeps its mapping and loses its pages. Only the
+/// executable's can be left, since the spawn's revoke doesn't reach it;
+/// every other window goes with its object. Then removes it, since the
+/// next run's spawner has the same window area.
+fn after_failure(env: &Env, i: usize) {
+    let mut w = env.w();
+    let unmap = w
+        .calls
+        .get(i)
+        .is_some_and(|c| c.interface == kind::ADDRESS_SPACE);
+    let left = w.maps_in(w.own_space);
+    assert!(left.iter().all(|m| m.object == env.exe));
+    assert_clean(&w, if unmap { left.len().min(1) } else { 0 });
+    for m in left {
+        w.delete_cap(m.cap);
+    }
+}
+
+/// A small seeded generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// The number of seeded runs: `n` per change, times `KSCHED_RUNS_SCALE`
+/// if it is set.
+fn runs(n: u64) -> u64 {
+    let scale = std::env::var("KSCHED_RUNS_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    n.saturating_mul(scale)
+}
+
+/// Every call of a spawn failing in turn, then seeded spawns of random
+/// shapes failing at a random call: each failure leaves nothing, and the
+/// next spawn from the same memory succeeds.
+#[test]
+fn a_failure_at_any_call_leaves_nothing() {
+    let file = program();
+    let mut env = fail_each_call(&file);
+
+    let mut rng = Rng(0xc17b_0004_5eed_0001);
+    let (mut succeeded, mut injected) = (0u64, 0u64);
+    for run in 0..runs(200) {
+        let bits = 15 + rng.below(6) as u8;
+        let give = rng.below(2) == 0;
+        let env_len = rng.below(3 * 4096) as usize;
+        let ncaps = rng.below(4) as usize;
+        let fail = rng.below(80) as usize;
+        let mut w = env.w();
+        let o = w.at(MEMORY).unwrap().obj;
+        if let Obj::Untyped { bits: b, .. } = &mut w.objects[o] {
+            *b = bits;
+        }
+        w.calls.clear();
+        w.fail_at = Some((fail, common::NO_MEMORY));
+        drop(w);
+        let environment = vec![0x5e; env_len];
+        let names = ["a", "b", "c", "d"];
+        let mut b = begin(give);
+        b.memory.bits = bits;
+        let mut sp = env.spawner();
+        let r = (|| {
+            let mut s = sp.begin(b)?;
+            let caps: Vec<(&str, u64)> = names[..ncaps].iter().map(|&n| (n, LOG)).collect();
+            s.add(&caps)?;
+            s.environment(&environment)?;
+            s.start(start())
+        })();
+        env.w().fail_at = None;
+        let reached = fail < env.w().calls.len();
+        // Whether the failed call was the full-size retype from the spawn
+        // memory, the one whose "no memory" is `MemoryInUse`.
+        let take = env.w().calls.get(fail).is_some_and(|c| {
+            c.interface == untyped_v1::INTERFACE
+                && c.method == untyped_v1::retype::INDEX
+                && c.target == MEMORY
+        });
+        match r {
+            Ok(p) => {
+                assert!(!reached, "run {run}: failed call {fail} ignored");
+                succeeded += 1;
+                sp.teardown(p).expect("torn down");
+            }
+            // The injected status, as the call that met it reports it:
+            // the full-size retype's as `MemoryInUse`, and only that one;
+            // any other as the kernel's "no memory", by name or, for an
+            // interface that doesn't list it, by its code.
+            Err(e) if reached => {
+                let debug = format!("{e:?}");
+                if take {
+                    assert_eq!(e, SpawnError::MemoryInUse, "run {run}: call {fail}");
+                } else {
+                    assert!(
+                        e != SpawnError::MemoryInUse
+                            && (debug.contains("NoMemory")
+                                || debug.contains(&format!("code: {}, ", common::NO_MEMORY))),
+                        "run {run}: call {fail} failed with no memory, but the spawn gave {e:?}"
+                    );
+                }
+                injected += 1;
+            }
+            // Every shape drawn fits its memory, so a refusal the failure
+            // didn't cause is the engine's error.
+            Err(e) => panic!(
+                "run {run}: bits {bits}, environment {env_len}, {ncaps} names refused: {e:?}"
+            ),
+        }
+        after_failure(&env, fail);
+    }
+    assert!(
+        succeeded > 0 && injected > 0,
+        "{succeeded} succeeded, {injected} failed"
+    );
+}
+
+/// Fails each call of a spawn of `file` in turn: each failure leaves
+/// nothing, and the next spawn from the same memory succeeds. Returns the
+/// world.
+fn fail_each_call(file: &[u8]) -> Env {
+    let mut env = Env::new(16, file);
+    let mut sp = env.spawner();
+    let mut b = begin(true);
+    b.executable.len = file.len() as u64;
+    env.w().calls.clear();
+    let p = spawn(&mut sp, b, start()).expect("spawned");
+    let n = env.w().calls.len();
+    sp.teardown(p).expect("torn down");
+    assert!(n > 40, "{n} calls");
+    for i in 0..n {
+        // A failed unmap loses its window's pages, so each run has a
+        // spawner of its own.
+        let mut sp = env.spawner();
+        {
+            let mut w = env.w();
+            w.calls.clear();
+            w.fail_at = Some((i, common::INVALID_ARGUMENT));
+        }
+        let r = spawn(&mut sp, b, start());
+        env.w().fail_at = None;
+        r.map(|_| ()).expect_err("fails");
+        after_failure(&env, i);
+    }
+    let mut sp = env.spawner();
+    let p = spawn(&mut sp, b, start()).expect("spawned after");
+    sp.teardown(p).expect("torn down");
+    env
+}
+
+/// Every shape below, with a failure at each call: each leaves nothing.
+#[test]
+fn a_failure_at_any_call_leaves_nothing_in_every_shape() {
+    for (name, file) in shapes() {
+        eprintln!("{name}");
+        fail_each_call(&file);
+    }
+}
+
+// The shapes the engine loads differently (module docs).
+
+/// Builds `w`, with `PT_PHDR` sized to its program headers.
+fn build(mut w: Writer) -> Vec<u8> {
+    let n = w.phdrs.len() as u64 * 56;
+    let p = w.find(PT_PHDR);
+    p.filesz = n;
+    p.memsz = n;
+    w.build()
+}
+
+/// Adds relocations to `w`'s table.
+fn add_relas(w: &mut Writer, extra: &[Rela]) {
+    w.relas.extend_from_slice(extra);
+    let size = w.relas.len() as u64 * RELA_LEN;
+    w.set_tag(DT_RELASZ, size);
+}
+
+/// Inserts `p` before the first program header that isn't a `PT_LOAD`
+/// past the loads, keeping the loads sorted.
+fn insert_after_loads(w: &mut Writer, p: Phdr) {
+    let last = w.phdrs.iter().rposition(|h| h.kind == PT_LOAD).unwrap();
+    w.phdrs.insert(last + 1, p);
+}
+
+/// [`program`] with a `PT_TLS` template.
+fn tls_program(vaddr: u64, filesz: u64, memsz: u64, align: u64) -> Vec<u8> {
+    let mut w = program_writer();
+    // A template in the read-only segment, past the relocation table.
+    w.patch(0x880, &[0x66; 16]);
+    insert_after_loads(
+        &mut w,
+        Phdr {
+            kind: PT_TLS,
+            flags: PF_R,
+            offset: vaddr,
+            vaddr,
+            filesz,
+            memsz,
+            align,
+        },
+    );
+    build(w)
+}
+
+/// The data segment's memory runs two pages past its file page, and,
+/// with `reloc`, a relocation writes into the first of them.
+fn zero_pages_program(reloc: bool) -> Vec<u8> {
+    let mut w = program_writer();
+    w.load(3).memsz = 0x3000;
+    if reloc {
+        add_relas(
+            &mut w,
+            &[Rela::relative(layout::DATA + 0x1008, layout::TEXT)],
+        );
+    }
+    build(w)
+}
+
+/// A fifth, writable segment with no file data, two pages, a relocation
+/// into it; and a stack size.
+fn bss_program() -> Vec<u8> {
+    let mut w = program_writer();
+    insert_after_loads(&mut w, Phdr::load(0x4000, 0, 0x2000, PF_R | PF_W));
+    add_relas(&mut w, &[Rela::relative(0x4010, layout::DATA)]);
+    w.find(PT_GNU_STACK).memsz = 0x4800;
+    build(w)
+}
+
+/// The data segment folded into the RELRO segment, so RELRO is the first
+/// of its two file pages, and a zero-filled page follows them.
+fn relro_prefix_program() -> Vec<u8> {
+    let mut w = program_writer();
+    w.phdrs
+        .retain(|p| !(p.kind == PT_LOAD && p.vaddr == layout::DATA));
+    let relro = w.load(2);
+    relro.filesz = 0x1010;
+    relro.memsz = 0x2100;
+    build(w)
+}
+
+/// The data segment dropped, and the RELRO segment's memory running a
+/// page past its file page, RELRO covering both, with a relocation in the
+/// zero-filled page.
+fn relro_zero_program() -> Vec<u8> {
+    let mut w = program_writer();
+    w.phdrs
+        .retain(|p| !(p.kind == PT_LOAD && p.vaddr == layout::DATA));
+    w.load(2).memsz = 0x2000;
+    w.find(PT_GNU_RELRO).memsz = 0x2000;
+    build(w)
+}
+
+/// The read-only first segment with a zero-filled tail, and nonzero
+/// octets in the file past its file data.
+fn ro_tail_program() -> Vec<u8> {
+    let mut w = program_writer();
+    w.load(0).memsz = 0xb00;
+    w.patch(0x950, &[0x55; 16]);
+    build(w)
+}
+
+fn shapes() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("tls", tls_program(layout::DATA, 0x10, 0x28, 32)),
+        (
+            "tls of two pages",
+            tls_program(layout::DATA, 0x10, 0x1800, 64),
+        ),
+        ("zero pages", zero_pages_program(true)),
+        ("bss", bss_program()),
+        ("relro prefix", relro_prefix_program()),
+        ("relro zero", relro_zero_program()),
+        ("read-only tail", ro_tail_program()),
+    ]
+}
+
+/// A spawn of `file` with a window area of `window` pages: the world, the
+/// spawner, the process, its address space's object and its block page.
+fn spawn_shape(file: &[u8], window: usize) -> (Env, Spawner<'static>, Process, usize, Vec<u8>) {
+    let mut env = Env::with_window(16, file, window);
+    let mut sp = env.spawner();
+    let mut b = begin(true);
+    b.executable.len = file.len() as u64;
+    let p = spawn(&mut sp, b, start()).expect("spawned");
+    let space = {
+        let w = env.w();
+        let t = w.at(p.thread().address()).unwrap().obj;
+        let Obj::Thread(t) = &w.objects[t] else {
+            panic!("a thread")
+        };
+        w.cap(t.space.unwrap()).unwrap().obj
+    };
+    let block = {
+        let mut w = env.w();
+        let m = map_at(&w, space, BLOCK);
+        w.data(m.object)
+    };
+    (env, sp, p, space, block)
+}
+
+/// Tears `p` down: nothing is left.
+fn end(env: Env, mut sp: Spawner<'static>, p: Process) {
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+/// Whether memory object `o` is anonymous and not a clone (the model's
+/// flags: kind 1, no snapshot bit).
+fn anonymous(w: &World, o: usize) -> bool {
+    matches!(w.objects[o], Obj::Memory { flags: 1, .. })
+}
+
+/// A TLS case: vaddr, filesz, memsz, align, the template's offset from the
+/// thread pointer, its thread-pointer pages, its octets as loaded.
+type TlsCase = (u64, u64, u64, u64, u64, u64, Vec<u8>);
+
+/// The main thread's TLS variant 1 block (K65): the thread control block,
+/// then the template from the relocated image at `16 + ((vaddr - 16) mod
+/// align)`, zeros to its memory size; and MAIN_THREAD's TLS fields.
+#[test]
+fn the_main_threads_tls_block_holds_the_relocated_template() {
+    let base = PROGRAM_BASE;
+    let mut relocated = (base + layout::RELRO).to_le_bytes().to_vec();
+    relocated.extend_from_slice(&[0x22; 8]);
+    let mut relro = (base + layout::DATA).to_le_bytes().to_vec();
+    relro.extend_from_slice(&[0x11; 16]);
+    // (vaddr, filesz, memsz, align, the template's offset from the thread
+    // pointer, its thread-pointer pages, its octets as loaded).
+    let cases: [TlsCase; 4] = [
+        // In the data segment, a relocated word first; the vaddr a
+        // multiple of 16 but not of 32.
+        (layout::DATA, 0x10, 0x28, 32, 32, 1, relocated.clone()),
+        // Partly in RELRO: a relocated word, then the segment's data; the
+        // vaddr 8 past a multiple of 16.
+        (layout::RELRO + 8, 0x18, 0x30, 16, 24, 1, relro),
+        // In the read-only segment, mapped in place: from the file.
+        (0x880, 0x10, 0x20, 8, 16, 1, vec![0x66; 16]),
+        // A template of two pages' thread-pointer area.
+        (layout::DATA, 0x10, 0x1800, 64, 64, 2, relocated),
+    ];
+    for (vaddr, filesz, memsz, align, offset, pages, template) in cases {
+        assert_eq!(aspis_elf::tls_offset(vaddr, align), offset);
+        let file = tls_program(vaddr, filesz, memsz, align);
+        let (env, sp, p, space, page) = spawn_shape(&file, 16);
+        let b = Block::decode(&page).expect("a valid block");
+        let m = b.main_thread;
+        assert_eq!(
+            (m.tls_template, m.tls_filesz, m.tls_memsz, m.tls_align),
+            (base + vaddr, filesz, memsz, align),
+        );
+        assert_eq!(m.thread_pointer % align.max(16), 0);
+        {
+            let mut w = env.w();
+            let tp = map_at(&w, space, m.thread_pointer);
+            assert_eq!((tp.pages, tp.rights), (pages, R | W));
+            let d = w.data(tp.object);
+            assert_eq!(le(&d, 0), 0);
+            assert_eq!(le(&d, TCB_IPC_BUFFER as usize), IPC_BUFFER);
+            let (o, f, e) = (offset as usize, filesz as usize, memsz as usize);
+            assert!(d[16..o].iter().all(|&x| x == 0), "{vaddr:#x}");
+            assert_eq!(d[o..o + f], template[..], "{vaddr:#x}");
+            assert!(d[o + f..].iter().all(|&x| x == 0), "{vaddr:#x}");
+            assert!(o + e <= d.len());
+        }
+        end(env, sp, p);
+    }
+}
+
+/// Zero-filled pages past a clone are an anonymous object mapped after
+/// it, with a window only when a relocation writes into them; begin's
+/// count of the windows is exact.
+#[test]
+fn zero_filled_pages_past_a_clone() {
+    let base = PROGRAM_BASE;
+    // The executable's 4 pages, the thread-pointer area's, the IPC
+    // buffer's, the two clones', the zero pages' 2 and the environment's.
+    let file = zero_pages_program(true);
+    {
+        let mut env = Env::with_window(16, &file, 10);
+        let mut sp = env.spawner();
+        let mut s = sp.begin(begin(true)).expect("begun");
+        assert_eq!(s.environment(ENVIRONMENT), Err(SpawnError::WindowTooSmall));
+        drop(s);
+        assert_clean(&env.w(), 0);
+    }
+    let (env, sp, p, space, _) = spawn_shape(&file, 11);
+    {
+        let mut w = env.w();
+        let data = map_at(&w, space, base + layout::DATA);
+        assert_eq!((data.pages, data.rights), (1, R | W));
+        let zero = map_at(&w, space, base + layout::DATA + 0x1000);
+        assert_eq!((zero.offset, zero.pages, zero.rights), (0, 2, R | W));
+        assert_ne!(zero.object, data.object);
+        assert!(anonymous(&w, zero.object));
+        let d = w.data(zero.object);
+        assert_eq!(le(&d, 8), base + layout::TEXT);
+        assert!(d[..8].iter().chain(&d[16..]).all(|&x| x == 0));
+    }
+    end(env, sp, p);
+
+    // With no relocation there, the zero pages need no window.
+    let file = zero_pages_program(false);
+    let (env, sp, p, _, _) = spawn_shape(&file, 9);
+    end(env, sp, p);
+}
+
+/// Checks that nothing in `space` is mapped in the start area's guards
+/// (K65; `aspis_startup_block::layout`): the main stack's guard of
+/// [`STACK_GUARD`] below the stack, and the page above each of the stack,
+/// the thread-pointer area, the IPC buffer and the block.
+fn assert_start_area_guards(w: &World, space: common::ObjId, b: &Block) {
+    let m = b.main_thread;
+    let stack_top = m.stack_base + m.stack_size;
+    let guards = [
+        (
+            "the stack's guard",
+            m.stack_base - m.guard_size,
+            m.stack_base,
+        ),
+        ("above the stack", stack_top, stack_top + 4096),
+        ("above the thread-pointer area", TP_END, TP_END + 4096),
+        ("above the IPC buffer", IPC_BUFFER + 4096, BLOCK),
+        ("above the block", BLOCK + 4096, START_TOP),
+    ];
+    // The thread-pointer area starts right above the stack's guard page.
+    assert_eq!(m.thread_pointer, stack_top + 4096);
+    for (what, from, to) in guards {
+        assert!(from < to, "{what}: an empty range");
+        for map in w.maps_in(space) {
+            let end = map.address + map.pages * 4096;
+            assert!(
+                end <= from || map.address >= to,
+                "{what}, [{from:#x}, {to:#x}), holds a mapping at {:#x}",
+                map.address
+            );
+        }
+    }
+}
+
+/// A writable segment with no file data is all zero-filled pages, written
+/// through a window for its relocation; and PT_GNU_STACK's size is the
+/// stack's, rounded up to a page.
+#[test]
+fn a_segment_with_no_file_data_and_a_stack_size() {
+    let base = PROGRAM_BASE;
+    let (env, sp, p, space, page) = spawn_shape(&bss_program(), 16);
+    {
+        let mut w = env.w();
+        let bss = map_at(&w, space, base + 0x4000);
+        assert_eq!((bss.offset, bss.pages, bss.rights), (0, 2, R | W));
+        assert!(anonymous(&w, bss.object));
+        let d = w.data(bss.object);
+        assert_eq!(le(&d, 0x10), base + layout::DATA);
+        assert!(d[..0x10].iter().chain(&d[0x18..]).all(|&x| x == 0));
+
+        let b = Block::decode(&page).expect("a valid block");
+        assert_eq!(b.main_thread.stack_size, 0x5000);
+        assert_eq!(b.main_thread.guard_size, STACK_GUARD);
+        let stack = map_at(&w, space, b.main_thread.stack_base);
+        assert_eq!((stack.pages, stack.rights), (5, R | W));
+        assert_start_area_guards(&w, space, &b);
+    }
+    end(env, sp, p);
+}
+
+/// RELRO covering the first page of a clone: that page read-only, the
+/// rest of the clone and its zero-filled page read-write, the tail past
+/// the file data zeroed.
+#[test]
+fn relro_covering_part_of_a_clone() {
+    let base = PROGRAM_BASE;
+    let (env, sp, p, space, _) = spawn_shape(&relro_prefix_program(), 16);
+    {
+        let mut w = env.w();
+        let ro = map_at(&w, space, base + layout::RELRO);
+        let rw = map_at(&w, space, base + layout::DATA);
+        let zero = map_at(&w, space, base + layout::DATA + 0x1000);
+        assert_eq!((ro.offset, ro.pages, ro.rights), (0, 1, R));
+        assert_eq!(
+            (rw.object, rw.offset, rw.pages, rw.rights),
+            (ro.object, 1, 1, R | W)
+        );
+        assert_eq!((zero.pages, zero.rights), (1, R | W));
+        assert!(anonymous(&w, zero.object));
+        let d = w.data(ro.object);
+        assert_eq!(le(&d, 0), base + layout::TEXT);
+        assert_eq!(le(&d, 0x1000), base + layout::RELRO);
+        assert_eq!(d[0x1008..0x1010], [0x22; 8]);
+        // The file's 0x33 and 0x44 past the file data, zeroed (K66).
+        assert!(d[0x1010..].iter().all(|&x| x == 0));
+    }
+    end(env, sp, p);
+}
+
+/// RELRO reaching into a clone's zero-filled page: both read-only, the
+/// relocation in the zero page written through the engine's window.
+#[test]
+fn relro_reaching_into_zero_filled_pages() {
+    let base = PROGRAM_BASE;
+    let (env, sp, p, space, _) = spawn_shape(&relro_zero_program(), 16);
+    {
+        let mut w = env.w();
+        let clone = map_at(&w, space, base + layout::RELRO);
+        let zero = map_at(&w, space, base + layout::DATA);
+        assert_eq!((clone.pages, clone.rights), (1, R));
+        assert_eq!((zero.pages, zero.rights), (1, R));
+        assert!(anonymous(&w, zero.object));
+        let d = w.data(zero.object);
+        assert_eq!(le(&d, 0), base + layout::RELRO);
+        assert!(d[8..].iter().all(|&x| x == 0));
+    }
+    end(env, sp, p);
+}
+
+/// A read-only segment with a zero-filled tail is cloned, its tail
+/// zeroed, and mapped read-only.
+#[test]
+fn a_read_only_segment_with_a_zero_filled_tail() {
+    let (env, sp, p, space, _) = spawn_shape(&ro_tail_program(), 16);
+    {
+        let mut w = env.w();
+        let m = map_at(&w, space, PROGRAM_BASE);
+        assert_ne!(m.object, env.exe);
+        assert_eq!((m.pages, m.rights), (1, R));
+        let d = w.data(m.object);
+        assert_eq!(d[..4], *b"\x7fELF");
+        assert!(d[0x900..].iter().all(|&x| x == 0));
+    }
+    end(env, sp, p);
+}
+
+/// [`program`] with 12 more writable segments, 16 loads in all, each with
+/// a file page and a zero-filled page: two objects each (a clone and an
+/// anonymous object), so a spawn holds and gives back over 40 slots.
+fn many_loads_program() -> Vec<u8> {
+    let mut w = program_writer();
+    for k in 0..12 {
+        let vaddr = 0x10_0000 + k * 0x2000;
+        insert_after_loads(
+            &mut w,
+            Phdr {
+                offset: layout::DATA,
+                ..Phdr::load(vaddr, 0x10, 0x2000, PF_R | PF_W)
+            },
+        );
+    }
+    build(w)
+}
+
+/// A long-lived spawner loses no slot to a spawn of many segments, nor to
+/// a refused one: every slot a spawn gives back is reused (aspis-rt's
+/// `Slots`).
+#[test]
+fn a_spawner_loses_no_slot() {
+    let file = many_loads_program();
+    let mut env = Env::with_window(20, &file, 64);
+    let mut sp = env.spawner();
+    let mut b = begin(true);
+    b.executable.len = file.len() as u64;
+    b.memory.bits = 20;
+    {
+        let mut w = env.w();
+        let o = w.at(MEMORY).unwrap().obj;
+        if let Obj::Untyped { bits, .. } = &mut w.objects[o] {
+            *bits = 20;
+        }
+    }
+    let all = sp.slots().available();
+    for round in 0..4 {
+        env.w().calls.clear();
+        let p = spawn(&mut sp, b, start()).expect("spawned");
+        // Step 10 gave back more slots at once than a list of
+        // `aspis_rt::slots::FREE` holds.
+        let given_back = env
+            .w()
+            .calls
+            .iter()
+            .filter(|c| c.interface == cnode_v1::INTERFACE && c.method == cnode_v1::delete::INDEX)
+            .count();
+        assert!(given_back > aspis_rt::slots::FREE + 2, "{given_back}");
+        sp.teardown(p).expect("torn down");
+        assert_clean(&env.w(), 0);
+        assert_eq!(sp.slots().available(), all, "round {round}");
+        // A refused spawn, after its skeleton: priorities above the
+        // caller's.
+        let r = spawn(
+            &mut sp,
+            b,
+            Start {
+                mcp: CALLER_MCP + 1,
+                ..start()
+            },
+        );
+        assert_eq!(r.unwrap_err(), SpawnError::McpAboveCaller);
+        assert_clean(&env.w(), 0);
+        assert_eq!(sp.slots().available(), all, "round {round}, refused");
+    }
+}

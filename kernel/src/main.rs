@@ -48,6 +48,11 @@ mod log;
 // The log ring object, read through a capability (C17a).
 mod log_ring;
 mod mm;
+// The root server's boot build (C17b): its image object, start area,
+// address space, mappings, startup block and first thread.
+mod root;
+#[cfg(aspis_test_build)]
+mod root_tests;
 // C12's threads and scheduling, which the boot and C17a's thread and
 // scheduling calls reach (`syscall`).
 mod sched;
@@ -280,6 +285,9 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // The scheduler on the boot core, and the first thread (C12). From here
     // the boot core holds the kernel lock whenever it runs kernel code.
     sched::init();
+    // The root server's first thread: its spaces, IPC buffer and registers
+    // (C17b). It stays suspended.
+    root::start_thread();
     // The firmware's PSCI, for the other cores (K21).
     smp::init(fdt.as_ref());
 
@@ -379,8 +387,9 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
     klog!(
         Info,
         "memory",
-        "boot capability space: {} untyped capabilities",
-        m.untyped_caps
+        "boot capability space: {} untyped capabilities; {} boot piece in the root job's store",
+        m.untyped_caps,
+        m.store_boot_pieces
     );
     if m.dropped_pieces > 0 {
         klog!(

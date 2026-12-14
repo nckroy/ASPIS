@@ -38,7 +38,10 @@ pub const RX: u64 = 5;
 /// The fetch timeout the tests' mappings name: the largest.
 pub const TIMEOUT: u64 = kvm::MAX_TIMEOUT;
 
-/// Feeds the pool, if nothing has yet.
+/// Feeds the pool, if nothing has yet. Since C17b the boot gives the store
+/// one piece of at least 2^23 bytes when there is a root server, as a test
+/// image always has (K04), so the tests share it, and compare the root
+/// job's accounts against a baseline, never an absolute count.
 pub fn ensure_pool() {
     if pool::pieces() == 0 {
         let p = free_piece(false, POOL_BITS);

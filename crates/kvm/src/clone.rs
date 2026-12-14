@@ -20,8 +20,10 @@
 //!   reads through to the source's root. The clone joins its source's
 //!   list of snapshot clones, so destroying the source kills it
 //!   ([`crate::destroy`]).
-//! - **A read-through clone** of a pager-backed or contiguous boot object:
-//!   the call needs only the read right, and the clone may be of any job.
+//! - **A read-through clone** of a pager-backed or immutable contiguous
+//!   boot object: the call needs only the read right, and the clone may
+//!   be of any job. A mutable boot object, the root server's image or its
+//!   start area, is refused with "invalid argument".
 //!   It copies nothing: each page it hasn't written reads its root's page
 //!   as it is now ([`crate::object::held`]). It keeps a read-only copy of
 //!   the capability presented in its slot 1, a binding in the read-through
@@ -75,7 +77,7 @@ use crate::{Job, Obj, PhysWords, Share, Status, list, share};
 pub enum Sharing {
     /// A snapshot of an anonymous source's pages.
     Snapshot,
-    /// Read-through to a pager-backed or contiguous source.
+    /// Read-through to a pager-backed or immutable contiguous source.
     ReadThrough,
 }
 
@@ -83,7 +85,7 @@ pub enum Sharing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyFrom {
     /// A child of the capability presented: a read-through clone of a
-    /// pager-backed or boot object.
+    /// pager-backed or immutable boot object.
     Child(SlotRef),
     /// Beside the cloned clone's own copy, in its slot 1: a clone of a
     /// clone that reads through. Never deeper, so never refused for depth.
@@ -190,6 +192,11 @@ fn plan<S: VmStore>(
                 copy: reads.then_some(CopyFrom::Beside(reader::slot_of(o))),
             })
         }
+        // A mutable boot object, the root server's image or its start
+        // area (C17b), is neither pager-backed nor immutable, so no rule
+        // gives a clone of it: its pages change under a reader, and its
+        // IPC buffer is never shared (ADR 0057, rule 4).
+        Kind::Contiguous if !r.flags.immutable => Err(Status::InvalidArgument),
         Kind::PagerBacked | Kind::Contiguous => Ok(Plan {
             source: o,
             sharing: Sharing::ReadThrough,

@@ -84,6 +84,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-elf"
+version = "0.1.0"
+dependencies = [
+ "aspis-elf",
+]
+
+[[package]]
 name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [
@@ -102,6 +109,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
  "aspis-kil-format",
+ "aspis-startup-block",
  "bootinfo",
  "fdt",
  "glyph-atlas",
@@ -143,28 +151,84 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-root-server"
+version = "0.1.0"
+dependencies = [
+ "aspis-rt",
+]
+
+[[package]]
 name = "aspis-rt"
 version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
  "aspis-kil-format",
  "aspis-object-id",
+ "aspis-startup-block",
  "idl",
  "idl-fixtures",
  "idl-rt",
  "kcap",
  "kipc",
+ "kmem",
+]
+
+[[package]]
+name = "aspis-spawn"
+version = "0.1.0"
+dependencies = [
+ "aspis-elf",
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-object-id",
+ "aspis-rt",
+ "aspis-startup-block",
+ "idl-rt",
+ "kmem",
+]
+
+[[package]]
+name = "aspis-startup-block"
+version = "0.1.0"
+dependencies = [
+ "abnf",
 ]
 
 [[package]]
 name = "aspis-stub"
 version = "0.1.0"
 dependencies = [
+ "aspis-elf",
  "bootinfo",
+ "initfs",
  "kargs",
  "sha2",
  "uefi",
  "uefi-raw",
+]
+
+[[package]]
+name = "aspis-test-child"
+version = "0.1.0"
+dependencies = [
+ "aspis-rt",
+ "aspis-startup-block",
+ "idl-rt",
+]
+
+[[package]]
+name = "aspis-test-root"
+version = "0.1.0"
+dependencies = [
+ "aspis-elf",
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-rt",
+ "aspis-spawn",
+ "aspis-startup-block",
+ "idl-rt",
+ "initfs",
+ "kmsg",
 ]
 
 [[package]]
@@ -212,6 +276,10 @@ dependencies = [
 [[package]]
 name = "bootinfo"
 version = "0.1.0"
+dependencies = [
+ "aspis-elf",
+ "bootinfo",
+]
 
 [[package]]
 name = "bytemuck"
@@ -1227,8 +1295,10 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-elf",
  "aspis-kil-format",
  "aspis-object-id",
+ "bootinfo",
  "idl",
  "initfs",
  "kabi",

@@ -471,8 +471,9 @@ fn a_change_selects_its_targets() {
     // crates/abnf is the reference matcher, so it selects kargs-parse,
     // whose oracle matches against kernel-args.abnf, the idl- targets,
     // whose oracles match against names.abnf, idl.abnf and the generated
-    // grammars, and object-id-text, whose oracle matches against
-    // object-id.abnf.
+    // grammars, object-id-text, whose oracle matches against
+    // object-id.abnf, and initfs-parse, whose one-way check matches
+    // against initfs.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -486,7 +487,8 @@ fn a_change_selects_its_targets() {
             "idl-front-end",
             "idl-decode",
             "idl-generated",
-            "object-id-text"
+            "object-id-text",
+            "initfs-parse"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -545,9 +547,24 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
     assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
     // The root manifest pins aspis-crypto's primitives, their versions and
-    // features, in `[workspace.dependencies]`; a crate's own manifest
-    // isn't the root one.
-    assert_eq!(names(&["Cargo.toml"]), crypto);
+    // features, in `[workspace.dependencies]`, and initfs's SHA-512; a
+    // crate's own manifest isn't the root one.
+    let mut with_initfs = crypto.to_vec();
+    with_initfs.push("initfs-parse");
+    assert_eq!(names(&["Cargo.toml"]), with_initfs);
+    // C17b's loader parsers: each crate selects its row, and initfs's
+    // grammar and vectors select initfs-parse beside the ABNF targets
+    // that read every grammar.
+    assert_eq!(names(&["crates/elf/src/lib.rs"]), ["elf-load-plan"]);
+    assert_eq!(
+        names(&["crates/startup-block/tests/data/minimum.hex"]),
+        ["startup-block"]
+    );
+    assert_eq!(names(&["crates/initfs/src/fuzz.rs"]), ["initfs-parse"]);
+    assert_eq!(
+        names(&["grammars/initfs.abnf"]),
+        ["abnf-grammar", "abnf-match", "abnf-vectors", "initfs-parse"]
+    );
     assert_eq!(
         names(&["crates/kargs/Cargo.toml"]),
         ["kargs-parse", "kargs-grub"]
@@ -763,9 +780,9 @@ fn nightly_shards() {
     // so each target's share of a shard's 4200 s budget stays at about 8
     // minutes or more (525 s at 8; up to 7 keep the full 600 s). C17a's
     // 13 kernel rows took the table to 28, and the shards from 2 to 5, 6
-    // or 5 each. At 41 targets a shard would hold 9 (466 s), and a sixth
-    // shard comes (docs/design/call-language.md, "Seams for later",
-    // `--shard`).
+    // or 5 each; C17b's three loader rows to 31, 7 or 6 each. At 41
+    // targets a shard would hold 9 (466 s), and a sixth shard comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())

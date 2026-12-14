@@ -42,7 +42,11 @@
 //! entries' digests: [`Entry::verify`] does, before an entry is used
 //! (ADR 0037, rule 7).
 //!
-//! The `std` feature adds `Builder`, which writes an image.
+//! Two names are reserved: [`ROOT_SERVER_NAME`] for the root server, an
+//! executable, and the builder's `MANIFEST_NAME` for the manifest.
+//!
+//! The `std` feature adds `Builder`, which writes an image, and
+//! `fuzz`, the fuzz target `initfs-parse`'s entry.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -54,6 +58,10 @@ extern crate std;
 mod builder;
 #[cfg(feature = "std")]
 pub use builder::{BuildError, Builder, MANIFEST_NAME};
+/// The fuzz target `initfs-parse`'s entry (ADR 0068, rule 5). It rebuilds
+/// what it reads with the builder, so it needs `std`.
+#[cfg(feature = "std")]
+pub mod fuzz;
 
 use core::fmt;
 use sha2::{Digest, Sha512};
@@ -77,6 +85,12 @@ pub const MIN_ALIGNMENT: u32 = 4096;
 /// The alignment the builder uses: 64 KiB suits any translation granule
 /// (ADR 0037, rule 1).
 pub const DEFAULT_ALIGNMENT: u32 = 65536;
+/// The root server's entry: an executable the boot stub places and the
+/// kernel starts (ADR 0037, rule 3; kernel specification K80). The name is
+/// reserved for that kind: the builder refuses it for any other, and the
+/// stub refuses to boot an image whose entry of this name isn't an
+/// executable.
+pub const ROOT_SERVER_NAME: &str = "root-server";
 
 /// The table offset must be a multiple of this.
 const TABLE_ALIGN: u64 = 8;
@@ -341,6 +355,8 @@ impl<'a> Image<'a> {
 
         let mut manifest = None;
         let mut prev_end = 0u64;
+        // Whether the names so far ascend.
+        let mut ascending = true;
         for (i, chunk) in table.iter().enumerate() {
             let index = u32::try_from(i).unwrap_or(u32::MAX);
             let entry = decode_entry(bytes, chunk, index, h.alignment)?;
@@ -358,11 +374,23 @@ impl<'a> Image<'a> {
                     return Err(Error::EntryOverlapsTable { index });
                 }
             }
+            // Names are unique (`grammars/initfs.abnf`, `entry-table`; ADR
+            // 0037, rule 2). Entries are compared by their name fields,
+            // not decoded again. A name holds no zero octet and its
+            // padding is zero, so two checked entries' fields are equal
+            // exactly when their names are, and they sort as the names
+            // do. The builder writes the table sorted by name, so while
+            // the names ascend, the entry before is the only one to
+            // compare; once they don't, each entry is compared with every
+            // earlier one. That is quadratic in the entry count, with no
+            // allocation: the 8,191 entries a 1 MiB image holds, unsorted
+            // (`initfs-parse`'s seed `max-entries`), took 28 ms in a
+            // release build and about 55 ms in the fuzz binary; the same
+            // entries sorted took 0.2 ms.
+            let name = name_field(chunk);
             let earlier = table.get(..i).unwrap_or_default();
-            if earlier
-                .iter()
-                .any(|other| raw_name(other) == entry.name.as_bytes())
-            {
+            ascending = ascending && earlier.last().is_none_or(|p| name_field(p) < name);
+            if !ascending && earlier.iter().any(|other| name_field(other) == name) {
                 return Err(Error::DuplicateName { index });
             }
             let is_manifest = entry.kind == Kind::Manifest;
@@ -564,15 +592,10 @@ fn range(bytes: &[u8], start: u64, end: u64) -> Option<&[u8]> {
     bytes.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
 }
 
-/// The name octets of an entry that has already been checked.
-fn raw_name(chunk: &[u8; ENTRY_SIZE]) -> &[u8] {
-    match RawEntry::read(chunk) {
-        Some(raw) => raw
-            .name
-            .get(..usize::from(raw.name_len))
-            .unwrap_or(raw.name),
-        None => &[],
-    }
+/// A table entry's name field: its last [`NAME_MAX`] octets, the name
+/// and its zero padding.
+fn name_field(chunk: &[u8; ENTRY_SIZE]) -> &[u8] {
+    chunk.get(ENTRY_SIZE - NAME_MAX..).unwrap_or_default()
 }
 
 /// Decodes and checks one entry on its own. The checks across entries are

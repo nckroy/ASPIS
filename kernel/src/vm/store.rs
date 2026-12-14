@@ -14,11 +14,16 @@
 //! the direct map covers read-write, and `kvm` reads and writes it.
 //!
 //! `kvm` also reads, and never writes, the pages of the contiguous boot
-//! objects inside the direct map, the initial image, the device tree and
-//! the boot information, which are kept ranges the direct map covers
-//! read-only (`crate::mm::kernel_map`): a word wait's word, a Supply's
-//! source, and the page a copy-on-write break of a read-through clone of
-//! one copies. They are immutable, so nothing writes them. It never touches
+//! objects inside the direct map (`crate::mm::kernel_map`): a word wait's
+//! word, a Supply's source, and the page a copy-on-write break of a
+//! read-through clone of one copies. The immutable ones, the initial
+//! image, the device tree, the boot information and the library, are
+//! kept ranges the direct map covers read-only, and nothing writes them.
+//! The mutable ones, the root server's image and its start area (C17b),
+//! the direct map covers read-write, and the root server's threads write
+//! them, as the kernel's IPC delivery writes the start area's IPC buffer;
+//! they can't be cloned (`kvm::clone`). Either way a read is an aligned
+//! volatile word read of memory the direct map covers. It never touches
 //! the seed's page, the framebuffer or device memory, which lie outside
 //! the direct map: `kvm::clone`, `kvm::pager`, `kvm::wordwait` and
 //! `kvm::buffer` refuse them with "not RAM" first.
@@ -46,8 +51,12 @@ impl PhysWords for KStore {
         // SAFETY: a word of a kernel record, a slab page, a frame from the
         // pool, a thread or an address space, usable RAM the direct map
         // covers; or a word of a contiguous boot object inside the direct
-        // map, which it covers read-only, and which is only read. Aligned to
-        // 8, under the kernel lock (module docs).
+        // map, which covers it read-only if the object is immutable and
+        // read-write if it is mutable, and which `kvm` only reads. Either
+        // way, an aligned volatile read of 8 octets the direct map covers,
+        // under the kernel lock; a user thread's concurrent write to a
+        // mutable one gives an old or new word, never a fault (module
+        // docs).
         unsafe { core::ptr::read_volatile(DirectMem.va(pa) as *const u64) }
     }
 
@@ -243,8 +252,9 @@ impl kvm::store::VmStore for KStore {
         // resident page of the pager's own object, found through its mapping
         // records (K43), or the shared or read-through frame a break copies,
         // which no writable entry maps (K47); either may be a page of a
-        // contiguous boot object inside the direct map, which it covers
-        // read-only, and which is only read (module docs). Other threads may
+        // contiguous boot object inside the direct map, which `kvm` only
+        // reads, and which only a mutable one's user threads may write
+        // meanwhile (module docs). Other threads may
         // write a Supply's source meanwhile; the copy is then of a page
         // mid-write, the pager's own doing.
         unsafe {

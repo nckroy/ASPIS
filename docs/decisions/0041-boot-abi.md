@@ -4,7 +4,7 @@
 # 0041. The boot ABI: entry state, boot information and kernel arguments
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -42,7 +42,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - **The header** holds the magic `ASPISBI\0`, a major and minor version, its own length, the total length and the number of records.
    - **Each record** has a 32-bit type and a 32-bit length, then its payload, padded to 8 bytes.
    - **Unknown records are skipped.** A type with its top bit set is critical: a kernel that doesn't know it refuses to boot, and says why on the UART.
-   - **Versions.** A new record is a minor version. Changing a record's meaning is a major version.
+   - **Versions.** A new record is a minor version, and so is a new memory type, which a reader that doesn't know it treats as memory it may not use. Changing a record's meaning is a major version. Version 1.0 is M1's; 1.1 (C17b) adds the root server image's record and memory type.
    - Integers are little-endian: this is an in-memory structure between two programs on one processor, not a message ([0013](0013-abnf-for-protocols-and-calls.md), rule 4).
 3. **The records** are:
 
@@ -55,12 +55,12 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    | Framebuffer | Base, size, width, height, stride and pixel format of the linear GOP framebuffer ([0009](0009-text-as-graphics-console.md), rule 2), if there is one |
    | Initial image | Its physical address and size, its SHA-512 digest, and whether the digest was checked or waived ([0040](0040-the-stub-checks-the-initial-image.md), rule 4) |
    | Seed | The physical address and length of a page holding the seed, and its source. Absent if the firmware offered none |
-   | Root server image | The root server's entry point, and for each segment the stub copied from the initial image: its physical address, its virtual offset, its size and its flags. The stub copies the pages into memory it allocates, of the memory map's type "root server image", so the kernel never hands them out as usable. Absent when no root server is started, as in test builds |
+   | Root server image | The virtual base the stub relocated the root server for; its entry point and its program headers' place, as offsets from that base, with their entry size and count; and for each segment the stub copied from the initial image: its physical address, its offset from the base, its size and its flags. The stub copies the pages into memory it allocates, of the memory map's type "root server image", so the kernel never hands them out as usable. Absent when the initial image has no `root-server` entry |
    | Kernel placement | The physical base, the virtual base and the slide |
    | Stub | The stub's version, how it was started (GRUB `linux`, `chainloader` or direct), whether it was entered at EL2, and the firmware vendor and revision |
    | TPM event log | Reserved for measured boot (C64) |
 
-   Only the memory map and the kernel placement are required. The root server image's tag number is assigned in `crates/bootinfo` by C17b, and which entry of the initial image is the root server is [D40](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate)'s, settled with C17b ([kernel specification K80](../design/kernel-specification.md#k80-loading-the-root-servers-image)). [0037](0037-initial-image-format-and-contents.md), rule 4's mapping in place covers the executables the root server starts, not the root server itself, which the stub copies. The kernel prefers the device tree to ACPI when it has both ([0007](0007-initial-hardware-targets.md), rule 3).
+   Only the memory map and the kernel placement are required. The root server image's tag is 11, from version 1.1, and it isn't critical: a kernel older than 1.1 starts no root server, and excludes the image's pages as memory of a type it doesn't know. The root server is the initial image's executable entry named `root-server` ([0037](0037-initial-image-format-and-contents.md), rule 3). The stub checks the entry's digest, plans it with `aspis-elf` under the policy every spawner applies, and copies and relocates it for the base `ROOT_SERVER_BASE`, 4 MiB, until C78 ([kernel specification K80](../design/kernel-specification.md#k80-loading-the-root-servers-image)). It also refuses a root server with thread-local storage, a `PT_GNU_STACK` asking for more than the 256 KiB stack the kernel gives it, or program headers outside a loaded read-only segment. A root server it can't load stops the boot. [0037](0037-initial-image-format-and-contents.md), rule 4's mapping in place covers the executables the root server starts, not the root server itself, which the stub copies. The kernel prefers the device tree to ACPI when it has both ([0007](0007-initial-hardware-targets.md), rule 3).
 4. **The seed is passed on, never kept.**
    - The stub fills the seed's page with bytes from `EFI_RNG_PROTOCOL` that it hasn't used for its own purposes, and erases every other copy.
    - The kernel never reads the page. It hands the page on as D42 decides, and keeps no copy ([0021](0021-entropy-before-keys.md), rule 1).

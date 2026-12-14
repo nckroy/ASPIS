@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-spawn"
+description = "The ASPIS spawn engine: native spawn's loading steps, with builder-session semantics (kernel specification, \"Native spawn and program loading\")"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/spawn 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The load policy: the plan of the executable's segments and relocations
+# (K79, K66).
+aspis-elf.workspace = true
+# The startup block's writer, the default layout and the capability-name
+# rule (K65).
+aspis-startup-block.workspace = true
+# The calls, the slot allocator, the untyped piece handle and the windows.
+aspis-rt.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The aligned pieces the memory past the skeleton is given as (K64):
+# `kmem::untyped::decompose`, the kernel's own split, so the pieces are
+# exactly the ones retype can make.
+kmem.workspace = true
+
+[dev-dependencies]
+# Test executables of every accepted shape.
+aspis-elf = { workspace = true, features = ["writer"] }
+aspis-kil-format.workspace = true
+aspis-object-id.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "skeleton"
+path = "tests/skeleton.rs"
+
+[[test]]
+name = "spawn"
+path = "tests/spawn.rs"
+
+[[test]]
+name = "root_server_shape"
+path = "tests/root_server_shape.rs"

@@ -6,11 +6,12 @@
 mod common;
 
 use common::Lcg;
+use kmem::untyped::{BootPlacer, Placement};
 use kmem::untyped::{
     EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX,
     MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_ITS_DEVICE_BITS,
     MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RetypeError,
-    THREAD_BITS, Untyped, decompose, wait_set_entries,
+    STORE_PIECE_BITS, THREAD_BITS, Untyped, decompose, store_piece, wait_set_entries,
 };
 
 const KIB: u64 = 1024;
@@ -368,4 +369,74 @@ fn memory_objects_have_their_sizes_and_sources() {
         dev.retype(ObjectType::DeviceMemory(22), 1),
         Err(RetypeError::TooBig)
     );
+}
+
+#[test]
+fn the_store_takes_the_smallest_piece_of_8_mib_lowest_first() {
+    const MIB: u64 = 1 << 20;
+    // A 4 MiB piece is too small; two 8 MiB pieces tie, and the lower one
+    // wins over a 16 MiB one between them.
+    let ram = [
+        (0x4000_0000, 0x4000_0000 + 4 * MIB),
+        (0x4100_0000, 0x4100_0000 + 16 * MIB),
+        (0x4280_0000, 0x4280_0000 + 8 * MIB),
+        (0x4380_0000, 0x4380_0000 + 8 * MIB),
+    ];
+    assert_eq!(STORE_PIECE_BITS, 23);
+    assert_eq!(store_piece(ram, STORE_PIECE_BITS), Some((0x4280_0000, 23)));
+    // Only larger pieces: the smallest of them.
+    assert_eq!(
+        store_piece([(0, 1 << 30), (1 << 31, (1 << 31) + (32 << 20))], 23),
+        Some((1 << 31, 25))
+    );
+    // None large enough.
+    assert_eq!(
+        store_piece([(0x4000_0000, 0x4000_0000 + 8 * MIB - 4096)], 23),
+        None
+    );
+    assert_eq!(store_piece([], 23), None);
+}
+
+#[test]
+fn the_store_piece_is_placed_before_the_capacity_and_leaves_no_gap() {
+    // Ten pieces, room for four in the CNodes, the store's piece the
+    // eighth: it still reaches the store, the first four fill the CNodes
+    // with no gap, and the rest are dropped.
+    let pieces: Vec<(u64, u8)> = (0..10).map(|i| (i << 23, 23)).collect();
+    let store = Some(pieces[7]);
+    let mut p = BootPlacer::new(store, 4);
+    let got: Vec<Placement> = pieces
+        .iter()
+        .map(|&(b, bits)| p.place(b, bits, false))
+        .collect();
+    use Placement::*;
+    assert_eq!(
+        got,
+        [
+            Space, Space, Space, Space, Dropped, Dropped, Dropped, Store, Dropped, Dropped
+        ]
+    );
+    assert_eq!(p.placed(), 4);
+    // The store's piece first: it takes no CNode slot either.
+    let mut p = BootPlacer::new(Some(pieces[0]), 4);
+    let got: Vec<Placement> = pieces
+        .iter()
+        .map(|&(b, bits)| p.place(b, bits, false))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Store, Space, Space, Space, Space, Dropped, Dropped, Dropped, Dropped, Dropped
+        ]
+    );
+    // A device piece at the same place is never the store's, and the store
+    // takes its piece once.
+    let mut p = BootPlacer::new(Some(pieces[0]), 4);
+    assert_eq!(p.place(0, 23, true), Space);
+    assert_eq!(p.place(0, 23, false), Store);
+    assert_eq!(p.place(0, 23, false), Space);
+    // No store piece: only the capacity counts.
+    let mut p = BootPlacer::new(None, 1);
+    assert_eq!(p.place(0, 23, false), Space);
+    assert_eq!(p.place(1 << 23, 23, false), Dropped);
 }

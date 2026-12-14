@@ -352,6 +352,25 @@ fn clone_arguments_and_kinds_are_checked() {
     );
 }
 
+/// A mutable boot object, as the root server's image and start area are
+/// (C17b), is neither pager-backed nor immutable, so no rule of ADR 0057,
+/// rule 4 gives a clone of it: refused, with any rights, leaving nothing.
+#[test]
+fn a_mutable_boot_object_isnt_cloned() {
+    let sys = Sys::new(64, 64);
+    let base = sys.alloc(2 * PAGE_SIZE, PAGE_SIZE);
+    let (bs, b) = sys.boot(base, 2, object::Flags::of(object::Kind::Contiguous));
+    assert_eq!(
+        sys.clone_of(bs, J2, 0, 1).err(),
+        Some(Status::InvalidArgument)
+    );
+    assert_eq!(
+        sys.clone_of(bs, J1, 0, 2).err(),
+        Some(Status::InvalidArgument)
+    );
+    sys.check_all(&[], &[b]);
+}
+
 #[test]
 fn boot_object_clone_reads_its_pages_and_needs_a_timeout() {
     let sys = Sys::new(64, 64);

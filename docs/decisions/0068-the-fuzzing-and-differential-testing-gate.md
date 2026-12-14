@@ -4,7 +4,7 @@
 # 0068. The fuzzing and differential-testing gate
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -32,7 +32,7 @@ Checked on 2026-11-25: cargo-fuzz with `--sanitizer none` needs no nightly featu
 4. **Which parsers.** The specification lists each trust-boundary parser and its chunk, every IDL-generated decoder included ([Trust-boundary parsers](../design/call-language.md#trust-boundary-parsers)). A later parser that meets rule 1 joins with its chunk. For a third-party parser, the chunk fuzzes ASPIS's wrapper, and the crate itself unless it is fuzzed upstream.
 5. **The gate for each target** ([details](../design/call-language.md#the-gate-for-each-target)):
    - no panic or abort, within time and memory bounds, on inputs up to the format's limit plus 1 KiB;
-   - round trips both ways where an encoder exists, since ASPIS encodings are canonical;
+   - round trips both ways where an encoder exists, since ASPIS encodings are canonical; where a format's grammar leaves padding to the reader, as the initial image's does ([0037](0037-initial-image-format-and-contents.md), rule 2), a round trip by value;
    - the decoder accepts exactly what its grammar and constraints accept, where a grammar exists;
    - seeds include every vector line, and every error kind is reached;
    - at least 1 CPU-hour of cumulative fuzzing with no open finding, and a coverage report reviewed in the chunk's pull request;

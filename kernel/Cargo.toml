@@ -32,6 +32,10 @@ kabi.workspace = true
 # (C17a).
 aspis-kil-format.workspace = true
 glyph-atlas.workspace = true
+# The startup block's writer and the default start layout, for the root
+# server's boot build (C17b; K65; kernel/src/root.rs). The kernel takes no
+# spawn code.
+aspis-startup-block.workspace = true
 fdt = "0.1.5"
 
 # In test builds, the library's status translation, which the status check

@@ -52,10 +52,11 @@ fn classify(regions: &[Region], devices: &[(u64, u64)], pa_bits: u8) -> Box<Clas
     c
 }
 
-fn sets(c: &Classified) -> [(&'static str, &ClassSet); 6] {
+fn sets(c: &Classified) -> [(&'static str, &ClassSet); 7] {
     [
         ("usable", &c.usable),
         ("kept", &c.kept),
+        ("kept_writable", &c.kept_writable),
         ("framebuffer", &c.framebuffer),
         ("seed", &c.seed),
         ("excluded", &c.excluded),
@@ -213,8 +214,9 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
         Seed => 1,
         Framebuffer => 2,
         KernelImage | InitialImage | BootInformation => 3,
-        Mmio => 4,
-        Usable => 5,
+        RootServerImage => 4,
+        Mmio => 5,
+        Usable => 6,
     };
     regions
         .iter()
@@ -232,7 +234,7 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
 #[test]
 fn random_maps_divide_exactly() {
     use RegionKind::*;
-    const KINDS: [RegionKind; 8] = [
+    const KINDS: [RegionKind; 9] = [
         Usable,
         Usable,
         Usable,
@@ -241,6 +243,7 @@ fn random_maps_divide_exactly() {
         BootInformation,
         Framebuffer,
         Seed,
+        RootServerImage,
     ];
     const PAGES: u64 = 1024;
     let mut rng = Lcg(0xa5915);
@@ -250,9 +253,9 @@ fn random_maps_divide_exactly() {
         let n = 1 + rng.below(12) as usize;
         let regions: Vec<Region> = (0..n)
             .map(|_| {
-                let kind = match rng.below(10) {
-                    8 => Mmio,
-                    9 => Excluded,
+                let kind = match rng.below(11) {
+                    9 => Mmio,
+                    10 => Excluded,
                     k => KINDS[k as usize],
                 };
                 // Some bases are not page-aligned.
@@ -271,6 +274,7 @@ fn random_maps_divide_exactly() {
             let got = [
                 (Usable, inside(&c.usable)),
                 (KernelImage, inside(&c.kept)),
+                (RootServerImage, inside(&c.kept_writable)),
                 (Framebuffer, inside(&c.framebuffer)),
                 (Seed, inside(&c.seed)),
                 (Excluded, inside(&c.excluded)),
@@ -322,4 +326,65 @@ fn random_maps_divide_exactly() {
             assert!(c.usable.contains(s, e));
         }
     }
+}
+
+#[test]
+fn the_root_servers_image_is_kept_writable() {
+    use RegionKind::*;
+    // The stub's copy of the root server inside usable RAM, overlapping a
+    // kept range at one end and a framebuffer at the other.
+    let c = classify(
+        &[
+            region(0, 64 * MIB, Usable),
+            region(8 * MIB, 4 * MIB, RootServerImage),
+            region(11 * MIB, 2 * MIB, InitialImage),
+            region(7 * MIB, 2 * MIB, Framebuffer),
+        ],
+        &[],
+        32,
+    );
+    assert_disjoint(&c);
+    // The read-only kept range and the framebuffer win where they overlap.
+    assert_eq!(c.kept_writable.as_slice(), &[(9 * MIB, 11 * MIB)]);
+    assert_eq!(c.kept.as_slice(), &[(11 * MIB, 13 * MIB)]);
+    assert!(!c.usable.overlaps(8 * MIB, 13 * MIB));
+    // Never device memory.
+    assert!(!c.device.overlaps(0, 64 * MIB));
+    // The direct map covers it read-write, never through the read-only
+    // list.
+    let rw: u64 = c.direct_map_rw().map(|(s, e)| e - s).sum();
+    let ro: u64 = c.direct_map_ro().map(|(s, e)| e - s).sum();
+    assert_eq!(rw, c.usable.total() + 2 * MIB);
+    assert_eq!(ro, c.kept.total());
+    assert!(c.direct_map_rw().any(|r| r == (9 * MIB, 11 * MIB)));
+    assert!(!c.direct_map_ro().any(|(s, e)| s < 11 * MIB && 9 * MIB < e));
+    assert!(c.direct_map_covers(9 * MIB, 2 * MIB, true));
+    assert!(c.direct_map_covers(9 * MIB, PAGE, false));
+    // Not across into the kept range, which is read-only.
+    assert!(!c.direct_map_covers(10 * MIB, 2 * MIB, true));
+}
+
+#[test]
+fn a_root_server_image_beyond_the_direct_map_is_excluded() {
+    use RegionKind::*;
+    let c = classify(
+        &[region(
+            DIRECT_MAP_PA_LIMIT - 2 * MIB,
+            4 * MIB,
+            RootServerImage,
+        )],
+        &[],
+        48,
+    );
+    assert_disjoint(&c);
+    assert_eq!(
+        c.kept_writable.as_slice(),
+        &[(DIRECT_MAP_PA_LIMIT - 2 * MIB, DIRECT_MAP_PA_LIMIT)]
+    );
+    assert_eq!(
+        c.excluded.as_slice(),
+        &[(DIRECT_MAP_PA_LIMIT, DIRECT_MAP_PA_LIMIT + 2 * MIB)]
+    );
+    assert!(!c.direct_map_covers(DIRECT_MAP_PA_LIMIT, PAGE, false));
+    assert_eq!(c.above_direct_limit, 0, "it isn't usable RAM");
 }

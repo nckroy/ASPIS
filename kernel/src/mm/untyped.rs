@@ -6,13 +6,22 @@
 //! (ADR 0048, rule 1; kernel specification, "Boot memory" and "Untyped
 //! memory and kernel records").
 //!
-//! Every piece goes to the root server, in the root job, as an untyped
-//! capability in the boot capability space ([`crate::cap::boot`]), which
+//! Every piece but one goes to the root server, in the root job, as an
+//! untyped capability in the boot capability space ([`crate::cap::boot`]),
+//! which
 //! carries the piece's watermark as seL4's does. From then on a piece is
 //! named only by its capability: retype and reset go through
 //! `kcap::ops::retype`, which checks through the derivation tree that
 //! nothing made from a piece is still in use before it resets the piece.
 //! C16: every boot piece is the root job's.
+//!
+//! **The store's boot piece** (C17b; ADR 0048, rule 1). When the boot
+//! has a root server, one RAM piece, the smallest of at least 2^23 octets
+//! ([`kmem::untyped::store_piece`]), goes to the root job's store instead,
+//! as JOB_GIVE_ROOT would give it, so the root server's first page tables
+//! and mapping records have pages to come from. It is handled before the
+//! capacity check, so the store always gets it, and it takes no slot of the
+//! untyped CNodes, so they have no gap.
 //!
 //! Free untyped memory is always zero, so the kernel zeroes every RAM piece
 //! once, here. Device pieces are MMIO, and are never written.
@@ -21,7 +30,7 @@ use super::arch;
 use core::sync::atomic::{AtomicBool, Ordering};
 use kmem::layout::direct_va;
 use kmem::memmap::ClassSet;
-use kmem::untyped::{Untyped, decompose};
+use kmem::untyped::{BootPlacer, Placement, Untyped, decompose};
 
 /// The most pieces the boot capability space holds, RAM and device together
 /// (kernel specification, "Boot memory"): 16 untyped CNodes of 128 slots.
@@ -40,8 +49,11 @@ pub struct Counts {
     /// Pieces beyond [`MAX_PIECES`], which go unused, and their bytes.
     pub dropped: usize,
     pub dropped_bytes: u64,
-    /// Bytes of RAM untyped memory.
+    /// Bytes of RAM untyped memory, the store's piece included.
     pub ram_bytes: u64,
+    /// RAM pieces given to the root job's store, 0 or 1; `ram` counts them
+    /// too.
+    pub store: usize,
 }
 
 /// Set once [`build`] has run.
@@ -49,24 +61,33 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// Divides boot memory into pieces, once the boot allocator is sealed:
 /// `ram` is the RAM it never handed out, `device` the device untyped
-/// memory. Zeroes every RAM piece, then gives each piece to `place`, RAM
-/// pieces first, then device pieces, in address order within each, at most
-/// [`MAX_PIECES`] of them.
+/// memory. Zeroes every RAM piece. Gives the piece `store`, if any, to
+/// `to_store`, whatever its place in the order (module docs); then each
+/// other piece to `place`, RAM pieces first, then device pieces, in address
+/// order within each, at most [`MAX_PIECES`] of them.
 ///
 /// It runs once: a second build would give the same memory out twice
 /// (ADR 0048, rule 1), so it panics instead.
-pub fn build(ram: &ClassSet, device: &ClassSet, mut place: impl FnMut(Untyped)) -> Counts {
+pub fn build(
+    ram: &ClassSet,
+    device: &ClassSet,
+    store: Option<(u64, u8)>,
+    mut to_store: impl FnMut(Untyped),
+    mut place: impl FnMut(Untyped),
+) -> Counts {
     assert!(
         !BUILT.swap(true, Ordering::Relaxed),
         "the boot untyped pieces are built twice"
     );
     let mut counts = Counts::default();
+    let mut placer = BootPlacer::new(store, MAX_PIECES);
     let mut push = |base: u64, bits: u8, device: bool| {
         let Some(piece) = Untyped::new(base, bits, device) else {
             // `decompose` yields only aligned pieces of allowed sizes.
             panic!("bad untyped piece {base:#x}, 2^{bits}");
         };
-        if counts.ram + counts.device == MAX_PIECES {
+        let at = placer.place(base, bits, device);
+        if at == Placement::Dropped {
             // A test build fails, so the cap is raised before a real map
             // needs it. In production the piece goes unused, and the boot
             // log says so.
@@ -94,7 +115,15 @@ pub fn build(ram: &ClassSet, device: &ClassSet, mut place: impl FnMut(Untyped)) 
         } else {
             counts.device += 1;
         }
-        place(piece);
+        if at == Placement::Store {
+            counts.store += 1;
+            // The zeroes reach every table walker before the store hands
+            // a page of it out as a translation table.
+            arch::dsb_ishst();
+            to_store(piece);
+        } else {
+            place(piece);
+        }
     };
     for (s, e) in ram.iter() {
         for (base, bits) in decompose(s, e) {

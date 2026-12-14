@@ -3,7 +3,8 @@
 
 //! The ASPIS boot stub: the UEFI program inside `aspis.efi`.
 //!
-//! It finds and checks the initial image, loads the kernel carried in its
+//! It finds and checks the initial image, places the root server from it
+//! ([`root`]; kernel specification K80), loads the kernel carried in its
 //! `.kernel` section, collects what the kernel needs into the boot
 //! information, exits boot services and enters the kernel at EL1
 //! (ADR 0006, rule 4; ADRs 0035, 0039, 0040 and 0041). It calls no UEFI
@@ -19,8 +20,8 @@ mod handoff;
 
 use alloc::string::String;
 use bootinfo::{
-    Framebuffer, InitialImage, KernelPlacement, MemoryRange, MemoryType as Bi, Seed, Stub, Writer,
-    initfs_check, kind, pixel_format, seed_source, start,
+    Framebuffer, InitialImage, KernelPlacement, MemoryRange, MemoryType as Bi, RootServerImage,
+    Seed, Stub, Writer, initfs_check, kind, pixel_format, seed_source, start,
 };
 use core::fmt::Write as _;
 use sha2::{Digest, Sha512};
@@ -58,6 +59,7 @@ const MT_KERNEL: u32 = 0x8000_0001;
 const MT_INITFS: u32 = 0x8000_0002;
 const MT_BOOTINFO: u32 = 0x8000_0003;
 const MT_SEED: u32 = 0x8000_0004;
+const MT_ROOT_IMAGE: u32 = 0x8000_0005;
 
 /// `EFI_DTB_TABLE_GUID`.
 const DTB_GUID: uefi::Guid = uefi::guid!("b1b621d5-f19c-41a5-830b-d9152c69aae0");
@@ -98,6 +100,9 @@ macro_rules! say {
         uefi::system::with_stdout(|out| { let _ = writeln!(out, $($t)*); })
     };
 }
+
+// After `say!`, which it uses.
+mod root;
 
 #[entry]
 fn main() -> Status {
@@ -158,6 +163,9 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
         return Err("initfs.img doesn't match the digest in aspis.efi");
     };
 
+    // The root server, from the initial image (K80).
+    let root = root::place(initfs)?;
+
     // The kernel.
     let kernel = elf::Kernel::parse(&KERNEL.0).map_err(|e| {
         say!("aspis stub: kernel ELF: {e:?}");
@@ -213,6 +221,12 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     };
     w.record(kind::INITIAL_IMAGE, &[&image.to_bytes()])
         .map_err(full)?;
+    if let Some(r) = &root {
+        let mut payload = [0u8; RootServerImage::MAX_LEN];
+        let n = r.record.write(&mut payload);
+        w.record(kind::ROOT_SERVER_IMAGE, &[&payload[..n]])
+            .map_err(full)?;
+    }
     if let Some(s) = seed {
         w.record(kind::SEED, &[&s.to_bytes()]).map_err(full)?;
     }
@@ -311,11 +325,14 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     .into_iter()
     .chain(device_tree.map(|(a, s)| (a as usize, s as usize)))
     .chain(seed.map(|s| (s.address as usize, 4096)))
-    {
+    .chain(
+        root.as_ref()
+            .map(|r| (r.span.as_ptr() as usize, r.span.len())),
+    ) {
         handoff::clean_invalidate(start, len);
     }
     // SAFETY: the kernel is loaded and relocated, and the boot information
-    // is complete; both are cleaned to the PoC.
+    // is complete; both are cleaned to the PoC, as is the root server.
     unsafe { handoff::enter_kernel(entry_phys, info_phys) }
 }
 
@@ -357,6 +374,7 @@ fn aspis_type(t: u32) -> Bi {
         MT_INITFS => Bi::InitialImage,
         MT_BOOTINFO => Bi::BootInformation,
         MT_SEED => Bi::Seed,
+        MT_ROOT_IMAGE => Bi::RootServerImage,
         _ => Bi::FirmwareReserved,
     }
 }

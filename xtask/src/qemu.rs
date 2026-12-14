@@ -22,8 +22,14 @@ pub struct Options {
     pub config: String,
     pub args: String,
     pub expect: Option<String>,
+    /// Lines the UART must show before `expect`: a run that sees `expect`
+    /// without each of them fails.
+    pub require: Vec<String>,
     /// Fail at once if the UART shows this text.
     pub reject: Option<String>,
+    /// Boot the images in this directory, not the flavor's: a copy the
+    /// caller changed, such as `cargo xtask test`'s corrupt root server.
+    pub images: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub timeout: u64,
     /// Cores, memory, and whether the firmware runs at EL2 (ADR 0036, rule 4).
@@ -45,7 +51,9 @@ impl Default for Options {
             config: "a72-v2".into(),
             args: String::new(),
             expect: None,
+            require: Vec::new(),
             reject: None,
+            images: None,
             screenshot: None,
             timeout: 120,
             smp: 4,
@@ -73,6 +81,9 @@ impl Options {
                 "--config" => o.config = value(),
                 "--args" => o.args = value(),
                 "--expect" => o.expect = Some(value()),
+                "--require" => o.require.push(value()),
+                "--reject" => o.reject = Some(value()),
+                "--images" => o.images = Some(PathBuf::from(value())),
                 "--screenshot" => o.screenshot = Some(PathBuf::from(value())),
                 "--smp" => o.smp = value().parse().unwrap_or_else(|_| fail("bad --smp")),
                 "--memory" => o.memory = value(),
@@ -143,10 +154,13 @@ fn firmware_dir() -> PathBuf {
 /// `--expect` (a test build ends it through semihosting), or 0 once the
 /// expected text appears.
 pub fn run(o: &Options) -> i32 {
-    let images = o.flavor.out();
+    let images = o.images.clone().unwrap_or_else(|| o.flavor.out());
     let work = build_dir().join(format!(
         "run-{}-{}-{}c-{}{}",
-        o.flavor.name(),
+        images.file_name().map_or_else(
+            || o.flavor.name().into(),
+            |n| n.to_string_lossy().into_owned()
+        ),
         o.config,
         o.smp,
         o.memory,
@@ -284,6 +298,12 @@ pub fn run(o: &Options) -> i32 {
         if let Some(e) = &o.expect
             && seen.contains(e.as_str())
         {
+            if let Some(missing) = o.require.iter().find(|r| !seen.contains(r.as_str())) {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!("xtask: saw \"{e}\" without \"{missing}\" before it");
+                break 1;
+            }
             // Let the console finish drawing before the screenshot.
             thread::sleep(Duration::from_millis(500));
             if let Some(shot) = &o.screenshot {

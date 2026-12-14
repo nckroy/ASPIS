@@ -17,7 +17,8 @@ autotests = false
 
 [features]
 default = []
-# The image builder, which allocates.
+# The image builder, which allocates, and `fuzz`, the entry of the fuzz
+# target `initfs-parse`.
 std = []
 
 [dependencies]
@@ -46,3 +47,7 @@ path = "tests/robustness.rs"
 [[test]]
 name = "roundtrip"
 path = "tests/roundtrip.rs"
+
+[[test]]
+name = "fuzz"
+path = "tests/fuzz.rs"
