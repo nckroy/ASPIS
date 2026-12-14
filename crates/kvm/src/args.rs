@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Every C15 call's arguments, checked before any effect (kernel
-//! specification, "Until C17: the test trap"; ADR 0047, rule 6). The checks
+//! specification, "The kernel interface library"; ADR 0047, rule 6). The checks
 //! that need no object (alignment, the user-half bound, flags, rights
 //! words, timeouts, the Fail key, sizes) come before any lookup; a range
 //! inside an object ([`object_range`], [`pager_range`]) comes once the
@@ -15,8 +15,8 @@
 //! [`Status::Misaligned`]. Offsets and lengths are in pages, but a page
 //! request's offset, which the IDL gives in octets.
 //!
-//! The calls are the test build's until C17's entry table calls the same
-//! decoded calls (kernel specification K23, K28 and K30).
+//! The kernel's dispatch table and its test trap call the same decoded
+//! calls (C17a; kernel specification K23, K28 and K30).
 
 use crate::{MAX_PAGER_PAGES, MAX_PAGES, MAX_TIMEOUT, PAGE_SIZE, Status, USER_TOP};
 

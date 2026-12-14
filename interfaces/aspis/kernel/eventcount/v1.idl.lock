@@ -1,3 +1,4 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 # aspis.kernel.eventcount/1: SHA3-256 of each published minor's canonical form (ADR 0067, rule 7).
+1.0 sha3-256 30ccb1b34b921b4279912d912b04ad1c1ac6a850aedf1d6f73c27e1eed7ca7c7

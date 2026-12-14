@@ -137,6 +137,13 @@ pub struct MethodMeta {
     pub oneway: bool,
     pub idempotent: bool,
     pub readonly: bool,
+    /// The rights a `[kernel]` method needs on its target, from
+    /// `[requires(...)]` (ADR 0066, rule 1): none for a method of any
+    /// other interface, and for a `[static]` one.
+    pub requires: Rights,
+    /// A `[kernel]` method marked `[static]`, which names no object: the
+    /// generated call takes no target.
+    pub is_static: bool,
     pub request: BodyMeta,
     /// None for a one-way method.
     pub reply: Option<BodyMeta>,

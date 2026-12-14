@@ -30,7 +30,8 @@
 //! operation does (`kjob::op::run`), so a call it then refuses may still
 //! have done that work for other jobs. A refusal of `kjob`'s maps to a
 //! status ([`super::status`]): "job dying", "at limit" and "too deep" are
-//! C16's statuses 19 to 21, which C17 numbers for good.
+//! C16's statuses 19 to 21, which C17a's status catalog numbered for good
+//! (K30).
 
 use super::{KJobs, root, status};
 use crate::cap::{self, DirectSlots};

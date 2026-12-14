@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a float, an ID, a UUID and a union, which the kernel never reads.
+
+// expect: a [kernel] call carries no float
+// expect: a [kernel] call carries no ID or UUID
+// expect: a [kernel] call carries no union
+
+[id(org.example.kc.floats_ids_unions), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface floats_ids_unions {
+    union v { @1 a: u64 }
+    @1 m(a: f64);
+    @2 n(a: id);
+    @3 o(a: uuid);
+    @4 p(a: v);
+}

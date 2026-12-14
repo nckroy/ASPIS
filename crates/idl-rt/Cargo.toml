@@ -58,3 +58,7 @@ path = "tests/text.rs"
 [[test]]
 name = "fuzz"
 path = "tests/fuzz.rs"
+
+[[test]]
+name = "kernel"
+path = "tests/kernel.rs"

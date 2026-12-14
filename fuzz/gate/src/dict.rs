@@ -363,6 +363,33 @@ pub fn idl_front_end() -> Vec<Vec<u8>> {
         "1. ",
         "2) ",
         "\n///   ",
+        // A `[kernel]` interface's shapes (C17a): the struct and alias
+        // lines its types are written with, an error list, a stream's
+        // `after`, and K28's regions, which the checker knows by their
+        // struct's name and holds to K28's fields, by name, type and order
+        // (`idl::kernel`'s table of them is private, so they are written
+        // out here).
+        "[closed] struct ",
+        "alias ",
+        "error(",
+        "error e = 1;",
+        "-> stream<",
+        "after: u64?",
+        idl::kernel::MESSAGE,
+        idl::kernel::DELIVERY,
+        idl::kernel::SLOT_NAME,
+        "seq<slot_name, 3>",
+        "label: u64",
+        "data: bytes<960>",
+        "caps: seq<u64, 3>",
+        "transferred: u8",
+        "unwrapped: u8",
+        "badges: seq<u64, 3>",
+        "advance: bool",
+        "badge: u64",
+        "cnode: u64",
+        "index: u64",
+        "depth: u8",
     ]));
     // UTF-8 forms of three and four octets that the lexer checks one by
     // one: U+D7FF (`ED` with its narrow second octet), U+40000 (`F1`) and
@@ -410,6 +437,70 @@ pub fn idl_decode() -> Vec<Vec<u8>> {
         }
     }
     d
+}
+
+/// The `idl-kernel-` rows (C17a), over the word codec: little-endian
+/// words, as `idl_rt::kernel::Reader` reads them: counts and lengths of 0
+/// and 1, each sequence, string and bytes bound the `[kernel]` interfaces
+/// use and one past it ([`idl_kernel_bounds`]), the buffer's 116 words and
+/// 928 octets of room, a page, and the extremes.
+pub fn idl_kernel_words() -> Vec<Vec<u8>> {
+    let mut bounds: Vec<u64> = vec![0, 1, 2, 7, 8, 116, 117, 928, 929, 4096, u64::MAX, 1 << 63];
+    for b in idl_kernel_bounds() {
+        bounds.extend([b, b.saturating_add(1)]);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds.iter().map(|v| v.to_le_bytes().to_vec()).collect()
+}
+
+/// Every bound of a `seq`, `string` or `bytes` that the `[kernel]`
+/// interfaces' IDL files write, read from the files themselves, so the
+/// dictionary follows them as they change. An array's length is no count
+/// on the wire, so it isn't one; a bound named by a constant isn't read,
+/// and no `[kernel]` interface has one.
+pub fn idl_kernel_bounds() -> Vec<u64> {
+    let mut out = Vec::new();
+    for i in crate::idl_repo::LOADED.iter().filter(|i| {
+        i.checked
+            .unit()
+            .file
+            .interface
+            .attrs
+            .iter()
+            .any(|a| a.name.name == "kernel")
+    }) {
+        let text = core::str::from_utf8(i.repo.idl).unwrap_or_default();
+        for open in ["seq<", "string<", "bytes<"] {
+            let mut rest = text;
+            while let Some(at) = rest.find(open) {
+                rest = &rest[at + open.len()..];
+                // The type's text, to its own `>`.
+                let mut depth = 0usize;
+                let mut end = None;
+                for (k, c) in rest.char_indices() {
+                    match c {
+                        '<' => depth += 1,
+                        '>' if depth == 0 => {
+                            end = Some(k);
+                            break;
+                        }
+                        '>' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                let Some(end) = end else { break };
+                let inner = &rest[..end];
+                let bound = inner.rsplit(',').next().unwrap_or(inner).trim();
+                if let Ok(b) = bound.parse::<u64>() {
+                    out.push(b);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Big-endian `u16`s, as the crypto entries read lengths.

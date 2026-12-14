@@ -81,7 +81,16 @@ fn grammars_load_strictly_and_vectors_agree() {
             let vf = vectors::parse(&fs::read(&vpath).unwrap()).unwrap();
             let r = vectors::check(&g, &vf);
             assert_eq!(r.disagree, 0, "{}", vpath.display());
-            assert!(r.agree > 10, "{}", vpath.display());
+            // An interface with no types and no methods, such as
+            // aspis.kernel.its_device, has no rules and no vectors.
+            let rules = text
+                .lines()
+                .any(|l| l.starts_with(|c: char| c.is_ascii_alphabetic()));
+            if rules {
+                assert!(r.agree > 10, "{}", vpath.display());
+            } else {
+                assert!(vf.vectors.is_empty(), "{}", vpath.display());
+            }
         }
     }
 }

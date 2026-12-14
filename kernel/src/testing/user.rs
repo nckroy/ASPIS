@@ -11,7 +11,10 @@
 //! Each program reaches the kernel only through the test trap
 //! ([`super::trap`]), takes its arguments in x0 to x7, as the test writes
 //! them, and needs no stack. The IPC programs use K28's registers
-//! (`kipc::msg::regs`).
+//! (`kipc::msg::regs`). C17a's two are the exceptions: `library_calls`
+//! makes its calls through the kernel interface library's functions,
+//! which use the stack page, and `svc_real` makes a real call's `svc` from
+//! outside the library.
 
 use core::arch::global_asm;
 
@@ -399,6 +402,39 @@ global_asm!(
     "    TRAP 2",
     "    b .",
     "",
+    // library_calls(x0 entries): calls each entry's function in the
+    // kernel interface library, in order, up to the first entry whose
+    // function is 0, then ends. An entry is 512 octets
+    // (`crate::syscall::testkit::Proc`): the function's address, then its
+    // four arguments, AAPCS64's x0 to x3 (the target, the request, the
+    // result and the IPC buffer); the program stores the word it returns
+    // in the entry's sixth word, and reports it (C17a).
+    ".global aspis_user_library_calls",
+    "aspis_user_library_calls:",
+    "    mov x19, x0",
+    "1:  ldp x16, x0, [x19]",
+    "    cbz x16, 2f",
+    "    ldp x1, x2, [x19, #16]",
+    "    ldr x3, [x19, #32]",
+    "    blr x16",
+    "    str x0, [x19, #40]",
+    "    TRAP 2",
+    "    add x19, x19, #512",
+    "    b 1b",
+    "2:  TRAP 0",
+    "    b .",
+    "",
+    // svc_real(): a real call's number, eventcount/read's, from outside
+    // the library: an unknown-system-call fault (ADR 0059, rule 4); if its
+    // handler resumes it, reports 0x51 and ends (C17a).
+    ".global aspis_user_svc_real",
+    "aspis_user_svc_real:",
+    "    svc #0x0303",
+    "    mov x0, #0x51",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
     ".global aspis_user_blob_end",
     "aspis_user_blob_end:",
 );
@@ -430,6 +466,8 @@ unsafe extern "C" {
     static aspis_user_load_loop: u8;
     static aspis_user_trap_regs_report: u8;
     static aspis_user_pager: u8;
+    static aspis_user_library_calls: u8;
+    static aspis_user_svc_real: u8;
 }
 
 /// An EL0 test program.
@@ -498,6 +536,13 @@ pub enum Program {
     /// header word, supplies page x3 of the object whose pager capability
     /// is at x1 from its own page at x4, and reports Supply's status.
     Pager,
+    /// Calls the kernel interface library's functions the entries at x0
+    /// name, up to one that names none, storing and reporting each return
+    /// word, then ends (C17a; `crate::syscall::testkit`).
+    LibraryCalls,
+    /// `svc #0x0303`, a real call's number, from outside the library: an
+    /// unknown-system-call fault; resumed, reports 0x51 and ends (C17a).
+    SvcReal,
 }
 
 /// The blob, the marker included.
@@ -537,6 +582,8 @@ impl Program {
             Program::LoadLoop => &raw const aspis_user_load_loop,
             Program::TrapRegsReport => &raw const aspis_user_trap_regs_report,
             Program::Pager => &raw const aspis_user_pager,
+            Program::LibraryCalls => &raw const aspis_user_library_calls,
+            Program::SvcReal => &raw const aspis_user_svc_real,
         };
         p as u64 - (&raw const aspis_user_blob) as u64
     }

@@ -1079,6 +1079,8 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     spec.badge = 0xbad;
     let w4 = spawn_in(&mut sc, s, spec);
     thread::set_endpoint(w4.thread, Binding::TimeoutEndpoint, Some(te)).unwrap();
+    let ctx4 = w4.tcb.sc().unwrap_or_else(|| panic!("no context"));
+    let read0 = ctx4.header().consumed_read;
     watch(h);
     assert!(run_until(w_not_receiving, ms(5_000)), "no timeout fault");
     assert_eq!(
@@ -1090,10 +1092,33 @@ crate::kernel_test!(ipc_faults_over_endpoints, {
     };
     assert_eq!(badge, 0xbad);
     assert!(used > 0, "no time used");
+    // C17a: `used` is the use since the last read, and the delivery reads
+    // it: the read mark moves by exactly what the message says.
+    let read1 = ctx4.header().consumed_read;
+    assert_eq!(used, read1 - read0, "used isn't what the delivery read");
     assert!(h.sc().is_none(), "a timeout fault donated");
     assert_eq!(w4.tcb.wait(), Wait::Call);
     assert_eq!(endpoint::reply(h, r4, false, 0), Ok(()));
     assert_ne!(w4.tcb.wait(), Wait::Call);
+    // A second timeout fault reports the use since the first, not the
+    // running total.
+    assert_eq!(endpoint::recv(h, epc(t), r4, 0), Ok(Blocked));
+    watch(h);
+    assert!(
+        run_until(w_not_receiving, ms(5_000)),
+        "no second timeout fault"
+    );
+    let Some((_, kmsg::Fault::Timeout { used: used2, .. })) = fault_received(h, Some(hpa)) else {
+        panic!("not a timeout fault");
+    };
+    let h4 = ctx4.header();
+    assert!(used2 > 0, "no time used the second time");
+    assert_eq!(used2, h4.consumed_read - read1);
+    assert!(
+        used2 < h4.consumed - read0,
+        "the second fault reported the running total"
+    );
+    assert_eq!(endpoint::reply(h, r4, false, 0), Ok(()));
     testkit::finish(sc);
 });
 

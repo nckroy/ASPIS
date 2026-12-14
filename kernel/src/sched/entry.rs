@@ -19,11 +19,30 @@
 //!   for the kernel lock, where seL4 reads it after; the wait is still
 //!   charged to the thread, as in seL4 (ADR 0047, rule 3; kernel
 //!   specification, "Scheduling contexts and budgets"). In test builds,
-//!   `svc #0x7e57` is the test trap (`crate::testing::trap`). Any other
-//!   SVC, and every SVC in production, is an unknown-system-call fault
-//!   carrying the call's number, the SVC's immediate. C17's system-call ABI
-//!   and entry table replace both, and keep the budget check's retry and
-//!   the restart of a call stopped at a preemption point ([`restart`]).
+//!   `svc #0x7e57` is the test trap (`crate::testing::trap`), which skips
+//!   the next check. Then the call check: the `svc` must lie in the
+//!   thread's mapping of the kernel interface library's code
+//!   (`crate::library::called_from`). Then the dispatch: the SVC's
+//!   immediate is the call's number (`crate::syscall::run`; C17a). A
+//!   `svc` from outside the library, or with a number the kernel doesn't
+//!   know, is an unknown-system-call fault carrying the immediate, before
+//!   anything is dispatched (ADR 0059, rule 4). A call stopped at a
+//!   preemption point is made again from its `svc` ([`restart`]).
+//!
+//!   **The restart mark** (C17a; K23-a). A `thread/configure_space` that a
+//!   preemption point stopped leaves a mark on its caller, naming the
+//!   target thread, and marks the target as half configured
+//!   ([`restart_for`]). The caller's next `svc` that passes the budget
+//!   check consumes the mark ([`take_mark`]), whatever the call, and hands
+//!   it to the dispatch; only `thread/configure_space` reads it, and takes
+//!   its restart path only when the mark names the thread it resolves and
+//!   that thread is still marked half configured, by this caller: a mark
+//!   left before another caller finished that configuration, and then
+//!   left it half done again, gives a first attempt. An IRQ keeps the mark:
+//!   it is taken at the `svc`, which the thread executes next. An entry a
+//!   stall dropped keeps it too, since it never touches the thread. Any
+//!   other synchronous entry clears it, as do a write of the thread's
+//!   registers and a cancel (`crate::sched::thread`).
 //! - **Aborts**, data or instruction, from EL0: the fault status code says
 //!   which. A translation, access-flag or permission fault goes to the
 //!   memory objects' fault path (C15; `crate::vm::fault`), which maps the
@@ -45,7 +64,7 @@
 //!   SError from EL0).
 
 use super::fault::{self, Kind};
-use super::object::Tcb;
+use super::object::{Tcb, flag};
 use super::percore::{ENTERING_OTHER, ENTERING_SVC, this_core};
 use core::sync::atomic::Ordering;
 
@@ -121,6 +140,10 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         SYNC => sync(t, esr, far, trapped),
         IRQ => {
             crate::irq::handle();
+            // An IRQ keeps the restart mark (module docs): K23-a's test
+            // reads it here.
+            #[cfg(aspis_test_build)]
+            crate::testing::trap::irq_entered(t);
         }
         _ => unreachable!("an entry of kind {kind} from EL0"),
     }
@@ -130,7 +153,13 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
 fn sync(t: Tcb, esr: u64, far: u64, trapped: u64) {
     let far = far_valid(esr, far);
     // EC is bits 31:26, without ISS2's bits 55:32.
-    match (esr >> 26) & 0x3f {
+    let class = (esr >> 26) & 0x3f;
+    if class != ec::SVC64 {
+        // The thread did something other than make its call again: its
+        // restart mark goes (module docs).
+        clear_mark(t);
+    }
+    match class {
         ec::SVC64 => svc(t, esr, trapped),
         ec::DABT_LOWER | ec::IABT_LOWER => abort(t, esr, far),
         ec::BRK64 => fault::raise(t, Kind::Debug, esr, t.with(|b| b.ctx.pc)),
@@ -180,9 +209,17 @@ fn svc(t: Tcb, esr: u64, trapped: u64) {
         super::run::stop_current(super::run::Stop::BudgetEnd);
         return;
     }
+    // The restart mark is consumed by this call, whatever it is (module
+    // docs).
+    let cx = crate::syscall::Cx { mark: take_mark(t) };
     #[cfg(aspis_test_build)]
     if imm == crate::testing::trap::IMM {
-        crate::testing::trap::handle(t);
+        crate::testing::trap::handle(t, &cx);
+        return;
+    }
+    // The call check comes before the dispatch: from outside the library,
+    // every number is unknown (module docs; ADR 0059, rule 4).
+    if crate::library::called_from(t) && crate::syscall::run(t, imm as u16, &cx) {
         return;
     }
     // The fault message carries the raw ESR_EL1, IL set as the CPU wrote
@@ -214,6 +251,41 @@ const fn forced_budget_end() -> bool {
 pub fn restart(t: Tcb) {
     retry(t);
     this_core().stats.restarts += 1;
+}
+
+/// [`restart`], for a `thread/configure_space` on `target` that a
+/// preemption point stopped: `t` is marked to make it again, naming
+/// `target`, and `target` is marked half configured by `t` (module docs;
+/// K23-a).
+pub fn restart_for(t: Tcb, target: Tcb) {
+    restart(t);
+    t.update(|s| {
+        s.flags |= flag::RESTART;
+        s.mark = target.0;
+    });
+    target.update(|s| {
+        s.flags |= flag::CONFIGURING;
+        s.configuring_by = t.0;
+    });
+}
+
+/// Takes `t`'s restart mark: the target it names, if it has one, and no
+/// mark is left (module docs).
+pub fn take_mark(t: Tcb) -> Option<u64> {
+    let mut mark = None;
+    t.update(|s| {
+        if s.flags & flag::RESTART != 0 {
+            mark = Some(s.mark);
+        }
+        s.flags &= !flag::RESTART;
+        s.mark = 0;
+    });
+    mark
+}
+
+/// Clears `t`'s restart mark, if it has one (module docs).
+pub fn clear_mark(t: Tcb) {
+    let _ = take_mark(t);
 }
 
 /// Makes the system call that `t` trapped with run when `t` next runs, as

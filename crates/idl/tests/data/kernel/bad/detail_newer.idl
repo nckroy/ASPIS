@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an error with a detail field newer than the error itself: the reply's words are fixed when the error is.
+
+// expect: has a detail field newer than itself
+
+[id(org.example.kc.detail_newer), object_id(reserved(0x0f10)), version(1.1), kernel]
+interface detail_newer {
+    error e = 7 { a: u8?, [since(1.1)] b: u8? };
+    @1 m() error(e);
+}

@@ -70,21 +70,21 @@ These come from the project brief and aren't re-decided here:
 | [0032](0032-stateful-services-run-as-platform-deploys.md) | Stateful services run as platform deploys | Accepted | 2026-11-24 |
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
 | [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25 |
-| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25 |
+| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25 |
 | [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25 |
 | [0040](0040-the-stub-checks-the-initial-image.md) | The stub checks the initial image against a digest in `aspis.efi` | Accepted | 2026-11-25 |
-| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25 |
-| [0042](0042-log-ring-and-panic-path.md) | The kernel log ring and the panic path | Accepted | 2026-11-25 |
+| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25, updated 2026-12-12 |
+| [0042](0042-log-ring-and-panic-path.md) | The kernel log ring and the panic path | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0043](0043-qemu-boots-with-acpi-off.md) | QEMU configurations turn ACPI off, so the firmware passes the device tree | Superseded by [0036](0036-qemu-configuration-and-test-builds.md) | 2026-11-25 |
 | [0044](0044-stub-undoes-grubs-command-line.md) | The stub undoes GRUB's rewriting of the command line | Superseded by [0041](0041-boot-abi.md) | 2026-11-25 |
 | [0045](0045-linking-the-kernel-and-stub-on-stable-rust.md) | Linking the kernel and the stub on stable Rust | Superseded by [0035](0035-toolchain-image-linkage-and-esp-layout.md) | 2026-11-25 |
 | [0046](0046-fallback-fonts-for-wgl4-symbols.md) | Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks | Accepted | 2026-11-25 |
-| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-02 |
+| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-12-02 |
-| [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-02 |
+| [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-01 |
 | [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-11-28 |
 | [0052](0052-smp-bring-up-and-the-kernel-lock.md) | SMP: PSCI bring-up and one kernel lock | Accepted | 2026-11-25 |
@@ -92,17 +92,17 @@ These come from the project brief and aren't re-decided here:
 | [0054](0054-ipc-endpoints.md) | IPC: synchronous endpoints with deadlines and cancellation | Accepted | 2026-11-25 |
 | [0055](0055-interrupt-objects.md) | Interrupt objects for user-space drivers | Accepted | 2026-11-25, updated 2026-11-29 |
 | [0056](0056-faults-and-page-fetch-deadlines.md) | Typed faults, and the deadline for fetching a page | Accepted | 2026-11-25, updated 2026-11-29 |
-| [0057](0057-memory-objects-and-the-pager-protocol.md) | Memory objects and the pager protocol | Accepted | 2026-11-25, updated 2026-11-29 |
+| [0057](0057-memory-objects-and-the-pager-protocol.md) | Memory objects and the pager protocol | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-12-02 |
-| [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-01 |
-| [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25 |
-| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25 |
+| [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-12 |
+| [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25, updated 2026-12-12 |
+| [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0062](0062-core-rules-big-endian-fixed-width.md) | Core rules: big-endian, fixed-width binary conventions | Accepted | 2026-11-25, updated 2026-11-26 |
-| [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-01 |
+| [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0064](0064-the-call-header-and-wire-encoding.md) | The call header and the wire encoding | Accepted | 2026-11-25 |
-| [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) | Typed errors and minor versions on the wire | Accepted | 2026-11-25, updated 2026-12-01 |
+| [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) | Typed errors and minor versions on the wire | Accepted | 2026-11-25, updated 2026-12-13 |
 | [0066](0066-capability-parameters-and-server-streams.md) | Capability parameters and server streams | Accepted | 2026-11-25 |
-| [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-01 |
-| [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-11-26 |
+| [0067](0067-the-aspis-idl.md) | The ASPIS IDL | Accepted | 2026-11-25, updated 2026-12-12 |
+| [0068](0068-the-fuzzing-and-differential-testing-gate.md) | The fuzzing and differential-testing gate | Accepted | 2026-11-25, updated 2026-12-12 |
 | [0069](0069-cryptography-libraries.md) | The cryptography libraries: RustCrypto and dalek | Accepted | 2026-11-26, updated 2026-11-27 |
-| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2026-12-02 |
+| [0070](0070-the-object-id-format.md) | The object ID format | Accepted | 2026-11-29, updated 2026-12-12 |

@@ -29,9 +29,10 @@
 //! wait-set add the entry's index, the eventcount and the target in x1 to
 //! x3, and a remove the index in x1; binding a thread's eventcount the
 //! eventcount in x1; registering an IPC buffer the frame in x1 and the
-//! address in x2, 0 to unregister. The test build passes the call number in
-//! x8 ([`regs::TEST_CALL`]); C17 chooses its own call-number register as
-//! part of the private ABI.
+//! address in x2, 0 to unregister. A system call's number is its `svc`'s
+//! immediate, not a register (C17a; ADR 0047, rule 3); only the test
+//! trap, `svc #0x7e57`, passes its own number, in x8
+//! ([`regs::TEST_CALL`]).
 //!
 //! **Registers out:** x0 the status ([`Status`]), with [`DELIVERED`] set
 //! when a call that ended canceled, timed out or "object destroyed" had been
@@ -48,9 +49,9 @@
 //! write the page at the same time. The functions here take those copies,
 //! never the page, and check each as a `u64` before narrowing it.
 //!
-//! The call numbers, the status numbers and the IDL's typed errors are
-//! C17's: the numbers here are the test build's until C17 adopts or
-//! renumbers them, and the names are the kernel's internal ones (K30).
+//! The call numbers are the private ABI's (`kabi`, C17a). The status
+//! numbers and the `[kernel]` interfaces' typed-error codes are one
+//! catalog (K30; [`Status`]); the names here are the kernel's own.
 
 use crate::{MAX_CAPS, MAX_LEN};
 use ksched::donation::Res;
@@ -80,7 +81,8 @@ pub mod regs {
     pub const BADGE: usize = 6;
     /// In: the deadline, a value of the virtual count, 0 for none.
     pub const DEADLINE: usize = 7;
-    /// In, in the test build only: the call number (C17 chooses its own).
+    /// In, for the test trap only: its call number. A system call's is its
+    /// `svc`'s immediate (C17a).
     pub const TEST_CALL: usize = 8;
 }
 
@@ -90,8 +92,8 @@ pub mod regs {
 /// |---|---|
 /// | 0-9 | The length in octets, 0 to 960 |
 /// | 10-11 | The number of capabilities, 0 to 3; on receive, how many were transferred |
-/// | 12-14 | Receive only: the unwrapped mask, one bit per capability position |
-/// | 15 | Receive only: the receive reports a bound eventcount's advance, with length 0 |
+/// | 12-14 | Receive only: the unwrapped mask, one bit per capability position, below the count transferred |
+/// | 15 | Receive only: the receive reports a bound eventcount's advance, with every other bit 0 ([`Info::advance`]) |
 /// | 16-63 | A 48-bit label, copied unchanged, as seL4 copies its label |
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Info {
@@ -305,10 +307,15 @@ pub fn recv_slots(words: &[u64; buffer::RECV_SLOT_WORDS]) -> ([RecvSlot; MAX_CAP
     (out, n)
 }
 
-/// The status an operation returns in x0 (K30). The numbers are the test
-/// build's until C17's private ABI numbers them; the names are the
-/// kernel's internal ones, which C17 declares as the typed errors of each
-/// `aspis.kernel.*` interface (ADR 0065, rule 8) and may rename.
+/// The status an operation returns in x0 (K30). C17a's private ABI keeps
+/// these numbers, and each is also the code of the typed error of that
+/// name, in one catalog: every `aspis.kernel.*` interface declares the
+/// errors its methods return with these codes, and the kernel interface
+/// library translates a status into them (ADR 0059, rule 2; ADR 0065,
+/// rule 8; kernel specification K30). Codes 1 and 2 are never declared:
+/// the library reports them as `aspis.rpc`'s `canceled` and
+/// `deadline_passed`. The names are the kernel's internal ones, which the
+/// interfaces publish unchanged, but for [`Status::CountAtMaximum`].
 ///
 /// The wait outcomes end a blocking operation; the errors refuse one at
 /// once, with nothing changed, but for one case of "unavailable", which
@@ -361,7 +368,8 @@ pub enum Status {
     /// answers.
     NotHolder = 10,
     /// An advance would pass 2^64 - 1, and the count stays at its maximum
-    /// (ADR 0053, rule 3).
+    /// (ADR 0053, rule 3). `aspis.kernel.eventcount` publishes it as
+    /// `overflow`, the name ADR 0059, rule 1 cites (C17a; K30).
     CountAtMaximum = 11,
     /// IPC buffer registration: no mapping at the address, or the thread
     /// has no address space.
@@ -399,6 +407,17 @@ pub enum Status {
     /// A new job would sit more than 32 levels below the root job (C16;
     /// kernel specification, "Job capabilities").
     TooDeep = 21,
+    /// The capability can't be copied: a zombie, interrupt control, or
+    /// untyped memory that has children, which must be revoked first, as
+    /// seL4's `seL4_RevokeFirst` says; or it can't be moved, being a
+    /// zombie or a binding the kernel keeps (C17a; K30; `kcap`'s
+    /// `NotDerivable`).
+    NotDerivable = 22,
+    /// A stop or an end of a job whose subtree holds the caller's own job
+    /// (C17a; kernel specification K23, "Ending a job"): every call
+    /// returns, so the kernel refuses one that would stop or end its
+    /// caller, before any change.
+    ContainsCaller = 23,
 }
 
 /// Set in x0 when a call that ended canceled, timed out or "object
@@ -409,7 +428,7 @@ pub const UNKNOWN_CALL: u64 = u64::MAX;
 
 impl Status {
     /// Every status, in number order.
-    pub const ALL: [Status; 22] = [
+    pub const ALL: [Status; 24] = [
         Status::Ok,
         Status::Canceled,
         Status::TimedOut,
@@ -432,6 +451,8 @@ impl Status {
         Status::JobDying,
         Status::AtLimit,
         Status::TooDeep,
+        Status::NotDerivable,
+        Status::ContainsCaller,
     ];
 
     /// The kernel's internal name (K30).
@@ -459,6 +480,8 @@ impl Status {
             Status::JobDying => "job_dying",
             Status::AtLimit => "at_limit",
             Status::TooDeep => "too_deep",
+            Status::NotDerivable => "not_derivable",
+            Status::ContainsCaller => "contains_caller",
         }
     }
 

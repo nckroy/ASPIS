@@ -4,7 +4,7 @@
 # 0067. The ASPIS IDL
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-01
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -76,9 +76,9 @@ This record edits no accepted record. The [call-language specification](../desig
 ## Consequences
 
 - **One source for every interface artifact.** ASPIS's and applications' interfaces pass the same compiler and checks, and every method's worst-case size is known at compile time.
-- **C07 comes before C17 and C18.** CLAUDE.md's layout gains `interfaces/`.
+- **C07 comes before C17a and C18.** CLAUDE.md's layout gains `interfaces/`.
 - **This record settles D28.** Syntax and ABNF: rules 2, 4 and 11. Types: rules 3 and 4. Annotations: rule 5. Bindings: rule 10.
-- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), the kernel interface list ([L02](../design/call-language.md#l02-reserved-numbers); D29, C17), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)).
+- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)).
 
 ## References
 

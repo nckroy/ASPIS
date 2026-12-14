@@ -427,6 +427,67 @@ crate::kernel_smp_test!(a_thread_stalled_in_a_trap_makes_its_call_again, {
     testkit::finish(sc);
 });
 
+crate::kernel_smp_test!(a_stalled_trap_keeps_the_restart_mark, {
+    // K23-a; the module docs of `crate::sched::entry`: "An entry a stall
+    // dropped keeps it too, since it never touches the thread". As in the
+    // test above, the thread traps while this core holds the lock; this
+    // core marks it (a mark names a thread; here, itself), and then stalls
+    // it by suspending it. The dropped entry leaves the mark; the
+    // thread's next `svc`, its REPORT made again, consumes it.
+    let Some(mut cores) = others(1) else { return };
+    let k = cores.next().unwrap();
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::CountReport).on(k);
+    spec.args = [0, 5_000, 0];
+    spec.budget_us = 900;
+    let u = spawn(&mut sc, spec);
+    watch(0, u.tcb);
+    let mut trapped = false;
+    for _ in 0..20 {
+        report::clear();
+        set_n(1);
+        assert!(
+            run_until_running(w(0), w0_reported_n, ms(2_000)),
+            "the thread didn't run on core {k}"
+        );
+        assert!(
+            crate::irq::spin_until(|| percore::entering(k) != 0, ms(2_000)),
+            "core {k} didn't enter"
+        );
+        if percore::entering(k) == ENTERING_SVC {
+            trapped = true;
+            break;
+        }
+    }
+    assert!(trapped, "core {k} never entered from its thread's trap");
+    // Core k waits in its lock's spin: the entry hasn't read the thread.
+    u.tcb.update(|s| {
+        s.flags |= flag::RESTART;
+        s.mark = u.tcb.0;
+    });
+    thread::suspend(u.thread).unwrap();
+    assert!(
+        u.tcb.has(flag::RESTART) && u.tcb.state().mark == u.tcb.0,
+        "the stall cleared the mark"
+    );
+    // Core k takes the lock now, finds another thread current, and drops
+    // its entry without touching the thread.
+    run_ms(10);
+    assert!(
+        u.tcb.has(flag::RESTART) && u.tcb.state().mark == u.tcb.0,
+        "the dropped entry cleared the mark"
+    );
+    thread::resume(u.thread).unwrap();
+    set_n(1);
+    report::clear();
+    assert!(run_until(w0_reported_n, ms(2_000)));
+    assert!(
+        !u.tcb.has(flag::RESTART) && u.tcb.state().mark == 0,
+        "the next svc didn't consume the mark"
+    );
+    testkit::finish(sc);
+});
+
 crate::kernel_smp_test!(a_core_waiting_past_its_budget_makes_the_call, {
     // Kernel specification, "Scheduling contexts and budgets": a system
     // call's budget check reads the count at the trap, and the entry's wait

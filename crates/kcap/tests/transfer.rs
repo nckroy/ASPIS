@@ -200,3 +200,59 @@ fn a_capability_the_kernel_refuses_stops_the_transfer_there() {
     assert!(w.empty(rslot(r, 1)) && w.empty(rslot(r, 2)));
     w.check();
 }
+
+/// What a transfer reports is what the receiver's strict reader takes
+/// (`idl_rt::kernel::MessageInfo::received`, `aspis-rt`'s delivery; K28):
+/// for every list of up to three capabilities, of every kind of outcome,
+/// and every number of receive slots, the unwrapped mask has no bit at or
+/// past the count, and a badge is zero wherever no capability was
+/// unwrapped.
+#[test]
+fn the_unwrapped_mask_and_badges_are_what_the_reader_takes() {
+    // The transit endpoint, a badged copy of it, a frame, another
+    // endpoint, an untyped piece with children, which can't be derived,
+    // and an empty slot.
+    let kinds = [32u64, 33, 34, 35, 36, 99];
+    let mut lists: Vec<Vec<u64>> = vec![vec![]];
+    for n in 1..=3 {
+        let mut next = Vec::new();
+        for l in lists.iter().filter(|l| l.len() == n - 1) {
+            for &k in &kinds {
+                let mut m = l.clone();
+                m.push(k);
+                next.push(m);
+            }
+        }
+        lists.extend(next);
+    }
+    for addrs in &lists {
+        for slots in 0..=3u64 {
+            let mut w = World::new();
+            let transit = w.make(ObjectType::Endpoint, 32);
+            mint(
+                &mut w.mem,
+                transit,
+                sl(33),
+                Rights::ALL,
+                MintData::Badge(77),
+            )
+            .unwrap();
+            w.make(ObjectType::Frame4K, 34);
+            w.make(ObjectType::Endpoint, 35);
+            w.retype(ram(), ObjectType::Untyped(14), 36, 1).unwrap();
+            w.retype(sl(36), ObjectType::Endpoint, 37, 1).unwrap();
+            let r = receiver(&mut w);
+            let recv: Vec<SlotRef> = (0..slots).map(|i| rslot(r, i)).collect();
+            let tp = ep_ptr(&w, transit);
+            let t = transfer(&mut w.mem, &send(addrs, true, tp), &recv);
+            assert!(t.count <= addrs.len(), "{addrs:?} {slots}: {t:?}");
+            assert_eq!(t.unwrapped >> t.count, 0, "{addrs:?} {slots}: {t:?}");
+            for (i, b) in t.badges.iter().enumerate() {
+                if t.unwrapped & 1 << i == 0 {
+                    assert_eq!(*b, 0, "{addrs:?} {slots}: {t:?}");
+                }
+            }
+            w.check();
+        }
+    }
+}

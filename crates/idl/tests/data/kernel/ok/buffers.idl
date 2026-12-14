@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: every value that
+//! travels in the IPC buffer's message area, in `idl_rt::kernel`'s word
+//! layout, in each direction (ADR 0059, rule 5; `idl::kernel`): sequences,
+//! bytes, strings, arrays at and past 32 elements, and structs too large
+//! to flatten, each at its size limit and through aliases.
+
+[id(org.example.kc.buffers), object_id(reserved(0x0f02)), version(1.0), kernel]
+interface buffers {
+    /// A bound by name.
+    const most: u16 = 115;
+
+    /// An open enum and open flags, as elements and fields.
+    enum level: u16 {
+        low = 1,
+        high = 2,
+    }
+    flags bits: u32 {
+        a = 1,
+        b = 0x80000000,
+    }
+
+    /// A flattenable struct, as an element.
+    [closed]
+    struct pair {
+        type: u64,
+        loop: i8,
+    }
+
+    /// Nine words: too many to flatten, so it travels in the buffer.
+    [closed]
+    struct nine {
+        a: u8,
+        b: u16,
+        c: u32,
+        d: u64,
+        e: i8,
+        f: i16,
+        g: i32,
+        h: i64,
+        i: bool,
+    }
+
+    /// Every kind of field a buffer-borne struct may hold, with keyword
+    /// names.
+    [closed]
+    struct mixed {
+        fn: level,
+        match: bits,
+        ref: slot<aspis.kernel.eventcount/1, read>,
+        move: slot<aspis.kernel.memory/1>?,
+        type: string<12>,
+        loop: bytes<9>,
+        mod: seq<pair, 3>,
+        impl: array<u16, 3>,
+        struct: pair,
+        enum: seq<string<4>, 2>,
+        trait: seq<seq<u8, 3>, 2>,
+        where: array<seq<i32, 2>, 2>,
+    }
+
+    /// Arrays past 32 elements, as fields, through an alias too.
+    alias wide = array<u8, 33>;
+    [closed]
+    struct long {
+        a: array<u64, 34>,
+        b: wide,
+        c: u8,
+    }
+
+    /// A struct holding structs with long arrays, which need their own
+    /// Default.
+    [closed]
+    struct outer {
+        x: array<long, 1>,
+    }
+
+    /// Aliases of each buffer-borne shape.
+    alias list = seq<u64, 4>;
+    alias text = string<20>;
+    alias blob = bytes<20>;
+    alias many = array<nine, 2>;
+
+    /// A sequence at the most the buffer holds, by a named bound:
+    /// 8 + 115 * 8 = 928 octets.
+    @1 seq_in(x: seq<u64, most>);
+    @2 seq_out() -> seq<u64, most>;
+
+    /// Bytes and a string at the most: 8 + 920 = 928 octets.
+    @3 bytes_in(type: bytes<920>, n: u64);
+    @4 bytes_out(n: u64) -> (type: bytes<920>, n: u64);
+    @5 text_in(match: string<920>);
+    @6 text_out() -> string<920>;
+
+    /// Arrays at and past 32 elements, both ways, single and among
+    /// results.
+    @7 short_in(a: array<u64, 32>) -> array<i16, 32>;
+    @8 long_in(a: array<u8, 116>) -> (b: array<u64, 40>, c: u64);
+    @9 long_out() -> array<u32, 100>;
+
+    /// Structs too large to flatten, both ways.
+    @10 nine(x: nine) -> nine;
+    @11 mixed(x: mixed) -> (y: mixed, z: bool);
+    @12 long(x: long) -> long;
+    @13 outer() -> outer;
+    @14 outer_in(x: outer);
+
+    /// Sequences of every element kind.
+    @15 seq_pairs(x: seq<pair, 4>) -> seq<nine, 2>;
+    @16 seq_text(x: seq<string<8>, 4>) -> seq<bytes<8>, 4>;
+    @17 seq_seq(x: seq<seq<u16, 3>, 3>) -> seq<array<u8, 32>, 3>;
+    @18 seq_enum(x: seq<level, 4>) -> seq<bits, 4>;
+    @20 seq_long(x: seq<long, 1>) -> seq<outer, 1>;
+    @21 seq_bool(x: seq<bool, 8>) -> seq<i64, 8>;
+
+    /// Aliases of each shape, both ways.
+    @22 aliases(x: list) -> text;
+    @23 alias_blob(x: blob) -> many;
+    @24 alias_many(x: many) -> list;
+    @25 alias_wide(x: wide) -> wide;
+
+    /// A buffer-borne value each way, beside words.
+    [requires(read)]
+    @26 both(a: u64, x: seq<pair, 2>, b: slot<aspis.kernel.thread/1>, deadline: u64?) -> (c: u64, y: string<16>, d: bool);
+
+    /// A `[static]` method with buffer-borne values.
+    [static]
+    @27 static(x: string<8>) -> seq<u8, 8>;
+}

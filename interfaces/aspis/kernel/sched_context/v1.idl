@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Scheduling contexts: budgets and periods, and who runs on them (ADR
+//! 0051; kernel specification, "Scheduling contexts and budgets").
+//!
+//! seL4 MCS's SchedContext invocations that ASPIS has. ASPIS has no
+//! YieldTo, so there is none here.
+
+[id(aspis.kernel.sched_context), object_id(reserved(0x0105)), version(1.0), kernel]
+interface sched_context {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The capability can't be copied or moved: a zombie, interrupt control,
+    /// untyped memory that has children (revoke them first, as seL4's
+    /// `RevokeFirst` says), or a binding the kernel keeps.
+    [refused]
+    error not_derivable = 22;
+
+    /// Binds the context to `thread`, as seL4's SchedContext_Bind.
+    @1 bind(thread: slot<aspis.kernel.thread/1, write>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_derivable);
+
+    /// Unbinds the context from its thread.
+    @2 unbind() error(invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// Unbinds the context from `thread`, which must be the thread it is
+    /// bound to.
+    @3 unbind_object(thread: slot<aspis.kernel.thread/1>) error(invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// The counts of the node's virtual counter the context's threads have
+    /// used since this call or a timeout fault last read them, or since the
+    /// context was made, as seL4's SchedContext_Consumed. Reading resets
+    /// the count, and so does the fault interface's timeout, which reports
+    /// it too.
+    @4 consumed() -> u64 error(invalid_capability, wrong_kind);
+}

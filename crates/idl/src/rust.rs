@@ -25,7 +25,9 @@
 //! - `methods::<method>`: `NUMBER`, `SINCE`, `ACTION`, `INFO`, `Request`,
 //!   `Reply`, `Item` for a stream, and the call text;
 //! - `Client` and `trait Server` with `dispatch`, or, for a `[kernel]`
-//!   interface, `trait Calls`, which C17 implements in `aspis-rt`;
+//!   interface, `KERNEL_NUMBER`, `plain`, `buffer` and `trait Calls`,
+//!   which `aspis-rt` implements over the kernel interface library
+//!   (`kernel`; [`abi`] writes the library's ABI module);
 //! - `rule`, `RULES` and `MODULE`: the codecs by generated grammar rule
 //!   name, which the vector tests and the conformance runner drive;
 //! - `fuzz::decode`: the module's fuzz-target entry (ADR 0068, rule 4).
@@ -47,6 +49,9 @@ use alloc::{
     vec::Vec,
 };
 use core::{cell::RefCell, fmt::Write as _};
+
+mod kernel;
+pub use kernel::abi;
 
 use crate::{
     ast::{self, BaseType, CapQual, IfaceRef, IntType, MemberKind, Type},
@@ -90,6 +95,7 @@ pub fn generate(
         types: RefCell::new(Types::new(&checked.model)),
         borrows: BTreeSet::new(),
         paths: BTreeMap::new(),
+        kernel: crate::kernel::Memo::default(),
     };
     g.paths = g.unit_paths();
     g.borrows = g.borrowing();
@@ -105,6 +111,27 @@ pub fn generate(
     );
     g.module(module);
     g.out
+}
+
+/// Runs `f` with a generator over `checked` at its newest minor, for the
+/// back end's other outputs, which name the generated module's types
+/// (`kernel::abi`'s glue).
+fn with_gen<T>(checked: &Checked, f: impl FnOnce(&Gen<'_, '_>) -> T) -> T {
+    let s = Schema::new(checked, checked.unit().version.minor);
+    let mut g = Gen {
+        s: &s,
+        c: checked,
+        rt: "::idl_rt",
+        out: String::new(),
+        depth: 0,
+        types: RefCell::new(Types::new(&checked.model)),
+        borrows: BTreeSet::new(),
+        paths: BTreeMap::new(),
+        kernel: crate::kernel::Memo::default(),
+    };
+    g.paths = g.unit_paths();
+    g.borrows = g.borrowing();
+    f(&g)
 }
 
 /// Words Rust reserves: a member name that is one becomes a raw
@@ -164,6 +191,9 @@ struct Gen<'g, 'm> {
     borrows: BTreeSet<TypeId>,
     /// Each reachable unit's module path under `types`.
     paths: BTreeMap<usize, Vec<String>>,
+    /// What `[kernel]` classification learned of the model's structs,
+    /// shared by the whole pass (`crate::kernel::Memo`).
+    kernel: crate::kernel::Memo,
 }
 
 impl Gen<'_, '_> {
@@ -454,9 +484,12 @@ impl Gen<'_, '_> {
                 self.bound(u, b),
                 self.elem_fn(ctx, u, e)
             ),
-            BaseType::Array(e, _) => {
+            // The length is named: a rule's runner decodes an alias of an
+            // array with no field type to infer it from.
+            BaseType::Array(e, b) => {
                 format!(
-                    "rt::view::Array::decode(r, cx, {})?",
+                    "rt::view::Array::<_, {}>::decode(r, cx, {})?",
+                    self.bound(u, b),
                     self.elem_fn(ctx, u, e)
                 )
             }
@@ -665,11 +698,14 @@ impl Gen<'_, '_> {
         self.meta();
         self.consts();
         self.types_module();
+        if unit.is_kernel() {
+            self.kernel_items();
+        }
         self.errors_module();
         self.methods_module();
         if !self.method_members().is_empty() {
             if unit.is_kernel() {
-                self.calls_trait();
+                self.kernel_calls_trait();
             } else {
                 self.client();
                 self.server();
@@ -755,6 +791,12 @@ impl Gen<'_, '_> {
             self.l(format!("oneway: {},", m.oneway));
             self.l(format!("idempotent: {},", m.idempotent));
             self.l(format!("readonly: {},", m.readonly));
+            let attrs = &unit.members()[m.member].attrs;
+            self.l(format!(
+                "requires: rt::cap::Rights({}),",
+                requires_bits(attrs)
+            ));
+            self.l(format!("is_static: {},", ast::has_attr(attrs, "static")));
             self.l(format!("request: {},", body(&m.request)));
             self.l(format!("reply: {reply},"));
             self.l(format!("stream: {stream},"));
@@ -1845,6 +1887,9 @@ impl Gen<'_, '_> {
                 };
                 self.l(format!("pub type Item{lt} = {}{g};", self.tpath(&ctx, id)));
             }
+            if self.c.unit().is_kernel() {
+                self.kernel_results(i);
+            }
             self.close("}");
         }
         self.close("}");
@@ -1911,29 +1956,6 @@ impl Gen<'_, '_> {
             self.l("let req = &req;");
             self.l(format!("rt::channel::call(&mut self.channel, &{m}::INFO, opts, {enc}, {dec}, &rt::channel::Errors {{ interface: &ID, major: MAJOR, decode: errors::Error::decode }})"));
             self.close("}");
-        }
-        self.close("}");
-        self.l("");
-    }
-
-    fn calls_trait(&mut self) {
-        let methods = self.method_members();
-        self.l("/// The interface's calls, which C17 implements in `aspis-rt` over the kernel's entry table (ADR 0059).");
-        self.open("pub trait Calls {");
-        self.l("/// A capability address.");
-        self.l("type Cap: Clone + 'static;");
-        for i in methods {
-            let name = self.s.member_name(i).to_string();
-            let m = format!("methods::{}", snake(&name));
-            let (req_k, _) = self.sig(i);
-            let req_ty = if req_k {
-                format!("{m}::Request<'_, rt::cap::CapArg<'_, Self::Cap>>")
-            } else {
-                format!("{m}::Request<'_>")
-            };
-            let docs = self.member_docs(self.root(), i);
-            self.docs(&docs);
-            self.l(format!("fn {}<'r>(&'r mut self, opts: &rt::channel::CallOptions, req: {req_ty}) -> ::core::result::Result<{m}::Reply<'r>, rt::error::CallError<'r, errors::Error<'r>>>;", snake(&name)));
         }
         self.close("}");
         self.l("");
@@ -2086,6 +2108,11 @@ impl Gen<'_, '_> {
         self.open("pub fn decode(data: &[u8]) {");
         self.l(format!("{}::fuzz::decode(&super::MODULE, data);", self.rt));
         self.close("}");
+        if self.c.unit().is_kernel() {
+            // The word codec's entry (`kernel_fuzz`).
+            self.use_rt();
+            self.kernel_fuzz();
+        }
         self.close("}");
     }
 
@@ -2198,7 +2225,27 @@ impl Gen<'_, '_> {
 
 /// The lints the generated code allows: the generator writes uniform
 /// code, so some of its shapes are ones a person would simplify.
-const ALLOWS: &str = "#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]";
+/// A method named `methods` nests `methods::methods`.
+const ALLOWS: &str = "#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]";
+
+/// The rights `[requires(...)]` names, as `rt::cap::Rights` bits.
+pub fn requires_bits(attrs: &[ast::Attr]) -> u8 {
+    let mut bits = 0;
+    if let Some(a) = ast::attr(attrs, "requires") {
+        for x in a.args.iter().flatten() {
+            if let ast::AttrArg::Member(r, _) = x {
+                bits |= match r.as_str() {
+                    "read" => 1,
+                    "write" => 2,
+                    "grant" => 4,
+                    "grant_reply" => 8,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    bits
+}
 
 /// Generic parameters or arguments: a lifetime, a capability type, both
 /// or none.

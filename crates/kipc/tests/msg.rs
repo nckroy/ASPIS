@@ -190,7 +190,9 @@ fn status_and_delivered_bit() {
             "value_changed",
             "job_dying",
             "at_limit",
-            "too_deep"
+            "too_deep",
+            "not_derivable",
+            "contains_caller"
         ]
     );
     assert_eq!(Status::of_res(Res::None), Status::Ok);

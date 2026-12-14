@@ -38,6 +38,7 @@ use ksched::share::{Refused, Share, Used};
 use ksched::time;
 
 /// The root job's share of each core: the whole core.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub const ROOT_SHARE: Share = Share::WHOLE;
 
 /// The root job's bandwidth on `core`, for the tests.

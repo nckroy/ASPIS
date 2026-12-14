@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The IPC system calls, decoded (kernel specification K28): the surface
-//! the test trap calls now (`crate::testing::trap`), and C17's entry table
-//! later, with the same decoded arguments.
+//! C17a's dispatch table (`crate::syscall`) and the test trap
+//! (`crate::testing::trap`) call, with the same decoded arguments.
 //!
 //! Capabilities are named by their address in the calling thread's
-//! capability space, from its root CNode in slot 1, as C17's calls name
-//! them. A name that doesn't resolve refuses the call with
+//! capability space, from its root CNode in slot 1, as the system calls
+//! name them. A name that doesn't resolve refuses the call with
 //! "invalid capability"; a capability of another kind, "wrong kind".
 //!
 //! The registers are K28's ([`kipc::msg::regs`]): x0 the capability, x1

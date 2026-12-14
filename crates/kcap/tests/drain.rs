@@ -1019,3 +1019,71 @@ fn delete_leaf_refuses_a_memory_object_with_a_reader_copy() {
     assert!(delete::delete_leaf(&mut w.mem, &mut w.log, c).is_ok());
     w.check();
 }
+
+#[test]
+fn a_mapping_copy_under_an_original_outlives_revoking_the_presented_capability() {
+    // C17a's library mapping (ADR 0059, rule 3; ADR 0049, rule 4): the
+    // copy is the original's child, with the presented capability's
+    // rights, so revoking the presented capability leaves it, while an
+    // ordinary mapping made through that capability goes.
+    let mut w = World::new();
+    let original = memory_object(&mut w, 20, 0);
+    let presented = sl(21);
+    ops::mint(
+        &mut w.mem,
+        original,
+        presented,
+        Rights::READ,
+        ops::MintData::None,
+    )
+    .unwrap();
+    let rights = w.cap(presented).rights();
+    let code = ops::bind_mapping_copy_under(&mut w.mem, original, rights, record(0)).unwrap();
+    assert_eq!(code.binding(), Some(Binding::Mapping));
+    assert_eq!(code.rights(), Rights::READ);
+    assert_eq!(w.cap(record(0)), code);
+    assert!(w.descendants(original).contains(&record(0)));
+    assert!(!w.descendants(presented).contains(&record(0)));
+    // Masking never adds a right.
+    let wider =
+        ops::bind_mapping_copy_under(&mut w.mem, presented, Rights::ALL, record(2)).unwrap();
+    assert_eq!(wider.rights(), Rights::READ);
+    w.delete(record(2));
+    // An ordinary mapping of another part, through the presented
+    // capability.
+    ops::bind_mapping_copy(&mut w.mem, presented, record(1)).unwrap();
+    w.check();
+    w.revoke(presented);
+    w.check();
+    assert!(w.empty(record(1)) && !w.empty(record(0)));
+    assert_eq!(w.cap(record(0)), code);
+    // Revoking the original reaches it.
+    w.revoke(original);
+    w.check();
+    assert!(w.empty(record(0)) && w.empty(presented));
+}
+
+#[test]
+fn a_mapping_copy_under_refuses_as_a_mapping_copy_does() {
+    let mut w = World::new();
+    let original = memory_object(&mut w, 20, 0);
+    let ep = w.make(ObjectType::Endpoint, 22);
+    ops::bind_mapping_copy_under(&mut w.mem, original, Rights::READ, record(0)).unwrap();
+    let before = w.mem.snapshot();
+    // A full destination, an empty parent, and a parent of a kind no
+    // mapping holds: nothing changes.
+    assert_eq!(
+        ops::bind_mapping_copy_under(&mut w.mem, original, Rights::READ, record(0)),
+        Err(Error::DestNotEmpty)
+    );
+    assert_eq!(
+        ops::bind_mapping_copy_under(&mut w.mem, sl(30), Rights::READ, record(1)),
+        Err(Error::Empty)
+    );
+    assert_eq!(
+        ops::bind_mapping_copy_under(&mut w.mem, ep, Rights::READ, record(1)),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(w.mem.snapshot(), before);
+    w.check();
+}

@@ -183,6 +183,14 @@ impl kvm::store::VmStore for KStore {
         REAP.store(pa, Ordering::Relaxed);
     }
 
+    fn library_original(&self) -> Option<kcap::SlotRef> {
+        // The originals page, which no lookup reaches (C17a;
+        // `crate::library`).
+        Some(crate::cap::boot::original(
+            crate::cap::boot::ORIGINAL_LIBRARY,
+        ))
+    }
+
     // The pager protocol's effects (`super::pager`).
 
     fn begin_page_wait(&mut self, t: u64, deadline: u64) {

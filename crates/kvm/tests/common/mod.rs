@@ -574,6 +574,9 @@ pub struct Log {
     pub finished: Vec<Cap>,
     pub now: u64,
     pub reap: u64,
+    /// The slot of the kernel interface library's original, once a test
+    /// made the library ([`Sys::library`]; C17a).
+    pub library: Option<SlotRef>,
     /// Where the next object the test makes goes.
     pub next: u64,
     /// The pager endpoints' queue, in arrival order: (carrier, endpoint,
@@ -739,6 +742,25 @@ impl Sys {
             page: 0,
         });
         (s, o)
+    }
+
+    /// The kernel interface library's object, as the kernel's boot makes
+    /// it (C17a): `pages` pages at `base`, whose last `code` pages are its
+    /// code segment, its original a root of the tree with the read right
+    /// alone, as the kernel's originals slot 21 is, and a copy of it with
+    /// the read right, as root slot 13 holds. The copy's slot, the
+    /// original's and the object.
+    pub fn library(&self, base: u64, pages: u64, code: u64) -> (SlotRef, SlotRef, Obj) {
+        let o = Obj(self.alloc(512, 512));
+        object::create_library(&mut self.clone(), o, base, pages, pages - code, code);
+        let original = self.root_cap(Cap::MemoryObject {
+            ptr: o.0,
+            rights: Rights::READ,
+            binding: None,
+            page: 0,
+        });
+        self.log(|l| l.library = Some(original));
+        (self.mint(original, Rights::READ), original, o)
     }
 
     /// A device memory object of `2^bits` bytes at `base`.
@@ -1175,6 +1197,10 @@ impl VmStore for Sys {
 
     fn set_reap_head(&mut self, pa: u64) {
         self.log(|l| l.reap = pa);
+    }
+
+    fn library_original(&self) -> Option<SlotRef> {
+        self.0.borrow().1.library
     }
 
     fn begin_page_wait(&mut self, t: u64, deadline: u64) {

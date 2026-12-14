@@ -175,3 +175,94 @@ path = "fuzz_targets/oracle-probe.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "idl-kernel-endpoint"
+path = "fuzz_targets/idl-kernel-endpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-reply"
+path = "fuzz_targets/idl-kernel-reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-thread"
+path = "fuzz_targets/idl-kernel-thread.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-cnode"
+path = "fuzz_targets/idl-kernel-cnode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-untyped"
+path = "fuzz_targets/idl-kernel-untyped.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-address-space"
+path = "fuzz_targets/idl-kernel-address-space.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-memory"
+path = "fuzz_targets/idl-kernel-memory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-pager-object"
+path = "fuzz_targets/idl-kernel-pager-object.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-job"
+path = "fuzz_targets/idl-kernel-job.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-log-ring"
+path = "fuzz_targets/idl-kernel-log-ring.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-boot-framebuffer"
+path = "fuzz_targets/idl-kernel-boot-framebuffer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-device-memory"
+path = "fuzz_targets/idl-kernel-device-memory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-kernel-job-memory"
+path = "fuzz_targets/idl-kernel-job-memory.rs"
+test = false
+doc = false
+bench = false

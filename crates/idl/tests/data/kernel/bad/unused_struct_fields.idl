@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: structs no method carries, with fields that have no word layout. The Rust back end gives every struct of a [kernel] interface a plain form and its word layout, carried or not, so each field is refused as a carried value's would be. A field of a struct type is that struct's to answer for: `w` names `s`, and only `s`'s fields are refused.
+
+// expect: struct 's''s field 'x' has no word layout
+// expect: struct 's''s field 'y' has no word layout
+// expect: struct 's''s field 'z' has no word layout
+// expect: struct 's''s field 'v' has no word layout
+// expect: struct 's''s field 'o' has no word layout
+// expect: struct 's''s field 'e' has no word layout
+// expect: a [kernel] call carries no float
+// expect: a [kernel] call carries no ID or UUID
+// expect: a [kernel] call carries no union
+// expect: a [kernel] value is optional only as a slot
+// expect: a [kernel] sequence's elements aren't optional
+
+[id(org.example.kc.unused_struct_fields), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface unused_struct_fields {
+    [closed]
+    union either {
+        @1 a: u64,
+    }
+
+    [closed]
+    struct s {
+        x: f64,
+        y: id,
+        z: uuid,
+        v: either,
+        o: u32?,
+        e: seq<u64?, 2>,
+    }
+
+    [closed]
+    struct w {
+        inner: s,
+        n: u64,
+    }
+}

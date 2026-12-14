@@ -314,8 +314,23 @@ pub fn fault_of(f: &FaultRecord, page: &kvm::pager::Details) -> (kmsg::Site, kms
 /// buffer as octets, a word at a time in memory order, or not at all
 /// without one, when the length says only the header came. It carries no
 /// capabilities, so the buffer's badge words are zero.
+///
+/// A timeout fault's `used` is read here, at delivery, as seL4 17.0.0's
+/// `setMRs_fault` reads it: the counts the thread's context has used since
+/// `sched_context/consumed` or the last timeout fault read them, which it
+/// resets, as `schedContext_updateConsumed` does for both. A fault withdrawn
+/// before delivery reads nothing.
 fn fault_message(from: Tcb, to: Tcb, badge: u64) {
-    let f = from.with(|b| b.s.fault);
+    let mut f = from.with(|b| b.s.fault);
+    if Kind::from_record(f.kind) == Some(Kind::Timeout) {
+        f.extra = from.sc().map_or(0, |c| {
+            c.with(|h| {
+                let since = h.consumed.saturating_sub(h.consumed_read);
+                h.consumed_read = h.consumed;
+                since
+            })
+        });
+    }
     let page = kvm::pager::details(&crate::vm::KStore, from.0);
     let (site, fault) = fault_of(&f, &page);
     let mut m = [0u8; kmsg::MAX_LEN];

@@ -129,6 +129,7 @@ fn depth_is_capped_at_32() {
     let w = World::new();
     let mut m = w.clone();
     let mut j = w.root_child(1 << 20);
+    let first = j;
     for d in 2..=MAX_DEPTH {
         accounts::carve_pages(&mut m, j, 1).ok();
         let p = w.piece(j, kjob::piece::Source::Lend, 12).expect("a piece");
@@ -141,6 +142,11 @@ fn depth_is_capped_at_32() {
     assert_eq!(w.child_from(j, p, 1).map(|_| ()), Err(Error::TooDeep));
     assert!(tree::same_or_descendant(&w, j, ROOT));
     assert!(tree::same_or_descendant(&w, j, Job::NONE));
+    // The whole chain is walked: the deepest job descends from the first,
+    // and not the other way, as C17a's "contains caller" check needs
+    // (K23-d).
+    assert!(tree::same_or_descendant(&w, j, first));
+    assert!(!tree::same_or_descendant(&w, first, j));
     w.check();
 }
 

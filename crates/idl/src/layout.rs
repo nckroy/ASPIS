@@ -132,10 +132,34 @@ pub fn remotable(iface: &IfaceRef, quals: &[(CapQual, crate::diag::Span)]) -> bo
     iface.name == "aspis.kernel.memory" && quals.iter().any(|(q, _)| *q == CapQual::Immutable)
 }
 
+/// The `[kernel]` interfaces that name no kernel object: the library runs
+/// their methods at EL0, and no capability names them, so no `slot<...>`
+/// or `cap<...>` may (ADR 0059, rule 1; ADR 0070, rule 5).
+pub const KERNEL_NO_OBJECT: [&str; 1] = ["aspis.kernel.clock"];
+
 /// Whether an interface name is a kernel object's: `aspis.kernel.*`, except
-/// the interfaces the kernel calls.
+/// the interfaces the kernel calls and those that name no object.
 pub fn is_kernel_object(name: &str) -> bool {
-    name.starts_with("aspis.kernel.") && !KERNEL_CALLED.contains(&name)
+    name.starts_with("aspis.kernel.")
+        && !KERNEL_CALLED.contains(&name)
+        && !KERNEL_NO_OBJECT.contains(&name)
+}
+
+/// The first and last of ADR 0070's interface numbers for the kernel's
+/// object interfaces and the library's own (rule 5).
+pub const KERNEL_NUMBERS: (u16, u16) = (0x0100, 0x011f);
+
+/// A kernel object's interface number: the number ADR 0070's well-known
+/// table binds the name to, when it is a bound interface row in
+/// [`KERNEL_NUMBERS`]. References to kernel objects are checked against
+/// the table, not by loading the interface's file: the table is where a
+/// kernel interface's name is fixed (ADR 0070, rule 5).
+pub fn kernel_number(name: &str) -> Option<u16> {
+    use aspis_object_id::well_known;
+    let n = well_known::number_of(name)?;
+    let a = well_known::lookup(n);
+    (a.usage == well_known::Use::Interface && (KERNEL_NUMBERS.0..=KERNEL_NUMBERS.1).contains(&n))
+        .then_some(n)
 }
 
 /// The facts of every declared type, computed on demand.

@@ -17,8 +17,8 @@
 //!   `create_initial_thread`, it has priority and maximum controlled
 //!   priority 255, so the root server can give every other thread any
 //!   priority (ADR 0051, rule 2). It is suspended, with no root CNode,
-//!   address space or registers set: C17 loads the root server's image and
-//!   C19 starts it.
+//!   address space or registers set: C17b loads the root server's image
+//!   and C19 starts it.
 //! - **its scheduling context**, one page, named by root slot 5: bound to
 //!   the first thread, on the boot core, round-robin with seL4's default
 //!   boot time slice of 5 ms. So it takes the whole of the boot core's share

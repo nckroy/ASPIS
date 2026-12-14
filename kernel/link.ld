@@ -18,7 +18,8 @@
  *                                   executable. It includes the relocated
  *                                   sections, which are read-only once the
  *                                   stub has relocated them (ADR 0035,
- *                                   rule 3), and the test table.
+ *                                   rule 3), the test table, and the
+ *                                   kernel interface library's image.
  *   [__data_start, __data_end)      data and .bss: read-write, never
  *                                   executable, except the guard page.
  *
@@ -63,6 +64,17 @@ SECTIONS
         __tests_end = .;
     }
     .aspis_test_marker : { KEEP(*(.aspis_test_marker)) }
+
+    /* The kernel interface library's image (ADR 0059, rule 3), page-
+     * aligned so the kernel can map its pages into every process. It has
+     * no relocations, and the kernel never executes it. */
+    . = ALIGN(4096);
+    .aspis_library : {
+        __library_start = .;
+        KEEP(*(.aspis_library))
+        . = ALIGN(4096);
+        __library_end = .;
+    }
     . = ALIGN(4096);
     __rodata_end = .;
 

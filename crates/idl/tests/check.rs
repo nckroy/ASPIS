@@ -461,11 +461,338 @@ fn capabilities() {
         )),
         Code::Capability,
     );
-    // A [kernel] interface skips the spill rule.
+    // A [kernel] interface skips the spill rule: its slots are words.
     accepted(&iface_with(
         "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
-        "@1 m(a: cap<aspis.kernel.memory/1, read>, b: cap<aspis.kernel.memory/1, read>, c: cap<aspis.kernel.memory/1, read>, d: bytes<1024>);",
+        "@1 m(a: slot<aspis.kernel.memory/1, read>, b: slot<aspis.kernel.memory/1, read>, c: slot<aspis.kernel.memory/1, read>, d: bytes<512>);",
     ));
+}
+
+/// An interface `aspis.kernel.t`, `[kernel]`, around `body`.
+fn kernel(body: &str) -> String {
+    iface_with(
+        "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
+        body,
+    )
+}
+
+/// References to the kernel's objects are checked against ADR 0070's
+/// table, with no file loaded (docs/design/call-language.md,
+/// "Capability types").
+#[test]
+fn kernel_object_references() {
+    // Every bound kernel object, at major 1, with no `use` line.
+    accepted(&iface(
+        "@1 m(a: cap<aspis.kernel.log_ring/1, read>, b: cap<aspis.kernel.job_memory/1>);",
+    ));
+    accepted(&kernel(
+        "@1 m(a: slot<aspis.kernel.its_device/1>, b: slot<aspis.kernel.boot_framebuffer/1, read>);",
+    ));
+    // A name the table doesn't bind, and a major other than 1.
+    refused(
+        &iface("@1 m(a: cap<aspis.kernel.nope/1, read>);"),
+        Code::Reference,
+    );
+    refused(
+        &kernel("@1 m(a: slot<aspis.kernel.thread/2>);"),
+        Code::Reference,
+    );
+    // The clock names no object.
+    refused(
+        &kernel("@1 m(a: slot<aspis.kernel.clock/1>);"),
+        Code::Capability,
+    );
+    refused(
+        &iface("@1 m(a: cap<aspis.kernel.clock/1>);"),
+        Code::Capability,
+    );
+    // A [kernel] interface takes slots, never capabilities.
+    refused(
+        &kernel("@1 m(a: cap<aspis.kernel.eventcount/1, read>);"),
+        Code::Capability,
+    );
+    // A transferred endpoint is a session, cap<I/M>, anywhere.
+    refused(
+        &iface("@1 m(a: cap<aspis.kernel.endpoint/1, write>);"),
+        Code::Capability,
+    );
+    accepted(&kernel("@1 m(a: slot<aspis.kernel.endpoint/1, write>);"));
+}
+
+/// The `[kernel]` ABI's shape rules (kernel specification, "The private
+/// ABI").
+#[test]
+fn kernel_abi_shapes() {
+    // Imports, and closed enums, have no place in the private ABI.
+    refused(
+        &format!(
+            "edition 2026;\nuse org.example.base/1.0.{{point}};\n{}",
+            kernel("").trim_start_matches("edition 2026;\n")
+        ),
+        Code::Import,
+    );
+    refused(&kernel("[closed] enum e: u8 { a = 0 }"), Code::Type);
+    // [static] names no object, so it requires no right.
+    refused(&kernel("[static, requires(read)] @1 m();"), Code::Attribute);
+    accepted(&kernel("[static] @1 m(a: u64) -> u64;"));
+    // Optionals: a deadline, a slot, or `after` on a stream.
+    accepted(&kernel("@1 m(deadline: u64?) -> u64;"));
+    accepted(&kernel("@1 m(a: slot<aspis.kernel.memory/1>?);"));
+    refused(&kernel("@1 m(limit: u64?);"), Code::Type);
+    refused(&kernel("@1 m(deadline: u32?);"), Code::Type);
+    // A kernel stream, with `after: u64?`.
+    accepted(&kernel(
+        "[closed] struct r { a: u64, t: string<64> }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+    ));
+    // Small structs flatten into words; at most one other value each way
+    // travels in the IPC buffer.
+    accepted(&kernel(
+        "[closed] struct p { a: u64, b: u8, c: bool }\n@1 m(x: p, y: seq<u64, 8>) -> (z: seq<p, 4>, n: u64);",
+    ));
+    refused(&kernel("@1 m(x: seq<u64, 8>, y: bytes<16>);"), Code::Type);
+    refused(
+        &kernel("@1 m() -> (x: seq<u64, 8>, y: string<16>);"),
+        Code::Type,
+    );
+    // A buffer-borne value fits the IPC buffer's 928 octets.
+    accepted(&kernel("@1 m(x: seq<u64, 115>);"));
+    refused(&kernel("@1 m(x: seq<u64, 116>);"), Code::Size);
+    refused(&kernel("@1 m() -> bytes<1024>;"), Code::Size);
+}
+
+/// What never travels in a `[kernel]` call: floats, IDs, UUIDs, unions,
+/// and, in a buffer-borne struct, a float, an ID or an optional integer.
+#[test]
+fn kernel_abi_refuses_what_the_kernel_cant_read() {
+    for p in ["a: f64", "a: f32", "a: id", "a: uuid"] {
+        refused(&kernel(&format!("@1 m({p});")), Code::Type);
+    }
+    refused(
+        &kernel("union v { @1 a: u64, @2 b: u8 }\n@1 m(x: v);"),
+        Code::Type,
+    );
+    // A struct too large to flatten travels in the buffer, field by field.
+    for f in ["f: f64", "f: id", "f: u64?", "f: string<8>?"] {
+        refused(
+            &kernel(&format!(
+                "[closed] struct p {{ a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, {f} }}\n@1 m(x: seq<p, 2>);"
+            )),
+            Code::Type,
+        );
+    }
+    accepted(&kernel(
+        "[closed] struct p { a: u64, b: string<8> }\n@1 m(x: seq<p, 2>);",
+    ));
+    // A stream's item holds no union.
+    refused(
+        &kernel(
+            "union v { @1 a: u64 }\n[closed] struct r { v: v, t: string<64> }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+        ),
+        Code::Type,
+    );
+}
+
+/// A kernel stream method's shape: only `after: u64?` in, only the stream
+/// out, and an item that ends in a string or bytes; no two words of `In`
+/// or `Out` share a name.
+#[test]
+fn kernel_streams_and_word_names() {
+    let item = "[closed] struct r { a: u64, t: string<64> }\n";
+    refused(
+        &kernel(&format!("{item}[lossy] @1 read() -> stream<r>;")),
+        Code::Stream,
+    );
+    refused(
+        &kernel(&format!(
+            "{item}[lossy] @1 read(after: u64?, n: u64) -> stream<r>;"
+        )),
+        Code::Type,
+    );
+    refused(
+        &kernel(&format!(
+            "{item}[lossy] @1 read(after: u64?) -> (n: u64) stream<r>;"
+        )),
+        Code::Type,
+    );
+    refused(
+        &kernel(
+            "[closed] struct r { t: string<64>, a: u64 }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+        ),
+        Code::Type,
+    );
+    // Words that collide: a flattened field with a parameter, and a
+    // result with an error's detail word.
+    refused(
+        &kernel("[closed] struct p { b: u64 }\n@1 m(a: p, a_b: u64);"),
+        Code::Type,
+    );
+    refused(
+        &kernel("error e = 7 { n: u8? };\n@1 m() -> (e_n: u64) error(e);"),
+        Code::Type,
+    );
+    accepted(&kernel(
+        "error e = 7 { n: u8? };\n@1 m() -> (n: u64) error(e);",
+    ));
+    // A stream is read from an object's capability, never [static].
+    refused(
+        &kernel(&format!(
+            "{item}[static, lossy] @1 read(after: u64?) -> stream<r>;"
+        )),
+        Code::Attribute,
+    );
+    // Every piece repeats the item's other fields and its last field's
+    // length word: 8 + 920 + 8 octets, past the 928 of a piece; 8 + 912 +
+    // 8 leaves no word of octets; 8 + 904 + 8 leaves one.
+    refused(
+        &kernel(
+            "[closed] struct r { a: bytes<920>, t: string<64> }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+        ),
+        Code::Size,
+    );
+    refused(
+        &kernel(
+            "[closed] struct r { a: bytes<912>, t: string<64> }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+        ),
+        Code::Size,
+    );
+    accepted(&kernel(
+        "[closed] struct r { a: bytes<904>, t: string<64> }\n[lossy] @1 read(after: u64?) -> stream<r>;",
+    ));
+    // A stream's errors may carry detail fields, which its refusals read.
+    accepted(&kernel(&format!(
+        "error e = 7 {{ n: u64?, b: bool }};\n{item}[lossy] @1 read(after: u64?) -> stream<r> error(e);"
+    )));
+}
+
+/// An array longer than 32 elements has no derived `Default` in Rust, so
+/// it is a struct's field, a parameter or a result, never a sequence's or
+/// an array's element.
+#[test]
+fn kernel_long_arrays() {
+    accepted(&kernel(
+        "[closed] struct s { a: u64, b: array<u8, 40> }\n@1 m(x: s) -> (a: array<u8, 64>, n: u64);",
+    ));
+    refused(&kernel("@1 m() -> seq<array<u8, 40>, 2>;"), Code::Type);
+    refused(
+        &kernel("[closed] struct s { a: u64, b: array<array<u8, 40>, 2> }\n@1 m(x: s);"),
+        Code::Type,
+    );
+    refused(
+        &kernel(
+            "alias big = array<u8, 33>;\n[closed] struct s { a: u64, b: seq<big, 2> }\n@1 m() -> s;",
+        ),
+        Code::Type,
+    );
+    accepted(&kernel("@1 m() -> seq<array<u8, 32>, 2>;"));
+    // Outside [kernel] interfaces the bindings are views, with no Default.
+    accepted(&iface("@1 m() -> seq<array<u8, 40>, 2>;"));
+}
+
+/// K28's regions: a message and receive slots go in a request, a delivery
+/// in a reply, each once, never beside a buffer-borne value, and each with
+/// K28's fields.
+#[test]
+fn kernel_regions() {
+    let message = "[closed] struct message { label: u64, data: bytes<960>, caps: seq<u64, 3> }\n";
+    let delivery = "[closed] struct delivery { label: u64, data: bytes<960>, transferred: u8, unwrapped: u8, badges: seq<u64, 3>, advance: bool, badge: u64 }\n";
+    let slots = "[closed] struct slot_name { cnode: u64, index: u64, depth: u8 }\n";
+    accepted(&kernel(&format!(
+        "{message}{delivery}{slots}@1 call(msg: message, receive: seq<slot_name, 3>) -> delivery;"
+    )));
+    // The wrong way.
+    refused(&kernel(&format!("{message}@1 m() -> message;")), Code::Type);
+    refused(
+        &kernel(&format!("{delivery}@1 m(d: delivery);")),
+        Code::Type,
+    );
+    refused(
+        &kernel(&format!("{slots}@1 m() -> seq<slot_name, 3>;")),
+        Code::Type,
+    );
+    // Twice, or beside a buffer-borne value.
+    refused(
+        &kernel(&format!("{message}@1 m(a: message, b: message);")),
+        Code::Type,
+    );
+    refused(
+        &kernel(&format!("{message}@1 m(a: message, b: seq<u64, 4>);")),
+        Code::Type,
+    );
+    // Not K28's fields, or not three slots.
+    refused(
+        &kernel(
+            "[closed] struct message { label: u64, data: bytes<64> , extra: u64 }\n@1 m(a: message);",
+        ),
+        Code::Type,
+    );
+    refused(
+        &kernel(&format!("{slots}@1 m(r: seq<slot_name, 2>);")),
+        Code::Type,
+    );
+}
+
+/// A `[kernel]` method's errors: each detail field is one word, and each
+/// code fits the library's 64-bit mask.
+#[test]
+fn kernel_error_details_and_codes() {
+    accepted(&kernel(
+        "error e = 7 { a: u64, b: u8?, c: bool };\n@1 m() error(e);",
+    ));
+    refused(
+        &kernel("error e = 7 { a: string<8> };\n@1 m() error(e);"),
+        Code::Type,
+    );
+    refused(
+        &kernel("error e = 7 { a: seq<u64, 2> };\n@1 m() error(e);"),
+        Code::Type,
+    );
+    accepted(&kernel("error e = 63;\n@1 m() error(e);"));
+    refused(&kernel("error e = 64;\n@1 m() error(e);"), Code::Type);
+}
+
+/// A `[kernel]` method's request and reply layouts freeze with it: a
+/// later minor can't grow them, since the library a newer kernel carries
+/// is called by programs built against the older minor (kernel
+/// specification, "The entry table").
+#[test]
+fn kernel_layouts_freeze_with_their_method() {
+    let at_1_1 = |body: &str| {
+        iface_with(
+            "id(aspis.kernel.t), object_id(reserved(1)), version(1.1), kernel",
+            body,
+        )
+    };
+    // Structs are closed, wherever they travel.
+    refused(&kernel("struct p { a: u64 }\n@1 m(x: p);"), Code::Type);
+    refused(
+        &kernel("struct p { a: u64 }\n@1 m() -> seq<p, 4>;"),
+        Code::Type,
+    );
+    accepted(&kernel("[closed] struct p { a: u64 }\n@1 m(x: p);"));
+    // No parameter or result newer than its method.
+    refused(
+        &at_1_1("@1 m(a: u64, [since(1.1)] deadline: u64?);"),
+        Code::Since,
+    );
+    refused(
+        &at_1_1("@1 m() -> (a: u64, [since(1.1)] b: slot<aspis.kernel.memory/1>?);"),
+        Code::Since,
+    );
+    accepted(&at_1_1("[since(1.1)] @2 n(deadline: u64?) -> u64;"));
+    // An error with detail fields joins no older method, and gains no
+    // field.
+    refused(
+        &at_1_1("[since(1.1)] error e = 7 { b: u8? };\n@1 m() error(e);"),
+        Code::Since,
+    );
+    accepted(&at_1_1("[since(1.1)] error e = 7;\n@1 m() error(e);"));
+    accepted(&at_1_1(
+        "[since(1.1)] error e = 7 { b: u8? };\n[since(1.1)] @1 m() error(e);",
+    ));
+    refused(
+        &at_1_1("error e = 7 { a: u8?, [since(1.1)] b: u8? };\n@1 m() error(e);"),
+        Code::Since,
+    );
 }
 
 /// Capabilities to the interfaces the kernel calls are session

@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: words of `In` or `Out` that share a name.
+
+// expect: request words name 'a_b' twice
+// expect: reply words name 'e_n' twice
+
+[id(org.example.kc.word_names), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface word_names {
+    [closed] struct p { b: u64 }
+    error e = 7 { n: u8? };
+    @1 m(a: p, a_b: u64);
+    @2 n() -> (e_n: u64) error(e);
+}

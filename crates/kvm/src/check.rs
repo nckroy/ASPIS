@@ -14,7 +14,10 @@
 //!   rights than the record's: never writable and executable, never
 //!   executable for device memory (ADR 0048, rule 6), never writable for an
 //!   immutable object. So no entry maps a frame that is free or not held by
-//!   the entry's object (kernel specification, "Copy-on-write clones").
+//!   the entry's object (kernel specification, "Copy-on-write clones");
+//! - its library word, if set, names the start of a live, executable
+//!   mapping of exactly the kernel interface library's code segment (C17a;
+//!   [`crate::mapping`], "The kernel interface library").
 //!
 //! A clone's entries (ADR 0057, rule 4; K47): an entry of a page the
 //! object shares, or reads through from its root, is never writable, and
@@ -87,6 +90,9 @@ pub enum Broken {
     /// A read-through clone's link to its root isn't the binding its slot
     /// 1 holds, or a root's readers aren't its clones (K78).
     Reader { obj: u64 },
+    /// An address space's library word names no executable mapping of the
+    /// library's code segment (C17a).
+    Library { space: u64 },
 }
 
 /// Checks every bucket of the word-wait table (module docs). Returns how
@@ -113,6 +119,7 @@ pub fn space<S: VmStore>(s: &S, space: u64) -> Result<(), Broken> {
         prev_end = r.end();
         at = space::next(s, m);
     }
+    library(s, space)?;
     let t = s.tables();
     let mut broken = None;
     space::tables::<S>(&t, space).for_each_leaf(&mut |va, leaf| {
@@ -123,6 +130,24 @@ pub fn space<S: VmStore>(s: &S, space: u64) -> Result<(), Broken> {
         }
     });
     broken.map_or(Ok(()), Err)
+}
+
+/// Checks `space`'s library word (module docs).
+fn library<S: VmStore>(s: &S, space: u64) -> Result<(), Broken> {
+    let va = space::library(s, space);
+    if va == 0 {
+        return Ok(());
+    }
+    let broken = Broken::Library { space };
+    let (m, r) = space::find(s, space, va).ok_or(broken)?;
+    let Some(Target::Object(o)) = mapping::target(s, m) else {
+        return Err(broken);
+    };
+    let code = object::library_code(s, o).ok_or(broken)?;
+    if r.va != va || !r.flags.exec || (r.offset, r.pages) != code {
+        return Err(broken);
+    }
+    Ok(())
 }
 
 /// Checks one entry of `space`.

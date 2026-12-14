@@ -128,12 +128,15 @@ interface fault {
     /// instruction-specific syndrome.
     @6 user_exception(site: site, class: u8, iss: u32);
 
-    /// A call the kernel doesn't know: the `SVC`'s immediate until C17's
-    /// ABI.
+    /// A call the kernel doesn't know, or an `SVC` from outside the kernel
+    /// interface library: the `SVC`'s immediate, an opaque value of the
+    /// private ABI (ADR 0059, rule 2).
     @7 unknown_syscall(site: site, number: u64);
 
     /// A scheduling context's budget ran out (ADR 0051, rule 1): its badge
-    /// and the time it used, in counts of the virtual count.
+    /// and the time it used, in counts of the virtual count, since this
+    /// fault or `aspis.kernel.sched_context`'s consumed last reported it;
+    /// the fault resets that count, as seL4's does.
     @8 timeout(site: site, badge: u64, used: u64);
 
     /// The kernel took a caller's scheduling context back from a passive

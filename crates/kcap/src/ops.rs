@@ -18,7 +18,10 @@
 //! piece, a binding made from its giver's untyped capability as seL4
 //! copies one ([`bind_piece`]); and the thread and child-job capabilities
 //! a job's listing yields, siblings inserted before the object's anchor
-//! ([`list_thread`], [`list_job`]).
+//! ([`list_thread`], [`list_job`]). C17a adds the mapping copy of the
+//! kernel interface library's code, kept under the library's original
+//! rather than under the capability presented to Map
+//! ([`bind_mapping_copy_under`]).
 //! Each checks everything before it changes anything, except where it says
 //! otherwise.
 
@@ -691,6 +694,31 @@ pub fn bind_entry<M: Mem>(
 /// first. Returns the binding.
 pub fn bind_mapping_copy<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef) -> Result<Cap, Error> {
     bind_as(mem, src, dst, |c| c.with_binding(Binding::Mapping))
+}
+
+/// Keeps a copy of the memory-object capability in `parent`, with its
+/// rights masked by `rights`, in the empty slot `dst`, the first 32 bytes
+/// of a mapping record, as the mapping's binding, a child of `parent`
+/// rather than of the capability presented to Map (C17a; ADR 0059, rule 3;
+/// ADR 0049, rule 4).
+///
+/// The kernel calls it only for an address space's executable mapping of
+/// the kernel interface library, with `parent` the library's original,
+/// which the kernel holds in a slot no lookup reaches, and `rights` the
+/// presented capability's. So no revocation a process can make reaches the
+/// copy, and only the address space's destruction removes the mapping, as
+/// rule 3 requires: the third of ADR 0049, rule 4's recorded exceptions.
+/// Masking only drops rights (ADR 0049, rule 2). Fails as
+/// [`bind_mapping_copy`] does, with nothing changed. Returns the binding.
+pub fn bind_mapping_copy_under<M: Mem>(
+    mem: &mut M,
+    parent: SlotRef,
+    rights: Rights,
+    dst: SlotRef,
+) -> Result<Cap, Error> {
+    bind_as(mem, parent, dst, |c| {
+        c.masked(rights).with_binding(Binding::Mapping)
+    })
 }
 
 /// Keeps a copy of the memory-object capability in `src` in a thread's

@@ -22,8 +22,11 @@
 //! scheduling-control CNode's in slot 17, the first thread's in slot 18 and
 //! its scheduling context's in slot 19 ([`place_scheduling`]). From C15 it
 //! holds the boot memory objects' originals in slots 24 to 28
-//! ([`place_boot_memory`]), and from C16 the root job's in slot 20
-//! ([`place_root_job`]).
+//! ([`place_boot_memory`]), from C16 the root job's in slot 20
+//! ([`place_root_job`]), and from C17a the kernel interface library's in
+//! slot 21 ([`place_library`]) and the log ring's in slot 22
+//! ([`place_log_ring`]). Slot 23 is kept for the boot framebuffer's
+//! kernel object (C24).
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -35,13 +38,15 @@
 //! | 0 | Nothing |
 //! | 1 | A copy of the root CNode's capability |
 //! | 2 | The first thread (C12), suspended, at priority and maximum controlled priority 255 |
-//! | 3 | Kept for the first thread's address space (C17 loads the root server's image) |
+//! | 3 | Kept for the first thread's address space (C17b loads the root server's image) |
 //! | 4 | The scheduling-control CNode (C12): slot n holds core n's scheduling control |
 //! | 5 | The first thread's scheduling context (C12), bound to it |
 //! | 6 | Interrupt control (C13b), a root of the tree: it doesn't copy, as in seL4 |
 //! | 7 | The root job (C16), with every right: a copy of its original |
-//! | 13 to 15 | Kept for later boot capabilities |
 //! | 8 to 12 | The boot memory objects (C15; `crate::vm::boot`): the initial image, the device tree, the boot information, the framebuffer and the seed's page |
+//! | 13 | The kernel interface library's memory object (C17a; `crate::library`), with the read right only: a copy of its original |
+//! | 14 | The log ring (C17a; `crate::log_ring`), with the read right: a copy of its original |
+//! | 15 | Kept for the boot framebuffer's kernel object (C24) |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 to 127 | Free: the tests use them now, and later the root server |
 //!
@@ -78,6 +83,7 @@ pub const SLOTS: u64 = 1 << RADIX;
 /// use up a 64-bit address.
 pub const ROOT_GUARD_BITS: u8 = 64 - 2 * RADIX;
 /// The depth that names a root slot itself.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub const ROOT_DEPTH: u32 = (ROOT_GUARD_BITS + RADIX) as u32;
 /// The root slot that holds the root CNode's own capability.
 pub const ROOT_SELF: u64 = 1;
@@ -111,11 +117,34 @@ pub const ORIGINAL_BOOT_MEMORY: u64 = 24;
 pub const ROOT_JOB: u64 = 7;
 /// The root job's original (C16).
 pub const ORIGINAL_ROOT_JOB: u64 = 20;
+/// The root slot of the kernel interface library's memory object (C17a).
+pub const LIBRARY: u64 = 13;
+/// The library's original (C17a): the parent of every address space's
+/// executable mapping of its code (`kvm::mapping`).
+pub const ORIGINAL_LIBRARY: u64 = 21;
+/// The root slot of the log ring (C17a).
+pub const LOG_RING: u64 = 14;
+/// The log ring's original (C17a), with every right.
+pub const ORIGINAL_LOG_RING: u64 = 22;
+/// Kept for the boot framebuffer's kernel object, its root slot and its
+/// original (C24).
+pub const BOOT_FRAMEBUFFER: u64 = 15;
+pub const ORIGINAL_BOOT_FRAMEBUFFER: u64 = 23;
 
 const _: () = assert!(UNTYPED_CNODES as u64 * SLOTS >= MAX_PIECES as u64);
 const _: () = assert!(FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 <= FIRST_FREE);
 const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
 const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
+const _: () =
+    assert!(ORIGINAL_ROOT_JOB < ORIGINAL_LIBRARY && ORIGINAL_LIBRARY < ORIGINAL_BOOT_MEMORY);
+const _: () = assert!(
+    LIBRARY < LOG_RING
+        && LOG_RING < BOOT_FRAMEBUFFER
+        && BOOT_FRAMEBUFFER < FIRST_UNTYPED_CNODE
+        && ORIGINAL_LIBRARY < ORIGINAL_LOG_RING
+        && ORIGINAL_LOG_RING < ORIGINAL_BOOT_FRAMEBUFFER
+        && ORIGINAL_BOOT_FRAMEBUFFER < ORIGINAL_BOOT_MEMORY
+);
 
 /// The root CNode's physical address with bit 0 set, once
 /// [`BootSpace::new`] has run; 0 before. The bit keeps a root CNode at
@@ -158,6 +187,7 @@ pub fn root_slot(i: u64) -> SlotRef {
 }
 
 /// The capability address of slot `index` of the CNode in root slot `r`.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub const fn address(r: u64, index: u64) -> u64 {
     r << RADIX | index
 }
@@ -300,6 +330,48 @@ pub fn place_root_job(job: u64) {
         root_slot(ROOT_JOB),
     ) {
         panic!("can't copy the root job into root slot {ROOT_JOB}: {e:?}");
+    }
+}
+
+/// Places the kernel interface library's capability (C17a;
+/// `crate::library`), `cap`, which carries the read right only: its
+/// original a root of the tree in the originals page, slot 21, so no copy
+/// derived from it can carry more, and a copy with the read right in root
+/// slot 13. No lookup reaches the original, so no delete or revoke through
+/// the root CNode removes it, and every executable mapping of the
+/// library's code, a child of the original, outlives any revocation a
+/// process can make (ADR 0059, rule 3).
+pub fn place_library(cap: Cap) {
+    mdb::insert_root(&mut DirectSlots, original(ORIGINAL_LIBRARY), cap);
+    if let Err(e) = ops::mint(
+        &mut DirectSlots,
+        original(ORIGINAL_LIBRARY),
+        root_slot(LIBRARY),
+        kcap::rights::Rights::READ,
+        ops::MintData::None,
+    ) {
+        panic!("can't copy the library into root slot {LIBRARY}: {e:?}");
+    }
+}
+
+/// Places the log ring's capability (C17a; `crate::log_ring`), `cap`: its
+/// original, with every right, a root of the tree in the originals page,
+/// slot 22, and a copy with the read right in root slot 14. No lookup
+/// reaches the original, so no delete or revoke through the root CNode
+/// reaches it, and every capability to the ring derives from a boot root
+/// (kernel specification, "What the root server receives"). Nothing hands
+/// the original out again: once the root server has deleted every copy it
+/// holds, the ring can't be read until the next boot.
+pub fn place_log_ring(cap: Cap) {
+    mdb::insert_root(&mut DirectSlots, original(ORIGINAL_LOG_RING), cap);
+    if let Err(e) = ops::mint(
+        &mut DirectSlots,
+        original(ORIGINAL_LOG_RING),
+        root_slot(LOG_RING),
+        kcap::rights::Rights::READ,
+        ops::MintData::None,
+    ) {
+        panic!("can't copy the log ring into root slot {LOG_RING}: {e:?}");
     }
 }
 

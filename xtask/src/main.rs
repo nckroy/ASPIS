@@ -62,6 +62,7 @@ mod fuzz;
 mod fuzz_dict;
 mod grammars;
 mod idl;
+mod library;
 mod qemu;
 mod tlc;
 
@@ -355,30 +356,40 @@ fn initfs(out: &Path) -> Vec<u8> {
     img
 }
 
-/// Builds `aspis.efi` and `initfs.img` into `build/<flavor>/`.
+/// Builds `aspis.efi` and `initfs.img` into `build/<flavor>/`, with the
+/// kernel interface library they embed.
 pub fn build(flavor: Flavor) -> PathBuf {
     let out = flavor.out();
     fs::create_dir_all(&out).unwrap();
     let atlas = atlases();
 
-    // 1. The kernel (ADR 0035, rule 2).
+    // 1. The kernel interface library (ADR 0059, rule 3): one build, the
+    // same for both flavors, checked and flattened into build/library.
+    let library = library::build();
+    for f in [library::BIN, library::ELF] {
+        fs::copy(library.join(f), out.join(f)).unwrap();
+    }
+
+    // 2. The kernel (ADR 0035, rule 2), which embeds the library.
     run_cmd(
         cargo(flavor)
             .args(["build", "--locked", "--release", "-p", "aspis-kernel"])
             .args(["--target", "aarch64-unknown-none"])
-            .env("ASPIS_ATLAS_DIR", &atlas),
+            .env("ASPIS_ATLAS_DIR", &atlas)
+            .env("ASPIS_KERNEL_INTERFACE", &library),
     );
     let kernel = flavor
         .target_dir()
         .join("aarch64-unknown-none/release/aspis-kernel");
     fs::copy(&kernel, out.join("kernel.elf")).unwrap();
+    library::check_embedded(&out.join("kernel.elf"), &library);
 
-    // 2. The initial image, and its digest (ADR 0040, rule 1).
+    // 3. The initial image, and its digest (ADR 0040, rule 1).
     let img = initfs(&out);
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
-    // 3. The stub, which embeds both, then signing (not yet: C64).
+    // 4. The stub, which embeds both, then signing (not yet: C64).
     run_cmd(
         cargo(flavor)
             .args(["build", "--locked", "--release", "-p", "aspis-stub"])
@@ -655,6 +666,16 @@ fn test(host_only: bool) {
                 "-p",
                 "kmsg",
                 "-p",
+                "kabi",
+                "-p",
+                "aspis-kil-format",
+                "-p",
+                "kinterface",
+                "-p",
+                "klog",
+                "-p",
+                "aspis-rt",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -714,6 +735,13 @@ fn test(host_only: bool) {
     check_production();
     build(Flavor::Test);
     check_test_markers();
+    // Both flavors embed the same library, byte for byte (ADR 0059, rule
+    // 3): each kernel's section was checked against the build it made, and
+    // this compares the two kernels' sections with each other.
+    library::same_in_both(
+        &Flavor::Production.out().join("kernel.elf"),
+        &Flavor::Test.out().join("kernel.elf"),
+    );
 
     let mut failed = Vec::new();
     for config in ["a72-v2", "max-v3"] {
@@ -1032,6 +1060,16 @@ fn lint() {
         "-p",
         "kmsg",
         "-p",
+        "kabi",
+        "-p",
+        "aspis-kil-format",
+        "-p",
+        "kinterface",
+        "-p",
+        "klog",
+        "-p",
+        "aspis-rt",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -1115,17 +1153,20 @@ fn lint() {
             .args(["--", "-D", "warnings"]),
     );
     // The crates the catalog and generated bindings run are no_std (ADR
-    // 0067, rule 11), and so are ksched, kipc, kvm, kjob and kmsg, the kernel's:
-    // build them for a target without std, so a dependency that pulls std
-    // in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
-    // rule 2), and aspis-object-id (ADR 0070, rule 11).
+    // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
+    // klog, the kernel's: build them for a target without std, so a
+    // dependency that pulls std in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
+    // rule 2), aspis-object-id (ADR 0070, rule 11), and aspis-rt, the
+    // runtime user programs link (ADR 0059, rule 1).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "abnf", "-p", "idl-rt", "-p", "idl", "-p", "ksched"])
             .args(["-p", "kipc", "-p", "kvm", "-p", "kjob", "-p", "kmsg"])
+            .args(["-p", "kabi", "-p", "aspis-kil-format", "-p", "kinterface"])
+            .args(["-p", "klog"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
-            .args(["-p", "aspis-object-id"])
+            .args(["-p", "aspis-object-id", "-p", "aspis-rt"])
             .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
@@ -1178,6 +1219,7 @@ fn lint() {
                 ])
                 .args(["--", "-D", "warnings"])
                 .env("ASPIS_ATLAS_DIR", &atlas)
+                .env("ASPIS_KERNEL_INTERFACE", build_dir().join("library"))
                 .env(
                     "CARGO_TARGET_DIR",
                     build_dir().join(format!("target-clippy-{}", flavor.name())),
@@ -1188,6 +1230,22 @@ fn lint() {
                 ),
         );
     }
+    // The kernel interface library, as it is built: for EL0, with the
+    // production flavor's flags and the PIE relocation model the config
+    // gives the target (`library`'s module docs).
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "-p", "aspis-kernel-interface"])
+            .args(["--target", "aarch64-unknown-none", "--", "-D", "warnings"])
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join("target-clippy-library"),
+            )
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(Flavor::Production, false),
+            ),
+    );
     run_cmd(
         cargo()
             .args([

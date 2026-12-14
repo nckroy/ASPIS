@@ -33,8 +33,15 @@ fn generated_entries_by_name() {
     aspis_interfaces::aspis::rpc::v1::fuzz::decode(&[2, 0, 0, 0, 0]);
     idl_fixtures::org::example::kinds::v1::fuzz::decode(&[3, 2, 1, 0xFF]);
     idl_fixtures::org::example::kinds::v1_0::fuzz::decode(&[]);
+    // aspis.kernel.its_device declares no types and no methods, so its
+    // module has no rules, and its entry decodes nothing.
+    aspis_interfaces::aspis::kernel::its_device::v1::fuzz::decode(&[0, 0, 0]);
     for m in common::modules() {
-        assert!(!m.rules.is_empty(), "{}", m.name);
+        assert!(
+            !m.rules.is_empty() || m.name == "aspis.kernel.its_device",
+            "{}",
+            m.name
+        );
         // Fewer than 256 rules, so the first octet reaches each.
         assert!(m.rules.len() < 256, "{}", m.name);
     }

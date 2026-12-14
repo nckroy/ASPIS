@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a stream whose item's other fields leave no word of octets in a piece.
+
+// expect: repeats its other fields and its last field's length word in every piece: they may take 936 octets
+
+[id(org.example.kc.stream_item_prefix), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface stream_item_prefix {
+    [closed] struct r { a: bytes<912>, t: string<64> }
+    [lossy] @1 read(after: u64?) -> stream<r>;
+}

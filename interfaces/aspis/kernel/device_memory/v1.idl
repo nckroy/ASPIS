@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Device memory objects: a device's registers, mapped by a driver (ADR
+//! 0057, rule 1; kernel specification, "Memory objects and mappings").
+//!
+//! Its map is `aspis.kernel.memory`'s call. Device memory is never
+//! executable. Since the call is one, it maps a memory object too, when
+//! the target is one, and declares what `aspis.kernel.memory`'s map
+//! does: the two rows of one call agree (kernel specification K30).
+
+[id(aspis.kernel.device_memory), object_id(reserved(0x0112)), version(1.0), kernel]
+interface device_memory {
+    /// The target is a memory object that is destroyed, or whose
+    /// destruction has begun: the map is one call with
+    /// `aspis.kernel.memory`'s.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job, or an ancestor, is ending or has ended.
+    [refused]
+    error job_dying = 19;
+
+    /// A mapping's rights. Execute is an attribute of a mapping, never a
+    /// capability's right.
+    flags map_rights: u8 {
+        read = 1,
+        write = 2,
+        execute = 4,
+    }
+
+    /// Maps `pages` pages of the object from page `offset` at `address` in
+    /// `space`, with `rights`, never execute. A device mapping never waits
+    /// for a page, but `fetch_timeout` must still name a timeout, at most
+    /// 2^62 counts, such as 0: `u64::MAX`, `aspis.kernel.memory`'s
+    /// "the pager's default", is `invalid_argument`, since a device memory
+    /// object has no pager (kernel specification, K52).
+    [requires(read)]
+    @1 map(space: slot<aspis.kernel.address_space/1, write>, address: u64, offset: u64, pages: u64, rights: map_rights, fetch_timeout: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_memory, job_dying);
+}

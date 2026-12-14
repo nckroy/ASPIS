@@ -684,6 +684,10 @@ pub fn exit() -> ! {
         // C15: the page faults owed after a page wait's timeout or cancel,
         // raised before anything runs (`crate::vm::pager`).
         crate::vm::pager::raise_owed();
+        // C17a: the log ring's event count follows the records committed
+        // so far; its wakes go to the work list, which this pass's batch
+        // runs (`crate::log_ring`).
+        crate::log_ring::publish();
         let now = timer::now();
         // Each step takes this core's data afresh: no reference to it is
         // held across a call that takes it again.
@@ -726,10 +730,36 @@ pub fn exit() -> ! {
         crate::testing::driver::check(now);
         choose(now);
         program_timer(now);
+        // C17a: records written in this pass are published before the core
+        // returns to EL0 or idles. One that puts the ring's wakes on the
+        // work list leaves work pending, as a batch that ran out of units
+        // does: with a thread current, the compare value is set again, at
+        // most 100 µs ahead, and the thread returns to EL0; with none, the
+        // branch below gives the lock up and runs the next batch. So the
+        // lock is still held for one batch at a time, whatever the number
+        // of the ring's waiters, and no core idles with the wakes left
+        // (ADR 0052, rule 2; K24; `crate::log_ring`).
+        if crate::log_ring::publish() {
+            let c = this_core();
+            if !c.batch_pending {
+                c.batch_pending = true;
+                c.stats.batches_left += 1;
+            }
+            if c.current != 0 {
+                program_timer(now);
+            }
+        }
         let current = this_core().current;
         if current != 0 {
             #[cfg(aspis_test_build)]
-            crate::testing::driver::returning(Tcb(current));
+            {
+                crate::testing::driver::returning(Tcb(current));
+                // A system call that has ended has its status in x0 now
+                // (K30; `crate::testing::status`).
+                crate::testing::status::returning(Tcb(current));
+                // K23-a's test of an IRQ taken at a marked `svc`.
+                crate::testing::trap::returning(Tcb(current));
+            }
             return_to_user(Tcb(current));
         }
         if this_core().batch_pending {

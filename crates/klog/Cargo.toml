@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "klog"
+description = "The ASPIS kernel log ring's logic (ADR 0042): positions, sequence numbers, pads and laps, and what a read at a position returns, tested on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/model 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+
+[dev-dependencies]
+# The model test reads the ring through the runtime's real stream reader
+# (`aspis_rt::kernel::Stream`), on the host backend.
+aspis-rt.workspace = true
+aspis-kil-format.workspace = true
+idl-rt.workspace = true
+# The kernel's own copy of the IPC buffer's layout, which the room a read
+# fills is checked against.
+kipc.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "model"
+path = "tests/model.rs"

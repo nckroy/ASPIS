@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a delivery whose data is shorter than K28's: the glue copies `aspis-rt`'s fixed 960-octet delivery into it.
+
+// expect: names K28's Delivery region by its type's name, but its fields are not K28's
+
+[id(org.example.kc.region_delivery_types), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_delivery_types {
+    [closed] struct delivery { label: u64, data: bytes<100>, transferred: u8, unwrapped: u8, badges: seq<u64, 3>, advance: bool, badge: u64 }
+    @1 recv() -> delivery;
+}

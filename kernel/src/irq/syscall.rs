@@ -2,20 +2,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The interrupt calls, decoded (C13b; ADR 0055; kernel specification,
-//! "Interrupt handlers"): the surface the test trap calls now
-//! (`crate::testing::trap`), and C17's entry table later, with the same
-//! decoded arguments, as `crate::ipc::syscall` is C14's.
+//! "Interrupt handlers"): the surface C17a's dispatch table
+//! (`crate::syscall`) and the test trap (`crate::testing::trap`) call, with
+//! the same decoded arguments, as `crate::ipc::syscall` is C14's.
 //!
 //! Capabilities are named by their address in the calling thread's
 //! capability space, from its root CNode in slot 1, and a destination slot
-//! by its address at depth 64, as C17's calls will name them. The packed
-//! arguments are decoded by `kirq::abi`, which refuses every reserved bit,
-//! so C17 decodes them the same way. Each call writes x0. A call with a
+//! by its address at depth 64, as the system calls name them. The packed
+//! arguments are decoded by `kirq::abi`, which refuses every reserved bit. Each call writes x0. A call with a
 //! long part ([`set_eventcount`], [`clear`]) returns [`Preempted`] at a
 //! preemption point, having made progress, and is made again from its
 //! `SVC` (`crate::sched::entry::restart`).
 //!
-//! C17 inherits the calls of `aspis.kernel.interrupt_control` (`get`,
+//! C17a numbered the calls of `aspis.kernel.interrupt_control` (`get`,
 //! `msi_alloc`, `its_setup`) and `aspis.kernel.interrupt_handler` (`ack`,
 //! `set_eventcount`, `clear`), with their call and status numbers, and
 //! `msi_alloc`'s results: the doorbell, vector 0's data, and the number of

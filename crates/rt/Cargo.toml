@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-rt"
+description = "The ASPIS no_std user runtime: the [kernel] interfaces' calls through the kernel interface library (ADR 0059)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/calls 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The generated [kernel] interfaces: their plain values, `Calls` traits
+# and buffer codecs, which decode what the kernel writes (ADR 0068, rule
+# 2: aspis-rt itself parses nothing).
+aspis-interfaces.workspace = true
+# The entry table's reader and the return word.
+aspis-kil-format.workspace = true
+# ADR 0070's names, for identify (K75).
+aspis-object-id.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# Never kabi: the private call numbers and kind codes are the library's
+# and the kernel's alone (ADR 0059, rule 2).
+
+[build-dependencies]
+# The build script generates the ABI modules, with their glue, from the
+# [kernel] interfaces (ADR 0067, rule 10).
+idl.workspace = true
+idl-rt.workspace = true
+
+[dev-dependencies]
+# The kernel's own copy of the IPC buffer's layout and the info word,
+# which the runtime's are checked against.
+kipc.workspace = true
+# The kernel's lookups, which `cspace::resolve` is checked against.
+kcap.workspace = true
+# The IDL compiler's fixtures' bindings, which the `[kernel]` fixtures'
+# generated glue implements (`fixture`).
+idl-fixtures.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "layout"
+path = "tests/layout.rs"
+
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
+
+[[test]]
+name = "versions"
+path = "tests/versions.rs"
+
+[[test]]
+name = "many_entries"
+path = "tests/many_entries.rs"
+
+[[test]]
+name = "longer_header"
+path = "tests/longer_header.rs"
+
+[[test]]
+name = "identify"
+path = "tests/identify.rs"
+
+[[test]]
+name = "buffer"
+path = "tests/buffer.rs"
+
+[[test]]
+name = "cspace"
+path = "tests/cspace.rs"
+
+[[test]]
+name = "resolve"
+path = "tests/resolve.rs"
+
+[[test]]
+name = "listing"
+path = "tests/listing.rs"
+
+[[test]]
+name = "time"
+path = "tests/time.rs"
+
+[[test]]
+name = "stream"
+path = "tests/stream.rs"

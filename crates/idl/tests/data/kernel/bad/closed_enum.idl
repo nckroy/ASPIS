@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a closed enum, which can't take a value a later minor adds.
+
+// expect: a [kernel] interface's enums and flags are open
+
+[id(org.example.kc.closed_enum), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface closed_enum {
+    [closed] enum e: u8 { a = 0 }
+}

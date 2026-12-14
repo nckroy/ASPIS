@@ -30,6 +30,31 @@
 //!   exempt;
 //! - **the one-to-one check,** in each interface root: every major of a
 //!   name has one object ID, and no two names share one (ADR 0014, rule 2).
+//!
+//! And it keeps the `[kernel]` interfaces in `interfaces/` and the private
+//! ABI together (ADR 0059; kernel specification, "The kernel interface
+//! library"):
+//!
+//! - **the error catalog check:** every error a `[kernel]` interface
+//!   declares has the code `kipc::msg::Status` gives its name, with
+//!   `overflow` for `count_at_maximum` (11), and none declares 0, 1 or 2,
+//!   which the library maps to `aspis.rpc`'s results;
+//! - **the method-number check:** every method of every `[kernel]`
+//!   interface is a row of `kabi::METHODS` with its name, and every row is
+//!   a method; a system-call number is shared only by the methods that are
+//!   one call on two kinds, and its block is its interface's low byte;
+//! - **the kind-enum check:** `aspis.kernel.cnode`'s and
+//!   `aspis.kernel.untyped`'s `kind` enums are `none = 0` and ADR 0070's
+//!   bound kernel-object interfaces, by name and number.
+//! - **the rights check:** every `[kernel]` method's `[requires(...)]` is
+//!   the rights the kernel checks on its target, `kabi::NEEDS`, which an
+//!   in-QEMU test checks against the kernel;
+//! - **the declared-status table:** `crates/kabi/src/declared.rs`,
+//!   `kabi::DECLARED`, is generated from the `[kernel]` methods'
+//!   `error(...)` lists and `deadline` parameters, the source of the
+//!   library's `ERRORS` masks, one row per call and interface, and must be
+//!   current; `--write` regenerates it. A test kernel checks every status a
+//!   system call returns against it (kernel specification K30).
 
 use std::{collections::BTreeMap, env, fs, process::Command};
 
@@ -74,6 +99,7 @@ pub fn check(write: bool) {
     rpc_binding(write);
     let mut problems = adr_0070_tables();
     problems.extend(interface_ids(&files));
+    problems.extend(kernel_interfaces(&files, write));
     if !problems.is_empty() {
         for p in &problems {
             println!("FAIL {p}");
@@ -81,7 +107,7 @@ pub fn check(write: bool) {
         fail("ADR 0070's tables, its library and the interfaces' IDs disagree");
     }
     eprintln!(
-        "xtask: interfaces, locks, generated grammars, the rpc binding and ADR 0070's tables are current"
+        "xtask: interfaces, locks, generated grammars, the rpc binding, ADR 0070's tables and the kernel ABI are current"
     );
 }
 
@@ -393,6 +419,507 @@ fn table_name(path: &str, name: &str, lit: &IdLit) -> Vec<String> {
     problems
 }
 
+// ---- The [kernel] interfaces against the private ABI -----------------------------
+
+/// The private ABI's method numbers that two methods share, each on its
+/// own interface: one call that serves two kinds (kernel specification, "The private ABI").
+const SHARED_CALLS: [(u16, &[(&str, &str)]); 4] = [
+    (
+        kabi::call::MEMORY_MAP,
+        &[("memory", "map"), ("device_memory", "map")],
+    ),
+    (
+        kabi::call::MEMORY_INFO,
+        &[("memory", "info"), ("pager_object", "info")],
+    ),
+    (
+        kabi::call::JOB_LEND,
+        &[
+            ("job", "lend"),
+            ("job", "lend_memory"),
+            ("job_memory", "lend"),
+            ("job_memory", "lend_memory"),
+        ],
+    ),
+    (
+        kabi::call::JOB_TAKE_BACK,
+        &[("job", "take_back"), ("job_memory", "take_back")],
+    ),
+];
+
+/// The job-memory methods that are the job's call of the same name.
+const JOB_MEMORY_CALLS: [&str; 3] = ["list_pieces", "info", "answer"];
+
+/// One `[kernel]` interface file's errors, methods and `kind` enum.
+struct KernelFile {
+    path: String,
+    /// The interface's last name component, as kabi's table spells it.
+    object: String,
+    number: u16,
+    errors: Vec<(String, i128)>,
+    methods: Vec<(u16, String)>,
+    /// Each method's name and its `[requires(...)]` rights.
+    requires: Vec<(String, u8)>,
+    /// Each method's name, the errors its `error(...)` lists, and whether
+    /// it takes a `deadline`, so may end canceled or timed out.
+    declares: Vec<(String, Vec<String>, bool)>,
+    kinds: Option<Vec<(String, i128)>>,
+}
+
+/// The error catalog, method-number, kind-enum and rights checks, and the
+/// declared-status table (module docs), over the files in `interfaces/`.
+/// With `write`, the table is rewritten instead of compared.
+fn kernel_interfaces(files: &[String], write: bool) -> Vec<String> {
+    let sources: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .filter(|p| p.starts_with("interfaces/"))
+        .map(|path| {
+            let src = fs::read(root().join(path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+            (path.clone(), src)
+        })
+        .collect();
+    let mut problems = kernel_of(&sources);
+    let (kernel, _) = kernel_files(&sources);
+    match declared_table(&kernel) {
+        Err(p) => problems.extend(p),
+        Ok(text) => {
+            let path = root().join(DECLARED_RS);
+            if write {
+                fs::write(&path, &text).unwrap_or_else(|e| fail(format!("{DECLARED_RS}: {e}")));
+            } else if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                problems.push(format!(
+                    "{DECLARED_RS} differs from what the [kernel] interfaces declare; run cargo xtask idl --write"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// The four checks over each file's path and text.
+fn kernel_of(sources: &[(String, Vec<u8>)]) -> Vec<String> {
+    let (kernel, mut problems) = kernel_files(sources);
+    problems.extend(error_catalog(&kernel));
+    problems.extend(method_numbers(&kernel));
+    problems.extend(kind_enums(&kernel));
+    problems.extend(method_rights(&kernel));
+    problems
+}
+
+/// Each `[kernel]` interface file's errors, methods and `kind` enum, and
+/// the problems met reading them.
+fn kernel_files(sources: &[(String, Vec<u8>)]) -> (Vec<KernelFile>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut kernel = Vec::new();
+    for (path, src) in sources {
+        let Ok(file) = idl::parse::parse(src, &idl::Limits::default()) else {
+            problems.push(format!("{path}: doesn't parse"));
+            continue;
+        };
+        if ast::attr(&file.interface.attrs, "kernel").is_none() {
+            continue;
+        }
+        let Some(Some([AttrArg::Name(name, _)])) =
+            ast::attr(&file.interface.attrs, "id").map(|a| a.args.as_deref())
+        else {
+            problems.push(format!("{path}: no id(...)"));
+            continue;
+        };
+        let Some(number) = well_known::number_of(name) else {
+            problems.push(format!("{path}: ADR 0070 binds no number to {name}"));
+            continue;
+        };
+        let object = name.rsplit('.').next().unwrap_or_default().to_string();
+        let mut k = KernelFile {
+            path: path.clone(),
+            object,
+            number,
+            errors: Vec::new(),
+            methods: Vec::new(),
+            requires: Vec::new(),
+            declares: Vec::new(),
+            kinds: None,
+        };
+        for m in &file.interface.members {
+            match &m.kind {
+                ast::MemberKind::Error { name, code, .. } => {
+                    k.errors.push((name.name.clone(), code.value.unwrap_or(-1)));
+                }
+                ast::MemberKind::Method(x) => {
+                    k.methods.push((x.ordinal, x.name.name.clone()));
+                    k.requires
+                        .push((x.name.name.clone(), idl::rust::requires_bits(&m.attrs)));
+                    k.declares.push((
+                        x.name.name.clone(),
+                        x.errors.iter().map(|e| e.name.clone()).collect(),
+                        x.params.iter().any(|p| p.name.name == "deadline"),
+                    ));
+                }
+                ast::MemberKind::Enum {
+                    flags: false,
+                    name,
+                    values,
+                    ..
+                } if name.name == "kind" => {
+                    k.kinds = Some(
+                        values
+                            .iter()
+                            .filter_map(|v| match v {
+                                ast::Value::Value { name, value, .. } => {
+                                    Some((name.name.clone(), value.value.unwrap_or(-1)))
+                                }
+                                ast::Value::Reserved { .. } => None,
+                            })
+                            .collect(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        kernel.push(k);
+    }
+    (kernel, problems)
+}
+
+/// The rights check: each method's `[requires(...)]` against the rights
+/// the kernel checks on its target, `kabi::NEEDS`, both ways, so that a
+/// published lock never states rights the kernel doesn't check, or leaves
+/// out ones it does.
+fn method_rights(kernel: &[KernelFile]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for k in kernel {
+        for (name, declared) in &k.requires {
+            let needed = kabi::needs(k.number, name);
+            if *declared != needed {
+                problems.push(format!(
+                    "{}: method {name} requires rights {declared:#x}, but the kernel checks {needed:#x} (kabi::NEEDS)",
+                    k.path
+                ));
+            }
+        }
+    }
+    for (interface, name, _) in kabi::NEEDS {
+        let known = kernel
+            .iter()
+            .any(|k| k.number == *interface && k.requires.iter().any(|(n, _)| n == name));
+        if !known {
+            problems.push(format!(
+                "kabi::NEEDS: {interface:#06x} {name} isn't a method of a [kernel] interface file"
+            ));
+        }
+    }
+    problems
+}
+
+/// The generated table of each system call's declared statuses, in kabi.
+const DECLARED_RS: &str = "crates/kabi/src/declared.rs";
+
+/// The declared-status table (module docs): `kabi::DECLARED`'s source,
+/// generated from the `[kernel]` interfaces' `error(...)` lists and
+/// `deadline` parameters. One row per call and interface: a call that
+/// serves methods on several interfaces (`SHARED_CALLS`,
+/// `JOB_MEMORY_CALLS`) has a row for each, and two methods of one
+/// interface that share a call (`job/lend` and `job/lend_memory`) declare
+/// only what both declare. The rows of one call must agree: the kernel
+/// can't tell which stub made the call, since any of them may name a
+/// target of any kind the call takes (`device_memory/map` on a memory
+/// object), so each stub must declare every status the call returns.
+fn declared_table(kernel: &[KernelFile]) -> Result<String, Vec<String>> {
+    let mut problems = Vec::new();
+    // Each call and interface's mask, whether it waits, and its methods.
+    let mut rows: BTreeMap<(u16, u16), (u64, bool, Vec<String>)> = BTreeMap::new();
+    for row in kabi::METHODS {
+        let kabi::Impl::Call(n) = row.implementation else {
+            continue;
+        };
+        let Some(k) = kernel.iter().find(|k| k.number == row.interface) else {
+            problems.push(format!(
+                "kabi::METHODS: {:#06x}/{} has no [kernel] interface file",
+                row.interface, row.name
+            ));
+            continue;
+        };
+        let Some((_, errors, waits)) = k.declares.iter().find(|(m, ..)| m == row.name) else {
+            problems.push(format!("{}: no method {}", k.path, row.name));
+            continue;
+        };
+        let mut mask = 0u64;
+        for e in errors {
+            match k.errors.iter().find(|(name, _)| name == e) {
+                Some((_, code)) if (0..64).contains(code) => mask |= 1 << code,
+                _ => problems.push(format!(
+                    "{}: method {} lists error {e}, which the interface doesn't declare",
+                    k.path, row.name
+                )),
+            }
+        }
+        let entry = rows
+            .entry((n, row.interface))
+            .or_insert_with(|| (u64::MAX, true, Vec::new()));
+        entry.0 &= mask;
+        entry.1 &= *waits;
+        entry.2.push(format!("{}/{}", k.object, row.name));
+    }
+    for n in kabi::call::ALL {
+        let of: Vec<_> = rows.iter().filter(|((c, _), _)| *c == n).collect();
+        let Some(((_, _), (mask, waits, methods))) = of.first() else {
+            problems.push(format!(
+                "kabi::call: {n:#06x} has no method in kabi::METHODS"
+            ));
+            continue;
+        };
+        for ((_, _), (m, w, ms)) in of.iter().skip(1) {
+            if m != mask || w != waits {
+                problems.push(format!(
+                    "call {n:#06x}: {} and {} disagree on their errors or deadline, but any of them may reach every target the call takes (kernel specification K30)",
+                    methods.join(", "),
+                    ms.join(", ")
+                ));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let mut out = String::from(DECLARED_HEAD);
+    out.push_str(&format!(
+        "#[rustfmt::skip]\npub const DECLARED: [Declared; {}] = [\n",
+        rows.len()
+    ));
+    for ((n, interface), (mask, waits, methods)) in &rows {
+        out.push_str(&format!("    // {}\n", methods.join(", ")));
+        out.push_str(&format!(
+            "    Declared {{ call: {n:#06x}, interface: {interface:#06x}, errors: {mask:#010x}, waits: {waits} }},\n"
+        ));
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+/// The generated table's head.
+const DECLARED_HEAD: &str = "\
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Generated by `cargo xtask idl --write` from the `[kernel]` interfaces in
+//! `interfaces/aspis/kernel/`: don't edit it. `cargo xtask idl` checks that
+//! it is current (kernel specification K30).
+//!
+//! One row per system call and interface whose methods it serves, in
+//! number order, under a comment naming those methods. `errors` has bit c
+//! for each code c that every one of them lists in its `error(...)`;
+//! `waits` is whether every one takes a `deadline`, so may end canceled or
+//! timed out. The rows of one call agree.
+
+use super::Declared;
+
+/// Each system call's declared statuses (module docs; [`Declared`]).
+";
+
+/// The error catalog check: each declared error's code is its status's.
+fn error_catalog(kernel: &[KernelFile]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for k in kernel {
+        for (name, code) in &k.errors {
+            if (0..=2).contains(code) {
+                problems.push(format!(
+                    "{}: error {name} = {code}: statuses 0 to 2 are ok and aspis.rpc's canceled and deadline_passed, never an interface's own",
+                    k.path
+                ));
+                continue;
+            }
+            let catalog = if name == "overflow" {
+                "count_at_maximum"
+            } else {
+                name.as_str()
+            };
+            match kipc::msg::Status::ALL.iter().find(|s| s.name() == catalog) {
+                Some(s) if i128::from(*s as u64) == *code => {}
+                Some(s) => problems.push(format!(
+                    "{}: error {name} = {code}, but the status catalog gives it {}",
+                    k.path, *s as u64
+                )),
+                None => problems.push(format!(
+                    "{}: error {name} isn't in the status catalog, kipc::msg::Status",
+                    k.path
+                )),
+            }
+        }
+    }
+    problems
+}
+
+/// The method-number check against `kabi::METHODS`.
+fn method_numbers(kernel: &[KernelFile]) -> Vec<String> {
+    use kabi::Impl;
+    let mut problems = Vec::new();
+    let object_of = |n: u16| {
+        kabi::iface::ALL
+            .iter()
+            .find(|(i, _)| *i == n)
+            .map(|(_, o)| *o)
+    };
+    for k in kernel {
+        if object_of(k.number) != Some(k.object.as_str()) {
+            problems.push(format!(
+                "{}: kabi::iface has no interface {:#06x} named {}",
+                k.path, k.number, k.object
+            ));
+        }
+        for (n, name) in &k.methods {
+            match kabi::method(k.number, 1, *n) {
+                Some(row) if row.name == name => {}
+                Some(row) => problems.push(format!(
+                    "{}: method @{n} is {name}, but kabi::METHODS names it {}",
+                    k.path, row.name
+                )),
+                None => problems.push(format!(
+                    "{}: method @{n} {name} isn't in kabi::METHODS",
+                    k.path
+                )),
+            }
+        }
+    }
+    let mut by_call: BTreeMap<u16, Vec<(&str, &str)>> = BTreeMap::new();
+    for row in kabi::METHODS {
+        let Some(object) = object_of(row.interface) else {
+            problems.push(format!(
+                "kabi::METHODS: interface {:#06x} isn't in kabi::iface",
+                row.interface
+            ));
+            continue;
+        };
+        let file = kernel.iter().find(|k| k.number == row.interface);
+        let declared = file.is_some_and(|k| {
+            row.major == 1
+                && k.methods
+                    .iter()
+                    .any(|(n, name)| *n == row.method && name == row.name)
+        });
+        if !declared {
+            problems.push(format!(
+                "kabi::METHODS: {object}/{} @{} {} isn't a method of interfaces/aspis/kernel/{object}/v{}.idl",
+                row.major, row.method, row.name, row.major
+            ));
+        }
+        match row.implementation {
+            Impl::Call(n) => {
+                if u16::from(kabi::block(n)) != row.interface & 0xff
+                    && !shared(n, object, row.name)
+                    && !(object == "job_memory" && JOB_MEMORY_CALLS.contains(&row.name))
+                {
+                    problems.push(format!(
+                        "kabi::METHODS: {object}/{}'s call {n:#06x} isn't in its interface's block",
+                        row.name
+                    ));
+                }
+                by_call.entry(n).or_default().push((object, row.name));
+            }
+            Impl::Library => {}
+            Impl::Unbuilt(_) => {
+                if object != "boot_framebuffer" {
+                    problems.push(format!(
+                        "kabi::METHODS: {object}/{} is unbuilt; only boot_framebuffer's methods are",
+                        row.name
+                    ));
+                }
+            }
+        }
+    }
+    for (n, users) in by_call {
+        if users.len() < 2 {
+            continue;
+        }
+        let allowed = SHARED_CALLS.iter().find(|(c, _)| *c == n).map(|(_, m)| *m);
+        let job_memory = users
+            .iter()
+            .all(|(o, m)| (*o == "job" || *o == "job_memory") && JOB_MEMORY_CALLS.contains(m));
+        let ok = job_memory || allowed.is_some_and(|m| users.iter().all(|u| m.contains(u)));
+        if !ok {
+            let list: Vec<String> = users.iter().map(|(o, m)| format!("{o}/{m}")).collect();
+            problems.push(format!(
+                "kabi::METHODS: call {n:#06x} is shared by {}, which aren't one call on two kinds",
+                list.join(", ")
+            ));
+        }
+    }
+    problems.extend(job_memory_twins(kabi::METHODS));
+    problems
+}
+
+/// The job-memory methods of [`JOB_MEMORY_CALLS`] in `rows`: each must
+/// make the same call as the job method of the same name, so that two
+/// methods swapped between them can't share a call by name alone (ADR
+/// 0058, rule 9; kernel specification, "The private ABI").
+fn job_memory_twins(rows: &[kabi::Method]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|r| r.interface == kabi::iface::JOB_MEMORY && JOB_MEMORY_CALLS.contains(&r.name))
+    {
+        let twin = rows.iter().find(|r| {
+            r.interface == kabi::iface::JOB && r.major == row.major && r.name == row.name
+        });
+        match twin {
+            Some(t) if t.implementation == row.implementation => {}
+            Some(t) => problems.push(format!(
+                "kabi::METHODS: job_memory/{} is {:?}, but job/{} is {:?}",
+                row.name, row.implementation, t.name, t.implementation
+            )),
+            None => problems.push(format!(
+                "kabi::METHODS: job_memory/{} has no job method of the same name",
+                row.name
+            )),
+        }
+    }
+    problems
+}
+
+/// Whether `object/method` is one of the shared calls that `n` serves.
+fn shared(n: u16, object: &str, method: &str) -> bool {
+    SHARED_CALLS
+        .iter()
+        .any(|(c, m)| *c == n && m.contains(&(object, method)))
+}
+
+/// The kind-enum check: cnode's and untyped's `kind` enums.
+fn kind_enums(kernel: &[KernelFile]) -> Vec<String> {
+    let mut want: Vec<(String, i128)> = vec![("none".into(), 0)];
+    for row in TABLE {
+        let Some(name) = row.name else { continue };
+        let Some(object) = name.strip_prefix("aspis.kernel.") else {
+            continue;
+        };
+        if row.usage == Use::Interface
+            && (0x0100..=0x011f).contains(&row.first)
+            && !idl::layout::KERNEL_NO_OBJECT.contains(&name)
+        {
+            want.push((object.to_string(), i128::from(row.first)));
+        }
+    }
+    let mut problems = Vec::new();
+    for object in ["cnode", "untyped"] {
+        let Some(k) = kernel.iter().find(|k| k.object == object) else {
+            problems.push(format!("aspis.kernel.{object}: no [kernel] interface file"));
+            continue;
+        };
+        match &k.kinds {
+            None => problems.push(format!("{}: no `kind` enum", k.path)),
+            Some(have) => {
+                let mut have = have.clone();
+                have.sort_by_key(|(_, v)| *v);
+                if have != want {
+                    problems.push(format!(
+                        "{}: its `kind` enum {have:?} isn't none = 0 and ADR 0070's bound kernel objects {want:?}",
+                        k.path
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
 /// Compares (or, with `write`, rewrites) idl-rt's `aspis.rpc` binding.
 fn rpc_binding(write: bool) {
     let out = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
@@ -440,6 +967,244 @@ mod tests {
         let text = record();
         assert_eq!(text.matches(old).count(), 1, "{old}");
         text.replace(old, new)
+    }
+
+    /// The `[kernel]` interface files, as `cargo xtask idl` reads them.
+    fn kernel_sources() -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (_, object) in kabi::iface::ALL {
+            let path = format!("interfaces/aspis/kernel/{object}/v1.idl");
+            out.push((path.clone(), fs::read(root().join(&path)).unwrap()));
+        }
+        out
+    }
+
+    /// The sources with `old`, which must occur once in `path`, replaced.
+    fn kernel_edited(path: &str, old: &str, new: &str) -> Vec<(String, Vec<u8>)> {
+        let mut s = kernel_sources();
+        let (_, src) = s.iter_mut().find(|(p, _)| p == path).unwrap();
+        let text = String::from_utf8(src.clone()).unwrap();
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        *src = text.replace(old, new).into_bytes();
+        s
+    }
+
+    #[test]
+    fn the_kernel_interfaces_match_the_abi() {
+        assert_eq!(kernel_of(&kernel_sources()), Vec::<String>::new());
+    }
+
+    /// The declared-status table generated from `sources`.
+    fn table_of(sources: &[(String, Vec<u8>)]) -> String {
+        declared_table(&kernel_files(sources).0).unwrap()
+    }
+
+    #[test]
+    fn the_declared_table_is_current() {
+        let have = fs::read_to_string(root().join(DECLARED_RS)).unwrap();
+        assert_eq!(have, table_of(&kernel_sources()));
+    }
+
+    #[test]
+    fn the_declared_table_follows_each_method_s_errors() {
+        // eventcount/read declares invalid_capability, wrong_kind and
+        // missing_right (bits 4 to 6).
+        let row = "call: 0x0303, interface: 0x0103, errors: 0x00000070, waits: false";
+        assert!(table_of(&kernel_sources()).contains(row));
+        let ec = "interfaces/aspis/kernel/eventcount/v1.idl";
+        let t = table_of(&kernel_edited(
+            ec,
+            "@3 read() -> u64 error(invalid_capability, wrong_kind, missing_right);",
+            "@3 read() -> u64 error(invalid_capability, missing_right);",
+        ));
+        assert!(t.contains("call: 0x0303, interface: 0x0103, errors: 0x00000050, waits: false"));
+        // A deadline makes a call one that waits.
+        let t = table_of(&kernel_edited(
+            ec,
+            "@3 read() -> u64",
+            "@3 read(deadline: u64?) -> u64",
+        ));
+        assert!(t.contains("call: 0x0303, interface: 0x0103, errors: 0x00000070, waits: true"));
+    }
+
+    #[test]
+    fn two_methods_of_one_interface_that_share_a_call_declare_what_both_do() {
+        // job/lend and job/lend_memory are one row; job_memory's methods
+        // of the same call are another, which must agree with it.
+        let job = "interfaces/aspis/kernel/job/v1.idl";
+        let jm = "interfaces/aspis/kernel/job_memory/v1.idl";
+        let narrowed = |path: &str, sources: Vec<(String, Vec<u8>)>| {
+            let src = String::from_utf8(fs::read(root().join(path)).unwrap()).unwrap();
+            let line = src
+                .lines()
+                .find(|l| l.contains("@2 lend_memory(") || l.contains("@20 lend_memory("))
+                .unwrap()
+                .to_string();
+            let n = line.replace(", too_deep", "");
+            assert_ne!(line, n);
+            let mut s = sources;
+            let (_, text) = s.iter_mut().find(|(p, _)| p == path).unwrap();
+            let t = String::from_utf8(text.clone()).unwrap();
+            *text = t.replace(&line, &n).into_bytes();
+            s
+        };
+        // One interface's narrowed alone: the call's rows disagree.
+        let one = narrowed(job, kernel_sources());
+        let p = declared_table(&kernel_files(&one).0).unwrap_err();
+        assert!(
+            p.iter()
+                .any(|x| x.contains("call 0x0c03") && x.contains("disagree")),
+            "{p:?}"
+        );
+        // Both narrowed: each row is what both its methods declare.
+        let t = table_of(&narrowed(jm, one));
+        let mask = |interface: &str| {
+            let l = t
+                .lines()
+                .find(|l| l.contains("call: 0x0c03") && l.contains(interface))
+                .unwrap();
+            let hex = l.split("errors: 0x").nth(1).unwrap();
+            u64::from_str_radix(&hex[..8], 16).unwrap()
+        };
+        assert_eq!(mask("interface: 0x010c") & 1 << 21, 0);
+        assert_eq!(mask("interface: 0x0113") & 1 << 21, 0);
+    }
+
+    #[test]
+    fn the_rows_of_one_call_agree() {
+        // device_memory/map is memory/map's call, which may meet a
+        // destroyed memory object, so both declare object_destroyed.
+        let t = table_of(&kernel_sources());
+        let rows: Vec<&str> = t.lines().filter(|l| l.contains("call: 0x0a01")).collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let tail = |l: &str| l.split("errors:").nth(1).unwrap().to_string();
+        assert_eq!(tail(rows[0]), tail(rows[1]));
+        let dm = "interfaces/aspis/kernel/device_memory/v1.idl";
+        let p = declared_table(
+            &kernel_files(&kernel_edited(
+                dm,
+                "error(object_destroyed, invalid_capability,",
+                "error(invalid_capability,",
+            ))
+            .0,
+        )
+        .unwrap_err();
+        assert!(
+            p.iter()
+                .any(|x| x.contains("call 0x0a01") && x.contains("disagree")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn the_catalog_check_finds_a_wrong_code() {
+        let ec = "interfaces/aspis/kernel/eventcount/v1.idl";
+        let p = kernel_of(&kernel_edited(
+            ec,
+            "error overflow = 11;",
+            "error overflow = 12;",
+        ));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("the status catalog gives it 11"), "{p:?}");
+        let p = kernel_of(&kernel_edited(
+            ec,
+            "error overflow = 11;",
+            "error canceled = 1;",
+        ));
+        assert!(p.iter().any(|x| x.contains("statuses 0 to 2")), "{p:?}");
+        let p = kernel_of(&kernel_edited(
+            ec,
+            "error overflow = 11;",
+            "error overflowed = 11;",
+        ));
+        assert!(
+            p.iter().any(|x| x.contains("isn't in the status catalog")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn the_number_check_finds_a_missing_or_renamed_method() {
+        let ec = "interfaces/aspis/kernel/eventcount/v1.idl";
+        let p = kernel_of(&kernel_edited(ec, "@3 read()", "@4 read()"));
+        assert!(
+            p.iter()
+                .any(|x| x.contains("@4 read isn't in kabi::METHODS")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter()
+                .any(|x| x.contains("eventcount/1 @3 read isn't a method")),
+            "{p:?}"
+        );
+        let p = kernel_of(&kernel_edited(ec, "@3 read()", "@3 peek()"));
+        assert!(
+            p.iter().any(|x| x.contains("kabi::METHODS names it read")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn the_number_check_finds_swapped_job_memory_twins() {
+        assert_eq!(job_memory_twins(kabi::METHODS), Vec::<String>::new());
+        // Swap job_memory/info's and job_memory/answer's calls: each still
+        // shares a job call, but not its own name's.
+        let mut rows = kabi::METHODS.to_vec();
+        let at = |rows: &[kabi::Method], name: &str| {
+            rows.iter()
+                .position(|r| r.interface == kabi::iface::JOB_MEMORY && r.name == name)
+                .expect(name)
+        };
+        let (i, a) = (at(&rows, "info"), at(&rows, "answer"));
+        let swap = rows[i].implementation;
+        rows[i].implementation = rows[a].implementation;
+        rows[a].implementation = swap;
+        let p = job_memory_twins(&rows);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p.iter().any(|x| x.contains("job_memory/info is")), "{p:?}");
+        assert!(
+            p.iter().any(|x| x.contains("job_memory/answer is")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn the_rights_check_finds_a_missing_or_extra_right() {
+        let jb = "interfaces/aspis/kernel/job/v1.idl";
+        let p = kernel_of(&kernel_edited(
+            jb,
+            "[requires(write)]\n    @4 take_back(",
+            "@4 take_back(",
+        ));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("method take_back requires rights 0x0"),
+            "{p:?}"
+        );
+        let cn = "interfaces/aspis/kernel/cnode/v1.idl";
+        let p = kernel_of(&kernel_edited(
+            cn,
+            "@6 move(",
+            "[requires(read)]\n    @6 move(",
+        ));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("but the kernel checks 0x0"), "{p:?}");
+    }
+
+    #[test]
+    fn the_kind_check_finds_a_drifted_enum() {
+        let cn = "interfaces/aspis/kernel/cnode/v1.idl";
+        let p = kernel_of(&kernel_edited(
+            cn,
+            "job_memory = 0x0113,",
+            "job_memory = 0x0114,",
+        ));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("cnode/v1.idl: its `kind` enum"), "{p:?}");
+        let un = "interfaces/aspis/kernel/untyped/v1.idl";
+        let p = kernel_of(&kernel_edited(un, "        none = 0,\n", ""));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("untyped/v1.idl"), "{p:?}");
     }
 
     #[test]

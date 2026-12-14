@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Wait sets: one wait on many eventcounts (ADR 0053, rule 4; kernel
+//! specification, "Wait sets").
+
+[id(aspis.kernel.wait_set), object_id(reserved(0x0102)), version(1.0), kernel]
+interface wait_set {
+    /// The object went away while the call waited on it, or before it could act.
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// Sets entry `entry` (0 to 63) to wake when `eventcount` reaches
+    /// `target`.
+    [requires(write)]
+    @1 add(entry: u8, eventcount: slot<aspis.kernel.eventcount/1, read>, target: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Clears entry `entry`. A long operation.
+    [requires(write)]
+    @2 remove(entry: u8) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Blocks until some entry's eventcount reaches its target, or until
+    /// `deadline`. Returns the mask of entries that have.
+    [requires(read)]
+    @3 wait(deadline: u64?) -> u64 error(object_destroyed, invalid_capability, wrong_kind, missing_right, busy);
+}

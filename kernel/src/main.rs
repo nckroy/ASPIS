@@ -26,35 +26,35 @@
 #![no_std]
 #![no_main]
 
-// C12 to C17 build on most of it: until their system calls exist, only the
-// boot and the in-QEMU tests use it.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+// C12 to C17a build on it.
 mod cap;
 mod console;
 mod entry;
 mod exceptions;
-// C14's IPC: until C17's system calls exist, only the in-QEMU tests and
-// the capability layer's seams reach it.
+// C14's IPC, which C17a's system calls reach (`syscall`); a few of its
+// helpers only the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod ipc;
 
-// C13b builds on most of it: until then, only the boot, the scheduler, the
-// panic path and the in-QEMU tests use it.
+// C13b's calls reach it through C17a's system calls (`syscall`); some of
+// it only the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod irq;
-// C16's jobs. Until C17's system calls reach them, only the boot, the
-// capability layer's hooks, the fault path and the in-QEMU tests use most
-// of it.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+// C16's jobs, which C17a's system calls reach (`syscall`).
 mod job;
+// The kernel interface library's image (C17a).
+mod library;
 mod log;
+// The log ring object, read through a capability (C17a).
+mod log_ring;
 mod mm;
-// C12's threads and scheduling. Until C17's system calls reach it, only the
-// boot and the in-QEMU tests use most of it.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+// C12's threads and scheduling, which the boot and C17a's thread and
+// scheduling calls reach (`syscall`).
 mod sched;
 mod settings;
 mod smp;
+// C17a's system-call dispatch table.
+mod syscall;
 #[cfg(aspis_test_build)]
 mod testing;
 // The scheduler arms the timer for its deadlines (C12); some of the rest
@@ -62,9 +62,9 @@ mod testing;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod timer;
 mod uart;
-// C15's memory objects, mappings and faults. Until C17's system calls
-// reach it, only the fault path, the boot and the in-QEMU tests use most of
-// it.
+// C15's memory objects, mappings and faults, which the fault path, the
+// boot and C17a's system calls reach (`syscall`); a few of its helpers
+// only the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod vm;
 

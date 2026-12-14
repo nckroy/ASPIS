@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Pager capabilities: how a pager fills, cleans and evicts the object it
+//! serves (ADR 0057, rules 5 to 8; kernel specification, "The pager
+//! protocol").
+//!
+//! Its requests come from the kernel on `aspis.kernel.pager`. These are
+//! its answers. Supply, Fail, Read-ahead, Query, Clean and Evict need only
+//! the kind.
+
+[id(aspis.kernel.pager_object), object_id(reserved(0x010b)), version(1.0), kernel]
+interface pager_object {
+    /// The object is destroyed, or its destruction has begun.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// No mapping at the address, or the thread has no address space.
+    [refused]
+    error not_mapped = 12;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [refused]
+    error not_ram = 13;
+
+    /// The page isn't resident in the memory object the address's mapping names.
+    [refused]
+    error not_resident = 15;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// Capability rights (ADR 0049, rule 2).
+    flags rights: u8 {
+        read = 1,
+        write = 2,
+        grant = 4,
+        grant_reply = 8,
+    }
+
+    /// An error key, five big-endian words of eight octets, the last 4
+    /// octets zero (K74).
+    [closed]
+    struct fail_key {
+        w0: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+    }
+
+    /// Flags of a query.
+    flags query_flags: u64 {
+        /// Clears the accessed bits it reports.
+        clear_accessed = 1,
+    }
+
+    /// Derives a memory-object capability with `rights`, at most the pager
+    /// capability's, into the empty slot at `destination`.
+    @1 derive([sensitive] destination: u64, rights: rights) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Supplies `pages` pages (1 to 64) from `offset`, copied from the
+    /// caller's memory at `source`. Returns the mask of pages supplied, and
+    /// of pages that weren't pending. A long operation.
+    @2 supply(offset: u64, pages: u64, source: u64) -> (supplied: u64, not_pending: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy, not_mapped, not_ram, not_resident, no_memory);
+
+    /// Fails the pending fetches of `pages` pages (1 to 64) from `offset`
+    /// with `key` (ADR 0056, rule 2). Returns the mask failed, and of pages
+    /// that weren't pending. A long operation.
+    @3 fail(offset: u64, pages: u64, key: fail_key) -> (failed: u64, not_pending: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// Marks `pages` pages (1 to 64) from `offset` pending, so faults wait
+    /// for them. Returns the mask marked, and of pages skipped for want of
+    /// memory. A long operation.
+    @4 read_ahead(offset: u64, pages: u64) -> (marked: u64, skipped: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy, no_memory);
+
+    /// Reports the dirty, accessed and resident masks of `pages` pages (1
+    /// to 64) from `offset`. A long operation.
+    @5 query(offset: u64, pages: u64, flags: query_flags) -> (dirty: u64, accessed: u64, resident: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// Marks `pages` pages from `offset` clean. A long operation.
+    @6 clean(offset: u64, pages: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// Evicts `pages` pages from `offset`. A long operation.
+    @7 evict(offset: u64, pages: u64) error(object_destroyed, invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// The object's size in pages, its flags word (its kind in bits 0 and
+    /// 1: 1 anonymous, 2 pager-backed, 3 contiguous; immutable in bit 8;
+    /// destroyed in bit 9; being made in bit 11; a snapshot clone in bit
+    /// 12; a boot object in bit 13), and its resident pages. As `aspis.kernel.memory`'s info.
+    [readonly]
+    @8 info() -> (pages: u64, flags: u64, resident: u64) error(object_destroyed, invalid_capability, wrong_kind, busy);
+}

@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a [static] method that requires rights.
+
+// expect: a [static] method names no object, so it requires no rights
+
+[id(org.example.kc.static_requires), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface static_requires {
+    [static, requires(read)] @1 m();
+}

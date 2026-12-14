@@ -1,0 +1,28 @@
+edition 2026;
+[id(org.example.kc.e), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface e {
+    [closed] struct s0 { f0: s1, f1: s1 }
+    [closed] struct s1 { f0: s2, f1: s2 }
+    [closed] struct s2 { f0: s3, f1: s3 }
+    [closed] struct s3 { f0: s4, f1: s4 }
+    [closed] struct s4 { f0: s5, f1: s5 }
+    [closed] struct s5 { f0: s6, f1: s6 }
+    [closed] struct s6 { f0: s7, f1: s7 }
+    [closed] struct s7 { f0: s8, f1: s8 }
+    [closed] struct s8 { f0: s9, f1: s9 }
+    [closed] struct s9 { f0: s10, f1: s10 }
+    [closed] struct s10 { f0: s11, f1: s11 }
+    [closed] struct s11 { f0: s12, f1: s12 }
+    [closed] struct s12 { f0: s13, f1: s13 }
+    [closed] struct s13 { f0: s14, f1: s14 }
+    [closed] struct s14 { f0: s15, f1: s15 }
+    [closed] struct s15 { f0: s16, f1: s16 }
+    [closed] struct s16 { f0: s17, f1: s17 }
+    [closed] struct s17 { f0: s18, f1: s18 }
+    [closed] struct s18 { f0: s19, f1: s19 }
+    [closed] struct s19 { f0: s20, f1: s20 }
+    [closed] struct s20 { f0: s21, f1: s21 }
+    [closed] struct s21 { f0: s22, f1: s22 }
+    [closed] struct s22 {}
+    @1 m(a: s0);
+}

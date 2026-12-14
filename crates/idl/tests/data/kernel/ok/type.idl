@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: a `[kernel]`
+//! interface whose own name, and every name in it, is a Rust keyword:
+//! its module, its ABI module, its types, enum and flags values, error,
+//! detail fields, methods, parameters and results.
+
+[id(org.example.kc.type), object_id(reserved(0x0f08)), version(1.0), kernel]
+interface type {
+    const const: u8 = 3;
+
+    enum loop: u8 {
+        fn = 0,
+        mod = 1,
+    }
+
+    flags move: u16 {
+        ref = 1,
+        mut = 2,
+    }
+
+    [closed]
+    struct match {
+        fn: loop,
+        mod: move,
+        ref: bool,
+    }
+
+    [closed]
+    struct struct {
+        enum: seq<match, const>,
+        trait: string<8>,
+    }
+
+    alias impl = match;
+
+    [refused]
+    error ref = 5 {
+        fn: u64?,
+        mut: loop,
+    };
+
+    [requires(read)]
+    @1 impl(where: match, while: impl, deadline: u64?) -> (match: match, loop: loop) error(ref);
+
+    [requires(write)]
+    @2 struct(trait: struct) -> struct error(ref);
+
+    [static]
+    @3 static(async: u64) -> move;
+
+    @4 dyn() -> (await: bool, yield: struct);
+}

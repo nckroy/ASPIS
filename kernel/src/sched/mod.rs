@@ -25,11 +25,12 @@
 //! ([`percore`]), and runs its own scheduler, under the one kernel lock;
 //! `crate::smp` holds the lock, remote calls and the bring-up.
 //!
-//! **The test trap.** Until C17's system-call ABI exists, the in-QEMU tests'
-//! EL0 programs reach the kernel through `svc #0x7e57`, in test builds only
-//! (`crate::testing::trap`), which calls C14's decoded IPC calls
-//! (`crate::ipc::syscall`); `cargo xtask check-production` checks that
-//! production images hold none of it. C17 replaces it.
+//! **System calls.** A thread's `svc` from its mapping of the kernel
+//! interface library is a system call, numbered by its immediate
+//! (`crate::syscall`; C17a). The in-QEMU tests' EL0 programs also reach the
+//! kernel through `svc #0x7e57`, in test builds only
+//! (`crate::testing::trap`), an alias of the same calls; `cargo xtask
+//! check-production` checks that production images hold none of it.
 
 pub mod boot;
 pub mod context;
@@ -51,8 +52,9 @@ use kcap::SlotRef;
 use kcap::cap::{Binding, Cap, ZombieKind};
 use object::Tcb;
 
-/// Why a scheduling operation failed. Nothing was changed. The names are
-/// internal until C17 (K30).
+/// Why a scheduling operation failed. Nothing was changed. The system
+/// calls report each as a status, a typed error's code
+/// (`crate::syscall::sched_status`; K30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// A capability was missing, or a slot not as the operation needs it.

@@ -219,9 +219,44 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_ROOT_JOB)),
         Some(boot::root_slot(boot::ROOT_JOB))
     );
+    // C17a's kernel interface library, with the read right only: a copy of
+    // its original.
+    assert!(matches!(
+        cap(boot::root_slot(boot::LIBRARY)),
+        Cap::MemoryObject {
+            rights: kcap::rights::Rights::READ,
+            binding: None,
+            ..
+        }
+    ));
+    assert_eq!(
+        mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_LIBRARY)),
+        Some(boot::root_slot(boot::LIBRARY))
+    );
+    // The original carries the read right only too, so no copy derived
+    // from it can carry more.
+    assert!(matches!(
+        cap(boot::original(boot::ORIGINAL_LIBRARY)),
+        Cap::MemoryObject {
+            rights: kcap::rights::Rights::READ,
+            ..
+        }
+    ));
+    // C17a's log ring, with the read right: a copy of its original.
+    assert_eq!(
+        cap(boot::root_slot(boot::LOG_RING)),
+        Cap::LogRing {
+            rights: kcap::rights::Rights::READ
+        }
+    );
+    assert_eq!(
+        mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_LOG_RING)),
+        Some(boot::root_slot(boot::LOG_RING))
+    );
     for i in (3..4)
         .chain(8..boot::BOOT_MEMORY)
-        .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..FIRST_UNTYPED_CNODE)
+        .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..boot::LIBRARY)
+        .chain(boot::LOG_RING + 1..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
     {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");
@@ -331,7 +366,7 @@ crate::kernel_test!(lookup_resolves_the_boot_cspace, {
     );
     assert_eq!(lookup_slot(3, boot::ROOT_DEPTH), Ok(boot::root_slot(3)));
     // An empty slot stops a capability lookup: root slot 3, kept for the
-    // first thread's address space (C17), is empty.
+    // first thread's address space (C17b), is empty.
     assert_eq!(
         lookup_cap(boot::address(3, 0)),
         Err(LookupError::MissingCapability)

@@ -50,6 +50,28 @@
 //! unbinds many copies at once can leave more than that, so Map also frees
 //! the dead records in its own range before it calls the range busy, and a
 //! listing counts the records it skips against its bound.
+//!
+//! **The kernel interface library** (C17a; ADR 0059, rule 3; kernel
+//! specification, "The kernel interface library"). The library's object
+//! carries [`object::Flags::library`] and its code segment's range. An
+//! executable map of it follows rules of its own, so that the kernel's call
+//! check, which reads the space's library word ([`space::library`]), can
+//! trust the range:
+//!
+//! - it maps exactly the code segment, at a nonzero address, and at most
+//!   once in a space ("invalid argument", "busy");
+//! - its copy is a child of the library's original, which the kernel holds
+//!   where no lookup reaches ([`VmStore::library_original`]), with the
+//!   presented capability's rights, not a child of the presented
+//!   capability: the third exception to ADR 0049, rule 4. So no revocation
+//!   a process can make removes it;
+//! - Unmap refuses any range that touches it, and there is no remap or
+//!   move: only the space's drain removes it, clearing the word first.
+//!
+//! A read-only mapping of any part of the library, its entry table and
+//! read-only data, is an ordinary mapping, a child of the presented
+//! capability. A clone of the library is a new object without the flag, so
+//! its mappings are ordinary too.
 
 use kcap::SlotRef;
 use kcap::cap::{Binding, Cap};
@@ -247,7 +269,7 @@ pub const fn cap_status(e: ops::Error) -> Status {
 }
 
 /// Map's arguments, as the caller passed them (kernel specification,
-/// "Until C17: the test trap"): the address, the offset in the object and
+/// "The kernel interface library"): the address, the offset in the object and
 /// the length, in pages, the rights word and the fetch timeout word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapArgs {
@@ -277,8 +299,13 @@ pub struct MapArgs {
 /// 6. no other mapping overlaps the range ("busy");
 /// 7. a record from the space's job ("no memory", K51).
 ///
+/// An executable map of the kernel interface library's object checks its
+/// rules in step 4, and that the space maps no library yet in step 6
+/// (module docs, "The kernel interface library").
+///
 /// Then the copy is kept in the record's slot, a child of `src` (ADR 0049,
-/// rule 4), and the record joins the space's tree and the object's list.
+/// rule 4), or, for the library's executable mapping, of the library's
+/// original, and the record joins the space's tree and the object's list.
 /// No page table entry is written.
 pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Result<Map, Status> {
     // 1. The arguments, before any lookup.
@@ -294,6 +321,8 @@ pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Res
     };
     // 3 and 4. The object, through its capability.
     let cap = slot::cap(&s.slots(), src);
+    // The library's original, for its executable mapping.
+    let mut library = None;
     let (cap_rights, device, timeout) = match cap {
         Cap::MemoryObject {
             ptr,
@@ -309,6 +338,9 @@ pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Res
             }
             if rights.exec && (o.flags.outside_direct_map || o.flags.non_cacheable) {
                 return Err(Status::InvalidArgument);
+            }
+            if rights.exec && o.flags.library {
+                library = Some(library_parent(s, Obj(ptr), a)?);
             }
             let t = match timeout {
                 Timeout::Counts(t) => t,
@@ -341,7 +373,11 @@ pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Res
     if !cap_rights.contains(Rights::READ) || (rights.write && !cap_rights.contains(Rights::WRITE)) {
         return Err(Status::MissingRight);
     }
-    // 6. No overlap, dead records included: they keep their range until
+    // 6. At most one executable library mapping a space.
+    if library.is_some() && space::library(s, base) != 0 {
+        return Err(Status::Busy);
+    }
+    // No overlap, dead records included: they keep their range until
     // they are freed. Those whose slot has emptied go first: the reap
     // list's head, then any in the range itself.
     reap(s);
@@ -352,7 +388,13 @@ pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Res
     let job = space::job(s, base);
     let rec = slab::take(s, job, Class::C128).ok_or(Status::NoMemory)?;
     let m = Map(rec);
-    if let Err(e) = ops::bind_mapping_copy(&mut s.slots(), src, SlotRef(rec + SLOT)) {
+    let bound = match library {
+        Some(parent) => {
+            ops::bind_mapping_copy_under(&mut s.slots(), parent, cap_rights, SlotRef(rec + SLOT))
+        }
+        None => ops::bind_mapping_copy(&mut s.slots(), src, SlotRef(rec + SLOT)),
+    };
+    if let Err(e) = bound {
         slab::give(s, rec);
         return Err(cap_status(e));
     }
@@ -378,7 +420,38 @@ pub fn map<S: VmStore>(s: &mut S, src: SlotRef, space: &Cap, a: &MapArgs) -> Res
     if let Cap::MemoryObject { ptr, .. } = cap {
         list::push(s, object::mappings_head(Obj(ptr)), rec, LINKS);
     }
+    if library.is_some() {
+        space::set_library(s, base, a.va);
+    }
     Ok(m)
+}
+
+/// Checks an executable map of the library's object `o` against its rules
+/// (module docs, "The kernel interface library"), and returns the slot of
+/// the original its copy goes under: the exact code segment, at a nonzero
+/// address, and an original that names `o`. Otherwise "invalid argument".
+fn library_parent<S: VmStore>(s: &S, o: Obj, a: &MapArgs) -> Result<SlotRef, Status> {
+    let (first, pages) = object::library_code(s, o).ok_or(Status::InvalidArgument)?;
+    if a.va == 0 || a.offset != first || a.pages != pages {
+        return Err(Status::InvalidArgument);
+    }
+    let parent = s.library_original().ok_or(Status::InvalidArgument)?;
+    match slot::cap(&s.slots(), parent) {
+        Cap::MemoryObject {
+            ptr, binding: None, ..
+        } if ptr == o.0 => Ok(parent),
+        _ => Err(Status::InvalidArgument),
+    }
+}
+
+/// The range `[start, end)` of `space`'s executable library mapping, if it
+/// has one ([`space::library`]).
+pub fn library_range<M: PhysWords>(mem: &M, space: u64) -> Option<(u64, u64)> {
+    let start = space::library(mem, space);
+    if start == 0 {
+        return None;
+    }
+    space::containing(mem, space, start).map(|(_, r)| (r.va, r.end()))
 }
 
 /// The dead records Map frees in its own range before it refuses "busy".
@@ -582,8 +655,9 @@ pub fn step_record<S: VmStore>(s: &mut S, space: u64, m: Map) {
 
 /// Unmaps every mapping inside `pages` pages from `va` of the address
 /// space whose capability is `space`, which needs the write right (module
-/// docs). A range that would cut a mapping is refused, with nothing
-/// changed ("invalid argument"). Each mapping's copy has its descendants
+/// docs). A range that would cut a mapping, or that touches the space's
+/// executable library mapping, is refused, with nothing changed ("invalid
+/// argument"). Each mapping's copy has its descendants
 /// revoked, then is deleted, its unbind clearing its entries, then its
 /// record is freed. On [`Preempted`] the call is made again: each mapping
 /// keeps its own progress, and those already gone are gone, so it goes on.
@@ -604,6 +678,11 @@ pub fn unmap<S: VmStore, P: Pending>(
         Cap::Null => return Ok(Err(Status::InvalidCapability)),
         _ => return Ok(Err(Status::WrongKind)),
     };
+    // The library's code stays mapped while the space exists (ADR 0059,
+    // rule 3).
+    if library_range(s, base).is_some_and(|(lo, hi)| va < hi && lo < end) {
+        return Ok(Err(Status::InvalidArgument));
+    }
     // Only the two ends can cut a mapping.
     let cuts_start = space::containing(s, base, va).is_some_and(|(_, r)| r.va < va);
     let cuts_end = space::containing(s, base, end - PAGE_SIZE).is_some_and(|(_, r)| r.end() > end);
@@ -739,13 +818,21 @@ fn describe<S: VmStore>(s: &S, m: Map, r: &MapRec) -> Description {
 /// the mapping's rights (K42). So revoking the object's capability,
 /// unmapping, or destroying the space takes it back. A mapping whose
 /// object is destroyed or still being made yields none: "object
-/// destroyed" or "busy".
+/// destroyed" or "busy". The space's executable library mapping yields
+/// none either, "invalid argument" with nothing changed: its copy is a
+/// child of the library's original, which no holder's revocation reaches
+/// and Unmap refuses (module docs), so a capability made from it would
+/// outlive every revocation a process can make (ADR 0049, rule 4). Its
+/// read-only mappings yield as any other does.
 pub fn yield_cap<S: VmStore>(s: &mut S, m: Map, dst: SlotRef) -> Result<(), Status> {
     let r = read(s, m);
     if r.flags.dying {
         return Err(Status::ObjectDestroyed);
     }
     if let Some(Target::Object(o)) = target(s, m) {
+        if r.flags.exec && object::library_code(s, o).is_some() {
+            return Err(Status::InvalidArgument);
+        }
         let o = object::read(s, o).ok_or(Status::ObjectDestroyed)?;
         object::live(&o)?;
     }

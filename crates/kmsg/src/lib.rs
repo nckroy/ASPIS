@@ -307,7 +307,9 @@ pub enum Fault {
         number: u64,
     },
     /// `badge` is the scheduling context's; `used` the time it used, in
-    /// counts of the virtual count.
+    /// counts of the virtual count, since `aspis.kernel.sched_context`'s
+    /// `consumed` or the last timeout fault read it, as seL4 MCS's
+    /// `consumed` is: the delivery resets that count (C17a).
     Timeout {
         badge: u64,
         used: u64,

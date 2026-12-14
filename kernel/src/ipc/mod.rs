@@ -18,8 +18,8 @@
 //!   (K24, K31), and threads bound to an eventcount.
 //! - [`waitset`]: wait sets (K08, K32, K33).
 //! - [`fault`]: faults over endpoints.
-//! - [`syscall`]: the calls, decoded from registers: what the test trap
-//!   calls now, and C17's entry table later.
+//! - [`syscall`]: the calls, decoded from registers: what C17a's dispatch
+//!   table (`crate::syscall`) and the test trap call.
 //!
 //! **The seams the rest of the kernel calls.** The capability layer passes
 //! C14's kinds here: an endpoint's or an eventcount's queue zombie is
@@ -41,8 +41,8 @@
 //! marks the receiver's page dirty, and sends `aspis.kernel.fault/1`; its
 //! later stages add word waits on the same nodes, trees and costs, and page
 //! requests on endpoint queues. C16: the job check of a buffer, and
-//! memory requests as one-way kernel messages. C17: the system-call entry
-//! and numbers around [`syscall`]. C70: a debugger reads a thread's wait
+//! memory requests as one-way kernel messages. C17a: the system-call entry
+//! and numbers around [`syscall`] (`crate::syscall`). C70: a debugger reads a thread's wait
 //! and its IPC state.
 
 pub mod buffer;

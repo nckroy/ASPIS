@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a message with K28's fields in another order.
+
+// expect: its fields are not K28's
+
+[id(org.example.kc.region_fields_order), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_fields_order {
+    [closed] struct message { data: bytes<960>, label: u64, caps: seq<u64, 3> }
+    @1 send(m: message);
+}

@@ -388,7 +388,53 @@ crate::kernel_smp_test!(its_sequence, {
     let mut sc = scratch(22);
     step_rebind_window(&mut sc, id);
     done(sc);
+    let mut sc = scratch(22);
+    step_identify(&mut sc, id);
+    done(sc);
 });
+
+/// Step 21: `cnode/identify` through the library (K75): an ITS device's
+/// object is `aspis.kernel.its_device`, and its handler, an LPI's,
+/// `aspis.kernel.interrupt_handler` (kcap's tags 23 and 21, through
+/// `kinterface::kind::public`), each with its rights. The capabilities
+/// are moved into a CNode of the test's for the call, and back after.
+fn step_identify(sc: &mut Scratch, id: u16) {
+    use crate::syscall::testkit::{Proc, abi::cnode_v1::identify as idf, words};
+    let ram = sc.ram;
+    let d = map(sc, ram, request(id, 1, 1 << here()));
+    let c = sc.make(ObjectType::CNode(2));
+    let Cap::CNode { ptr, .. } = cap::cap(c) else {
+        panic!("no CNode");
+    };
+    let at = SlotRef(ptr);
+    let (obj, h) = (cap::cap(d.obj), cap::cap(d.handler(0)));
+    cap::move_cap(d.obj, at).unwrap();
+    cap::move_cap(d.handler(0), at.offset(1)).unwrap();
+    let mut p = Proc::new(sc);
+    let calls: [usize; 2] = core::array::from_fn(|k| {
+        let w = words(&idf::In {
+            index: k as u64,
+            depth: 2,
+        });
+        p.push(kabi::iface::CNODE, idf::INDEX, sc.addr_of(c), &w)
+    });
+    p.run(sc);
+    cap::move_cap(at, d.obj).unwrap();
+    cap::move_cap(at.offset(1), d.handler(0)).unwrap();
+    for (k, (kind, held)) in [
+        (kabi::iface::ITS_DEVICE, obj),
+        (kabi::iface::INTERRUPT_HANDLER, h),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = p.out::<idf::Out>(calls[k]);
+        assert_eq!(p.ret(calls[k]), 0, "slot {k}: {held:x?}");
+        assert_eq!(o.kind, u64::from(kind), "slot {k}: {held:x?}");
+        assert_eq!(o.rights, u64::from(held.rights().bits()), "slot {k}");
+    }
+    d.delete();
+}
 
 /// Step 15: `its_setup` (K38, K40). Refusals first, two of them through
 /// the test trap's ITS_SETUP; then a setup stopped at a preemption point,

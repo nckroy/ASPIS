@@ -80,7 +80,7 @@ const fn use_of(usage: Use) -> kjob::Use {
 /// `None` when it has none. [`Job::NONE`], a boot object's, never takes a
 /// page: a boot object's own records are boot pages. An address space the
 /// kernel builds at boot takes its tables from the root job instead, so it
-/// is set up with the root job's word (module [`super`], C17's seam).
+/// is set up with the root job's word (module [`super`], C17b's seam).
 pub fn take(job: Job, usage: Use) -> Option<u64> {
     if job == Job::NONE {
         debug_assert!(false, "a page taken for a boot object");

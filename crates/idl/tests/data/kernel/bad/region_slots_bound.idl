@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: receive slots that aren't three.
+
+// expect: receive slots are a seq<slot_name, 3>
+
+[id(org.example.kc.region_slots_bound), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_slots_bound {
+    [closed] struct slot_name { cnode: u64, index: u64, depth: u8 }
+    @1 recv(r: seq<slot_name, 2>);
+}

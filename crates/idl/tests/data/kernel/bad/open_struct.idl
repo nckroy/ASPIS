@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: an open struct, whose layout would change with a field a later minor adds.
+
+// expect: a [kernel] interface's structs are [closed]
+
+[id(org.example.kc.open_struct), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface open_struct {
+    struct s { a: u64 }
+}

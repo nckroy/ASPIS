@@ -22,9 +22,9 @@
 //! Unmap are memory objects' since C15 ([`crate::vm`]). The boot capability
 //! space is in [`boot`].
 //!
-//! C11 has no threads, so no system call reaches these yet, and lookups
-//! start at the boot root CNode. C12 and C14 decode invocations, look the
-//! capabilities up from the calling thread's root CNode, and call these.
+//! The system calls (`crate::syscall`; C12 to C17a) look capabilities up
+//! from the calling thread's root CNode and call these; [`lookup_slot`]
+//! and [`lookup_cap`] start at the boot root CNode, for the in-QEMU tests.
 //! Since C13a, [`budget`] checks for a pending interrupt, so a long
 //! operation stops at its next preemption point when one waits; the
 //! run-to-end wrappers ([`delete`], [`revoke`], [`retype`]) call again
@@ -88,9 +88,10 @@
 //!   being taken back, is refused ([`retype_with`]); a new thread joins the
 //!   job of its untyped memory, and a new scheduling context counts against
 //!   that job's share (K14).
-//! - **C17:** the capability-table copy, as a library operation built on
-//!   [`copy`] (K09); the ABI numbers for kinds and errors (K28, K30);
-//!   publishing identify (K75).
+//! - **C17a:** the capability-table copy, a library operation built on the
+//!   CNode invocations (K09; `kinterface::copy`); the ABI numbers for kinds
+//!   and errors (K28, K30); identify (K75). The CNode invocations are
+//!   `crate::syscall::cnode`'s.
 //! - **C19:** the root server receives the root CNode's capability, from
 //!   root slot [`boot::ROOT_SELF`], and the layout of root slots 2 to 15.
 
@@ -405,17 +406,20 @@ pub fn cap(slot: SlotRef) -> Cap {
 
 /// The slot that `addr` names at exactly `depth` bits from the boot root
 /// CNode, for a CNode operation. C12: from the calling thread's root.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn lookup_slot(addr: u64, depth: u32) -> Result<SlotRef, LookupError> {
     lookup::lookup_slot(&DirectSlots, boot::root(), addr, depth)
 }
 
 /// The capability that `addr` names from the boot root CNode, for an
 /// invocation, with its slot. C12: from the calling thread's root.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn lookup_cap(addr: u64) -> Result<(SlotRef, Cap), LookupError> {
     lookup::lookup_cap(&DirectSlots, boot::root(), addr)
 }
 
 /// Copies the capability in `src` into the empty slot `dst`, as its child.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn copy(src: SlotRef, dst: SlotRef) -> Result<(), Error> {
     check_job(src)?;
     ops::copy(&mut DirectSlots, src, dst)
@@ -514,6 +518,7 @@ pub fn retype_with<P: Pending>(
 /// [`retype_with`], run to the end: a preempted call is made again, and
 /// resumes the reset where the watermark records it. Each call clears at
 /// least one chunk before it checks, so the loop ends.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn retype(
     ut: SlotRef,
     ty: ObjectType,
@@ -531,11 +536,13 @@ pub fn retype(
 
 /// Resets the piece of the untyped capability in `ut`, which nothing may
 /// derive from (`kcap::ops::reset`). Under `budget`.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn reset_with<P: Pending>(ut: SlotRef, budget: &mut Budget<P>) -> Result<(), Error> {
     ops::reset(&mut DirectSlots, ut, budget)
 }
 
 /// [`reset_with`], run to the end, as [`retype`].
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn reset(ut: SlotRef) -> Result<(), Error> {
     loop {
         match reset_with(ut, &mut budget()) {
@@ -570,6 +577,7 @@ pub fn delete(slot: SlotRef) {
 }
 
 /// [`revoke_with`], run to the end, as [`delete`].
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn revoke(slot: SlotRef) {
     while revoke_with(slot, &mut budget()).is_err() {}
 }

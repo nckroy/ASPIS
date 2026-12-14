@@ -11,3 +11,12 @@
 #![forbid(unsafe_code)]
 
 include!(concat!(env!("OUT_DIR"), "/fixtures.rs"));
+
+/// The bindings of the `[kernel]` conformance corpus
+/// (`crates/idl/tests/data/kernel/ok/`), each interface at its version and
+/// each earlier minor: every shape the checker takes in a `[kernel]`
+/// interface, compiled, with its own `MODULES`. aspis-rt compiles the
+/// corpus's ABI modules and glue against these.
+pub mod conformance {
+    include!(concat!(env!("OUT_DIR"), "/conformance.rs"));
+}

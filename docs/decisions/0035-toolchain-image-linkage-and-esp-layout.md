@@ -4,7 +4,7 @@
 # 0035. Toolchain, image linkage and the ESP layout
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -40,7 +40,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
    - The stub loads the kernel's segments at a physical address aligned to 2 MiB, zeroes its uninitialized data and applies its relocations for the chosen virtual base. The kernel never relocates itself.
    - Read-only protection starts after relocation. Some relocations land in the kernel's read-only data. The stub applies them while nothing is write-protected: the MMU is on under UEFI's identity map, and the kernel isn't running yet. The kernel maps its text and read-only data read-only only after that, when it builds its own page tables in C10, which also makes every mapping either writable or executable, never both ([0048](0048-kernel-memory-and-address-spaces.md), rule 6).
    - The build links the stub with `/version:1.0`, `/Brepro` and `/DEBUG:NONE`, so the image's major version is 1, its timestamp is deterministic, and no PDB or debug record is produced. So `aspis.efi` doesn't depend on where it was built. Debugging the stub uses symbols from a separate build when it needs them.
-   - The build order is: the kernel, then `initfs.img`, then the stub that embeds both, then signing.
+   - The build order is: the kernel interface library, then the kernel, then `initfs.img`, then the stub that embeds both, then signing. The library is built once, checked and flattened, and both kernel flavors embed the same bytes ([0059](0059-the-kernel-interface-library.md), rule 3).
 4. **The stub may move the kernel.** Because the kernel is position-independent and the stub relocates it, the stub can choose its virtual base. Until C78, the base is fixed. Whether the stub randomizes it, using the firmware's seed for its own purpose as [0021](0021-entropy-before-keys.md), rule 3 allows, is decided with C78.
 5. **User-space programs are `no_std` until there is a std port.**
    - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and linker script.

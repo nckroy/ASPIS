@@ -19,5 +19,11 @@ abnf = { workspace = true }
 # interfaces' object IDs, which it reads with the IDL front end.
 aspis-object-id.workspace = true
 idl.workspace = true
+# It checks the [kernel] interfaces' errors against the status catalog,
+# and their methods against the private ABI's method table (C17a).
+kabi.workspace = true
+# The library's build reads its entry table (C17a).
+aspis-kil-format.workspace = true
+kipc.workspace = true
 initfs = { workspace = true, features = ["std"] }
 sha2.workspace = true

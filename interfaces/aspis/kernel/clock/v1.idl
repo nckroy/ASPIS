@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The node's virtual count as time (ADR 0051, rule 5; ADR 0059, rule 1;
+//! kernel specification, "The timer and deadlines", K19).
+//!
+//! The library runs these at EL0, from the counter's frequency: no call
+//! reaches the kernel. Every deadline in the kernel interfaces is an
+//! absolute value of the virtual count, and these convert to and from
+//! nanoseconds, saturating at 2^64 - 1. The interface names no object, so
+//! no `slot<>` or `cap<>` may name it.
+
+[id(aspis.kernel.clock), object_id(reserved(0x0114)), version(1.0), kernel]
+interface clock {
+    /// The virtual count now.
+    [static]
+    @1 now() -> u64;
+
+    /// The counter's frequency, in counts a second.
+    [static]
+    @2 frequency() -> u64;
+
+    /// `nanoseconds` as counts, rounded up, so a wait is never short.
+    [static]
+    @3 to_counts(nanoseconds: u64) -> u64;
+
+    /// `counts` as nanoseconds, rounded down.
+    [static]
+    @4 to_nanos(counts: u64) -> u64;
+
+    /// The deadline `nanoseconds` from now: never 0, which means no
+    /// deadline.
+    [static]
+    @5 deadline_after(nanoseconds: u64) -> u64;
+}

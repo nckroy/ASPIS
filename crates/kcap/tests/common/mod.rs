@@ -181,6 +181,8 @@ pub fn key(cap: &Cap) -> ObjKey {
             kind: ZombieKind::Job,
             ..
         } => 18,
+        // There is one log ring (C17a).
+        Cap::LogRing { .. } => return (19, 0, 0),
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));

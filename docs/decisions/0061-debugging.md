@@ -4,7 +4,7 @@
 # 0061. Debugging: the kernel, user threads and crash dumps
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -37,7 +37,7 @@ Claude drafted this record on 2026-11-25.
    The table's format, the hash and the record are in the [kernel specification](../design/kernel-specification.md#the-panic-symbol-table).
 3. **A debugger works through capabilities**, and the kernel checks nothing else.
    - **The thread's capability with read** lets it read the thread's state and registers, `TPIDR_EL0` among them ([0047](0047-the-kernel-follows-sel4.md), rule 2). **With write**, it may also suspend and resume the thread, write its registers, single-step it, set hardware breakpoints and watchpoints, which change no memory, and make itself the thread's fault handler ([0056](0056-faults-and-page-fetch-deadlines.md), rule 1).
-   - **The address space's capability with read** lets it read resident memory, and list the mappings as descriptions without capabilities. **With write**, it may also write resident memory, and listing yields each mapping's memory-object capability with the mapping's rights ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 3).
+   - **The address space's capability with read** lets it read resident memory, and list the mappings as descriptions without capabilities. **With write**, it may also write resident memory, and listing yields each mapping's memory-object capability with the mapping's rights, except for the executable mapping of the kernel interface library, which yields none ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 3; [0059](0059-the-kernel-interface-library.md), rule 3).
    - **A debugger's access never waits and never faults the kernel.** It fails at once with "not resident" rather than wait for a pager ([0048](0048-kernel-memory-and-address-spaces.md), rule 5), and with "not RAM" at an address mapped to a device memory object, so the kernel never touches MMIO for a debugger.
    - **A write needs a mapping with the write right.** The one exception is the private clone of rule 4, mapped read-only and executable, for which the debugger also presents the clone's capability with the write right. A holder of that could map the clone writable anyway, so the exception adds no authority. So a write never reaches an immutable object ([0025](0025-twelve-factor-app-contract.md), rule 6), nor an object the process maps read-only, such as a shared file.
    - **A write never spends another job's memory.** A write to a page shared copy-on-write gives the written object its own frame, from its own job, or fails with "no memory" ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4; [0058](0058-jobs-and-budgets.md), rule 6).

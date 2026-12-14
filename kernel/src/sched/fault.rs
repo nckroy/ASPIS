@@ -29,7 +29,7 @@ use kcap::cap::{Binding, Cap};
 
 /// A fault's kind, as its record numbers it: the methods of
 /// `aspis.kernel.fault/1` (kernel specification, "Fault delivery"). The
-/// numbers are the kernel's own until C17 publishes the interface.
+/// numbers are the interface's method numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Kind {
@@ -105,6 +105,10 @@ pub fn raise(t: Tcb, kind: Kind, esr: u64, addr: u64) {
 /// [`raise`], with what the kind adds in the record's `extra`: a memory
 /// fault's need and cause (C15).
 pub fn raise_with(t: Tcb, kind: Kind, esr: u64, addr: u64, extra: u64) {
+    // A fault's thread holds no call's status in x0
+    // (`crate::testing::status`).
+    #[cfg(aspis_test_build)]
+    crate::testing::status::forget(t);
     let pc = t.with(|b| b.ctx.pc);
     t.update(|s| {
         s.fault = FaultRecord {

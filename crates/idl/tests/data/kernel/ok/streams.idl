@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A conformance fixture, not an interface of ASPIS: kernel streams, read
+//! one item a call from `after: u64?`, whose items end in a string or
+//! bytes that the library reads in pieces (kernel specification, "The log
+//! ring"; `idl::kernel`): items with and without other fields, at the
+//! prefix limit and the whole item's 4 KiB limit, with keyword names, and
+//! with errors that carry detail fields or none.
+
+[id(org.example.kc.streams), object_id(reserved(0x0f04)), version(1.0), kernel]
+interface streams {
+    enum level: u8 {
+        low = 0,
+        high = 1,
+    }
+
+    /// Errors with and without detail fields, named after keywords.
+    [refused]
+    error gone = 2;
+    [refused]
+    error type = 5 {
+        match: u64?,
+        loop: bool,
+        fn: level,
+        mod: i32,
+    };
+
+    /// An item of one field, the octets.
+    [closed]
+    struct bare {
+        text: string<2000>,
+    }
+
+    /// An item with words before its bytes, named after keywords, at the
+    /// whole item's limit: 5 words, a length word and 4,048 octets make
+    /// 4,096.
+    [closed]
+    struct type_item {
+        type: u64,
+        match: level,
+        loop: bool,
+        mod: i16,
+        ref: u8,
+        data: bytes<4048>,
+    }
+
+    /// An item whose other fields and length word leave exactly one word
+    /// of octets in a piece: 8 + 904 + 8 + 8 = 928.
+    [closed]
+    struct full {
+        a: bytes<904>,
+        t: string<64>,
+    }
+
+    /// An item with buffer-borne fields before its octets.
+    [closed]
+    struct nested {
+        a: seq<u32, 4>,
+        b: array<u8, 40>,
+        c: string<8>,
+        t: bytes<100>,
+    }
+
+    /// A stream with no errors.
+    [requires(read), lossy]
+    @1 bare(after: u64?) -> stream<bare>;
+
+    /// A stream named after a keyword, whose errors carry detail fields.
+    [requires(read), lossy]
+    @2 type(after: u64?) -> stream<type_item> error(gone, type);
+
+    /// A stream at the prefix limit, with an error with no detail.
+    [requires(read), lossy]
+    @3 full(after: u64?) -> stream<full> error(gone);
+
+    /// A stream with buffer-borne fields in its item.
+    [lossy]
+    @4 nested(after: u64?) -> stream<nested> error(type);
+
+    /// An ordinary method beside the streams.
+    @5 count() -> u64 error(type);
+}

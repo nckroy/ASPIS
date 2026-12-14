@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a message beside a buffer-borne value, and a delivery beside one in a reply: both fill the message area.
+
+// expect: method 'send''s request has a message or a delivery and a value for the IPC buffer
+// expect: method 'r''s reply has a message or a delivery and a value for the IPC buffer
+
+[id(org.example.kc.region_beside_buffer), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_beside_buffer {
+    [closed] struct message { label: u64, data: bytes<960>, caps: seq<u64, 3> }
+    [closed] struct delivery { label: u64, data: bytes<960>, transferred: u8, unwrapped: u8, badges: seq<u64, 3>, advance: bool, badge: u64 }
+    @1 send(m: message, x: seq<u64, 4>);
+    @2 r() -> (d: delivery, x: seq<u64, 4>);
+}

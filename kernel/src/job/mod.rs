@@ -25,7 +25,8 @@
 //!   and a piece's binding unbinding ([`drain`], [`unbind_memory_endpoint`],
 //!   [`unbind_piece`]);
 //! - [`ops`]: the job and job-memory capabilities' operations, which
-//!   [`syscall`] decodes for the test trap now and C17's entry table later;
+//!   [`syscall`] decodes for C17a's dispatch table (`crate::syscall`) and
+//!   the test trap;
 //! - [`memreq`]: memory requests' effects on threads, endpoints and work
 //!   lists (K51).
 //!
@@ -46,13 +47,11 @@
 //!
 //! # Seams for later chunks
 //!
-//! - **C17:** the system-call numbers of [`syscall`]'s calls, JOB_GIVE_ROOT
-//!   among them, and their argument layouts: JOB_CARVE's and JOB_LEND's
-//!   giver in x3, JOB_LIST_CHILDREN's run of destination slots in x2 and
-//!   its yields' status in x3, JOB_INFO's two bound counts; the `[kernel]`
-//!   IDL of the job and job-memory interfaces; the numbers of statuses 19
-//!   to 21.
-//! - **C17 and C49:** the rest of K62, how a spawner gets a job; a listing
+//! - **C17a** numbered [`syscall`]'s calls (`kabi::call`, block 0x0c),
+//!   JOB_GIVE_ROOT among them, with their argument layouts unchanged, and
+//!   wrote the `[kernel]` IDL of the job and job-memory interfaces, with
+//!   statuses 19 to 21 kept.
+//! - **C17b and C49:** the rest of K62, how a spawner gets a job; a listing
 //!   of a job's children yields their job capabilities, which is one way.
 //! - **C19:** the root server chooses which boot pieces feed the store
 //!   with JOB_GIVE_ROOT and which stay untyped memory (K04), carves its

@@ -49,19 +49,21 @@ mod gicv3;
 pub mod handler;
 #[cfg(aspis_test_build)]
 mod handler_tests;
-// C17's entry table calls `setup` and `alloc`; until then only the test
-// trap does.
+// C17a's system calls reach `setup` and `alloc` (`crate::syscall`); some
+// of it only the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub mod its;
 #[cfg(aspis_test_build)]
 mod its_tests;
-// C17's entry table calls `alloc`; until then only the test trap does.
+// C17a's system calls reach `alloc` (`crate::syscall`); some of it only
+// the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub mod msi;
 #[cfg(aspis_test_build)]
 mod msi_tests;
 mod state;
-// C17's entry table calls these; until then only the test trap does.
+// C17a's system calls reach these (`crate::syscall`); the calls only
+// tests make are the test trap's.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub mod syscall;
 #[cfg(aspis_test_build)]

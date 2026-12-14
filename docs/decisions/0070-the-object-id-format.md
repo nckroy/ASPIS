@@ -4,7 +4,7 @@
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29, updated 2026-12-02
+- **Date:** 2026-11-29, updated 2026-12-12
 
 ## Context
 
@@ -17,7 +17,7 @@ Accepted records constrain the answers:
 - **The same text** appears in call targets and error references ([`grammars/names.abnf`](../../grammars/names.abnf); [0063](0063-names-and-the-canonical-call-text.md), rule 9), in Cedar entity UIDs, in JSON strings ([0067](0067-the-aspis-idl.md), rule 8) and in the IDL's `object_id(...)` (rule 2). A name is two or more labels of lowercase letters, digits and `_` ([0063](0063-names-and-the-canonical-call-text.md), rule 1). A text made of hex groups joined by `-` can never parse as a name, or as the kernel target `-`.
 - **RFC 9562** (May 2024) is still the current UUID (universally unique identifier) standard. The RFC Editor lists nothing that obsoletes or updates it.
 - **Classes.** 0001 names file, directory, process, thread, endpoint, type, principal, node and realm. [0026](0026-realm-as-cloud-provider.md), rule 2 adds app, deploy, build and release, and the [twelve-factor note §5.3](../design/twelve-factor-apps.md#53-objects) adds binding, route and instance. Interfaces are objects ([0014](0014-versioned-object-apis.md), rule 2). Application types share one general-purpose class ([0027](0027-applications-extend-the-system.md), rule 4).
-- **Reserved IDs in use.** A lock's canonical form keeps `reserved(n)`, so n is inside every published hash ([0067](0067-the-aspis-idl.md), rule 7). Published today: `aspis.rpc` 1.0 (`0x0001`), `aspis.kernel.fault` 1.0 (`0x0120`), `aspis.kernel.pager` 1.0 (`0x0121`), `aspis.kernel.memory_request` 1.0 (`0x0122`), and the call-language note's example `aspis.catalog` 1.0 (`0x0201`). The note's other example, `aspis.kernel.eventcount`, uses `0x0103` and has no published minor.
+- **Reserved IDs in use.** A lock's canonical form keeps `reserved(n)`, so n is inside every published hash ([0067](0067-the-aspis-idl.md), rule 7). Published today: `aspis.rpc` 1.0 (`0x0001`), `aspis.kernel.fault` 1.0 (`0x0120`), `aspis.kernel.pager` 1.0 (`0x0121`), `aspis.kernel.memory_request` 1.0 (`0x0122`), and the call-language note's example `aspis.catalog` 1.0 (`0x0201`). `aspis.kernel.eventcount`, once the note's second example, is the real interface since C17a, at `0x0103`. C17a binds the kernel's interfaces, `0x0100`–`0x0114`, and publishes their 1.0 minors at its merge, all but `aspis.kernel.boot_framebuffer`'s, which C24 publishes.
 - **The genesis key** is the composite signature key of [0003](0003-hybrid-post-quantum-cryptography.md), rule 2. It only certifies operational keys, and the key-encapsulation keys are operational. 0001, rule 3 said the node's UUID hashes "the hybrid key bundle", which didn't match.
 
 Two conflicts sat inside this work, and edits of 0001, 0021 and 0050 settle them in the same change:
@@ -94,26 +94,28 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0001 | reserved | interface | interface | `aspis.rpc` | The system errors ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 6). Published |
    | 0x0002 | reserved | interface | held | — | `aspis.base`, the base discovery interface ([0014](0014-versioned-object-apis.md), rule 5) |
    | 0x0003–0x00ff | reserved | interface | spare | — | Protocol interfaces |
-   | 0x0100 | reserved | interface | held | — | `aspis.kernel.endpoint` |
-   | 0x0101 | reserved | interface | held | — | `aspis.kernel.reply` |
-   | 0x0102 | reserved | interface | held | — | `aspis.kernel.wait_set` |
-   | 0x0103 | reserved | interface | interface | `aspis.kernel.eventcount` | The call-language note's example; no published minor |
-   | 0x0104 | reserved | interface | held | — | `aspis.kernel.thread` |
-   | 0x0105 | reserved | interface | held | — | `aspis.kernel.sched_context` |
-   | 0x0106 | reserved | interface | held | — | Scheduling control (name unconfirmed) |
-   | 0x0107 | reserved | interface | held | — | `aspis.kernel.cspace`, the capability space |
-   | 0x0108 | reserved | interface | held | — | `aspis.kernel.untyped` |
-   | 0x0109 | reserved | interface | held | — | `aspis.kernel.address_space` |
-   | 0x010a | reserved | interface | held | — | `aspis.kernel.memory`, the memory object |
-   | 0x010b | reserved | interface | held | — | `aspis.kernel.pager_object` |
-   | 0x010c | reserved | interface | held | — | `aspis.kernel.job` (C17 confirms it, with D29) |
-   | 0x010d | reserved | interface | held | — | The interrupt controller's interface: `aspis.kernel.interrupt_control` (unconfirmed), or `aspis.kernel.interrupt` if D29 keeps one interface |
-   | 0x010e | reserved | interface | held | — | `aspis.kernel.interrupt_handler` (unconfirmed); spare if D29 keeps one interface |
-   | 0x010f | reserved | interface | held | — | The ITS (interrupt translation service) device (name unconfirmed) |
-   | 0x0110 | reserved | interface | held | — | `aspis.kernel.log_ring` |
-   | 0x0111 | reserved | interface | held | — | `aspis.kernel.boot_framebuffer` |
-   | 0x0112 | reserved | interface | held | — | The device memory object (name unconfirmed; C17 may fold it into the memory interface) |
-   | 0x0113–0x011f | reserved | interface | spare | — | Kernel object interfaces |
+   | 0x0100 | reserved | interface | interface | `aspis.kernel.endpoint` | The endpoint's own operations. A transferred endpoint stays typed as a session (C17a) |
+   | 0x0101 | reserved | interface | interface | `aspis.kernel.reply` | The reply object |
+   | 0x0102 | reserved | interface | interface | `aspis.kernel.wait_set` | The wait set |
+   | 0x0103 | reserved | interface | interface | `aspis.kernel.eventcount` | The eventcount. Once the call-language note's example; C17a rewrote it in place as the real interface |
+   | 0x0104 | reserved | interface | interface | `aspis.kernel.thread` | The thread |
+   | 0x0105 | reserved | interface | interface | `aspis.kernel.sched_context` | The scheduling context |
+   | 0x0106 | reserved | interface | interface | `aspis.kernel.sched_control` | Scheduling control |
+   | 0x0107 | reserved | interface | interface | `aspis.kernel.cnode` | The capability node, named after seL4's CNode. The number was held for the capability space |
+   | 0x0108 | reserved | interface | interface | `aspis.kernel.untyped` | Untyped memory |
+   | 0x0109 | reserved | interface | interface | `aspis.kernel.address_space` | The address space |
+   | 0x010a | reserved | interface | interface | `aspis.kernel.memory` | The memory object |
+   | 0x010b | reserved | interface | interface | `aspis.kernel.pager_object` | The pager capability |
+   | 0x010c | reserved | interface | interface | `aspis.kernel.job` | The job |
+   | 0x010d | reserved | interface | interface | `aspis.kernel.interrupt_control` | The interrupt controller |
+   | 0x010e | reserved | interface | interface | `aspis.kernel.interrupt_handler` | The interrupt handler |
+   | 0x010f | reserved | interface | interface | `aspis.kernel.its_device` | The ITS (interrupt translation service) device |
+   | 0x0110 | reserved | interface | interface | `aspis.kernel.log_ring` | The kernel log ring ([0042](0042-log-ring-and-panic-path.md), rule 5) |
+   | 0x0111 | reserved | interface | interface | `aspis.kernel.boot_framebuffer` | The boot framebuffer. C24 builds its object and publishes the interface |
+   | 0x0112 | reserved | interface | interface | `aspis.kernel.device_memory` | The device memory object |
+   | 0x0113 | reserved | interface | interface | `aspis.kernel.job_memory` | The job-memory capability ([0058](0058-jobs-and-budgets.md), rule 9) |
+   | 0x0114 | reserved | interface | interface | `aspis.kernel.clock` | The library's time conversions, which name no kernel object ([0051](0051-scheduling-timers-and-deadlines.md), rule 5; [0059](0059-the-kernel-interface-library.md), rule 1) |
+   | 0x0115–0x011f | reserved | interface | spare | — | Kernel object interfaces, and the library's own |
    | 0x0120 | reserved | interface | interface | `aspis.kernel.fault` | Published |
    | 0x0121 | reserved | interface | interface | `aspis.kernel.pager` | Published |
    | 0x0122 | reserved | interface | interface | `aspis.kernel.memory_request` | Published |
@@ -137,9 +139,9 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0xf001 | node | directory | node object | — | The node's root directory |
    | 0xf002–0xffff | node | — | spare | — | Per-node well-known objects |
 
-   - **Either list of kernel interfaces fits.** The call-language note and the kernel specification list the kernel's object kinds differently, and each kind in either list has its own number here. D29 and C17 confirm the list. The chunk that confirms a held or unconfirmed name binds it by editing this table in place.
+   - **The kernel interfaces.** C17a confirmed the list (D29): one interface for each kind of capability a program uses, except frames until C20, plus `aspis.kernel.clock`, which names no object. Each is bound above. A frame has no interface until C20, which binds a spare number. The chunk that confirms a held name binds it by editing this table in place.
    - **`reserved(n)`** in the IDL is the reserved authority, sequence n, version 1, class `interface` and random 0. n must be an interface number, `0x0001`–`0x0fff`. An interface in `interfaces/` takes a bound or held number. A spare number is added to this table first.
-   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0120`, `0x0121`, and the example `aspis.catalog`'s `0x0201`) and the other example's (`0x0103`).
+   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0100`–`0x0110`, `0x0112`–`0x0114`, `0x0120`–`0x0122`, and the example `aspis.catalog`'s `0x0201`). `0x0111`, `aspis.kernel.boot_framebuffer`, is bound but unpublished until C24 builds its object.
 6. **The random field.** Every minted ID takes 40 bits of CSPRNG output from the entropy service ([0021](0021-entropy-before-keys.md), rule 1). Every reserved ID, and every node-authority ID below 2^16, has the random field 0. A value derived from the other fields would add no uniqueness. A per-node random salt would make well-known IDs impossible to compute from the node's UUID, and an undetected clone copies the salt anyway.
 7. **Sequence blocks.** Minted numbers start at 2^16. Under an authority other than the reserved one and a node's, every number below 2^16 is unused.
    - The holder of an authority's counter records the last number of a block durably before it issues any number from it. After a crash it resumes after the recorded number. Gaps are allowed, reuse never, and the counter never wraps ([0001](0001-object-identifiers.md), rule 4).
@@ -167,8 +169,8 @@ Claude drafted this record from the options set out for the project owner, who a
 
 ## Consequences
 
-- **D34, D35 and D37 are settled.** D34 by rules 2, 3 and 8, D35 by rules 4 and 5, and D37 by rule 9. **D36 is settled** by the edits of [0001](0001-object-identifiers.md) (its table and rules 4, 5 and 7), [0021](0021-entropy-before-keys.md) (rules 3 and 5, and Consequences) and [0050](0050-ids-for-kernel-objects.md) (rule 6), with rules 5 and 6 here. The call-language note's L01 is settled, and L02 except for the kernel interface list (D29, C17).
-- **C17 can use `0x0100`–`0x0122` now.** They are numbers only, and `reserved(n)` hides the authority.
+- **D34, D35 and D37 are settled.** D34 by rules 2, 3 and 8, D35 by rules 4 and 5, and D37 by rule 9. **D36 is settled** by the edits of [0001](0001-object-identifiers.md) (its table and rules 4, 5 and 7), [0021](0021-entropy-before-keys.md) (rules 3 and 5, and Consequences) and [0050](0050-ids-for-kernel-objects.md) (rule 6), with rules 5 and 6 here. The call-language note's L01 and L02 are settled, L02's kernel interface list by C17a (D29).
+- **The kernel's interfaces use `0x0100`–`0x0122`.** They are numbers only, and `reserved(n)` hides the authority.
 - **Reserved IDs sort last.** That costs nothing.
 - **IDs are 72 characters in logs,** 8 more than the 64 hex digits the build used until now.
 - **The interim forms are gone.** The IDL's `hex(...)` gives way to the text form, so the compiler's fixtures' locks change. No published lock changes, because the canonical form keeps `reserved(n)`. C07's interim `reserved(n)` octets, the Nil UUID with class 0, become the Max UUID with class `interface`. That is a regeneration of the bindings, not a lock change.
@@ -176,7 +178,6 @@ Claude drafted this record from the options set out for the project owner, who a
 - **Still open, each with its owner:**
   - naming objects made between the gate and storage, and the per-boot processes ([design backlog, D161](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate));
   - detecting a restore or clone, and what carries over after a restore (C25);
-  - the kernel's interface list and its unconfirmed names (D29, C17);
   - the `publisher` kind (D110);
   - classes for groups, memory objects and jobs, and for an issuer's trust registration (rule 3; C36).
 

@@ -124,7 +124,7 @@ jobs:
   # The fuzz targets (ADR 0068, rules 6 and 7; docs/design/call-language.md,
   # "Per change"): build every target with the pinned cargo-fuzz, check
   # the oracle, replay every seed, regression and cached corpus input
-  # once (the corpora of both nightly shards), fuzz the targets the change
+  # once (the corpora of all five nightly shards), fuzz the targets the change
   # selects for 60 s each (600 s in all; each after its corpus load,
   # which comes on top), and run the ABNF differential's self-test and
   # 300 of its cases. Findings are uploaded for 7 days: until the first
@@ -157,9 +157,10 @@ jobs:
           key: fuzz-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}-${{ hashFiles('rust-toolchain.toml') }}
       - run: cargo xtask fuzz install
       - run: cargo xtask fuzz build
-      # The nightly's newest corpus, one cache per nightly shard, each
-      # holding its own targets' directories: the second restore adds its
-      # directories beside the first's. This job never saves them.
+      # The nightly's newest corpus, one cache per nightly shard
+      # (`fuzz_gate::NIGHTLY_SHARDS`), each holding its own targets'
+      # directories: each restore adds its directories beside the earlier
+      # ones'. This job never saves them.
       - name: Fuzz corpus (shard 1)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -172,6 +173,24 @@ jobs:
           path: build/fuzz/corpus
           key: fuzz-corpus-v2-s2-none
           restore-keys: fuzz-corpus-v2-s2-
+      - name: Fuzz corpus (shard 3)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s3-none
+          restore-keys: fuzz-corpus-v2-s3-
+      - name: Fuzz corpus (shard 4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s4-none
+          restore-keys: fuzz-corpus-v2-s4-
+      - name: Fuzz corpus (shard 5)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s5-none
+          restore-keys: fuzz-corpus-v2-s5-
       - run: cargo xtask fuzz replay
       # The seed is the run number, printed, so `cargo xtask fuzz run
       # <target> --time 60 --seed <n>` repeats a target's run.
@@ -283,5 +302,6 @@ jobs:
         with:
           qemu: "false"
       # Two builds, in different directories and as different users, must
-      # give the same aspis.efi and initfs.img (ADR 0038, rule 1).
+      # give the same aspis.efi, initfs.img and kernel interface library
+      # image, aspis-kernel-interface.bin (ADR 0038, rule 1).
       - run: sh tools/ci/reproducible.sh

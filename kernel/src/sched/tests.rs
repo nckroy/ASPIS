@@ -99,7 +99,7 @@ crate::kernel_test!(first_thread_is_suspended_at_priority_255, {
     assert_eq!(t.slot_cap(5).binding(), Some(Binding::Context));
     assert_eq!(Sc(ptr).header().home, t.0);
     assert!(Sc(ptr).is_configured());
-    // No root CNode, address space or endpoints: C17 and C19 set them.
+    // No root CNode, address space or endpoints: C17b and C19 set them.
     for i in [1, 2, 3, 4] {
         assert!(t.slot_cap(i).is_null(), "first thread slot {i}");
     }
@@ -442,7 +442,11 @@ crate::kernel_test!(budget_exhaustion_sends_timeout_fault_with_badge, {
     let f = u.tcb.state().fault;
     assert_eq!(f.kind, Kind::Timeout as u64);
     assert_eq!(f.addr, 0xbad6e, "the fault doesn't carry the badge");
-    assert!(f.extra > 0, "the fault doesn't carry the time used");
+    // The time used is read at delivery, as seL4's `setMRs_fault` reads
+    // it: queued, the fault has read nothing yet.
+    let ctx = u.tcb.sc().unwrap_or_else(|| panic!("no context"));
+    assert!(ctx.header().consumed > 0, "no time was charged");
+    assert_eq!(ctx.header().consumed_read, 0, "read before delivery");
     // It waits for its handler's reply, not for its refill: it donated
     // nothing, and its context stays its own.
     run_ms(20);
@@ -450,8 +454,15 @@ crate::kernel_test!(budget_exhaustion_sends_timeout_fault_with_badge, {
     assert!(!u.tcb.has(flag::QUEUED));
     assert!(u.tcb.sc().is_some());
     // A handler's reply resumes it: the fault was delivered as a plain
-    // call, which donated nothing.
+    // call, which donated nothing. Its delivery read the time used, all
+    // of it so far, and reset it, as `sched_context/consumed` does.
     assert_eq!(answer_fault(&mut sc, ep), u.tcb);
+    let h = ctx.header();
+    assert!(
+        h.consumed_read > 0,
+        "the delivery didn't read the time used"
+    );
+    assert!(h.consumed_read <= h.consumed);
     assert_eq!(u.tcb.wait(), Wait::None);
     // Removing the endpoint while a timeout fault is queued withdraws it,
     // and the thread waits for its refill instead (K50).

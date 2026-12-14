@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Scheduling control: one core's budget authority (ADR 0051; seL4 MCS's
+//! SchedControl).
+
+[id(aspis.kernel.sched_control), object_id(reserved(0x0106)), version(1.0), kernel]
+interface sched_control {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The change would take a job's subtree past its limit or an ancestor's,
+    /// or a share past its parent's (ADR 0058, rules 4 and 8).
+    [refused]
+    error at_limit = 20;
+
+    /// Gives `context` a budget of `budget` microseconds every `period`
+    /// microseconds on this control's core, with `extra_refills` refills
+    /// past the minimum, and the badge its timeout faults carry, as seL4's
+    /// SchedControl_ConfigureFlags. `flags` must be 0.
+    @1 configure(context: slot<aspis.kernel.sched_context/1>, budget: u64, period: u64, extra_refills: u64, [sensitive] badge: u64, flags: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, at_limit);
+}

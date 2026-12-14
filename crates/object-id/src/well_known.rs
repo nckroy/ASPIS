@@ -32,46 +32,53 @@ pub const RPC: u16 = 0x0001;
 /// Held for `aspis.base`, the base discovery interface (ADR 0014, rule
 /// 5).
 pub const BASE: u16 = 0x0002;
-/// Held for the endpoint's kernel interface.
+/// `aspis.kernel.endpoint`, the endpoint's kernel interface (C17a confirms
+/// the kernel interfaces, one per kind of kernel object; ADR 0059, rule 1).
 pub const KERNEL_ENDPOINT: u16 = 0x0100;
-/// Held for the reply object's kernel interface.
+/// `aspis.kernel.reply`, the reply object's.
 pub const KERNEL_REPLY: u16 = 0x0101;
-/// Held for the wait set's kernel interface.
+/// `aspis.kernel.wait_set`, the wait set's.
 pub const KERNEL_WAIT_SET: u16 = 0x0102;
-/// `aspis.kernel.eventcount`, the call-language note's example.
+/// `aspis.kernel.eventcount`, the eventcount's.
 pub const KERNEL_EVENTCOUNT: u16 = 0x0103;
-/// Held for the thread's kernel interface.
+/// `aspis.kernel.thread`, the thread's.
 pub const KERNEL_THREAD: u16 = 0x0104;
-/// Held for the scheduling context's kernel interface.
+/// `aspis.kernel.sched_context`, the scheduling context's.
 pub const KERNEL_SCHED_CONTEXT: u16 = 0x0105;
-/// Held for scheduling control's kernel interface.
+/// `aspis.kernel.sched_control`, scheduling control's.
 pub const KERNEL_SCHED_CONTROL: u16 = 0x0106;
-/// Held for the capability space's kernel interface.
-pub const KERNEL_CSPACE: u16 = 0x0107;
-/// Held for untyped memory's kernel interface.
+/// `aspis.kernel.cnode`, the capability node's (C17a names it after
+/// seL4's CNode; the number was held for the capability space).
+pub const KERNEL_CNODE: u16 = 0x0107;
+/// `aspis.kernel.untyped`, untyped memory's.
 pub const KERNEL_UNTYPED: u16 = 0x0108;
-/// Held for the address space's kernel interface.
+/// `aspis.kernel.address_space`, the address space's.
 pub const KERNEL_ADDRESS_SPACE: u16 = 0x0109;
-/// Held for the memory object's kernel interface.
+/// `aspis.kernel.memory`, the memory object's.
 pub const KERNEL_MEMORY: u16 = 0x010a;
-/// Held for the pager object's kernel interface.
+/// `aspis.kernel.pager_object`, the pager capability's.
 pub const KERNEL_PAGER_OBJECT: u16 = 0x010b;
-/// Held for the job's kernel interface, `aspis.kernel.job`, which C17
-/// confirms.
+/// `aspis.kernel.job`, the job's.
 pub const KERNEL_JOB: u16 = 0x010c;
-/// Held for the interrupt controller's kernel interface.
+/// `aspis.kernel.interrupt_control`, the interrupt controller's.
 pub const KERNEL_INTERRUPT_CONTROL: u16 = 0x010d;
-/// Held for the interrupt handler's kernel interface.
+/// `aspis.kernel.interrupt_handler`, the interrupt handler's.
 pub const KERNEL_INTERRUPT_HANDLER: u16 = 0x010e;
-/// Held for the ITS (interrupt translation service) device's kernel
-/// interface.
+/// `aspis.kernel.its_device`, the ITS (interrupt translation service)
+/// device's.
 pub const KERNEL_ITS_DEVICE: u16 = 0x010f;
-/// Held for the log ring's kernel interface.
+/// `aspis.kernel.log_ring`, the kernel log ring's.
 pub const KERNEL_LOG_RING: u16 = 0x0110;
-/// Held for the boot framebuffer's kernel interface.
+/// `aspis.kernel.boot_framebuffer`, the boot framebuffer's, which C24
+/// builds and publishes.
 pub const KERNEL_BOOT_FRAMEBUFFER: u16 = 0x0111;
-/// Held for the device memory object's kernel interface.
+/// `aspis.kernel.device_memory`, the device memory object's.
 pub const KERNEL_DEVICE_MEMORY: u16 = 0x0112;
+/// `aspis.kernel.job_memory`, the job-memory capability's (C17a).
+pub const KERNEL_JOB_MEMORY: u16 = 0x0113;
+/// `aspis.kernel.clock`, the library's time conversions, which name no
+/// kernel object (C17a; ADR 0051, rule 5; ADR 0059, rule 1).
+pub const KERNEL_CLOCK: u16 = 0x0114;
 /// `aspis.kernel.fault`. Published.
 pub const KERNEL_FAULT: u16 = 0x0120;
 /// `aspis.kernel.pager`. Published.
@@ -233,26 +240,28 @@ pub const TABLE: &[Assignment] = &[
     bound(RPC, "aspis.rpc"),
     held(BASE),
     spare(0x0003, 0x00ff),
-    held(KERNEL_ENDPOINT),
-    held(KERNEL_REPLY),
-    held(KERNEL_WAIT_SET),
+    bound(KERNEL_ENDPOINT, "aspis.kernel.endpoint"),
+    bound(KERNEL_REPLY, "aspis.kernel.reply"),
+    bound(KERNEL_WAIT_SET, "aspis.kernel.wait_set"),
     bound(KERNEL_EVENTCOUNT, "aspis.kernel.eventcount"),
-    held(KERNEL_THREAD),
-    held(KERNEL_SCHED_CONTEXT),
-    held(KERNEL_SCHED_CONTROL),
-    held(KERNEL_CSPACE),
-    held(KERNEL_UNTYPED),
-    held(KERNEL_ADDRESS_SPACE),
-    held(KERNEL_MEMORY),
-    held(KERNEL_PAGER_OBJECT),
-    held(KERNEL_JOB),
-    held(KERNEL_INTERRUPT_CONTROL),
-    held(KERNEL_INTERRUPT_HANDLER),
-    held(KERNEL_ITS_DEVICE),
-    held(KERNEL_LOG_RING),
-    held(KERNEL_BOOT_FRAMEBUFFER),
-    held(KERNEL_DEVICE_MEMORY),
-    spare(0x0113, 0x011f),
+    bound(KERNEL_THREAD, "aspis.kernel.thread"),
+    bound(KERNEL_SCHED_CONTEXT, "aspis.kernel.sched_context"),
+    bound(KERNEL_SCHED_CONTROL, "aspis.kernel.sched_control"),
+    bound(KERNEL_CNODE, "aspis.kernel.cnode"),
+    bound(KERNEL_UNTYPED, "aspis.kernel.untyped"),
+    bound(KERNEL_ADDRESS_SPACE, "aspis.kernel.address_space"),
+    bound(KERNEL_MEMORY, "aspis.kernel.memory"),
+    bound(KERNEL_PAGER_OBJECT, "aspis.kernel.pager_object"),
+    bound(KERNEL_JOB, "aspis.kernel.job"),
+    bound(KERNEL_INTERRUPT_CONTROL, "aspis.kernel.interrupt_control"),
+    bound(KERNEL_INTERRUPT_HANDLER, "aspis.kernel.interrupt_handler"),
+    bound(KERNEL_ITS_DEVICE, "aspis.kernel.its_device"),
+    bound(KERNEL_LOG_RING, "aspis.kernel.log_ring"),
+    bound(KERNEL_BOOT_FRAMEBUFFER, "aspis.kernel.boot_framebuffer"),
+    bound(KERNEL_DEVICE_MEMORY, "aspis.kernel.device_memory"),
+    bound(KERNEL_JOB_MEMORY, "aspis.kernel.job_memory"),
+    bound(KERNEL_CLOCK, "aspis.kernel.clock"),
+    spare(0x0115, 0x011f),
     bound(KERNEL_FAULT, "aspis.kernel.fault"),
     bound(KERNEL_PAGER, "aspis.kernel.pager"),
     bound(KERNEL_MEMORY_REQUEST, "aspis.kernel.memory_request"),

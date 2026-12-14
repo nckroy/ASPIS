@@ -124,7 +124,7 @@ fn host_bridges<'b, 'a: 'b>(
 }
 
 /// The destination slots of a request: the k-th, or why it can't be used.
-/// The test trap's and C17's calls name the first, and take the slots after
+/// The test trap's and C17a's calls name the first, and take the slots after
 /// it in its CNode, refusing a run past the CNode's last slot
 /// (`super::syscall::msi_alloc`).
 pub type DstSlots<'a> = dyn Fn(u64) -> Result<SlotRef, Status> + 'a;

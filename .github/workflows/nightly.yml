@@ -5,11 +5,11 @@
 # at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
-# corpus, in two shards, and the ABNF differential on 20,000 generated
+# corpus, in five shards, and the ABNF differential on 20,000 generated
 # cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
 # rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
-# crates/kvm's and crates/kjob's seeded host tests at 20 times their
-# per-change runs.
+# crates/kvm's, crates/kjob's, crates/kinterface's and crates/klog's seeded
+# host tests at 20 times their per-change runs.
 
 name: Nightly
 
@@ -36,16 +36,20 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # two shards: `--shard i/2` runs every second target from the i-th, 8 and
-  # 7 of the 15. The harness merges each target's corpus after its run, and
-  # each shard saves its own targets' corpora under its own cache key, for
-  # the next night and for every pull request's replay, which restores both.
-  # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets a
-  # shard get 10 minutes each, and each one more shortens the others' share,
-  # so the first shard's 8 get 525 s. Corpus loads, merges, the builds and
-  # coverage come on top. A third shard comes when a shard's share gets too
-  # short (docs/design/call-language.md, "Seams for later", `--shard`;
-  # `tests/harness.rs`'s `nightly_shards` fails then).
+  # five shards: `--shard i/5` runs every fifth target from the i-th, 6 or
+  # 5 of the 28 in each (C17a's 13 kernel interface rows took the table
+  # from 15, and the shards from 2). The harness merges each target's
+  # corpus after its run, and each shard saves its own targets' corpora
+  # under its own cache key, for the next night and for every pull
+  # request's replay, which restores them all. `--budget 4200` caps a
+  # shard's fuzzing at 70 minutes: up to 7 targets a shard get 10
+  # minutes each, and each one more shortens the others' share. Corpus
+  # loads, merges, the builds and coverage come on top. A sixth shard
+  # comes when a shard's share gets too short
+  # (docs/design/call-language.md, "Seams for later", `--shard`;
+  # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
+  # `fuzz_gate::NIGHTLY_SHARDS`, and `workflows_have_every_nightly_shard`
+  # holds this matrix, its `--shard` and both workflows' restores to it.
   # The step's own timeout fails the step, rather than canceling the job,
   # so the corpus, coverage and findings are still saved.
   #
@@ -58,16 +62,16 @@ jobs:
   # and kept for 1 day ("Triage and disclosure"). It isn't built yet.
   #
   # The in-QEMU kernel-call fuzzer joins as a job of its own,
-  # `kernel-calls`, once the kernel interfaces' IDL and the interface
-  # library exist (C07 and C17; ADR 0068, rule 11).
+  # `kernel-calls`, with C71, now that the kernel interfaces' IDL and the
+  # interface library exist (C07 and C17a; ADR 0068, rule 11).
   fuzz:
-    name: Fuzz targets (shard ${{ matrix.shard }}/2)
+    name: Fuzz targets (shard ${{ matrix.shard }}/5)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -84,13 +88,13 @@ jobs:
             ~/.cargo/bin/cargo-deny
           key: fuzz-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}-${{ hashFiles('rust-toolchain.toml') }}
       - run: cargo xtask fuzz install
-      # Both shards' caches (`v2` keys, apart from the unsharded `v1`
-      # cache), as the per-change job restores them: the second restore
-      # adds its directories beside the first's. Then only the shard's own
+      # Every shard's cache (`v2` keys, apart from the unsharded `v1`
+      # cache), as the per-change job restores them: each restore adds its
+      # directories beside the earlier ones'. Then only the shard's own
       # targets' directories are kept, so it replays and saves only those,
-      # and a target that moves to the other shard, when a row is inserted
-      # mid-table, takes its corpus with it. A third shard adds a restore
-      # step here and in ci.yml's fuzz job.
+      # and a target that moves to another shard, when a row is inserted
+      # mid-table or a shard is added, takes its corpus with it. A sixth
+      # shard adds a restore step here and in ci.yml's fuzz job.
       - name: Fuzz corpus (shard 1)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -103,11 +107,29 @@ jobs:
           path: build/fuzz/corpus
           key: fuzz-corpus-v2-s2-none
           restore-keys: fuzz-corpus-v2-s2-
+      - name: Fuzz corpus (shard 3)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s3-none
+          restore-keys: fuzz-corpus-v2-s3-
+      - name: Fuzz corpus (shard 4)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s4-none
+          restore-keys: fuzz-corpus-v2-s4-
+      - name: Fuzz corpus (shard 5)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s5-none
+          restore-keys: fuzz-corpus-v2-s5-
       - name: Keep the shard's own corpora
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          keep="$(cargo xtask fuzz list --shard "$SHARD/2" --names)"
+          keep="$(cargo xtask fuzz list --shard "$SHARD/5" --names)"
           mkdir -p build/fuzz/corpus
           for d in build/fuzz/corpus/*/; do
             [ -d "$d" ] || continue
@@ -126,7 +148,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends time; }
-          cargo xtask fuzz nightly --shard "$SHARD/2" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
+          cargo xtask fuzz nightly --shard "$SHARD/5" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
       - name: Save the fuzz corpus
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -144,6 +166,7 @@ jobs:
             build/fuzz/coverage/summary.md
             build/fuzz/coverage/*/report.txt
             build/fuzz/coverage/*/summary.json
+            build/fuzz/coverage/*/generated-*.txt
             build/fuzz/coverage/crates/*/report.txt
             build/fuzz/runs
           retention-days: 14
@@ -244,13 +267,16 @@ jobs:
           path: build/tla/tla2tools.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
       # In shard 1 only, outside its TLC budget: about a minute on CI for
-      # ksched and kipc; kvm's share (C15) is unmeasured, and kjob's (C16)
-      # takes a few seconds, so the step has its own timeout, within the
-      # 10 minutes the job keeps beside TLC's.
-      - name: Seeded scheduler, IPC, memory and job runs, 20 times the per-change count
+      # ksched and kipc; kvm's share (C15) is unmeasured, kjob's (C16) and
+      # kinterface's capability-table copy (C17a, 4,000 seeds) take a few
+      # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15
+      # seconds on a developer's machine, under a minute here; so the step
+      # has its own timeout, within the 10 minutes the job keeps beside
+      # TLC's.
+      - name: Seeded scheduler, IPC, memory, job, table-copy and log-ring runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

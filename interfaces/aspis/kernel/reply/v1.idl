@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Reply objects: the one-shot answer to a call (ADR 0054, rule 6; seL4
+//! MCS's reply objects).
+//!
+//! Replying needs no right beyond holding the reply capability. The grant
+//! right lets the reply carry capabilities ("Rights by object type").
+
+[id(aspis.kernel.reply), object_id(reserved(0x0101)), version(1.0), kernel]
+interface reply {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The reply has no caller any more, or never had one.
+    [refused]
+    error no_caller = 9;
+
+    /// The replier doesn't hold the donated context of the call it answers.
+    [refused]
+    error not_holder = 10;
+
+    /// A message to send (ADR 0054), as `aspis.kernel.endpoint`'s.
+    [closed]
+    struct message {
+        /// The label, at most 48 bits; more is invalid_argument.
+        label: u64,
+        /// Up to 960 octets.
+        data: bytes<960>,
+        /// The capability addresses of up to three capabilities to transfer.
+        [sensitive] caps: seq<u64, 3>,
+    }
+
+    /// Replies to the call the reply object was bound to, and returns the
+    /// caller's scheduling context if it was donated.
+    @1 reply(msg: message) error(invalid_capability, wrong_kind, missing_right, invalid_argument, no_caller, not_holder);
+}

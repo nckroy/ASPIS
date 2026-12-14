@@ -4,7 +4,7 @@
 # 0041. The boot ABI: entry state, boot information and kernel arguments
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-12
 
 ## Context
 
@@ -49,17 +49,18 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    | Record | Contents |
    |---|---|
    | Command line | The kernel arguments, converted from UTF-16 to ASCII (rule 5) |
-   | Memory map | Each range with an ASPIS type (usable, firmware-reserved, ACPI reclaimable, ACPI non-volatile, MMIO, kernel image, initial image, boot information, framebuffer, seed) and the original UEFI type and attributes. UEFI runtime regions are firmware-reserved ([0039](0039-no-uefi-runtime-services.md), rule 2) |
+   | Memory map | Each range with an ASPIS type (usable, firmware-reserved, ACPI reclaimable, ACPI non-volatile, MMIO, kernel image, initial image, boot information, framebuffer, seed, root server image) and the original UEFI type and attributes. UEFI runtime regions are firmware-reserved ([0039](0039-no-uefi-runtime-services.md), rule 2) |
    | Device tree | The physical address and size of the device tree blob, copied into reserved memory |
    | ACPI | The physical address of the ACPI 2.0 RSDP |
    | Framebuffer | Base, size, width, height, stride and pixel format of the linear GOP framebuffer ([0009](0009-text-as-graphics-console.md), rule 2), if there is one |
    | Initial image | Its physical address and size, its SHA-512 digest, and whether the digest was checked or waived ([0040](0040-the-stub-checks-the-initial-image.md), rule 4) |
    | Seed | The physical address and length of a page holding the seed, and its source. Absent if the firmware offered none |
+   | Root server image | The root server's entry point, and for each segment the stub copied from the initial image: its physical address, its virtual offset, its size and its flags. The stub copies the pages into memory it allocates, of the memory map's type "root server image", so the kernel never hands them out as usable. Absent when no root server is started, as in test builds |
    | Kernel placement | The physical base, the virtual base and the slide |
    | Stub | The stub's version, how it was started (GRUB `linux`, `chainloader` or direct), whether it was entered at EL2, and the firmware vendor and revision |
    | TPM event log | Reserved for measured boot (C64) |
 
-   Only the memory map and the kernel placement are required. The kernel prefers the device tree to ACPI when it has both ([0007](0007-initial-hardware-targets.md), rule 3).
+   Only the memory map and the kernel placement are required. The root server image's tag number is assigned in `crates/bootinfo` by C17b, and which entry of the initial image is the root server is [D40](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate)'s, settled with C17b ([kernel specification K80](../design/kernel-specification.md#k80-loading-the-root-servers-image)). [0037](0037-initial-image-format-and-contents.md), rule 4's mapping in place covers the executables the root server starts, not the root server itself, which the stub copies. The kernel prefers the device tree to ACPI when it has both ([0007](0007-initial-hardware-targets.md), rule 3).
 4. **The seed is passed on, never kept.**
    - The stub fills the seed's page with bytes from `EFI_RNG_PROTOCOL` that it hasn't used for its own purposes, and erases every other copy.
    - The kernel never reads the page. It hands the page on as D42 decides, and keeps no copy ([0021](0021-entropy-before-keys.md), rule 1).

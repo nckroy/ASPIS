@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: receive slots whose depth is a u64: the glue passes each as (u64, u64, u8).
+
+// expect: names K28's ReceiveSlots region by its type's name, but its fields are not K28's, cnode: u64, index: u64, depth: u8
+
+[id(org.example.kc.region_slots_types), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface region_slots_types {
+    [closed] struct slot_name { cnode: u64, index: u64, depth: u64 }
+    @1 recv(r: seq<slot_name, 3>);
+}

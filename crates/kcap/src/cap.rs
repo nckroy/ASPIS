@@ -5,8 +5,11 @@
 //! packs its `cap_t` (kernel specification, "Capability spaces and lookup").
 //!
 //! Word 0 bits 0 to 4 hold a tag, and a tag of 0 is the null capability, so
-//! an empty slot is all zero. The tags are the kernel's own: the numbers the
-//! ABI reports for each kind are C17's (kernel specification K28 and K30).
+//! an empty slot is all zero. The tags are the kernel's own, and C17a's
+//! private ABI reports them as its kind codes ([`Kind::code`]): identify
+//! returns one, and retype takes one. They never reach an interface: the
+//! kernel interface library maps them to the public kinds, which are ADR
+//! 0070's interface numbers (ADR 0059, rule 2; kernel specification K75).
 //!
 //! | Kind | Word 0 | Word 1 |
 //! |---|---|---|
@@ -31,6 +34,7 @@
 //! | Interrupt handler | tag, entry pointer >> 7 (5-45) | 0 |
 //! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
 //! | ITS device | tag, size bits (5-8), pointer >> 9 (9-47) | 0 |
+//! | Log ring | tag, rights (5-8) | 0 |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
@@ -70,6 +74,12 @@
 //! memory-object capability it was cloned from, in the read-through role,
 //! a child of it; a clone of such a clone keeps another copy beside the
 //! cloned clone's (K78).
+//!
+//! C17a adds the log ring's capability (ADR 0042, rule 5; ADR 0059, rule
+//! 1): it names the kernel's one log ring, not memory, so it is a kind of
+//! rights alone, as scheduling control is a kind of a core alone. It
+//! copies and mints like any capability, and has no slots, queue or
+//! zombie: the ring is never destroyed.
 //!
 //! C16 adds jobs (ADR 0058). A job capability and a job-memory capability
 //! that name one 2 KiB job record are one object ([`Cap::same_object`]),
@@ -131,7 +141,9 @@ const TAG_PAGER: u64 = 14;
 const TAG_DEVICE_MEMORY: u64 = 15;
 const TAG_JOB: u64 = 16;
 const TAG_JOB_MEMORY: u64 = 17;
-// Tags 18, 19 and 24 to 31 are unused.
+const TAG_LOG_RING: u64 = 18;
+// Tag 19 is kept for the boot framebuffer's object, which C24 builds
+// (C17a; ADR 0042, rule 5). Tags 24 to 31 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
@@ -191,7 +203,8 @@ const ADDR_MASK: u64 = (1 << 48) - 1;
 /// Where an address space's record starts, past its level-0 table.
 pub const RECORD_OFFSET: u64 = 4096;
 /// The record's header: the ASID word, C15's job and mapping-tree words,
-/// and a spare word (`kvm::space`).
+/// and C17a's word for the kernel interface library's code mapping
+/// (`kvm::space`).
 pub const RECORD_HEADER: u64 = 32;
 /// Slots in an address space's record: the park slot alone. Its mappings'
 /// copies live in their mapping records (C15), so C11's binding slots,
@@ -576,6 +589,7 @@ pub const fn wait_set_slots(bits: u8) -> u64 {
 /// The kind of object a capability names, as identify reports it (ADR 0047,
 /// rule 3). An empty slot and a zombie are both [`Kind::Null`]: a zombie is
 /// a deletion in progress, and names nothing a holder can use.
+/// [`Kind::code`] is the number the private ABI reports for it (C17a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Null,
@@ -601,6 +615,41 @@ pub enum Kind {
     // C16's kinds.
     Job,
     JobMemory,
+    // C17a's.
+    LogRing,
+}
+
+impl Kind {
+    /// The kind's code in C17a's private ABI: its capabilities' tag
+    /// (module docs). `cnode/identify` returns it, and `untyped/retype`
+    /// takes it; the kernel interface library maps it to the public kind,
+    /// and `kabi::kind` names each value (kernel specification K75).
+    /// [`Kind::Null`] is 0, for an empty slot and a zombie alike.
+    pub const fn code(self) -> u8 {
+        (match self {
+            Kind::Null => TAG_NULL,
+            Kind::Untyped => TAG_UNTYPED,
+            Kind::CNode => TAG_CNODE,
+            Kind::Frame => TAG_FRAME,
+            Kind::AddressSpace => TAG_ADDRESS_SPACE,
+            Kind::Endpoint => TAG_ENDPOINT,
+            Kind::Thread => TAG_THREAD,
+            Kind::SchedContext => TAG_SCHED_CONTEXT,
+            Kind::SchedControl => TAG_SCHED_CONTROL,
+            Kind::Reply => TAG_REPLY,
+            Kind::Eventcount => TAG_EVENTCOUNT,
+            Kind::WaitSet => TAG_WAIT_SET,
+            Kind::MemoryObject => TAG_MEMORY_OBJECT,
+            Kind::Pager => TAG_PAGER,
+            Kind::DeviceMemory => TAG_DEVICE_MEMORY,
+            Kind::IrqControl => TAG_IRQ_CONTROL,
+            Kind::IrqHandler => TAG_IRQ_HANDLER,
+            Kind::ItsDevice => TAG_ITS_DEVICE,
+            Kind::Job => TAG_JOB,
+            Kind::JobMemory => TAG_JOB_MEMORY,
+            Kind::LogRing => TAG_LOG_RING,
+        }) as u8
+    }
 }
 
 /// Which of the ITS's shared tables an ITS table is (C13b; K38).
@@ -783,6 +832,11 @@ pub enum Cap {
     /// what it allows. It is made from a job capability with the write
     /// right ([`Cap::job_memory_of`]).
     JobMemory { ptr: u64 },
+    /// The kernel log ring (C17a; ADR 0042, rule 5; kernel specification,
+    /// "The log ring"). The read right reads its records and waits for
+    /// more; no right writes, since only the kernel writes the ring. It
+    /// names no memory, and copies like any capability.
+    LogRing { rights: Rights },
 }
 
 impl Cap {
@@ -901,6 +955,7 @@ impl Cap {
                 0,
             ],
             Cap::IrqControl => [TAG_IRQ_CONTROL, 0],
+            Cap::LogRing { rights } => [TAG_LOG_RING | (rights.bits() as u64) << 5, 0],
             Cap::IrqHandler { ptr } => [TAG_IRQ_HANDLER | ((ptr & ADDR_MASK) >> 7) << 5, 0],
             Cap::ItsTable { ptr, bits, role } => [
                 TAG_ITS_TABLE
@@ -1046,6 +1101,9 @@ impl Cap {
                 rights: Rights::from_bits((w0 >> 5) as u8),
             },
             TAG_IRQ_CONTROL => Cap::IrqControl,
+            TAG_LOG_RING => Cap::LogRing {
+                rights: Rights::from_bits((w0 >> 5) as u8),
+            },
             TAG_IRQ_HANDLER => Cap::IrqHandler {
                 ptr: ((w0 >> 5) & mask(41)) << 7,
             },
@@ -1164,7 +1222,7 @@ impl Cap {
             Cap::WaitSet { ptr, bits, .. } => {
                 (MIN_WAIT_SET_BITS..=MAX_WAIT_SET_BITS).contains(&bits) && aligned(ptr, bits as u32)
             }
-            Cap::IrqControl => true,
+            Cap::IrqControl | Cap::LogRing { .. } => true,
             Cap::IrqHandler { ptr } => aligned(ptr, HANDLER_BITS),
             Cap::ItsTable { ptr, bits, .. } => {
                 (MIN_ITS_TABLE_BITS..=MAX_ITS_TABLE_BITS).contains(&bits)
@@ -1254,6 +1312,7 @@ impl Cap {
             Cap::ItsDevice { .. } => Kind::ItsDevice,
             Cap::Job { .. } => Kind::Job,
             Cap::JobMemory { .. } => Kind::JobMemory,
+            Cap::LogRing { .. } => Kind::LogRing,
             // No lookup reaches one (module docs).
             Cap::ItsTable { .. } => Kind::Null,
         }
@@ -1276,7 +1335,8 @@ impl Cap {
             | Cap::MemoryObject { rights, .. }
             | Cap::Pager { rights, .. }
             | Cap::DeviceMemory { rights, .. }
-            | Cap::Job { rights, .. } => rights,
+            | Cap::Job { rights, .. }
+            | Cap::LogRing { rights } => rights,
             _ => Rights::NONE,
         }
     }
@@ -1354,6 +1414,9 @@ impl Cap {
             },
             Cap::Job { ptr, rights } => Cap::Job {
                 ptr,
+                rights: rights.mask(mask),
+            },
+            Cap::LogRing { rights } => Cap::LogRing {
                 rights: rights.mask(mask),
             },
             Cap::DeviceMemory {
@@ -1698,8 +1761,9 @@ impl Cap {
                 Some((ptr, 1 << MEMORY_OBJECT_BITS))
             }
             Cap::DeviceMemory { base, bits, .. } => Some((base, 1 << bits)),
-            // Interrupt control names the interrupt controller, not memory.
-            Cap::IrqControl => None,
+            // Interrupt control names the interrupt controller, and the log
+            // ring's capability the kernel's ring, not memory (C17a).
+            Cap::IrqControl | Cap::LogRing { .. } => None,
             Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
             Cap::ItsTable { ptr, bits, .. } | Cap::ItsDevice { ptr, bits } => {
                 Some((ptr, 1 << bits))
@@ -1728,7 +1792,8 @@ impl Cap {
     /// object as anything: it is always the last capability to its object.
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
-    /// are: there is one interrupt controller. A pager capability and a
+    /// are: there is one interrupt controller. So are two log-ring
+    /// capabilities: there is one log ring (C17a). A pager capability and a
     /// memory-object capability that name one record are one object, as
     /// seL4's `sameObjectAs` relates kinds (C15): its object is destroyed
     /// only when no capability of either kind is left. So are a job
@@ -1738,6 +1803,10 @@ impl Cap {
             return a == b;
         }
         if let (Cap::IrqControl, Cap::IrqControl) = (self, other) {
+            return true;
+        }
+        // There is one log ring too (C17a).
+        if let (Cap::LogRing { .. }, Cap::LogRing { .. }) = (self, other) {
             return true;
         }
         if let (

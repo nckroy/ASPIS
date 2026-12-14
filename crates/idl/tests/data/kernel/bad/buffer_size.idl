@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a buffer-borne value past the 928 octets of the message area's room.
+
+// expect: 'x' may take 936 octets of the IPC buffer, over the 928
+// expect: 'result' may take 936 octets
+
+[id(org.example.kc.buffer_size), object_id(reserved(0x0f10)), version(1.0), kernel]
+interface buffer_size {
+    @1 m(x: seq<u64, 116>) -> bytes<921>;
+}

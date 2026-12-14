@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Threads: configuration, scheduling, eventcount binding and registers
+//! (ADR 0051; ADR 0047, rule 1; kernel specification, "Threads and
+//! scheduling", "Suspending a thread", "Threads bound to an eventcount").
+//!
+//! The operations follow seL4's TCB invocations, less what ASPIS lacks.
+//! Configuring a thread's spaces completes a long-running delete of the
+//! old root inside the call, where seL4 refuses it (ADR 0047, rule 3).
+
+[id(aspis.kernel.thread), object_id(reserved(0x0104)), version(1.0), kernel]
+interface thread {
+    /// The object is destroyed, or its destruction has begun.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A capability without a right the call needs.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on.
+    [refused]
+    error invalid_argument = 7;
+
+    /// The object, or a destination slot, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// No mapping at the address, or the thread has no address space.
+    [refused]
+    error not_mapped = 12;
+
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [refused]
+    error not_ram = 13;
+
+    /// The page isn't resident in the memory object the address's mapping names.
+    [refused]
+    error not_resident = 15;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The capability can't be copied or moved: a zombie, interrupt control,
+    /// untyped memory that has children (revoke them first, as seL4's
+    /// `RevokeFirst` says), or a binding the kernel keeps.
+    [refused]
+    error not_derivable = 22;
+
+    /// Which of a thread's endpoints a call sets.
+    enum endpoint_role: u8 {
+        /// Where the thread's faults go (ADR 0056, rule 1).
+        fault = 0,
+        /// Where its timeout faults go (ADR 0051).
+        timeout = 1,
+    }
+
+    /// A thread's registers: x0 to x30, the stack pointer, the program
+    /// counter, the saved status (its condition flags, NZCV, only) and the
+    /// thread pointer, TPIDR_EL0.
+    [closed]
+    struct registers {
+        x: array<u64, 31>,
+        sp: u64,
+        pc: u64,
+        spsr: u64,
+        tpidr: u64,
+    }
+
+    /// Ends the thread's wait, as a cancel: it returns `aspis.rpc`'s
+    /// `canceled`.
+    [requires(write)]
+    @1 cancel() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Binds an eventcount to the thread: its advances arrive as receives
+    /// (ADR 0053, rule 8).
+    [requires(write)]
+    @2 bind_eventcount(eventcount: slot<aspis.kernel.eventcount/1, read>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Unbinds the thread's eventcount. A long operation.
+    [requires(write)]
+    @3 unbind_eventcount() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Registers the thread's IPC buffer: the page at `address` in its
+    /// address space, which `memory` maps. An address of 0, with no memory
+    /// object, unregisters it (K29). A long operation.
+    [requires(write)]
+    @4 set_ipc_buffer(memory: slot<aspis.kernel.memory/1, write>?, address: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_mapped, not_ram, not_resident, no_memory);
+
+    /// Gives up the rest of the caller's time slice.
+    [static]
+    @5 yield();
+
+    /// Sets the thread's root CNode and address space, as seL4's
+    /// TCB_SetSpace. The thread's copies are children of the capabilities
+    /// given. A long operation: it finishes deleting the old ones (K23).
+    [requires(write)]
+    @6 configure_space(cnode: slot<aspis.kernel.cnode/1>, space: slot<aspis.kernel.address_space/1>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_derivable);
+
+    /// Sets or unsets one of the thread's endpoints: no endpoint unsets it.
+    /// The endpoint needs grant or grant-reply as well as write, as seL4's
+    /// validFaultHandler checks (kernel specification, "Fault delivery"),
+    /// else missing_right. A long operation.
+    [requires(write)]
+    @7 set_endpoint(role: endpoint_role, endpoint: slot<aspis.kernel.endpoint/1, write>?) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_derivable);
+
+    /// Sets the thread's priority, at most `authority`'s maximum
+    /// controlled priority, as seL4's TCB_SetPriority.
+    [requires(write)]
+    @8 set_priority(authority: slot<aspis.kernel.thread/1>, priority: u8) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Sets the thread's maximum controlled priority, at most
+    /// `authority`'s, as seL4's TCB_SetMCPriority.
+    [requires(write)]
+    @9 set_mcp(authority: slot<aspis.kernel.thread/1>, mcp: u8) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Binds a scheduling context to the thread.
+    [requires(write)]
+    @10 bind_context(context: slot<aspis.kernel.sched_context/1>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_derivable);
+
+    /// Unbinds the thread's scheduling context.
+    [requires(write)]
+    @11 unbind_context() error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
+
+    /// Suspends the thread: it runs no more until resumed.
+    [requires(write)]
+    @12 suspend() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Resumes a suspended thread.
+    [requires(write)]
+    @13 resume() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Reads the thread's registers into the caller's IPC buffer. A caller
+    /// with no IPC buffer gets invalid_argument.
+    [requires(read), readonly]
+    @14 read_registers() -> registers error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Writes the thread's registers from the caller's IPC buffer. It
+    /// clears the thread's restart mark and fault attempt. An `spsr` with a
+    /// bit set outside NZCV gets invalid_argument.
+    [requires(write)]
+    @15 write_registers(registers: registers) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+}

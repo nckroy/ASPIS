@@ -29,7 +29,7 @@
 //! is a range inside an object, which needs the object's size.
 //!
 //! - [`args`]: every C15 call's arguments, checked first (kernel
-//!   specification, "Until C17: the test trap").
+//!   specification, "The kernel interface library").
 //! - [`job`]: the job seam C16 fills: taking and returning pages, charges,
 //!   the relations between jobs, and what a memory request needs of the
 //!   paying job (kernel specification, "Job memory").

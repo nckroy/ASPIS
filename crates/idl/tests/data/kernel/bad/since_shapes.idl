@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A negative conformance fixture: a parameter newer than its method, a result newer than its method (a newer field is optional, and a result's only optional is a slot, which a minor never adds), or an error with detail fields newer than a method that lists it.
+
+// expect: parameter 'deadline' is newer than its [kernel] method
+// expect: result 'b' is newer than its [kernel] method
+// expect: a field or arm added in a minor holds no capability
+// expect: error 'e' has detail fields, which the [kernel] method's reply carries, and is newer than the method
+
+[id(org.example.kc.since_shapes), object_id(reserved(0x0f10)), version(1.1), kernel]
+interface since_shapes {
+    [since(1.1)] error e = 7 { n: u64? };
+    @1 m(a: u64, [since(1.1)] deadline: u64?) -> u64;
+    @2 n() error(e);
+    @3 o() -> (a: u64, [since(1.1)] b: slot<aspis.kernel.thread/1>?);
+}
