@@ -99,11 +99,16 @@ crate::kernel_test!(first_thread_is_suspended_at_priority_255, {
     assert_eq!(t.slot_cap(5).binding(), Some(Binding::Context));
     assert_eq!(Sc(ptr).header().home, t.0);
     assert!(Sc(ptr).is_configured());
-    // No root CNode, address space or endpoints: C17b and C19 set them.
-    for i in [1, 2, 3, 4] {
+    // C17b gave it the root CNode, the root server's address space in
+    // root slot 3, and its IPC buffer; no endpoints: C19 sets them.
+    assert_eq!(t.slot_cap(1), cboot::root());
+    let space = cap::cap(cboot::root_slot(cboot::ROOT_SPACE));
+    assert!(matches!(space, Cap::AddressSpace { .. }));
+    assert_eq!(t.slot_cap(2), space);
+    assert_eq!(t.slot_cap(7).binding(), Some(Binding::IpcBuffer));
+    for i in [3, 4] {
         assert!(t.slot_cap(i).is_null(), "first thread slot {i}");
     }
-    assert!(cap::cap(cboot::root_slot(3)).is_null());
     assert_eq!(capacity(12), 244);
     assert_eq!(capacity(8), 4);
 });

@@ -5,7 +5,8 @@ mod common;
 
 use common::*;
 use initfs::{
-    BuildError, Builder, DEFAULT_ALIGNMENT, Image, Kind, MANIFEST_NAME, Version, image_digest,
+    BuildError, Builder, DEFAULT_ALIGNMENT, Image, Kind, MANIFEST_NAME, ROOT_SERVER_NAME, Version,
+    image_digest,
 };
 use sha2::{Digest, Sha512};
 
@@ -144,6 +145,24 @@ fn builder_errors() {
         Err(BuildError::DuplicateName(MANIFEST_NAME.into()))
     );
     assert_eq!(b.build(), Err(BuildError::MissingManifest));
+
+    // The root server's name is reserved for an executable (ADR 0037,
+    // rule 3).
+    let mut b = Builder::new(4096);
+    assert_eq!(
+        b.add(ROOT_SERVER_NAME, Kind::Data, vec![1]),
+        Err(BuildError::ReservedName(ROOT_SERVER_NAME.into()))
+    );
+    b.add(ROOT_SERVER_NAME, Kind::Executable, vec![1]).unwrap();
+    assert_eq!(
+        b.add(ROOT_SERVER_NAME, Kind::Executable, vec![2]),
+        Err(BuildError::DuplicateName(ROOT_SERVER_NAME.into()))
+    );
+    b.manifest(vec![]);
+    let img = b.build().unwrap();
+    let image = Image::parse(&img).unwrap();
+    let root = image.entry(ROOT_SERVER_NAME).unwrap();
+    assert_eq!((root.kind, root.data), (Kind::Executable, &[1u8][..]));
 
     for bad in [0, 2048, 4095, 4097, 12288] {
         let mut b = Builder::new(bad);

@@ -4,7 +4,10 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 
-# The kernel is a static, position-independent ELF (ADR 0035, rule 2).
+# Every aarch64-unknown-none build is position-independent: the kernel, a
+# static PIE (ADR 0035, rule 2), whose build also passes the flag itself,
+# and the user programs (rule 5), whose build (xtask/src/programs.rs)
+# relies on this entry rather than pass it twice.
 [target.aarch64-unknown-none]
 rustflags = ["-C", "relocation-model=pie"]
 

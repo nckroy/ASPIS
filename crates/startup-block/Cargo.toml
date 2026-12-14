@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-startup-block"
+description = "The ASPIS startup block: its writer and canonical decoder, and the default start layout (kernel specification K65)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/golden 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dev-dependencies]
+# The ABNF checker, against which the capability-name check is tested
+# (grammars/names.abnf's `label`).
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "refuse"
+path = "tests/refuse.rs"
+
+[[test]]
+name = "names"
+path = "tests/names.rs"
+
+[[test]]
+name = "slots"
+path = "tests/slots.rs"

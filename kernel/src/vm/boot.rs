@@ -25,7 +25,9 @@
 //! capability is in the originals page, slots 24 to 28 and the library's
 //! 21, a root of the derivation tree, and the root slot holds a copy, its
 //! child, as for the boot CNodes: no delete or revoke through the root
-//! CNode removes its last capability.
+//! CNode removes its last capability. The root server's image object and
+//! start area (C17b) take the page's last two records, 6 and 7
+//! (`crate::root`), and their capabilities root slots 32 and 33.
 
 use super::pool;
 use super::store::KStore;
@@ -40,7 +42,10 @@ use kvm::object::{self, Flags};
 /// The pages [`place`] needs: the root job's record and its store's slots,
 /// two pages (C16; [`super::pool`]); one for
 /// the boot memory objects' records, eight to a page, the library's at
-/// [`LIBRARY_RECORD`]; and the word-wait table's two (K34).
+/// [`LIBRARY_RECORD`] and the root server's at [`ROOT_IMAGE_RECORD`] and
+/// [`ROOT_START_RECORD`] (C17b; `crate::root`), which fill it; and the
+/// word-wait table's two (K34). A later boot memory object takes a second
+/// page.
 #[derive(Clone, Copy, Debug)]
 pub struct Pages {
     pub job_header: u64,
@@ -52,7 +57,23 @@ pub struct Pages {
 /// The index of the kernel interface library's record in the records page
 /// (C17a), past the five boot memory objects'.
 const LIBRARY_RECORD: u64 = 5;
-const _: () = assert!(LIBRARY_RECORD >= BOOT_MEMORY_OBJECTS as u64 && LIBRARY_RECORD < 8);
+/// The indexes of the root server's image object's and start area's
+/// records (C17b; `crate::root`).
+pub const ROOT_IMAGE_RECORD: u64 = 6;
+pub const ROOT_START_RECORD: u64 = 7;
+/// Records in the page: 512 bytes each.
+const RECORDS: u64 = PAGE_SIZE / 512;
+const _: () = assert!(LIBRARY_RECORD >= BOOT_MEMORY_OBJECTS as u64 && LIBRARY_RECORD < RECORDS);
+const _: () = assert!(
+    LIBRARY_RECORD < ROOT_IMAGE_RECORD
+        && ROOT_IMAGE_RECORD < ROOT_START_RECORD
+        && ROOT_START_RECORD < RECORDS
+);
+
+/// The record `i` of the records page at `records`.
+pub const fn record(records: u64, i: u64) -> Obj {
+    Obj(records + i * 512)
+}
 
 /// Takes the pages, before the seal.
 pub fn take_pages() -> Pages {
@@ -107,7 +128,7 @@ pub fn place(p: Pages) {
     boot_objects::for_each(|o| {
         let i = index_of(o.kind);
         let (start, end) = o.pages();
-        let rec = Obj(p.records + i * 512);
+        let rec = record(p.records, i);
         object::create_boot(
             &mut KStore,
             rec,
@@ -123,5 +144,5 @@ pub fn place(p: Pages) {
         });
     });
     cboot::place_boot_memory(&caps);
-    crate::library::place(Obj(p.records + LIBRARY_RECORD * 512));
+    crate::library::place(record(p.records, LIBRARY_RECORD));
 }

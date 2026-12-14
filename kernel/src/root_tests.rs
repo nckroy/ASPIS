@@ -1,0 +1,557 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! In-QEMU tests of the root server's boot build (C17b; `crate::root`;
+//! kernel specification K65 and K80, "What the root server receives"; ADR
+//! 0048, rules 1, 2 and 4). A test image always carries a root server, the
+//! test root program, so each test asserts that the boot built it. They
+//! read what the boot made and change nothing: the `root_server` test
+//! resumes the thread.
+
+use crate::cap::{self, DirectSlots, boot as cboot};
+use crate::mm::phys::{DirectMem, Window};
+use crate::root::{self, Placed};
+use crate::sched::object::Tcb;
+use crate::vm::{KStore, pool};
+use aspis_startup_block::{Block, Piece, layout};
+use bootinfo::segment_flags;
+use kcap::SlotRef;
+use kcap::cap::{Binding, Cap};
+use kcap::slot;
+use kmem::PAGE_SIZE;
+use kvm::Obj;
+use kvm::object::{self, Kind};
+
+/// What the boot built: a test image always has a root server.
+fn placed() -> Placed {
+    match root::placed() {
+        Some(p) => p,
+        None => panic!("the test image's root server wasn't placed"),
+    }
+}
+
+/// The mapping of `va` in the root server's address space: its record.
+fn mapping(p: &Placed, va: u64) -> kvm::mapping::MapRec {
+    match kvm::space::find(&KStore, p.space, va) {
+        Some((_, r)) => r,
+        None => panic!("the root server has nothing mapped at {va:#x}"),
+    }
+}
+
+/// Whether `child` is a child of `parent` in the derivation tree: after
+/// it, before anything at `parent`'s depth or shallower, one level deeper
+/// (as `cap::tests`' own).
+fn is_child(parent: SlotRef, child: SlotRef) -> bool {
+    let d = slot::read(&DirectSlots, parent).depth;
+    let mut at = slot::read(&DirectSlots, parent).next;
+    while let Some(s) = at {
+        let sl = slot::read(&DirectSlots, s);
+        if sl.depth <= d {
+            return false;
+        }
+        if s == child {
+            return sl.depth == d + 1;
+        }
+        at = sl.next;
+    }
+    false
+}
+
+/// The object a root slot's memory-object capability names.
+fn object_in(s: SlotRef) -> Obj {
+    match cap::cap(s) {
+        Cap::MemoryObject { ptr, .. } => Obj(ptr),
+        c => panic!("{c:x?} isn't a memory object"),
+    }
+}
+
+crate::kernel_test!(root_server_record_is_the_memory_maps, {
+    let p = placed();
+    let r = &p.record;
+    // The record passed the kernel's checks at boot; check them again,
+    // with the stub's base.
+    assert_eq!(r.base, bootinfo::ROOT_SERVER_BASE);
+    assert_eq!(r.check(layout::LIBRARY_BASE), Ok(()));
+    let (s, e) = r.phys_span().unwrap();
+    assert!(crate::mm::kept_writable_holds(s, e));
+    assert!(crate::mm::direct_map_covers(s, e - s, true));
+    // The image object covers the span, contiguous, resident and mutable,
+    // of no job, in root slot 32; the start area likewise in root slot 33.
+    let o = object::read(&KStore, p.image_obj).unwrap();
+    assert_eq!(
+        (o.flags.kind, o.param, o.size),
+        (Kind::Contiguous, s, (e - s) / PAGE_SIZE)
+    );
+    assert!(o.flags.boot && !o.flags.immutable && !o.flags.outside_direct_map);
+    assert_eq!(o.job, kvm::Job::NONE);
+    let st = object::read(&KStore, p.start_obj).unwrap();
+    assert_eq!(
+        (st.flags.kind, st.param, st.size),
+        (Kind::Contiguous, p.start, 67)
+    );
+    assert!(st.flags.boot && !st.flags.immutable);
+    assert_eq!(object_in(cboot::root_slot(cboot::ROOT_IMAGE)), p.image_obj);
+    assert_eq!(object_in(cboot::root_slot(cboot::ROOT_START)), p.start_obj);
+    assert_eq!(
+        object_in(cboot::original(cboot::ORIGINAL_ROOT_IMAGE)),
+        p.image_obj
+    );
+    assert_eq!(
+        object_in(cboot::original(cboot::ORIGINAL_ROOT_START)),
+        p.start_obj
+    );
+    // The address space's tables and records are the root job's.
+    assert_eq!(
+        cap::cap(cboot::root_slot(cboot::ROOT_SPACE)),
+        Cap::AddressSpace {
+            base: p.space,
+            rights: kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE)
+        }
+    );
+    assert_eq!(kvm::space::job(&KStore, p.space), pool::root_job());
+});
+
+crate::kernel_test!(root_server_store_piece_is_the_smallest_of_8_mib, {
+    // The store's first boot piece is the kernel's (K04): of at least 2^23
+    // octets, and no RAM piece left in the untyped CNodes was a better
+    // choice, smaller or as small and lower.
+    assert!(pool::pieces() >= 1);
+    let store = slot::cap(
+        &DirectSlots,
+        kjob::store::boot_slot(&crate::job::KJobs, kjob::Job(pool::root_job().0), 0),
+    );
+    let Cap::Untyped {
+        base: sb,
+        bits: sbits,
+        device: false,
+        ..
+    } = store
+    else {
+        panic!("the store's first piece is {store:x?}");
+    };
+    assert!(sbits >= kmem::untyped::STORE_PIECE_BITS);
+    assert_eq!(crate::mm::report().store_boot_pieces, 1);
+    cboot::for_each_untyped(|_, c| {
+        if let Cap::Untyped {
+            base,
+            bits,
+            device: false,
+            ..
+        } = c
+            && bits >= kmem::untyped::STORE_PIECE_BITS
+        {
+            assert!(
+                bits > sbits || (bits == sbits && base > sb),
+                "the piece at {base:#x}, 2^{bits}, was a better choice than {sb:#x}, 2^{sbits}"
+            );
+        }
+    });
+});
+
+crate::kernel_test!(root_server_maps_its_image_library_and_start_area, {
+    let p = placed();
+    let r = &p.record;
+    // Each segment from the image object, with its rights, and its page
+    // offset its physical address's.
+    let first = r.segments()[0];
+    for s in r.segments() {
+        let m = mapping(&p, r.base + s.offset);
+        assert_eq!(m.va, r.base + s.offset);
+        assert_eq!(m.pages, s.size / PAGE_SIZE);
+        assert_eq!(m.offset, (s.phys - first.phys) / PAGE_SIZE);
+        assert_eq!(m.flags.write, s.flags & segment_flags::W != 0);
+        assert_eq!(m.flags.exec, s.flags & segment_flags::X != 0);
+        assert!(!(m.flags.write && m.flags.exec));
+        assert_eq!(m.timeout, kvm::MAX_TIMEOUT);
+    }
+    // The entry point is mapped executable.
+    assert!(mapping(&p, r.base + r.entry).flags.exec);
+    // The library: read-only data, then executable code, its executable
+    // mapping recorded in the space.
+    let lib = mapping(&p, layout::LIBRARY_BASE);
+    assert!(!lib.flags.write);
+    let (code, _) = kvm::mapping::library_range(&KStore, p.space).unwrap();
+    assert!(code >= layout::LIBRARY_BASE);
+    assert!(mapping(&p, code).flags.exec);
+    // The start area: the block read-only, the rest read-write, none
+    // executable.
+    let a = p.area;
+    for (va, page, pages, write) in [
+        (a.block, 0, 1, false),
+        (a.ipc_buffer, 1, 1, true),
+        (a.tp_base, 2, 1, true),
+        (a.stack_base, 3, 64, true),
+    ] {
+        let m = mapping(&p, va);
+        assert_eq!((m.va, m.offset, m.pages), (va, page, pages), "at {va:#x}");
+        assert_eq!(m.flags.write, write, "at {va:#x}");
+        assert!(!m.flags.exec, "at {va:#x}");
+    }
+    // Nothing in the guard pages around them.
+    for va in [
+        layout::START_TOP - PAGE_SIZE,
+        a.block - PAGE_SIZE,
+        a.ipc_buffer - PAGE_SIZE,
+        a.stack_base - PAGE_SIZE,
+    ] {
+        assert!(
+            kvm::space::find(&KStore, p.space, va).is_none(),
+            "at {va:#x}"
+        );
+    }
+    // Each mapping's copy is a child of the original, not of a root slot's
+    // copy: originals 30 for the image, 21 for the library and 31 for the
+    // start area. So the root server can revoke or delete its copies in
+    // root slots 32, 13 and 33 without unmapping itself (`crate::root`,
+    // step 2), and those copies have no children.
+    let library = object_in(cboot::original(cboot::ORIGINAL_LIBRARY));
+    let mut n = 0;
+    let mut at = kvm::space::first(&KStore, p.space);
+    while let Some(m) = at {
+        let rec = kvm::mapping::read(&KStore, m);
+        let original = match kvm::mapping::copy_of(&KStore, m) {
+            Cap::MemoryObject { ptr, .. } if ptr == p.image_obj.0 => cboot::ORIGINAL_ROOT_IMAGE,
+            Cap::MemoryObject { ptr, .. } if ptr == p.start_obj.0 => cboot::ORIGINAL_ROOT_START,
+            Cap::MemoryObject { ptr, .. } if ptr == library.0 => cboot::ORIGINAL_LIBRARY,
+            c => panic!("the mapping at {:#x} copies {c:x?}", rec.va),
+        };
+        assert!(
+            is_child(cboot::original(original), SlotRef(m.0 + kvm::mapping::SLOT)),
+            "the mapping at {:#x} isn't original {original}'s child",
+            rec.va
+        );
+        n += 1;
+        at = kvm::space::next(&KStore, m);
+    }
+    assert_eq!(n, r.segments().len() + 2 + 4);
+    for root_copy in [cboot::ROOT_IMAGE, cboot::ROOT_START, cboot::LIBRARY] {
+        assert!(
+            kcap::mdb::first_child(&DirectSlots, cboot::root_slot(root_copy)).is_none(),
+            "root slot {root_copy} has a child"
+        );
+    }
+});
+
+crate::kernel_test!(root_server_thread_is_ready_to_start, {
+    let p = placed();
+    let t = Tcb(crate::sched::boot::first_thread());
+    // Its IPC buffer is the start area's page 1, registered through the
+    // original, so its copy in slot 7 is the original's child.
+    let c = t.slot_cap(Binding::IpcBuffer.thread_slot());
+    assert!(matches!(
+        c,
+        Cap::MemoryObject {
+            binding: Some(Binding::IpcBuffer),
+            page: 1,
+            ptr,
+            ..
+        } if ptr == p.start_obj.0
+    ));
+    let s7 = t.slot(Binding::IpcBuffer.thread_slot());
+    assert!(slot::read(&DirectSlots, s7).depth == 1);
+    let (va, pa) = crate::ipc::object::with_ipc(t, |s| (s.buf_va, s.buf_pa));
+    assert_eq!((va, pa), (p.area.ipc_buffer, p.start + PAGE_SIZE));
+    let o = object::read(&KStore, p.start_obj).unwrap();
+    assert_eq!((o.buffers.count, o.pinned), (1, 1));
+    // Its registers: the entry, the stack's top and the block; TPIDR_EL0
+    // is the runtime's to set.
+    let ctx = t.with(|b| b.ctx);
+    assert_eq!(ctx.pc, p.record.base + p.record.entry);
+    assert_eq!(ctx.sp, p.area.stack_top());
+    assert_eq!(ctx.x[0], p.area.block);
+    assert_eq!(ctx.tpidr, 0);
+    // Suspended until the root_server test, or C19, starts it.
+    assert!(!t.has(crate::sched::object::flag::RESUMED));
+});
+
+crate::kernel_test!(root_server_startup_block_matches_the_boot, {
+    let p = placed();
+    let a = p.area;
+    // SAFETY: the start area's block page, a boot page in the direct map
+    // that only the root server, which hasn't run, reads.
+    let page = unsafe {
+        core::slice::from_raw_parts(DirectMem.va(p.start) as *const u8, PAGE_SIZE as usize)
+    };
+    let b = match Block::decode(page) {
+        Ok(b) => b,
+        Err(e) => panic!("the root server's startup block: {}", e.name()),
+    };
+    assert_eq!(b.minor, aspis_startup_block::MINOR);
+    let lib = object::read(&KStore, object_in(cboot::original(cboot::ORIGINAL_LIBRARY))).unwrap();
+    assert_eq!(
+        (b.library.base, b.library.size),
+        (layout::LIBRARY_BASE, lib.size * PAGE_SIZE)
+    );
+    assert_eq!(b.self_, root::self_record());
+    assert_eq!(b.self_.first_free, cboot::FIRST_FREE << cboot::RADIX);
+    assert_eq!(b.memory_endpoint, None);
+    assert_eq!(b.environment, None);
+    assert!(!b.id.present && b.id.eventcount == 0);
+    // CAPS: every named slot holds what its name says.
+    let caps = b.caps.unwrap();
+    let get = |n: &str| caps.get(n);
+    assert_eq!(
+        get("root_job"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::ROOT_JOB))
+    );
+    assert_eq!(
+        get("irq_control"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::IRQ_CONTROL))
+    );
+    assert_eq!(
+        get("library"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::LIBRARY))
+    );
+    assert_eq!(
+        get("log_ring"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::LOG_RING))
+    );
+    assert_eq!(
+        get("root_image"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::ROOT_IMAGE))
+    );
+    assert_eq!(
+        get("root_start"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::ROOT_START))
+    );
+    assert_eq!(
+        get("sched_control"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::SCHED_CONTROL))
+    );
+    assert_eq!(
+        get("root_cnode_bridge"),
+        Some(cboot::address(cboot::ROOT_BRIDGE, cboot::ROOT_BRIDGE))
+    );
+    // Each address invokes its slot, and names it at depth 64 for a CNode
+    // operation: the bridge resolves all 64 bits at the slot.
+    for c in caps.iter() {
+        let (s, _) = cap::lookup_cap(c.address)
+            .unwrap_or_else(|e| panic!("{} at {:#x}: {e:?}", c.name_str(), c.address));
+        assert!(!cap::cap(s).is_null(), "{}", c.name_str());
+        let slot = cap::lookup_slot(c.address, 64)
+            .unwrap_or_else(|e| panic!("{} at {:#x}: {e:?}", c.name_str(), c.address));
+        assert_eq!(slot, s, "{}", c.name_str());
+    }
+    // The five boot memory objects, by name, each named exactly when the
+    // boot filled its slot (`vm::boot`'s order: the initial image, the
+    // device tree, the boot information, the framebuffer, the seed).
+    for (i, name) in [
+        "initial_image",
+        "device_tree",
+        "boot_info",
+        "framebuffer",
+        "seed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = cboot::BOOT_MEMORY + i as u64;
+        let filled = !cap::cap(cboot::root_slot(r)).is_null();
+        assert_eq!(
+            get(name),
+            filled.then(|| cboot::address(cboot::ROOT_BRIDGE, r)),
+            "{name}"
+        );
+    }
+    assert!(
+        get("initial_image").is_some(),
+        "the boot has an initial image"
+    );
+    // UNTYPED: the untyped CNodes' pieces at boot, in their order.
+    let u = b.untyped.unwrap();
+    assert_eq!(u.first, cboot::FIRST_UNTYPED_CNODE << cboot::RADIX);
+    assert_eq!(u.len(), crate::mm::report().untyped_caps);
+    let m = crate::mm::report();
+    let (ram, dev) = u.iter().fold(
+        (0, 0),
+        |(r, d), (_, Piece { device, .. })| {
+            if device { (r, d + 1) } else { (r + 1, d) }
+        },
+    );
+    assert_eq!(
+        (ram + 1, dev),
+        (m.ram_pieces, m.device_pieces),
+        "the store's piece is left out"
+    );
+    // MAIN_THREAD and IMAGE.
+    let t = b.main_thread;
+    assert_eq!(
+        (t.stack_base, t.stack_size, t.guard_size),
+        (a.stack_base, layout::DEFAULT_STACK, layout::STACK_GUARD)
+    );
+    assert_eq!((t.ipc_buffer, t.thread_pointer), (a.ipc_buffer, a.tp_base));
+    assert!(!t.has_tls());
+    let r = &p.record;
+    assert_eq!(
+        (
+            b.image.base,
+            b.image.phdrs,
+            b.image.phentsize,
+            b.image.phnum
+        ),
+        (r.base, r.base + r.phdrs, 56, u64::from(r.phnum))
+    );
+    // The program headers it names are mapped read-only in the image.
+    let ph = mapping(&p, b.image.phdrs);
+    assert!(!ph.flags.write && !ph.flags.exec);
+    // The thread control block: word 0 is 0, word 8 the IPC buffer.
+    let tcb = DirectMem.va(p.start + 2 * PAGE_SIZE);
+    // SAFETY: the start area's thread-pointer page, in the direct map.
+    let words = unsafe {
+        (
+            core::ptr::read_volatile(tcb as *const u64),
+            core::ptr::read_volatile((tcb + 8) as *const u64),
+        )
+    };
+    assert_eq!(words, (0, a.ipc_buffer));
+    assert!(p.block_len <= PAGE_SIZE as usize);
+});
+
+/// What the test root program reports, through the test trap's REPORT:
+/// `STEP | n` as each of its steps R0 to R13 passes, then [`DONE`]; on a
+/// panic, `u64::MAX` and then its message, up to 32 little-endian words
+/// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
+/// numbers.
+const STEP: u64 = 0x5200;
+const STEPS: u64 = 14;
+const DONE: u64 = 0x52_444f_4e45;
+
+/// The longest the test waits for the test root program: 30 s of the
+/// virtual count, well inside `cargo xtask test`'s QEMU timeout.
+const WAIT_S: u64 = 30;
+
+/// The test root program's message after its panic report, from the
+/// little-endian words that follow `u64::MAX`.
+fn message(values: &[u64]) -> ([u8; 256], usize) {
+    let mut m = [0u8; 256];
+    let mut n = 0;
+    for w in values.iter().take(32) {
+        for b in w.to_le_bytes() {
+            if b == 0 || n == m.len() {
+                return (m, n);
+            }
+            m[n] = b;
+            n += 1;
+        }
+    }
+    (m, n)
+}
+
+/// Whether the first thread has stopped: ended, or suspended by a fault
+/// it had no endpoint for.
+fn stopped() -> bool {
+    !Tcb(crate::sched::boot::first_thread()).has(crate::sched::object::flag::RESUMED)
+}
+
+/// The `root_server` test (C17b; `crate::testing`'s `ROOT_SERVER`, run
+/// once, after every registered test): resumes the test root program and
+/// checks that it reports each of its steps, R0 to R13, then ends.
+///
+/// Earlier tests reconfigure the first thread's scheduling context, and
+/// one revokes root slot 1, which the thread's root CNode came from: the
+/// test gives the thread its spaces, IPC buffer and registers again, as
+/// the boot did, binds its context again, and configures it to 4 ms in
+/// 10 ms on the boot core. The children the program spawns, and the thread
+/// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
+/// at once, so the boot core's share admits them whatever the core count.
+///
+/// The program has no fault endpoint: a fault suspends it, and the test
+/// fails naming the fault, its registers and the last step reported. So
+/// does a program that hasn't stopped after [`WAIT_S`] seconds.
+pub fn root_server() {
+    use crate::sched::object::{UserContext, flag};
+    use crate::sched::{context, thread};
+    use crate::testing::{driver, report};
+    let p = placed();
+    let first = cboot::root_slot(cboot::FIRST_THREAD);
+    let t = Tcb(crate::sched::boot::first_thread());
+    assert!(!t.has(flag::RESUMED), "the root server already runs");
+
+    // Its spaces, its IPC buffer and its registers, as the boot gave them.
+    thread::configure_space(
+        first,
+        cboot::root_slot(cboot::ROOT_SELF),
+        cboot::root_slot(cboot::ROOT_SPACE),
+    )
+    .unwrap_or_else(|e| panic!("can't give the root server its spaces again: {e:?}"));
+    if t.slot_cap(Binding::IpcBuffer.thread_slot()).is_null() {
+        let src = cboot::original(cboot::ORIGINAL_ROOT_START);
+        let set = loop {
+            match crate::ipc::buffer::set(t, Some(src), p.area.ipc_buffer, &mut cap::budget()) {
+                Ok(r) => break r,
+                Err(kcap::preempt::Preempted) => continue,
+            }
+        };
+        set.unwrap_or_else(|e| panic!("can't register the root server's IPC buffer: {e:?}"));
+    }
+    let mut regs = UserContext {
+        pc: p.record.base + p.record.entry,
+        sp: p.area.stack_top(),
+        ..Default::default()
+    };
+    regs.x[0] = p.area.block;
+    thread::write_registers(first, &regs)
+        .unwrap_or_else(|e| panic!("can't write the root server's registers: {e:?}"));
+
+    // Its scheduling context: the first one, bound to it, 4 ms in 10 ms on
+    // the boot core.
+    let ctx = cboot::root_slot(cboot::FIRST_CONTEXT);
+    let Cap::SchedContext { ptr, .. } = cap::cap(ctx) else {
+        panic!("root slot 5 holds {:x?}", cap::cap(ctx));
+    };
+    if t.state().sc != ptr {
+        let _ = thread::unbind_context(first);
+        let _ = thread::unbind_context_of(ctx, None);
+        thread::bind_context(first, ctx)
+            .unwrap_or_else(|e| panic!("can't bind the root server's context: {e:?}"));
+    }
+    let control = crate::sched::boot::control_slot(crate::sched::percore::this_core().index);
+    context::configure(control, ctx, 4_000, 10_000, 0, 0)
+        .unwrap_or_else(|e| panic!("can't configure the root server's context: {e:?}"));
+
+    report::clear();
+    thread::resume(first).unwrap_or_else(|e| panic!("can't resume the root server: {e:?}"));
+    let held = driver::run_until(stopped, crate::timer::frequency() * WAIT_S);
+    // The program stays as it stopped: suspended, its children gone.
+    let mut values = [0u64; 64];
+    let mut n = 0;
+    for v in report::values_of(t.0) {
+        if n < values.len() {
+            values[n] = v;
+            n += 1;
+        }
+    }
+    let values = &values[..n];
+    let last_step = values.iter().rev().find(|&&v| v & !0xff == STEP);
+    if !held {
+        let pc = t.with(|b| b.ctx.pc);
+        panic!(
+            "the root server didn't stop within {WAIT_S} s: at PC {pc:#x}, last step {last_step:x?}"
+        );
+    }
+    if let Some(i) = values.iter().position(|&v| v == u64::MAX) {
+        let (m, len) = message(&values[i + 1..]);
+        // The UTF-8 the message starts with, should a writer have cut a
+        // character.
+        let m = &m[..len];
+        let text = match core::str::from_utf8(m) {
+            Ok(t) => t,
+            Err(e) => core::str::from_utf8(&m[..e.valid_up_to()]).unwrap_or_default(),
+        };
+        panic!("the root server panicked after step {last_step:x?}: {text}");
+    }
+    if !t.has(flag::DONE) {
+        let f = t.state().fault;
+        let x = t.with(|b| b.ctx.x);
+        panic!(
+            "the root server faulted after step {last_step:x?}: kind {}, ESR {:#x}, PC {:#x}, address {:#x}, x0 {:#x}, x1 {:#x}",
+            f.kind, f.esr, f.pc, f.addr, x[0], x[1]
+        );
+    }
+    // Every step, in order, then the end.
+    let expected = (0..STEPS).map(|k| STEP | k).chain([DONE]);
+    assert!(
+        values.iter().copied().eq(expected),
+        "the root server reported {values:x?}"
+    );
+}

@@ -33,11 +33,30 @@
 //! - [`abi`]: the generated ABI modules: each method's `#[repr(C)]`
 //!   request and result words, which the library includes too.
 //!
+//! A program's start and its own resources (C17b; kernel specification
+//! K64, K65, K67 and K81):
+//!
+//! - [`start`]: [`entry!`], the program's entry point, which reads the
+//!   startup block, sets the main thread's `TPIDR_EL0`, installs the
+//!   library and the root CNode, and calls `main`;
+//! - [`exit`]: ending the process, and a panic, with the exit `brk`;
+//! - [`id`]: the process's ID, read from the mapped startup block;
+//! - [`slots`] and [`untyped`]: the process's free slots and untyped
+//!   memory, from the block's SELF and UNTYPED records;
+//! - [`thread`]: making the process's own threads;
+//! - [`window`]: the process's own mappings of memory objects;
+//! - `testing`, in test builds only: the test trap's REPORT and END.
+//!
 //! **Unsafe code** is confined to two modules, `glue` (the one call
 //! through a library function's address, and the record of the installed
 //! library) and [`buffer`] (the thread control block's word, and copies to
 //! and from the buffer page); to [`library::install`], whose caller
-//! vouches for the library's address; and to the generated [`abi`] glue,
+//! vouches for the library's address; to the start's copy of the startup
+//! block and its write of `TPIDR_EL0` ([`start::run`]), the exit `brk`
+//! ([`exit`]), the ID's reads from the mapped block ([`id`]), the
+//! windows' accesses to their mappings ([`window`]), the thread
+//! builder's writes to a new thread control block ([`thread`]), and the
+//! test trap with its marker (`testing`); and to the generated [`abi`] glue,
 //! whose every method body calls `glue::call` in an `unsafe` block, with
 //! one obligation: it passes its own method's `In` and `Out`, and the
 //! thread's buffer or null. Everything the kernel or the
@@ -102,15 +121,30 @@ mod fixture;
 pub mod buffer;
 pub mod cspace;
 #[allow(unsafe_code)]
+pub mod exit;
+#[allow(unsafe_code)]
 mod glue;
 #[cfg(not(target_os = "none"))]
 pub mod host;
+#[allow(unsafe_code)]
+pub mod id;
 pub mod identify;
 pub mod ipc;
 pub mod kernel;
 pub mod library;
 pub mod listing;
+pub mod slots;
+#[allow(unsafe_code)]
+pub mod start;
+#[cfg(all(target_os = "none", aspis_test_build))]
+#[allow(unsafe_code)]
+pub mod testing;
+#[allow(unsafe_code)]
+pub mod thread;
 pub mod time;
+pub mod untyped;
+#[allow(unsafe_code)]
+pub mod window;
 
 /// The `[kernel]` interfaces' generated modules: their plain values, their
 /// `Calls` traits and their errors.

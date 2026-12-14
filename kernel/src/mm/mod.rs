@@ -11,11 +11,14 @@
 //! make their boot objects, with pages from [`boot_page`]. Then [`seal`]
 //! takes the boot CNodes' pages, seals the boot allocator, and gives the
 //! rest of RAM, and the device memory, to the boot capability space as
-//! untyped capabilities ([`crate::cap::boot`]). From then on the kernel
-//! never allocates memory that no job supplied (ADR 0048, rule 1): user
-//! address spaces, their tables and their frames are retyped from untyped
-//! memory through capabilities ([`crate::cap`], [`space`]), and the kernel
-//! reaches user memory only by a software walk ([`user`]).
+//! untyped capabilities ([`crate::cap::boot`]), but for one RAM piece it
+//! gives the root job's store when there is a root server, whose objects,
+//! mappings and startup block it then builds ([`crate::root`], C17b). From
+//! then on the kernel never allocates memory that no job supplied (ADR
+//! 0048, rule 1): user address spaces, their tables and their frames are
+//! retyped from untyped memory through capabilities ([`crate::cap`],
+//! [`space`]), and the kernel reaches user memory only by a software walk
+//! ([`user`]).
 //!
 //! The pure parts are in the `kmem` and `kcap` crates, which are tested on
 //! the host.
@@ -109,8 +112,12 @@ pub struct Report {
     pub ram_pieces: usize,
     pub device_pieces: usize,
     /// Untyped capabilities in the boot capability space: one for each
-    /// piece, RAM and device.
+    /// piece, RAM and device, but the store's and the dropped ones.
     pub untyped_caps: usize,
+    /// RAM pieces given to the root job's store at boot, 0 or 1 (C17b):
+    /// counted in `ram_pieces` and `untyped_bytes`, never in
+    /// `untyped_caps`.
+    pub store_boot_pieces: usize,
     /// Pieces beyond the boot capability space's capacity, unused, and
     /// their bytes.
     pub dropped_pieces: usize,
@@ -166,6 +173,7 @@ static STATE: BootCell<State> = BootCell::new(State {
         ram_pieces: 0,
         device_pieces: 0,
         untyped_caps: 0,
+        store_boot_pieces: 0,
         dropped_pieces: 0,
         dropped_bytes: 0,
         boot_pages_bytes: 0,
@@ -199,6 +207,10 @@ impl Iterator for Regions<'_> {
             Some(MemoryType::Framebuffer) => RegionKind::Framebuffer,
             Some(MemoryType::Seed) => RegionKind::Seed,
             Some(MemoryType::Mmio) => RegionKind::Mmio,
+            // The root server's image (K80): the stub's copy, which the
+            // root server's image object owns (C17b; `crate::root`):
+            // kept writable, never given out.
+            Some(MemoryType::RootServerImage) => RegionKind::RootServerImage,
             // Firmware-reserved, ACPI, unusable, and any type the kernel
             // doesn't know: never mapped, never given out.
             Some(
@@ -427,7 +439,8 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
         gic,
         gic_len,
         report: Report {
-            direct_map_bytes: c.usable.total() + c.direct_map_ro().map(|(s, e)| e - s).sum::<u64>(),
+            direct_map_bytes: c.direct_map_rw().map(|(s, e)| e - s).sum::<u64>()
+                + c.direct_map_ro().map(|(s, e)| e - s).sum::<u64>(),
             above_direct_limit: c.above_direct_limit,
             asid_bits,
             pan,
@@ -523,12 +536,18 @@ pub fn boot_run(pages: u64, align: u64) -> u64 {
 ///    set; the scheduler's boot objects' pages (C12); the interrupt table
 ///    and the LPI tables (C13b, [`crate::irq::reserve`], with
 ///    [`boot_run`]); the root job's record, the boot memory objects'
-///    records and the word-wait table's two pages (C15); and the log
-///    ring's eventcount (C17a; `crate::log_ring`);
+///    records and the word-wait table's two pages (C15); the log
+///    ring's eventcount (C17a; `crate::log_ring`); and, when the initial
+///    image has a root server, its address space's and start area's pages
+///    (C17b; [`crate::root::take_pages`]);
 /// 2. seals the boot allocator;
 /// 3. divides what is left, and the device memory, into pieces, zeroing the
-///    RAM, and puts an untyped capability to each piece in the untyped
-///    CNodes.
+///    RAM, gives the root job's store one RAM piece when there is a root
+///    server (C17b; [`untyped`]), and puts an untyped capability to
+///    each other piece in the untyped CNodes;
+/// 4. builds the root server's objects, mappings and startup block (C17b;
+///    [`crate::root::place`]), whose mapping records the store's piece pays
+///    for.
 ///
 /// Other cores' pages are taken earlier, in [`init`]; later chunks take
 /// their boot objects in step 1.
@@ -559,20 +578,39 @@ pub fn seal() {
     // The log ring's eventcount (C17a), a kernel record no capability
     // names.
     let log_ring = boot_page();
+    // The root server's address space and start area (C17b), after the
+    // record's checks.
+    let root_pages = crate::root::take_pages();
     // SAFETY: the one call, after `init` has returned; it holds the only
     // references to these until it returns.
     let (alloc, state, c) = unsafe { (BOOT_ALLOC.get_mut(), STATE.get_mut(), CLASSIFIED.get()) };
     alloc.seal();
+    // The root job's store's boot piece (C17b), when there is a root
+    // server to pay for: the smallest RAM piece of 8 MiB or more.
+    let store = root_pages.map(|_| {
+        kmem::untyped::store_piece(alloc.free().iter(), kmem::untyped::STORE_PIECE_BITS)
+            .unwrap_or_else(|| panic!("no 8 MiB RAM piece for the root job's store"))
+    });
     let mut space = crate::cap::boot::BootSpace::new(root, originals, cnodes);
     crate::cap::boot::place_scheduling(sched);
     crate::cap::boot::place_interrupt_control();
     crate::vm::boot::place(vm);
     crate::log_ring::place(log_ring);
-    let t = untyped::build(alloc.free(), &c.device, |piece| space.add_untyped(&piece));
+    let t = untyped::build(
+        alloc.free(),
+        &c.device,
+        store,
+        |piece| crate::cap::boot::give_store_piece(&piece),
+        |piece| space.add_untyped(&piece),
+    );
+    if let Some(p) = root_pages {
+        crate::root::place(p, vm.records, &space);
+    }
     state.report.untyped_bytes = t.ram_bytes;
     state.report.ram_pieces = t.ram;
     state.report.device_pieces = t.device;
     state.report.untyped_caps = space.untyped_count();
+    state.report.store_boot_pieces = t.store;
     state.report.dropped_pieces = t.dropped;
     state.report.dropped_bytes = t.dropped_bytes;
     state.report.boot_pages_bytes = alloc.taken().total();
@@ -625,6 +663,19 @@ pub fn device_tree() -> Option<fdt::Fdt<'static>> {
 /// access, as an IPC buffer's page (C14; K29).
 pub fn direct_map_covers(pa: u64, len: u64, write: bool) -> bool {
     classified().direct_map_covers(pa, len, write)
+}
+
+/// Whether the memory map kept `[start, end)` writable, as the root
+/// server's image (C17b; `crate::root`).
+pub fn kept_writable_holds(start: u64, end: u64) -> bool {
+    classified().kept_writable.contains(start, end)
+}
+
+/// The boot information, through the direct map, once [`init`] has run.
+pub fn boot_information() -> Option<BootInfo<'static>> {
+    // SAFETY: `init` recorded the boot information's direct-map address,
+    // and the direct map keeps it read-only.
+    unsafe { crate::boot_info(state().boot_info) }.map(|(info, _)| info)
 }
 
 /// The memory map, as `init` divided it.

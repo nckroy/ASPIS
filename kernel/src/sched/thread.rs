@@ -258,8 +258,8 @@ pub fn configure_space_with<P: Pending>(
     Ok(())
 }
 
-/// [`configure_space_with`], run to the end.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+/// [`configure_space_with`], run to the end: the root server's boot build
+/// (C17b; `crate::root`) and the tests.
 pub fn configure_space(thread: SlotRef, cnode: SlotRef, space: SlotRef) -> Result<(), Error> {
     configure_space_under(thread, cnode, space, cap::budget)
 }
@@ -267,7 +267,6 @@ pub fn configure_space(thread: SlotRef, cnode: SlotRef, space: SlotRef) -> Resul
 /// [`configure_space`], with each call's budget from `budget`: the kernel's
 /// own restart loop, a first attempt and then restarts, which the tests
 /// drive with budgets that find an interrupt pending at every check.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub(crate) fn configure_space_under<P: Pending>(
     thread: SlotRef,
     cnode: SlotRef,

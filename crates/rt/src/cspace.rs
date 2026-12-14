@@ -369,6 +369,12 @@ pub fn layout() -> Bounded<Layout, MAX> {
 ///
 /// It holds the record's lock from its checks to its record, across the
 /// calls, so a `Record` error is always one found before any call.
+///
+/// A CNode's depth, guard and radix must fit in 64 bits, else
+/// `Record(Invalid)`. In a spawned process that refuses every CNode: its
+/// root resolves all 64 bits in one level, so a CNode in a root slot
+/// would sit at depth 64 (kernel specification, "A spawned process's
+/// slots"). [`record`] refuses the same.
 #[allow(clippy::too_many_arguments)]
 pub fn make_cnode(
     memory: Untyped,

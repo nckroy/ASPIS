@@ -4,8 +4,10 @@
 //! What identify says of a capability, and a capability type's check on
 //! it (K75; ADR 0066, rule 1): kinds by their interface names, rights
 //! as reported, and immutable from a memory object's info. The slot is
-//! named at the depth an invocation of the address stops at, the root's
-//! level here (`cspace::resolve`).
+//! named at the depth an invocation of the address stops at: identify asks
+//! at depth 64 first, which the kernel refuses here, where every root slot
+//! holds a capability that isn't a CNode with bits left over, and then at
+//! the root's level (`cspace::resolve`; `aspis_rt::identify::reached`).
 
 mod common;
 
@@ -28,6 +30,11 @@ const fn at(i: u64) -> u64 {
 /// Capability address -> (public kind, rights, memory flags).
 fn backend() -> std::rc::Rc<std::cell::RefCell<Vec<common::Seen>>> {
     recorder(|s| match (s.interface, s.method) {
+        (0x0107, 7) if s.input[1] == 64 => Answer {
+            // A depth mismatch, as `kcap::lookup::lookup_slot` gives it.
+            word: aspis_kil_format::word::Error::own(4).word(),
+            output: vec![],
+        },
         (0x0107, 7) => {
             assert_eq!(s.target, ROOT, "resolved from the root");
             assert_eq!(

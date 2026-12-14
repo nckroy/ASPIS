@@ -132,6 +132,14 @@ crate::kernel_test!(
                 if c.kept.overlaps(pa.0, pa.1) {
                     assert!(!leaf.el1_write, "kept memory at {va:#x} is writable");
                 }
+                // The root server's image is read-write there (C17b; ADR
+                // 0048, rule 4).
+                if c.kept_writable.overlaps(pa.0, pa.1) {
+                    assert!(
+                        leaf.el1_write,
+                        "the root server's image at {va:#x} is read-only"
+                    );
+                }
             }
             // The kernel's code has no writable alias anywhere.
             if leaf.el1_write {
@@ -150,10 +158,13 @@ crate::kernel_test!(direct_map_leaves_out_firmware_seed_framebuffer_and_mmio, {
             return;
         }
         let pa = (leaf.pa, leaf.pa + leaf.size());
-        // Only usable RAM and kept ranges, so no gap between ranges either.
+        // Only usable RAM, kept ranges and the root server's image, kept
+        // writable (C17b), so no gap between ranges either.
         assert!(
-            c.usable.contains(pa.0, pa.1) || c.kept.contains(pa.0, pa.1),
-            "direct map leaf {:#x}..{:#x} isn't usable or kept memory",
+            c.usable.contains(pa.0, pa.1)
+                || c.kept.contains(pa.0, pa.1)
+                || c.kept_writable.contains(pa.0, pa.1),
+            "direct map leaf {:#x}..{:#x} isn't usable, kept or kept writable memory",
             pa.0,
             pa.1
         );
@@ -163,7 +174,7 @@ crate::kernel_test!(direct_map_leaves_out_firmware_seed_framebuffer_and_mmio, {
         // And against the memory map itself, whatever the classification
         // made of it.
         each_range(|r, t| match t {
-            Some(MemoryType::Usable) => {}
+            Some(MemoryType::Usable | MemoryType::RootServerImage) => {}
             t if is_kept(t) => {}
             t => assert!(
                 !overlaps(pa, r),
@@ -174,9 +185,9 @@ crate::kernel_test!(direct_map_leaves_out_firmware_seed_framebuffer_and_mmio, {
         });
         covered += leaf.size();
     });
-    // Every usable and kept page is covered, once.
+    // Every usable, kept and kept writable page is covered, once.
     let kept: u64 = c.direct_map_ro().map(|(s, e)| e - s).sum();
-    assert_eq!(covered, c.usable.total() + kept);
+    assert_eq!(covered, c.usable.total() + kept + c.kept_writable.total());
     assert_eq!(covered, report().direct_map_bytes);
 });
 

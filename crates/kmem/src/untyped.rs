@@ -45,6 +45,81 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
     })
 }
 
+/// The smallest boot piece the root job's store takes at boot: 2^23 octets,
+/// 8 MiB (C17b; ADR 0048, rule 1). Its pages pay for the root
+/// server's first page tables and mapping records.
+pub const STORE_PIECE_BITS: u8 = 23;
+
+/// The RAM boot piece the kernel gives the root job's store at boot
+/// (C17b): of the pieces [`decompose`] makes of `ram`, the smallest of at
+/// least `2^min_bits` octets, the lowest address on a tie. `ram` is the
+/// RAM left once the boot allocator is sealed, in address order. `None`
+/// when no piece is that large.
+pub fn store_piece(ram: impl IntoIterator<Item = (u64, u64)>, min_bits: u8) -> Option<(u64, u8)> {
+    ram.into_iter()
+        .flat_map(|(s, e)| decompose(s, e))
+        .filter(|&(_, bits)| bits >= min_bits)
+        // The first of the smallest: `min_by_key` keeps the first of equal
+        // keys, and the pieces come in address order.
+        .min_by_key(|&(_, bits)| bits)
+}
+
+/// Where a boot piece goes (kernel specification, "Boot memory"; C17b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// The root job's store: the one piece [`store_piece`] chose. It never
+    /// takes a slot in the boot capability space.
+    Store,
+    /// The next slot of the untyped CNodes.
+    Space,
+    /// Nowhere: the untyped CNodes are full. The piece goes unused.
+    Dropped,
+}
+
+/// Places the boot pieces in order: the chosen store piece in the store,
+/// whatever came before it, and every other piece in the untyped CNodes up
+/// to their capacity. Handling the store's piece before the capacity check
+/// means the store always gets it, and the CNodes have no gap where it
+/// would have been.
+#[derive(Clone, Copy, Debug)]
+pub struct BootPlacer {
+    store: Option<(u64, u8)>,
+    capacity: usize,
+    placed: usize,
+}
+
+impl BootPlacer {
+    /// A placer for at most `capacity` pieces in the CNodes, with the
+    /// store's piece, if any.
+    pub const fn new(store: Option<(u64, u8)>, capacity: usize) -> BootPlacer {
+        BootPlacer {
+            store,
+            capacity,
+            placed: 0,
+        }
+    }
+
+    /// Where the piece `(base, bits)` goes.
+    pub fn place(&mut self, base: u64, bits: u8, device: bool) -> Placement {
+        if !device && self.store == Some((base, bits)) {
+            // Once: a piece is never yielded twice, but a second call with
+            // the same piece must not reach the store again.
+            self.store = None;
+            return Placement::Store;
+        }
+        if self.placed == self.capacity {
+            return Placement::Dropped;
+        }
+        self.placed += 1;
+        Placement::Space
+    }
+
+    /// How many pieces went to the CNodes.
+    pub const fn placed(&self) -> usize {
+        self.placed
+    }
+}
+
 /// What a retype makes (C10's, C11's, C12's, C13b's, C14's, C15's and C16's
 /// objects; later chunks add theirs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -41,6 +41,17 @@
 //! **The job check.** The object's job must be the thread's or an
 //! ancestor's (K29), through the job seam, which C16's job tree answers
 //! (`JobMem::same_or_descendant`). A boot object counts as every job's.
+//!
+//! **A contiguous object** (C17b; K29). Only a mutable one in the direct
+//! map can back a buffer: the root server's two such boot objects, its
+//! start area, which the kernel registers the root server's buffer on at
+//! boot, and its image object, through a writable mapping. The framebuffer's
+//! and the seed's objects are refused "not RAM", and an immutable one
+//! "invalid argument". Its page `p` is always the frame at its base plus
+//! `p` pages, resident, never evicted, decommitted, reclaimed or moved,
+//! and it can't be cloned (`crate::clone`). So it has no index to pin or
+//! mark: registration keeps only the record's count of pinned pages and
+//! the list of registrations, and the kernel's writes mark nothing.
 
 use kcap::cap::{Binding, Cap};
 use kcap::rights::Rights;
@@ -100,6 +111,11 @@ pub fn check<S: VmStore>(
     cap: &Cap,
 ) -> Result<Registration, Status> {
     let (obj, o, page) = check_target(s, space, tcb, va, cap)?;
+    if o.flags.kind == Kind::Contiguous {
+        // Resident at a fixed frame, with no index (module docs).
+        let frame = object::resident_frame(s, &o, page).ok_or(Status::NotResident)?;
+        return Ok(Registration { obj, page, frame });
+    }
     match index::lookup(s, &o.index, page) {
         Entry::Resident { pins, .. } if pins == index::MAX_PINS => Err(Status::Busy),
         Entry::Resident { frame, .. } => Ok(Registration { obj, page, frame }),
@@ -134,7 +150,9 @@ fn check_target<S: VmStore>(
     if o.flags.outside_direct_map || o.flags.non_cacheable {
         return Err(Status::NotRam);
     }
-    if o.flags.kind == Kind::Contiguous {
+    // A contiguous object only if it is mutable (module docs): the
+    // framebuffer's and the seed's were refused just above.
+    if o.flags.kind == Kind::Contiguous && o.flags.immutable {
         return Err(Status::InvalidArgument);
     }
     if !job::may_register(s, s.job_of_thread(tcb), o.job) {
@@ -142,6 +160,12 @@ fn check_target<S: VmStore>(
     }
     let page = r.page_at(va);
     Ok((obj, o, page))
+}
+
+/// Whether the object `o` is contiguous: its pages have no index to pin
+/// or mark (module docs).
+fn contiguous<M: PhysWords>(mem: &M, o: Obj) -> bool {
+    object::flags(mem, o).is_some_and(|f| f.kind == Kind::Contiguous)
 }
 
 fn add_pinned<M: PhysWords>(mem: &mut M, o: Obj, up: bool) {
@@ -160,8 +184,10 @@ fn add_pinned<M: PhysWords>(mem: &mut M, o: Obj, up: bool) {
 /// page is checked again, since deleting the old buffer's copy came
 /// between: "not resident" or "busy" leave nothing pinned.
 pub fn attach<S: VmStore>(s: &mut S, tcb: u64, reg: &Registration) -> Result<(), Status> {
-    let root = object::index_root(s, reg.obj);
-    index::pin(s, &root, reg.page, true)?;
+    if !contiguous(s, reg.obj) {
+        let root = object::index_root(s, reg.obj);
+        index::pin(s, &root, reg.page, true)?;
+    }
     add_pinned(s, reg.obj, true);
     list::push(s, object::buffers_head(reg.obj), tcb, LINKS);
     Ok(())
@@ -237,8 +263,10 @@ pub fn unregister<S: VmStore>(s: &mut S, o: Obj, tcb: u64) {
         } = kcap::slot::cap(&s.slots(), slot)
         && ptr == o.0
     {
-        let root = object::index_root(s, o);
-        let _ = index::pin(s, &root, page, false);
+        if !contiguous(s, o) {
+            let root = object::index_root(s, o);
+            let _ = index::pin(s, &root, page, false);
+        }
         add_pinned(s, o, false);
     }
     list::remove(s, object::buffers_head(o), tcb, LINKS);
@@ -264,15 +292,18 @@ pub fn detach<S: VmStore>(s: &mut S, tcb: u64, cap: &Cap) {
     if !listed(s, obj, tcb) {
         return;
     }
-    let root = object::index_root(s, obj);
-    let _ = index::pin(s, &root, page, false);
+    if !contiguous(s, obj) {
+        let root = object::index_root(s, obj);
+        let _ = index::pin(s, &root, page, false);
+    }
     add_pinned(s, obj, false);
     list::remove(s, object::buffers_head(obj), tcb, LINKS);
 }
 
 /// The kernel wrote into the IPC buffer that the copy `cap` registers: the
 /// page is marked dirty, so its pager's Clean and Query see the write
-/// (kernel specification K29).
+/// (kernel specification K29). A contiguous object has no pager and no
+/// index, so nothing is marked (module docs).
 pub fn written<S: VmStore>(s: &mut S, cap: &Cap) {
     if let Cap::MemoryObject {
         ptr,
@@ -280,6 +311,7 @@ pub fn written<S: VmStore>(s: &mut S, cap: &Cap) {
         binding: Some(Binding::IpcBuffer),
         ..
     } = *cap
+        && !contiguous(s, Obj(ptr))
     {
         let root = object::index_root(s, Obj(ptr));
         index::update(s, &root, page, |e| match e {

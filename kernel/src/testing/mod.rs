@@ -133,24 +133,40 @@ const LAST: TestCase = TestCase {
     phase: Phase::AllCores,
 };
 
+/// The root server's test (C17b; `crate::root_tests`): it resumes the
+/// test root program, which the boot built from the test image's
+/// `root-server` entry, and checks what it reports. It runs once, after
+/// every registered test, just before [`LAST`], since earlier tests change
+/// the boot capability space it starts from; `test.only` chooses it by its
+/// name, as any other.
+const ROOT_SERVER: TestCase = TestCase {
+    name: "root_server",
+    run: crate::root_tests::root_server,
+    phase: Phase::AllCores,
+};
+
 /// Runs every test of `phase`. A failing test panics; the panic path
 /// reports it and exits with a failure status. The phases share one count:
 /// the first prints "running", the last the result. The last test is
-/// always [`LAST`], whatever `test.only` chooses.
+/// always [`LAST`], whatever `test.only` chooses, after [`ROOT_SERVER`]
+/// when it is chosen.
 pub fn run(phase: Phase) {
     let cases = cases();
     let chosen = |c: &&TestCase| only().is_none_or(|o| c.name.contains(o));
+    let root = Some(&ROOT_SERVER).filter(chosen);
+    let count = cases.iter().filter(chosen).count() + usize::from(root.is_some()) + 1;
     if phase == Phase::BootCore {
-        let n = cases.iter().filter(chosen).count() + 1;
         let mut line = crate::log::Line::new();
-        let _ = core::fmt::write(&mut line, format_args!("running {n} tests\n"));
+        let _ = core::fmt::write(&mut line, format_args!("running {count} tests\n"));
         uart::write(line.as_str());
     }
     let last = (phase == Phase::AllCores).then_some(&LAST);
+    let root = root.filter(|_| phase == Phase::AllCores);
     for case in cases
         .iter()
         .filter(chosen)
         .filter(|c| c.phase == phase)
+        .chain(root)
         .chain(last)
     {
         // SAFETY: the boot core's runner is its only writer, under the
@@ -164,11 +180,10 @@ pub fn run(phase: Phase) {
     // SAFETY: as above.
     unsafe { CURRENT = None };
     if phase == Phase::AllCores {
-        let n = cases.iter().filter(chosen).count() + 1;
         let mut line = crate::log::Line::new();
         let _ = core::fmt::write(
             &mut line,
-            format_args!("test result: ok. {n} passed; 0 failed\n"),
+            format_args!("test result: ok. {count} passed; 0 failed\n"),
         );
         uart::write(line.as_str());
     }

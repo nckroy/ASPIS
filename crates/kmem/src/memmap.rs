@@ -12,12 +12,15 @@
 //! - Where ranges overlap, the more restrictive type wins, in this order:
 //!   excluded (firmware-reserved, ACPI, unusable and unknown types); the
 //!   seed; the framebuffer; the kept ranges (kernel image, initial image and
-//!   boot information); MMIO; usable.
+//!   boot information); the kept writable ranges (the root server's image,
+//!   C17b); MMIO; usable.
 //! - Kept ranges are kept whole, slack pages included. The panic symbol
 //!   table, which the stub places inside the kernel image's range, is kept
 //!   with it.
 //! - Usable RAM at or above [`DIRECT_MAP_PA_LIMIT`] can't be direct-mapped,
-//!   so it isn't used. [`Classified::above_direct_limit`] counts it.
+//!   so it isn't used. [`Classified::above_direct_limit`] counts it. A kept
+//!   writable range there can't be direct-mapped either, so that part is
+//!   excluded.
 //! - Device untyped memory is the complement of every range that isn't
 //!   MMIO, up to the physical address size, as in seL4, less the devices the
 //!   kernel drives itself: the UART and every frame of the interrupt
@@ -28,7 +31,7 @@ use crate::ranges::{Full, RangeSet};
 use crate::{PAGE_SIZE, align_down, align_up};
 
 /// The most ranges one class may hold. The stub's memory map has at most a
-/// few hundred entries; seven sets of this size take 28 KiB.
+/// few hundred entries; eight sets of this size take 32 KiB.
 pub const CLASS_RANGES: usize = 256;
 
 /// One class of the memory map.
@@ -51,6 +54,11 @@ pub enum RegionKind {
     Framebuffer,
     /// The seed's page, which the kernel never maps (ADR 0041, rule 4).
     Seed,
+    /// The pages the stub copied the root server's image into (K80): the
+    /// root server's image object owns them, so they are never untyped
+    /// memory, and the direct map covers them read-write (ADR 0048,
+    /// rules 2 and 4; C17b).
+    RootServerImage,
     /// Memory-mapped I/O.
     Mmio,
     /// Firmware-reserved (UEFI runtime included, ADR 0039), ACPI reclaimable
@@ -100,8 +108,8 @@ impl Region {
 }
 
 /// The memory map, divided. Every set is page-aligned, and the sets
-/// `usable`, `kept`, `framebuffer`, `seed`, `excluded` and `mmio` are
-/// pairwise disjoint.
+/// `usable`, `kept`, `kept_writable`, `framebuffer`, `seed`, `excluded` and
+/// `mmio` are pairwise disjoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classified {
     /// Usable RAM below [`DIRECT_MAP_PA_LIMIT`]: mapped read-write in the
@@ -111,6 +119,11 @@ pub struct Classified {
     /// The kernel image, initial image and boot information, kept whole and
     /// mapped read-only in the direct map.
     pub kept: ClassSet,
+    /// The root server's image (C17b; K80): kept, never untyped memory, and
+    /// mapped read-write and never executable in the direct map, as usable
+    /// RAM is, since it is a mutable boot memory object (ADR 0048, rules 2
+    /// and 4). Below [`DIRECT_MAP_PA_LIMIT`]: what lies above is excluded.
+    pub kept_writable: ClassSet,
     /// The boot framebuffer: in the kernel's map, only in the device
     /// window, never the direct map; user space maps it as its boot memory
     /// object (C15).
@@ -145,6 +158,7 @@ impl Classified {
         Self {
             usable: RangeSet::new(),
             kept: RangeSet::new(),
+            kept_writable: RangeSet::new(),
             framebuffer: RangeSet::new(),
             seed: RangeSet::new(),
             excluded: RangeSet::new(),
@@ -181,6 +195,7 @@ impl Classified {
                 RegionKind::KernelImage
                 | RegionKind::InitialImage
                 | RegionKind::BootInformation => &mut self.kept,
+                RegionKind::RootServerImage => &mut self.kept_writable,
                 RegionKind::Framebuffer => &mut self.framebuffer,
                 RegionKind::Seed => &mut self.seed,
                 RegionKind::Mmio => &mut self.mmio,
@@ -196,7 +211,18 @@ impl Classified {
         for higher in [&self.excluded, &self.seed, &self.framebuffer] {
             self.kept.remove_set(higher)?;
         }
+        // A read-only kept range wins over a writable one that overlaps it,
+        // so no kept page gets a writable alias.
         for higher in [&self.excluded, &self.seed, &self.framebuffer, &self.kept] {
+            self.kept_writable.remove_set(higher)?;
+        }
+        for higher in [
+            &self.excluded,
+            &self.seed,
+            &self.framebuffer,
+            &self.kept,
+            &self.kept_writable,
+        ] {
             self.mmio.remove_set(higher)?;
         }
         for higher in [
@@ -204,10 +230,20 @@ impl Classified {
             &self.seed,
             &self.framebuffer,
             &self.kept,
+            &self.kept_writable,
             &self.mmio,
         ] {
             self.usable.remove_set(higher)?;
         }
+
+        // A kept writable range the direct map can't reach is excluded: the
+        // kernel couldn't write it, so it can't be the root server's image.
+        for (s, e) in self.kept_writable.iter() {
+            if e > DIRECT_MAP_PA_LIMIT {
+                self.excluded.insert(s.max(DIRECT_MAP_PA_LIMIT), e)?;
+            }
+        }
+        self.kept_writable.clip(0, DIRECT_MAP_PA_LIMIT);
 
         // RAM the direct map can't reach isn't used.
         for (s, e) in self.usable.iter() {
@@ -236,10 +272,11 @@ impl Classified {
         Ok(())
     }
 
-    fn sets_mut(&mut self) -> [&mut ClassSet; 7] {
+    fn sets_mut(&mut self) -> [&mut ClassSet; 8] {
         [
             &mut self.usable,
             &mut self.kept,
+            &mut self.kept_writable,
             &mut self.framebuffer,
             &mut self.seed,
             &mut self.excluded,
@@ -248,9 +285,10 @@ impl Classified {
         ]
     }
 
-    /// The ranges the direct map covers read-write: usable RAM.
+    /// The ranges the direct map covers read-write: usable RAM, and the
+    /// kept writable ranges (C17b; ADR 0048, rule 4).
     pub fn direct_map_rw(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.usable.iter()
+        self.usable.iter().chain(self.kept_writable.iter())
     }
 
     /// The ranges the direct map covers read-only: the kept ranges, below
@@ -269,7 +307,7 @@ impl Classified {
         let Some(end) = pa.checked_add(len) else {
             return false;
         };
-        if self.usable.contains(pa, end) {
+        if self.usable.contains(pa, end) || self.kept_writable.contains(pa, end) {
             return true;
         }
         !write && end <= DIRECT_MAP_PA_LIMIT && self.kept.contains(pa, end)

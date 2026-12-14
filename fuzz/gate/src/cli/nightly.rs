@@ -18,7 +18,8 @@
 //! past its time limit. `--shard i/n` runs every n-th target from the
 //! i-th: the nightly job is a matrix of `fuzz_gate::NIGHTLY_SHARDS`
 //! shards, since one job's share fell well under `--time` at 11 targets,
-//! and two shards' at C17a's 28.
+//! and two shards' at C17a's 28; C17b's three loader rows took it to
+//! 31, 7 or 6 a shard.
 
 use std::{fs, process::Command};
 

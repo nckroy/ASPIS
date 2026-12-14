@@ -8,8 +8,8 @@
 # corpus, in five shards, and the ABNF differential on 20,000 generated
 # cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
 # rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
-# crates/kvm's, crates/kjob's, crates/kinterface's and crates/klog's seeded
-# host tests at 20 times their per-change runs.
+# crates/kvm's, crates/kjob's, crates/kinterface's, crates/klog's and
+# crates/spawn's seeded host tests at 20 times their per-change runs.
 
 name: Nightly
 
@@ -36,16 +36,16 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # five shards: `--shard i/5` runs every fifth target from the i-th, 6 or
-  # 5 of the 28 in each (C17a's 13 kernel interface rows took the table
-  # from 15, and the shards from 2). The harness merges each target's
-  # corpus after its run, and each shard saves its own targets' corpora
-  # under its own cache key, for the next night and for every pull
-  # request's replay, which restores them all. `--budget 4200` caps a
-  # shard's fuzzing at 70 minutes: up to 7 targets a shard get 10
-  # minutes each, and each one more shortens the others' share. Corpus
-  # loads, merges, the builds and coverage come on top. A sixth shard
-  # comes when a shard's share gets too short
+  # five shards: `--shard i/5` runs every fifth target from the i-th, 7 or
+  # 6 of the 31 in each (C17a's 13 kernel interface rows took the table
+  # from 15, and the shards from 2; C17b's three loader rows from 28).
+  # The harness merges each target's corpus after its run, and each shard
+  # saves its own targets' corpora under its own cache key, for the next
+  # night and for every pull request's replay, which restores them all.
+  # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets
+  # a shard get 10 minutes each, and each one more shortens the others'
+  # share. Corpus loads, merges, the builds and coverage come on top. A
+  # sixth shard comes when a shard's share gets too short
   # (docs/design/call-language.md, "Seams for later", `--shard`;
   # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
   # `fuzz_gate::NIGHTLY_SHARDS`, and `workflows_have_every_nightly_shard`
@@ -270,13 +270,14 @@ jobs:
       # ksched and kipc; kvm's share (C15) is unmeasured, kjob's (C16) and
       # kinterface's capability-table copy (C17a, 4,000 seeds) take a few
       # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15
-      # seconds on a developer's machine, under a minute here; so the step
-      # has its own timeout, within the 10 minutes the job keeps beside
-      # TLC's.
-      - name: Seeded scheduler, IPC, memory, job, table-copy and log-ring runs, 20 times the per-change count
+      # seconds on a developer's machine, under a minute here, and
+      # aspis-spawn's seeded skeleton and spawn runs (C17b) 20 seconds at
+      # 20 times on a developer's machine; so the step has its own timeout,
+      # within the 10 minutes the job keeps beside TLC's.
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring and spawn runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

@@ -16,8 +16,9 @@ pub trait Window {
 }
 
 /// Physical memory through the direct map, after the switch. It reaches
-/// usable RAM read-write and the kept ranges read-only, and nothing else
-/// (kernel specification, "Address-space layout").
+/// usable RAM and the root server's image (C17b) read-write and the kept
+/// ranges read-only, and nothing else (kernel specification,
+/// "Address-space layout").
 ///
 /// The boot code doesn't use it, since the kernel's tables are built before
 /// the switch; the tests do, and so will user address spaces.

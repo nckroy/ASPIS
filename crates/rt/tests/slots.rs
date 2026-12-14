@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The slot allocator for both shapes of root CNode, and over a CNode the
+//! process made (kernel specification K65; the startup block's SELF).
+
+use aspis_rt::slots::{CSlot, FREE, Slots, TRACKED};
+use aspis_startup_block::SelfRecord;
+
+fn root_server() -> SelfRecord {
+    SelfRecord {
+        root_cnode: (34 << 7) | 1,
+        radix: 7,
+        guard_size: 50,
+        address_space: 3 << 7,
+        main_thread: 2 << 7,
+        main_sc: 5 << 7,
+        first_free: 35 << 7,
+        ..SelfRecord::default()
+    }
+}
+
+fn child() -> SelfRecord {
+    SelfRecord {
+        root_cnode: 1,
+        radix: 8,
+        guard_size: 56,
+        address_space: 2,
+        main_thread: 3,
+        first_free: 128,
+        ..SelfRecord::default()
+    }
+}
+
+#[test]
+fn the_root_servers_root() {
+    let s = root_server();
+    let mut slots = Slots::from_self(&s).unwrap();
+    let first = slots.alloc().unwrap();
+    // Root slot 35: its address through the bridge in root slot 34,
+    // which resolves all 64 bits, as a destination at depth 64 must; its
+    // index at the root's 57 for a CNode operation.
+    assert_eq!(
+        first,
+        CSlot {
+            root: (34 << 7) | 1,
+            address: (34 << 7) | 35,
+            index: 35,
+            depth: 57,
+            node_index: 0,
+            node_depth: 0,
+            offset: 35,
+        }
+    );
+    // Steps by one through the bridge, and stops after slot 127.
+    let mut last = first;
+    let mut n = 1;
+    while let Some(s) = slots.alloc() {
+        assert_eq!(s.address, last.address + 1);
+        last = s;
+        n += 1;
+    }
+    assert_eq!(n, 128 - 35);
+    assert_eq!(last.address, (34 << 7) | 127);
+    assert_eq!(last.name().index, 127);
+    assert_eq!(last.name().depth, 57);
+}
+
+#[test]
+fn a_childs_root() {
+    let mut slots = Slots::from_self(&child()).unwrap();
+    let first = slots.alloc().unwrap();
+    assert_eq!((first.address, first.index, first.depth), (128, 128, 64));
+    assert_eq!(
+        (first.node_index, first.node_depth, first.offset),
+        (0, 0, 128)
+    );
+    let mut n = 1;
+    let mut last = first;
+    while let Some(s) = slots.alloc() {
+        assert_eq!(s.address, last.address + 1);
+        last = s;
+        n += 1;
+    }
+    assert_eq!(n, 128);
+    assert_eq!(last.address, 255);
+}
+
+#[test]
+fn over_a_cnode_in_a_root_slot() {
+    // The root server's CNode in root slot 35, radix 7, guard 0: slot k is
+    // (35 << 7) | k, retyped into at node 35, depth 57.
+    let s = root_server();
+    let mut slots = Slots::over(&s, 35 << 7, 7).unwrap();
+    let a = slots.alloc().unwrap();
+    assert_eq!(
+        a,
+        CSlot {
+            root: (34 << 7) | 1,
+            address: 35 << 7,
+            index: 35 << 7,
+            depth: 64,
+            node_index: 35,
+            node_depth: 57,
+            offset: 0,
+        }
+    );
+    let b = slots.alloc().unwrap();
+    assert_eq!(b.address, (35 << 7) | 1);
+    assert_eq!(slots.remaining(), 126);
+    // A smaller CNode leaves bits over: slots 1 << 3 apart.
+    let mut small = Slots::over(&s, 36 << 7, 4).unwrap();
+    small.alloc().unwrap();
+    assert_eq!(small.alloc().unwrap().address, (36 << 7) | (1 << 3));
+    // The same root slot through the bridge, as `from_self` gives it.
+    let mut bridged = Slots::over(&s, (34 << 7) | 35, 7).unwrap();
+    assert_eq!(bridged.alloc().unwrap(), a);
+    let given = Slots::from_self(&s).unwrap().alloc().unwrap();
+    assert_eq!(Slots::over(&s, given.address, 7).unwrap().alloc(), Some(a));
+    // Not a root slot itself, or too many bits.
+    assert!(Slots::over(&s, (35 << 7) | 1, 7).is_err());
+    assert!(Slots::over(&s, 35 << 7, 8).is_err());
+    assert!(
+        Slots::over(&child(), 200, 1).is_err(),
+        "a child's root leaves no bits"
+    );
+}
+
+#[test]
+fn the_free_list_and_runs() {
+    let mut slots = Slots::from_self(&child()).unwrap();
+    let a = slots.alloc().unwrap();
+    let b = slots.alloc().unwrap();
+    let c = slots.alloc().unwrap();
+    assert!(slots.free(&a));
+    assert!(!slots.free(&a), "freed twice");
+    assert_eq!(slots.alloc().unwrap(), a, "reused");
+    // A slot never given, or of another CNode, isn't taken.
+    let never = Slots::from_self(&child()).unwrap().slot(200).unwrap();
+    assert!(!slots.free(&never));
+    let other = Slots::from_self(&root_server()).unwrap().alloc().unwrap();
+    assert!(!slots.free(&other));
+    // Nor one below the first it gives: SELF's own and the named
+    // capabilities' slots.
+    let below = slots.slot(4).unwrap();
+    assert!(!slots.free(&below));
+    assert_eq!(slots.available(), 256 - 131);
+    // A run is consecutive, from slots past every one given.
+    assert!(slots.free(&b));
+    let run = slots.alloc_run(4).unwrap();
+    assert_eq!(run.address, 131);
+    assert_eq!(slots.alloc().unwrap(), b, "the slots given back first");
+    assert_eq!(slots.alloc().unwrap().address, 135);
+    assert!(slots.alloc_run(0).is_none());
+    assert!(slots.alloc_run(1000).is_none());
+    // The last slot given, given back, steps the next down, over every
+    // slot below it given back too.
+    assert!(slots.free(&c));
+    assert_eq!(slots.remaining(), 256 - 136);
+    let last = slots.slot(135).unwrap();
+    assert!(slots.free(&last));
+    assert_eq!(slots.remaining(), 256 - 135);
+    assert!(!slots.free(&last), "freed twice, past the next");
+    for o in 131..135 {
+        assert!(slots.free(&slots.slot(o).unwrap()));
+    }
+    assert_eq!(slots.remaining(), 256 - 130, "and c, below them");
+    assert_eq!(slots.available(), 256 - 130);
+    assert_eq!(slots.alloc().unwrap(), c);
+}
+
+/// Every slot given back is kept, however many at once: a spawn gives back
+/// up to 48 (`aspis-spawn`), and processes end in any order.
+#[test]
+fn no_slot_given_back_is_lost() {
+    let mut slots = Slots::from_self(&child()).unwrap();
+    let all = slots.available();
+    assert_eq!(all, 128);
+    let given: Vec<_> = std::iter::from_fn(|| slots.alloc()).collect();
+    assert_eq!(given.len(), 128);
+    assert_eq!(slots.available(), 0);
+    // Every other slot, then the rest: none dropped.
+    for s in given.iter().step_by(2) {
+        assert!(slots.free(s));
+    }
+    assert_eq!(slots.available(), 64);
+    for s in given.iter().skip(1).step_by(2) {
+        assert!(slots.free(s));
+    }
+    assert_eq!(slots.available(), all);
+    assert_eq!(slots.remaining(), all, "stepped all the way down");
+    assert_eq!(slots.alloc().unwrap().address, 128);
+
+    // Past TRACKED, the list keeps FREE, and the last slot given steps
+    // the next down.
+    let mut wide = Slots::over(&child_wide(), 5 << 60, 10).unwrap();
+    let given: Vec<_> = (0..TRACKED + FREE as u64 + 4)
+        .map(|_| wide.alloc().unwrap())
+        .collect();
+    let before = wide.available();
+    let past: Vec<_> = given.iter().skip(TRACKED as usize).collect();
+    let kept = past[..past.len() - 1]
+        .iter()
+        .filter(|s| wide.free(s))
+        .count();
+    assert_eq!(kept, FREE);
+    assert!(wide.free(past[past.len() - 1]), "the last given");
+    assert_eq!(wide.available(), before + FREE as u64 + 1);
+}
+
+/// A root of radix 4 and guard 0, which leaves 60 bits: room for a CNode
+/// of radix 10 in a root slot.
+fn child_wide() -> SelfRecord {
+    SelfRecord {
+        root_cnode: 1 << 60,
+        radix: 4,
+        guard_size: 0,
+        address_space: 2 << 60,
+        main_thread: 3 << 60,
+        first_free: 4 << 60,
+        ..SelfRecord::default()
+    }
+}

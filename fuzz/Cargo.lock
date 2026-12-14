@@ -81,6 +81,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-elf"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-fuzz"
 version = "0.1.0"
 dependencies = [
@@ -99,6 +103,10 @@ dependencies = [
 
 [[package]]
 name = "aspis-object-id"
+version = "0.1.0"
+
+[[package]]
+name = "aspis-startup-block"
 version = "0.1.0"
 
 [[package]]
@@ -402,12 +410,15 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+ "aspis-elf",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-startup-block",
  "fuzz-alloc",
  "idl",
  "idl-fixtures",
  "idl-rt",
+ "initfs",
  "kargs",
  "libcrux-aes",
  "libcrux-chacha20poly1305",
@@ -419,6 +430,7 @@ dependencies = [
  "libcrux-ml-kem",
  "libcrux-sha2",
  "libcrux-sha3",
+ "object",
 ]
 
 [[package]]
@@ -574,6 +586,13 @@ name = "idl-rt"
 version = "0.1.0"
 dependencies = [
  "aspis-object-id",
+]
+
+[[package]]
+name = "initfs"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
@@ -950,6 +969,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

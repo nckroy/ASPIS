@@ -57,7 +57,8 @@ fn poke(pa: u64, v: u64) {
 }
 
 /// The slots of the root CNode, the originals page and the untyped CNodes,
-/// and of C12's first thread and scheduling-control CNode, as the boot made
+/// of C12's first thread and scheduling-control CNode, and of the root
+/// server's address space and its mapping records (C17b), as the boot made
 /// them.
 fn boot_slots() -> impl Iterator<Item = SlotRef> + Clone {
     let cnodes: [u64; UNTYPED_CNODES] =
@@ -71,6 +72,27 @@ fn boot_slots() -> impl Iterator<Item = SlotRef> + Clone {
     // is a child of root slot 5), and the scheduling-control CNode's.
     let first = crate::sched::object::Tcb(crate::sched::boot::first_thread());
     let control = crate::sched::boot::control_slot(0);
+    // C17b: the root server's address space, from its original, whose
+    // mapping records' copies are children of originals 21, 30 and 31.
+    let root_space = match cap(boot::original(boot::ORIGINAL_ROOT_SPACE)) {
+        Cap::AddressSpace { base, .. } => Some(base),
+        _ => None,
+    };
+    let space_slots = root_space.into_iter().flat_map(|base| {
+        let a = SlotArray::of_address_space(base);
+        (0..a.count).map(move |k| SlotRef(a.base).offset(k))
+    });
+    let mut records = [SlotRef(0); ROOT_RECORDS];
+    let mut n = 0;
+    if let Some(base) = root_space {
+        let mut at = kvm::space::first(&KStore, base);
+        while let Some(m) = at {
+            assert!(n < ROOT_RECORDS, "the root server has too many mappings");
+            records[n] = SlotRef(m.0);
+            n += 1;
+            at = kvm::space::next(&KStore, m);
+        }
+    }
     (0..SLOTS)
         .map(boot::root_slot)
         .chain((0..SLOTS).map(boot::original))
@@ -80,6 +102,30 @@ fn boot_slots() -> impl Iterator<Item = SlotRef> + Clone {
             (0..UNTYPED_CNODES as u64 * SLOTS)
                 .map(move |k| SlotRef(cnodes[(k / SLOTS) as usize]).offset(k % SLOTS)),
         )
+        .chain(space_slots)
+        .chain((0..n).map(move |i| records[i]))
+}
+
+/// The most mappings the boot gives the root server: 32 segments, the
+/// library's two and the start area's four.
+const ROOT_RECORDS: usize = 38;
+
+/// Whether `child` is a child of `parent` in the derivation tree: after
+/// it, before anything at `parent`'s depth or shallower, one level deeper.
+fn is_child(parent: SlotRef, child: SlotRef) -> bool {
+    let d = read(parent).depth;
+    let mut at = read(parent).next;
+    while let Some(s) = at {
+        let sl = read(s);
+        if sl.depth <= d {
+            return false;
+        }
+        if s == child {
+            return sl.depth == d + 1;
+        }
+        at = sl.next;
+    }
+    false
 }
 
 /// Checks that every zombie among `slots` has left no slot it has already
@@ -229,10 +275,12 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
             ..
         }
     ));
-    assert_eq!(
-        mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_LIBRARY)),
-        Some(boot::root_slot(boot::LIBRARY))
-    );
+    // C17b's mappings of the library for the root server are newer
+    // children of the original, so the copy is among its children.
+    assert!(is_child(
+        boot::original(boot::ORIGINAL_LIBRARY),
+        boot::root_slot(boot::LIBRARY)
+    ));
     // The original carries the read right only too, so no copy derived
     // from it can carry more.
     assert!(matches!(
@@ -253,8 +301,7 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_LOG_RING)),
         Some(boot::root_slot(boot::LOG_RING))
     );
-    for i in (3..4)
-        .chain(8..boot::BOOT_MEMORY)
+    for i in (8..boot::BOOT_MEMORY)
         .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..boot::LIBRARY)
         .chain(boot::LOG_RING + 1..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
@@ -276,6 +323,42 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
             );
         }
     }
+    // C17b's root server objects: each a copy of its original, with read
+    // and write, and the bridge, the root CNode with no guard. The scratch
+    // original that fed the store is empty again.
+    for (o, r) in [
+        (boot::ORIGINAL_ROOT_SPACE, boot::ROOT_SPACE),
+        (boot::ORIGINAL_ROOT_IMAGE, boot::ROOT_IMAGE),
+        (boot::ORIGINAL_ROOT_START, boot::ROOT_START),
+    ] {
+        let c = cap(boot::root_slot(r));
+        assert!(
+            matches!(
+                c,
+                Cap::AddressSpace { rights, .. } | Cap::MemoryObject { rights, binding: None, .. }
+                    if rights == kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE)
+            ),
+            "root slot {r} holds {c:x?}"
+        );
+        assert!(is_child(boot::original(o), boot::root_slot(r)));
+    }
+    let Cap::CNode { ptr, .. } = boot::root() else {
+        unreachable!()
+    };
+    assert_eq!(
+        cap(boot::root_slot(boot::ROOT_BRIDGE)),
+        Cap::CNode {
+            ptr,
+            radix: RADIX,
+            guard_size: 0,
+            guard: 0
+        }
+    );
+    assert!(is_child(
+        boot::original(0),
+        boot::root_slot(boot::ROOT_BRIDGE)
+    ));
+    assert!(cap(boot::original(boot::ORIGINAL_SCRATCH)).is_null());
     for i in FIRST_UNTYPED_CNODE..FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 {
         assert!(matches!(
             cap(boot::root_slot(i)),
@@ -337,10 +420,12 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         (ram, dev, bytes),
         (m.ram_pieces, m.device_pieces, m.untyped_bytes)
     );
-    assert_eq!(slots, m.untyped_caps);
+    // C17b: the store's boot piece never had a slot of the untyped CNodes.
+    assert_eq!(m.store_boot_pieces, 1);
+    assert_eq!(slots, m.untyped_caps + m.store_boot_pieces);
     assert!(ram > 0 && dev > 0);
-    // They fill the untyped CNodes from the first slot on.
-    let k = slots as u64 - 1;
+    // They fill the untyped CNodes from the first slot on, with no gap.
+    let k = m.untyped_caps as u64 - 1;
     let last_cnode = match cap(boot::root_slot(FIRST_UNTYPED_CNODE + k / SLOTS)) {
         Cap::CNode { ptr, .. } => ptr,
         c => panic!("{c:x?}"),
@@ -365,11 +450,35 @@ crate::kernel_test!(lookup_resolves_the_boot_cspace, {
         Ok(boot::root_slot(FIRST_UNTYPED_CNODE))
     );
     assert_eq!(lookup_slot(3, boot::ROOT_DEPTH), Ok(boot::root_slot(3)));
-    // An empty slot stops a capability lookup: root slot 3, kept for the
-    // first thread's address space (C17b), is empty.
+    // A capability lookup stops at the first capability that isn't a CNode:
+    // root slot 3, the root server's address space (C17b).
     assert_eq!(
         lookup_cap(boot::address(3, 0)),
+        Ok((boot::root_slot(3), cap(boot::root_slot(3))))
+    );
+    assert!(matches!(cap(boot::root_slot(3)), Cap::AddressSpace { .. }));
+    // An empty slot stops it too.
+    assert_eq!(
+        lookup_cap(boot::address(boot::FIRST_FREE, 0)),
         Err(LookupError::MissingCapability)
+    );
+    // The bridge (C17b): `34 << 7 | r` names root slot r itself, CNodes
+    // included, at depth 64.
+    for r in [
+        ROOT_SELF,
+        boot::SCHED_CONTROL,
+        FIRST_UNTYPED_CNODE,
+        boot::ROOT_BRIDGE,
+    ] {
+        assert_eq!(
+            lookup_slot(boot::address(boot::ROOT_BRIDGE, r), 64),
+            Ok(boot::root_slot(r)),
+            "root slot {r} through the bridge"
+        );
+    }
+    assert_eq!(
+        lookup_cap(boot::address(boot::ROOT_BRIDGE, ROOT_SELF)),
+        Ok((boot::root_slot(ROOT_SELF), boot::root()))
     );
     // The guard must match: a high bit set, or the root's own capability in
     // slot 1, whose 50-bit guard the 7 bits left can't hold.
@@ -1178,10 +1287,9 @@ crate::kernel_test!(boot_cnodes_are_never_destroyed, {
     assert_eq!(cap(boot::original(0)), boot::root());
     let root_copy = boot::root_slot(ROOT_SELF);
     let first_ut = boot::root_slot(FIRST_UNTYPED_CNODE);
-    assert_eq!(
-        mdb::first_child(&DirectSlots, boot::original(0)),
-        Some(root_copy)
-    );
+    // C17b's bridge in root slot 34 is a newer child of the root's
+    // original, so the root slot's copy is among its children.
+    assert!(is_child(boot::original(0), root_copy));
     assert_eq!(
         mdb::first_child(&DirectSlots, boot::original(1)),
         Some(first_ut)
@@ -1196,11 +1304,24 @@ crate::kernel_test!(boot_cnodes_are_never_destroyed, {
         assert_eq!(copy(boot::original(o), s), Ok(()));
     }
     assert_eq!((cap(root_copy), cap(first_ut)), (root_cap, ut_cap));
+    // Revoking root slot 1 took the first thread's root CNode, a copy of
+    // it (C17b; `crate::root`): give it back, for the tests after and the
+    // root server.
+    assert_eq!(
+        crate::sched::thread::configure_space(
+            boot::root_slot(boot::FIRST_THREAD),
+            root_copy,
+            boot::root_slot(boot::ROOT_SPACE)
+        ),
+        Ok(())
+    );
     let mut pieces = 0;
     boot::for_each_untyped(|_, _| pieces += 1);
-    // C15: and those the root job's pool holds.
+    // C15: and those the root job's pool holds, C17b's boot piece among
+    // them, which never had a CNode slot.
     crate::vm::pool::for_each_piece(|_| pieces += 1);
-    assert_eq!(pieces, crate::mm::report().untyped_caps);
+    let m = crate::mm::report();
+    assert_eq!(pieces, m.untyped_caps + m.store_boot_pieces);
     assert_eq!(mdb::verify(&DirectSlots, boot_slots()), Ok(()));
     verify_zombies(boot_slots());
 });
@@ -1272,7 +1393,14 @@ crate::kernel_test!(unmap_takes_copies_of_the_mapping_with_it, {
         "a sibling's revoke unmapped the object"
     );
     revoke(f);
-    assert!(cap(kept).is_null() && cap(binding).is_null());
+    // The revoke unmapped it: the mapping's record is freed, so the test
+    // reads the space, not the record's slot (C17b: the root job's store
+    // gives records from its boot piece, and a freed one holds a link).
+    assert!(cap(kept).is_null());
+    let Cap::AddressSpace { base, .. } = cap(s) else {
+        panic!("the scratch space is gone");
+    };
+    assert!(kvm::space::find(&KStore, base, VA).is_none());
     verify(&sc, &[slots_of(s)]);
     sc.finish();
 });

@@ -311,6 +311,36 @@ fn duplicate_names() {
     );
 }
 
+/// Gives entry `index` the name `name`.
+fn set_name(img: &mut [u8], index: usize, name: &str) {
+    let at = entry_at(index);
+    let mut field = [0u8; 40];
+    field[..name.len()].copy_from_slice(name.as_bytes());
+    img[at + E_NAME..at + E_NAME + 40].copy_from_slice(&field);
+    img[at + E_NAME_LEN..at + E_NAME_LEN + 2].copy_from_slice(&(name.len() as u16).to_le_bytes());
+}
+
+#[test]
+fn duplicate_names_in_any_order() {
+    // The sample's names ascend; a duplicate of the entry before is found.
+    rejects(
+        |img| set_name(img, 1, "bootfb"),
+        Error::DuplicateName { index: 1 },
+    );
+    // Names needn't ascend: "zzz" first, then the rest, is accepted.
+    let img = mutated(|img| set_name(img, 0, "zzz"));
+    assert!(Image::parse(&img).is_ok());
+    // And once they don't, a name above the entry before it can still
+    // repeat an earlier one: "zzz" again at entry 3, after "manifest".
+    rejects(
+        |img| {
+            set_name(img, 0, "zzz");
+            set_name(img, 3, "zzz");
+        },
+        Error::DuplicateName { index: 3 },
+    );
+}
+
 #[test]
 fn kind() {
     for bad in [0, 4, 0xff] {

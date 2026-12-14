@@ -203,3 +203,72 @@ fn registration_during_a_clones_first_phase_copies_the_now_shared_page() {
     sys.delete(xs);
     sys.check_all(&[b], &[o]);
 }
+
+#[test]
+fn a_mutable_contiguous_object_backs_a_buffer_without_its_index() {
+    // The root server's start area (C17b): a mutable boot object, every
+    // page resident at its base plus its offset, with no index.
+    let sys = Sys::new(64, 64);
+    let (sp, base) = sys.space(J1);
+    let at = sys.alloc(4 * PAGE_SIZE, PAGE_SIZE);
+    let (mo, o) = sys.boot(at, 4, object::Flags::of(object::Kind::Contiguous));
+    map(&sys, mo, sp, VA, 0, 4, RW).expect("map");
+    let index_before = object::index_root(&sys, o);
+    let (t1, t2) = (sys.thread(J1), sys.thread(J2));
+    // No fault is needed first: the page is resident in the object.
+    let reg = register(&sys, base, t1, VA + 2 * PAGE_SIZE, mo).expect("register");
+    assert_eq!(reg.page, 2);
+    assert_eq!(reg.frame, at + 2 * PAGE_SIZE);
+    // A boot object counts as every job's.
+    register(&sys, base, t2, VA + PAGE_SIZE, mo).expect("register");
+    let regs = |sys: &Sys| object::read(sys, o).map(|r| (r.buffers.count, r.pinned));
+    assert_eq!(regs(&sys), Some((2, 2)));
+    // The kernel's writes mark nothing, and the index is never touched.
+    buffer::written(&mut sys.clone(), &sys.cap(slot7(t1)));
+    assert_eq!(object::index_root(&sys, o), index_before);
+    // Deleting a copy unlinks it and lowers the count.
+    sys.delete(slot7(t1));
+    assert_eq!(regs(&sys), Some((1, 1)));
+    assert_eq!(object::index_root(&sys, o), index_before);
+    sys.revoke(mo);
+    assert!(sys.cap(slot7(t2)).is_null());
+    assert_eq!(regs(&sys), Some((0, 0)));
+    assert_eq!(object::index_root(&sys, o), index_before);
+}
+
+#[test]
+fn an_immutable_contiguous_object_backs_no_buffer() {
+    // It can't be mapped writable, and a read-only mapping lacks the
+    // write right the buffer needs.
+    let sys = Sys::new(64, 64);
+    let (sp, base) = sys.space(J1);
+    let f = object::Flags {
+        immutable: true,
+        ..object::Flags::of(object::Kind::Contiguous)
+    };
+    let (mo, _) = sys.boot(sys.alloc(PAGE_SIZE, PAGE_SIZE), 1, f);
+    assert_eq!(map(&sys, mo, sp, VA, 0, 1, RW), Err(Status::MissingRight));
+    map(&sys, mo, sp, VA, 0, 1, R).expect("map");
+    let t = sys.thread(J1);
+    assert_eq!(
+        buffer::check(&sys.clone(), base, t, VA, &sys.cap(mo)).map(|_| ()),
+        Err(Status::MissingRight)
+    );
+
+    // The object's own check, behind the rights': a writable mapping of
+    // an object marked immutable afterwards, which no call makes, is
+    // still refused.
+    let (mo, o) = sys.boot(
+        sys.alloc(PAGE_SIZE, PAGE_SIZE),
+        1,
+        object::Flags::of(object::Kind::Contiguous),
+    );
+    map(&sys, mo, sp, VA + PAGE_SIZE, 0, 1, RW).expect("map");
+    let mut r = object::read(&sys, o).unwrap();
+    r.flags.immutable = true;
+    object::write(&mut sys.clone(), o, &r);
+    assert_eq!(
+        buffer::check(&sys.clone(), base, t, VA + PAGE_SIZE, &sys.cap(mo)).map(|_| ()),
+        Err(Status::InvalidArgument)
+    );
+}

@@ -22,6 +22,9 @@ members = [
     "crates/kinterface",
     "crates/klog",
     "crates/rt",
+    "crates/elf",
+    "crates/startup-block",
+    "crates/spawn",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -31,6 +34,9 @@ members = [
     "crates/idl",
     "crates/interfaces",
     "crates/idl-fixtures",
+    "programs/root-server",
+    "programs/test-root",
+    "programs/test-child",
     "tools/atlas",
     "tools/idlc",
     "tools/logo",
@@ -61,6 +67,13 @@ aspis-kil-format = { path = "crates/kil-format" }
 kinterface = { path = "crates/kinterface" }
 klog = { path = "crates/klog" }
 aspis-rt = { path = "crates/rt" }
+# The ELF load policy, shared by the boot stub, spawners, xtask and the
+# fuzz gate (kernel specification K79; C17b).
+aspis-elf = { path = "crates/elf" }
+# The startup block's writer and canonical decoder, shared by the kernel's
+# root build, the spawn engine, aspis-rt and the fuzz gate (kernel
+# specification K65; C17b).
+aspis-startup-block = { path = "crates/startup-block" }
 kmsg = { path = "crates/kmsg" }
 kvm = { path = "crates/kvm" }
 kjob = { path = "crates/kjob" }
@@ -127,3 +140,14 @@ panic = "abort"
 codegen-units = 1
 opt-level = "s"
 debug = 1
+
+# User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO
+# compiles the prebuilt `core` again from its embedded bitcode, with the
+# program's position-independent relocation model, so a static PIE links
+# with `-z text`: without it, `core`'s read-only data holds absolute
+# addresses that lld refuses there. `cargo xtask build` builds every
+# program with `--profile user`; the link flags come from each program's
+# build.rs.
+[profile.user]
+inherits = "release"
+lto = "fat"

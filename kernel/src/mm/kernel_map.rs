@@ -7,9 +7,9 @@
 //! - the image, by section: text read-only and executable, read-only data
 //!   read-only, data and `.bss` read-write, everything but text PXN, and
 //!   the boot stack's guard page unmapped;
-//! - the direct map: usable RAM read-write, and the kept ranges (the kernel
-//!   image, the initial image and the boot information) read-only, never
-//!   executable;
+//! - the direct map: usable RAM and the root server's image (C17b, kept
+//!   writable) read-write, and the kept ranges (the kernel image, the
+//!   initial image and the boot information) read-only, never executable;
 //! - the device window: the UART, then the boot framebuffer;
 //! - the per-core window: each core's entry stack and scheduler data, page
 //!   by page, above an unmapped guard (C12; `crate::sched::percore`).
@@ -115,7 +115,8 @@ pub fn map_page_rw(
     map(t, src, (va, pa, PAGE_SIZE), MemType::Normal, RW)
 }
 
-/// Maps the direct map: usable RAM read-write, the kept ranges read-only.
+/// Maps the direct map: usable RAM and the kept writable ranges read-write,
+/// the kept ranges read-only (ADR 0048, rule 4).
 /// Neither is ever executable.
 pub fn map_direct(
     t: &Tables<'_, impl PhysMem>,

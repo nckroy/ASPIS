@@ -16,6 +16,22 @@
 //!
 //! This is the seam C18's dispatchers use to check a received
 //! capability's type (`Responder::identify`).
+//!
+//! **Which slot.** `cnode/identify` is a CNode operation: it takes a slot
+//! at exactly its depth (`kcap::lookup::lookup_slot`), while an
+//! invocation resolves all 64 bits and stops at the first capability that
+//! isn't a CNode (`kcap::lookup::lookup_cap`). Both walk the same CNodes,
+//! so where identify at depth 64 names a slot it is the one the
+//! invocation reaches; it fails where the walk meets a capability that
+//! isn't a CNode with bits left, and where a CNode's guard doesn't fit the
+//! bits left, where the invocation fails too. So [`reached`] asks at the depth the
+//! record of the process's CNodes gives (`crate::cspace::resolve`), and
+//! when that is short of 64 it asks at depth 64 first: so it names a slot
+//! through a CNode the record doesn't hold, such as the root server's
+//! bridge and untyped CNodes, which the record can't hold all of
+//! (`crate::cspace::MAX`). A CNode the fallback finds short of 64 bits is
+//! one the invocation would have walked into, and failed in, as depth 64
+//! did: [`identify`] reports no capability there.
 
 use aspis_interfaces::aspis::kernel::{cnode::v1 as cnode, memory::v1 as memory};
 use aspis_object_id::well_known;
@@ -25,6 +41,9 @@ use idl_rt::meta::{CapType, Identity, Kind};
 
 use crate::cspace;
 use crate::kernel::{CNode, Local, Memory, local};
+
+/// What `cnode/identify` says of a slot.
+pub type Identified = cnode::methods::identify::Results;
 
 /// The memory object's flag that it is immutable: bit 8 of
 /// `memory/info`'s flags (kvm's `Flags::encode`).
@@ -45,16 +64,31 @@ pub fn kind_of(public: u16) -> Option<Kind<'static>> {
         .then_some(Kind::Object(name))
 }
 
+/// `cnode/identify` of the slot an invocation of `address` reaches, and
+/// the depth it named the slot at (module docs, "Which slot"): one call
+/// when the record resolves all 64 bits, else depth 64 first and the
+/// record's depth when that fails.
+pub fn reached(address: u64) -> Result<(Identified, u8), IdentifyError> {
+    let root = CNode::from(cspace::root().ok_or_else(|| local(Local::NoRoot))?);
+    let (index, depth) = cspace::resolve(address).ok_or_else(|| local(Local::NoRoot))?;
+    if depth < 64
+        && let Ok(r) = cnode::Calls::identify(&root, address, 64)
+    {
+        return Ok((r, 64));
+    }
+    Ok((cnode::Calls::identify(&root, index, depth)?, depth))
+}
+
 /// What the capability at `address` in the caller's space is: None for no
 /// capability, a zombie, or a kind with no interface. It names the slot an
-/// invocation of the address reaches, which stops at the first capability
-/// that isn't a CNode, at the depth the record of the process's CNodes
-/// gives (`crate::cspace::resolve`), since `cnode/identify`, a CNode
-/// operation, takes a slot at exactly its depth.
+/// invocation of the address reaches ([`reached`]).
 pub fn identify(address: u64) -> Result<Option<Identity<'static>>, IdentifyError> {
-    let root = cspace::root().ok_or_else(|| local(Local::NoRoot))?;
-    let (index, depth) = cspace::resolve(address).ok_or_else(|| local(Local::NoRoot))?;
-    let r = cnode::Calls::identify(&CNode::from(root), index, depth)?;
+    let (r, depth) = reached(address)?;
+    // A CNode short of 64 bits: the invocation walks into it and fails
+    // (module docs, "Which slot").
+    if depth < 64 && r.kind.0 == well_known::KERNEL_CNODE {
+        return Ok(None);
+    }
     let Some(kind) = kind_of(r.kind.0) else {
         return Ok(None);
     };

@@ -3,7 +3,8 @@
 
 //! The boot capability space (kernel specification, "What the root server
 //! receives"; ADR 0048, rule 2): the root CNode, and the untyped CNodes that
-//! hold an untyped capability to every piece of boot memory.
+//! hold an untyped capability to every piece of boot memory but the one the
+//! root job's store takes when there is a root server.
 //!
 //! `mm::seal` takes the CNodes' pages from the boot allocator before it
 //! seals it, and builds the space with [`BootSpace`]. The CNodes are boot
@@ -26,7 +27,11 @@
 //! ([`place_root_job`]), and from C17a the kernel interface library's in
 //! slot 21 ([`place_library`]) and the log ring's in slot 22
 //! ([`place_log_ring`]). Slot 23 is kept for the boot framebuffer's
-//! kernel object (C24).
+//! kernel object (C24). From C17b it holds the root server's objects'
+//! originals: its address space's in slot 29, its image object's in slot
+//! 30 and its start area's in slot 31 ([`place_root_server`]); and slot 32
+//! is the scratch slot through which the root job's store takes its boot
+//! piece ([`give_store_piece`]), empty again once it has.
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -38,7 +43,7 @@
 //! | 0 | Nothing |
 //! | 1 | A copy of the root CNode's capability |
 //! | 2 | The first thread (C12), suspended, at priority and maximum controlled priority 255 |
-//! | 3 | Kept for the first thread's address space (C17b loads the root server's image) |
+//! | 3 | The root server's address space (C17b; `crate::root`), with read and write: a copy of its original |
 //! | 4 | The scheduling-control CNode (C12): slot n holds core n's scheduling control |
 //! | 5 | The first thread's scheduling context (C12), bound to it |
 //! | 6 | Interrupt control (C13b), a root of the tree: it doesn't copy, as in seL4 |
@@ -48,11 +53,19 @@
 //! | 14 | The log ring (C17a; `crate::log_ring`), with the read right: a copy of its original |
 //! | 15 | Kept for the boot framebuffer's kernel object (C24) |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
-//! | 32 to 127 | Free: the tests use them now, and later the root server |
+//! | 32 | The root server's image object (C17b), with read and write: a copy of its original |
+//! | 33 | The root server's start area (C17b), with read and write: a copy of its original |
+//! | 34 | The bridge (C17b): a copy of the root CNode's capability with no guard, so the address `34 << 7 \| r`, at depth 64, names root slot `r` itself, CNodes included |
+//! | 35 to 127 | Free: the tests use them now, and later the root server |
 //!
-//! **The untyped CNodes** hold an untyped capability to each boot piece, RAM
-//! pieces then device pieces, each in address order, from slot 0 of the
-//! first CNode on. Each is a root of the derivation tree, with no parent.
+//! Root slots 3 and 32 to 34 are empty when the initial image has no root
+//! server (K80).
+//!
+//! **The untyped CNodes** hold an untyped capability to each boot piece but
+//! the one the root job's store takes when there is a root server
+//! ([`give_store_piece`]), RAM pieces then device pieces, each in address
+//! order, from slot 0 of the first CNode on, with no gap where the store's
+//! piece was. Each is a root of the derivation tree, with no parent.
 //! There are always 16, which hold [`MAX_PIECES`], the most the kernel
 //! makes. Taking their pages from the free set can split it into more
 //! pieces, so a fixed count is what always fits.
@@ -64,7 +77,8 @@
 //! it.
 //!
 //! C19: the root server receives the root CNode's capability, and the
-//! layout of root slots 2 to 15.
+//! layout of root slots 2 to 15 and 32 to 34. Its startup block names them
+//! (`crate::root`).
 
 use super::DirectSlots;
 use crate::mm::untyped::MAX_PIECES;
@@ -92,7 +106,24 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 32;
+pub const FIRST_FREE: u64 = 35;
+/// The root server's address space (C17b).
+pub const ROOT_SPACE: u64 = 3;
+/// The root server's image object (C17b).
+pub const ROOT_IMAGE: u64 = 32;
+/// The root server's start area (C17b).
+pub const ROOT_START: u64 = 33;
+/// The bridge: the root CNode's capability with no guard (C17b; module
+/// docs).
+pub const ROOT_BRIDGE: u64 = 34;
+/// The originals of the root server's address space, image object and
+/// start area (C17b).
+pub const ORIGINAL_ROOT_SPACE: u64 = 29;
+pub const ORIGINAL_ROOT_IMAGE: u64 = 30;
+pub const ORIGINAL_ROOT_START: u64 = 31;
+/// The scratch original through which the store takes its boot piece
+/// (C17b): empty but for that one call.
+pub const ORIGINAL_SCRATCH: u64 = 32;
 /// The root slot of the first thread (C12).
 pub const FIRST_THREAD: u64 = 2;
 /// The root slot of the scheduling-control CNode (C12).
@@ -132,7 +163,22 @@ pub const BOOT_FRAMEBUFFER: u64 = 15;
 pub const ORIGINAL_BOOT_FRAMEBUFFER: u64 = 23;
 
 const _: () = assert!(UNTYPED_CNODES as u64 * SLOTS >= MAX_PIECES as u64);
-const _: () = assert!(FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 <= FIRST_FREE);
+const _: () = assert!(FIRST_UNTYPED_CNODE + UNTYPED_CNODES as u64 <= ROOT_IMAGE);
+const _: () = assert!(
+    ROOT_SPACE > FIRST_THREAD
+        && ROOT_SPACE < SCHED_CONTROL
+        && ROOT_IMAGE + 1 == ROOT_START
+        && ROOT_START + 1 == ROOT_BRIDGE
+        && ROOT_BRIDGE + 1 == FIRST_FREE
+        && FIRST_FREE < SLOTS
+);
+const _: () = assert!(
+    ORIGINAL_BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= ORIGINAL_ROOT_SPACE
+        && ORIGINAL_ROOT_SPACE + 1 == ORIGINAL_ROOT_IMAGE
+        && ORIGINAL_ROOT_IMAGE + 1 == ORIGINAL_ROOT_START
+        && ORIGINAL_ROOT_START + 1 == ORIGINAL_SCRATCH
+        && ORIGINAL_SCRATCH < SLOTS
+);
 const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
 const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
 const _: () =
@@ -256,6 +302,15 @@ impl BootSpace {
     pub fn untyped_count(&self) -> usize {
         self.count
     }
+
+    /// The slot of the `k`th untyped capability, in the order they were
+    /// added: slot `k % 128` of the `k / 128`th untyped CNode.
+    pub fn untyped_slot(&self, k: usize) -> SlotRef {
+        let Some(&cnode) = self.cnodes.get(k / SLOTS as usize) else {
+            panic!("untyped slot {k} is past the untyped CNodes");
+        };
+        SlotRef(cnode).offset(k as u64 % SLOTS)
+    }
 }
 
 /// Places the scheduler's boot objects (C12; `crate::sched::boot`), in
@@ -373,6 +428,69 @@ pub fn place_log_ring(cap: Cap) {
     ) {
         panic!("can't copy the log ring into root slot {LOG_RING}: {e:?}");
     }
+}
+
+/// Places the root server's objects (C17b; `crate::root`; kernel
+/// specification, "What the root server receives"): each original, with
+/// every right a capability of its kind carries, a root of the tree in the
+/// originals page, slots 29 to 31, and a copy in root slots 3, 32 and 33,
+/// so no delete or revoke through the root CNode removes its last
+/// capability, and none is ever destroyed (ADR 0048, rule 2). Then the
+/// bridge in root slot 34: the root CNode's capability, minted from its
+/// original with a guard of size 0, so its radix 7 resolves the 7 bits an
+/// address has left after the root slot (module docs). Without it, a CNode
+/// in a root slot can't be invoked at depth 64.
+pub fn place_root_server(space: Cap, image: Cap, start: Cap) {
+    for (o, r, c) in [
+        (ORIGINAL_ROOT_SPACE, ROOT_SPACE, space),
+        (ORIGINAL_ROOT_IMAGE, ROOT_IMAGE, image),
+        (ORIGINAL_ROOT_START, ROOT_START, start),
+    ] {
+        mdb::insert_root(&mut DirectSlots, original(o), c);
+        if let Err(e) = ops::copy(&mut DirectSlots, original(o), root_slot(r)) {
+            panic!("can't copy the root server's object {o} into root slot {r}: {e:?}");
+        }
+    }
+    if let Err(e) = ops::mint(
+        &mut DirectSlots,
+        original(0),
+        root_slot(ROOT_BRIDGE),
+        kcap::rights::Rights::ALL,
+        ops::MintData::Guard(ops::Guard { size: 0, value: 0 }),
+    ) {
+        panic!("can't mint the bridge into root slot {ROOT_BRIDGE}: {e:?}");
+    }
+}
+
+/// Gives the root job's store the RAM boot piece `piece` (C17b; ADR
+/// 0048, rule 1), zeroed, for the root server's first tables and mapping
+/// records: an untyped capability to it, a root of the tree, in the scratch
+/// original [`ORIGINAL_SCRATCH`], which `crate::vm::pool::give_piece` moves
+/// into the store's slots, as JOB_GIVE_ROOT does. The scratch slot is
+/// empty again after, and the piece never takes a slot of the untyped
+/// CNodes.
+pub fn give_store_piece(piece: &Untyped) {
+    let s = original(ORIGINAL_SCRATCH);
+    assert!(super::cap(s).is_null(), "the scratch original isn't empty");
+    mdb::insert_root(
+        &mut DirectSlots,
+        s,
+        Cap::Untyped {
+            base: piece.base(),
+            bits: piece.bits(),
+            device: false,
+            watermark: 0,
+            job: 0,
+            piece: None,
+        },
+    );
+    if let Err(e) = crate::vm::pool::give_piece(s) {
+        panic!(
+            "can't give the root job's store its boot piece at {:#x}: {e:?}",
+            piece.base()
+        );
+    }
+    assert!(super::cap(s).is_null(), "the store left its piece behind");
 }
 
 /// Calls `f` with the slot and capability of every untyped capability in

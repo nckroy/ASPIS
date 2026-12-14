@@ -3,7 +3,8 @@
 
 //! Every error kind of every target's parser is reached by some seed
 //! ("The gate for each target", item 4), and the kinds the seeds reach
-//! are the table's.
+//! are the table's. The loader targets' and `initfs-parse`'s tables are
+//! their crates' names.
 
 mod common;
 
@@ -52,4 +53,47 @@ fn kinds_are_unique() {
         let set: BTreeSet<_> = t.kinds.iter().collect();
         assert_eq!(set.len(), t.kinds.len(), "{}", t.name);
     }
+}
+
+/// `initfs-parse`'s table is `initfs::fuzz`'s lists, the refusals and the
+/// round trips, and `not-matched`, so no kind `initfs::fuzz::kind` names
+/// is left out of the table, where `every_kind_is_reached` couldn't see
+/// it.
+#[test]
+fn initfs_kinds_are_the_crates() {
+    let expected = [
+        initfs::fuzz::ERROR_KINDS,
+        initfs::fuzz::REBUILD_KINDS,
+        &["not-matched"],
+    ]
+    .concat();
+    assert_eq!(fuzz_gate::loader_targets::INITFS_KINDS, expected);
+}
+
+/// `elf-load-plan`'s table names each refusal as `aspis_elf::Error::name`
+/// does, and holds exactly its two extras and every error, so a renamed
+/// kind can't drift from the crate's name for it.
+#[test]
+fn elf_kinds_are_the_crates() {
+    use fuzz_gate::loader_targets::{ELF_KINDS, elf_kind};
+    for e in aspis_elf::Error::ALL {
+        assert_eq!(elf_kind(e), e.name(), "{e:?}");
+    }
+    let names = aspis_elf::Error::ALL.map(|e| e.name());
+    let expected = [&["accepted", "not-placed"][..], &names].concat();
+    assert_eq!(ELF_KINDS, expected);
+}
+
+/// `startup-block`'s table likewise, against
+/// `aspis_startup_block::Error::name`.
+#[test]
+fn block_kinds_are_the_crates() {
+    use fuzz_gate::loader_targets::{BLOCK_KINDS, block_kind};
+    for e in aspis_startup_block::Error::ALL {
+        assert_eq!(block_kind(e), e.name(), "{e:?}");
+    }
+    let names = aspis_startup_block::Error::ALL.map(|e| e.name());
+    let extras = ["accepted", "unknown-record", "higher-minor", "id-present"];
+    let expected = [&extras[..], &names].concat();
+    assert_eq!(BLOCK_KINDS, expected);
 }

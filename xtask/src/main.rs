@@ -4,13 +4,16 @@
 //! `cargo xtask`: builds ASPIS's images, assembles the ESP and runs QEMU.
 //!
 //! ```text
-//! cargo xtask build [--test-build]          aspis.efi and initfs.img
+//! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
+//!                                           user programs
 //! cargo xtask run [options]                 boot in QEMU
 //! cargo xtask test [--host]                 host tests, then QEMU tests
 //!                                           (--host: the grammars, the
 //!                                           interfaces and the host
 //!                                           crates' tests only)
-//! cargo xtask check-production              no test code in production images
+//! cargo xtask check-production              no test code in production images,
+//!                                           and the test images hold what
+//!                                           that check looks for
 //! cargo xtask matrix                        the nightly QEMU matrix
 //! cargo xtask lint                          rustfmt and clippy, every target,
 //!                                           and the no_std crates built for
@@ -48,6 +51,10 @@
 //! --config a72-v2|max-v3  the QEMU configuration (ADR 0036, rule 3)
 //! --args "<args>"         kernel arguments, through GRUB
 //! --expect "<text>"       stop with success once the UART shows <text>
+//! --require "<text>"      fail if --expect matches before <text> showed
+//!                         (may be given more than once)
+//! --reject "<text>"       fail at once if the UART shows <text>
+//! --images <dir>          boot aspis.efi and initfs.img from <dir>
 //! --screenshot <file>     save the screen (PNG) when --expect matches
 //! --timeout <seconds>     give up after this long (default 120)
 //! --smp <n>               cores (default 4)
@@ -63,6 +70,7 @@ mod fuzz_dict;
 mod grammars;
 mod idl;
 mod library;
+mod programs;
 mod qemu;
 mod tlc;
 
@@ -153,6 +161,10 @@ fn main() {
         "check-production" => {
             build(Flavor::Production);
             check_production();
+            // The test images hold what the check looks for, so the pair
+            // is checked without QEMU.
+            build(Flavor::Test);
+            check_test_markers();
         }
         "grub" => {
             grub();
@@ -341,23 +353,35 @@ fn verify_fonts(dir: &Path) {
     }
 }
 
-/// The boot manifest's placeholder. Its format is the root server's
-/// decision (D40), and M1 carries no servers yet.
+/// The boot manifest's placeholder, the same in both flavors. Its format
+/// is the root server's decision (D40), so it lists nothing yet. The
+/// image's `root-server` entry is found by its reserved name, not through
+/// the manifest (ADR 0037, rule 3): the placeholder root server until C19
+/// in the production image, the test root program in the test image.
 const MANIFEST: &str = "# ASPIS boot manifest\n\
 # Its format is decided with the root server (design backlog D40).\n\
-# M1 carries no servers yet.\n";
+# It lists nothing yet; the root-server entry is found by its reserved name.\n";
 
-/// Builds `initfs.img` (ADR 0037) and returns it.
-fn initfs(out: &Path) -> Vec<u8> {
+/// Builds `initfs.img` (ADR 0037) with the manifest and the flavor's
+/// built programs, each an executable entry ([`programs`]' module docs),
+/// and returns it.
+fn initfs(out: &Path, programs: &[programs::Built]) -> Vec<u8> {
     let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
     b.manifest(MANIFEST.as_bytes().to_vec());
+    for p in programs {
+        let data = fs::read(&p.file).unwrap();
+        b.add(p.entry, initfs::Kind::Executable, data)
+            .unwrap_or_else(|e| fail(format!("initfs: {}: {e}", p.entry)));
+    }
     let img = b.build().unwrap_or_else(|e| fail(format!("initfs: {e:?}")));
     fs::write(out.join("initfs.img"), &img).unwrap();
     img
 }
 
 /// Builds `aspis.efi` and `initfs.img` into `build/<flavor>/`, with the
-/// kernel interface library they embed.
+/// kernel interface library they embed and the user programs, in this
+/// order: the library, the kernel, the programs, the initial image, the
+/// stub (ADR 0035, rule 3).
 pub fn build(flavor: Flavor) -> PathBuf {
     let out = flavor.out();
     fs::create_dir_all(&out).unwrap();
@@ -384,12 +408,17 @@ pub fn build(flavor: Flavor) -> PathBuf {
     fs::copy(&kernel, out.join("kernel.elf")).unwrap();
     library::check_embedded(&out.join("kernel.elf"), &library);
 
-    // 3. The initial image, and its digest (ADR 0040, rule 1).
-    let img = initfs(&out);
+    // 3. The user programs (ADR 0035, rule 5), linked with `-z text`
+    // under the `user` profile's fat LTO, into build/<flavor>/programs.
+    let built = programs::build(flavor);
+
+    // 4. The initial image, with the programs, and its digest (ADR 0040,
+    // rule 1).
+    let img = initfs(&out, &built);
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
-    // 4. The stub, which embeds both, then signing (not yet: C64).
+    // 5. The stub, which embeds both, then signing (not yet: C64).
     run_cmd(
         cargo(flavor)
             .args(["build", "--locked", "--release", "-p", "aspis-stub"])
@@ -441,16 +470,19 @@ pub fn grub() -> PathBuf {
     out
 }
 
-/// Fails if a production image holds test-only code (ADR 0036, rule 8):
-/// the test-build marker, the test trap's or the EL0 test programs' markers,
-/// the test trap's `svc #0x7e57`, or a semihosting call (`hlt #0xf000`) in
-/// what it loads ([`loaded`]).
-/// The test build's marker, the test trap's (C12) and the EL0 test
-/// programs' (C12): production images hold none of them.
-const TEST_MARKERS: [&[u8]; 3] = [
+/// `aspis-rt`'s test trap module's marker (C17b), which every test-build
+/// user program that links aspis-rt carries in a loaded segment, kept by
+/// `#[used]` whether or not the program can reach the trap.
+const RT_TEST_MARKER: &[u8] = b"ASPIS-RT-TESTING";
+
+/// The test build's marker, the test trap's (C12), the EL0 test
+/// programs' (C12) and `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]):
+/// production images hold none of them.
+const TEST_MARKERS: [&[u8]; 4] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
+    RT_TEST_MARKER,
 ];
 
 /// `svc #0x7e57`, the test trap's instruction (C12), as the images hold it:
@@ -541,14 +573,90 @@ fn holds(code: &[&[u8]], insn: [u8; 4]) -> bool {
     code.iter().any(|c| c.as_chunks::<4>().0.contains(&insn))
 }
 
+/// The file data of an initial-image program's `PT_LOAD`s, where
+/// [`check_production`] looks for test instructions, as `aspis-elf` plans
+/// them; or the whole entry when `aspis-elf` refuses it, so the check
+/// fails closed. The rest of the file, such as debugging information, is
+/// never loaded, and a word of it may hold either instruction's encoding
+/// by chance. ASPIS's link starts every `PT_LOAD` on a page in the file
+/// (`programs::check`), so the 4-byte-aligned words [`holds`] reads are
+/// the segment's instruction words.
+fn program_loaded(data: &[u8]) -> Vec<&[u8]> {
+    match aspis_elf::plan(data) {
+        Ok(plan) => plan
+            .segments()
+            .iter()
+            .map(|s| {
+                let (at, len) = (s.offset as usize, s.filesz as usize);
+                // `plan` checked that every segment's file data is in
+                // the file.
+                &data[at..at + len]
+            })
+            .collect(),
+        Err(_) => vec![data],
+    }
+}
+
+/// The parts of `initfs.img` [`check_production`] scans for test
+/// instructions: each executable entry's loaded file data
+/// ([`program_loaded`]), and every other entry whole. The header and the
+/// table hold no code. An image `initfs` refuses fails the check.
+fn initfs_loaded(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let mut parts = Vec::new();
+    for e in image.entries() {
+        if e.kind == initfs::Kind::Executable {
+            parts.extend(program_loaded(e.data));
+        } else {
+            parts.push(e.data);
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether `bytes` holds `marker` anywhere.
+fn has_marker(bytes: &[u8], marker: &[u8]) -> bool {
+    bytes.windows(marker.len()).any(|w| w == marker)
+}
+
+/// Checks the test image's programs: the test root program, as the
+/// `root-server` entry, and the child it spawns each carry
+/// [`RT_TEST_MARKER`] in what they load, and the test root program the
+/// test trap's `svc` too, where [`check_production`]'s scan of
+/// `initfs.img` would find them. The child reports through its exit
+/// status, not the trap, so it holds no `svc` of it.
+fn check_test_programs(bytes: &[u8]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    for name in [initfs::ROOT_SERVER_NAME, "test-child"] {
+        let e = image
+            .entry(name)
+            .ok_or_else(|| format!("the test initfs.img has no {name} entry"))?;
+        aspis_elf::plan(e.data).map_err(|err| format!("{name}: aspis-elf refuses it: {err}"))?;
+        let loaded = program_loaded(e.data);
+        if !loaded.iter().any(|l| has_marker(l, RT_TEST_MARKER)) {
+            return Err(format!(
+                "the test {name} lacks {} in a loaded segment: check-production can't see it",
+                String::from_utf8_lossy(RT_TEST_MARKER)
+            ));
+        }
+        if name == initfs::ROOT_SERVER_NAME && !holds(&loaded, svc_trap()) {
+            return Err(format!(
+                "the test {name} lacks the test trap's svc: check-production can't see it"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Checks that the test images hold what [`check_production`] looks for,
 /// so a change in the images' format can't make that check pass unseen.
 fn check_test_markers() {
     let out = Flavor::Test.out();
     for name in ["aspis.efi", "kernel.elf"] {
         let bytes = fs::read(out.join(name)).unwrap();
-        for marker in TEST_MARKERS {
-            if !bytes.windows(marker.len()).any(|w| w == marker) {
+        // The programs' marker is in initfs.img, not here.
+        for marker in TEST_MARKERS.into_iter().filter(|&m| m != RT_TEST_MARKER) {
+            if !has_marker(&bytes, marker) {
                 fail(format!(
                     "the test {name} lacks the test marker {}: check-production can't see it",
                     String::from_utf8_lossy(marker)
@@ -561,32 +669,47 @@ fn check_test_markers() {
             ));
         }
     }
+    let initfs = fs::read(out.join("initfs.img")).unwrap();
+    check_test_programs(&initfs).unwrap_or_else(|e| fail(e));
+    eprintln!("xtask: the test images hold what check-production looks for");
 }
 
+/// Fails if a production image holds test-only code (ADR 0036, rule 8):
+/// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
+/// `svc #0x7e57` or a semihosting call (`hlt #0xf000`) in what it loads
+/// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]).
 fn check_production() {
     let out = Flavor::Production.out();
-    let markers = TEST_MARKERS;
-    let hlt_f000 = 0xd45e_0000u32.to_le_bytes();
-    let svc_trap = svc_trap();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
         let bytes = fs::read(out.join(name)).unwrap();
-        for marker in markers {
-            if bytes.windows(marker.len()).any(|w| w == marker) {
-                fail(format!(
-                    "{name} holds the test marker {}",
-                    String::from_utf8_lossy(marker)
-                ));
-            }
-        }
-        let code = loaded(&bytes);
-        if holds(&code, hlt_f000) {
-            fail(format!("{name} holds a semihosting call"));
-        }
-        if holds(&code, svc_trap) {
-            fail(format!("{name} holds the test trap's svc"));
-        }
+        production_image(name, &bytes).unwrap_or_else(|e| fail(e));
     }
     eprintln!("xtask: production images hold no test code");
+}
+
+/// [`check_production`]'s check of one image.
+fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let hlt_f000 = 0xd45e_0000u32.to_le_bytes();
+    for marker in TEST_MARKERS {
+        if has_marker(bytes, marker) {
+            return Err(format!(
+                "{name} holds the test marker {}",
+                String::from_utf8_lossy(marker)
+            ));
+        }
+    }
+    let code = if name == "initfs.img" {
+        initfs_loaded(bytes)?
+    } else {
+        loaded(bytes)
+    };
+    if holds(&code, hlt_f000) {
+        return Err(format!("{name} holds a semihosting call"));
+    }
+    if holds(&code, svc_trap()) {
+        return Err(format!("{name} holds the test trap's svc"));
+    }
+    Ok(())
 }
 
 /// The cfgs that make RustCrypto's and dalek's crates use their portable
@@ -676,6 +799,12 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-rt",
                 "-p",
+                "aspis-elf",
+                "-p",
+                "aspis-startup-block",
+                "-p",
+                "aspis-spawn",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -759,11 +888,13 @@ fn test(host_only: bool) {
         if qemu::run(&opts) != 0 {
             failed.push(format!("in-QEMU tests on {config}"));
         }
-        // A production boot through GRUB reaches the kernel's idle line.
+        // A production boot through GRUB reaches the kernel's idle line,
+        // having built the root server, which waits for C19 (K80).
         let opts = qemu::Options {
             flavor: Flavor::Production,
             config: config.into(),
             expect: Some("M1 ends here".into()),
+            require: vec!["root server: ".into(), "suspended until C19".into()],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             ..qemu::Options::default()
         };
@@ -803,11 +934,55 @@ fn test(host_only: bool) {
     if qemu::run(&opts) != 0 {
         failed.push("forced panic".into());
     }
+    // An initial image whose root-server entry's digest doesn't match its
+    // contents: the stub refuses it before the kernel (K80). A test build
+    // waives the whole image's digest, so the entry's own check is the
+    // one that refuses.
+    let opts = qemu::Options {
+        flavor: Flavor::Test,
+        config: "a72-v2".into(),
+        images: Some(corrupt_root_server()),
+        expect: Some("root-server's digest doesn't match".into()),
+        reject: Some("first light".into()),
+        ..qemu::Options::default()
+    };
+    eprintln!("xtask: a root server whose digest doesn't match");
+    if qemu::run(&opts) != 0 {
+        failed.push("corrupt root server".into());
+    }
     if failed.is_empty() {
         eprintln!("xtask: all tests passed");
     } else {
         fail(format!("failed: {}", failed.join(", ")));
     }
+}
+
+/// A copy of the test images in `build/test-corrupt-root/`, whose
+/// initial image's `root-server` entry has one octet of its recorded
+/// digest flipped, so the table still parses and the entry's contents
+/// don't match it. Returns the directory.
+fn corrupt_root_server() -> PathBuf {
+    let from = Flavor::Test.out();
+    let out = build_dir().join("test-corrupt-root");
+    fs::create_dir_all(&out).unwrap();
+    fs::copy(from.join("aspis.efi"), out.join("aspis.efi")).unwrap();
+    let mut img = fs::read(from.join("initfs.img")).unwrap();
+    let at = {
+        let image = initfs::Image::parse(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
+        let e = image
+            .entry(initfs::ROOT_SERVER_NAME)
+            .unwrap_or_else(|| fail("the test initfs.img has no root-server entry"));
+        e.digest.as_ptr() as usize - img.as_ptr() as usize
+    };
+    img[at] ^= 0xff;
+    let image =
+        initfs::Image::parse(&img).unwrap_or_else(|e| fail(format!("the corrupt copy: {e}")));
+    let entry = image.entry(initfs::ROOT_SERVER_NAME);
+    if entry.is_none_or(|e| e.verify()) {
+        fail("the corrupt copy's root-server entry still verifies");
+    }
+    fs::write(out.join("initfs.img"), &img).unwrap();
+    out
 }
 
 /// The nightly matrix (ADR 0036, rule 4): each CPU with each GIC, at 1, 4
@@ -1070,6 +1245,12 @@ fn lint() {
         "-p",
         "aspis-rt",
         "-p",
+        "aspis-elf",
+        "-p",
+        "aspis-startup-block",
+        "-p",
+        "aspis-spawn",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -1156,8 +1337,12 @@ fn lint() {
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
     // klog, the kernel's: build them for a target without std, so a
     // dependency that pulls std in fails here, not later. So is aspis-crypto, with and without alloc (ADR 0069,
-    // rule 2), aspis-object-id (ADR 0070, rule 11), and aspis-rt, the
-    // runtime user programs link (ADR 0059, rule 1).
+    // rule 2), aspis-object-id (ADR 0070, rule 11), aspis-rt, the
+    // runtime user programs link (ADR 0059, rule 1), aspis-elf, the load
+    // policy spawners and the boot stub share (K79), and
+    // aspis-startup-block, the startup block's format that spawners and
+    // the runtime share (K65), and aspis-spawn, the spawn engine the root
+    // server and the process manager run (C17b).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1166,7 +1351,8 @@ fn lint() {
             .args(["-p", "kabi", "-p", "aspis-kil-format", "-p", "kinterface"])
             .args(["-p", "klog"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
-            .args(["-p", "aspis-object-id", "-p", "aspis-rt"])
+            .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
+            .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
@@ -1246,6 +1432,30 @@ fn lint() {
                 rustflags(Flavor::Production, false),
             ),
     );
+    // The user programs, as they are built: for EL0, with each flavor's
+    // flags, the `user` profile, and the link flags their build scripts
+    // give (`programs`' module docs). aspis-rt too, in both flavors, even
+    // with no program: its entry point, exit trap and start are target
+    // code, and its test trap module exists only in test builds
+    // (`cfg(aspis_test_build)`).
+    for flavor in [Flavor::Production, Flavor::Test] {
+        let list = programs::programs(flavor);
+        let mut c = cargo();
+        c.args(["clippy", "--locked", "--profile", "user"])
+            .args(["--target", "aarch64-unknown-none", "-p", "aspis-rt"])
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join(format!("target-clippy-programs-{}", flavor.name())),
+            )
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(flavor, false),
+            );
+        for p in list {
+            c.args(["-p", p.package]);
+        }
+        run_cmd(c.args(["--", "-D", "warnings"]));
+    }
     run_cmd(
         cargo()
             .args([
@@ -1265,4 +1475,118 @@ fn lint() {
             ),
     );
     eprintln!("xtask: lint clean");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aspis_elf::writer::{Writer, layout};
+
+    /// An initial image with one executable entry, `x`.
+    fn image_with(program: Vec<u8>) -> Vec<u8> {
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(b"manifest".to_vec());
+        b.add("x", initfs::Kind::Executable, program).unwrap();
+        b.build().unwrap()
+    }
+
+    /// The production check of `initfs.img` scans an executable's loaded
+    /// file data, a refused executable whole, and fails closed on an image
+    /// `initfs` refuses.
+    #[test]
+    fn the_production_check_of_the_initial_image() {
+        let svc = svc_trap();
+        let hlt = 0xd45e_0000u32.to_le_bytes();
+        let clean = Writer::program().build();
+        assert_eq!(production_image("initfs.img", &image_with(clean)), Ok(()));
+
+        // The trap's svc in the code segment: found.
+        let mut w = Writer::program();
+        w.patch(layout::TEXT + 0x40, &svc);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("test trap's svc"), "{e}");
+
+        // Outside every PT_LOAD's file data, as debugging information may
+        // hold it by chance: not loaded, so not found.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x800, &svc);
+        w.patch(layout::DATA + 0x804, &hlt);
+        assert_eq!(
+            production_image("initfs.img", &image_with(w.build())),
+            Ok(())
+        );
+
+        // An executable aspis-elf refuses is scanned whole.
+        let mut w = Writer::program();
+        w.dynamic.push((aspis_elf::DT_TEXTREL, 0));
+        w.patch(layout::DATA + 0x800, &svc);
+        let refused = w.build();
+        assert!(aspis_elf::plan(&refused).is_err());
+        let e = production_image("initfs.img", &image_with(refused)).unwrap_err();
+        assert!(e.contains("test trap's svc"), "{e}");
+        let mut junk = vec![0u8; 64];
+        junk[16..20].copy_from_slice(&hlt);
+        let e = production_image("initfs.img", &image_with(junk)).unwrap_err();
+        assert!(e.contains("semihosting"), "{e}");
+
+        // A data entry is scanned whole.
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(svc.to_vec());
+        let e = production_image("initfs.img", &b.build().unwrap()).unwrap_err();
+        assert!(e.contains("test trap's svc"), "{e}");
+
+        // A marker anywhere, loaded or not.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, RT_TEST_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-RT-TESTING"), "{e}");
+
+        // An image initfs refuses.
+        let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
+        assert!(e.starts_with("initfs.img: "), "{e}");
+    }
+
+    /// The test image's check: each test program carries the marker in
+    /// what it loads, and the test root program the trap's svc too.
+    #[test]
+    fn the_test_programs_check() {
+        let program = |marker_at: u64, svc_at: u64| {
+            let mut w = Writer::program();
+            w.patch(marker_at, RT_TEST_MARKER);
+            w.patch(svc_at, &svc_trap());
+            w.build()
+        };
+        let image = |root: Vec<u8>, child: Vec<u8>| {
+            let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+            b.manifest(Vec::new());
+            b.add(initfs::ROOT_SERVER_NAME, initfs::Kind::Executable, root)
+                .unwrap();
+            b.add("test-child", initfs::Kind::Executable, child)
+                .unwrap();
+            b.build().unwrap()
+        };
+        let good = program(layout::RELRO + 0x40, layout::TEXT + 0x10);
+        assert_eq!(
+            check_test_programs(&image(good.clone(), good.clone())),
+            Ok(())
+        );
+
+        // The marker past every segment's file data isn't loaded.
+        let unloaded = program(layout::DATA + 0x800, layout::TEXT + 0x10);
+        let e = check_test_programs(&image(good.clone(), unloaded)).unwrap_err();
+        assert!(e.contains("test-child lacks ASPIS-RT-TESTING"), "{e}");
+        let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
+        let e = check_test_programs(&image(no_svc, good.clone())).unwrap_err();
+        assert!(e.contains("root-server lacks the test trap's svc"), "{e}");
+        // The child reports through its exit status: no svc is needed.
+        let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
+        assert_eq!(check_test_programs(&image(good.clone(), no_svc)), Ok(()));
+
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(Vec::new());
+        b.add(initfs::ROOT_SERVER_NAME, initfs::Kind::Executable, good)
+            .unwrap();
+        let e = check_test_programs(&b.build().unwrap()).unwrap_err();
+        assert!(e.contains("no test-child entry"), "{e}");
+    }
 }

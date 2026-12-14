@@ -54,6 +54,18 @@ libcrux-curve25519 = "=0.0.10"
 libcrux-ed25519 = "=0.0.11"
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
+# C17b's loader parsers, for `elf-load-plan`, `startup-block` and
+# `initfs-parse`: the ELF writer and its refusal cases build seeds, and
+# initfs's `std` adds the builder the round trip rebuilds with.
+aspis-elf = { path = "../../crates/elf", features = ["writer"] }
+aspis-startup-block = { path = "../../crates/startup-block" }
+initfs = { path = "../../crates/initfs", features = ["std"] }
+# `elf-load-plan`'s second oracle (C17b), in fuzz/ only (ADR 0068,
+# rule 3): only the low-level ELF types and their readers, so only
+# `read_core` and `elf`, pinned exactly (docs/design/call-language.md,
+# "Engine and tools"). `unaligned` reads its fields from any offset, since
+# `aspis-elf` asks no alignment of `PT_DYNAMIC` or the relocation table.
+object = { version = "=0.41.0", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
 fuzz-alloc = { path = "../alloc" }
 
 [[bin]]

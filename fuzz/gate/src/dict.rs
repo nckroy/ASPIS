@@ -559,3 +559,118 @@ pub fn crypto_differential() -> Vec<Vec<u8>> {
     d.extend(be_integers());
     d
 }
+
+/// Little-endian `values` at `width` octets: the loader's formats are
+/// little-endian (K79, K65; ADR 0037, rule 2).
+fn le(values: &[u64], width: usize) -> Vec<Vec<u8>> {
+    values
+        .iter()
+        .map(|v| v.to_le_bytes()[..width].to_vec())
+        .collect()
+}
+
+/// Little-endian "interesting" integers at widths 2, 4 and 8, as
+/// [`be_integers`] gives big-endian ones.
+fn le_integers() -> Vec<Vec<u8>> {
+    be_integers()
+        .into_iter()
+        .map(|mut v| {
+            v.reverse();
+            v
+        })
+        .collect()
+}
+
+/// `elf-load-plan`: the ELF identification; the segment types, flags,
+/// dynamic tags and relocation types `aspis-elf` reads, as the 4- and
+/// 8-octet little-endian fields that hold them; the page and the bounds
+/// (K79); and little-endian integers.
+pub fn elf_load_plan() -> Vec<Vec<u8>> {
+    use aspis_elf::*;
+    let mut d = vec![b"\x7fELF\x02\x01\x01".to_vec(), b"\x7fELF".to_vec()];
+    d.extend(le(&[u64::from(ET_DYN), u64::from(EM_AARCH64), 56, 64], 2));
+    let types = [
+        PT_NULL,
+        PT_LOAD,
+        PT_DYNAMIC,
+        PT_INTERP,
+        PT_NOTE,
+        PT_PHDR,
+        PT_TLS,
+        PT_GNU_EH_FRAME,
+        PT_GNU_STACK,
+        PT_GNU_RELRO,
+        PT_GNU_PROPERTY,
+    ];
+    d.extend(le(&types.map(u64::from), 4));
+    d.extend(le(
+        &[
+            u64::from(PF_R),
+            u64::from(PF_R | PF_W),
+            u64::from(PF_R | PF_X),
+        ],
+        4,
+    ));
+    let tags = [
+        DT_NULL,
+        DT_NEEDED,
+        DT_RELA,
+        DT_RELASZ,
+        DT_RELAENT,
+        DT_TEXTREL,
+        DT_FLAGS,
+        DT_FLAGS_1,
+        DT_RELACOUNT,
+        DT_RELR,
+        DT_DEBUG,
+    ];
+    d.extend(le(&tags, 8));
+    d.extend(le(
+        &[
+            u64::from(R_AARCH64_RELATIVE),
+            u64::from(R_AARCH64_NONE),
+            257,
+        ],
+        8,
+    ));
+    d.extend(le(&[PAGE, RELA_LEN, MAX_SPAN, MAX_STACK, MAX_TLS], 8));
+    d.extend(le_integers());
+    d
+}
+
+/// `startup-block`: the magic, the record types and the critical bit as
+/// little-endian `u32`s, the minimum block's header, and little-endian
+/// integers (K65).
+pub fn startup_block() -> Vec<Vec<u8>> {
+    use aspis_startup_block::kind;
+    let mut d = vec![aspis_startup_block::MAGIC.to_vec()];
+    let types = [
+        kind::LIBRARY,
+        kind::CAPS,
+        kind::MEMORY_ENDPOINT,
+        kind::SELF,
+        kind::UNTYPED,
+        kind::ENVIRONMENT,
+        kind::ID,
+        kind::MAIN_THREAD,
+        kind::IMAGE,
+        kind::LAST + 1,
+        0x8000_0000,
+    ];
+    d.extend(le(&types.map(u64::from), 4));
+    d.extend(le(&[4096, 32, 64, 2048], 4));
+    d.extend(le_integers());
+    d
+}
+
+/// `initfs-parse`: the grammar's literals, the magic, the kinds as
+/// octets, the reserved names, and little-endian integers (ADR 0037,
+/// rule 2).
+pub fn initfs_parse() -> Vec<Vec<u8>> {
+    let mut d = literals(&["initfs"]);
+    d.push(initfs::MAGIC.to_vec());
+    d.extend(words(&["manifest", "root-server", "-", ".", "_"]));
+    d.extend(le(&[64, 128, 4096, 65536], 4));
+    d.extend(le_integers());
+    d
+}
