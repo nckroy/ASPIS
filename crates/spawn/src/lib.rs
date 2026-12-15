@@ -20,6 +20,7 @@
 //!     caller_thread,            // the caller's thread, no rights needed (K63)
 //!     memory_endpoint: None,
 //!     give_untyped: true,       // K64; false leaves the rest unused
+//!     own_job: None,            // or Some(child job), to debug or dump it
 //! })?;
 //! s.add(&[("log", log), ("svc", svc)])?; // each named at depth 64
 //! s.environment(bytes)?;
@@ -38,7 +39,12 @@
 //!    K79, K66). The executable is a memory object and a range in it,
 //!    since the initial image is one object (ADR 0037, rule 4);
 //! 2. the memory: `job/owns` on the spawner's job must say it is the
-//!    job's or a descendant's, else [`SpawnError::NotJobMemory`] (K62);
+//!    job's or a descendant's, else [`SpawnError::NotJobMemory`] (K62).
+//!    With [`Begin::own_job`], `job/owns` on that job must say so too,
+//!    else [`SpawnError::NotJobMemory`]; and `job/list_threads` and
+//!    `job/list_children` on it, with an empty path and no yields, must
+//!    find no thread and no child, else [`SpawnError::OwnJobInUse`]
+//!    ("A job of the process's own", below);
 //! 3. the skeleton must fit the memory, else
 //!    [`SpawnError::MemoryTooSmall`] ([`skeleton`]).
 //!
@@ -102,10 +108,14 @@
 //!    bound; its program counter at the entry point, its stack pointer,
 //!    and `x0` the startup block's address. `TPIDR_EL0` stays 0: the
 //!    runtime sets the main thread's from the block (ADR 0060, rule 4);
-//! 10. resume. The spawner keeps three capabilities of its own, every
-//!     right: the main thread's, the main scheduling context's (K64; for
-//!     [`Process::sched_context`]) and the ID eventcount's; it deletes the
-//!     rest of its copies.
+//! 10. resume. The spawner keeps capabilities of its own for the
+//!     process's life: the main thread's, the main scheduling context's
+//!     (K64; for [`Process::sched_context`]), the ID eventcount's and the
+//!     address space's, each with every right; a read-only copy of the
+//!     executable's, a child of the caller's; and, with
+//!     [`Begin::own_job`], a copy of the job's. It deletes the rest of its
+//!     copies. The last three are what a debugger's manager needs
+//!     ([`debug`]; ADR 0061, rule 4).
 //!
 //! Every object, mapping and capability a failed spawn made is gone when
 //! the error returns, and the caller's capabilities are as they were: the
@@ -169,12 +179,31 @@
 //! life ([`Process::write_id`]). Revoking either capability, or one it
 //! derives from, unmaps those windows (ADR 0057, rule 3), and the engine's
 //! next access to one faults in the spawner's own thread. So the caller
-//! must not revoke the executable while a session lives, nor the memory
-//! while a session or a process made from it lives. It also trusts the
+//! must not revoke the executable while a session or a process made from
+//! it lives, since the process's [`Process::executable`] copy derives
+//! from it and a debugger's private clone is made from that copy (ADR
+//! 0061, rule 4), nor the memory while a session or a process made from
+//! it lives. It also trusts the
 //! memory's stated size ("Begin", above). In C17b every caller
 //! is the spawner's own code. A spawner that serves callers it doesn't
 //! trust, the process manager (C49), must first remove this dependency
 //! (kernel specification, K83).
+//!
+//! **A job of the process's own** (ADR 0060, rule 7; ADR 0058, rule 9;
+//! ADR 0061, rule 4). The kernel can't tell whether two capabilities name
+//! one object (kernel specification K11), so a manager can't pick one
+//! process's threads out of a job that holds others. A manager that may
+//! debug or dump a process spawns it into a child job made for it alone,
+//! [`Begin::own_job`]: `job/make_child` from the manager's job, with memory
+//! carved for it, and [`Begin::memory`] that job's. Begin checks what the
+//! kernel can observe: the memory is that job's, and the job holds no
+//! thread and no child yet, which also refuses the spawner's own job,
+//! since it holds the spawner's threads. [`Process`] keeps a copy of the
+//! job's capability, and [`debug`] stops, lists, attaches to and detaches
+//! from the process through it alone. The caller must spawn nothing else
+//! into that job, and must not make threads or jobs in it: a second spawn
+//! into it fails [`SpawnError::OwnJobInUse`] anyway, since the first made
+//! its main thread.
 //!
 //! The crate has no `unsafe` code: its windows lie in [`aspis_rt::window::Area`]s
 //! its user vouched for once, in [`Config`].
@@ -189,9 +218,11 @@
     clippy::panic
 )]
 
+pub mod debug;
 pub mod skeleton;
 mod windows;
 
+use core::ops::Range;
 use core::sync::atomic::{Ordering, fence};
 
 use aspis_elf::{MAX_LOADS, PF_R, PF_W, PF_X, Plan, page_up};
@@ -415,6 +446,10 @@ pub enum SpawnError {
     WindowTooSmall,
     /// The spawner has no free slot left.
     NoSlots,
+    /// [`Begin::own_job`] already holds a thread or a child job: it isn't
+    /// a job made for this process alone (crate docs, "A job of the
+    /// process's own").
+    OwnJobInUse,
     /// Any other kernel call's failure, in the loading step named.
     Kernel { step: Step, error: KernelError },
 }
@@ -606,9 +641,12 @@ impl<'a> Spawner<'a> {
     /// the memory's child, which reaches every object made from it, the
     /// process's own threads included. The caller's memory capability then
     /// has no children, when [`Begin::memory`] stated its true size: it is
-    /// free again (crate docs, "Begin"). Every step runs even if one
-    /// fails; the first failure is returned, and a slot whose capability
-    /// couldn't be removed isn't reused.
+    /// free again (crate docs, "Begin"). It also deletes the spawner's
+    /// copies of the executable and of the own job. Every step runs even
+    /// if one fails; the first failure is returned, and a slot whose
+    /// capability couldn't be removed isn't reused. A debug session on the
+    /// process must be detached first ([`debug::detach`]): its clone and
+    /// its copies lie outside the process's memory.
     pub fn teardown(&mut self, p: Process) -> Result<(), KernelError> {
         let mut first: Result<(), KernelError> = Ok(());
         let mut note = |r: Result<(), KernelError>| {
@@ -625,6 +663,11 @@ impl<'a> Spawner<'a> {
         held.push(p.thread, Origin::Memory);
         held.push(p.sched_context, Origin::Memory);
         held.push(p.eventcount, Origin::Memory);
+        held.push(p.address_space, Origin::Memory);
+        held.push(p.executable, Origin::Separate);
+        if let Some(j) = p.own_job {
+            held.push(j, Origin::Separate);
+        }
         note(release(&mut self.slots, &mut held, Some(p.memory)));
         first
     }
@@ -659,8 +702,11 @@ pub struct Executable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Begin {
     /// The executable. The caller must not revoke its capability while the
-    /// session lives: that would unmap the engine's window onto it (crate
-    /// docs, "What the engine trusts its caller with"; K83).
+    /// session or the process lives: that would unmap the engine's window
+    /// onto it, and cut the process's [`Process::executable`] copy (crate
+    /// docs, "What the engine trusts its caller with"; K83). Its address
+    /// must name its slot at depth 64, since the spawner keeps a copy
+    /// (crate docs, "Naming capabilities").
     pub executable: Executable,
     /// The spawner's own job capability, with read: the job the memory
     /// must belong to, it or a descendant (K62).
@@ -685,6 +731,13 @@ pub struct Begin {
     /// anything from it either, so a caller that wants to keep memory
     /// passes a smaller piece (K64).
     pub give_untyped: bool,
+    /// A child job made for this process alone, with the read and write
+    /// rights, at an address that names its slot at depth 64: one the
+    /// caller made with `job/make_child` and carved [`Begin::memory`] into
+    /// (crate docs, "A job of the process's own"). Its manager can then
+    /// stop, debug and dump the process ([`debug`]). None for a process
+    /// that is never debugged or dumped.
+    pub own_job: Option<Job>,
 }
 
 /// The main thread's scheduling context: `budget` microseconds every
@@ -717,10 +770,12 @@ enum Origin {
     Separate,
 }
 
-/// The most spawner slots a spawn holds at once: the memory's child, the
-/// skeleton's five objects, the guarded CNode copy and the badged
-/// endpoint, and up to 37 memory objects.
+/// The most spawner slots a spawn holds at once, besides the memory's
+/// child: the skeleton's five objects, the guarded CNode copy, the badged
+/// endpoint, up to 37 memory objects, and the executable's and the own
+/// job's copies.
 const HELD: usize = 48;
+const _: () = assert!(5 + 2 + 2 * MAX_LOADS + 5 + 2 <= HELD);
 
 /// The spawner slots a spawn holds, besides the memory's child.
 #[derive(Debug)]
@@ -905,6 +960,9 @@ impl<'b> Session<'_, '_, 'b> {
         if !owns {
             return Err(SpawnError::NotJobMemory);
         }
+        if let Some(own) = self.b.own_job {
+            self.check_own_job(own)?;
+        }
         let plan = self.plan;
         skeleton::watermark(Records::of(&plan, false), self.b.memory.bits)
             .ok_or(SpawnError::MemoryTooSmall)?;
@@ -955,6 +1013,27 @@ impl<'b> Session<'_, '_, 'b> {
         self.need = need;
         if need > self.windows.room() {
             return Err(SpawnError::WindowTooSmall);
+        }
+        Ok(())
+    }
+
+    /// The process's own job (crate docs, "A job of the process's own"):
+    /// the memory must be its, so it is [`Begin::job`] or one below it, and
+    /// it must hold no thread and no child job yet. Each listing is one
+    /// call from cursor 0, with an empty path and no yields: any entry, or
+    /// a next cursor, means the job isn't empty.
+    fn check_own_job(&self, own: Job) -> Result<(), SpawnError> {
+        let owns = job::Calls::owns(&own, Slot(self.b.memory.slot)).map_err(at(Step::Check))?;
+        if !owns {
+            return Err(SpawnError::NotJobMemory);
+        }
+        let t = job::Calls::list_threads(&own, 0, 0, 0, &[]).map_err(at(Step::Check))?;
+        if !t.entries.is_empty() || t.next != 0 {
+            return Err(SpawnError::OwnJobInUse);
+        }
+        let c = job::Calls::list_children(&own, 0, 0, &[]).map_err(at(Step::Check))?;
+        if !c.entries.is_empty() || c.next != 0 {
+            return Err(SpawnError::OwnJobInUse);
         }
         Ok(())
     }
@@ -1467,12 +1546,45 @@ impl<'b> Session<'_, '_, 'b> {
         )
         .map_err(at(Step::Thread))?;
 
-        // Step 10: give up the spawner's copies but the thread's, the
-        // scheduling context's (K64) and the eventcount's, unmap the
-        // session's windows, and resume.
+        // Step 10: the copies the spawner keeps for a debugger's manager
+        // (ADR 0061, rule 4): the executable's, read-only, a child of the
+        // caller's, and the own job's (crate docs, "A job of the process's
+        // own").
+        let executable = self.make(Step::Resume, Origin::Separate, |d| {
+            cnode::Calls::copy(
+                &CNode::from(Slot(d.root)),
+                d.index,
+                d.depth,
+                by_address(root, exe.object.address()),
+                rights::READ,
+            )
+            .map_err(KernelError::from)
+        })?;
+        let own_job = match self.b.own_job {
+            Some(j) => Some(self.make(Step::Resume, Origin::Separate, |d| {
+                cnode::Calls::copy(
+                    &CNode::from(Slot(d.root)),
+                    d.index,
+                    d.depth,
+                    by_address(root, j.address()),
+                    // Read and write, all `debug` needs: wider authority
+                    // over the job stays with the caller's own capability
+                    // (ADR 0058, rule 9).
+                    rights::READ_WRITE,
+                )
+                .map_err(KernelError::from)
+            })?),
+            None => None,
+        };
+        // Then give up the spawner's copies but the thread's, the
+        // scheduling context's (K64), the eventcount's, the address
+        // space's and those two, unmap the session's windows, and resume.
+        let kept = |s: CSlot| {
+            s == th || s == sc || s == ec || s == as_ || s == executable || Some(s) == own_job
+        };
         for e in &mut self.held.list {
             let Some((s, _)) = *e else { continue };
-            if s == th || s == sc || s == ec {
+            if kept(s) {
                 continue;
             }
             delete(&s).map_err(at(Step::Resume))?;
@@ -1488,9 +1600,9 @@ impl<'b> Session<'_, '_, 'b> {
 
         // The process is running: the session gives up what it holds to
         // the process, so dropping it undoes nothing.
-        self.held.remove(&th);
-        self.held.remove(&sc);
-        self.held.remove(&ec);
+        for s in [th, sc, ec, as_, executable].into_iter().chain(own_job) {
+            self.held.remove(&s);
+        }
         let memory = self.memory.take().ok_or(SpawnError::MemoryInUse)?;
         let block = self.block.take().ok_or(SpawnError::WindowTooSmall)?;
         Ok(Process {
@@ -1498,6 +1610,16 @@ impl<'b> Session<'_, '_, 'b> {
             thread: th,
             sched_context: sc,
             eventcount: ec,
+            address_space: as_,
+            executable,
+            executable_offset: exe.offset,
+            code: code_segments(&plan, &exe, base),
+            library: Range {
+                start: LIBRARY_BASE + lib.data_pages * PAGE,
+                end: LIBRARY_BASE + (lib.data_pages + lib.code_pages) * PAGE,
+            },
+            own_job,
+            attached: false,
             block,
             id_offset: id_offset as u64,
             id_present: st.id.is_some(),
@@ -1712,9 +1834,45 @@ fn map_split(
     Ok(())
 }
 
+/// One executable `PT_LOAD` of a process, as spawn mapped it: what a
+/// debugger's private clone replaces (ADR 0061, rule 4; kernel
+/// specification K71).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeSegment {
+    /// Its first page's address in the process.
+    pub address: u64,
+    /// Its first page's offset in the executable's object, in pages.
+    pub offset: u64,
+    /// Its pages.
+    pub pages: u64,
+    /// Whether it is mapped in place from the executable's object, as one
+    /// mapping: every segment an ASPIS link makes. A cloned one, with a
+    /// zero-filled tail, is an anonymous clone a debugger can't replace
+    /// ([`debug::DebugError::AnonymousCode`]).
+    pub in_place: bool,
+}
+
+/// The executable segments of `plan`, loaded at `base` from `exe`, in
+/// segment order.
+fn code_segments(plan: &Plan, exe: &Executable, base: u64) -> [Option<CodeSegment>; MAX_LOADS] {
+    let mut code = [None; MAX_LOADS];
+    let segments = plan.segments().iter().filter(|s| s.flags & PF_X != 0);
+    for (c, s) in code.iter_mut().zip(segments) {
+        let l = Load::of(s);
+        *c = Some(CodeSegment {
+            address: base + l.start,
+            offset: (exe.offset + aspis_elf::page_down(s.offset)) / PAGE,
+            pages: l.in_place + l.clone + l.zero,
+            in_place: !l.cloned(),
+        });
+    }
+    code
+}
+
 /// A spawned process, as its spawner holds it: what it needs to write its
-/// ID (K67), read its main thread's registers after a fault, and tear it
-/// down (K81).
+/// ID (K67), read its main thread's registers after a fault, tear it down
+/// (K81), and, as a debugger's manager, stop, attach to and detach from it
+/// ([`debug`]; ADR 0061, rule 4).
 #[derive(Debug)]
 pub struct Process {
     /// The memory's full-size child, everything's source.
@@ -1726,6 +1884,23 @@ pub struct Process {
     sched_context: CSlot,
     /// The ID eventcount, with every right.
     eventcount: CSlot,
+    /// The address space, with every right: the spawner's own.
+    address_space: CSlot,
+    /// The executable's object, read only: a copy of [`Begin::executable`]'s,
+    /// its child, which a private clone is made from (kernel specification
+    /// K71, K78).
+    executable: CSlot,
+    /// The executable's offset in its object, in octets.
+    executable_offset: u64,
+    /// Its executable segments, in segment order.
+    code: [Option<CodeSegment>; MAX_LOADS],
+    /// The kernel interface library's code range in the process, which no
+    /// private clone replaces (ADR 0059, rule 3; ADR 0061, rule 4).
+    library: Range<u64>,
+    /// A copy of [`Begin::own_job`], when the process has a job of its own.
+    own_job: Option<CSlot>,
+    /// Whether a debug session is attached ([`debug::attach`]).
+    attached: bool,
     /// The spawner's window onto the startup block.
     block: Rw,
     /// The ID record's payload offset in the block.
@@ -1762,6 +1937,41 @@ impl Process {
             self.thread.name(),
             rights::NONE,
         )
+    }
+
+    /// The address space, with every right: the spawner's own, for a
+    /// debugger's manager (ADR 0061, rule 4; [`debug`]). Never give it
+    /// out: a debugger gets [`debug::debug_copies`]' copy, with the
+    /// rights its session allows.
+    pub fn address_space(&self) -> AddressSpace {
+        AddressSpace::from(Slot(self.address_space.address))
+    }
+
+    /// The executable's object, read only: the spawner's copy, a child of
+    /// the caller's [`Begin::executable`] capability, which a debugger's
+    /// private clone is made from ([`debug::attach`]). It derives from the
+    /// caller's capability, so the caller must not revoke that while the
+    /// process lives (crate docs, "What the engine trusts its caller
+    /// with").
+    pub fn executable(&self) -> Memory {
+        Memory::from(Slot(self.executable.address))
+    }
+
+    /// The executable's offset in its object, in octets.
+    pub fn executable_offset(&self) -> u64 {
+        self.executable_offset
+    }
+
+    /// Its executable segments, as spawn mapped them, in segment order.
+    pub fn code(&self) -> impl Iterator<Item = &CodeSegment> {
+        self.code.iter().flatten()
+    }
+
+    /// Its job of its own ([`Begin::own_job`]): the spawner's copy, with
+    /// the read and write rights, or fewer if the caller gave fewer. None for a process spawned without one,
+    /// which [`debug`] refuses.
+    pub fn own_job(&self) -> Option<Job> {
+        self.own_job.map(|j| Job::from(Slot(j.address)))
     }
 
     /// The badge its faults arrive with on the spawner's fault endpoint.

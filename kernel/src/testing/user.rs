@@ -435,6 +435,108 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
+    // C70's programs (kernel specification, "Debugger access to threads
+    // and memory"; `crate::debug::tests`).
+    //
+    // straight(x0): twelve adds to x0, reports it, then ends: a step's
+    // program counters are each 4 past the last.
+    ".global aspis_user_straight",
+    "aspis_user_straight:",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    add x0, x0, #1",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
+    // step_loop(x0 rounds): counts x0 rounds of three instructions in x1,
+    // reports the count, then ends: each instruction's place in the run is
+    // known, so a step every n instructions has a known program counter.
+    ".global aspis_user_step_loop",
+    "aspis_user_step_loop:",
+    "    mov x1, #0",
+    "1:  add x1, x1, #1",
+    "    subs x0, x0, #1",
+    "    b.ne 1b",
+    "    mov x0, x1",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
+    // bytes_up(x0 address, x1 value): stores x1's low octet at x0 + 0, 1,
+    // ..., 7 in turn, then ends. bytes_down: at x0 + 7, 6, ..., 0. A
+    // watchpoint's first fault in each order names its lowest and its
+    // highest octet.
+    ".global aspis_user_bytes_up",
+    "aspis_user_bytes_up:",
+    "    strb w1, [x0]",
+    "    strb w1, [x0, #1]",
+    "    strb w1, [x0, #2]",
+    "    strb w1, [x0, #3]",
+    "    strb w1, [x0, #4]",
+    "    strb w1, [x0, #5]",
+    "    strb w1, [x0, #6]",
+    "    strb w1, [x0, #7]",
+    "    TRAP 0",
+    "    b .",
+    ".global aspis_user_bytes_down",
+    "aspis_user_bytes_down:",
+    "    strb w1, [x0, #7]",
+    "    strb w1, [x0, #6]",
+    "    strb w1, [x0, #5]",
+    "    strb w1, [x0, #4]",
+    "    strb w1, [x0, #3]",
+    "    strb w1, [x0, #2]",
+    "    strb w1, [x0, #1]",
+    "    strb w1, [x0]",
+    "    TRAP 0",
+    "    b .",
+    "",
+    // words(x0 address, x1 value): loads the four doublewords from x0, then
+    // stores x1 into each, then ends.
+    ".global aspis_user_words",
+    "aspis_user_words:",
+    "    ldr x2, [x0]",
+    "    ldr x2, [x0, #8]",
+    "    ldr x2, [x0, #16]",
+    "    ldr x2, [x0, #24]",
+    "    str x1, [x0]",
+    "    str x1, [x0, #8]",
+    "    str x1, [x0, #16]",
+    "    str x1, [x0, #24]",
+    "    TRAP 0",
+    "    b .",
+    "",
+    // mdccsr(): reads MDCCSR_EL0, which MDSCR_EL1.TDCC traps (K70); if its
+    // handler resumes it past the read, reports 0xdcc and ends.
+    ".global aspis_user_mdccsr",
+    "aspis_user_mdccsr:",
+    "    mrs x0, mdccsr_el0",
+    "    mov x0, #0xdcc",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
+    // brk0(): `brk #0`, a breakpoint; brk_exit(): `brk #0xe00`, the
+    // runtime's exit (K81), also a breakpoint to the kernel.
+    ".global aspis_user_brk0",
+    "aspis_user_brk0:",
+    "    brk #0",
+    "    b .",
+    ".global aspis_user_brk_exit",
+    "aspis_user_brk_exit:",
+    "    brk #0xe00",
+    "    b .",
+    "",
     ".global aspis_user_blob_end",
     "aspis_user_blob_end:",
 );
@@ -468,6 +570,14 @@ unsafe extern "C" {
     static aspis_user_pager: u8;
     static aspis_user_library_calls: u8;
     static aspis_user_svc_real: u8;
+    static aspis_user_straight: u8;
+    static aspis_user_step_loop: u8;
+    static aspis_user_bytes_up: u8;
+    static aspis_user_bytes_down: u8;
+    static aspis_user_words: u8;
+    static aspis_user_mdccsr: u8;
+    static aspis_user_brk0: u8;
+    static aspis_user_brk_exit: u8;
 }
 
 /// An EL0 test program.
@@ -543,6 +653,25 @@ pub enum Program {
     /// `svc #0x0303`, a real call's number, from outside the library: an
     /// unknown-system-call fault; resumed, reports 0x51 and ends (C17a).
     SvcReal,
+    /// Twelve adds to x0, reports it, ends (C70).
+    Straight,
+    /// x0 rounds of three instructions, counted in x1; reports the count,
+    /// ends (C70).
+    StepLoop,
+    /// Stores x1's low octet at x0 + 0 to 7, in turn, then ends (C70).
+    BytesUp,
+    /// The same, at x0 + 7 down to 0 (C70).
+    BytesDown,
+    /// Loads the four doublewords at x0, then stores x1 into each, then
+    /// ends (C70).
+    Words,
+    /// Reads MDCCSR_EL0, which traps; resumed past it, reports 0xdcc and
+    /// ends (C70).
+    Mdccsr,
+    /// `brk #0` (C70).
+    Brk0,
+    /// `brk #0xe00`, the runtime's exit (C70).
+    BrkExit,
 }
 
 /// The blob, the marker included.
@@ -584,6 +713,14 @@ impl Program {
             Program::Pager => &raw const aspis_user_pager,
             Program::LibraryCalls => &raw const aspis_user_library_calls,
             Program::SvcReal => &raw const aspis_user_svc_real,
+            Program::Straight => &raw const aspis_user_straight,
+            Program::StepLoop => &raw const aspis_user_step_loop,
+            Program::BytesUp => &raw const aspis_user_bytes_up,
+            Program::BytesDown => &raw const aspis_user_bytes_down,
+            Program::Words => &raw const aspis_user_words,
+            Program::Mdccsr => &raw const aspis_user_mdccsr,
+            Program::Brk0 => &raw const aspis_user_brk0,
+            Program::BrkExit => &raw const aspis_user_brk_exit,
         };
         p as u64 - (&raw const aspis_user_blob) as u64
     }

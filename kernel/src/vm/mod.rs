@@ -22,6 +22,8 @@
 //! - [`syscall`]: C15's calls, decoded, which C17a's dispatch table
 //!   (`crate::syscall`) and the test trap (`crate::testing::trap`) reach;
 //! - [`word`]: word waits, in the table the kernel takes at boot (K34);
+//! - [`debug`]: a debugger's reads and writes of an address space's
+//!   memory (C70; K69, K71), over `kvm::debug`;
 //! - [`boot`]: the boot memory objects in root slots 8 to 12, the root
 //!   job's record, the word-wait table's pages, and the records page that
 //!   also holds the library's and the root server's objects (C17a, C17b).
@@ -45,6 +47,7 @@
 pub mod boot;
 #[cfg(aspis_test_build)]
 mod clone_tests;
+pub mod debug;
 pub mod fault;
 pub mod pager;
 #[cfg(aspis_test_build)]

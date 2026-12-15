@@ -46,9 +46,10 @@ fn round_trip(r: &RootServerImage) -> RootServerImage {
         w.finish()
     };
     let info = BootInfo::parse(&buf[..len]).unwrap();
-    // The record came in 1.1 (ADR 0041, rule 2).
+    // The record came in 1.1, and 1.2 added the kernel symbols record
+    // (ADR 0041, rule 2).
     assert_eq!(info.minor, bootinfo::VERSION_MINOR);
-    assert_eq!(bootinfo::VERSION_MINOR, 1);
+    assert_eq!(bootinfo::VERSION_MINOR, 2);
     info.root_server_image().unwrap().unwrap()
 }
 

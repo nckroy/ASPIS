@@ -205,6 +205,22 @@ fn nodes_needed<M: PhysWords>(mem: &M, root: &Root, page: u64, h: u8) -> usize {
     grow as usize
 }
 
+/// The nodes [`set`] would take to set a non-absent entry for `page` now:
+/// the most a later [`set`] of that page takes, whatever other pages are
+/// set in between, since those only add nodes (C70; `crate::debug`
+/// reserves them first).
+pub(crate) fn nodes_for<M: PhysWords>(mem: &M, root: &Root, page: u64) -> usize {
+    if page >= MAX_PAGES {
+        return 0;
+    }
+    let h = if root.node == 0 {
+        height_for(page)
+    } else {
+        root.height.max(height_for(page))
+    };
+    nodes_needed(mem, root, page, h)
+}
+
 /// The entry for `page`: one read a level.
 pub fn lookup<M: PhysWords>(mem: &M, root: &Root, page: u64) -> Entry {
     if root.node == 0 || page >= root.span() {

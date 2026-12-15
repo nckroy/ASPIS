@@ -90,6 +90,10 @@ fn w_memory_wait() -> bool {
     watched().wait() == Wait::Memory
 }
 
+fn w_no_wait() -> bool {
+    watched().wait() == Wait::None
+}
+
 fn c(s: SlotRef) -> Cap {
     cap::cap(s)
 }
@@ -1320,6 +1324,41 @@ crate::kernel_test!(job_memory_requests_coalesce_and_pass_on, {
     watch(joiner.tcb);
     assert!(run_until(w_suspended, ms(5_000)), "the joiner didn't end");
     assert!(joiner.tcb.has(flag::DONE), "the joiner faulted");
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(job_suspended_memory_wait_stays_and_repeats_once_resumed, {
+    // K20, settled with C70: a suspended thread's wait for memory stays
+    // attached; an answer made meanwhile puts the request on the core's
+    // work list, whose unit ends the wait and makes the thread ready to
+    // repeat its access, which it does only once resumed.
+    let mut sc = scratch(16);
+    let w = world(&mut sc, 1_000);
+    let u = reader(&mut sc, &w, VA);
+    watch(u.tcb);
+    assert!(run_until(w_memory_wait, ms(5_000)), "no memory wait");
+    thread::suspend(u.thread).unwrap();
+    assert_eq!(u.tcb.wait(), Wait::Memory, "the suspend ended the wait");
+    assert_eq!(record(w.j).waiters, 1);
+    let (req, _) = receive(&mut sc, &w);
+    ops::lend(&c(w.rc), &c(w.j), None, 8).unwrap();
+    assert_eq!(ops::answer(&c(w.j), u64::from(req.seq), 1), Ok(()));
+    watch(u.tcb);
+    assert!(
+        run_until(w_no_wait, ms(5_000)),
+        "the answer left it waiting"
+    );
+    assert!(!u.tcb.has(flag::RESUMED), "the answer resumed it");
+    testkit::run_ms(20);
+    assert!(!u.tcb.has(flag::DONE), "a suspended thread ran");
+    assert_eq!(report::count_of(u.tcb.0), 0, "a suspended thread ran");
+    thread::resume(u.thread).unwrap();
+    watch(u.tcb);
+    assert!(run_until(w_suspended, ms(5_000)), "the load didn't end");
+    assert!(u.tcb.has(flag::DONE), "the reader faulted");
+    assert_eq!(report::values_of(u.tcb.0).next(), Some(0));
+    assert!(vm::frame(w.mo, 0).is_some());
+    check(&[w.j]);
     testkit::finish(sc);
 });
 

@@ -30,9 +30,19 @@
 //! `decommit`, `destroy`) check the long break. Long operations run one
 //! unit a step: the Clone op's, one unit a `CloneStep` or a fault that
 //! helps it, and the original's teardown, one unit a `DestroyStep`.
-//! Decommit and unmapping run whole, as the spec's single steps do. The
-//! test counts the cases the traces must reach, and fails if a change to
-//! the harness loses one.
+//! Decommit and unmapping run whole, as the spec's single steps do.
+//!
+//! A debugger's access to a side's memory (C70; `kvm::debug`) is no action
+//! of the spec, since it maps nothing. Its help of the Clone op is one
+//! unit of it, as a `CloneStep` is; its access is traced only where it
+//! leaves the spec's state unchanged (a read, a write to a page the side
+//! owns, a refusal), a stutter `specs/PagerShareTrace.tla` allows, and the
+//! harness checks that it does. A debugger's write that breaks a share is
+//! left to `tests/debug.rs`, so a `Helped` here is always a help, never a
+//! break of its own preempted (phase 3).
+//!
+//! The test counts the cases the traces must reach, and fails if a change
+//! to the harness loses one.
 
 mod common;
 
@@ -83,6 +93,9 @@ enum Act {
     /// One unit of deleting A's last capability, which destroys A and
     /// kills S.
     DestroyStep,
+    /// A debugger's access to the side's page `.1`, a write if `.2`,
+    /// across into the next page if `.3` (module docs).
+    DebugTouch(Side, u64, bool, bool),
 }
 
 /// A side's thread: its TCB and address space.
@@ -264,6 +277,24 @@ impl Harness {
         } else if !self.destroy_done {
             v.push(Act::DestroyStep);
         }
+        // A debugger reads or writes either side's memory, whatever its
+        // thread's state; a write only where it stutters (module docs).
+        for side in SIDES {
+            let stutters = |p| !matches!(self.entry(side, p), Entry::Shared(_));
+            for p in 0..NP {
+                let span = p + 1 < NP;
+                v.push(Act::DebugTouch(side, p, false, false));
+                if span {
+                    v.push(Act::DebugTouch(side, p, false, true));
+                }
+                if stutters(p) {
+                    v.push(Act::DebugTouch(side, p, true, false));
+                    if span && stutters(p + 1) {
+                        v.push(Act::DebugTouch(side, p, true, true));
+                    }
+                }
+            }
+        }
         v
     }
 
@@ -280,6 +311,7 @@ impl Harness {
             Act::CloneStart => 4,
             Act::Decommit(..) => 3,
             Act::Handle(_) => 6,
+            Act::DebugTouch(..) => 1,
         };
         let total: u64 = v.iter().map(weight).sum();
         if total == 0 {
@@ -382,6 +414,56 @@ impl Harness {
                 let _ = range::step(&mut self.sys.clone(), self.a, &mut every());
             }
             Act::UnmapA => self.sys.revoke(self.mo),
+            Act::DebugTouch(side, p, write, span) => {
+                let projected = self.project();
+                let (at, len) = if span {
+                    (VA + (p + 1) * PAGE_SIZE - 4, 8)
+                } else {
+                    (VA + p * PAGE_SIZE + 16, 8)
+                };
+                let space = self.th[Self::ix(side)].space;
+                let r = if write {
+                    kvm::debug::write(
+                        &mut self.sys.clone(),
+                        space,
+                        at,
+                        &[0x5a; 8][..len],
+                        None,
+                        &mut every(),
+                    )
+                } else {
+                    kvm::debug::read(
+                        &mut self.sys.clone(),
+                        space,
+                        at,
+                        &mut [0; 8][..len],
+                        &mut every(),
+                    )
+                };
+                match r {
+                    Ok(kvm::debug::Step::Helped) => self.see("debugger helps the clone"),
+                    Ok(kvm::debug::Step::Done) => {
+                        self.see(if write {
+                            "debugger writes"
+                        } else {
+                            "debugger reads"
+                        });
+                        assert_eq!(
+                            self.project(),
+                            projected,
+                            "a debugger's {a:?} changed the state"
+                        );
+                    }
+                    Err(_) => {
+                        self.see("debugger refused");
+                        assert_eq!(
+                            self.project(),
+                            projected,
+                            "a debugger's {a:?} changed the state"
+                        );
+                    }
+                }
+            }
             Act::DestroyStep => {
                 if !self.destroy_begun && self.clone_phase().is_some() {
                     self.see("destroyed while the clone is made");
@@ -647,6 +729,11 @@ fn write_share_traces() {
         "kill clears an entry",
         "kill releases a share",
         "destroy frees a frame A shared",
+        // A debugger's access (C70).
+        "debugger reads",
+        "debugger writes",
+        "debugger refused",
+        "debugger helps the clone",
     ] {
         assert!(
             seen.get(case).is_some_and(|&n| n > 0),

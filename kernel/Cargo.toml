@@ -36,6 +36,10 @@ glyph-atlas.workspace = true
 # server's boot build (C17b; K65; kernel/src/root.rs). The kernel takes no
 # spawn code.
 aspis-startup-block.workspace = true
+# The panic symbol table's reader, and the frame walk the panic path names
+# with it (ADR 0061, rule 2; C70).
+aspis-ksyms.workspace = true
+aspis-kdebug.workspace = true
 fdt = "0.1.5"
 
 # In test builds, the library's status translation, which the status check

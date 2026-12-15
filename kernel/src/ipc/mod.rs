@@ -42,8 +42,9 @@
 //! later stages add word waits on the same nodes, trees and costs, and page
 //! requests on endpoint queues. C16: the job check of a buffer, and
 //! memory requests as one-way kernel messages. C17a: the system-call entry
-//! and numbers around [`syscall`] (`crate::syscall`). C70: a debugger reads a thread's wait
-//! and its IPC state.
+//! and numbers around [`syscall`] (`crate::syscall`). C70: a debugger reads a thread's wait,
+//! and whether its fault is queued or delivered, through `thread/read_state`
+//! (`crate::sched::thread::read_state`).
 
 pub mod buffer;
 #[cfg(aspis_test_build)]

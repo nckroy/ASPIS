@@ -18,7 +18,7 @@
 //! | 0x5c0 | 256 | C15's state: the page wait and the fault it is owed (`kvm::pager`, to 0x627), the fault attempt (`kvm::fault::ATTEMPT`), the word-wait node and key (`kvm::wordwait`, 0x640 to 0x677) and the IPC-buffer registration's links (`kvm::buffer::LINKS`) |
 //! | 0x6c0 | 8 | The anchor word: the slot of the first capability to the thread, which `kcap` keeps (C16; `kcap::cap::THREAD_ANCHOR`, kernel specification K41) |
 //! | 0x6c8 | 120 | C16's job words (`kjob::object`): the thread's job, its join number, its links in its job's thread tree, and its job-stopped flag at 0x6f8 |
-//! | 0x740 | 192 | Kept for C70 (debug state) |
+//! | 0x740 | 192 | C70's hardware debug state: the slots' values and controls, the flags, the step interval and count, and the epoch of the last change (`aspis_kdebug::state::ThreadDebug`, kernel specification K70) |
 //!
 //! While a thread runs at EL0, `SP_EL1` points at its saved context, so the
 //! EL0 vectors store its registers straight into it, as seL4's AArch64 entry
@@ -54,6 +54,9 @@ const _: () = {
     assert!(kjob::object::THREAD_JOB == 0x6c8);
     assert!(kjob::object::THREAD_FLAGS == 0x6f8);
     assert!(kjob::object::THREAD_END == 0x740);
+    // C70's debug state takes the rest, up to the thread's end.
+    assert!(TCB_DEBUG == kjob::object::THREAD_END);
+    assert!(TCB_DEBUG + aspis_kdebug::state::SIZE as u64 == TCB_SIZE);
 };
 use kcap::SlotRef;
 use kcap::cap::{Cap, SlotArray};
@@ -68,6 +71,8 @@ pub const TCB_CONTEXT: u64 = 0x100;
 pub const CONTEXT_FP: u64 = 0x120;
 /// The size of a thread.
 pub const TCB_SIZE: u64 = 1 << THREAD_BITS;
+/// Where the hardware debug state starts in a thread (C70; K70).
+pub const TCB_DEBUG: u64 = 0x740;
 /// Where the scheduling state starts in a thread.
 pub const TCB_SCHED: u64 = 0x430;
 /// The most the scheduling state may take: up to the reserve at 0x500.
@@ -505,6 +510,25 @@ impl Tcb {
         // and the reference lives only for `f`, which doesn't reach this
         // thread's body again.
         f(unsafe { &mut *self.body_ptr() })
+    }
+
+    /// Runs `f` on the thread's hardware debug state, at [`TCB_DEBUG`]
+    /// (C70; `crate::debug::hw`).
+    pub fn with_debug<R>(self, f: impl FnOnce(&mut aspis_kdebug::state::ThreadDebug) -> R) -> R {
+        debug_assert!(self.0 != 0 && self.0.is_multiple_of(TCB_SIZE));
+        let p = DirectMem.va(self.0 + TCB_DEBUG) as *mut aspis_kdebug::state::ThreadDebug;
+        // SAFETY: the last 192 bytes of a thread object, 2 KiB of RAM
+        // retyped from untyped memory (or a boot page) in the direct map,
+        // read-write, aligned to 64; the layout is `repr(C)` with no
+        // invalid bit patterns, and retype zeroes it. Only the kernel
+        // touches it, under the kernel lock, and the reference lives only
+        // for `f`, which doesn't reach this thread's debug state again.
+        f(unsafe { &mut *p })
+    }
+
+    /// A copy of its hardware debug state.
+    pub fn debug(self) -> aspis_kdebug::state::ThreadDebug {
+        self.with_debug(|d| *d)
     }
 
     /// A copy of its scheduling state.

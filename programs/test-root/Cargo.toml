@@ -40,6 +40,9 @@ aspis-interfaces.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 initfs.workspace = true
 kmsg.workspace = true
+# The core writer and its reader, for R18's crash dump of a child (C70;
+# ADR 0061, rule 5).
+aspis-core-dump = { workspace = true, features = ["reader"] }
 
 [lints]
 workspace = true

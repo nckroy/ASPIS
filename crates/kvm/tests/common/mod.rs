@@ -530,6 +530,16 @@ pub enum Effect {
     SyncIcache {
         pa: u64,
     },
+    /// A debugger's write's octets made coherent (C70).
+    SyncRange {
+        pa: u64,
+        len: u64,
+    },
+    /// A debugger's write of `len` octets at `pa` (C70).
+    WriteOctets {
+        pa: u64,
+        len: u64,
+    },
     Retire {
         space: u64,
     },
@@ -1178,6 +1188,41 @@ impl VmStore for Sys {
 
     fn sync_icache(&mut self, pa: u64) {
         self.log(|l| l.effects.push(Effect::SyncIcache { pa }));
+    }
+
+    fn sync_icache_range(&mut self, pa: u64, len: u64) {
+        assert!(
+            len > 0 && pa / PAGE_SIZE == (pa + len - 1) / PAGE_SIZE,
+            "a sync of {len} octets at {pa:#x} crosses a page"
+        );
+        self.log(|l| l.effects.push(Effect::SyncRange { pa, len }));
+    }
+
+    fn read_octets(&self, pa: u64, out: &mut [u8]) {
+        let len = out.len() as u64;
+        assert!(
+            len > 0 && pa / PAGE_SIZE == (pa + len - 1) / PAGE_SIZE,
+            "a read of {len} octets at {pa:#x} crosses a page"
+        );
+        for (i, o) in out.iter_mut().enumerate() {
+            let at = pa + i as u64;
+            *o = (self.read(at & !7) >> (8 * (at & 7))) as u8;
+        }
+    }
+
+    fn write_octets(&mut self, pa: u64, data: &[u8]) {
+        let len = data.len() as u64;
+        assert!(
+            len > 0 && pa / PAGE_SIZE == (pa + len - 1) / PAGE_SIZE,
+            "a write of {len} octets at {pa:#x} crosses a page"
+        );
+        for (i, &d) in data.iter().enumerate() {
+            let at = pa + i as u64;
+            let shift = 8 * (at & 7);
+            let w = self.read(at & !7) & !(0xff << shift) | u64::from(d) << shift;
+            self.write(at & !7, w);
+        }
+        self.log(|l| l.effects.push(Effect::WriteOctets { pa, len }));
     }
 
     fn retire_space(&mut self, space: u64) {

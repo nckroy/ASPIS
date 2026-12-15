@@ -176,6 +176,46 @@ impl kvm::store::VmStore for KStore {
         crate::mm::space::sync_icache_page(pa);
     }
 
+    fn sync_icache_range(&mut self, pa: u64, len: u64) {
+        crate::mm::space::sync_icache_range(pa, len);
+    }
+
+    fn read_octets(&self, pa: u64, out: &mut [u8]) {
+        debug_assert!(
+            in_one_page(pa, out.len()),
+            "{} octets at {pa:#x}",
+            out.len()
+        );
+        let va = DirectMem.va(pa) as *const u8;
+        for (i, o) in out.iter_mut().enumerate() {
+            // SAFETY: inside one RAM page of the direct map, mapped normal
+            // and read-write: a resident page of an object `kvm::debug`
+            // found through a mapping, never device memory or a page outside
+            // the direct map (it refuses those "not RAM"). A user thread may
+            // store to the page meanwhile, from another core: each octet is
+            // read once, volatile, so the copy is of octets as some store
+            // left them, never a torn read the compiler made up.
+            *o = unsafe { core::ptr::read_volatile(va.add(i)) };
+        }
+    }
+
+    fn write_octets(&mut self, pa: u64, data: &[u8]) {
+        debug_assert!(
+            in_one_page(pa, data.len()),
+            "{} octets at {pa:#x}",
+            data.len()
+        );
+        let va = DirectMem.va(pa) as *mut u8;
+        for (i, &d) in data.iter().enumerate() {
+            // SAFETY: as `read_octets`'s, and the page is the written
+            // object's own, or a contiguous object's, which `kvm::debug`
+            // checked the write right for. Octet stores write no octet
+            // beside them, so a user thread's stores to its neighbors from
+            // another core are never undone by a read-modify-write.
+            unsafe { core::ptr::write_volatile(va.add(i), d) };
+        }
+    }
+
     fn retire_space(&mut self, space: u64) {
         AddressSpace::from_object(space).retire();
     }
@@ -289,4 +329,9 @@ impl kvm::store::VmStore for KStore {
     fn end_word_wait(&mut self, t: u64, end: kvm::wordwait::WordEnd) {
         super::word::end(crate::sched::object::Tcb(t), end);
     }
+}
+
+/// Whether `len` octets from `pa`, at least one, lie in one page.
+const fn in_one_page(pa: u64, len: usize) -> bool {
+    len > 0 && pa / kmem::PAGE_SIZE == (pa + len as u64 - 1) / kmem::PAGE_SIZE
 }

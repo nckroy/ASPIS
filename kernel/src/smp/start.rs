@@ -140,7 +140,9 @@ global_asm!(
     // caches off; EL1 AArch64 (HCR_EL2.RW, which also clears E2H); the
     // physical counter and timer open to EL1, and no offset on the virtual
     // count; EL1's GICv3 interface enabled where there is one; no FP, SIMD
-    // or SVE traps; no stage 2. Then EL1h with DAIF masked.
+    // or SVE traps; no stage 2; no debug traps (C70: `MDCR_EL2` keeps only
+    // `HPMN`, and with FEAT_FGT, `HDFGRTR_EL2` and `HDFGWTR_EL2` are 0).
+    // Then EL1h with DAIF masked.
     "    mrs x3, sctlr_el2",
     "    bic x3, x3, #1",
     "    bic x3, x3, #4",
@@ -178,6 +180,15 @@ global_asm!(
     "    msr cptr_el2, x3",
     "    msr hstr_el2, xzr",
     "    msr vttbr_el2, xzr",
+    "    mrs x3, mdcr_el2",
+    "    and x3, x3, #0x1f",
+    "    msr mdcr_el2, x3",
+    "    mrs x4, id_aa64mmfr0_el1",
+    "    ubfx x4, x4, #56, #4",
+    "    cbz x4, 5f",
+    "    msr s3_4_c3_c1_4, xzr",
+    "    msr s3_4_c3_c1_5, xzr",
+    "5:",
     "    movz x3, #0x0800",
     "    movk x3, #0x30d0, lsl #16",
     "    msr sctlr_el1, x3",
@@ -409,6 +420,7 @@ pub fn start_secondaries() {
             if cores.len() == 1 { "core" } else { "cores" }
         );
         SETTLED.store(true, Ordering::Release);
+        crate::debug::hw::publish_counts();
         return;
     };
     let with_psci = psci_cores(irq);
@@ -459,6 +471,9 @@ pub fn start_secondaries() {
     // A core given up on parks if it starts later, and one whose CPU_ON
     // failed never runs: none comes online after this.
     SETTLED.store(true, Ordering::Release);
+    // C70: the debug slot counts, the minimum over the online cores, from
+    // now on (K70).
+    crate::debug::hw::publish_counts();
     crate::klog!(
         Info,
         "smp",

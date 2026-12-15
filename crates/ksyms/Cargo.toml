@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-ksyms"
+description = "The ASPIS kernel's panic symbol table (ADR 0061, rule 2): its format, the reader the kernel and the boot stub use, and the writer the build uses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/table 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+default = []
+# The writer, which allocates: xtask builds the table with it.
+std = []
+
+# No dependencies: the kernel's panic path and the boot stub read the
+# table, and neither may bring anything else in.
+[dependencies]
+
+[dev-dependencies]
+# The tests use the writer.
+aspis-ksyms = { path = ".", features = ["std"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "table"
+path = "tests/table.rs"
+
+[[test]]
+name = "robustness"
+path = "tests/robustness.rs"

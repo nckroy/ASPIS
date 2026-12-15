@@ -167,6 +167,12 @@ impl Console {
         (self.cols, self.rows)
     }
 
+    /// Text rows below the cursor's: how many more lines fit before the
+    /// console scrolls. The panic path writes only the lines that fit.
+    pub fn rows_left(&self) -> u32 {
+        self.rows.saturating_sub(self.row + 1)
+    }
+
     fn pack(&self, c: Rgb) -> u32 {
         (c.0 as u32) << self.shift[0]
             | (c.1 as u32) << self.shift[1]

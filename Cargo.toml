@@ -21,6 +21,9 @@ members = [
     "crates/kil-format",
     "crates/kinterface",
     "crates/klog",
+    "crates/ksyms",
+    "crates/kdebug",
+    "crates/core-dump",
     "crates/rt",
     "crates/elf",
     "crates/startup-block",
@@ -66,6 +69,15 @@ kabi = { path = "crates/kabi" }
 aspis-kil-format = { path = "crates/kil-format" }
 kinterface = { path = "crates/kinterface" }
 klog = { path = "crates/klog" }
+# The panic symbol table's format, which the build writes and the stub
+# and the kernel read (ADR 0061, rule 2; C70).
+aspis-ksyms = { path = "crates/ksyms" }
+# The kernel's debugging logic, tested on the host: the panic path's frame
+# walk (ADR 0061; C70).
+aspis-kdebug = { path = "crates/kdebug" }
+# The ELF core file writer for user processes, and its reader (ADR 0061,
+# rule 5; C70).
+aspis-core-dump = { path = "crates/core-dump" }
 aspis-rt = { path = "crates/rt" }
 # The ELF load policy, shared by the boot stub, spawners, xtask and the
 # fuzz gate (kernel specification K79; C17b).

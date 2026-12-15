@@ -762,6 +762,50 @@ crate::kernel_test!(suspend_keeps_a_wait, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(a_held_result_and_a_register_write_the_later_wins, {
+    // K20, settled with C70: a debugger's register write and a result
+    // held for a suspended thread are two writes to its saved registers,
+    // and the later wins. A write before the sleep's deadline passes is
+    // overwritten by its "timed out"; a write after it replaces it.
+    let mut sc = scratch();
+    for write_first in [true, false] {
+        let mut spec = Spec::of(Program::SleepReport);
+        spec.args[0] = crate::timer::now() + ms(15);
+        let u = spawn(&mut sc, spec);
+        watch(u.tcb, None);
+        assert!(run_until(waiting1, ms(2_000)), "it never slept");
+        thread::suspend(u.thread).unwrap();
+        assert_eq!(u.tcb.wait(), Wait::TestSleep, "suspend ended the wait");
+        let write = || {
+            let mut regs = thread::read_registers(u.thread).unwrap();
+            regs.x[0] = 0x5eed;
+            thread::write_registers(u.thread, &regs).unwrap();
+        };
+        if write_first {
+            write();
+        }
+        run_ms(30);
+        assert_eq!(u.tcb.wait(), Wait::None, "the deadline didn't keep running");
+        if !write_first {
+            write();
+        }
+        let want = if write_first {
+            Ended::TimedOut as u64
+        } else {
+            0x5eed
+        };
+        assert_eq!(thread::read_registers(u.thread).unwrap().x[0], want);
+        assert_eq!(report::count_of(u.tcb.0), 0, "a suspended thread ran");
+        thread::resume(u.thread).unwrap();
+        assert!(run_until(done1, ms(2_000)), "it didn't end once resumed");
+        assert!(
+            report::values_of(u.tcb.0).eq([want]),
+            "write first: {write_first}"
+        );
+    }
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(unknown_svc_faults_or_suspends, {
     // Without a fault endpoint: suspended, and logged.
     let mut sc = scratch();
@@ -854,11 +898,12 @@ crate::kernel_test!(el0_reads_virtual_count_only, {
     testkit::finish(sc);
 });
 
-crate::kernel_test!(brk_is_a_debug_fault_and_mdscr_is_clear, {
-    // K70: no thread has hardware debug state; MDSCR_EL1, and
-    // PMUSERENR_EL0 where there is a PMU, are 0.
+crate::kernel_test!(brk_is_a_debug_fault_and_mdscr_is_tdcc_alone, {
+    // K70: outside a thread with hardware debug state, MDSCR_EL1 holds
+    // TDCC alone (C70's boot setup: no slot, step or EL1 debug enabled),
+    // and PMUSERENR_EL0, where there is a PMU, is 0.
     let (mdscr, pmu) = boot::debug_controls();
-    assert_eq!(mdscr, 0);
+    assert_eq!(mdscr, aspis_kdebug::regs::mdscr::TDCC);
     assert!(pmu.is_none_or(|p| p == 0));
     let mut sc = scratch();
     let u = spawn(&mut sc, Spec::of(Program::Brk));

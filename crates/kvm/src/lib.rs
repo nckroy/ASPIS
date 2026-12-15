@@ -66,6 +66,8 @@
 //! - [`list`]: the unordered lists records keep.
 //! - [`wordwait`]: waits on words in user memory, keyed by memory object
 //!   and offset, in a table the kernel takes at boot (K25, K34).
+//! - [`debug`]: a debugger's reads and writes of an address space's
+//!   memory (C70; K69, K71), beside the fault path's touch.
 //! - [`check`]: the invariants the tests check after every step.
 
 #![no_std]
@@ -81,6 +83,7 @@ pub mod args;
 pub mod buffer;
 pub mod check;
 pub mod clone;
+pub mod debug;
 pub mod destroy;
 pub mod fault;
 pub mod hooks;

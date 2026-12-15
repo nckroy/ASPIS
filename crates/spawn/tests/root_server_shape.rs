@@ -162,6 +162,7 @@ fn begin(len: u64) -> Begin {
         caller_thread: Thread::from(Slot(bridged(CALLER))),
         memory_endpoint: Some(Endpoint::from(Slot(bridged(MEMORY_ENDPOINT)))),
         give_untyped: true,
+        own_job: None,
     }
 }
 

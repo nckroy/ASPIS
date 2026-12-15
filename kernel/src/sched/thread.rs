@@ -22,6 +22,9 @@
 //! - [`suspend`] and [`resume`], which leave a wait in place (ADR 0061,
 //!   rule 3).
 //! - [`read_registers`] and [`write_registers`], `TPIDR_EL0` included.
+//! - [`read_state`], [`read_fp_registers`] and [`write_fp_registers`]: a
+//!   debugger's view of the thread (C70; ADR 0061, rule 3). Its debug
+//!   state is `crate::debug::hw`'s.
 //! - [`cancel`]: ends the thread's wait with "canceled", taking a donated
 //!   call's context back at once (ADR 0051, rule 3).
 //!
@@ -39,7 +42,7 @@
 
 use super::Error;
 use super::donation;
-use super::object::{Sc, Tcb, UserContext, Wait, flag};
+use super::object::{FpState, Sc, Tcb, UserContext, Wait, flag};
 use super::run::{self, SPSR_EL0, SPSR_NZCV, Stop};
 use crate::cap::{self, DirectSlots};
 use kcap::SlotRef;
@@ -462,13 +465,17 @@ pub fn read_registers(thread: SlotRef) -> Result<UserContext, Error> {
 }
 
 /// Writes the thread's registers, `TPIDR_EL0` included. Of `SPSR_EL1`, only
-/// the condition flags are taken: the rest is always EL0t with FIQs masked.
+/// the condition flags are taken: the rest is always EL0t with FIQs masked,
+/// with `SS` the kernel's (C70).
 pub fn write_registers(thread: SlotRef, regs: &UserContext) -> Result<(), Error> {
     let t = stalled(thread, Rights::WRITE)?;
     t.with(|b| {
         b.ctx = *regs;
         b.ctx.spsr = (regs.spsr & SPSR_NZCV) | SPSR_EL0;
     });
+    // C70: a stepping thread steps one instruction from the new PC, as
+    // Linux's `user_regs_reset_single_step` (K70).
+    crate::debug::hw::registers_written(t);
     // C15: a fault the thread repeats after this is a new one, with a fresh
     // fetch timeout (`kvm::fault`, "The fault attempt").
     kvm::fault::clear(&mut crate::vm::store::KStore, t.0);
@@ -478,6 +485,73 @@ pub fn write_registers(thread: SlotRef, regs: &UserContext) -> Result<(), Error>
     // Nor is its x0 a call's status (`crate::testing::status`).
     #[cfg(aspis_test_build)]
     crate::testing::status::forget(t);
+    Ok(())
+}
+
+/// What `read_state` reports of a thread (C70; `aspis.kernel.thread`'s
+/// `thread_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    /// Suspended: not resumed (ADR 0061, rule 3).
+    pub suspended: bool,
+    /// Stopped with its job (ADR 0058).
+    pub job_stopped: bool,
+    /// Its wait, [`Wait`]'s number, as a job's thread listing reports it.
+    pub wait: u8,
+    /// The core it last ran on or is queued on.
+    pub core: u16,
+    /// Its fault: [`Fault::Queued`] on its fault or timeout endpoint, or
+    /// [`Fault::Delivered`] and awaiting the handler's reply.
+    pub fault: Fault,
+    /// Single-stepping is configured (C70; `crate::debug::hw`).
+    pub stepping: bool,
+}
+
+/// A thread's fault, as `aspis.kernel.thread`'s `fault_state` numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Fault {
+    None = 0,
+    Queued = 1,
+    Delivered = 2,
+}
+
+/// The thread's state, with the read right. Every part changes only under
+/// the kernel lock, which the caller holds, so no stall is needed.
+pub fn read_state(thread: SlotRef) -> Result<State, Error> {
+    let t = thread_of(thread, Rights::READ)?;
+    let s = t.state();
+    let fault = match t.wait() {
+        Wait::FaultSend | Wait::TimeoutSend | Wait::WithdrawnSend => Fault::Queued,
+        Wait::Call if s.flags & flag::FAULT_DELIVERED != 0 => Fault::Delivered,
+        _ => Fault::None,
+    };
+    Ok(State {
+        suspended: s.flags & flag::RESUMED == 0,
+        job_stopped: t.job_stopped(),
+        wait: s.wait,
+        core: u16::from(s.core),
+        fault,
+        stepping: t.debug().stepping(),
+    })
+}
+
+/// The thread's FP and SIMD registers, with the read right. The entry
+/// saves them on every exception, so a stalled thread's are its own.
+pub fn read_fp_registers(thread: SlotRef) -> Result<FpState, Error> {
+    let t = stalled(thread, Rights::READ)?;
+    Ok(t.with(|b| b.fp))
+}
+
+/// Writes the thread's FP and SIMD registers, with the write right. The
+/// return to EL0 loads them.
+pub fn write_fp_registers(thread: SlotRef, fp: &FpState) -> Result<(), Error> {
+    let t = stalled(thread, Rights::WRITE)?;
+    t.with(|b| b.fp = *fp);
+    // C70: a stepping thread steps one instruction from here, as after
+    // `write_registers` (K70), unlike Linux, whose `fpr_set` keeps a
+    // pending step: `aspis.kernel.thread` 1.1 documents it.
+    crate::debug::hw::registers_written(t);
     Ok(())
 }
 

@@ -227,6 +227,22 @@ pub mod call {
     pub const THREAD_READ_REGISTERS: u16 = 0x040e;
     /// write_registers.
     pub const THREAD_WRITE_REGISTERS: u16 = 0x040f;
+    /// read_state, 1.1 (C70; ADR 0061, rule 3).
+    pub const THREAD_READ_STATE: u16 = 0x0410;
+    /// read_fp_registers, 1.1.
+    pub const THREAD_READ_FP_REGISTERS: u16 = 0x0411;
+    /// write_fp_registers, 1.1.
+    pub const THREAD_WRITE_FP_REGISTERS: u16 = 0x0412;
+    /// read_debug, 1.1: the hardware debug state (K70).
+    pub const THREAD_READ_DEBUG: u16 = 0x0413;
+    /// set_breakpoint, 1.1.
+    pub const THREAD_SET_BREAKPOINT: u16 = 0x0414;
+    /// set_watchpoint, 1.1.
+    pub const THREAD_SET_WATCHPOINT: u16 = 0x0415;
+    /// unset_breakpoint, 1.1: a breakpoint or a watchpoint.
+    pub const THREAD_UNSET_BREAKPOINT: u16 = 0x0416;
+    /// configure_single_stepping, 1.1.
+    pub const THREAD_CONFIGURE_SINGLE_STEPPING: u16 = 0x0417;
 
     // Block 0x05: aspis.kernel.sched_context (ADR 0051), seL4 MCS's
     // SchedContext invocations that ASPIS has.
@@ -280,6 +296,10 @@ pub mod call {
     pub const ADDRESS_SPACE_WORD_WAIT: u16 = 0x0903;
     /// word_wake, `[static]` (trap 50).
     pub const ADDRESS_SPACE_WORD_WAKE: u16 = 0x0904;
+    /// read_memory, 1.1 (C70; ADR 0061, rule 3).
+    pub const ADDRESS_SPACE_READ_MEMORY: u16 = 0x0905;
+    /// write_memory, 1.1.
+    pub const ADDRESS_SPACE_WRITE_MEMORY: u16 = 0x0906;
 
     // Block 0x0a: aspis.kernel.memory (ADR 0057).
     /// map (trap 38), device_memory's map too.
@@ -377,7 +397,7 @@ pub mod call {
     // job's calls.
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 86] = [
+    pub const ALL: [u16; 96] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -406,6 +426,14 @@ pub mod call {
         THREAD_RESUME,
         THREAD_READ_REGISTERS,
         THREAD_WRITE_REGISTERS,
+        THREAD_READ_STATE,
+        THREAD_READ_FP_REGISTERS,
+        THREAD_WRITE_FP_REGISTERS,
+        THREAD_READ_DEBUG,
+        THREAD_SET_BREAKPOINT,
+        THREAD_SET_WATCHPOINT,
+        THREAD_UNSET_BREAKPOINT,
+        THREAD_CONFIGURE_SINGLE_STEPPING,
         SCHED_CONTEXT_BIND,
         SCHED_CONTEXT_UNBIND,
         SCHED_CONTEXT_UNBIND_OBJECT,
@@ -426,6 +454,8 @@ pub mod call {
         ADDRESS_SPACE_LIST,
         ADDRESS_SPACE_WORD_WAIT,
         ADDRESS_SPACE_WORD_WAKE,
+        ADDRESS_SPACE_READ_MEMORY,
+        ADDRESS_SPACE_WRITE_MEMORY,
         MEMORY_MAP,
         MEMORY_CLONE,
         MEMORY_DECOMMIT,
@@ -552,6 +582,35 @@ pub const METHODS: &[Method] = &[
     m(THREAD, 13, "resume", Call(THREAD_RESUME)),
     m(THREAD, 14, "read_registers", Call(THREAD_READ_REGISTERS)),
     m(THREAD, 15, "write_registers", Call(THREAD_WRITE_REGISTERS)),
+    // Minor 1.1 (C70).
+    m(THREAD, 16, "read_state", Call(THREAD_READ_STATE)),
+    m(
+        THREAD,
+        17,
+        "read_fp_registers",
+        Call(THREAD_READ_FP_REGISTERS),
+    ),
+    m(
+        THREAD,
+        18,
+        "write_fp_registers",
+        Call(THREAD_WRITE_FP_REGISTERS),
+    ),
+    m(THREAD, 19, "read_debug", Call(THREAD_READ_DEBUG)),
+    m(THREAD, 20, "set_breakpoint", Call(THREAD_SET_BREAKPOINT)),
+    m(THREAD, 21, "set_watchpoint", Call(THREAD_SET_WATCHPOINT)),
+    m(
+        THREAD,
+        22,
+        "unset_breakpoint",
+        Call(THREAD_UNSET_BREAKPOINT),
+    ),
+    m(
+        THREAD,
+        23,
+        "configure_single_stepping",
+        Call(THREAD_CONFIGURE_SINGLE_STEPPING),
+    ),
     m(SCHED_CONTEXT, 1, "bind", Call(SCHED_CONTEXT_BIND)),
     m(SCHED_CONTEXT, 2, "unbind", Call(SCHED_CONTEXT_UNBIND)),
     m(
@@ -583,6 +642,19 @@ pub const METHODS: &[Method] = &[
     m(ADDRESS_SPACE, 2, "list", Call(ADDRESS_SPACE_LIST)),
     m(ADDRESS_SPACE, 3, "word_wait", Call(ADDRESS_SPACE_WORD_WAIT)),
     m(ADDRESS_SPACE, 4, "word_wake", Call(ADDRESS_SPACE_WORD_WAKE)),
+    // Minor 1.1 (C70).
+    m(
+        ADDRESS_SPACE,
+        5,
+        "read_memory",
+        Call(ADDRESS_SPACE_READ_MEMORY),
+    ),
+    m(
+        ADDRESS_SPACE,
+        6,
+        "write_memory",
+        Call(ADDRESS_SPACE_WRITE_MEMORY),
+    ),
     m(MEMORY, 1, "map", Call(MEMORY_MAP)),
     m(MEMORY, 2, "clone", Call(MEMORY_CLONE)),
     m(MEMORY, 3, "decommit", Call(MEMORY_DECOMMIT)),
@@ -763,8 +835,18 @@ pub const NEEDS: &[(u16, &str, u8)] = {
         (THREAD, "resume", WRITE),
         (THREAD, "read_registers", READ),
         (THREAD, "write_registers", WRITE),
+        (THREAD, "read_state", READ),
+        (THREAD, "read_fp_registers", READ),
+        (THREAD, "write_fp_registers", WRITE),
+        (THREAD, "read_debug", READ),
+        (THREAD, "set_breakpoint", WRITE),
+        (THREAD, "set_watchpoint", WRITE),
+        (THREAD, "unset_breakpoint", WRITE),
+        (THREAD, "configure_single_stepping", WRITE),
         (ADDRESS_SPACE, "unmap", WRITE),
         (ADDRESS_SPACE, "list", READ),
+        (ADDRESS_SPACE, "read_memory", READ),
+        (ADDRESS_SPACE, "write_memory", WRITE),
         (MEMORY, "map", READ),
         (MEMORY, "clone", READ),
         (MEMORY, "decommit", WRITE),

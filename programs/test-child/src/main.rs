@@ -31,9 +31,9 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use aspis_rt::interfaces::{
     address_space::v1 as space, clock::v1 as clock, cnode::v1 as cnode, endpoint::v1 as endpoint,
-    sched_context::v1 as sched_context,
+    sched_context::v1 as sched_context, thread::v1 as thread,
 };
-use aspis_rt::kernel::{AddressSpace, CNode, Clock, Endpoint, SchedContext};
+use aspis_rt::kernel::{AddressSpace, CNode, Clock, Endpoint, SchedContext, Thread};
 use aspis_rt::start::Start;
 use aspis_rt::thread::Builder;
 use aspis_startup_block::layout::TCB_IPC_BUFFER;
@@ -72,6 +72,61 @@ mod mode {
     /// main thread waits for good: the parent must not read the main
     /// thread's `x0` as the status (K81).
     pub const THREAD_PANIC: u8 = b'Q';
+    /// R14 to R17: a debuggee. It checks that its own main-thread
+    /// capability, which spawn gives with no rights, reads nothing; calls
+    /// the parent through `svc` with label `G` and five words, the
+    /// addresses of [`test_child_spin`](super::test_child_spin), of
+    /// [`reported`](super::reported), of [`WORD`](super::WORD) and of
+    /// [`KNOWN`](super::KNOWN), and its main stack's lowest page, which it
+    /// never touches; then spins until `WORD` isn't 0, and exits with its
+    /// value. The parent debugs it while it spins.
+    pub const DEBUGGEE: u8 = b'G';
+    /// R18: a crash. It makes a thread as [`THREAD`] does, which waits for
+    /// good, then its main thread loads from address 0x10, which is never
+    /// mapped, with [`KNOWN`](super::KNOWN)'s address in `x1` and its value
+    /// in `x2`, so the parent's dump can be checked against them.
+    pub const CRASH: u8 = b'K';
+}
+
+/// The word [`mode::DEBUGGEE`] spins on: the parent ends the spin by
+/// writing it.
+static WORD: AtomicU64 = AtomicU64::new(0);
+
+/// A word with a value the parent knows, for its memory reads and its
+/// dump: "KNOWN" in ASCII, then 1.
+const KNOWN_VALUE: u64 = 0x4b4e_4f57_4e00_0001;
+static KNOWN: AtomicU64 = AtomicU64::new(KNOWN_VALUE);
+
+/// The address [`mode::CRASH`] loads from: inside the first page, which
+/// a spawner never maps.
+const UNMAPPED: u64 = 0x10;
+
+// `test_child_spin(word)`: loads the word at `word` until it isn't 0, and
+// returns it. Written in assembly so that its three instructions are at
+// known offsets: the parent sets breakpoints, a watchpoint and steps on
+// them (R16), and writes a `brk` over the first (R17).
+core::arch::global_asm!(
+    ".text",
+    ".balign 4",
+    ".global test_child_spin",
+    ".type test_child_spin, %function",
+    "test_child_spin:",
+    "    ldr x1, [x0]",
+    "    cbz x1, test_child_spin",
+    "    mov x0, x1",
+    "    ret",
+    ".size test_child_spin, . - test_child_spin",
+);
+
+unsafe extern "C" {
+    /// The spin above.
+    fn test_child_spin(word: *const u64) -> u64;
+}
+
+/// Where the parent points the main thread's program counter in R14, with
+/// a value in `x0`: exits with that value as its status.
+extern "C" fn reported(value: u64) -> ! {
+    aspis_rt::exit::exit(value)
 }
 
 /// Initialized data, in `.data`: 100 octets, not a multiple of a page.
@@ -416,6 +471,64 @@ fn id_check(env: &[u8]) -> Result<(), Fail> {
     check(env.get(1..33) == Some(&id[..]), 71)
 }
 
+/// R14 to R17 (module docs, [`mode::DEBUGGEE`]): returns the exit status,
+/// `WORD`'s value once the parent writes it.
+fn debuggee(start: &Start<'_>) -> Result<u64, Fail> {
+    // Spawn gives the process its main thread's capability with no rights
+    // (ADR 0061, rule 4): a debugger's reads need the read right.
+    let me = Thread::from(Slot(start.block.self_.main_thread));
+    check(thread::Calls::read_state(&me).is_err(), 80)?;
+    let svc = Endpoint::from(Slot(start.cap("svc").ok_or(Fail(81))?));
+    let words = [
+        (test_child_spin as unsafe extern "C" fn(*const u64) -> u64) as usize as u64,
+        (reported as extern "C" fn(u64) -> !) as usize as u64,
+        WORD.as_ptr() as u64,
+        KNOWN.as_ptr() as u64,
+        start.block.main_thread.stack_base,
+    ];
+    let mut data = [0u8; 40];
+    for (d, w) in data.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        d.copy_from_slice(&w.to_le_bytes());
+    }
+    let msg = endpoint::plain::Message {
+        label: u64::from(mode::DEBUGGEE),
+        data: idl_rt::kernel::Bytes::from_slice(&data).ok_or(Fail(82))?,
+        caps: idl_rt::kernel::Bounded::new(),
+    };
+    endpoint::Calls::call(&svc, &msg, &[], after_ms(5_000)).map_err(|_| Fail(83))?;
+    // SAFETY: the spin reads the word, a valid static, with plain loads.
+    Ok(unsafe { test_child_spin(WORD.as_ptr()) })
+}
+
+/// R18 (module docs, [`mode::CRASH`]): never returns once the load
+/// faults, as it must.
+fn crash(start: &mut Start<'_>) -> Result<(), Fail> {
+    make_thread(start, thread_main, mode::CRASH)?;
+    let deadline = after_ms(5_000);
+    while THREAD_TP.load(Ordering::Acquire) == 0 {
+        if <AddressSpace as space::Calls>::word_wait(THREAD_TP.as_ptr() as u64, 8, 0, deadline)
+            .is_err()
+            && THREAD_TP.load(Ordering::Acquire) == 0
+        {
+            return Err(Fail(90));
+        }
+    }
+    black_box(&KNOWN);
+    // SAFETY: a deliberate load from an address that is never mapped,
+    // which faults to the parent; it reads no Rust object.
+    unsafe {
+        core::arch::asm!(
+            "ldr {v}, [{at}]",
+            v = out(reg) _,
+            at = in(reg) UNMAPPED,
+            in("x1") KNOWN.as_ptr(),
+            in("x2") KNOWN_VALUE,
+            options(nostack, readonly),
+        );
+    }
+    Err(Fail(91))
+}
+
 /// Runs the check the environment asks for (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     // The data is used whatever the mode, so the link keeps it.
@@ -436,6 +549,11 @@ fn main(start: &mut Start<'_>) -> u64 {
         Some(mode::CONSUMED) => consumed_check(start),
         Some(mode::ID) => id_check(env),
         Some(mode::THREAD_PANIC) => thread_panic(start),
+        Some(mode::DEBUGGEE) => match debuggee(start) {
+            Ok(status) => return status,
+            Err(f) => Err(f),
+        },
+        Some(mode::CRASH) => crash(start),
         _ => Err(Fail(1)),
     };
     match r {

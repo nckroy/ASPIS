@@ -35,6 +35,52 @@ pub fn clean_invalidate(start: usize, len: usize) {
     unsafe { asm!("dsb sy", "isb", options(nostack)) };
 }
 
+/// EL2's debug traps as the firmware left them, and what the EL2 path
+/// below writes (test builds; C70). The stub has no output after
+/// `ExitBootServices`, so it logs these before.
+#[cfg(aspis_test_build)]
+pub struct El2Debug {
+    /// `MDCR_EL2`, and the value the EL2 path writes: its `HPMN` alone.
+    pub mdcr: (u64, u64),
+    /// With FEAT_FGT, `HDFGRTR_EL2` and `HDFGWTR_EL2`; the EL2 path writes
+    /// 0 to both.
+    pub fgt: Option<(u64, u64)>,
+}
+
+/// Reads [`El2Debug`]. Call only at EL2.
+#[cfg(aspis_test_build)]
+pub fn el2_debug() -> El2Debug {
+    let (mdcr, mmfr0): (u64, u64);
+    // SAFETY: reading EL2 and ID registers at EL2 has no side effects.
+    unsafe {
+        asm!(
+            "mrs {m}, mdcr_el2",
+            "mrs {i}, id_aa64mmfr0_el1",
+            m = out(reg) mdcr,
+            i = out(reg) mmfr0,
+            options(nomem, nostack)
+        )
+    };
+    let fgt = ((mmfr0 >> 56) & 0xf != 0).then(|| {
+        let (r, w): (u64, u64);
+        // SAFETY: as above; the registers exist with FEAT_FGT.
+        unsafe {
+            asm!(
+                "mrs {r}, s3_4_c3_c1_4",
+                "mrs {w}, s3_4_c3_c1_5",
+                r = out(reg) r,
+                w = out(reg) w,
+                options(nomem, nostack)
+            )
+        };
+        (r, w)
+    });
+    El2Debug {
+        mdcr: (mdcr, mdcr & 0x1f),
+        fgt,
+    }
+}
+
 unsafe extern "C" {
     fn aspis_enter_kernel(entry: u64, boot_info: u64, el: u64) -> !;
 }
@@ -141,6 +187,35 @@ global_asm!(
     "    msr cptr_el2, x3",
     "    msr hstr_el2, xzr",
     "    msr vttbr_el2, xzr",
+    // No debug traps to EL2, whatever the firmware left (ADR 0061, rule 3;
+    // C70): MDCR_EL2 keeps the firmware's HPMN (bits 4:0), the event
+    // counters EL1 may use, and clears every other field, so TDE, TDA,
+    // TDOSA, TDRA, TPM, TPMCR and HPME are clear and debug exceptions and
+    // debug-register accesses stay at EL1; E2PB and E2TB stay 0b00, which
+    // gives the profiling and trace buffers, unused, to EL2. seL4's
+    // `initHDCR` starts from the live HPMN the same way, since writing 0
+    // there can be constrained unpredictable, then sets traps for its
+    // guests. Linux's `__init_el2_debug` instead builds MDCR_EL2 afresh,
+    // with HPMN set to PMCR_EL0.N, and with SPE gives the profiling buffer
+    // to EL1. Neither difference touches the debug traps. With FEAT_FGT
+    // (ID_AA64MMFR0_EL1.FGT, bits 59:56, not 0), HDFGRTR_EL2 and
+    // HDFGWTR_EL2 (S3_4_C3_C1_4 and S3_4_C3_C1_5) are 0, as Linux's
+    // `__init_el2_fgt` writes their debug fields, so no fine-grained trap
+    // sends EL1's accesses to the slots, MDSCR_EL1 or the OS lock to EL2;
+    // their negative-polarity fields trap at 0, for features ASPIS doesn't
+    // use. Writing them
+    // relies on the firmware having set SCR_EL3.FGTEN, as Linux's boot
+    // protocol requires. Generic encodings, so no `.arch` directive is
+    // needed.
+    "    mrs x3, mdcr_el2",
+    "    and x3, x3, #0x1f",
+    "    msr mdcr_el2, x3",
+    "    mrs x4, id_aa64mmfr0_el1",
+    "    ubfx x4, x4, #56, #4",
+    "    cbz x4, 5f",
+    "    msr s3_4_c3_c1_4, xzr",
+    "    msr s3_4_c3_c1_5, xzr",
+    "5:",
     // SCTLR_EL1: the RES1 bits, MMU and caches off.
     "    movz x3, #0x0800",
     "    movk x3, #0x30d0, lsl #16",

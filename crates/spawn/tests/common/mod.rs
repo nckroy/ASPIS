@@ -25,6 +25,18 @@
 //!   and an unmap copies them back, so the engine's volatile reads and
 //!   writes through its windows reach the objects.
 //!
+//! - **Jobs** ([`JobModel`]): the untyped capabilities each owns, by the
+//!   spawner's slot, whether it is stopped, and its children's join
+//!   numbers. A thread belongs to the job whose untyped memory it was
+//!   retyped from: the first of its untyped's ancestors that a job owns,
+//!   with a join number from that job. `job/list_threads` lists them with
+//!   an empty path, and yields their capabilities and address spaces as
+//!   the kernel does (K41).
+//! - **A debugger's thread state**: suspended, a fault out, single steps
+//!   and hardware debug slots, as `aspis.kernel.thread` 1.1 reads and sets
+//!   them (K70), and K50's withdrawal of a queued fault when the fault
+//!   endpoint is unset or replaced.
+//!
 //! [`World::fail_at`] makes one call fail, by its index, for the tests
 //! of the cleanup after a failure at each call.
 
@@ -51,6 +63,8 @@ pub const MISSING_RIGHT: u16 = 6;
 pub const INVALID_ARGUMENT: u16 = 7;
 pub const BUSY: u16 = 8;
 pub const NO_MEMORY: u16 = 17;
+/// `contains_caller`: a stop of the caller's own job.
+pub const CONTAINS_CALLER: u16 = 23;
 /// `not_resident`: a buffer's page that was never touched (`kipc`'s
 /// `msg::Status`).
 pub const NOT_RESIDENT: u16 = 15;
@@ -120,11 +134,44 @@ pub struct ThreadState {
     pub cnode: Option<CapId>,
     pub space: Option<CapId>,
     pub fault: Option<CapId>,
+    /// Its timeout endpoint's binding.
+    pub timeout: Option<CapId>,
     pub ipc: Option<(ObjId, u64)>,
     pub sc: Option<ObjId>,
     pub registers: Option<thread::plain::Registers>,
     pub resumed: bool,
     pub suspended: bool,
+    /// The job it was made in, and its join number there.
+    pub job: Option<ObjId>,
+    pub join: u64,
+    /// Its fault out: 0 none, 1 queued, 2 delivered (`fault_state`).
+    pub fault_out: u8,
+    /// Whether `thread/cancel` ended a delivered fault's wait.
+    pub canceled: bool,
+    /// Whether a queued fault was withdrawn (K50).
+    pub withdrawn: bool,
+    /// Its single-step interval, 0 for none.
+    pub stepping: u64,
+    /// Its hardware breakpoint and watchpoint slots' addresses.
+    pub breakpoints: [Option<u64>; 6],
+    pub watchpoints: [Option<u64>; 4],
+}
+
+/// One job, as the model keeps it.
+#[derive(Clone, Debug, Default)]
+pub struct JobModel {
+    /// The spawner slots of the untyped memory that is its own, not a
+    /// descendant's.
+    pub memory: BTreeSet<u64>,
+    /// Its parent, when the model keeps it.
+    pub parent: Option<ObjId>,
+    pub stopped: bool,
+    /// Whether it holds the caller: `job/stop` is "contains caller".
+    pub holds_caller: bool,
+    /// Its children's join numbers.
+    pub children: Vec<u64>,
+    /// The next thread's join number.
+    pub next_join: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +211,8 @@ pub struct Mapping {
     pub pages: u64,
     pub rights: u8,
     pub cap: CapId,
+    /// Its fetch timeout.
+    pub timeout: u64,
 }
 
 /// A call, as seen.
@@ -187,8 +236,16 @@ pub struct World {
     pub calls: Vec<Seen>,
     /// The call, by index, to fail with the word given.
     pub fail_at: Option<(usize, u16)>,
-    /// The untyped capabilities `job/owns` says are the job's.
+    /// The next call of an interface's method to fail, with the word
+    /// given: once.
+    pub fail_call: Option<(u16, u16, u16)>,
+    /// The untyped capabilities `job/owns` says are the job's, for a job
+    /// with no [`JobModel`].
     pub owned: BTreeSet<u64>,
+    /// The jobs the model keeps, by object.
+    pub jobs: BTreeMap<ObjId, JobModel>,
+    /// Each thread's hardware breakpoint and watchpoint slots (K70).
+    pub debug_counts: (u8, u8),
     /// The spawner's address space's object.
     pub own_space: ObjId,
     /// Objects the setup made, which are never destroyed.
@@ -237,7 +294,10 @@ pub const SPACE: u64 = 2;
 impl World {
     /// A world with the spawner's root CNode and address space.
     pub fn new() -> World {
-        let mut w = World::default();
+        let mut w = World {
+            debug_counts: (6, 4),
+            ..World::default()
+        };
         let root = w.object(Obj::CNode { radix: 8 });
         w.cap_at(Loc::Spawner(ROOT), root, kind::CNODE, 0, None);
         if let Some(Some(c)) = w.caps.last_mut() {
@@ -257,6 +317,7 @@ impl World {
     pub fn root_server() -> World {
         let mut w = World {
             two_level: true,
+            debug_counts: (6, 4),
             ..World::default()
         };
         let root = w.object(Obj::CNode { radix: 7 });
@@ -704,6 +765,12 @@ impl World {
         {
             return Word::own(code).word();
         }
+        if let Some((i, m, code)) = self.fail_call
+            && (i, m) == (c.interface, c.method)
+        {
+            self.fail_call = None;
+            return Word::own(code).word();
+        }
         match self.dispatch(c) {
             Ok(()) => 0,
             Err(code) => Word::own(code).word(),
@@ -778,8 +845,16 @@ impl World {
                     kind::THREAD | kind::EVENTCOUNT | kind::ADDRESS_SPACE => ALL,
                     _ => 0,
                 };
+                let job = self.job_of_untyped(ut);
                 for k in 0..count {
-                    let o = self.object(obj(bits));
+                    let mut made = obj(bits);
+                    if let (Obj::Thread(t), Some(j)) = (&mut made, job) {
+                        let m = self.jobs.entry(j).or_default();
+                        m.next_join += 1;
+                        t.job = Some(j);
+                        t.join = m.next_join;
+                    }
+                    let o = self.object(made);
                     self.cap_at(loc(k), o, ty, rights, Some(ut));
                 }
                 Ok(())
@@ -861,6 +936,7 @@ impl World {
                     pages,
                     rights,
                     cap: copy,
+                    timeout: w(5),
                 };
                 if space == self.own_space {
                     self.window_in(&m);
@@ -955,9 +1031,45 @@ impl World {
                 Ok(())
             }
             (job_v1::INTERFACE, job_v1::owns::INDEX) => {
-                self.target(c.target, kind::JOB, R)?;
+                let (_, j) = self.target(c.target, kind::JOB, R)?;
                 self.target(w(0), kind::UNTYPED, 0)?;
-                c.output[0] = u64::from(self.owned.contains(&w(0)));
+                let owns = if self.jobs.contains_key(&j) {
+                    self.jobs
+                        .iter()
+                        .any(|(&k, m)| m.memory.contains(&w(0)) && self.within(k, j))
+                } else {
+                    self.owned.contains(&w(0))
+                };
+                c.output[0] = u64::from(owns);
+                Ok(())
+            }
+            (job_v1::INTERFACE, m) => self.job_call(c, m),
+            (address_space_v1::INTERFACE, address_space_v1::list::INDEX) => {
+                let (_, space) = self.target(c.target, kind::ADDRESS_SPACE, R)?;
+                assert_eq!(w(1), 0, "the model yields no mapping's object");
+                let listed: Vec<Mapping> = self
+                    .maps_in(space)
+                    .into_iter()
+                    .filter(|m| m.address >= w(0))
+                    .collect();
+                let n = listed.len().min(19);
+                let page = Page::current().expect("a buffer");
+                for (i, m) in listed.iter().take(n).enumerate() {
+                    let Obj::Memory { flags, .. } = &self.objects[m.object] else {
+                        return Err(WRONG_KIND);
+                    };
+                    let mut f = u64::from(m.rights) | (flags & 3) << 4;
+                    if flags & IMMUTABLE != 0 {
+                        f |= IMMUTABLE;
+                    }
+                    let words = [m.address, m.pages, m.offset, f, m.timeout, 0];
+                    for (k, v) in words.iter().enumerate() {
+                        page.write(BUFFER_WORDS + (6 * i + k) * 8, &v.to_le_bytes());
+                    }
+                }
+                c.output[0] = n as u64;
+                c.output[1] = listed.get(n).map_or(0, |m| m.address);
+                c.output[2] = 0;
                 Ok(())
             }
             (eventcount_v1::INTERFACE, eventcount_v1::advance::INDEX) => {
@@ -973,10 +1085,163 @@ impl World {
         }
     }
 
+    /// Whether job `k` is job `j` or one of its descendants.
+    fn within(&self, mut k: ObjId, j: ObjId) -> bool {
+        loop {
+            if k == j {
+                return true;
+            }
+            match self.jobs.get(&k).and_then(|m| m.parent) {
+                Some(p) => k = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// The job of the untyped capability `ut`: the first of it and its
+    /// ancestors whose spawner slot is a job's own memory.
+    fn job_of_untyped(&self, mut ut: CapId) -> Option<ObjId> {
+        loop {
+            let c = self.cap(ut)?;
+            if let Loc::Spawner(a) = c.loc
+                && let Some((&j, _)) = self.jobs.iter().find(|(_, m)| m.memory.contains(&a))
+            {
+                return Some(j);
+            }
+            ut = c.parent?;
+        }
+    }
+
+    /// The live threads of job `j`, by join number.
+    fn threads_of(&self, j: ObjId) -> Vec<(u64, ObjId)> {
+        let mut v: Vec<(u64, ObjId)> = (0..self.objects.len())
+            .filter_map(|o| match &self.objects[o] {
+                Obj::Thread(t) if t.job == Some(j) => Some((t.join, o)),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A job's listings, stop and resume (`aspis.kernel.job`), with an
+    /// empty path only.
+    fn job_call(&mut self, c: &mut Call<'_>, m: u16) -> Result<(), u16> {
+        let i = c.input;
+        let w = |k: usize| i.get(k).copied().unwrap_or(0);
+        let page = || Page::current().expect("a buffer");
+        let empty_path = |page: Page| {
+            let mut count = [0u8; 8];
+            page.read(BUFFER_WORDS, &mut count);
+            assert_eq!(
+                u64::from_le_bytes(count),
+                0,
+                "the model lists along no path"
+            );
+        };
+        match m {
+            job_v1::list_threads::INDEX => {
+                let (cap, j) = self.target(c.target, kind::JOB, R)?;
+                let (cursor, threads, spaces) = (w(0), w(1), w(2));
+                let yields = threads != 0 || spaces != 0;
+                if yields && self.cap(cap).is_some_and(|c| c.rights & W == 0) {
+                    return Err(MISSING_RIGHT);
+                }
+                empty_path(page());
+                let stopped = self.jobs.get(&j).is_some_and(|m| m.stopped);
+                let listed: Vec<(u64, ObjId)> = self
+                    .threads_of(j)
+                    .into_iter()
+                    .filter(|&(join, _)| join >= cursor)
+                    .collect();
+                let n = listed.len().min(16);
+                let mut yielded = 0;
+                for (k, &(join, o)) in listed.iter().take(n).enumerate() {
+                    let Obj::Thread(t) = self.objects[o].clone() else {
+                        unreachable!()
+                    };
+                    let state = u64::from(stopped)
+                        | u64::from(t.suspended || !t.resumed) << 1
+                        | u64::from(t.space.is_some()) << 2;
+                    for (x, v) in [join, state].into_iter().enumerate() {
+                        page().write(BUFFER_WORDS + (2 * k + x) * 8, &v.to_le_bytes());
+                    }
+                    if threads != 0 {
+                        let dest = self.resolve(threads + k as u64, false)?;
+                        if self.at_loc(dest).is_some() {
+                            yielded = yielded.max(u64::from(BUSY));
+                        } else {
+                            // A sibling before the anchor, the thread's
+                            // first capability: its parent's child.
+                            let anchor = self
+                                .live()
+                                .find(|(_, c)| c.obj == o && !matches!(c.loc, Loc::Binding(_)))
+                                .map(|(id, c)| (id, c.parent));
+                            let parent = anchor.and_then(|(_, p)| p);
+                            self.cap_at(dest, o, kind::THREAD, ALL, parent);
+                        }
+                    }
+                    if spaces != 0
+                        && let Some(sp) = t.space
+                        && let Some(b) = self.cap(sp).cloned()
+                    {
+                        let dest = self.resolve(spaces + k as u64, false)?;
+                        if self.at_loc(dest).is_some() {
+                            yielded = yielded.max(u64::from(BUSY));
+                        } else {
+                            self.cap_at(dest, b.obj, kind::ADDRESS_SPACE, b.rights, Some(sp));
+                        }
+                    }
+                }
+                c.output[0] = n as u64;
+                c.output[1] = listed.get(n).map_or(0, |&(join, _)| join);
+                c.output[2] = yielded;
+                Ok(())
+            }
+            job_v1::list_children::INDEX => {
+                let (_, j) = self.target(c.target, kind::JOB, R)?;
+                assert_eq!(w(1), 0, "the model yields no child");
+                empty_path(page());
+                let children = self
+                    .jobs
+                    .get(&j)
+                    .map(|m| m.children.clone())
+                    .unwrap_or_default();
+                let listed: Vec<u64> = children.into_iter().filter(|&c| c >= w(0)).collect();
+                let n = listed.len().min(8);
+                for (k, join) in listed.iter().take(n).enumerate() {
+                    page().write(BUFFER_WORDS + 7 * k * 8, &join.to_le_bytes());
+                }
+                c.output[0] = n as u64;
+                c.output[1] = listed.get(n).copied().unwrap_or(0);
+                Ok(())
+            }
+            job_v1::stop::INDEX | job_v1::resume::INDEX => {
+                let (_, j) = self.target(c.target, kind::JOB, W)?;
+                let m_ = self.jobs.entry(j).or_default();
+                if m == job_v1::stop::INDEX {
+                    if m_.holds_caller {
+                        return Err(CONTAINS_CALLER);
+                    }
+                    m_.stopped = true;
+                } else {
+                    m_.stopped = false;
+                }
+                Ok(())
+            }
+            other => panic!("the model has no job call {other}"),
+        }
+    }
+
     fn thread_call(&mut self, c: &mut Call<'_>, m: u16) -> Result<(), u16> {
         let i = c.input;
         let w = |k: usize| i.get(k).copied().unwrap_or(0);
-        let (_, t) = self.target(c.target, kind::THREAD, W)?;
+        let need = if m == thread_v1::read_state::INDEX {
+            R
+        } else {
+            W
+        };
+        let (_, t) = self.target(c.target, kind::THREAD, need)?;
         let binding = |s: &mut World, a: u64, k: u16, r: u8| -> Result<CapId, u16> {
             let (src, o) = s.target(a, k, r)?;
             let mut cap = s.cap(src).cloned().ok_or(INVALID_CAPABILITY)?;
@@ -1045,10 +1310,73 @@ impl World {
             }
             thread_v1::set_endpoint::INDEX => {
                 // The endpoint's rights are checked before the binding is
-                // made, as the kernel's `set_endpoint_with` does.
-                self.target(w(1), kind::ENDPOINT, W | G)?;
-                let ep = binding(self, w(1), kind::ENDPOINT, W)?;
-                self.thread_mut(t).fault = Some(ep);
+                // made, as the kernel's `set_endpoint_with` does; none
+                // unsets it.
+                let ep = if w(1) == 0 {
+                    None
+                } else {
+                    self.target(w(1), kind::ENDPOINT, W | G)?;
+                    Some(binding(self, w(1), kind::ENDPOINT, W)?)
+                };
+                let s = self.thread_mut(t);
+                let old = match w(0) {
+                    0 => std::mem::replace(&mut s.fault, ep),
+                    1 => {
+                        // The model queues no timeout fault.
+                        let old = std::mem::replace(&mut s.timeout, ep);
+                        if let Some(old) = old {
+                            self.delete_cap(old);
+                        }
+                        return Ok(());
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                };
+                // K50: a fault queued on the old endpoint is withdrawn,
+                // and the thread suspended.
+                if s.fault_out == 1 {
+                    s.fault_out = 0;
+                    s.withdrawn = true;
+                    s.suspended = true;
+                }
+                if let Some(old) = old {
+                    self.delete_cap(old);
+                }
+                Ok(())
+            }
+            thread_v1::read_state::INDEX => {
+                let stopped = |s: &World, j: Option<ObjId>| {
+                    j.and_then(|j| s.jobs.get(&j)).is_some_and(|m| m.stopped)
+                };
+                let s = self.thread_mut(t).clone();
+                c.output[0] = u64::from(s.suspended || !s.resumed);
+                c.output[1] = u64::from(stopped(self, s.job));
+                c.output[2] = 0;
+                c.output[3] = 0;
+                c.output[4] = u64::from(s.fault_out);
+                c.output[5] = u64::from(s.stepping != 0);
+                Ok(())
+            }
+            thread_v1::cancel::INDEX => {
+                let s = self.thread_mut(t);
+                if s.fault_out == 2 {
+                    s.fault_out = 0;
+                    s.canceled = true;
+                }
+                Ok(())
+            }
+            thread_v1::unset_breakpoint::INDEX => {
+                let (bp, wp) = self.debug_counts;
+                let (k, n) = (w(0), w(1) as usize);
+                let s = self.thread_mut(t);
+                match k {
+                    1 if n < usize::from(bp) => s.breakpoints[n] = None,
+                    2 if n < usize::from(wp) => s.watchpoints[n] = None,
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+                Ok(())
+            }
+            thread_v1::configure_single_stepping::INDEX => {
+                self.thread_mut(t).stepping = w(0);
                 Ok(())
             }
             thread_v1::bind_context::INDEX => {
