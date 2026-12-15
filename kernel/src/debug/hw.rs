@@ -407,7 +407,10 @@ pub fn exception(t: Tcb, esr: u64, far: u64) {
         // The thread's state no longer matches the exception: it returns
         // to EL0 with no fault. A breakpoint's or watchpoint's instruction
         // runs again; a step's SPSR.SS goes with the stepping flag.
-        Some(Outcome::Spurious) => {}
+        Some(Outcome::Spurious) => {
+            #[cfg(aspis_test_build)]
+            crate::testing::trap::spurious(t);
+        }
         // A step short of the count: the next instruction is stepped.
         Some(Outcome::Counted) => set_ss(t, Case::Stepped),
         Some(Outcome::Fault { address, .. }) => {

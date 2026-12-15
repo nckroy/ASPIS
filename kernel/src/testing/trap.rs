@@ -334,6 +334,53 @@ pub fn irq_entered(t: Tcb) {
     IRQ_SAW[2].store(mark, Ordering::Relaxed);
 }
 
+/// The thread whose entries from EL0 [`entering`], [`dropped`] and
+/// [`spurious`] record, or 0.
+pub static ENTRY_WATCH: AtomicU64 = AtomicU64::new(0);
+/// The watched thread's last entry, as [`entering`] saw it before the
+/// wait for the kernel lock. Element 0 is the entry's vector kind plus
+/// one, so 0 means no entry yet. Element 1 is its ESR_EL1 for a
+/// synchronous entry (kind 0), and 0 for an IRQ, whose ESR_EL1 is stale.
+pub static ENTRY_SEEN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// The watched thread's first entry that [`dropped`] saw since a test set
+/// element 0 to 0, laid out as [`ENTRY_SEEN`].
+pub static ENTRY_DROPPED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// How many of the watched thread's debug exceptions [`spurious`] saw.
+pub static SPURIOUS: AtomicU64 = AtomicU64::new(0);
+
+/// Called by each IRQ and synchronous entry from EL0 before it waits for
+/// the kernel lock (`crate::sched::entry`; an FIQ or SError panics
+/// first): records [`ENTRY_WATCH`]'s thread's entry in [`ENTRY_SEEN`], so
+/// a test that holds the lock can tell which entry waits for it.
+pub fn entering(t: Tcb, kind: u64, esr: u64) {
+    if ENTRY_WATCH.load(Ordering::Relaxed) != t.0 {
+        return;
+    }
+    ENTRY_SEEN[1].store(if kind == 0 { esr } else { 0 }, Ordering::Relaxed);
+    ENTRY_SEEN[0].store(kind + 1, Ordering::Release);
+}
+
+/// Called by an entry from EL0 that got the kernel lock and found another
+/// thread current, so drops itself (`crate::sched::entry`): records the
+/// first such entry of [`ENTRY_WATCH`]'s thread in [`ENTRY_DROPPED`]. It
+/// reads only the thread's number, since the thread may be gone.
+pub fn dropped(t: Tcb, kind: u64, esr: u64) {
+    if ENTRY_WATCH.load(Ordering::Relaxed) != t.0 || ENTRY_DROPPED[0].load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    ENTRY_DROPPED[1].store(if kind == 0 { esr } else { 0 }, Ordering::Relaxed);
+    ENTRY_DROPPED[0].store(kind + 1, Ordering::Release);
+}
+
+/// Called by `crate::debug::hw::exception` when the spurious check
+/// returns a thread to EL0 with no fault: counts it in [`SPURIOUS`] for
+/// [`ENTRY_WATCH`]'s thread.
+pub fn spurious(t: Tcb) {
+    if ENTRY_WATCH.load(Ordering::Relaxed) == t.0 {
+        SPURIOUS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// The trap numbers that are aliases of real calls (module docs), with
 /// the real call each names.
 const ALIASES: [(u64, u16); 60] = [
