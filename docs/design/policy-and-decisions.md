@@ -3,7 +3,7 @@
 
 # Policy and decisions: Cedar and AuthZEN
 
-*2026-11-24, updated 2026-11-25. Input to the design session. The decisions it led to are recorded in [ADR 0018](../decisions/0018-cedar-policy-language.md) and [ADR 0019](../decisions/0019-authzen-decision-protocol.md).*
+*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0018](../decisions/0018-cedar-policy-language.md) and [ADR 0019](../decisions/0019-authzen-decision-protocol.md). The bind's shape is in [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Where things stand](#2-where-things-stand)
@@ -140,6 +140,8 @@ Illustrative AuthZEN exchange:
 2. It sends one batch evaluation to the node's decision point, covering every method the bind asks for, with `deny_on_first_deny`.
 3. The decision point loads the principal's entity from the principal tree. It takes the resource's attributes from the manager, after checking that this manager manages the object. It then runs Cedar against the policies in the node's replica.
 4. On permit, the manager issues a capability or session tagged with the determining policies.
+
+Decided: [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md). A bind is a call of `aspis.bind/1` on a badged bind capability (rule 1). It asks for action groups, or all of them, and the manager evaluates the methods they cover in one AuthZEN batch, all or nothing, and records the granted set with the session (rule 3). Before the node's first PDP (policy decision point) runs, there is no step 2: the root server hands each client one bind grant per manager its boot manifest allows, the client binds with no credentials, and the manager authorizes by the grant's badge ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4; [0018](../decisions/0018-cedar-policy-language.md), rule 5).
 
 ### 5.2 Revocation
 

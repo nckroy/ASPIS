@@ -3,7 +3,7 @@
 
 # Applications that extend the system, and the catalog that finds them
 
-*2026-11-24, updated 2026-11-26. Input to the design session. The decisions it led to are recorded in [ADR 0027](../decisions/0027-applications-extend-the-system.md) and [ADR 0028](../decisions/0028-discovery-and-realm-catalog.md).*
+*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0027](../decisions/0027-applications-extend-the-system.md) and [ADR 0028](../decisions/0028-discovery-and-realm-catalog.md), and for M3 in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md) and [0079](../decisions/0079-base-discovery-and-enumeration.md).*
 
 1. [The tenets](#1-the-tenets)
 2. [What ASPIS already has](#2-what-aspis-already-has)
@@ -158,17 +158,17 @@ flowchart TB
     client["Client"] -->|"interfaces, types, published objects"| catalog["Realm catalog, with a replica on every node"]
     client -->|"the objects in a collection, on request"| manager["Object manager: enumeration interface"]
     client -->|"interfaces, versions, type, publisher"| object["Any object: base discovery interface"]
-    catalog -->|"delegates enumeration"| manager
+    catalog -->|"refers enumeration to"| manager
     catalog -->|"who serves it now"| location["Location service, with leases"]
 ```
 
 - **Per object.** The base discovery interface ([0014](../decisions/0014-versioned-object-apis.md), rule 5) also reports the object's publisher, and its catalog entry if it has one.
 - **Per manager.** Every manager implements an enumeration interface:
   - it lists the objects it manages, one page at a time;
-  - it lists them only to callers allowed to see them;
+  - it lists them only to callers allowed to see them: by a permission on the collection, or per object where the collection declares it ([0079](../decisions/0079-base-discovery-and-enumeration.md), rule 5);
   - it notifies watchers of changes.
 
-  A directory already does all three for its entries.
+  A directory already does all three for its entries. The interface is `aspis.collection/1`, with `list` in key order and `watch` as a server stream, and the directory interface builds on it ([0079](../decisions/0079-base-discovery-and-enumeration.md), rule 3).
 - **Per realm.** The catalog.
 
 ### 5.2 What the catalog lists
@@ -186,7 +186,7 @@ flowchart TB
 - An index of everything would be a complete map of the realm. It would be valuable to an attacker even if every answer were filtered by policy.
 - IDs already reveal which node minted them, and in what order ([0001](../decisions/0001-object-identifiers.md)). A global index would gather all of that in one place.
 
-Delegation keeps enumeration complete without the copy. When asked to enumerate a collection, the catalog passes the request to the collection's manager.
+Referral keeps enumeration complete without the copy. When asked to enumerate a collection, the catalog refers the caller to the collection's manager: it returns the collection's ID and how to reach its manager, and the client binds to the collection and enumerates under its own session ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 2; [0079](../decisions/0079-base-discovery-and-enumeration.md), rule 6).
 
 ### 5.3 Signed registrations, soft availability
 
@@ -358,7 +358,7 @@ sequenceDiagram
 
 ## 8. Open questions
 
-- **Namespace layout.** Where system names (`//<realm>/sys/…`) and the catalog's view sit in the realm's namespace.
+- **Namespace layout.** Where system names (`//<realm>/sys/…`) and the catalog's view sit in the realm's namespace. Decided: [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md), rule 1. `//` lists realms by their domain, and under `//<realm-domain>/` are `nodes`, `sys`, `apps`, `catalog` and `principals`. Each node's root has a `realm` link.
 - **Standard service interfaces.** Should ASPIS define standard interfaces for common kinds of service, such as `aspis.sql`, `aspis.kv` and `aspis.queue`, so that providers are interchangeable?
 - **Moving an authority.** How a deploy's authority moves to a successor deploy, for blue/green releases or migrations.
 - **Queries.** Fixed kinds of query, or selectors composed as an IDL value. A small query language is ruled out: a query is an IDL value, not a string a server parses ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 7).

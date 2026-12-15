@@ -3,7 +3,7 @@
 
 # Key flows
 
-*2026-11-24, updated 2026-12-19. The dynamic views: eleven flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together.*
+*2026-11-24, updated 2026-12-20. The dynamic views: twelve flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together. For M3 they also follow [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
 
 Each flow follows the accepted decisions it cites. Where a step depends on something not yet decided, the diagram says so in a note rather than guessing.
 
@@ -18,6 +18,7 @@ Each flow follows the accepted decisions it cites. Where a step depends on somet
 9. [Deploying a change](#9-deploying-a-change)
 10. [Finding a provider, binding and watching](#10-finding-a-provider-binding-and-watching)
 11. [A fault that needs memory](#11-a-fault-that-needs-memory)
+12. [Shutting down a node](#12-shutting-down-a-node)
 
 ## 1. Boot to the entropy gate
 
@@ -39,9 +40,12 @@ sequenceDiagram
     participant RS as Root server
     participant ES as Entropy service
     participant MS as Memory server
+    participant DM as Device manager
+    participant PD as PCIe driver
     participant RNG as RNG drivers
     participant BF as bootfb
-    participant CS as Core servers
+    participant SS as Storage
+    participant C as A consumer
     FW->>GR: start GRUB arm64-efi,<br/>/EFI/BOOT/BOOTAA64.EFI
     GR->>ST: linux /aspis/a/aspis.efi,<br/>UTF-16 command line
     GR->>ST: initfs.img through<br/>LoadFile2
@@ -59,19 +63,29 @@ sequenceDiagram
     ST->>K: enter at EL1 (from EL2<br/>if needed), x0 holds the<br/>boot information, the seed<br/>in a page of its own
     K->>K: console from<br/>the first message
     K->>RS: build its space and<br/>startup block, start it
-    Note over K,ES: The kernel hands the seed's page on to the entropy service<br/>unread, and keeps no copy. The exact path is open.
+    Note over K,RS: The kernel gives the seed's<br/>page to the root server,<br/>never maps it, keeps no copy
     RS->>RS: check each entry's<br/>SHA-512 before use
-    RS->>ES: start first
-    RS->>MS: start second,<br/>with the pool
-    RS->>RNG: start
-    RS->>BF: start, with the framebuffer
-    RS->>CS: start, with boot capabilities
-    CS->>ES: ask for randomness
+    RS->>ES: start first, with the<br/>seed's page, unread
+    ES->>ES: absorb the seed,<br/>zero the page, delete<br/>its capability
+    RS->>MS: start second, moving<br/>in the pool's<br/>RAM originals
+    RS->>DM: start third, with<br/>the device tree
+    DM->>RS: start the PCIe driver,<br/>then the RNG drivers
+    RS->>PD: start
+    RS->>RNG: start, each with<br/>a bind grant
+    RS->>BF: start, with<br/>the framebuffer
+    C->>ES: generate
+    ES-->>C: refused at once,<br/>naming the gate's<br/>eventcount
+    Note over C: The runtime waits<br/>on the eventcount
     loop Until 384 bits<br/>of min-entropy<br/>are credited
-        RNG->>ES: health-tested samples
+        RNG->>ES: samples, which the<br/>service health-tests
     end
     Note over ES: The gate opens
-    ES-->>CS: answers, and never<br/>blocks again
+    ES-->>RS: the gate's<br/>eventcount advances
+    ES-->>C: the gate's<br/>eventcount advances
+    C->>ES: generate again
+    ES-->>C: output
+    RS->>SS: start the block driver,<br/>then storage
+    SS->>ES: the persisted seed,<br/>mixed in uncredited
 ```
 
 **Notes**
@@ -85,15 +99,18 @@ sequenceDiagram
   - **The root server.** Before it collects the memory map, the stub places the root server: the initial image's executable entry named `root-server`. It checks the entry's SHA-512, plans it with `aspis-elf`, the load policy every spawner uses, copies its segments into memory of its own, applies its relocations for base `0x40_0000`, and describes it in the boot information's root-server-image record. It refuses a root server with thread-local storage, a stack request over 256 KiB, or program headers outside a read-only segment, and then enters no kernel ([0041](../decisions/0041-boot-abi.md), rule 3; [0037](../decisions/0037-initial-image-format-and-contents.md), rules 3 and 7; [kernel specification K80](kernel-specification.md#k80-loading-the-root-servers-image)). An image without that entry boots no root server; test builds carry the test root program as `root-server`.
   - **No runtime services.** The stub doesn't call `SetVirtualAddressMap`, and the memory map marks the firmware's runtime regions as reserved. After `ExitBootServices`, no firmware code runs at ASPIS's request ([0039](../decisions/0039-no-uefi-runtime-services.md), rules 1 and 2).
 - **Step 10.** From its first message, the kernel draws its console as text on the boot framebuffer, and also writes it to the serial UART and a log ring. Without a linear framebuffer, the console uses the UART until a display driver starts ([0009](../decisions/0009-text-as-graphics-console.md), rules 1–3). The ring keeps every level. The UART and the framebuffer show records at or above the `log.level` kernel argument. Reading the ring needs a capability, which the kernel gives only to the root server ([0042](../decisions/0042-log-ring-and-panic-path.md), rules 1, 4 and 5).
-- **Steps 11–12.** The kernel builds the root server's address space, startup block and first thread from the placed image and boot memory, with one boot piece in the root job's store for its first page tables, and sets the first thread's registers ([kernel specification](kernel-specification.md#what-the-root-server-receives); [the entropy note](entropy-and-first-keys.md#3-where-the-first-keys-and-certificates-are-minted)). Until C19 builds the real root server, a production image carries a placeholder, and the thread stays suspended; in a test build, the `root_server` test resumes it. The kernel holds no generator and uses no randomness ([0021](../decisions/0021-entropy-before-keys.md), rules 1 and 3). The initial image is in an ASPIS format, with a SHA-512 digest for each entry and each file aligned so that executables are mapped in place. It carries everything the root server starts before storage is up: the root server and its boot manifest, the entropy service and the RNG drivers, the memory server, `bootfb`, the key service, the drivers the storage and network servers need, and those servers ([0037](../decisions/0037-initial-image-format-and-contents.md), rules 1, 4 and 5). The root server checks each entry against its own digest before it starts or reads it ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 7; [0040](../decisions/0040-the-stub-checks-the-initial-image.md), rule 5).
-- **Steps 13–17.** The root server starts the entropy service first ([0021](../decisions/0021-entropy-before-keys.md), rule 1), and the memory server second, before any driver. The memory server holds the node's pool of pages and pieces, which the root server held until then: pages of the kernel's store, and root-job untyped memory, which it splits into power-of-two pieces and reuses itself, as seL4's user-level allocators do ([0058](../decisions/0058-jobs-and-budgets.md), rule 4). The RNG drivers read virtio-rng on QEMU, the Pi 4's SoC generator and `RNDRRS` where the CPU has FEAT_RNG. CPU timing jitter is a further, non-physical source (rules 4 and 12). `bootfb` gets a capability to the framebuffer memory and adopts it. The kernel keeps drawing its console until Display SVG claims the display ([0009](../decisions/0009-text-as-graphics-console.md), rule 4). The kernel tracks the boot framebuffer's state: Kernel while the kernel draws its console, Adopted once Display SVG has claimed the display, and Retired once a hardware display driver has changed the scan-out. A panic is drawn on it until it is retired ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 6). The key service, the network server and anything that mints IDs start after the entropy service and the RNG drivers ([0021](../decisions/0021-entropy-before-keys.md), Consequences). Until a decision point runs, the capabilities the root server hands out are the only authority ([0018](../decisions/0018-cedar-policy-language.md), rule 5). The only IDs used before the gate are reserved IDs, such as the entropy service's and the memory server's ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rule 7).
-- **Steps 18–20.** Requests wait until the root DRBG, HMAC_DRBG with SHA-512 at a security strength of 256 bits, has been instantiated with at least 384 bits of credited min-entropy. No request gets weaker output instead, and once the gate opens the service never blocks again ([0021](../decisions/0021-entropy-before-keys.md), rules 1, 2 and 8). Hardware generators are credited once SP 800-90B health tests pass on their output, the firmware's seed only up to a limit set for each platform, and jitter only at a rate measured on that platform (rule 4). In a test build only, the entropy service also accepts a fixed seed from a kernel argument and credits it, so a test run can be replayed. A production build doesn't recognize that argument ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6 and 7).
-- **Settled since this flow was first drawn.** The boot information's layout ([0041](../decisions/0041-boot-abi.md)), the initial image's format and contents ([0037](../decisions/0037-initial-image-format-and-contents.md)) and how the stub checks it ([0040](../decisions/0040-the-stub-checks-the-initial-image.md)) were open here, and are now decided. So are names before the gate: only reserved IDs are used before it, such as the entropy service's and the memory server's, and the node's own well-known objects take IDs under its authority once the key service mints or reads the genesis key, with the random field 0 ([0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0050](../decisions/0050-ids-for-kernel-objects.md), rule 6; [0070](../decisions/0070-the-object-id-format.md), rule 6).
+- **Steps 11–12.** The kernel builds the root server's address space, startup block and first thread from the placed image and boot memory, with one boot piece in the root job's store for its first page tables, and sets the first thread's registers ([kernel specification](kernel-specification.md#what-the-root-server-receives); [the entropy note](entropy-and-first-keys.md#3-where-the-first-keys-and-certificates-are-minted)). Until C19 builds the real root server, a production image carries a placeholder, and the thread stays suspended; in a test build, the `root_server` test resumes it. The kernel holds no generator and uses no randomness ([0021](../decisions/0021-entropy-before-keys.md), rules 1 and 3). The initial image is in an ASPIS format, with a SHA-512 digest for each entry and each file aligned so that executables are mapped in place. It carries everything the root server starts before storage is up: the root server and its boot manifest, the entropy service and the RNG drivers, the memory server, the device manager, `bootfb`, the key service, the drivers the storage and network servers need, and those servers ([0037](../decisions/0037-initial-image-format-and-contents.md), rules 1, 4 and 5). The manifest is an IDL-defined record that `cargo xtask` builds from a typed Rust table ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 3; [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 1). The root server checks each entry against its own digest before it starts or reads it ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 7; [0040](../decisions/0040-the-stub-checks-the-initial-image.md), rule 5).
+- **Steps 13–20.** The root server starts its boot manifest's entries in order, each once the one before reports ready or a named condition holds ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 3 and 4). The entropy service comes first ([0021](../decisions/0021-entropy-before-keys.md), rule 1). The root server copies its capability to the seed's page into the entropy service when it spawns it, and deletes its own copy without mapping the page. The service maps the page, absorbs the seed, overwrites the page with zeros, unmaps it and deletes the capability ([0076](../decisions/0076-the-entropy-service.md), rule 1). The memory server comes second, before any driver. It holds the node's pool of pages and pieces, which the root server held until then: pages of the kernel's store, and root-job untyped memory, which it splits into power-of-two pieces and reuses itself, as seL4's user-level allocators do ([0058](../decisions/0058-jobs-and-budgets.md), rule 4). The root server moves the pool's free RAM (random-access memory) originals into the memory server's keep capability node, never copying them ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 5; [0074](../decisions/0074-the-memory-server.md), rule 2). The device manager comes third, with the device tree, read-only. It finds the devices, and asks the root server, through `aspis.device_authority/1`, to start the PCIe (Peripheral Component Interconnect Express) driver and then the RNG drivers as manifest entries ([0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md), rule 1). The RNG drivers read virtio-rng on QEMU, through the PCIe driver's session for its function, the Pi 4's SoC generator and `RNDRRS` where the CPU has FEAT_RNG. CPU timing jitter is a further, non-physical source ([0021](../decisions/0021-entropy-before-keys.md), rules 4 and 12). Each driver binds to `aspis.entropy.source/1` with the bind grant the root server gave it ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4; [0076](../decisions/0076-the-entropy-service.md), rule 5). `bootfb` gets a capability to the framebuffer memory and holds it. The kernel keeps drawing its console until Display SVG claims the display ([0009](../decisions/0009-text-as-graphics-console.md), rule 4). The kernel tracks the boot framebuffer's state: Kernel while the kernel draws its console, Claimed once Display SVG has claimed the display through `bootfb`, and Retired once a hardware display driver has taken over the scan-out. A panic is drawn on it until it is retired ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 6; [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md), rule 6). The key service, the network server and anything that mints IDs start after the entropy service and the RNG drivers ([0021](../decisions/0021-entropy-before-keys.md), Consequences). Until a decision point runs, the capabilities and bind grants the root server hands out are the only authority ([0018](../decisions/0018-cedar-policy-language.md), rule 5). The only IDs used before the gate are reserved IDs, such as the entropy service's and the memory server's ([0021](../decisions/0021-entropy-before-keys.md), rule 3; [0001](../decisions/0001-object-identifiers.md), rule 7), and the per-boot processes stay unnamed until the node's ID allocator has a durable block ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 9).
+- **Steps 21–27.** The service gives no random output until the root DRBG, HMAC_DRBG with SHA-512 at a security strength of 256 bits, has been instantiated with at least 384 bits of credited min-entropy. The service itself never waits: it refuses a request it can't answer yet at once, naming the eventcount to wait on, and the caller's runtime waits there and calls again, so the caller still blocks. No request gets weaker output instead ([0021](../decisions/0021-entropy-before-keys.md), rules 1, 2 and 8; [0076](../decisions/0076-the-entropy-service.md), rule 4). The root server waits on the same gate for the entries whose condition is "gate open". The service runs health tests modeled on SP 800-90B's on each source's conditioned output. Conditioned hardware sources are credited at a stated 1 bit per octet, the firmware's seed at 0, and jitter at 0 on QEMU and, on the Pi 4, at a third of the rate C63 measures ([0021](../decisions/0021-entropy-before-keys.md), rule 4; [0076](../decisions/0076-the-entropy-service.md), rules 2 and 3). After the gate, ordinary output pauses only after a detected restore, resume or VM (virtual machine) generation change, until a full reseed ([0021](../decisions/0021-entropy-before-keys.md), rule 9; [0076](../decisions/0076-the-entropy-service.md), rule 10). In a test build only, the entropy service also accepts a fixed seed from a kernel argument and credits it, so a test run can be replayed; with the hook set, nothing else is mixed in. A production build doesn't recognize that argument ([0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6 and 7; [0076](../decisions/0076-the-entropy-service.md), rule 13).
+- **Steps 28–29.** Storage starts after the gate: the block driver, then the storage server, then the name service ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 4). The system volume's root record holds the persisted seed. The entropy service mixes it in uncredited, and it is rewritten at once ([0076](../decisions/0076-the-entropy-service.md), rule 11; [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4). On a first boot the storage server formats the disk's empty ASPIS partition instead ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 9).
+- **Settled since this flow was first drawn.** The boot information's layout ([0041](../decisions/0041-boot-abi.md)), the initial image's format and contents ([0037](../decisions/0037-initial-image-format-and-contents.md)) and how the stub checks it ([0040](../decisions/0040-the-stub-checks-the-initial-image.md)) were open here, and are now decided. So are names before the gate: only reserved IDs are used before it, such as the entropy service's and the memory server's, and the node's own well-known objects take IDs under its authority once the key service mints or reads the genesis key, with the random field 0 ([0001](../decisions/0001-object-identifiers.md), rules 4 and 7; [0050](../decisions/0050-ids-for-kernel-objects.md), rule 6; [0070](../decisions/0070-the-object-id-format.md), rule 6). The boot manifest's format is decided too: an IDL-defined record ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 3; [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 1).
+- **Settled since, by the M3 records.** These were open here too, and are now decided:
+  - The rest of the seed's path: the root server passes the page's capability to the entropy service unread, and the service zeroes the page once it has absorbed the seed ([0076](../decisions/0076-the-entropy-service.md), rule 1; [design backlog, D42](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
+  - The rest of the root server's design: the boot order, the manifest's routes and the interfaces it serves ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md); [design backlog, D40](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
+  - How the per-boot servers of these steps are named: they stay unnamed, reached by capability, until the node's ID allocator has a durable block, and logs name each by its manifest entry and a per-boot spawn counter ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 9; [design backlog, D161](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
 - **Open.**
-  - The rest of the seed's path. The seed travels in a page of its own, which the kernel never reads, and the kernel keeps no copy ([0041](../decisions/0041-boot-abi.md), rule 4; [0021](../decisions/0021-entropy-before-keys.md), rule 1). The root server starts the entropy service, so [the entropy note](entropy-and-first-keys.md#3-where-the-first-keys-and-certificates-are-minted) passes the seed through the root server. How the page reaches the entropy service, and how it is erased once ingested, is not decided yet ([design backlog, D42](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
-  - The boot manifest's format, which is the root server's design ([0037](../decisions/0037-initial-image-format-and-contents.md), rule 3; [design backlog, D40](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
-  - How a slot is chosen, and how a failed boot falls back to the other slot. It uses files on the ESP, not UEFI variables ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 5). [D146](design-backlog.md#mh-hardware-and-hardening) decides the details ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6).
-  - How objects made after the gate but before storage are named, the per-boot servers of these steps among them ([design backlog, D161](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
+  - How a slot is chosen, and how a failed boot falls back to the other slot. It uses files on the ESP, not UEFI variables ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 5). [D146](design-backlog.md#mh-hardware-and-hardening) decides the details ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6). The persistent panic region can count failed boots, but acting on boot loops stays open ([0082](../decisions/0082-supervision-of-system-servers.md), rule 8; [D165](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
+  - The health tests' exact cutoffs (C21), and the Pi 4's credit rates (C63) ([0076](../decisions/0076-the-entropy-service.md), Consequences).
 
 ## 2. First boot: genesis identity and enrollment
 
@@ -118,7 +135,7 @@ sequenceDiagram
     participant AZ as Authorization<br/>service
     participant OP as OpenID Provider
     KS->>ES: prediction-resistant<br/>request
-    Note over ES: Waits for a healthy<br/>physical source,<br/>and reports why
+    Note over KS,ES: Until healthy physical<br/>sources give 256 bits, the<br/>service refuses, names the<br/>eventcount, and reports why.<br/>The runtime waits on it.
     ES-->>KS: output after<br/>a fresh reseed
     KS->>KS: composite genesis key,<br/>node UUID
     KS->>KS: operational TLS key,<br/>certified by<br/>the genesis key
@@ -144,7 +161,7 @@ sequenceDiagram
 
 **Notes**
 
-- **Steps 1–2.** The genesis key is long-lived, so it is generated only once a physical source has contributed to the generator's state, and immediately after a reseed with fresh entropy. With no healthy physical source, the request waits and the node reports what it is waiting for ([0021](../decisions/0021-entropy-before-keys.md), rule 5). Requests for prediction resistance go to the root DRBG (rule 7).
+- **Steps 1–2.** The genesis key is long-lived, so it is generated only once a physical source has contributed to the generator's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P), since its sources aren't validated. With no healthy physical source, the service refuses the request at once with the eventcount to wait on, the key service's runtime waits, and the service reports what it is waiting for ([0021](../decisions/0021-entropy-before-keys.md), rule 5; [0076](../decisions/0076-the-entropy-service.md), rules 4 and 7). Requests for prediction resistance go to the root DRBG ([0021](../decisions/0021-entropy-before-keys.md), rule 7).
 - **Step 3.** The genesis key is a composite of RSA-3072 and ML-DSA-65 ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2). The node's UUID is a UUIDv8 built from a truncated SHA3-256 hash of the genesis public key, and it is the node's authority in object IDs ([0001](../decisions/0001-object-identifiers.md), rule 3). Images carry no keys, so every node mints its own ([0021](../decisions/0021-entropy-before-keys.md), rule 11).
 - **Step 4.** The genesis key only certifies operational keys, so they rotate without changing the UUID ([0001](../decisions/0001-object-identifiers.md), rule 3). The RPC CA certifies an operational key that the genesis key has certified, never the genesis key itself ([0020](../decisions/0020-realm-certificate-authority.md), rule 4).
 - **Steps 5–6.** Certificates and tokens depend on the clock, and the Pi 4 has no battery-backed clock, so enrollment also waits for authenticated time ([0021](../decisions/0021-entropy-before-keys.md), Consequences; [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7). Time never comes from firmware: on QEMU a driver reads the PL031 clock, and the Pi 4 has none to read ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 4).
@@ -274,7 +291,7 @@ sequenceDiagram
 **Notes**
 
 - **Steps 1–2.** A client can get an access token from the provider, which is part of the realm registry ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2). An access token is a JWS with `typ` `at+jwt`, signed with the composite ML-DSA-65 + RSA-3072 algorithm, bound to its holder's key by `cnf`, and valid for minutes (rule 3). Managers accept access tokens and WITs, never ID tokens ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2). A workload binds with its workload identity: a WIT bound to a key the instance holds. Its process manager assigns that identity when it starts the instance ([0025](../decisions/0025-twelve-factor-app-contract.md), rules 5 and 11; [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rules 4 and 7).
-- **Step 3.** A bind names an object, an interface ID, a major version and a minimum minor version ([0014](../decisions/0014-versioned-object-apis.md), rule 4). It carries the token and a proof of possession ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3) in the WPT form, whose `aud` names the object, interface and version being bound ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4).
+- **Step 3.** A bind names an object, an interface ID, a major version and a minimum minor version ([0014](../decisions/0014-versioned-object-apis.md), rule 4). It is a call of `aspis.bind/1` on a badged bind capability, and asks for action groups, or all of them ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rules 1 and 3). It carries the token and a proof of possession ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3) in the WPT form, whose `aud` names the object, interface and version being bound ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4).
 - **Step 4.** A client asking for M.n can use an implementation of M.m whenever m ≥ n ([0014](../decisions/0014-versioned-object-apis.md), rule 3). The manager verifies the token's signature, `iss`, `aud`, times and `cnf`, and the proof ([the security tokens note](security-tokens.md#43-binding-to-an-object-interface)), once per bind. The kernel never sees or parses the token ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1).
 - **Step 5.** Partitions fail closed. If the node's newest signed root is older than the bound, the manager refuses any new bind it can't confirm ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 7).
 - **Step 6.** The manager is the enforcement point. It sends one AuthZEN batch evaluation over local IPC, through a kernel capability to the node's PDP ([0019](../decisions/0019-authzen-decision-protocol.md), rules 1, 3 and 6), with `deny_on_first_deny` ([the policy note](policy-and-decisions.md#51-binding-to-an-object)). It names the principal's ID as the subject, the interface, major version and method as the action, and the object's ID and type as the resource. The context carries verified token claims, the tree's epoch and the calling channel ([0019](../decisions/0019-authzen-decision-protocol.md), rule 4).
@@ -284,7 +301,7 @@ sequenceDiagram
 - **Step 13.** Calls go through the capability, with no token per call. The session also ends when its token expires ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1).
 - **Open.**
   - The token profile: the claims each token carries, and how an access token travels with the WPT-form proof. [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4, fixes only the proof's form and its `aud`.
-  - How servers bind before the node's first PDP runs, when authority comes only from the root server's capabilities ([0018](../decisions/0018-cedar-policy-language.md), rule 5).
+  - How servers bind before the node's first PDP runs, when authority comes only from the root server's capabilities ([0018](../decisions/0018-cedar-policy-language.md), rule 5). Decided: [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4. The root server hands each client one bind grant per manager its manifest allows. The client binds with no credentials, and the manager authorizes by the grant's badge, with no PDP and no token.
   - The staleness bound, and how signed roots are distributed ([the authorization tree note](authorization-tree.md#6-open-questions)).
   - The ASPIS AuthZEN profile: the RPC binding, type and action names, and context keys ([0019](../decisions/0019-authzen-decision-protocol.md), Consequences).
 
@@ -689,11 +706,71 @@ sequenceDiagram
 
 - **Steps 1–2.** A fault takes its pages from the paying job: the object's job for a frame and its page tracking, and the address space's for page tables ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). When that job has no free page, the kernel sends a one-way memory request of `aspis.kernel.memory_request/1` to the job's memory endpoint. Thread 1 carries it, queued as a sender that donates no scheduling context, so the memory server runs on its own and the kernel waits for nothing ([0047](../decisions/0047-the-kernel-follows-sel4.md), rule 4). The badge names the job, and the body the pages needed, what they are for, and the job whose limit binds, if any ([Memory requests and reclaim](kernel-specification.md#memory-requests-and-reclaim)).
 - **Step 3.** A job has at most one request out. A later fault paid by the same job joins it and sends nothing, so the memory server is never flooded ([K51](kernel-specification.md#k51-memory-waits-on-the-fault-path)).
-- **Steps 4–7.** Below every limit, the memory server lends J pages from the pool, through the job-memory capability it holds to each job it lends to, which lends, takes back, reads accounts, lists pieces and answers memory requests, and nothing else ([0058](../decisions/0058-jobs-and-budgets.md), rules 4 and 9). Its answer names the request's sequence number, so a late answer never resolves a later request. Each waiting thread repeats its access, and finds a free page.
+- **Steps 4–7.** Below every limit, the memory server lends J pages from the pool, through the job-memory capability it holds to each job it lends to, which lends, takes back, reads accounts, lists pieces and answers memory requests, and nothing else; on the root job it also gives whole free RAM originals to the kernel's store ([0058](../decisions/0058-jobs-and-budgets.md), rules 4 and 9; [0074](../decisions/0074-the-memory-server.md), rule 3). Its answer names the request's sequence number, so a late answer never resolves a later request. Each waiting thread repeats its access, and finds a free page.
 - **Steps 8–12.** At a limit, or when reclaim from other jobs found too little, the memory server lends nothing more. It has the pagers of J's own objects evict J's least recently used pages: clean pages first, then dirty pages written back under its deadline ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). Evicting a job's own pages for its own fault takes nothing from its reservation, so a reader that touches a cache's pages can't make the cache's faults fail while the cache has pages it can evict.
 - **Steps 13–14.** Only when nothing can be evicted does the memory server refuse. Each waiting thread takes a typed memory fault, marked "at limit" or "refused", which its fault handler or runtime can act on. Nothing kills the job ([0058](../decisions/0058-jobs-and-budgets.md), rules 6 and 7; [0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 3).
 - **Every wait ends.** The mapping's fetch timeout bounds the wait for memory, and a cancel ends it at once: the thread takes a memory fault, marked timed out or canceled, and a request the memory server hasn't received passes to the next waiting thread or is withdrawn ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 4). Ending J, or unsetting its memory endpoint, ends the request, and its waiters repeat their access ([Ending a job](kernel-specification.md#ending-a-job)).
 - **Settled since.** C16 built the kernel's half of this flow. The memory server is C83's, in M3; until it runs, the root server plays its part (C19).
+- **The memory server's policy and interface** are settled too, by [0074](../decisions/0074-the-memory-server.md).
+  - The memory server's policy. Pagers register for reclaim with a per-job registration capability, and the memory server asks them to evict, clean or dirty, with a deadline (rule 7). Pagers order their own evictions, by a second-chance sweep over Query's accessed bits (rule 8). Under an ancestor's limit, jobs lose pages in proportion to their excess above their reservations, least recently used first within a job (rule 9). These answer [K54](kernel-specification.md#k54-reclaim-at-a-limit) and [K55](kernel-specification.md#k55-reclaim-under-an-ancestors-limit).
+  - `aspis.memory/1`, which a runtime calls when an explicit call fails with "no memory": pages, pieces, release, info and `pressure` (rule 4). Each registered job has two badges, one on the kernel's memory endpoint copy and one for its runtime (rule 5).
+- **Open.** The reclaim bound, the pager deadline and the other tuning values are boot-manifest settings, whose measured defaults are C83's ([0074](../decisions/0074-the-memory-server.md), rule 10).
+
+## 12. Shutting down a node
+
+An orderly shutdown or reboot, from the request to the firmware call. It runs in phases, in reverse boot order, so that storage writes back and commits before the drivers stop, and secrets are zeroed before the power goes ([0081](../decisions/0081-shutdown-reboot-and-power.md), rules 1 to 4). C72 builds it.
+
+```mermaid
+---
+config:
+  sequence:
+    messageAlign: left
+    boxMargin: 16
+---
+sequenceDiagram
+    autonumber
+    participant RQ as Requester
+    participant RS as Root server
+    participant W as Workloads
+    participant SV as Servers with<br/>no stored data
+    participant SS as Storage servers
+    participant ES as Entropy and<br/>key services
+    participant DR as Drivers
+    participant K as Kernel
+    participant FW as Firmware (PSCI)
+    RQ->>RS: shutdown(kind, reason,<br/>deadline) on aspis.root/1
+    Note over RQ,RS: Only the holders the boot<br/>manifest names hold<br/>aspis.root/1
+    RS->>RS: announce: log the request,<br/>start no more entries
+    RS->>W: stop the workloads
+    RS->>SV: stop(deadline) on<br/>aspis.lifecycle/1, in<br/>reverse start order
+    RS->>SS: as pagers, clean and<br/>write back every dirty page
+    Note over RS,ES: Rewrite the persisted seed. The exchange<br/>between storage and the entropy service<br/>is open, for C72 with C21 and C22
+    RS->>SS: commit, and flush<br/>the device's caches
+    RS->>DR: stop DMA,<br/>disable MSIs
+    RS->>ES: zero the generators'<br/>state and keys
+    Note over RS: A server that misses<br/>its phase's deadline<br/>is logged, and its<br/>job is ended
+    RS->>K: system_off or system_reset<br/>on the power object
+    K->>K: mask interrupts
+    K->>K: SGI 2 to the<br/>other cores
+    K->>FW: CPU_OFF, from<br/>each other core
+    K->>K: log the reason,<br/>drain the UART
+    K->>FW: SYSTEM_OFF or<br/>SYSTEM_RESET
+    opt It returns
+        K->>K: halt, with<br/>a log line
+    end
+```
+
+**Notes**
+
+- **Step 1.** A shutdown is asked of the root server with `shutdown(kind, reason, deadline)` on `aspis.root/1`, where the kind is off or reset. The root server gives `aspis.root/1` only to the holders its boot manifest names. In M3 they are the power-key driver, which QEMU's `system_powerdown` triggers, and in test builds the test harness. A test build's boot monitor is part of the root server, and starts the same path directly. The root server's own supervision asks too, when it escalates to a reboot. Until a PDP runs, holding the capability is the whole authority ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 3; [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 6 and 11; [0082](../decisions/0082-supervision-of-system-servers.md), rule 1; [0018](../decisions/0018-cedar-policy-language.md), rule 5).
+- **Steps 2–8.** The root server runs the phases in order, each with a deadline that the boot manifest sets: announce; stop workloads, which in M3 are test programs; stop the servers that hold no stored data and that no later phase uses, in M3 the name service and `bootfb`, in reverse start order, through `aspis.lifecycle/1`'s `stop(deadline)`, while storage, the drivers, the device manager and the entropy service stay until their phases are done; write back, as the storage servers clean and write back every dirty page of their objects; rewrite the persisted seed; commit, as storage commits and flushes the device's caches; quiesce devices, as drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts); and zero secrets, as the entropy service, and from M4 the key service, zero their generators' state and keys ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4; [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 8; [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rules 1 and 3; [0076](../decisions/0076-the-entropy-service.md), rule 11). The memory server has no phase: it serves the others' memory, and the power call ends it.
+- **Step 9.** The root server holds the power object, `aspis.kernel.power/1`, and passes no copy on, so every request goes through step 1 ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 1).
+- **Steps 10–15.** The kernel masks interrupts, stops the other cores with SGI 2 (software-generated interrupt 2, the panic stop's), and has each call PSCI's `CPU_OFF` (PSCI is Arm's Power State Coordination Interface). A core whose `CPU_OFF` fails parks with every exception masked. The kernel logs the reason in the log ring, drains the UART (the serial port), and calls `SYSTEM_OFF` or `SYSTEM_RESET`. If that call returns, it halts, with a log line. A reset is a cold reset ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 2; [0052](../decisions/0052-smp-bring-up-and-the-kernel-lock.md), rule 1).
+- **Not orderly.** A kernel panic, a watchdog reset or a power cut skips every phase. A node whose watchdog is armed resets after a kernel panic, since nothing pets the watchdog then, and the persistent panic region keeps the record if the reset keeps its RAM. Storage then relies on its crash consistency, and the seed was already rewritten after it was read at boot ([0081](../decisions/0081-shutdown-reboot-and-power.md), Consequences; [0082](../decisions/0082-supervision-of-system-servers.md), rules 7 and 8).
 - **Open.**
-  - The memory server's policy: its reclaim order across jobs, whose pages it evicts under an ancestor's limit, and how pagers register with it ([K55](kernel-specification.md#k55-reclaim-under-an-ancestors-limit), [K54](kernel-specification.md#k54-reclaim-at-a-limit); C83).
-  - `aspis.memory/1`, which a runtime calls when an explicit call fails with "no memory": its methods and errors are C83's ([0058](../decisions/0058-jobs-and-budgets.md), rule 6).
+  - The phases' default deadlines, how the request's deadline relates to them, and what the root server does with a second request while one runs (C72).
+  - The exchange between storage and the entropy service that rewrites the seed (C72, with C21 and C22).
+  - How the root server reaches each server's lifecycle session, and `aspis.lifecycle/1`'s other methods (C72 with C73).
+  - When each server that a later phase uses stops once its phases are done (C72).
+  - A warm reset that keeps RAM, and what the hardware watchdog and its driver do while a shutdown runs (C73).
+  - The PDP's check on shutdown requests, which no chunk yet owns ([0081](../decisions/0081-shutdown-reboot-and-power.md), Consequences).

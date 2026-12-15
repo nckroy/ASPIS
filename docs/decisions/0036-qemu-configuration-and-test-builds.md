@@ -27,6 +27,7 @@ Facts checked on 2026-11-25:
 - **Firmware levels.** With `virtualization=off`, EDK2 enters the boot stub at EL1. With `virtualization=on`, it enters at EL2.
 - **ACPI or the device tree.** EDK2's ArmVirtQemu firmware installs either the ACPI tables or the device tree in the UEFI configuration table, never both. `virt` has ACPI on by default, so the firmware withholds the device tree unless the machine sets `acpi=off`. M1's first boot (2026-11-25) found this: the kernel got no device tree, and so no UART ([0043](0043-qemu-boots-with-acpi-off.md)).
 - **Test harnesses.** Rust's `custom_test_frameworks` is unstable.
+- **The watchdog** (checked on 2026-12-14). QEMU 11.1.3 accepts `-device sbsa-gwdt` on `virt`, and describes it in the device tree as `arm,sbsa-gwdt`, on the platform bus. Whether its timeout resets the machine is C73's test.
 
 The project owner decided on 2026-11-25: two configurations on every change and the full matrix nightly. The rules below spell that decision out.
 
@@ -35,10 +36,13 @@ The project owner decided on 2026-11-25: two configurations on every change and 
 1. **The platform is pinned.** CI uses QEMU 11.1.3 with the EDK2 build it bundles, and GRUB 2.14 arm64-efi built from source. Moving to a newer version is a commit of its own.
 2. **Every configuration is `virt` with these devices:**
    - `-machine virt,iommu=smmuv3,acpi=off` and a selected GIC version;
+   - from C20b, which builds its driver and adds it to `xtask`'s QEMU command line, `sbsa-gwdt`, the generic watchdog of Arm's Server Base System Architecture (SBSA), which the root server pets through a user-space watchdog driver ([0082](0082-supervision-of-system-servers.md), rule 7);
    - `ramfb`, the PL011 UART and the PL031 real-time clock;
    - `virtio-rng-pci`, `virtio-blk-pci` and `virtio-net-pci`, all on PCIe so that the SMMUv3 covers them. ASPIS uses no virtio-mmio devices.
 
    With ACPI off, the firmware passes the device tree, which is the only hardware description on QEMU until a decision adds ACPI support (C65). A configuration that tests ACPI then turns ACPI on, and so gets no device tree.
+
+   No configuration passes QEMU's `-seed` option, which makes virtio-rng and `RNDR` deterministic in a way no health test can see. A replayable run uses the seed hook instead (rule 7; [0076](0076-the-entropy-service.md), rule 13).
 3. **Every change runs two configurations**, each with 4 cores and 1 GiB:
    - `cortex-a72` with a GICv2, which is close to the Raspberry Pi 4;
    - `max` with a GICv3, which exercises `RNDR` and newer features.
@@ -55,8 +59,8 @@ The project owner decided on 2026-11-25: two configurations on every change and 
 6. **Test builds are a separate build configuration.**
    - A test build is compiled with `--cfg aspis_test_build`, set only by the test runner's build, in a separate target directory. It is never a Cargo feature, because features unify across a workspace and could leak into a production build.
    - A test kernel is built with overflow checks and debug assertions. A production kernel has neither. The kernel interface library is one build for both ([0059](0059-the-kernel-interface-library.md), rule 3), so it has neither too.
-   - Only test builds contain test-only code: the test runner, semihosting, the seed hook, and the switch that waives the initial image's digest check ([0040](0040-the-stub-checks-the-initial-image.md)).
-7. **The seed hook.** In a test build, the entropy service accepts a fixed seed from a kernel argument, and credits it, so that a test run can be replayed. A production build doesn't recognize that argument.
+   - Only test builds contain test-only code: the test runner, semihosting, the seed hook, the switch that waives the initial image's digest check ([0040](0040-the-stub-checks-the-initial-image.md)), and the root server's boot monitor with the kernel's UART read that feeds it ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11).
+7. **The seed hook.** In a test build, the entropy service accepts a fixed seed from a kernel argument, and credits it, so that a test run can be replayed. With the hook set, nothing else is mixed in: not virtio-rng, `RNDRRS`, jitter, the firmware's seed or a persisted seed, and every reseed draws only on the hook's stream ([0076](0076-the-entropy-service.md), rule 13). Other test runs exercise the real sources. A production build doesn't recognize that argument.
 8. **CI shows that a production build holds no test code.**
    - Every test-only module carries a marker in a section of its own. The production `aspis.efi`, the kernel payload and every program in `initfs.img` are checked for that section and for semihosting instructions, and a hit fails the build.
    - Production images are only ever built by the reproducible release build ([0038](0038-reproducible-builds-and-provenance.md)), so anyone can rebuild them and check that they match.

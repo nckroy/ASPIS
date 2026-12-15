@@ -1,0 +1,191 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0073. The root server and the boot manifest
+
+- **Status:** Accepted
+- **Date:** 2026-12-14, updated 2026-12-20
+
+## Context
+
+The root server is the first user-space process and the most trusted one. The kernel hands it every boot capability, and it starts the node's first servers from the initial image. The [design backlog's D40](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) asks for its design: its interface, the boot manifest's format, how it starts the servers it starts, and its relation to the process manager. Four more questions hang on it:
+
+- **D44:** whether bring-up and CI (continuous integration) get a command interpreter on the serial console before dm, the display manager ([0011](0011-dm-window-system.md)), exists.
+- **D161** ([kernel specification K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage)): how processes made before storage are named.
+- **K16's second half** ([kernel specification](../design/kernel-specification.md#k16-priority-bands); D153's C19 part): how a shared server's starter learns its callers' highest priority.
+- **C17b's leftovers:** the boot capabilities' names, whether a production image must carry a root server, and how the root server learns the physical address of each untyped piece.
+
+A gap sits beside them. As accepted, [0042](0042-log-ring-and-panic-path.md), rule 5 made the kernel log ring read-only to user space, and the log collector comes with C74, in M4. So an M3 server that fails has nowhere to say why.
+
+Accepted records already fix much of the root server:
+
+- **What it carries and starts.** The initial image carries the root server and everything it starts before storage runs ([0006](0006-uefi-boot-image.md), rule 2; [0037](0037-initial-image-format-and-contents.md), rule 5). The boot manifest is one of the image's entries (rule 3), and the root server checks each entry's digest before it uses the entry (rule 7). The stub places the `root-server` entry ([0041](0041-boot-abi.md), rule 3).
+- **What it receives.** The kernel gives it the boot objects, the root job, interrupt control, scheduling control for each core, the rest of RAM (random-access memory) as untyped memory, and the MMIO (memory-mapped input/output) ranges the kernel doesn't drive, as device untyped memory ([0048](0048-kernel-memory-and-address-spaces.md), rule 2; [0055](0055-interrupt-objects.md), rule 1; [kernel specification, "What the root server receives"](../design/kernel-specification.md#what-the-root-server-receives)). Interrupt control doesn't copy, and device untyped originals can't be recovered once destroyed.
+- **What it does.** It spawns with the same code as the process manager until that runs ([0060](0060-processes-native-spawn-and-elf.md), rule 2). It names the processes it starts ([0050](0050-ids-for-kernel-objects.md), rule 3) and holds their jobs ([0058](0058-jobs-and-budgets.md), rule 9). It holds the node's memory pool until it starts the memory server ([0058](0058-jobs-and-budgets.md), rule 4).
+- **Order and priority.** The entropy service starts first and the memory server second, before any driver ([0021](0021-entropy-before-keys.md), rule 1; [0058](0058-jobs-and-budgets.md), rule 4). The manifest assigns priorities ([0051](0051-scheduling-timers-and-deadlines.md), rule 2), and a shared server runs at least as high as any caller (rule 3).
+- **Authority and names.** Until the first PDP (policy decision point) runs, authority comes only from the capabilities the root server hands out ([0018](0018-cedar-policy-language.md), rule 5). No process mints or presents an ID before the entropy gate ([0021](0021-entropy-before-keys.md), rule 3), and per-boot processes take no well-known number ([0001](0001-object-identifiers.md), rule 4; [0050](0050-ids-for-kernel-objects.md), rule 6).
+- **Other limits.** Kernel arguments under `root.` reach the root server unread ([0041](0041-boot-abi.md), rule 5). ABNF (Augmented Backus–Naur Form) is never an interpreter's language ([0031](0031-abnf-is-not-a-command-language.md)). Test-only code stays out of production builds ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
+
+The M3 research found five things the records don't say:
+
+- **The boot order skips the bus.** On QEMU, virtio-rng is a PCIe (Peripheral Component Interconnect Express) device ([0036](0036-qemu-configuration-and-test-builds.md), rule 2). So the device manager and the PCIe driver must run before the RNG (random-number generator) drivers. The build plan's order left them out.
+- **The root server has no fault handler.** A fault in one of its threads would leave it suspended, and the node silent. [0082](0082-supervision-of-system-servers.md), rule 6 makes such a fault panic the kernel.
+- **Serving spawn for others would expose it.** A spawn caller that revokes the executable or the memory faults the spawner's own thread ([kernel specification K83](../design/kernel-specification.md#k83-spawn-callers-a-spawner-doesnt-trust)).
+- **`root.` arguments carry no authority.** Anyone who can edit the boot entry can change them, and the stub's digest covers the initial image, not the command line ([0040](0040-the-stub-checks-the-initial-image.md)).
+- **The store takes only an original.** The kernel's store of fault pages takes only a root of the derivation tree, and every copy or transfer sits below its source. So RAM that reaches the memory server by IPC (inter-process communication) can never feed the store ([0074](0074-the-memory-server.md), rule 2).
+
+The options, with their precedents:
+
+- **The manifest's format.**
+  - An IDL (interface definition language) record, encoded on the host, as Microkit compiles its system description file and capDL (the capability distribution language) describes a whole system for a generic loader.
+  - A bespoke little-endian format, like `initfs`'s. That is another hand-written parser, and the ABNF tools read constraints big-endian, which left the startup block with no grammar.
+  - A text format, as Genode's init and Microkit read, parsed at boot. That puts a text parser in the most trusted process.
+- **The start model.**
+  - An ordered list with explicit waits, as a QNX buildfile's script uses `waitfor`. Domain/OS started its servers in order from `/etc/rc`, with a presence file in `/etc/daemons` for each.
+  - A dependency graph from the capability routes, as Genode's init in effect has, since a session request waits for its server.
+  - Lazy start on first use, Fuchsia's default.
+  - The records already fix most of the order, and M3 starts a handful of servers, so readability beats parallel start.
+- **Handing out boot capabilities.**
+  - Static routes in the manifest, with the root server keeping every original it can't recover. Genode routes sessions this way: "If there exists no valid route to a requested service, the service is denied."
+  - Whole classes delegated to the device manager. Its crash would then lose interrupt control until a reboot.
+  - A run-time registry. That is authority by lookup, not by holding a capability.
+- **Its interfaces.** Several small ones, each on its own badged endpoint, or one gated by the badge, which is easier to get wrong. With capabilities as authority ([0002](0002-capability-security-model.md)), each capability should grant one interface.
+- **Shared servers' priorities.**
+  - Microkit's static call graph obeys one rule: "A protected call is only possible if the callee has strictly higher priority than the caller." ASPIS asks for "at least as high" ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
+  - The alternatives were an unchecked ceiling that each entry declares, or a bind that carries the caller's priority, which is protocol work with no M3 need.
+- **Naming early processes.**
+  - Name them once they can be named normally.
+  - A random per-boot authority. That edits 0001, rules 3 and 6, and 0070, rule 9.
+  - A sequence block recorded on the EFI (Extensible Firmware Interface) system partition, which needs the node authority that storage itself provides.
+  - Volatile numbers, which reuse IDs and break [0001](0001-object-identifiers.md), rule 4.
+- **A serial interpreter.**
+  - None.
+  - A test-build-only monitor reading through a test-build-only kernel call. Fuchsia's `zx_debug_read` reads the kernel's debug serial port this way.
+  - A second PL011 UART (universal asynchronous receiver-transmitter) owned by a user-space driver.
+  - A production interpreter switched on by a `root.` argument, like Domain/OS's service mode, where a front-panel switch was the authority. Here anyone who can edit the boot entry would get the root server's authority.
+- **Logs before C74.**
+  - A write right on the log ring, as Fuchsia's `zx_debuglog_write` needs a log handle with the write right.
+  - Records sent to the root server, which would sit on every log line.
+  - No logs, only status methods.
+
+The project owner accepted every recommendation on 2026-12-14. One of them changes the split chosen on 2026-12-12 for [kernel specification K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job): the process manager's child-job request and badged handle no longer come with C19. They move wholly to C49, which the owner confirmed. Claude drafted this record from those answers.
+
+## Decision
+
+1. **The boot manifest is an IDL record.** It is an `initfs` entry holding a record that the IDL defines, in the IDL wire encoding ([0067](0067-the-aspis-idl.md)). `cargo xtask` builds it from a typed Rust table. The root server decodes it with the generated decoder, so no text is parsed on the node.
+2. **What an entry names:**
+   - its executable, and an optional reserved role ID;
+   - its job's reservation, limit and per-core share ([0058](0058-jobs-and-budgets.md), rules 2, 3 and 8);
+   - its main thread's core, priority, maximum controlled priority, budget and period, and whether it is passive ([0051](0051-scheduling-timers-and-deadlines.md), rules 2 and 3);
+   - its capability routes and its bind grants ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4);
+   - its environment;
+   - its restart class ([0082](0082-supervision-of-system-servers.md), rule 1);
+   - its readiness condition (rule 3).
+
+   An entry carries the reserved role ID exactly when its role is one that [0070](0070-the-object-id-format.md), rule 5 lists as a node service.
+
+   Some entries need more than one job. A restartable server has a service job and an instance job ([0082](0082-supervision-of-system-servers.md), rule 3), and a storage server keeps a cache job for the objects it backs ([0077](0077-the-object-store-and-the-storage-servers.md), rule 7). Only a manager can register a job with the memory server ([0074](0074-the-memory-server.md), rule 6). Which jobs an entry names, how each is sized, and who creates each one and registers it through `aspis.memory.manage/1` are open, for C19 with C73 and C22.
+
+   A server that the root server may debug or dump runs in a job made for it alone ([0060](0060-processes-native-spawn-and-elf.md), rule 7; [0061](0061-debugging.md), rule 4). For a restartable server, the instance job is that job.
+3. **Entries start in manifest order.** Each starts when the entry before it reports ready, through `aspis.manager/1`'s `ready` ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), or when a named condition holds, such as "gate open". Each wait has a boot deadline.
+   - Driver entries start when the device manager asks for them (rule 7), not by their place in the list. How they fit the order is open, for C19 with C20b. For example, steps 4 and 7 of rule 4 could be waits, until those drivers have reported ready, that hold back the next entry that isn't a driver.
+4. **The M3 boot order:**
+   1. the entropy service;
+   2. the memory server;
+   3. the device manager ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 1);
+   4. the PCIe driver, then the RNG drivers;
+   5. `bootfb`;
+   6. the entropy gate opens;
+   7. the block driver, then storage, which mixes in the persisted seed ([0076](0076-the-entropy-service.md), rule 11);
+   8. the name service.
+
+   No process mints or presents an ID before the gate ([0021](0021-entropy-before-keys.md), rule 3; [0050](0050-ids-for-kernel-objects.md), rule 6). Processes may start before it, as the root server and the entries of steps 1 to 5 do. They are named later (rule 9).
+5. **The root server keeps what it can't recover, and routes the rest.**
+   - It keeps every original it can't recover: interrupt control, the device untyped originals, and from C20a the device-control capability over every requester ID ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). It hands out narrowed copies and derived objects along the manifest's routes.
+   - At boot it gives the kernel's store of fault pages what the manifest's entries reserve, plus a stated headroom ([0074](0074-the-memory-server.md), rule 2).
+   - The seed's capability goes only to the entropy service, unread, and the root server deletes its own copy ([0076](0076-the-entropy-service.md), rule 1).
+   - The framebuffer's memory object goes to `bootfb`, and from C24 the boot framebuffer's kernel object too ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 5).
+   - The device tree goes to the device manager, read-only.
+   - Copies of scheduling control go to whoever configures scheduling contexts.
+   - The log ring's capability stays with the root server until the log collector runs (C74). Rule 12 gives out write-right copies.
+   - **The exception is the pool's free RAM originals.** The root server moves them into the memory server's keep capability node ([0082](0082-supervision-of-system-servers.md), rule 3) when it spawns the memory server. It never copies or transfers them, because the store takes only a root of the derivation tree ([0074](0074-the-memory-server.md), rule 2).
+6. **The root server serves three interfaces**, each on its own badged endpoint:
+   - `aspis.manager/1` to the processes it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5);
+   - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 3);
+   - `aspis.device_authority/1` (`0x0208`) to the device manager, to make interrupt handlers, give device pieces and start a driver entry.
+
+   Until the memory server runs, the root server also answers memory requests on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4).
+7. **The root server spawns only manifest entries.** This holds until the process manager runs. Drivers are manifest entries, which the device manager asks it to start. The child-job request and the badged handle are C49's ([kernel specification K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job)).
+8. **Priorities are checked twice.** `cargo xtask` at build time, and the root server again at boot, check that each server's priority is at least that of every caller its routes allow. The manifest's routes are the call graph. Servers that the process manager starts later are C49's.
+9. **Early processes are named late.**
+   - Processes started before the node authority exists stay unnamed, and are reached by capability.
+   - Once the ID allocator has a durably recorded block, they are named through the startup block's ID record ([kernel specification K67](../design/kernel-specification.md#k67-a-process-named-after-it-starts); [0050](0050-ids-for-kernel-objects.md), rule 6).
+   - Until then, logs name each one by its manifest entry and a per-boot spawn counter, which isn't an object ID.
+10. **A production image must carry a `root-server` entry.** The image builder refuses a production image without one. A production kernel that finds none panics with a clear message, rather than idling silently.
+    - No `root.` kernel argument grants authority.
+    - `root.<entry>.<key>=v` becomes `key=v` in that entry's environment, and `root.<key>` is the root server's own.
+11. **A boot monitor, in test builds only.**
+    - The root server of a test build has a boot monitor. It reads the kernel's UART through a kernel call that exists in test builds only ([kernel specification K92](../design/kernel-specification.md#k92-the-test-build-uart-read)).
+    - It has a fixed handful of commands: list the entries and their states, show job accounts, tail the log ring, stop or restart an entry, inject a fault, and reboot.
+    - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
+    - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
+12. **Servers log through the kernel log ring until C74.**
+    - A server writes records through a write-right copy of the ring's capability, at a level it gives. The ring's usual rules then send them to the UART and the framebuffer ([0042](0042-log-ring-and-panic-path.md), rule 4). The root server gives copies to the entries its manifest names.
+    - The kernel tags each such record as from user space, with the writer's badge, so a server can't pose as the kernel.
+    - The kernel rate-limits each copy, so a noisy server can't flood out the kernel's own records.
+    - [0042](0042-log-ring-and-panic-path.md), rules 2, 3 and 5, and [0049](0049-capability-spaces-rights-and-revocation.md), rule 3, which lets a log-ring capability carry a badge, are edited to match.
+
+## Consequences
+
+- **D40 is settled.** The format by rule 1, the entries and the start model by rules 2 to 4, the boot capabilities' holders by rule 5, the interfaces by rule 6, and the relation to the process manager by rule 7. How the root server watches what it starts is [0082](0082-supervision-of-system-servers.md)'s.
+- **D44 is settled for test builds** (rule 11). Whether production ever gets an interpreter stays open, with D102. A second PL011 UART owned by a user-space driver is the option kept for that, and nothing about it is decided. No M3 driver reads the UART ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6).
+- **D161 and K12 are settled** by rule 9 and the edit of [0050](0050-ids-for-kernel-objects.md), rule 6. M3 has no node authority (the genesis key is C25's), so no M3 process is named at all. Early processes can't be found by ID until storage and the key service run.
+- **K16's second half is settled** for servers the manifest starts (rule 8), and so is D153's C19 part. The dynamic case moves to C49.
+- **K62 moves wholly to C49** (rule 7). This keeps K83's open problem out of the most trusted process. The cost: a driver that isn't in the image can't start before C49. Whether the process manager's spawn interface replaces the device-authority interface's "start a driver entry" method is C49's.
+- **C17b's leftovers are settled:**
+  - CAPS keeps its 13 names. C24 adds `boot_framebuffer`, C20a the device-control capability ([0075](0075-the-device-manager-the-smmuv3-and-dma.md)) and C72 the power object ([0081](0081-shutdown-reboot-and-power.md), rule 1), each naming its own slot and name.
+  - The root server's image pages are boot objects, and are never reclaimed.
+  - No untyped capability nodes are recorded for `copy_table`, since the root server never copies its own table.
+  - A production image must carry a root server (rule 10). A test image's `root-server` entry is the test root program, as in C17b.
+  - **Piece addresses.** The root server learns each untyped piece's physical base from the startup block's RANGES record (type 11, minor 1.1). It lists the RAM and device ranges in piece order, and the kernel and the root server split each range with one shared `kmem` function. A kernel call that reports a piece's base stays a candidate for C49's K83 work.
+- **M3 servers can say what went wrong** (rule 12). The user-space tag and the rate limit keep the kernel's own records trustworthy. C74 collects every record from one ring.
+- **The root server carries more code.** It serves three interfaces and checks priorities. In return, nothing it can't recover ever sits in a server that restarts.
+- **A dead memory server reboots the node in M3.** Only the memory server holds the moved RAM originals, in its keep node, and no new instance takes them over until C73 can restart it safely ([0082](0082-supervision-of-system-servers.md), rules 2 and 3).
+- **Boot is sequential.** Entries start one after another, with no parallel start. M3 starts few servers, so the cost is small.
+- **Chunks.** C19a builds the kernel's parts:
+  - rule 10's kernel panic;
+  - rule 11's UART read;
+  - rule 12's write right and tag;
+  - the startup block's minor 1.1 with the RANGES record;
+  - the panic on a root-server thread fault ([0082](0082-supervision-of-system-servers.md), rule 6).
+
+  C19 builds the root server and the manifest, and needs C09, C17b, C18 and C19a.
+- **In M4** the manifest gains the key service, the network driver and the network server after the name service (C25, C75).
+- **Still open, each with its owner:**
+  - the manifest's exact IDL, its readiness conditions and its boot deadlines (C19);
+  - how driver entries, which start at the device manager's request, fit the manifest order (rule 3; C19 with C20b);
+  - which jobs an entry names, how each is sized, and who creates and registers each (rule 2; C19 with C73 and C22);
+  - what happens to the entropy service's job, started before the memory server, once the memory server runs ([0074](0074-the-memory-server.md), Consequences; C19 and C83);
+  - the monitor's commands and word syntax (C19);
+  - the RANGES record's layout (K91, C19a);
+  - the UART read's interface, its call number and how input is buffered (K92, C19a);
+  - the write right's rate limit (C19a);
+  - the memory server's headroom ([0074](0074-the-memory-server.md), C83);
+  - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
+  - the shutdown holders ([0081](0081-shutdown-reboot-and-power.md), C72);
+  - how the root server receives the device-control capability (C20a), and whether the PCIe driver or the device manager mints device capabilities from a narrowed copy of it (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);
+  - priorities of callers the process manager starts (C49).
+
+## References
+
+- [0001](0001-object-identifiers.md), [0002](0002-capability-security-model.md), [0006](0006-uefi-boot-image.md), [0011](0011-dm-window-system.md), [0018](0018-cedar-policy-language.md), [0021](0021-entropy-before-keys.md), [0031](0031-abnf-is-not-a-command-language.md), [0036](0036-qemu-configuration-and-test-builds.md), [0037](0037-initial-image-format-and-contents.md), [0040](0040-the-stub-checks-the-initial-image.md), [0041](0041-boot-abi.md), [0042](0042-log-ring-and-panic-path.md), [0048](0048-kernel-memory-and-address-spaces.md), [0049](0049-capability-spaces-rights-and-revocation.md), [0050](0050-ids-for-kernel-objects.md), [0051](0051-scheduling-timers-and-deadlines.md), [0055](0055-interrupt-objects.md), [0058](0058-jobs-and-budgets.md), [0060](0060-processes-native-spawn-and-elf.md), [0067](0067-the-aspis-idl.md), [0070](0070-the-object-id-format.md)
+- [0072](0072-the-bind-interface-and-bootstrap-binding.md), [0074](0074-the-memory-server.md), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), [0076](0076-the-entropy-service.md), [0077](0077-the-object-store-and-the-storage-servers.md), [0080](0080-the-display-driver-interface-and-the-console-handoff.md), [0081](0081-shutdown-reboot-and-power.md), [0082](0082-supervision-of-system-servers.md)
+- [Kernel specification](../design/kernel-specification.md): [What the root server receives](../design/kernel-specification.md#what-the-root-server-receives), [Priorities and bands](../design/kernel-specification.md#priorities-and-bands), [The startup block](../design/kernel-specification.md#the-startup-block), [The log ring](../design/kernel-specification.md#the-log-ring), [K12](../design/kernel-specification.md#k12-naming-objects-made-after-the-entropy-gate-but-before-storage), [K16](../design/kernel-specification.md#k16-priority-bands), [K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job), [K67](../design/kernel-specification.md#k67-a-process-named-after-it-starts), [K83](../design/kernel-specification.md#k83-spawn-callers-a-spawner-doesnt-trust)
+- [Design backlog](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate): D40, D44, D153, D159, D161
+- [Node view §2: the boot-time core](../design/node-components.md#2-boot-time-core); [build plan, M3](../design/build-plan.md#m3-node-user-space-and-the-entropy-gate)
+- [seL4 Microkit User Manual, v2.4.0](https://github.com/seL4/microkit/blob/2.4.0/docs/manual.md) (30 October 2026): protected calls and the call graph
+- [capDL, the capability distribution language, and its loader](https://docs.sel4.systems/projects/capdl/)
+- [Genode Foundations 26.05, "The init component"](https://genode.org/documentation/genode-foundations/26.05/system_configuration/The_init_component.html)
+- Fuchsia: [`zx_debug_read`](https://fuchsia.dev/reference/syscalls/debug_read), [`zx_debuglog_write`](https://fuchsia.dev/reference/syscalls/debuglog_write), and [component manifests' `startup`](https://fuchsia.dev/reference/cml)
+- [QNX Software Development Platform 8.0, the buildfile's script file](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.building/topic/buildfiles/nto_script.html) (`waitfor`)
+- [The comp.sys.apollo FAQ](https://jk.kom.tuwien.ac.at/Software/Apollo/FAQ.html), §4.16 and §4.24 (`/etc/rc`, `/etc/daemons` and service mode)

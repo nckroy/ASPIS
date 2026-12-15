@@ -3,7 +3,7 @@
 
 # The call language
 
-*2026-11-25, updated 2026-12-19. The call-language specification: the grammars, octet layouts, tables and worked examples behind the M2 call-language records. It follows ADRs 0062 to 0068, and [0069](../decisions/0069-cryptography-libraries.md) for `aspis-crypto`'s entries.*
+*2026-11-25, updated 2026-12-20. The call-language specification: the grammars, octet layouts, tables and worked examples behind the M2 call-language records. It follows ADRs 0062 to 0068, [0069](../decisions/0069-cryptography-libraries.md) for `aspis-crypto`'s entries, and [0071](../decisions/0071-the-call-runtime.md), [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md) and [0079](../decisions/0079-base-discovery-and-enumeration.md) for the call runtime, binding and enumeration.*
 
 This note is the detail that the call-language records cite. The records say what is decided, what is guaranteed, and why. This note says exactly how: every octet layout, grammar, constraint, table and worked example.
 
@@ -12,6 +12,7 @@ This note is the detail that the call-language records cite. The records say wha
 - **It changes with the build.** C06, C07, C18, C29 and C71 build what this note describes. A detail here may change with them, as long as every record's rules still hold. A change that would break a rule is an edit to that record, proposed in the pull request that needs it.
 - **Open questions are numbered.** Each is listed once, as L01, L02, …, under [Open questions](#open-questions) at the end, and the sections link to them.
 - **The records are accepted.** The project owner accepted ADRs 0062 to 0068 on 2026-11-25. The pull request that proposed them also edited four accepted rules in place: [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 4 (with 0062), [0014](../decisions/0014-versioned-object-apis.md), rule 3 (with 0065), and [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1 and [0002](../decisions/0002-capability-security-model.md), rule 5 (with 0066). It also corrected the citation in [0037](../decisions/0037-initial-image-format-and-contents.md), rule 1, which called the byte order of messages open.
+- **The M3 records are accepted.** [0071](../decisions/0071-the-call-runtime.md) (the call runtime), [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md) (binding), [0074](../decisions/0074-the-memory-server.md) (the memory server), [0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md) (devices and direct memory access, or DMA), [0077](../decisions/0077-the-object-store-and-the-storage-servers.md) (storage) and [0079](../decisions/0079-base-discovery-and-enumeration.md) (enumeration) were proposed on 2026-12-14 and accepted on 2026-12-19. The sections that follow them cite them, and the open questions they answer are marked settled, or settled in part where something is still open.
 
 **Conventions.** An octet is 8 bits. Every integer on the wire is big-endian. `%xHH` is one octet. Grammar blocks are RFC 5234 ABNF, with RFC 7405's `%s"..."` for case-sensitive literals. A message is an octet string, held in memory in octet order. A word is eight consecutive octets of a message, starting at a multiple of 8. On kernel IPC the first four words travel in registers, each loaded as the big-endian reading of its octets ([Octets and words](#octets-and-words)).
 
@@ -331,7 +332,7 @@ request-id-text = 32hex                       ; for log records and spans, not t
 
 `call-args` and `reply-results` accept any compact JSON object. Each method's text grammar gives the exact form, from RFC 8259's grammar and [the JSON mapping](#the-json-mapping) ([Generated grammars](#generated-grammars)).
 
-Only `interface-ref`, `action-ref` and `error-ref` are ever parsed: by the PDP, the token library and the catalog. An `action-ref` is at most 326 octets.
+Only `interface-ref`, `action-ref` and `error-ref` are ever parsed: by the policy decision point (PDP), the token library and the catalog. An `action-ref` is at most 326 octets.
 
 ### One string everywhere
 
@@ -361,7 +362,7 @@ The canonical call text is output only. The full call text is never parsed back 
 
 ### Kernel interface names
 
-Kernel interfaces are named under the prefix `aspis.kernel.`, one interface per kind of kernel object ([0059](../decisions/0059-the-kernel-interface-library.md), rule 1). C17a confirmed the list ([L02](#l02-reserved-numbers)), at the numbers [0070](../decisions/0070-the-object-id-format.md)'s well-known table gives them under the reserved authority (rule 5): `aspis.kernel.endpoint` (`0x0100`), `.reply`, `.wait_set`, `.eventcount`, `.thread`, `.sched_context`, `.sched_control`, `.cnode` (`0x0107`, the capability space's), `.untyped`, `.address_space`, `.memory`, `.pager_object`, `.job`, `.interrupt_control`, `.interrupt_handler`, `.its_device`, `.log_ring`, `.boot_framebuffer`, `.device_memory` (`0x0112`), `.job_memory` (`0x0113`) and `.clock` (`0x0114`), which names no object: the library's time conversions ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 5). `.boot_framebuffer` is written but stays unpublished until C24 builds its object. C17a published the other twenty at 1.0, so their methods, numbers and errors are frozen ([0067](../decisions/0067-the-aspis-idl.md), rule 7). Frames get an interface with C20. `.pager_object` is the pager capability's interface, named so that it doesn't collide with `aspis.kernel.pager`, the interface pagers implement.
+Kernel interfaces are named under the prefix `aspis.kernel.`, one interface per kind of kernel object ([0059](../decisions/0059-the-kernel-interface-library.md), rule 1). C17a confirmed the list ([L02](#l02-reserved-numbers)), at the numbers [0070](../decisions/0070-the-object-id-format.md)'s well-known table gives them under the reserved authority (rule 5): `aspis.kernel.endpoint` (`0x0100`), `.reply`, `.wait_set`, `.eventcount`, `.thread`, `.sched_context`, `.sched_control`, `.cnode` (`0x0107`, the capability space's), `.untyped`, `.address_space`, `.memory`, `.pager_object`, `.job`, `.interrupt_control`, `.interrupt_handler`, `.its_device`, `.log_ring`, `.boot_framebuffer`, `.device_memory` (`0x0112`), `.job_memory` (`0x0113`) and `.clock` (`0x0114`), which names no object: the library's time conversions ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 5). `.boot_framebuffer` is written but stays unpublished until C24 builds its object. C17a published the other twenty at 1.0, so their methods, numbers and errors are frozen ([0067](../decisions/0067-the-aspis-idl.md), rule 7). Frames have no interface: DMA uses memory objects ([0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md), rule 4). `.pager_object` is the pager capability's interface, named so that it doesn't collide with `aspis.kernel.pager`, the interface pagers implement.
 
 - **Interfaces the kernel calls**, which user-space servers implement: `aspis.kernel.fault`, `aspis.kernel.pager` and `aspis.kernel.memory_request` ([Messages the kernel sends](#messages-the-kernel-sends)), at `0x0120`, `0x0121` and `0x0122`. These three are `[local]`, not `[kernel]`: they have wire grammars ([0059](../decisions/0059-the-kernel-interface-library.md), rule 2), and no network server carries them.
 - **Kernel interfaces' errors** are namespaced under their own names, such as `aspis.kernel.eventcount/1!overflow`.
@@ -437,7 +438,7 @@ Bits 0 to 7 (octet 3) are **must-understand**: a receiver that sees one it doesn
 |---|---|---|---|---|
 | 0 | `0x0001` | spilled | request, reply, stream item; IPC only | The body is in a memory object ([Spilling](#spilling)). Never on an error reply or a stream end. |
 | 1 | `0x0002` | stream | reply only | This reply opens a server stream. The body starts with the stream ID and the start position. |
-| 8 | `0x0100` | replayed | reply, error reply | The server answered from its reply cache (D38). |
+| 8 | `0x0100` | replayed | reply, error reply | The server answered from its reply cache ([The reply cache](#the-reply-cache)). |
 
 There is no one-way flag and no "not executed" flag. The error envelope's outcome octet, at a fixed offset, already says whether the call ran ([Outcomes](#outcomes)), and two places for one fact could disagree. A network server that needs it reads that octet. One-way behavior belongs to the method, not the message.
 
@@ -449,11 +450,30 @@ The IPC request header is 32 octets: four words, seL4 AArch64's four fast messag
 |---|---|---|---|---|
 | 0 | 0-7 | word 0 | 8 | Type `%x01`; header words at least 4 |
 | 1 | 8-15 | deadline | u64 | An absolute value of the node's virtual count ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 5); 0 means none. The library writes the value it passes to the kernel's call. A caller that lies only hurts itself. |
-| 2-3 | 16-31 | request ID | 16 octets | Opaque, compared only for equality, as RFC 5531 compares transaction IDs. A retry reuses it. All zero only in kernel-sent requests. How it is made unique, before the entropy gate and after `fork`, is D38's ([L04](#l04-request-ids-the-reply-cache-and-default-deadlines)). |
+| 2-3 | 16-31 | request ID | 16 octets | Opaque to servers, compared only for equality, as RFC 5531 compares transaction IDs. A retry reuses it and the deadline ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 5). All zero only in kernel-sent requests. The client makes it from its process's prefix and a counter ([Request IDs](#request-ids)). |
 | 4 and up | 32 and up | extensions | 8 × n | [Header extensions](#header-extensions) |
 | then | | body | at most 928 without extensions; at most 704 with the largest header (32 words) | Generated per method; starts on a word boundary |
 
 The session isn't in the header: it is the badge. The object, interface and version are bind state.
+
+### Request IDs
+
+The server keys its reply cache by badge and request ID ([The reply cache](#the-reply-cache)), but a proxy sends many callers' calls under one badge. So each client makes its request IDs unique by itself, in the way [0071](../decisions/0071-the-call-runtime.md), rule 1 sets. Apollo's Network Computing System (NCS), from which the Distributed Computing Environment's (DCE's) remote procedure call grew, did the same, with an activity UUID (universally unique identifier) and a sequence number. C18 builds it.
+
+- **Octets 16 to 23 are a per-process prefix.** The spawner writes it in the startup block's REQUEST_ID_PREFIX record (type 10, in the block's minor 1.1, which C19a adds). C18's runtime takes the prefix as an input, which its tests supply until then. Before the entropy gate the prefix is a tagged spawn number. After the gate it is 64 random bits, as Linux's `AT_RANDOM` is. A process started before the gate gets a new prefix when it is named.
+- **Octets 24 to 31 are a counter** that starts at 1, one value for each new request. A retry reuses the whole ID.
+- **`fork` gives the child a new prefix.** C41 builds it ([K10](kernel-specification.md#k10-what-fork-copies)).
+- **Servers still treat the ID as opaque.** They compare it only for equality, and never read the prefix ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 5).
+- **In the code (C18):** `idl-rt`'s `Request` and `Ctx` gain the request's deadline and its request ID, for the reply cache and for nested calls ([Deadlines in nested calls](#deadlines-in-nested-calls)).
+
+### Deadlines in nested calls
+
+Deadlines pass through nested calls, as [0071](../decisions/0071-the-call-runtime.md), rule 6 sets, and as gRPC's Java and Go libraries do. [0004](../decisions/0004-network-transparency-and-failure.md), rule 3 requires a deadline on every operation that may cross the network, and this default removes a whole class of forgotten deadlines. C18's runtime builds it.
+
+- **An outgoing call defaults to the deadline of the request being served.** The server runtime remembers that request while it serves it.
+- **An explicit deadline is clamped** to the earlier of itself and the served request's deadline.
+- **Work that outlives the request detaches explicitly**, such as a write-back. It then carries its own deadline or none, and isn't clamped.
+- **A request whose deadline has already passed is dropped** by the server runtime when it arrives, without being dispatched. The runtime sends nothing: the caller's call has already timed out, and its reply capability is no longer valid ([0054](../decisions/0054-ipc-endpoints.md), rule 5).
 
 ### Replies, errors and stream messages
 
@@ -496,7 +516,7 @@ Faults, page requests and memory requests ([0056](../decisions/0056-faults-and-p
 - **Header.** Type `%x01`, flags 0, header words 4, deadline 0, and a request ID of all zeros.
 - **Method.** The method number comes from an IDL interface under the reserved authority, which the receiving server implements: `aspis.kernel.fault/1` (one method per fault kind, so the method number is [0056](../decisions/0056-faults-and-page-fetch-deadlines.md) rule 3's "kind"), `aspis.kernel.pager/1` and `aspis.kernel.memory_request/1`. All three are `[local]` interfaces with wire grammars, not `[kernel]` ones ([Kernel interface names](#kernel-interface-names)).
 - **Body.** The body is that method's request struct, generated like any other, so fault handlers and pagers are generated from the IDL ([0059](../decisions/0059-the-kernel-interface-library.md), rule 2).
-- **Badge.** The badge identifies the faulting thread or the memory object, as ADRs 0056 and 0057 say, or the paying job, for a memory request: it is the job's memory endpoint's badge ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). C16's `memory_request` also names the job whose limit binds by its memory endpoint's badge, never by an ID ([kernel specification](kernel-specification.md#memory-requests-and-reclaim)).
+- **Badge.** The badge identifies the faulting thread or the memory object, as ADRs 0056 and 0057 say, or the paying job, for a memory request: it is the badge of the kernel's copy of the job's memory endpoint ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). The runtime's copy is badged apart, so a runtime can't send what only the kernel sends ([0074](../decisions/0074-the-memory-server.md), rule 5). C16's `memory_request` also names the job whose limit binds by its memory endpoint's badge, never by an ID ([kernel specification](kernel-specification.md#memory-requests-and-reclaim)).
 - **Read tolerantly.** These requests never cross the network. No bind fixes their minor version, so the receiving server reads them tolerantly: it skips tail fields it doesn't know, unlike other requests ([Rules for readers](#rules-for-readers)). The kernel and its interfaces are built together. How a handler that speaks an older major would be served is open ([L21](#l21-older-majors-of-the-interfaces-the-kernel-calls)).
 
 **Which ones get a reply.**
@@ -540,9 +560,9 @@ Spilling moves a large body into shared memory. It happens on IPC only.
   - for a request, 32 words ([Header extensions](#header-extensions)), which leaves an inline body of **704 octets**;
   - for a reply or stream item, which carries no extensions in protocol version 1, 1 word, which leaves **952 octets**.
 - **Two capabilities when a body may spill.** A method whose worst-case request body exceeds 704 octets may declare at most two capability positions in its request. One whose worst-case reply or item body exceeds 952 may declare at most two in its reply. So no extension that a client or network server adds at run time can force a spill with no free position.
-- **A spill buffer per session** is allowed as a C18 optimization, but each spilled message still names its memory object.
+- **A spill buffer per session** is allowed as a C18 optimization, but each spilled message still names its memory object. It serves only methods whose replies the reply cache doesn't keep: a cached reply keeps its memory object, and reusing the buffer would overwrite it ([The reply cache](#the-reply-cache)).
 - **Network server B** keeps every extension when it turns an RPC request back into IPC ([What network servers translate](#what-network-servers-translate)). The RPC header is at most 32 words, so the IPC header it makes is at most 31, within the bound the compiler assumed.
-- **What spills in practice:** the bind (D39, about 20 KB of credentials) and AuthZEN JSON ([0019](../decisions/0019-authzen-decision-protocol.md), rule 2).
+- **What spills in practice:** a bind that carries credentials (about 20 KB of them, from C39; [Binding](#binding)) and AuthZEN JSON ([0019](../decisions/0019-authzen-decision-protocol.md), rule 2).
 
 ### The RPC request
 
@@ -595,7 +615,7 @@ Losing the connection before the request frame was fully written means unreachab
 **Requests, outbound: network server A, on the client's node.**
 
 1. Maps the proxy endpoint's badge to a connection and a session ID, and writes word 4.
-2. Converts the absolute count to nanoseconds remaining. A local call with no deadline gets A's default (D38's value). A deadline already past fails locally: `deadline_passed`, outcome unreachable.
+2. Converts the absolute count to nanoseconds remaining. A local call with no deadline gets A's node default, which is configurable and starts at 30 seconds, or the per-channel default its binding sets. A then subtracts the connection's smoothed round-trip time (RFC 9002, §5.3). A deadline already past, or one with nothing left after the subtraction, fails locally: `deadline_passed`, outcome unreachable, so a retry is safe. That is [0071](../decisions/0071-the-call-runtime.md), rule 7. C29 sets the values from measurements.
 3. Inlines a spilled body, drops the spill capability, and clears the spilled bit.
 4. Translates each capability in the message into a descriptor ([Translation between nodes](#translation-between-nodes)), all or nothing. If any can't be translated, the call fails locally with `capability_not_remotable`, outcome unreachable.
 5. Passes the method, request ID, flags, extensions and body through unchanged, except the spilled bit (step 3) and the header-words octet, which grows by one for word 4.
@@ -607,7 +627,7 @@ Losing the connection before the request frame was fully written means unreachab
 **Requests, inbound: network server B, on the server's node.**
 
 1. Checks the frame, and that the session ID belongs to this peer. Rejects a zero request ID as malformed.
-2. Converts the duration to `now + duration` in the local count. Any allowance for round-trip time is D38's.
+2. Converts the duration to `now + duration` in the local count. B adds no allowance: A has subtracted the round-trip time.
 3. Strips word 4, and turns the RPC request into an IPC request: the header-words octet shrinks by one, and everything else in the header and the extensions is unchanged.
 4. Turns descriptors into local proxies, and spills a body that doesn't fit inline, setting the spilled bit and putting the memory object last.
 5. Calls the manager through the session's badged capability, with that deadline.
@@ -620,7 +640,7 @@ Losing the connection before the request frame was fully written means unreachab
 3. **Error replies and stream ends** carry no capabilities and never spill, so both servers pass their octets through.
 4. **Streams.** A buffers items, and answers local `stream_next` and `stream_ready` calls itself. It rewrites the stream ID in the opening reply with one it allocates for the local client, and passes the start position unchanged. B pulls from the local server, and pushes items within QUIC's credit ([Remote push within QUIC's credit](#remote-push-within-quics-credit)).
 
-A differential test checks exactly this ([Differential tests](#differential-tests)): after IPC to RPC to IPC, the method, request ID, flags other than spilled, extensions and body are unchanged, and the header-words octet is restored. Who keeps the reply cache, and for how long, is D38's ([L04](#l04-request-ids-the-reply-cache-and-default-deadlines)).
+A differential test checks exactly this ([Differential tests](#differential-tests)): after IPC to RPC to IPC, the method, request ID, flags other than spilled, extensions and body are unchanged, and the header-words octet is restored. Network servers keep no reply cache: the manager's runtime keeps it ([The reply cache](#the-reply-cache)).
 
 ### Size limits
 
@@ -785,7 +805,7 @@ One error envelope is the body of every error reply. It is also the value carrie
 - **The system's own errors live in an ordinary IDL interface**, `aspis.rpc` major 1, under the reserved authority ([The system errors](#the-system-errors)). Its well-known number is `0x0001` ([0070](../decisions/0070-the-object-id-format.md), rule 5). There are no reserved code ranges inside other interfaces.
 - **Errors carry no capabilities.** Network servers forward them as opaque octets.
 - **Unknown codes are preserved.** A binding that doesn't know an error key keeps the envelope's octets whole, exposes the key and the raw detail, and re-encodes them unchanged when it forwards the error as a cause.
-- **The kernel carries only the key.** A pager's Fail, and the page-unavailable fault it causes, carry only the 36-octet error key, never a whole envelope. The kernel must keep that value until each waiting thread's fault is delivered, and it has no heap ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 3; [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 7). The detail stays with the pager. A handler that wants it asks the pager with an ordinary call, of a common pager-error interface that C22 writes ([L43](#l43-keeping-a-fails-error-key)); C15 keeps the key in the pending-page record until each fault has it.
+- **The kernel carries only the key.** A pager's Fail, and the page-unavailable fault it causes, carry only the 36-octet error key, never a whole envelope. The kernel must keep that value until each waiting thread's fault is delivered, and it has no heap ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rule 3; [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 7). The detail stays with the pager. A handler that wants it asks the pager with an ordinary call of `aspis.page_error/1`, which C22 writes ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 8; [L43](#l43-keeping-a-fails-error-key)); C15 keeps the key in the pending-page record until each fault has it.
 
 The envelope is itself an open struct ([The struct encoding](#the-struct-encoding)): six required fields, then a tail whose tags are the positions of its optional fields.
 
@@ -836,7 +856,7 @@ Every encoder keeps both limits too, so forwarding a valid error never makes a m
 - **Unreachable and indeterminate** are made only by the caller's runtime, from kernel results ([Kernel results](#kernel-results)), or by a network server for the hop it controls.
 - **A server that forwards an error** from a call it made puts that error in the `cause` of its own error. It never forwards the inner outcome as its own.
 - **An interface's own error is failed**, unless the IDL declares it `[refused]` ([Attributes](#attributes)). A refused error promises that nothing ran, so a declared `[refused]` error returned after the call changed something is failed, as a kernel library function marks it ([Kernel results](#kernel-results)).
-- **The reply cache.** Refused errors need not enter the reply cache, since nothing ran. Failed errors are cached and replayed like replies. D38 owns retention.
+- **The reply cache.** Refused errors never enter the reply cache, since nothing ran. Failed errors are cached and replayed like replies ([The reply cache](#the-reply-cache)).
 
 [0004](../decisions/0004-network-transparency-and-failure.md), rule 3's outcome classes are carried like this:
 
@@ -848,6 +868,21 @@ Every encoder keeps both limits too, so forwarding a valid error never makes a m
 | indeterminate | an error reply whose outcome is indeterminate |
 
 Refused and failed are both ADR 0004's "error". Refused adds the guarantee that a retry is safe. That is DCE's split between a reject and a fault.
+
+### The reply cache
+
+The reply cache lets a server run each request at most once and replay its reply ([0004](../decisions/0004-network-transparency-and-failure.md), rule 3). [0071](../decisions/0071-the-call-runtime.md), rules 2 to 4 settle it, and C18 builds it.
+
+- **Each manager's server runtime keeps it**, keyed by the badge a request arrives on and the request ID. The runtime knows from each method's metadata which methods are idempotent, and the manager owns the session table. Network servers keep none, since they never parse a body. NFSv4.1 (Network File System version 4.1) and DCE keep at-most-once state at the server in the same way.
+- **What it keeps.** The replies and failed errors of methods that are neither `[idempotent]` nor `[readonly]` ([Attributes](#attributes)), each with a SHA3-256 digest (the 256-bit function of the SHA-3 family of Secure Hash Algorithms) of the method number and the request's octets. A request whose ID matches an entry but whose digest doesn't gets `request_id_conflict`. A replayed answer sets the `replayed` flag ([Flags](#flags)). A reply that carries capabilities keeps derived copies of them, and a spilled reply keeps its memory object.
+- **What it never keeps:** refused errors, since nothing ran; requests the kernel sends, whose request ID is all zero ([Messages the kernel sends](#messages-the-kernel-sends)); and protocol methods ([Protocol methods](#protocol-methods)). A `[oneway]` method's request is recorded as seen, so a duplicate doesn't run again.
+- **A duplicate of a request that is still running** is refused at once with `overloaded`: outcome refused, disposition 1 (retry later with the same request ID), with `retry_after`. The duplicate itself didn't run, so "refused" is true of it. A client that then gives up reports the call indeterminate, since the first copy may have run. NFSv4.1 answers the same case with NFS4ERR_DELAY (RFC 8881, §2.10.6.2).
+- **No server parks a duplicate.** Parking one would mean holding a second caller's reply capability, and a passive server answers every call without waiting for an event ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 3).
+- **How long a reply is kept.** Until the request's deadline has passed, plus an allowance. By then the caller's kernel call, and network server A for a remote call, have already failed the call locally, so no valid retry can arrive. A call with no deadline keeps its reply for a fixed window after the reply, 60 seconds to start with.
+- **Bounds.** Each badge's cache is bounded in entries and in octets ([Stream limits and rundown](#stream-limits-and-rundown)). When it is full of live entries, a new call of a method it would cache is refused with `overloaded`, and a `retry_after` of when the oldest entry expires. Nothing is evicted: evicting a live entry could let a late retry run twice.
+- **`aspis.rpc` 1.0 needs no new minor.** `overloaded` already means "retry later". `resource_limit` would be wrong: its disposition is 0, "don't retry unchanged", and its `limit_kind` has no value for the reply cache.
+- **A restarted manager** answers old badges with `session_ended`, so nothing runs twice. If supervision (C73) ever restores session tables, it must restore the reply cache with them.
+- **Open, for C18:** the allowance after the deadline, the per-badge bounds, and the final length of the no-deadline window ([L24](#l24-per-session-defaults)).
 
 ### The system errors
 
@@ -888,7 +923,7 @@ Later minors of `aspis.rpc` may add codes. The same interface holds the extensio
 
 ### A denied bind
 
-A manager, the catalog, or a network server forwarding a bind answers a bind that fails like this:
+A bind is a call of `aspis.bind/1` ([Binding](#binding)). A manager, the catalog, or a network server forwarding a bind answers a bind that fails like this:
 
 - **`no_such_object`** when the object doesn't exist, **or** when policy denies the bind and the caller may not `discover` the object ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8);
 - **`bind_refused`** when policy denies the bind and the caller may `discover` the object, with step-up hints when the decision context has them.
@@ -1008,7 +1043,7 @@ New capability-bearing data comes only with new methods, whose capability counts
 
   All three are refused, so nothing ran and a retry is safe. A value the server doesn't know at all isn't refused ([Rules for readers](#rules-for-readers)).
 - **Interfaces the kernel calls** make none of these refusals. Their dispatchers hand anything unknown to the handler ([Messages the kernel sends](#messages-the-kernel-sends)).
-- **A bind** to a major the manager doesn't serve, or with a minimum minor above what it serves, gets `version_unsupported`, listing what is served. What else the bind message carries is D39's ([L05](#l05-the-bind-message)).
+- **A bind** to a major the manager doesn't serve, or with a minimum minor above what it serves, gets `version_unsupported`, listing what is served. What else the bind carries is in [Binding](#binding).
 
 ### Open and closed types
 
@@ -1144,13 +1179,28 @@ Locality is per method, so adding a method in a minor never changes whether an i
 - **A method is local** when its parameters or results contain a non-remotable capability kind. The compiler infers it, and records it in the interface's metadata. `[local]` may also be written on a method, to make it local by choice.
 - **A manager's generated dispatcher refuses** a call to a local method, on a session that came through a network server, with `local_only`, before dispatch, so nothing ran. Network server A is IDL-unaware and can't make this check. It already refuses any request that carries a non-remotable capability, with `capability_not_remotable`.
 - **An interface is local** only when it declares `[local]` or `[kernel]` explicitly. The catalog records the mark. A manager refuses a bind that arrives through a network server to a local interface, with `local_only`.
-- **A session's remoteness is bind state.** The manager knows whether the bind came through a network server, and records it beside the minor. How the forwarded bind says so is D39's and D66's ([L05](#l05-the-bind-message)).
+- **A session's remoteness is bind state.** The manager knows whether the bind came through a network server from the capability the bind arrived on, never from a field a client writes, and records it beside the minor ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 6). How network servers come to hold the capabilities that mark a bind remote is C29's and D66's ([L05](#l05-the-bind-message)).
+- **Some local sessions need no bind.** The runtime's `aspis.memory/1` badge, which the spawner writes in the startup block, reaches the memory server without one, and the spawner makes each process's manager session as it spawns it ([Binding](#binding)).
+
+### Binding
+
+A client gets a session from an object's manager by a bind ([0014](../decisions/0014-versioned-object-apis.md), rule 4). [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md) settles the bind's shape. C18 builds it, and C19's root server hands out the first grants.
+
+- **A bind is a call of `aspis.bind/1`** (held number `0x0003`, which C18 binds in [0070](../decisions/0070-the-object-id-format.md), rule 5's table) on a badged bind capability. A manager never hands out its unbadged endpoint capability. `aspis.bind` is an ordinary IDL interface, so it gets generated grammars, vectors, fuzzing and compatibility checks. C18 publishes `interfaces/aspis/bind/v1.idl` and adds its request to the fuzz targets ([Trust-boundary parsers](#trust-boundary-parsers)).
+- **The request** names the object (optional when the capability already names it), the interface, the major, the minimum minor, the action groups, optional credentials, and a label for logs. No field says that the bind is remote.
+- **The reply** gives the session's first badge ([Sessions, badges and proxies](#sessions-badges-and-proxies)) and the minor spoken.
+- **Action groups.** A bind lists the action groups it needs, or "all". The manager expands them to methods at the session's minor, evaluates those methods in one AuthZEN batch, all or nothing, and records the granted set with the minor. A later call outside the set gets `method_not_granted`. Whether a group that grows in a later minor widens a session stays open ([L11](#l11-groups-that-grow-in-a-minor)).
+- **Below the bootstrap line**, before any PDP runs, the root server hands each client one bind grant, a badged bind capability, for each manager the client's boot manifest entry allows ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 2). The client makes the same bind with no credentials, and the manager authorizes it by the grant's badge, never by a field in the message. A bind outside what the grant allows is refused as a policy denial is ([A denied bind](#a-denied-bind)). Grants last for the node's life. C39 adds credentials to the same bind, so there is one bind path from M3 on. The entropy service is reached this way too, by its consumers and its sources ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4).
+- **Two capabilities reach a server without a bind.** One is the kernel's copy of a job's memory endpoint, a kernel protocol rather than a session ([0058](../decisions/0058-jobs-and-budgets.md), rule 6). The other is the runtime's `aspis.memory/1` badge in the startup block, which every process needs before it can allocate ([0074](../decisions/0074-the-memory-server.md), rule 5). Every other capability that reaches a server without a bind is a route the boot manifest names and the root server hands out, or one that such a route returns, such as the manager session below ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4).
+- **Remoteness comes from the capability** a bind arrives on, as bootstrap authority does, never from a field a client writes. A client that could claim to be local would reach `[local]` methods ([Local methods and interfaces](#local-methods-and-interfaces)). `0x0004` is held for the RPC session-0 interface, the peer network server's own ([The RPC request](#the-rpc-request)), whose methods C29 defines.
+- **The manager session.** Every spawned process holds a session to its own manager in root slot 6, of the `[local]` interface `aspis.manager/1` (`0x0206`): `ready`, `announce(grant_minter)` and `report`. The spawner makes it as it spawns the process, so it takes no bind. A manager hands its spawner the capability that mints its bind grants through `announce`. The root server has no manager, and no manager session ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 5).
+- **Still open:** the token-carrying form of the bind and its size (C39), and session 0's methods (C29) ([L05](#l05-the-bind-message)).
 
 ### Sessions, badges and proxies
 
 seL4 doesn't tell a server when a client deletes a capability, and capabilities are copied freely: every IPC transfer is a copy, and passing session capabilities as parameters is the point of 0066. So a close must never end the session for another holder. **Each holder closes only its own badge.**
 
-- **A session has one or more badges.** The bind returns the first. `session_dup` returns another badge of the same session: the same object, interface, minor, authority and remoteness, with rights no greater than the badge it was sent on. The manager keeps a parent copy of each badge it minted, so it can revoke one badge, or all of them.
+- **A session has one or more badges.** The bind returns the first ([Binding](#binding)). `session_dup` returns another badge of the same session: the same object, interface, minor, authority and remoteness, with rights no greater than the badge it was sent on. The manager keeps a parent copy of each badge it minted, so it can revoke one badge, or all of them.
 - **`session_close` releases the badge it is sent on, and only that badge.** The manager revokes its kept copy of that badge, which deletes every copy made from it. The session itself ends when its last badge is released; or at once when its token expires, when it is revoked ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1), or when idle rundown ends it.
 - **The binding owns badges, and closes only what it owns.** A session handle in a generated binding owns one badge. When its last local handle goes, the binding sends `session_close` on that badge.
   - **Moving** a session capability as a parameter (the Rust stub takes it by value) sends that badge and gives it up. The sender's binding then never closes it, and the receiver's binding owns it.
@@ -1232,6 +1282,9 @@ Between nodes, a stream is pushed.
 | Capability positions per message, each direction | 3, or 2 when the body may spill | 0066 (fixed) |
 | Live imports per session | 256 | C18, C29 |
 | Badges per session | 64 | C18 |
+| Reply-cache entries per badge | set by C18 ([The reply cache](#the-reply-cache)) | C18 |
+| Reply-cache octets per badge | set by C18 | C18 |
+| Reply-cache retention | the request's deadline plus an allowance that C18 sets; for a call with no deadline, 60 s after the reply | C18 |
 | Open streams per session | 16 (`resource_limit` beyond) | C18 |
 | Idle rundown: no pull for | 60 s, then the stream ends `closed` | C18 |
 | QUIC window per stream | the larger of 64 KiB and the stream's worst-case entry plus 20 octets | C29 (the 64 KiB floor) |
@@ -2001,7 +2054,7 @@ Each parser at a trust boundary, and the chunk that owns it:
 | The IDL front end, projection and compatibility checker (`crates/idl`) | C07 | Run by the catalog on publishers' IDL. Entry: `idl::fuzz::front_end`. Target: `idl-front-end` (C71). |
 | Every IDL-generated decoder | C07, C17a | One target per kernel interface with word codec arms: `idl-kernel-<object>`, 13 targets (C17a), over the word codec. The other 7 with methods (`wait_set`, `eventcount`, `sched_context`, `sched_control`, `interrupt_control`, `interrupt_handler`, `clock`) declare no struct, enum or flags type and have no buffer-borne result, so they have no word decoder to fuzz and no row; `idl-decode` runs the generic codec over their modules. For other interfaces, one target for the generic decoding runtime, plus a sample of generated interfaces. Applications' generated decoders get the same targets from their compiler run (parity, [0027](../decisions/0027-applications-extend-the-system.md), rule 3). Entries: each module's `fuzz::decode`, `idl::conformance::differential` and `idl::fuzz::generate`. Targets: `idl-decode`, `idl-generated` (C71). |
 | Public keys, ciphertexts, `X25519MLKEM768` key shares, signatures and algorithm identifiers (`crates/crypto`) | C08 | [0069](../decisions/0069-cryptography-libraries.md), rules 5 and 8. None of the primitives' crates is fuzzed upstream ([L39](#l39-third-party-parsers)), so these targets fuzz their decoders directly: the wrappers hand raw octets to them. Entries: `aspis_crypto::fuzz::{public_key, ciphertext, key_share, signature, verify, aead_open, algorithm}`, and `differential`. Targets: `crypto-decode`, `crypto-aead`, `crypto-differential` (C71). |
-| The call header, protocol-method bodies, the error envelope, struct tails and stream entries; the canonical-text and JSON encoders (round trip) | C18 | Every manager and both network servers parse these |
+| The call header, protocol-method bodies, the bind request (`aspis.bind/1`, [Binding](#binding)), the error envelope, struct tails and stream entries; the canonical-text and JSON encoders (round trip) | C18 | Every manager and both network servers parse these |
 | QUIC frames and capability descriptors; stream push; the network server's translation | C29 | Input from another node |
 | The object-ID text form (`crates/object-id`) | C09 | [0070](../decisions/0070-the-object-id-format.md), rule 2. Entry: `fuzz_gate::object_id_targets::text`. Target: `object-id-text` (C09). Its CPU-hour campaign and coverage review ([The gate for each target](#the-gate-for-each-target), item 5) are recorded in C09's pull request. |
 | The ELF parser (`aspis-elf`), used by every spawner and by the stub for the root server | C17b | [0060](../decisions/0060-processes-native-spawn-and-elf.md), Consequences. Entry: `aspis_elf::fuzz::load_plan`. Target: `elf-load-plan`, which also places every accepted plan of at most 8 MiB and compares it with a copy of its own, with the `object` crate's low-level reader as a second oracle ([Engine and tools](#engine-and-tools)). |
@@ -2196,7 +2249,8 @@ The question was: what is the text form of an object ID? Call targets, the JSON 
 The question was: what is the reserved authority's value, and what are the well-known sequence numbers of `aspis.rpc`, `aspis.catalog`, `aspis.memory` ([0058](../decisions/0058-jobs-and-budgets.md), rule 6) and every `aspis.kernel.*` interface? C17a needed the kernel ones in M2, ahead of D35's milestone. D29 also confirms the list of kernel interfaces.
 
 - **Settled in part with C09:** the authority and the numbers. The reserved authority is RFC 9562's Max UUID ([0070](../decisions/0070-the-object-id-format.md), rule 4). The well-known table (rule 5) keeps every number already used: `0x0001` for `aspis.rpc`, `0x0103` for `aspis.kernel.eventcount`, `0x0120` and `0x0121` for `aspis.kernel.fault` and `aspis.kernel.pager`, and `0x0201` for `aspis.catalog`. It gives `0x0122` to `aspis.kernel.memory_request`, `0x0202` to `aspis.memory`, and each kind of kernel object a number from `0x0100` to `0x0112`. `reserved(n)` is the Max UUID, n, version 1, class `interface` and random 0 ([Files and the interface header](#files-and-the-interface-header)).
-- **Settled with C17a:** the list of kernel interfaces, 21 of them at `0x0100` to `0x0114`, with `aspis.kernel.cnode` at `0x0107` for the capability space, `aspis.kernel.job_memory` at `0x0113`, and `aspis.kernel.clock`, which names no object, at `0x0114` ([Kernel interface names](#kernel-interface-names)). [0070](../decisions/0070-the-object-id-format.md)'s table binds each held number to its name, and keeps `0x0115` to `0x011f` spare. Frames get an interface with C20.
+- **Settled with C17a:** the list of kernel interfaces, 21 of them at `0x0100` to `0x0114`, with `aspis.kernel.cnode` at `0x0107` for the capability space, `aspis.kernel.job_memory` at `0x0113`, and `aspis.kernel.clock`, which names no object, at `0x0114` ([Kernel interface names](#kernel-interface-names)). [0070](../decisions/0070-the-object-id-format.md)'s table binds each held number to its name, and C17a kept `0x0115` to `0x011f` spare; M3 holds `0x0115` and `0x0116` (below). Frames have no interface: DMA uses memory objects ([0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and whether the Frame kind is kept is C63's.
+- **Held for M3 (2026-12-14):** [0070](../decisions/0070-the-object-id-format.md), rule 5's table holds the numbers the M3 records use, and each chunk binds its row when it builds it: `0x0003` for `aspis.bind` and `0x0004` for the RPC session-0 interface ([Binding](#binding)); `0x0115` for `aspis.kernel.device` and `0x0116` for `aspis.kernel.power`; `0x0206` to `0x0213` for the interfaces of M3's servers, from `aspis.manager` to `aspis.sequence`; and node service `0x8004` for the name service. A role gets a node-service number only if some client must name it by ID.
 - **From:** [Kernel interface names](#kernel-interface-names); [The system errors](#the-system-errors); [Example: the eventcount interface](#example-the-eventcount-interface).
 
 ### L03. Minting application IDs, and prefix ownership
@@ -2212,6 +2266,7 @@ How are request IDs made unique, before the entropy gate and after `fork`? Who k
 
 - **Owner:** D38 (C18), with D95.
 - **Meanwhile:** request IDs are opaque 16 octets, compared only for equality.
+- **Settled:** [0071](../decisions/0071-the-call-runtime.md), accepted 2026-12-19. A request ID is a per-process 8-octet prefix and an 8-octet counter, and `fork` gives the child a new prefix (rule 1; [Request IDs](#request-ids)). Each manager's server runtime keeps the reply cache, until the request's deadline plus an allowance, or 60 seconds for a call with no deadline (rules 2 to 4; [The reply cache](#the-reply-cache)). A retry reuses the request ID and the deadline (rule 5). Deadlines pass through nested calls (rule 6; [Deadlines in nested calls](#deadlines-in-nested-calls)). Network server A's node default starts at 30 seconds, and A subtracts the smoothed round-trip time (rule 7; [What network servers translate](#what-network-servers-translate)). Left to the chunks: the cache's bounds and allowance (C18), A's values (C29), and building `fork`'s new prefix (C41).
 - **From:** [The IPC request](#the-ipc-request); [What network servers translate](#what-network-servers-translate); [Outcomes](#outcomes).
 
 ### L05. The bind message
@@ -2219,7 +2274,8 @@ How are request IDs made unique, before the entropy gate and after `fork`? Who k
 What does the bind message carry? How is the bind interface numbered, what is the session-0 forwarding interface, and how does a forwarded bind tell the manager that the session is remote?
 
 - **Owner:** D39 (C18, C39), with D66.
-- **Meanwhile:** the bind spills locally, and is inline on QUIC.
+- **Meanwhile:** a bind that carries credentials spills locally, and is inline on QUIC.
+- **Settled in part:** [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), accepted 2026-12-19. A bind is a call of `aspis.bind/1` (`0x0003`) on a badged bind capability, with the fields of rule 1, and it lists action groups or "all" (rule 3). Below the bootstrap line it carries no credentials, and the manager authorizes it by the grant's badge (rule 4). Remoteness comes from the capability a bind arrives on, never from a field (rule 6). `0x0004` is held for the session-0 interface ([Binding](#binding)). Still open: the token-carrying form of the bind and its size (C39), session 0's methods (C29), and how network servers come to hold the capabilities that mark a bind remote (C29, D66).
 - **From:** [Spilling](#spilling); [Refusing what is too new](#refusing-what-is-too-new); [Local methods and interfaces](#local-methods-and-interfaces).
 
 ### L06. The ALPN identifier and reset codes
@@ -2320,6 +2376,7 @@ How are interfaces registered? Where do documentation revisions live, beside the
 How much history does a server retain, which decides when a lossless stream ends `expired`? Can a stream resume on another replica?
 
 - **Owner:** D112 and D54.
+- **Settled in part, for enumeration:** [0079](../decisions/0079-base-discovery-and-enumeration.md), rule 4, accepted 2026-12-19. A collection's watch is a changes feed: rows are indexed by the position of their last change, and deleted rows leave tombstones. History is how long tombstones are kept. Each collection declares a floor, which it may raise: by default every tombstone is kept for at least 5 minutes, and the 1,024 most recent are always kept. A stream resumed from a position older than the oldest purged tombstone ends `expired`, and the client lists again. C23 sets the final default values. The catalog's history stays D112's, and resuming on another replica stays open.
 - **From:** [Local pull with credit](#local-pull-with-credit); [Remote push within QUIC's credit](#remote-push-within-quics-credit).
 
 ### L19. Base discovery and enumeration interfaces
@@ -2327,6 +2384,7 @@ How much history does a server retain, which decides when a lossless stream ends
 What are the base discovery interface (`aspis.base`) and the enumeration interface?
 
 - **Owner:** D53 and D54 (C23).
+- **Settled:** [0079](../decisions/0079-base-discovery-and-enumeration.md), accepted 2026-12-19. `aspis.base/1` (`0x0002`) has `describe()` and `supports(interface_req)`, and calling it needs an ordinary bind, with a realm default for describing (rules 1 and 2). The enumeration interface is `aspis.collection/1` (`0x020f`): `list` in key order, and `watch` as a server stream, which the directory interface builds on (rule 3). C23 writes their IDL.
 - **From:** [Files and the interface header](#files-and-the-interface-header).
 
 ### L20. The tree-staleness bound
@@ -2365,14 +2423,16 @@ The question was: what is the exact ABNF of the constraint vocabulary, how is C0
 Are 768 octets and a cause depth of 3 right? Should errors ever gain a bounded free-text note?
 
 - **Owner:** C18 and C29, through a minor of `aspis.rpc`.
+- **Settled in part, for M3:** [0071](../decisions/0071-the-call-runtime.md), rule 8, accepted 2026-12-19. M3 keeps 768 octets and a cause depth of 3, and adds no free-text note, since an error carries no free text ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 4). Nothing in M3 argues for a change: the largest standard detail is 64 octets. Whether C29's measurements change the bounds stays open.
 - **From:** [The error envelope](#the-error-envelope).
 
 ### L24. Per-session defaults
 
-The exact defaults: 256 imports, 64 badges and 16 streams per session, 60 s idle rundown, and the 64 KiB floor of the QUIC window.
+The exact defaults: 256 imports, 64 badges and 16 streams per session, 60 s idle rundown, the 64 KiB floor of the QUIC window, and the reply cache's bounds per badge.
 
 - **Owner:** C18 and C29.
 - **Meanwhile:** the values in [Stream limits and rundown](#stream-limits-and-rundown).
+- **Settled in part, for M3:** [0071](../decisions/0071-the-call-runtime.md), rule 8, accepted 2026-12-19. M3 keeps these values, and the table gains the reply cache's bounds on entries and octets per badge and its retention ([The reply cache](#the-reply-cache)). C18 sets the reply cache's values, and C29 the QUIC window's floor.
 - **From:** [Sessions, badges and proxies](#sessions-badges-and-proxies); [Stream limits and rundown](#stream-limits-and-rundown).
 
 ### L25. The message size limit
@@ -2561,6 +2621,7 @@ Where does the kernel keep a Fail's error key (36 octets) until every waiting th
 
 - **Owner:** the [kernel specification](kernel-specification.md) (an open question beside [K43](kernel-specification.md#k43-how-a-pager-fills-a-frame)), with C22.
 - **Meanwhile:** the key travels; the detail stays with the pager. Settled in part with C15: the kernel keeps the key in the pending-page record until each waiting thread's fault has it, copied into each thread's own fault record ([K74](kernel-specification.md#k74-keeping-a-fails-error-key)). Settled in part with C17a, the shape of the call that fetches the full error: a common pager-error interface, answered from the pager's current state, through a session bound to the faulting object; a handler with no session reports the key alone. C22 writes its IDL ([K74](kernel-specification.md#k74-keeping-a-fails-error-key)).
+- **Settled:** [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 8, accepted 2026-12-19. The common pager-error interface is `aspis.page_error/1` (`0x020c`), which every pager-backed object's session serves. It answers "would be supplied now", or the typed error envelope with the range it covers and its disposition. C22 writes its IDL.
 - **From:** [The error envelope](#the-error-envelope).
 
 ### L44. Object types in Cedar
@@ -2573,7 +2634,9 @@ What is the Cedar mapping of each attribute type? How are entity tags used, and 
 
 ### L45. The memory server's answers
 
-Settled by [0058](../decisions/0058-jobs-and-budgets.md), rule 6: the memory server's answers to a memory request (lend, free, refuse) are operations on its job-memory capability to the job, never a reply, and `memory_request` is `[oneway]`. C16 built them: an answer names the request's sequence number, so a late one never resolves a later request, and the job-memory capability allows lending, taking back, reading accounts, listing pieces and answering, and nothing else ([0058](../decisions/0058-jobs-and-budgets.md), rule 9; [kernel specification K53](kernel-specification.md#k53-rights-on-a-jobs-capability)). A runtime whose explicit call failed with "no memory" asks on the two-way `[local]` interface `aspis.memory/1`, which C83 defines, and gets a reply. The number is kept so that links to it still resolve.
+Settled by [0058](../decisions/0058-jobs-and-budgets.md), rule 6: the memory server's answers to a memory request (lend, free, refuse) are operations on its job-memory capability to the job, never a reply, and `memory_request` is `[oneway]`. C16 built them: an answer names the request's sequence number, so a late one never resolves a later request, and the job-memory capability allows lending, taking back, reading accounts, listing pieces and answering, and, on the root job, giving whole free RAM originals to the store (C19a), and nothing else ([0058](../decisions/0058-jobs-and-budgets.md), rule 9; [kernel specification K53](kernel-specification.md#k53-rights-on-a-jobs-capability)). A runtime whose explicit call failed with "no memory" asks on the two-way `[local]` interface `aspis.memory/1`, which C83 defines, and gets a reply. The number is kept so that links to it still resolve.
+
+- **Settled:** [0074](../decisions/0074-the-memory-server.md), rule 4, accepted 2026-12-19, gives `aspis.memory/1` (`0x0202`) its methods: `pages`, `piece` (which returns the piece as a capability), `release`, `info`, and `pressure`, which returns the node's memory-pressure eventcount. C83 writes its IDL.
 
 - **From:** [Messages the kernel sends](#messages-the-kernel-sends).
 

@@ -4,7 +4,7 @@
 # 0027. Applications extend the system through objects and versioned interfaces
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-01
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -50,7 +50,7 @@ Both would have let a native application offer functionality outside the object 
    - they are defined in the IDL, with ABNF generated and published ([0013](0013-abnf-for-protocols-and-calls.md));
    - they are objects with IDs, versioned major.minor under the DCE rule, with stable method numbers ([0014](0014-versioned-object-apis.md));
    - every object that has an ID implements the base discovery interface ([0014](0014-versioned-object-apis.md), rule 5);
-   - clients bind with a token and proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md));
+   - clients bind with a token and proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md)), or, below the bootstrap line, by holding a bind grant the root server handed out ([0018](0018-cedar-policy-language.md), rule 5; [0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4);
    - the manager is the enforcement point, with Cedar schema generated from the IDL and decisions carried by AuthZEN ([0018](0018-cedar-policy-language.md), [0019](0019-authzen-decision-protocol.md));
    - calls have deadlines and request IDs, and failure is visible ([0004](0004-network-transparency-and-failure.md));
    - errors are typed, and namespaced by interface;

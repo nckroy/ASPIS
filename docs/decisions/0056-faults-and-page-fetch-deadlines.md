@@ -4,7 +4,7 @@
 # 0056. Typed faults, and the deadline for fetching a page
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-11-29
+- **Date:** 2026-11-25, updated 2026-12-19
 
 ## Context
 
@@ -25,7 +25,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
    - Timeout and context-withdrawn faults (rule 3) go to the timeout endpoint instead ([0051](0051-scheduling-timers-and-deadlines.md), rule 1). As in seL4, they donate no scheduling context, so the handler on a timeout endpoint runs on its own.
    - A thread without a timeout endpoint gets neither kind. Every passive server must have one, a duty on its author that the kernel doesn't check ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
    - The thread keeps its own copy of each endpoint capability, as seL4 does, so revoking the capability presented unsets the endpoint ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4; [kernel specification](../design/kernel-specification.md#fault-delivery)).
-2. **The handler's reply decides what happens.** The handler's reply resumes the thread. A handler that changes the thread's registers does so through the thread's capability ([0061](0061-debugging.md), rule 3) before it replies, because the kernel reads no reply contents ([0047](0047-the-kernel-follows-sel4.md), rule 3). Or it may not reply, and act on the thread through its capability: suspend it, have the job's manager end its job, or hand it to a debugger. A handler that doesn't know a fault's kind doesn't reply, so the thread stays stopped ([0064](0064-the-call-header-and-wire-encoding.md), rule 9). A thread with no fault endpoint is suspended, and the kernel logs the fault ([0042](0042-log-ring-and-panic-path.md), rule 1).
+2. **The handler's reply decides what happens.** The handler's reply resumes the thread. A handler that changes the thread's registers does so through the thread's capability ([0061](0061-debugging.md), rule 3) before it replies, because the kernel reads no reply contents ([0047](0047-the-kernel-follows-sel4.md), rule 3). Or it may not reply, and act on the thread through its capability: suspend it, have the job's manager end its job, or hand it to a debugger. A handler that doesn't know a fault's kind doesn't reply, so the thread stays stopped ([0064](0064-the-call-header-and-wire-encoding.md), rule 9). A thread with no fault endpoint is suspended, and the kernel logs the fault ([0042](0042-log-ring-and-panic-path.md), rule 1). The one exception is a thread of the root server, whose fault panics the kernel ([0082](0082-supervision-of-system-servers.md), rule 6).
 3. **Faults are typed.** Every fault message names its kind, as its method number, and carries the program counter and the exception syndrome. Each kind adds what its handler needs. The kinds are:
 
    | Kind | When |

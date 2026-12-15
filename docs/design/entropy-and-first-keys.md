@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md).*
+*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
@@ -33,6 +33,7 @@ Where in the OS's initialization lifecycle the first certificates are minted dec
   - An **RBG2(P)** construction seeds its DRBG from a physical entropy source.
   - An **RBG2(NP)** construction seeds it from a non-physical source, such as timing jitter.
   - Either can give prediction resistance by reseeding before it generates.
+  - ASPIS's rule for long-lived keys, a reseed of at least 256 bits from healthy physical sources alone, is modeled on RBG2(P), Method 1. ASPIS doesn't claim RBG2(P): its sources aren't validated ([0076](../decisions/0076-the-entropy-service.md), rule 7).
   - Only **RBG3** constructions give full-entropy output.
 - **Trees of generators.** An RBGC construction lets the DRBGs on one platform form a tree. Each child is instantiated from its parent with 3*s*/2 bits of seed material [SP800-90C §7].
 - **Strength.**
@@ -67,24 +68,28 @@ sequenceDiagram
     participant HW as RNG drivers
     participant ES as Entropy service
     participant MS as Memory server
+    participant ST as Storage
     participant KS as Key service
     participant NS as Network server
     participant CA as Realm RPC CA
     FW->>Stub: seed from EFI_RNG_PROTOCOL, if present
     Stub->>K: boot information, with the seed in a page of its own
     K->>RS: start the root server and hand on the seed's page unread
-    RS->>ES: start the entropy service first, with the seed
+    RS->>ES: start the entropy service first, with the seed's page, unread
+    ES->>ES: absorb the seed, zero the page, delete its capability
     RS->>MS: start the memory server second
-    RS->>HW: start the hardware generator and jitter drivers
-    HW->>ES: health-tested samples
+    RS->>HW: start the hardware generator drivers, after the device manager
+    HW->>ES: samples, which the service health-tests
     Note over ES: The gate opens at 384 bits of credited min-entropy
+    RS->>ST: start storage after the gate
+    ST->>ES: the persisted seed, mixed in uncredited
     KS->>ES: reseed with prediction resistance, then generate
     Note over KS: First boot only: the genesis key, and from it the node UUID
     KS->>KS: operational TLS key, certified by the genesis key
     NS->>CA: enroll and obtain the node certificate
 ```
 
-**How the seed reaches the kernel.** The stub fills a page with bytes from `EFI_RNG_PROTOCOL` that it hasn't used for its own purposes, and erases every other copy. The page's address, length and source travel in the boot information. The kernel never reads the page. It hands it on and keeps no copy ([0041](../decisions/0041-boot-abi.md), rule 4). How the page travels through the root server to the entropy service, and how it is erased once ingested, is still open ([design backlog, D42](design-backlog.md#m3-node-user-space-and-the-entropy-gate)).
+**How the seed reaches the kernel.** The stub fills a page with bytes from `EFI_RNG_PROTOCOL` that it hasn't used for its own purposes, and erases every other copy. The page's address, length and source travel in the boot information. The kernel never reads the page. It hands it on and keeps no copy ([0041](../decisions/0041-boot-abi.md), rule 4). [0076](../decisions/0076-the-entropy-service.md), rule 1 settles how the page travels through the root server to the entropy service, and how it is erased once ingested ([design backlog, D42](design-backlog.md#m3-node-user-space-and-the-entropy-gate)). The root server copies its capability to the page into the entropy service when it spawns it, deletes its own copy and never maps the page. The service maps the page, absorbs the seed, overwrites the page with zeros, unmaps it and deletes the capability. The zeros reach main memory when the cache line is evicted, since user space can't clean cache lines, and the page stays reserved, zeroed, for the rest of the boot.
 
 **Who needs randomness, and when**
 
@@ -129,6 +134,17 @@ Both come after the gate, provided nothing can produce a key before the entropy 
 | A seed persisted in the store | — | Never. A cloned disk carries the same seed |
 | Entropy an operator supplies at a ceremony | — | Never; it is only mixed in |
 
+[0076](../decisions/0076-the-entropy-service.md), rules 2 and 3 set the credits for M3's platforms. Every hardware source here is conditioned, and none is validated, so a credit is a stated level of trust, not a measured rate:
+
+| Source | Credit |
+|---|---|
+| Conditioned hardware sources: virtio-rng, `RNDRRS`, the Pi 4's SoC generator | 1 bit per octet |
+| CPU timing jitter | 0 on QEMU. On the Pi 4, a third of the rate that C63 measures, and 0 until then |
+| The firmware's seed | 0 on QEMU and the Pi 4. The per-platform limit stays as a mechanism, for later platforms |
+| The persisted seed, and entropy an operator supplies | Never credited |
+
+The entropy service tests each source separately, with tests modeled on SP 800-90B's, on its conditioned output, at a false-alarm rate α = 2^-40. They aren't SP 800-90B's health tests, which run on raw noise (§4.3, item 6). Each source starts with a start-up test over at least 1,024 samples. Sources credited 0 are still mixed in and still tested.
+
 ### 4.3 Which DRBG
 
 - **HMAC_DRBG with SHA-512** (chosen).
@@ -163,17 +179,18 @@ Both come after the gate, provided nothing can produce a key before the entropy 
    - **Resolution:** a seed hook in test builds only. Decided: [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6–8.
      - Test builds are compiled with `--cfg aspis_test_build`, in a separate target directory, never as a Cargo feature.
      - In a test build, the entropy service accepts a fixed seed from a kernel argument, and credits it, so a run can be replayed. A production build doesn't recognize that argument.
+     - With the hook set, nothing else is mixed in: not virtio-rng, `RNDRRS`, jitter, the firmware's seed or a persisted seed. No QEMU configuration passes QEMU's `-seed` option ([0076](../decisions/0076-the-entropy-service.md), rule 13; [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 2 and 7).
      - CI checks every production image for test-only code, and fails the build on a hit.
 
 ## 6. Open questions
 
-- **Credit rates** for each source on each platform, including jitter measurements on the Pi 4.
-- **The Pi 4's SoC generator.** Its noise source isn't publicly documented, so how far can it be credited?
-- **The reseed interval.**
+- **Credit rates** for each source on each platform, including jitter measurements on the Pi 4. Decided: [0076](../decisions/0076-the-entropy-service.md), rule 2 (§4.2 above). The Pi 4's jitter rate waits for C63's measurement.
+- **The Pi 4's SoC generator.** Its noise source isn't publicly documented, so how far can it be credited? Decided: like every conditioned hardware source, 1 bit per octet ([0076](../decisions/0076-the-entropy-service.md), rule 2).
+- **The reseed interval.** Decided: [0076](../decisions/0076-the-entropy-service.md), rule 6. The root DRBG reseeds on a timer, as Linux's does, from every second early in boot up to every 60 seconds, and a due reseed never holds up output. A detected restore, resume or VM (virtual machine) generation change also forces a reseed, and ordinary output pauses until it (rules 9 and 10).
 - **IDs minted before the gate:** what fills the random field of the node's well-known objects. Decided: 0 ([0070](../decisions/0070-the-object-id-format.md), rule 6), and only reserved IDs are used before the gate ([0021](../decisions/0021-entropy-before-keys.md), rule 3).
 - **The realm-creation ceremony:** whether it should demand a full-entropy (RBG3) source, such as an HSM, for the root key. Decided: [0021](../decisions/0021-entropy-before-keys.md), rules 5 and 6. The ceremony demands a node that meets rule 5, with a physical source and prediction resistance, not an RBG3 source; entropy from an HSM may be mixed in but is never credited.
 - **Reproducible tests:** a seed-injection hook for test builds only, and how production builds are kept free of it. Decided: [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6–8. Only builds compiled with `--cfg aspis_test_build` contain the hook, and CI checks that production images hold no test code.
-- **The persisted seed:** where it lives in the store, and when it is rewritten.
+- **The persisted seed:** where it lives in the store, and when it is rewritten. Decided: it lives in the system volume's root record ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4). It is read after the gate, when storage starts, mixed in uncredited and rewritten at once. It is rewritten again at an orderly shutdown and after a detected restore, never periodically ([0076](../decisions/0076-the-entropy-service.md), rule 11).
 - **Time synchronization** that doesn't depend on certificates a node can't yet validate.
 
 ## Sources

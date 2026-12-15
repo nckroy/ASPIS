@@ -4,7 +4,7 @@
 # 0065. Typed errors and minor versions on the wire
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-13
+- **Date:** 2026-11-25, updated 2026-12-20
 
 ## Context
 
@@ -46,7 +46,8 @@ Layouts, grammars and tables are in the [call-language specification](../design/
 - [0054](0054-ipc-endpoints.md), [0056](0056-faults-and-page-fetch-deadlines.md) and [0057](0057-memory-objects-and-the-pager-protocol.md) match it: "timed out" and "canceled" report delivery, and Fail carries the error key.
 - **D26 is settled**: errors by rules 1 to 5, the system's errors by rules 6 and 7, new fields by rules 9 to 11, and too-new calls by rule 12.
 - **`aspis.rpc`'s number** is `0x0001` under the reserved authority ([0070](0070-the-object-id-format.md), rule 5).
-- **Still open**, in the specification: [L13](../design/call-language.md#l13-token-rejected-reasons) (token-rejected reasons), [L23](../design/call-language.md#l23-error-size-limits-and-free-text) (error size and free text), [L14](../design/call-language.md#l14-errno-mapping) and [L15](../design/call-language.md#l15-the-https-binding) (errno and HTTPS), [L43](../design/call-language.md#l43-keeping-a-fails-error-key) (a Fail's key), [L04](../design/call-language.md#l04-request-ids-the-reply-cache-and-default-deadlines) (the reply cache), [L20](../design/call-language.md#l20-the-tree-staleness-bound) (the staleness bound) and [L21](../design/call-language.md#l21-older-majors-of-the-interfaces-the-kernel-calls) (older majors of the interfaces the kernel calls).
+- **Settled since:** the interface that fetches a Fail's full error ([L43](../design/call-language.md#l43-keeping-a-fails-error-key)) by [0077](0077-the-object-store-and-the-storage-servers.md), rule 8, and the reply cache ([L04](../design/call-language.md#l04-request-ids-the-reply-cache-and-default-deadlines)) by [0071](0071-the-call-runtime.md), rules 2 to 5.
+- **Still open**, in the specification: [L13](../design/call-language.md#l13-token-rejected-reasons) (token-rejected reasons), [L23](../design/call-language.md#l23-error-size-limits-and-free-text) (error size and free text), [L14](../design/call-language.md#l14-errno-mapping) and [L15](../design/call-language.md#l15-the-https-binding) (errno and HTTPS), [L20](../design/call-language.md#l20-the-tree-staleness-bound) (the staleness bound) and [L21](../design/call-language.md#l21-older-majors-of-the-interfaces-the-kernel-calls) (older majors of the interfaces the kernel calls).
 
 ## References
 

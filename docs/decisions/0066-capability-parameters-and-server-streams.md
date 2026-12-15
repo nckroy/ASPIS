@@ -4,7 +4,7 @@
 # 0066. Capability parameters and server streams
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-20
 
 ## Context
 
@@ -67,7 +67,7 @@ Claude drafted this record from the discussion. The [call-language specification
 - **Capabilities passed between nodes keep object-capability semantics**: revoking a session reaches every proxy. The cost is a route through the exporting node, and proxy chains until three-party handoff ([L26](../design/call-language.md#l26-three-party-handoff)).
 - **Writable memory and other kernel objects stay on their node** ([L27](../design/call-language.md#l27-writable-memory-across-nodes)).
 - **Sharing a session capability costs one `session_dup` call.** Copies made outside the binding share one badge.
-- **D27 is settled.** The IDL form is rule 1, the ABNF rule 2, translation between nodes rules 4 and 5, and streams for catalog watches, rotation pushes and log tails rules 6 to 9 ([Worked fits](../design/call-language.md#worked-fits)). The specification keeps open the bind message, reconnection, HTTPS streams, stream history, default limits, content-hash descriptors, client streams and the identify operation ([L05](../design/call-language.md#l05-the-bind-message), [L07](../design/call-language.md#l07-sessions-across-reconnection), [L16](../design/call-language.md#l16-streams-over-https), [L18](../design/call-language.md#l18-stream-history-and-replicas), [L24](../design/call-language.md#l24-per-session-defaults), [L28](../design/call-language.md#l28-content-hash-descriptors), [L29](../design/call-language.md#l29-client-and-bidirectional-streams), [L41](../design/call-language.md#l41-the-identify-operation)).
+- **D27 is settled.** The IDL form is rule 1, the ABNF rule 2, translation between nodes rules 4 and 5, and streams for catalog watches, rotation pushes and log tails rules 6 to 9 ([Worked fits](../design/call-language.md#worked-fits)). [0072](0072-the-bind-interface-and-bootstrap-binding.md) settles the bind message but for its token-carrying form and what C29 decides, [0079](0079-base-discovery-and-enumeration.md), rule 4 settles stream history for enumeration, and [0071](0071-the-call-runtime.md), rule 8 keeps the default limits for M3. The specification keeps open the rest of those three, and reconnection, HTTPS streams, content-hash descriptors, client streams and the identify operation ([L05](../design/call-language.md#l05-the-bind-message), [L07](../design/call-language.md#l07-sessions-across-reconnection), [L16](../design/call-language.md#l16-streams-over-https), [L18](../design/call-language.md#l18-stream-history-and-replicas), [L24](../design/call-language.md#l24-per-session-defaults), [L28](../design/call-language.md#l28-content-hash-descriptors), [L29](../design/call-language.md#l29-client-and-bidirectional-streams), [L41](../design/call-language.md#l41-the-identify-operation)).
 
 ## References
 

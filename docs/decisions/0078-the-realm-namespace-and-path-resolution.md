@@ -1,0 +1,172 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0078. The realm namespace and path resolution
+
+- **Status:** Accepted
+- **Date:** 2026-12-14, updated 2026-12-20
+
+## Context
+
+ASPIS names objects in one tree, as Domain/OS did. [0012](0012-posix-compatibility-layer.md), rule 5 makes `//` the network root and `/` a POSIX (Portable Operating System Interface) instance's root. [0002](0002-capability-security-model.md), rule 3 makes the name service the manager that binds a process to a directory. The design backlog leaves the rest open:
+
+- **D51** asks where `//<realm>/sys/…`, `//<realm>/apps/…` and the catalog's view sit, how nodes appear, how friendly names sit over node UUIDs (universally unique identifiers), and where the name service runs. "Node names are UUIDs with a friendly name on top" is a [founding requirement](README.md#founding-requirements) with no mechanism yet.
+- **D52** asks whether lookups return IDs or capabilities, what is checked at each path component, what `..` means at an instance's root and at `//`, how symbolic links and variant links work, and how a process that holds only root and working-directory capabilities reaches `//`.
+- **A conflict** in the backlog, "Reaching `//` from a confined process": 0012, rule 5 makes `//` the network root, while [0025](0025-twelve-factor-app-contract.md), rule 3 says an app's process's namespace "holds only four things".
+
+C23 builds the name service ([build plan](../design/build-plan.md)). Its scope names `/`, `//`, mounts and variant links.
+
+### What accepted records already fix
+
+- **IDs grant nothing** ([0002](0002-capability-security-model.md), rule 2). A process binds to an ID at the object's manager, which checks policy ([0002](0002-capability-security-model.md), rule 3; [0014](0014-versioned-object-apis.md), rule 4). An ID resolves to a capability wherever the object lives ([0004](0004-network-transparency-and-failure.md), rule 2).
+- **Names are byte strings,** UTF-8 (the Unicode encoding) by convention ([0012](0012-posix-compatibility-layer.md), rule 5).
+- **Examples already use `//<realm>/`** as the first component: `//<realm>/apps/<app>/<deploy>` ([0026](0026-realm-as-cloud-provider.md), rule 2) and `//<realm>/sys/sql`, where an administrator mounts an application's published object ([0027](0027-applications-extend-the-system.md), rule 8). The catalog lists mounts at system names ([0028](0028-discovery-and-realm-catalog.md), rule 2).
+- **Permissions are Cedar policies in the realm's authorization tree** ([0016](0016-authorization-sparse-merkle-tree.md), rule 1; [0018](0018-cedar-policy-language.md), rule 2). A manager reads them from the tree, and asks its node's PDP (policy decision point) for a decision ([0019](0019-authzen-decision-protocol.md)).
+- **A resource's parent,** such as its containing directory, comes from the object's manager ([0018](0018-cedar-policy-language.md), rule 3). Directory-inherited access comes from Cedar's entity model (its Consequences). Yet directories belong to the name service and files to their type managers. So a file's manager must learn which directories hold it. Nothing said how.
+- **Before the first PDP,** authority comes only from the capabilities the root server hands out ([0018](0018-cedar-policy-language.md), rule 5). [0072](0072-the-bind-interface-and-bootstrap-binding.md) gives each client one bind grant per manager its manifest allows (rule 4). A manager authorizes a bind by the grant's badge, and never hands out its unbadged endpoint (rule 2).
+- **The node's root directory** is a node-authority well-known object, `0xf001`, of class `directory` ([0070](0070-the-object-id-format.md), rule 5). It carries no ID until the key service reports the node's authority, and is reached only by capability until then ([0050](0050-ids-for-kernel-objects.md), rule 6).
+- **A process starts with what spawn gives it:** named initial capabilities, delivered in the startup block, a page the spawner fills ([0060](0060-processes-native-spawn-and-elf.md), rules 2 and 4). The startup block's CAPS record names each capability with a label of 1 to 32 octets. These are names, not paths.
+
+### The constraint that shapes M3
+
+M3 has no node authority. The key service mints the genesis key in M4 (C25). So in M3 nothing but reserved objects has an ID, and storage can't mint one ([0001](0001-object-identifiers.md), rule 4). There is no PDP (C32), no token on a bind (C39), no network server (C29), no location service (C50) and no realm. A directory entry that maps a name to an ID has little to map to. The options were volatile entries in M3 with persistent ones tested on the host; store-local handles renamed at genesis, a second naming scheme to retire; or a fixed test authority in test builds, shared with C22. The project owner chose the first: host tests with synthetic IDs, and no test authority now.
+
+### Precedents and options
+
+- **Domain/OS** had one hierarchy: `//` the network root, `/` the node's root. Directories mapped each name to a UID (unique identifier) or to a link substituted during resolution ([research note, §2.3](../research/aegis-domain-os.md#23-naming)). `//` listed nodes by friendly name over a node number, and every node kept a copy of the network root (the comp.sys.apollo FAQ, or frequently asked questions, items 4.22 and 5.13). Variant links put `$(SYSTYPE)` in link text, so one path resolved differently for BSD (Berkeley Software Distribution) and System V processes. Where Domain/OS took the variable's value from isn't confirmed from a primary source: FAQ item 5.23 shows only a path, and *Domain/OS Design Principles* is still unread.
+- **DCE** (Distributed Computing Environment) 1.1 names a global root `/...` and the local cell's root `/.:`. ASPIS realms are "like DCE cells" ([0004](0004-network-transparency-and-failure.md), rule 1), so `//<realm>/…` is DCE's `/.../<cell>/…`, and a link to the local realm is DCE's `/.:`.
+- **Plan 9** gives each process its own namespace, built with `bind` and `mount`. Its kernel keeps each channel's absolute name, so `..` is lexical (Pike, "Lexical File Names in Plan 9").
+- **Fuchsia** has no global root. Each component receives "a table that maps one or more namespace path prefixes to object handles", and "There is no ambient authority." Its servers refuse `..`, and the client library cleans paths lexically. A symbolic link's target means nothing to the server; the client follows it.
+- **QNX** sends each path to a central process manager, which matches it against a prefix tree of resource managers. That central table is a hub every open passes through.
+- **seL4's Microkit and Genode** resolve names at build time or through the parent that starts a process. Capability systems put naming in user space, close to whoever starts the process.
+- **NetBSD's magic symlinks and DragonFly BSD's `varsym`** expand variables inside ordinary symbolic links. That reinterprets links that programs wrote literally.
+- **POSIX.1-2024** (Issue 8), XBD (the Base Definitions volume) 4.16: after two leading slashes, "the first component following the leading <slash> characters may be interpreted in an implementation-defined manner", and "in the root directory, dot-dot may refer to the root directory itself". Its floor on symbolic links followed, `_POSIX_SYMLOOP_MAX`, is 8. Linux follows at most 40, and its `openat2` can refuse to leave a starting directory (`RESOLVE_BENEATH`).
+
+The options weighed, question by question:
+
+- **What sits at `//`:** realms by domain, each with its own top-level names (chosen); `//` as the local realm, with others under `//realms/` (which changes a path's meaning with the realm it is used in, and contradicts the examples above); or nodes, as in Domain/OS (no home for realm-wide names).
+- **Friendly node names:** one lowercase DNS (Domain Name System) label with a separate UTF-8 display name (chosen); or any UTF-8 name, which allows look-alike characters, needs IDNA (Internationalized Domain Names in Applications) to reach DNS, and can't travel in ASCII (American Standard Code for Information Interchange) kernel arguments ([0041](0041-boot-abi.md), rule 5).
+- **Where the name service runs:** one per node (chosen); one per POSIX instance (native processes have no instance); one per realm (a partition breaks local lookups).
+- **Who resolves:** the client, with each manager resolving as far as it owns (chosen); one component per call (slow); a central resolver (a hub).
+- **What a lookup returns:** the ID and a way to bind (chosen); IDs only (nothing yet finds an ID's manager); capabilities only (the name service would bind on the target's behalf, a confused deputy, and a persistent entry can't hold a capability).
+- **Checks:** a lookup check on every directory traversed (chosen); only the starting capability and the final bind, as Fuchsia and Capsicum do, under which denying a directory doesn't stop traversal past it.
+- **`..`:** lexical in the client (chosen); server-side, which lets a directory capability reach its parent and breaks confinement.
+- **Variant links:** a separate entry kind with a fixed set of variables the spawner sets (chosen); Domain/OS's `$(NAME)` in ordinary links, from the environment, which changes the meaning of POSIX links that contain `$(` and lets a caller steer what a trusted program opens; or none.
+- **Reaching `//`:** through a per-process table of path prefixes (chosen, the backlog's named option); or always, filtered by policy, which is ambient authority.
+- **Mounts:** both shared mounts and per-process views (chosen); only one of them.
+
+Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14.
+
+## Decision
+
+1. **`//` lists realms by their domain.** `//<realm-domain>/` is the realm's root. Under it are `nodes`, `sys`, `apps`, `catalog` and `principals`.
+   - `sys` holds realm functions ([0027](0027-applications-extend-the-system.md), rule 8), `apps` the apps and their deploys ([0026](0026-realm-as-cloud-provider.md), rule 2), `catalog` the catalog's view ([0028](0028-discovery-and-realm-catalog.md)), and `principals` people, groups and services.
+   - Each node's root directory has a `realm` link to its own realm's root, as DCE's `/.:` is, so a script needn't spell the domain.
+2. **Friendly node names are entries in `//<realm-domain>/nodes/`,** each naming a node object's ID. The realm registry keeps them unique.
+   - A friendly name is one lowercase DNS label: an LDH (letters, digits, hyphen) label of RFC 5890, section 2.3.1, with lowercase letters only. That is 1 to 63 octets of `a`–`z`, `0`–`9` and `-`, with no hyphen first or last. So it is also `<name>.<realm-domain>` in DNS, and fits ASCII kernel arguments.
+   - A UTF-8 display name is a separate attribute of the node object.
+   - A rename changes the entry, never an ID.
+   - The text form of the node's UUID also resolves in `nodes/` ([0070](0070-the-object-id-format.md), rule 8, the node UUID; rule 2, its text form).
+3. **Each node runs one name service.** It manages the directories stored on that node, and is their manager in the sense of [0002](0002-capability-security-model.md), rule 3.
+   - It is node service `0x8004` ([0070](0070-the-object-id-format.md), rule 5). Like every reserved node-service ID, it always means the caller's own node's service ([0001](0001-object-identifiers.md), rule 7).
+   - Realm directories are presented by the realm services that own their data, not copied into any name service.
+   - Each node's name service builds `//` itself.
+   - A POSIX instance has no name service of its own. Its `/` is a root directory capability ([0012](0012-posix-compatibility-layer.md), rule 3).
+4. **The client resolves a path.** The client runtime sends the rest of the path to the directory session it starts from. That manager resolves every component it owns, and returns either the final entry or a continuation: the next object and the path still to resolve.
+   - A continuation comes at a symbolic link, at a variant link, and at an entry whose target another manager serves (a shared mount, rule 12).
+   - A resolution follows at most 40 continuations, Linux's limit. One that needs more fails.
+   - So a path costs one call per manager crossed, not one per component, and no central resolver sits in every open.
+5. **An entry holds its target's ID and kind.** The kinds are an object, a symbolic link and a variant link (rule 9).
+   - **From C39,** a lookup returns the target's ID and, where another manager serves it, a capability to that manager's bind endpoint. That capability grants only the right to ask for a bind, as a DCE server entry gave a binding. The bind is still made at the target's manager, which checks policy ([0002](0002-capability-security-model.md), rule 3).
+   - **Until C39,** while binds still rest on the root server's grants, lookups return IDs only. A client binds a target with a grant its manifest already gave it ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). The name service holds no other manager's bind capability, so it can neither act as a confused deputy nor pass on grants beyond the caller's manifest.
+   - When the final object is one the name service itself serves, such as a directory, `open(path, interface, minimum minor)` resolves and binds in one round trip.
+6. **Every directory traversed is checked for lookup,** with one AuthZEN batch per manager crossed ([0019](0019-authzen-decision-protocol.md)). A walk starts from a directory session whose bind was checked, so it checks the directories below.
+   - This gives directory permissions one meaning, for native and POSIX programs alike: a denial on a directory stops traversal past it ([0012](0012-posix-compatibility-layer.md), rule 6).
+   - **Until C39,** each manager's bootstrap authorizer makes the check from the session's grant: a session whose grant includes the directory interface's `lookup` action group passes every directory that manager owns. Real per-directory checks start with C39's PDP batch.
+7. **A directory has exactly one parent. Other objects may have several.**
+   - Each object's manager keeps the IDs of its parents, as part of the object. The name service's link and unlink update them. That is how a manager gives the PDP a resource's parent ([0018](0018-cedar-policy-language.md), rule 3), with no change to that rule or to [0002](0002-capability-security-model.md), rule 3.
+   - A directory's ancestors are its path, which its name service knows.
+   - The protocol by which link and unlink reach the other manager, and how parents reach the PDP, are C31's and C39's ([call-language L44](../design/call-language.md#l44-object-types-in-cedar)).
+8. **`..` is lexical, in the client runtime.**
+   - The runtime keeps each directory capability's resolved path, with symbolic links already expanded. `..` drops the last component.
+   - `..` is clamped at the process's root and at `//`: `/..` is `/`, and `//..` is `//`.
+   - A directory capability opened in beneath mode refuses a `..` that would leave it, as Linux's `RESOLVE_BENEATH` does.
+   - A manager never resolves `..`, and refuses a path that contains it. So a directory capability never reaches its parent.
+   - Because links are expanded first and a directory has one parent (rule 7), this `..` is POSIX's physical one.
+9. **Variant links and symbolic links are entry kinds of their own.**
+   - **A variant link** is made by a native call, never by POSIX `symlink`. Its target may use `$(NAME)` with one of a fixed set of variables: `SYSTYPE` (the personality), `ARCH`, `NODE` and `REALM`. The process's spawner sets their values with its namespace (rule 10). The program's environment never does, so a caller can't steer what a trusted program opens.
+   - **A symbolic link** holds an opaque target of octets, which no manager interprets. The client runtime follows it, as POSIX resolves one: a target that begins with `/` from the process's root, any other from the link's directory. POSIX `symlink` and `readlink` map onto it.
+   - Following either kind counts against rule 4's 40 continuations, which bounds loops.
+10. **A process's namespace is a bounded table of path prefixes,** each mapped to one of its initial capabilities. The runtime resolves a path from the longest prefix that matches it.
+    - The table travels in the startup block's NAMESPACE record, type 13. It lists at most 8 prefixes of at most 48 octets each, and names each prefix's capability by its index in CAPS. That is about 0.5 KiB at most. A worst-case block must still fit in its one page, and the minor that adds the record carries a test that it does ([kernel specification K91](../design/kernel-specification.md#k91-the-startup-blocks-minor-11)).
+    - A spawner with a larger namespace passes it as a memory object named in CAPS.
+    - **A process reaches `//` only if its spawner gives it**, as a prefix in this table ([0012](0012-posix-compatibility-layer.md), rule 5). The default POSIX instance's root includes it. An app's processes get only the four things of [0025](0025-twelve-factor-app-contract.md), rule 3, and reach realm objects through their bindings.
+11. **In M3 the name service serves volatile entries and reserved IDs.**
+    - A volatile entry lives only in the name service's memory, and is lost when the node stops.
+    - Persistent entries, which name objects with node-authority IDs, are built in C23 and tested on the host with synthetic IDs. They are tested in QEMU (Quick Emulator) once C25 mints the genesis key. M3 adds no test authority now. If C22 or C23 needs end-to-end QEMU tests of stored, named objects, one shared test authority may be added then ([0077](0077-the-object-store-and-the-storage-servers.md), Consequences).
+12. **Shared mounts are entries, and per-process views are the namespace table.**
+    - **A shared mount** is a directory entry whose target another manager serves. Resolution continues at that manager (rule 4). Everyone who resolves through the directory sees it. It is made with the directory interface's `mount` method. The administrator's mounts of [0027](0027-applications-extend-the-system.md), rule 8 are this kind.
+    - **A per-process view** is the spawner's namespace table (rule 10). It needs no new mechanism.
+    - **Until C39,** only a session whose grant includes the directory interface's `mount` action group may make a shared mount, and M3's manifest gives that to no one. So M3 makes no shared mounts. From C39 the PDP authorizes `mount` as a directory action.
+    - In a POSIX instance, `mount` maps to a shared mount on a directory that instance's servers own, and `chroot` to a per-process view: the process gets a different root capability.
+
+The directory interface is `aspis.directory/1`, which holds the number `0x0210` ([0070](0070-the-object-id-format.md), rule 5). It builds on the enumeration interface, `aspis.collection/1` ([0079](0079-base-discovery-and-enumeration.md), rule 3). The built-in type `aspis.directory` takes a number in `0x1000`–`0x1fff`, which C23 picks.
+
+This diagram shows a resolution that crosses two managers from C39, when lookups return a capability to the next manager's bind endpoint (rule 5). Before C39 the continuation carries no capability, and the client binds manager B with a grant from its manifest.
+
+```mermaid
+sequenceDiagram
+    participant C as Client runtime
+    participant A as Name service (manager A)
+    participant B as Manager B
+    C->>A: walk "a/b/c/d" on a directory session
+    A->>A: check lookup on its directories in the path, in one batch
+    A-->>C: continuation at b: target ID, B's bind capability, rest "c/d"
+    C->>B: bind the target ID, aspis.directory/1
+    B-->>C: directory session
+    C->>B: walk "c/d"
+    B->>B: check lookup on its directories in the path, in one batch
+    B-->>C: final entry: ID and kind
+```
+
+## Consequences
+
+- **This record settles D51 and D52,** symbolic links and mounts included, and answers the conflict "Reaching `//` from a confined process" with the edit of [0012](0012-posix-compatibility-layer.md), rule 5 (rule 10). D51 by rules 1 to 3, D52 by rules 4 to 10 and 12.
+- **The 0018 gap closes without an edit.** Rule 7 gives each manager its objects' parents, as [0018](0018-cedar-policy-language.md), rule 3 requires, and gives `..` a single meaning. The cost: link and unlink become two-manager operations.
+- **A walk costs one PDP batch per manager crossed,** from C39. POSIX programs and administrators get the behavior they expect from directory permissions.
+- **Until C39, lookups return IDs only.** A client must hold a manifest grant for every manager it binds. In M3 that costs nothing: the name service's entries are volatile or name reserved IDs, and no shared mount exists.
+- **M3's QEMU tests don't show persistent directories** (rule 11). C22's store has no named objects to show either. Host tests cover the logic, which doesn't depend on where IDs come from.
+- **Directory capabilities stay confined.** No server resolves `..`, so a capability to a directory reaches only what is below it.
+- **Variant links keep the AEGIS feature** without reinterpreting ordinary links. The set of variables must be curated, and grows only by editing rule 9.
+- **The startup block gains a record.** Its page was nearly full in the worst case, which is why the table is bounded (rule 10).
+- **Still open, each with its owner:**
+  - whether the NAMESPACE record joins the startup block's minor 1.1 or comes in 1.2 ([kernel specification K91](../design/kernel-specification.md#k91-the-startup-blocks-minor-11); C19a and C23), and its exact layout, with how the spawner passes the variant-link variables and their values' forms (C23; the [kernel specification's startup block](../design/kernel-specification.md#the-startup-block));
+  - the directory interface: its methods (such as `walk`, `open`, `link`, `unlink`, `rename` and `mount`), its action groups beyond `lookup` and `mount`, the continuation's form, the error for a resolution past 40 continuations, and the type number (C23);
+  - what a node shows at `//` before it belongs to a realm (C23);
+  - whether the registry refuses a friendly name that has a UUID's form, which would collide with rule 2's UUID entry (C23's grammar, with C36's registry);
+  - which realm service presents each realm directory: the registry (C36), the catalog (C51) and the control plane (C54) are the candidates, and who presents `sys` is not decided;
+  - how other realms appear under `//` (D114);
+  - where a new node's friendly name comes from, and its default before an administrator picks one (D94);
+  - how link and unlink reach the other manager, and how parents reach the PDP (C31 and C39; L44);
+  - where a subtree's failure policy is recorded ([0012](0012-posix-compatibility-layer.md), rule 7), what `readlink` shows for a variant link, and remote paths such as `//<realm-domain>/nodes/<node>/…` in POSIX (C42);
+  - assembling namespaces for the processes the process manager spawns (C49), and the exact contents of an app's namespace (D107);
+  - reaching directories on other nodes (C29) and objects that moved (C50);
+  - where Domain/OS took `$(SYSTYPE)`'s value from. It doesn't change rule 9.
+
+## References
+
+- [0001](0001-object-identifiers.md), [0002](0002-capability-security-model.md), [0004](0004-network-transparency-and-failure.md), [0012](0012-posix-compatibility-layer.md), [0014](0014-versioned-object-apis.md), [0016](0016-authorization-sparse-merkle-tree.md), [0018](0018-cedar-policy-language.md), [0019](0019-authzen-decision-protocol.md), [0025](0025-twelve-factor-app-contract.md), [0026](0026-realm-as-cloud-provider.md), [0027](0027-applications-extend-the-system.md), [0028](0028-discovery-and-realm-catalog.md), [0041](0041-boot-abi.md), [0050](0050-ids-for-kernel-objects.md), [0060](0060-processes-native-spawn-and-elf.md), [0070](0070-the-object-id-format.md)
+- [0072](0072-the-bind-interface-and-bootstrap-binding.md) (rules 2 and 4) and [0079](0079-base-discovery-and-enumeration.md) (rule 3)
+- [Design backlog](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate): D51, D52, D94, D107, D114; [Conflicts between accepted ADRs](../design/design-backlog.md#conflicts-between-accepted-adrs)
+- [Build plan](../design/build-plan.md): C23; [POSIX compatibility note, §4.4](../design/posix-compatibility.md#44-pathnames); [extensibility and discovery note, §8](../design/extensibility-and-discovery.md#8-open-questions); [node components](../design/node-components.md); [kernel specification, the startup block](../design/kernel-specification.md#the-startup-block); [call-language L44](../design/call-language.md#l44-object-types-in-cedar)
+- [AEGIS and Domain/OS research note, §2.3](../research/aegis-domain-os.md#23-naming)
+- [comp.sys.apollo FAQ](https://jk.kom.tuwien.ac.at/Software/Apollo/FAQ.html), revision 5, December 2001: items 4.5, 4.22, 5.13 and 5.23
+- The Open Group, [*DCE 1.1: Directory Services*, chapter 1](https://pubs.opengroup.org/onlinepubs/9629499/chap01.htm)
+- Plan 9: [`walk(5)`](https://9p.io/magic/man2html/5/walk); Rob Pike, ["Lexical File Names in Plan 9, or Getting Dot-Dot Right"](https://9p.io/sys/doc/lexnames.html)
+- Fuchsia: [Namespaces](https://fuchsia.dev/fuchsia-src/concepts/process/namespaces); ["Dot-dot considered harmful"](https://fuchsia.dev/fuchsia-src/concepts/filesystems/dotdot); [`fuchsia.io`](https://fuchsia.dev/reference/fidl/fuchsia.io)
+- QNX 8.0 System Architecture, ["Resolving pathnames"](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/proc_Resolving_pathnames.html)
+- [seL4 Microkit User Manual, v2.4.0](https://github.com/seL4/microkit/blob/2.4.0/docs/manual.md) (30 October 2026); *Genode Foundations* 26.05, ["The init component"](https://genode.org/documentation/genode-foundations/26.05/system_configuration/The_init_component.html)
+- NetBSD [`symlink(7)`](https://man.netbsd.org/symlink.7); DragonFly BSD [`varsym(1)`](https://man.dragonflybsd.org/?command=varsym&section=1)
+- [POSIX.1-2024](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html) (IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8), XBD 4.16, Pathname Resolution
+- Linux man-pages 6.20: [`openat2(2)`](https://man7.org/linux/man-pages/man2/openat2.2.html) and [`path_resolution(7)`](https://man7.org/linux/man-pages/man7/path_resolution.7.html)
+- [RFC 5890](https://www.rfc-editor.org/rfc/rfc5890), Internationalized Domain Names for Applications (IDNA): Definitions and Document Framework, section 2.3.1 (LDH label)

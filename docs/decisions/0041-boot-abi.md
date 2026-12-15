@@ -4,7 +4,7 @@
 # 0041. The boot ABI: entry state, boot information and kernel arguments
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-14
+- **Date:** 2026-11-25, updated 2026-12-19
 
 ## Context
 
@@ -42,14 +42,14 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - **The header** holds the magic `ASPISBI\0`, a major and minor version, its own length, the total length and the number of records.
    - **Each record** has a 32-bit type and a 32-bit length, then its payload, padded to 8 bytes.
    - **Unknown records are skipped.** A type with its top bit set is critical: a kernel that doesn't know it refuses to boot, and says why on the UART.
-   - **Versions.** A new record is a minor version, and so is a new memory type, which a reader that doesn't know it treats as memory it may not use. Changing a record's meaning is a major version. Version 1.0 is M1's; 1.1 (C17b) adds the root server image's record and memory type; 1.2 (C70) adds the kernel symbols record.
+   - **Versions.** A new record is a minor version, and so is a new memory type, which a reader that doesn't know it treats as memory it may not use. Changing a record's meaning is a major version. Version 1.0 is M1's; 1.1 (C17b) adds the root server image's record and memory type; 1.2 (C70) adds the kernel symbols record; 1.3 (C73) adds the persistent panic region's record and memory type.
    - Integers are little-endian: this is an in-memory structure between two programs on one processor, not a message ([0013](0013-abnf-for-protocols-and-calls.md), rule 4).
 3. **The records** are:
 
    | Record | Contents |
    |---|---|
    | Command line | The kernel arguments, converted from UTF-16 to ASCII (rule 5) |
-   | Memory map | Each range with an ASPIS type (usable, firmware-reserved, ACPI reclaimable, ACPI non-volatile, MMIO, kernel image, initial image, boot information, framebuffer, seed, root server image) and the original UEFI type and attributes. UEFI runtime regions are firmware-reserved ([0039](0039-no-uefi-runtime-services.md), rule 2) |
+   | Memory map | Each range with an ASPIS type (usable, firmware-reserved, ACPI reclaimable, ACPI non-volatile, MMIO, kernel image, initial image, boot information, framebuffer, seed, unusable, root server image, persistent panic region) and the original UEFI type and attributes. UEFI runtime regions are firmware-reserved ([0039](0039-no-uefi-runtime-services.md), rule 2) |
    | Device tree | The physical address and size of the device tree blob, copied into reserved memory |
    | ACPI | The physical address of the ACPI 2.0 RSDP |
    | Framebuffer | Base, size, width, height, stride and pixel format of the linear GOP framebuffer ([0009](0009-text-as-graphics-console.md), rule 2), if there is one |
@@ -60,11 +60,12 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    | Stub | The stub's version, how it was started (GRUB `linux`, `chainloader` or direct), whether it was entered at EL2, and the firmware vendor and revision |
    | Kernel symbols | The physical address and size of the kernel's panic symbol table, and the kernel's build ID with its kind ([0061](0061-debugging.md), rule 2). The stub copies the table from its `.ksyms` section to the pages right after the kernel's span, inside the range the memory map types as kernel image, so the kernel never hands it out as usable. Absent when the build carries no table |
    | TPM event log | Reserved for measured boot (C64) |
+   | Persistent panic region | The physical address and size of a RAM (random-access memory) region the stub reserves on every boot, where the kernel's panic path writes its record so that the next boot's root server can read it ([0082](0082-supervision-of-system-servers.md), rule 8). The memory map types the region as "persistent panic region", so the kernel never hands it out as usable. Where the stub places it, and the record's format, are open ([kernel specification, K93](../design/kernel-specification.md#k93-the-persistent-panic-region)). Its tag is 13, from version 1.3, and it isn't critical |
 
    Only the memory map and the kernel placement are required. The root server image's tag is 11, from version 1.1, and it isn't critical: a kernel older than 1.1 starts no root server, and excludes the image's pages as memory of a type it doesn't know. The root server is the initial image's executable entry named `root-server` ([0037](0037-initial-image-format-and-contents.md), rule 3). The stub checks the entry's digest, plans it with `aspis-elf` under the policy every spawner applies, and copies and relocates it for the base `ROOT_SERVER_BASE`, 4 MiB, until C78 ([kernel specification K80](../design/kernel-specification.md#k80-loading-the-root-servers-image)). It also refuses a root server with thread-local storage, a `PT_GNU_STACK` asking for more than the 256 KiB stack the kernel gives it, or program headers outside a loaded read-only segment. A root server it can't load stops the boot. [0037](0037-initial-image-format-and-contents.md), rule 4's mapping in place covers the executables the root server starts, not the root server itself, which the stub copies. The kernel symbols record's tag is 12, from version 1.2, and it isn't critical: a kernel that doesn't know it prints its panic backtrace as offsets from its start ([kernel specification](../design/kernel-specification.md#the-panic-symbol-table)). The kernel prefers the device tree to ACPI when it has both ([0007](0007-initial-hardware-targets.md), rule 3).
 4. **The seed is passed on, never kept.**
    - The stub fills the seed's page with bytes from `EFI_RNG_PROTOCOL` that it hasn't used for its own purposes, and erases every other copy.
-   - The kernel never reads the page. It hands the page on as D42 decides, and keeps no copy ([0021](0021-entropy-before-keys.md), rule 1).
+   - The kernel never reads the page. It gives the page's memory object to the root server, which passes it unread to the entropy service ([0076](0076-the-entropy-service.md), rule 1), and keeps no copy ([0021](0021-entropy-before-keys.md), rule 1).
 5. **Kernel arguments are ASCII words separated by spaces**, with this grammar:
 
    ```abnf
@@ -92,7 +93,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
      - `console` (`fb`, `uart` or `fb,uart`), and `console.cell` (`16`, `24` or `32`; [0034](0034-noto-fonts-under-ofl.md), rule 4);
      - `log.size` and `log.level` ([0042](0042-log-ring-and-panic-path.md));
      - `initfs`, an ESP path that only the stub reads (rule 6).
-   - **Other keys.** Keys under `root.` are passed to the root server without being read. In test builds, keys under `test.` are reserved ([0036](0036-qemu-configuration-and-test-builds.md), rule 7). Any other key is logged and ignored.
+   - **Other keys.** Keys under `root.` are passed to the root server without being read. The root server reads `root.<entry>.<key>=v` as `key=v` in that entry's environment, and `root.<key>` as its own. No `root.` argument grants authority ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 10). In test builds, keys under `test.` are reserved ([0036](0036-qemu-configuration-and-test-builds.md), rule 7). Any other key is logged and ignored.
    - **The grammar file.** The grammar, each key's value rules and test vectors live in a grammar file that CI checks ([0013](0013-abnf-for-protocols-and-calls.md), rule 6). The parser is a fuzzing target (C71).
 6. **The stub finds the initial image in this order:**
    1. through `LoadFile2`, if GRUB offers the `LINUX_EFI_INITRD_MEDIA_GUID` device path;
@@ -105,7 +106,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
 
 - **The kernel's first code is simple.** It starts in a known state, with one pointer, and doesn't need to know which loader started it.
 - **The format can grow.** Measured boot, ACPI-first platforms and new firmware facts add records without breaking older kernels, and a record no kernel may ignore can say so.
-- **The seed travels in a page of its own**, which D42 can hand on as a memory object without anyone reading it.
+- **The seed travels in a page of its own**, which the root server hands on as a memory object, without anyone reading it, to the entropy service ([0076](0076-the-entropy-service.md), rule 1).
 - **Arguments in a GRUB menu entry reach the kernel as written there,** quoted values included. M1's tests use this: `test.panic` and a quoted `root.` value come in through GRUB.
 - **The conversion is shared code.** It lives in the `kargs` crate, beside the grammar's parser, and its host tests check that every converted line parses.
 - **The image's path isn't recorded.** The boot information says how the stub was started, but not the path GRUB loaded it from. If a later decision needs the path, for example to report which ESP slot booted ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6), it adds a record.
