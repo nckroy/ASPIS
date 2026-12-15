@@ -51,3 +51,7 @@ path = "tests/spawn.rs"
 [[test]]
 name = "root_server_shape"
 path = "tests/root_server_shape.rs"
+
+[[test]]
+name = "debug"
+path = "tests/debug.rs"

@@ -24,6 +24,9 @@ pub struct Settings {
     pub log_level: Level,
     /// `test.panic`: panic after boot, to show the panic path (test builds).
     pub test_panic: bool,
+    /// `test.panic=fault`: the panic comes from a data abort at EL1, so its
+    /// report is the exception path's, with `elr` and `lr` (test builds).
+    pub test_panic_fault: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +38,7 @@ impl Default for Settings {
             log_size: crate::log::DEFAULT_SIZE,
             log_level: Level::Info,
             test_panic: false,
+            test_panic_fault: false,
         }
     }
 }
@@ -68,6 +72,7 @@ pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
                 } else if cfg!(aspis_test_build) && a.key.starts_with("test.") {
                     if a.key == "test.panic" {
                         s.test_panic = true;
+                        s.test_panic_fault = a.value.is_some_and(|v| v.raw() == "fault");
                     }
                 } else {
                     note(Note::Ignored(a.key));

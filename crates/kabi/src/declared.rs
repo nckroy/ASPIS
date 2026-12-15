@@ -15,7 +15,7 @@ use super::Declared;
 
 /// Each system call's declared statuses (module docs; [`Declared`]).
 #[rustfmt::skip]
-pub const DECLARED: [Declared; 93] = [
+pub const DECLARED: [Declared; 103] = [
     // endpoint/send
     Declared { call: 0x0001, interface: 0x0100, errors: 0x000000e0, waits: true },
     // endpoint/nb_send
@@ -72,6 +72,22 @@ pub const DECLARED: [Declared; 93] = [
     Declared { call: 0x040e, interface: 0x0104, errors: 0x000000f0, waits: false },
     // thread/write_registers
     Declared { call: 0x040f, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/read_state
+    Declared { call: 0x0410, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/read_fp_registers
+    Declared { call: 0x0411, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/write_fp_registers
+    Declared { call: 0x0412, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/read_debug
+    Declared { call: 0x0413, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/set_breakpoint
+    Declared { call: 0x0414, interface: 0x0104, errors: 0x000100f0, waits: false },
+    // thread/set_watchpoint
+    Declared { call: 0x0415, interface: 0x0104, errors: 0x000100f0, waits: false },
+    // thread/unset_breakpoint
+    Declared { call: 0x0416, interface: 0x0104, errors: 0x000000f0, waits: false },
+    // thread/configure_single_stepping
+    Declared { call: 0x0417, interface: 0x0104, errors: 0x000000f0, waits: false },
     // sched_context/bind
     Declared { call: 0x0501, interface: 0x0105, errors: 0x004001f0, waits: false },
     // sched_context/unbind
@@ -112,6 +128,10 @@ pub const DECLARED: [Declared; 93] = [
     Declared { call: 0x0903, interface: 0x0109, errors: 0x0005b188, waits: true },
     // address_space/word_wake
     Declared { call: 0x0904, interface: 0x0109, errors: 0x0001b188, waits: false },
+    // address_space/read_memory
+    Declared { call: 0x0905, interface: 0x0109, errors: 0x0000b1f8, waits: false },
+    // address_space/write_memory
+    Declared { call: 0x0906, interface: 0x0109, errors: 0x0002b1f8, waits: false },
     // memory/map
     Declared { call: 0x0a01, interface: 0x010a, errors: 0x000a01f8, waits: false },
     // device_memory/map

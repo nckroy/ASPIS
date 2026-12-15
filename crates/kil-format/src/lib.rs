@@ -38,7 +38,7 @@
 //! | 20 | 4 | the code segment's start, page-aligned |
 //! | 24 | 4 | the code segment's end, page-aligned; the library's last byte is before it |
 //! | 28 | 2 | flags, 0; a reader ignores the bits it doesn't know |
-//! | 30 | 2 | build-ID length: 0 until K68 (C70) picks the hash. A build ID, when there is one, follows the header, and is computed from the library's content |
+//! | 30 | 2 | build-ID length: 0, since the library carries no build ID yet. K68 (C70) picked SHA3-256 for the kernel's; a build ID of the library's, when it has one, is SHA3-256 of its content too, and follows the header |
 //!
 //! Each entry, 16 octets, sorted by interface number and then major:
 //!

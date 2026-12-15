@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-core-dump"
+description = "ELF core files for ASPIS user processes (ADR 0061, rule 5): the writer, over a snapshot of the process, and a reader that checks what it wrote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/core 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+default = []
+# The reader: the test root program parses a dump it wrote back with it,
+# and the host tests check the writer with it.
+reader = []
+
+# No dependencies: a fault handler links the writer, and the snapshot hands
+# it each thread's fault message already encoded, so it decodes nothing.
+[dependencies]
+
+[dev-dependencies]
+# The tests read what they write.
+aspis-core-dump = { path = ".", features = ["reader"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "write"
+path = "tests/write.rs"

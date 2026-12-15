@@ -31,6 +31,21 @@ aspis-elf.workspace = true
 bootinfo = { workspace = true, features = ["elf"] }
 initfs = { workspace = true, features = ["std"] }
 sha2.workspace = true
+# The kernel's panic symbol table and build ID (ADR 0061, rule 2; C70):
+# the table's writer, the ELF reader for kernel.elf's symbols, the
+# demangler for their names, and SHA3-256 for the build ID (ADR 0069,
+# rule 2: xtask builds `sha3` alone). `object` is the version the fuzz
+# workspace pins, which fuzz/gate's version-set test requires, with only
+# the ELF reader; `rustc-demangle` is pinned, so the table's names stay
+# the same from build to build (ADR 0038, rule 1).
+aspis-ksyms = { workspace = true, features = ["std"] }
+aspis-crypto = { workspace = true, features = ["sha3"] }
+object = { version = "=0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+rustc-demangle = "=0.1.28"
+# `cargo xtask symbolize`'s DWARF reader (ADR 0061, rule 2; C70), with
+# `gimli` through it and no direct dependency. Without `loader`, so it
+# reads the sections `object` gives it and brings in no other `object`.
+addr2line = { version = "=0.27.1", default-features = false, features = ["std", "rustc-demangle"] }
 
 [dev-dependencies]
 # The user-program check's tests build ELF files with its writer.

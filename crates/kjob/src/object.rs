@@ -41,7 +41,7 @@
 //! 0x6C0 (kernel specification K07): its anchor word, which kcap keeps
 //! (`kcap::cap::THREAD_ANCHOR`), then its job, its join number, its links
 //! in its job's thread tree and its job-stopped flag. The 192 bytes from
-//! 0x740 stay kept for C70.
+//! 0x740 hold C70's hardware debug state (kernel specification K70).
 
 use kcap::slot::Mem;
 
@@ -183,7 +183,7 @@ pub const THREAD_JOIN: u64 = kcap::cap::THREAD_ANCHOR + 0x10;
 pub const THREAD_LINKS: u64 = kcap::cap::THREAD_ANCHOR + 0x18;
 /// Its job-stopped flag, bit 0.
 pub const THREAD_FLAGS: u64 = kcap::cap::THREAD_ANCHOR + 0x38;
-/// Where C16's thread bytes end: C70 keeps the rest.
+/// Where C16's thread bytes end: C70's hardware debug state takes the rest.
 pub const THREAD_END: u64 = kcap::cap::THREAD_ANCHOR + 0x80;
 
 const _: () = assert!(THREAD_FLAGS + 8 <= THREAD_END);

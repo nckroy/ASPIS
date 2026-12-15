@@ -11,6 +11,16 @@
 //! deadline the last tick reached, which its batch ends one by one before
 //! the next tick, as a core's batch does. Pages are 0 to NP - 1 here and 1
 //! to NP in the spec; threads 0 to NT - 1 and 1 to NT.
+//!
+//! A debugger's access to a thread's memory (C70; `kvm::debug`) is no
+//! action of the spec: it maps nothing, so the spec's touch can't stand
+//! for it. Its help of an op over the page is one unit of the op, as an
+//! `EvictStep` is, and is traced as such; its access itself is traced only
+//! where it leaves the spec's state unchanged (a read, a write to a page
+//! its object owns, a refusal), which `TraceNext`'s stutter allows, and
+//! the harness checks that it does. A debugger's write that breaks the
+//! clone's copy-on-write is left to `tests/debug.rs`, so a `Helped` here
+//! is always a help, never a break of its own preempted (phase 3).
 
 use std::collections::BTreeSet;
 
@@ -74,6 +84,9 @@ pub enum Act {
     /// One unit of revoking the capability the clone was made from, which
     /// cuts its read-through (K78).
     CutStep,
+    /// A debugger's access to thread `.0`'s mapping of page `.1`, a write
+    /// if `.2`, across into the next page if `.3` (module docs).
+    DebugTouch(usize, u64, bool, bool),
 }
 
 /// The harness (module docs).
@@ -156,6 +169,16 @@ impl Harness {
         kcap::mdb::first_child(&self.w.sys, self.w.t(i).mo).is_some()
     }
 
+    /// Whether a debugger's write to thread `i`'s page `p` leaves the
+    /// spec's state unchanged: R's pages are written in place, and the
+    /// clone's only once it owns the page, or when R's isn't resident, so
+    /// the write is refused (module docs).
+    fn debug_write_stutters(&self, i: usize, p: u64) -> bool {
+        !self.w.maps_clone(i)
+            || matches!(self.w.clone_entry(p), Some(Entry::Resident { .. }))
+            || !matches!(self.w.entry(p), Entry::Resident { .. })
+    }
+
     /// The threads that map R, not the clone.
     fn r_threads(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.k.nt).filter(|&i| !self.w.maps_clone(i))
@@ -201,6 +224,21 @@ impl Harness {
             }
             if self.k.with_destroy && !self.w.maps_clone(i) && self.has_mapping(i) {
                 v.push(Act::UnmapStep(i));
+            }
+            // A debugger reads or writes the thread's memory whatever its
+            // state.
+            for p in 0..self.k.np {
+                let span = p + 1 < self.k.np;
+                v.push(Act::DebugTouch(i, p, false, false));
+                if span {
+                    v.push(Act::DebugTouch(i, p, false, true));
+                }
+                if self.debug_write_stutters(i, p) {
+                    v.push(Act::DebugTouch(i, p, true, false));
+                    if span && self.debug_write_stutters(i, p + 1) {
+                        v.push(Act::DebugTouch(i, p, true, true));
+                    }
+                }
             }
         }
         if self.k.ct > 0 {
@@ -259,7 +297,7 @@ impl Harness {
     pub fn pick(&self, rng: &mut Lcg) -> Option<Act> {
         let v = self.enabled();
         let dead = self.dead();
-        let weight = |a: &Act| match a {
+        let base = |a: &Act| match a {
             // Once R's drain has begun, its steps come often, so the
             // clone's threads meet a dead original.
             Act::DestroyStep if dead => 10,
@@ -271,6 +309,12 @@ impl Harness {
             Act::Cancel(_) => 3,
             Act::Touch(..) | Act::Tick | Act::WorkUnit | Act::EvictStep => 12,
             _ => 6,
+        };
+        // A debugger's accesses, up to a dozen a thread, come about as
+        // often as one other action: a tenth of the weight.
+        let weight = |a: &Act| match a {
+            Act::DebugTouch(..) => 1,
+            _ => 10 * base(a),
         };
         let total: u64 = v.iter().map(weight).sum();
         if total == 0 {
@@ -464,6 +508,56 @@ impl Harness {
                 let r = kvm::clone::decommit(&mut sys.clone(), &sys.cap(cs), p, 1, &mut never());
                 assert_eq!(r, Ok(Ok(())));
             }
+            Act::DebugTouch(i, p, write, span) => {
+                let before = self.project();
+                let (at, len) = if span {
+                    (va(p + 1) - 4, 8)
+                } else {
+                    (va(p) + 16, 8)
+                };
+                let space = self.w.t(i).space;
+                let r = if write {
+                    kvm::debug::write(
+                        &mut sys.clone(),
+                        space,
+                        at,
+                        &[0x5a; 8][..len],
+                        None,
+                        &mut every(),
+                    )
+                } else {
+                    kvm::debug::read(
+                        &mut sys.clone(),
+                        space,
+                        at,
+                        &mut [0; 8][..len],
+                        &mut every(),
+                    )
+                };
+                match r {
+                    Ok(kvm::debug::Step::Helped) => self.see("debugger helps an op"),
+                    Ok(kvm::debug::Step::Done) => {
+                        self.see(if write {
+                            "debugger writes"
+                        } else {
+                            "debugger reads"
+                        });
+                        assert_eq!(
+                            self.project(),
+                            before,
+                            "a debugger's {a:?} changed the state"
+                        );
+                    }
+                    Err(_) => {
+                        self.see("debugger refused");
+                        assert_eq!(
+                            self.project(),
+                            before,
+                            "a debugger's {a:?} changed the state"
+                        );
+                    }
+                }
+            }
             Act::BadgeCancel(_) => {
                 let q = sys.queued();
                 let t = q[rng.below(q.len() as u64) as usize];
@@ -515,7 +609,9 @@ impl Harness {
     }
 
     /// The spec's `act` for the step `a`: a thread's touch or cancel, a
-    /// decommit of the clone's page, or another (`specs/Pager.tla`).
+    /// decommit of the clone's page, or another (`specs/Pager.tla`). A
+    /// debugger's access is another: a unit of an op, or a stutter (module
+    /// docs).
     pub fn label(a: Act) -> String {
         match a {
             Act::Touch(i, ..) => format!("<<\"touch\", {}>>", i + 1),

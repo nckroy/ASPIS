@@ -74,6 +74,22 @@ pub trait VmStore: Records {
     /// through the direct map.
     fn sync_icache(&mut self, pa: u64);
 
+    /// A debugger's write changed `len` octets of RAM from `pa`, inside one
+    /// page: their instructions are made coherent with the stores, through
+    /// the direct map, whatever maps them (C70; kernel specification,
+    /// "Debugger access to threads and memory").
+    fn sync_icache_range(&mut self, pa: u64, len: u64);
+
+    /// Copies `out.len()` octets of RAM from `pa`, inside one page, through
+    /// the direct map, octet by octet: a debugger's read, which a user
+    /// thread's stores may race with ([`crate::debug`]).
+    fn read_octets(&self, pa: u64, out: &mut [u8]);
+
+    /// Writes `data` to RAM at `pa`, inside one page, through the direct
+    /// map, octet by octet, so no octet beside them is written back: a
+    /// debugger's write ([`crate::debug`]).
+    fn write_octets(&mut self, pa: u64, data: &[u8]);
+
     /// The address space `space` has no mapping left and is about to free
     /// its tables: it is dropped on every core that holds it in
     /// `TTBR0_EL1`, and its ASID is released with `TLBI ASIDE1IS`, so no

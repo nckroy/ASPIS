@@ -29,6 +29,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 - **mtools**, to build the EFI system partition image: `brew install mtools`, or `sudo apt install mtools`.
 - **Docker**, to build GRUB 2.14 arm64-efi once, from its checked source: `cargo xtask grub`.
 - **Optional, for model checking:** a Java runtime, 11 or later, for `cargo xtask tlc`, which fetches TLC itself and checks its hash. CI runs it only when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`.
+- **Optional, for debugging:** LLDB, to attach to QEMU's gdbstub (the "Debugging" section below). On macOS it comes with Xcode's command-line tools; on Debian or Ubuntu, `sudo apt install lldb`. Without it, `cargo xtask test` skips its debugger case; CI installs it.
 - **Optional, for the checks CI runs on licenses and documents:** [pipx](https://pipx.pypa.io) for REUSE, Python 3 for the grammars, and Node.js with Google Chrome for the diagrams. The next section has the commands.
 
 ### Commands
@@ -37,11 +38,12 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 |---|---|
 | `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test` |
 | `cargo xtask run [options]` | Boots in QEMU, through GRUB by default |
-| `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, and a forced panic |
+| `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic |
 | `cargo xtask lint` | `rustfmt` and `clippy` for every crate, each on the target it builds for |
 | `cargo xtask matrix` | The nightly matrix: four CPU and GIC configurations, 1, 4 and 8 cores, 1 and 3 GiB, and a boot with the firmware at EL2 |
 | `cargo xtask check-production` | Fails if a production image holds test-only code |
 | `cargo xtask fuzz <command>` | The fuzz targets: `install`, `build`, `replay`, `run`, `coverage` and more ([fuzz/README.md](fuzz/README.md)). Building them needs a C++ compiler, for libFuzzer |
+| `cargo xtask symbolize [<log>]` | Names the frames of a kernel panic's report, from a saved log or standard input, with functions, files and lines from the `kernel.elf` whose build ID the report prints |
 | `cargo xtask tlc` | Model-checks the TLA+ specs in `specs/` with TLC, and validates the Rust's traces against them, in three shards of up to 10 minutes each; `--shard i/3` runs shard i alone |
 
 Useful `run` options:
@@ -51,10 +53,32 @@ Useful `run` options:
 - `--config a72-v2|a72-v3|max-v2|max-v3` picks the CPU and GIC version. `--smp`, `--memory` and `--virtualization` set the cores, the memory and EL2 firmware.
 - `--test-build` boots a test build, which runs the in-QEMU tests and exits. `--direct` boots `aspis.efi` straight from the firmware, without GRUB.
 - `--expect "<text>"`, `--screenshot <file>` and `--timeout <seconds>` script a run: it succeeds once the UART shows the text, and saves the screen as it does.
+- `--gdb` starts QEMU stopped, waiting for a debugger, and `--gdb-port <port>` picks its port. The next section says how to use them.
+
+### Debugging
+
+`cargo xtask run --gdb` boots the same images as any other run, with QEMU's gdbstub waiting for a debugger ([0061](docs/decisions/0061-debugging.md), rule 1). The gdbstub is QEMU's server for GDB's remote serial protocol, which LLDB speaks too.
+
+- **Starting.** `cargo xtask run --gdb` takes the other `run` options, such as `--test-build`, `--config` and `--smp`. QEMU starts stopped, before the firmware's first instruction, and listens on `127.0.0.1:1234`. `--gdb-port <port>` picks another port, for a second run at once: each port gets its own run directory, such as `build/run-production-a72-v2-4c-1G-gdb1234/`. Nothing reaches the UART until the debugger continues. The run has no time limit unless `--timeout` sets one, and it can't take `--expect`, `--require`, `--reject` or `--screenshot`. Ctrl-C in xtask's terminal stops QEMU.
+- **Attaching.** xtask writes `attach.lldb` and `attach.gdb` into the run directory, such as `build/run-production-a72-v2-4c-1G-gdb1234/`, and prints how to run them. In another terminal, run `lldb -s <run directory>/attach.lldb`, then set breakpoints and `continue`. LLDB's `process kill` ends QEMU.
+  - The file loads `build/<flavor>/kernel.elf` at its link address, with `target modules load --file kernel.elf --slide 0`. The kernel is a static PIE (a position-independent executable), and without that line LLDB never places it, so no breakpoint resolves.
+  - For GDB, run `gdb -x <run directory>/attach.gdb`. On macOS, use `brew install aarch64-elf-gdb` and `aarch64-elf-gdb`. The GDB file is untested; CI tests the LLDB file.
+- **The gdbstub has no authentication.** A client can run any code in the guest, so xtask listens on the loopback address alone, never on every interface as QEMU's `-s` does.
+- **Where the kernel is.** Once its MMU (memory management unit) is on, the kernel runs at its link address, where the debugger has its symbols. Before that, `_start` runs at the physical address the stub prints, as in `aspis stub: kernel at 0x79400000, ...`. To stop on the kernel's first instruction, break there by address: `breakpoint set -a 0x79400000`.
+- **Cores.** Each core is a thread of one process. A stop stops every core, and `continue` resumes them all. Cores that haven't started yet sit at address 0. `--smp 1` makes stepping simpler.
+- **Breakpoints are QEMU's own.** QEMU runs with its Tiny Code Generator (TCG), and there a breakpoint, hardware (`breakpoint set -H`) or software, writes no guest memory and uses none of the guest's debug registers. So it never takes a slot ASPIS gives user threads. It matches a virtual address in every address space: a breakpoint at a user address stops every process with code there.
+- **Single steps** run with interrupts and timers masked. `process plugin packet send Qqemu.sstep=0x5` lets interrupts in; `qqemu.sstep` reads the setting.
+- **Physical memory.** `process plugin packet send Qqemu.PhyMemMode:1` makes the debugger's memory accesses use physical addresses, and `Qqemu.PhyMemMode:0` switches back.
+- **A system that's already running.** Without `--gdb`, QEMU's monitor command `gdbserver tcp:127.0.0.1:1234` starts the gdbstub; give such a run a long `--timeout`. xtask gives QEMU no human monitor, but the run directory's socket for the QEMU Machine Protocol (QMP), `qmp.sock`, takes it through QMP's `human-monitor-command`.
+- **User programs.** Each program's ELF (Executable and Linkable Format) file is `build/<flavor>/programs/<name>.elf`, linked at address 0. Load it where it runs: `target modules add <file>`, then `target modules load --file <name>.elf --slide <base>`. The root server's base is `0x400000`; every other program's is in its startup block's IMAGE record.
+- **LLDB on Linux.** Run it as your own user, not as root. LLDB 18 as root takes the gdbstub's process ID, 1, for the host's own first process, and replaces the kernel's target with that program's, so no breakpoint finds `kernel_main`.
+- **Panics.** A kernel panic prints the kernel's build ID and each frame as an offset from the kernel's start. Save the UART output and run `cargo xtask symbolize <log>`, or pipe it in: it finds the build's `kernel.elf` by its ID and prints each frame's function, inlined functions, file and line. `cargo xtask symbolize --elf <file> [--base <hex>] <address>…` names a user program's addresses.
+- **Crash dumps.** `cargo xtask test --keep-core` runs the in-QEMU tests once on `a72-v2` and keeps the crash dump the test root program writes of a crashed child, as `build/test/core-1.elf`, an ELF core file. Load it with the child's ELF file at its load base, which the dump's ASPIS process note records, 0x400000 here: `target create --core build/test/core-1.elf build/test/programs/test-child.elf`, then `target modules load --file test-child.elf --slide 0x400000`.
+- **User threads, from inside ASPIS.** A debugger process debugs another process's threads through their capabilities: `aspis.kernel.thread` 1.1 reads and writes registers and sets hardware breakpoints, watchpoints and single steps, and `aspis.kernel.address_space` 1.1 reads and writes memory ([kernel specification](docs/design/kernel-specification.md#debugger-access-to-threads-and-memory)). Before M4 only a test build's test code gets them. A single step clears the exclusive monitor, so stepping through a load-exclusive and store-exclusive loop (`LDXR` and `STXR`) never ends, as on Linux: set a breakpoint after the loop instead.
 
 ### The checks CI runs
 
-CI runs six jobs on every pull request, model checking as three shards in parallel. `cargo xtask lint`, `cargo xtask test`, `cargo xtask fuzz` and `cargo xtask tlc` cover four of them, the Rust lints, the tests, the fuzz targets and model checking. Model checking runs only when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, and is skipped otherwise. When a pull request changes only Markdown files and `docs/`, CI skips the lints, the tests, the fuzz targets and the reproducibility check, and runs only the document checks. A change to documents or file headers needs the others too. From the repository root:
+CI runs six jobs on every pull request, model checking as three shards in parallel. `cargo xtask lint`, `cargo xtask test`, `cargo xtask fuzz` and `cargo xtask tlc` cover four of them, the Rust lints, the tests, the fuzz targets and model checking. Model checking runs only when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, and is skipped otherwise. The host and QEMU tests include an attach of LLDB to QEMU's gdbstub, for which CI installs `lldb`; without `lldb` on your `PATH`, `cargo xtask test` skips that case and says so, except in CI, where it fails. They also check that the forced panic's report carries the kernel's build ID and a backtrace, and that `cargo xtask symbolize` names the backtrace's functions and files. When a pull request changes only Markdown files and `docs/`, CI skips the lints, the tests, the fuzz targets and the reproducibility check, and runs only the document checks. A change to documents or file headers needs the others too. From the repository root:
 
 | CI job | Run it yourself |
 |---|---|

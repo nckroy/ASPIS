@@ -51,9 +51,12 @@
 //!   alignment fault, a synchronous external abort, a parity or ECC error,
 //!   or a TLB conflict is a user exception (kernel specification, "Fault
 //!   delivery").
-//! - **BRK** is a debug fault. No thread has hardware debug state, and
-//!   `MDSCR_EL1` is clear, so no other debug exception reaches EL0; any that
-//!   did would be a user exception (K70).
+//! - **Debug exceptions** (C70; K70): `BRK` is a debug fault, with the PC.
+//!   A hardware breakpoint, a software step and a watchpoint, which reach
+//!   EL0 only for a thread a debugger set up, go to `crate::debug::hw`:
+//!   a debug fault with its event, a step counted down, or, when the
+//!   thread's state no longer matches the exception, a return to EL0 with
+//!   no fault. Any other debug class from EL0 is a user exception.
 //! - **Everything else** synchronous is a user exception: an undefined
 //!   instruction, a PC or SP alignment fault, a trapped system register (as
 //!   the physical count, K19), SVE and SME, which `CPACR_EL1` traps, WFI and
@@ -80,8 +83,10 @@ mod ec {
     pub const IABT_LOWER: u64 = 0x20;
     pub const PC_ALIGN: u64 = 0x22;
     pub const DABT_LOWER: u64 = 0x24;
-    pub const WATCHPOINT_LOWER: u64 = 0x34;
-    pub const BRK64: u64 = 0x3c;
+    pub const BREAKPOINT_LOWER: u64 = aspis_kdebug::regs::ec::BREAKPOINT_LOWER;
+    pub const SOFTWARE_STEP_LOWER: u64 = aspis_kdebug::regs::ec::SOFTWARE_STEP_LOWER;
+    pub const WATCHPOINT_LOWER: u64 = aspis_kdebug::regs::ec::WATCHPOINT_LOWER;
+    pub const BRK64: u64 = aspis_kdebug::regs::ec::BRK64;
 }
 
 /// The entry from EL0: `kind` is the vector (synchronous, IRQ, FIQ or
@@ -163,6 +168,9 @@ fn sync(t: Tcb, esr: u64, far: u64, trapped: u64) {
         ec::SVC64 => svc(t, esr, trapped),
         ec::DABT_LOWER | ec::IABT_LOWER => abort(t, esr, far),
         ec::BRK64 => fault::raise(t, Kind::Debug, esr, t.with(|b| b.ctx.pc)),
+        ec::BREAKPOINT_LOWER | ec::SOFTWARE_STEP_LOWER | ec::WATCHPOINT_LOWER => {
+            crate::debug::hw::exception(t, esr, far)
+        }
         _ => fault::raise(t, Kind::UserException, esr, far),
     }
 }
@@ -293,9 +301,12 @@ pub fn clear_mark(t: Tcb) {
 /// check turned away, or one a stall caught entering (`crate::smp::remote`).
 /// Nothing was made in that entry. It may be the entry of a call made
 /// again, whose restart was counted when its preemption point stopped it;
-/// it picks up the progress recorded in its objects.
+/// it picks up the progress recorded in its objects. A stepping thread's
+/// step covers the `svc` again, as Linux's `user_rewind_single_step` (C70;
+/// K70).
 pub fn retry(t: Tcb) {
     t.with(|b| b.ctx.pc -= 4);
+    crate::debug::hw::rewound(t);
 }
 
 /// Whether a data or instruction fault status code (`ESR_EL1.ISS[5:0]`) is

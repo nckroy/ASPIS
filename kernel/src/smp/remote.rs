@@ -41,7 +41,7 @@
 //!   would, so a test puts an eventcount on another core's work list.
 
 use crate::sched::object::Tcb;
-use crate::sched::percore::{self, ENTERING_SVC, this_core};
+use crate::sched::percore::{self, ENTERING_OTHER, ENTERING_SVC, this_core};
 use crate::sched::run::{self, Stop};
 use core::sync::atomic::Ordering;
 use ksched::smp::remote::{Outcome, Remote};
@@ -176,8 +176,13 @@ fn serve_op(op: u64, arg: u64) {
 fn stall_current() {
     let c = this_core();
     let t = Tcb(c.current);
-    if c.entering.swap(0, Ordering::Relaxed) == ENTERING_SVC {
-        crate::sched::entry::retry(t);
+    match c.entering.swap(0, Ordering::Relaxed) {
+        ENTERING_SVC => crate::sched::entry::retry(t),
+        // Another exception's entry is dropped: a step exception among
+        // them keeps its saved SPSR.SS, so it is taken again rather than
+        // an instruction skipped (C70; the step table's last row, K70).
+        ENTERING_OTHER => crate::debug::hw::entry_dropped(t),
+        _ => {}
     }
     run::stop_current(Stop::Preempted);
 }
@@ -200,6 +205,7 @@ fn probe() {
         cntkctl: crate::timer::kernel_control(),
         count: crate::timer::now(),
         mdscr: crate::sched::boot::debug_controls().0,
+        oslsr: crate::debug::hw::oslsr(),
         timer_ppi_enabled: crate::timer::intid().is_some_and(enabled),
         sgis_enabled: [
             crate::irq::Sgi::RemoteCall,

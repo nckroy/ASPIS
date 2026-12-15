@@ -293,9 +293,15 @@ pub fn fault_of(f: &FaultRecord, page: &kvm::pager::Details) -> (kmsg::Site, kms
             used: f.extra,
         },
         Some(Kind::Withdrawn) => Fault::ContextWithdrawn { badge: f.addr },
-        // A `BRK`: the address is the PC (K70).
+        // The event from the syndrome's class: a `BRK` or a hardware
+        // breakpoint, a software step or a watchpoint; the address is the
+        // PC, or a watchpoint's fault address (C70; K70).
         Some(Kind::Debug) => Fault::Debug {
-            event: DebugEvent::Breakpoint,
+            event: match aspis_kdebug::step::event_of(aspis_kdebug::regs::ec::of(f.esr)) {
+                Some(aspis_kdebug::step::Event::SingleStep) => DebugEvent::SingleStep,
+                Some(aspis_kdebug::step::Event::Watchpoint) => DebugEvent::Watchpoint,
+                Some(aspis_kdebug::step::Event::Breakpoint) | None => DebugEvent::Breakpoint,
+            },
             address: f.addr,
         },
         Some(Kind::UserException) | None => Fault::UserException {

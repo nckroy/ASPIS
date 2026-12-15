@@ -34,6 +34,7 @@ abnf.workspace = true
 idl.workspace = true
 idl-fixtures.workspace = true
 # The kernel's layouts the [kernel] interfaces' buffer codecs read.
+aspis-kdebug.workspace = true
 kipc.workspace = true
 kjob.workspace = true
 kvm.workspace = true

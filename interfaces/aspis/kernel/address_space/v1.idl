@@ -9,8 +9,12 @@ edition 2026;
 //! Mapping is a memory object's operation (`aspis.kernel.memory`). The
 //! word waits name no object, so they are `[static]` (kernel
 //! specification, "Word waits").
+//!
+//! Minor 1.1 (C70) adds a debugger's reads and writes of the space's
+//! memory (ADR 0061, rule 3; kernel specification, "Debugger access to
+//! threads and memory"). seL4 has no such call (ADR 0047, rule 3).
 
-[id(aspis.kernel.address_space), object_id(reserved(0x0109)), version(1.0), kernel]
+[id(aspis.kernel.address_space), object_id(reserved(0x0109)), version(1.1), kernel]
 interface address_space {
     /// The word's memory object went away while the call waited on it, or
     /// before it could act.
@@ -52,6 +56,10 @@ interface address_space {
     /// The address isn't aligned to the word's size.
     [refused]
     error misaligned = 16;
+
+    /// The job responsible has no free memory (ADR 0058, rule 6).
+    [since(1.1), refused, retry(later)]
+    error no_memory = 17;
 
     /// The word held another value, so the call returned at once (ADR 0053,
     /// rule 6).
@@ -100,4 +108,20 @@ interface address_space {
     /// Returns how many it woke.
     [static]
     @4 word_wake(address: u64, count: u64) -> u64 error(object_destroyed, invalid_argument, busy, not_mapped, not_ram, not_resident, misaligned);
+
+    /// Reads `length` octets, 1 to 512, from `address` into the caller's
+    /// IPC buffer. The range may cross one page boundary. Every page must
+    /// be resident: the call never waits, and asks no pager for a page. An
+    /// object a Clone is still making is busy.
+    [since(1.1), requires(read), readonly]
+    @5 read_memory(address: u64, length: u16) -> ([sensitive] data: bytes<512>) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_mapped, not_ram, not_resident);
+
+    /// Writes `data`, 1 to 512 octets, at `address`, through a mapping
+    /// with the write right. `memory` is for a mapping of code: the
+    /// private read-through clone of an immutable object that the mapping
+    /// maps, with the write right (ADR 0061, rule 3); 0 for none. A page
+    /// the object doesn't own is copied into a frame of the object's job
+    /// first. Nothing is written unless every page can be.
+    [since(1.1), requires(write)]
+    @6 write_memory(address: u64, [sensitive] data: bytes<512>, memory: slot<aspis.kernel.memory/1, write>?) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_mapped, not_ram, not_resident, no_memory);
 }

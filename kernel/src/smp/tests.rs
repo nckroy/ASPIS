@@ -202,7 +202,19 @@ crate::kernel_smp_test!(secondaries_come_online_through_psci, {
             "core {k} runs the kernel with IRQs unmasked"
         );
         assert_eq!(p.cntkctl, crate::timer::CNTKCTL, "core {k}'s CNTKCTL_EL1");
-        assert_eq!(p.mdscr, 0, "core {k}'s MDSCR_EL1");
+        // C70's boot setup: TDCC alone, nothing enabled while the core
+        // serves the probe from its lock spin, and the OS lock unlocked
+        // (K70).
+        assert_eq!(
+            p.mdscr,
+            aspis_kdebug::regs::mdscr::TDCC,
+            "core {k}'s MDSCR_EL1"
+        );
+        assert_eq!(
+            p.oslsr & aspis_kdebug::regs::OSLSR_OSLK,
+            0,
+            "core {k}'s OS lock"
+        );
         assert!(p.timer_ppi_enabled, "core {k}'s timer PPI");
         assert!(p.sgis_enabled, "core {k}'s SGIs");
         assert_eq!(p.sctlr, boot_sctlr, "core {k}'s SCTLR_EL1");

@@ -4,7 +4,7 @@
 # 0069. The cryptography libraries: RustCrypto and dalek
 
 - **Status:** Accepted
-- **Date:** 2026-11-26, updated 2026-11-27
+- **Date:** 2026-11-26, updated 2026-12-14
 
 ## Context
 
@@ -34,8 +34,8 @@ Claude drafted this record from the project owner's choice of 2026-11-26.
    - Each is built with its default features off. None may pull in `std`, `getrandom` or any other source of randomness.
    - A new primitive comes from the same families unless a record says otherwise.
 2. **One crate wraps them.**
-   - `crates/crypto` (`aspis-crypto`) is `#![no_std]` with an `alloc` feature and `#![forbid(unsafe_code)]`. It is the only ASPIS crate that depends on the primitive crates, except that the boot stub and `crates/initfs` take SHA-512 from the workspace's `sha2` pin for the initial image's digests ([0037](0037-initial-image-format-and-contents.md)), and xtask takes SHA-256 from it to check the TLC jar's checksum. The IDL compiler takes SHA3-256 from it.
-   - Each family of primitives is a cargo feature, so a user builds only what it takes. The IDL compiler builds `sha3` alone. Every family is a default feature except `quic`, below.
+   - `crates/crypto` (`aspis-crypto`) is `#![no_std]` with an `alloc` feature and `#![forbid(unsafe_code)]`. It is the only ASPIS crate that depends on the primitive crates, except that the boot stub and `crates/initfs` take SHA-512 from the workspace's `sha2` pin for the initial image's digests ([0037](0037-initial-image-format-and-contents.md)), and xtask takes SHA-256 from it to check the TLC jar's checksum. The IDL compiler, and xtask for the kernel's build ID ([0061](0061-debugging.md), rule 2), take SHA3-256 from it.
+   - Each family of primitives is a cargo feature, so a user builds only what it takes. The IDL compiler and xtask build `sha3` alone. Every family is a default feature except `quic`, below.
    - A third-party protocol stack that takes a crypto provider, as rustls does, gets one built on `aspis-crypto`. The stack itself is D65's.
    - **The hybrid key exchange.** `aspis-crypto` implements TLS 1.3's group `X25519MLKEM768` (RFC 10024) from its X25519 and ML-KEM-768 wrappers, behind the default `hybrid` feature. It decodes and checks the client's and the server's shares, and returns the 64-byte shared secret, ML-KEM's secret followed by X25519's (section 4.3). C29's TLS stack uses it rather than joining the halves itself. The crate gives out no component secret on its own. The 64-byte secret is safe only as the (EC)DHE input to TLS 1.3's key schedule, which binds it to the transcript (RFC 10024, section 6). Another protocol needs its own combiner.
    - **QUIC's fixed ciphers.** `aspis-crypto` also wraps AES-128-GCM, and RFC 9001's header-protection masks: AES-128 and AES-256 in ECB mode, and the raw ChaCha20 function (section 5.4). C29's QUIC needs them, and this rule leaves it nowhere else to get them. AES-128-GCM and the AES-128 mask are documented for [0003](0003-hybrid-post-quantum-cryptography.md), rule 4's use alone: QUIC v1's Initial packets and Retry tag, whose keys come from public values. All of them sit behind the `quic` feature, which no default includes. AES-128 is reachable only through it: a crate that doesn't name `quic` can't reach AES-128 when it is built on its own. Cargo unifies features across a build, so a crate built beside one that names `quic` can see AES-128 too. So `cargo xtask lint` fails if a manifest outside its list of QUIC users turns `quic` on. The list holds the fuzz harness's manifest (`fuzz/gate/Cargo.toml`), which builds `aspis-crypto` with `quic` for the fuzz targets and the differential (rule 8); C29's QUIC joins it when it needs the feature.

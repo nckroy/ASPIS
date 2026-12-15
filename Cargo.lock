@@ -7,6 +7,16 @@ name = "abnf"
 version = "0.1.0"
 
 [[package]]
+name = "addr2line"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
+dependencies = [
+ "gimli",
+ "rustc-demangle",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -62,6 +72,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
+name = "aspis-core-dump"
+version = "0.1.0"
+dependencies = [
+ "aspis-core-dump",
+]
+
+[[package]]
 name = "aspis-crypto"
 version = "0.1.0"
 dependencies = [
@@ -95,6 +112,7 @@ name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-kdebug",
  "idl",
  "idl-fixtures",
  "idl-rt",
@@ -104,11 +122,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-kdebug"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-kernel"
 version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
+ "aspis-kdebug",
  "aspis-kil-format",
+ "aspis-ksyms",
  "aspis-startup-block",
  "bootinfo",
  "fdt",
@@ -141,6 +165,13 @@ dependencies = [
 [[package]]
 name = "aspis-kil-format"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-ksyms"
+version = "0.1.0"
+dependencies = [
+ "aspis-ksyms",
+]
 
 [[package]]
 name = "aspis-object-id"
@@ -199,6 +230,7 @@ name = "aspis-stub"
 version = "0.1.0"
 dependencies = [
  "aspis-elf",
+ "aspis-ksyms",
  "bootinfo",
  "initfs",
  "kargs",
@@ -220,6 +252,7 @@ dependencies = [
 name = "aspis-test-root"
 version = "0.1.0"
 dependencies = [
+ "aspis-core-dump",
  "aspis-elf",
  "aspis-interfaces",
  "aspis-kil-format",
@@ -546,6 +579,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gimli"
+version = "0.34.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+dependencies = [
+ "stable_deref_trait",
+]
+
+[[package]]
 name = "glyph-atlas"
 version = "0.1.0"
 
@@ -864,6 +906,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1001,6 +1052,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1103,6 +1160,12 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 dependencies = [
  "zeroize",
 ]
+
+[[package]]
+name = "stable_deref_trait"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "strict-num"
@@ -1295,14 +1358,19 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "addr2line",
+ "aspis-crypto",
  "aspis-elf",
  "aspis-kil-format",
+ "aspis-ksyms",
  "aspis-object-id",
  "bootinfo",
  "idl",
  "initfs",
  "kabi",
  "kipc",
+ "object",
+ "rustc-demangle",
  "sha2",
 ]
 

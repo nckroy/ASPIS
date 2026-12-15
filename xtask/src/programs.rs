@@ -47,7 +47,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 use aspis_elf::{PAGE, Plan, page_up};
 
-use super::{Flavor, build_dir, fail, root, run_cmd, rustflags, source_date_epoch};
+use super::{Code, Flavor, build_dir, fail, root, run_cmd, rustflags, source_date_epoch};
 
 /// The link flags every program's `build.rs` gives, one argument each,
 /// none with a space (ADR 0035, rule 5; K79): a static PIE with no dynamic
@@ -150,11 +150,11 @@ pub fn build(flavor: Flavor) -> Vec<Built> {
     cmd.current_dir(root())
         .env("SOURCE_DATE_EPOCH", source_date_epoch())
         .env("CARGO_TARGET_DIR", &target)
-        // `false`: no second `-Crelocation-model=pie`, which the config's
-        // target flags already give (module docs).
+        // `Code::Other`: no second `-Crelocation-model=pie`, which the
+        // config's target flags already give (module docs).
         .env(
             "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-            rustflags(flavor, false),
+            rustflags(flavor, Code::Other),
         )
         .args(["build", "--locked", "--profile", "user"])
         .args(["--target", "aarch64-unknown-none"]);

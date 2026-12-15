@@ -68,6 +68,12 @@ initfs = { path = "../../crates/initfs", features = ["std"] }
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
 fuzz-alloc = { path = "../alloc" }
 
+[dev-dependencies]
+# The core writer (C70), whose cores `tests/core_dump.rs` parses with
+# `object` above, as a second oracle beside the writer's own reader
+# (ADR 0061, rule 5). It has no dependencies of its own.
+aspis-core-dump = { path = "../../crates/core-dump" }
+
 [[bin]]
 name = "fuzz-gate"
 path = "src/main.rs"
@@ -116,3 +122,7 @@ path = "tests/crypto.rs"
 [[test]]
 name = "coverage"
 path = "tests/coverage.rs"
+
+[[test]]
+name = "core_dump"
+path = "tests/core_dump.rs"

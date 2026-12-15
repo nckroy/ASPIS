@@ -29,6 +29,8 @@
 // C12 to C17a build on it.
 mod cap;
 mod console;
+// C70's debugging support: the panic symbol table and the backtrace.
+mod debug;
 mod entry;
 mod exceptions;
 // C14's IPC, which C17a's system calls reach (`syscall`); a few of its
@@ -105,6 +107,21 @@ pub fn with_console(f: impl FnOnce(&mut Console)) {
 /// Set when `test.panic` asked for a panic, so the panic path halts and
 /// leaves the report on screen instead of ending the run.
 static FORCED_PANIC: AtomicBool = AtomicBool::new(false);
+
+/// `test.panic=fault`'s data abort at EL1, so the forced panic comes
+/// through the exception path, whose report starts its backtrace at the
+/// interrupted frame and names `elr` and `lr` (ADR 0061, rule 2; kernel
+/// specification K68). Not inlined, so `elr` is in this function and `lr`
+/// in `kernel_main`.
+#[cfg(aspis_test_build)]
+#[inline(never)]
+fn forced_fault() -> u64 {
+    // SAFETY: the address is in the user half's first page, which no table
+    // maps, so the load takes a translation fault at EL1 and reads no
+    // memory; the kernel reports the exception and panics
+    // (`exceptions::aspis_exception`), so this never returns.
+    unsafe { core::ptr::read_volatile(core::ptr::without_provenance::<u64>(0x8)) }
+}
 
 pub fn halt() -> ! {
     loop {
@@ -231,6 +248,16 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     {
         testing::set_only(only);
     }
+    #[cfg(aspis_test_build)]
+    if let Some(Some(kargs::Value::Bare(id))) =
+        kargs::lookup(info.command_line(), "test.build-id").value
+    {
+        testing::set_build_id(id);
+    }
+    #[cfg(aspis_test_build)]
+    if kargs::lookup(info.command_line(), "test.keep-core").count > 0 {
+        testing::set_keep_core();
+    }
 
     // The console, from the first message (ADR 0009, rule 1).
     // There is a console whenever there is a framebuffer, so a panic can
@@ -255,6 +282,9 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
 
     klog!(Notice, "kernel", "ASPIS {VERSION}: first light");
     report_boot(&info, &s, fdt.is_some());
+    // The panic symbol table the stub carried, checked once the direct map
+    // exists and published before the other cores start (C70; K68).
+    debug::symbols::init(&info);
     for note in notes.iter().flatten() {
         match *note {
             settings::Note::Error { offset } => klog!(
@@ -305,6 +335,10 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // With every core up, and each waiting for the kernel lock, which the
     // boot core holds: so the stop must reach cores that spin for it.
     if s.test_panic {
+        #[cfg(aspis_test_build)]
+        if s.test_panic_fault {
+            let _ = forced_fault();
+        }
         panic!("forced by test.panic, to show the panic path");
     }
 
@@ -489,9 +523,11 @@ static PANICKING: AtomicUsize = AtomicUsize::new(0);
 
 /// The panic path (ADR 0009, rule 5; ADR 0042, rule 7): always the UART,
 /// the framebuffer unless it is retired, and the ring. It takes no lock.
-/// Once the report is on the UART, it stops every other core with the stop
-/// SGI (ADR 0052, rule 4), one precomputed write, and doesn't wait for
-/// them.
+/// After the message come the kernel's build ID and a backtrace, as
+/// offsets named with the panic symbol table (ADR 0061, rule 2; K68;
+/// `debug::backtrace`). Once the report is on the UART, it stops every
+/// other core with the stop SGI (ADR 0052, rule 4), one precomputed
+/// write, and doesn't wait for them.
 #[panic_handler]
 fn panic(p: &PanicInfo<'_>) -> ! {
     // SAFETY: masking exceptions.
@@ -499,15 +535,29 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     let me = sched::percore::index() + 1;
     match PANICKING.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => {}
-        // A panic inside this core's panic path.
+        // A panic inside this core's panic path, the backtrace's walk
+        // among it: the other cores stop too, so none keeps running a
+        // kernel that has panicked. Neither call takes a lock: a flag, and
+        // one precomputed write (K68).
         Err(p) if p == me => {
             uart::write("\npanic while panicking\n");
+            smp::remote::stop();
+            irq::send_stop_to_others();
             halt()
         }
         // Another core is panicking: this one stops, counted, and writes
         // nothing over that core's report.
         Err(_) => irq::stop_this_core(),
     }
+    // The handler's frame pointer: where the backtrace's walk starts,
+    // unless the panic came from a kernel exception (`debug::backtrace`).
+    let fp: u64;
+    // SAFETY: reads `x29`, the frame pointer, which the kernel's frame
+    // pointers keep (ADR 0061, rule 2; K68).
+    unsafe {
+        core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags))
+    };
+    let report = debug::backtrace::collect(fp, panic as *const () as u64);
     let mut line = log::Line::new();
     let _ = write!(line, "{}", p.message());
     if let Some(loc) = p.location() {
@@ -524,7 +574,14 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     uart::write("\nKERNEL PANIC: ");
     uart::write(line.as_str());
     uart::write("\n");
-    // The UART line first, then the stop: the report is out whatever the
+    // The build ID and the backtrace right after it, on the UART, before
+    // the stop: they read only this core's stack, and the stop count stays
+    // the report's last line.
+    report.lines(|l| {
+        uart::write(l);
+        uart::write("\n");
+    });
+    // The UART lines first, then the stop: the report is out whatever the
     // stop does. The flag first, so a core that spins for the kernel lock,
     // or idles, stops too (kernel specification, "Cross-core signals and
     // TLB maintenance", the stop flag); then the SGI. Before
@@ -536,6 +593,9 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     // The others have stopped, or had a bounded time to: the ring's writer
     // is alone.
     log::push(log::Level::Panic, "panic", line.as_str());
+    report.lines(|l| {
+        log::push(log::Level::Panic, "panic", l);
+    });
 
     if console::state() != FbState::Retired {
         // SAFETY: the panic path doesn't return, so this is the only user.
@@ -544,7 +604,15 @@ fn panic(p: &PanicInfo<'_>) -> ! {
             c.fg = console::TEXT;
             c.write_str("KERNEL PANIC\n\n");
             c.write_str(line.as_str());
-            c.write_str("\n\nThe node has stopped. The report is also on the serial console.");
+            c.write_str("\n\n");
+            // The lines that fit, with room for the last line.
+            report.lines(|l| {
+                if c.rows_left() > 3 {
+                    c.write_str(l);
+                    c.write_str("\n");
+                }
+            });
+            c.write_str("\nThe node has stopped. The report is also on the serial console.");
         }
     }
 

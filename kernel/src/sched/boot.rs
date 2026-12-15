@@ -71,21 +71,23 @@ pub fn has_pmu() -> bool {
 
 /// This core's EL0 hygiene (kernel specification, "Fault delivery"; K70): `TPIDRRO_EL0` 0, so no
 /// thread sees another's value; `PMUSERENR_EL0` 0 where there is a PMU, so
-/// EL0 can't reach it; `MDSCR_EL1` 0, so no debug event reaches EL0 (K70).
+/// EL0 can't reach it; and the debug setup (`crate::debug::hw::init_cpu`):
+/// the OS lock unlocked, every slot disabled, and `MDSCR_EL1` = `TDCC`, so
+/// EL0 can't reach the debug communications channel and no debug event
+/// reaches EL0 until a debugger enables one for a thread (K70).
 /// `CNTKCTL_EL1` is `timer::init_cpu`'s (K19), and `CPACR_EL1` the entry's:
 /// FP and SIMD on, SVE and SME trapped.
 pub fn init_cpu() {
-    // SAFETY: EL1 system registers that only the kernel uses; zeroing them
-    // takes EL0's access to user read-only TLS, the PMU and self-hosted
-    // debug away.
+    // SAFETY: an EL1 system register that only the kernel uses; zeroing it
+    // takes EL0's access to user read-only TLS away.
     unsafe {
         core::arch::asm!(
             "msr tpidrro_el0, xzr",
-            "msr mdscr_el1, xzr",
             "isb",
             options(nostack, preserves_flags)
         )
     };
+    crate::debug::hw::init_cpu();
     if has_pmu() {
         // SAFETY: as above; the register exists where there is a PMU.
         unsafe {

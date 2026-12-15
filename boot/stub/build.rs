@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Embeds the kernel's ELF and the initial image's digest, and sets the PE
-//! image version (ADR 0035, rule 3; ADR 0040, rule 1).
+//! Embeds the kernel's ELF, its panic symbol table and the initial image's
+//! digest, and sets the PE image version (ADR 0035, rule 3; ADR 0040, rule
+//! 1; ADR 0061, rule 2).
 //!
-//! The build tool (`cargo xtask build`) sets `ASPIS_KERNEL_ELF` and
-//! `ASPIS_INITFS_DIGEST`. Built any other way, the stub gets placeholders and
-//! refuses to boot.
+//! The build tool (`cargo xtask build`) sets `ASPIS_KERNEL_ELF`,
+//! `ASPIS_KERNEL_SYMBOLS` and `ASPIS_INITFS_DIGEST`. Built any other way,
+//! the stub gets placeholders and refuses to boot. The symbol table's
+//! placeholder is empty, and a stub with an empty table boots, but writes
+//! no kernel symbols record, so a panic prints offsets alone.
 
 use std::{env, fs, path::PathBuf};
 
@@ -14,6 +17,7 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     for (var, name, placeholder) in [
         ("ASPIS_KERNEL_ELF", "kernel.elf", &[][..]),
+        ("ASPIS_KERNEL_SYMBOLS", "kernel.syms", &[][..]),
         ("ASPIS_INITFS_DIGEST", "initfs.sha512", &[0u8; 64][..]),
     ] {
         println!("cargo:rerun-if-env-changed={var}");

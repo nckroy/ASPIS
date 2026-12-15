@@ -22,8 +22,9 @@
 //! pager_object/fail's last key word, cnode/mint's data and
 //! untyped/retype's count. It decodes them as the C13b to C16 decoders do
 //! (`crate::ipc::syscall`, `crate::vm::syscall`, `crate::vm::word`,
-//! `crate::irq::syscall`, `crate::job::syscall`), and the CNode invocations
-//! here ([`cnode`]). The status comes back in x0 (`kipc::msg::Status`, with
+//! `crate::irq::syscall`, `crate::job::syscall`), C70's a debugger makes
+//! (`crate::vm::debug`, and the thread's in [`thread`]), and the CNode
+//! invocations here ([`cnode`]). The status comes back in x0 (`kipc::msg::Status`, with
 //! its delivered bit), the results in x1 onward. The registers each call
 //! takes and returns are in the library's stubs
 //! (`kernel-interface/src/calls.rs`), one row a call (kernel
@@ -277,6 +278,15 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         THREAD_RESUME => thread::suspend(t, &x, false),
         THREAD_READ_REGISTERS => thread::read_registers(t, &x),
         THREAD_WRITE_REGISTERS => thread::write_registers(t, &x),
+        // Minor 1.1's debugger calls (C70).
+        THREAD_READ_STATE => thread::read_state(t, &x),
+        THREAD_READ_FP_REGISTERS => thread::read_fp_registers(t, &x),
+        THREAD_WRITE_FP_REGISTERS => thread::write_fp_registers(t, &x),
+        THREAD_READ_DEBUG => thread::read_debug(t, &x),
+        THREAD_SET_BREAKPOINT => thread::set_breakpoint(t, &x),
+        THREAD_SET_WATCHPOINT => thread::set_watchpoint(t, &x),
+        THREAD_UNSET_BREAKPOINT => thread::unset_breakpoint(t, &x),
+        THREAD_CONFIGURE_SINGLE_STEPPING => thread::configure_single_stepping(t, &x),
         // aspis.kernel.sched_context and sched_control: seL4 MCS's
         // SchedContext and SchedControl invocations (`sched`).
         SCHED_CONTEXT_BIND => thread::bind_context(t, x[1], x[0]),
@@ -308,6 +318,9 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         ADDRESS_SPACE_LIST => vm::list(t, x[0], x[1], x[2]),
         ADDRESS_SPACE_WORD_WAIT => crate::vm::word::wait(t, x[0], x[1], x[2], args.deadline),
         ADDRESS_SPACE_WORD_WAKE => crate::vm::word::wake(t, x[0], x[1], &mut budget()),
+        // Minor 1.1's debugger calls (C70).
+        ADDRESS_SPACE_READ_MEMORY => crate::vm::debug::read_memory(t, x[0], x[1], x[2]),
+        ADDRESS_SPACE_WRITE_MEMORY => crate::vm::debug::write_memory(t, x[0], x[1], x[2]),
         // aspis.kernel.memory, and device_memory's map (ADR 0057).
         MEMORY_MAP => {
             let m = MapArgs {

@@ -427,6 +427,54 @@ crate::kernel_test!(vm_clean_makes_the_next_el0_store_fault, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(vm_a_debugger_write_marks_a_pager_page_dirty, {
+    // ADR 0061, rule 3, "A write is seen as a write": a debugger's write
+    // to a resident page of a pager-backed object marks it dirty, as an
+    // EL0 store does, so the pager's write-back sees it; its octets are
+    // in the page.
+    let mut sc = scratch();
+    let ep = testkit::endpoint(&mut sc);
+    let pc = vm::pager_object(&mut sc, 1, ep, TIMEOUT);
+    let mo = vm::derive(&mut sc, pc);
+    let s = test_space(&mut sc);
+    vm::map(mo, s, VA, 0, 1, RW).unwrap();
+    let ps = source(&mut sc);
+    let pcap = cap::cap(pc);
+    let r = kvm::pager::read_ahead(&mut KStore, &pcap, 0, 1, &mut budget());
+    assert!(matches!(r, Ok(Ok((Status::Ok, m))) if m.done == 1));
+    let r = kvm::pager::supply(
+        &mut KStore,
+        &pcap,
+        vm::space_of(ps),
+        0,
+        1,
+        SRC,
+        &mut budget(),
+    );
+    assert!(matches!(r, Ok(Ok((Status::Ok, m))) if m.done == 1), "{r:?}");
+    let dirty = || loop {
+        if let Ok(r) = kvm::pager::query(&mut KStore, &pcap, 0, 1, false, &mut budget()) {
+            break r.unwrap().dirty;
+        }
+    };
+    assert_eq!(dirty(), 0);
+    let space = vm::space_of(s);
+    let data = 0x1122_3344_5566_7788u64.to_le_bytes();
+    loop {
+        match kvm::debug::write(&mut KStore, space, VA + 8, &data, None, &mut budget()) {
+            Ok(kvm::debug::Step::Helped) => {}
+            Ok(kvm::debug::Step::Done) => break,
+            Err(e) => panic!("the debugger's write: {e:?}"),
+        }
+    }
+    assert_eq!(dirty(), 1, "the debugger's write didn't mark the page");
+    let f = vm::frame(mo, 0).expect("resident");
+    assert_eq!(KStore.read(f + 8), u64::from_le_bytes(data));
+    assert_eq!(KStore.read(f), PATTERN, "the write reached another word");
+    vm::check(s);
+    testkit::finish(sc);
+});
+
 crate::kernel_smp_test!(vm_carrier_timeout_passes_the_request, {
     // ADR 0057, rule 6; K44: the thread whose fault carried a request
     // times out before the pager receives it; it takes its page-deadline
