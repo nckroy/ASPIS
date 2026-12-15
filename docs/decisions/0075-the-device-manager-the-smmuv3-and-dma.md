@@ -1,0 +1,144 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0075. The device manager, the SMMUv3 and DMA
+
+- **Status:** Accepted
+- **Date:** 2026-12-14, updated 2026-12-20
+
+## Context
+
+Drivers run in user space, and reach memory-mapped I/O (MMIO) and interrupts only through capabilities ([0009](0009-text-as-graphics-console.md), Context; [0002](0002-capability-security-model.md), rule 1). The device tree comes first, and ACPI (the Advanced Configuration and Power Interface) later ([0007](0007-initial-hardware-targets.md), rule 3). On QEMU `virt`, every virtio device sits on PCI Express (PCIe), behind an SMMUv3 (Arm's System Memory Management Unit, version 3), and ASPIS uses no virtio-mmio ([0036](0036-qemu-configuration-and-test-builds.md), rule 2). The SMMUv3 is Arm's IOMMU (input/output memory management unit). It translates and checks every direct memory access (DMA) a device makes, for each *stream*. On QEMU a stream is one PCIe requester ID: the segment, bus, device and function that name a PCIe function. [0007](0007-initial-hardware-targets.md), rule 1 names the SMMUv3 as the way to develop DMA isolation for user-space drivers.
+
+M2 settled the pieces below the driver model:
+
+- **Interrupts.** The root server holds the interrupt control capability. Each handler advances an eventcount. The kernel manages message-signaled interrupts (MSI) where the Generic Interrupt Controller (GIC) receives them: through a GICv2m frame or the GICv3's Interrupt Translation Service (ITS) ([0055](0055-interrupt-objects.md), rules 1 to 4). An MSI request names its device by its PCIe requester ID, which the kernel translates through the host bridge's `msi-map` ([kernel specification K35](../design/kernel-specification.md#k35-naming-a-device-for-msi), first half).
+- **MMIO.** It reaches drivers as device untyped memory and device memory objects, except the frames the kernel drives itself ([0048](0048-kernel-memory-and-address-spaces.md), rule 1; [0057](0057-memory-objects-and-the-pager-protocol.md), rule 1). A driver's manager moves device pieces of at most 64 MiB into the driver's job, and they end with the job ([kernel specification, "Device pieces"](../design/kernel-specification.md#job-memory)).
+- **Pinning.** A thread's IPC (inter-process communication) buffer is a pinned page that eviction, decommit and reclaim skip ([0048](0048-kernel-memory-and-address-spaces.md), rule 5).
+
+Several things were still open, in the [design backlog's D43](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) and D157, and in [0057](0057-memory-objects-and-the-pager-protocol.md)'s Consequences, which left DMA to the driver model:
+
+- who parses the device tree beyond what the kernel reads, and who starts drivers;
+- who programs the SMMUv3;
+- how a driver gets memory a device can reach;
+- what authority an MSI request needs over its device ([K35](../design/kernel-specification.md#k35-naming-a-device-for-msi), second half; D157);
+- how PCIe configuration space is shared;
+- which drivers exist in M3;
+- what a system error (SError) raised by a driver's MMIO does ([K77](../design/kernel-specification.md#k77-when-the-kernel-unmasks-serror)).
+
+The M3 research also found four problems in what M2 left:
+
+- **The SMMUv3 was given away, and left in bypass.** Its registers went to the root server as device untyped memory, and nothing programmed it. A disabled SMMUv3 lets every stream bypass translation, unless the firmware set its global bypass to abort, so any PCIe device could write anywhere in RAM.
+- **QEMU's virtio devices bypass the SMMUv3 even when it is on.** QEMU sends a virtio device's DMA through the emulated IOMMU only when the device offers `VIRTIO_F_ACCESS_PLATFORM`, which the device property `iommu_platform=on` turns on (QEMU's `hw/virtio/virtio-bus.c`, `virtio_bus_device_plugged`). ASPIS's QEMU configuration didn't set it. So 0036 rule 2's "all on PCIe so that the SMMUv3 covers them" was false, and no SMMUv3 code could have been tested in CI.
+- **0037 rule 5 put a user-space SMMUv3 driver in the image.** Such a driver can't learn when memory is revoked. A revoked buffer could become another object while a device still writes to it. That breaks complete revocation ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4).
+- **MSI addresses change under translation.** `aspis.kernel.interrupt_control` 1.0's `msi_alloc` returns the doorbell's physical address. Once the SMMUv3 translates a device's DMA, it translates the device's MSI writes too. So the address the device must write is the I/O address at which the doorbell is mapped in that device's stream.
+
+The options, and what other systems do:
+
+- **Who parses the device tree and starts drivers.**
+  - The root server could do it all, but that puts a large parser and the driver policy in the most trusted process.
+  - A device manager, started by the root server, could do it. Fuchsia's driver framework (DFv2) and Genode's platform driver work this way.
+  - Static tables per board could be generated at build time, as the seL4 Microkit's system description does. But PCIe is found at run time, and every node of a release boots the same image ([0037](0037-initial-image-format-and-contents.md), rule 6), so the image would still have to read the device tree to pick a table.
+- **Who programs the SMMUv3.**
+  - **The kernel**, as it programs the ITS. seL4 keeps the IOMMU in the kernel (IOSpace capabilities on x86; stream-ID and context-bank capabilities for the Arm SMMUv2), and so does Fuchsia (the IOMMU and bus transaction initiator objects).
+  - **A user-space driver**, as Genode's platform driver has done since release 23.11. That driver can map any page, kernel memory included, into any device's stream, so it is as trusted as the kernel. It also can't learn of revocations.
+  - **Staging**: no translation in M3, and the SMMUv3 in a later chunk behind the same interface. M3 would come sooner, but devices could reach all memory until then.
+- **How a driver gets memory a device can reach.**
+  - **A device capability with one I/O address space.** The driver maps memory into it, and the kernel pins the pages. This is the shape of Fuchsia's bus transaction initiator (BTI) and its `zx_bti_pin`.
+  - **Contiguous memory with a physical-address query**, as seL4's frames and the Microkit's fixed-address memory regions give. This reveals physical addresses and isolates nothing.
+  - **Binding an ordinary address space to a stream**, as seL4 binds an SMMUv2 context bank to an address space (its VSpace). ASPIS maps lazily and sends faults to pagers ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 3), and a device can't take a page fault.
+- **What authority an MSI request needs.**
+  - Interrupt control could stay enough. Then the PCIe driver could claim any device's interrupts.
+  - A copy of interrupt control could be limited to a range of requester IDs. That still mixes MSI authority with the authority over shared peripheral interrupts.
+  - A device capability for each requester ID could carry both MSI and DMA authority. Both are the same identity, the requester ID.
+- **PCIe configuration space.**
+  - The PCIe driver could keep the configuration window, PCIe's Enhanced Configuration Access Mechanism (ECAM), and mediate each function's access, as Fuchsia's PCI bus driver does.
+  - Each function's driver could get its own ECAM page, mapped directly. Then a driver could move its base address registers (BARs) over another device's registers, or redirect its MSIs. Linux's VFIO (Virtual Function I/O) avoids this by mediating configuration space in the kernel and virtualizing the BARs and the MSI capabilities, which is the first option's filtered access.
+
+Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14 and also decided that a small change of its own adds `iommu_platform=on` to [0036](0036-qemu-configuration-and-test-builds.md), rule 2 and to `xtask`'s QEMU options, after C70 merges, and checks that EDK2, the UEFI (Unified Extensible Firmware Interface) firmware QEMU bundles, still boots.
+
+## Decision
+
+1. **A device manager starts drivers.**
+   - The root server starts the device manager, after the memory server ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 4). It gives the device manager the device tree, read-only ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5).
+   - The device manager reads the device tree beyond what the kernel reads. It finds the devices, and decides which driver serves each.
+   - It doesn't spawn drivers. It asks the root server, through `aspis.device_authority/1`, to start a driver's manifest entry, to give the driver's job its device pieces, and to make its interrupt handlers ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 6 and 7).
+   - How the device manager matches drivers to devices is C20b's.
+2. **The kernel programs the SMMUv3.**
+   - **It keeps the SMMUv3's register frames.** None is given out as device untyped memory ([0048](0048-kernel-memory-and-address-spaces.md), rule 1).
+   - **Every stream aborts from boot.** Before user space runs, the kernel sets the SMMUv3 so that a stream no device capability has set up reaches no memory.
+   - **It maps each stream's MSI doorbell itself**, because only it knows where the GIC's doorbells are ([0055](0055-interrupt-objects.md), rules 4 and 5).
+   - **A DMA mapping is a binding.** It holds a copy of the memory object's capability ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4). Revoking the memory, or the device capability, ends the mapping. Before the memory can be reused, the kernel unmaps it from the stream, invalidates the SMMUv3's cached translations, and waits for the SMMUv3 to confirm.
+   - **The SMMUv3's shared tables are hardware state**, as the ITS's tables are. The kernel keeps their capabilities, and a revocation that reaches them leaves them in place ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4; [0055](0055-interrupt-objects.md), rule 4). They are made from untyped memory the root server supplies, as the ITS's are.
+   - **The translation tables use the processor's page-table format** (the SMMUv3's stage 1), so the kernel's page-table code serves the processor and the SMMUv3 alike.
+   - This is a departure from seL4, whose 17.0.0 release supports only the SMMUv2 on Arm ([0047](0047-the-kernel-follows-sel4.md), rule 3).
+3. **A device capability names one requester ID.**
+   - It carries that device's I/O address space and its MSI requests.
+   - A device-control capability over a range of requester IDs mints device capabilities. The kernel gives the root server one over every requester ID at boot, with its other control capabilities, and the root server keeps it ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5).
+   - Both are kernel objects. Their interface is `aspis.kernel.device`, at the held number `0x0115` ([0070](0070-the-object-id-format.md), rule 5), with its calls in `kabi` block `0x15`.
+   - A device capability and its I/O translation tables are made from untyped memory that its maker supplies, and count against that job, like every object ([0048](0048-kernel-memory-and-address-spaces.md), rule 1; [0058](0058-jobs-and-budgets.md), rule 5).
+4. **Drivers map memory for DMA through the device capability.**
+   - **A driver maps resident anonymous memory** into its device's I/O address space, at I/O addresses it picks. The kernel pins the pages, as it pins an IPC buffer ([0048](0048-kernel-memory-and-address-spaces.md), rule 5), and fills the device's translation tables at once, since a device can't take a page fault. Pinned pages stay charged to their memory object's job ([0058](0058-jobs-and-budgets.md), rule 5).
+   - **Without an IOMMU, the same call returns bus addresses**, so a driver is written once for both kinds of platform. Drivers never see physical addresses where an IOMMU exists.
+   - **For a translated requester, MSI goes only through its device capability.** Its MSI request maps the doorbell into the device's stream and returns the doorbell's I/O address, with the data to program. A request for MSI-X (the extended form of MSI, with a table of vectors) takes exactly the vectors it asks for, with no rounding to a power of two.
+   - **`interrupt_control.msi_alloc` refuses a translated requester**, with `invalid_argument`, an error it already declares, and serves untranslated requesters only ([0055](0055-interrupt-objects.md), rule 4). `aspis.kernel.interrupt_control` needs no new minor.
+   - **The Frame kernel object gets no interface, and DMA doesn't use it.** Whether the kind is kept is C63's, with a contiguous property for the Raspberry Pi 4's DMA memory ([0070](0070-the-object-id-format.md), rule 5).
+5. **The PCIe driver keeps configuration space.**
+   - It gives each function's driver a filtered session of `aspis.pci`, at the held number `0x020d`. The session filters writes to the BARs, to the bus-master bit and to the MSI and MSI-X capabilities.
+   - It assigns BARs itself, from the host bridge's windows, rather than trusting the firmware's assignment.
+   - It uses MSI-X only in M3, with no legacy pin-based (INTx) interrupts.
+   - Before it deletes a device's interrupt handlers, it turns off the device's MSI and bus mastering. GICv2m can't tell devices apart, and only the holder of configuration space can do this ([kernel specification](../design/kernel-specification.md#msi-and-the-gicv3-its)).
+6. **The M3 drivers on QEMU** are:
+   - the device manager (rule 1);
+   - the PCIe driver, for QEMU's generic ECAM host bridge;
+   - the virtio-pci library, which implements the modern virtio transport over PCIe (VIRTIO 1.4, §4.1) and which the virtio drivers share;
+   - the virtio-rng, virtio-blk and virtio-net drivers;
+   - `bootfb` ([0080](0080-the-display-driver-interface-and-the-console-handoff.md));
+   - a power-key driver for QEMU's `gpio-keys` GPIO (general-purpose input/output) button, so continuous integration (CI) can test an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md));
+   - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7).
+
+   Input drivers come in M6, with the input decisions ([design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to)). There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11). The PL031 real-time clock's driver waits for M4's time chunk.
+7. **An SError from a driver's MMIO still panics the node in M3.** Containing an asynchronous SError needs RAS (reliability, availability and serviceability) support and real hardware. C63 and C78 revisit it.
+8. **The virtio-pci library always accepts `VIRTIO_F_ACCESS_PLATFORM`** (feature bit 33, VIRTIO 1.4, §6). Before C20a, a change of its own gives every QEMU virtio device `iommu_platform=on`, in [0036](0036-qemu-configuration-and-test-builds.md), rule 2 and in `xtask` (Consequences). Without the property, QEMU's virtio DMA bypasses the SMMUv3. A device that offers the bit may stop working if its driver refuses it (VIRTIO 1.4, §6), and QEMU's do.
+9. **The device manager and the drivers present no objects with IDs in M3.** Devices are objects that [0050](0050-ids-for-kernel-objects.md), rule 2 would name once a server presents them, and that needs the node authority, which comes in M4. The chunk that first needs devices as objects presents them.
+
+## Consequences
+
+- **What this settles.** D43 is settled for QEMU. The Pi 4's driver list goes to C63 and MH: its random number generator, the second-level interrupt controller, the BCM2711's PCIe root complex, the watchdog, the SD (Secure Digital) card and Ethernet. D157's last item, the authority half of K35, is settled by rules 3 and 4. K77 is settled for M3 (rule 7). [0057](0057-memory-objects-and-the-pager-protocol.md)'s Consequence on DMA is settled by rule 4.
+- **Edits to accepted records.** The same change edits these in place:
+  - [0037](0037-initial-image-format-and-contents.md), rule 5 adds the device manager to the image and drops the SMMUv3 driver.
+  - [0048](0048-kernel-memory-and-address-spaces.md), rule 1 adds the SMMUv3's frames to what the kernel keeps, and rule 5 adds the DMA pin beside the IPC buffer's.
+  - [0049](0049-capability-spaces-rights-and-revocation.md), rule 4 records a DMA mapping as a binding, and the SMMUv3's tables as hardware state beside the ITS's.
+  - [0055](0055-interrupt-objects.md), rule 4 sends a translated requester's MSI through its device capability.
+  - [0057](0057-memory-objects-and-the-pager-protocol.md), rules 1 and 8 and Consequences say how DMA reaches anonymous memory, and that eviction and decommit skip frames pinned for DMA.
+  - [0047](0047-the-kernel-follows-sel4.md), rule 3 lists the SMMUv3 as a departure from seL4.
+  - [0070](0070-the-object-id-format.md), rule 5 holds `0x0115` and `0x020d`, and its note says that frames have no interface.
+- **Revocation stays complete.** No user process can point a device at kernel memory, at the ITS's tables, or at memory that has become another object. A driver's end revokes its DMA mappings with its job, and the device's later DMA aborts at the SMMUv3.
+- **The kernel grows.** It gains an SMMUv3 driver: a command queue, a stream table, context descriptors and an event queue. The kernel waits for the SMMUv3 under its lock, as it waits for the ITS ([kernel specification K39](../design/kernel-specification.md#k39-waiting-for-the-its)), so that wait needs a bound.
+- **The SMMUv3 is on the path to the entropy gate on QEMU's `cortex-a72` configuration.** That processor has no hardware random number instruction, so the gate opens only through virtio-rng, which is a PCIe device behind the SMMUv3. So C20a and C20b come before C21's gate there. On `max`, the processor's random number instruction can open the gate without them ([0036](0036-qemu-configuration-and-test-builds.md), rule 3).
+- **The QEMU change comes first.** `iommu_platform=on` reaches [0036](0036-qemu-configuration-and-test-builds.md), rule 2 and `xtask/src/qemu.rs` in a small change of its own after C70, before C20a. That change also checks that EDK2 still boots from virtio-blk with the feature offered. The SMMUv3 is in bypass while the firmware runs, so EDK2 only needs to accept the bit.
+- **DMA memory can't be reclaimed while it is mapped.** Pinned pages count against the driver's job, so a driver's DMA buffers must fit its reservation.
+- **One driver interface serves both kinds of platform.** On the Pi 4, which probably has no IOMMU ([0007](0007-initial-hardware-targets.md), Consequences), the same calls return bus addresses, and DMA-capable drivers run without isolation. The Pi 4's bus addresses come from the device tree's `dma-ranges`. Large contiguous buffers, and cache maintenance for devices that aren't coherent, are C63's.
+- **The device capability serves later chunks too.** Hardware display drivers import client buffers for scanout through it (C48; [0080](0080-the-display-driver-interface-and-the-console-handoff.md)).
+- **Who holds what below the root server is C20b's.** The PCIe driver requests MSIs, and turns MSI off before deleting handlers (rule 5), so it needs each function's device capability. A function's driver needs one for DMA. Whether the PCIe driver mints them from a device-control capability narrowed to its host bridge's requester IDs, or the device manager mints them, is C20b's, set through the manifest's routes ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5). How the root server receives the device-control capability, its slot and its name in the startup block's CAPS record, is C20a's.
+- **Still open, with the chunk that settles each:**
+  - C20a, in the [kernel specification](../design/kernel-specification.md#open-questions): the stream table's size, linear or two-level, and how many stream IDs (K85); the bounds of a device's I/O address space, and where the MSI doorbell sits in it (K86); the bound on waiting for an SMMUv3 command-queue sync (K87); and what the kernel does with the SMMUv3's event-queue records, a device's translation faults (K88). Also how a page becomes resident and the object's own when it is mapped for DMA, and the rights a DMA mapping takes.
+  - C20b: the PCIe driver's details, BAR assignment and how the MSI-X table, which sits in a BAR, is kept from the function's driver; how the device manager matches drivers to devices.
+  - C63 and MH: the Pi 4's drivers, the contiguous property, and whether the Frame kind is kept.
+  - C63 and C78: containing an SError from a driver's MMIO.
+  - C65: reading the same translations from ACPI's I/O Remapping Table (IORT) instead of the device tree.
+
+## References
+
+- [0002](0002-capability-security-model.md), [0007](0007-initial-hardware-targets.md), [0009](0009-text-as-graphics-console.md), [0036](0036-qemu-configuration-and-test-builds.md), [0037](0037-initial-image-format-and-contents.md), [0047](0047-the-kernel-follows-sel4.md), [0048](0048-kernel-memory-and-address-spaces.md), [0049](0049-capability-spaces-rights-and-revocation.md), [0050](0050-ids-for-kernel-objects.md), [0055](0055-interrupt-objects.md), [0057](0057-memory-objects-and-the-pager-protocol.md), [0058](0058-jobs-and-budgets.md), [0070](0070-the-object-id-format.md), [0073](0073-the-root-server-and-the-boot-manifest.md), [0080](0080-the-display-driver-interface-and-the-console-handoff.md), [0081](0081-shutdown-reboot-and-power.md), [0082](0082-supervision-of-system-servers.md)
+- [Kernel specification](../design/kernel-specification.md): job memory and device pieces, MSI and the GICv3 ITS, K35, K39, K77 and K85 to K88
+- [Design backlog](../design/design-backlog.md): D43, D157, D163; [build plan](../design/build-plan.md): C20a, C20b; [node view §2](../design/node-components.md#2-boot-time-core)
+- [Arm System Memory Management Unit Architecture Specification, SMMU architecture version 3 (IHI 0070)](https://developer.arm.com/documentation/ihi0070/latest)
+- [VIRTIO 1.4, OASIS Committee Specification 01, 8 April 2026](https://docs.oasis-open.org/virtio/virtio/v1.4/virtio-v1.4.html): §4.1, virtio over PCI bus; §6, reserved feature bits, `VIRTIO_F_ACCESS_PLATFORM`. VIRTIO 1.3 never passed Committee Specification Draft 01.
+- [Devicetree Specification v0.4](https://www.devicetree.org/specifications/), 28 June 2023: `dma-ranges`
+- QEMU: [the `virt` board](https://www.qemu.org/docs/master/system/arm/virt.html) (`iommu=smmuv3`); [`hw/virtio/virtio-bus.c`](https://gitlab.com/qemu-project/qemu/-/blob/master/hw/virtio/virtio-bus.c), `virtio_bus_device_plugged`
+- Fuchsia: [the driver framework](https://fuchsia.dev/fuchsia-src/concepts/drivers/driver_framework); [`zx_bti_create`](https://fuchsia.dev/reference/syscalls/bti_create), [`zx_bti_pin`](https://fuchsia.dev/reference/syscalls/bti_pin), [`zx_iommu_create`](https://fuchsia.dev/reference/syscalls/iommu_create) and [the bus transaction initiator object](https://fuchsia.dev/fuchsia-src/reference/kernel_objects/bus_transaction_initiator)
+- Genode: [release notes 23.11](https://genode.org/documentation/release-notes/23.11), the platform driver programs the IOMMU
+- [seL4 reference manual, 17.0.0](https://docs.sel4.systems/releases/sel4/17.0.0): IOSpace capabilities, and the Arm SMMU version 2.0
+- [seL4 Microkit manual](https://docs.sel4.systems/projects/microkit/manual/latest/); [the seL4 Device Driver Framework (sDDF)](https://github.com/au-ts/sDDF)
+- Linux: `of_map_id` ([`drivers/of/base.c`](https://github.com/torvalds/linux/blob/master/drivers/of/base.c)) and `iommu_dma_prepare_msi` ([`drivers/iommu/dma-iommu.c`](https://github.com/torvalds/linux/blob/master/drivers/iommu/dma-iommu.c))

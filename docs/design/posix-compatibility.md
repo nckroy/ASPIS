@@ -3,7 +3,7 @@
 
 # POSIX compatibility on ASPIS
 
-*2026-11-24, input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md).*
+*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
 
 1. [Goal](#1-goal)
 2. [How other systems did it](#2-how-other-systems-did-it)
@@ -100,9 +100,14 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
 - **ASPIS:** `//` is the network root and `/` the node root. Names resolve to object IDs, and variant links give per-context views.
 - **Resolution:**
   - `/` is the instance's root, which is the node root by default.
-  - `//realm/node/…` passes through unchanged. POSIX allows this because of Apollo: Domain/OS used `//host/path` [TUHS-1990], and an Austin Group bug report notes that systems giving `//` a special meaning have used its first component to name a network resource [AUSTIN-83].
+  - `//…` passes through unchanged, as `//<realm-domain>/nodes/<node>/…` for a path on another node ([0078](../decisions/0078-the-realm-namespace-and-path-resolution.md), rule 1). POSIX allows this because of Apollo: Domain/OS used `//host/path` [TUHS-1990], and an Austin Group bug report notes that systems giving `//` a special meaning have used its first component to name a network resource [AUSTIN-83].
   - Mounts are name-service bindings, and `chroot` hands the process a different root capability.
   - Variant links can give the POSIX personality its own `/usr` or `/etc`.
+- **Settled since:** [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md) fills in how paths resolve.
+  - **`..` is lexical**, in the client runtime, as Plan 9's is: it removes the previous component before anything is sent. It is clamped at the process root and at `//`, so a process can't climb out of the root it was given (rule 8).
+  - **Symbolic links** are an entry kind of their own, with an opaque target that the client runtime follows. Each one counts against the limit of 40 continuations per resolution (rules 4 and 9).
+  - **Variant links** are another entry kind, which expand a fixed set of variables the spawner sets: `SYSTYPE`, `ARCH`, `NODE` and `REALM` (rule 9).
+  - **Mounts.** A shared mount is a directory entry whose target another manager serves, where resolution continues. A per-process view, which `chroot` and private mounts need, is the process's namespace table: a bounded table of path prefixes in its startup block, each mapped to one of its initial capabilities. A process reaches `//` only if its spawner gives it (rules 10 and 12; [0012](../decisions/0012-posix-compatibility-layer.md), rule 5). M3 creates no shared mounts.
 
 ### 4.5 File names
 
@@ -161,7 +166,7 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
   - `mmap` maps the object.
   - `MAP_PRIVATE` uses the same copy-on-write clone as `fork`.
   - `read` and `write` are built on mapping where possible, so they stay coherent with mapped views.
-  - `fsync` means the data is durable at the object's home node.
+  - `fsync` means the data is durable at the object's home node. The storage server commits one object, or a set atomically, and acknowledges only after the device's flush ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
 
 ### 4.12 I/O failure
 
@@ -196,7 +201,7 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
 - **ASPIS:** objects are deleted explicitly, and directories can live on different nodes. AEGIS allowed hard links across volumes.
 - **Resolution:**
   - A manager deletes an object only once its link count is zero and no sessions or mappings remain. Remote sessions hold leases.
-  - `rename` is atomic between directories on one node. Across nodes it fails with `EXDEV`, which POSIX permits, until a two-phase protocol exists.
+  - `rename` is atomic between directories on one node. Across nodes it fails with `EXDEV`, which POSIX permits, until a two-phase protocol exists. The store offers an atomic commit of a set of objects ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3). Whether a rename on one node uses it isn't decided yet.
 
 ### 4.17 Typed objects
 
@@ -234,7 +239,7 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
 ### 4.22 Randomness
 
 - **POSIX:** `getentropy` (Issue 8), plus Linux's `getrandom` and the `/dev/random` and `/dev/urandom` devices. Linux's `/dev/urandom` doesn't wait for its generator to be seeded [RANDOM4].
-- **Resolution:** all four draw on the node's entropy service. They block until its gate opens, and never after that ([0021](../decisions/0021-entropy-before-keys.md), rule 10).
+- **Resolution:** all four draw on the node's entropy service. They block until its gate opens, and never after that, except during the pause after a detected restore, resume or VM (virtual machine) generation change, until the generator has reseeded ([0021](../decisions/0021-entropy-before-keys.md), rules 9 and 10). The service itself never waits: it refuses with the eventcount to wait on, and the runtime waits ([0076](../decisions/0076-the-entropy-service.md), rule 4).
 
 ## 5. What the kernel must provide
 

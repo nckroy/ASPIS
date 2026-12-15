@@ -4,7 +4,7 @@
 # 0035. Toolchain, image linkage and the ESP layout
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-14
+- **Date:** 2026-11-25, updated 2026-12-19
 
 ## Context
 
@@ -46,7 +46,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
    - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and link settings.
    - Each program is a static position-independent executable (PIE), linked with `-pie`, `--no-dynamic-linker`, `-z text`, `-z max-page-size=4096`, `-z separate-loadable-segments` and `--build-id=none`, in the `user` profile, which turns on fat LTO. LTO compiles the prebuilt `core` with the program's relocation model, so no relocation lands in a read-only segment: the spawner maps read-only segments in place, and the stub's copy of the root server never patches a read-only page ([kernel specification, K79](../design/kernel-specification.md#k79-relocations-in-user-programs)). Each program's `build.rs` passes the flags, and the build checks every program against the load policy.
    - A Rust standard library for ASPIS needs a custom target, and so nightly, until `build-std` is stable. Whether and when to port it is decided when the POSIX personality or applications need it.
-6. **The EFI system partition has two slots.**
+6. **The disk has a GUID Partition Table (GPT), and its EFI system partition has two slots.**
 
    | Path | Contents |
    |---|---|
@@ -65,6 +65,8 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
    ```
 
    `chainloader` and direct firmware boot still work. In those cases the stub loads the initial image from its own directory ([0041](0041-boot-abi.md), rule 6), so each slot is self-contained. How a slot is chosen, and how a failed boot falls back, are decided in D146. The Raspberry Pi 4's firmware files can share the same partition, at its root.
+
+   The disk has a GPT with two partitions: this ESP, and an ASPIS store partition, which is empty in every image. `cargo xtask` writes the disk image reproducibly, with fixed globally unique identifiers (GUIDs) ([0038](0038-reproducible-builds-and-provenance.md)). The storage server formats the empty partition on its first start after the entropy gate, with a random volume universally unique identifier (UUID) ([0077](0077-the-object-store-and-the-storage-servers.md), rule 9). Images carry no store.
 
 ## Consequences
 

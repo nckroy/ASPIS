@@ -4,7 +4,7 @@
 # 0012. POSIX compatibility: a user-space personality on ASPIS APIs
 
 - **Status:** Accepted
-- **Date:** 2026-11-24
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -34,7 +34,7 @@ The [POSIX compatibility design note](../design/posix-compatibility.md) maps 21 
 5. **Files.**
    - Descriptors map to open file descriptions held server-side by object managers.
    - `(st_dev, st_ino)` is the per-authority device number plus the ID's sequence.
-   - `//` is the network root, which POSIX permits.
+   - `//` is the network root, which POSIX permits. A process reaches it only when its namespace includes it ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 10).
    - Names are byte strings, UTF-8 by convention.
 6. **Identity.**
    - The realm registry assigns uids and gids to principals.

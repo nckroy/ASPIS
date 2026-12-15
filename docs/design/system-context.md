@@ -3,7 +3,7 @@
 
 # ASPIS in context
 
-*2026-11-24. The system context for the design session, drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)).*
+*2026-11-24, updated 2026-12-19. The system context for the design session, drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)).*
 
 At C4's first level, the system is a realm. That means the nodes that run ASPIS, together with the realm's own services: the registry, OpenID Provider, CA, authorization service and decision points, the app platform that runs twelve-factor apps ([0025](../decisions/0025-twelve-factor-app-contract.md), [0026](../decisions/0026-realm-as-cloud-provider.md)), and the catalog through which everything is discovered ([0028](../decisions/0028-discovery-and-realm-catalog.md)). The diagram shows who uses a realm, and which external systems it depends on or serves.
 
@@ -52,4 +52,4 @@ C4Context
 
 - into a realm: [Inside a realm](realm-containers.md) has `C4Container` views of the realm's services, and the [twelve-factor design note](twelve-factor-apps.md#52-containers) has one of the app platform;
 - into a node: [Inside a node](node-components.md) has `C4Component` views of a node's servers, and [Inside the kernel](kernel-components.md) opens the kernel;
-- across both: [Key flows](key-flows.md) has sequence diagrams of boot, enrollment, the realm-creation ceremony, binding, page faults, login, revocation, deploys and discovery.
+- across both: [Key flows](key-flows.md) has sequence diagrams of boot, enrollment, the realm-creation ceremony, binding, page faults, login, revocation, deploys, discovery, a fault that needs memory and shutting down a node.

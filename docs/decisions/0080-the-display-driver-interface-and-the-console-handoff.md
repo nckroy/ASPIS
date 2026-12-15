@@ -1,0 +1,142 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0080. The display driver interface and the console handoff
+
+- **Status:** Accepted
+- **Date:** 2026-12-14, updated 2026-12-20
+
+## Context
+
+The kernel draws its console as text on a framebuffer from its first message ([0009](0009-text-as-graphics-console.md), rule 1). The boot stub picks a linear framebuffer through UEFI's (the Unified Extensible Firmware Interface's) Graphics Output Protocol, GOP, and on QEMU, the machine emulator ASPIS is tested on, that framebuffer is the `ramfb` device's (rule 2). A user-space driver, `bootfb`, takes it over first. Hardware drivers add mode setting and page flipping later: virtio-gpu on QEMU, then the Pi 4's display pipeline. When Display SVG (Scalable Vector Graphics; [0010](0010-svg-core-primitive.md)) claims the display, it imports the console's text so nothing on screen jumps, and from then on the kernel stops drawing (rule 4). A panic is drawn on the boot framebuffer while it is still the active scan-out, and always on the serial UART (universal asynchronous receiver-transmitter) (rule 5).
+
+Other accepted records fix more of the parts:
+
+- **Display SVG** runs one instance per display, and "presents frames through the display driver" ([0010](0010-svg-core-primitive.md), rule 6). Its rendering starts on the CPU (central processing unit), and GPU (graphics processing unit) acceleration comes later through virtio-gpu and native drivers (rule 10).
+- **dm**, the window system, adopts the console surface when it starts ([0011](0011-dm-window-system.md), rule 5).
+- **The kernel's log ring** is the source of the console's text. Display SVG reads it by ring position, through a capability the root server passes on ([0042](0042-log-ring-and-panic-path.md), rule 5).
+- **The boot framebuffer has a kernel object**, whose state tells the panic path whether it may still draw. The states only go forward, each move is a call on the object, and a display driver must retire the boot framebuffer before it changes the scan-out ([0042](0042-log-ring-and-panic-path.md), rule 6).
+- **The framebuffer is also a memory object**: resident, mapped normal non-cacheable, outside the kernel's direct map, and never executable ([0048](0048-kernel-memory-and-address-spaces.md), rule 2). It is a boot object, and belongs to no job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 1). The root server passes it to `bootfb` ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5).
+
+The rest is the [design backlog's D55](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate): the interface Display SVG presents frames through, how input reaches Display SVG, several displays, and how the import and the kernel's stop work. C24 builds `bootfb` and the handoff in M3, and C48's hardware drivers "use the display-driver interface decided for C24" ([build plan](../design/build-plan.md)). So the interface's shape has to be fixed now, although no Display SVG exists until C45, in M6.
+
+The research for M3 found three gaps in what is settled:
+
+- **"Adopt" means three things.** In 0009, rule 4, `bootfb` adopts the boot framebuffer: it takes its memory. In 0042, rule 6, the state Adopted means that Display SVG has claimed the display and the kernel has stopped drawing. In 0011, rule 5, dm adopts the console surface. The build plan's M3 "Done when" says "`bootfb` adopts the boot framebuffer, but the kernel keeps drawing", which reads as a contradiction of 0042. The unpublished interface `aspis.kernel.boot_framebuffer` calls the move `adopt()`.
+- **Retiring from Kernel isn't described.** The interface's error list lets `retire()` succeed in any state, but 0042's table reads as Kernel, then Adopted, then Retired. A hardware driver that starts before Display SVG, as on a node with no Display SVG, or on the Pi 4, would retire from Kernel.
+- **The log ring alone can't say what is on screen.** Which records the kernel drew depends on the level filter, the cell size, wrapping, scrolling and the cursor. Display SVG needs those to lay out the same text.
+
+Three shapes were considered for the interface:
+
+- **A. Driver-owned buffers.** The driver gives a client memory to render into, and the client presents it with damage rectangles, the parts that changed. Genode's older framebuffer session worked this way, as do the Direct Rendering Manager's (DRM's) dumb buffers and page flips in Linux's kernel mode setting (KMS). It is the simplest for `bootfb`, and the research recommended it, with buffer import as a later minor.
+- **B. Client-owned buffers, imported by the driver.** The client renders into its own memory, and the driver imports it. In Wayland, a client attaches a buffer to a surface, marks damage and commits, and the compositor sends `wl_buffer.release` when it no longer uses the buffer, after which the client may reuse it. Fuchsia's display coordinator imports images from shared buffer collections (`ImportBufferCollection`, `ImportImage`), commits a configuration with a stamp, and reports which stamp is displayed at each vertical sync. B gives the zero-copy path a GPU wants, and keeps one shape from `bootfb` to hardware drivers. Its cost is an import, release tracking and, on hardware, importing buffers for direct memory access (DMA).
+- **C. Drivers as clients of Display SVG.** Genode 20.08 turned its roles upside down: display drivers became clients of the graphical user interface (GUI) server's Capture session and pull pixels from it, so the server "does no longer depend on the well-being of any driver". In M3 there is no Display SVG for `bootfb` to pull from, and C would reverse 0010, rule 6.
+
+The project owner chose B. From C20a, the kernel programs the SMMUv3, Arm's System Memory Management Unit, version 3, which is the input/output memory management unit (IOMMU) on Arm ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 2). So a hardware driver can map a client's buffer for its device to read, without seeing physical addresses ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and `bootfb` needs no DMA at all.
+
+Two smaller choices were made with it. Either `bootfb` holds the boot framebuffer's kernel object and makes the kernel call when Display SVG claims through it, or Display SVG holds the object and calls the kernel itself. The first keeps the state that the panic path reads with the driver that scans out. And the claim could return the console's state, nothing (Display SVG would recompute the layout, and the kernel's layout rules would become an interface), or a copy of the pixels. C45 can't add results to a method once it is published, so the result is fixed now.
+
+Claude drafted this record from the project owner's answers to M3's design questions on 2026-12-14. The owner accepted every recommendation here except the buffer model, and chose client-owned buffers (B) over driver-owned ones (A).
+
+## Decision
+
+1. **Display drivers serve `aspis.display/1`.** Its number is `0x020e`, held in [0070](0070-the-object-id-format.md)'s well-known table (rule 5), which C24 binds when it publishes the interface.
+   - It lists outputs from 1.0, so several displays need no new major.
+   - A client claims an output exclusively. Display SVG is one instance per display ([0010](0010-svg-core-primitive.md), rule 6), so one client per output is enough.
+   - A driver allocates no buffers for clients. Driver-owned buffers don't exist in `aspis.display/1`.
+2. **A client renders into its own memory, and imports it.**
+   - `import_buffer(memory, format, width, height, stride)` takes a capability to the client's own memory object with the read right, which lets the driver map it readable but not writable ([0049](0049-capability-spaces-rights-and-revocation.md), rule 2; [kernel specification, rights by object type](../design/kernel-specification.md#rights-by-object-type)). The driver maps it read-only and returns a buffer ID (identifier).
+   - The client presents a buffer ID with damage rectangles.
+   - `present` is refused with a typed error before the client has claimed the output.
+3. **A presented buffer is busy until the driver releases it.** The client doesn't write a busy buffer.
+   - Each output has a release eventcount ([0053](0053-eventcounts.md)), which names the last frame whose buffer the driver has released.
+   - Each output also has a frames-presented eventcount, which counts the frames that reached the screen.
+   - The client can wait on both, as on any eventcount, and only the driver advances them.
+4. **`bootfb` copies, and hardware drivers will import for scan-out.**
+   - At each present, `bootfb` copies the damaged rectangles from the client's buffer into the framebuffer, by CPU, and releases the buffer at once. M3 uses no DMA for display.
+   - Hardware drivers import buffers for scan-out through the IOMMU: they map the client's buffer into their device's I/O address space, in the SMMUv3 that the kernel programs from C20a ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 2 and 4).
+   - Mode setting and page flips are methods of `aspis.display/1` that a driver may refuse. `bootfb` refuses them with a typed error, since the firmware set its mode ([0009](0009-text-as-graphics-console.md), Consequences).
+5. **`bootfb` holds the boot framebuffer's kernel object**, with the framebuffer's memory object.
+   - Display SVG claims the display through `bootfb`'s output, and `bootfb` makes the kernel call.
+   - A hardware driver that takes over the same scan-out, such as the Pi 4's display pipeline, gets its own copy of the object's capability, to retire it.
+6. **The boot framebuffer's states are Kernel, Claimed and Retired** (0042, rule 6, as edited with this record). Claimed replaces Adopted, and means that Display SVG has claimed the display through `bootfb` and the kernel has stopped drawing.
+   - `retire` is allowed from Kernel as well as from Claimed. The kernel stops drawing at either move.
+   - A second `retire` succeeds and does nothing.
+   - The interface's `adopt()` becomes `claim()`, and its state `adopted` becomes `claimed`. "Adopt" keeps its meaning in 0009, rule 4 (`bootfb` takes the framebuffer) and 0011, rule 5 (dm takes the console surface).
+7. **`claim` returns the console's state** at the moment the kernel stops drawing: the ring position of the first record on screen and the line within it, the cursor, the cell size, the rows and columns, and the level filter. The kernel stops at that call, so the values are exact. With the log ring ([0042](0042-log-ring-and-panic-path.md), rule 5), they let Display SVG lay out the same text the kernel drew. `bootfb` passes them on in its answer to the claim of its output.
+8. **Input, seats and several displays' policy are decided for M6**, in a new backlog entry, [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to). It starts from input drivers that publish server streams ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8) of HID (Human Interface Device) usages and pointer events.
+
+The boot framebuffer's states, and the calls that move it:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Kernel
+    Kernel --> Claimed: claim, through bootfb
+    Kernel --> Retired: retire
+    Claimed --> Retired: retire
+    Retired --> Retired: retire, which does nothing
+    note right of Kernel
+        The kernel draws its console.
+        A panic is drawn on it.
+    end note
+    note right of Claimed
+        The kernel has stopped drawing.
+        A panic is still drawn on it.
+    end note
+    note right of Retired
+        No panic is drawn on it again.
+    end note
+```
+
+A claim and a frame, as C24 tests them on `bootfb`:
+
+```mermaid
+sequenceDiagram
+    participant C as Client (Display SVG from C45)
+    participant B as bootfb
+    participant K as Kernel
+    C->>B: claim an output
+    B->>K: claim()
+    K-->>B: the console's state (the kernel stops drawing)
+    B-->>C: the claim, with the console's state
+    C->>B: import_buffer(memory, format, width, height, stride)
+    B-->>C: buffer ID
+    C->>B: present(buffer ID, damage rectangles)
+    B->>B: copy the damaged rectangles into the framebuffer
+    Note over B: advance the frames-presented and release eventcounts
+    B-->>C: presented
+```
+
+## Consequences
+
+- **D55's display half is settled.** The display driver interface, the holder of the boot framebuffer's object, the names of its states and what the claim returns are decided here. Input, seats and several displays' policy move to D163, under M6, before C45 and C46.
+- **The conflict over "adopt" is closed.** 0042's state is Claimed, and "adopt" keeps one meaning in each of 0009 and 0011. The build plan's M3 "Done when" says that `bootfb` holds the boot framebuffer, and Display SVG moves it to Claimed in M6.
+- **In M3 nothing claims the display in a production image.** The kernel keeps drawing until C45's Display SVG claims it. C24's tests claim, present, check that the kernel stopped drawing, retire, and check that a forced panic skips a retired framebuffer.
+- **A client pays for its own buffers.** A buffer's pages come from the client's job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 2). The driver pays only for the mappings, whose records come from its own address space's job ([0048](0048-kernel-memory-and-address-spaces.md), rule 1). So a driver needs a bound on how many buffers a client may import. Its value is C24's.
+- **One shape serves `bootfb` and hardware.** C48 imports client buffers for scan-out through the SMMUv3, so it needs C20a's device capability. Which memory objects a hardware driver accepts for scan-out, given that DMA mappings take resident anonymous memory ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), is C48's.
+- **`bootfb` costs a copy.** Every present copies its damage by CPU into non-cacheable memory, which is enough for a console. Nothing in M3 times a copy against the scan-out, so a large update may tear.
+- **Import is local.** A capability to a mutable memory object can't cross nodes ([0066](0066-capability-parameters-and-server-streams.md), rule 4), so `import_buffer` is a local method. A remote client draws through a surface on Display SVG ([0010](0010-svg-core-primitive.md), rule 8), never through the driver.
+- **Releases come in frame order.** An eventcount only goes up, so the release eventcount can name only the last frame released. A buffer presented as frame n is free once the count reaches n.
+- **A restart doesn't give the console back.** `bootfb` and the drivers restart under supervision ([0082](0082-supervision-of-system-servers.md), rule 2). A restart ends its claims and imports, so clients claim and import again. The kernel object's state doesn't go back, so the kernel never resumes drawing after a claim.
+- **Open for C24.** These details are not decided:
+  - what `bootfb` does when a client revokes or destroys an imported buffer's memory while `bootfb` copies from it: revoking the client's capability unmaps `bootfb`'s mapping, since the mapping derives from it ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4), so the copy would fault;
+  - whether import refuses pager-backed memory, whose page fetches a copy would wait on, up to the mapping's fetch timeout ([0056](0056-faults-and-page-fetch-deadlines.md), rule 4);
+  - whether presenting a buffer that is still busy is refused;
+  - the pixel formats an output offers, the bounds on buffers and damage rectangles, and the typed errors' names;
+  - how the client receives the two eventcounts' capabilities;
+  - the layout of the console's state in the kernel interface and in `aspis.display/1`;
+  - what a second `claim()` of the kernel object does, after `bootfb` or its client restarts, when the console's state no longer describes the screen;
+  - what `bootfb` serves on a node with no linear framebuffer, where the console uses the UART alone ([0009](0009-text-as-graphics-console.md), rule 2).
+- **Open for C48.** On QEMU the boot framebuffer is `ramfb`, and virtio-gpu is a second display, not a new scan-out of the same memory. Whether C48 retires `ramfb` anyway is C48's.
+- **C24 renames the interface.** `aspis.kernel.boot_framebuffer` is unpublished, so `adopt()` and `adopted` become `claim()` and `claimed` at no cost, before C24 publishes it at 1.0.
+
+## References
+
+- [0009](0009-text-as-graphics-console.md), rules 2, 4 and 5; [0010](0010-svg-core-primitive.md), rules 6, 8 and 10; [0011](0011-dm-window-system.md), rule 5; [0042](0042-log-ring-and-panic-path.md), rules 5 to 7; [0048](0048-kernel-memory-and-address-spaces.md), rules 1 and 2; [0049](0049-capability-spaces-rights-and-revocation.md), rules 2 and 4; [0053](0053-eventcounts.md); [0056](0056-faults-and-page-fetch-deadlines.md), rule 4; [0057](0057-memory-objects-and-the-pager-protocol.md), rules 1 and 2; [0066](0066-capability-parameters-and-server-streams.md), rules 4 and 6 to 8; [0070](0070-the-object-id-format.md), rule 5
+- [0073](0073-the-root-server-and-the-boot-manifest.md), rule 5; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 2 and 4; [0082](0082-supervision-of-system-servers.md), rule 2
+- [Design backlog, D55](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) and [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [build plan](../design/build-plan.md), C24, C45 and C48; [node view §4](../design/node-components.md#4-graphics-and-the-console)
+- [Wayland core protocol](https://wayland.freedesktop.org/docs/html/apa.html): `wl_surface.attach`, `damage_buffer` and `commit`, and `wl_buffer.release`
+- [Fuchsia, `fuchsia.hardware.display` coordinator](https://fuchsia.googlesource.com/fuchsia/+/refs/heads/main/sdk/fidl/fuchsia.hardware.display/coordinator.fidl): `ImportBufferCollection`, `ImportImage`, `CommitConfig` and `OnVsync`
+- [Genode 20.08 release notes](https://genode.org/documentation/release-notes/20.08): the Capture and Event sessions
+- [Linux kernel mode setting](https://docs.kernel.org/gpu/drm-kms.html): dumb buffers, page flips and vertical-blank events
+- [HID Usage Tables 1.7](https://usb.org/hid), from the USB (Universal Serial Bus) Implementers Forum

@@ -30,8 +30,12 @@ pub const RESERVED_AUTHORITY: Uuid = Uuid::MAX;
 /// `aspis.rpc`, the system errors (ADR 0065, rule 6). Published.
 pub const RPC: u16 = 0x0001;
 /// Held for `aspis.base`, the base discovery interface (ADR 0014, rule
-/// 5).
+/// 5; C23 names it).
 pub const BASE: u16 = 0x0002;
+/// Held for `aspis.bind`, the bind interface (C18 names it).
+pub const BIND: u16 = 0x0003;
+/// Held for the interface of RPC session 0, whose methods C29 defines.
+pub const RPC_SESSION: u16 = 0x0004;
 /// `aspis.kernel.endpoint`, the endpoint's kernel interface (C17a confirms
 /// the kernel interfaces, one per kind of kernel object; ADR 0059, rule 1).
 pub const KERNEL_ENDPOINT: u16 = 0x0100;
@@ -79,6 +83,11 @@ pub const KERNEL_JOB_MEMORY: u16 = 0x0113;
 /// `aspis.kernel.clock`, the library's time conversions, which name no
 /// kernel object (C17a; ADR 0051, rule 5; ADR 0059, rule 1).
 pub const KERNEL_CLOCK: u16 = 0x0114;
+/// Held for `aspis.kernel.device`, the device and device-control
+/// capabilities (C20a names it).
+pub const KERNEL_DEVICE: u16 = 0x0115;
+/// Held for `aspis.kernel.power`, the power object (C72 names it).
+pub const KERNEL_POWER: u16 = 0x0116;
 /// `aspis.kernel.fault`. Published.
 pub const KERNEL_FAULT: u16 = 0x0120;
 /// `aspis.kernel.pager`. Published.
@@ -89,12 +98,53 @@ pub const KERNEL_MEMORY_REQUEST: u16 = 0x0122;
 pub const CATALOG_INTERFACE: u16 = 0x0201;
 /// `aspis.memory`, the memory server's interface (ADR 0058, rule 6).
 pub const MEMORY: u16 = 0x0202;
-/// Held for the entropy service's interface (C21 names it).
+/// Held for `aspis.entropy`, the entropy service's interface for
+/// consumers (C21 names it).
 pub const ENTROPY_INTERFACE: u16 = 0x0203;
 /// Held for the key service's interface (C25 names it).
 pub const KEY_INTERFACE: u16 = 0x0204;
-/// Held for the root server's interface (C19 names it).
+/// Held for `aspis.root`, the root server's interface (C19 names it).
 pub const ROOT_INTERFACE: u16 = 0x0205;
+/// Held for `aspis.manager`, the session every process holds to its
+/// manager (C18 and C19 name it).
+pub const MANAGER: u16 = 0x0206;
+/// Held for `aspis.entropy.source`, the entropy service's interface for
+/// sources (C21 names it).
+pub const ENTROPY_SOURCE: u16 = 0x0207;
+/// Held for `aspis.device_authority`, the root server's interface for
+/// the device manager (C19 and C20b name it).
+pub const DEVICE_AUTHORITY: u16 = 0x0208;
+/// Held for `aspis.memory.manage`, through which managers register jobs
+/// with the memory server (C83 names it).
+pub const MEMORY_MANAGE: u16 = 0x0209;
+/// Held for `aspis.memory.pager`, through which pagers register for
+/// reclaim (C83 names it).
+pub const MEMORY_PAGER: u16 = 0x020a;
+/// Held for `aspis.memory.reclaim`, which pagers serve to the memory
+/// server (C83 names it).
+pub const MEMORY_RECLAIM: u16 = 0x020b;
+/// Held for `aspis.page_error`, served on every pager-backed object's
+/// session (C22 names it).
+pub const PAGE_ERROR: u16 = 0x020c;
+/// Held for `aspis.pci`, the PCIe driver's filtered session (C20b names
+/// it).
+pub const PCI: u16 = 0x020d;
+/// Held for `aspis.display`, the display driver interface (C24 names it).
+pub const DISPLAY: u16 = 0x020e;
+/// Held for `aspis.collection` (C23 names it).
+pub const COLLECTION: u16 = 0x020f;
+/// Held for `aspis.directory`, the directory interface (C23 names it).
+/// The type `aspis.directory` takes a built-in type number instead.
+pub const DIRECTORY_INTERFACE: u16 = 0x0210;
+/// Held for `aspis.lifecycle`, through which the root server stops and
+/// supervises servers (C72 and C73 name it).
+pub const LIFECYCLE: u16 = 0x0211;
+/// Held for `aspis.store`, the storage server's object-store interface
+/// for managers (C22 names it).
+pub const STORE: u16 = 0x0212;
+/// Held for `aspis.sequence`, which hands out sequence blocks (C22 names
+/// it).
+pub const SEQUENCE: u16 = 0x0213;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -103,6 +153,8 @@ pub const ENTROPY_SERVICE: u16 = 0x8001;
 pub const MEMORY_SERVER: u16 = 0x8002;
 /// The key service, a node service.
 pub const KEY_SERVICE: u16 = 0x8003;
+/// The name service, a node service (C23).
+pub const NAME_SERVICE: u16 = 0x8004;
 /// The node object, under the node's authority.
 pub const NODE: u16 = 0xf000;
 /// The node's root directory, under the node's authority.
@@ -239,7 +291,9 @@ pub const TABLE: &[Assignment] = &[
     row(0x0000, 0x0000, None, None, Use::Never, None),
     bound(RPC, "aspis.rpc"),
     held(BASE),
-    spare(0x0003, 0x00ff),
+    held(BIND),
+    held(RPC_SESSION),
+    spare(0x0005, 0x00ff),
     bound(KERNEL_ENDPOINT, "aspis.kernel.endpoint"),
     bound(KERNEL_REPLY, "aspis.kernel.reply"),
     bound(KERNEL_WAIT_SET, "aspis.kernel.wait_set"),
@@ -261,7 +315,9 @@ pub const TABLE: &[Assignment] = &[
     bound(KERNEL_DEVICE_MEMORY, "aspis.kernel.device_memory"),
     bound(KERNEL_JOB_MEMORY, "aspis.kernel.job_memory"),
     bound(KERNEL_CLOCK, "aspis.kernel.clock"),
-    spare(0x0115, 0x011f),
+    held(KERNEL_DEVICE),
+    held(KERNEL_POWER),
+    spare(0x0117, 0x011f),
     bound(KERNEL_FAULT, "aspis.kernel.fault"),
     bound(KERNEL_PAGER, "aspis.kernel.pager"),
     bound(KERNEL_MEMORY_REQUEST, "aspis.kernel.memory_request"),
@@ -272,14 +328,29 @@ pub const TABLE: &[Assignment] = &[
     held(ENTROPY_INTERFACE),
     held(KEY_INTERFACE),
     held(ROOT_INTERFACE),
-    spare(0x0206, 0x0fff),
+    held(MANAGER),
+    held(ENTROPY_SOURCE),
+    held(DEVICE_AUTHORITY),
+    held(MEMORY_MANAGE),
+    held(MEMORY_PAGER),
+    held(MEMORY_RECLAIM),
+    held(PAGE_ERROR),
+    held(PCI),
+    held(DISPLAY),
+    held(COLLECTION),
+    held(DIRECTORY_INTERFACE),
+    held(LIFECYCLE),
+    held(STORE),
+    held(SEQUENCE),
+    spare(0x0214, 0x0fff),
     row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
     service(MEMORY_SERVER),
     service(KEY_SERVICE),
-    row(0x8004, 0x8fff, R, SERVICE, Use::Spare, None),
+    service(NAME_SERVICE),
+    row(0x8005, 0x8fff, R, SERVICE, Use::Spare, None),
     row(0x9000, 0xefff, None, None, Use::Unassigned, None),
     node_object_row(NODE, Class::NODE),
     node_object_row(ROOT_DIRECTORY, Class::DIRECTORY),
