@@ -122,6 +122,8 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     let svc = kind == SYNC && (esr >> 26) & 0x3f == ec::SVC64;
     // The count at the trap, for a system call's budget check ([`svc`]).
     let trapped = crate::timer::now();
+    #[cfg(aspis_test_build)]
+    crate::testing::trap::entering(Tcb(entered), kind, esr);
     c.entering.store(
         if svc { ENTERING_SVC } else { ENTERING_OTHER },
         Ordering::Relaxed,
@@ -131,6 +133,8 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     c.entering.store(0, Ordering::Relaxed);
     c.stats.entries += 1;
     if c.current != entered {
+        #[cfg(aspis_test_build)]
+        crate::testing::trap::dropped(Tcb(entered), kind, esr);
         if kind == IRQ {
             crate::irq::handle();
         }

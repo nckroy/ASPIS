@@ -34,6 +34,7 @@ use crate::sched::{Error, context, thread};
 use crate::syscall::testkit::{LIB_VA, Proc, abi, code_offset, function, map_library};
 use crate::testing::driver::{run_until, run_until_running};
 use crate::testing::report;
+use crate::testing::trap;
 use crate::testing::user::Program;
 use crate::vm::KStore;
 use crate::vm::testkit as vm;
@@ -1047,17 +1048,35 @@ crate::kernel_smp_test!(a_breakpoint_unset_while_it_enters_is_dropped, {
     // the lock, makes no fault. The unset stalls the thread first, which
     // takes it off core k as k spins for the lock, so k drops the entry
     // (`crate::sched::entry`), and the thread runs the instruction again,
-    // through the address. The spurious check never sees it; the next
-    // test reaches that check directly. A timer interrupt may enter first;
-    // then it tries again.
+    // through the address. The spurious check in `hw::exception` never
+    // sees it; the next test reaches that check directly. Test-build hooks
+    // (`trap::dropped` and `trap::spurious`) record the drop and any
+    // spurious outcome, and the test checks both.
+    //
+    // The entry is made certain, not raced. Two breakpoints, on the spin
+    // loop's `subs` and on the report's `svc`, leave no place the thread
+    // can stop more than two instructions short of one, so it takes one as
+    // soon as k returns to it. `run_until_running` catches the thread
+    // as k returns to it, and k's entry then waits for the lock until this
+    // core holds it (`hold_off`). So the speed of the host, or of the loop
+    // (under QEMU an enabled slot runs its page one instruction at a time),
+    // doesn't matter: a single breakpoint after the loop lost the race to
+    // the thread's budget-end timer in every try on a slow host. The
+    // entry's syndrome (`trap::entering`) tells a breakpoint from an
+    // interrupt taken at the same address. Only an interrupt already
+    // pending as k returns enters first; then it tries again, at least 5
+    // times and for at least a second of the count, and says so in the log.
     let mut cores = (0..MAX_CORES).filter(|&k| k != this_core().index && crate::smp::is_online(k));
     let Some(k) = cores.next() else {
         crate::uart::write("  (one core: skipped)\n");
         return;
     };
+    assert!(counts().breakpoints >= 2, "{:?}", counts());
     let mut sc = scratch();
     let h = Handler::new(&mut sc);
-    let report_at = at(Program::SpinReport) + 16;
+    // `subs x2, x2, #1`, after `mov x19, x0` and `mov x2, x1`; then the
+    // report's `svc`, after `b.ne`, `mov x0, x19` and `mov x8, #2`.
+    let bps = [8, 24].map(|o| at(Program::SpinReport) + o);
     let mut spec = Spec::of(Program::SpinReport).on(k);
     spec.args = [1, 200_000, 0];
     spec.budget_us = 950;
@@ -1065,20 +1084,48 @@ crate::kernel_smp_test!(a_breakpoint_unset_while_it_enters_is_dropped, {
     h.serve(&u);
     watch(u.tcb);
     K.store(k, Ordering::Relaxed);
-    let mut caught = false;
-    for _ in 0..20 {
-        hw::set_breakpoint(u.thread, 0, report_at).unwrap();
+    // It runs first, so its first dispatch is behind it.
+    N.store(1, Ordering::Relaxed);
+    assert!(
+        run_until(reported_n, ms(5_000)),
+        "it didn't run on core {k}"
+    );
+    let unset_both = || {
+        for n in 0..2 {
+            hw::unset(u.thread, BREAKPOINT, n).unwrap();
+        }
+    };
+    let seen = || trap::ENTRY_SEEN[0].load(Ordering::Acquire);
+    trap::ENTRY_WATCH.store(u.tcb.0, Ordering::Relaxed);
+    let until = crate::timer::now() + ms(1_000);
+    let mut tries = 0;
+    let caught = loop {
+        tries += 1;
+        for (n, &a) in (0..).zip(&bps) {
+            hw::set_breakpoint(u.thread, n, a).unwrap();
+        }
+        trap::ENTRY_SEEN[0].store(0, Ordering::Relaxed);
         assert!(
             run_until_running(u.tcb, current_on_k, ms(2_000)),
             "it didn't run on core {k}"
         );
         assert!(
-            crate::irq::spin_until(|| percore::entering(k) != 0, ms(5_000)),
+            crate::irq::spin_until(|| seen() != 0 && percore::entering(k) != 0, ms(5_000)),
             "core {k} didn't enter"
         );
+        // The thread is in the kernel on core k, waiting for the lock, so
+        // no other entry of its can overwrite what `trap::entering` saw.
+        let (kind, esr) = (seen() - 1, trap::ENTRY_SEEN[1].load(Ordering::Relaxed));
         let entered_at = u.tcb.with(|b| b.ctx.pc);
-        if percore::entering(k) == ENTERING_OTHER && entered_at == report_at {
-            hw::unset(u.thread, BREAKPOINT, 0).unwrap();
+        // Kind 0: a synchronous exception.
+        if kind == 0 && ec::of(esr) == ec::BREAKPOINT_LOWER {
+            assert_eq!(percore::entering(k), ENTERING_OTHER);
+            assert!(bps.contains(&entered_at), "{entered_at:#x}");
+            // Core k's entry can't drop before this core lets the lock go,
+            // so the first drop recorded from here is that entry's.
+            trap::ENTRY_DROPPED[0].store(0, Ordering::Relaxed);
+            trap::SPURIOUS.store(0, Ordering::Relaxed);
+            unset_both();
             // The stall took it off core k, which spins for the lock this
             // core holds, so k's entry finds another current and drops.
             assert_ne!(
@@ -1086,15 +1133,41 @@ crate::kernel_smp_test!(a_breakpoint_unset_while_it_enters_is_dropped, {
                 u.tcb.0,
                 "the unset didn't stall it"
             );
-            assert_eq!(u.tcb.with(|b| b.ctx.pc), report_at);
-            caught = true;
-            break;
+            assert_eq!(u.tcb.with(|b| b.ctx.pc), entered_at);
+            break Some(esr);
         }
-        hw::unset(u.thread, BREAKPOINT, 0).unwrap();
+        unset_both();
+        if kind == 0 {
+            crate::klog!(
+                Warning,
+                "test",
+                "a_breakpoint_unset_while_it_enters_is_dropped: core {k} entered first with ESR {esr:#x}, at {entered_at:#x}, in try {tries}; trying again"
+            );
+        } else {
+            crate::klog!(
+                Warning,
+                "test",
+                "a_breakpoint_unset_while_it_enters_is_dropped: core {k} entered first with kind {kind}, at {entered_at:#x}, in try {tries}; trying again"
+            );
+        }
         N.store(report::count_of(u.tcb.0) + 1, Ordering::Relaxed);
         assert!(run_until(reported_n, ms(5_000)));
+        // At least 5 tries, and at least a second of the count, so the
+        // bound doesn't depend on how fast the host runs.
+        if tries >= 5 && crate::timer::now() >= until {
+            break None;
+        }
+    };
+    let Some(caught_esr) = caught else {
+        panic!("core {k} never entered at a breakpoint, in {tries} tries");
+    };
+    if tries > 1 {
+        crate::klog!(
+            Info,
+            "test",
+            "a_breakpoint_unset_while_it_enters_is_dropped: caught in try {tries}"
+        );
     }
-    assert!(caught, "core {k} never entered at the breakpoint");
     N.store(report::count_of(u.tcb.0) + 2, Ordering::Relaxed);
     assert!(run_until(reported_n, ms(5_000)), "it didn't run on");
     assert_eq!(
@@ -1104,6 +1177,19 @@ crate::kernel_smp_test!(a_breakpoint_unset_while_it_enters_is_dropped, {
         u.tcb.state().fault
     );
     assert_ne!(u.tcb.wait(), Wait::FaultSend);
+    // Core k dropped the breakpoint's entry, and no debug exception of the
+    // thread reached the spurious check.
+    let dropped = (
+        trap::ENTRY_DROPPED[0].load(Ordering::Acquire),
+        trap::ENTRY_DROPPED[1].load(Ordering::Relaxed),
+    );
+    let spurious = trap::SPURIOUS.load(Ordering::Relaxed);
+    trap::ENTRY_WATCH.store(0, Ordering::Relaxed);
+    assert_eq!(
+        (dropped, spurious),
+        ((1, caught_esr), 0),
+        "core {k}'s drop (kind plus one, ESR) and the spurious outcomes"
+    );
     testkit::finish(sc);
 });
 
