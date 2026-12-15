@@ -79,7 +79,7 @@ use std::{
 use aspis_kil_format::{PAGE, Table};
 use kabi::Impl;
 
-use super::{Flavor, build_dir, fail, root, run_cmd, rustflags, source_date_epoch};
+use super::{Code, Flavor, build_dir, fail, root, run_cmd, rustflags, source_date_epoch};
 
 /// The library's files, in `build/library/`.
 pub const ELF: &str = "aspis-kernel-interface.elf";
@@ -121,11 +121,11 @@ pub fn build() -> PathBuf {
             .current_dir(root())
             .env("SOURCE_DATE_EPOCH", source_date_epoch())
             .env("CARGO_TARGET_DIR", &target)
-            // `false`: no second `-Crelocation-model=pie`, which the
-            // config's target flags already give (module docs).
+            // `Code::Other`: no second `-Crelocation-model=pie`, which
+            // the config's target flags already give (module docs).
             .env(
                 "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-                rustflags(Flavor::Production, false),
+                rustflags(Flavor::Production, Code::Other),
             )
             .args([
                 "build",
@@ -878,9 +878,14 @@ mod tests {
 
     #[test]
     fn the_real_minors_are_the_idl_files() {
-        // Every [kernel] interface is at 1.0 today, and each entry the
-        // table holds has a minor.
-        assert_eq!(minors(), zeros());
+        // Every [kernel] interface is at 1.0 today but the thread and the
+        // address space, at 1.1 since the debugger's calls (C70; ADR 0061,
+        // rule 3), and each entry the table holds has a minor.
+        let mut want = zeros();
+        for iface in [kabi::iface::THREAD, kabi::iface::ADDRESS_SPACE] {
+            *want.get_mut(&(iface, 1)).expect("a [kernel] interface") = 1;
+        }
+        assert_eq!(minors(), want);
     }
 
     #[test]

@@ -366,6 +366,59 @@ stub! {
     {},
     {},
 }
+// Minor 1.1: the debugger's calls (C70). The FP registers and the debug
+// state travel in the IPC buffer, as the registers do.
+stub! {
+    kil_thread_v1_read_state, THREAD_READ_STATE,
+    thread_v1::read_state, Plain, mirror(false, false),
+    {},
+    {
+        result_suspended = x1, result_job_stopped = x2, result_wait = x3,
+        result_core = x4, result_fault = x5, result_stepping = x6,
+    },
+}
+stub! {
+    kil_thread_v1_read_fp_registers, THREAD_READ_FP_REGISTERS,
+    thread_v1::read_fp_registers, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_thread_v1_write_fp_registers, THREAD_WRITE_FP_REGISTERS,
+    thread_v1::write_fp_registers, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_thread_v1_read_debug, THREAD_READ_DEBUG,
+    thread_v1::read_debug, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_thread_v1_set_breakpoint, THREAD_SET_BREAKPOINT,
+    thread_v1::set_breakpoint, Plain, mirror(false, false),
+    { x1 = number, x2 = address },
+    {},
+}
+stub! {
+    kil_thread_v1_set_watchpoint, THREAD_SET_WATCHPOINT,
+    thread_v1::set_watchpoint, Plain, mirror(false, false),
+    { x1 = number, x2 = address, x3 = size, x4 = access },
+    {},
+}
+stub! {
+    kil_thread_v1_unset_breakpoint, THREAD_UNSET_BREAKPOINT,
+    thread_v1::unset_breakpoint, Plain, mirror(false, false),
+    { x1 = kind, x2 = number },
+    {},
+}
+stub! {
+    kil_thread_v1_configure_single_stepping, THREAD_CONFIGURE_SINGLE_STEPPING,
+    thread_v1::configure_single_stepping, Plain, mirror(false, false),
+    { x1 = instructions },
+    {},
+}
 
 // aspis.kernel.sched_context
 stub! {
@@ -481,6 +534,20 @@ stub! {
     address_space_v1::word_wake, Plain, mirror(false, false),
     { x0 = address, x1 = count },
     { result = x1 },
+}
+// Minor 1.1: a debugger's reads and writes (C70). The octets travel in
+// the IPC buffer; a read's count comes back in x1.
+stub! {
+    kil_address_space_v1_read_memory, ADDRESS_SPACE_READ_MEMORY,
+    address_space_v1::read_memory, Plain, mirror(false, false),
+    { x1 = address, x2 = length },
+    { data_length = x1 },
+}
+stub! {
+    kil_address_space_v1_write_memory, ADDRESS_SPACE_WRITE_MEMORY,
+    address_space_v1::write_memory, Plain, mirror(false, false),
+    { x1 = address, x2 = memory },
+    {},
 }
 
 // aspis.kernel.memory, and device_memory's map, the same call.

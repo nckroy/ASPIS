@@ -8,7 +8,7 @@
 //! place of the production placeholder, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R13 in
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R18 in
 //! order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
@@ -29,6 +29,11 @@
 //! | R11 | The ID written after the start, and read by the child (K67) |
 //! | R12 | Tearing a child down removes the thread it made |
 //! | R13 | A panic on a child's second thread: the manager sees an exit whose status it can't read, since the main thread isn't at the `brk` (K81) |
+//! | R14 | A child in a job of its own: stop it, read its registers, state and FP registers, write `x0` and the program counter, resume, and it reports the value; the rights of the copies `debug_copies` derives, of a read-only thread copy, and of spawn's own main-thread copy ([`debugging`]) |
+//! | R15 | The child's memory: reads and writes of resident memory, which it sees; "not mapped", "not resident", and a write to its code without the clone refused |
+//! | R16 | Hardware debugging end to end, as the child's fault handler: a breakpoint, stepped over (unset, step, set), a watchpoint and a 3-instruction step, each fault's event and address |
+//! | R17 | The private clone: attach with clone memory, the clone reads the original code, a `brk #0` written into it faults, a second child of the program runs through the same address untouched and can't be debugged without a job of its own; detach while the child is stopped at the `brk`, with a breakpoint, a step and a suspend set: the child runs on to its exit, and the job's account is back |
+//! | R18 | A crash dump: a two-thread child in a job of its own faults; the program writes its dump into an anonymous object and checks it with the reader ([`dump`]) |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -53,6 +58,9 @@
 
 #[cfg(not(aspis_test_build))]
 compile_error!("test-root is a test program: build it with `cargo xtask build --test-build`");
+
+mod debugging;
+mod dump;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -95,6 +103,8 @@ mod mode {
     pub const CONSUMED: u8 = b'C';
     pub const ID: u8 = b'I';
     pub const THREAD_PANIC: u8 = b'Q';
+    pub const DEBUGGEE: u8 = b'G';
+    pub const CRASH: u8 = b'K';
 }
 
 /// Root slots the kernel's root build fills (kernel specification, "What
@@ -212,6 +222,10 @@ struct Ended {
     site: kmsg::Site,
     fault: kmsg::Fault,
     regs: thread::plain::Registers,
+    /// The fault message, as `aspis.kernel.fault/1` encodes it: R18's
+    /// dump carries it.
+    raw: [u8; kmsg::MAX_LEN],
+    raw_len: usize,
 }
 
 impl Ended {
@@ -280,6 +294,13 @@ struct Lab<'a> {
     manifest: Executable,
     /// The link address of test-child's RELRO's first page.
     child_relro: u64,
+    /// test-child's ELF header, for its dump's auxiliary vector (R18).
+    child_ehdr: [u8; 64],
+    /// Its own address space, where R18 maps its dump.
+    own_space: AddressSpace,
+    /// The cores it has a scheduling control of: R17 runs its child on
+    /// another core than its own when there are two or more.
+    cores: usize,
 }
 
 impl Lab<'_> {
@@ -365,6 +386,7 @@ impl Lab<'_> {
             caller_thread: caller,
             memory_endpoint: None,
             give_untyped: true,
+            own_job: None,
         })?;
         s.add(caps)?;
         s.environment(env)?;
@@ -405,7 +427,20 @@ impl Lab<'_> {
             Ok(r) => r,
             Err(e) => panic!("can't read the child's registers: {e:?}"),
         };
-        (Ended { site, fault, regs }, reply_)
+        let data = d.data.as_slice();
+        let mut raw = [0u8; kmsg::MAX_LEN];
+        match raw.get_mut(..data.len()) {
+            Some(r) => r.copy_from_slice(data),
+            None => panic!("a fault message of {} octets", data.len()),
+        }
+        let ended = Ended {
+            site,
+            fault,
+            regs,
+            raw,
+            raw_len: data.len(),
+        };
+        (ended, reply_)
     }
 
     /// Tears `p` down, removes the reply object its fault held, and keeps
@@ -567,6 +602,11 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         Ok(None) => panic!("test-child has no RELRO"),
         Err(e) => panic!("test-child doesn't plan: {e:?}"),
     };
+    let mut child_ehdr = [0u8; 64];
+    match file.get(..64) {
+        Some(h) => child_ehdr.copy_from_slice(h),
+        None => panic!("test-child is shorter than its ELF header"),
+    }
     let (dirty, manifest) = (exe("test-child-dirty-tail").0, exe("manifest").0);
 
     // The library, from its header where the root server's LIBRARY record
@@ -623,6 +663,9 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         dirty,
         manifest,
         child_relro,
+        child_ehdr,
+        own_space: space_,
+        cores: control.len(),
     }
 }
 
@@ -1134,7 +1177,7 @@ fn refusals(l: &mut Lab<'_>) {
     l.end(p, memory, reply_);
 }
 
-/// Runs R0 to R13 (module docs).
+/// Runs R0 to R18 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));
@@ -1240,6 +1283,8 @@ fn main(start: &mut Start<'_>) -> u64 {
     l.spawner.slots().free(&th);
     l.remove(call);
     passed(13);
+
+    debugging::run(&mut l, control[0]);
 
     testing::report(DONE);
     testing::end()

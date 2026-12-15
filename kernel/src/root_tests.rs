@@ -408,12 +408,12 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R13 passes, then [`DONE`]; on a
+/// `STEP | n` as each of its steps R0 to R18 passes, then [`DONE`]; on a
 /// panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 14;
+const STEPS: u64 = 19;
 const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 30 s of the
@@ -445,7 +445,7 @@ fn stopped() -> bool {
 
 /// The `root_server` test (C17b; `crate::testing`'s `ROOT_SERVER`, run
 /// once, after every registered test): resumes the test root program and
-/// checks that it reports each of its steps, R0 to R13, then ends.
+/// checks that it reports each of its steps, R0 to R18, then ends.
 ///
 /// Earlier tests reconfigure the first thread's scheduling context, and
 /// one revokes root slot 1, which the thread's root CNode came from: the
@@ -554,4 +554,77 @@ pub fn root_server() {
         values.iter().copied().eq(expected),
         "the root server reported {values:x?}"
     );
+    if crate::testing::keep_core() {
+        print_core(&p);
+    }
+}
+
+/// Where the test root program leaves R18's crash dump mapped, and the
+/// most it writes: `programs/test-root`'s `DUMP_VIEW` and `DUMP_PAGES`.
+const DUMP_VIEW: u64 = 0x0000_6200_0000_0000;
+const DUMP_PAGES: u64 = 128;
+
+/// Reads `out.len()` octets at `va` of the root server's space, as a
+/// debugger's `read_memory` does (ADR 0061, rule 3): false for a range that
+/// isn't all resident.
+fn read_root(p: &Placed, va: u64, out: &mut [u8]) -> bool {
+    loop {
+        match kvm::debug::read(&mut KStore, p.space, va, out, &mut crate::syscall::budget()) {
+            Ok(kvm::debug::Step::Helped) => continue,
+            Ok(kvm::debug::Step::Done) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// For `cargo xtask test --keep-core` (`test.keep-core`): prints the test
+/// root program's R18 dump as `core: <offset> <hex>` lines of 64 octets,
+/// then `core: end <size>`, which xtask reassembles into an ELF core file.
+/// The size is the furthest extent of its ELF header's program headers
+/// and segments.
+fn print_core(p: &Placed) {
+    use core::fmt::Write as _;
+    let mut h = [0u8; 64];
+    if !read_root(p, DUMP_VIEW, &mut h) || h[..4] != *b"\x7fELF" {
+        crate::uart::write("core: none\n");
+        return;
+    }
+    let word = |b: &[u8], at: usize| {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&b[at..at + 8]);
+        u64::from_le_bytes(w)
+    };
+    let half = |b: &[u8], at: usize| u64::from(u16::from_le_bytes([b[at], b[at + 1]]));
+    let (phoff, phentsize, phnum) = (word(&h, 0x20), half(&h, 0x36), half(&h, 0x38));
+    let mut size = phoff + phentsize * phnum;
+    let mut ph = [0u8; 56];
+    for i in 0..phnum {
+        if phentsize < 56 || !read_root(p, DUMP_VIEW + phoff + i * phentsize, &mut ph) {
+            crate::uart::write("core: bad program headers\n");
+            return;
+        }
+        size = size.max(word(&ph, 0x08) + word(&ph, 0x20));
+    }
+    let size = size.min(DUMP_PAGES * PAGE_SIZE);
+    let mut chunk = [0u8; 64];
+    let mut at = 0;
+    while at < size {
+        let n = (size - at).min(64) as usize;
+        if !read_root(p, DUMP_VIEW + at, &mut chunk[..n]) {
+            crate::uart::write("core: not resident\n");
+            return;
+        }
+        let mut line = crate::log::Line::new();
+        let _ = write!(line, "core: {at:08x} ");
+        for b in &chunk[..n] {
+            let _ = write!(line, "{b:02x}");
+        }
+        crate::uart::write(line.as_str());
+        crate::uart::write("\n");
+        at += n as u64;
+    }
+    let mut line = crate::log::Line::new();
+    let _ = write!(line, "core: end {size}");
+    crate::uart::write(line.as_str());
+    crate::uart::write("\n");
 }

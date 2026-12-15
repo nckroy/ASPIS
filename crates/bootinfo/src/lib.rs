@@ -29,8 +29,9 @@ pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
 /// A new record type or memory type is a minor version; changing a record's meaning is a
 /// major one (ADR 0041, rule 2).
 pub const VERSION_MAJOR: u16 = 1;
-/// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12.
-pub const VERSION_MINOR: u16 = 1;
+/// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12;
+/// 1.2 (C70) adds record type 12, the kernel symbols.
+pub const VERSION_MINOR: u16 = 2;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -53,6 +54,11 @@ pub mod kind {
     /// placed the initial image's `root-server` entry (K80). Not
     /// critical: a kernel that doesn't know it starts no root server.
     pub const ROOT_SERVER_IMAGE: u32 = 11;
+    /// The kernel's panic symbol table ([`KernelSymbols`](super::KernelSymbols)):
+    /// where the stub copied it, and the kernel's build ID (ADR 0061, rule
+    /// 2; kernel specification K68). Not critical: a kernel that doesn't
+    /// know it prints a panic's frames as offsets alone.
+    pub const KERNEL_SYMBOLS: u32 = 12;
 }
 
 /// ASPIS memory types in the memory map (ADR 0041, rule 3).
@@ -312,6 +318,85 @@ impl KernelPlacement {
             slide: u64_at(b, 16)?,
             size: u64_at(b, 24)?,
         })
+    }
+}
+
+/// Kinds of the kernel's build ID, in [`KernelSymbols::id_kind`].
+pub mod build_id_kind {
+    /// The SHA3-256 digest of the kernel's ELF file, `kernel.elf` (ADR
+    /// 0003, rule 3; ADR 0061, rule 2).
+    pub const SHA3_256: u16 = 1;
+}
+
+/// The kernel symbols record (C70): the panic symbol table the stub copied
+/// from its `.ksyms` section into the kernel image's allocation, right
+/// after the kernel's span, and the kernel's build ID. 56 bytes: the
+/// table's physical address and size, the build ID's kind and length, 4
+/// reserved bytes, zero, and the build ID. The kernel checks the range
+/// and the table before it uses either (kernel specification, "The panic
+/// symbol table").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelSymbols {
+    /// The table's physical address: page-aligned, inside the range the
+    /// memory map types as the kernel image.
+    pub phys: u64,
+    /// The table's size in bytes, at most [`KernelSymbols::MAX_SIZE`].
+    pub size: u64,
+    /// The build ID's kind ([`build_id_kind`]).
+    pub id_kind: u16,
+    /// The build ID's length in bytes: 32 for SHA3-256.
+    pub id_len: u16,
+    /// The build ID.
+    pub id: [u8; 32],
+}
+
+/// Why the kernel symbols record is malformed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelSymbolsError {
+    /// The payload is shorter than [`KernelSymbols::LEN`].
+    Length,
+    /// The reserved bytes aren't zero.
+    Reserved,
+    /// A build ID of a kind this reader doesn't know, or a length other
+    /// than that kind's.
+    BuildId,
+}
+
+impl KernelSymbols {
+    pub const LEN: usize = 56;
+    /// The largest table the record may describe: 1 MiB. A test build's
+    /// table is about 190 KiB at C70, a production build's about 75 KiB.
+    pub const MAX_SIZE: u64 = 1 << 20;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..8].copy_from_slice(&self.phys.to_le_bytes());
+        b[8..16].copy_from_slice(&self.size.to_le_bytes());
+        b[16..18].copy_from_slice(&self.id_kind.to_le_bytes());
+        b[18..20].copy_from_slice(&self.id_len.to_le_bytes());
+        b[24..56].copy_from_slice(&self.id);
+        b
+    }
+
+    /// Reads the record's framing: its length, the reserved bytes, and a
+    /// build ID of the one known kind. The caller checks the range and the
+    /// table.
+    pub fn read(p: &[u8]) -> Result<Self, KernelSymbolsError> {
+        let bad = KernelSymbolsError::Length;
+        let r = Self {
+            phys: u64_at(p, 0).ok_or(bad)?,
+            size: u64_at(p, 8).ok_or(bad)?,
+            id_kind: u16_at(p, 16).ok_or(bad)?,
+            id_len: u16_at(p, 18).ok_or(bad)?,
+            id: p.get(24..56).and_then(|s| s.try_into().ok()).ok_or(bad)?,
+        };
+        if u32_at(p, 20) != Some(0) {
+            return Err(KernelSymbolsError::Reserved);
+        }
+        if r.id_kind != build_id_kind::SHA3_256 || r.id_len != 32 {
+            return Err(KernelSymbolsError::BuildId);
+        }
+        Ok(r)
     }
 }
 
@@ -875,6 +960,13 @@ impl<'a> BootInfo<'a> {
         self.find(kind::ROOT_SERVER_IMAGE)
             .map(RootServerImage::read)
     }
+
+    /// The kernel symbols record: `None` when the stub wrote none, as a
+    /// stub built without a table doesn't, or an error when its framing is
+    /// malformed. The caller checks its range and the table.
+    pub fn kernel_symbols(&self) -> Option<Result<KernelSymbols, KernelSymbolsError>> {
+        self.find(kind::KERNEL_SYMBOLS).map(KernelSymbols::read)
+    }
 }
 
 struct RawRecords<'a> {
@@ -1118,7 +1210,20 @@ mod tests {
         let mut root = [0u8; RootServerImage::MAX_LEN];
         let n = root_server().write(&mut root);
         w.record(kind::ROOT_SERVER_IMAGE, &[&root[..n]]).unwrap();
+        w.record(kind::KERNEL_SYMBOLS, &[&kernel_symbols().to_bytes()])
+            .unwrap();
         w.finish()
+    }
+
+    /// A table of 70 KiB right after a 1 MiB kernel span.
+    fn kernel_symbols() -> KernelSymbols {
+        KernelSymbols {
+            phys: 0x4030_0000,
+            size: 70 << 10,
+            id_kind: build_id_kind::SHA3_256,
+            id_len: 32,
+            id: core::array::from_fn(|i| i as u8 ^ 0xa5),
+        }
     }
 
     /// A root server of two segments: read-only data holding the program
@@ -1152,11 +1257,56 @@ mod tests {
         assert_eq!(bi.memory_map().len(), 1);
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
-        assert_eq!(bi.records().count(), 5);
+        assert_eq!(bi.records().count(), 6);
+        assert_eq!(bi.minor, 2);
+        assert_eq!(bi.kernel_symbols(), Some(Ok(kernel_symbols())));
         let root = bi.root_server_image().unwrap().unwrap();
         assert_eq!(root, root_server());
         assert_eq!(root.check(ROOT_SERVER_BASE + (1 << 36)), Ok(()));
         assert_eq!(root.phys_span(), Some((0x4800_0000, 0x4800_2000)));
+    }
+
+    /// The kernel symbols record (1.2): not critical, so a 1.1 reader,
+    /// which doesn't know its type, skips it; and its framing checks.
+    #[test]
+    fn kernel_symbols_record() {
+        assert_eq!(kind::KERNEL_SYMBOLS & CRITICAL, 0);
+        let good = kernel_symbols().to_bytes();
+        assert_eq!(good.len(), 56);
+        assert_eq!(KernelSymbols::read(&good), Ok(kernel_symbols()));
+        // Longer payloads are read: a later minor may add fields.
+        let mut longer = [0u8; 64];
+        longer[..56].copy_from_slice(&good);
+        assert_eq!(KernelSymbols::read(&longer), Ok(kernel_symbols()));
+        for n in 0..56 {
+            assert_eq!(
+                KernelSymbols::read(&good[..n]),
+                Err(KernelSymbolsError::Length)
+            );
+        }
+        let mut b = good;
+        b[21] = 1;
+        assert_eq!(KernelSymbols::read(&b), Err(KernelSymbolsError::Reserved));
+        let mut b = good;
+        b[16] = 2;
+        assert_eq!(KernelSymbols::read(&b), Err(KernelSymbolsError::BuildId));
+        let mut b = good;
+        b[18] = 64;
+        assert_eq!(KernelSymbols::read(&b), Err(KernelSymbolsError::BuildId));
+
+        // Boot information with a malformed record still parses: the
+        // record isn't critical, and only its reader refuses it.
+        let mut buf = [0u8; 512];
+        let n = {
+            let mut w = Writer::new(&mut buf).unwrap();
+            w.memory_map_slot(0).unwrap();
+            w.record(kind::KERNEL_PLACEMENT, &[&[0u8; 32]]).unwrap();
+            w.record(kind::KERNEL_SYMBOLS, &[&good[..40]]).unwrap();
+            w.finish()
+        };
+        let bi = BootInfo::parse(&buf[..n]).unwrap();
+        assert_eq!(bi.kernel_symbols(), Some(Err(KernelSymbolsError::Length)));
+        assert_eq!(bi.records().count(), 3);
     }
 
     #[test]
@@ -1168,12 +1318,9 @@ mod tests {
             w.record(kind::KERNEL_PLACEMENT, &[&[0u8; 32]]).unwrap();
             w.finish()
         };
-        assert!(
-            BootInfo::parse(&buf[..n])
-                .unwrap()
-                .root_server_image()
-                .is_none()
-        );
+        let bi = BootInfo::parse(&buf[..n]).unwrap();
+        assert!(bi.root_server_image().is_none());
+        assert!(bi.kernel_symbols().is_none());
     }
 
     #[test]
@@ -1227,6 +1374,7 @@ mod tests {
             if let Ok(bi) = BootInfo::parse(&b[..cut]) {
                 let _ = bi.memory_map().iter().count();
                 let _ = (bi.framebuffer(), bi.stub(), bi.seed(), bi.initial_image());
+                let _ = bi.kernel_symbols();
                 if let Some(Ok(r)) = bi.root_server_image() {
                     let _ = (r.check(u64::MAX), r.phys_span(), r.segments().len());
                 }

@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-kdebug"
+description = "The ASPIS kernel's debugging logic (ADR 0061), tested on the host: the panic path's frame walk and hardware debug state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/frames 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# No dependencies: the kernel's panic path runs this code, and may bring
+# nothing else in.
+[dependencies]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "frames"
+path = "tests/frames.rs"
+
+[[test]]
+name = "compose"
+path = "tests/compose.rs"
+
+[[test]]
+name = "counts"
+path = "tests/counts.rs"
+
+[[test]]
+name = "load"
+path = "tests/load.rs"
+
+[[test]]
+name = "regs"
+path = "tests/regs.rs"
+
+[[test]]
+name = "step"
+path = "tests/step.rs"

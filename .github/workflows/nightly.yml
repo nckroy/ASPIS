@@ -8,8 +8,9 @@
 # corpus, in five shards, and the ABNF differential on 20,000 generated
 # cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
 # rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
-# crates/kvm's, crates/kjob's, crates/kinterface's, crates/klog's and
-# crates/spawn's seeded host tests at 20 times their per-change runs.
+# crates/kvm's, crates/kjob's, crates/kinterface's, crates/klog's,
+# crates/spawn's, crates/ksyms's and crates/core-dump's seeded host tests at
+# 20 times their per-change runs.
 
 name: Nightly
 
@@ -272,12 +273,14 @@ jobs:
       # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15
       # seconds on a developer's machine, under a minute here, and
       # aspis-spawn's seeded skeleton and spawn runs (C17b) 20 seconds at
-      # 20 times on a developer's machine; so the step has its own timeout,
+      # 20 times on a developer's machine, and aspis-ksyms's damaged tables
+      # and aspis-core-dump's generated snapshots (C70) well under a second
+      # each per change; so the step has its own timeout,
       # within the 10 minutes the job keeps beside TLC's.
-      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring and spawn runs, 20 times the per-change count
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table and core-dump runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

@@ -397,7 +397,7 @@ fn anonymous<S: VmStore>(
 
 /// A resident entry with its accessed bit set, and its dirty bit if
 /// `dirty`.
-const fn mark(e: Entry, dirty: bool) -> Entry {
+pub(crate) const fn mark(e: Entry, dirty: bool) -> Entry {
     match e {
         Entry::Resident {
             frame,
@@ -845,7 +845,7 @@ fn memory<S: VmStore>(
 /// The object whose op a fault on page `page` of `o` helps first, if any:
 /// `o`'s, over the page, or for a page `o` reads through, its root's over
 /// the root's page (K23).
-fn helps<M: PhysWords>(mem: &M, o: Obj, page: u64) -> Option<Obj> {
+pub(crate) fn helps<M: PhysWords>(mem: &M, o: Obj, page: u64) -> Option<Obj> {
     if range::covers(mem, o, page) {
         return Some(o);
     }

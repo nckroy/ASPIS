@@ -3,13 +3,13 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
-use crate::{Flavor, build_dir, esp, fail};
+use crate::{Flavor, build_dir, esp, fail, gdb};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -31,7 +31,9 @@ pub struct Options {
     /// caller changed, such as `cargo xtask test`'s corrupt root server.
     pub images: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
-    pub timeout: u64,
+    /// Give up after this many seconds; `None` waits as long as QEMU runs,
+    /// which a `--gdb` run without `--timeout` does (ADR 0061, rule 1).
+    pub timeout: Option<u64>,
     /// Cores, memory, and whether the firmware runs at EL2 (ADR 0036, rule 4).
     pub smp: u32,
     pub memory: String,
@@ -41,6 +43,10 @@ pub struct Options {
     pub resolution: Option<String>,
     /// Show the screen in a window, not only through `--screenshot`.
     pub window: bool,
+    /// Start QEMU stopped, with its gdbstub listening on this port of
+    /// 127.0.0.1, and write the debuggers' attach files (ADR 0061, rule 1;
+    /// the `gdb` module).
+    pub gdb: Option<u16>,
 }
 
 impl Default for Options {
@@ -55,47 +61,51 @@ impl Default for Options {
             reject: None,
             images: None,
             screenshot: None,
-            timeout: 120,
+            timeout: Some(120),
             smp: 4,
             memory: "1G".into(),
             virtualization: false,
             resolution: None,
             window: false,
+            gdb: None,
         }
     }
 }
 
 impl Options {
     pub fn parse(args: &[String]) -> Self {
+        Self::try_parse(args).unwrap_or_else(|e| fail(e))
+    }
+
+    /// [`Options::parse`], returning its refusal instead of exiting, so
+    /// the host tests can check each one.
+    pub fn try_parse(args: &[String]) -> Result<Self, String> {
         let mut o = Self::default();
+        let mut timeout_given = false;
         let mut it = args.iter();
         while let Some(a) = it.next() {
-            let mut value = || {
-                it.next()
-                    .cloned()
-                    .unwrap_or_else(|| fail(format!("{a} needs a value")))
-            };
+            let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
             match a.as_str() {
                 "--test-build" => o.flavor = Flavor::Test,
                 "--direct" => o.direct = true,
-                "--config" => o.config = value(),
-                "--args" => o.args = value(),
-                "--expect" => o.expect = Some(value()),
-                "--require" => o.require.push(value()),
-                "--reject" => o.reject = Some(value()),
-                "--images" => o.images = Some(PathBuf::from(value())),
-                "--screenshot" => o.screenshot = Some(PathBuf::from(value())),
-                "--smp" => o.smp = value().parse().unwrap_or_else(|_| fail("bad --smp")),
-                "--memory" => o.memory = value(),
+                "--config" => o.config = value()?,
+                "--args" => o.args = value()?,
+                "--expect" => o.expect = Some(value()?),
+                "--require" => o.require.push(value()?),
+                "--reject" => o.reject = Some(value()?),
+                "--images" => o.images = Some(PathBuf::from(value()?)),
+                "--screenshot" => o.screenshot = Some(PathBuf::from(value()?)),
+                "--smp" => o.smp = value()?.parse().map_err(|_| "bad --smp")?,
+                "--memory" => o.memory = value()?,
                 "--virtualization" => o.virtualization = true,
                 "--resolution" => {
-                    let r = value();
+                    let r = value()?;
                     let ok = r.split_once('x').is_some_and(|(w, h)| {
                         w.parse::<u32>().is_ok_and(|w| w > 0)
                             && h.parse::<u32>().is_ok_and(|h| h > 0)
                     });
                     if !ok {
-                        fail(format!(
+                        return Err(format!(
                             "bad --resolution {r}; use <width>x<height>, such as 1024x768"
                         ));
                     }
@@ -103,12 +113,46 @@ impl Options {
                 }
                 "--window" => o.window = true,
                 "--timeout" => {
-                    o.timeout = value().parse().unwrap_or_else(|_| fail("bad --timeout"))
+                    o.timeout = Some(value()?.parse().map_err(|_| "bad --timeout")?);
+                    timeout_given = true;
                 }
-                other => fail(format!("unknown option {other}")),
+                // `--gdb-port` implies `--gdb`, whichever comes first.
+                "--gdb" => {
+                    o.gdb.get_or_insert(gdb::DEFAULT_PORT);
+                }
+                "--gdb-port" => {
+                    let p = value()?;
+                    o.gdb = Some(
+                        p.parse::<u16>()
+                            .ok()
+                            .filter(|&p| p != 0)
+                            .ok_or(format!("bad --gdb-port {p}; use a port from 1 to 65535"))?,
+                    );
+                }
+                other => return Err(format!("unknown option {other}")),
             }
         }
-        o
+        if o.gdb.is_some() {
+            // A run that waits for a person has no unattended checks, and
+            // no deadline unless one is asked for: the default 120 seconds
+            // would end a debugging session (`gdb`'s module docs).
+            for (given, name) in [
+                (o.expect.is_some(), "--expect"),
+                (!o.require.is_empty(), "--require"),
+                (o.reject.is_some(), "--reject"),
+                (o.screenshot.is_some(), "--screenshot"),
+            ] {
+                if given {
+                    return Err(format!(
+                        "--gdb waits for a debugger, so it can't take {name}, which is for unattended runs"
+                    ));
+                }
+            }
+            if !timeout_given {
+                o.timeout = None;
+            }
+        }
+        Ok(o)
     }
 }
 
@@ -150,13 +194,88 @@ fn firmware_dir() -> PathBuf {
     share
 }
 
-/// Boots and returns an exit status: QEMU's own for a run without
-/// `--expect` (a test build ends it through semihosting), or 0 once the
-/// expected text appears.
-pub fn run(o: &Options) -> i32 {
+/// A QEMU that [`start`] launched. Dropping it kills QEMU, so no exit
+/// path of a caller leaves one running.
+pub struct Qemu {
+    child: Child,
+    /// The UART's lines, as the reader thread copies them to our output.
+    lines: mpsc::Receiver<String>,
+    reader: Option<thread::JoinHandle<()>>,
+    /// The run directory: the ESP image, the firmware's variables, the
+    /// QMP socket and, for `--gdb`, the attach files.
+    pub work: PathBuf,
+}
+
+impl Qemu {
+    /// QEMU's exit status, once it has exited.
+    pub fn exited(&mut self) -> Option<i32> {
+        self.child
+            .try_wait()
+            .unwrap()
+            .map(|code| code.code().unwrap_or(-1))
+    }
+
+    /// Appends the UART lines that arrived since the last call.
+    pub fn take_lines(&self, seen: &mut String) {
+        while let Ok(line) = self.lines.try_recv() {
+            seen.push_str(&line);
+        }
+    }
+
+    /// Kills QEMU, if it still runs, and reaps it.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Waits until QEMU has finished starting, which is when its QMP
+    /// monitor greets a client: QEMU serves the monitor from its main loop,
+    /// which runs only after every device and the gdbstub's socket are set
+    /// up. So a debugger started after this finds the gdbstub listening,
+    /// with no probe of the gdbstub's own socket, whose first client QEMU
+    /// takes as the debugger. Fails if QEMU exits first or `deadline`
+    /// passes.
+    pub fn wait_ready(&mut self, deadline: Instant) -> Result<(), String> {
+        let sock = self.work.join("qmp.sock");
+        loop {
+            if let Some(code) = self.exited() {
+                return Err(format!("QEMU exited with status {code} while starting"));
+            }
+            if qmp_connect(&sock).is_ok() {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err("QEMU didn't finish starting in time".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Qemu {
+    fn drop(&mut self) {
+        self.kill();
+        // The reader ends at the end of QEMU's output.
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+    }
+}
+
+/// Prepares the run directory and starts QEMU, copying the UART to our
+/// output. With `o.gdb`, QEMU starts stopped, before the firmware's first
+/// instruction, with its gdbstub on that port of 127.0.0.1 alone, never
+/// QEMU's `-s`, which listens on every interface: the gdbstub has no
+/// authentication, and a client runs any code it likes in the guest. xtask
+/// checks the port first, writes the attach files into the run directory
+/// and prints how to use them (ADR 0061, rule 1; the `gdb` module).
+pub fn start(o: &Options) -> Qemu {
     let images = o.images.clone().unwrap_or_else(|| o.flavor.out());
+    // A run with the gdbstub has a directory of its own port's, so a second
+    // run at once with `--gdb-port` keeps its own ESP image, variables,
+    // QMP socket and attach files.
     let work = build_dir().join(format!(
-        "run-{}-{}-{}c-{}{}",
+        "run-{}-{}-{}c-{}{}{}",
         images.file_name().map_or_else(
             || o.flavor.name().into(),
             |n| n.to_string_lossy().into_owned()
@@ -164,7 +283,8 @@ pub fn run(o: &Options) -> i32 {
         o.config,
         o.smp,
         o.memory,
-        if o.virtualization { "-el2" } else { "" }
+        if o.virtualization { "-el2" } else { "" },
+        o.gdb.map_or_else(String::new, |p| format!("-gdb{p}"))
     ));
     fs::create_dir_all(&work).unwrap();
     let esp_img = work.join("esp.img");
@@ -249,6 +369,25 @@ pub fn run(o: &Options) -> i32 {
     if let Ok(extra) = std::env::var("ASPIS_QEMU_EXTRA") {
         cmd.args(extra.split_whitespace());
     }
+    if let Some(port) = o.gdb {
+        gdb::check_port(port).unwrap_or_else(|e| fail(e));
+        // The kernel's ELF beside the images booted, or the flavor's: the
+        // same build the stub embeds (`cargo xtask run` builds first).
+        let elf = [images.join("kernel.elf"), o.flavor.out().join("kernel.elf")]
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| fail("no kernel.elf to give the debugger"));
+        let elf = std::path::absolute(&elf).unwrap_or(elf);
+        let work = std::path::absolute(&work).unwrap_or_else(|_| work.clone());
+        let lldb = gdb::attach_lldb(&elf, port).unwrap_or_else(|e| fail(e));
+        let gdb_file = gdb::attach_gdb(&elf, port).unwrap_or_else(|e| fail(e));
+        fs::write(work.join(gdb::LLDB_FILE), lldb).unwrap();
+        fs::write(work.join(gdb::GDB_FILE), gdb_file).unwrap();
+        eprint!("{}", gdb::instructions(&work, port));
+        cmd.arg("-gdb")
+            .arg(format!("tcp:{}:{port}", gdb::HOST))
+            .arg("-S");
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -256,9 +395,9 @@ pub fn run(o: &Options) -> i32 {
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
 
-    // Copy the UART to our output, watching for the expected text.
+    // Copy the UART to our output, and pass each line on.
     let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, lines) = mpsc::channel::<String>();
     let reader = thread::spawn(move || {
         let mut r = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -277,21 +416,37 @@ pub fn run(o: &Options) -> i32 {
             }
         }
     });
+    Qemu {
+        child,
+        lines,
+        reader: Some(reader),
+        work,
+    }
+}
 
-    let deadline = Instant::now() + Duration::from_secs(o.timeout);
+/// Boots and returns an exit status: QEMU's own for a run without
+/// `--expect` (a test build ends it through semihosting), or 0 once the
+/// expected text appears.
+pub fn run(o: &Options) -> i32 {
+    run_capturing(o).0
+}
+
+/// [`run`], which also returns what the UART showed up to the end of the
+/// run: `cargo xtask test` symbolizes the forced panic's report from it.
+pub fn run_capturing(o: &Options) -> (i32, String) {
+    let mut q = start(o);
+    let qmp = q.work.join("qmp.sock");
+    let deadline = o.timeout.map(|t| Instant::now() + Duration::from_secs(t));
     let mut seen = String::new();
     let status = loop {
-        if let Some(code) = child.try_wait().unwrap() {
-            break code.code().unwrap_or(-1);
+        if let Some(code) = q.exited() {
+            break code;
         }
-        while let Ok(line) = rx.try_recv() {
-            seen.push_str(&line);
-        }
+        q.take_lines(&mut seen);
         if let Some(r) = &o.reject
             && seen.contains(r.as_str())
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            q.kill();
             eprintln!("xtask: saw \"{r}\", which fails the run");
             break 1;
         }
@@ -299,8 +454,7 @@ pub fn run(o: &Options) -> i32 {
             && seen.contains(e.as_str())
         {
             if let Some(missing) = o.require.iter().find(|r| !seen.contains(r.as_str())) {
-                let _ = child.kill();
-                let _ = child.wait();
+                q.kill();
                 eprintln!("xtask: saw \"{e}\" without \"{missing}\" before it");
                 break 1;
             }
@@ -312,24 +466,53 @@ pub fn run(o: &Options) -> i32 {
                     Err(err) => eprintln!("xtask: screenshot failed: {err}"),
                 }
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            q.kill();
             eprintln!("xtask: saw \"{e}\"");
             break 0;
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            eprintln!("xtask: timed out after {} s", o.timeout);
+        if let Some(deadline) = deadline
+            && Instant::now() > deadline
+        {
+            q.kill();
+            eprintln!("xtask: timed out after {} s", o.timeout.unwrap_or_default());
             break 124;
         }
         thread::sleep(Duration::from_millis(50));
     };
-    let _ = reader.join();
+    // Reap QEMU and join the reader first, which ends at the end of
+    // QEMU's output, so every line the UART showed is in the channel
+    // before the last drain. A reader behind QEMU, such as one held up
+    // by a slow terminal during `--keep-core`'s dump, loses nothing.
+    q.kill();
+    if let Some(r) = q.reader.take() {
+        let _ = r.join();
+    }
+    q.take_lines(&mut seen);
+    drop(q);
     if o.expect.is_none() {
         eprintln!("xtask: QEMU exited with status {status}");
     }
-    status
+    (status, seen)
+}
+
+/// Connects to QEMU's QMP socket and reads its greeting. It connects by
+/// the socket's name from its directory, as QEMU made it, so a long
+/// checkout path never reaches macOS's 104-octet limit on a socket's path.
+fn qmp_connect(sock: &Path) -> Result<(UnixStream, BufReader<UnixStream>), String> {
+    let back = std::env::current_dir().map_err(|e| e.to_string())?;
+    std::env::set_current_dir(sock.parent().unwrap()).map_err(|e| e.to_string())?;
+    let s = UnixStream::connect(sock.file_name().unwrap());
+    std::env::set_current_dir(back).map_err(|e| e.to_string())?;
+    let s = s.map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+    let mut greeting = String::new();
+    r.read_line(&mut greeting).map_err(|e| e.to_string())?;
+    if !greeting.contains("\"QMP\"") {
+        return Err(format!("not a QMP greeting: {}", greeting.trim()));
+    }
+    Ok((s, r))
 }
 
 /// Saves the screen as a PNG through QMP.
@@ -337,18 +520,8 @@ fn screendump(sock: &Path, out: &Path) -> Result<(), String> {
     if let Some(dir) = out.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Connect by the socket's name from its directory, as QEMU made it,
-    // so a long checkout path never reaches the 104-octet limit.
-    let back = std::env::current_dir().map_err(|e| e.to_string())?;
-    std::env::set_current_dir(sock.parent().unwrap()).map_err(|e| e.to_string())?;
-    let s = UnixStream::connect(sock.file_name().unwrap());
-    std::env::set_current_dir(back).map_err(|e| e.to_string())?;
-    let mut s = s.map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(10)))
-        .map_err(|e| e.to_string())?;
-    let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+    let (mut s, mut r) = qmp_connect(sock)?;
     let mut line = String::new();
-    r.read_line(&mut line).map_err(|e| e.to_string())?; // greeting
     let out = fs::canonicalize(out.parent().unwrap())
         .map_err(|e| e.to_string())?
         .join(out.file_name().unwrap());

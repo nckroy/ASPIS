@@ -7,10 +7,14 @@
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host]                 host tests, then QEMU tests
+//! cargo xtask test [--host | --keep-core]   host tests, then QEMU tests
 //!                                           (--host: the grammars, the
 //!                                           interfaces and the host
-//!                                           crates' tests only)
+//!                                           crates' tests only;
+//!                                           --keep-core: the in-QEMU
+//!                                           tests once, keeping the test
+//!                                           root program's crash dump in
+//!                                           build/test/core-1.elf)
 //! cargo xtask check-production              no test code in production images,
 //!                                           and the test images hold what
 //!                                           that check looks for
@@ -41,6 +45,11 @@
 //!                                           would run)
 //! cargo xtask grub                          GRUB 2.14 arm64-efi, in Docker
 //! cargo xtask fuzz <command>                the fuzz targets (fuzz/README.md)
+//! cargo xtask symbolize [--elf <file>]      a kernel panic's frames, from a
+//!     [<log> | -]                           log, by the build ID it names;
+//!                                           or, with --elf and addresses,
+//!                                           a user program's
+//!                                           (`symbolize`'s module docs)
 //! ```
 //!
 //! `run` options:
@@ -56,22 +65,32 @@
 //! --reject "<text>"       fail at once if the UART shows <text>
 //! --images <dir>          boot aspis.efi and initfs.img from <dir>
 //! --screenshot <file>     save the screen (PNG) when --expect matches
-//! --timeout <seconds>     give up after this long (default 120)
+//! --timeout <seconds>     give up after this long (default 120; with
+//!                         --gdb, none)
 //! --smp <n>               cores (default 4)
 //! --memory <size>         memory (default 1G)
 //! --virtualization        the firmware runs at EL2
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window
+//! --gdb                   start stopped, with QEMU's gdbstub on
+//!                         127.0.0.1:1234, write attach.lldb and attach.gdb
+//!                         into the run directory and print how to attach
+//!                         (ADR 0061, rule 1; the `gdb` module). Not with
+//!                         --expect, --require, --reject or --screenshot
+//! --gdb-port <port>       the gdbstub's port; implies --gdb
 //! ```
 
 mod esp;
 mod fuzz;
 mod fuzz_dict;
+mod gdb;
 mod grammars;
 mod idl;
+mod ksyms;
 mod library;
 mod programs;
 mod qemu;
+mod symbolize;
 mod tlc;
 
 use std::{
@@ -137,7 +156,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|run|test|check-production|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub [options]"
+            "usage: cargo xtask build|run|test|check-production|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
         );
         exit(2)
     };
@@ -157,6 +176,7 @@ fn main() {
             let code = qemu::run(&opts);
             exit(code);
         }
+        "test" if rest.iter().any(|a| a == "--keep-core") => keep_core(),
         "test" => test(rest.iter().any(|a| a == "--host")),
         "check-production" => {
             build(Flavor::Production);
@@ -176,6 +196,7 @@ fn main() {
         "fuzz-dict" => fuzz_dict::write(),
         "fuzz" => fuzz::run(rest),
         "tlc" => tlc::run(rest),
+        "symbolize" => symbolize::run(rest),
         other => fail(format!("unknown command {other}")),
     }
 }
@@ -200,9 +221,26 @@ fn source_date_epoch() -> String {
         .unwrap_or_else(|| "0".into())
 }
 
+/// What a set of target flags ([`rustflags`]) builds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Code {
+    /// The kernel: a static position-independent executable (ADR 0035,
+    /// rule 2), with frame pointers, so its panic path can walk the frame
+    /// records for a backtrace (ADR 0061, rule 2; kernel specification
+    /// K68). Only the kernel takes them: user programs keep `.eh_frame`,
+    /// which debuggers and core files unwind them with.
+    Kernel,
+    /// The stub, the kernel interface library and the user programs: no
+    /// relocation model forced (the library's and the programs' come from
+    /// the config's target flags; `library`'s and `programs`' module
+    /// docs), and no frame pointers.
+    Other,
+}
+
 /// Flags for one target: remapped paths (ADR 0038, rule 1), the kernel's
-/// relocation model, and the test-build switch (ADR 0036, rule 6).
-fn rustflags(flavor: Flavor, pie: bool) -> String {
+/// relocation model and frame pointers ([`Code::Kernel`]), and the
+/// test-build switch (ADR 0036, rule 6).
+fn rustflags(flavor: Flavor, code: Code) -> String {
     let home = env::var("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap()).join(".cargo"));
@@ -216,8 +254,9 @@ fn rustflags(flavor: Flavor, pie: bool) -> String {
     if let Some(m) = sysroot_src_remap() {
         f.push(m);
     }
-    if pie {
+    if code == Code::Kernel {
         f.push("-Crelocation-model=pie".into());
+        f.push("-Cforce-frame-pointers=yes".into());
     }
     if flavor == Flavor::Test {
         f.push("--cfg=aspis_test_build".into());
@@ -257,11 +296,11 @@ fn cargo(flavor: Flavor) -> Command {
         .env("CARGO_TARGET_DIR", flavor.target_dir())
         .env(
             "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-            rustflags(flavor, true),
+            rustflags(flavor, Code::Kernel),
         )
         .env(
             "CARGO_TARGET_AARCH64_UNKNOWN_UEFI_RUSTFLAGS",
-            rustflags(flavor, false),
+            rustflags(flavor, Code::Other),
         );
     c
 }
@@ -380,8 +419,9 @@ fn initfs(out: &Path, programs: &[programs::Built]) -> Vec<u8> {
 
 /// Builds `aspis.efi` and `initfs.img` into `build/<flavor>/`, with the
 /// kernel interface library they embed and the user programs, in this
-/// order: the library, the kernel, the programs, the initial image, the
-/// stub (ADR 0035, rule 3).
+/// order: the library, the kernel, the kernel's symbol table and build ID,
+/// the programs, the initial image, the stub (ADR 0035, rule 3; ADR 0061,
+/// rule 2).
 pub fn build(flavor: Flavor) -> PathBuf {
     let out = flavor.out();
     fs::create_dir_all(&out).unwrap();
@@ -408,6 +448,11 @@ pub fn build(flavor: Flavor) -> PathBuf {
     fs::copy(&kernel, out.join("kernel.elf")).unwrap();
     library::check_embedded(&out.join("kernel.elf"), &library);
 
+    // 2b. The kernel's panic symbol table and build ID, `kernel.syms` and
+    // `kernel.build-id`, from the linked kernel.elf (ADR 0061, rule 2;
+    // `ksyms`' module docs).
+    ksyms::write(&out);
+
     // 3. The user programs (ADR 0035, rule 5), linked with `-z text`
     // under the `user` profile's fat LTO, into build/<flavor>/programs.
     let built = programs::build(flavor);
@@ -418,12 +463,14 @@ pub fn build(flavor: Flavor) -> PathBuf {
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
-    // 5. The stub, which embeds both, then signing (not yet: C64).
+    // 5. The stub, which embeds the kernel, its panic symbol table and the
+    // initial image's digest, then signing (not yet: C64).
     run_cmd(
         cargo(flavor)
             .args(["build", "--locked", "--release", "-p", "aspis-stub"])
             .args(["--target", "aarch64-unknown-uefi"])
             .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
+            .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
             .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512")),
     );
     let stub = flavor
@@ -498,7 +545,9 @@ fn svc_trap() -> [u8; 4] {
 /// whole. The EL0 test programs are read-only data, so data is searched
 /// too; only what is never loaded, such as the kernel's DWARF, is left
 /// out, since a word of it may hold either instruction's encoding by
-/// chance.
+/// chance. So is the stub's `.ksyms` section, the panic symbol table (ADR
+/// 0061, rule 2): the kernel reads it as data and never runs it, and its
+/// 32-octet build ID, a digest, could hold either encoding by chance.
 fn loaded(bytes: &[u8]) -> Vec<&[u8]> {
     let u16_at = |o: usize| {
         bytes
@@ -552,6 +601,9 @@ fn loaded(bytes: &[u8]) -> Vec<&[u8]> {
             let size = u32_at(h + 16).unwrap_or_else(bad) as usize;
             let off = u32_at(h + 20).unwrap_or_else(bad) as usize;
             let raw = bytes.get(off..off + size).unwrap_or_else(bad);
+            if name == b".ksyms\0\0" {
+                continue;
+            }
             if name == b".kernel\0" {
                 if !raw.starts_with(b"\x7fELF") {
                     fail("aspis.efi's .kernel section holds no ELF");
@@ -797,6 +849,12 @@ fn test(host_only: bool) {
                 "-p",
                 "klog",
                 "-p",
+                "aspis-ksyms",
+                "-p",
+                "aspis-kdebug",
+                "-p",
+                "aspis-core-dump",
+                "-p",
                 "aspis-rt",
                 "-p",
                 "aspis-elf",
@@ -872,6 +930,12 @@ fn test(host_only: bool) {
         &Flavor::Test.out().join("kernel.elf"),
     );
 
+    // The test kernel's build ID, which its panic symbol table's test
+    // compares with the record's, and its forced panic must print (ADR
+    // 0061, rule 2).
+    let build_id = fs::read_to_string(Flavor::Test.out().join("kernel.build-id"))
+        .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
+    let build_id = build_id.trim();
     let mut failed = Vec::new();
     for config in ["a72-v2", "max-v3"] {
         // The in-QEMU tests: they end QEMU through semihosting.
@@ -880,8 +944,9 @@ fn test(host_only: bool) {
         let opts = qemu::Options {
             flavor: Flavor::Test,
             config: config.into(),
+            args: format!("test.build-id={build_id}"),
             expect: None,
-            timeout: 300,
+            timeout: Some(300),
             ..qemu::Options::default()
         };
         eprintln!("xtask: in-QEMU tests on {config}");
@@ -903,6 +968,13 @@ fn test(host_only: bool) {
             failed.push(format!("production boot on {config}"));
         }
     }
+    // LLDB attaches to QEMU's gdbstub through the file `--gdb` writes, and
+    // stops at a breakpoint in the kernel (ADR 0061, rule 1).
+    eprintln!("xtask: LLDB attaches through --gdb's attach.lldb");
+    if let Err(e) = gdb::lldb_case() {
+        eprintln!("xtask: {e}");
+        failed.push("LLDB attach".into());
+    }
     // A quoted value in a GRUB menu entry reaches the kernel intact
     // (ADR 0041, rule 5): GRUB rewrites it, and the stub undoes that.
     let opts = qemu::Options {
@@ -921,18 +993,35 @@ fn test(host_only: bool) {
     // and stops every other core, each of which waits for the kernel lock
     // the panicking core holds (ADR 0052, rule 4; kernel
     // specification, "Cross-core signals and TLB maintenance"). The
-    // count is the report's last line, after "KERNEL PANIC".
+    // count is the report's last line, after "KERNEL PANIC". Before it,
+    // the report names the kernel's build ID and a backtrace through
+    // kernel_main, which `symbolize` turns into source lines (ADR 0061,
+    // rule 2; kernel specification K68). The panic comes from a data
+    // abort at EL1 (`test.panic=fault`), so the report is the exception
+    // path's: the exception's `elr` and `lr`, and a walk from the
+    // interrupted frame. The plain `panic!` path's walk is checked in the
+    // kernel (`debug::symbols`'s test).
     let opts = qemu::Options {
         flavor: Flavor::Test,
         config: "a72-v2".into(),
-        args: "test.panic".into(),
+        args: "test.panic=fault".into(),
         expect: Some("stopped 3 of 3 other cores".into()),
+        require: vec![
+            format!("kernel build {build_id}"),
+            "  elr +0x".into(),
+            "  lr  +0x".into(),
+            " kernel_main+0x".into(),
+        ],
         screenshot: Some(build_dir().join("screen-panic.png")),
         ..qemu::Options::default()
     };
     eprintln!("xtask: forced panic");
-    if qemu::run(&opts) != 0 {
+    let (status, seen) = qemu::run_capturing(&opts);
+    if status != 0 {
         failed.push("forced panic".into());
+    } else if let Err(e) = symbolized_panic(&seen) {
+        eprintln!("xtask: {e}");
+        failed.push("symbolize on the forced panic".into());
     }
     // An initial image whose root-server entry's digest doesn't match its
     // contents: the stub refuses it before the kernel (K80). A test build
@@ -955,6 +1044,124 @@ fn test(host_only: bool) {
     } else {
         fail(format!("failed: {}", failed.join(", ")));
     }
+}
+
+/// `cargo xtask test --keep-core`, for developers (ADR 0061, rule 5;
+/// kernel specification, "User crash dumps"): builds the test flavor, runs
+/// the in-QEMU tests once on `a72-v2` with `test.keep-core`, so the
+/// `root_server` test prints the test root program's R18 dump, reassembles
+/// it into `build/test/core-1.elf`, and prints its program headers and
+/// notes with the toolchain's `llvm-readobj`. Load it in LLDB with
+/// `target create --core build/test/core-1.elf`, after the program's ELF.
+fn keep_core() {
+    build(Flavor::Test);
+    let id = fs::read_to_string(Flavor::Test.out().join("kernel.build-id"))
+        .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
+    let opts = qemu::Options {
+        flavor: Flavor::Test,
+        config: "a72-v2".into(),
+        args: format!("test.build-id={} test.keep-core", id.trim()),
+        timeout: Some(300),
+        ..qemu::Options::default()
+    };
+    eprintln!("xtask: in-QEMU tests on a72-v2, keeping the crash dump");
+    let (status, seen) = qemu::run_capturing(&opts);
+    if status != 0 {
+        fail(format!("the in-QEMU tests failed: status {status}"));
+    }
+    let core = reassemble_core(&seen).unwrap_or_else(|e| fail(e));
+    let path = Flavor::Test.out().join("core-1.elf");
+    fs::write(&path, &core).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+    eprintln!("xtask: {} octets in {}", core.len(), path.display());
+    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let print = |arg: &str| {
+        Command::new(&rustc)
+            .args(["--print", arg])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| fail(format!("rustc --print {arg}")))
+    };
+    let readobj = PathBuf::from(print("sysroot"))
+        .join("lib/rustlib")
+        .join(print("host-tuple"))
+        .join("bin/llvm-readobj");
+    run_cmd(Command::new(readobj).args(["--notes", "-l"]).arg(&path));
+}
+
+/// The core file in the `core: <offset> <hex>` lines `test.keep-core`
+/// prints, up to `core: end <size>` (`kernel/src/root_tests.rs`'s
+/// `print_core`). Each line's offset must follow the last.
+fn reassemble_core(text: &str) -> Result<Vec<u8>, String> {
+    let mut core = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim_end().strip_prefix("core: ") else {
+            continue;
+        };
+        if let Some(size) = rest.strip_prefix("end ") {
+            let size: usize = size
+                .parse()
+                .map_err(|_| format!("a bad core end line: {line}"))?;
+            if size != core.len() {
+                return Err(format!(
+                    "the core's end says {size} octets, not {}",
+                    core.len()
+                ));
+            }
+            return Ok(core);
+        }
+        // A data line's offset is exactly 8 hex digits (root_tests.rs's
+        // `print_core`); anything else is the kernel saying it has no core,
+        // such as `core: none` or `core: bad program headers`.
+        let data = rest
+            .split_once(' ')
+            .filter(|(at, _)| at.len() == 8 && at.bytes().all(|c| c.is_ascii_hexdigit()));
+        let Some((at, hex)) = data else {
+            return Err(format!("the kernel printed no core: {line}"));
+        };
+        let at = usize::from_str_radix(at, 16).map_err(|_| format!("a bad core line: {line}"))?;
+        if at != core.len() || hex.len() % 2 != 0 {
+            return Err(format!("a core line out of order or cut: {line}"));
+        }
+        for i in (0..hex.len()).step_by(2) {
+            let b = u8::from_str_radix(&hex[i..i + 2], 16)
+                .map_err(|_| format!("a bad core line: {line}"))?;
+            core.push(b);
+        }
+    }
+    Err("the UART showed no core's end".into())
+}
+
+/// Checks `symbolize` on the forced panic's report in `uart`: it finds
+/// the test kernel by the build ID, with no warning, and names
+/// `kernel_main`'s frame in `kernel/src/main.rs`: the exception's `lr`,
+/// the call to `forced_fault`. LLVM may merge such a call with others and
+/// give it line 0, so the line isn't required.
+fn symbolized_panic(uart: &str) -> Result<(), String> {
+    // The whole UART log: boot lines before the report hold `+0x` words
+    // of their own, such as the root server's entry offset, which
+    // `symbolize` names against no kernel, and with no warning.
+    if !uart.contains("KERNEL PANIC") {
+        return Err("the forced panic printed no report".into());
+    }
+    let out = symbolize::log(uart, None);
+    if let Some(w) = out.warnings.first() {
+        return Err(format!("symbolize on the forced panic: {w}"));
+    }
+    let main_rs = root().join("kernel/src/main.rs").display().to_string();
+    let named = out
+        .text
+        .lines()
+        .any(|l| l.trim_start().starts_with("kernel_main at ") && l.contains(&main_rs));
+    if !named {
+        return Err(format!(
+            "symbolize didn't name kernel_main in {main_rs}:\n{}",
+            out.text
+        ));
+    }
+    eprintln!("xtask: symbolize names the forced panic's frames");
+    Ok(())
 }
 
 /// A copy of the test images in `build/test-corrupt-root/`, whose
@@ -999,7 +1206,7 @@ fn matrix() {
                     config: config.into(),
                     smp,
                     memory: memory.into(),
-                    timeout: 300,
+                    timeout: Some(300),
                     ..qemu::Options::default()
                 });
             }
@@ -1009,7 +1216,7 @@ fn matrix() {
         flavor: Flavor::Test,
         config: "max-v3".into(),
         virtualization: true,
-        timeout: 300,
+        timeout: Some(300),
         ..qemu::Options::default()
     });
     let mut failed = Vec::new();
@@ -1243,6 +1450,12 @@ fn lint() {
         "-p",
         "klog",
         "-p",
+        "aspis-ksyms",
+        "-p",
+        "aspis-kdebug",
+        "-p",
+        "aspis-core-dump",
+        "-p",
         "aspis-rt",
         "-p",
         "aspis-elf",
@@ -1342,18 +1555,25 @@ fn lint() {
     // policy spawners and the boot stub share (K79), and
     // aspis-startup-block, the startup block's format that spawners and
     // the runtime share (K65), and aspis-spawn, the spawn engine the root
-    // server and the process manager run (C17b).
+    // server and the process manager run (C17b), and aspis-ksyms, the
+    // panic symbol table's reader the kernel and the stub run,
+    // aspis-kdebug, the kernel's debugging logic, and aspis-core-dump,
+    // the core writer and reader a fault handler runs (C70).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "abnf", "-p", "idl-rt", "-p", "idl", "-p", "ksched"])
             .args(["-p", "kipc", "-p", "kvm", "-p", "kjob", "-p", "kmsg"])
             .args(["-p", "kabi", "-p", "aspis-kil-format", "-p", "kinterface"])
-            .args(["-p", "klog"])
+            .args(["-p", "klog", "-p", "aspis-ksyms", "-p", "aspis-kdebug"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
-            .args(["--features", "aspis-interfaces/alloc,aspis-crypto/alloc"])
+            .args(["-p", "aspis-core-dump"])
+            .args([
+                "--features",
+                "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",
+            ])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-object-id without `authority` too (ADR 0070, rule 11), on its
@@ -1412,7 +1632,7 @@ fn lint() {
                 )
                 .env(
                     "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-                    rustflags(flavor, true),
+                    rustflags(flavor, Code::Kernel),
                 ),
         );
     }
@@ -1429,7 +1649,7 @@ fn lint() {
             )
             .env(
                 "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-                rustflags(Flavor::Production, false),
+                rustflags(Flavor::Production, Code::Other),
             ),
     );
     // The user programs, as they are built: for EL0, with each flavor's
@@ -1449,7 +1669,7 @@ fn lint() {
             )
             .env(
                 "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-                rustflags(flavor, false),
+                rustflags(flavor, Code::Other),
             );
         for p in list {
             c.args(["-p", p.package]);
@@ -1468,6 +1688,7 @@ fn lint() {
             ])
             .args(["--", "-D", "warnings"])
             .env("ASPIS_KERNEL_ELF", out.join("kernel.elf"))
+            .env("ASPIS_KERNEL_SYMBOLS", out.join(ksyms::SYMS))
             .env("ASPIS_INITFS_DIGEST", out.join("initfs.sha512"))
             .env(
                 "CARGO_TARGET_DIR",
@@ -1481,6 +1702,21 @@ fn lint() {
 mod tests {
     use super::*;
     use aspis_elf::writer::{Writer, layout};
+
+    #[test]
+    fn a_kept_core_is_reassembled_from_its_lines() {
+        let text = "boot\ncore: 00000000 7f454c46\nother\ncore: 00000004 0201\ncore: end 6\n";
+        assert_eq!(
+            reassemble_core(text),
+            Ok(vec![0x7f, b'E', b'L', b'F', 2, 1])
+        );
+        assert!(reassemble_core("core: 00000000 7f45\ncore: 00000004 00\n").is_err());
+        assert!(reassemble_core("core: 00000000 7f45\ncore: end 3\n").is_err());
+        assert!(reassemble_core("core: none\n").is_err());
+        let e = reassemble_core("core: bad program headers\n").unwrap_err();
+        assert!(e.starts_with("the kernel printed no core"), "{e}");
+        assert!(reassemble_core("core: 00000000 7f45\n").is_err());
+    }
 
     /// An initial image with one executable entry, `x`.
     fn image_with(program: Vec<u8>) -> Vec<u8> {
@@ -1588,5 +1824,46 @@ mod tests {
             .unwrap();
         let e = check_test_programs(&b.build().unwrap()).unwrap_err();
         assert!(e.contains("no test-child entry"), "{e}");
+    }
+
+    /// A PE image of the sections `(name, raw data)`, with no optional
+    /// header: what `loaded` reads of the stub.
+    fn pe(sections: &[(&[u8; 8], &[u8])]) -> Vec<u8> {
+        let pe = 0x40usize;
+        let table = pe + 24;
+        let mut data = table + 40 * sections.len();
+        let mut b = vec![0u8; data];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x3c..0x40].copy_from_slice(&(pe as u32).to_le_bytes());
+        b[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        b[pe + 6..pe + 8].copy_from_slice(&(sections.len() as u16).to_le_bytes());
+        for (i, (name, raw)) in sections.iter().enumerate() {
+            let h = table + 40 * i;
+            b[h..h + 8].copy_from_slice(&name[..]);
+            b[h + 16..h + 20].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+            b[h + 20..h + 24].copy_from_slice(&(data as u32).to_le_bytes());
+            data += raw.len();
+        }
+        for (_, raw) in sections {
+            b.extend_from_slice(raw);
+        }
+        b
+    }
+
+    /// The production check reads every section of the stub but `.ksyms`,
+    /// the panic symbol table, whose build ID could hold the test trap's
+    /// encoding by chance (ADR 0061, rule 2).
+    #[test]
+    fn the_production_check_skips_the_symbol_table() {
+        let trap = svc_trap();
+        let image = pe(&[(b".text\0\0\0", &[1u8; 8]), (b".ksyms\0\0", &trap)]);
+        let parts = loaded(&image);
+        assert_eq!(parts, [&[1u8; 8][..]]);
+        assert!(!holds(&parts, trap));
+        assert_eq!(production_image("aspis.efi", &image), Ok(()));
+        // The same octets in any other section are found.
+        let image = pe(&[(b".text\0\0\0", &[1u8; 8]), (b".data\0\0\0", &trap)]);
+        assert!(holds(&loaded(&image), trap));
+        assert!(production_image("aspis.efi", &image).is_err());
     }
 }

@@ -30,8 +30,9 @@ allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "NCSA"]
 unused-allowed-license = "allow"
 # ASPIS's own crates (the fuzz workspace's, and the product crates it uses
 # by path: abnf, kargs, idl, idl-rt, aspis-interfaces, idl-fixtures,
-# aspis-crypto, aspis-object-id, aspis-elf, aspis-startup-block and
-# initfs) are unpublished, MPL-2.0 like every ASPIS crate (ADR 0008).
+# aspis-crypto, aspis-object-id, aspis-elf, aspis-startup-block, initfs
+# and, for tests, aspis-core-dump) are unpublished, MPL-2.0 like every
+# ASPIS crate (ADR 0008).
 private = { ignore = true }
 
 # unicode-ident is `(MIT OR Apache-2.0) AND Unicode-3.0`: Unicode's data

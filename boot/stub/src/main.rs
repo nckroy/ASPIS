@@ -5,10 +5,12 @@
 //!
 //! It finds and checks the initial image, places the root server from it
 //! ([`root`]; kernel specification K80), loads the kernel carried in its
-//! `.kernel` section, collects what the kernel needs into the boot
-//! information, exits boot services and enters the kernel at EL1
-//! (ADR 0006, rule 4; ADRs 0035, 0039, 0040 and 0041). It calls no UEFI
-//! runtime service afterwards (ADR 0039, rule 1).
+//! `.kernel` section, copies the panic symbol table carried in its
+//! `.ksyms` section right after the kernel (ADR 0061, rule 2), collects
+//! what the kernel needs into the boot information, exits boot services
+//! and enters the kernel at EL1 (ADR 0006, rule 4; ADRs 0035, 0039, 0040
+//! and 0041). It calls no UEFI runtime service afterwards (ADR 0039,
+//! rule 1).
 
 #![no_std]
 #![no_main]
@@ -20,8 +22,9 @@ mod handoff;
 
 use alloc::string::String;
 use bootinfo::{
-    Framebuffer, InitialImage, KernelPlacement, MemoryRange, MemoryType as Bi, RootServerImage,
-    Seed, Stub, Writer, initfs_check, kind, pixel_format, seed_source, start,
+    Framebuffer, InitialImage, KernelPlacement, KernelSymbols, MemoryRange, MemoryType as Bi,
+    RootServerImage, Seed, Stub, Writer, build_id_kind, initfs_check, kind, pixel_format,
+    seed_source, start,
 };
 use core::fmt::Write as _;
 use sha2::{Digest, Sha512};
@@ -82,6 +85,14 @@ struct Aligned<const N: usize>([u8; N]);
 #[unsafe(link_section = ".kernel")]
 static KERNEL: Aligned<{ include_bytes!(concat!(env!("OUT_DIR"), "/kernel.elf")).len() }> =
     Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/kernel.elf")));
+
+/// The kernel's panic symbol table, embedded by the build (ADR 0061, rule
+/// 2; kernel specification K68): never run, only copied after the kernel.
+/// Empty when the stub is built without one.
+#[used]
+#[unsafe(link_section = ".ksyms")]
+static KERNEL_SYMBOLS: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/kernel.syms")).len()] =
+    *include_bytes!(concat!(env!("OUT_DIR"), "/kernel.syms"));
 
 /// The initial image's SHA-512, embedded before signing (ADR 0040, rule 1).
 #[used]
@@ -171,12 +182,30 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
         say!("aspis stub: kernel ELF: {e:?}");
         "the embedded kernel is not a valid ELF"
     })?;
-    let kernel_mem = pages(MT_KERNEL, kernel.span as usize, 2 << 20)?;
+    // One allocation holds the kernel's span and, right after it, the
+    // panic symbol table, so the memory map types both as the kernel
+    // image, which the kernel keeps whole (ADR 0061, rule 2; K68). The
+    // kernel placement's size stays the span.
+    let symbols = symbols_header(&KERNEL_SYMBOLS);
+    let symbols_len = if symbols.is_some() {
+        KERNEL_SYMBOLS.len()
+    } else {
+        0
+    };
+    let span = kernel.span as usize;
+    let image_mem = pages(
+        MT_KERNEL,
+        span + symbols_len.next_multiple_of(4096),
+        2 << 20,
+    )?;
+    let (kernel_mem, symbols_mem) = image_mem.split_at_mut(span);
     kernel.load(kernel_mem, KERNEL_VIRTUAL_BASE).map_err(|e| {
         say!("aspis stub: kernel ELF: {e:?}");
         "couldn't load and relocate the kernel"
     })?;
     let kernel_phys = kernel_mem.as_ptr() as u64;
+    let symbols_phys = symbols_mem.as_ptr() as u64;
+    symbols_mem[..symbols_len].copy_from_slice(&KERNEL_SYMBOLS[..symbols_len]);
     let entry_phys = kernel_phys + (kernel.entry - kernel.link_base);
 
     let framebuffer = framebuffer();
@@ -199,6 +228,17 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     };
     w.record(kind::KERNEL_PLACEMENT, &[&placement.to_bytes()])
         .map_err(full)?;
+    if let Some(header) = symbols {
+        let record = KernelSymbols {
+            phys: symbols_phys,
+            size: symbols_len as u64,
+            id_kind: build_id_kind::SHA3_256,
+            id_len: aspis_ksyms::BUILD_ID_LEN as u16,
+            id: header.build_id,
+        };
+        w.record(kind::KERNEL_SYMBOLS, &[&record.to_bytes()])
+            .map_err(full)?;
+    }
     if let Some(fb) = framebuffer {
         w.record(kind::FRAMEBUFFER, &[&fb.to_bytes()])
             .map_err(full)?;
@@ -261,6 +301,22 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     let capacity = now * 2 + 64;
     let slot = w.memory_map_slot(capacity).map_err(full)?;
 
+    // Test builds: EL2's debug traps as the firmware left them, and what
+    // the EL2 path will write (C70; kernel specification, "The stub at
+    // EL2"). QEMU resets them to 0, so a real board is where this matters.
+    #[cfg(aspis_test_build)]
+    if el == 2 {
+        let d = handoff::el2_debug();
+        say!(
+            "aspis stub: MDCR_EL2 {:#x}, writing {:#x}",
+            d.mdcr.0,
+            d.mdcr.1
+        );
+        if let Some((r, w)) = d.fgt {
+            say!("aspis stub: HDFGRTR_EL2 {r:#x}, HDFGWTR_EL2 {w:#x}, writing 0 to both");
+        }
+    }
+
     say!(
         "aspis stub: kernel at {kernel_phys:#x}, initfs {} bytes ({}), entering the kernel",
         initfs.len(),
@@ -318,7 +374,8 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     w.finish();
 
     for (start, len) in [
-        (kernel_phys as usize, kernel.span as usize),
+        (kernel_phys as usize, span),
+        (symbols_phys as usize, symbols_len),
         (info_phys as usize, info_len),
         (image.base as usize, image.size as usize),
     ]
@@ -334,6 +391,22 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     // SAFETY: the kernel is loaded and relocated, and the boot information
     // is complete; both are cleaned to the PoC, as is the root server.
     unsafe { handoff::enter_kernel(entry_phys, info_phys) }
+}
+
+/// The panic symbol table's header, if the stub carries a table whose
+/// header reads: its build ID goes in the kernel symbols record. The stub
+/// checks the header alone; the kernel checks the whole table before it
+/// uses it (kernel specification, "The panic symbol table"). Without a
+/// table, the stub copies nothing and writes no record, and a panic
+/// prints offsets alone.
+fn symbols_header(table: &[u8]) -> Option<aspis_ksyms::Header> {
+    if table.is_empty() {
+        say!("aspis stub: no panic symbol table in aspis.efi");
+        return None;
+    }
+    aspis_ksyms::header(table)
+        .map_err(|e| say!("aspis stub: the panic symbol table's header is malformed: {e:?}"))
+        .ok()
 }
 
 /// Splits `r` around the framebuffer, marking the overlap as framebuffer.

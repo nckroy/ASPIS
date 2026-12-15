@@ -196,6 +196,7 @@ fn begin(give_untyped: bool) -> Begin {
         caller_thread: Thread::from(idl_rt::kernel::Slot(CALLER)),
         memory_endpoint: Some(Endpoint::from(idl_rt::kernel::Slot(MEMORY_ENDPOINT))),
         give_untyped,
+        own_job: None,
     }
 }
 
@@ -321,6 +322,7 @@ fn the_ipc_buffer_is_touched_before_it_is_registered() {
         pages: 1,
         rights: R | W,
         cap,
+        timeout: 0,
     });
     drop(w);
     let r = thread::Calls::set_ipc_buffer(
@@ -522,12 +524,32 @@ fn spawns_the_canonical_program() {
     assert_eq!(le(&tp_data, TCB_IPC_BUFFER as usize), IPC_BUFFER);
 
     // The spawner keeps the memory's child, the thread, the scheduling
-    // context (K64) and the eventcount, with every right, and its window
-    // onto the block: nothing else.
-    assert_eq!(spawner_held(&w).len(), 4);
+    // context (K64), the eventcount and the address space, with every
+    // right, a read-only copy of the executable's capability, its child,
+    // and its window onto the block: nothing else (ADR 0061, rule 4).
+    assert_eq!(spawner_held(&w).len(), 6);
     let own_sc = w.at(p.sched_context().address()).expect("the spawner's SC");
     assert_eq!((own_sc.kind, own_sc.obj), (kind::SCHED_CONTEXT, sc));
     assert_eq!(w.at(p.thread().address()).unwrap().rights, ALL);
+    let own_space = w.at(p.address_space().address()).expect("the space");
+    assert_eq!(
+        (own_space.kind, own_space.obj, own_space.rights),
+        (kind::ADDRESS_SPACE, space, ALL)
+    );
+    let exe = w.at(p.executable().address()).expect("the executable");
+    assert_eq!((exe.kind, exe.obj, exe.rights), (kind::MEMORY, env.exe, R));
+    assert_eq!(exe.parent, w.at_id(EXE));
+    assert_eq!(p.executable_offset(), EXE_OFFSET);
+    assert_eq!(p.own_job(), None);
+    // Its code: the text segment, mapped in place from the executable.
+    let code: Vec<_> = p.code().copied().collect();
+    assert_eq!(code.len(), 1);
+    let text = map_at(&w, space, code[0].address);
+    assert_eq!(
+        (text.object, text.offset, text.pages, text.rights),
+        (env.exe, code[0].offset, code[0].pages, R | 4)
+    );
+    assert!(code[0].in_place);
     assert_eq!(w.maps_in(w.own_space).len(), 1);
     drop(w);
 
@@ -1451,7 +1473,7 @@ fn a_spawner_loses_no_slot() {
             .iter()
             .filter(|c| c.interface == cnode_v1::INTERFACE && c.method == cnode_v1::delete::INDEX)
             .count();
-        assert!(given_back > aspis_rt::slots::FREE + 2, "{given_back}");
+        assert!(given_back > aspis_rt::slots::FREE, "{given_back}");
         sp.teardown(p).expect("torn down");
         assert_clean(&env.w(), 0);
         assert_eq!(sp.slots().available(), all, "round {round}");

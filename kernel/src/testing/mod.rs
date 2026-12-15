@@ -124,6 +124,48 @@ fn only() -> Option<&'static str> {
     })
 }
 
+/// `test.build-id=HEX`: the build ID `cargo xtask build` wrote for this
+/// kernel (`build/test/kernel.build-id`), which `cargo xtask test` passes
+/// so a test can compare it with the one the stub's record carries (C70;
+/// K68). Unset when the kernel runs without it.
+static BUILD_ID: core::sync::atomic::AtomicPtr<u8> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+static BUILD_ID_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Records `test.build-id`'s value, from the kernel's command line.
+pub fn set_build_id(text: &'static str) {
+    use core::sync::atomic::Ordering::Relaxed;
+    BUILD_ID_LEN.store(text.len(), Relaxed);
+    BUILD_ID.store(text.as_ptr().cast_mut(), Relaxed);
+}
+
+/// `test.build-id`'s value, if the command line had one.
+pub fn build_id() -> Option<&'static str> {
+    use core::sync::atomic::Ordering::Relaxed;
+    let p = BUILD_ID.load(Relaxed);
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `set_build_id` stored a `&'static str`'s pointer and length.
+    Some(unsafe {
+        core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, BUILD_ID_LEN.load(Relaxed)))
+    })
+}
+
+/// Set by `test.keep-core`: the `root_server` test prints the test root
+/// program's crash dump, for `cargo xtask test --keep-core`.
+static KEEP_CORE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Records `test.keep-core`, from the kernel's command line.
+pub fn set_keep_core() {
+    KEEP_CORE.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the command line had `test.keep-core`.
+pub fn keep_core() -> bool {
+    KEEP_CORE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The runner's last test, after every other in both phases: no system
 /// call returned a status that no method of the call declares (kernel
 /// specification K30; [`status`]).

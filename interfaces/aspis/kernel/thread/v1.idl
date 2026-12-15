@@ -2,15 +2,22 @@
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
-//! Threads: configuration, scheduling, eventcount binding and registers
-//! (ADR 0051; ADR 0047, rule 1; kernel specification, "Threads and
-//! scheduling", "Suspending a thread", "Threads bound to an eventcount").
+//! Threads: configuration, scheduling, eventcount binding, registers and
+//! debugging (ADR 0051; ADR 0047, rule 1; ADR 0061, rule 3; kernel
+//! specification, "Threads and scheduling", "Suspending a thread",
+//! "Threads bound to an eventcount", "Debugger access to threads and
+//! memory").
 //!
 //! The operations follow seL4's TCB invocations, less what ASPIS lacks.
 //! Configuring a thread's spaces completes a long-running delete of the
 //! old root inside the call, where seL4 refuses it (ADR 0047, rule 3).
+//!
+//! Minor 1.1 (C70) adds a debugger's calls: the thread's state, its FP and
+//! SIMD registers, and hardware breakpoints, watchpoints and single steps
+//! (K70). seL4 has the debug calls in another shape, and no state read or
+//! FP call (ADR 0047, rule 3).
 
-[id(aspis.kernel.thread), object_id(reserved(0x0104)), version(1.0), kernel]
+[id(aspis.kernel.thread), object_id(reserved(0x0104)), version(1.1), kernel]
 interface thread {
     /// The object is destroyed, or its destruction has begun.
     [refused]
@@ -49,6 +56,11 @@ interface thread {
     [refused]
     error not_resident = 15;
 
+    /// A breakpoint's address isn't 4-aligned, or a watchpoint's octets
+    /// cross a doubleword (K70).
+    [since(1.1), refused]
+    error misaligned = 16;
+
     /// The job responsible has no free memory (ADR 0058, rule 6).
     [refused, retry(later)]
     error no_memory = 17;
@@ -77,6 +89,90 @@ interface thread {
         pc: u64,
         spsr: u64,
         tpidr: u64,
+    }
+
+    /// Whether a thread has a fault out (ADR 0056, rule 1).
+    [since(1.1)]
+    enum fault_state: u8 {
+        /// None.
+        none = 0,
+        /// A fault, timeout fault or context-withdrawn fault queued on its
+        /// endpoint, not yet received.
+        queued = 1,
+        /// A fault received by its handler, which hasn't replied.
+        delivered = 2,
+    }
+
+    /// A thread's state, as a debugger sees it (ADR 0061, rule 3).
+    [since(1.1), closed]
+    struct thread_state {
+        /// Suspended by `suspend`, and not resumed.
+        suspended: bool,
+        /// Stopped with its job (ADR 0058, rule 9).
+        job_stopped: bool,
+        /// Its wait, numbered as `aspis.kernel.job`'s `thread_entry`
+        /// reports it: 0 for none.
+        wait: u8,
+        /// The core it last ran on, or is queued on.
+        core: u16,
+        fault: fault_state,
+        /// Single steps are configured.
+        stepping: bool,
+    }
+
+    /// A thread's FP and SIMD registers: v0 to v31, each as two words, the
+    /// low half first, then FPSR and FPCR.
+    [since(1.1), closed]
+    struct fp_registers {
+        v: array<u64, 64>,
+        fpsr: u64,
+        fpcr: u64,
+    }
+
+    /// A hardware debug slot's kind (K70).
+    [since(1.1)]
+    enum debug_kind: u8 {
+        breakpoint = 1,
+        watchpoint = 2,
+    }
+
+    /// The accesses a watchpoint matches.
+    [since(1.1)]
+    enum watch_access: u8 {
+        load = 1,
+        store = 2,
+        both = 3,
+    }
+
+    /// One hardware debug slot, as `read_debug` describes it. A breakpoint
+    /// watches the 4 octets at its address; `size` and `access` are 0 for
+    /// one, and every field but `kind` and `number` is 0 for a slot not
+    /// set.
+    [since(1.1), closed]
+    struct debug_slot {
+        kind: debug_kind,
+        number: u8,
+        enabled: bool,
+        address: u64,
+        size: u8,
+        access: watch_access,
+    }
+
+    /// A thread's hardware debug state (K70).
+    [since(1.1), closed]
+    struct debug_state {
+        /// The breakpoint and watchpoint slots each thread has: the fewest
+        /// any core implements, at most 6 and 4, and 0 until every core is
+        /// up.
+        breakpoints: u8,
+        watchpoints: u8,
+        /// A debug fault every `step_interval` instructions; 0 when not
+        /// stepping.
+        step_interval: u64,
+        /// The instructions left before the next step fault.
+        steps_left: u64,
+        /// Breakpoint slots 0 to 5, then watchpoint slots 0 to 3.
+        slots: array<debug_slot, 10>,
     }
 
     /// Ends the thread's wait, as a cancel: it returns `aspis.rpc`'s
@@ -152,4 +248,44 @@ interface thread {
     /// bit set outside NZCV gets invalid_argument.
     [requires(write)]
     @15 write_registers(registers: registers) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// The thread's state: suspended, job-stopped, its wait and core, a
+    /// fault out, and stepping (ADR 0061, rule 3).
+    [since(1.1), requires(read), readonly]
+    @16 read_state() -> thread_state error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Reads the thread's FP and SIMD registers into the caller's IPC
+    /// buffer. A caller with no IPC buffer gets invalid_argument.
+    [since(1.1), requires(read), readonly]
+    @17 read_fp_registers() -> fp_registers error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Writes the thread's FP and SIMD registers from the caller's IPC
+    /// buffer. A stepping thread steps one instruction from where it is.
+    [since(1.1), requires(write)]
+    @18 write_fp_registers(registers: fp_registers) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Reads the thread's hardware debug state into the caller's IPC
+    /// buffer.
+    [since(1.1), requires(read), readonly]
+    @19 read_debug() -> debug_state error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Sets breakpoint slot `number` to the instruction at `address`, an
+    /// address of the thread's space below 2^48. A hit is a debug fault on
+    /// the thread's fault endpoint (`aspis.kernel.fault`).
+    [since(1.1), requires(write)]
+    @20 set_breakpoint(number: u8, address: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument, misaligned);
+
+    /// Sets watchpoint slot `number` to the `size` octets (1, 2, 4 or 8)
+    /// at `address`, inside one doubleword, for `access`.
+    [since(1.1), requires(write)]
+    @21 set_watchpoint(number: u8, address: u64, size: u8, access: watch_access) error(invalid_capability, wrong_kind, missing_right, invalid_argument, misaligned);
+
+    /// Clears slot `number` of `kind`. A slot not set stays so.
+    [since(1.1), requires(write)]
+    @22 unset_breakpoint(kind: debug_kind, number: u8) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Makes the thread take a debug fault every `instructions`
+    /// instructions it runs at EL0, from the next one; 0 stops it.
+    [since(1.1), requires(write)]
+    @23 configure_single_stepping(instructions: u64) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
 }

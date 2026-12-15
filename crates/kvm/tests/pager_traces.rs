@@ -14,8 +14,10 @@
 //! pages, two frames for R's job and one for the clone's, a timeout of two
 //! ticks, every action enabled, the cut of the clone's read-through
 //! included (K78). One thread maps the clone, so a write's
-//! copy-on-write break takes one step, as the spec's does. The test counts the cases the traces must reach, and
-//! fails if a change to the harness loses one.
+//! copy-on-write break takes one step, as the spec's does. A debugger's
+//! access (C70) is traced as a unit of the op it helps, or as a stutter
+//! (`common::pager_actions`). The test counts the cases the traces must
+//! reach, and fails if a change to the harness loses one.
 
 mod common;
 
@@ -122,6 +124,12 @@ fn write_pager_traces() {
         "clone faults after the cut, R alive",
         "clone waiter decided after the cut",
         "destroyed after a cut",
+        // A debugger's access (C70): traced where it stutters, and its
+        // help as a unit of the op.
+        "debugger reads",
+        "debugger writes",
+        "debugger refused",
+        "debugger helps an op",
     ] {
         assert!(
             seen.get(case).is_some_and(|&n| n > 0),

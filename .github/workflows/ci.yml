@@ -112,10 +112,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # LLDB, for the test that attaches it to QEMU's gdbstub (ADR 0061,
+      # rule 1). Only this job runs that test, so the shared setup action,
+      # which the nightly matrix uses too, stays as it is.
+      - run: sudo apt-get install -y -qq --no-install-recommends lldb
       # Host tests, the production-image check, the test images' marker
       # check, the in-QEMU tests on the two per-change configurations, a
-      # boot through GRUB on each, a forced panic, and a boot whose
-      # root-server entry's digest doesn't match (ADR 0036, rules 3 and 8).
+      # boot through GRUB on each, a forced panic, symbolized, an LLDB
+      # attach, and a boot whose root-server entry's digest doesn't match
+      # (ADR 0036, rules 3 and 8; ADR 0061, rules 1 and 2).
       - run: mkdir -p build && cargo xtask test 2>&1 | tee build/test.log
         shell: bash -o pipefail {0}
       - name: Screens and logs
@@ -310,7 +315,8 @@ jobs:
         with:
           qemu: "false"
       # Two builds, in different directories and as different users, must
-      # give the same aspis.efi, initfs.img, kernel interface library
-      # image, aspis-kernel-interface.bin, and production root server's
-      # ELF, programs/root-server.elf (ADR 0038, rule 1).
+      # give the same aspis.efi, initfs.img, kernel.elf, kernel.syms,
+      # kernel.build-id, kernel interface library image,
+      # aspis-kernel-interface.bin, and production root server's ELF,
+      # programs/root-server.elf (ADR 0038, rule 1; ADR 0061, rule 2).
       - run: sh tools/ci/reproducible.sh

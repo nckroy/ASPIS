@@ -274,6 +274,52 @@ fn threads_and_scheduling() {
         [],
         t.write_registers(&regs)
     );
+    // Minor 1.1: the debugger's calls (C70).
+    sweep!(seen, thread_v1::read_state, T, [], t.read_state());
+    sweep!(
+        seen,
+        thread_v1::read_fp_registers,
+        T,
+        [],
+        t.read_fp_registers()
+    );
+    let fp = thread::plain::FpRegisters::default();
+    sweep!(
+        seen,
+        thread_v1::write_fp_registers,
+        T,
+        [],
+        t.write_fp_registers(&fp)
+    );
+    sweep!(seen, thread_v1::read_debug, T, [], t.read_debug());
+    sweep!(
+        seen,
+        thread_v1::set_breakpoint,
+        T,
+        [1, 0x4000],
+        t.set_breakpoint(1, 0x4000)
+    );
+    sweep!(
+        seen,
+        thread_v1::set_watchpoint,
+        T,
+        [2, 0x4008, 4, 3],
+        t.set_watchpoint(2, 0x4008, 4, thread::types::WatchAccess::BOTH)
+    );
+    sweep!(
+        seen,
+        thread_v1::unset_breakpoint,
+        T,
+        [2, 1],
+        t.unset_breakpoint(thread::types::DebugKind::WATCHPOINT, 1)
+    );
+    sweep!(
+        seen,
+        thread_v1::configure_single_stepping,
+        T,
+        [5],
+        t.configure_single_stepping(5)
+    );
 
     let sc = SchedContext::from(Slot(T));
     use sched_context::Calls as _;
@@ -407,6 +453,21 @@ fn spaces_and_memory() {
         0,
         [0x1000, 2],
         AddressSpace::word_wake(0x1000, 2)
+    );
+    // Minor 1.1: a debugger's reads and writes (C70).
+    sweep!(
+        seen,
+        address_space_v1::read_memory,
+        T,
+        [0x1000, 16],
+        s.read_memory(0x1000, 16)
+    );
+    sweep!(
+        seen,
+        address_space_v1::write_memory,
+        T,
+        [0x1000, 3],
+        s.write_memory(0x1000, &[1, 2, 3], Some(Slot(3)))
     );
 
     let m = Memory::from(Slot(T));

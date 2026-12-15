@@ -200,6 +200,19 @@ pub fn sync_icache_page(pa: u64) {
     unsafe { arch::sync_icache(DirectMem.va(pa), PAGE_SIZE) };
 }
 
+/// Makes the instructions of `len` octets of RAM from `pa`, inside one
+/// page, coherent with the data stores that wrote them, through the direct
+/// map: a debugger's write (C70; `kvm::debug`), which a live executable
+/// entry for the frame, in any mapping or address space, may then fetch.
+pub fn sync_icache_range(pa: u64, len: u64) {
+    #[cfg(aspis_test_build)]
+    ICACHE_SYNCS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: inside one RAM page, which the direct map covers as normal
+    // memory: `kvm::debug` refuses device memory and memory outside the
+    // direct map before it writes.
+    unsafe { arch::sync_icache(DirectMem.va(pa), len) };
+}
+
 /// Leaves this core with no user address space: `TTBR0_EL1` holds the
 /// empty table with ASID 0, which no walk can make a TLB entry from.
 pub fn deactivate() {

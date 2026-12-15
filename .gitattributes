@@ -7,3 +7,6 @@
 fuzz/seeds/** -text
 fuzz/regressions/** -text
 fuzz/differential/** -text
+
+# The core writer's golden cores are octet-exact ELF files (C70).
+crates/core-dump/tests/data/*.core -text

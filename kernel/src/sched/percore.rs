@@ -192,6 +192,12 @@ pub struct PerCore {
     /// else, 0 for none. A remote stall of the entering thread reads it
     /// (`crate::smp::remote`); tests read it from other cores.
     pub entering: AtomicU64,
+    /// The epoch of the debug state the core's breakpoint and watchpoint
+    /// slots hold, 0 for none (C70; `crate::debug::hw`, K70).
+    pub debug_epoch: u64,
+    /// `MDSCR_EL1` as the core last wrote it: `TDCC` from its boot setup
+    /// on, with `MDE` and `SS` as the thread it returned to last needed.
+    pub mdscr: u64,
     /// What a remote probe recorded (test builds' `crate::smp::remote`).
     pub probe: Probe,
     /// Counters, for the tests and the log.
@@ -214,6 +220,8 @@ pub struct Probe {
     pub cntkctl: u64,
     pub count: u64,
     pub mdscr: u64,
+    /// `OSLSR_EL1`: the OS lock's state (C70).
+    pub oslsr: u64,
     pub timer_ppi_enabled: bool,
     pub sgis_enabled: bool,
     pub sctlr: u64,
@@ -295,6 +303,8 @@ impl PerCore {
             lock_node: None,
             held: None,
             entering: AtomicU64::new(0),
+            debug_epoch: 0,
+            mdscr: aspis_kdebug::regs::mdscr::TDCC,
             probe: Probe {
                 done: false,
                 daif: 0,
@@ -303,6 +313,7 @@ impl PerCore {
                 cntkctl: 0,
                 count: 0,
                 mdscr: 0,
+                oslsr: 0,
                 timer_ppi_enabled: false,
                 sgis_enabled: false,
                 sctlr: 0,

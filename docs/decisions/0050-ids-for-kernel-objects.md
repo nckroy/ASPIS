@@ -4,7 +4,7 @@
 # 0050. User-space servers name the kernel objects they present
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-01
+- **Date:** 2026-11-25, updated 2026-12-14
 
 ## Context
 
@@ -47,7 +47,7 @@ Claude drafted this record on 2026-11-25.
 
 - **Making a thread or an endpoint stays cheap.** It is a kernel call, with no ID, no storage write and no entropy.
 - **Every named process can be found and inspected by ID**, through the process manager's base interface, as can anything a server chooses to present.
-- **Some threads and endpoints never have IDs.** Tools that want to see every thread of a process ask the process's manager. A process doesn't hold its own job's capability. The manager does, and through it the manager lists the threads in the job and its descendants, with each thread's address space, and gets capabilities to them ([0058](0058-jobs-and-budgets.md)). So it reaches every thread of the process, including those the runtime makes after the first ([0060](0060-processes-native-spawn-and-elf.md)). Debuggers and crash dumps reach threads through the manager the same way ([0061](0061-debugging.md)).
+- **Some threads and endpoints never have IDs.** Tools that want to see every thread of a process ask the process's manager. A process doesn't hold its own job's capability. The manager does, and through it the manager lists the threads in the job and its descendants, with each thread's address space, and gets capabilities to them ([0058](0058-jobs-and-budgets.md)). So it reaches every thread of the process, including those the runtime makes after the first, when the process has a job of its own ([0060](0060-processes-native-spawn-and-elf.md), rule 7). Debuggers and crash dumps reach threads through the manager the same way ([0061](0061-debugging.md)).
 - **Kernel objects that no server presents aren't in discovery.** They have no base interface and no catalog entry, and enumeration doesn't reach them (rule 7). Objects that have an ID are introspected through the base interface. A kernel object without one is inspected through its capability and its kernel interface ([0059](0059-the-kernel-interface-library.md), rule 1).
 - **A presenting server keeps the link between an ID and the object.** The kernel holds no ID, so the server maps each ID it mints to the capability it holds. The [kernel specification](../design/kernel-specification.md#kernel-objects-and-ids) says what the kernel offers for this.
 - **The "IDs for kernel objects" conflict is settled** ([design backlog](../design/design-backlog.md#conflicts-between-accepted-adrs)): by this record's reading of 0001 and the founding requirement, and by the edits to 0014, 0027 and 0028 that rule 7 relies on.

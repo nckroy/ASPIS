@@ -65,7 +65,8 @@ pub const MIN_DISPATCH_US: u64 = 5;
 
 /// The `SPSR_EL1` a thread returns to EL0 with: EL0t, FIQs masked (the
 /// kernel never uses them), IRQs, SErrors and debug exceptions unmasked
-/// (K77, K70). Only the bits EL0 owns come from the thread.
+/// (K77, K70). Only the bits EL0 owns come from the thread, and `SS`
+/// (bit 21) while the thread steps (`crate::debug::hw::returning`).
 pub const SPSR_EL0: u64 = 1 << 6;
 /// The condition flags, N, Z, C and V: all a register write may set.
 pub const SPSR_NZCV: u64 = 0xf000_0000;
@@ -762,6 +763,8 @@ pub fn exit() -> ! {
             }
             return_to_user(Tcb(current));
         }
+        // Nothing runs: no slot or step stays enabled (C70; K70).
+        crate::debug::hw::idle();
         if this_core().batch_pending {
             // Work is left and nothing runs: the next batch now, not idle
             // (K24). But the lock is given up between batches, as `idle`
@@ -836,8 +839,10 @@ pub fn enter() -> ! {
 }
 
 /// Returns to `t` at EL0: activates its address space if it isn't active,
-/// forces its `SPSR_EL1` to [`SPSR_EL0`] with the bits EL0 owns
-/// ([`SPSR_FROM_EL0`]), and restores its registers.
+/// loads its hardware debug state if the core holds another
+/// (`crate::debug::hw::returning`, K70), forces its `SPSR_EL1` to
+/// [`SPSR_EL0`] with the bits EL0 owns ([`SPSR_FROM_EL0`]) and, while it
+/// steps, the saved `SS`, and restores its registers.
 ///
 /// `t` is eligible: [`exit`] stops a running thread that isn't, and
 /// [`choose`] runs no queued thread that isn't. A thread without an address
@@ -852,7 +857,14 @@ fn return_to_user(t: Tcb) -> ! {
     if !space.is_active() {
         space.activate();
     }
-    t.with(|b| b.ctx.spsr = (b.ctx.spsr & SPSR_FROM_EL0) | SPSR_EL0);
+    // C70: under the lock, before it is released, so a debugger's change
+    // on another core, which stalls `t` first, sees the load done (K70).
+    let ss = if crate::debug::hw::returning(t) {
+        aspis_kdebug::regs::SPSR_SS
+    } else {
+        0
+    };
+    t.with(|b| b.ctx.spsr = (b.ctx.spsr & SPSR_FROM_EL0) | SPSR_EL0 | ss);
     let ctx = t.context_va();
     // The last thing under the lock. Another core that changes `t` from now
     // on stalls it first, which waits for this core to take the remote

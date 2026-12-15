@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The thread calls C17a adds (`aspis.kernel.thread`; seL4's TCB
+//! The thread calls C17a and C70 add (`aspis.kernel.thread`; seL4's TCB
 //! invocations, ADR 0047, rule 2; ADR 0051, rules 1 and 2; ADR 0061, rule
 //! 3; kernel specification, "Threads and scheduling" and "Rights by object
 //! type"), over `crate::sched::thread`'s operations.
 //!
 //! x0 is the thread's capability address. Every call needs its write
-//! right, but `read_registers`, which needs read. The other capabilities
+//! right, but the reads, `read_registers` and minor 1.1's `read_state`,
+//! `read_fp_registers` and `read_debug`, which need read. The other capabilities
 //! are named by their addresses in the caller's space, an optional one by
 //! 0 for none.
 //!
@@ -29,6 +30,41 @@
 //!   "invalid argument", and so is a write whose `SPSR_EL1` word sets a bit
 //!   outside NZCV, so a write and a read give back the same words. A thread that writes its own registers sees the
 //!   call's status in x0 afterwards.
+//!
+//! Minor 1.1's debugger calls (C70; ADR 0061, rule 3; kernel specification,
+//! "Debugger access to threads and memory", K70):
+//!
+//! - `read_state`: x1 to x6 the `thread_state` struct's fields, flattened:
+//!   suspended, job-stopped, the wait as a job's thread listing reports it,
+//!   the core, the fault (0 none, 1 queued, 2 delivered), and stepping.
+//!   Needs the read right.
+//! - `read_fp_registers` and `write_fp_registers`: 66 words in the IPC
+//!   buffer, as the register calls: `v0` to `v31`, each its low word then
+//!   its high one, then `FPSR` and `FPCR`. Read needs the read right, write
+//!   the write right. A write whose `FPSR` or `FPCR` word sets a bit above
+//!   the register's 32 is "invalid argument"; within them, any value is
+//!   taken, as Linux's `fpr_set` takes it.
+//! - `read_debug`: 64 words in the IPC buffer, the `debug_state` struct:
+//!   the breakpoint and watchpoint counts, the step interval, the steps
+//!   left, then ten `debug_slot`s of six words each (kind, number,
+//!   enabled, address, size, access): breakpoints 0 to 5, then watchpoints
+//!   0 to 3. A slot not enabled is its kind and number with zeros. Needs
+//!   the read right. Both layouts are `aspis_kdebug::layout`'s, which the
+//!   interfaces' host tests check against the generated codecs.
+//! - `set_breakpoint` (x1 the number, x2 the address), `set_watchpoint`
+//!   (x1 the number, x2 the address, x3 the size, x4 the access),
+//!   `unset_breakpoint` (x1 the kind, x2 the number) and
+//!   `configure_single_stepping` (x1 the instructions between faults, 0
+//!   for none), over `crate::debug::hw`. Each needs the write right. A
+//!   number, size, access or kind word above 255 is refused as a value
+//!   past its range is, "invalid argument", after the capability.
+//!
+//! The calls with their words in registers check the capability and its
+//! right before their arguments. The buffer calls check as
+//! `read_registers` and `write_registers` do: the slot, then the caller's
+//! IPC buffer, then the words in it (`write_fp_registers`' `FPSR` and
+//! `FPCR`), then the thread and its right (kernel specification, "Debugger
+//! access to threads and memory").
 
 use super::{Cx, budget, results, sched_status, slot_at, status};
 use crate::ipc::endpoint::set_status;
@@ -38,6 +74,10 @@ use crate::sched::{Error, thread as th};
 use kcap::cap::Binding;
 use kcap::rights::Rights;
 use kipc::msg::{self, Status};
+
+use crate::debug::hw;
+use crate::sched::object::FpState;
+use aspis_kdebug::layout;
 
 /// The words `read_registers` and `write_registers` move.
 pub const REGISTER_WORDS: u64 = 35;
@@ -238,5 +278,129 @@ pub fn write_registers(t: Tcb, x: &[u64; 8]) {
         }
         th::write_registers(thread, &ctx).map_err(sched_status)
     })();
+    status(t, r);
+}
+
+/// `thread/read_state` (0x0410): the thread's state in x1 to x6 (module
+/// docs).
+pub fn read_state(t: Tcb, x: &[u64; 8]) {
+    let r = (|| {
+        let thread = slot_at(t, x[0])?;
+        let s = th::read_state(thread).map_err(sched_status)?;
+        Ok([
+            u64::from(s.suspended),
+            u64::from(s.job_stopped),
+            u64::from(s.wait),
+            u64::from(s.core),
+            s.fault as u64,
+            u64::from(s.stepping),
+        ])
+    })();
+    results::<6>(t, r);
+}
+
+/// `thread/read_fp_registers` (0x0411): the thread's FP and SIMD
+/// registers, into the caller's IPC buffer (module docs).
+pub fn read_fp_registers(t: Tcb, x: &[u64; 8]) {
+    let r = (|| {
+        let thread = slot_at(t, x[0])?;
+        let pa = buffer_page(t)?;
+        let fp = th::read_fp_registers(thread).map_err(sched_status)?;
+        for (i, v) in layout::fp_words(&fp.q, fp.fpsr, fp.fpcr)
+            .into_iter()
+            .enumerate()
+        {
+            crate::ipc::buffer::write_word(pa, word_at(i as u64), v);
+        }
+        crate::ipc::buffer::written(t);
+        Ok([])
+    })();
+    results::<0>(t, r);
+}
+
+/// `thread/write_fp_registers` (0x0412): the thread's FP and SIMD
+/// registers, from the caller's IPC buffer (module docs).
+pub fn write_fp_registers(t: Tcb, x: &[u64; 8]) {
+    let r = (|| {
+        let thread = slot_at(t, x[0])?;
+        let pa = buffer_page(t)?;
+        let words: [u64; layout::FP_WORDS] =
+            core::array::from_fn(|i| crate::ipc::buffer::read_word(pa, word_at(i as u64)));
+        let (q, fpsr, fpcr) = layout::fp_from_words(&words);
+        let fp = FpState { q, fpcr, fpsr };
+        // Both are 32-bit registers in a 64-bit word.
+        if (fp.fpsr | fp.fpcr) >> 32 != 0 {
+            return Err(Status::InvalidArgument);
+        }
+        th::write_fp_registers(thread, &fp).map_err(sched_status)
+    })();
+    status(t, r);
+}
+
+/// `thread/read_debug` (0x0413): the thread's debug state, into the
+/// caller's IPC buffer (module docs).
+pub fn read_debug(t: Tcb, x: &[u64; 8]) {
+    let r = (|| {
+        let thread = slot_at(t, x[0])?;
+        let pa = buffer_page(t)?;
+        let (d, counts) = hw::read(thread).map_err(hw_status)?;
+        for (i, v) in layout::debug_state_words(&d, counts)
+            .into_iter()
+            .enumerate()
+        {
+            crate::ipc::buffer::write_word(pa, word_at(i as u64), v);
+        }
+        crate::ipc::buffer::written(t);
+        Ok([])
+    })();
+    results::<0>(t, r);
+}
+
+/// A debug-state change's refusal as a status.
+fn hw_status(e: hw::Error) -> Status {
+    match e {
+        hw::Error::Thread(e) => sched_status(e),
+        hw::Error::Refused(aspis_kdebug::compose::Refusal::InvalidArgument) => {
+            Status::InvalidArgument
+        }
+        hw::Error::Refused(aspis_kdebug::compose::Refusal::Misaligned) => Status::Misaligned,
+    }
+}
+
+/// A word that `aspis.kernel.thread` declares 8 bits wide: one above 255
+/// becomes 255, which every check refuses as past its range, after the
+/// capability's (module docs).
+fn narrow(w: u64) -> u8 {
+    u8::try_from(w).unwrap_or(u8::MAX)
+}
+
+/// `thread/set_breakpoint` (0x0414): x1 the number, x2 the address.
+pub fn set_breakpoint(t: Tcb, x: &[u64; 8]) {
+    let r =
+        slot_at(t, x[0]).and_then(|s| hw::set_breakpoint(s, narrow(x[1]), x[2]).map_err(hw_status));
+    status(t, r);
+}
+
+/// `thread/set_watchpoint` (0x0415): x1 the number, x2 the address, x3 the
+/// size, x4 the access.
+pub fn set_watchpoint(t: Tcb, x: &[u64; 8]) {
+    let r = slot_at(t, x[0]).and_then(|s| {
+        hw::set_watchpoint(s, narrow(x[1]), x[2], narrow(x[3]), narrow(x[4])).map_err(hw_status)
+    });
+    status(t, r);
+}
+
+/// `thread/unset_breakpoint` (0x0416): x1 the kind, x2 the number.
+pub fn unset_breakpoint(t: Tcb, x: &[u64; 8]) {
+    let r =
+        slot_at(t, x[0]).and_then(|s| hw::unset(s, narrow(x[1]), narrow(x[2])).map_err(hw_status));
+    status(t, r);
+}
+
+/// `thread/configure_single_stepping` (0x0417): x1 the instructions
+/// between faults, 0 for none.
+pub fn configure_single_stepping(t: Tcb, x: &[u64; 8]) {
+    let r =
+        slot_at(t, x[0]).and_then(|s| hw::configure_single_stepping(s, x[1]).map_err(hw_status));
     status(t, r);
 }

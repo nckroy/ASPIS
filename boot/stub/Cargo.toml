@@ -22,6 +22,9 @@ aspis-elf.workspace = true
 # The initial image's reader, to find the root server's entry (ADR 0037).
 initfs.workspace = true
 kargs.workspace = true
+# The panic symbol table's header, for the kernel symbols record's build
+# ID (ADR 0061, rule 2; C70). The kernel checks the whole table.
+aspis-ksyms.workspace = true
 uefi = { version = "0.41", default-features = false, features = ["panic_handler", "alloc", "global_allocator"] }
 uefi-raw = "0.17"
 # The workspace's pin (ADR 0069, rule 1).

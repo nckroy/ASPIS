@@ -146,6 +146,202 @@ fn registers_and_layouts_fit() {
     assert!(cnode::v1::buffer::encode_copy_table(&[l[0]; 17], &mut out).is_err());
 }
 
+/// thread/read_debug: the words the kernel writes, `aspis_kdebug`'s
+/// layout, decode as `debug_state`, every field in its place: a
+/// breakpoint, a watchpoint of 4 octets for both accesses, the slots not
+/// set, and the counts and step state.
+#[test]
+fn read_debug_is_kdebugs_layout() {
+    use aspis_kdebug::counts::Counts;
+    use aspis_kdebug::layout::{DEBUG_STATE_WORDS, SLOT_WORDS, SLOTS, debug_state_words};
+    use aspis_kdebug::state::ThreadDebug;
+    use thread::v1::types::{DebugKind, WatchAccess};
+    assert_eq!(DEBUG_STATE_WORDS, 4 + SLOTS.len() * SLOT_WORDS);
+    let counts = Counts {
+        breakpoints: 6,
+        watchpoints: 4,
+    };
+    let mut d = ThreadDebug::NONE;
+    d.set_breakpoint(counts, 1, 0x40_1000).unwrap();
+    d.set_watchpoint(counts, 2, 0x50_0004, 4, 3).unwrap();
+    d.configure_stepping(5);
+    d.steps_left = 3;
+    let words = debug_state_words(&d, counts);
+    let s = thread::v1::buffer::decode_read_debug(&octets(&words)).unwrap();
+    assert_eq!((s.breakpoints, s.watchpoints), (6, 4));
+    assert_eq!((s.step_interval, s.steps_left), (5, 3));
+    for (k, (slot, &(kind, n))) in s.slots.iter().zip(&SLOTS).enumerate() {
+        let want_kind = if k < 6 {
+            DebugKind::BREAKPOINT
+        } else {
+            DebugKind::WATCHPOINT
+        };
+        assert_eq!((slot.kind, slot.number), (want_kind, n), "slot {k}");
+        assert_eq!(kind as u8, want_kind.0);
+        let want = match k {
+            1 => (true, 0x40_1000, 0, WatchAccess(0)),
+            8 => (true, 0x50_0004, 4, WatchAccess::BOTH),
+            _ => (false, 0, 0, WatchAccess(0)),
+        };
+        assert_eq!(
+            (slot.enabled, slot.address, slot.size, slot.access),
+            want,
+            "slot {k}"
+        );
+    }
+    // The whole value, no more.
+    assert!(thread::v1::buffer::decode_read_debug(&octets(&words[..63])).is_err());
+}
+
+/// thread/read_fp_registers and write_fp_registers: `aspis_kdebug`'s
+/// words are `fp_registers`, each `v` register its low word first, and a
+/// value the runtime encodes for a write is the registers the kernel
+/// reads back.
+#[test]
+fn fp_registers_are_kdebugs_layout() {
+    use aspis_kdebug::layout::{FP_WORDS, fp_from_words, fp_words};
+    let q: [u128; 32] = core::array::from_fn(|i| {
+        let i = i as u128;
+        (0x1111_0000 + i) << 64 | (0x2222_0000 + i)
+    });
+    let words = fp_words(&q, 0x0800_0010, 0x0300_0000);
+    let r = thread::v1::buffer::decode_read_fp_registers(&octets(&words)).unwrap();
+    assert_eq!((r.v[0], r.v[1]), (0x2222_0000, 0x1111_0000));
+    assert_eq!((r.v[62], r.v[63]), (0x2222_001f, 0x1111_001f));
+    assert_eq!((r.fpsr, r.fpcr), (0x0800_0010, 0x0300_0000));
+
+    let mut out = [0u8; ROOM];
+    let n = thread::v1::buffer::encode_write_fp_registers(&r, &mut out).unwrap();
+    assert_eq!(n, FP_WORDS * WORD);
+    let back: [u64; FP_WORDS] = core::array::from_fn(|i| {
+        u64::from_le_bytes(out[i * WORD..(i + 1) * WORD].try_into().unwrap())
+    });
+    assert_eq!(back, words);
+    assert_eq!(fp_from_words(&back), (q, 0x0800_0010, 0x0300_0000));
+}
+
+/// The words `kernel/src/vm/debug.rs` writes for `data`: the octets,
+/// little-endian in words, the last padded with zeros.
+fn memory_words(data: &[u8]) -> Vec<u8> {
+    let words: Vec<u64> = data
+        .chunks(WORD)
+        .map(|c| {
+            let mut w = [0u8; WORD];
+            w[..c.len()].copy_from_slice(c);
+            u64::from_le_bytes(w)
+        })
+        .collect();
+    octets(&words)
+}
+
+/// `n` nonzero octets, none alike within a word.
+fn memory_data(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i % 251) as u8 + 1).collect()
+}
+
+/// address_space/read_memory: the kernel writes `data` from the first
+/// buffer word, padded with zeros to a word, and returns its length in a
+/// result word (`kernel/src/vm/debug.rs`'s `read_memory`). The decoder
+/// takes 0 to 512 octets, kvm's `MAX_LENGTH`; refuses 513, a value cut
+/// short, and a nonzero padding octet, which the kernel never writes (the
+/// strict buffer decoders, call-language.md, "`[kernel]` interfaces"); and
+/// ignores the octets past the value.
+#[test]
+fn read_memory_is_the_kernels_layout() {
+    use address_space::v1::buffer::decode_read_memory;
+    use idl_rt::kernel::Malformed;
+    use kvm::debug::{MAX_LENGTH, range_ok};
+    assert_eq!(MAX_LENGTH, 512);
+    const { assert!(MAX_LENGTH <= ROOM) };
+    let data = memory_data(MAX_LENGTH + 1);
+    for n in [0, 1, 7, 8, 9, 511, 512] {
+        let mut input = memory_words(&data[..n]);
+        assert_eq!(input.len(), n.div_ceil(WORD) * WORD, "{n} octets");
+        let got = decode_read_memory(&input, n as u64).unwrap();
+        assert_eq!(got.as_slice(), &data[..n], "{n} octets");
+        // The buffer is larger than the value: what follows is ignored.
+        input.extend_from_slice(&[0xff; WORD]);
+        let got = decode_read_memory(&input, n as u64).unwrap();
+        assert_eq!(got.as_slice(), &data[..n], "{n} octets, more after");
+    }
+    // 0 decodes, as bytes<512> allows, though the kernel never returns
+    // it: its range check refuses an empty access.
+    assert!(range_ok(0x1000, 0).is_err());
+    assert!(range_ok(0x1000, 512).is_ok());
+
+    // 511 octets: one padding octet, which must be zero.
+    let mut input = memory_words(&data[..511]);
+    assert_eq!((input.len(), input[511]), (512, 0));
+    input[511] = 1;
+    assert_eq!(decode_read_memory(&input, 511), Err(Malformed));
+    input[511] = 0x80;
+    assert_eq!(decode_read_memory(&input, 511), Err(Malformed));
+    // 1 octet: seven padding octets, the last one set.
+    let mut input = memory_words(&data[..1]);
+    input[WORD - 1] = 1;
+    assert_eq!(decode_read_memory(&input, 1), Err(Malformed));
+
+    // 513 is past the bound, however many octets follow; the kernel's
+    // range check refuses it too.
+    assert!(range_ok(0x1000, 513).is_err());
+    let input = memory_words(&data[..513]);
+    assert_eq!(input.len(), 520);
+    assert_eq!(decode_read_memory(&input, 513), Err(Malformed));
+    assert_eq!(decode_read_memory(&input, u64::MAX), Err(Malformed));
+
+    // A length the octets don't reach: 512 with 511, and 511 with 504.
+    assert_eq!(
+        decode_read_memory(&memory_words(&data[..512])[..511], 512),
+        Err(Malformed)
+    );
+    assert_eq!(
+        decode_read_memory(&memory_words(&data[..511])[..504], 511),
+        Err(Malformed)
+    );
+    assert_eq!(decode_read_memory(&[], 1), Err(Malformed));
+}
+
+/// address_space/write_memory: the runtime writes a length word, then
+/// `data` padded with zeros to a word, which the kernel reads back
+/// (`kernel/src/vm/debug.rs`'s `write_memory`). Over 512 octets, kvm's
+/// `MAX_LENGTH`, is [`Overflow`](idl_rt::kernel::Overflow), as is a room
+/// too small for the value.
+#[test]
+fn write_memory_is_the_kernels_layout() {
+    use address_space::v1::buffer::encode_write_memory;
+    use idl_rt::kernel::Overflow;
+    use kvm::debug::{MAX_LENGTH, range_ok};
+    const { assert!(WORD + MAX_LENGTH <= ROOM) };
+    let data = memory_data(MAX_LENGTH + 1);
+    for n in [1, 7, 8, 511, 512] {
+        // A room full of ones, so the padding shows it was written.
+        let mut out = [0xffu8; ROOM];
+        let len = encode_write_memory(&data[..n], &mut out).unwrap();
+        assert_eq!(len, WORD + n.div_ceil(WORD) * WORD, "{n} octets");
+        // The kernel's reader: the length word, checked, then each word's
+        // octets up to the length.
+        let length = u64::from_le_bytes(out[..WORD].try_into().unwrap());
+        assert_eq!(length, n as u64);
+        assert!(range_ok(0x1000, length).is_ok());
+        let body = &out[WORD..len];
+        assert_eq!(body, &memory_words(&data[..n])[..], "{n} octets");
+        assert!(body[n..].iter().all(|&o| o == 0), "{n} octets' padding");
+        // Past the value, the room is untouched.
+        assert!(out[len..].iter().all(|&o| o == 0xff));
+    }
+    let mut out = [0u8; ROOM];
+    assert_eq!(encode_write_memory(&data[..513], &mut out), Err(Overflow));
+    assert!(range_ok(0x1000, 513).is_err());
+    // 512 octets need 65 words.
+    let mut short = [0u8; WORD + MAX_LENGTH - 1];
+    assert_eq!(encode_write_memory(&data[..512], &mut short), Err(Overflow));
+    let mut exact = [0u8; WORD + MAX_LENGTH];
+    assert_eq!(
+        encode_write_memory(&data[..512], &mut exact),
+        Ok(WORD + MAX_LENGTH)
+    );
+}
+
 /// A log record round-trips through the stream item's codec.
 #[test]
 fn a_log_record_round_trips() {

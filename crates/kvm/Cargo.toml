@@ -59,6 +59,10 @@ name = "fault"
 path = "tests/fault.rs"
 
 [[test]]
+name = "debug"
+path = "tests/debug.rs"
+
+[[test]]
 name = "listing"
 path = "tests/listing.rs"
 

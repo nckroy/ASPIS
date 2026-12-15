@@ -41,6 +41,7 @@
 //!   again; and both vectors end in a panic. The IRQ vector, whose handler
 //!   returns, doesn't check.
 
+use crate::debug::Addr;
 use core::arch::global_asm;
 
 #[repr(C)]
@@ -355,40 +356,54 @@ const FROM: [&str; 4] = ["EL1 with SP_EL0", "EL1", "EL0 (AArch64)", "EL0 (AArch3
 /// An entry-stack overflow, which the synchronous or SError vector found
 /// (module docs), on the core's emergency stack. `sp` is the stack pointer
 /// it found.
+///
+/// The vector zeroed `x29`, so the panic's backtrace ends at this
+/// function's caller, the vector (`crate::debug::backtrace`).
 #[unsafe(no_mangle)]
 extern "C" fn aspis_stack_overflow(esr: u64, elr: u64, far: u64, sp: u64) -> ! {
+    let (far, elr) = (Addr(far), Addr(elr));
     panic!(
-        "core {}'s entry stack overflowed: SP {sp:#x}, FAR {far:#x}, ELR {elr:#x}, ESR {esr:#x}",
+        "core {}'s entry stack overflowed: SP {sp:#x}, FAR {far}, ELR {elr}, ESR {esr:#x}",
         crate::sched::percore::index()
     );
 }
 
+/// Every exception the kernel doesn't handle (module docs). `ELR` and
+/// `FAR` print as offsets from the kernel's start when they lie in its
+/// image (`crate::debug::Addr`). Entered by a branch, not a call, so its
+/// frame record holds the interrupted code's `x29` and `x30`; for an
+/// exception taken at EL1 it first stores this core's exception record,
+/// from which the panic's backtrace starts (`crate::debug::backtrace`).
 #[unsafe(no_mangle)]
 extern "C" fn aspis_exception(frame: &Frame, idx: u64, esr: u64, elr: u64, far: u64) -> ! {
+    if idx < 8 {
+        crate::debug::backtrace::record_exception(elr, frame.x[29], frame.x[30]);
+    }
     let kind = KINDS[(idx % 4) as usize];
     let from = FROM[(idx / 4 % 4) as usize];
+    let (elr, far) = (Addr(elr), Addr(far));
     if idx % 4 == 3 {
         // An SError taken in the kernel: reported, then a panic (K77).
-        panic!("SError from {from}: ESR {esr:#x}, ELR {elr:#x}");
+        panic!("SError from {from}: ESR {esr:#x}, ELR {elr}");
     }
     // A data abort at EL1 on the boot stack's guard page, which the
     // kernel's tables leave unmapped: the stack overflowed.
     let guard = (&raw const __stack_guard_start) as u64..(&raw const __stack_guard_end) as u64;
-    if esr >> 26 == 0x25 && guard.contains(&far) {
-        panic!("kernel stack overflow: FAR {far:#x}, ELR {elr:#x}");
+    if esr >> 26 == 0x25 && guard.contains(&far.0) {
+        panic!("kernel stack overflow: FAR {far}, ELR {elr}");
     }
     // Or on a core's entry-stack guard, in the per-core window, other than
     // by an overflow, which the vector reports ([`aspis_stack_overflow`]):
     // a stray access there (C12).
     if esr >> 26 == 0x25
-        && let Some(core) = crate::sched::percore::guard_of(far)
+        && let Some(core) = crate::sched::percore::guard_of(far.0)
     {
-        panic!("access to core {core}'s entry-stack guard: FAR {far:#x}, ELR {elr:#x}");
+        panic!("access to core {core}'s entry-stack guard: FAR {far}, ELR {elr}");
     }
     panic!(
-        "unexpected {kind} exception from {from}: ESR {esr:#x} (class {:#x}), ELR {elr:#x}, FAR {far:#x}, x0 {:#x}, x30 {:#x}",
+        "unexpected {kind} exception from {from}: ESR {esr:#x} (class {:#x}), ELR {elr}, FAR {far}, x0 {:#x}, x30 {}",
         esr >> 26,
         frame.x[0],
-        frame.x[30]
+        Addr(frame.x[30])
     );
 }
