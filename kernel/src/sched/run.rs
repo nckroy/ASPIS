@@ -579,16 +579,18 @@ impl Sources for Work {
     }
 }
 
-/// Runs one batch of interrupt work at `now` (module docs). Its time is
-/// charged to no context: the running thread's time is committed before
-/// it, and its dispatch restarted after it.
-fn batch(now: u64) {
+/// Runs one batch of interrupt work at `now` (module docs), and returns the
+/// count at its end, or `now` if there was none to run. Its time is charged
+/// to no context: the running thread's time is committed before it, and its
+/// dispatch restarted after it; and a thread chosen after it, such as one
+/// it released, is dispatched at the count it ended at, not at `now`.
+fn batch(now: u64) -> u64 {
     let has = {
         let mut w = Work { now };
         (0..3).any(|i| w.has_work(i))
     };
     if !has {
-        return;
+        return now;
     }
     commit_current(now);
     this_core().in_batch = true;
@@ -602,6 +604,7 @@ fn batch(now: u64) {
         c.dispatch = after;
     }
     c.stats.batch_counts += after.saturating_sub(now);
+    c.stats.batch_end = after;
     c.batch_pending = ran.more;
     if ran.units > 0 {
         c.stats.batches += 1;
@@ -612,6 +615,7 @@ fn batch(now: u64) {
             }
         }
     }
+    after
 }
 
 /// Programs the compare value for the earliest of the running thread's
@@ -710,7 +714,7 @@ pub fn exit() -> ! {
                 stop_current(Stop::BudgetEnd);
             }
         }
-        batch(now);
+        let now = batch(now);
         crate::vm::pager::raise_owed();
         // The batch's commit may have used the budget up (a head left below
         // the minimum merges into a refill not yet ready): the slice ends

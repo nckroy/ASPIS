@@ -65,6 +65,10 @@ fn w_ready() -> bool {
     w().wait() == Wait::None
 }
 
+fn w_sleeping() -> bool {
+    w().wait() == Wait::TestSleep
+}
+
 fn w_receiving() -> bool {
     w().wait() == Wait::Receive
 }
@@ -705,6 +709,61 @@ crate::kernel_test!(many_deadlines_expire_in_batches, {
         let t = tcb(ts.offset(i));
         assert_eq!((t.wait(), x(t, 0)), (Wait::None, Ended::TimedOut as u64));
     }
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(a_batch_isnt_charged_to_the_thread_it_wakes, {
+    // A batch's time is charged to no context, the thread it wakes
+    // included (ADR 0058, rule 8; K24): an EL0 thread and 90 others sleep
+    // until one deadline, on a core with nothing else to run, so the thread
+    // runs right after the batch that wakes it. It is dispatched when that
+    // batch has ended, not when it began, so it doesn't pay for the others'
+    // waits.
+    const N: u64 = 90;
+    /// The thread's dispatch, and the last batch's end, at its report.
+    static SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    fn reported() -> bool {
+        let (t, c) = (w(), this_core());
+        // Taken once: the driver asks again after it has stopped the thread.
+        if SEEN[0].load(Ordering::Relaxed) == 0 && c.current == t.0 && report::count_of(t.0) > 0 {
+            SEEN[0].store(c.dispatch, Ordering::Relaxed);
+            SEEN[1].store(c.stats.batch_end, Ordering::Relaxed);
+        }
+        SEEN[0].load(Ordering::Relaxed) != 0
+    }
+    let mut sc = scratch();
+    let ts = many(&mut sc, ObjectType::Thread, N);
+    let s = space(&mut sc);
+    let deadline = crate::timer::now() + ms(1_000);
+    let mut spec = Spec::of(Program::SleepReport);
+    spec.args[0] = deadline;
+    // Enough for its report in one slice on a slow host too.
+    (spec.budget_us, spec.period_us) = (5_000, 10_000);
+    let u = spawn_in(&mut sc, s, spec);
+    watch(u.tcb);
+    assert!(run_until(w_sleeping, ms(500)), "it didn't sleep");
+    let core = this_core().index as u8;
+    for i in 0..N {
+        let t = tcb(ts.offset(i));
+        t.update(|s| {
+            s.core = core;
+            s.wait = Wait::TestSleep as u8;
+        });
+        run::deadline_insert(t, deadline);
+    }
+    assert!(crate::timer::now() < deadline, "the setup took too long");
+    let st = this_core().stats;
+    SEEN[0].store(0, Ordering::Relaxed);
+    assert!(run_until(reported, ms(5_000)), "it never reported");
+    let now = this_core().stats;
+    assert_eq!(now.expiries - st.expiries, N + 1);
+    let [dispatch, end] = [0, 1].map(|i| SEEN[i].load(Ordering::Relaxed));
+    assert!(
+        dispatch >= end,
+        "dispatched {} counts before the batch that woke it ended, of the {} its batches took",
+        end - dispatch,
+        now.batch_counts - st.batch_counts
+    );
     testkit::finish(sc);
 });
 
