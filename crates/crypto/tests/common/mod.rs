@@ -59,6 +59,33 @@ pub fn base64(s: &str) -> Vec<u8> {
     out
 }
 
+/// The contents of the INTEGERs of a DER `RSAPublicKey` or `RSAPrivateKey`
+/// (RFC 8017, appendix A.1), as unsigned big-endian octets without the
+/// leading zero. Panics on anything else. It serves RFC 10073's vector,
+/// and is no strict decoder.
+pub fn der_integers(der: &[u8]) -> Vec<Vec<u8>> {
+    fn element(der: &[u8], tag: u8) -> (&[u8], &[u8]) {
+        assert_eq!(der[0], tag, "DER tag");
+        let (len, rest) = match der[1] {
+            n @ 0..=0x7f => (usize::from(n), &der[2..]),
+            n => {
+                let (len, rest) = der[2..].split_at(usize::from(n & 0x7f));
+                (len.iter().fold(0, |l, &o| l << 8 | usize::from(o)), rest)
+            }
+        };
+        rest.split_at(len)
+    }
+    let (mut body, rest) = element(der, 0x30);
+    assert!(rest.is_empty(), "octets after the SEQUENCE");
+    let mut out = Vec::new();
+    while !body.is_empty() {
+        let (int, rest) = element(body, 0x02);
+        out.push(int.strip_prefix(&[0]).unwrap_or(int).to_vec());
+        body = rest;
+    }
+    out
+}
+
 /// Parses a vector file's text.
 pub fn vectors(text: &str) -> Value {
     json::parse(text)

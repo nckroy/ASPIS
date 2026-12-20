@@ -3,7 +3,7 @@
 
 # Workload identity: SPIFFE and WIMSE
 
-*2026-11-24. Input to the design session. The decisions it led to are recorded in [ADR 0022](../decisions/0022-spiffe-and-wimse-workload-identity.md).*
+*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0022](../decisions/0022-spiffe-and-wimse-workload-identity.md).*
 
 1. [The question](#1-the-question)
 2. [The specifications](#2-the-specifications)
@@ -73,9 +73,9 @@ SPIFFE is a CNCF graduated project, and SPIRE is its reference implementation. A
 2. **Hybrid signatures.**
    - X.509-SVID sets no algorithms, so 0020's composite certificates are valid SVIDs. A SPIFFE peer must still be able to verify composite signatures.
    - JWT-SVID and WIT-SVID allow ML-DSA-65, but not the composite. The parts of a composite key may not be used on their own (RFC 10073), so ML-DSA-65 tokens need a key of their own.
-   - WIMSE's WIT allows any asymmetric algorithm in the IANA JOSE registry. The composite JOSE algorithms aren't registered until their draft is published.
+   - WIMSE's WIT allows any asymmetric algorithm in the IANA JOSE registry. No JOSE draft or registration covers the composite with RSA-3072.
    - **Resolution:**
-     - WITs used inside ASPIS keep the composite signature ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)).
+     - WITs used inside ASPIS keep the composite signature ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)), under a private name. That departs from WIMSE's rule for a WIT's key ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10).
      - Tokens for SPIFFE or WIMSE peers outside ASPIS are signed with a separate ML-DSA-65 key, or a classical key for peers that need one. ASPIS never accepts them back, as [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md) rule 6 already provides for classical tokens.
 3. **Bearer tokens.**
    - JWT-SVIDs are bearer tokens. [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md) rule 3 makes every ASPIS token sender-constrained.
@@ -149,7 +149,7 @@ C4Context
 - **Lifetimes.** SPIFFE practice is hours; [0020](../decisions/0020-realm-certificate-authority.md) sets a ceiling of seven days. How long should workload certificates and WITs live?
 - **Bundle endpoint profiles:** `https_web` only, or `https_spiffe` as well.
 - **The native Workload API:** whether native programs should also be offered SPIFFE's API itself, alongside the native interface.
-- **Composite JOSE algorithms:** whether to propose adding them to JWT-SVID and WIT-SVID once they are registered.
+- **Composite JOSE algorithms:** whether to ask the JOSE working group for a composite with RSA ([D86](design-backlog.md#m5-two-nodes-one-realm)), and whether to propose adding it to JWT-SVID and WIT-SVID once it is registered.
 - **Pinning:** which WIMSE draft revisions to pin.
 
 ## Sources

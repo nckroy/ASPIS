@@ -29,8 +29,8 @@
 //!   from outside providers, with `crv` "Ed25519", is decided above this
 //!   layer.
 //! - **The composite** has an OID (RFC 10073), but no TLS codepoint until
-//!   D65 picks a private-use one, and no JOSE name until C37 and D86 pick
-//!   one (rule 6).
+//!   D65 picks a private-use one, and no JOSE name until C37 adds the
+//!   private one of ADR 0015, rule 3 (rule 6).
 //! - **ASPIS's own records** carry identifiers as the chunks that define
 //!   them decide (rule 6, last bullet), so there is no numeric ASPIS code
 //!   here.
@@ -89,9 +89,10 @@ pub enum Algorithm {
     X25519MlKem768,
     /// ML-DSA-65 (FIPS 204).
     MlDsa65,
-    /// The composite signature `id-MLDSA65-Ed25519-SHA512` (RFC 10073),
-    /// ASPIS's own (ADR 0020, rule 2).
-    MlDsa65Ed25519Sha512,
+    /// The composite signature `id-MLDSA65-RSA3072-PSS-SHA512` (RFC
+    /// 10073), ASPIS's own (ADR 0020, rule 2). RSA has no entry of
+    /// its own, since only the composite uses it (ADR 0069, rule 2).
+    MlDsa65Rsa3072PssSha512,
 }
 
 /// A TLS codepoint: a value in one of IANA's TLS registries.
@@ -294,12 +295,14 @@ const TABLE: &[Ids] = &[
         tls: Some(TlsCodepoint::SignatureScheme(0x0905)),
         jose: Some(JoseName::Alg("ML-DSA-65")),
     },
-    // RFC 10073, section 6. No TLS codepoint or JOSE name yet (rule 6).
+    // RFC 10073, section 6. No TLS codepoint yet (rule 6). Its JOSE `alg`
+    // is the private name "urn:oid:1.3.6.1.5.5.7.6.41" (ADR 0015, rule 3),
+    // which C37 adds here.
     Ids {
-        alg: Algorithm::MlDsa65Ed25519Sha512,
-        name: "id-MLDSA65-Ed25519-SHA512",
-        oid: Some("1.3.6.1.5.5.7.6.48"),
-        der: Some(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x30]),
+        alg: Algorithm::MlDsa65Rsa3072PssSha512,
+        name: "id-MLDSA65-RSA3072-PSS-SHA512",
+        oid: Some("1.3.6.1.5.5.7.6.41"),
+        der: Some(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x29]),
         tls: None,
         jose: None,
     },
@@ -325,7 +328,7 @@ impl Algorithm {
         Self::MlKem768,
         Self::X25519MlKem768,
         Self::MlDsa65,
-        Self::MlDsa65Ed25519Sha512,
+        Self::MlDsa65Rsa3072PssSha512,
     ];
 
     fn ids(self) -> &'static Ids {
@@ -334,8 +337,8 @@ impl Algorithm {
     }
 
     /// The algorithm's name as its standard writes it, such as
-    /// "ML-DSA-65" or "id-MLDSA65-Ed25519-SHA512". For people, not for
-    /// matching.
+    /// "ML-DSA-65" or "id-MLDSA65-RSA3072-PSS-SHA512". For people, not
+    /// for matching.
     pub fn name(self) -> &'static str {
         self.ids().name
     }

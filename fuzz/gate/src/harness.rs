@@ -39,7 +39,7 @@ pub const CRYPTO_SHIPPED_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg kec
      --cfg poly1305_backend=\"soft\" --cfg curve25519_dalek_backend=\"serial\"";
 
 /// The differential oracle's crates: libcrux, and the family's internal
-/// crates its ten crates bring (ADR 0069, rule 8). They are the fuzz
+/// crates its eleven crates bring (ADR 0069, rule 8). They are the fuzz
 /// workspace's only, like the engine, so none may appear in the product
 /// `Cargo.lock` either (ADR 0068, rule 3); `tests/targets.rs` checks that
 /// this list is every `libcrux` crate in `fuzz/Cargo.lock`.
@@ -57,6 +57,7 @@ pub const ORACLE_CRATES: &[&str] = &[
     "libcrux-ml-kem",
     "libcrux-platform",
     "libcrux-poly1305",
+    "libcrux-rsa",
     "libcrux-secrets",
     "libcrux-sha2",
     "libcrux-sha3",

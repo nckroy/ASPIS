@@ -5,20 +5,24 @@
 //!
 //! The known answers were computed apart from this crate, by a Python
 //! script that builds each frame by hand and hashes it with
-//! `hashlib.sha3_256` (run with `python3 -I`, 2026-11-29):
+//! `hashlib.sha3_256` (run with `python3 -I`, 2026-11-29, and the nodes'
+//! again on 2026-12-19, when the genesis key's algorithm changed):
 //!
 //! - a node's frame is text("aspis.authority/1") ‖ text("node") ‖
-//!   octets(the 10 DER octets of the OID) ‖ octets(the 1,984-octet key):
-//!   (4 + 17) + (4 + 4) + (4 + 10) + (4 + 1984) = 2,031 octets;
+//!   octets(the 10 DER octets of the OID) ‖ octets(the 2,350-octet key):
+//!   (4 + 17) + (4 + 4) + (4 + 10) + (4 + 2350) = 2,397 octets;
 //! - a deploy's or issuer's is text("aspis.authority/1") ‖ text(kind) ‖
 //!   octets(the owner's 32-octet ID): 67 octets for a deploy;
 //! - each `len32` is four octets, big-endian;
 //! - the UUID is the hash's first 16 octets with octet 6 set to
 //!   0x80 | (octet 6 & 0x0f) and octet 8 to 0x80 | (octet 8 & 0x3f).
 //!
-//! The synthetic key is octet i = (7i + 3) mod 256.
+//! The synthetic key is octet i = (7i + 3) mod 256. The real one is RFC
+//! 10073's, Appendix E, from aspis-crypto's vectors.
 
 mod common;
+#[path = "../../crypto/tests/common/mod.rs"]
+mod vectors;
 
 use aspis_crypto::{algorithm::Algorithm, composite, hash::sha3_256};
 use aspis_object_id::{
@@ -50,7 +54,7 @@ fn issuer_owner() -> ObjectId {
 fn known_answers() {
     assert_eq!(
         authority::node(&synthetic_key()).to_string(),
-        "34f23246-5b0d-8c23-8276-172c1e4d02b9"
+        "12528448-fb6f-8569-aeda-2c27e0385b35"
     );
     assert_eq!(
         deploy_owner().to_string(),
@@ -73,34 +77,41 @@ fn node_by_hand(pk: &[u8]) -> Uuid {
         frame.extend_from_slice(&(field.len() as u32).to_be_bytes());
         frame.extend_from_slice(field);
     }
-    assert_eq!(frame.len(), 2031);
+    assert_eq!(frame.len(), 2397);
     Uuid::v8_from_hash(&sha3_256(&frame)[..16].try_into().unwrap())
 }
 
 #[test]
 fn the_oid_is_the_composites() {
     // The full TLV: tag 0x06, length 8, then aspis-crypto's content
-    // octets for id-MLDSA65-Ed25519-SHA512.
+    // octets for id-MLDSA65-RSA3072-PSS-SHA512.
     assert_eq!(COMPOSITE_OID_DER[..2], [0x06, 0x08]);
     assert_eq!(
         Some(&COMPOSITE_OID_DER[2..]),
-        Algorithm::MlDsa65Ed25519Sha512.oid_der()
+        Algorithm::MlDsa65Rsa3072PssSha512.oid_der()
     );
     assert_eq!(
-        Algorithm::MlDsa65Ed25519Sha512.oid(),
-        Some("1.3.6.1.5.5.7.6.48")
+        Algorithm::MlDsa65Rsa3072PssSha512.oid(),
+        Some("1.3.6.1.5.5.7.6.41")
     );
     assert_eq!(COMPOSITE_PUBLIC_KEY_LEN, composite::PUBLIC_KEY_LEN);
 }
 
 #[test]
 fn a_real_genesis_key() {
-    // A composite key from a fixed seed; a real one takes 64 fresh
-    // octets from the entropy service (ADR 0069, rule 3).
-    let sk = composite::CompositeSigningKey::from_bytes(&[0x42; composite::PRIVATE_KEY_LEN]);
-    let pk = sk.verifying_key().to_bytes();
+    // RFC 10073's composite public key. A real one's private key is
+    // generated from 80 fresh octets of the entropy service (ADR 0069,
+    // rule 3).
+    let file = include_str!("../../crypto/tests/data/rfc10073.json");
+    let file = vectors::vectors(file);
+    let tests = file.get("appendixE").get("tests").as_array();
+    let pk = vectors::base64(tests[0].get("pk").as_str());
+    let pk = composite::CompositeVerifyingKey::from_bytes(&pk)
+        .unwrap()
+        .to_bytes();
     let auth = authority::node(&pk);
     assert!(auth.is_v8());
+    assert_eq!(auth.to_string(), "96983f3e-8856-8cc2-b436-24923e4e0794");
     assert_eq!(auth, node_by_hand(&pk));
     assert_eq!(auth, authority::node(&pk), "stable");
 }

@@ -510,11 +510,13 @@ fn u16s(values: &[u16]) -> Vec<Vec<u8>> {
 
 /// `crypto-decode`: each algorithm's TLS codepoint (2 octets, big-endian),
 /// OID content octets and JOSE name; the deprecated `EdDSA`; the
-/// composite's prefix and label; the Ed25519 identity, its non-canonical
-/// encoding and ℓ; the context lengths at and past the limit; and
+/// composite's prefix and label, and the fixed octets around its RSA
+/// modulus; the Ed25519 identity, its non-canonical encoding and ℓ; the context lengths at and past the limit; and
 /// big-endian integers.
 pub fn crypto_decode() -> Vec<Vec<u8>> {
-    use crate::crypto_targets::{ED25519_IDENTITY, ED25519_L, ED25519_NON_CANONICAL};
+    use crate::crypto_targets::{
+        ED25519_IDENTITY, ED25519_L, ED25519_NON_CANONICAL, RSA_DER_AFTER, RSA_DER_BEFORE,
+    };
     let mut d = Vec::new();
     for &alg in aspis_crypto::algorithm::Algorithm::ALL {
         if let Some(cp) = alg.tls() {
@@ -535,6 +537,8 @@ pub fn crypto_decode() -> Vec<Vec<u8>> {
     d.push(b"EdDSA".to_vec());
     d.push(aspis_crypto::composite::PREFIX.to_vec());
     d.push(aspis_crypto::composite::LABEL.to_vec());
+    d.push(RSA_DER_BEFORE.to_vec());
+    d.push(RSA_DER_AFTER.to_vec());
     d.extend([ED25519_IDENTITY, ED25519_NON_CANONICAL, ED25519_L].map(|b| b.to_vec()));
     d.extend(u16s(&[255, 256, 300]));
     d.extend(be_integers());

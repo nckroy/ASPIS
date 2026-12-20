@@ -45,15 +45,15 @@ pub const KIND_ISSUER: &str = "issuer";
 pub const KIND_PUBLISHER: &str = "publisher";
 
 /// The complete DER encoding of the genesis key's algorithm identifier,
-/// `id-MLDSA65-Ed25519-SHA512` (1.3.6.1.5.5.7.6.48), with its tag `0x06`
-/// and length included (rule 8). A later genesis algorithm hashes its own
+/// `id-MLDSA65-RSA3072-PSS-SHA512` (1.3.6.1.5.5.7.6.41), with its tag
+/// `0x06` and length included (rule 8). A later genesis algorithm hashes its own
 /// OID, so its keys can't collide with these (ADR 0003, rule 5).
 pub const COMPOSITE_OID_DER: [u8; 10] =
-    [0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x30];
+    [0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x29];
 
 /// The length of the genesis key's public key: RFC 10073's composite
-/// public key, ML-DSA-65's 1,952 octets and then Ed25519's 32.
-pub const COMPOSITE_PUBLIC_KEY_LEN: usize = 1984;
+/// public key, ML-DSA-65's 1,952 octets and then RSA-3072's 398 in DER.
+pub const COMPOSITE_PUBLIC_KEY_LEN: usize = 2350;
 
 /// The authority of a node whose genesis public key is `public_key`
 /// (ADR 0070, rule 8), as `aspis-crypto` encodes it

@@ -3,7 +3,7 @@
 
 # The realm as its own certificate authority
 
-*2026-11-24, updated 2026-11-25. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md).*
+*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards status](#2-standards-status-november-2026)
@@ -27,9 +27,9 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 | Hybrid key exchange in TLS 1.3 (RFC 9954) | Informational, July 2026 [RFC9954] | The framework for hybrid groups |
 | ECDHE-MLKEM hybrid key agreement for TLS 1.3 (RFC 10024) | Proposed Standard, August 2026 [RFC10024] | `X25519MLKEM768` (0x11EC), matching [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) rule 1 |
 | ML-DSA in X.509 (RFC 9881) | Proposed Standard, October 2025 [RFC9881] | ML-DSA alone in certificates |
-| Composite ML-DSA in X.509 (RFC 10073) | Proposed Standard, November 2026 [RFC10073] | `id-MLDSA65-Ed25519-SHA512` (OID 1.3.6.1.5.5.7.6.48) for every realm certificate, CSR and CRL, matching [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) rule 2 |
+| Composite ML-DSA in X.509 (RFC 10073) | Proposed Standard, November 2026 [RFC10073] | `id-MLDSA65-RSA3072-PSS-SHA512` (OID 1.3.6.1.5.5.7.6.41) for every realm certificate, CSR and CRL, matching [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) rule 2 |
 | ML-DSA in TLS 1.3 (`draft-ietf-tls-mldsa`) | Revision -06. In the RFC Editor queue as Informational, on a stream hold [TLS-MLDSA] | Codepoints for ML-DSA alone: `mldsa65` is 0x0905 |
-| Composite ML-DSA in TLS 1.3 (`draft-ietf-tls-composite-mldsa`) | Working-group draft, revision -00, October 2026. Codepoints still TBD [TLS-COMPOSITE] | `mldsa65_ed25519_sha512` for `CertificateVerify` |
+| Composite ML-DSA in TLS 1.3 (`draft-ietf-tls-composite-mldsa`) | Working-group draft, revision -00, October 2026. Codepoints still TBD [TLS-COMPOSITE] | `mldsa65_rsa3072_pss_sha512` for `CertificateVerify` |
 | TLS Trust Anchor Identifiers (`draft-ietf-tls-trust-anchor-ids`) | Working-group draft, revision -07, November 2026 [TAI] | Choosing which chain to send when an intermediate has several issuers |
 | TLS AuthKEM (`draft-celi-wiggers-tls-authkem`) | Individual draft, revision -08, October 2026; not adopted [AUTHKEM] | KEM-based authentication; a possible later suite |
 | Merkle Tree Certificates (`draft-ietf-plants-merkle-tree-certs`) | PLANTS working-group draft, revision -08, November 2026 [MTC] | Public post-quantum certificates at the edge, later |
@@ -48,7 +48,7 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 **Composite certificates**
 
 - A composite public key is the ML-DSA key followed by the traditional key, with no length prefix. A composite signature is built the same way [RFC10073].
-- For ML-DSA-65 with Ed25519, the key is 1,952 + 32 = 1,984 bytes and the signature 3,309 + 64 = 3,373 bytes.
+- For ML-DSA-65 with RSA-3072, the key is 1,952 + 398 = 2,350 bytes and the signature 3,309 + 384 = 3,693 bytes. The RSA key is in DER, with the exponent 65537.
 - Composite algorithms drop into PKCS #10 unchanged [RFC10073 §5]. A CSR for a composite key is an ordinary CSR, signed with the composite algorithm.
 - A composite's component keys must never be used anywhere else, whether alone or in another combination [RFC10073 §3.1, §5.3].
 - RFC 10073 also defines `id-MLDSA87-Ed448-SHAKE256` (OID 1.3.6.1.5.5.7.6.51), a higher-strength pairing that pre-hashes with SHAKE256.
@@ -56,7 +56,7 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 **TLS**
 
 - RFC 10024 marks `X25519MLKEM768` as Recommended [RFC10024].
-- The composite TLS signature schemes have names but no codepoints. In `draft-ietf-tls-composite-mldsa-00`, `mldsa65_ed25519_sha512` is "TBD7" [TLS-COMPOSITE]. TLS reserves 0xFE00–0xFFFF for private use [RFC9846].
+- The composite TLS signature schemes have names but no codepoints. In `draft-ietf-tls-composite-mldsa-00`, `mldsa65_rsa3072_pss_sha512` is "TBD13" [TLS-COMPOSITE]. TLS reserves 0xFE00–0xFFFF for private use [RFC9846].
 - Trust Anchor Identifiers let a client say which trust anchors it holds, so that a server with several certification paths can send the right one [TAI].
 
 **The Web PKI**
@@ -130,14 +130,14 @@ Dotted arrows are cross-certificates.
 
 Every certificate:
 
-- uses `id-MLDSA65-Ed25519-SHA512`;
+- uses `id-MLDSA65-RSA3072-PSS-SHA512`;
 - carries the realm's certificate policy OID;
 - has a serial number with at least 64 random bits, within RFC 5280's 20 octets;
 - has an AIA `caIssuers` URL that points to its issuer's bundle (see [§5.4](#54-every-path-is-discoverable)).
 
 Only CA certificates carry CRL distribution points.
 
-**The founding node's initial certificate** is the one certificate in force that no CA issues. During the realm-creation ceremony no decision point runs yet, so the RPC CA can't certify the founding node. The node instead signs its initial certificate with its own genesis key. The certified key is its operational TLS key. Like a node certificate, it has one URI subjectAltName, the node's identity URI, uses `id-MLDSA65-Ed25519-SHA512` and lives seven days at most. The ceremony records it in the authorization tree's genesis state. Only the founding node uses it, since it doesn't chain to the realm's root. Once its decision point runs, the node renews with the RPC CA, before any other node enrolls, and the initial certificate is revoked in the tree. Decided: [0029](../decisions/0029-founding-node-self-signed-certificate.md), rules 1–5; [0020](../decisions/0020-realm-certificate-authority.md), rules 4 and 6.
+**The founding node's initial certificate** is the one certificate in force that no CA issues. During the realm-creation ceremony no decision point runs yet, so the RPC CA can't certify the founding node. The node instead signs its initial certificate with its own genesis key. The certified key is its operational TLS key. Like a node certificate, it has one URI subjectAltName, the node's identity URI, uses `id-MLDSA65-RSA3072-PSS-SHA512` and lives seven days at most. The ceremony records it in the authorization tree's genesis state. Only the founding node uses it, since it doesn't chain to the realm's root. Once its decision point runs, the node renews with the RPC CA, before any other node enrolls, and the initial certificate is revoked in the tree. Decided: [0029](../decisions/0029-founding-node-self-signed-certificate.md), rules 1–5; [0020](../decisions/0020-realm-certificate-authority.md), rules 4 and 6.
 
 **Identity URIs.** A node's or workload's identity URI is a SPIFFE ID, which is also a WIMSE identifier ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md)). Its trust domain is the realm's DNS name, and its path carries the principal's object ID ([0001](../decisions/0001-object-identifiers.md)) in the text form that [0013](../decisions/0013-abnf-for-protocols-and-calls.md) defines in ABNF. The path layout below was a placeholder for the design session to settle. Decided: [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 2:
 
@@ -147,8 +147,8 @@ spiffe://realm.example.org/<object-id-text>
 
 **Sizes. Analysis.**
 
-- A certificate is about 6 KB: a 1,984-byte key, a 3,373-byte signature, and roughly 600 bytes of names and extensions.
-- A side that authenticates sends about 15 KB: its certificate, the intermediate's certificate and a 3,373-byte `CertificateVerify`. The root certificate is never sent.
+- A certificate is about 6.6 KB: a 2,350-byte key, a 3,693-byte signature, and roughly 600 bytes of names and extensions.
+- A side that authenticates sends about 17 KB: its certificate, the intermediate's certificate and a 3,693-byte `CertificateVerify`. The root certificate is never sent.
 - A classical ECDSA P-256 chain with its signature is about 2 KB.
 
 ## 5. Intermediates as CSRs
@@ -266,11 +266,11 @@ sequenceDiagram
      - AuthKEM is still an individual draft. ASPIS can add it later through crypto agility (0003, rule 5).
 2. **Handshake size and QUIC's amplification limit. Analysis.**
    - A client's first flight carries the 1,216-byte hybrid key share, so it fills two 1,200-byte Initial packets. That lets the server send only about 7 KB before it validates the client's address.
-   - The server's first flight is about 17 KB, so a cold connection costs one extra round trip.
+   - The server's first flight is about 19 KB, so a cold connection costs one extra round trip.
    - **Resolution:** address-validation tokens (`NEW_TOKEN`) from earlier connections, long-lived connections, and resumption. All three apply between a realm's nodes.
 3. **SHA-3 versus the hashes standards fix.**
-   - 0003 rule 3 chooses SHA-3. TLS 1.3's key schedule uses SHA-256 or SHA-384, depending on the cipher suite. `id-MLDSA65-Ed25519-SHA512` pre-hashes with SHA-512, and Ed25519 uses SHA-512 internally.
-   - **Resolution:** SHA-3 is the rule for constructs ASPIS defines; standard protocols keep their own hashes. The JOSE composite in [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md) already relies on SHA-512 through Ed25519. Decided: [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 3; [0020](../decisions/0020-realm-certificate-authority.md), rule 3.
+   - 0003 rule 3 chooses SHA-3. TLS 1.3's key schedule uses SHA-256 or SHA-384, depending on the cipher suite. `id-MLDSA65-RSA3072-PSS-SHA512` pre-hashes with SHA-512, and its RSA half uses SHA-256.
+   - **Resolution:** SHA-3 is the rule for constructs ASPIS defines; standard protocols keep their own hashes. RFC 10073's composite relies on SHA-512 for certificates and tokens alike. Decided: [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 3; [0020](../decisions/0020-realm-certificate-authority.md), rule 3.
 4. **ABNF versus ASN.1 and TLS's presentation language.**
    - [0013](../decisions/0013-abnf-for-protocols-and-calls.md) rule 2 puts every network protocol message in ABNF, including the secure transport's handshake.
    - **Resolution:** TLS, QUIC, X.509, PKCS #10 and CMS keep their own normative notations. ABNF covers what ASPIS defines within them: identity URIs, the ALPN identifier, and every RPC message. Decided: [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2.
@@ -296,7 +296,7 @@ sequenceDiagram
    - **Resolution:**
      - The registry checks the genesis key at enrollment.
      - The CA certifies only an operational key that the genesis key has certified, and never the genesis key itself.
-     - Whether node certificates should also carry that proof, so that a peer can check the name without trusting the CA, is an open question. The proof would add about 5 KB to each certificate.
+     - Whether node certificates should also carry that proof, so that a peer can check the name without trusting the CA, is an open question. The proof would add about 6 KB to each certificate.
 9. **Clocks.**
    - Certificate validity depends on time, as token validity does ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7).
    - Authenticated time protocols such as NTS (RFC 8915) themselves use TLS. A node whose clock is wrong may be unable to validate the certificates it needs to correct its clock.
@@ -311,7 +311,7 @@ sequenceDiagram
 ## 8. Open questions
 
 - **Lifetimes:** the root's, the intermediates', the actual end-entity lifetime under the seven-day ceiling, and when renewal starts.
-- **The root's algorithm.** Either `id-MLDSA65-Ed25519-SHA512` everywhere, or `id-MLDSA87-Ed448-SHAKE256` for the root. The root's signature sits in every intermediate certificate, so the stronger option would add about 1.4 KB to every handshake. Decided: [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-Ed25519-SHA512` everywhere, the root included.
+- **The root's algorithm.** Either `id-MLDSA65-RSA3072-PSS-SHA512` everywhere, or `id-MLDSA87-Ed448-SHAKE256` for the root. The root's signature sits in every intermediate certificate, so the stronger option would add about 1.0 KB to every handshake. Decided: [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-RSA3072-PSS-SHA512` everywhere, the root included.
 - **Key custody:** the root's ceremony and storage, and how intermediates' keys are protected on boards without a TPM.
 - **Certificate records in the tree:** their layout, alongside [0016](../decisions/0016-authorization-sparse-merkle-tree.md)'s strawman.
 - **Identity URIs:** the path layout, and which WIMSE revision to pin. [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md) settled the scheme as `spiffe`. Decided for the path layout: [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 2: `spiffe://<realm-domain>/<object-id-text>`. Which revision to pin is still open.

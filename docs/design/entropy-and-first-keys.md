@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24, updated 2026-12-01. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md).*
+*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
@@ -98,7 +98,7 @@ sequenceDiagram
 | ID minting | 40 random bits for each ID | Uniqueness, not secrecy | No |
 | Network server | TLS key shares and ML-KEM encapsulation | 192-bit strength | No |
 | Realm creation, on the founding node | The CA's root and intermediates, and the federation and tree-signing keys | Long-lived keys ([0021](../decisions/0021-entropy-before-keys.md), rule 5): a physical source and prediction resistance | No, and never automatically at first boot |
-| Token issuance | `jti` values and hedged signatures | Fresh randomness | No |
+| Token issuance | `jti` values, and the composite's signing randomness: ML-DSA's hedge, and RSA's salt and blinding ([0069](../decisions/0069-cryptography-libraries.md), rule 3) | Fresh randomness | No |
 
 The first certificates are minted at two points:
 

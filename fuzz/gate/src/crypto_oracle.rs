@@ -47,7 +47,7 @@ use libcrux_ml_kem::mlkem768;
 
 /// The methods `aspis_crypto::fuzz::Oracle` has that [`Libcrux`] can't
 /// answer: none. With libcrux-aes's `acvp` feature, which `fuzz/gate`
-/// turns on, libcrux answers all 25 (docs/design/call-language.md,
+/// turns on, libcrux answers all 27 (docs/design/call-language.md,
 /// "Engine and tools", for why `acvp` is accepted in fuzz/ only).
 ///
 /// One comparison has no method at all: QUIC's ChaCha20 header-protection
@@ -65,9 +65,12 @@ pub const NOT_COMPARED: &[&str] = &[];
 /// name, which is its kind in `crypto-differential`, and the oracle
 /// methods that must all answer for the primitive to be compared. The
 /// composite (20) is compared through its halves, over M′ built by the
-/// entry: SHA-512 of the message, each half's key and signature, and each
-/// half's verification of the signature with one bit flipped, which the
-/// composite's verifier must accept exactly when both halves do.
+/// entry: SHA-512 of the message, the ML-DSA-65 half's key, each half's
+/// signature, and each half's verification of the signature with one bit
+/// flipped, which the composite's verifier must accept exactly when both
+/// halves do. Its RSA key is one of the entry's two pinned ones: libcrux
+/// has no RSA key generation to compare a key with, so `aspis-crypto`'s
+/// own tests check those two against a separate implementation.
 pub const COMPARED: &[(u8, &str, &[&str])] = &[
     (0, "sha-256", &["sha256"]),
     (1, "sha-384", &["sha384"]),
@@ -106,17 +109,18 @@ pub const COMPARED: &[(u8, &str, &[&str])] = &[
         "composite",
         &[
             "ml_dsa_65_public",
-            "ed25519_public",
             "sha512",
             "ml_dsa_65_sign",
-            "ed25519_sign",
+            "rsa_3072_sign",
             "ml_dsa_65_verify",
-            "ed25519_verify",
+            "rsa_3072_verify",
         ],
     ),
     (21, "aes-128-gcm", &["aes128gcm_seal"]),
     (22, "aes-128-mask", &["aes128_ecb"]),
     (23, "aes-256-mask", &["aes256_ecb"]),
+    (24, "rsa-3072-pss-sign", &["rsa_3072_sign"]),
+    (25, "rsa-3072-pss-verify", &["rsa_3072_verify"]),
 ];
 
 // One row per selector: a selector C08 adds fails the build until it has
@@ -352,6 +356,37 @@ impl Oracle for Libcrux {
         let sig = ml_dsa_65::MLDSA65Signature::new(*sig);
         Some(ml_dsa_65::verify(&vk, m, ctx, &sig).is_ok())
     }
+
+    /// libcrux takes the salt as an argument, so the signature is a
+    /// function of its inputs, and fixes the exponent 65537.
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8],
+    ) -> Option<[u8; 384]> {
+        let key = libcrux_rsa::PrivateKey::<384>::from_components(*n, *d);
+        let mut sig = [0; 384];
+        libcrux_rsa::sign_3072(
+            libcrux_rsa::DigestAlgorithm::Sha2_256,
+            &key,
+            m,
+            salt,
+            &mut sig,
+        )
+        .expect("RSA signs under one of the entry's two pinned keys");
+        Some(sig)
+    }
+
+    /// A modulus libcrux refuses, because it is even or below 2^3071, is
+    /// `Some(false)`, as the trait asks. So is a signature that isn't
+    /// below the modulus.
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+        let key = libcrux_rsa::PublicKey::<384>::from(*n);
+        let alg = libcrux_rsa::DigestAlgorithm::Sha2_256;
+        Some(libcrux_rsa::verify_3072(alg, &key, m, 32, sig).is_ok())
+    }
 }
 
 /// An oracle that forwards every method to another and notes the name of
@@ -475,4 +510,12 @@ forward! {
         ctx: &[u8],
         sig: &[u8; 3309]
     ) -> Option<bool>;
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8]
+    ) -> Option<[u8; 384]>;
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool>;
 }

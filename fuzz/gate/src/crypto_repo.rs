@@ -7,7 +7,8 @@
 //! ADR 0069, rule 7).
 //!
 //! The vector files of `crates/crypto/tests/data/` (the RFCs' JSON
-//! vectors and the ACVP ML-KEM-768 and ML-DSA-65 subsets) are embedded
+//! vectors, the ACVP ML-KEM-768, ML-DSA-65 and HMAC_DRBG subsets, and
+//! Wycheproof's RSA-PSS file) are embedded
 //! with `include_str!`, as [`crate::idl_repo`] embeds the interfaces, so
 //! the seeds made from them can't drift and nothing reads files while
 //! fuzzing. `tests/targets.rs` checks that [`VECTOR_FILES`] is every
@@ -61,6 +62,8 @@ pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("acvp/ml-dsa-65-keygen.json"),
     vector_file!("acvp/ml-dsa-65-siggen.json"),
     vector_file!("acvp/ml-dsa-65-sigver.json"),
+    vector_file!("acvp/hmac-drbg-sha2-512.json"),
+    vector_file!("wycheproof/rsa_pss_3072_sha256_mgf1_32.json"),
 ];
 
 /// Every file of [`VECTOR_FILES`], parsed, in order.
@@ -115,6 +118,19 @@ pub fn rfc10073() -> (Value, Vec<u8>, Vec<u8>) {
     )
 }
 
+/// Wycheproof's RSA-PSS cases (SHA-256, MGF1 with SHA-256, a 32-octet
+/// salt): the key's 384-octet modulus, and each test. Five of the tests
+/// have a signature of another length than 384 octets.
+pub fn wycheproof_rsa_pss() -> (Vec<u8>, Vec<Value>) {
+    let file = parsed("wycheproof/rsa_pss_3072_sha256_mgf1_32.json");
+    let [group] = file.get("testGroups").as_array() else {
+        panic!("one test group");
+    };
+    let n = field(group.get("publicKey"), "modulus");
+    assert_eq!((n.len(), n[0]), (385, 0), "a 3,072-bit modulus, signed");
+    (n[1..].to_vec(), group.get("tests").as_array().to_vec())
+}
+
 /// `selector` ‖ the parts.
 pub fn with(selector: u8, parts: &[&[u8]]) -> Vec<u8> {
     let mut out = vec![selector];
@@ -161,6 +177,20 @@ pub fn tc_name(t: &Value) -> String {
         }
     }
     out.trim_end_matches('-').to_string()
+}
+
+/// M′ of RFC 10073, section 2.2, for the message `m` and the context
+/// `ctx`: the octets each half of a composite signature signs.
+pub fn m_prime(m: &[u8], ctx: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(ctx.len()).expect("a context of at most 255 octets");
+    [
+        &composite::PREFIX[..],
+        composite::LABEL,
+        &[len],
+        ctx,
+        &aspis_crypto::hash::sha512(m),
+    ]
+    .concat()
 }
 
 /// FIPS 197's AES-128 example (Appendix C.1): key, plaintext and
@@ -435,35 +465,105 @@ pub fn differential_inputs() -> Vec<(String, Vec<u8>)> {
         }
     }
 
-    // The composite (20): RFC 10073's private key, with Appendix E's
-    // message, with and without its context, under two hedges, whose
-    // first four octets flip a bit of the ML-DSA-65 half (even) or of the
-    // Ed25519 half (odd) for the laxness check; and under the all-zero
-    // hedge that aspis-crypto refuses (ADR 0069, rule 3). Then contexts
-    // of 255 octets, which signs, and of 256 and 300, which give
-    // ContextTooLong whatever the hedge.
+    // The composite (20): RFC 10073's ξ with each pinned RSA key, and
+    // Appendix E's message, with and without its context, under two lots
+    // of randomness, whose first four octets flip a bit of the ML-DSA-65
+    // half (even) or of the RSA half (odd) for the laxness check; and with
+    // the hedge, the salt or the blinding seed all zeros, or all three,
+    // which aspis-crypto refuses (ADR 0069, rule 3). Then contexts of 255
+    // octets, which signs, and of 256 and 300, which give ContextTooLong
+    // whatever the randomness.
     let (t, m, ctx) = rfc10073();
     let sk = base64(t.get("sk").as_str());
-    let hedges = [
-        ([0x66; 32], "hedged-flip-ml-dsa"),
-        ([0x67; 32], "hedged-flip-ed25519"),
-        ([0; 32], "zero-hedge"),
+    let xi = &sk[..32];
+    let zeroed = |part: std::ops::Range<usize>| {
+        let mut rnd = [0x66; composite::RANDOMNESS_LEN];
+        rnd[part].fill(0);
+        rnd
+    };
+    let randomness = [
+        (zeroed(0..0), "flip-ml-dsa"),
+        ([0x67; composite::RANDOMNESS_LEN], "flip-rsa"),
+        (zeroed(0..composite::RANDOMNESS_LEN), "zero-randomness"),
+        (zeroed(0..32), "zero-hedge"),
+        (zeroed(32..64), "zero-salt"),
+        (zeroed(64..composite::RANDOMNESS_LEN), "zero-blinding"),
     ];
-    for (rnd, hedge) in hedges {
+    for (rnd, what) in &randomness {
+        for key in 0..2u8 {
+            push(
+                format!("composite-rfc10073-ctx-key-{key}-{what}"),
+                with(20, &[xi, &[key], rnd, &ctx_field(&ctx), &m]),
+            );
+        }
         push(
-            format!("composite-rfc10073-ctx-{hedge}"),
-            with(20, &[&sk, &rnd, &ctx_field(&ctx), &m]),
-        );
-        push(
-            format!("composite-rfc10073-{hedge}"),
-            with(20, &[&sk, &rnd, &ctx_field(b""), &m]),
+            format!("composite-rfc10073-{what}"),
+            with(20, &[xi, &[0], rnd, &ctx_field(b""), &m]),
         );
     }
     for n in [255, 256, aspis_crypto::fuzz::MAX_FUZZ_CONTEXT] {
-        for (rnd, hedge) in &hedges[1..] {
+        for (rnd, what) in &randomness[1..3] {
             push(
-                format!("composite-ctx-{n}-{hedge}"),
-                with(20, &[&sk, rnd, &ctx_field(&vec![7; n]), &m]),
+                format!("composite-ctx-{n}-{what}"),
+                with(20, &[xi, &[0], rnd, &ctx_field(&vec![7; n]), &m]),
+            );
+        }
+    }
+
+    // RSA-PSS signing (24) with each pinned key: an octet that picks it,
+    // the salt, the blinding seed and the message.
+    for key in 0..2u8 {
+        for (what, msg) in [("empty", &b""[..]), ("rfc10073", &m)] {
+            push(
+                format!("rsa-3072-pss-sign-key-{key}-{what}"),
+                with(24, &[&[key], &[0x66; 32], &[0x67; 48], msg]),
+            );
+        }
+        push(
+            format!("rsa-3072-pss-sign-key-{key}-zero-salt-and-blinding"),
+            with(24, &[&[key], &[0; 80], &m]),
+        );
+    }
+
+    // RSA-PSS verification (25): a modulus, a signature and a message.
+    // RFC 10073's two RSA halves over M′, which verify; the first under an
+    // even modulus and one below 2^3071, and the modulus itself as a
+    // signature; and Wycheproof's cases, good and bad.
+    let pk = base64(t.get("pk").as_str());
+    let n = &pk[crate::crypto_targets::RSA_MODULUS];
+    for (key, ctx) in [("s", &b""[..]), ("sWithContext", &ctx)] {
+        let s = base64(t.get(key).as_str());
+        let sig = &s[aspis_crypto::ml_dsa::SIGNATURE_LEN..];
+        let mp = m_prime(&m, ctx);
+        let key = key.to_lowercase();
+        push(
+            format!("rsa-3072-pss-verify-rfc10073-{key}"),
+            with(25, &[n, sig, &mp]),
+        );
+        for (what, pos, xor) in [("even-n", 383, 0x01), ("short-n", 0, 0x80)] {
+            let mut bad = n.to_vec();
+            bad[pos] ^= xor;
+            push(
+                format!("rsa-3072-pss-verify-rfc10073-{key}-{what}"),
+                with(25, &[&bad, sig, &mp]),
+            );
+        }
+        push(
+            format!("rsa-3072-pss-verify-rfc10073-{key}-sig-of-n"),
+            with(25, &[n, n, &mp]),
+        );
+    }
+    let (n, tests) = wycheproof_rsa_pss();
+    for t in tests {
+        let sig = field(&t, "sig");
+        if sig.len() == 384 {
+            push(
+                format!(
+                    "rsa-3072-pss-verify-wycheproof-{}-{}",
+                    tc_name(&t),
+                    t.get("result").as_str()
+                ),
+                with(25, &[&n, &sig, &field(&t, "msg")]),
             );
         }
     }

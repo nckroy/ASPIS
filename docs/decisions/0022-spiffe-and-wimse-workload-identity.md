@@ -57,7 +57,7 @@ The analysis finds the two compatible with ASPIS, given the rules below.
    - The realm serves a SPIFFE bundle endpoint, using the `https_web` profile and its edge certificate ([0020](0020-realm-certificate-authority.md), rule 11).
    - The bundle holds the realm's root certificate (`x509-svid`) and the keys that sign tokens for external peers (`jwt-svid`, `wit-svid`).
    - ASPIS realms still trust one another through OpenID Federation and cross-certification ([0017](0017-openid-federation-membership.md), [0020](0020-realm-certificate-authority.md)).
-10. **WIMSE drafts are pinned.** The identifier, credentials and proof-token drafts are pinned by revision, as [0015](0015-jwt-tokens-and-oidc-identity.md) pins its JOSE drafts.
+10. **WIMSE drafts are pinned.** The identifier, credentials and proof-token drafts are pinned by revision. ASPIS departs from the credentials draft in how a WIT names its key's algorithm. A WIT's `cnf.jwk.alg`, and so its WPT's `alg`, is the private name of [0015](0015-jwt-tokens-and-oidc-identity.md), rule 3, where the draft allows only names registered with IANA (revision -03, section 5.1, at `cnf`). Such WITs never leave the realm or an ASPIS-native federation.
 
 ## Consequences
 

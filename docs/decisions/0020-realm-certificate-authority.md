@@ -4,7 +4,7 @@
 # 0020. The realm as its own certificate authority, with hybrid post-quantum certificates
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-27
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -12,7 +12,7 @@ The decision: the realm is its own certificate authority (CA) for RPC and HTTPS 
 
 Accepted decisions constrain how this works:
 
-- signatures are composite ML-DSA-65 + Ed25519, and key establishment is X25519 + ML-KEM-768 ([0003](0003-hybrid-post-quantum-cryptography.md));
+- signatures are composite ML-DSA-65 + RSA-3072, and key establishment is X25519 + ML-KEM-768 ([0003](0003-hybrid-post-quantum-cryptography.md));
 - a node's UUID is the hash of its genesis key, and that key only certifies operational keys ([0001](0001-object-identifiers.md));
 - RPC runs over IPv6 and UDP, and realms federate across the internet ([0004](0004-network-transparency-and-failure.md));
 - inside ASPIS, revocation is the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md); [0017](0017-openid-federation-membership.md), rule 11);
@@ -21,14 +21,14 @@ Accepted decisions constrain how this works:
 Facts this decision relies on (details and sources in the [design note](../design/realm-certificate-authority.md)):
 
 - **Composite certificates are standardized.** RFC 10073 (Proposed Standard, November 2026) defines composite ML-DSA for X.509.
-  - It includes `id-MLDSA65-Ed25519-SHA512`, OID 1.3.6.1.5.5.7.6.48.
+  - It includes `id-MLDSA65-RSA3072-PSS-SHA512`, OID 1.3.6.1.5.5.7.6.41.
   - Composite keys drop into PKCS #10 requests unchanged.
   - A composite's component keys must never be used on their own.
 - **Hybrid key exchange is standardized.** RFC 10024 (Proposed Standard, August 2026) defines `X25519MLKEM768` for TLS 1.3. TLS 1.3 itself is now RFC 9846 (July 2026), which obsoletes RFC 8446.
-- **Composite signatures in TLS have no codepoint yet.** `draft-ietf-tls-composite-mldsa-00` (October 2026) names `mldsa65_ed25519_sha512`, but its codepoint is still TBD.
+- **Composite signatures in TLS have no codepoint yet.** `draft-ietf-tls-composite-mldsa-00` (October 2026) names `mldsa65_rsa3072_pss_sha512`, but its codepoint is still TBD.
 - **The public Web PKI won't carry these certificates.** Chrome has no immediate plan to admit post-quantum X.509 certificates to its root store. Its post-quantum route is Merkle Tree Certificates, with a root store that accepts only those planned for Q3 2027.
 - **Workload identity in certificates.** The WIMSE drafts put exactly one workload identifier in a URI subjectAltName. The identifier's authority is its trust domain, a DNS name.
-- **Size.** A composite ML-DSA-65 + Ed25519 key is 1,984 bytes and a signature 3,373 bytes. A certificate is therefore about 6 KB, and each side that authenticates in a handshake sends about 15 KB.
+- **Size.** A composite ML-DSA-65 + RSA-3072 key is 2,350 bytes and a signature 3,693 bytes. A certificate is therefore about 6.6 KB, and each side that authenticates in a handshake sends about 17 KB.
 
 ## Decision
 
@@ -39,8 +39,8 @@ Facts this decision relies on (details and sources in the [design note](../desig
      - the **HTTPS CA** certifies servers in the realm's DNS domain, named by DNS name.
    - The root limits each intermediate to the realm's names, with path length 0. More intermediates can be added the same way.
 2. **Every certificate is hybrid.**
-   - Every certificate, CSR and CRL the realm issues uses `id-MLDSA65-Ed25519-SHA512` (RFC 10073). That matches [0003](0003-hybrid-post-quantum-cryptography.md) rule 2 and the JOSE composite in [0015](0015-jwt-tokens-and-oidc-identity.md).
-   - TLS signatures use `mldsa65_ed25519_sha512` from `draft-ietf-tls-composite-mldsa`. Until IANA assigns its codepoint, ASPIS uses a private-use value and pins the draft revision.
+   - Every certificate, CSR and CRL the realm issues uses `id-MLDSA65-RSA3072-PSS-SHA512` (RFC 10073). That matches [0003](0003-hybrid-post-quantum-cryptography.md) rule 2 and the token signatures of [0015](0015-jwt-tokens-and-oidc-identity.md).
+   - TLS signatures use `mldsa65_rsa3072_pss_sha512` from `draft-ietf-tls-composite-mldsa`. Until IANA assigns its codepoint, ASPIS uses a private-use value and pins the draft revision.
    - Inside the realm, key exchange is `X25519MLKEM768` (RFC 10024) and nothing else.
    - The components of a composite key are never used on their own.
 3. **TLS 1.3 secures RPC and HTTPS.**
@@ -107,7 +107,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 ## Consequences
 
 - **Handshakes are large.**
-  - Each side that authenticates sends about 15 KB, roughly seven times a classical chain.
+  - Each side that authenticates sends about 17 KB, roughly eight times a classical chain.
   - Under QUIC's amplification limit, a new client's first connection costs an extra round trip.
   - Long-lived connections, address-validation tokens and session resumption spread that cost between nodes.
 - **One TLS stack serves RPC and HTTPS.** It must support RFC 10024, RFC 10073 and the composite TLS draft. Choosing it is D65's ([design backlog](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). Its cryptography comes from `aspis-crypto`, as [0069](0069-cryptography-libraries.md), rule 2 requires: a stack that takes a crypto provider, as rustls does, gets one built on `aspis-crypto`.

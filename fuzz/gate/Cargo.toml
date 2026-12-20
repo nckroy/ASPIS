@@ -54,6 +54,9 @@ libcrux-curve25519 = "=0.0.10"
 libcrux-ed25519 = "=0.0.11"
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
+# RSA-PSS with the salt as an input. It has no key generation. 0.0.11 pins
+# other versions of the crates above.
+libcrux-rsa = "=0.0.10"
 # C17b's loader parsers, for `elf-load-plan`, `startup-block` and
 # `initfs-parse`: the ELF writer and its refusal cases build seeds, and
 # initfs's `std` adds the builder the round trip rebuilds with.

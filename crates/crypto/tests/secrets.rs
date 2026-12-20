@@ -14,7 +14,7 @@ use aspis_crypto::SharedSecret;
 #[cfg(feature = "quic")]
 use aspis_crypto::aead::Aes128GcmKey;
 use aspis_crypto::aead::{Aes256GcmKey, ChaCha20Poly1305Key};
-use aspis_crypto::composite::CompositeSigningKey;
+use aspis_crypto::composite::{CompositeSigningKey, SEED_LEN};
 #[cfg(feature = "hybrid")]
 use aspis_crypto::hybrid::{X25519MlKem768DecapsulationKey, X25519MlKem768SharedSecret};
 use aspis_crypto::mac::{HmacSha256, HmacSha384, HmacSha512, Prk256, Prk384};
@@ -33,8 +33,8 @@ fn ct<T: ConstantTimeEq + Eq>() {}
 
 /// Every secret type clears itself on drop. The shared secrets, the
 /// pseudorandom keys, and the ML-KEM-768 decapsulation key and composite
-/// signing key (through their seeds) have constant-time equality, and
-/// `==` goes through it. The AEAD keys, the header-protection keys, the
+/// signing key (through the octets they are stored as) have constant-time
+/// equality, and `==` goes through it. The AEAD keys, the header-protection keys, the
 /// HMAC states and the hybrid decapsulation key have no equality at all:
 /// nothing needs to compare them.
 #[test]
@@ -116,10 +116,26 @@ fn hybrid_printed() -> Vec<String> {
     Vec::new()
 }
 
+/// A composite key whose ξ is 32 octets of 0x5A, and whose primes are the
+/// search's for the first pinned seed. No stored form loads without its
+/// public key, so it is generated.
+fn composite_key() -> CompositeSigningKey {
+    let mut seed = [0x5A; SEED_LEN];
+    seed[32..].copy_from_slice(&aspis_crypto::fuzz::RSA_KEY_SEEDS[0]);
+    CompositeSigningKey::generate(&seed).unwrap()
+}
+
 #[test]
 fn debug_redacts() {
+    let composite = composite_key();
     let bytes = [0x5Au8; 48];
     let hex: String = bytes[..8].iter().map(|b| format!("{b:02x}")).collect();
+    // A composite key's octets can't all be 0x5A, so the checks below see
+    // only ξ's: look for the first octets of p here.
+    let own = &composite.to_bytes()[32..40];
+    let p: String = own.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!format!("{composite:?}").contains(&p));
+    assert!(!format!("{composite:?}").contains(&format!("{}, {}", own[0], own[1])));
     let printed: Vec<String> = [
         format!("{:?}", SharedSecret::from_bytes(&[0x5A; 32])),
         format!("{:?}", Prk256::from_bytes(&[0x5A; 32])),
@@ -130,7 +146,7 @@ fn debug_redacts() {
         format!("{:?}", HmacSha384::new(&bytes)),
         format!("{:?}", HmacSha512::new(&bytes)),
         format!("{:?}", MlKem768DecapsulationKey::from_seed(&[0x5A; 64])),
-        format!("{:?}", CompositeSigningKey::from_bytes(&[0x5A; 64])),
+        format!("{composite:?}"),
     ]
     .into_iter()
     .chain(quic_printed())

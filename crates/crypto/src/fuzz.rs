@@ -43,10 +43,10 @@
 //! a library breaks its contract.
 //!
 //! Each target's `max_len` is its format's limit plus 1 KiB (call-language
-//! "The gate for each target", item 1): for [`public_key`], 1 + 1,984 + 1
-//! KiB; for [`ciphertext`], 1,088 + 1 KiB; for [`signature`], 1 + 3,373 + 1
-//! KiB; for [`key_share`], 1 + 1,216 + 1 KiB; for [`verify`], 1 + 1,984 +
-//! 3,373 + 2 + 300 + 1 KiB of message;
+//! "The gate for each target", item 1): for [`public_key`], 1 + 2,350 + 1
+//! KiB; for [`ciphertext`], 1,088 + 1 KiB; for [`signature`], 1 + 3,693 + 1
+//! KiB; for [`key_share`], 1 + 1,216 + 1 KiB; for [`verify`], 1 + 2,350 +
+//! 3,693 + 2 + 300 + 1 KiB of message;
 //! for [`aead_open`], 1 + 12 + 1 + 255 + [`MAX_CIPHERTEXT`] + 1 KiB; for
 //! [`algorithm`], 1 + 64 + 1 KiB; for [`differential`], 1 + 1,952 + 3,309
 //! + 2 + 300 + 1 KiB.
@@ -84,7 +84,80 @@ pub const MAX_FUZZ_CONTEXT: usize = 300;
 /// The longest SHAKE256 output [`differential`] compares.
 pub const MAX_XOF: usize = 1024;
 /// How many primitives [`differential`] selects among, by octet 0.
-pub const DIFFERENTIAL_PRIMITIVES: u8 = 24;
+pub const DIFFERENTIAL_PRIMITIVES: u8 = 26;
+
+/// The seeds of [`RSA_KEYS`], for RSA's key search.
+#[cfg(feature = "composite")]
+pub const RSA_KEY_SEEDS: [[u8; 48]; 2] = [counting(0x0f), counting(0x49)];
+/// The RSA-3072 private keys [`differential`] signs with, each p ‖ q. They
+/// are pinned because searching for a key on each input would be far too
+/// slow, and no oracle generates one. [`RSA_KEY_SEEDS`] gives them, which
+/// `kat` checks, and so did a separate implementation of the search
+/// (`tests/data/README.md`). Anyone can read them, so they protect nothing.
+#[cfg(feature = "composite")]
+pub const RSA_KEYS: [[u8; 384]; 2] = [
+    unhex(concat!(
+        "d1928b8507812709a1833bb798c5aaa8cbd722e73eb3d99aa3fc58c4483cbf25",
+        "5c4d518047842c343be8ec58b53d55ac54f0450fa8906e8109953f1f98afb1eb",
+        "ecc7a37b8165191070a90d1296a930588b5f9d9a38f29dd0c433d92d5c95c468",
+        "f8bdab0a06b024764f4d71b671dcbf252485289ecf8918318db755c928159ac1",
+        "26af19c9227c992a1ce20665db970e8d027ed979be025b0646aa6f512e2b862c",
+        "0da4d3f9cfd6e4a66a5669e9034327c792bce353f7323fda5b46043ed7c15995",
+        "e7990c3c1261ca70b79062a2dd2d06d5a72364af16abddf5014ded5c5de5e067",
+        "307b7c160f0a125b852ac0ec459974739af1a781215bb89d6f4c7dddbb41ff9f",
+        "f3931bb27cdcc2218a9ca4ffd49f181f14590be58facf946de6af1cdc0adc865",
+        "6e54961c6c8f9be6b859e7eb7725981f320a898a287fc2a49e3ced4c3d10f3a4",
+        "40459dd9c89917b63b7022133d8c6466cb0cc26a7ae8d57470fc746515dfcb55",
+        "a277e88d8b63e12522ff77efdc40455bba015fb548882d74220a7ff34583d9ed",
+    )),
+    unhex(concat!(
+        "e814f1830aad09d8b1f9436a134cc36cbf4fd38d1270e8f6de6dc67ba6e634af",
+        "d6e3b05022e708de86eab3b5ca624209a04a5190eea156ab0c4ea30cea613ff2",
+        "79c5b174fd3815558942be83b43d438b5832681c1e3d9c952dde77f7155be79d",
+        "7cfc7c5d8f55b3c54be417623bd56a9504fa221e692c62666e182f874fce99cd",
+        "9c4bc0e44d199d6ebb58f74449c5b74e9f0aab98a9b86fc10fb94cdb4d14aa43",
+        "68820a6578eca994ca7544d4d71015647475654cb6a6fa77f64c64e22f46c11d",
+        "dd512f5720448587f40609e557824024c2c2b3cc9c9557656b9e7330dd65b7ee",
+        "7b4619755273a5a949a993282e80f10a808c282d10b58c9d30dcd1dc5e15a67a",
+        "4e8705eafe89b9ee974d58bf97d3da35ffdee8fc6bf192c067f50a927002c894",
+        "304fd8ce7b1dad8610c3aa25c8b8030fa6583a6d7c0ffd6536d551da2ca4b63b",
+        "f99cfb66f5851fd69aca1994fd78232469baf42cbb2ff7f19b40df805d34eec9",
+        "007b9b455e6478df1627f5554c10f80a217bfae70514199da7851d399ad9744b",
+    )),
+];
+
+/// 48 octets that count up from `first`.
+#[cfg(feature = "composite")]
+const fn counting(first: u8) -> [u8; 48] {
+    let mut out = [0; 48];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = first + i as u8;
+        i += 1;
+    }
+    out
+}
+
+/// The 384 octets of 768 lowercase hex digits.
+#[cfg(feature = "composite")]
+const fn unhex(hex: &str) -> [u8; 384] {
+    const fn digit(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => panic!("not a lowercase hex digit"),
+        }
+    }
+    let hex = hex.as_bytes();
+    assert!(hex.len() == 768);
+    let mut out = [0; 384];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = digit(hex[2 * i]) << 4 | digit(hex[2 * i + 1]);
+        i += 1;
+    }
+    out
+}
 
 /// A broken property: `e` isn't one of the refusals `kinds` the decoder
 /// documents.
@@ -150,11 +223,16 @@ impl<'a> Input<'a> {
 /// verifying key, or a composite key. The rest is the key, of any length.
 ///
 /// Properties: an accepted key's `to_bytes` is the input. Every refusal
-/// is `Length`, `Encoding` (Ed25519 and the composite), `WeakKey` (the
-/// same) or `Modulus` (ML-KEM). An X25519 key is also used in an exchange
+/// is `Length`, `Encoding` (Ed25519, and the composite's RSA half),
+/// `WeakKey` (Ed25519) or `Modulus` (ML-KEM). An X25519 key is also used in an exchange
 /// with [`X25519_SEED`]'s key, which gives a secret that isn't all zeros,
 /// or `NonContributory` (RFC 7748, section 6.1).
-#[cfg(all(feature = "x25519", feature = "ml-kem", feature = "composite"))]
+#[cfg(all(
+    feature = "x25519",
+    feature = "ed25519",
+    feature = "ml-kem",
+    feature = "composite"
+))]
 pub fn public_key(data: &[u8]) -> Result<(), Error> {
     use crate::composite::CompositeVerifyingKey;
     use crate::ed25519::Ed25519VerifyingKey;
@@ -191,7 +269,7 @@ pub fn public_key(data: &[u8]) -> Result<(), Error> {
         }
         _ => {
             let vk = CompositeVerifyingKey::from_bytes(key)
-                .map_err(|e| refused(e, &[Length, Encoding, WeakKey]))?;
+                .map_err(|e| refused(e, &[Length, Encoding]))?;
             assert!(vk.to_bytes() == key, "composite key doesn't re-encode");
         }
     }
@@ -296,8 +374,9 @@ pub fn key_share(data: &[u8]) -> Result<(), Error> {
 /// ML-DSA-65 or the composite. The rest is the signature, of any length.
 ///
 /// Properties: every refusal is `Length` or `Encoding`, and an accepted
-/// signature's `to_bytes` is the input.
-#[cfg(feature = "composite")]
+/// signature's `to_bytes` is the input. Whether a composite's RSA half is
+/// below the modulus takes the key, so [`verify`] checks it.
+#[cfg(all(feature = "ed25519", feature = "composite"))]
 pub fn signature(data: &[u8]) -> Result<(), Error> {
     use crate::composite::CompositeSignature;
     use crate::ed25519::Ed25519Signature;
@@ -340,11 +419,11 @@ pub fn signature(data: &[u8]) -> Result<(), Error> {
 /// context; and the rest is the message.
 ///
 /// Properties: a bad key or signature is refused at decoding, with
-/// `Length`, `Encoding` or `WeakKey`. A context over 255 octets gives
+/// `Length`, `Encoding` or, for Ed25519, `WeakKey`. A context over 255 octets gives
 /// `ContextTooLong`. A message that starts with the composite's prefix
 /// never verifies under a standalone scheme (RFC 10073, section 9.4).
 /// Verifying again gives the same result.
-#[cfg(feature = "composite")]
+#[cfg(all(feature = "ed25519", feature = "composite"))]
 pub fn verify(data: &[u8]) -> Result<(), Error> {
     use crate::composite::{self, CompositeSignature, CompositeVerifyingKey};
     use crate::ed25519::{Ed25519Signature, Ed25519VerifyingKey};
@@ -357,11 +436,11 @@ pub fn verify(data: &[u8]) -> Result<(), Error> {
         return Ok(());
     };
     input.byte();
-    let decoding = &[Length, Encoding, WeakKey];
+    let decoding = &[Length, Encoding];
     let (result, ctx_len, standalone) = match which % 3 {
         0 => {
             let pk = Ed25519VerifyingKey::from_bytes(input.take(ed25519::PUBLIC_KEY_LEN))
-                .map_err(|e| refused(e, decoding))?;
+                .map_err(|e| refused(e, &[Length, Encoding, WeakKey]))?;
             let sig = Ed25519Signature::from_bytes(input.take(ed25519::SIGNATURE_LEN))
                 .map_err(|e| refused(e, decoding))?;
             let msg = input.rest();
@@ -568,10 +647,11 @@ pub fn algorithm(data: &[u8]) -> Result<(), Error> {
 ///
 /// Every method has a default that returns `None`, meaning the oracle
 /// lacks the primitive; the comparison is then skipped. Inputs and outputs
-/// are fixed-size or borrowed, so nothing allocates. There is no composite
-/// method: no oracle implements RFC 10073, so [`differential`] checks the
-/// composite through its two components. It builds M′ itself and compares
-/// each half with the oracle's ML-DSA-65 and Ed25519 over M′.
+/// are fixed-size or borrowed. There is no composite method: no oracle
+/// implements RFC 10073, so [`differential`] checks the composite through
+/// its two components. It builds M′ itself and compares each half with the
+/// oracle's ML-DSA-65 and RSA-PSS over M′. Nor is there a method for RSA's
+/// key generation, which libcrux doesn't have.
 ///
 /// QUIC's header protection is compared through its AES block function,
 /// which libcrux-aes gives only behind its `acvp` feature. There is no
@@ -735,6 +815,25 @@ pub trait Oracle {
     ) -> Option<bool> {
         None
     }
+    /// The RSASSA-PSS signature of `m` with SHA-256, MGF1 with SHA-256 and
+    /// the 32-octet `salt` (RFC 8017, section 8.1.1), under the modulus `n`
+    /// and the private exponent `d`, both big-endian. The public exponent
+    /// is 65537.
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8],
+    ) -> Option<[u8; 384]> {
+        None
+    }
+    /// Whether `sig` verifies over `m` under the modulus `n` and the
+    /// exponent 65537, with the parameters of [`Self::rsa_3072_sign`]; a
+    /// modulus the oracle refuses is `Some(false)`.
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+        None
+    }
 }
 
 /// The differential target (ADR 0069, rule 8). Octet 0 picks a primitive,
@@ -757,34 +856,40 @@ pub trait Oracle {
 /// | 17 | ML-KEM-768 decapsulation of any ciphertext | seed d ‖ z, ciphertext |
 /// | 18 | ML-DSA-65 key and signing | ξ, rnd, a one-octet context length, the context, the message |
 /// | 19 | ML-DSA-65 verification | verifying key, signature, a `u16` context length mod 301, the context, the message |
-/// | 20 | The composite's key, signing and verification | the 64-octet private key, rnd, a `u16` context length mod 301, the context, the message |
+/// | 20 | The composite's key, signing and verification | ξ, an octet that picks one of [`RSA_KEYS`] (mod 2), the 112 octets of rnd, a `u16` context length mod 301, the context, the message |
 /// | 21 | AES-128-GCM sealing (feature `quic`) | a 16-octet key, nonce, a one-octet aad length, the aad, the plaintext (cut to [`MAX_PLAINTEXT`]) |
 /// | 22, 23 | QUIC's AES-128 and AES-256 header-protection masks (feature `quic`) | a 16- or 32-octet key, the 16-octet sample |
+/// | 24 | RSA-3072 PSS signing (feature `composite`) | an octet that picks one of [`RSA_KEYS`] (mod 2), the 32-octet salt, the 48-octet blinding seed, the message |
+/// | 25 | RSA-3072 PSS verification (feature `composite`) | the 384-octet modulus, the signature, the message |
 ///
 /// Properties, wherever the oracle returns `Some`:
 ///
 /// - every output is the oracle's: digests, MACs, HKDF output, ciphertext
 ///   and tags, public keys (X25519's, from its fixed-base path, against
 ///   the oracle's X25519(k, 9)), signatures (Ed25519 is deterministic,
-///   and ML-DSA-65 is with its hedge given), ciphertexts and shared
-///   secrets;
+///   ML-DSA-65 is with its hedge given, and RSA-PSS with its salt, whatever
+///   its blinding), ciphertexts and shared secrets;
 /// - ML-DSA-65 signing never fails: its context is at most 255 octets,
 ///   so the only failure left is rejection sampling running out, which
 ///   FIPS 204 bounds away;
 /// - a header-protection mask is the first five octets of the oracle's
 ///   AES block encryption of the sample;
-/// - a composite's public key is the oracle's ML-DSA-65 key then its
-///   Ed25519 key, and its signature the oracle's ML-DSA-65 signature of M′
-///   under the label, then its Ed25519 signature of M′, with M′ built
+/// - a composite's public key is the oracle's ML-DSA-65 key then the
+///   pinned RSA key, and its signature the oracle's ML-DSA-65 signature of
+///   M′ under the label, then its RSA-PSS signature of M′, with M′ built
 ///   here, apart from the composite's code (RFC 10073, sections 2.2 and
 ///   3.2). A context over 255 octets gives [`Error::ContextTooLong`],
-///   whatever rnd; otherwise an all-zero rnd gives
-///   [`Error::SigningFailed`] (rule 3), and no other input is refused.
-///   The signature verifies under the composite's own verifier. With
-///   one bit flipped, in the half and at the place rnd's first four
-///   octets pick, the composite's verifier accepts it exactly when the
-///   oracle's ML-DSA-65 and Ed25519 both accept their halves over M′, so
-///   the verifier is never laxer and needs both halves;
+///   whatever rnd; otherwise an rnd with a part that is all zeros, the
+///   hedge, the salt or the blinding seed, gives [`Error::SigningFailed`]
+///   (rule 3), and no other input is refused. The signature verifies under
+///   the composite's own verifier. With one bit flipped, in the half and
+///   at the place rnd's first four octets pick, the composite's verifier
+///   accepts it exactly when the oracle's ML-DSA-65 and RSA-PSS both
+///   accept their halves over M′, so the verifier is never laxer and needs
+///   both halves;
+/// - RSA-PSS verification under any 384-octet modulus gives the oracle's
+///   verdict. Both refuse a modulus that is even or has fewer than 3,072
+///   bits, and a signature that isn't below it;
 /// - X25519 gives [`Error::NonContributory`] exactly when the oracle's raw
 ///   output is 32 zero octets, and the same octets otherwise;
 /// - an ML-KEM-768 encapsulation key is refused with [`Error::Modulus`]
@@ -801,7 +906,7 @@ pub trait Oracle {
 /// A primitive whose family isn't built is skipped: the entry returns
 /// without comparing anything. Primitives 21 to 23 are built only with the
 /// `quic` feature, and the selectors keep their numbers without it, so
-/// [`DIFFERENTIAL_PRIMITIVES`] is 24 in every build. Nothing secret is
+/// [`DIFFERENTIAL_PRIMITIVES`] is 26 in every build. Nothing secret is
 /// printed when a property breaks.
 pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
     let Some(&which) = data.first() else {
@@ -844,6 +949,10 @@ pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
         20 => diff::composite(oracle, input),
         #[cfg(feature = "quic")]
         22 | 23 => diff::header_protection(oracle, primitive == 22, input),
+        #[cfg(feature = "composite")]
+        24 => diff::rsa_sign(oracle, input),
+        #[cfg(feature = "composite")]
+        25 => diff::rsa_verify(oracle, input),
         _ => {}
     }
 }
@@ -1212,31 +1321,97 @@ mod diff {
         }
     }
 
+    /// One of the pinned RSA keys, picked by an octet.
+    #[cfg(feature = "composite")]
+    fn rsa_key(which: u8) -> &'static [u8; 384] {
+        &super::RSA_KEYS[usize::from(which) % super::RSA_KEYS.len()]
+    }
+
+    #[cfg(feature = "composite")]
+    pub(super) fn rsa_sign(oracle: &dyn Oracle, mut input: Input<'_>) {
+        use crate::rsa::RsaSigningKey;
+        let key = RsaSigningKey::from_primes(rsa_key(input.byte())).expect("a pinned key");
+        let (salt, blinding): ([u8; 32], [u8; 48]) = (input.array(), input.array());
+        let m = input.rest();
+        let vk = key.public_key();
+        let sig = match key.sign(m, &salt, &blinding) {
+            Ok(sig) => sig,
+            Err(e) => panic!("RSA signing failed: {e:?}"),
+        };
+        same(
+            oracle.rsa_3072_sign(&vk.modulus(), &key.private_exponent(), &salt, m),
+            &sig,
+            "RSA signature",
+        );
+        assert!(
+            vk.verify(m, &sig) == Ok(()),
+            "an RSA signature doesn't verify"
+        );
+    }
+
+    #[cfg(feature = "composite")]
+    pub(super) fn rsa_verify(oracle: &dyn Oracle, mut input: Input<'_>) {
+        use crate::rsa::{PUBLIC_KEY_LEN, RsaPublicKey};
+        let (n, sig): ([u8; 384], [u8; 384]) = (input.array(), input.array());
+        let m = input.rest();
+        // The one DER form around the modulus (RFC 8017, appendix A.1.1).
+        let mut der = [0; PUBLIC_KEY_LEN];
+        der[..9].copy_from_slice(&[0x30, 0x82, 0x01, 0x8a, 0x02, 0x82, 0x01, 0x81, 0x00]);
+        der[9..393].copy_from_slice(&n);
+        der[393..].copy_from_slice(&[0x02, 0x03, 0x01, 0x00, 0x01]);
+        let ours = match RsaPublicKey::from_der(&der) {
+            Ok(key) => {
+                assert!(key.to_der() == der, "RSA key doesn't re-encode");
+                key.verify(m, &sig).is_ok()
+            }
+            Err(e) => {
+                assert!(e == Error::Encoding, "undocumented refusal {e:?}");
+                false
+            }
+        };
+        same(
+            oracle.rsa_3072_verify(&n, m, &sig),
+            &ours,
+            "RSA verification",
+        );
+    }
+
     #[cfg(feature = "composite")]
     pub(super) fn composite(oracle: &dyn Oracle, mut input: Input<'_>) {
         use crate::composite::{
-            CompositeSignature, CompositeSigningKey, LABEL, MAX_CONTEXT, PREFIX,
+            CompositeSignature, CompositeSigningKey, LABEL, MAX_CONTEXT, PREFIX, PRIVATE_KEY_LEN,
+            RANDOMNESS_LEN,
         };
         use crate::hash::sha512;
         use crate::ml_dsa::{SIGNATURE_LEN, VERIFYING_KEY_LEN};
-        let (seed, rnd): ([u8; 64], [u8; 32]) = (input.array(), input.array());
+        let ml_seed: [u8; 32] = input.array();
+        let primes = rsa_key(input.byte());
+        let rnd: [u8; RANDOMNESS_LEN] = input.array();
         let ctx = input.context();
         let m = input.rest();
-        let key = CompositeSigningKey::from_bytes(&seed);
+        let mut octets = [0; PRIVATE_KEY_LEN];
+        octets[..32].copy_from_slice(&ml_seed);
+        octets[32..].copy_from_slice(primes);
+        let key = CompositeSigningKey::unchecked(&octets).expect("a pinned RSA key");
         let vk = key.verifying_key().to_bytes();
-        let (ml_seed, ed_seed) = seed.split_at(32);
-        let ml_seed: &[u8; 32] = ml_seed.try_into().expect("32 octets");
-        let ed_seed: &[u8; 32] = ed_seed.try_into().expect("32 octets");
         same(
-            oracle.ml_dsa_65_public(ml_seed),
+            oracle.ml_dsa_65_public(&ml_seed),
             &vk[..VERIFYING_KEY_LEN].try_into().expect("1,952 octets"),
             "composite ML-DSA key",
         );
-        same(
-            oracle.ed25519_public(ed_seed),
-            &vk[VERIFYING_KEY_LEN..].try_into().expect("32 octets"),
-            "composite Ed25519 key",
+        let rsa = key.rsa();
+        let modulus = rsa.public_key().modulus();
+        assert!(
+            vk[VERIFYING_KEY_LEN..] == rsa.public_key().to_der(),
+            "the composite's RSA key isn't the pinned one"
         );
+        let (hedge, rest) = rnd.split_at(32);
+        let (salt, blinding) = rest.split_at(32);
+        let zero = [hedge, salt, blinding]
+            .iter()
+            .any(|part| part.iter().all(|&o| o == 0));
+        let hedge: &[u8; 32] = hedge.try_into().expect("32 octets");
+        let salt: &[u8; 32] = salt.try_into().expect("32 octets");
         let signed = key.sign(m, ctx, &rnd);
         if ctx.len() > MAX_CONTEXT {
             assert!(
@@ -1247,18 +1422,18 @@ mod diff {
         }
         let sig = match signed {
             Ok(sig) => sig.to_bytes(),
-            // An all-zero hedge (rule 3). ctx is at most 255 octets, and
-            // rejection sampling running out is bounded away (FIPS 204),
-            // so nothing else is refused.
+            // A part of rnd that is all zeros (rule 3). ctx is at most 255
+            // octets, and rejection sampling running out is bounded away
+            // (FIPS 204), so nothing else is refused.
             Err(e) => {
                 assert!(
-                    e == Error::SigningFailed && rnd == [0; 32],
+                    e == Error::SigningFailed && zero,
                     "composite signing refused: {e}"
                 );
                 return;
             }
         };
-        assert!(rnd != [0; 32], "an all-zero hedge signed");
+        assert!(!zero, "randomness with an all-zero part signed");
         let ours = key.verifying_key();
         assert!(
             CompositeSignature::from_bytes(&sig).and_then(|s| ours.verify(m, ctx, &s)) == Ok(()),
@@ -1267,7 +1442,7 @@ mod diff {
         // M′ = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ SHA-512(M), built here
         // (RFC 10073, section 2.2). ctx is at most 255 octets.
         let ph = oracle.sha512(m).unwrap_or_else(|| sha512(m));
-        let mut buf = [0u8; 32 + 30 + 1 + MAX_CONTEXT + 64];
+        let mut buf = [0u8; 32 + 34 + 1 + MAX_CONTEXT + 64];
         let mut n = 0;
         for part in [
             &PREFIX[..],
@@ -1281,18 +1456,18 @@ mod diff {
         }
         let mp = &buf[..n];
         same(
-            oracle.ml_dsa_65_sign(ml_seed, mp, LABEL, &rnd),
+            oracle.ml_dsa_65_sign(&ml_seed, mp, LABEL, hedge),
             &sig[..SIGNATURE_LEN].try_into().expect("3,309 octets"),
             "composite ML-DSA half",
         );
         same(
-            oracle.ed25519_sign(ed_seed, mp),
-            &sig[SIGNATURE_LEN..].try_into().expect("64 octets"),
-            "composite Ed25519 half",
+            oracle.rsa_3072_sign(&modulus, &rsa.private_exponent(), salt, mp),
+            &sig[SIGNATURE_LEN..].try_into().expect("384 octets"),
+            "composite RSA half",
         );
         // The verifier isn't laxer: one bit flipped, in the ML-DSA-65
-        // half when rnd's first four octets are even and the Ed25519 half
-        // when odd, at the bit they pick there. The composite's verifier
+        // half when rnd's first four octets are even and the RSA half when
+        // odd, at the bit they pick there. The composite's verifier
         // accepts it exactly when the oracle accepts both halves over M′.
         let pick = u32::from_be_bytes([rnd[0], rnd[1], rnd[2], rnd[3]]);
         let (start, len) = if pick & 1 == 0 {
@@ -1303,23 +1478,19 @@ mod diff {
         let bit = usize::try_from(pick >> 1).expect("a u32 fits a usize") % (len * 8);
         let mut bad = sig;
         bad[start + bit / 8] ^= 1 << (bit % 8);
-        let (ml, ed) = bad.split_at(SIGNATURE_LEN);
-        if let (Some(ml_ok), Some(ed_ok)) = (
+        let (ml, pss) = bad.split_at(SIGNATURE_LEN);
+        if let (Some(ml_ok), Some(rsa_ok)) = (
             oracle.ml_dsa_65_verify(
                 vk[..VERIFYING_KEY_LEN].try_into().expect("1,952 octets"),
                 mp,
                 LABEL,
                 ml.try_into().expect("3,309 octets"),
             ),
-            oracle.ed25519_verify(
-                vk[VERIFYING_KEY_LEN..].try_into().expect("32 octets"),
-                mp,
-                ed.try_into().expect("64 octets"),
-            ),
+            oracle.rsa_3072_verify(&modulus, mp, pss.try_into().expect("384 octets")),
         ) {
             let r = CompositeSignature::from_bytes(&bad).and_then(|s| ours.verify(m, ctx, &s));
             assert!(
-                r.is_ok() == (ml_ok && ed_ok),
+                r.is_ok() == (ml_ok && rsa_ok),
                 "composite verification differs from the oracle"
             );
             if let Err(e) = r {

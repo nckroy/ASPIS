@@ -4,10 +4,11 @@
 //! Ed25519 (RFC 8032), verified strictly (feature `ed25519`).
 //!
 //! ASPIS's own signatures are the composite of ADR 0020, rule 2, whose
-//! components are never used alone. So this module gives out only what
-//! verifying a standalone Ed25519 signature needs: C28 verifies outside
-//! certificates with it, and C37 outside JWTs (`alg` "Ed25519"). Signing
-//! is crate-private, for the composite and the known-answer tests.
+//! components, ML-DSA-65 and RSA-3072, are never used alone. ASPIS signs
+//! nothing with Ed25519, so this module gives out only what verifying a
+//! standalone signature needs: C28 verifies outside certificates with it,
+//! and C37 outside JWTs (`alg` "Ed25519"). Signing is crate-private, for
+//! the known-answer tests and the differential ([`crate::fuzz`]).
 //!
 //! Decoding and verification refuse every malleable or weak form (ADR
 //! 0069, rule 5):
@@ -49,9 +50,9 @@ fn canonical_point(bytes: &[u8; 32]) -> Option<EdwardsPoint> {
 /// An Ed25519 signing key, from its 32-octet seed (RFC 8032, section
 /// 5.1.5). Signing is deterministic, as pure Ed25519 is.
 ///
-/// It is crate-private: only the composite signs with Ed25519 (ADR 0020,
-/// rule 2; RFC 10073, section 3.1, which forbids using component keys
-/// alone). The library clears the seed on drop.
+/// It is crate-private: ASPIS's own signatures are the composite (ADR
+/// 0020, rule 2), so nothing outside this crate signs with Ed25519. The
+/// library clears the seed on drop.
 pub(crate) struct Ed25519SigningKey(ed25519_dalek::SigningKey);
 
 impl Ed25519SigningKey {
@@ -122,8 +123,9 @@ impl Ed25519VerifyingKey {
     ///
     /// A message that starts with the composite's prefix is refused too:
     /// it can only be the message representative of an RFC 10073
-    /// composite, whose Ed25519 half must not verify alone (RFC 10073,
-    /// section 9.4; ADR 0020, rule 2). The guard refuses no certificate,
+    /// composite. ASPIS's own has no Ed25519 half, but others of the RFC's
+    /// do, and such a half must not verify alone (RFC 10073, section 9.4;
+    /// ADR 0020, rule 2). The guard refuses no certificate,
     /// whose DER starts with 0x30, and no conforming JWT: a JWS signing
     /// input starts with the base64url of a JSON header, and the prefix's
     /// first four characters decode to 0x0A 0x89 0xA9, which isn't UTF-8,
@@ -135,8 +137,9 @@ impl Ed25519VerifyingKey {
         self.verify_any(msg, sig)
     }
 
-    /// Verifies `sig` over `msg` strictly, whatever `msg` starts with: the
-    /// composite's check of its own half (RFC 10073, section 3.3).
+    /// Verifies `sig` over `msg` strictly, whatever `msg` starts with.
+    /// Only [`Self::verify`] uses it, and `kat`, to show that the guard
+    /// there is what refuses a prefixed message.
     ///
     /// The library's strict mode refuses a small-order R or key, and an R
     /// other than the one recomputed, compared as octets (RFC 8032,

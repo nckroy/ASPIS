@@ -627,8 +627,10 @@ pub const CRYPTO_DECODE: Target = Target {
     // (aspis_crypto::fuzz's module doc).
     max_len: crypto_targets::DECODE_MAX,
     // The slowest seeds, composite verification (twice in the entry and
-    // twice for the target), took about 1.8 ms in the fuzz build (0.7 ms
-    // in the test build). Neither aspis-crypto nor libcrux allocates.
+    // twice for the target), took about 2.4 ms in the fuzz build (0.9 ms
+    // in the test build). Peak memory, 0.1 MiB: aspis-crypto allocates for
+    // RSA's big integers, and, with its `alloc` feature, for ML-KEM's and
+    // ML-DSA's larger state.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,
@@ -666,7 +668,7 @@ pub const CRYPTO_AEAD: Target = Target {
     dict: dict::crypto_aead,
 };
 
-/// C08's differential (`aspis_crypto::fuzz::differential`): its 24
+/// C08's differential (`aspis_crypto::fuzz::differential`): its 26
 /// primitives against libcrux ([`crypto_oracle::Libcrux`]; ADR 0069,
 /// rule 8).
 pub const CRYPTO_DIFFERENTIAL: Target = Target {
@@ -681,9 +683,11 @@ pub const CRYPTO_DIFFERENTIAL: Target = Target {
     max_len: crypto_targets::DIFFERENTIAL_MAX,
     // The slowest seed, composite signing on both sides with its own
     // verification and the one-bit-flip check
-    // (composite-rfc10073-hedged-flip-ed25519), took about 12 ms in the
-    // fuzz build (8 to 9 ms in the test build, which also runs libcrux's
-    // portable code). ML-DSA-65 signing took about 4 and 5 ms.
+    // (composite-ctx-255-flip-rsa), took about 78 ms in the fuzz build (27
+    // ms in the test build, which also runs libcrux's portable code). Most
+    // of it is RSA: signing on both sides took about 65 ms on its own, and
+    // ML-DSA-65 signing 5. Peak memory, 0.1 MiB: RSA allocates on both
+    // sides.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,

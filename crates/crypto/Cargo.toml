@@ -25,11 +25,12 @@ workspace = true
 default = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid"]
 # Lets the crate allocate: the lattice crates then keep their large key
 # state on the heap rather than the stack. The API doesn't change.
+# `composite` turns it on, because rsa can't be built without it.
 alloc = ["zeroize/alloc", "ml-kem?/alloc", "ml-dsa?/alloc"]
 # SHA3-256 and SHAKE256 (FIPS 202).
 sha3 = ["dep:sha3", "dep:shake"]
-# SHA-256, SHA-384 and SHA-512 (FIPS 180-4), HMAC (RFC 2104) and HKDF
-# (RFC 5869).
+# SHA-256, SHA-384 and SHA-512 (FIPS 180-4), HMAC (RFC 2104), HKDF (RFC
+# 5869) and HMAC_DRBG with SHA-512 (NIST SP 800-90A).
 sha2 = ["dep:sha2", "dep:hmac", "dep:hkdf"]
 # ChaCha20-Poly1305 (RFC 8439) and AES-256-GCM (NIST SP 800-38D), the
 # bulk ciphers of ADR 0003, rule 4.
@@ -53,9 +54,11 @@ ed25519 = ["dep:ed25519-dalek", "dep:curve25519-dalek"]
 ml-kem = ["dep:ml-kem"]
 # ML-DSA-65 (FIPS 204).
 ml-dsa = ["dep:ml-dsa"]
-# The composite signature id-MLDSA65-Ed25519-SHA512 (RFC 10073; ADR 0069,
-# rule 4), whose message representative takes SHA-512.
-composite = ["ml-dsa", "ed25519", "sha2"]
+# The composite signature id-MLDSA65-RSA3072-PSS-SHA512 (RFC 10073; ADR
+# 0069, rule 4), whose message representative takes SHA-512. RSA has no
+# feature of its own, since only the composite uses it. rsa needs `alloc`,
+# so a program that signs or verifies a composite needs a heap.
+composite = ["ml-dsa", "sha2", "alloc", "dep:rsa", "dep:crypto-bigint", "dep:crypto-primes"]
 # The hybrid key exchange X25519MLKEM768 (RFC 10024), TLS 1.3's group for
 # ADR 0003, rule 1, built from `x25519` and `ml-kem`.
 hybrid = ["x25519", "ml-kem"]
@@ -87,6 +90,11 @@ ml-kem = { workspace = true, optional = true, features = ["zeroize", "hazmat"] }
 # `rand_core` gives hedged signing, which takes the caller's 32 octets
 # through a one-shot adapter (src/rng.rs). It brings in traits, no RNG.
 ml-dsa = { workspace = true, optional = true, features = ["zeroize", "rand_core"] }
+# rsa clears its keys on drop without a feature to ask for it. Its
+# `hazmat`, `pkcs1v15`, `encoding` and `getrandom` features stay off.
+rsa = { workspace = true, optional = true }
+crypto-bigint = { workspace = true, optional = true, features = ["alloc", "zeroize"] }
+crypto-primes = { workspace = true, optional = true }
 
 # Each test names the families it uses, so a build with fewer families,
 # such as the IDL compiler's (sha3 alone), still compiles every target.
@@ -100,6 +108,11 @@ required-features = ["sha3", "sha2"]
 [[test]]
 name = "mac"
 path = "tests/mac.rs"
+required-features = ["sha2"]
+
+[[test]]
+name = "drbg"
+path = "tests/drbg.rs"
 required-features = ["sha2"]
 
 [[test]]
