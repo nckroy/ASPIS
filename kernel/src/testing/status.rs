@@ -49,12 +49,17 @@
 //!   refusals on purpose, so either count at 0 means the check saw
 //!   nothing.
 //!
+//! What this check sees of each call, its beginning, its end and its
+//! status, it also tells the panic report's ring of recent calls
+//! ([`super::ring`]). The ring wants a call's end as soon as there is one,
+//! so the dispatch also calls [`made`] when the call's code has run.
+//!
 //! The record is the thread's spare scheduling word
 //! (`crate::sched::object::SchedState::spare`): the call's number in bits
 //! 48 to 63 and the PC in bits 0 to 47, or 0 for none. Retype zeroes a
 //! thread, so a new one has none. A production kernel never writes it.
 
-use crate::sched::object::Tcb;
+use crate::sched::object::{Tcb, Wait, flag};
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use kinterface::status::{DELIVERED, allowed};
 
@@ -65,8 +70,9 @@ const PC_MASK: u64 = (1 << NUMBER_SHIFT) - 1;
 
 /// Records that `t` is making call `n`, before its dispatch (module docs).
 pub fn dispatched(t: Tcb, n: u16) {
-    t.with(|b| {
+    let again = t.with(|b| {
         let pc = b.ctx.pc;
+        let before = b.s.spare[0];
         b.s.spare[0] = if pc & !PC_MASK == 0 {
             u64::from(n) << NUMBER_SHIFT | pc
         } else {
@@ -74,13 +80,34 @@ pub fn dispatched(t: Tcb, n: u16) {
             DROPPED.fetch_add(1, Relaxed);
             0
         };
+        // A call that has ended leaves no record, so the same one is a
+        // call made again from its `svc`.
+        before != 0 && before == b.s.spare[0]
     });
+    super::ring::dispatched(t, n, again);
+}
+
+/// The dispatch of `t`'s call is over: tells the ring how it ended, if it
+/// has ended (module docs). The status itself is checked later, as the
+/// thread returns to EL0.
+pub fn made(t: Tcb) {
+    if t.has(flag::DEAD) {
+        // It destroyed its own thread, and no one will read x0.
+        super::ring::forgotten(t);
+        return;
+    }
+    let (record, pc, x0) = t.with(|b| (b.s.spare[0], b.ctx.pc, b.ctx.x[0]));
+    // One made again from its `svc` hasn't ended, nor has one that waits.
+    if record != 0 && pc == record & PC_MASK && t.wait() == Wait::None {
+        super::ring::ended(t, x0);
+    }
 }
 
 /// Forgets `t`'s record: its x0 no longer holds a call's status (module
 /// docs).
 pub fn forget(t: Tcb) {
     t.with(|b| b.s.spare[0] = 0);
+    super::ring::forgotten(t);
 }
 
 /// Checks `t`'s call, if it has one that has ended, as `t` returns to EL0
@@ -94,6 +121,9 @@ pub fn returning(t: Tcb) {
     if pc == after.wrapping_sub(4) {
         // Made again from its `svc`: it hasn't ended.
         return;
+    }
+    if pc == after {
+        super::ring::ended(t, x0);
     }
     forget(t);
     if pc != after {

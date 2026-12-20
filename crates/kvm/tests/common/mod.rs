@@ -2016,7 +2016,8 @@ impl Sys {
     /// entries point at count them.
     pub fn check_all(&self, spaces: &[u64], objects: &[Obj]) {
         self.check(spaces, objects);
-        kvm::check::shares(self, objects).unwrap_or_else(|e| panic!("shares: {e:?}"));
+        let mut seen = vec![(0, 0); 4096];
+        kvm::check::shares(self, objects, &mut seen).unwrap_or_else(|e| panic!("shares: {e:?}"));
     }
 }
 

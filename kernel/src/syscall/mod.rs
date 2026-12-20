@@ -220,6 +220,10 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         // K23-a's (`path_tests`).
         crate::testing::trap::registers(t, number, &x, cx.mark);
     }
+    // What the call must have done is checked after it, under the same hold
+    // of the lock (test builds; C71; `crate::testing::post`).
+    #[cfg(aspis_test_build)]
+    let before = crate::testing::post::Before::of(t, number, &x);
     match number {
         // aspis.kernel.endpoint (ADR 0054).
         ENDPOINT_SEND | ENDPOINT_NB_SEND => {
@@ -402,6 +406,13 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
             crate::testing::status::forget(t);
             return false;
         }
+    }
+    // The panic report's ring hears of the call's end first, so that it
+    // shows the status of a call that fails its check.
+    #[cfg(aspis_test_build)]
+    {
+        crate::testing::status::made(t);
+        before.after(t);
     }
     true
 }

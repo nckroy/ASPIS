@@ -931,8 +931,10 @@ crate::kernel_test!(destroying_a_running_thread, {
     let mut spec = Spec::of(Program::SpinReport);
     spec.args = [1, 100_000, 0];
     let u = spawn(&mut sc, spec);
-    run_ms(5);
-    assert!(report::count_of(u.tcb.0) > 0);
+    // It has run once it has reported, however long a slow host takes.
+    watch(u.tcb, None);
+    N.store(1, Ordering::Relaxed);
+    assert!(run_until(reports_of_1_n, ms(5_000)), "it never ran");
     let c = Sc(cap::cap(u.context).object().unwrap().0);
     let used = context::used(this_core().index);
     cap::delete(u.thread);

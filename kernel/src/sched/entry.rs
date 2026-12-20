@@ -145,6 +145,8 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     if !(kind == SYNC && matches!((esr >> 26) & 0x3f, ec::DABT_LOWER | ec::IABT_LOWER)) {
         crate::vm::fault::entered(t, kind == IRQ);
     }
+    #[cfg(aspis_test_build)]
+    let restarts = c.stats.restarts;
     match kind {
         SYNC => sync(t, esr, far, trapped),
         IRQ => {
@@ -156,6 +158,9 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         }
         _ => unreachable!("an entry of kind {kind} from EL0"),
     }
+    // What a preemption point left half done (C71; `crate::testing::audit`).
+    #[cfg(aspis_test_build)]
+    crate::testing::audit::after_call(restarts);
     super::run::exit()
 }
 

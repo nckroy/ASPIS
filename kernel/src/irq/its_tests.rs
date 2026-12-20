@@ -55,6 +55,7 @@ use crate::ipc::testkit::{ec_obj, scratch};
 use crate::mm::phys::{DirectMem, Window};
 use crate::sched::percore::this_core;
 use crate::sched::testkit::{Spec, ms, space};
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::trap::{FORCE_PREEMPT, ITS_SETUP, ITS_TEST, MSI_ALLOC, MSI_WRITE, REVOKE};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -487,6 +488,7 @@ fn step_setup(sc: &mut Scratch, s: SlotRef) -> SlotRef {
         first.is_err(),
         "the setup of a dirtied piece didn't stop at its reset"
     );
+    audit();
     // A stop comes before any table is made: the ITS is still disabled,
     // and any piece may be presented next.
     let none_made = || {
@@ -841,6 +843,7 @@ fn step_teardown(sc: &mut Scratch, s: SlotRef, id: u16) {
     let lpi = d.lpi(0);
     let h = d.handler(0);
     assert!(cap::delete_with(h, &mut Budget::new(Always)).is_err());
+    audit();
     assert!(matches!(
         cap::cap(h),
         Cap::Zombie {

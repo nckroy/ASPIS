@@ -70,7 +70,10 @@ fn is_kept(t: Option<MemoryType>) -> bool {
     )
 }
 
-crate::kernel_test!(kernel_mappings_are_w_xor_x, {
+/// Every kernel mapping is writable or executable, never both, and the
+/// image's parts have their own rights (ADR 0048, rule 6). The audit calls
+/// it too (`crate::testing::audit`).
+pub fn check_kernel_mappings() {
     let l = kernel_map::image_layout();
     let image = (l.text.0, l.data.1);
     let mut text_leaves = 0;
@@ -109,44 +112,86 @@ crate::kernel_test!(kernel_mappings_are_w_xor_x, {
         Walk::Invalid { .. }
     ));
     assert_eq!(arch::at_s1e1r(l.guard.0) & arch::PAR_F, arch::PAR_F);
+}
+
+crate::kernel_test!(kernel_mappings_are_w_xor_x, {
+    check_kernel_mappings();
+});
+
+/// The direct map is never executable, and reaches the kept ranges
+/// read-only (ADR 0048, rule 4). The audit calls it too.
+pub fn check_direct_map() {
+    let c = classified();
+    let l = kernel_map::image_layout();
+    let text = (phys::kernel_pa(l.text.0), phys::kernel_pa(l.text.1 - 1) + 1);
+    let mut direct = 0;
+    each_kernel_leaf(|va, leaf| {
+        let pa = (leaf.pa, leaf.pa + leaf.size());
+        if in_direct_map(va) {
+            direct += 1;
+            assert_eq!(va - DIRECT_MAP_BASE, leaf.pa, "the direct map is offset");
+            assert!(
+                leaf.pxn && leaf.uxn,
+                "direct map leaf at {va:#x} is executable"
+            );
+            assert_eq!(leaf.attr_index, MAIR_NORMAL);
+            assert!(!leaf.device_bit);
+            if c.kept.overlaps(pa.0, pa.1) {
+                assert!(!leaf.el1_write, "kept memory at {va:#x} is writable");
+            }
+            // The root server's image is read-write there (C17b; ADR
+            // 0048, rule 4).
+            if c.kept_writable.overlaps(pa.0, pa.1) {
+                assert!(
+                    leaf.el1_write,
+                    "the root server's image at {va:#x} is read-only"
+                );
+            }
+        }
+        // The kernel's code has no writable alias anywhere.
+        if leaf.el1_write {
+            assert!(!overlaps(pa, text), "text has a writable alias at {va:#x}");
+        }
+    });
+    assert!(direct > 0);
+}
+
+crate::kernel_test!(the_kernel_table_checks_find_an_executable_page, {
+    use desc::{Entry, decode};
+    use kmem::table::PhysMem;
+    // The leaf that maps a free piece of RAM in the direct map, made
+    // executable: writable and executable at once. Nothing runs there, and
+    // the descriptor is back before anything could.
+    let free = crate::cap::testkit::base(crate::cap::testkit::free_piece(false, 12));
+    let va = DIRECT_MAP_BASE + free;
+    let mut table = arch::ttbr1() & 0x0000_ffff_ffff_f000;
+    let mut level = 0;
+    let i = loop {
+        let i = (va >> (39 - 9 * u32::from(level)) & 0x1ff) as usize;
+        match decode(DirectMem.read(table, i), level) {
+            Entry::Table { pa, .. } => (table, level) = (pa, level + 1),
+            Entry::Leaf(_) => break i,
+            Entry::Invalid => panic!("{va:#x} isn't mapped"),
+        }
+    };
+    const PXN: u64 = 1 << 53;
+    let was = DirectMem.read(table, i);
+    assert!(was & PXN != 0);
+    let finds = |run: fn(), what: &str| {
+        DirectMem.write(table, i, was & !PXN);
+        let m = crate::testing::catch::panics(run);
+        DirectMem.write(table, i, was);
+        arch::flush_all();
+        assert!(m.as_str().contains(what), "{}", m.as_str());
+    };
+    finds(check_kernel_mappings, "is W+X");
+    finds(check_direct_map, "is executable");
 });
 
 crate::kernel_test!(
     direct_map_is_never_executable_and_keeps_the_image_read_only,
     {
-        let c = classified();
-        let l = kernel_map::image_layout();
-        let text = (phys::kernel_pa(l.text.0), phys::kernel_pa(l.text.1 - 1) + 1);
-        let mut direct = 0;
-        each_kernel_leaf(|va, leaf| {
-            let pa = (leaf.pa, leaf.pa + leaf.size());
-            if in_direct_map(va) {
-                direct += 1;
-                assert_eq!(va - DIRECT_MAP_BASE, leaf.pa, "the direct map is offset");
-                assert!(
-                    leaf.pxn && leaf.uxn,
-                    "direct map leaf at {va:#x} is executable"
-                );
-                assert_eq!(leaf.attr_index, MAIR_NORMAL);
-                assert!(!leaf.device_bit);
-                if c.kept.overlaps(pa.0, pa.1) {
-                    assert!(!leaf.el1_write, "kept memory at {va:#x} is writable");
-                }
-                // The root server's image is read-write there (C17b; ADR
-                // 0048, rule 4).
-                if c.kept_writable.overlaps(pa.0, pa.1) {
-                    assert!(
-                        leaf.el1_write,
-                        "the root server's image at {va:#x} is read-only"
-                    );
-                }
-            }
-            // The kernel's code has no writable alias anywhere.
-            if leaf.el1_write {
-                assert!(!overlaps(pa, text), "text has a writable alias at {va:#x}");
-            }
-        });
-        assert!(direct > 0);
+        check_direct_map();
     }
 );
 

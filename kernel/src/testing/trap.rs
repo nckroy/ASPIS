@@ -494,6 +494,7 @@ pub fn handle(t: Tcb, cx: &syscall::Cx) {
         REPLY => {
             super::status::dispatched(t, real::REPLY_REPLY);
             let _ = ipc::reply(t, &Args::of(t));
+            super::status::made(t);
         }
         // And a capability's full-depth address, where the real calls name
         // a slot as a CNode invocation.
@@ -512,12 +513,12 @@ pub fn handle(t: Tcb, cx: &syscall::Cx) {
                 Ok((slot, _)) => cnode::delete_slot(t, slot),
                 Err(s) => crate::ipc::endpoint::set_status(t, s),
             }
+            super::status::made(t);
         }
         _ => match alias(num) {
             Some(n) => {
-                // An assert, not a debug assert: kernels are built with
-                // `--release`, and a dead alias would leave the program's
-                // first argument in x0 to read as a status.
+                // A dead alias would leave the program's first argument in
+                // x0 to read as a status.
                 let known = syscall::run(t, n, cx);
                 assert!(
                     known,

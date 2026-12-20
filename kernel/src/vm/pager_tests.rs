@@ -22,6 +22,7 @@ use crate::sched::donation;
 use crate::sched::object::{Tcb, Wait, flag};
 use crate::sched::testkit::{self, Spec, make_room, ms, space as test_space, spawn_in};
 use crate::sched::thread;
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::user::Program;
@@ -626,6 +627,7 @@ crate::kernel_smp_test!(vm_long_ops_restart_under_force_preempt, {
     let checked = || {
         kvm::check::object(&KStore, vm::obj(pc)).unwrap();
         vm::check(s);
+        audit();
     };
     let q = |clear| loop {
         if let Ok(r) = kvm::pager::query(&mut KStore, &pcap, 0, 4, clear, &mut budget()) {

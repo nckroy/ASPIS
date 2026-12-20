@@ -37,7 +37,7 @@ pub(crate) mod phys;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub(crate) mod space;
 #[cfg(aspis_test_build)]
-mod tests;
+pub mod tests;
 pub(crate) mod untyped;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub(crate) mod user;

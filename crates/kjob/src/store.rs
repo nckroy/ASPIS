@@ -215,6 +215,16 @@ fn cut_from<M: Mem>(m: &M, root: Job, pa: u64) -> bool {
 /// a cycle, ends the walk. For tests and the kernel's debug checks:
 /// O(n · boot pieces).
 pub fn walk<M: Mem>(m: &M, root: Job, limit: u64) -> Result<u64, Error> {
+    walk_with(m, root, limit, |_| {})
+}
+
+/// [`walk`], calling `f` with each page on the list.
+pub fn walk_with<M: Mem>(
+    m: &M,
+    root: Job,
+    limit: u64,
+    mut f: impl FnMut(u64),
+) -> Result<u64, Error> {
     let mut total = 0;
     let mut b = object::get(m, root, HEAD);
     while b != NIL {
@@ -222,6 +232,7 @@ pub fn walk<M: Mem>(m: &M, root: Job, limit: u64) -> Result<u64, Error> {
             return Err(Error::Corrupt);
         }
         total += 1;
+        f(b);
         b = m.read_word(b);
     }
     if total != object::get(m, root, LISTED) {

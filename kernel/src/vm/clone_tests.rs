@@ -20,6 +20,7 @@ use crate::ipc::testkit::idle_thread_in;
 use crate::sched::fault::Kind as FaultKind;
 use crate::sched::object::{Tcb, flag};
 use crate::sched::testkit::{self, Spec, make_room, ms, space as test_space, spawn_in};
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::user::Program;
@@ -186,7 +187,8 @@ fn check(spaces: &[SlotRef], objects: &[SlotRef]) {
     for &o in objs.iter().take(objects.len()) {
         kvm::check::object(&KStore, o).unwrap_or_else(|e| panic!("{:#x}: {e:?}", o.0));
     }
-    kvm::check::shares(&KStore, &objs[..objects.len()]).unwrap_or_else(|e| panic!("{e:?}"));
+    kvm::check::shares(&KStore, &objs[..objects.len()], &mut [(0, 0); 256])
+        .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 /// Deletes the object whose capability is in `mo`: its mappings, then it.
@@ -272,6 +274,7 @@ crate::kernel_test!(vm_cow_break_reaches_every_mapping, {
     let c_obj = vm::obj(c);
     let mut n = 0;
     while kvm::range::run(&mut KStore, c_obj, &mut every()).is_err() {
+        audit();
         check(&[s1, spaces[0], spaces[1], spaces[2]], &[mo, c]);
         n += 1;
         assert!(n < 64, "the break never ended");
@@ -499,6 +502,7 @@ crate::kernel_test!(vm_long_clone_ops_restart_under_force_preempt, {
     let cap = cap::cap(c);
     let mut calls = 0;
     while kvm::clone::decommit(&mut KStore, &cap, 0, 2, &mut every()).is_err() {
+        audit();
         calls += 1;
     }
     assert!(calls > 0, "no preemption point");
