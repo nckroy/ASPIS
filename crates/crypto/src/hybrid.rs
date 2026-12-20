@@ -4,7 +4,7 @@
 //! The hybrid key exchange X25519MLKEM768 (RFC 10024), ASPIS's TLS 1.3
 //! group (ADR 0003, rule 1; ADR 0020, rule 2; feature `hybrid`).
 //!
-//! It is built from this crate's [`ml_kem`] and [`x25519`] wrappers, and
+//! It is built from this crate's [`ml_kem`] and `x25519` wrappers, and
 //! adds only the concatenations and their checks. In each, the ML-KEM part
 //! comes first, the reverse of the name (RFC 10024, section 4.1):
 //!
@@ -170,7 +170,7 @@ impl X25519MlKem768ClientShare {
         let mut out = [0; CLIENT_SHARE_LEN];
         let (ek, pk) = out.split_at_mut(ml_kem::ENCAPSULATION_KEY_LEN);
         ek.copy_from_slice(&self.ml_kem.to_bytes());
-        pk.copy_from_slice(self.x25519.as_bytes());
+        pk.copy_from_slice(&self.x25519.to_bytes());
         out
     }
 
@@ -236,7 +236,7 @@ impl X25519MlKem768ServerShare {
         let mut out = [0; SERVER_SHARE_LEN];
         let (ct, pk) = out.split_at_mut(ml_kem::CIPHERTEXT_LEN);
         ct.copy_from_slice(&self.ml_kem.to_bytes());
-        pk.copy_from_slice(self.x25519.as_bytes());
+        pk.copy_from_slice(&self.x25519.to_bytes());
         out
     }
 }

@@ -5,7 +5,7 @@
 //! rule 5): each clears itself on drop, those with equality compare in
 //! constant time, and none prints its octets. That none is `Clone` or
 //! `Copy` is checked by review of their definitions. The crate-private
-//! signing keys are checked in `src/kat.rs`. AES-128-GCM's key and the
+//! signing keys and X25519 secret key are checked in `src/kat.rs`. AES-128-GCM's key and the
 //! header-protection keys exist only with the `quic` feature, and are
 //! checked only there. The hybrid key exchange's key and secret are
 //! checked with the `hybrid` feature.
@@ -23,7 +23,6 @@ use aspis_crypto::ml_kem::MlKem768DecapsulationKey;
 use aspis_crypto::quic::{
     Aes128HeaderProtectionKey, Aes256HeaderProtectionKey, ChaCha20HeaderProtectionKey,
 };
-use aspis_crypto::x25519::X25519SecretKey;
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
@@ -36,8 +35,8 @@ fn ct<T: ConstantTimeEq + Eq>() {}
 /// pseudorandom keys, and the ML-KEM-768 decapsulation key and composite
 /// signing key (through their seeds) have constant-time equality, and
 /// `==` goes through it. The AEAD keys, the header-protection keys, the
-/// HMAC states, the X25519 secret key and the hybrid decapsulation key
-/// have no equality at all: nothing needs to compare them.
+/// HMAC states and the hybrid decapsulation key have no equality at all:
+/// nothing needs to compare them.
 #[test]
 fn secret_types() {
     zod::<SharedSecret>();
@@ -55,7 +54,6 @@ fn secret_types() {
     zod::<HmacSha256>();
     zod::<HmacSha384>();
     zod::<HmacSha512>();
-    zod::<X25519SecretKey>();
     zod::<MlKem768DecapsulationKey>();
     zod::<CompositeSigningKey>();
     #[cfg(feature = "hybrid")]
@@ -131,7 +129,6 @@ fn debug_redacts() {
         format!("{:?}", HmacSha256::new(&bytes)),
         format!("{:?}", HmacSha384::new(&bytes)),
         format!("{:?}", HmacSha512::new(&bytes)),
-        format!("{:?}", X25519SecretKey::from_seed(&[0x5A; 32])),
         format!("{:?}", MlKem768DecapsulationKey::from_seed(&[0x5A; 64])),
         format!("{:?}", CompositeSigningKey::from_bytes(&[0x5A; 64])),
     ]

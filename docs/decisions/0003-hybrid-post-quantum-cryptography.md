@@ -4,7 +4,7 @@
 # 0003. Hybrid post-quantum cryptography
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-27
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -24,7 +24,12 @@ The founding requirement is that RPC between nodes be secured with modern, latti
 
 - Handshakes are large. An ML-DSA-65 signature (3,309 bytes) exceeds the 1,280-byte IPv6 minimum MTU on its own, so handshakes must fragment. RPC authenticates with TLS 1.3 and composite certificates ([0020](0020-realm-certificate-authority.md), rule 3), so its handshakes carry signatures. Authenticating with key exchange instead (TLS AuthKEM) can be added through crypto agility if it is standardized.
 - Each identity has two key pairs, and a handshake costs more computation than a classical one.
-- Security survives a break of either the classical or the lattice half.
+- **Security survives a break of either half, but not of both.** A hybrid whose classical half is broken is as strong as its lattice half.
+- **The classical half may be weaker than its key size suggests.**
+  - In December 2026, Anthropic and OpenAI said they had found weaknesses in "some of the cryptography that protects the internet". They said NIST's post-quantum standards aren't affected. As of 2026-12-19, no public primary statement names an algorithm, and none says Ed25519 or X25519 is broken.
+  - NSA's advisory of the same month tells its readers to check for elliptic curves other than P-384 and P-521, and for EdDSA. Its older suite, CNSA 1.0, already excluded them.
+  - So ASPIS counts on ML-KEM-768 and ML-DSA-65 to hold on their own, and keeps the classical half in case a flaw is found in them. The rules above don't change.
+  - Where ASPIS must sign with a classical key alone, the key is RSA of at least 3,072 bits, never an elliptic curve ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6), and `aspis-crypto` gives out no X25519 secret on its own ([0069](0069-cryptography-libraries.md), rule 2). What outside issuers, users' credentials and the edge's key exchange may use is open: D105, D117 and D137 ([design backlog](../design/design-backlog.md)). Rule 2's Ed25519 half is to be replaced by RSA-3072, by the project owner's choice of 2026-12-19. D167 holds that decision until its own change edits this record.
 
 ## References
 
@@ -32,3 +37,5 @@ The founding requirement is that RPC between nodes be secured with modern, latti
 - [FIPS 203, ML-KEM](https://csrc.nist.gov/pubs/fips/203/final)
 - [FIPS 204, ML-DSA](https://csrc.nist.gov/pubs/fips/204/final)
 - [0069](0069-cryptography-libraries.md), the libraries
+- [Anthropic and OpenAI, joint statement on cryptography](https://www.anthropic.com/news/joint-statement-cryptography), 2026-12-05
+- [NSA, Immediate Actions to Push Toward Post-Quantum](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF), PP-26-4956, version 1.0, December 2026

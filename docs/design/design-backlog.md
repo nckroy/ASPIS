@@ -3,15 +3,16 @@
 
 # Design backlog
 
-*2026-11-24, updated 2026-12-14. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
+*2026-11-24, updated 2026-12-19. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
 
 This note lists the design decisions that ASPIS still has to make. Each sits under the milestone it must be settled before, and the entries are numbered D01, D02, … in that order. Within a milestone they follow the order in which the build reaches them. The [build plan](build-plan.md) splits the build into chunks (C01, C02, …) and milestones, and says which chunk each decision unblocks.
 
-An entry has a title and four parts:
+An entry has a title and these parts:
 
 - **Decide:** what has to be decided.
 - **Why open:** what the accepted records leave open, with citations.
 - **Options:** the options the documents have named so far. The backlog chooses none of them.
+- **Constraint:** in some entries only: a rule or fact that limits the options.
 - **Blocks:** the chunks that can't be finished without the decision. **Depends on:** the decisions it needs first.
 
 A settled entry stays in place, with a **Settled:** line naming the record that settled it and the date it was accepted. An entry that is only partly settled has a **Settled in part:** line instead, which says what is still open. The rest of the entry is kept as the record of what was asked.
@@ -649,6 +650,19 @@ Chunks C25 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-wi
 - **Options:** every signer signs through the key service by capability and never holds its key.
 - **Blocks:** C25. **Depends on:** D28, D33.
 
+D167 was added on 2026-12-19 and is numbered out of order.
+
+**D167. The classical half of the composite signature**
+
+- **Decide:** which classical algorithm pairs with ML-DSA-65 in ASPIS's composite, in place of Ed25519: in the node's genesis key, the root's and intermediates' keys, the tree-signing key and the token-signing keys.
+- **Why open:** [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2 and [0020](../decisions/0020-realm-certificate-authority.md), rule 2 choose Ed25519. The statements of December 2026 leave doubt about elliptic curves, and name no algorithm (0003, Consequences). The choice gets expensive once C25 mints the first genesis key. A node's UUID is a hash over the composite's OID and public key ([0070](../decisions/0070-the-object-id-format.md), rule 8), so a later change gives the node a new authority. Its well-known IDs change, with any identity URI built on them, and the node must enroll again. IDs already minted keep their values ([0001](../decisions/0001-object-identifiers.md), rule 5). No record covers changing a genesis key's algorithm.
+- **Options:** RFC 10073 defines each pair.
+  - **Keep Ed25519** (`id-MLDSA65-Ed25519-SHA512`).
+  - **ECDSA on P-384** (`id-MLDSA65-ECDSA-P384-SHA512`). The published subexponential algorithm ([ePrint 2026/3187](https://eprint.iacr.org/2026/3187)), which is far too slow to threaten any deployed curve, isn't specific to 256-bit curves.
+  - **RSA-3072 with PSS** (`id-MLDSA65-RSA3072-PSS-SHA512`), which rests on factoring, not on elliptic curves. RFC 10073 recommends it where RSA is required (section 10.4).
+- **The project owner chose RSA-3072** on 2026-12-19. Key exchange stays `X25519MLKEM768`: TLS 1.3 has no RSA key exchange, and ML-KEM-768 alone keeps the secret. The choice takes effect with a separate change, which edits 0003, 0015, 0017, 0020, 0029, 0069 and 0070 and reworks `aspis-crypto`'s composite. Still to settle in that change: the token signatures' identifier (D86), how a key is generated from the entropy service's bytes, and the cost on the Raspberry Pi 4.
+- **Blocks:** C25, C28, C35. **Depends on:** D33.
+
 **D60. The Rust `std` port: its name and its randomness**
 
 - **Decide:** the target's name; where `std` gets randomness, such as `HashMap` seeds; whether any server that starts before the gate may use `std`.
@@ -850,8 +864,8 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 
 - **Decide:** which revisions to pin (the WIMSE identifier, credentials, proof token and mutual-TLS drafts; the JOSE composite draft); the composite `alg` string and its JWK form; when to fall back to RFC 9964's ML-DSA-65.
 - **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 and [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10 pin drafts by revision without choosing the revisions ([workload identity note §7](workload-identity.md#7-open-questions)).
-- **Options:** the current revisions: identifier -04, credentials -03, proof token -02, mutual TLS -03, JOSE composite -06.
-- **Blocks:** C37. **Depends on:** D33.
+- **Options:** the current revisions: identifier -04, credentials -03, proof token -02, mutual TLS -03, JOSE composite -07 (2026-11-23). That revision has no identifier for [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3's ML-DSA-65 with Ed25519, which -06 had, and no RSA pair, so none for D167's choice either. So tokens need a private `alg` string, RFC 9964's ML-DSA-65, or an RSA pair in a later revision.
+- **Blocks:** C37. **Depends on:** D33, D167.
 
 **D87. The lease and coherence protocol**
 
@@ -872,6 +886,7 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 - **Decide:** custody, entropy class, where they are minted, rotation, the `kid` scheme and publication, for the composite token-signing key and for the external ML-DSA-65 and classical keys.
 - **Why open:** nodes need cached keys to keep verifying tokens in a partition ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), Consequences), and the external keys rotate separately ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 5 and Consequences). None of them is in [0021](../decisions/0021-entropy-before-keys.md), rule 5's list.
 - **Options:** an ASPIS-native federation key minted at the ceremony; an online key certified by a ceremony key; a key-set object with a well-known ID.
+- **Constraint:** the external classical key is RSA of at least 3,072 bits, never ECDSA or EdDSA ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6).
 - **Blocks:** C38. **Depends on:** D58, D88.
 
 **D90. Token exchange and delegation**
@@ -1000,6 +1015,7 @@ D162 was added on 2026-11-25, with D150 to D161, and is numbered out of order. I
 - **Decide:** the login protocol between dm and the provider; how passwords, passkeys over USB HID and smart cards are stored and checked; which key a user's tokens bind to; `acr` values and the step-up flow.
 - **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 names the credentials, [0019](../decisions/0019-authzen-decision-protocol.md), rule 7 the step-up hints, and the realm's CA certifies no people ([0020](../decisions/0020-realm-certificate-authority.md), rule 4).
 - **Options:** a native IDL interface on the provider; a per-session dm key in the key service; a typed error carrying `acr_values`; smart-card keys registered with the provider, as passkeys are, or certified by an external PKI configured per realm.
+- **Constraint:** passkeys and smart cards commonly sign with `ES256`, and some with Ed25519. No post-quantum half protects such a login, so the decision must say which algorithms are accepted, for which `acr` values, and what replaces them ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), Consequences).
 - **Blocks:** C46. **Depends on:** D85.
 
 **D106. The userland, the base and conformance**
@@ -1092,7 +1108,8 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 
 - **Decide:** TLS over TCP and IPv4 for browsers; HTTP/3 at the edge; classical key exchange and Web PKI key types; which further endpoints hold Web PKI certificates; how external HTTPS clients prove possession of their tokens.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rule 11 says nothing of the App API's HTTPS binding and `git push` ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 12), generated HTTPS bindings ([0027](../decisions/0027-applications-extend-the-system.md), rule 10) or `/.well-known/api-catalog` ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 10) (see [Conflicts](#conflicts-between-accepted-adrs)). Every token is sender-constrained ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3).
-- **Options:** DPoP; RFC 8705 mutual TLS; WIMSE's proof-token HTTP binding; `X25519MLKEM768` with an X25519 fallback; ECDSA P-256 Web PKI certificates.
+- **Options:** DPoP; RFC 8705 mutual TLS; WIMSE's proof-token HTTP binding; `X25519MLKEM768` alone, or with a classical fallback, on P-384 or X25519, for clients without it; RSA-3072 Web PKI certificates.
+- **Constraint:** the edge's own certificate keys are RSA of at least 3,072 bits ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6). From 2027-03-15, Chrome refuses a Web PKI chain in which any CA key is P-256 ([Chrome Root Program, 2026-12-03](https://groups.google.com/a/ccadb.org/g/public/c/E4M_IG6VT_o)), so the issuing CA's chain matters too. A session that falls back to classical key exchange can be recorded and decrypted later, and a fallback on X25519 or P-384 needs a change to [0069](../decisions/0069-cryptography-libraries.md), rule 2, since `aspis-crypto` offers neither on its own.
 - **Blocks:** C52. **Depends on:** D65, D66.
 
 **D118. DNS, ACME, outbound Web PKI trust, and hosts that aren't nodes**
@@ -1243,7 +1260,8 @@ Chunks C59 to C62, C67 and C82 ([build plan](build-plan.md#m9-federation-and-ext
 
 - **Decide:** classical algorithms for external audiences; SPIFFE bundle profiles; whether to propose composite JOSE algorithms for SVIDs; how CI issuers without federation chains are trusted; whether the provider offers login to hosted apps' users; which edge services run as twelve-factor apps.
 - **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6 and [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rules 5, 6 and 9 set the frame. [0026](../decisions/0026-realm-as-cloud-provider.md), rule 12 has CI systems exchange their own tokens, while [0017](../decisions/0017-openid-federation-membership.md), rule 4 accepts an external identity only through a trust chain (see [Conflicts](#conflicts-between-accepted-adrs)). The rest is open ([workload identity note §7](workload-identity.md#7-open-questions); [twelve-factor note §9](twelve-factor-apps.md#9-open-questions)).
-- **Options:** RS256 or ES256, per audience; the `https_web` profile only, or `https_spiffe` too; the realm as trust anchor, issuing statements for configured CI issuers; an issuer with a pinned JWKS under policy, which would need a change to 0017 rule 4.
+- **Options:** PS256 or RS256, per audience; the `https_web` profile only, or `https_spiffe` too; the realm as trust anchor, issuing statements for configured CI issuers; an issuer with a pinned JWKS under policy, which would need a change to 0017 rule 4.
+- **Constraint:** ASPIS's own external keys are RSA of at least 3,072 bits ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6). Outside issuers also use ECDSA and EdDSA, and the realm re-issues what it accepts from them as post-quantum tokens, so the decision must say which of their algorithms the edge accepts. A forged outside token reaches no further than that issuer's authority ([0017](../decisions/0017-openid-federation-membership.md), rule 5).
 - **Blocks:** C59. **Depends on:** D89.
 
 **D138. PKI publication**
@@ -1468,7 +1486,7 @@ Later on 2026-11-25 the project owner accepted 22 more records, [0047](../decisi
 Items listed as open, or as conflicts, that an accepted rule already decides.
 
 - **The identity URI's path.** [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 2: `spiffe://<realm-domain>/<object-id-text>`, the bare object ID, as [0020](../decisions/0020-realm-certificate-authority.md), rule 5 requires. A typed prefix would need a change to that rule. Closed.
-- **The root's algorithm.** [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-Ed25519-SHA512` for every certificate the realm issues, the root's included. A stronger root would need a change to that rule, which [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 5 allows.
+- **The root's algorithm.** [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-Ed25519-SHA512` for every certificate the realm issues, the root's included. A stronger root would need a change to that rule, which [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 5 allows. D167 replaces the classical half.
 - **The form of entity identifiers.** [0017](../decisions/0017-openid-federation-membership.md), rule 1: HTTPS. An `aspis:` profile would need a change to that rule.
 - **Cross-certifying other realms.** [0020](../decisions/0020-realm-certificate-authority.md), rules 1 and 10: the root issues each cross-certificate, in a ceremony. An online cross-certification CA would need a change to rule 1. The rest is in D141.
 - **Whether the root key needs a full-entropy source.** [0021](../decisions/0021-entropy-before-keys.md), rules 5 and 6: the ceremony runs on a node with a physical source and prediction resistance, and an HSM's entropy may be mixed in but is never credited ([entropy note §6](entropy-and-first-keys.md#6-open-questions)).

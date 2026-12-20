@@ -8,8 +8,9 @@
 //! composition: with fixed inputs, each share and the secret must equal
 //! the concatenation, ML-KEM first, of the component wrappers' outputs,
 //! which match NIST's ACVP ML-KEM-768 vectors and RFC 7748's X25519
-//! vectors (`tests/ml_kem.rs`, `tests/x25519.rs`). The inputs are taken
-//! from those vector files. The rest checks RFC 10024's refusals and
+//! vectors (`tests/ml_kem.rs`, `src/kat.rs`). The inputs are taken from
+//! those vector files. X25519 on its own is crate-private, so its values
+//! here are the vectors' own, or x25519-dalek's. The rest checks RFC 10024's refusals and
 //! ML-KEM's implicit rejection through the hybrid.
 
 mod common;
@@ -23,12 +24,14 @@ use aspis_crypto::hybrid::{
 use aspis_crypto::ml_kem::{
     CIPHERTEXT_LEN, ENCAPSULATION_KEY_LEN, MlKem768Ciphertext, MlKem768DecapsulationKey,
 };
-use aspis_crypto::x25519::{KEY_LEN, X25519PublicKey, X25519SecretKey};
 use common::{Value, array, field, hex, vectors};
 
 const RFC7748: &str = include_str!("data/rfc7748.json");
 const KEYGEN: &str = include_str!("data/acvp/ml-kem-768-keygen.json");
 const ENCAP_DECAP: &str = include_str!("data/acvp/ml-kem-768-encapdecap.json");
+
+/// The length of an X25519 key (RFC 7748, section 5).
+const KEY_LEN: usize = 32;
 
 /// The tests of every group whose `function` is `function`, or of every
 /// group if it is `None`.
@@ -68,7 +71,7 @@ fn cat(a: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The u-coordinates of small order, as in `tests/x25519.rs`: X25519 of
+/// The u-coordinates of small order, as in `src/kat.rs`: X25519 of
 /// each is zero for every scalar.
 const SMALL_ORDER: [&str; 7] = [
     "0000000000000000000000000000000000000000000000000000000000000000",
@@ -143,7 +146,7 @@ fn encapsulation_by_composition() {
 }
 
 /// The client's side: for each ACVP keyGen seed with Alice's X25519 key,
-/// a server share made by the component wrappers, with Bob's key,
+/// a server share of the ML-KEM wrapper's ciphertext and Bob's public key
 /// decapsulates to ML-KEM's secret ‖ RFC 7748, section 6.1's K.
 #[test]
 fn decapsulation_by_composition() {
@@ -151,8 +154,7 @@ fn decapsulation_by_composition() {
     for (i, t) in acvp(KEYGEN, None).iter().enumerate() {
         let ml_kem = MlKem768DecapsulationKey::from_seed(&seed(t));
         let (ct, k) = ml_kem.encapsulation_key().encapsulate(&[i as u8 + 1; 32]);
-        let bob = X25519SecretKey::from_seed(&array(&x, "bobPrivateKey"));
-        let server = cat(&ct.to_bytes(), &bob.public_key().to_bytes());
+        let server = cat(&ct.to_bytes(), &field(&x, "bobPublicKey"));
         let server = X25519MlKem768ServerShare::from_bytes(&server).unwrap();
         let client =
             X25519MlKem768DecapsulationKey::from_seed(&seed(t), &array(&x, "alicePrivateKey"));
@@ -340,10 +342,9 @@ fn tampering_changes_the_secret() {
             .unwrap();
         assert_ne!(got, secret, "X25519 octet {i}");
         assert_eq!(&got.as_bytes()[..32], ml_kem, "X25519 octet {i}");
-        let bob = X25519PublicKey::from_bytes(&s[CIPHERTEXT_LEN..]).unwrap();
-        let alice = X25519SecretKey::from_seed(&array(&x, "alicePrivateKey"));
-        let k = alice.diffie_hellman(&bob).unwrap();
-        assert_eq!(&got.as_bytes()[32..], k.as_bytes(), "X25519 octet {i}");
+        let bob = s[CIPHERTEXT_LEN..].try_into().unwrap();
+        let k = x25519_dalek::x25519(array(&x, "alicePrivateKey"), bob);
+        assert_eq!(&got.as_bytes()[32..], &k, "X25519 octet {i}");
     }
     // The ciphertext alone decapsulates to the same ML-KEM half.
     let ct = MlKem768Ciphertext::from_bytes(&server[..CIPHERTEXT_LEN]).unwrap();

@@ -23,9 +23,9 @@
 //!   9001, section 5.4). ADR 0003, rule 4 admits AES-128 only for QUIC
 //!   v1's Initial packets and Retry tags, whose keys come from public
 //!   values;
-//! - `x25519` and `ml-kem`: X25519 ([`x25519`], RFC 7748) and ML-KEM-768
-//!   ([`ml_kem`], FIPS 203), the halves of the hybrid key exchange (ADR
-//!   0003, rule 1);
+//! - `x25519` and `ml-kem`: X25519 (RFC 7748) and ML-KEM-768 ([`ml_kem`],
+//!   FIPS 203), the halves of the hybrid key exchange (ADR 0003, rule 1).
+//!   X25519 is crate-private: only the hybrid uses it (ADR 0069, rule 2);
 //! - `hybrid`, which needs `x25519` and `ml-kem`: the hybrid itself, TLS
 //!   1.3's group X25519MLKEM768 ([`hybrid`], RFC 10024), with its shares,
 //!   their checks and the 64-octet shared secret;
@@ -104,11 +104,19 @@ pub mod quic;
 #[cfg(feature = "ml-dsa")]
 mod rng;
 #[cfg(feature = "x25519")]
-pub mod x25519;
+pub(crate) mod x25519;
 
-// Known-answer tests that need the crate-private signing keys, or the
-// libraries' expanded key forms, which the public API never takes.
-#[cfg(all(test, any(feature = "ed25519", feature = "ml-dsa", feature = "ml-kem")))]
+// Known-answer tests that need the crate-private signing keys or X25519, or
+// the libraries' expanded key forms, which the public API never takes.
+#[cfg(all(
+    test,
+    any(
+        feature = "x25519",
+        feature = "ed25519",
+        feature = "ml-dsa",
+        feature = "ml-kem"
+    )
+))]
 mod kat;
 
 /// The prefix of every composite message representative, the ASCII string
