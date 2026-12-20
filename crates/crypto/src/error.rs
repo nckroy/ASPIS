@@ -16,7 +16,8 @@ pub enum Error {
     /// is shorter than a tag or longer than the cipher takes.
     Length,
     /// An encoded input is malformed: an ML-DSA signature's hint or z, or
-    /// a non-canonical Ed25519 point or scalar.
+    /// a non-canonical Ed25519 point or scalar, or an RSA key that isn't
+    /// the one form rule 5 takes.
     Encoding,
     /// A small-order Ed25519 public key or R (rule 5).
     WeakKey,
@@ -34,10 +35,20 @@ pub enum Error {
     /// An OID, TLS codepoint or JOSE name that names no algorithm here
     /// (rule 6).
     UnknownAlgorithm,
-    /// ML-DSA signing failed: the library's rejection sampling ran out, or
-    /// the caller's hedge was refused (a composite's all-zero hedge, rule
-    /// 3).
+    /// Signing failed: ML-DSA's rejection sampling ran out, RSA's private
+    /// operation failed its check, or a part of the caller's randomness
+    /// for a composite was all zeros (rule 3).
     SigningFailed,
+    /// An RSA key search that found no key, a key that failed its test
+    /// signature, or a composite's seed with an all-zero part (ADR 0069,
+    /// rule 3). Try again with a fresh seed.
+    KeyGeneration,
+    /// A stored private key that isn't the one its public key belongs to
+    /// (rule 5), such as one from a corrupted file.
+    KeyMismatch,
+    /// A DRBG that has served all the requests one seeding allows (NIST SP
+    /// 800-90A, Table 2).
+    ReseedRequired,
 }
 
 impl fmt::Display for Error {
@@ -53,6 +64,9 @@ impl fmt::Display for Error {
             Self::OutputLength => "output length out of range",
             Self::UnknownAlgorithm => "unknown algorithm",
             Self::SigningFailed => "signing failed",
+            Self::KeyGeneration => "key generation failed",
+            Self::KeyMismatch => "private key doesn't match its public key",
+            Self::ReseedRequired => "generator needs reseeding",
         })
     }
 }

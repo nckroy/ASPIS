@@ -9,14 +9,16 @@
 //! files.
 //!
 //! The differential seam runs here against no oracle, and against one
-//! built on the libraries' raw APIs and aspis-crypto's public API, which
-//! must agree. C71's oracle is libcrux, inside `fuzz/`.
+//! built on the libraries' raw APIs, aspis-crypto's public API and, for
+//! RSA, `common/pss.rs`, which must agree. C71's oracle is libcrux, inside `fuzz/`.
 //!
 //! AES-128-GCM and QUIC's header protection exist only with the crate's
 //! `quic` feature. Without it, their seeds go through the entries too, and
 //! the tests check that those selectors do nothing.
 
 mod common;
+#[path = "common/pss.rs"]
+mod pss;
 
 use aspis_crypto::Error;
 #[cfg(feature = "quic")]
@@ -40,6 +42,7 @@ const KEM_ENCAP_DECAP: &str = include_str!("data/acvp/ml-kem-768-encapdecap.json
 const DSA_KEYGEN: &str = include_str!("data/acvp/ml-dsa-65-keygen.json");
 const DSA_SIGGEN: &str = include_str!("data/acvp/ml-dsa-65-siggen.json");
 const DSA_SIGVER: &str = include_str!("data/acvp/ml-dsa-65-sigver.json");
+const RSA_PSS: &str = include_str!("data/wycheproof/rsa_pss_3072_sha256_mgf1_32.json");
 
 /// Every test of every group of an ACVP file.
 fn acvp(text: &str) -> Vec<Value> {
@@ -125,7 +128,8 @@ fn public_keys() -> Vec<Vec<u8>> {
         }
     }
     let (t, _, _) = rfc10073();
-    out.push(with(4, &[&base64(t.get("pk").as_str())]));
+    let composite = base64(t.get("pk").as_str());
+    out.push(with(4, &[&composite]));
     // Weak and malformed forms the mutations might miss: the Ed25519
     // identity, and its non-canonical encoding y = 1 + p.
     out.push(with(
@@ -140,6 +144,10 @@ fn public_keys() -> Vec<Vec<u8>> {
             "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
         )],
     ));
+    // A composite key whose modulus is even.
+    let mut even = composite;
+    even[2350 - 6] ^= 1;
+    out.push(with(4, &[&even]));
     out
 }
 
@@ -429,8 +437,9 @@ fn replay(entry: fn(&[u8]) -> Result<(), Error>, inputs: &[Vec<u8>], kinds: &mut
 
 /// Every vector, and its mutations, goes through its entry, and the
 /// corpus reaches every refusal an entry can return (ADR 0068, the gate's
-/// item 4). `OutputLength` and `SigningFailed` aren't returned by any
-/// entry (see `aspis_crypto::fuzz`).
+/// item 4). `OutputLength`, `SigningFailed`, `KeyGeneration`,
+/// `KeyMismatch` and `ReseedRequired` aren't returned by any entry (see
+/// `aspis_crypto::fuzz`).
 #[test]
 fn replay_vectors_and_error_kinds() {
     let mut kinds = Vec::new();
@@ -455,18 +464,21 @@ fn replay_vectors_and_error_kinds() {
     ] {
         assert!(kinds.contains(&kind), "the corpus never reaches {kind:?}");
     }
-    assert!(!kinds.contains(&Error::OutputLength));
-    assert!(!kinds.contains(&Error::SigningFailed));
+    assert_eq!(kinds.len(), 8, "an undocumented kind: {kinds:?}");
 }
 
 /// The seeds that should be accepted are: each vector key, ciphertext and
 /// signature, the passing verifications, and the sealed AEAD inputs.
 #[test]
 fn vectors_accepted() {
-    // All but the last two, the weak and malformed seeds. ML-KEM's
+    // All but the last three, the weak and malformed seeds. ML-KEM's
     // key-check vectors include five keys that fail the modulus check.
     let keys = public_keys();
-    for k in &keys[..keys.len() - 2] {
+    let malformed = [Error::WeakKey, Error::Encoding, Error::Encoding];
+    for (k, e) in keys[keys.len() - 3..].iter().zip(malformed) {
+        assert_eq!(fuzz::public_key(k), Err(e));
+    }
+    for k in &keys[..keys.len() - 3] {
         let r = fuzz::public_key(k);
         assert!(r.is_ok() || r == Err(Error::Modulus), "{r:?}");
     }
@@ -602,14 +614,47 @@ fn differential_inputs() -> Vec<Vec<u8>> {
             ],
         ));
     }
-    // The composite: RFC 10073's key, with Appendix E's message and
-    // context, under hedges that flip a bit of either half for the
-    // laxness check, and under the refused all-zero one; and contexts of
-    // 255, 256 and 300 octets, the last two refused whatever the hedge.
-    let (sk, m) = (composite_key(), rfc10073().1);
-    for (rnd, ctx) in composite_inputs() {
-        out.push(with(20, &[&sk, &rnd, &ctx_field(&ctx), &m]));
+    // The composite: RFC 10073's ξ and each pinned RSA key, with Appendix
+    // E's message and context, under randomness that flips a bit of either
+    // half for the laxness check, and with each part all zeros, which is
+    // refused; and contexts of 255, 256 and 300 octets, the last two
+    // refused whatever the randomness.
+    let (t, m, ctx) = rfc10073();
+    for which in 0..2 {
+        for (rnd, ctx) in composite_inputs() {
+            out.push(with(
+                20,
+                &[&composite_xi(), &[which], &rnd, &ctx_field(&ctx), &m],
+            ));
+        }
+        out.push(with(24, &[&[which], &[0x66; 32], &[0x67; 48], &m]));
+        // rsa.rs signs with any salt and blinding; the composite refuses
+        // zeros.
+        out.push(with(24, &[&[which], &[0; 80], &m]));
     }
+    // RSA-PSS verification: the RFC's two RSA halves over M′, then under
+    // an even modulus and a short one, and Wycheproof's cases.
+    let pk = base64(t.get("pk").as_str());
+    let n = &pk[1952 + 9..2350 - 5];
+    for (k, ctx) in [("s", &b""[..]), ("sWithContext", &ctx)] {
+        let sig = &base64(t.get(k).as_str())[3309..];
+        let mp = [
+            &aspis_crypto::composite::PREFIX[..],
+            aspis_crypto::composite::LABEL,
+            &[u8::try_from(ctx.len()).unwrap()],
+            ctx,
+            &aspis_crypto::hash::sha512(&m),
+        ]
+        .concat();
+        out.push(with(25, &[n, sig, &mp]));
+        for (pos, xor) in [(383, 1), (0, 0x80)] {
+            let mut bad = n.to_vec();
+            bad[pos] ^= xor;
+            out.push(with(25, &[&bad, sig, &mp]));
+        }
+        out.push(with(25, &[n, n, &mp]));
+    }
+    out.extend(wycheproof().into_iter().map(|(input, _)| input));
     // RFC 9001's AES-128-GCM payloads and AES-128 header protection,
     // which are skipped without `quic`.
     for t in rfc9001() {
@@ -633,20 +678,48 @@ fn differential_inputs() -> Vec<Vec<u8>> {
     out
 }
 
-/// RFC 10073's composite private key.
-fn composite_key() -> Vec<u8> {
-    base64(rfc10073().0.get("sk").as_str())
+/// Wycheproof's RSA-PSS cases as the differential's selector 25 reads
+/// them, each with whether it verifies. The five signatures of another
+/// length than 384 octets are left out: the entry takes a fixed one.
+fn wycheproof() -> Vec<(Vec<u8>, bool)> {
+    let v = vectors(RSA_PSS);
+    let group = &v.get("testGroups").as_array()[0];
+    let n = field(group.get("publicKey"), "modulus");
+    assert_eq!((n.len(), n[0]), (385, 0));
+    let out: Vec<_> = group
+        .get("tests")
+        .as_array()
+        .iter()
+        .filter(|t| field(t, "sig").len() == 384)
+        .map(|t| {
+            let input = with(25, &[&n[1..], &field(t, "sig"), &field(t, "msg")]);
+            (input, t.get("result").as_str() == "valid")
+        })
+        .collect();
+    assert_eq!(out.len(), 103);
+    out
 }
 
-/// The composite's hedges and contexts for the differential: Appendix
+/// ξ of RFC 10073's composite private key, its first 32 octets.
+fn composite_xi() -> Vec<u8> {
+    base64(rfc10073().0.get("sk").as_str())[..32].to_vec()
+}
+
+/// The composite's randomness and contexts for the differential: Appendix
 /// E's context and none, under rnd of 0x66 octets (whose first four are
 /// even, so the laxness check flips a bit of the ML-DSA-65 half), of 0x67
-/// (odd: the Ed25519 half) and of zeros; and contexts of 255, 256 and 300
-/// octets.
-fn composite_inputs() -> Vec<([u8; 32], Vec<u8>)> {
+/// (odd: the RSA half), and of 0x66 octets with the hedge, the salt or the
+/// blinding seed all zeros; and contexts of 255, 256 and 300 octets.
+fn composite_inputs() -> Vec<([u8; 112], Vec<u8>)> {
     let ctx = rfc10073().2;
     let mut out = Vec::new();
-    for rnd in [[0x66; 32], [0x67; 32], [0; 32]] {
+    let mut rnds = vec![[0x66; 112], [0x67; 112], [0; 112]];
+    for part in [0..32, 32..64, 64..112] {
+        let mut rnd = [0x66; 112];
+        rnd[part].fill(0);
+        rnds.push(rnd);
+    }
+    for rnd in rnds {
         out.push((rnd, ctx.clone()));
         out.push((rnd, Vec::new()));
         for n in [255, 256, 300] {
@@ -831,6 +904,30 @@ impl Oracle for Raw {
         };
         Some(pk.verify_with_context(m, ctx, &sig))
     }
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8],
+    ) -> Option<[u8; 384]> {
+        Some(pss::sign(n, d, salt, m))
+    }
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+        Some(pss::verify(n, m, sig))
+    }
+}
+
+/// The RSA oracle gives Wycheproof's verdicts, so agreeing with it means
+/// something.
+#[test]
+fn raw_rsa_oracle() {
+    for (i, (input, valid)) in wycheproof().iter().enumerate() {
+        let (n, rest) = input[1..].split_at(384);
+        let (sig, m) = rest.split_at(384);
+        let got = Raw.rsa_3072_verify(n.try_into().unwrap(), m, sig.try_into().unwrap());
+        assert_eq!(got, Some(*valid), "{i}");
+    }
 }
 
 /// The raw oracle agrees with aspis-crypto over every input.
@@ -897,7 +994,7 @@ fn quic_selectors_skipped() {
             panic!("AES-256 header protection reached without quic")
         }
     }
-    assert_eq!(DIFFERENTIAL_PRIMITIVES, 24);
+    assert_eq!(DIFFERENTIAL_PRIMITIVES, 26);
     for sel in 21..24 {
         fuzz::differential(&Loud, &with(sel, &[&[7; 64]]));
     }
@@ -928,22 +1025,28 @@ fn differential_detects_a_wrong_x25519_public_key() {
     fuzz::differential(&Flip, &with(12, &[&field(t, "inputScalar"), &u]));
 }
 
-/// The composite's input with one of [`composite_inputs`]' hedges, no
-/// context and Appendix E's message.
-fn composite_input(rnd: [u8; 32]) -> Vec<u8> {
+/// The composite's input with 112 octets of `rnd`, the first pinned RSA
+/// key, no context and Appendix E's message.
+fn composite_input(rnd: u8) -> Vec<u8> {
     with(
         20,
-        &[&composite_key(), &rnd, &ctx_field(b""), &rfc10073().1],
+        &[
+            &composite_xi(),
+            &[0],
+            &[rnd; 112],
+            &ctx_field(b""),
+            &rfc10073().1,
+        ],
     )
 }
 
-/// The laxness check needs both halves: an oracle whose Ed25519 accepts
-/// anything expects the composite to accept a signature whose Ed25519
-/// half has a bit flipped (rnd of 0x67 octets picks that half), and the
+/// The laxness check needs both halves: an oracle whose RSA accepts
+/// anything expects the composite to accept a signature whose RSA half
+/// has a bit flipped (rnd of 0x67 octets picks that half), and the
 /// composite's verifier, which refuses it, makes the target panic.
 #[test]
 #[should_panic(expected = "composite verification differs from the oracle")]
-fn differential_detects_a_lax_ed25519_half() {
+fn differential_detects_a_lax_rsa_half() {
     struct Lax;
     impl Oracle for Lax {
         fn ml_dsa_65_verify(
@@ -955,14 +1058,14 @@ fn differential_detects_a_lax_ed25519_half() {
         ) -> Option<bool> {
             Raw.ml_dsa_65_verify(pk, m, ctx, sig)
         }
-        fn ed25519_verify(&self, _pk: &[u8; 32], _m: &[u8], _sig: &[u8; 64]) -> Option<bool> {
+        fn rsa_3072_verify(&self, _n: &[u8; 384], _m: &[u8], _sig: &[u8; 384]) -> Option<bool> {
             Some(true)
         }
     }
-    fuzz::differential(&Lax, &composite_input([0x67; 32]));
+    fuzz::differential(&Lax, &composite_input(0x67));
 }
 
-/// As [`differential_detects_a_lax_ed25519_half`], for the ML-DSA-65
+/// As [`differential_detects_a_lax_rsa_half`], for the ML-DSA-65
 /// half (rnd of 0x66 octets).
 #[test]
 #[should_panic(expected = "composite verification differs from the oracle")]
@@ -978,11 +1081,61 @@ fn differential_detects_a_lax_ml_dsa_half() {
         ) -> Option<bool> {
             Some(true)
         }
-        fn ed25519_verify(&self, pk: &[u8; 32], m: &[u8], sig: &[u8; 64]) -> Option<bool> {
-            Raw.ed25519_verify(pk, m, sig)
+        fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+            Raw.rsa_3072_verify(n, m, sig)
         }
     }
-    fuzz::differential(&Lax, &composite_input([0x66; 32]));
+    fuzz::differential(&Lax, &composite_input(0x66));
+}
+
+/// An oracle whose RSA signatures have a bit flipped, and whose RSA
+/// verdicts are reversed.
+struct WrongRsa;
+impl Oracle for WrongRsa {
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8],
+    ) -> Option<[u8; 384]> {
+        let mut sig = Raw.rsa_3072_sign(n, d, salt, m)?;
+        sig[383] ^= 1;
+        Some(sig)
+    }
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+        Raw.rsa_3072_verify(n, m, sig).map(|ok| !ok)
+    }
+}
+
+/// A wrong RSA half makes the composite's comparison panic.
+#[test]
+#[should_panic(expected = "composite RSA half differs from the oracle")]
+fn differential_detects_a_wrong_composite_rsa_half() {
+    fuzz::differential(&WrongRsa, &composite_input(0x66));
+}
+
+/// A wrong RSA signature makes the target panic.
+#[test]
+#[should_panic(expected = "RSA signature differs from the oracle")]
+fn differential_detects_a_wrong_rsa_signature() {
+    fuzz::differential(&WrongRsa, &with(24, &[&[0; 81], b"m"]));
+}
+
+/// An RSA verdict that differs makes the target panic, whichever side is
+/// laxer.
+#[test]
+fn differential_detects_a_wrong_rsa_verdict() {
+    let cases = wycheproof();
+    for valid in [true, false] {
+        let (input, _) = cases.iter().find(|(_, v)| *v == valid).unwrap();
+        let caught = std::panic::catch_unwind(|| fuzz::differential(&WrongRsa, input));
+        let message = *caught.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            message.contains("RSA verification differs from the oracle"),
+            "{message}"
+        );
+    }
 }
 
 /// `aead_open` gives `Length` exactly for input shorter than a tag, and

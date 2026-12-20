@@ -4,7 +4,7 @@
 # 0029. The founding node's initial certificate is self-signed
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -24,7 +24,7 @@ The [key flows](../design/key-flows.md#3-realm-creation-ceremony) listed this as
 2. **The node's genesis key signs it.**
    - The certified key is the founding node's operational TLS key, never the genesis key itself, so the certificate is the genesis key's certification of the operational key, in X.509 form ([0001](0001-object-identifiers.md), rule 3; [0020](0020-realm-certificate-authority.md), rule 4).
    - "Self-signed" means signed by the node itself. In RFC 5280's terms the certificate is self-issued: the node is both its issuer and its subject, and the signature is the genesis key's, not the certified key's.
-   - Otherwise it follows the X.509-SVID profile: one URI subjectAltName, `spiffe://<realm-domain>/<object-id-text>` ([0020](0020-realm-certificate-authority.md), rule 5; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 2); `id-MLDSA65-Ed25519-SHA512`, which the composite genesis key already uses ([0003](0003-hybrid-post-quantum-cryptography.md), rule 2; [0020](0020-realm-certificate-authority.md), rule 2); and a life of seven days at most ([0020](0020-realm-certificate-authority.md), rule 7).
+   - Otherwise it follows the X.509-SVID profile: one URI subjectAltName, `spiffe://<realm-domain>/<object-id-text>` ([0020](0020-realm-certificate-authority.md), rule 5; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 2); `id-MLDSA65-RSA3072-PSS-SHA512`, which the composite genesis key already uses ([0003](0003-hybrid-post-quantum-cryptography.md), rule 2; [0020](0020-realm-certificate-authority.md), rule 2); and a life of seven days at most ([0020](0020-realm-certificate-authority.md), rule 7).
 3. **The ceremony records it in the authorization tree's genesis state.** The first signed root commits to it, as to every certificate in force ([0020](0020-realm-certificate-authority.md), rule 7). It is the only certificate in force that no CA issued.
 4. **Only the founding node uses it.** Every node trusts one anchor, its own realm's root ([0020](0020-realm-certificate-authority.md), rule 10), and a certificate signed with a node's genesis key doesn't chain to that root. So no other node, and no other realm, ever accepts the initial certificate.
 5. **The founding node replaces it by renewal.**

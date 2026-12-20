@@ -3,11 +3,11 @@
 
 # aspis-crypto's known-answer vectors
 
-*2026-11-26, updated 2026-11-27. The vectors of [ADR 0069](../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, and where each comes from.*
+*2026-11-26, updated 2026-12-19. The vectors of [ADR 0069](../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, and where each comes from.*
 
-Each file here holds test vectors copied from a standard. The values are unchanged. They are written as lowercase hex, without the spaces and line breaks of the source. RFC 10073's Appendix E is the exception: it is JSON with base64 values, kept as published without its line breaks. Each file keeps its source's notice ([0033](../../../../docs/decisions/0033-contributions-docs-license-and-notice-years.md), rule 3), recorded in `REUSE.toml`, and its source's legends are repeated below.
+Each file here holds test vectors copied from a standard, or from a project that publishes them. The values are unchanged. The RFCs' are written as lowercase hex, without the spaces and line breaks of the source. RFC 10073's Appendix E is the exception: it is JSON with base64 values, kept as published without its line breaks. The files of `acvp/` and `wycheproof/` keep their publishers' form. Each file keeps its source's notice ([0033](../../../../docs/decisions/0033-contributions-docs-license-and-notice-years.md), rule 3), recorded in `REUSE.toml`, and its source's legends are repeated below.
 
-The files share one shape, close to NIST ACVP's: `{"source": "...", "tests": [{"tcId": "...", ...}]}`. Each field takes the RFC's own name. `rfc10073.json` keeps its two appendices apart, and `rfc9001.json` adds two fields beside its tests, as described below.
+The RFCs' files share one shape, close to NIST ACVP's: `{"source": "...", "tests": [{"tcId": "...", ...}]}`. Each field takes the RFC's own name. `rfc10073.json` keeps its two appendices apart, and `rfc9001.json` adds two fields beside its tests, as described below.
 
 The tests read the files with the JSON reader in `../common/json.rs`.
 
@@ -17,6 +17,7 @@ Some vectors aren't kept here:
 - The GCM specification's test cases are constants in `../aead.rs`. The specification states no license or notice.
 - FIPS 197's AES example vectors are constants in `../quic.rs`. They are a work of the US government, with no notice.
 - RFC 10024 (`X25519MLKEM768`) publishes no test vectors. `../hybrid.rs` tests the hybrid by composition, from the ML-KEM-768 and X25519 vectors here.
+- The two pinned RSA-3072 keys are constants in `../../src/fuzz.rs`. They are ASPIS's own, and "The pinned RSA keys" below says how they were checked.
 
 ## `rfc4231.json`: HMAC-SHA-256, -384 and -512
 
@@ -72,11 +73,12 @@ Some vectors aren't kept here:
   >
   > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (http://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document.
 
-## `rfc10073.json`: the composite `id-MLDSA65-Ed25519-SHA512`
+## `rfc10073.json`: composite signatures
 
 - **Source:** RFC 10073, "Composite Module-Lattice-Based Digital Signature Algorithm (ML-DSA) for Use in X.509 Public Key Infrastructure", M. Ounsworth, J. Gray, M. Pala, J. Klaußner and S. Fluhrer, November 2026, an IETF Stream document.
   - `appendixD`: Appendix D's two message-representative examples, which are for `id-MLDSA65-ECDSA-P256-SHA512`. The tests use their pre-hash and the layout after the label. Values are hex, as the RFC prints them.
-  - `appendixE`: Appendix E's message `m` and context `ctx`, and the one test object whose `tcId` is `id-MLDSA65-Ed25519-SHA512`, with every field as published, in base64: `pk`, `x5c`, `sk`, `sk_pkcs8`, `s` and `sWithContext`. The other algorithms' objects are left out. `x5c` and `sk_pkcs8` are kept for C28.
+  - `appendixE`: Appendix E's message `m` and context `ctx`, and the test object whose `tcId` is `id-MLDSA65-RSA3072-PSS-SHA512`, with every field as published, in base64: `pk`, `x5c`, `sk`, `sk_pkcs8`, `s` and `sWithContext`. The other algorithms' objects are left out. The tests verify the certificate in `x5c` without an X.509 parser. `sk_pkcs8` is kept for C28.
+- **Added by ASPIS:** RSASSA-PSS is salted, and the RFC doesn't give its signatures' salts. Each can be recovered from the signature with the public key (RFC 8017, section 9.1.2). `../../src/kat.rs` recovers them, compares them with the values it holds, and signs again with them, which gives the published RSA halves octet for octet. ML-DSA's randomness can't be recovered, so that half is tested by verifying.
 - **License:** `BSD-3-Clause`. Appendix E is JSON, and Appendix D's examples are tables of values, both Code Components in the IETF Trust's list, under the Revised BSD License of the Legal Provisions, Section 4.
 - **The RFC's notice:**
 
@@ -98,6 +100,27 @@ Some vectors aren't kept here:
   >
   > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document. Code Components extracted from this document must include Simplified BSD License text as described in Section 4.e of the Trust Legal Provisions and are provided without warranty as described in the Simplified BSD License.
 
-## `acvp/`: ML-KEM-768 and ML-DSA-65
+## `wycheproof/`: RSASSA-PSS
+
+`rsa_pss_3072_sha256_mgf1_32.json` is for RSASSA-PSS verification with a 3,072-bit modulus, SHA-256, MGF1 with SHA-256 and a 32-octet salt, the parameters RFC 10073 gives the composite's RSA half (section 6.1). It holds one key and 108 signatures, 63 of them valid.
+
+- **Source:** Project Wycheproof, `https://github.com/C2SP/wycheproof`, `testvectors_v1/rsa_pss_3072_sha256_mgf1_32_test.json` at commit `cb2308fa39a7451e03405ef4796d62dc9924d82d` (2026-12-14). It is an unchanged copy, under a shorter name. Its SHA-256 is `cca48433e6d1accb57f65b3396c4f4dd93c776467101c3f0948e74c283fd4749`.
+- **Why not NIST's:** NIST's ACVP sample vectors have none with these parameters. Their 3,072-bit groups with SHA-256 use an 8-octet salt.
+- **License:** `Apache-2.0`. The project's README says: "Copyright 2016-2026 The Wycheproof Authors, offered under the Apache License 2.0."
+
+## The pinned RSA keys
+
+`../../src/fuzz.rs` pins the keys that `aspis-crypto`'s RSA-3072 key search gives for two seeds, the octets 0x0f to 0x3e and the octets 0x49 to 0x78. `../../src/kat.rs` checks that it still does, and the differential signs with them. No standard publishes a vector for this search, and libcrux, the differential oracle, has no RSA key generation. So the search was written a second time, in Python, from FIPS 186-5 (appendices A.1.1, A.1.3 and B.3.1) and NIST SP 800-90A (section 10.1.2) rather than from the Rust, with the same requests to the generator in the same order.
+
+On 2026-12-19 both gave the same *p* and *q* for each seed:
+
+| Seed | *p* | *q* | SHA-256 of *p* ‖ *q*, each of 192 octets, big-endian |
+|---|---|---|---|
+| 0x0f to 0x3e | candidate 90 | the 69th after it | `2f31c5a94db2a9f17fadef5447119ccec9bf6305db0e005abc8bcaf2b4052976` |
+| 0x49 to 0x78 | candidate 42 | the 28th after it | `d8c5069a6aad5eecd16f70f164ba9aef4562b8c9b4b3960e61a2fb9b2cd009d4` |
+
+The Python tested each prime with 40 Miller-Rabin rounds and bases from the operating system, where the Rust uses four rounds and bases from the seed.
+
+## `acvp/`: ML-KEM-768, ML-DSA-65 and HMAC_DRBG
 
 NIST's ACVP vectors, under the NIST Software License. [acvp/README.md](acvp/README.md) names their source and what was changed.

@@ -14,7 +14,7 @@
 //! target's `max_len`, against `aspis_crypto::fuzz`'s module doc.
 //!
 //! Each test runs on a 16 MiB thread: the lattice schemes keep their state
-//! on the stack. The file's tests take about 0.1 s together at opt-level
+//! on the stack. The file's tests take about 0.8 s together at opt-level
 //! 1 (measured on an 18-core Mac), so they stay in every
 //! `cargo xtask test --host`.
 
@@ -30,11 +30,14 @@ use aspis_crypto::ml_dsa::{MlDsa65Signature, MlDsa65VerifyingKey};
 use common::on_big_stack;
 use fuzz_gate::crypto_oracle::{COMPARED, Libcrux, NOT_COMPARED, RECORDED, Recording};
 use fuzz_gate::crypto_repo::{
-    self, FIPS197_C1, FIPS197_C3, acvp, ctx_field, rfc, rfc10073, tc_name, vectors::field, with,
+    self, FIPS197_C1, FIPS197_C3, acvp, ctx_field, m_prime, rfc, rfc10073, tc_name,
+    vectors::{base64, field},
+    with, wycheproof_rsa_pss,
 };
 use fuzz_gate::crypto_targets::{
-    self, AEAD_LENGTHS, COMPOSITE, DIFFERENTIAL_KINDS, aead_kinds, composite_context_len,
-    decode_kinds, differential_compared, differential_kinds, split_entry, zero_hedge,
+    self, AEAD_LENGTHS, COMPOSITE, DIFFERENTIAL_KINDS, RSA_MODULUS, aead_kinds,
+    composite_context_len, decode_kinds, differential_compared, differential_kinds, split_entry,
+    zero_randomness,
 };
 use fuzz_gate::{CRYPTO_AEAD, CRYPTO_DIFFERENTIAL};
 
@@ -80,7 +83,7 @@ fn trait_methods() -> Vec<String> {
 #[test]
 fn recording_forwards_every_oracle_method() {
     let methods = trait_methods();
-    assert_eq!(methods.len(), 25, "{methods:?}");
+    assert_eq!(methods.len(), 27, "{methods:?}");
     assert_eq!(
         methods, RECORDED,
         "Recording's forwarded methods and the trait's"
@@ -137,6 +140,8 @@ enum Part {
     MlDsa65Public,
     MlDsa65Sign,
     MlDsa65Verify,
+    Rsa3072Sign,
+    Rsa3072Verify,
 }
 
 /// Every output component, each with the oracle method it comes from.
@@ -171,6 +176,8 @@ const PARTS: &[(Part, &str)] = &[
     (Part::MlDsa65Public, "ml_dsa_65_public"),
     (Part::MlDsa65Sign, "ml_dsa_65_sign"),
     (Part::MlDsa65Verify, "ml_dsa_65_verify"),
+    (Part::Rsa3072Sign, "rsa_3072_sign"),
+    (Part::Rsa3072Verify, "rsa_3072_verify"),
 ];
 
 /// [`Libcrux`], with one output component corrupted: bit 0 of its octet
@@ -339,6 +346,18 @@ impl Oracle for Flip {
             Part::MlDsa65Verify,
             Libcrux.ml_dsa_65_verify(pk, m, ctx, sig)?,
         ))
+    }
+    fn rsa_3072_sign(
+        &self,
+        n: &[u8; 384],
+        d: &[u8; 384],
+        salt: &[u8; 32],
+        m: &[u8],
+    ) -> Option<[u8; 384]> {
+        Some(self.out(Part::Rsa3072Sign, Libcrux.rsa_3072_sign(n, d, salt, m)?))
+    }
+    fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+        Some(self.verdict(Part::Rsa3072Verify, Libcrux.rsa_3072_verify(n, m, sig)?))
     }
 }
 
@@ -649,6 +668,70 @@ fn ml_dsa_known_answers() {
     }
 }
 
+/// RSASSA-PSS with a 3,072-bit key: Wycheproof's verdicts, and RFC 10073's
+/// key signing. The RFC doesn't give its signatures' salts, so this checks
+/// that libcrux's signature under the RFC's n and d is a function of the
+/// salt, and verifies; aspis-crypto's own tests recover the salts and
+/// reproduce the RFC's RSA halves.
+fn rsa_known_answers() {
+    let (n, tests) = wycheproof_rsa_pss();
+    let n: [u8; 384] = n.try_into().unwrap();
+    let (mut good, mut bad, mut wrong_length) = (0, 0, 0);
+    for t in tests {
+        let valid = t.get("result").as_str() == "valid";
+        let Ok(sig) = field(&t, "sig").try_into() else {
+            assert!(!valid);
+            wrong_length += 1;
+            continue;
+        };
+        let got = Libcrux.rsa_3072_verify(&n, &field(&t, "msg"), &sig);
+        assert_eq!(got, Some(valid), "{}", tc_name(&t));
+        if valid {
+            good += 1;
+        } else {
+            bad += 1;
+        }
+    }
+    assert_eq!((good, bad, wrong_length), (63, 40, 5));
+
+    let (t, m, ctx) = rfc10073();
+    let sk = base64(t.get("sk").as_str());
+    let pk = base64(t.get("pk").as_str());
+    // version, n, e, d and the primes (RFC 8017, appendix A.1.2).
+    let key = crypto_repo::vectors::der_integers(&sk[32..]);
+    let n: [u8; 384] = key[1].as_slice().try_into().unwrap();
+    assert_eq!(pk[RSA_MODULUS], n);
+    let mut d = [0; 384];
+    d[384 - key[3].len()..].copy_from_slice(&key[3]);
+    let sig = Libcrux.rsa_3072_sign(&n, &d, &[1; 32], &m).unwrap();
+    assert_eq!(Libcrux.rsa_3072_verify(&n, &m, &sig), Some(true));
+    assert_eq!(Libcrux.rsa_3072_verify(&n, b"", &sig), Some(false));
+    assert_eq!(Libcrux.rsa_3072_sign(&n, &d, &[1; 32], &m), Some(sig));
+    assert_ne!(Libcrux.rsa_3072_sign(&n, &d, &[2; 32], &m), Some(sig));
+
+    // The composite's halves: the RFC's ML-DSA-65 key from ξ, and both
+    // halves of both its signatures over M′.
+    let ml_dsa = Libcrux.ml_dsa_65_public(sk[..32].try_into().unwrap());
+    assert_eq!(ml_dsa.unwrap()[..], pk[..1952]);
+    for (name, ctx) in [("s", &b""[..]), ("sWithContext", &ctx)] {
+        let s = base64(t.get(name).as_str());
+        let (ml, rsa) = s.split_at(3309);
+        let mp = m_prime(&m, ctx);
+        let label = aspis_crypto::composite::LABEL;
+        let pk = pk[..1952].try_into().unwrap();
+        assert_eq!(
+            Libcrux.ml_dsa_65_verify(pk, &mp, label, ml.try_into().unwrap()),
+            Some(true),
+            "{name}"
+        );
+        assert_eq!(
+            Libcrux.rsa_3072_verify(&n, &mp, rsa.try_into().unwrap()),
+            Some(true),
+            "{name}"
+        );
+    }
+}
+
 /// The boundary lengths the entry reaches, through libcrux, each equal to
 /// aspis-crypto's answer: HKDF output of 0 and 255 × HashLen octets,
 /// SHAKE256 into an empty buffer, and each AEAD sealing an empty
@@ -708,19 +791,8 @@ fn libcrux_known_answers() {
         cipher_known_answers();
         ml_kem_known_answers();
         ml_dsa_known_answers();
+        rsa_known_answers();
         boundary_lengths();
-        // The composite's halves: RFC 10073's key gives its public key
-        // through the two key methods.
-        let (t, _, _) = rfc10073();
-        let sk = crypto_repo::vectors::base64(t.get("sk").as_str());
-        let pk = crypto_repo::vectors::base64(t.get("pk").as_str());
-        let ml = Libcrux
-            .ml_dsa_65_public(sk[..32].try_into().unwrap())
-            .unwrap();
-        let ed = Libcrux
-            .ed25519_public(sk[32..].try_into().unwrap())
-            .unwrap();
-        assert_eq!([&ml[..], &ed[..]].concat(), pk);
         // ctx_field is the entry's u16 context framing.
         assert_eq!(ctx_field(b"ab"), [0, 2, b'a', b'b']);
     });
@@ -742,14 +814,15 @@ fn libcrux_agrees_on_every_input() {
 
 /// Whether a `crypto-differential` seed may leave its primitive
 /// partly compared, as `crypto_targets::DIFFERENTIAL_KINDS` documents: a
-/// composite with a context over 255 octets, or under an all-zero hedge,
-/// which the entry refuses to sign after comparing the public keys; and
+/// composite with a context over 255 octets, or with a part of its
+/// randomness all zeros, which the entry refuses to sign after comparing the public keys; and
 /// an Ed25519 or ML-DSA-65 verification `aspis-crypto` refuses, where the
 /// oracle isn't asked: random filler, sigVer's failing vectors, and
-/// ML-DSA-65 vectors cut to `max_len`, whose messages changed. The
+/// ML-DSA-65 vectors cut to `max_len`, whose messages changed. RSA
+/// verification isn't here: the oracle is always asked. The
 /// generator names them so; every other seed must be compared in full.
 fn may_skip(name: &str, selector: u8, data: &[u8]) -> bool {
-    (selector == COMPOSITE && (composite_context_len(data) > 255 || zero_hedge(data)))
+    (selector == COMPOSITE && (composite_context_len(data) > 255 || zero_randomness(data)))
         || ([14, 19].contains(&selector) && name.contains("-filler-"))
         || (selector == 19 && (name.ends_with("-cut") || name.contains("-fail")))
 }
@@ -791,8 +864,8 @@ fn libcrux_compares_every_primitive() {
                 );
                 let want = if sel == COMPOSITE && composite_context_len(&d) > 255 {
                     "composite-context-too-long"
-                } else if sel == COMPOSITE && zero_hedge(&d) {
-                    "composite-zero-hedge"
+                } else if sel == COMPOSITE && zero_randomness(&d) {
+                    "composite-zero-randomness"
                 } else {
                     "not-compared"
                 };
@@ -817,7 +890,7 @@ fn libcrux_compares_every_primitive() {
             "a method libcrux can't answer: update the docs ({NOT_COMPARED:?})"
         );
         // The kinds table is `empty`, `not-compared`,
-        // `composite-context-too-long`, `composite-zero-hedge` and
+        // `composite-context-too-long`, `composite-zero-randomness` and
         // COMPARED's names, in order.
         let names: Vec<&str> = COMPARED.iter().map(|r| r.1).collect();
         assert_eq!(
@@ -827,7 +900,7 @@ fn libcrux_compares_every_primitive() {
                     "empty",
                     "not-compared",
                     "composite-context-too-long",
-                    "composite-zero-hedge",
+                    "composite-zero-randomness",
                 ][..],
                 &names
             ]
@@ -910,9 +983,9 @@ fn decode_seeds_reach_their_entries() {
                 assert!(want.contains(&kind), "{name}: {kind}, not {want:?}");
             }
         }
-        // 5 sigGen and 1 passing sigVer vector fit, and 3 failing sigVer
-        // vectors; the other 16 of the 25 are cut.
-        assert_eq!((ok, cut), (6, 16));
+        // 7 sigGen and 2 passing sigVer vectors fit, and 4 failing sigVer
+        // vectors; the other 12 of the 25 are cut.
+        assert_eq!((ok, cut), (9, 12));
     });
 }
 
@@ -994,13 +1067,13 @@ fn aead_seeds_reach_their_kinds() {
 #[test]
 fn max_lens_follow_the_module_doc() {
     use fuzz_gate::crypto_targets::*;
-    assert_eq!(PUBLIC_KEY_MAX, 1 + 1984 + 1024);
-    assert_eq!(PUBLIC_KEY_MAX, 3009);
+    assert_eq!(PUBLIC_KEY_MAX, 1 + 2350 + 1024);
+    assert_eq!(PUBLIC_KEY_MAX, 3375);
     assert_eq!(CIPHERTEXT_MAX, 1088 + 1024);
     assert_eq!(KEY_SHARE_MAX, 1 + 1216 + 1024);
-    assert_eq!(SIGNATURE_MAX, 1 + 3373 + 1024);
-    assert_eq!(VERIFY_MAX, 1 + 1984 + 3373 + 2 + 300 + 1024);
-    assert_eq!(VERIFY_MAX, 6684);
+    assert_eq!(SIGNATURE_MAX, 1 + 3693 + 1024);
+    assert_eq!(VERIFY_MAX, 1 + 2350 + 3693 + 2 + 300 + 1024);
+    assert_eq!(VERIFY_MAX, 7370);
     assert_eq!(ALGORITHM_MAX, 1 + 64 + 1024);
     assert_eq!(AEAD_MAX, 1 + 12 + 1 + 255 + 16_640 + 1024);
     assert_eq!(AEAD_MAX, 17_933);
@@ -1019,7 +1092,7 @@ fn max_lens_follow_the_module_doc() {
     .max()
     .unwrap();
     assert_eq!(DECODE_MAX, 1 + largest);
-    assert_eq!(fuzz_gate::CRYPTO_DECODE.max_len, 6685);
+    assert_eq!(fuzz_gate::CRYPTO_DECODE.max_len, 7371);
     assert_eq!(CRYPTO_AEAD.max_len, AEAD_MAX);
     assert_eq!(CRYPTO_DIFFERENTIAL.max_len, DIFFERENTIAL_MAX);
 }

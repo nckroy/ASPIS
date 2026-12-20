@@ -4,9 +4,9 @@
 //! HMAC (RFC 2104) and HKDF (RFC 5869) over SHA-2 (feature `sha2`).
 //!
 //! - HMAC-SHA-256 and HMAC-SHA-384 serve TLS 1.3's key schedule (ADR 0020,
-//!   rule 3), and HMAC-SHA-512 the entropy service's HMAC_DRBG (C21). A
-//!   tag is checked with [`HmacSha256::verify`] and its siblings, which
-//!   compare in constant time.
+//!   rule 3), and HMAC-SHA-512 the HMAC_DRBG of [`crate::drbg`]. A tag is
+//!   checked with [`HmacSha256::verify`] and its siblings, which compare in
+//!   constant time.
 //! - HKDF-SHA-256 and HKDF-SHA-384 give extract and expand separately, so
 //!   TLS 1.3's HKDF-Expand-Label (C29) can be built on [`Prk256::expand`].
 //!   [`Prk256::expand_array`] and [`Prk256::expand_prk`] keep the output
@@ -107,8 +107,8 @@ hmac_type!(
 );
 
 hmac_type!(
-    /// HMAC-SHA-512 (RFC 2104; RFC 4231), incrementally. C21's HMAC_DRBG
-    /// is built on it.
+    /// HMAC-SHA-512 (RFC 2104; RFC 4231), incrementally.
+    /// [`crate::drbg`] is built on it.
     HmacSha512,
     hmac_sha512,
     Sha512,

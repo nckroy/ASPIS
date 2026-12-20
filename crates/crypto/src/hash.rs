@@ -8,9 +8,10 @@
 //!   authorization tree's (ADR 0016). SHAKE256 is the extendable-output
 //!   function, for conditioning and derivation.
 //! - **SHA-2** (feature `sha2`, FIPS 180-4): SHA-256 and SHA-384 for TLS
-//!   1.3's transcripts and key schedule (ADR 0020, rule 3), and SHA-512
-//!   for Ed25519, the composite's pre-hash (RFC 10073) and the initial
-//!   image's digests.
+//!   1.3's transcripts and key schedule (ADR 0020, rule 3). SHA-256 is
+//!   also the hash of the composite's RSA half, and SHA-512 the
+//!   composite's pre-hash (RFC 10073), and the hash of Ed25519, of the
+//!   DRBG (ADR 0021, rule 8) and of the initial image's digests.
 //!
 //! Each hash has a one-shot function and an incremental state. The states
 //! are `Clone`, so a TLS transcript can be forked, and they clear their

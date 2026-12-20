@@ -69,27 +69,29 @@ fn der_matches_dotted() {
     assert_eq!(Algorithm::MlKem768.oid(), Some("2.16.840.1.101.3.4.4.2"));
     assert_eq!(Algorithm::Sha3_256.oid(), Some("2.16.840.1.101.3.4.2.8"));
     assert_eq!(
-        Algorithm::MlDsa65Ed25519Sha512.oid(),
-        Some("1.3.6.1.5.5.7.6.48")
+        Algorithm::MlDsa65Rsa3072PssSha512.oid(),
+        Some("1.3.6.1.5.5.7.6.41")
     );
 }
 
 #[test]
 fn unknowns_refused() {
     let unknown = Err(Error::UnknownAlgorithm);
-    // SHA-224, Ed448, ML-DSA-44, the composite with a trailing octet, a
+    // SHA-224, Ed448, ML-DSA-44 and id-MLDSA65-Ed25519-SHA512, another of
+    // RFC 10073's composites; then the composite with a trailing octet, a
     // truncated OID, and nothing.
     for dotted in [
         "2.16.840.1.101.3.4.2.4",
         "1.3.101.113",
         "2.16.840.1.101.3.4.3.17",
+        "1.3.6.1.5.5.7.6.48",
     ] {
         assert_eq!(Algorithm::from_oid_der(&der(dotted)), unknown, "{dotted}");
     }
-    let mut long = der("1.3.6.1.5.5.7.6.48");
+    let mut long = der("1.3.6.1.5.5.7.6.41");
     long.push(0x01);
     assert_eq!(Algorithm::from_oid_der(&long), unknown);
-    let short = der("1.3.6.1.5.5.7.6.48");
+    let short = der("1.3.6.1.5.5.7.6.41");
     assert_eq!(Algorithm::from_oid_der(&short[..short.len() - 1]), unknown);
     assert_eq!(Algorithm::from_oid_der(&[]), unknown);
     // mldsa44, ecdsa_secp256r1_sha256 (0x0403), ed448 (0x0808),
@@ -140,11 +142,11 @@ fn unknowns_refused() {
 /// 6), so it has neither yet.
 #[test]
 fn composite_has_no_tls_or_jose() {
-    assert_eq!(Algorithm::MlDsa65Ed25519Sha512.tls(), None);
-    assert_eq!(Algorithm::MlDsa65Ed25519Sha512.jose(), None);
+    assert_eq!(Algorithm::MlDsa65Rsa3072PssSha512.tls(), None);
+    assert_eq!(Algorithm::MlDsa65Rsa3072PssSha512.jose(), None);
     assert_eq!(
-        Algorithm::MlDsa65Ed25519Sha512.name(),
-        "id-MLDSA65-Ed25519-SHA512"
+        Algorithm::MlDsa65Rsa3072PssSha512.name(),
+        "id-MLDSA65-RSA3072-PSS-SHA512"
     );
 }
 

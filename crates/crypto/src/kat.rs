@@ -8,6 +8,9 @@
 //!   crate-private, because only the composite signs (ADR 0020, rule 2);
 //! - X25519, which is crate-private, because only the hybrid key exchange
 //!   uses it (ADR 0069, rule 2);
+//! - RSA-3072, which is crate-private, because only the composite signs
+//!   and verifies with it (ADR 0069, rule 2);
+//! - the DRBG's request counter, which can't reach its limit in a test;
 //! - the libraries' expanded key forms, which NIST's ACVP vectors use for
 //!   signing and decapsulation. ASPIS keys come only from seeds, so the
 //!   public API never takes them. Both crates deprecate those forms, so
@@ -22,6 +25,26 @@ mod common;
 /// Compiles only for types that clear themselves on drop.
 #[cfg(any(feature = "x25519", feature = "ed25519", feature = "ml-dsa"))]
 fn zod<T: zeroize::ZeroizeOnDrop>() {}
+
+/// HMAC_DRBG refuses to generate once it has served 2^48 requests (NIST SP
+/// 800-90A, Table 2), leaving the buffer as it was, until it is reseeded.
+/// Its known answers are in `tests/drbg.rs`.
+#[cfg(feature = "sha2")]
+#[test]
+fn drbg_reseed_interval() {
+    use crate::Error;
+    use crate::drbg::HmacDrbg;
+
+    let mut drbg = HmacDrbg::new(&[1; 32], &[2; 16], b"").unwrap();
+    let mut out = [0; 8];
+    drbg.reseed_counter = HmacDrbg::RESEED_INTERVAL;
+    assert_eq!(drbg.generate(&mut out, b""), Ok(()));
+    let served = out;
+    assert_eq!(drbg.generate(&mut out, b""), Err(Error::ReseedRequired));
+    assert_eq!(out, served);
+    drbg.reseed(&[3; 32], b"").unwrap();
+    assert_eq!(drbg.generate(&mut out, b""), Ok(()));
+}
 
 /// Known answers for X25519 (RFC 7748, sections 5.2 and 6.1), and the
 /// refusal of an all-zero shared secret (ADR 0069, rules 5 and 7).
@@ -199,8 +222,9 @@ mod ed25519 {
     }
 
     /// A standalone verifier refuses a message that starts with the
-    /// composite's prefix, even under a good signature (RFC 10073, section
-    /// 9.4; ADR 0020, rule 2). The composite's own check still accepts it.
+    /// composites' prefix, even under a good signature (RFC 10073, section
+    /// 9.4; ADR 0020, rule 2), such as a half of the RFC's composite with
+    /// Ed25519, which ASPIS doesn't use. Without the guard it verifies.
     /// A message that starts with less than the whole prefix is ordinary.
     #[test]
     fn composite_prefix_refused() {
@@ -466,12 +490,522 @@ mod composite {
         let ph = [0x11; 64];
         let ctx = [0x22; MAX_CONTEXT + 1];
         let m = representative(&ph, &ctx[..MAX_CONTEXT]).unwrap();
-        assert_eq!(m.as_bytes().len(), 32 + 30 + 1 + 255 + 64);
-        assert_eq!(m.as_bytes()[62], 255);
+        assert_eq!(m.as_bytes().len(), 32 + 34 + 1 + 255 + 64);
+        assert_eq!(m.as_bytes()[66], 255);
         assert!(representative(&ph, &ctx).is_err_and(|e| e == Error::ContextTooLong));
         assert_eq!(
             representative(&ph, b"").unwrap().as_bytes().len(),
-            32 + 30 + 1 + 64
+            32 + 34 + 1 + 64
         );
+    }
+}
+
+/// RSA-3072 with PSS (ADR 0069, rules 3 to 5 and 7).
+#[cfg(feature = "composite")]
+mod rsa {
+    use std::{format, vec::Vec};
+
+    use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
+    use crypto_bigint::{BoxedUint, Odd, U1536};
+    use rsa::PrivateKey;
+    use rsa::pss::SigningKey;
+    use rsa::rand_core::TryRng;
+    use rsa::signature::RandomizedSigner;
+    use sha2::Sha256;
+
+    use super::common::{base64, der_integers, field, hex, vectors};
+    use super::zod;
+    use crate::drbg::HmacDrbg;
+    use crate::fuzz::{RSA_KEY_SEEDS, RSA_KEYS};
+    use crate::hash::{sha256, sha512};
+    use crate::rng::{Expand, OneShot, SaltThenBlinding};
+    use crate::rsa::{
+        P_CANDIDATES, PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, Q_CANDIDATES, RsaPublicKey, RsaSigningKey,
+        SIGNATURE_LEN, close, eligible, large, remainder, signing_octets,
+    };
+    use crate::{COMPOSITE_PREFIX, Error};
+
+    const WYCHEPROOF: &str =
+        include_str!("../tests/data/wycheproof/rsa_pss_3072_sha256_mgf1_32.json");
+    const RFC10073: &str = include_str!("../tests/data/rfc10073.json");
+
+    /// The pinned key's seed, the octets 0x0f to 0x3e, and the key it
+    /// gives, p then q. A separate implementation of the search, in Python
+    /// and from the standards, gave the same octets
+    /// (`tests/data/README.md`). It finds p at candidate 90, and q 69
+    /// candidates later.
+    const SEED: [u8; 48] = RSA_KEY_SEEDS[0];
+    const PRIMES: [u8; PRIVATE_KEY_LEN] = RSA_KEYS[0];
+    const P_FOUND_AT: usize = 90;
+    const Q_FOUND_AT: usize = 69;
+
+    /// The least integer not below √2 × 2^1535, from Python's
+    /// `math.isqrt(2**3071) + 1`.
+    const LEAST_PRIME: &str = concat!(
+        "b504f333f9de6484597d89b3754abe9f1d6f60ba893ba84ced17ac8583339915",
+        "4afc83043ab8a2c3a8b1fe6fdc83db390f74a85e439c7b4a780487363dfa2768",
+        "d2202e8742af1f4e53059c6011bc337bcab1bc911688458a460abc722f7c4e33",
+        "c6d5a8a38bb7e9dccb2a634331f3c84df52f120f836e582eeaa4a0899040ca4a",
+        "81394ab6d8fd0efdf4d3a02cebc93e0c4264dabcd528b651b8cf341b6f8236c7",
+        "0104dc01fe32352f332a5e9f7bda1ebff6a1be3fca221307dea06241f7aa81c3",
+    );
+
+    fn pinned() -> RsaSigningKey {
+        RsaSigningKey::from_primes(&PRIMES).unwrap()
+    }
+
+    /// p ‖ q.
+    fn join(p: &U1536, q: &U1536) -> [u8; PRIVATE_KEY_LEN] {
+        [p.to_be_bytes().as_slice(), q.to_be_bytes().as_slice()]
+            .concat()
+            .try_into()
+            .unwrap()
+    }
+
+    /// The pinned key's p and q.
+    fn pinned_primes() -> (U1536, U1536) {
+        (
+            U1536::from_be_slice(&PRIMES[..192]),
+            U1536::from_be_slice(&PRIMES[192..]),
+        )
+    }
+
+    /// The modulus of a key's DER.
+    fn modulus(key: &RsaPublicKey) -> BoxedUint {
+        BoxedUint::from_be_slice(&key.modulus(), 3072).unwrap()
+    }
+
+    /// s^65537 mod n, as octets: the encoded message EM of a signature.
+    fn encoded_message(key: &RsaPublicKey, s: &BoxedUint) -> Vec<u8> {
+        let params = BoxedMontyParams::new(Odd::new(modulus(key)).unwrap());
+        BoxedMontyForm::new(s.clone(), &params)
+            .pow(&BoxedUint::from(65537u32))
+            .retrieve()
+            .to_be_bytes()
+            .to_vec()
+    }
+
+    /// The salt of a good signature, from the public key alone (RFC 8017,
+    /// section 9.1.2, steps 6 to 11, with MGF1 of appendix B.2.1).
+    fn salt_of(key: &RsaPublicKey, sig: &[u8; SIGNATURE_LEN]) -> [u8; 32] {
+        let em = encoded_message(key, &BoxedUint::from_be_slice(sig, 3072).unwrap());
+        assert_eq!(em[383], 0xbc);
+        let (db, h) = (&em[..351], &em[351..383]);
+        let mask = (0u32..11).flat_map(|i| sha256(&[h, &i.to_be_bytes()[..]].concat()));
+        let mut db: Vec<u8> = db.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+        db[0] &= 0x7f;
+        assert!(db[..318].iter().all(|&o| o == 0));
+        assert_eq!(db[318], 1);
+        db[319..].try_into().unwrap()
+    }
+
+    /// Every case of Wycheproof's file for these parameters: 63 good
+    /// signatures and 45 bad ones. A signature of another length is
+    /// refused before RSA sees it, since the composite takes only its own
+    /// length.
+    #[test]
+    fn wycheproof() {
+        let v = vectors(WYCHEPROOF);
+        let groups = v.get("testGroups").as_array();
+        assert_eq!(groups.len(), 1);
+        let g = &groups[0];
+        assert_eq!(g.get("sha").as_str(), "SHA-256");
+        assert_eq!(g.get("mgfSha").as_str(), "SHA-256");
+        assert_eq!(g.get("sLen").as_u64(), 32);
+        let der = field(g, "publicKeyAsn");
+        let key = RsaPublicKey::from_der(&der).unwrap();
+        assert_eq!(key.to_der(), der.as_slice());
+        let (mut good, mut bad, mut wrong_length) = (0, 0, 0);
+        for t in g.get("tests").as_array() {
+            let id = t.get("tcId").as_u64();
+            let valid = match t.get("result").as_str() {
+                "valid" => true,
+                "invalid" => false,
+                other => panic!("tcId {id}: {other}"),
+            };
+            let Ok(sig) = field(t, "sig").try_into() else {
+                assert!(!valid, "tcId {id}");
+                wrong_length += 1;
+                continue;
+            };
+            let got = key.verify(&field(t, "msg"), &sig);
+            if valid {
+                assert_eq!(got, Ok(()), "tcId {id}");
+                good += 1;
+            } else {
+                assert_eq!(got, Err(Error::Verification), "tcId {id}");
+                bad += 1;
+            }
+        }
+        assert_eq!((good, bad, wrong_length), (63, 40, 5));
+    }
+
+    /// RFC 10073, Appendix E: signing again with the key's two primes and
+    /// the salts recovered from the published signatures gives their RSA
+    /// halves, octet for octet.
+    #[test]
+    fn rfc10073_signs_again() {
+        let v = vectors(RFC10073);
+        let e = v.get("appendixE");
+        let t = e
+            .get("tests")
+            .as_array()
+            .iter()
+            .find(|t| t.get("tcId").as_str() == "id-MLDSA65-RSA3072-PSS-SHA512")
+            .unwrap();
+        let b = |key: &str| base64(t.get(key).as_str());
+        // sk is ML-DSA's seed, then an RSAPrivateKey: version, n, e, d, p,
+        // q, and the CRT values.
+        let ints = der_integers(&b("sk")[32..]);
+        let pq = [ints[4].as_slice(), &ints[5]].concat();
+        let key = RsaSigningKey::from_primes(pq.as_slice().try_into().unwrap()).unwrap();
+        assert_eq!(key.to_bytes().as_slice(), pq);
+        let pk = b("pk");
+        assert_eq!(key.public_key().to_der(), &pk[1952..]);
+        assert_eq!(
+            RsaPublicKey::from_der(&pk[1952..]).as_ref(),
+            Ok(key.public_key())
+        );
+
+        let m = base64(e.get("m").as_str());
+        let ctx = base64(e.get("ctx").as_str());
+        let cases = [
+            (
+                "s",
+                &b""[..],
+                "60f8b3fe8f7888969c7b07007cf063e0f4a3ad8bb6fac1a57437c880f003b111",
+            ),
+            (
+                "sWithContext",
+                &ctx,
+                "d0ea5916d05bf0f6c8601ae983b5edd20cd3aa6e97701c86b974bdf702f82b40",
+            ),
+        ];
+        for (name, ctx, salt) in cases {
+            // M′ (RFC 10073, section 2.2).
+            let mp = [
+                &COMPOSITE_PREFIX[..],
+                b"COMPSIG-MLDSA65-RSA3072-PSS-SHA512",
+                &[u8::try_from(ctx.len()).unwrap()],
+                ctx,
+                &sha512(&m),
+            ]
+            .concat();
+            let published: [u8; SIGNATURE_LEN] = b(name)[3309..].try_into().unwrap();
+            assert_eq!(key.public_key().verify(&mp, &published), Ok(()), "{name}");
+            let salt: [u8; 32] = hex(salt).try_into().unwrap();
+            assert_eq!(salt_of(key.public_key(), &published), salt, "{name}");
+            assert_eq!(key.sign(&mp, &salt, &[7; 48]), Ok(published), "{name}");
+        }
+    }
+
+    /// The salt recovered from a new signature is the one passed in, so
+    /// rsa still asks its generator for the salt first. The blinding
+    /// cancels out: another seed for it gives the same signature.
+    #[test]
+    fn salt_comes_first_and_blinding_cancels() {
+        let key = pinned();
+        let sig = key.sign(b"a message", &[3; 32], &[4; 48]).unwrap();
+        assert_eq!(key.public_key().verify(b"a message", &sig), Ok(()));
+        assert_eq!(salt_of(key.public_key(), &sig), [3; 32]);
+        assert_eq!(key.sign(b"a message", &[3; 32], &[5; 48]), Ok(sig));
+        let other = key.sign(b"a message", &[6; 32], &[4; 48]).unwrap();
+        assert_ne!(other, sig);
+        assert_eq!(key.public_key().verify(b"a message", &other), Ok(()));
+        assert_eq!(
+            key.public_key().verify(b"another message", &sig),
+            Err(Error::Verification)
+        );
+    }
+
+    /// With a generator that has the salt and nothing more, signing fails.
+    /// So rsa does ask for octets to blind with, and never signs without
+    /// them.
+    #[test]
+    fn blinding_is_on() {
+        let sig = pinned().sign_with(b"a message", &mut OneShot::new(&[3; 32]));
+        assert_eq!(sig, Err(Error::SigningFailed));
+    }
+
+    /// The octets a signature draws are the caller's salt, then HMAC_DRBG's
+    /// output for the caller's blinding seed, 32 octets of entropy and a
+    /// 16-octet nonce. The signature can't show this, since blinding
+    /// cancels out of it.
+    #[test]
+    fn blinding_comes_from_the_callers_seed() {
+        let seed: [u8; 48] = core::array::from_fn(|i| i as u8);
+        let drawn = |seed: &[u8; 48]| {
+            let mut r = signing_octets(&[9; 32], seed);
+            let (mut salt, mut rest) = ([0; 32], [0; 384]);
+            r.try_fill_bytes(&mut salt).unwrap();
+            assert_eq!(salt, [9; 32]);
+            r.try_fill_bytes(&mut rest).unwrap();
+            rest
+        };
+        let mut want = [0; 384];
+        HmacDrbg::new(
+            &seed[..32],
+            &seed[32..],
+            b"aspis-crypto rsa-3072 blinding 1",
+        )
+        .unwrap()
+        .generate(&mut want, b"")
+        .unwrap();
+        assert_eq!(drawn(&seed), want);
+        for i in [0, 31, 32, 47] {
+            let mut other = seed;
+            other[i] ^= 1;
+            assert_ne!(drawn(&other), want, "octet {i}");
+        }
+    }
+
+    /// The adapter refuses any first request but 32 octets, then gives the
+    /// blinding generator's output.
+    #[test]
+    fn salt_adapter() {
+        let drbg = || HmacDrbg::new(&[1; 32], &[2; 16], b"").unwrap();
+        let mut r = SaltThenBlinding::new(&[9; 32], drbg());
+        assert!(r.try_next_u32().is_err());
+        assert!(r.try_next_u64().is_err());
+        assert!(r.try_fill_bytes(&mut [0; 16]).is_err());
+        assert!(r.try_fill_bytes(&mut [0; 384]).is_err());
+        let mut salt = [0; 32];
+        assert!(r.try_fill_bytes(&mut salt).is_ok());
+        assert_eq!(salt, [9; 32]);
+        let (mut got, mut want) = ([0; 32], [0; 32]);
+        assert!(r.try_fill_bytes(&mut got).is_ok());
+        drbg().generate(&mut want, b"").unwrap();
+        assert_eq!(got, want);
+        assert!(r.try_next_u32().is_err());
+    }
+
+    /// A good signature with a salt of another length is refused.
+    #[test]
+    fn salt_lengths_refused() {
+        let key = pinned();
+        let (p, q) = pinned_primes();
+        let lib = PrivateKey::from_p_q(p.into(), q.into(), 65537u32.into()).unwrap();
+        let mut rng = Expand(HmacDrbg::new(&[1; 32], &[2; 16], b"").unwrap());
+        let mut sign = |salt_len| -> [u8; SIGNATURE_LEN] {
+            let signer = SigningKey::<Sha256>::new_with_salt_len(lib.clone(), salt_len);
+            let sig: std::boxed::Box<[u8]> = signer.sign_with_rng(&mut rng, b"m").into();
+            (*sig).try_into().unwrap()
+        };
+        assert_eq!(key.public_key().verify(b"m", &sign(32)), Ok(()));
+        for salt_len in [0, 20, 31, 33] {
+            assert_eq!(
+                key.public_key().verify(b"m", &sign(salt_len)),
+                Err(Error::Verification),
+                "{salt_len}"
+            );
+        }
+    }
+
+    /// A signature must be below the modulus (RFC 8017, section 5.2.2,
+    /// step 1). n itself is refused, and so is s + n, which stands for the
+    /// same residue as a good s.
+    #[test]
+    fn unreduced_signatures_refused() {
+        let key = pinned();
+        let vk = key.public_key();
+        let n = modulus(vk);
+        let octets = |x: &BoxedUint| <[u8; SIGNATURE_LEN]>::try_from(&*x.to_be_bytes()).unwrap();
+        assert_eq!(vk.verify(b"m", &octets(&n)), Err(Error::Verification));
+
+        // s + n fits in 384 octets for some signatures only: find one.
+        let (s, sum) = (0..64)
+            .find_map(|i| {
+                let sig = key.sign(b"m", &[i; 32], &[4; 48]).unwrap();
+                let s = BoxedUint::from_be_slice(&sig, 3072).unwrap();
+                let sum = s.wrapping_add(&n);
+                (sum > s).then_some((s, sum))
+            })
+            .unwrap();
+        assert_eq!(vk.verify(b"m", &octets(&s)), Ok(()));
+        assert_eq!(encoded_message(vk, &sum), encoded_message(vk, &s));
+        assert_eq!(vk.verify(b"m", &octets(&sum)), Err(Error::Verification));
+    }
+
+    /// Only RFC 10073's DER of a 3,072-bit odd modulus and the exponent
+    /// 65537 is a public key.
+    #[test]
+    fn public_key_strictness() {
+        let der = pinned().public_key().to_der();
+        let key = RsaPublicKey::from_der(&der).unwrap();
+        assert_eq!(key.to_der(), der);
+        assert_eq!(&key, pinned().public_key());
+        assert_eq!(format!("{key:?}"), "RsaPublicKey(398 octets)");
+
+        // Every bit of every fixed octet, e = 3 among them.
+        for i in (0..9).chain(393..398) {
+            for bit in 0..8 {
+                let mut bad = der;
+                bad[i] ^= 1 << bit;
+                assert_eq!(
+                    RsaPublicKey::from_der(&bad).err(),
+                    Some(Error::Encoding),
+                    "octet {i}, bit {bit}"
+                );
+            }
+        }
+        let mut e3 = der;
+        e3[393..].copy_from_slice(&[0x02, 0x03, 0x00, 0x00, 0x03]);
+        assert_eq!(RsaPublicKey::from_der(&e3).err(), Some(Error::Encoding));
+        // A modulus of 3,071 bits, and an even one.
+        let mut short = der;
+        short[9] &= 0x7f;
+        assert_eq!(RsaPublicKey::from_der(&short).err(), Some(Error::Encoding));
+        let mut even = der;
+        even[392] &= 0xfe;
+        assert_eq!(RsaPublicKey::from_der(&even).err(), Some(Error::Encoding));
+
+        let long = [&der[..], &[0]].concat();
+        for bad in [&b""[..], &der[..PUBLIC_KEY_LEN - 1], &long] {
+            assert_eq!(RsaPublicKey::from_der(bad).err(), Some(Error::Length));
+        }
+    }
+
+    /// The bounds on the primes are FIPS 186-5's (appendix A.1.1): at least
+    /// √2 × 2^1535, and more than 2^1436 apart.
+    #[test]
+    fn prime_bounds() {
+        let least = U1536::from_be_hex(LEAST_PRIME);
+        // The bound itself, apart from Python: 2^3071 lies between the
+        // squares of it and of the integer below it.
+        let square_is_large = |x: &U1536| x.widening_square().1.bit_vartime(1535);
+        assert!(square_is_large(&least));
+        assert!(!square_is_large(&least.wrapping_sub(&U1536::ONE)));
+        assert!(large(&least));
+        assert!(large(&U1536::MAX));
+        assert!(!large(&least.wrapping_sub(&U1536::ONE)));
+        assert!(!large(&U1536::ZERO));
+
+        let bound = U1536::ONE.shl_vartime(1436);
+        let near = least.wrapping_add(&bound);
+        let far = near.wrapping_add(&U1536::ONE);
+        for (p, q, want) in [
+            (least, least, true),
+            (least, near, true),
+            (least, far, false),
+            (least, U1536::MAX, false),
+        ] {
+            assert_eq!(close(&p, &q), want);
+            assert_eq!(close(&q, &p), want);
+        }
+    }
+
+    /// Primes that are even, too small, equal or too close are refused,
+    /// and so is a p for which 65537 has no inverse.
+    #[test]
+    fn private_key_strictness() {
+        let (p, q) = pinned_primes();
+        assert!(RsaSigningKey::from_primes(&join(&p, &q)).is_ok());
+        let two = U1536::from(2u32);
+        let small = U1536::from_be_hex(LEAST_PRIME)
+            .wrapping_sub(&two)
+            .bitor(&U1536::ONE);
+        // p' = 1 mod 65537, odd and large: p less (p − 1) mod 65537, then
+        // less 65537 if that is even.
+        let e = U1536::from(65537u32);
+        let rem = p.wrapping_sub(&U1536::ONE).rem_vartime(&e.to_nz().unwrap());
+        let mut uninvertible = p.wrapping_sub(&rem);
+        if !bool::from(uninvertible.is_odd()) {
+            uninvertible = uninvertible.wrapping_sub(&e);
+        }
+        let octets = |x: &U1536| x.to_be_bytes().as_slice().try_into().unwrap();
+        assert_eq!(remainder(&octets(&uninvertible)), 1);
+        // The search passes over such a candidate before it tests whether
+        // it is prime, and over one the caller doesn't want.
+        let passes = |x: &U1536, wanted: bool| eligible(x, &octets(x), |_| wanted);
+        assert!(!passes(&uninvertible, true));
+        assert!(passes(&p, true));
+        assert!(!passes(&p, false));
+        assert_eq!(
+            U1536::from(remainder(&octets(&p))),
+            rem.wrapping_add(&U1536::ONE)
+        );
+        for (name, bad) in [
+            ("even", p.wrapping_sub(&U1536::ONE)),
+            ("small", small),
+            ("zero", U1536::ZERO),
+            ("one", U1536::ONE),
+            ("equal", q),
+            ("close", q.wrapping_add(&two)),
+            ("no inverse", uninvertible),
+        ] {
+            for pq in [join(&bad, &q), join(&q, &bad)] {
+                assert_eq!(
+                    RsaSigningKey::from_primes(&pq).err(),
+                    Some(Error::Encoding),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// Each pinned seed gives its pinned key, which a separate
+    /// implementation of the search also found. A change here means a
+    /// library or this crate changed the search, which keys already stored
+    /// survive, but the standard may not.
+    #[test]
+    fn pinned_key_generation() {
+        for (seed, primes) in RSA_KEY_SEEDS.iter().zip(&RSA_KEYS) {
+            let key = RsaSigningKey::generate(seed).unwrap();
+            assert_eq!(&*key.to_bytes(), primes);
+            let loaded = RsaSigningKey::from_primes(primes).unwrap();
+            assert_eq!(key.public_key(), loaded.public_key());
+        }
+    }
+
+    /// A search that reaches its limit fails, rather than loop: one
+    /// candidate short of p, and one short of q. With just enough it
+    /// succeeds, so the limits count as FIPS 186-5 does.
+    #[test]
+    fn search_limits() {
+        let run = |p, q| RsaSigningKey::generate_within(&SEED, p, q).err();
+        assert_eq!(run(0, Q_CANDIDATES), Some(Error::KeyGeneration));
+        assert_eq!(
+            run(P_FOUND_AT - 1, Q_CANDIDATES),
+            Some(Error::KeyGeneration)
+        );
+        assert_eq!(
+            run(P_CANDIDATES, Q_FOUND_AT - 1),
+            Some(Error::KeyGeneration)
+        );
+        assert_eq!(run(P_FOUND_AT, Q_FOUND_AT), None);
+        assert_eq!((P_CANDIDATES, Q_CANDIDATES), (15_360, 30_720));
+    }
+
+    /// The modulus and the private exponent that the differential's oracle
+    /// takes are RFC 10073's: Appendix E's `sk` holds n and d.
+    #[test]
+    fn oracle_inputs() {
+        let v = vectors(RFC10073);
+        let t = &v.get("appendixE").get("tests").as_array()[0];
+        let ints = der_integers(&base64(t.get("sk").as_str())[32..]);
+        let pq = [ints[4].as_slice(), &ints[5]].concat();
+        let key = RsaSigningKey::from_primes(pq.as_slice().try_into().unwrap()).unwrap();
+        assert_eq!(key.public_key().modulus(), ints[1].as_slice());
+        // The RFC's d may be mod lcm(p − 1, q − 1) or mod their product, so
+        // it is checked by what it does: both undo the exponent 65537.
+        let n = BoxedMontyParams::new(Odd::new(modulus(key.public_key())).unwrap());
+        let sig = key.sign(b"m", &[3; 32], &[4; 48]).unwrap();
+        let em = encoded_message(
+            key.public_key(),
+            &BoxedUint::from_be_slice(&sig, 3072).unwrap(),
+        );
+        let em = BoxedMontyForm::new(BoxedUint::from_be_slice(&em, 3072).unwrap(), &n);
+        let mut theirs = [0; 384];
+        theirs[384 - ints[3].len()..].copy_from_slice(&ints[3]);
+        for d in [&*key.private_exponent(), &theirs] {
+            let s = em.pow(&BoxedUint::from_be_slice(d, 3072).unwrap());
+            assert_eq!(*s.retrieve().to_be_bytes(), sig);
+        }
+    }
+
+    #[test]
+    fn signing_key_is_secret() {
+        zod::<RsaSigningKey>();
+        assert_eq!(format!("{:?}", pinned()), "RsaSigningKey(..)");
     }
 }

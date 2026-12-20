@@ -112,7 +112,15 @@ precedence = "override"
 SPDX-FileCopyrightText = "2017 IETF Trust and the persons identified as the document authors"
 SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
 
-# NIST's ACVP vectors for ML-KEM-768 and ML-DSA-65, cut down from
+# Project Wycheproof's vectors for RSASSA-PSS, an unchanged copy
+# (crates/crypto/tests/data/README.md names the commit).
+[[annotations]]
+path = "crates/crypto/tests/data/wycheproof/*.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2016-2026 The Wycheproof Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# NIST's ACVP vectors for ML-KEM-768, ML-DSA-65 and HMAC_DRBG, cut down from
 # usnistgov/ACVP-Server, which is under the NIST Software License.
 # crates/crypto/tests/data/acvp/README.md says what was changed, and when.
 [[annotations]]

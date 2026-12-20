@@ -3,11 +3,12 @@
 
 //! ASPIS's cryptographic primitives (ADR 0069).
 //!
-//! RustCrypto's and dalek's crates supply every primitive (rule 1). This
-//! crate wraps them, and it is the only ASPIS crate that uses them, apart
-//! from SHA-512 in the boot stub and initfs and SHA-256 in xtask (rule 2).
-//! It is `no_std`, forbids `unsafe`, and allocates only with its `alloc`
-//! feature.
+//! RustCrypto's and dalek's crates supply every primitive, with
+//! `crypto-primes` for RSA's key search (rule 1). This crate wraps them,
+//! and it is the only ASPIS crate that uses them, apart from SHA-512 in
+//! the boot stub and initfs and SHA-256 in xtask (rule 2). It is `no_std`
+//! and forbids `unsafe`. It allocates only with its `alloc` feature, which
+//! `composite`, a default family, turns on.
 //!
 //! Each family is a cargo feature, so a user builds only what it takes:
 //!
@@ -15,7 +16,8 @@
 //!   ASPIS's own hashes (ADR 0003, rule 3) and the IDL lock;
 //! - `sha2`: [`hash::sha256`], [`hash::sha384`] and [`hash::sha512`]
 //!   (FIPS 180-4), HMAC and HKDF ([`mac`]), for TLS 1.3's key schedule
-//!   (ADR 0020, rule 3) and the entropy service's DRBG;
+//!   (ADR 0020, rule 3), and HMAC_DRBG with SHA-512 ([`drbg`]), for the
+//!   entropy service (ADR 0021, rules 7 and 8);
 //! - `aead`: ChaCha20-Poly1305 and AES-256-GCM ([`aead`]), the bulk
 //!   ciphers of ADR 0003, rule 4;
 //! - `quic`, which needs `aead`: QUIC v1's fixed ciphers, AES-128-GCM
@@ -31,12 +33,15 @@
 //!   their checks and the 64-octet shared secret;
 //! - `ed25519` and `ml-dsa`: verification of standalone Ed25519
 //!   ([`ed25519`], RFC 8032) and ML-DSA-65 ([`ml_dsa`], FIPS 204)
-//!   signatures, the components of ASPIS's composite signature (ADR 0003,
-//!   rule 2). Their signing keys are crate-private: only the composite
-//!   signs with them (ADR 0020, rule 2);
-//! - `composite`: ASPIS's signature, `id-MLDSA65-Ed25519-SHA512`
-//!   ([`composite`], RFC 10073; ADR 0020, rule 2), which needs the two
-//!   signature families and `sha2`.
+//!   signatures. Their signing keys are crate-private: ASPIS's own
+//!   signatures are the composite, which signs with ML-DSA-65, and nothing
+//!   signs with Ed25519 (ADR 0020, rule 2);
+//! - `composite`: ASPIS's signature, `id-MLDSA65-RSA3072-PSS-SHA512`
+//!   ([`composite`], RFC 10073; ADR 0003, rule 2; ADR 0020, rule 2). It
+//!   needs `ml-dsa` and `sha2`, and holds RSA-3072, which is crate-private
+//!   because only the composite uses it (ADR 0069, rule 2). It also needs
+//!   `alloc`, since rsa can't be built without it, so a program that signs
+//!   or verifies a composite needs a heap.
 //!
 //! Every family is a default feature but `quic`, and AES-128 is reachable
 //! only through `quic`. A crate that doesn't name it can't reach AES-128
@@ -52,8 +57,9 @@
 //! The rules every module keeps:
 //!
 //! - **Randomness is an input** (rule 3). Nothing here draws randomness.
-//!   Every key, nonce and hedge comes from the caller as bytes, and the
-//!   caller takes it from the entropy service (ADR 0021, rule 1).
+//!   Every key, seed, nonce, salt and hedge comes from the caller as
+//!   bytes, and the caller takes it from the entropy service (ADR 0021,
+//!   rule 1). [`drbg`] only expands a seed the caller gives it.
 //! - **Outside input is checked where it is decoded** (rule 5). Every
 //!   decoder takes octets and checks their exact length first.
 //! - **Secrets are cleared and compared in constant time** (rule 5).
@@ -63,7 +69,11 @@
 //!   The clearing covers this crate's types and its own copies, not the
 //!   libraries' internal stack temporaries (such as ML-DSA's per-signature
 //!   randomness or HMAC's padded key): a server that holds long-term keys
-//!   relies on its process isolation for those.
+//!   relies on its process isolation for those. Nor does it cover rsa's
+//!   heap memory: rsa leaves key material in blocks it has freed, and even
+//!   a dropped key leaves a copy of one prime there. Every process that
+//!   holds an RSA private key therefore clears memory as it frees it, with
+//!   an allocator that C25 builds.
 //! - **Errors carry no data** ([`Error`]), so nothing secret leaks through
 //!   one.
 //!
@@ -86,6 +96,8 @@ pub mod aead;
 pub mod algorithm;
 #[cfg(feature = "composite")]
 pub mod composite;
+#[cfg(feature = "sha2")]
+pub mod drbg;
 #[cfg(feature = "ed25519")]
 pub mod ed25519;
 pub mod fuzz;
@@ -103,18 +115,22 @@ pub mod ml_kem;
 pub mod quic;
 #[cfg(feature = "ml-dsa")]
 mod rng;
+#[cfg(feature = "composite")]
+pub(crate) mod rsa;
 #[cfg(feature = "x25519")]
 pub(crate) mod x25519;
 
-// Known-answer tests that need the crate-private signing keys or X25519, or
-// the libraries' expanded key forms, which the public API never takes.
+// Known-answer tests that need the crate-private signing keys, RSA or
+// X25519, the libraries' expanded key forms, which the public API never
+// takes, or the DRBG's counter.
 #[cfg(all(
     test,
     any(
         feature = "x25519",
         feature = "ed25519",
         feature = "ml-dsa",
-        feature = "ml-kem"
+        feature = "ml-kem",
+        feature = "sha2"
     )
 ))]
 mod kat;
@@ -122,7 +138,7 @@ mod kat;
 /// The prefix of every composite message representative, the ASCII string
 /// "CompositeAlgorithmSignatures2025" (RFC 10073, section 2.2). The
 /// standalone Ed25519 and ML-DSA-65 verifiers refuse messages that start
-/// with it, so neither half of a composite signature can be split off and
+/// with it, so no such half of a composite signature can be split off and
 /// verified alone (RFC 10073, section 9.4; ADR 0020, rule 2).
 #[cfg(any(feature = "ed25519", feature = "ml-dsa"))]
 pub(crate) const COMPOSITE_PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";

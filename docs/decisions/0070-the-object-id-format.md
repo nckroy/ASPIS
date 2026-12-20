@@ -4,7 +4,7 @@
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29, updated 2026-12-12
+- **Date:** 2026-11-29, updated 2026-12-19
 
 ## Context
 
@@ -149,8 +149,8 @@ Claude drafted this record from the options set out for the project owner, who a
    - A node that would pass 2^64 − 1 takes a new genesis key, and so a new authority. A derived authority (rule 9) that exhausts its counter mints no more IDs.
    - Blocks can be handed out, as the control plane does to a deploy's instances ([0027](0027-applications-extend-the-system.md), rule 5).
 8. **The node UUID.** h = SHA3-256( text("aspis.authority/1") ‖ text("node") ‖ octets(oid) ‖ octets(public key) ), where `text` and `octets` are the core rules: a `len32` length, then the value ([0062](0062-core-rules-big-endian-fixed-width.md), rule 3).
-   - `oid` is the complete DER (Distinguished Encoding Rules) encoding of the OID (object identifier) `id-MLDSA65-Ed25519-SHA512`, 1.3.6.1.5.5.7.6.48, with its tag `0x06` and length included: the 10 octets `06 08 2b 06 01 05 05 07 06 30`.
-   - The public key is RFC 10073's composite public key, 1,984 octets: ML-DSA-65's 1,952, then Ed25519's 32 ([0069](0069-cryptography-libraries.md), rule 4). The whole frame is 2,031 octets.
+   - `oid` is the complete DER (Distinguished Encoding Rules) encoding of the OID (object identifier) `id-MLDSA65-RSA3072-PSS-SHA512`, 1.3.6.1.5.5.7.6.41, with its tag `0x06` and length included: the 10 octets `06 08 2b 06 01 05 05 07 06 29`.
+   - The public key is RFC 10073's composite public key, 2,350 octets: ML-DSA-65's 1,952, then RSA-3072's 398 in DER ([0069](0069-cryptography-libraries.md), rules 4 and 5). The whole frame is 2,397 octets.
    - The UUID is h's first 16 octets, with octet 6 set to `0x80 | (octet 6 & 0x0f)` and octet 8 set to `0x80 | (octet 8 & 0x3f)`. That sets RFC 9562's version 8 and variant (section 5.8), as its Appendix B.2 does with SHA-256. The other 122 bits are hash bits.
    - Only the signature key is hashed. The key-encapsulation keys are operational, and the genesis key certifies them ([0001](0001-object-identifiers.md), rule 3; [0003](0003-hybrid-post-quantum-cryptography.md), rule 2). The OID keeps a later genesis algorithm's keys from colliding with this one's ([0003](0003-hybrid-post-quantum-cryptography.md), rule 5).
 9. **Authorities that aren't nodes** use the same frame, text("aspis.authority/1") ‖ text(kind) ‖ octets(owner), where the owner is the 32-octet ID of the object that owns the authority. The UUID is set from h as in rule 8.
@@ -184,7 +184,7 @@ Claude drafted this record from the options set out for the project owner, who a
 ## References
 
 - [RFC 9562, Universally Unique IDentifiers (UUIDs)](https://www.rfc-editor.org/rfc/rfc9562), May 2024: sections 5.8 (UUIDv8), 5.9 (Nil), 5.10 (Max) and Appendix B.2
-- [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073), the ML-DSA and Ed25519 composite: section 4.1 (the public key)
+- [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073), the ML-DSA and RSA composite: section 4.1 (the public key)
 - [FIPS 202, SHA-3](https://csrc.nist.gov/pubs/fips/202/final)
 - [The SPIFFE-ID standard](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md)
 - [RFC 5234, ABNF](https://www.rfc-editor.org/rfc/rfc5234) (STD 68), and [RFC 7405](https://www.rfc-editor.org/rfc/rfc7405)

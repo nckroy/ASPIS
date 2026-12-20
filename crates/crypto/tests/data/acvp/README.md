@@ -1,9 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-# NIST ACVP vectors for ML-KEM-768 and ML-DSA-65
+# NIST ACVP vectors for ML-KEM-768, ML-DSA-65 and HMAC_DRBG
 
-*2026-11-26. The known-answer vectors of [ADR 0069](../../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, for ML-KEM-768 (FIPS 203) and ML-DSA-65 (FIPS 204).*
+*2026-11-26, updated 2026-12-19. The known-answer vectors of [ADR 0069](../../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, for ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204) and HMAC_DRBG with SHA-512 (SP 800-90A).*
 
 Source: the National Institute of Standards and Technology (NIST).
 
@@ -18,16 +18,18 @@ The files are cut down from NIST's Automated Cryptographic Validation Protocol s
 | `ml-dsa-65-keygen.json` | `ML-DSA-keyGen-FIPS204` | `e67ee6540d40e11506c3c4e3b1f79fc1cefcd49820db99fc61f87cc8ba463baf` |
 | `ml-dsa-65-siggen.json` | `ML-DSA-sigGen-FIPS204` | `72dcaf5f69853ca267ccd16af9cb40949786aca0fcfbf05d1ebeba132b93af22` |
 | `ml-dsa-65-sigver.json` | `ML-DSA-sigVer-FIPS204` | `47cdd6314c7f746d02421ffcba89d4dbc7bb875ac49e07a029fdfc26fba55437` |
+| `hmac-drbg-sha2-512.json` | `hmacDRBG-1.0` | `e448746775d602cf1e445f0d100601752fb33f29b1baad0915acd45f8f908e66` |
 
 ## What was changed
 
-Changed by the ASPIS project on 2026-11-26: test groups and tests were removed, so the tests run in seconds. The schema, and every group and test kept, are unchanged. These are kept:
+Changed by the ASPIS project on 2026-11-26, and on 2026-12-19 for HMAC_DRBG: test groups and tests were removed, so the tests run in seconds. The schema, and every group and test kept, are unchanged. These are kept:
 
 - **ML-KEM keyGen:** group 2 (ML-KEM-768), tests 26 to 30.
 - **ML-KEM encapDecap:** group 2 (encapsulation), tests 26 to 30; group 5 (decapsulation), all ten, five with modified ciphertexts; group 10 (encapsulation key check), all ten, five of which fail the modulus check.
 - **ML-DSA keyGen:** group 2 (ML-DSA-65), tests 26 to 30.
 - **ML-DSA sigGen:** group 3 (deterministic, external interface, pure), tests 31 to 35; group 15 (hedged, with `rnd`, external interface, pure), tests 211 to 215.
 - **ML-DSA sigVer:** group 3 (external interface, pure), all fifteen. Three verify; the rest have a modified z, hint, commitment or message.
+- **HMAC_DRBG:** group 16 (SHA2-512, with reseeding and without prediction resistance), tests 226 to 240, all fifteen.
 
 ## License
 

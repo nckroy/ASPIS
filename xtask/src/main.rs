@@ -782,10 +782,11 @@ const CRYPTO_SOFT_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg keccak_bac
      --cfg curve25519_dalek_backend=\"serial\"";
 
 /// aspis-crypto's host tests beyond the default run (ADR 0069, rule 7):
-/// with `alloc`, which changes how the lattice key state is stored, and
+/// without `alloc`, which changes how the lattice key state is stored and
+/// which `composite`, a default family, turns on; with every feature; and
 /// with the software backends forced, which the known answers otherwise
-/// never reach on a host that has the CPU features. Both add the opt-in
-/// `quic` feature, so AES-128-GCM's and QUIC's vectors run too; the
+/// never reach on a host that has the CPU features. The last two add the
+/// opt-in `quic` feature, so AES-128-GCM's and QUIC's vectors run too; the
 /// default run checks the crate without it.
 fn crypto_tests() {
     let cargo = || {
@@ -793,6 +794,12 @@ fn crypto_tests() {
         c.current_dir(root());
         c
     };
+    run_cmd(
+        cargo()
+            .args(["test", "--locked", "--quiet", "-p", "aspis-crypto"])
+            .args(["--no-default-features", "--features"])
+            .arg(crypto_families_without_alloc()),
+    );
     run_cmd(
         cargo()
             .args(["test", "--locked", "--quiet", "-p", "aspis-crypto"])
@@ -1260,6 +1267,18 @@ const CRYPTO_FAMILIES: &[&str] = &[
 /// as it does the default ones.
 const CRYPTO_OPT_IN: &[&str] = &["quic"];
 
+/// The default families that build without `alloc`, as cargo's `--features`
+/// takes them: all but `composite`, whose RSA half needs a heap (ADR 0069,
+/// rule 2).
+fn crypto_families_without_alloc() -> String {
+    CRYPTO_FAMILIES
+        .iter()
+        .copied()
+        .filter(|f| *f != "composite")
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The crates that would bring std or a source of randomness into
 /// aspis-crypto (ADR 0069, rule 1). `rand_core`, which holds only traits,
 /// is allowed. The tree is taken for `aarch64-unknown-none`, so `libc`,
@@ -1588,14 +1607,16 @@ fn lint() {
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
-            .args([
-                "-p",
-                "idl-rt",
-                "-p",
-                "aspis-interfaces",
-                "-p",
-                "aspis-crypto",
-            ])
+            .args(["-p", "idl-rt", "-p", "aspis-interfaces"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+    // aspis-crypto without `alloc`, on its own: its default families turn
+    // it on, through `composite`.
+    run_cmd(
+        cargo()
+            .args(["build", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-crypto", "--no-default-features", "--features"])
+            .arg(crypto_families_without_alloc())
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // The fuzz workspace: the harness, the allocator and the targets.

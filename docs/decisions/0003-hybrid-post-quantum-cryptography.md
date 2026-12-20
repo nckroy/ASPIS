@@ -13,23 +13,23 @@ The founding requirement is that RPC between nodes be secured with modern, latti
 ## Decision
 
 1. **Key establishment:** X25519 + ML-KEM-768. Both shared secrets feed the key derivation, so a session stays secret if either half holds.
-2. **Signatures and identity keys:** Ed25519 + ML-DSA-65 as a composite. A signature is valid only if both halves verify. A node's genesis key ([0001](0001-object-identifiers.md)) is such a composite.
+2. **Signatures and identity keys:** RSA-3072 + ML-DSA-65 as a composite. A signature is valid only if both halves verify. A node's genesis key ([0001](0001-object-identifiers.md)) is such a composite.
 3. **Hashing and key derivation:** the SHA-3 family (SHA3-256, SHAKE256), for constructs ASPIS defines. Standard protocols keep the hashes they specify: TLS 1.3's key schedule uses SHA-256 or SHA-384, and RFC 10073 pre-hashes with SHA-512 ([0020](0020-realm-certificate-authority.md)).
 4. **Bulk encryption:** ChaCha20-Poly1305 by default, because the first board ([0007](0007-initial-hardware-targets.md)) lacks the ARMv8 AES instructions, and ChaCha20 is fast and constant-time in software. AES-256-GCM can be negotiated where hardware AES exists. Every key that protects secrets is 256 bits. Standard protocols keep the ciphers they mandate for keys derived from public values, as rule 3 lets them keep their hashes. QUIC v1 protects its Initial packets and its Retry integrity tag with AES-128-GCM, and the header of an Initial packet with AES-128 (RFC 9001, sections 5.2, 5.4 and 5.8). Those keys come from the connection ID or from the RFC itself, so they guard against corruption, not eavesdropping. Every other packet uses the negotiated suite.
 5. **Crypto agility:** every handshake, key record and signature carries algorithm identifiers. Suites can then be added (ML-KEM-1024 and ML-DSA-87 for CNSA 2.0 deployments; FN-DSA or HQC once standardized) or retired (the classical half, once confidence in the lattice schemes is established).
 6. **No cryptography in the kernel.** It runs in user-space servers: the network server and a key service.
-7. **Libraries:** set by [0069](0069-cryptography-libraries.md). RustCrypto and dalek supply the primitives, wrapped by one crate, `aspis-crypto`. Cryspen's libcrux checks them, as the fuzz workspace's differential oracle.
+7. **Libraries:** set by [0069](0069-cryptography-libraries.md). RustCrypto and dalek supply the primitives, with one exception for RSA (0069, rule 1), wrapped by one crate, `aspis-crypto`. Cryspen's libcrux checks them, as the fuzz workspace's differential oracle.
 
 ## Consequences
 
 - Handshakes are large. An ML-DSA-65 signature (3,309 bytes) exceeds the 1,280-byte IPv6 minimum MTU on its own, so handshakes must fragment. RPC authenticates with TLS 1.3 and composite certificates ([0020](0020-realm-certificate-authority.md), rule 3), so its handshakes carry signatures. Authenticating with key exchange instead (TLS AuthKEM) can be added through crypto agility if it is standardized.
 - Each identity has two key pairs, and a handshake costs more computation than a classical one.
 - **Security survives a break of either half, but not of both.** A hybrid whose classical half is broken is as strong as its lattice half.
-- **The classical half may be weaker than its key size suggests.**
+- **The key exchange's classical half may be weaker than its key size suggests.**
   - In December 2026, Anthropic and OpenAI said they had found weaknesses in "some of the cryptography that protects the internet". They said NIST's post-quantum standards aren't affected. As of 2026-12-19, no public primary statement names an algorithm, and none says Ed25519 or X25519 is broken.
   - NSA's advisory of the same month tells its readers to check for elliptic curves other than P-384 and P-521, and for EdDSA. Its older suite, CNSA 1.0, already excluded them.
-  - So ASPIS counts on ML-KEM-768 and ML-DSA-65 to hold on their own, and keeps the classical half in case a flaw is found in them. The rules above don't change.
-  - Where ASPIS must sign with a classical key alone, the key is RSA of at least 3,072 bits, never an elliptic curve ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6), and `aspis-crypto` gives out no X25519 secret on its own ([0069](0069-cryptography-libraries.md), rule 2). What outside issuers, users' credentials and the edge's key exchange may use is open: D105, D117 and D137 ([design backlog](../design/design-backlog.md)). Rule 2's Ed25519 half is to be replaced by RSA-3072, by the project owner's choice of 2026-12-19. D167 holds that decision until its own change edits this record.
+  - So ASPIS counts on ML-KEM-768 and ML-DSA-65 to hold on their own, and keeps the classical half in case a flaw is found in them. Key exchange doesn't change (rule 1). The composite's classical half became RSA-3072 in place of Ed25519, by the project owner's choice of 2026-12-19 (rule 2). A quantum computer breaks RSA as it breaks elliptic curves, so that half guards against a flaw in ML-DSA-65, not against quantum attacks.
+  - Where ASPIS must sign with a classical key alone, the key is RSA of at least 3,072 bits, never an elliptic curve ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6), and `aspis-crypto` gives out no X25519 secret on its own ([0069](0069-cryptography-libraries.md), rule 2). What outside issuers, users' credentials and the edge's key exchange may use is open: D105, D117 and D137 ([design backlog](../design/design-backlog.md)).
 
 ## References
 

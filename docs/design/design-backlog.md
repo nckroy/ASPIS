@@ -440,7 +440,7 @@ Chunks C08, C09, C18 to C24, C72, C73 and C83 ([build plan](build-plan.md#m3-nod
 - **Why open:** as accepted on 2026-11-24, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 7 deferred the choice. TLS 1.3's key schedule needs SHA-256 or SHA-384 ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 3; [0020](../decisions/0020-realm-certificate-authority.md), rule 3), and [0020](../decisions/0020-realm-certificate-authority.md)'s Consequences joined choosing the TLS stack to this choice. Which crates supply DER, JOSE, JSON, TLS, QUIC and TOML, and whether each is fuzzed upstream, is the call-language specification's [L39](call-language.md#l39-third-party-parsers). Under [0069](../decisions/0069-cryptography-libraries.md)'s Consequences the chunks that use those parsers settle it, not this entry. A chunk fuzzes ASPIS's wrapper of a third-party parser, and the crate itself unless it is fuzzed upstream ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 4). The IDL compiler takes SHA3-256 from `aspis-crypto` ([0069](../decisions/0069-cryptography-libraries.md), rule 2; [Crates](call-language.md#crates)).
 - **Options:** the candidates 0003, rule 7 named: RustCrypto's `ml-kem` and `ml-dsa`; Cryspen's `libcrux-ml-kem` and `libcrux-ml-dsa`.
 - **Blocks:** C08, C29. **Depends on:** none.
-- **Settled:** [0069](../decisions/0069-cryptography-libraries.md), accepted 2026-11-27: RustCrypto and dalek supply every primitive (rule 1), wrapped by one crate, `aspis-crypto` (rule 2; C08), and Cryspen's libcrux is the fuzz workspace's differential oracle (rule 8). 0003, rule 7 cites it. Which crates supply DER, JOSE, JSON, TLS, QUIC and TOML belongs to the chunks that use them ([L39](call-language.md#l39-third-party-parsers)), and the TLS and QUIC stack to [D65](#m4-a-founding-node-with-an-identity).
+- **Settled:** [0069](../decisions/0069-cryptography-libraries.md), accepted 2026-11-27: RustCrypto and dalek supply every primitive (rule 1), wrapped by one crate, `aspis-crypto` (rule 2; C08), and Cryspen's libcrux is the fuzz workspace's differential oracle (rule 8). Since D167 the composite pairs ML-DSA-65 with RSA-3072 in place of Ed25519, and `crypto-primes` is the one exception to the two families (rule 1). 0003, rule 7 cites it. Which crates supply DER, JOSE, JSON, TLS, QUIC and TOML belongs to the chunks that use them ([L39](call-language.md#l39-third-party-parsers)), and the TLS and QUIC stack to [D65](#m4-a-founding-node-with-an-identity).
 
 **D34. The ID format specification**
 
@@ -493,8 +493,8 @@ D161 was added on 2026-11-25, with D150 to D160, and is numbered out of order. I
 
 **D39. The bind message**
 
-- **Decide:** whether a bind lists the methods it needs or implies all of them; the reply when no compatible major is served; the bind interface's own numbering; how about 15 KB of WIT, proof and access token reach the manager.
-- **Why open:** [0014](../decisions/0014-versioned-object-apis.md), rule 4 names an object, an interface, a major and a minimum minor, and [0019](../decisions/0019-authzen-decision-protocol.md), rule 1 checks "a bind … that needs several methods" in one batch. Under [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 a bind carries a token with a WPT-form proof, each about 5 KB with composite signatures.
+- **Decide:** whether a bind lists the methods it needs or implies all of them; the reply when no compatible major is served; the bind interface's own numbering; how about 20 KB of WIT, proof and access token reach the manager.
+- **Why open:** [0014](../decisions/0014-versioned-object-apis.md), rule 4 names an object, an interface, a major and a minimum minor, and [0019](../decisions/0019-authzen-decision-protocol.md), rule 1 checks "a bind … that needs several methods" in one batch. Under [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 a bind carries a token with a WPT-form proof, each about 5 to 10 KB with composite signatures.
 - **Options:** length-prefixed `bytes` fields ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 4); the credentials in a shared memory object.
 - **Blocks:** C18, C39. **Depends on:** D25, D20.
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md), [0064](../decisions/0064-the-call-header-and-wire-encoding.md), [0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: the replies, and how large credentials travel. A bind names an interface reference with a major and a minimum minor ([0063](../decisions/0063-names-and-the-canonical-call-text.md), rule 5). A bind to a major that isn't served, or with a minimum minor above what is served, gets `version_unsupported`, listing what is served ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12). A denied bind answers `no_such_object` or `bind_refused` (rule 7). A bind returns the session's first badge ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5), and over RPC the remote network server mints the session ID ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 12). A body too big for an IPC message spills into a memory object, and network servers send it inline over QUIC, up to 16 MiB (rules 11, 13 and 14). The specification assumes the bind travels that way. Still open ([L05](call-language.md#l05-the-bind-message)): what the bind message carries, including whether it lists the methods it needs; the bind interface's numbering; the session-0 forwarding interface; and how a forwarded bind tells the manager that the session is remote (with D66).
@@ -638,14 +638,17 @@ Chunks C25 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-wi
 
 **D58. Key custody, and which keys count as long-lived**
 
-- **Decide:** how keys are protected on boards without a TPM; where workloads keep their keys; which keys beyond those [0021](../decisions/0021-entropy-before-keys.md), rule 5 lists need a physical source and prediction resistance (the provider's signing keys, the external ML-DSA-65 and classical keys, decision-signing keys, the AuthZEN metadata key, the secret store's keys); how federation keys are minted for topologies joined later.
+- **Decide:** how keys are protected on boards without a TPM; where workloads keep their keys; which keys beyond those [0021](../decisions/0021-entropy-before-keys.md), rule 5 lists need a physical source and prediction resistance (the provider's signing keys, the external ML-DSA-65 and classical keys, decision-signing keys, the AuthZEN metadata key, the secret store's keys); how federation keys are minted for topologies joined later; who makes and holds each program instance's composite key.
 - **Why open:** intermediate keys need hardware protection where the board has it ([0020](../decisions/0020-realm-certificate-authority.md), Consequences). The ceremony mints "its federation keys" ([0021](../decisions/0021-entropy-before-keys.md), rule 6), but there are keys per class of topology and topologies can be joined later ([0017](../decisions/0017-openid-federation-membership.md), rules 6 and 7; see [Conflicts](#conflicts-between-accepted-adrs)).
 - **Options:** TPM, TrustZone or memory only ([security tokens note §5](security-tokens.md#5-open-questions)); every realm signing key treated as long-lived; later federation keys minted under 0021 rule 5 on a qualifying node, in a later ceremony where policy requires one.
-- **Blocks:** C25, C35. **Depends on:** D46.
+- **RSA's cost (D167).** An instance's composite key needs a slow search for primes, which isn't constant time ([0069](../decisions/0069-cryptography-libraries.md), rule 3). `rsa` also leaves key material in freed heap memory, so a process that holds a composite private key needs an allocator that clears each block before freeing it (rule 5).
+- **Settled in part:** [0069](../decisions/0069-cryptography-libraries.md), rule 5, by the project owner's choice of 2026-12-19: every process that holds a composite private key clears the memory it frees, with an allocator that C25 builds.
+- **Direction** (the project owner, 2026-12-19): the key service makes instances' keys ahead of need and signs for each instance, which holds a capability to sign with its own key. It is final when C25 builds the key service. `aspis-crypto` already has a signing call that takes only a digest, meant for this. The records still say that an instance holds its key ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2; [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4; [0025](../decisions/0025-twelve-factor-app-contract.md), rule 11; [0026](../decisions/0026-realm-as-cloud-provider.md), rule 11; [security tokens note §4.2](security-tokens.md#42-workload-identity)). That wording changes when this entry is settled.
+- **Blocks:** C25, C35, C49. **Depends on:** D46.
 
 **D59. The key service, and where signing happens**
 
-- **Decide:** the key service's interface (generating keys, and signing by capability); whether the CAs, the provider, the authorization service and the federation entity sign through it.
+- **Decide:** the key service's interface (generating keys, and signing by capability); whether the CAs, the provider, the authorization service and the federation entity sign through it. Program instances' keys join this question (D58).
 - **Why open:** cryptography runs in "the network server and a key service" ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6), and the secret store's keys come from the key service ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 8), but the signers are services of their own ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 4; [0020](../decisions/0020-realm-certificate-authority.md), rule 6).
 - **Options:** every signer signs through the key service by capability and never holds its key.
 - **Blocks:** C25. **Depends on:** D28, D33.
@@ -655,13 +658,13 @@ D167 was added on 2026-12-19 and is numbered out of order.
 **D167. The classical half of the composite signature**
 
 - **Decide:** which classical algorithm pairs with ML-DSA-65 in ASPIS's composite, in place of Ed25519: in the node's genesis key, the root's and intermediates' keys, the tree-signing key and the token-signing keys.
-- **Why open:** [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2 and [0020](../decisions/0020-realm-certificate-authority.md), rule 2 choose Ed25519. The statements of December 2026 leave doubt about elliptic curves, and name no algorithm (0003, Consequences). The choice gets expensive once C25 mints the first genesis key. A node's UUID is a hash over the composite's OID and public key ([0070](../decisions/0070-the-object-id-format.md), rule 8), so a later change gives the node a new authority. Its well-known IDs change, with any identity URI built on them, and the node must enroll again. IDs already minted keep their values ([0001](../decisions/0001-object-identifiers.md), rule 5). No record covers changing a genesis key's algorithm.
+- **Why open:** [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2 and [0020](../decisions/0020-realm-certificate-authority.md), rule 2 chose Ed25519. The statements of December 2026 leave doubt about elliptic curves, and name no algorithm (0003, Consequences). The choice gets expensive once C25 mints the first genesis key. A node's UUID is a hash over the composite's OID and public key ([0070](../decisions/0070-the-object-id-format.md), rule 8), so a later change gives the node a new authority. Its well-known IDs change, with any identity URI built on them, and the node must enroll again. IDs already minted keep their values ([0001](../decisions/0001-object-identifiers.md), rule 5). No record covers changing a genesis key's algorithm.
 - **Options:** RFC 10073 defines each pair.
   - **Keep Ed25519** (`id-MLDSA65-Ed25519-SHA512`).
   - **ECDSA on P-384** (`id-MLDSA65-ECDSA-P384-SHA512`). The published subexponential algorithm ([ePrint 2026/3187](https://eprint.iacr.org/2026/3187)), which is far too slow to threaten any deployed curve, isn't specific to 256-bit curves.
   - **RSA-3072 with PSS** (`id-MLDSA65-RSA3072-PSS-SHA512`), which rests on factoring, not on elliptic curves. RFC 10073 recommends it where RSA is required (section 10.4).
-- **The project owner chose RSA-3072** on 2026-12-19. Key exchange stays `X25519MLKEM768`: TLS 1.3 has no RSA key exchange, and ML-KEM-768 alone keeps the secret. The choice takes effect with a separate change, which edits 0003, 0015, 0017, 0020, 0029, 0069 and 0070 and reworks `aspis-crypto`'s composite. Still to settle in that change: the token signatures' identifier (D86), how a key is generated from the entropy service's bytes, and the cost on the Raspberry Pi 4.
 - **Blocks:** C25, C28, C35. **Depends on:** D33.
+- **Settled:** the project owner chose RSA-3072 on 2026-12-19. Key exchange stayed `X25519MLKEM768`: TLS 1.3 has no RSA key exchange, and ML-KEM-768 alone keeps the secret. [0069](../decisions/0069-cryptography-libraries.md), rules 3 to 5 say how keys are made, stored and checked, with the edits of [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), [0017](../decisions/0017-openid-federation-membership.md), [0020](../decisions/0020-realm-certificate-authority.md), [0021](../decisions/0021-entropy-before-keys.md), [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), [0029](../decisions/0029-founding-node-self-signed-certificate.md) and [0070](../decisions/0070-the-object-id-format.md). Still open: the cost on the Raspberry Pi 4 (C29), and who makes and holds instances' keys (D58).
 
 **D60. The Rust `std` port: its name and its randomness**
 
@@ -700,7 +703,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 
 **D65. The TLS and QUIC stack, the composite codepoint and RPC's ALPN identifier**
 
-- **Decide:** one TLS 1.3 and QUIC stack for RPC and HTTPS that supports RFC 10024, RFC 10073 and `draft-ietf-tls-composite-mldsa`; the private-use codepoint, the pinned draft revision and the move to IANA's value; RPC's ALPN identifier in ABNF; whether the stack needs `std` or an async runtime, which would make C29 depend on C26.
+- **Decide:** one TLS 1.3 and QUIC stack for RPC and HTTPS that supports RFC 10024, RFC 10073 and `draft-ietf-tls-composite-mldsa`; the private-use codepoint for `mldsa65_rsa3072_pss_sha512`, from TLS's private range 0xFE00 to 0xFFFF, the pinned draft revision and the move to IANA's value; RPC's ALPN identifier in ABNF; whether the stack needs `std` or an async runtime, which would make C29 depend on C26.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rules 2 and 3 and its Consequences require all of this and name no stack.
 - **Options:** none named.
 - **Blocks:** C29, C52. **Depends on:** D33.
@@ -821,7 +824,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 
 **D81. Enrollment proofs, the CA's interface and certificate records**
 
-- **Decide:** the format of the genesis key's certification of an operational key, and of the enrollment proof; the CA's interface (name, methods, errors, revocation requests); the layout of certificate records under each CA's branch; whether node certificates carry the genesis proof, about 5 KB more.
+- **Decide:** the format of the genesis key's certification of an operational key, and of the enrollment proof; the CA's interface (name, methods, errors, revocation requests); the layout of certificate records under each CA's branch; whether node certificates carry the genesis proof, about 6 KB more.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rules 4, 6 and 7 require each of these without a format ([CA note §8](realm-certificate-authority.md#8-open-questions)). Under [0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 2, the founding node's initial certificate is that certification in X.509 form.
 - **Options:** a CSR attribute holding a composite signature over the key; an ASPIS-defined statement in ABNF; an `aspis.ca/1` interface with enroll, renew, issue and get-chain.
 - **Blocks:** C36. **Depends on:** D28, D61, D63, D78.
@@ -862,10 +865,11 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 
 **D86. Draft revisions and composite JOSE identifiers**
 
-- **Decide:** which revisions to pin (the WIMSE identifier, credentials, proof token and mutual-TLS drafts; the JOSE composite draft); the composite `alg` string and its JWK form; when to fall back to RFC 9964's ML-DSA-65.
-- **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 and [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10 pin drafts by revision without choosing the revisions ([workload identity note §7](workload-identity.md#7-open-questions)).
-- **Options:** the current revisions: identifier -04, credentials -03, proof token -02, mutual TLS -03, JOSE composite -07 (2026-11-23). That revision has no identifier for [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3's ML-DSA-65 with Ed25519, which -06 had, and no RSA pair, so none for D167's choice either. So tokens need a private `alg` string, RFC 9964's ML-DSA-65, or an RSA pair in a later revision.
-- **Blocks:** C37. **Depends on:** D33, D167.
+- **Decide:** which revisions to pin (the WIMSE identifier, credentials, proof token and mutual-TLS drafts; the JOSE composite draft); the composite `alg` string and its JWK form.
+- **Why open:** [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10 pins drafts by revision without choosing the revisions, and no JOSE name covers the composite of [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 ([workload identity note §7](workload-identity.md#7-open-questions)).
+- **Options:** the current revisions: identifier -04, credentials -03, proof token -02, mutual TLS -03, JOSE composite -07 (2026-11-23). No revision of that draft has an RSA pair, so none names the composite.
+- **Blocks:** C37. **Depends on:** D33.
+- **Settled in part:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 sets `alg` to the composite's own OID, `urn:oid:1.3.6.1.5.5.7.6.41`, and the JWK form to AKP. Inside the realm nothing falls back to ML-DSA-65 alone. The project owner chose the private name on 2026-12-19. Still open: the revisions to pin, and whether to ask the JOSE working group for an RSA pair.
 
 **D87. The lease and coherence protocol**
 
@@ -1031,17 +1035,18 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 
 **D107. The app contract's interfaces, variables and namespace**
 
-- **Decide:** the IDL of the environment block, the binding, lifecycle and listener interfaces and the native workload identity interface, with rotation signaling; the exact `ASPIS_*` names; the values of `SERVICE_BINDING_ROOT`, the Workload Endpoint socket, `TMPDIR`, `HOME` and `PORT`; what a process reaches beyond its four namespace entries; whether the process or its process manager generates the instance's key.
+- **Decide:** the IDL of the environment block, the binding, lifecycle and listener interfaces and the native workload identity interface, with rotation signaling; the exact `ASPIS_*` names; the values of `SERVICE_BINDING_ROOT`, the Workload Endpoint socket, `TMPDIR`, `HOME` and `PORT`; what a process reaches beyond its four namespace entries; how an instance signs with its key, which D58's direction has the key service make and hold.
 - **Why open:** [0025](../decisions/0025-twelve-factor-app-contract.md) lists these as new interfaces (Consequences). Rule 4's documented variables omit `TMPDIR` and `HOME`, which rule 6 sets, and rule 3's four entries omit the Workload Endpoint socket ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8) and the entropy devices ([0021](../decisions/0021-entropy-before-keys.md), rule 10) (see [Conflicts](#conflicts-between-accepted-adrs)). Rule 11 says only "a key the instance holds". The environment block now arrives in the startup block at spawn ([0060](../decisions/0060-processes-native-spawn-and-elf.md), rules 2 and 4).
 - **Options:** an eventcount per credential set; `ASPIS_PROCESS_TYPE`, `ASPIS_INSTANCE` and `ASPIS_RELEASE`; `TMPDIR` and `HOME` added to the documented set; platform services listed as capabilities outside the namespace.
-- **Blocks:** C49. **Depends on:** D28, D30.
+- **Blocks:** C49. **Depends on:** D28, D30, D58.
 
 **D108. Workload credential lifetimes, X.509-SVIDs and cutting off one instance**
 
 - **Decide:** WIT and workload-certificate lifetimes under the seven-day ceiling; which workloads get X.509-SVIDs; how to cut off one compromised instance when the instances of a process type share its principal.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rule 4 gives workload certificates only to workloads that need mutual TLS with parties outside ASPIS, while the Workload Endpoint serves SVIDs to unmodified programs ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8; see [Conflicts](#conflicts-between-accepted-adrs)). Instances share their type's identity URI ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 11).
 - **Options:** lifetimes of hours, as in SPIFFE practice ([workload identity note §7](workload-identity.md#7-open-questions)); Cedar deciding per principal whether the endpoint serves an X.509-SVID; instance keys, WIT `jti`s or certificate serials recorded under the principal's branch; very short WIT lifetimes.
-- **Blocks:** C49, C60. **Depends on:** D81, D85.
+- **RSA's cost (D167).** Each rotation of an instance's composite key costs an RSA search ([0069](../decisions/0069-cryptography-libraries.md), rule 3). That argues against very short lives, unless the keys are made ahead of need (D58). The SPIFFE Workload API hands an X.509-SVID's or WIT-SVID's private key to the program. Once the Workload Endpoint does that for an unmodified program, the key is outside the key service.
+- **Blocks:** C49, C60. **Depends on:** D58, D81, D85.
 
 **D109. The location service**
 
@@ -1475,7 +1480,7 @@ Later on 2026-11-25 the project owner accepted 22 more records, [0047](../decisi
 
 ### By ADR 0069, accepted on 2026-11-27
 
-- **[0069](../decisions/0069-cryptography-libraries.md), the cryptography libraries.** Settles D33: RustCrypto and dalek, wrapped by `aspis-crypto`, with libcrux as the differential oracle. L39 is settled in part (the primitives' crates, by C71's C08 follow-up: none is fuzzed upstream); its other parts and D65 stay open. Gives D65 a crypto-provider seam: a third-party stack that takes a provider, as rustls does, gets one built on `aspis-crypto` (rule 2).
+- **[0069](../decisions/0069-cryptography-libraries.md), the cryptography libraries.** Settles D33: RustCrypto and dalek, with `crypto-primes` as the one exception, wrapped by `aspis-crypto`, with libcrux as the differential oracle. Its edit of 2026-12-19 settles D167: RSA-3072 is the composite's classical half. L39 is settled in part (the primitives' crates, by C71's C08 follow-up: none is fuzzed upstream); its other parts and D65 stay open. Gives D65 a crypto-provider seam: a third-party stack that takes a provider, as rustls does, gets one built on `aspis-crypto` (rule 2).
 
 ### By ADR 0070, accepted on 2026-11-29
 
@@ -1486,7 +1491,7 @@ Later on 2026-11-25 the project owner accepted 22 more records, [0047](../decisi
 Items listed as open, or as conflicts, that an accepted rule already decides.
 
 - **The identity URI's path.** [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 2: `spiffe://<realm-domain>/<object-id-text>`, the bare object ID, as [0020](../decisions/0020-realm-certificate-authority.md), rule 5 requires. A typed prefix would need a change to that rule. Closed.
-- **The root's algorithm.** [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-Ed25519-SHA512` for every certificate the realm issues, the root's included. A stronger root would need a change to that rule, which [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 5 allows. D167 replaces the classical half.
+- **The root's algorithm.** [0020](../decisions/0020-realm-certificate-authority.md), rule 2: `id-MLDSA65-RSA3072-PSS-SHA512` for every certificate the realm issues, the root's included. A stronger root would need a change to that rule, which [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 5 allows.
 - **The form of entity identifiers.** [0017](../decisions/0017-openid-federation-membership.md), rule 1: HTTPS. An `aspis:` profile would need a change to that rule.
 - **Cross-certifying other realms.** [0020](../decisions/0020-realm-certificate-authority.md), rules 1 and 10: the root issues each cross-certificate, in a ceremony. An online cross-certification CA would need a change to rule 1. The rest is in D141.
 - **Whether the root key needs a full-entropy source.** [0021](../decisions/0021-entropy-before-keys.md), rules 5 and 6: the ceremony runs on a node with a physical source and prediction resistance, and an HSM's entropy may be mixed in but is never credited ([entropy note §6](entropy-and-first-keys.md#6-open-questions)).

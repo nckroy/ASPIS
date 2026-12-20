@@ -25,7 +25,7 @@ The JWTs sit at the level of the native object APIs ([0014](../decisions/0014-ve
 | JWT Best Current Practices (RFC 8725) | BCP | Hardening rules |
 | JWT profile for OAuth access tokens (RFC 9068) | Standard | Access-token profile (`at+jwt`) |
 | ML-DSA for JOSE and COSE (RFC 9964) | Proposed Standard, 2026 [RFC9964] | Post-quantum signatures |
-| Composite ML-DSA for JOSE and COSE (`draft-ietf-jose-pq-composite-sigs`) | Working-group draft, revision -07 of 2026-11-23 [COMPOSITE] | Hybrid signatures. Revision -06 defined ML-DSA-65 with Ed25519, which matches [0003](../decisions/0003-hybrid-post-quantum-cryptography.md); -07 dropped it ([D86 and D167](design-backlog.md)) |
+| Composite ML-DSA for JOSE and COSE (`draft-ietf-jose-pq-composite-sigs`) | Working-group draft, revision -07 of 2026-11-23 [COMPOSITE] | Its form for keys, AKP with RFC 10073's encodings, and its empty ctx. No revision names [0003](../decisions/0003-hybrid-post-quantum-cryptography.md)'s pair, ML-DSA-65 with RSA-3072, so tokens use a private `alg` ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3) |
 | OpenID Connect Core 1.0 | Final | User identity |
 | OAuth Device Authorization Grant (RFC 8628) | Standard | Login without a browser, against the realm's own provider, for users whose identity comes from an external provider ([0017](../decisions/0017-openid-federation-membership.md), rule 10) |
 | OpenID Connect CIBA Core 1.0 | Final | No longer needed: the realm's provider brokers to external providers instead ([0017](../decisions/0017-openid-federation-membership.md), rule 10) |
@@ -41,10 +41,10 @@ The JWTs sit at the level of the native object APIs ([0014](../decisions/0014-ve
    - Verifying a JWT on every IPC call would cost far more than the call itself, and the kernel can't parse JSON.
    - **Resolution:** tokens are checked once, at bind time. Calls then use a kernel capability (local) or a session on the secure channel (remote).
 2. **Post-quantum signatures versus JOSE maturity.**
-   - ML-DSA is standardized for JOSE (RFC 9964), but the composite with Ed25519 that [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) calls for is still a draft.
-   - **Resolution:** pin a draft revision, keep algorithm identifiers agile, and fall back to ML-DSA-65 alone if the composite stalls.
+   - ML-DSA is standardized for JOSE (RFC 9964), but no JOSE name, registered or drafted, covers the composite with RSA-3072 that [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) calls for.
+   - **Resolution:** tokens use the composite under its own OID as a private `alg` ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3). Inside the realm nothing falls back to ML-DSA-65 alone.
 3. **Size.**
-   - An ML-DSA-65 signature is 3,309 bytes and an Ed25519 signature 64. Base64url encoding brings a signed token to roughly 5 KB.
+   - An ML-DSA-65 signature is 3,309 bytes and an RSA-3072 signature 384. Base64url encoding brings a signed token to roughly 5.5 KB, and a WIT, which carries its holder's key, to roughly 10 KB.
    - Tokens are therefore presented when binding, never per call.
 4. **Login without a browser.**
    - The OIDC authorization-code flow assumes a web browser. ASPIS's display is Display SVG, not HTML.
@@ -131,7 +131,7 @@ External identity providers sit at the edge, as in conflict 5.
 - Token lifetimes, clock-skew tolerance and refresh policy.
 - How to authenticate time synchronization with post-quantum security, without depending on certificates a node can't validate before its clock is set ([0020](../decisions/0020-realm-certificate-authority.md)).
 - How signed authorization-tree roots are distributed, and the staleness bound ([0016](../decisions/0016-authorization-sparse-merkle-tree.md)).
-- Where workloads keep their keys (TPM, TrustZone, or memory only).
+- Where workloads keep their keys (TPM, TrustZone, or memory only). The direction is that the key service makes and holds them, and signs for each workload ([D58](design-backlog.md#m4-a-founding-node-with-an-identity)).
 - How POSIX credentials ([0012](../decisions/0012-posix-compatibility-layer.md)'s uid mapping) derive from tokens.
 
 ## Sources

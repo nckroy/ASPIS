@@ -4,7 +4,7 @@
 # 0021. Entropy: no key before the generator is seeded
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-01
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -52,6 +52,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - This covers genesis keys ([0001](0001-object-identifiers.md)), CA keys ([0020](0020-realm-certificate-authority.md)), federation keys ([0017](0017-openid-federation-membership.md)) and the tree-signing key ([0016](0016-authorization-sparse-merkle-tree.md)).
    - They are generated only when a physical source has contributed to the DRBG's state, as SP 800-90C's RBG2(P) requires, and immediately after a reseed with fresh entropy.
    - If no physical source is healthy, the request waits, and the node reports what it is waiting for.
+   - A long-lived RSA key takes 48 octets from the root for its seed, under this rule's conditions. `aspis-crypto` expands them with rule 8's DRBG to search for primes ([0069](0069-cryptography-libraries.md), rule 3). The search can fail, and the caller then asks for a fresh seed.
    - On a first boot the key service mints the genesis key as soon as this rule allows.
    - The genesis key is stored durably before any ID under its authority is written durably, and before enrollment. A crash between minting and storing loses only a key that nothing references, and the next boot mints again.
 6. **Creating a realm is a ceremony.**
@@ -61,7 +62,8 @@ Facts this decision relies on (details and sources in the [design note](../desig
 7. **Each process gets a child generator.**
    - A process that needs randomness gets its own child DRBG, instantiated from the root with 384 bits of seed material. This is SP 800-90C's RBGC tree.
    - Requests for prediction resistance go to the root.
-8. **The DRBG is HMAC_DRBG with SHA-512** (SP 800-90A Rev. 1).
+   - Any other RSA key takes its 48 octets from the child generator of the process that makes it.
+8. **The DRBG is HMAC_DRBG with SHA-512** (SP 800-90A Rev. 1). `aspis-crypto` implements it ([0069](0069-cryptography-libraries.md), rule 2).
    - CTR_DRBG is ruled out because the Pi 4 has no AES instructions.
    - When SP 800-90A Rev. 2 is final, ASPIS moves to its SHAKE-based DRBG, using the agility of [0003](0003-hybrid-post-quantum-cryptography.md) rule 5.
 9. **The root DRBG reseeds** periodically. It also reseeds before giving any further output after:

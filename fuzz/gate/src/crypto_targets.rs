@@ -24,9 +24,10 @@
 //! `#[non_exhaustive]`, so a `match` here needs a wildcard and the
 //! `kinds!` macro's guarantee can't hold. So, as
 //! [`crate::idl_targets::DECODE_KINDS`] does, each table is a plain
-//! `const`, and [`outcome`] names each of today's ten variants, with
-//! `undocumented` for any other. `OutputLength` and `SigningFailed` get
-//! names that no table holds, since no entry returns them (C08's module
+//! `const`, and [`outcome`] names each of today's variants, with
+//! `undocumented` for any other. `OutputLength`, `SigningFailed`,
+//! `KeyGeneration`, `KeyMismatch` and `ReseedRequired` get names that no
+//! table holds, since no entry returns them (C08's module
 //! doc): a seed that reached one, or a new variant, fails `tests/kinds.rs`
 //! as a kind not in the table, and the entries already panic on a refusal
 //! they don't document. `crypto-decode`'s kinds are named by entry and
@@ -159,8 +160,8 @@ pub fn decode(data: &[u8]) {
 }
 
 /// The name of an entry's result. Each of today's variants has one;
-/// `output-length` and `signing-failed` are in no table, since no entry
-/// returns them, and a variant added later is `undocumented`.
+/// `output-length`, `signing-failed`, `key-generation`, `key-mismatch` and
+/// `reseed-required` are in no table, since no entry returns them, and a variant added later is `undocumented`.
 pub fn outcome(r: Result<(), Error>) -> &'static str {
     match r {
         Ok(()) => "ok",
@@ -174,6 +175,9 @@ pub fn outcome(r: Result<(), Error>) -> &'static str {
         Err(Error::OutputLength) => "output-length",
         Err(Error::UnknownAlgorithm) => "unknown-algorithm",
         Err(Error::SigningFailed) => "signing-failed",
+        Err(Error::KeyGeneration) => "key-generation",
+        Err(Error::KeyMismatch) => "key-mismatch",
+        Err(Error::ReseedRequired) => "reseed-required",
         Err(_) => "undocumented",
     }
 }
@@ -196,9 +200,10 @@ fn kind_in(table: &'static [&'static str], name: String) -> &'static str {
 pub const DECODE_KINDS: &[&str] = &[
     "empty",
     // public_key: X25519 refuses only the length, and its exchange an
-    // all-zero secret; Ed25519 and the composite a length, a
-    // non-canonical point or a small-order one; ML-KEM a length or the
-    // modulus check; every 1,952 octets are an ML-DSA-65 key.
+    // all-zero secret; Ed25519 a length, a non-canonical point or a
+    // small-order one; ML-KEM a length or the modulus check; every 1,952
+    // octets are an ML-DSA-65 key; and the composite a length, or an RSA
+    // half that isn't the DER of an odd 3,072-bit modulus and 65537.
     "public-key-x25519-ok",
     "public-key-x25519-length",
     "public-key-x25519-non-contributory",
@@ -214,7 +219,6 @@ pub const DECODE_KINDS: &[&str] = &[
     "public-key-composite-ok",
     "public-key-composite-length",
     "public-key-composite-encoding",
-    "public-key-composite-weak-key",
     // ciphertext: one scheme, whose only refusal is the length.
     "ciphertext-ok",
     "ciphertext-length",
@@ -227,7 +231,8 @@ pub const DECODE_KINDS: &[&str] = &[
     "key-share-server-ok",
     "key-share-server-length",
     "key-share-server-non-contributory",
-    // signature: a length, or a malformed encoding.
+    // signature: a length, or a malformed encoding. The composite's is
+    // its ML-DSA-65 half's, since any 384 octets decode as the RSA half.
     "signature-ed25519-ok",
     "signature-ed25519-length",
     "signature-ed25519-encoding",
@@ -237,8 +242,8 @@ pub const DECODE_KINDS: &[&str] = &[
     "signature-composite-ok",
     "signature-composite-length",
     "signature-composite-encoding",
-    // verify: Ed25519 takes no context; ML-DSA-65's key decoder refuses
-    // only the length, so it has no `weak-key`.
+    // verify: Ed25519 takes no context, and only it has weak keys. The
+    // composite's `encoding` is a bad RSA key or a bad ML-DSA-65 half.
     "verify-ed25519-ok",
     "verify-ed25519-length",
     "verify-ed25519-encoding",
@@ -252,7 +257,6 @@ pub const DECODE_KINDS: &[&str] = &[
     "verify-composite-ok",
     "verify-composite-length",
     "verify-composite-encoding",
-    "verify-composite-weak-key",
     "verify-composite-context-too-long",
     "verify-composite-verification",
     // algorithm: each form maps back, or is unknown.
@@ -346,21 +350,23 @@ pub fn differential(data: &[u8]) {
 /// name, from [`COMPARED`], when every oracle method its row lists
 /// answered; `composite-context-too-long`, the composite with a context
 /// over 255 octets, which the entry refuses to sign, whatever rnd, after
-/// comparing only the public keys; `composite-zero-hedge`, the composite
-/// under an all-zero rnd and a context of at most 255, which the entry
-/// refuses to sign (ADR 0069, rule 3), likewise; and `not-compared` for
+/// comparing only the public keys; `composite-zero-randomness`, the
+/// composite with the hedge, the salt or the blinding seed all zeros and a
+/// context of at most 255, which the entry refuses to sign (ADR 0069, rule
+/// 3), likewise; and `not-compared` for
 /// any other input where an oracle method its row lists wasn't asked: an
 /// Ed25519 or ML-DSA-65 verification `aspis-crypto` refuses (the oracle
 /// is asked only when it accepts), or, in a build without `quic`, 21 to
-/// 23. Signing never skips: ML-DSA-65's, and the composite's under a
-/// nonzero rnd and a short context, must succeed, or the entry panics.
+/// 23. RSA verification always asks the oracle, so it never skips. Nor
+/// does signing: ML-DSA-65's and RSA's, and the composite's under nonzero
+/// randomness and a short context, must succeed, or the entry panics.
 /// So the kinds test asks for a seed that runs every comparison of each
 /// primitive.
 pub const DIFFERENTIAL_KINDS: &[&str] = &[
     "empty",
     "not-compared",
     "composite-context-too-long",
-    "composite-zero-hedge",
+    "composite-zero-randomness",
     "sha-256",
     "sha-384",
     "sha-512",
@@ -385,29 +391,37 @@ pub const DIFFERENTIAL_KINDS: &[&str] = &[
     "aes-128-gcm",
     "aes-128-mask",
     "aes-256-mask",
+    "rsa-3072-pss-sign",
+    "rsa-3072-pss-verify",
 ];
 
 /// The composite's selector in the differential.
 pub const COMPOSITE: u8 = 20;
 
-/// Whether a composite input's rnd, the 32 octets after the selector and
-/// the 64-octet private key, zero-padded as the entry reads them, is all
-/// zeros.
-pub fn zero_hedge(data: &[u8]) -> bool {
-    data.get(1 + composite::PRIVATE_KEY_LEN..)
-        .unwrap_or(&[])
-        .iter()
-        .take(composite::RANDOMNESS_LEN)
-        .all(|&b| b == 0)
+/// Where a composite input's randomness starts: after the selector, ξ and
+/// the octet that picks a pinned RSA key.
+const COMPOSITE_RANDOMNESS: usize = 1 + ml_dsa::SEED_LEN + 1;
+
+/// Whether one of the three parts of a composite input's randomness, the
+/// 32-octet hedge, the 32-octet salt and the 48-octet blinding seed,
+/// zero-padded as the entry reads them, is all zeros.
+pub fn zero_randomness(data: &[u8]) -> bool {
+    let mut rnd = [0; composite::RANDOMNESS_LEN];
+    let given = data.get(COMPOSITE_RANDOMNESS..).unwrap_or(&[]);
+    for (d, s) in rnd.iter_mut().zip(given) {
+        *d = *s;
+    }
+    let zero = |part: &[u8]| part.iter().all(|&b| b == 0);
+    zero(&rnd[..32]) || zero(&rnd[32..64]) || zero(&rnd[64..])
 }
 
 /// The length of a composite input's context, as the entry reads it:
-/// after the selector, the private key and rnd, a big-endian `u16`,
+/// after the selector, ξ, the key's octet and rnd, a big-endian `u16`,
 /// zero-padded, modulo [`MAX_FUZZ_CONTEXT`] + 1, and then that many
 /// octets, or fewer if the input runs out.
 pub fn composite_context_len(data: &[u8]) -> usize {
     let rest = data
-        .get(1 + composite::PRIVATE_KEY_LEN + composite::RANDOMNESS_LEN..)
+        .get(COMPOSITE_RANDOMNESS + composite::RANDOMNESS_LEN..)
         .unwrap_or(&[]);
     let mut len = [0; 2];
     for (d, s) in len.iter_mut().zip(rest) {
@@ -430,8 +444,8 @@ pub fn differential_compared(data: &[u8]) -> (&'static str, Vec<&'static str>) {
         COMPARED[usize::from(sel)].1
     } else if sel == COMPOSITE && composite_context_len(data) > composite::MAX_CONTEXT {
         "composite-context-too-long"
-    } else if sel == COMPOSITE && zero_hedge(data) {
-        "composite-zero-hedge"
+    } else if sel == COMPOSITE && zero_randomness(data) {
+        "composite-zero-randomness"
     } else {
         "not-compared"
     };
@@ -517,9 +531,44 @@ fn composite_vector() -> Composite {
     }
 }
 
-/// `pk` with its Ed25519 half replaced.
-fn with_ed25519_key(pk: &[u8], ed: &[u8; 32]) -> Vec<u8> {
-    [&pk[..ml_dsa::VERIFYING_KEY_LEN], &ed[..]].concat()
+/// The DER before the modulus of a composite key's RSA half: a SEQUENCE
+/// of 394 octets, and an INTEGER of 385 that starts with a zero.
+pub const RSA_DER_BEFORE: [u8; 9] = [0x30, 0x82, 0x01, 0x8a, 0x02, 0x82, 0x01, 0x81, 0x00];
+/// The DER after it: the INTEGER 65537.
+pub const RSA_DER_AFTER: [u8; 5] = [0x02, 0x03, 0x01, 0x00, 0x01];
+/// The modulus's place in a composite public key.
+pub const RSA_MODULUS: core::ops::Range<usize> = {
+    let start = ml_dsa::VERIFYING_KEY_LEN + RSA_DER_BEFORE.len();
+    start..start + 384
+};
+
+/// Composite keys made from `pk` whose RSA half is malformed, each with
+/// what is wrong: the outer length, the modulus's leading zero, a modulus
+/// below 2^3071, an even one, and the exponent 3 in three octets.
+fn bad_rsa_keys(pk: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let e = composite::PUBLIC_KEY_LEN - 3;
+    [
+        ("der-length", ml_dsa::VERIFYING_KEY_LEN + 3, &[0x89][..]),
+        ("negative-n", RSA_MODULUS.start - 1, &[0xff]),
+        ("short-n", RSA_MODULUS.start, &[0x7f]),
+        ("even-n", RSA_MODULUS.end - 1, &[0]),
+        ("e-of-3", e, &[0, 0, 3]),
+    ]
+    .into_iter()
+    .map(|(what, at, octets)| {
+        let mut bad = pk.to_vec();
+        bad[at..at + octets.len()].copy_from_slice(octets);
+        (what, bad)
+    })
+    .collect()
+}
+
+/// `sig` with the count that ends its ML-DSA-65 half's hint out of range
+/// (FIPS 204, Algorithm 21).
+fn with_bad_hint(sig: &[u8]) -> Vec<u8> {
+    let mut bad = sig.to_vec();
+    bad[ml_dsa::SIGNATURE_LEN - 1] = 0xff;
+    bad
 }
 
 /// `sig` with its last 32 octets, an Ed25519 s, replaced by ℓ.
@@ -557,7 +606,7 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
     let sigver = acvp("ml-dsa-65-sigver");
 
     // public_key (0): every vector key; the weak and malformed Ed25519
-    // keys, alone and as the composite's half; X25519's u = 0 and u = 1,
+    // keys; composite keys with a malformed RSA half; X25519's u = 0 and u = 1,
     // whose exchange is all zeros; each type's length one short and one
     // long; and the longest input.
     for t in &x25519 {
@@ -608,10 +657,12 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
             PUBLIC_KEY,
             &[&[1], &ed],
         );
+    }
+    for (name, pk) in bad_rsa_keys(&c.pk) {
         push(
             format!("public-key-composite-{name}"),
             PUBLIC_KEY,
-            &[&[4], &with_ed25519_key(&c.pk, &ed)],
+            &[&[4], &pk],
         );
     }
     let mut one = [0; 32];
@@ -722,8 +773,10 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
     }
 
     // signature (3): every vector signature (sigVer's malformed hints and
-    // z are refused); an Ed25519 s of ℓ, alone and as the composite's
-    // half; and lengths one short and one long.
+    // z are refused); an Ed25519 s of ℓ; a composite whose ML-DSA-65 half
+    // has a malformed hint, and one whose RSA half is the modulus, which
+    // decodes, since only the key tells; and lengths one short and one
+    // long.
     for t in &rfc8032 {
         push(
             format!("signature-ed25519-rfc8032-{}", tc_name(t)),
@@ -757,9 +810,15 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
         &[&[0], &with_s_of_l(&ed_sig)],
     );
     push(
-        "signature-composite-s-of-l".into(),
+        "signature-composite-bad-hint".into(),
         SIGNATURE,
-        &[&[2], &with_s_of_l(&c.s)],
+        &[&[2], &with_bad_hint(&c.s)],
+    );
+    let sig_of_n = [&c.s[..ml_dsa::SIGNATURE_LEN], &c.pk[RSA_MODULUS]].concat();
+    push(
+        "signature-composite-sig-of-n".into(),
+        SIGNATURE,
+        &[&[2], &sig_of_n],
     );
     for (scheme, sel, len) in [
         ("ed25519", 0u8, ed25519::SIGNATURE_LEN),
@@ -778,7 +837,9 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
     // verify (4): each vector's key, signature, context and message, and
     // the message changed; the ACVP vectors cut to max_len when longer
     // (a cut vector's message changed, so it doesn't verify); the weak
-    // and malformed Ed25519 keys; contexts of 255, 256 and 300 octets;
+    // and malformed Ed25519 keys; composites with a malformed RSA key, a
+    // malformed hint, an RSA half that is the modulus, and the halves of
+    // two signatures over different contexts; contexts of 255, 256 and 300 octets;
     // a short input for each scheme; and signatures over a message that
     // starts with the composite's prefix, which no standalone scheme
     // verifies (RFC 10073, section 9.4).
@@ -854,10 +915,28 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
             VERIFY,
             &[&[0], &ed, &ed_sig, &ed_m],
         );
+    }
+    for (name, pk) in bad_rsa_keys(&c.pk) {
         push(
             format!("verify-composite-{name}"),
             VERIFY,
-            &[&[2], &with_ed25519_key(&c.pk, &ed), &c.s, &none, &c.m],
+            &[&[2], &pk, &c.s, &none, &c.m],
+        );
+    }
+    let mixed = [
+        &c.s[..ml_dsa::SIGNATURE_LEN],
+        &c.s_ctx[ml_dsa::SIGNATURE_LEN..],
+    ]
+    .concat();
+    for (name, sig) in [
+        ("bad-hint", with_bad_hint(&c.s)),
+        ("sig-of-n", sig_of_n),
+        ("mixed-halves", mixed),
+    ] {
+        push(
+            format!("verify-composite-{name}"),
+            VERIFY,
+            &[&[2], &c.pk, &sig, &none, &c.m],
         );
     }
     push(

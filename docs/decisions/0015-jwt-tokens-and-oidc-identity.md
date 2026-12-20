@@ -33,7 +33,7 @@ The [security tokens design note](../design/security-tokens.md) works through th
    - **Workloads** (services, processes and nodes) receive WITs bound to keys they hold. A node bootstraps its identity from its genesis key ([0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md)). Workload identity conforms to SPIFFE and the IETF WIMSE drafts ([0022](0022-spiffe-and-wimse-workload-identity.md)).
 3. **Token profile.**
    - Tokens use JWS Compact Serialization with an explicit `typ`, such as `at+jwt` (RFC 9068).
-   - **Signatures** use the composite ML-DSA-65 + Ed25519 algorithm from the IETF JOSE composite-signature draft, which matches [0003](0003-hybrid-post-quantum-cryptography.md). The draft revision is pinned until it becomes an RFC. RFC 9964 already standardizes ML-DSA on its own for JOSE; that is the fallback if the composite draft stalls.
+   - **Signatures** use [0003](0003-hybrid-post-quantum-cryptography.md)'s composite, `id-MLDSA65-RSA3072-PSS-SHA512` (RFC 10073). No registered or drafted JOSE name covers it, so `alg` is `urn:oid:1.3.6.1.5.5.7.6.41`, the composite's own OID. RFC 7515, section 4.1.1 allows such a name. Keys are JWKs of type AKP (RFC 9964), whose `pub` is RFC 10073's public key, and the composite's ctx is empty. Verifiers compare `alg` as an exact string. Inside the realm they never accept ML-DSA-65 alone in the composite's place, or the RSA half would protect nothing. Moving to a registered name, or to ML-DSA-65 alone, is a change to this rule, made with new keys.
    - RFC 8725's rules apply: algorithms are allow-listed per token type, `none` is forbidden, and headers can't carry key URLs (`jku`, `x5u`).
    - Tokens are sender-constrained. A `cnf` claim (RFC 7800) binds each token to its holder's key, and binding requires proof of possession.
    - Access tokens live for minutes. `exp`, `nbf` and `iat` are parsed as 64-bit integers.
@@ -57,9 +57,9 @@ The [security tokens design note](../design/security-tokens.md) works through th
 ## Consequences
 
 - One identity system runs from login to every API binding, and it interoperates with the OIDC and OAuth ecosystem at the realm's edge.
-- **Tokens are large.** ML-DSA-65 + Ed25519 signatures put a token near 5 KB. That is acceptable at bind time but rules out a token on every call.
+- **Tokens are large.** A composite signature puts a token near 5.5 KB, and a WIT, which also carries its holder's key, near 10 KB. That is acceptable at bind time but rules out a token on every call.
 - **The realm's provider becomes critical infrastructure.** It must be replicated, and nodes need cached keys so they can keep verifying tokens during a partition.
-- **The standards are still settling.** ASPIS depends on post-quantum JOSE work that isn't final yet, so algorithm identifiers must stay agile.
+- **The standards are still settling.** No JOSE name covers the composite, so its name is ASPIS's own until one is registered (rule 3). Algorithm identifiers must stay agile.
 - **JSON parsing enters every manager's trust boundary.** Verification therefore lives in one hardened, shared library.
 - **The token profile is still to be specified.** It must say what claims each token carries, and how an access token travels with a WPT-form proof (rule 2).
   - Under the pinned WPT draft, a proof binds to a WIT ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 10).

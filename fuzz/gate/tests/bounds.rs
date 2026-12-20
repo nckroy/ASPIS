@@ -26,20 +26,22 @@
 //! verification in `crypto-decode` (twice inside the entry, and twice
 //! for the target's determinism check), and composite signing on both
 //! sides, with its own verification and the one-bit-flip check, in
-//! `crypto-differential`. In the fuzz binary they took about 12 ms
-//! against 8 to 9 ms here for composite signing
-//! (`composite-rfc10073-hedged-flip-ed25519`), and 1.8 ms against 0.7 ms
-//! for composite verification: up to 2.5 times as long, under 2% of
-//! their 1 s timeouts, and `fuzz replay` runs them in the fuzz binary
-//! under the timeout itself. Both builds run libcrux's portable code (the
-//! `LIBCRUX_DISABLE_SIMD` variables in `.cargo/config.toml`), so the gap
-//! is aspis-crypto's: the fuzz build runs the backends
-//! `aarch64-unknown-none` builds (`harness::CRYPTO_SHIPPED_BACKENDS`),
-//! software SHA-2, SHA-3, AES and POLYVAL, while this build runs the
-//! host's. `aspis-crypto` doesn't allocate, built without its `alloc` feature as the fuzz workspace
-//! builds it. Of the oracle's libcrux calls, only HKDF's expand allocates:
-//! two buffers a call, of about the output's and the info's length, at
-//! most about 12 KiB. So the targets' peaks are near zero.
+//! `crypto-differential`. In the fuzz binary composite signing
+//! (`composite-ctx-255-flip-rsa`) took about 78 ms against 27 ms here,
+//! most of it RSA's, and composite verification about 2.4 ms against 0.9
+//! ms: up to 2.9 times as long, under 8% of their 1 s timeouts. `fuzz
+//! replay` runs them in the fuzz binary under the timeout itself. Both
+//! builds run libcrux's portable code (the `LIBCRUX_DISABLE_SIMD`
+//! variables in `.cargo/config.toml`). Part of the gap is the backends:
+//! the fuzz build runs the ones `aarch64-unknown-none` builds
+//! (`harness::CRYPTO_SHIPPED_BACKENDS`), software SHA-2, SHA-3, AES and
+//! POLYVAL, while this build runs the host's. RSA has one backend, so its
+//! gap is the fuzz build's own. `aspis-crypto` allocates, since its
+//! `composite` feature turns `alloc` on: RSA's big integers, and ML-KEM's
+//! and ML-DSA's larger state. Of the oracle's libcrux calls, RSA's and
+//! HKDF's expand allocate, the second two buffers a call, of about the
+//! output's and the info's length, at most about 12 KiB. The targets'
+//! peaks are about 0.1 MiB.
 //!
 //! `abnf-vectors` checks each file twice within 1 M steps a check
 //! (`VECTORS_LIMITS`). The test adds a file of long `kernel-args` lines,
@@ -76,7 +78,8 @@ const FUZZ_BUILD: f64 = 2.0;
 /// [`FUZZ_BUILD`], or the factor measured on the target's costliest seed
 /// where that is larger: on a laptop, 3.5 for `abnf-generated`'s
 /// `every-input-runs-out`, 2.8 for `abnf-vectors`' long `kernel-args`
-/// lines, 2.5 for the `crypto-` targets' composite verification, 2.6 for
+/// lines, 2.9 for `crypto-differential`'s composite signing (2.6 for
+/// `crypto-decode`'s composite verification), 2.6 for
 /// `initfs-parse`'s `max-entries` (64 to 66 ms here, 163 to 168 ms in
 /// the fuzz binary; `grammar-max` took 40 ms and 84 to 89 ms), and 6.2
 /// for `elf-load-plan`'s `most-relocations` (1.3 ms here, 8 ms there,
@@ -87,7 +90,7 @@ fn fuzz_build(target: &str) -> f64 {
         "abnf-vectors" => 2.8,
         "initfs-parse" => 2.6,
         "elf-load-plan" => 6.2,
-        t if t.starts_with("crypto-") => 2.5,
+        t if t.starts_with("crypto-") => 2.9,
         _ => FUZZ_BUILD,
     }
 }
