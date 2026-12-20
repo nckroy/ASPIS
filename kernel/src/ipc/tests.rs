@@ -31,6 +31,7 @@ use crate::sched::object::{Tcb, UserContext, Wait, flag};
 use crate::sched::percore::this_core;
 use crate::sched::testkit::{self, STACK_VA, Spec, UNMAPPED_VA, make_room, ms, space, spawn_in};
 use crate::sched::{Error, thread};
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::trap::{CANCEL_BADGED_SENDS, DELETE, FORCE_PREEMPT};
@@ -796,7 +797,10 @@ crate::kernel_test!(ipc_delete_last_copy_in_setter_restarts, {
     loop {
         let mut b = Budget::with_threshold(Always, 1);
         match thread::set_endpoint_with(ts_slot, Binding::FaultEndpoint, None, &mut b) {
-            Err(Error::Preempted) => restarts += 1,
+            Err(Error::Preempted) => {
+                restarts += 1;
+                audit();
+            }
             r => {
                 assert_eq!(r, Ok(()));
                 break;
@@ -1394,7 +1398,10 @@ crate::kernel_test!(thread_root_replaced_from_inside_itself_restarts, {
     loop {
         let mut b = Budget::with_threshold(Always, 1);
         match thread::configure_space_with(ts, cn_src, sp_src, restarts > 0, &mut b) {
-            Err(Error::Preempted) => restarts += 1,
+            Err(Error::Preempted) => {
+                restarts += 1;
+                audit();
+            }
             r => {
                 assert_eq!(r, Ok(()));
                 break;
@@ -1506,7 +1513,7 @@ crate::kernel_test!(thread_root_zombie_of_another_call_is_no_restart, {
     loop {
         let mut b = Budget::with_threshold(Always, 1);
         match thread::configure_space_with(ts, c2, s, true, &mut b) {
-            Err(Error::Preempted) => {}
+            Err(Error::Preempted) => audit(),
             r => {
                 assert_eq!(r, Ok(()));
                 break;
@@ -1540,7 +1547,10 @@ crate::kernel_test!(thread_named_inside_its_old_root_restarts, {
     let r = loop {
         let mut b = Budget::with_threshold(Always, 1);
         match thread::configure_space_with(named, c2, s, restarts > 0, &mut b) {
-            Err(Error::Preempted) => restarts += 1,
+            Err(Error::Preempted) => {
+                restarts += 1;
+                audit();
+            }
             r => break r,
         }
     };
@@ -1610,7 +1620,10 @@ crate::kernel_test!(thread_destroyed_by_its_own_root_restarts, {
     loop {
         let mut b = Budget::with_threshold(Always, 1);
         match thread::configure_space_with(xs, xs.offset(1), s2, restarts > 0, &mut b) {
-            Err(Error::Preempted) => restarts += 1,
+            Err(Error::Preempted) => {
+                restarts += 1;
+                audit();
+            }
             r => {
                 assert_eq!(r, Ok(()));
                 break;

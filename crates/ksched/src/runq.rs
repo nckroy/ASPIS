@@ -38,6 +38,17 @@ pub struct RunQueues {
     words: [u64; LEVELS / 64],
 }
 
+/// Why [`RunQueues::check`] failed, at priority `.0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Broken {
+    /// The bitmap says a list is empty and it isn't, or the reverse.
+    Bitmap(u8),
+    /// A thread's links, or the list's tail, don't match the list.
+    Links(u8),
+    /// More threads than `limit`: a cycle.
+    Cycle(u8),
+}
+
 impl Default for RunQueues {
     fn default() -> Self {
         RunQueues::new()
@@ -156,5 +167,74 @@ impl RunQueues {
         if self.head[p as usize] == NIL {
             self.unmark(p);
         }
+    }
+
+    /// Checks the lists and the bitmap, and calls `f` with each priority and
+    /// thread queued, in the order they run. Returns how many there are. It
+    /// visits at most `limit` threads, so a corrupted list can't loop
+    /// forever. O(n + priorities): for tests, in the kernel's test builds
+    /// too.
+    pub fn check<S: QueueStore>(
+        &self,
+        s: &S,
+        limit: usize,
+        mut f: impl FnMut(u8, u64),
+    ) -> Result<usize, Broken> {
+        let mut n = 0;
+        for p in (0..=u8::MAX).rev() {
+            let (i, j) = (p as usize / 64, p as usize % 64);
+            let head = self.head[p as usize];
+            if (self.words[i] & 1 << j != 0) != (head != NIL)
+                || (self.top & 1 << i != 0) != (self.words[i] != 0)
+            {
+                return Err(Broken::Bitmap(p));
+            }
+            let (mut prev, mut at) = (NIL, head);
+            while at != NIL {
+                n += 1;
+                if n > limit {
+                    return Err(Broken::Cycle(p));
+                }
+                let l = s.qlinks(at);
+                if l.prev != prev {
+                    return Err(Broken::Links(p));
+                }
+                f(p, at);
+                (prev, at) = (at, l.next);
+            }
+            if self.tail[p as usize] != prev {
+                return Err(Broken::Links(p));
+            }
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct One(QLinks);
+
+    impl QueueStore for One {
+        fn qlinks(&self, _t: u64) -> QLinks {
+            self.0
+        }
+        fn set_qlinks(&mut self, _t: u64, l: QLinks) {
+            self.0 = l;
+        }
+    }
+
+    /// The bitmap is this module's own, so only a test here can break it.
+    #[test]
+    fn the_check_finds_a_bitmap_that_lies() {
+        let mut s = One(QLinks::default());
+        let mut q = RunQueues::new();
+        q.push_back(&mut s, 70, 1);
+        assert_eq!(q.check(&s, 1, |_, _| {}), Ok(1));
+        q.words[1] = 0;
+        assert_eq!(q.check(&s, 1, |_, _| {}), Err(Broken::Bitmap(127)));
+        q.top = 0;
+        assert_eq!(q.check(&s, 1, |_, _| {}), Err(Broken::Bitmap(70)));
     }
 }

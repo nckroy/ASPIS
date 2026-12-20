@@ -324,7 +324,10 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // The tests of one core run before the others start: they use the
     // other cores' interfaces, and send them SGIs, while those are off.
     #[cfg(aspis_test_build)]
-    if !s.test_panic {
+    if s.test_panic {
+        // Calls for the forced panic's report to show (C71).
+        testing::ring::before_forced_panic();
+    } else {
         testing::run(testing::Phase::BootCore);
     }
 
@@ -527,11 +530,15 @@ static PANICKING: AtomicUsize = AtomicUsize::new(0);
 /// offsets named with the panic symbol table (ADR 0061, rule 2; K68;
 /// `debug::backtrace`). Once the report is on the UART, it stops every
 /// other core with the stop SGI (ADR 0052, rule 4), one precomputed
-/// write, and doesn't wait for them.
+/// write, and doesn't wait for them. A test build then prints each core's
+/// recent system calls on the UART (C71; `testing::ring`), and first
+/// returns to a test that expects this panic (`testing::catch`).
 #[panic_handler]
 fn panic(p: &PanicInfo<'_>) -> ! {
     // SAFETY: masking exceptions.
     unsafe { core::arch::asm!("msr daifset, #0xf", options(nomem, nostack)) };
+    #[cfg(aspis_test_build)]
+    testing::catch::caught(p);
     let me = sched::percore::index() + 1;
     match PANICKING.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => {}
@@ -576,7 +583,7 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     uart::write("\n");
     // The build ID and the backtrace right after it, on the UART, before
     // the stop: they read only this core's stack, and the stop count stays
-    // the report's last line.
+    // the report's last line, but for a test build's recent calls.
     report.lines(|l| {
         uart::write(l);
         uart::write("\n");
@@ -590,6 +597,12 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     smp::remote::stop();
     irq::send_stop_to_others();
     stop_report(before);
+    // The calls' ring, which the other cores no longer write (C71).
+    #[cfg(aspis_test_build)]
+    testing::ring::lines(|l| {
+        uart::write(l);
+        uart::write("\n");
+    });
     // The others have stopped, or had a bounded time to: the ring's writer
     // is alone.
     log::push(log::Level::Panic, "panic", line.as_str());

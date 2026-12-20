@@ -84,6 +84,9 @@ pub enum Broken {
     Pending { rec: u64 },
     /// A share record's count isn't the number of entries that point at it.
     Share { rec: u64 },
+    /// [`shares`]' table has no place left: nothing is known broken, and
+    /// nothing was checked past there.
+    Room,
     /// A bucket of the word-wait table isn't as [`crate::wordwait`] keeps
     /// it.
     Words { bucket: u64 },
@@ -240,19 +243,32 @@ fn reads<S: VmStore>(s: &S, r: &object::ObjRec, page: u64) -> Option<(u64, bool)
 /// Checks that each share record the entries of `objects` point at counts
 /// exactly those entries (K47): the objects must be every one that may
 /// share them.
-pub fn shares<S: VmStore>(s: &S, objects: &[Obj]) -> Result<(), Broken> {
-    let mut seen: [(u64, u64); 256] = [(0, 0); 256];
-    let mut n = 0usize;
+///
+/// `seen` is the caller's, a hash table the check clears and fills: each
+/// share record found, with how many entries point at it, `(0, 0)` for an
+/// unused place. It needs a place for every share record, and
+/// [`Broken::Room`] says it has too few. After an "ok" it holds each share
+/// record of the objects once, so a caller can check their frames too.
+pub fn shares<S: VmStore>(s: &S, objects: &[Obj], seen: &mut [(u64, u64)]) -> Result<(), Broken> {
+    seen.fill((0, 0));
     let mut count = |sh: u64| -> Result<(), Broken> {
-        if let Some(slot) = seen[..n].iter_mut().find(|(a, _)| *a == sh) {
-            slot.1 += 1;
-        } else if n < seen.len() {
-            seen[n] = (sh, 1);
-            n += 1;
-        } else {
-            return Err(Broken::Share { rec: sh });
+        let len = seen.len();
+        // Share records are 32 bytes, so their low five bits are 0; the
+        // multiplier spreads neighbors over the table (Knuth's
+        // multiplicative hash, with 2^64 over the golden ratio).
+        let h = (sh >> 5).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        for k in 0..len {
+            let place = &mut seen[(h as usize + k) % len];
+            if place.1 == 0 {
+                *place = (sh, 1);
+                return Ok(());
+            }
+            if place.0 == sh {
+                place.1 += 1;
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(Broken::Room)
     };
     for &o in objects {
         let Some(r) = object::read(s, o) else {
@@ -280,7 +296,7 @@ pub fn shares<S: VmStore>(s: &S, objects: &[Obj]) -> Result<(), Broken> {
             from = page + 1;
         }
     }
-    for &(sh, c) in &seen[..n] {
+    for &(sh, c) in seen.iter().filter(|p| p.1 != 0) {
         if share::read(s, Share(sh)).count != c {
             return Err(Broken::Share { rec: sh });
         }

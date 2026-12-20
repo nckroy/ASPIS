@@ -36,6 +36,7 @@ use crate::ipc::testkit::{
 use crate::sched::object::{Tcb, Wait, flag};
 use crate::sched::percore::this_core;
 use crate::sched::testkit::{self, Spec, User, ms, space, spawn_in};
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::trap::{
@@ -719,6 +720,7 @@ crate::kernel_test!(set_eventcount_replaces_and_rights, {
             Ok(r) => break assert_eq!(r, Ok(())),
             Err(_) => stops += 1,
         }
+        audit();
         if stops == 1 {
             assert!(
                 matches!(cap::cap(slot), Cap::Zombie { .. }),
@@ -1028,6 +1030,7 @@ crate::kernel_test!(handler_zombie_preempted, {
         let mut stops = 0;
         if case == 2 {
             assert!(cap::delete_with(target, &mut Budget::new(Always)).is_err());
+            audit();
             assert!(matches!(
                 cap::cap(h),
                 Cap::Zombie {
@@ -1051,6 +1054,7 @@ crate::kernel_test!(handler_zombie_preempted, {
             assert!(cap::cap(h).is_null());
         } else {
             while cap::delete_with(target, &mut Budget::new(Always)).is_err() {
+                audit();
                 stops += 1;
             }
             assert!(stops > 1, "case {case}: the deletion never stopped");
@@ -1075,6 +1079,7 @@ crate::kernel_test!(fire_while_dying, {
     let ts = waiters(&mut sc, e, N, 1);
     cap::delete(es);
     assert!(cap::delete_with(h, &mut Budget::new(Always)).is_err());
+    audit();
     assert_eq!(handler::state_of(entry).state, State::Dying);
     assert!(!irq().is_enabled(i), "the dying handler's SPI is enabled");
     // Enabled behind the kernel's back, as a disable that hadn't taken

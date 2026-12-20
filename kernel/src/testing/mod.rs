@@ -12,10 +12,18 @@
 //! switches from the boot stack into the scheduler and back. Their programs
 //! ([`user`]) reach the kernel through the test trap ([`trap`]), and report
 //! values into [`report`]'s log.
+//!
+//! After each test the runner audits every live object of the kernel
+//! ([`audit`]; C71), so a test also fails if it left a record broken.
 
+pub mod audit;
+mod audit_tests;
+pub mod catch;
 pub mod driver;
 pub mod dtb;
+pub mod post;
 pub mod report;
+pub mod ring;
 pub mod status;
 pub mod trap;
 pub mod user;
@@ -215,6 +223,12 @@ pub fn run(phase: Phase) {
         // kernel lock; the panic path only reads it.
         unsafe { CURRENT = Some(case.name) };
         (case.run)();
+        // While CURRENT still names the test, which a failure is laid to.
+        let is_last = last.is_some_and(|l| l.name == case.name);
+        audit::after_test(is_last);
+        if is_last {
+            audit::report(count);
+        }
         uart::write("test ");
         uart::write(case.name);
         uart::write(" ... ok\n");

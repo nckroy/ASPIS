@@ -83,8 +83,49 @@ fn random_against_a_model() {
                 .find(|&p| !model[p].is_empty())
                 .map(|p| (p as u8, model[p][0]));
             assert_eq!(q.next_to_run(), want);
+            let mut seen = Vec::new();
+            let count = q.check(&s, n, |p, t| seen.push((p, t)));
+            let all: Vec<(u8, u64)> = (0..prio::LEVELS)
+                .rev()
+                .flat_map(|p| model[p].iter().map(move |&t| (p as u8, t)))
+                .collect();
+            assert_eq!(count, Ok(all.len()));
+            assert_eq!(seen, all);
         }
     }
+}
+
+#[test]
+fn the_check_finds_a_broken_queue() {
+    use ksched::runq::Broken;
+    // Three threads of one priority, and one of another.
+    let made = || {
+        let mut s = Links(vec![QLinks::default(); 8]);
+        let mut q = RunQueues::new();
+        for t in 1..=3 {
+            q.push_back(&mut s, 70, t);
+        }
+        q.push_back(&mut s, 3, 4);
+        (s, q)
+    };
+    let (s, q) = made();
+    assert_eq!(q.check(&s, 4, |_, _| {}), Ok(4));
+    // A limit below the count reads as a cycle.
+    assert_eq!(q.check(&s, 3, |_, _| {}), Err(Broken::Cycle(3)));
+    // A back link that names another thread, and a list cut short.
+    let (mut s, q) = made();
+    s.0[3].prev = 1;
+    assert_eq!(q.check(&s, 4, |_, _| {}), Err(Broken::Links(70)));
+    let (mut s, q) = made();
+    s.0[2].next = 0;
+    assert_eq!(q.check(&s, 4, |_, _| {}), Err(Broken::Links(70)));
+    // A thread taken out of another priority's list leaves whole lists that
+    // have lost one: the count says so, and the kernel's audit compares it
+    // with the threads that say they are queued.
+    let (mut s, mut q) = made();
+    q.push_back(&mut s, 200, 5);
+    q.remove(&mut s, 3, 5);
+    assert_eq!(q.check(&s, 8, |_, _| {}), Ok(4));
 }
 
 #[test]

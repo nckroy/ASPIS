@@ -806,6 +806,7 @@ fn drive(
             Err(Error::Preempted) => {
                 resumes += 1;
                 between();
+                crate::testing::audit::audit();
             }
             Err(e) => panic!("the operation failed after {resumes} resumes: {e:?}"),
         }

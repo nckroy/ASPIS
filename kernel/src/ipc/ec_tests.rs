@@ -30,6 +30,7 @@ use crate::sched::object::{Tcb, Wait, flag};
 use crate::sched::percore::{self, this_core};
 use crate::sched::testkit::{self, Spec, User, control, ms, space, spawn_in};
 use crate::sched::{context, thread};
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::trap::{
@@ -583,6 +584,7 @@ crate::kernel_test!(ec_preempted_removal_leaves_its_zombie, {
                 }
                 Err(_) => {
                     preempted += 1;
+                    audit();
                     assert!(!cap::cap(entry_slot(w, 0)).is_null(), "entry empty");
                 }
             }
@@ -592,6 +594,7 @@ crate::kernel_test!(ec_preempted_removal_leaves_its_zombie, {
                 Ok(()) => break,
                 Err(_) => {
                     preempted += 1;
+                    audit();
                     assert!(!xt.slot_cap(6).is_null(), "slot 6 empty");
                 }
             }

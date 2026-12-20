@@ -4,7 +4,7 @@
 # 0036. QEMU configuration, the test framework and test builds
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-19
 
 ## Context
 
@@ -54,6 +54,7 @@ The project owner decided on 2026-11-25: two configurations on every change and 
    - **In-QEMU tests.** A test build of the kernel, or of a server, collects its tests through a linker section, which works on stable Rust. It runs them, reports each result on the UART in a line format the harness reads, and ends QEMU through semihosting with an exit status. A host-side runner starts QEMU, applies a timeout and collects the results.
 6. **Test builds are a separate build configuration.**
    - A test build is compiled with `--cfg aspis_test_build`, set only by the test runner's build, in a separate target directory. It is never a Cargo feature, because features unify across a workspace and could leak into a production build.
+   - A test kernel is built with overflow checks and debug assertions. A production kernel has neither. The kernel interface library is one build for both ([0059](0059-the-kernel-interface-library.md), rule 3), so it has neither too.
    - Only test builds contain test-only code: the test runner, semihosting, the seed hook, and the switch that waives the initial image's digest check ([0040](0040-the-stub-checks-the-initial-image.md)).
 7. **The seed hook.** In a test build, the entropy service accepts a fixed seed from a kernel argument, and credits it, so that a test run can be replayed. A production build doesn't recognize that argument.
 8. **CI shows that a production build holds no test code.**

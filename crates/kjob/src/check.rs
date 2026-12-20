@@ -56,11 +56,21 @@ pub enum Broken {
 const WALK_LIMIT: u64 = 1 << 24;
 
 /// Checks the invariants over the root job and `jobs`, every other live
-/// job of the node. Ended jobs hold nothing and aren't listed.
+/// job of the node, and the store's list. Ended jobs hold nothing and
+/// aren't listed.
 pub fn invariants<M: Mem>(m: &mut M, root: Job, jobs: &[Job]) -> Result<(), Broken> {
     let g = store::given(m, root);
     // The list holds at most the pages given, so a cycle stops the walk.
     store::walk(m, root, g).map_err(|_| Broken::Store)?;
+    counts(m, root, jobs)
+}
+
+/// [`invariants`] but for the walk of the store's list, which is O(free
+/// pages): the store's size is then its own count of them. The test
+/// kernel's audit checks these often, and the list only now and then (C71;
+/// `kernel/src/testing/audit.rs`).
+pub fn counts<M: Mem>(m: &mut M, root: Job, jobs: &[Job]) -> Result<(), Broken> {
+    let g = store::given(m, root);
     let ra = accounts(m, root);
     let (br, bb) = (ra.bound_reserved, ra.bound_borrowed);
     let mut free = ra.free;

@@ -311,6 +311,10 @@ pub struct SchedState {
     /// record of the thread's system call here (`crate::testing::status`);
     /// a production kernel never writes it.
     pub spare: [u64; 1],
+    /// Where the panic report's ring of recent calls keeps the thread's
+    /// last call (test builds; C71; `crate::testing::ring`).
+    #[cfg(aspis_test_build)]
+    pub ring: u64,
 }
 
 /// A thread's state after its slots.

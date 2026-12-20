@@ -228,7 +228,9 @@ pub enum Code {
     /// rule 2), with frame pointers, so its panic path can walk the frame
     /// records for a backtrace (ADR 0061, rule 2; kernel specification
     /// K68). Only the kernel takes them: user programs keep `.eh_frame`,
-    /// which debuggers and core files unwind them with.
+    /// which debuggers and core files unwind them with. A test kernel has
+    /// debug assertions and overflow checks on, its own and its crates'
+    /// (ADR 0036, rule 6; C71).
     Kernel,
     /// The stub, the kernel interface library and the user programs: no
     /// relocation model forced (the library's and the programs' come from
@@ -238,8 +240,8 @@ pub enum Code {
 }
 
 /// Flags for one target: remapped paths (ADR 0038, rule 1), the kernel's
-/// relocation model and frame pointers ([`Code::Kernel`]), and the
-/// test-build switch (ADR 0036, rule 6).
+/// relocation model and frame pointers ([`Code::Kernel`]), the test-build
+/// switch, and the test kernel's checks (ADR 0036, rule 6).
 fn rustflags(flavor: Flavor, code: Code) -> String {
     let home = env::var("CARGO_HOME")
         .map(PathBuf::from)
@@ -260,6 +262,13 @@ fn rustflags(flavor: Flavor, code: Code) -> String {
     }
     if flavor == Flavor::Test {
         f.push("--cfg=aspis_test_build".into());
+        // The kernel's alone: the kernel interface library is one build for
+        // both flavors (ADR 0059, rule 3). The release profile turns neither
+        // on.
+        if code == Code::Kernel {
+            f.push("-Cdebug-assertions=on".into());
+            f.push("-Coverflow-checks=on".into());
+        }
     }
     f.join(" ")
 }
@@ -998,22 +1007,25 @@ fn test(host_only: bool) {
     }
     // A forced panic reaches the UART and the framebuffer (M1's outcome),
     // and stops every other core, each of which waits for the kernel lock
-    // the panicking core holds (ADR 0052, rule 4; kernel
-    // specification, "Cross-core signals and TLB maintenance"). The
-    // count is the report's last line, after "KERNEL PANIC". Before it,
-    // the report names the kernel's build ID and a backtrace through
-    // kernel_main, which `symbolize` turns into source lines (ADR 0061,
-    // rule 2; kernel specification K68). The panic comes from a data
-    // abort at EL1 (`test.panic=fault`), so the report is the exception
-    // path's: the exception's `elr` and `lr`, and a walk from the
-    // interrupted frame. The plain `panic!` path's walk is checked in the
-    // kernel (`debug::symbols`'s test).
+    // the panicking core holds (ADR 0052, rule 4; kernel specification,
+    // "Cross-core signals and TLB maintenance"). The count comes after
+    // "KERNEL PANIC". Before it, the report names the kernel's build ID
+    // and a backtrace through kernel_main, which `symbolize` turns into
+    // source lines (ADR 0061, rule 2; kernel specification K68). After it,
+    // a test build lists its recent system calls, which end the report
+    // (C71): the kernel makes two before it panics, and [`recent_calls`]
+    // checks them. The panic comes from a data abort at EL1
+    // (`test.panic=fault`), so the report is the exception path's: the
+    // exception's `elr` and `lr`, and a walk from the interrupted frame.
+    // The plain `panic!` path's walk is checked in the kernel
+    // (`debug::symbols`'s test).
     let opts = qemu::Options {
         flavor: Flavor::Test,
         config: "a72-v2".into(),
         args: "test.panic=fault".into(),
-        expect: Some("stopped 3 of 3 other cores".into()),
+        expect: Some("end of the recent system calls".into()),
         require: vec![
+            "stopped 3 of 3 other cores".into(),
             format!("kernel build {build_id}"),
             "  elr +0x".into(),
             "  lr  +0x".into(),
@@ -1029,6 +1041,9 @@ fn test(host_only: bool) {
     } else if let Err(e) = symbolized_panic(&seen) {
         eprintln!("xtask: {e}");
         failed.push("symbolize on the forced panic".into());
+    } else if let Err(e) = recent_calls(&seen) {
+        eprintln!("xtask: {e}");
+        failed.push("the forced panic's recent calls".into());
     }
     // An initial image whose root-server entry's digest doesn't match its
     // contents: the stub refuses it before the kernel (K80). A test build
@@ -1168,6 +1183,37 @@ fn symbolized_panic(uart: &str) -> Result<(), String> {
         ));
     }
     eprintln!("xtask: symbolize names the forced panic's frames");
+    Ok(())
+}
+
+/// Checks the forced panic's recent system calls in `uart` (C71): the
+/// list's last two lines are the two calls the kernel ran before it
+/// panicked (`kernel/src/testing/ring.rs`, `before_forced_panic`), the
+/// wait that blocked with no status, and the refused read with its
+/// registers and its status.
+fn recent_calls(uart: &str) -> Result<(), String> {
+    const WANT: [&str; 2] = [
+        ", 0xc71, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0) hasn't returned",
+        " eventcount/read(0xc71000000000000, 0xc711, 0xc712, 0xc713, 0xc714, 0xc715, 0xc716, 0xc717) = 0x4 invalid_capability",
+    ];
+    let calls: Vec<&str> = uart
+        .lines()
+        .skip_while(|l| !l.starts_with("recent system calls, oldest first"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("end of the recent system calls"))
+        .collect();
+    let shown = calls.len() >= 2
+        && calls[calls.len() - 2..]
+            .iter()
+            .zip(WANT)
+            .all(|(l, want)| l.trim_end().ends_with(want));
+    if !shown {
+        return Err(format!(
+            "the forced panic's recent calls don't end with the two it made:\n{}",
+            calls.join("\n")
+        ));
+    }
+    eprintln!("xtask: the forced panic shows its last calls");
     Ok(())
 }
 

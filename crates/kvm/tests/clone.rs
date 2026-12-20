@@ -140,6 +140,34 @@ fn shared_frame_and_its_record_stay_charged_to_the_maker() {
 }
 
 #[test]
+fn the_shares_check_finds_a_wrong_count_and_a_short_table() {
+    use kvm::check::{Broken, shares};
+    let sys = Sys::new(64, 64);
+    let (mo, a, _) = filled(&sys, 3, J1, 0);
+    let (_, c) = sys.clone_of(mo, J2, 0, 3).expect("clone");
+    let objects = [a, c];
+    // Three records: a table of three holds them, and one of two can't, so
+    // it says so rather than pass what it didn't check.
+    let mut seen = [(1, 1); 3];
+    assert_eq!(shares(&sys, &objects, &mut seen), Ok(()));
+    let mut want: Vec<(u64, u64)> = (0..3)
+        .map(|p| match entry(&sys, a, p) {
+            Entry::Shared(sh) => (sh, 2),
+            e => panic!("page {p} isn't shared: {e:?}"),
+        })
+        .collect();
+    want.sort_unstable();
+    seen.sort_unstable();
+    assert_eq!(seen[..], want[..]);
+    assert_eq!(shares(&sys, &objects, &mut [(0, 0); 2]), Err(Broken::Room));
+    // The clone left out, as if its entries had gone without a release.
+    assert!(matches!(
+        shares(&sys, &[a], &mut seen),
+        Err(Broken::Share { .. })
+    ));
+}
+
+#[test]
 fn last_share_frees_the_frame_and_record_to_the_maker() {
     let sys = Sys::new(64, 64);
     let (mo, a, ab) = filled(&sys, 1, J1, 0);

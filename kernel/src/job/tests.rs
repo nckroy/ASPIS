@@ -33,6 +33,7 @@ use crate::sched::object::{Tcb, UserContext, Wait, flag};
 use crate::sched::run;
 use crate::sched::testkit::{self, Spec, make_room, ms, space as test_space, spawn_from, spawn_in};
 use crate::sched::thread;
+use crate::testing::audit::audit;
 use crate::testing::driver::run_until;
 use crate::testing::report;
 use crate::testing::user::Program;
@@ -927,6 +928,7 @@ crate::kernel_test!(job_revoke_above_nested_pieces_returns_every_page, {
     while cap::revoke_with(g, &mut Budget::with_threshold(Always, 1)).is_err() {
         units += 1;
         check(&[j1, j2]);
+        audit();
     }
     assert!(units > 0, "the revoke took one unit");
     for s in [c1, u, c2, e1, e2] {
