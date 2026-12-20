@@ -850,9 +850,10 @@ crate::kernel_smp_test!(a_record_published_late_wakes_a_waiter_on_another_core, 
     // published by the second publish before the core leaves the kernel.
     // Its wake is left pending, as a batch's leftover work is, so the lock
     // is held for one batch at a time; it runs at the next batch, and
-    // wakes a waiter on another core. Twice: with a thread current on this
-    // core, which returns to EL0 with the compare value set again, and
-    // with none, so the core gives the lock up and runs the next batch.
+    // wakes a waiter on another core, or on this one if it is alone.
+    // Twice: with a thread current on this core, which returns to EL0 with
+    // the compare value set again, and with none, so the core gives the
+    // lock up and runs the next batch.
     let me = this_core().index;
     let other = (0..kirq::MAX_CORES).find(|&k| k != me && crate::smp::is_online(k));
     let ring = cboot::address(cboot::LOG_RING, 0);
@@ -861,9 +862,11 @@ crate::kernel_smp_test!(a_record_published_late_wakes_a_waiter_on_another_core, 
         let mut sc = sc();
         let spinner = with_current.then(|| {
             // Most of each period, so it is likely current at the pass.
+            // With one core, the waiter's 200 us of each 1,000 count
+            // against the same core's share, so the spinner takes less.
             let mut spec = Spec::of(Program::Spin);
             spec.priority = 5;
-            spec.budget_us = 900;
+            spec.budget_us = if other.is_some() { 900 } else { 700 };
             spec.period_us = 1_000;
             crate::sched::testkit::spawn(&mut sc, spec.on(me))
         });
