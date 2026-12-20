@@ -30,11 +30,11 @@
 //! deterministic, so two signatures over the same message and context
 //! share their Ed25519 half, and recombining the halves of two of them
 //! gives nothing new. But ML-DSA-65 is hedged, so one message has many
-//! valid signatures, and a quantum adversary who can forge Ed25519 breaks
-//! SUF-CMA. The RFC says applications that need SUF-CMA SHOULD NOT use the
-//! composite. C25, C27 and C37 must never use signature octets as
-//! identifiers, deduplication keys or replay keys. Identify a signed
-//! object by its content instead.
+//! valid signatures, and anyone who can forge Ed25519, with a quantum
+//! computer or a classical break, breaks SUF-CMA. The RFC says applications
+//! that need SUF-CMA SHOULD NOT use the composite. So no ASPIS code uses
+//! signature octets as identifiers, deduplication keys or replay keys (ADR
+//! 0069, rule 4). Identify a signed object by its content instead.
 //!
 //! **Randomness is an input** (ADR 0069, rule 3). A private key is 64
 //! octets from the entropy service: ML-DSA's seed ξ, then Ed25519's seed

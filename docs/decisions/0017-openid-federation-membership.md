@@ -4,7 +4,7 @@
 # 0017. Joining OpenID Federation topologies
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-01
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -56,7 +56,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - Distrusting an issuer is then one branch revocation in the principal tree.
    - Leaving a topology revokes, in a single epoch, the branches of the issuers trusted only through it.
 6. **Federation keys per class of topology.**
-   - **External topologies:** keys use the algorithms the topology mandates, in practice classical ones. They sign only statements and tokens that leave the realm ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6).
+   - **External topologies:** keys use the algorithms the topology mandates: ML-DSA-65 where it is accepted, and otherwise RSA of at least 3,072 bits, never ECDSA or EdDSA. The realm can't join a topology that accepts neither. The keys sign only statements and tokens that leave the realm ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6).
    - **ASPIS-native topologies** (realm to realm): keys use the composite ML-DSA-65 + Ed25519 algorithm, which those federations mandate ([0003](0003-hybrid-post-quantum-cryptography.md)).
 7. **Conflicting policies get separate identifiers.** Superiors constrain the realm's metadata through metadata policy. If two topologies' policies can't both be satisfied by one Entity Configuration, the realm joins the conflicting topology under a second entity identifier.
 8. **ASPIS-native federation uses the core specification.** For trust between realms, ASPIS defines its own entity types under OpenID Federation 1.1's protocol-independent core. Their metadata names the realm's:

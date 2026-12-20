@@ -4,7 +4,7 @@
 # 0022. Workload identity that conforms to SPIFFE and WIMSE
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-01
+- **Date:** 2026-11-24, updated 2026-12-19
 
 ## Context
 
@@ -41,7 +41,7 @@ The analysis finds the two compatible with ASPIS, given the rules below.
    - Access tokens keep the object ID as their `sub` ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 2).
 5. **Signatures.**
    - Inside ASPIS, WITs and proofs use the composite algorithm ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 3).
-   - For peers outside ASPIS, the realm signs with a separate key: ML-DSA-65 where the peer accepts it, as JWT-SVID and WIT-SVID do, and a classical algorithm otherwise.
+   - For peers outside ASPIS, the realm signs with a separate key: ML-DSA-65 where the peer accepts it, as JWT-SVID and WIT-SVID do, and otherwise RSA of at least 3,072 bits, never ECDSA or EdDSA ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 6).
    - ASPIS never accepts those tokens back.
 6. **JWT-SVIDs are used only at the edge.**
    - JWT-SVIDs are bearer tokens. The realm issues one only to an external audience that requires it, always for a single audience, and never accepts one inside ASPIS.

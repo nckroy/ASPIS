@@ -3,7 +3,7 @@
 
 # Security tokens and identity on ASPIS
 
-*2026-11-24, updated 2026-11-25. Input to the design session; the decisions it led to are recorded in [ADR 0015](../decisions/0015-jwt-tokens-and-oidc-identity.md).*
+*2026-11-24, updated 2026-12-19. Input to the design session; the decisions it led to are recorded in [ADR 0015](../decisions/0015-jwt-tokens-and-oidc-identity.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards status](#2-standards-status-november-2026)
@@ -25,7 +25,7 @@ The JWTs sit at the level of the native object APIs ([0014](../decisions/0014-ve
 | JWT Best Current Practices (RFC 8725) | BCP | Hardening rules |
 | JWT profile for OAuth access tokens (RFC 9068) | Standard | Access-token profile (`at+jwt`) |
 | ML-DSA for JOSE and COSE (RFC 9964) | Proposed Standard, 2026 [RFC9964] | Post-quantum signatures |
-| Composite ML-DSA for JOSE and COSE (`draft-ietf-jose-pq-composite-sigs`) | Working-group draft, revision -06 in October 2026 [COMPOSITE] | Hybrid signatures matching [0003](../decisions/0003-hybrid-post-quantum-cryptography.md); defines ML-DSA-65 with Ed25519 |
+| Composite ML-DSA for JOSE and COSE (`draft-ietf-jose-pq-composite-sigs`) | Working-group draft, revision -07 of 2026-11-23 [COMPOSITE] | Hybrid signatures. Revision -06 defined ML-DSA-65 with Ed25519, which matches [0003](../decisions/0003-hybrid-post-quantum-cryptography.md); -07 dropped it ([D86 and D167](design-backlog.md)) |
 | OpenID Connect Core 1.0 | Final | User identity |
 | OAuth Device Authorization Grant (RFC 8628) | Standard | Login without a browser, against the realm's own provider, for users whose identity comes from an external provider ([0017](../decisions/0017-openid-federation-membership.md), rule 10) |
 | OpenID Connect CIBA Core 1.0 | Final | No longer needed: the realm's provider brokers to external providers instead ([0017](../decisions/0017-openid-federation-membership.md), rule 10) |
