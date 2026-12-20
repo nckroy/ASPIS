@@ -929,11 +929,15 @@ crate::kernel_test!(ipc_badge_release, {
 // ---------------------------------------------------------------------------
 // Faults over endpoints.
 
-/// `program` with x0 = `a`, on 50 µs in 1 ms, so a test can run several.
+/// `program` with x0 = `a`, on 500 µs in 10 ms, so a test can run several.
+/// On a slow host, a budget of 50 µs in 1 ms, the same share, can end
+/// before the thread reaches its next system call, which is then made again
+/// every period and never gets further.
 fn light(program: Program, a: u64) -> Spec {
     let mut spec = Spec::of(program);
     spec.args[0] = a;
-    spec.budget_us = 50;
+    spec.budget_us = 500;
+    spec.period_us = 10_000;
     spec
 }
 

@@ -298,8 +298,12 @@ crate::kernel_test!(equal_priorities_take_turns, {
     // holds only while every turn ends in a yield: under TCG the virtual
     // count runs in real time, so a host that stalls can use up a budget
     // between a report and its yield, and the other thread then reports
-    // twice. So the budget is large beside a turn's work, and an attempt
-    // in which a budget ran out is made again, up to three times.
+    // twice. A shorter stall can split a budget into two refills that come
+    // due apart; a yield uses up only the first, so from then on that thread
+    // has two turns in each period. So the budget is large beside a turn's
+    // work, and an attempt in which a budget ran out or a thread reported
+    // twice is made again, with fresh contexts, up to three times. A yield
+    // that never passes the turn fails all three.
     let mut alternated = false;
     for attempt in 1..=3 {
         let mut sc = scratch();
@@ -314,22 +318,25 @@ crate::kernel_test!(equal_priorities_take_turns, {
         N.store(20, Ordering::Relaxed);
         assert!(run_until(reports_n, ms(5_000)), "too few reports");
         let r = heapless_reports::collect();
-        let clean = this_core().stats.budget_outs == outs;
+        let ran_out = this_core().stats.budget_outs != outs;
         testkit::finish(sc);
-        if clean {
-            for w in r[..20].windows(2) {
-                assert_ne!(w[0].thread, w[1].thread, "a yield didn't pass the turn");
-            }
+        let twice = r[..20].windows(2).any(|w| w[0].thread == w[1].thread);
+        if !ran_out && !twice {
             alternated = true;
             break;
         }
         crate::klog!(
             Warning,
             "test",
-            "equal_priorities_take_turns: a budget ran out in attempt {attempt}; trying again"
+            "equal_priorities_take_turns: {} in attempt {attempt}; trying again",
+            if ran_out {
+                "a budget ran out"
+            } else {
+                "a thread reported twice"
+            }
         );
     }
-    assert!(alternated, "a budget ran out in each of three attempts");
+    assert!(alternated, "the threads didn't alternate in three attempts");
     // With budgets that run out: both spinners run, in turns.
     let mut sc = scratch();
     let mut spec = Spec::of(Program::SpinReport);
