@@ -264,6 +264,9 @@ pub struct Stats {
     pub ec_units: u64,
     /// Counts spent in batches, charged to no context.
     pub batch_counts: u64,
+    /// The count at which the last batch ended. The running thread's
+    /// dispatch is never before it.
+    pub batch_end: u64,
     /// System calls made again after they began: stopped at a preemption
     /// point, or a send canceled under a released badge.
     pub restarts: u64,
@@ -335,6 +338,7 @@ impl PerCore {
                 walk_steps: 0,
                 ec_units: 0,
                 batch_counts: 0,
+                batch_end: 0,
                 restarts: 0,
                 budget_retries: 0,
                 idle_with_work: 0,

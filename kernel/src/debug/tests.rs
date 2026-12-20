@@ -493,18 +493,39 @@ crate::kernel_smp_test!(steps_stay_one_instruction_under_preemption, {
     // K70: with a small budget, the timer ends the thread's slices and
     // interrupts it between its steps' entries; each fault still comes
     // after exactly its count of instructions.
+    //
+    // A slice must hold at least one step. The time from a dispatch to the
+    // thread's next entry is charged to it, and on a slow host that alone
+    // can take 40 us: then every slice ends before it has got anywhere,
+    // period after period. So the budget doubles, up to 640 us, when no
+    // fault comes in 250 ms; 97 steps at one a period take 97 ms. The
+    // slices still end between the steps, which the test checks.
     let mut sc = scratch();
     let h = Handler::new(&mut sc);
     let mut spec = Spec::of(Program::StepLoop);
     spec.args[0] = 400;
     spec.budget_us = 40;
     spec.period_us = 1_000;
+    let budget = |u: &User, us| {
+        context::configure(control_of(this_core().index), u.context, us, 1_000, 0, 0).unwrap();
+    };
+    let mut us = spec.budget_us;
     let u = stopped_at_start(&mut sc, &h, spec);
     let every = 97;
     hw::configure_single_stepping(u.thread, every).unwrap();
-    let entries = this_core().stats.entries;
+    let st = this_core().stats;
     thread::resume(u.thread).unwrap();
     for n in 1..=12 {
+        watch(u.tcb);
+        while us < 640 && !run_until(sending, ms(250)) {
+            us *= 2;
+            budget(&u, us);
+            crate::klog!(
+                Warning,
+                "test",
+                "steps_stay_one_instruction_under_preemption: no step fault in 250 ms; trying a budget of {us} us"
+            );
+        }
         let f = h.next(u.tcb);
         let (pc, adds) = step_loop_at(n * every);
         is_step(&f, pc);
@@ -519,8 +540,16 @@ crate::kernel_smp_test!(steps_stay_one_instruction_under_preemption, {
         }
     }
     // Each instruction was a step exception, counted down in the kernel.
-    assert!(this_core().stats.entries - entries > 12 * every);
+    assert!(this_core().stats.entries - st.entries > 12 * every);
+    assert!(
+        this_core().stats.budget_outs > st.budget_outs,
+        "no slice ended between the steps"
+    );
     hw::configure_single_stepping(u.thread, 0).unwrap();
+    // The budget has done its part. The two calls left go ahead only with
+    // 5 us of a slice left at their trap (ADR 0051, rule 1), so on a slow
+    // host they need a longer one.
+    budget(&u, 900);
     h.resume();
     ends(&u);
     assert!(report::values_of(u.tcb.0).eq([400]));

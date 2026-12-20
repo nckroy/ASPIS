@@ -191,9 +191,14 @@ crate::kernel_test!(every_stub_loads_the_registers_its_row_names, {
             p.push(i, m, empty, &input);
         }
         // Six threads stay made until the scratch space goes, so each
-        // takes a twentieth of its core, not the default fifth.
+        // takes a twentieth of its core, not the default fifth: 500 us in
+        // 10 ms, not 50 in 1 ms, since a call goes ahead only with 5 us of
+        // its slice left at its trap, and on a slow host the time from a
+        // dispatch to the thread's first call can take all of 50 us, in
+        // every period (ADR 0051, rule 1).
         let spec = Spec {
-            budget_us: 50,
+            budget_us: 500,
+            period_us: 10_000,
             ..Spec::of(Program::LibraryCalls)
         };
         let u = p.spawn(&mut sc, spec);
