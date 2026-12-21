@@ -14,6 +14,13 @@ use abnf::{
     constraint::{self, Constraint, ConstraintError},
     vectors::{Report, Tag, VectorFile, Verdict},
 };
+use aspis_call::{
+    Error as CallError, MAX_CAPS, MAX_MESSAGE,
+    header::{Message, kind as message},
+    protocol::ProtocolMethod,
+    spill::SpillRef,
+    stream::StreamEntry,
+};
 use aspis_object_id::{ObjectId, TextError, TextErrorKind};
 use kargs::{Arg, MAX_LEN, Value};
 
@@ -29,11 +36,17 @@ use crate::{AGREEMENT_MAX, repo};
 /// repository grammars the matcher must give a verdict: running out of a
 /// budget is itself a finding ("The gate for each target", item 6).
 pub fn grammar_accepts(grammar: &str, rule: &str, input: &[u8]) -> bool {
+    grammar_accepts_caps(grammar, rule, input, 0)
+}
+
+/// [`grammar_accepts`] for a body that came with `caps` capabilities,
+/// which its capability indexes must name (ADR 0066, rule 3).
+pub fn grammar_accepts_caps(grammar: &str, rule: &str, input: &[u8], caps: u8) -> bool {
     let g = repo::oracle(grammar).unwrap_or_else(|| panic!("no repository grammar {grammar}"));
     let r = g
         .rule(rule)
         .unwrap_or_else(|| panic!("{grammar} has no rule {rule}"));
-    g.matches_constrained(r, input, &Context::default())
+    g.matches_constrained(r, input, &Context { caps, unwrapped: 0 })
         .unwrap_or_else(|e| {
             panic!(
                 "{grammar}/{rule}: the reference matcher ran out of a budget ({e:?}) on {} octets",
@@ -698,4 +711,252 @@ pub fn check_id_order(a: &ObjectId, b: &ObjectId, render: impl Fn(&ObjectId) -> 
         render(a).cmp(&render(b)),
         "the texts of {a:?} and {b:?} are out of order"
     );
+}
+
+// ---- The call protocol's framing (C18) ---------------------------------
+
+/// `grammars/call-header.abnf`'s verdict on `input` as `rule`, with `caps`
+/// capabilities.
+fn call_accepts(rule: &str, input: &[u8], caps: u8) -> bool {
+    grammar_accepts_caps("call-header", rule, input, caps)
+}
+
+/// Why a receiver must refuse a message that the grammar's `ipc-message`
+/// matches, or None: an unknown critical extension, then a spilled body
+/// whose descriptor is malformed or takes the message past 2^24 octets
+/// (ADR 0064, rules 10, 11 and 14). It is read from the octets, apart from
+/// the decoder.
+fn receiver_refusal(input: &[u8]) -> Option<CallError> {
+    let header = usize::from(input[6]) * 8;
+    if input[1] == message::REQUEST {
+        let mut at = 32;
+        while at < header {
+            // Version 1 defines no critical kind.
+            if input[at] & 0x80 != 0 {
+                return Some(CallError::CriticalExtension);
+            }
+            at += 8 + usize::from(input[at + 1]) * 8;
+        }
+    }
+    if input[3] & 1 == 0 {
+        return None;
+    }
+    let body = &input[header..];
+    if body.len() != SpillRef::LEN {
+        return Some(CallError::SpillDescriptor);
+    }
+    let length = u64::from_be_bytes(body[8..].try_into().expect("8 octets"));
+    let within = call_accepts("spill-ref", body, 0);
+    (!within || length + header as u64 > u64::from(MAX_MESSAGE)).then_some(CallError::TooLarge)
+}
+
+/// `call-header`'s agreement: `decode` takes a message exactly when
+/// `ipc-message` matches it and [`receiver_refusal`] gives no reason, and
+/// gives that reason otherwise. On any other message, it gives a refusal
+/// the grammar shares.
+pub fn check_message_agreement(input: &[u8], decode: impl Fn(&[u8]) -> Result<(), CallError>) {
+    let got = decode(input);
+    if call_accepts("ipc-message", input, 0) {
+        let want = receiver_refusal(input).map_or(Ok(()), Err);
+        assert_eq!(got, want, "the grammar accepts the message");
+    } else {
+        let e = got.expect_err("the grammar rejects the message");
+        assert!(
+            !matches!(
+                e,
+                CallError::CriticalExtension
+                    | CallError::SpillDescriptor
+                    | CallError::TooLarge
+                    | CallError::Capabilities
+            ),
+            "{e:?} is for a message the grammar accepts"
+        );
+    }
+}
+
+/// The head of the error reply to any octets, a refused request's among
+/// them: `head` always makes one, the grammar takes it as a whole message
+/// with an empty body, and it is an error reply with the method at octets 4
+/// and 5, or 0 when the octets end before it. So a server can answer every
+/// request it refuses.
+pub fn check_error_head(
+    input: &[u8],
+    head: impl Fn(&[u8]) -> Result<Vec<u8>, idl_rt::wire::EncodeError>,
+) {
+    let got = head(input).expect("every request can be answered");
+    let (a, b) = match input {
+        [_, _, _, _, a, b, ..] => (*a, *b),
+        _ => (0, 0),
+    };
+    assert_eq!(got, [1, message::ERROR, 0, 0, a, b, 1, 0]);
+    assert!(call_accepts("ipc-message", &got, 0), "{got:02x?}");
+}
+
+/// The capability counts of an accepted message, for each count received:
+/// at most [`MAX_CAPS`]; a spilled body's memory object is there and isn't
+/// one of the body's own; and only a request's or a reply's body has any
+/// of its own, so a cancel comes with none (ADR 0064, rules 7 and 11; ADR
+/// 0066, rule 3). `own` gives the decoder's answer.
+pub fn check_own_caps(input: &[u8], own: impl Fn(u8) -> Result<u8, CallError>) {
+    let spilled = input[3] & 1;
+    let some = matches!(input[1], message::REQUEST | message::REPLY);
+    for received in 0..=MAX_CAPS + 1 {
+        let ok = received <= MAX_CAPS && received >= spilled && (some || received == spilled);
+        let want = ok
+            .then(|| received - spilled)
+            .ok_or(CallError::Capabilities);
+        assert_eq!(own(received), want, "{received} capabilities");
+    }
+}
+
+/// An accepted message, written back by `encode`, is the octets it was
+/// decoded from (ADR 0068, rule 5).
+pub fn check_message_round_trip(input: &[u8], encode: impl Fn(&Message<'_>) -> Vec<u8>) {
+    if let Ok(m) = Message::decode(input) {
+        assert_eq!(encode(&m), input, "{m:?} writes back");
+    }
+}
+
+/// The rule of a protocol method's request, or of its reply. A reply of no
+/// octets, and one that doesn't exist, have none.
+fn protocol_rule(method: ProtocolMethod, reply: bool) -> Option<&'static str> {
+    use ProtocolMethod as M;
+    Some(match (method, reply) {
+        (M::StreamNext, false) => "stream-next",
+        (M::StreamClose, false) => "stream-close",
+        (M::StreamReady, false) => "stream-ready",
+        (M::SessionClose, false) => "session-close",
+        (M::SessionDup, false) => "session-dup",
+        (M::StreamReady, true) => "stream-ready-rep",
+        (M::SessionDup, true) => "session-dup-rep",
+        (M::StreamNext | M::StreamClose | M::SessionClose, true) => return None,
+    })
+}
+
+/// `call-protocol`'s agreement: a method's body, sent with `caps`
+/// capabilities, is `got` exactly as its rule in the grammar says. The
+/// rules of requests have no capabilities, so one that came with any is
+/// [`CallError::Capabilities`], as is a reply whose count or index alone
+/// is wrong. `stream_next` has no reply.
+pub fn check_protocol_agreement(
+    method: ProtocolMethod,
+    reply: bool,
+    body: &[u8],
+    caps: u8,
+    got: Result<(), CallError>,
+) {
+    let (shape, named) = match protocol_rule(method, reply) {
+        None if method == ProtocolMethod::StreamNext => {
+            assert_eq!(got, Err(CallError::Type), "stream_next has no reply");
+            return;
+        }
+        None => (body.is_empty(), caps == 0),
+        Some(rule) if !reply => (call_accepts(rule, body, 0), caps == 0),
+        Some(rule) => {
+            if caps <= MAX_CAPS {
+                assert_eq!(got.is_ok(), call_accepts(rule, body, caps), "{rule}");
+            }
+            // The body with index 0, the one there is: is the rest right?
+            let mut fixed = body.to_vec();
+            fixed.iter_mut().take(1).for_each(|i| *i = 0);
+            let shape = call_accepts(rule, &fixed, 1);
+            (shape, caps == 1 && body.first() == Some(&0))
+        }
+    };
+    match (shape, named) {
+        (true, true) => assert_eq!(got, Ok(())),
+        (true, false) => assert_eq!(got, Err(CallError::Capabilities)),
+        (false, _) => assert!(
+            got.is_err_and(|e| e != CallError::Capabilities),
+            "{got:?}, but the grammar rejects the body"
+        ),
+    }
+}
+
+/// Whether an error envelope that the grammar's `error` matches is valid:
+/// its cause, if it has one, is a valid envelope too, at most 3 deep. The
+/// grammar leaves that to prose ("The error envelope"). The cause is found
+/// in the octets, apart from the decoder: 38 octets of fixed fields, the
+/// detail, then the tail, in which field 7 is the cause.
+pub fn envelope_causes_valid(envelope: &[u8], depth: usize) -> bool {
+    let u32_at =
+        |at: usize| u32::from_be_bytes(envelope[at..at + 4].try_into().expect("4 octets")) as usize;
+    let mut at = 42 + u32_at(38) + 4;
+    while at < envelope.len() {
+        let value = at + 6..at + 6 + u32_at(at + 2);
+        if envelope[at..at + 2] == [0, 7] {
+            let cause = &envelope[value];
+            return depth < 3
+                && call_accepts("error", cause, 0)
+                && envelope_causes_valid(cause, depth + 1);
+        }
+        at = value.end;
+    }
+    true
+}
+
+/// `call-stream`'s agreement on an opening reply's body: `got` is an error
+/// exactly when the body doesn't start with a `stream-open`.
+pub fn check_open_agreement(body: &[u8], got: Result<(), CallError>) {
+    let prefix = &body[..body.len().min(12)];
+    assert_eq!(
+        got.is_ok(),
+        call_accepts("stream-open", prefix, 0),
+        "{got:?}"
+    );
+}
+
+/// `call-stream`'s agreement on a stream item's body.
+pub fn check_batch_agreement(body: &[u8], got: Result<(), CallError>) {
+    assert_eq!(
+        got.is_ok(),
+        call_accepts("stream-batch", body, 0),
+        "{got:?}"
+    );
+}
+
+/// `call-stream`'s agreement on a stream end's body: the grammar's, and
+/// [`envelope_causes_valid`] for an error's causes, whose refusal is
+/// [`CallError::Envelope`].
+pub fn check_end_agreement(body: &[u8], got: Result<(), CallError>) {
+    if !call_accepts("stream-end", body, 0) {
+        assert!(got.is_err(), "the grammar rejects the stream end");
+    } else if body[0] != 4 || envelope_causes_valid(&body[1..], 0) {
+        assert_eq!(got, Ok(()), "the grammar accepts the stream end");
+    } else {
+        assert_eq!(got, Err(CallError::Envelope), "a cause is invalid");
+    }
+}
+
+/// An accepted batch's entries, written by `write` into a buffer of a
+/// given size, are the batch's own octets when they fit. In a smaller
+/// buffer, the writer keeps the longest run of them that does fit.
+pub fn check_batch_writer(
+    body: &[u8],
+    entries: &[StreamEntry<'_>],
+    write: impl Fn(&[StreamEntry<'_>], usize) -> Vec<u8>,
+) {
+    assert_eq!(write(entries, body.len()), body, "the entries write back");
+    if body.len() == 4 {
+        return;
+    }
+    // Room for half of it, and for all but its last octet.
+    for room in [4 + (body.len() - 4) / 2, body.len() - 1] {
+        let (mut want, mut count) = (4, 0u32);
+        for e in entries {
+            let n = match e {
+                StreamEntry::Item { item, .. } => 13 + item.len(),
+                StreamEntry::Progress { .. } => 9,
+                StreamEntry::Lost { .. } => 17,
+            };
+            if want + n > room {
+                break;
+            }
+            want += n;
+            count += 1;
+        }
+        let got = write(entries, room);
+        assert_eq!(got[..4], count.to_be_bytes(), "{room} octets of room");
+        assert_eq!(got[4..], body[4..want], "{room} octets of room");
+    }
 }

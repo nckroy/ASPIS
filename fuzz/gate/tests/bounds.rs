@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The `idl-` and `crypto-` targets' limits, `abnf-generated`'s,
-//! `abnf-vectors`' and `object-id-text`'s, and C17b's three loader
-//! targets', hold on their seeds ("The
-//! gate for each target", item 1; fuzz/README.md, "Passing the gate",
+//! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets'
+//! and C18's three framing targets', hold on their seeds ("The gate for each target", item 1; fuzz/README.md, "Passing the gate",
 //! step 2). This test build (opt-level 1) is faster than the fuzz
 //! build, which adds debug assertions, overflow checks and coverage
 //! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
@@ -125,6 +124,7 @@ fn targets_stay_within_their_bounds() {
                 || t.name == "abnf-vectors"
                 || t.name == "object-id-text"
                 || t.chunk == "C17b"
+                || t.chunk == "C18"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

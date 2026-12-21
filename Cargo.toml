@@ -34,6 +34,7 @@ members = [
     "crates/crypto",
     "crates/object-id",
     "crates/idl-rt",
+    "crates/call",
     "crates/idl",
     "crates/interfaces",
     "crates/idl-fixtures",

@@ -97,3 +97,23 @@ fn block_kinds_are_the_crates() {
     let expected = [&extras[..], &names].concat();
     assert_eq!(BLOCK_KINDS, expected);
 }
+
+/// The `call-` targets' tables are their accepted kinds and their
+/// refusals, by `aspis_call::Error::name`; and together the three name
+/// every refusal the crate has, so none is left without a target.
+#[test]
+fn call_kinds_are_the_crates() {
+    use aspis_call::Error;
+    use fuzz_gate::call_targets::*;
+    let mut seen = BTreeSet::new();
+    for (kinds, accepted, errors) in [
+        (HEADER_KINDS, HEADER_ACCEPTED, &HEADER_ERRORS[..]),
+        (PROTOCOL_KINDS, PROTOCOL_ACCEPTED, &PROTOCOL_ERRORS),
+        (STREAM_KINDS, STREAM_ACCEPTED, &STREAM_ERRORS),
+    ] {
+        let names: Vec<_> = errors.iter().map(|e| e.name()).collect();
+        assert_eq!(kinds, [accepted, &names].concat());
+        seen.extend(names);
+    }
+    assert_eq!(seen, Error::ALL.iter().map(|e| e.name()).collect());
+}
