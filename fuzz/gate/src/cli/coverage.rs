@@ -14,7 +14,8 @@
 //!    ([`harness::CRYPTO_SHIPPED_BACKENDS`]), into
 //!    `build/fuzz/target-coverage/`;
 //! 2. each target's binary once over its seeds, regressions and corpus
-//!    (`-runs=0`), writing `build/fuzz/coverage/<t>/raw/*.profraw`;
+//!    (`-runs=0`), writing `build/fuzz/coverage/<t>/raw/*.profraw`, with
+//!    [`TIMEOUT_FACTOR`] times the target's timeout for each input;
 //! 3. `llvm-profdata merge -sparse`, from the pinned `llvm-tools`
 //!    component;
 //! 4. `llvm-cov report` (`report.txt`), `export -summary-only`
@@ -50,6 +51,16 @@ use crate::{
     cli::generated::{self, GeneratedFile, Part},
     fail, fuzz_build, host, output, replay_dirs, root, run_cmd, selected,
 };
+
+/// How many times its target's timeout an input may take in the
+/// instrumented replay. That timeout is sized for the fuzz build, and
+/// `replay` and the runs that grow the corpus hold the inputs to it there.
+/// The coverage build is slower: `crypto-differential`'s slowest input
+/// took 2.5 times as long in it on an 18-core aarch64 Mac, and on CI's
+/// runner its inputs took at least 5 times as long on average, and one
+/// passed the timeout (the nightly of 2026-12-21). So this limit only
+/// stops a hang.
+const TIMEOUT_FACTOR: u32 = 10;
 
 /// The coverage build's directory.
 fn target_dir() -> PathBuf {
@@ -111,6 +122,33 @@ struct Measured {
     paths: Vec<Option<String>>,
 }
 
+/// What a failed replay's standard error says went wrong: the panic,
+/// libFuzzer's report and the input it saved, or the last lines when it
+/// has none of them.
+fn why(stderr: &str) -> String {
+    const SAYS: &[&str] = &[
+        "panicked at",
+        "ALARM:",
+        "libFuzzer:",
+        "Test unit written to",
+    ];
+    let lines: Vec<&str> = stderr.lines().collect();
+    let said: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(i, l)| {
+            // A panic's message is on the line after its place.
+            SAYS.iter().any(|s| l.contains(s)) || (i > 0 && lines[i - 1].contains("panicked at"))
+        })
+        .map(|(_, l)| *l)
+        .collect();
+    if said.is_empty() {
+        lines[lines.len().saturating_sub(10)..].join("\n")
+    } else {
+        said.join("\n")
+    }
+}
+
 /// One target's coverage, or why there is none.
 fn one(t: &Target) -> Result<Measured, String> {
     let dir = fuzz_build().join("coverage").join(t.name);
@@ -128,6 +166,8 @@ fn one(t: &Target) -> Result<Measured, String> {
         .current_dir(root())
         .arg("-runs=0")
         .args(harness::libfuzzer_flags(t))
+        // libFuzzer takes the last of a repeated flag.
+        .arg(format!("-timeout={}", t.timeout_s * TIMEOUT_FACTOR))
         .arg(format!("-artifact_prefix={}/", dir.display()))
         .args(&inputs)
         .env("LLVM_PROFILE_FILE", raw.join("%m_%p.profraw"))
@@ -135,8 +175,10 @@ fn one(t: &Target) -> Result<Measured, String> {
         .map_err(|e| format!("{}: {e}", bin.display()))?;
     if !s.status.success() {
         return Err(format!(
-            "the instrumented replay failed ({}); run cargo xtask fuzz replay {}",
-            s.status, t.name
+            "the instrumented replay failed ({}); run cargo xtask fuzz replay {}\n{}",
+            s.status,
+            t.name,
+            why(&String::from_utf8_lossy(&s.stderr))
         ));
     }
     let profraw: Vec<PathBuf> = fs::read_dir(&raw)
