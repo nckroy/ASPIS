@@ -40,34 +40,38 @@ The options, and why these were chosen:
   - The root server could bind on each client's behalf and hand out the session. The client would lose the bind reply, so it couldn't learn the minor, since the startup block's CAPS record carries no interface or minor.
   - Fuchsia's component framework has a parent offer a protocol that a child uses, and routing is the authority. Bind grants follow it: the route is a capability, and the bind behind it is the ordinary one.
 - **The manager session.** Leaving slot 6 empty until the process manager (C49) would leave the root server with no way to learn that a server is ready, or to collect each manager's means of minting grants, except ad hoc capabilities. Making it the bind route is Genode's path, above.
+- **How a process gets a scheduling context configured.** Only a holder of scheduling control configures one ([0051](0051-scheduling-timers-and-deadlines.md), rule 1), and a passive server whose caller has left needs one to finish on ([0051](0051-scheduling-timers-and-deadlines.md), rule 3). The manager could do it on request, through a fourth method of the manager session (chosen). The root server could set up one spare from the boot manifest, but then the number is fixed. Or each passive server could get a copy of scheduling control for its core, but then more programs hold an authority that only managers hold today.
 - **How a forwarded bind is known to be remote.** A `forwarded` field honored only for the network server's credential would work only after C39, and a field is input a client can forge. Leaving all of it to C29 could let the bind message fixed now rule out the safe answer. So the principle is fixed now, and the mechanism waits for C29.
 
-Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14.
+Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14. The project owner chose rule 5's fourth method on 2026-12-20.
 
 ## Decision
 
 1. **A bind is a call of `aspis.bind/1`.**
-   - `aspis.bind` is an IDL interface under the reserved authority, at the held number `0x0003` ([0070](0070-the-object-id-format.md), rule 5), with one method, `bind`. C18 publishes `interfaces/aspis/bind/v1.idl`. So the bind gets generated grammars, vectors and the compatibility check like any interface, and its request, a trust-boundary parser, is fuzzed ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
+   - `aspis.bind` is an IDL interface under the reserved authority, at `0x0003` ([0070](0070-the-object-id-format.md), rule 5), with one method, `bind`. C18 publishes `interfaces/aspis/bind/v1.idl`. So the bind gets generated grammars, vectors and the compatibility check like any interface, and its request, a trust-boundary parser, is fuzzed ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
    - A client calls it on a **bind capability**: a badged capability to the manager's endpoint, whose badge the manager records as one that may bind, never as a session.
    - The request carries:
      - the object's ID, which may be left out when the bind capability names one object, and must match it when given;
      - the interface's ID, its major and the minimum minor ([0014](0014-versioned-object-apis.md), rule 4; [0063](0063-names-and-the-canonical-call-text.md), rule 5);
-     - the action groups it asks for (rule 3);
-     - optional credentials, an open union: a bootstrap bind leaves them out (rule 4), and C39 adds the token and its proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), rules 2 and 3; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 4);
-     - a label, which names the client in logs and never carries authority.
+     - the action groups it asks for, at most 8 (rule 3);
+     - optional credentials, an open union: a bootstrap bind leaves them out (rule 4), and C39 adds the token and its proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), rules 2 and 3; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 4). Until then the union has no arm. A manager refuses an arm it doesn't know, and never ignores one. It answers `token_rejected` when the request came in one message. A request that spills reaches only a manager that takes spilled bodies, which one serving only 1.0 need not; otherwise its runtime answers `too_large` before the manager sees the arm. Either way nothing ran;
+     - a label of at most 64 octets, which names the client in logs and never carries authority.
+   - With these bounds, a bind without credentials always fits one message and never spills ([0064](0064-the-call-header-and-wire-encoding.md), rule 11).
    - The request has no field that says a bind is remote or forwarded (rule 6).
    - The reply gives the session's first badge ([0066](0066-capability-parameters-and-server-streams.md), rule 5) and the minor the manager will speak ([0014](0014-versioned-object-apis.md), rule 4). A bind that fails answers with the system errors that already exist, such as `version_unsupported`, `no_such_object`, `bind_refused`, `tree_too_stale` and `local_only` ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 7 and 12; [0066](0066-capability-parameters-and-server-streams.md), rule 4).
+   - **A bind capability speaks the highest minor of `aspis.bind/1` that its manager serves.** Nothing tells the client which. A bind with a field the manager doesn't know is refused with `field_too_new` before anything runs ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12), so the client can bind again without the field. The manager session and the grant minter (rule 5), which no bind made, follow the same rule. These three are the exception to [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 11: no bind fixed their minor, so a client may send a field newer than its server's.
 2. **A manager never hands out its unbadged endpoint capability.**
    - Every capability a manager gives out, its bind capabilities and its grant minter (rule 5) included, is a badged copy.
    - Every authority decision a server makes from a badge depends on this rule: bind grants, the two memory badges ([0074](0074-the-memory-server.md), rule 5) and the kinds of entropy sources ([0076](0076-the-entropy-service.md), rule 3).
 3. **A bind asks for action groups.**
-   - It lists the action groups it needs, from those the interface declares, or asks for "all".
+   - It lists the action groups it needs, from those the interface declares, or asks for "all" by leaving the list out. A method in no group is reached only through "all".
    - The manager expands them to the methods they cover at the session's minor, and evaluates those methods in one batch of OpenID's AuthZEN Authorization API (application programming interface), with `deny_on_first_deny` ([0019](0019-authzen-decision-protocol.md), rule 1). So a bind gets all it asked for or nothing. The `discover` check of [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 7 rides in the same batch.
+   - A bind for a group the interface doesn't declare, or for groups that hold no method at the session's minor, is refused as a policy denial is. A session with no methods is of no use.
    - The manager records the granted methods beside the session's minor. A call to a method outside them is refused with `method_not_granted`.
    - Whether a group that gains a method in a later minor widens existing grants stays [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor)'s.
 4. **Below the bootstrap line, a bind grant is the authority.**
    - The root server gives each client it starts one **bind grant** for each manager the client's boot manifest entry allows ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). A grant is a bind capability that the manager minted for that client.
-   - The client makes the ordinary bind of rule 1, with no credentials. The manager authorizes it by the grant's badge, never by a field in the message. A bind outside what the grant allows is refused as a policy denial is ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 7).
+   - The client makes the ordinary bind of rule 1, with no credentials. The manager authorizes it by the grant's badge, never by a field in the message. A bind outside what the grant allows is refused as a policy denial is ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 7): with `bind_refused` when the grant names the object, since its holder then knows of it, and otherwise with `no_such_object`.
    - Grants last for the node's life. Servers below the line keep them after the first PDP starts, since the PDP and the servers it depends on can't depend on it to bind to each other.
    - C39 adds credentials to the same bind. From M3 on, one bind message, one parser and one version negotiation serve every client.
    - The entropy service is reached the same way, by its consumers and its sources alike ([0076](0076-the-entropy-service.md), rule 5).
@@ -76,12 +80,19 @@ Claude drafted this record from the options set out for the project owner, who a
      - the runtime's `aspis.memory/1` badge in the startup block, which every process needs before it can allocate, so the spawner gives it already badged ([0074](0074-the-memory-server.md), rule 5).
    - Every other capability that reaches a server without a bind is a route that the boot manifest names and the root server hands out, or one that such a route returns. Examples are the manager session and the grant minter (rule 5), the root server's own interfaces ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6), `aspis.memory.manage/1` and the pager registration capabilities ([0074](0074-the-memory-server.md), rules 6 and 7), `aspis.sequence/1` ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4) and the root server's `aspis.lifecycle/1` sessions ([0081](0081-shutdown-reboot-and-power.md), rule 4). So reviewing the manifest covers them too.
 5. **Every spawned process holds a session to its manager, `aspis.manager/1`.**
-   - Root slot 6 of a spawned process holds a session of `aspis.manager/1`, a `[local]` interface at the held number `0x0206` ([0070](0070-the-object-id-format.md), rule 5). The startup block's SELF record names it.
+   - Root slot 6 of a spawned process holds a session of `aspis.manager/1`, a `[local]` interface at `0x0206` ([0070](0070-the-object-id-format.md), rule 5). The startup block's SELF record names it.
    - Whoever manages the process serves it: the root server in M3, and the process manager from C49 ([0060](0060-processes-native-spawn-and-elf.md), rules 1 and 2).
-   - It has three methods:
+   - It has four methods:
      - `ready()`, which an ordered start waits for ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 3);
      - `announce(grant_minter)`, by which a manager hands its spawner the badged capability that mints its bind grants;
-     - `report(status)`, by which a process reports its state.
+     - `report(status, detail)`, by which a process reports its state: running, degraded or failed, with a number of its own for the log;
+     - `configure(context, core, budget, period, extra_refills, badge)`, by which a process has its manager configure a scheduling context it made. The arguments are those of `aspis.kernel.sched_control`'s `configure`, with the core. The kernel refuses what would take the context's job past its share of that core, whoever asks ([0058](0058-jobs-and-budgets.md), rule 8).
+   - **The grant minter speaks `aspis.bind.grants/1`**, a `[local]` interface at `0x0214` ([0070](0070-the-object-id-format.md), rule 5), which every manager serves. It has three methods:
+     - `mint(number, object, role, label)` makes a grant for one client, which allows nothing yet. A grant may name one object. It may carry a role, a number whose meaning is the manager's, from which the entropy service reads a source's kind ([0076](0076-the-entropy-service.md), rule 3). A label carries no authority (rule 1), and a role does.
+     - `allow(number, allowed)` lets a grant bind one more interface, with its major and its action groups, or all of them. A grant allows up to four, so one grant covers all that its client uses of the manager. Its caller allows each before it hands the grant to the client.
+     - `end_sessions(number)` ends every session bound through a grant, and keeps the grant.
+     - The caller picks a grant's number, and the grant's badge follows from the number alone. So a grant minted again with its number, and allowed the same interfaces, after the manager restarts, makes the capability its client holds work again ([0082](0082-supervision-of-system-servers.md), rule 4). A number in use is refused, so two clients never share a grant.
+     - No request of the minter spills, as no bind does, so a manager that takes no spilled body, such as a passive one, serves both. That is why a grant's interfaces come one call each.
    - The spawner makes this session as it spawns the process, so it takes no bind. The root server has no manager, and no manager session.
    - The root server's own control methods are in other interfaces ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6).
 6. **Remoteness comes from the capability a bind arrives on.**
@@ -113,11 +124,11 @@ sequenceDiagram
   - the methods of RPC session 0, and how forwarder bind capabilities reach the network server (C29, with D66).
 - **One bind path from M3 to M9.** Early servers negotiate versions, get `version_unsupported` and grow by minors exactly as later clients do. C39 adds credentials, not a second path.
 - **Each manager keeps a new kind of badge.** Every manager has a grant-minting step and a table of grant badges beside its sessions. The manager library ([0079](0079-base-discovery-and-enumeration.md), rule 7) dispatches binds through its bootstrap authorizer, which checks the grant, until C39's policy enforcement point takes over.
-- **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defines that table, and what a grant can name: the interface and major, the action groups and the object.
+- **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defines that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
 - **Name lookups return IDs only until C39.** The name service holds no other manager's bind capability, so before a PDP clients bind with the grants their manifest entries gave them ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 5).
 - **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). How the root server hands the grant table to the new instance is C73's.
 - **Root slot 6 and SELF's field are named.** The kernel specification's startup block names `aspis.manager/1` in both. The kernel changes nothing: the session is a capability like any other.
-- **Left to C18:** `aspis.bind/1`'s and `aspis.manager/1`'s IDL, with their bounds, such as the label's length and `report`'s status; the interface the grant minter speaks; how a client learns which minor of `aspis.bind/1` a bind capability serves; and how a client asks for a method that is in no action group.
+- **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. C18 publishes the first once a real bind has used it. C19, whose root server serves the manager session and calls the minter, publishes the other two, so both can still change until then.
 - **The process manager takes over `aspis.manager/1`** for the processes it starts (C49).
 
 ## References

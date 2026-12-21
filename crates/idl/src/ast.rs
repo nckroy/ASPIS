@@ -227,6 +227,9 @@ pub enum BaseType {
     Seq(Box<Type>, Bound),
     Array(Box<Type>, Bound),
     Cap(IfaceRef, Vec<(CapQual, Span)>),
+    /// `cap<session>`: a session whose interface the call names at run
+    /// time (ADR 0066, rule 1).
+    Session,
     Slot(IfaceRef, Vec<(CapQual, Span)>),
     Ref(TypeRef),
 }

@@ -548,7 +548,7 @@ impl Encoder<'_, '_> {
                     self.ty(u, e, x);
                 }
             }
-            (BaseType::Cap(..), Value::Cap(i)) => {
+            (BaseType::Cap(..) | BaseType::Session, Value::Cap(i)) => {
                 let mut i = if self.renumber { self.caps } else { *i };
                 if self.fire(Fault::CapHigh) {
                     i += 1;
@@ -912,7 +912,7 @@ impl Decoder<'_, '_> {
                 }
                 Value::List(items)
             }
-            BaseType::Cap(..) => {
+            BaseType::Cap(..) | BaseType::Session => {
                 // Indexes ascend in encoding order, each once, all below
                 // the count ("Capability indexes").
                 let i = r.u8()?;
@@ -1147,7 +1147,7 @@ impl Json<'_, '_> {
                 }
                 w.end_array();
             }
-            (BaseType::Cap(..), Value::Cap(i)) => w.cap(*i),
+            (BaseType::Cap(..) | BaseType::Session, Value::Cap(i)) => w.cap(*i),
             (BaseType::Slot(..), _) => w.null(),
             (BaseType::Ref(r), v) => match self.s.resolve(u, r) {
                 Some(id) => self.named(id, v, w),

@@ -7,7 +7,7 @@
 #[doc = " docs/design/call-language.md (\"Example: the catalog across two"]
 #[doc = " minors\"), which exercises the compiler. The catalog's real interface is"]
 #[doc = " C51's, with D111 to D114; C51 replaces this file and rewrites its lock."]
-#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]
+#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, clippy::type_complexity, deprecated, unused_variables)]
 pub mod v1 {
     #![forbid(unsafe_code)]
     #[allow(unused_imports)]
@@ -31,6 +31,8 @@ pub mod v1 {
         kernel: false,
         kernel_called: false,
         session_rights: rt::cap::Rights(14),
+        grant_since: ::core::option::Option::Some(0),
+        groups: &["discover", "register"],
         methods: &[
             rt::meta::MethodMeta {
                 number: 1,
@@ -40,6 +42,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: true,
                 readonly: true,
+                groups: &["discover"],
                 requires: rt::cap::Rights(0),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 357, caps: 0, may_spill: false },
@@ -54,6 +57,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: true,
+                groups: &["discover"],
                 requires: rt::cap::Rights(0),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 297, caps: 0, may_spill: false },
@@ -68,6 +72,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: false,
+                groups: &["register"],
                 requires: rt::cap::Rights(0),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 8212, caps: 1, may_spill: true },
@@ -1179,7 +1184,7 @@ pub mod v1 {
 
     /// Dispatches one request: the checks before dispatch, the method, then its reply or error ("Refusing what is too new").
     pub fn dispatch<'a, S: Server + ?Sized, R: rt::channel::Responder<Cap = S::Cap> + ?Sized>(server: &'a mut S, req: rt::channel::Request<'a, S::Cap>, resp: &mut R) {
-        let cx = rt::channel::Ctx { session: req.session, caps: req.caps, badge: req.badge };
+        let cx = req.cx();
         match req.method {
             methods::list::NUMBER => match rt::channel::accept(&req, resp, &methods::list::INFO, false, methods::list::Request::decode) {
                 ::core::result::Result::Ok(q) => match server.list(&cx, q) {

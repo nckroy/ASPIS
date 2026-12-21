@@ -352,6 +352,11 @@ impl<'m> Types<'m> {
                 non_remotable: !remotable(iface, quals),
                 ..Facts::fixed(1)
             },
+            BaseType::Session => Facts {
+                caps: 1,
+                has_cap: true,
+                ..Facts::fixed(1)
+            },
             BaseType::Slot(..) => Facts {
                 has_slot: true,
                 non_remotable: true,
@@ -441,7 +446,8 @@ pub struct StreamLayout {
 pub struct SessionRights {
     pub write: bool,
     pub grant_reply: bool,
-    /// When any request carries capabilities.
+    /// When any request carries capabilities, its own or the memory object
+    /// of a body that spills.
     pub grant: bool,
 }
 
@@ -567,7 +573,10 @@ pub fn compute(model: &Model, u: usize) -> Layout {
                         (Some(body(f, extra)), stream)
                     }
                 };
-                if request.caps > 0 {
+                // Sending a capability needs grant, and a spilled body's
+                // memory object is one ("Spilling"). A [kernel] interface's
+                // calls send no message, so none of them spills.
+                if request.caps > 0 || (request.may_spill && !unit.is_kernel()) {
                     layout.session_rights.grant = true;
                 }
                 layout.methods.push(MethodLayout {

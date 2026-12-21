@@ -780,6 +780,17 @@ impl<'a> Parser<'a> {
             ("cap" | "slot", true) => {
                 self.c.pos += word.len() + 1;
                 self.s()?;
+                // `cap<session>` names no interface. "session." begins the
+                // name of one.
+                if word == "cap"
+                    && self.c.peek_word() == "session"
+                    && self.c.after_word() != Some(b'.')
+                {
+                    self.c.pos += "session".len();
+                    self.s()?;
+                    self.expect(b'>')?;
+                    return Ok(BaseType::Session);
+                }
                 let iface = self.iface_ref()?;
                 let mut quals = Vec::new();
                 loop {

@@ -141,6 +141,14 @@ mod rpc {
         /// The envelope as it came, or None for an error the caller's own
         /// runtime made: a stub's refusal, or a channel's kernel result.
         pub raw: Option<RawError<'a>>,
+        /// What the call was sent with, when the same call may be sent
+        /// again with its request ID
+        /// ([`CallOptions::again`](crate::channel::CallOptions::again)).
+        /// None when nothing was sent, and once an answer came that doesn't
+        /// say the method didn't run: the server may have dropped its
+        /// cached answer by then, so a resent request could run twice (ADR
+        /// 0071, rule 5).
+        pub sent: Option<crate::channel::Sent>,
     }
 
     impl<'a, E> CallError<'a, E> {
@@ -152,6 +160,7 @@ mod rpc {
                 disposition: error.disposition(),
                 kind: ErrorKind::Rpc(error),
                 raw: None,
+                sent: None,
             }
         }
 

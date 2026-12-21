@@ -405,6 +405,7 @@ pub fn type_text(t: &Type) -> String {
             s.push('>');
             s
         }
+        BaseType::Session => String::from("cap<session>"),
         BaseType::Ref(r) => r.name.name.clone(),
     };
     if t.optional {

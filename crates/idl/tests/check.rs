@@ -461,6 +461,30 @@ fn capabilities() {
         )),
         Code::Capability,
     );
+    // A session whose interface the call names counts as any capability
+    // does, and takes no element, error or stream item either.
+    let c = accepted(&iface(
+        "@1 m(i: id) -> (s: cap<session>, t: cap<session>?, u: cap<session>);",
+    ));
+    let m = &c.layout.methods[0];
+    assert_eq!((m.request.caps, m.reply.unwrap().caps), (0, 3));
+    assert!(!m.local);
+    for bad in [
+        "@1 m() -> (a: cap<session>, b: cap<session>, c: cap<session>, d: cap<session>);",
+        "struct s { a: seq<cap<session>, 2> }",
+        "error e = 1 { c: cap<session> };",
+        "struct i { c: cap<session> }\n@1 m(after: u64?) -> stream<i>;",
+        "struct s { a: u8, [since(1.1)] c: cap<session>? }",
+    ] {
+        refused(&iface(bad), Code::Capability);
+    }
+    refused(
+        &iface_with(
+            "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
+            "@1 m(a: cap<session>);",
+        ),
+        Code::Capability,
+    );
     // A [kernel] interface skips the spill rule: its slots are words.
     accepted(&iface_with(
         "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
@@ -1027,6 +1051,68 @@ fn the_catalog_derives_what_the_note_says() {
     assert_eq!(watch.stream.unwrap().item_max, 41 + 4 + 38);
 }
 
+/// "Rights a session needs": grant when a request sends a capability, its
+/// own or a spilled body's memory object, and only then.
+#[test]
+fn a_session_needs_grant_to_send_a_capability_or_a_spilled_body() {
+    let grant = |c: &idl::Checked| {
+        let r = c.layout.session_rights;
+        assert!(r.write && r.grant_reply);
+        r.grant
+    };
+    assert!(grant(&accepted(&iface("@1 m(a: cap<session>);"))));
+    // The body's head and empty tail, then a byte string: 704 octets stay
+    // inline, and one more may spill.
+    for (n, spills) in [(696, false), (697, true)] {
+        let c = accepted(&iface(&format!("@1 m(a: bytes<{n}>);")));
+        assert_eq!(c.layout.methods[0].request.max, n + 8);
+        assert_eq!(c.layout.methods[0].request.may_spill, spills);
+        assert_eq!(grant(&c), spills, "{n}");
+    }
+    // A reply's capabilities and spilled body need the server's grant, on
+    // what it receives and replies on, never the session's.
+    let c = accepted(&iface("@1 m() -> (a: cap<session>, b: bytes<4096>);"));
+    assert!(c.layout.methods[0].reply.unwrap().may_spill);
+    assert!(!grant(&c));
+    // A [kernel] interface's calls send no message, so nothing spills.
+    let c = accepted(&iface_with(
+        "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
+        "@1 m(d: bytes<900>);",
+    ));
+    assert!(c.layout.methods[0].request.may_spill);
+    assert!(!grant(&c));
+}
+
+/// A manager of an older minor gives its sessions no grant when nothing of
+/// that minor needs it, so the metadata says from which minor one does.
+#[test]
+fn the_minor_from_which_a_session_needs_grant() {
+    let since = |body: &str| {
+        accepted(&iface_with(
+            "id(org.example.t), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100d1-01-0006-d1d1d1d1d1), version(1.5)",
+            body,
+        ))
+        .grant_since()
+    };
+    assert_eq!(since("@1 m(a: u32);"), None);
+    assert_eq!(since("@1 m(a: cap<session>);"), Some(0));
+    assert_eq!(
+        since("@1 m(a: u32); [since(1.3)] @2 n(a: cap<session>);"),
+        Some(3)
+    );
+    // A field, an arm of a union it uses, or a later method's: whichever
+    // minor first lets a request spill.
+    assert_eq!(since("@1 m(a: u32, [since(1.2)] b: bytes<700>?);"), Some(2));
+    assert_eq!(
+        since("union u { @1 a: u32, [since(1.4)] @2 b: bytes<700> } @1 m(a: u);"),
+        Some(4)
+    );
+    assert_eq!(
+        since("@1 m([since(1.5)] b: bytes<700>?); [since(1.1)] @2 n(a: bytes<700>);"),
+        Some(1)
+    );
+}
+
 /// The whole front end, on mutations of every file: errors, never a panic
 /// (ADR 0068, rule 5). Overflow checks are on in test builds.
 #[test]
@@ -1042,6 +1128,7 @@ fn mutations_never_panic() {
         "?",
         "u64",
         "cap<a.b/1>",
+        "cap<session>",
         "seq<u8, 99999999999>",
         "-1",
         "reserved",

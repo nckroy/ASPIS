@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The bind interface (ADR 0072; docs/design/call-language.md, "Binding"):
+//! how a client gets a session from an object's manager.
+//!
+//! C18 writes it, and publishes 1.0 once a real bind has used it. A client
+//! calls `bind` on a bind capability: a badged capability to the manager's
+//! endpoint, whose badge the manager records as one that may bind, never as
+//! a session. Below the bootstrap line that is a bind grant, which the
+//! manager minted through [aspis.bind.grants/1.mint].
+//!
+//! A bind capability speaks the highest minor of this interface that the
+//! manager serves. No call tells the client which. A bind with a field the
+//! manager doesn't know is refused with `field_too_new`, and nothing ran, so
+//! the client may bind again without that field.
+//!
+//! No field says that a bind is remote or forwarded: that comes from the
+//! capability the bind arrives on (ADR 0072, rule 6).
+//!
+//! Every error is one of `aspis.rpc`'s. The 1.0 request fits one message
+//! beside the largest header, so it never spills. C39's credentials will.
+//!
+//! Its object ID is `reserved(0x0003)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.bind), object_id(reserved(0x0003)), version(1.0)]
+interface bind {
+    /// Most action groups one bind names. With more, the request could
+    /// spill. A client that needs more asks for all of them, or binds twice.
+    const max_groups: u32 = 8;
+    /// The longest label, in octets.
+    const max_label: u32 = 64;
+
+    /// What a client shows to prove who it is. 1.0 has no arm: C39 adds the
+    /// token and its proof of possession, in a later minor. A manager
+    /// refuses an arm it doesn't know with `token_rejected`, reason
+    /// `other`, and never ignores one.
+    union credentials {
+    }
+
+    /// Opens a session of `interface`, at the major named and at least
+    /// `minimum_minor`, and returns its first badge and the minor the
+    /// manager will speak.
+    ///
+    /// - `object` is the object's ID. It is left out when the bind
+    ///   capability names the object, and must match it when given.
+    /// - `groups` are the action groups the client needs, of those
+    ///   `interface` declares. Left out, it asks for every method. A method
+    ///   in no group is reached only that way. A bind gets all it asked for
+    ///   or nothing.
+    /// - `credentials` are left out below the bootstrap line, where the
+    ///   bind capability's badge is the authority (ADR 0072, rule 4).
+    /// - `label` names the client in logs. The client picks it, so it never
+    ///   carries authority.
+    @1 bind(
+        object: id?,
+        interface: id,
+        major: u16,
+        minimum_minor: u16,
+        groups: seq<string<63>, max_groups>?,
+        [sensitive] credentials: credentials?,
+        label: string<max_label>,
+    ) -> (session: cap<session>, minor: u16);
+}

@@ -497,7 +497,7 @@ impl Wire<'_, '_> {
             BaseType::F64 => "f64".into(),
             BaseType::Id => "object-id".into(),
             BaseType::Uuid => "uuid".into(),
-            BaseType::Cap(..) => "cap-ref".into(),
+            BaseType::Cap(..) | BaseType::Session => "cap-ref".into(),
             BaseType::Slot(..) => "u64".into(),
             BaseType::String(b) | BaseType::Bytes(b) => {
                 let max = s.bound(u, b);
@@ -1041,7 +1041,7 @@ impl Text<'_, '_> {
             BaseType::F32 | BaseType::F64 => "json-float".into(),
             BaseType::Id => "json-id".into(),
             BaseType::Uuid => "json-uuid".into(),
-            BaseType::Cap(..) => "json-cap".into(),
+            BaseType::Cap(..) | BaseType::Session => "json-cap".into(),
             BaseType::Slot(..) => "json-null".into(),
             BaseType::String(_) if json => "json-embedded".into(),
             // A string's length after escaping isn't expressible: the

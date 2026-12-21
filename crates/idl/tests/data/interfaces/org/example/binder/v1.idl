@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test fixture, not an interface of ASPIS: sessions whose interface a
+//! call names at run time, action groups, and a request that may spill
+//! where no request carries a capability.
+
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+[id(org.example.binder), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100d1-01-0006-d1d1d1d1d1), version(1.0), groups(sessions, notes)]
+interface binder {
+    /// A note.
+    struct note {
+        text: string<64>,
+    }
+
+    /// Opens a session of the interface that `interface` names. Its proof
+    /// may spill.
+    [group(sessions)]
+    @1 open(interface: id, proof: bytes<1024>?) -> (session: cap<session>, minor: u16);
+
+    /// How many notes there are.
+    [group(notes), readonly]
+    @2 count() -> u32;
+
+    /// In no group: only a bind for all the methods reaches it.
+    @3 forget();
+
+    /// A stream whose opening reply holds a session.
+    [group(notes), readonly]
+    @4 follow(after: u64?) -> (session: cap<session>) stream<note>;
+
+    /// In two groups, and it may find no session.
+    [group(sessions, notes), readonly]
+    @5 last() -> (session: cap<session>?);
+}

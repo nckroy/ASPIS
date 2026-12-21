@@ -83,12 +83,14 @@ interface t {
     /// Docs.
     [readonly, group(b, a)] @1 m(x: cap<aspis.kernel.memory/1, read, immutable>) -> (result: u64);
     [since(1.0), retry(never)] error e = 1 {};
+    @2 n() -> (s: cap< session >?);
 }
 ";
-    let b = "edition 2026;[id(org.example.t),object_id(reserved(16)),version(1.0)]interface t{[group(a,b),readonly]@1 m(@1 x:cap<aspis.kernel.memory/1.0,immutable,read>)->u64;error e=1;}";
+    let b = "edition 2026;[id(org.example.t),object_id(reserved(16)),version(1.0)]interface t{[group(a,b),readonly]@1 m(@1 x:cap<aspis.kernel.memory/1.0,immutable,read>)->u64;error e=1;@2 n()->(@1 s:cap<session>?);}";
     let pa = parse(a.as_bytes(), &Limits::default()).unwrap();
     let pb = parse(b.as_bytes(), &Limits::default()).unwrap();
     assert_eq!(canonical(&pa), canonical(&pb));
+    assert!(canonical(&pa).contains("(@1 s: cap<session>?)"));
 }
 
 #[test]

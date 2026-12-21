@@ -1,0 +1,6 @@
+edition 2026;
+use org.example.base/1.9.{point};
+[id(org.example.y), object_id(reserved(0x0301)), version(1.0)]
+interface y {
+    @1 m(p: point);
+}

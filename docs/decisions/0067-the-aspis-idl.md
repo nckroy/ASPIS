@@ -4,7 +4,7 @@
 # 0067. The ASPIS IDL
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-20
 
 ## Context
 
@@ -37,7 +37,7 @@ This record edits no accepted record. The [call-language specification](../desig
    - It begins `edition 2026;`, so later editions can change defaults. `use` lines import another major's types.
    - The header has the owner's shape. `id(...)` holds the full dotted name ([0063](0063-names-and-the-canonical-call-text.md), rule 1), and the label after `interface` must equal its last label. `object_id(...)` holds the 32-octet ID, written `reserved(n)` or in [0070](0070-the-object-id-format.md)'s text form (rule 2). `version(M.m)` is the newest minor described.
 3. **Types** ([Types](../design/call-language.md#types)).
-   - `bool`, `u8` to `u64`, `i8` to `i64`, `f32`, `f64`, `id`, `uuid`, `string<N>`, `bytes<N>`, `seq<T, N>`, `array<T, N>`, `T?`, structs, unions, enums, flags, `cap<...>` and `slot<...>` ([0066](0066-capability-parameters-and-server-streams.md), rule 1), and `stream<T>` as a result; also constants and aliases.
+   - `bool`, `u8` to `u64`, `i8` to `i64`, `f32`, `f64`, `id`, `uuid`, `string<N>`, `bytes<N>`, `seq<T, N>`, `array<T, N>`, `T?`, structs, unions, enums, flags, `cap<...>` (`cap<session>` among them) and `slot<...>` ([0066](0066-capability-parameters-and-server-streams.md), rule 1), and `stream<T>` as a result; also constants and aliases.
    - Every variable-length type declares its maximum. The compiler checks each method's worst-case size and capability count ([0064](0064-the-call-header-and-wire-encoding.md), rule 14; [0066](0066-capability-parameters-and-server-streams.md), rule 3), and decoders never allocate without a bound.
    - Structs, unions, enums and flags are open unless declared `[closed]` ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 10).
    - Edition 2026 has no maps, user-defined generic types, recursive types or inheritance; an object implements several interfaces instead ([0014](0014-versioned-object-apis.md), rule 5).

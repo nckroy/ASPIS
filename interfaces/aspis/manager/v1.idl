@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The manager session (ADR 0072, rule 5; docs/design/call-language.md,
+//! "Binding"): what a process says to, and asks of, whoever started it.
+//!
+//! C18 writes it, and C19 serves and publishes it: the root server serves it
+//! in M3, and the process manager from C49. Every spawned process holds one
+//! session of it, in root slot 6. The spawner makes the session as it spawns
+//! the process, so it takes no bind. It speaks the highest minor the manager
+//! serves, as a bind capability does ([aspis.bind/1]).
+//!
+//! Its object ID is `reserved(0x0206)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.manager), object_id(reserved(0x0206)), version(1.0), local]
+interface manager {
+    /// How a process is doing.
+    enum status: u8 {
+        /// It does all its work.
+        running = 1,
+        /// It serves, but not everything, or not well.
+        degraded = 2,
+        /// It can't do its work.
+        failed = 3,
+    }
+
+    /// The kernel refused the context, the core, or the numbers: the
+    /// capability isn't one it can configure, the core isn't online, the
+    /// budget or the period is out of range, or there are more refills than
+    /// the context holds.
+    [refused]
+    error invalid_argument = 1;
+
+    /// The kernel is changing the context.
+    [refused, retry(later)]
+    error busy = 2;
+
+    /// The context would take its job past the job's share of that core
+    /// (ADR 0058, rule 8).
+    [refused]
+    error over_share = 3;
+
+    /// The process is ready to serve. An ordered start waits for this
+    /// before it starts what comes next (ADR 0073, rule 3).
+    [idempotent]
+    @1 ready();
+
+    /// Hands the manager the capability that mints the process's bind
+    /// grants. A process that serves others calls it once, as it starts.
+    @2 announce(grant_minter: cap<aspis.bind.grants/1>);
+
+    /// Reports the process's state. `detail` is a number of the process's
+    /// own, for the log.
+    @3 report(status: status, detail: u32);
+
+    /// Configures a scheduling context that the process made, since only
+    /// its manager holds scheduling control: a budget of `budget`
+    /// microseconds every `period` microseconds on core `core`, with
+    /// `extra_refills` refills past the minimum, and the badge its faults
+    /// carry. The arguments are
+    /// [aspis.kernel.sched_control/1.configure]'s. The kernel checks the
+    /// share of the job whose memory the context was made from, whoever
+    /// asks. The manager keeps no copy of the context.
+    @4 configure(
+        context: cap<aspis.kernel.sched_context/1>,
+        core: u16,
+        budget: u64,
+        period: u64,
+        extra_refills: u64,
+        [sensitive] badge: u64,
+    ) error(invalid_argument, busy, over_share);
+}

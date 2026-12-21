@@ -204,6 +204,7 @@ pub(crate) fn fail<E: AppError>(w: u64, own: impl FnOnce(u16) -> E) -> CallError
                 disposition,
                 kind: ErrorKind::App(app),
                 raw: None,
+                sent: None,
             }
         }
         Ok(Some(e)) => {

@@ -11,7 +11,8 @@ use crate::cap::Rights;
 /// A capability parameter's declared type ("Capability types").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapType {
-    /// The interface it names, such as `aspis.kernel.memory`.
+    /// The interface it names, such as `aspis.kernel.memory`; empty for
+    /// `cap<session>` ([`CapType::SESSION`]).
     pub interface: &'static str,
     pub major: u16,
     pub minor: u16,
@@ -27,6 +28,20 @@ pub struct CapType {
 }
 
 impl CapType {
+    /// `cap<session>`: a session whose interface the call names at run
+    /// time, as a bind's reply does (ADR 0066, rule 1). Every session needs
+    /// write and grant-reply, which [`CapType::check`] asks for. The
+    /// interface's own metadata says what more this one needs:
+    /// [`InterfaceMeta::check_session`].
+    pub const SESSION: CapType = CapType {
+        interface: "",
+        major: 0,
+        minor: 0,
+        kernel_object: false,
+        rights: Rights::NONE,
+        immutable: false,
+    };
+
     /// The rights a received capability of this type must have.
     pub fn required(&self) -> Rights {
         if self.kernel_object {
@@ -80,6 +95,20 @@ pub struct Identity<'a> {
     pub rights: Rights,
     /// A memory object that is immutable.
     pub immutable: bool,
+}
+
+impl Identity<'static> {
+    /// What a server knows of a capability that came unwrapped
+    /// ([`crate::cap::CapIn::Own`]), without asking the kernel: it was an
+    /// endpoint capability, to the server's own endpoint. The kernel gives
+    /// no rights with the badge, and none are needed, since the server acts
+    /// on its own session and never calls through it. So it passes as a
+    /// session, and never as a kernel object.
+    pub const OWN: Identity<'static> = Identity {
+        kind: Kind::Endpoint,
+        rights: Rights::WRITE.union(Rights::GRANT_REPLY),
+        immutable: false,
+    };
 }
 
 /// What a stub and a dispatcher know of a method.
@@ -137,6 +166,9 @@ pub struct MethodMeta {
     pub oneway: bool,
     pub idempotent: bool,
     pub readonly: bool,
+    /// The action groups it belongs to (ADR 0063, rule 7), each one of
+    /// [`InterfaceMeta::groups`].
+    pub groups: &'static [&'static str],
     /// The rights a `[kernel]` method needs on its target, from
     /// `[requires(...)]` (ADR 0066, rule 1): none for a method of any
     /// other interface, and for a `[static]` one.
@@ -164,14 +196,74 @@ pub struct InterfaceMeta {
     /// read tolerantly, and its dispatcher refuses nothing.
     pub kernel_called: bool,
     /// The rights a manager gives a session capability: write and
-    /// grant-reply always, and grant when a request carries capabilities
-    /// ("Rights a session needs").
+    /// grant-reply always, and grant when a request carries capabilities,
+    /// its own or a spilled body's memory object ("Rights a session
+    /// needs"). They mean nothing for a `[kernel]` interface, which has no
+    /// sessions.
     pub session_rights: Rights,
+    /// The first minor whose sessions need grant, when any does
+    /// ([`InterfaceMeta::rights_at`]).
+    pub grant_since: Option<u16>,
+    /// The action groups the interface declares, in order (ADR 0063,
+    /// rule 7).
+    pub groups: &'static [&'static str],
     pub methods: &'static [MethodMeta],
 }
 
 impl InterfaceMeta {
     pub fn method(&self, number: u16) -> Option<&'static MethodMeta> {
         self.methods.iter().find(|m| m.number == number)
+    }
+
+    /// The methods a session at `minor` has: what a bind for "all" covers
+    /// (ADR 0072, rule 3).
+    pub fn methods_at(&self, minor: u16) -> impl Iterator<Item = &'static MethodMeta> + use<> {
+        self.methods.iter().filter(move |m| m.since <= minor)
+    }
+
+    /// The methods an action group covers at a session's minor: what a
+    /// bind that asks for the group expands it to (ADR 0072, rule 3). None
+    /// for a group the interface doesn't declare. A declared group may
+    /// cover no method at an older minor.
+    pub fn group(
+        &self,
+        name: &str,
+        minor: u16,
+    ) -> Option<impl Iterator<Item = &'static MethodMeta> + use<>> {
+        let name = *self.groups.iter().find(|g| **g == name)?;
+        Some(
+            self.methods_at(minor)
+                .filter(move |m| m.groups.contains(&name)),
+        )
+    }
+
+    /// The rights a session at `minor` needs. An older manager gives its
+    /// sessions no grant when no request of its minor carries a capability,
+    /// and a client never sends such a session what a newer minor added.
+    pub fn rights_at(&self, minor: u16) -> Rights {
+        match self.grant_since {
+            Some(since) if minor < since => self.session_rights.missing_from(Rights::GRANT),
+            _ => self.session_rights,
+        }
+    }
+
+    /// Checks a capability as a session of this interface at `minor`, with
+    /// every right such a session needs: for a `cap<session>`, whose type
+    /// names no interface. The error is the rights it lacks. A `[kernel]`
+    /// interface has no sessions, so nothing is one of its sessions.
+    pub fn check_session(&self, id: Option<Identity<'_>>, minor: u16) -> Result<(), Rights> {
+        if self.kernel {
+            return Err(Rights::WRITE
+                .union(Rights::GRANT_REPLY)
+                .union(Rights::GRANT));
+        }
+        let have = match id {
+            Some(id) if id.kind == Kind::Endpoint => id.rights,
+            _ => Rights::NONE,
+        };
+        match self.rights_at(minor).missing_from(have) {
+            Rights::NONE => Ok(()),
+            missing => Err(missing),
+        }
     }
 }
