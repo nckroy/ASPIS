@@ -879,7 +879,7 @@ impl<'m> Checker<'m> {
                 self.bound(b, 65_535, since);
                 self.ty(e, since, true);
             }
-            BaseType::Cap(r, quals) => {
+            BaseType::Cap(..) | BaseType::Session => {
                 if element {
                     self.err(
                         t.span,
@@ -897,17 +897,20 @@ impl<'m> Checker<'m> {
                         "a [kernel] interface takes slot<...>, not cap<...>: its calls name capabilities by address",
                     );
                 }
-                // A transferred endpoint is a session capability, typed by
-                // the interface served on it (ADR 0066, rule 1;
-                // call-language.md, "Capability types").
-                if r.name == "aspis.kernel.endpoint" {
-                    self.err(
-                        r.span,
-                        Code::Capability,
-                        "a transferred endpoint is a session: write cap<I/M>, the interface served on it, not cap<aspis.kernel.endpoint/...>",
-                    );
+                // `cap<session>` names no interface to check.
+                if let BaseType::Cap(r, quals) = &t.base {
+                    // A transferred endpoint is a session capability, typed
+                    // by the interface served on it (ADR 0066, rule 1;
+                    // call-language.md, "Capability types").
+                    if r.name == "aspis.kernel.endpoint" {
+                        self.err(
+                            r.span,
+                            Code::Capability,
+                            "a transferred endpoint is a session: write cap<I/M>, the interface served on it, not cap<aspis.kernel.endpoint/...>",
+                        );
+                    }
+                    self.cap(r, quals);
                 }
-                self.cap(r, quals);
             }
             BaseType::Slot(r, quals) => {
                 if !self.kernel() {

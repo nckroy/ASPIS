@@ -124,13 +124,17 @@ fn rows_are_consistent() {
     assert_eq!(well_known::lookup(0x0116).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0117).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x011f).last, 0x011f);
-    // The M3 records hold 0x0003, 0x0004 and 0x0206 to 0x0213, and the
-    // name service's node-service number, 0x8004.
-    for n in [0x0003, 0x0004].into_iter().chain(0x0206..=0x0213) {
+    // The M3 records hold 0x0004 and 0x0207 to 0x0213, and the name
+    // service's node-service number, 0x8004. C18 binds 0x0003 and 0x0206,
+    // which they held, and 0x0214.
+    assert_eq!(well_known::name_of(0x0003), Some("aspis.bind"));
+    assert_eq!(well_known::name_of(0x0206), Some("aspis.manager"));
+    assert_eq!(well_known::name_of(0x0214), Some("aspis.bind.grants"));
+    for n in [0x0004].into_iter().chain(0x0207..=0x0213) {
         assert_eq!(well_known::lookup(n).usage, Use::Held, "{n:#06x}");
     }
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
-    assert_eq!(well_known::lookup(0x0214).usage, Use::Spare);
+    assert_eq!(well_known::lookup(0x0215).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x8004).usage, Use::NodeService);
     assert_eq!(well_known::lookup(0x8005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));

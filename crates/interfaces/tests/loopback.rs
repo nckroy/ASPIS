@@ -12,17 +12,24 @@
 
 use std::collections::BTreeMap;
 
-use aspis_interfaces::aspis::catalog::v1 as catalog;
-use idl_fixtures::{aspis::kernel::pager::v1 as pager, org::example::kinds::v1 as kinds};
+use aspis_interfaces::aspis::{
+    bind::{grants::v1 as grants, v1 as bind},
+    catalog::v1 as catalog,
+    manager::v1 as manager,
+};
+use idl_fixtures::{
+    aspis::kernel::pager::v1 as pager,
+    org::example::{base::v1 as base, binder::v1 as binder, kinds::v1 as kinds},
+};
 use idl_rt::{
-    cap::{CapArg, CapRef, Rights},
+    cap::{CapArg, CapIn, CapRef, Rights},
     channel::{
-        CallOptions, CapOps, CapsOut, Channel, Ctx, Fail, Received, Request, Responder,
-        SessionState,
+        self, CallOptions, CapOps, CapsOut, Channel, Ctx, Deadline, Fail, Received, Refusal,
+        Request, Responder, Sent, SessionState, Short, Unanswered,
     },
     envelope,
-    error::{Disposition, ErrorKey, ErrorKind, LocalError, Outcome, RpcError},
-    meta::{Identity, Kind},
+    error::{CallError, Disposition, ErrorKey, ErrorKind, LocalError, Outcome, RpcError},
+    meta::{Identity, InterfaceMeta, Kind},
     rpc::v1::{self as rpc, errors::detail as rpcd},
     view::{Bytes, Seq, Str, Unknown},
     wire::{EncodeCx, EncodeError, Opened, Writer},
@@ -52,6 +59,9 @@ fn memory(rights: Rights, immutable: bool) -> Identity<'static> {
 struct World {
     next: u32,
     ids: BTreeMap<u32, Identity<'static>>,
+    /// The badges of those that name the server's own endpoint: the kernel
+    /// unwraps them in a request.
+    own: BTreeMap<u32, u64>,
     dups: Vec<u32>,
     attenuated: Vec<u32>,
     closed: Vec<u32>,
@@ -106,7 +116,7 @@ enum Answer {
 /// A server's side of one call.
 struct Resp<'w> {
     world: &'w mut World,
-    received: Vec<Cap>,
+    received: Vec<CapIn<Cap>>,
     out: Vec<u8>,
     answer: Option<Answer>,
     caps: Vec<Cap>,
@@ -131,6 +141,7 @@ impl CapOps for Resp<'_> {
 impl Responder for Resp<'_> {
     fn identify(&mut self, index: u8) -> Option<Identity<'static>> {
         let c = self.received.get(usize::from(index))?;
+        let c = c.slot().expect("an unwrapped capability is in no slot");
         self.world.ids.get(&c.0).copied()
     }
 
@@ -151,22 +162,13 @@ impl Responder for Resp<'_> {
 
     fn error(
         &mut self,
-        outcome: Outcome,
-        disposition: Disposition,
-        key: ErrorKey,
+        fields: &envelope::Fields<'_>,
         detail: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
     ) {
         assert!(self.answer.is_none(), "answered twice");
         let mut buf = [0u8; 768];
         let mut w = Writer::new(&mut buf);
-        let f = envelope::Fields {
-            outcome,
-            disposition,
-            key,
-            cause: None,
-            retry_after: None,
-        };
-        envelope::encode(&mut w, &f, detail).unwrap();
+        envelope::encode(&mut w, fields, detail).unwrap();
         let n = w.len();
         self.out = buf[..n].to_vec();
         self.answer = Some(Answer::Error);
@@ -185,15 +187,29 @@ struct Loop<S> {
     session: SessionState,
     reply: Vec<u8>,
     answer: Option<Answer>,
-    reply_caps: u8,
+    /// The last reply's capabilities that nobody took.
+    reply_caps: Vec<Cap>,
     /// The next call fails in the channel, before delivery.
     fail: Option<LocalError>,
+    /// The next call fails in the channel before it stamps a request ID.
+    fail_early: Option<LocalError>,
     /// The next call gets this error envelope, without reaching the server.
     canned: Option<Vec<u8>>,
     /// What each delivered call carried.
     sent: Vec<Vec<Cap>>,
     /// The badge each request comes with.
     badge: u64,
+    /// The virtual count, which each call moves on.
+    now: u64,
+    /// The last request ID's counter.
+    counter: u8,
+    /// The deadline of the request this client serves meanwhile.
+    serving: Option<u64>,
+    /// The channel sends the next call twice, and the first may have been
+    /// delivered.
+    resends: bool,
+    /// The last request's ID and deadline, as the server got them.
+    asked: Option<([u8; 16], Option<u64>)>,
 }
 
 impl<S: Serve> Loop<S> {
@@ -207,20 +223,56 @@ impl<S: Serve> Loop<S> {
             },
             reply: Vec::new(),
             answer: None,
-            reply_caps: 0,
+            reply_caps: Vec::new(),
             fail: None,
+            fail_early: None,
             canned: None,
             sent: Vec::new(),
             badge: 0,
+            now: 100,
+            counter: 0,
+            serving: None,
+            resends: false,
+            asked: None,
         }
+    }
+
+    /// A call's request ID and deadline, as C18's runtime picks them.
+    fn stamp(&mut self, opts: &CallOptions) -> Sent {
+        self.now += 1;
+        let mut sent = opts.again.unwrap_or_else(|| {
+            self.counter += 1;
+            let mut request_id = [7; 16];
+            request_id[15] = self.counter;
+            Sent {
+                request_id,
+                deadline: match opts.deadline {
+                    Deadline::Inherit => self.serving,
+                    Deadline::At(d) => Some(self.serving.map_or(d, |s| s.min(d))),
+                    Deadline::Detached(d) => d,
+                },
+                first_sent: self.now,
+                may_have_run: false,
+            }
+        });
+        sent.may_have_run |= std::mem::take(&mut self.resends);
+        sent
     }
 
     /// Delivers a request, as encoded, to the dispatcher.
     fn deliver(&mut self, method: u16, body: &[u8], caps: Vec<Cap>) {
-        self.sent.push(caps.clone());
+        let received: Vec<CapIn<Cap>> = caps
+            .iter()
+            .map(|c| match self.world.own.get(&c.0) {
+                Some(&badge) => CapIn::Own(badge),
+                None => CapIn::Slot(c.clone()),
+            })
+            .collect();
+        self.sent.push(caps);
+        let (request_id, deadline) = self.asked.unwrap_or_default();
         let mut resp = Resp {
             world: &mut self.world,
-            received: caps.clone(),
+            received: received.clone(),
             out: Vec::new(),
             answer: None,
             caps: Vec::new(),
@@ -228,14 +280,16 @@ impl<S: Serve> Loop<S> {
         let req = Request {
             method,
             body,
-            caps: &caps,
+            caps: &received,
             session: self.session,
             badge: self.badge,
+            request_id,
+            deadline,
         };
         self.server.serve(req, &mut resp);
         self.reply = resp.out;
         self.answer = resp.answer;
-        self.reply_caps = resp.caps.len() as u8;
+        self.reply_caps = resp.caps;
     }
 
     /// The system error a raw request gets.
@@ -283,48 +337,83 @@ impl<S: Serve> Channel for Loop<S> {
     fn call(
         &mut self,
         method: u16,
-        _: &CallOptions,
+        opts: &CallOptions,
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<Cap>,
-    ) -> Result<(), LocalError> {
+    ) -> Result<Sent, Unanswered> {
+        if let Some(error) = self.fail_early.take() {
+            return Err(Unanswered { error, sent: None });
+        }
+        let sent = self.stamp(opts);
+        self.asked = Some((sent.request_id, sent.deadline));
+        for c in std::mem::take(&mut self.reply_caps) {
+            self.close(c);
+        }
         let body = encode_body(body);
         // The receiver gets a copy of each; the channel deletes the
         // attenuated scratch copies once sent.
         let caps: Vec<Cap> = caps.into_iter().map(|o| o.cap().clone()).collect();
-        if let Some(e) = self.fail.take() {
-            return Err(e);
+        if let Some(error) = self.fail.take() {
+            return Err(Unanswered {
+                error,
+                sent: Some(sent),
+            });
         }
         if let Some(env) = self.canned.take() {
             self.reply = env;
             self.answer = Some(Answer::Error);
-            return Ok(());
+            return Ok(sent);
         }
         self.deliver(method, &body, caps);
-        assert!(self.answer.is_some(), "a two-way call got no answer");
-        Ok(())
+        if self.answer.is_none() {
+            // The server left it unanswered, and the deadline passed.
+            return Err(Unanswered {
+                error: timed_out(),
+                sent: Some(sent),
+            });
+        }
+        Ok(sent)
     }
 
     fn received(&self) -> Received<'_> {
         match self.answer {
             Some(Answer::Reply) => Received::Reply {
                 body: &self.reply,
-                caps: self.reply_caps,
+                caps: self.reply_caps.len() as u8,
             },
             _ => Received::Error(&self.reply),
         }
     }
 
+    fn identify(&mut self, index: u8) -> Option<Identity<'static>> {
+        let c = self.reply_caps.get(usize::from(index))?;
+        self.world.ids.get(&c.0).copied()
+    }
+
+    fn take(&mut self) -> [Option<Cap>; 3] {
+        let mut caps = std::mem::take(&mut self.reply_caps).into_iter();
+        std::array::from_fn(|_| caps.next())
+    }
+
     fn send(
         &mut self,
         method: u16,
-        _: &CallOptions,
+        opts: &CallOptions,
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<Cap>,
-    ) -> Result<(), LocalError> {
+    ) -> Result<(), Unanswered> {
+        if let Some(error) = self.fail_early.take() {
+            return Err(Unanswered { error, sent: None });
+        }
+        let sent = self.stamp(opts);
+        self.asked = Some((sent.request_id, sent.deadline));
         let body = encode_body(body);
         let caps: Vec<Cap> = caps.into_iter().map(|o| o.cap().clone()).collect();
-        if let Some(e) = self.fail.take() {
-            return Err(e);
+        if let Some(error) = self.fail.take() {
+            return Err(Unanswered {
+                error,
+                sent: Some(sent),
+            });
         }
         self.deliver(method, &body, caps);
         assert_eq!(self.answer, None, "a one-way call was answered");
@@ -333,8 +422,8 @@ impl<S: Serve> Channel for Loop<S> {
 }
 
 const OPTS: CallOptions = CallOptions {
-    deadline: None,
-    request_id: None,
+    deadline: Deadline::Inherit,
+    again: None,
 };
 
 fn u<'a>() -> Unknown<'a> {
@@ -358,6 +447,13 @@ fn indeterminate() -> LocalError {
             cause: rpc::types::IndeterminateCause::CONNECTION_LOST,
             unknown_: u(),
         }),
+    }
+}
+
+fn timed_out() -> LocalError {
+    LocalError {
+        outcome: Outcome::Indeterminate,
+        error: RpcError::DeadlinePassed(rpcd::DeadlinePassed { unknown_: u() }),
     }
 }
 
@@ -388,7 +484,7 @@ impl catalog::Server for Catalog {
         if let catalog::types::Selector::ByName(n) = &req.query.select {
             match &**n {
                 "everything" => {
-                    return Err(Fail::App(catalog::errors::Error::QueryTooBroad(
+                    return Err(Fail::app(catalog::errors::Error::QueryTooBroad(
                         catalog::errors::detail::QueryTooBroad {
                             limit: 16,
                             unknown_: u(),
@@ -396,7 +492,7 @@ impl catalog::Server for Catalog {
                     )));
                 }
                 "oops" => {
-                    return Err(Fail::Rpc(RpcError::Internal(rpcd::Internal {
+                    return Err(Fail::rpc(RpcError::Internal(rpcd::Internal {
                         unknown_: u(),
                     })));
                 }
@@ -434,7 +530,7 @@ impl catalog::Server for Catalog {
         req: catalog::methods::register::Request<'a>,
     ) -> Result<catalog::methods::register::Reply<'a>, Fail<'a, catalog::errors::Error<'a>>> {
         self.calls += 1;
-        let c = cx.cap(req.definition).unwrap().clone();
+        let c = cx.cap(req.definition).unwrap().slot().unwrap().clone();
         assert_eq!(&*req.proof, "signed");
         self.registered.push((c, req.length, req.dry_run));
         Ok(catalog::methods::register::Reply {
@@ -626,7 +722,7 @@ fn kernel_objects_are_attenuated_and_checked() {
 struct Kinds {
     calls: u32,
     held: Option<Cap>,
-    gave: Vec<Vec<Cap>>,
+    gave: Vec<Vec<CapIn<Cap>>>,
 }
 
 impl Serve for Kinds {
@@ -759,7 +855,7 @@ impl kinds::Server for Kinds {
         _: kinds::methods::newest::Request<'a>,
     ) -> Result<kinds::methods::newest::Reply<'a>, KFail<'a>> {
         self.calls += 1;
-        Err(Fail::App(kinds::errors::Error::Busy(
+        Err(Fail::app(kinds::errors::Error::Busy(
             kinds::errors::detail::Busy { unknown_: u() },
         )))
     }
@@ -823,9 +919,10 @@ fn session_capabilities_are_moved_or_shared() {
     assert_eq!(world.attenuated.len(), 1);
     // The list is in encoding order: the head's a and c, then the tail's b.
     let got = &c.channel.server.gave[0];
-    assert_eq!(got[0], s1);
-    assert_eq!(got[1].0, world.attenuated[0]);
-    assert_eq!(got[2].0, world.dups[0]);
+    let slot = |n| CapIn::Slot(Cap(n));
+    assert_eq!(got[0], CapIn::Slot(s1.clone()));
+    assert_eq!(got[1], slot(world.attenuated[0]));
+    assert_eq!(got[2], slot(world.dups[0]));
     // The optional one absent: two in the list.
     let n = c
         .give(
@@ -891,18 +988,23 @@ fn a_reply_carries_capabilities() {
         c: None,
         unknown_: u(),
     };
-    let rep = c
+    let channel::WithCaps { reply, mut caps } = c
         .later_op(
             &OPTS,
             kinds::methods::later_op::Request { x, unknown_: u() },
         )
         .unwrap();
-    assert_eq!(rep.result.a, 5);
-    assert_eq!(rep.result.r#type, 9);
-    assert_eq!(rep.result.c, Some(CapRef(0)));
-    // The server shared its capability: a dup went in the reply.
-    assert_eq!(c.channel.world.dups.len(), 1);
-    assert_eq!(c.channel.reply_caps, 1);
+    assert_eq!(reply.result.a, 5);
+    assert_eq!(reply.result.r#type, 9);
+    assert_eq!(reply.result.c, Some(CapRef(0)));
+    // The caller has it, once.
+    let got = caps.take(CapRef(0)).unwrap();
+    assert_eq!(caps.take(CapRef(0)), None);
+    assert_eq!(caps.take(CapRef(3)), None);
+    // The server shared its capability: a dup went in the reply, and the
+    // channel keeps nothing of it.
+    assert_eq!(c.channel.world.dups, [got.0]);
+    assert!(c.channel.reply_caps.is_empty());
 }
 
 #[test]
@@ -1167,8 +1269,8 @@ impl pager::Server for Pager {
         &'a mut self,
         _: &Ctx<'a, Cap>,
         req: pager::methods::query::Request<'a>,
-    ) -> Result<pager::methods::query::Reply<'a>, Fail<'a, pager::errors::Error<'a>>> {
-        Ok(pager::methods::query::Reply {
+    ) -> Option<pager::methods::query::Reply<'a>> {
+        (req.key != 0).then(|| pager::methods::query::Reply {
             result: req.key * 2,
             unknown_: u(),
         })
@@ -1224,17 +1326,17 @@ fn the_kernels_requests_are_never_refused() {
     c.channel.deliver(2, &[1], vec![]);
     assert_eq!(c.channel.server.unknown, [(0x7ead, 40), (0x7ead, 2)]);
     assert_eq!(c.channel.answer, None);
-    // A two-way call is answered as usual.
-    let rep = c
-        .query(
-            &OPTS,
-            pager::methods::query::Request {
-                key: 21,
-                unknown_: u(),
-            },
-        )
-        .unwrap();
-    assert_eq!(rep.result, 42);
+    // A two-way call is answered, or left unanswered on purpose: no error
+    // reply, which would resume a faulting thread.
+    let ask = |key| pager::methods::query::Request { key, unknown_: u() };
+    assert_eq!(c.query(&OPTS, ask(21)).unwrap().result, 42);
+    let e = c.query(&OPTS, ask(0)).unwrap_err();
+    assert!(matches!(
+        e.kind,
+        ErrorKind::Rpc(RpcError::DeadlinePassed(_))
+    ));
+    assert!(e.raw.is_none());
+    assert_eq!(c.channel.answer, None);
 }
 
 #[test]
@@ -1256,6 +1358,594 @@ fn metadata_records_locality_rights_and_capabilities() {
     // register carries a capability, so sessions need grant.
     assert!(catalog::META.session_rights.contains(Rights::GRANT));
     assert!(!pager::META.session_rights.contains(Rights::GRANT));
+    // No request of the binder carries one, but one may spill.
+    let open = binder::META.method(1).unwrap();
+    assert!(open.request.may_spill);
+    assert!(binder::META.methods.iter().all(|m| m.request.caps == 0));
+    assert!(binder::META.session_rights.contains(Rights::GRANT));
+}
+
+/// What a bind expands its action groups to (ADR 0072, rule 3).
+#[test]
+fn an_action_group_covers_its_methods_at_the_sessions_minor() {
+    let m = &binder::META;
+    assert_eq!(m.groups, ["sessions", "notes"]);
+    let group =
+        |g, minor| -> Option<Vec<u16>> { Some(m.group(g, minor)?.map(|x| x.number).collect()) };
+    // One method is in both.
+    assert_eq!(group("sessions", 0).unwrap(), [1, 5]);
+    assert_eq!(group("notes", 0).unwrap(), [2, 4, 5]);
+    assert_eq!(group("note", 0), None);
+    // "All" also covers the method in no group.
+    let all = m.methods_at(0).map(|x| x.number).collect::<Vec<_>>();
+    assert_eq!(all, [1, 2, 3, 4, 5]);
+    // A later minor's methods aren't in an older session's.
+    assert!(kinds::META.methods_at(0).count() < kinds::META.methods_at(1).count());
+    // A declared group with no method at the older minor is empty, not
+    // unknown.
+    assert_eq!(kinds::META.group("extra", 0).unwrap().count(), 0);
+    assert_eq!(kinds::META.group("extra", 1).unwrap().count(), 1);
+    assert!(base::META.groups.is_empty());
+}
+
+// ---- Sessions named at run time, retries and the runtime's refusals --------
+
+/// Gives out sessions it holds, and remembers what each request said.
+#[derive(Default)]
+struct Binder {
+    held: Option<Cap>,
+    seen: Vec<([u8; 16], Option<u64>)>,
+    /// The next `count` fails with this cause.
+    cause: Option<Vec<u8>>,
+}
+
+impl Serve for Binder {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        binder::dispatch(self, req, resp)
+    }
+}
+
+type BFail<'a> = Fail<'a, binder::errors::Error<'a>>;
+
+impl binder::Server for Binder {
+    type Cap = Cap;
+
+    fn open<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        _: binder::methods::open::Request<'a>,
+    ) -> Result<binder::methods::open::Reply<'a, CapArg<'a, Cap>>, BFail<'a>> {
+        self.seen.push((cx.request_id, cx.deadline));
+        Ok(binder::methods::open::Reply {
+            session: CapArg::Move(self.held.clone().unwrap()),
+            minor: 3,
+            unknown_: u(),
+        })
+    }
+
+    fn count<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        _: binder::methods::count::Request<'a>,
+    ) -> Result<binder::methods::count::Reply<'a>, BFail<'a>> {
+        self.seen.push((cx.request_id, cx.deadline));
+        if self.cause.is_some() {
+            return Err(Fail {
+                cause: self.cause.as_deref(),
+                ..Fail::rpc(RpcError::NoMemory(rpcd::NoMemory { unknown_: u() })).after(5)
+            });
+        }
+        Ok(binder::methods::count::Reply {
+            result: self.seen.len() as u32,
+            unknown_: u(),
+        })
+    }
+
+    fn forget<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: binder::methods::forget::Request<'a>,
+    ) -> Result<binder::methods::forget::Reply<'a>, BFail<'a>> {
+        Ok(binder::methods::forget::Reply { unknown_: u() })
+    }
+
+    fn follow<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: binder::methods::follow::Request<'a>,
+    ) -> Result<Opened<binder::methods::follow::Reply<'a, CapArg<'a, Cap>>>, BFail<'a>> {
+        Ok(Opened {
+            id: 4,
+            start: 9,
+            reply: binder::methods::follow::Reply {
+                session: CapArg::Move(self.held.clone().unwrap()),
+                unknown_: u(),
+            },
+        })
+    }
+
+    fn last<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: binder::methods::last::Request<'a>,
+    ) -> Result<binder::methods::last::Reply<'a, CapArg<'a, Cap>>, BFail<'a>> {
+        Ok(binder::methods::last::Reply {
+            session: self.held.clone().map(CapArg::Move),
+            unknown_: u(),
+        })
+    }
+}
+
+fn binder() -> binder::Client<Loop<Binder>> {
+    binder::Client {
+        channel: Loop::new(Binder::default(), 0),
+    }
+}
+
+fn open_req<'a>() -> binder::methods::open::Request<'a> {
+    binder::methods::open::Request {
+        interface: kinds::ID,
+        proof: None,
+        unknown_: u(),
+    }
+}
+
+fn count_req<'a>() -> binder::methods::count::Request<'a> {
+    binder::methods::count::Request { unknown_: u() }
+}
+
+fn with_rights(rights: Rights) -> Identity<'static> {
+    Identity {
+        kind: Kind::Endpoint,
+        rights,
+        immutable: false,
+    }
+}
+
+#[test]
+fn a_session_named_at_run_time_is_checked_by_its_interfaces_metadata() {
+    let floor = Rights::WRITE.union(Rights::GRANT_REPLY);
+    let full = floor.union(Rights::GRANT);
+    // What the held capability is, the interface asked for, and what it
+    // then lacks.
+    let cases: [(Rights, &InterfaceMeta, Rights); 3] = [
+        (full, &kinds::META, Rights::NONE),
+        (floor, &kinds::META, Rights::GRANT),
+        (floor, &base::META, Rights::NONE),
+    ];
+    for (rights, meta, missing) in cases {
+        let mut c = binder();
+        let held = c.channel.world.make(with_rights(rights));
+        c.channel.server.held = Some(held.clone());
+        let got = c.open(&OPTS, open_req()).unwrap();
+        assert_eq!((got.reply.session, got.reply.minor), (CapRef(0), 3));
+        let mut caps = got.caps;
+        let want = match missing {
+            Rights::NONE => Ok(held.clone()),
+            missing => Err(Short {
+                cap: Some(held.clone()),
+                missing,
+                below_minimum: None,
+            }),
+        };
+        assert_eq!(caps.take_session(CapRef(0), meta, meta.minor), want);
+        // Taken, either way.
+        let again = caps.take_session(CapRef(0), meta, meta.minor).unwrap_err();
+        assert_eq!((again.cap, again.missing), (None, meta.session_rights));
+        assert!(c.channel.world.closed.is_empty());
+    }
+    // An opening reply's, and an optional one's.
+    let mut c = binder();
+    let follow = binder::methods::follow::Request {
+        after: None,
+        unknown_: u(),
+    };
+    let last = || binder::methods::last::Request { unknown_: u() };
+    assert_eq!(
+        c.last(&OPTS, last()).unwrap().reply.session,
+        None,
+        "nothing held"
+    );
+    let held = c.channel.world.make(with_rights(full));
+    c.channel.server.held = Some(held.clone());
+    let mut got = c.follow(&OPTS, follow).unwrap();
+    assert_eq!((got.reply.id, got.reply.start), (4, 9));
+    // A session is never taken without its interface's checks.
+    let r = got.reply.reply.session;
+    assert_eq!(got.caps.take(r), None);
+    let m = kinds::META.minor;
+    assert_eq!(got.caps.take_session(r, &kinds::META, m), Ok(held.clone()));
+    let mut got = c.last(&OPTS, last()).unwrap();
+    let r = got.reply.session.unwrap();
+    assert_eq!(got.caps.take(r), None);
+    // Nor as a session of a `[kernel]` interface, which has none.
+    let short = got
+        .caps
+        .take_session(r, &aspis_interfaces::aspis::kernel::memory::v1::META, 1)
+        .unwrap_err();
+    assert_eq!(short.cap, Some(held));
+    assert_eq!(short.missing, full);
+}
+
+/// A bind's session is refused when its minor is below the one the bind
+/// asked for, and is spoken at the lower of the reply's and the client's.
+#[test]
+fn a_bound_session_is_held_to_the_minimum_minor_asked_for() {
+    let floor = Rights::WRITE.union(Rights::GRANT_REPLY);
+    let newer = InterfaceMeta {
+        grant_since: Some(1),
+        minor: 2,
+        ..kinds::META
+    };
+    // What the manager answered, and what the client then has.
+    let cases: [(u16, Result<u16, Option<u16>>); 4] =
+        [(0, Err(Some(0))), (1, Ok(1)), (2, Ok(2)), (9, Ok(2))];
+    for (minor, want) in cases {
+        let mut c = binder();
+        let held = c
+            .channel
+            .world
+            .make(with_rights(floor.union(Rights::GRANT)));
+        c.channel.server.held = Some(held.clone());
+        let mut got = c.open(&OPTS, open_req()).unwrap();
+        let r = got.reply.session;
+        let took = got.caps.take_bound(r, &newer, 1, minor);
+        match want {
+            Ok(spoken) => assert_eq!(took, Ok((held, spoken)), "{minor}"),
+            Err(below) => assert_eq!(
+                took,
+                Err(Short {
+                    cap: Some(held),
+                    missing: Rights::NONE,
+                    below_minimum: below,
+                }),
+                "{minor}"
+            ),
+        }
+    }
+    // A manager that answers minor 0 with no grant passes `take_session`
+    // at 0, so only the minimum catches it.
+    let mut c = binder();
+    let held = c.channel.world.make(with_rights(floor));
+    c.channel.server.held = Some(held.clone());
+    let mut got = c.open(&OPTS, open_req()).unwrap();
+    let r = got.reply.session;
+    assert_eq!(
+        got.caps
+            .take_bound(r, &newer, 1, 0)
+            .unwrap_err()
+            .below_minimum,
+        Some(0)
+    );
+}
+
+/// A session is held to the minor the bind returned: an older manager
+/// gives no grant where only a newer minor's requests need it.
+#[test]
+fn a_session_of_an_older_minor_needs_only_that_minors_rights() {
+    let floor = Rights::WRITE.union(Rights::GRANT_REPLY);
+    assert_eq!(kinds::META.grant_since, Some(0));
+    assert_eq!(base::META.grant_since, None);
+    assert_eq!(base::META.rights_at(0), floor);
+    let newer = InterfaceMeta {
+        grant_since: Some(2),
+        ..kinds::META
+    };
+    for (minor, want) in [
+        (1, Ok(())),
+        (2, Err(Rights::GRANT)),
+        (3, Err(Rights::GRANT)),
+    ] {
+        assert_eq!(
+            newer.check_session(Some(with_rights(floor)), minor),
+            want,
+            "{minor}"
+        );
+        let full = with_rights(floor.union(Rights::GRANT));
+        assert_eq!(newer.check_session(Some(full), minor), Ok(()));
+    }
+}
+
+#[test]
+fn a_client_refuses_a_replys_wrong_capability_and_never_takes_it() {
+    let floor = Rights::WRITE.union(Rights::GRANT_REPLY);
+    for (id, missing) in [
+        (with_rights(Rights::WRITE), Rights::GRANT_REPLY),
+        (memory(floor, true), floor),
+    ] {
+        let mut c = binder();
+        let held = c.channel.world.make(id);
+        c.channel.server.held = Some(held.clone());
+        let e = c.open(&OPTS, open_req()).unwrap_err();
+        // The method ran, and no usable answer came.
+        assert_eq!(e.outcome, Outcome::Indeterminate);
+        assert!(e.sent.is_none() && e.raw.is_none());
+        match e.kind {
+            ErrorKind::Rpc(RpcError::CapabilityRights(d)) => {
+                assert_eq!((d.position, d.missing), (0, missing.bits()));
+            }
+            k => panic!("{k:?}"),
+        }
+        // It stays the channel's, which releases it before the next call.
+        assert!(c.channel.world.closed.is_empty());
+        c.count(&OPTS, count_req()).unwrap();
+        assert_eq!(c.channel.world.closed, [held.0]);
+    }
+}
+
+#[test]
+fn an_unwrapped_capability_is_the_servers_own_badge() {
+    let mut c = kinds::Client {
+        channel: Loop::new(Kinds::default(), 2),
+    };
+    let w = &mut c.channel.world;
+    let (s1, s2) = (w.make(session()), w.make(session()));
+    let mem = w.make(memory(Rights::READ, true));
+    w.own.insert(s1.0, 0x1234);
+    let req = give_req(CapArg::Move(s1.clone()), None, CapArg::Share(&mem));
+    assert_eq!(c.give(&OPTS, req).unwrap().result, 2);
+    // It keeps its place in the list.
+    let got = &c.channel.server.gave[0];
+    assert_eq!(got[0], CapIn::Own(0x1234));
+    assert_eq!((got[0].own(), got[0].slot()), (Some(0x1234), None));
+    assert_eq!((got[1].own(), got[1].slot().is_some()), (None, true));
+    // It is a session, and never a kernel object.
+    let w = &mut c.channel.world;
+    let copy = w.next + 1;
+    w.own.insert(copy, 0x99);
+    let req = give_req(CapArg::Move(s2), None, CapArg::Share(&s1));
+    match c.give(&OPTS, req).unwrap_err().kind {
+        ErrorKind::Rpc(RpcError::CapabilityRights(d)) => {
+            assert_eq!((d.position, d.missing), (1, Rights::READ.bits()));
+        }
+        k => panic!("{k:?}"),
+    }
+    assert_eq!(c.channel.world.attenuated.last(), Some(&copy));
+}
+
+#[test]
+fn a_call_carries_its_id_and_deadline() {
+    let mut c = binder();
+    let mut ask = |serving, deadline| {
+        c.channel.serving = serving;
+        c.count(&CallOptions::new(deadline), count_req()).unwrap();
+        c.channel.server.seen.last().unwrap().1
+    };
+    assert_eq!(ask(None, Deadline::default()), None);
+    assert_eq!(ask(Some(500), Deadline::Inherit), Some(500));
+    assert_eq!(ask(Some(500), Deadline::At(900)), Some(500));
+    assert_eq!(ask(Some(500), Deadline::At(400)), Some(400));
+    assert_eq!(ask(Some(500), Deadline::Detached(Some(900))), Some(900));
+    assert_eq!(ask(Some(500), Deadline::Detached(None)), None);
+    // Every call has an ID of its own.
+    let ids: std::collections::BTreeSet<_> =
+        c.channel.server.seen.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), 6);
+}
+
+/// A one-way retry whose channel fails before it stamps the ID keeps the
+/// retry's ID, and says that an earlier send may have run.
+#[test]
+fn a_one_way_retry_that_fails_early_keeps_its_id() {
+    let mut c = pager::Client {
+        channel: Loop::new(Pager::default(), 0),
+    };
+    let req = || pager::methods::page_request::Request {
+        offset: 4096,
+        length: 4096,
+        access: Some(pager::types::Access::READ),
+        unknown_: u(),
+    };
+    c.channel.fail = Some(unreachable());
+    let e = c.page_request(&OPTS, req()).unwrap_err();
+    let first = e.sent.unwrap();
+    assert!(!first.may_have_run);
+    let earlier = Sent {
+        may_have_run: true,
+        ..first
+    };
+    c.channel.fail_early = Some(unreachable());
+    let e = c
+        .page_request(&CallOptions::again(earlier), req())
+        .unwrap_err();
+    assert_eq!((e.outcome, e.sent), (Outcome::Indeterminate, Some(earlier)));
+    assert!(c.channel.server.requests.is_empty());
+}
+
+/// Every way a call ends, and whether its ID may be sent again (ADR 0071,
+/// rule 5).
+#[test]
+fn a_retry_keeps_the_id_and_its_outcome_covers_every_send() {
+    let refusal = |r: Refusal| envelope_of(Outcome::Refused, &r.error());
+    let overloaded = refusal(Refusal::Overloaded {
+        retry_after: Some(9),
+    });
+    let mut c = binder();
+    c.channel.serving = Some(500);
+
+    // Never delivered: nothing ran, so far.
+    c.channel.fail = Some(unreachable());
+    let e = c.count(&OPTS, count_req()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Unreachable);
+    let first = e.sent.unwrap();
+    assert_eq!((first.deadline, first.may_have_run), (Some(500), false));
+
+    // The retry keeps the ID and the deadline, whatever the client serves
+    // by then. It may have arrived.
+    c.channel.serving = Some(50);
+    c.channel.fail = Some(indeterminate());
+    let e = c
+        .count(&CallOptions::again(first), count_req())
+        .unwrap_err();
+    assert_eq!(e.outcome, Outcome::Indeterminate);
+    let second = e.sent.unwrap();
+    assert_eq!(
+        second,
+        Sent {
+            may_have_run: true,
+            ..first
+        }
+    );
+
+    // From here on no refusal says that nothing ran: not a server's, for a
+    // duplicate of a running request,
+    c.channel.canned = Some(overloaded.clone());
+    let e = c
+        .count(&CallOptions::again(second), count_req())
+        .unwrap_err();
+    assert_eq!(e.outcome, Outcome::Indeterminate);
+    assert_eq!(e.disposition, Disposition::LATER);
+    assert_eq!(e.raw.as_ref().unwrap().outcome, Outcome::Refused);
+    assert_eq!(e.sent, Some(second));
+    // nor a send that never left.
+    c.channel.fail = Some(unreachable());
+    let e = c
+        .count(&CallOptions::again(second), count_req())
+        .unwrap_err();
+    assert_eq!(e.outcome, Outcome::Indeterminate);
+    assert_eq!(e.sent, Some(second));
+    // nor a channel that failed before it stamped the ID,
+    c.channel.fail_early = Some(unreachable());
+    let e = c
+        .count(&CallOptions::again(second), count_req())
+        .unwrap_err();
+    assert_eq!((e.outcome, e.sent), (Outcome::Indeterminate, Some(second)));
+    // nor the stub's own refusal.
+    let long = [0; 1025];
+    let too_long = || binder::methods::open::Request {
+        proof: Some(idl_rt::view::Bytes::Borrowed(&long)),
+        ..open_req()
+    };
+    let e = c.open(&CallOptions::again(second), too_long()).unwrap_err();
+    assert!(e.raw.is_none());
+    assert_eq!((e.outcome, e.sent), (Outcome::Indeterminate, Some(second)));
+
+    // The answer comes at last, to the same ID.
+    c.count(&CallOptions::again(second), count_req()).unwrap();
+    assert_eq!(c.channel.server.seen, [(first.request_id, Some(500))]);
+
+    // A refusal of a first send: nothing ran, and the ID is good.
+    c.channel.canned = Some(overloaded.clone());
+    let e = c.count(&OPTS, count_req()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(!e.sent.unwrap().may_have_run);
+    // The channel sent it twice itself, and the first may have arrived.
+    c.channel.canned = Some(overloaded);
+    c.channel.resends = true;
+    let e = c.count(&OPTS, count_req()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Indeterminate);
+    assert!(e.sent.unwrap().may_have_run);
+
+    // Once any other answer came, the ID is spent: a failed error, an
+    // indeterminate one from a network server, and what doesn't decode.
+    let internal = RpcError::Internal(rpcd::Internal { unknown_: u() });
+    for (env, outcome) in [
+        (envelope_of(Outcome::Failed, &internal), Outcome::Failed),
+        (
+            envelope_of(Outcome::Indeterminate, &indeterminate().error),
+            Outcome::Indeterminate,
+        ),
+        (vec![1, 2, 3], Outcome::Indeterminate),
+    ] {
+        c.channel.canned = Some(env);
+        let e = c.count(&OPTS, count_req()).unwrap_err();
+        assert_eq!((e.outcome, e.sent), (outcome, None));
+    }
+    // A stub's refusal of a new call sent nothing.
+    let e = c.open(&OPTS, too_long()).unwrap_err();
+    assert_eq!((e.outcome, e.sent), (Outcome::Refused, None));
+}
+
+/// A system error's envelope, with this outcome.
+fn envelope_of(outcome: Outcome, e: &RpcError<'_>) -> Vec<u8> {
+    let f = envelope::Fields {
+        outcome,
+        disposition: e.disposition(),
+        key: e.key(),
+        cause: None,
+        retry_after: None,
+    };
+    let mut buf = [0u8; 768];
+    let mut w = Writer::new(&mut buf);
+    envelope::encode(&mut w, &f, &mut |w| e.encode_detail(w, &EncodeCx::ANY)).unwrap();
+    w.written().to_vec()
+}
+
+#[test]
+fn a_servers_error_names_its_cause_and_when_to_retry() {
+    let inner = envelope_of(
+        Outcome::Failed,
+        &RpcError::Internal(rpcd::Internal { unknown_: u() }),
+    );
+    let mut c = binder();
+    for (cause, kept) in [(inner.clone(), Some(&inner[..])), (vec![9; 40], None)] {
+        c.channel.server.cause = Some(cause);
+        let e = c.count(&OPTS, count_req()).unwrap_err();
+        assert!(matches!(e.kind, ErrorKind::Rpc(RpcError::NoMemory(_))));
+        let raw = e.raw.unwrap();
+        assert_eq!(raw.retry_after, Some(5));
+        assert_eq!(raw.cause, kept);
+    }
+    // From a nested call's error: its envelope, or nothing when the
+    // caller's own runtime made it.
+    let raw = envelope::decode(&inner).unwrap();
+    let mut e: CallError<'_, ()> = CallError::local(raw.outcome, unreachable().error);
+    let no_memory =
+        || -> BFail<'_> { Fail::rpc(RpcError::NoMemory(rpcd::NoMemory { unknown_: u() })) };
+    assert_eq!(no_memory().because(&e).cause, None);
+    e.raw = Some(raw);
+    assert_eq!(no_memory().because(&e).cause, Some(&inner[..]));
+}
+
+/// Each refusal of the runtime's, as a client reads it.
+#[test]
+fn the_runtimes_refusals() {
+    let mut l = Loop::new(Binder::default(), 0);
+    let mut sent = |r: Refusal| {
+        let mut resp = Resp {
+            world: &mut l.world,
+            received: Vec::new(),
+            out: Vec::new(),
+            answer: None,
+            caps: Vec::new(),
+        };
+        resp.refuse(&r);
+        let raw = envelope::decode(&resp.out).unwrap();
+        assert_eq!(raw.outcome, Outcome::Refused);
+        assert_eq!(raw.key.interface, rpc::ID);
+        assert_eq!(raw.disposition, r.disposition());
+        (raw.key.code, raw.disposition, raw.retry_after)
+    };
+    let (none, later) = (Disposition::NONE, Disposition::LATER);
+    let limit = rpc::types::LimitKind::SESSIONS;
+    let maximum = 2;
+    for (r, want) in [
+        (Refusal::TooLarge { limit: 1 }, (2, none, None)),
+        (Refusal::ProtocolUnsupported { highest: 1 }, (3, none, None)),
+        (
+            Refusal::SessionEnded(rpc::types::SessionEnd::CLOSED),
+            (12, Disposition::REBIND, None),
+        ),
+        (Refusal::MethodNotGranted, (13, none, None)),
+        (
+            Refusal::Overloaded {
+                retry_after: Some(8),
+            },
+            (18, later, Some(8)),
+        ),
+        // A request past its deadline: the same error, and no retry.
+        (Refusal::Late, (18, none, None)),
+        (Refusal::ResourceLimit { limit, maximum }, (20, none, None)),
+        (
+            Refusal::StreamExpired { oldest: Some(3) },
+            (24, Disposition::HIGHER, None),
+        ),
+        (Refusal::NoSuchStream, (25, none, None)),
+        (Refusal::RequestIdConflict, (26, none, None)),
+        (Refusal::Malformed, (1, none, None)),
+    ] {
+        assert_eq!(sent(r), want, "{r:?}");
+    }
 }
 
 #[test]
@@ -1298,4 +1988,601 @@ fn member_names_never_collide_with_generated_items() {
     let codes: Vec<u16> = errors.iter().map(|e| e.code()).collect();
     assert_eq!(codes, [4, 5, 40]);
     assert_eq!(errors[1].name(), Some("error"));
+}
+
+// ---- The bind interface, the grant minter and the manager session ----------
+
+const FLOOR: Rights = Rights::WRITE.union(Rights::GRANT_REPLY);
+/// The badge of the minter's session. A grant's is its number and a mark.
+const MINTER: u64 = 1;
+const GRANT: u64 = 1 << 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Allowed {
+    interface: [u8; 32],
+    major: u16,
+    groups: Option<Vec<String>>,
+}
+
+struct Grant {
+    object: Option<[u8; 32]>,
+    allows: Vec<Allowed>,
+    role: Option<u32>,
+    /// The methods of each session bound through it.
+    sessions: Vec<Vec<u16>>,
+}
+
+/// A manager that serves `aspis.catalog` 1.1 on one object, with the checks
+/// the two interfaces' comments ask for. The runtime's are C18's next pull
+/// request's.
+#[derive(Default)]
+struct Manager {
+    grants: BTreeMap<u32, Grant>,
+    /// The session, or the grant, the next reply gives.
+    gives: Option<Cap>,
+}
+
+const OBJECT: [u8; 32] = [9; 32];
+
+impl Serve for Manager {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        match req.badge {
+            MINTER => grants::dispatch(self, req, resp),
+            b if b & GRANT != 0 => bind::dispatch(self, req, resp),
+            _ => resp.refuse(&Refusal::SessionEnded(rpc::types::SessionEnd::UNKNOWN)),
+        }
+    }
+}
+
+fn names(s: &Option<Seq<'_, Str<'_>>>) -> Option<Vec<String>> {
+    Some(s.as_ref()?.iter().map(|g| g.to_string()).collect())
+}
+
+fn not_served<'a, E>() -> Fail<'a, E> {
+    static SERVED: [rpc::types::VersionRange; 1] = [rpc::types::VersionRange {
+        major: catalog::MAJOR,
+        highest_minor: catalog::MINOR,
+    }];
+    Fail::rpc(RpcError::VersionUnsupported(rpcd::VersionUnsupported {
+        served: Seq::Slice(&SERVED),
+        unknown_: u(),
+    }))
+}
+
+impl grants::Server for Manager {
+    type Cap = Cap;
+
+    fn mint<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: grants::methods::mint::Request<'a>,
+    ) -> Result<
+        grants::methods::mint::Reply<'a, CapArg<'a, Cap>>,
+        Fail<'a, grants::errors::Error<'a>>,
+    > {
+        use grants::errors::{Error, detail};
+        if self.grants.contains_key(&req.number) {
+            return Err(Fail::app(Error::NumberInUse(detail::NumberInUse {
+                unknown_: u(),
+            })));
+        }
+        self.grants.insert(
+            req.number,
+            Grant {
+                object: req.object,
+                allows: Vec::new(),
+                role: req.role,
+                sessions: Vec::new(),
+            },
+        );
+        Ok(grants::methods::mint::Reply {
+            grant: CapArg::Move(self.gives.take().unwrap()),
+            unknown_: u(),
+        })
+    }
+
+    fn allow<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: grants::methods::allow::Request<'a>,
+    ) -> Result<grants::methods::allow::Reply<'a>, Fail<'a, grants::errors::Error<'a>>> {
+        use grants::errors::{Error, detail};
+        let Some(g) = self.grants.get_mut(&req.number) else {
+            return Err(Fail::app(Error::NoSuchGrant(detail::NoSuchGrant {
+                unknown_: u(),
+            })));
+        };
+        let a = req.allows;
+        if a.interface != catalog::ID {
+            return Err(Fail::rpc(RpcError::NoSuchInterface(
+                rpcd::NoSuchInterface { unknown_: u() },
+            )));
+        }
+        if a.major != catalog::MAJOR {
+            return Err(not_served());
+        }
+        let groups = names(&a.groups);
+        if let Some(g) = &groups
+            && g.iter().any(|g| !catalog::META.groups.contains(&&**g))
+        {
+            return Err(Fail::app(Error::NoSuchGroup(detail::NoSuchGroup {
+                unknown_: u(),
+            })));
+        }
+        if g.allows
+            .iter()
+            .any(|x| x.interface == a.interface && x.major == a.major)
+        {
+            return Err(Fail::app(Error::AlreadyAllowed(detail::AlreadyAllowed {
+                unknown_: u(),
+            })));
+        }
+        let maximum = grants::consts::MAX_INTERFACES;
+        if g.allows.len() >= maximum as usize {
+            return Err(Fail::app(Error::TooManyInterfaces(
+                detail::TooManyInterfaces {
+                    maximum,
+                    unknown_: u(),
+                },
+            )));
+        }
+        g.allows.push(Allowed {
+            interface: a.interface,
+            major: a.major,
+            groups,
+        });
+        Ok(grants::methods::allow::Reply { unknown_: u() })
+    }
+
+    fn end_sessions<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: grants::methods::end_sessions::Request<'a>,
+    ) -> Result<grants::methods::end_sessions::Reply<'a>, Fail<'a, grants::errors::Error<'a>>> {
+        use grants::errors::{Error, detail};
+        let Some(g) = self.grants.get_mut(&req.number) else {
+            return Err(Fail::app(Error::NoSuchGrant(detail::NoSuchGrant {
+                unknown_: u(),
+            })));
+        };
+        g.sessions.clear();
+        Ok(grants::methods::end_sessions::Reply { unknown_: u() })
+    }
+}
+
+type BindFail<'a> = Fail<'a, bind::errors::Error<'a>>;
+
+/// What a bind outside its grant gets (ADR 0072, rule 4).
+fn outside<'a>(g: &Grant) -> BindFail<'a> {
+    Fail::rpc(match g.object {
+        Some(_) => RpcError::BindRefused(rpcd::BindRefused {
+            acr_values: None,
+            max_age: None,
+            unknown_: u(),
+        }),
+        None => RpcError::NoSuchObject(rpcd::NoSuchObject { unknown_: u() }),
+    })
+}
+
+impl bind::Server for Manager {
+    type Cap = Cap;
+
+    fn bind<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        req: bind::methods::bind::Request<'a>,
+    ) -> Result<bind::methods::bind::Reply<'a, CapArg<'a, Cap>>, BindFail<'a>> {
+        let g = self.grants.get_mut(&(cx.badge as u32)).unwrap();
+        if req.credentials.is_some() {
+            return Err(Fail::rpc(RpcError::TokenRejected(rpcd::TokenRejected {
+                reason: rpc::types::TokenProblem::OTHER,
+                unknown_: u(),
+            })));
+        }
+        if g.object.or(req.object) != Some(OBJECT) || req.object.is_some_and(|o| o != OBJECT) {
+            return Err(Fail::rpc(RpcError::NoSuchObject(rpcd::NoSuchObject {
+                unknown_: u(),
+            })));
+        }
+        let of = |a: &&Allowed| a.interface == req.interface;
+        let Some(a) = g.allows.iter().find(of) else {
+            return Err(outside(g));
+        };
+        if req.major != a.major || req.minimum_minor > catalog::MINOR {
+            return Err(not_served());
+        }
+        let asked = names(&req.groups);
+        let within = match (&asked, &a.groups) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(asked), Some(allowed)) => asked.iter().all(|g| allowed.contains(g)),
+        };
+        let minor = catalog::MINOR;
+        let mut methods: Vec<u16> = Vec::new();
+        match &asked {
+            None => methods.extend(catalog::META.methods_at(minor).map(|m| m.number)),
+            Some(asked) => {
+                for name in asked {
+                    match catalog::META.group(name, minor) {
+                        Some(ms) => methods.extend(ms.map(|m| m.number)),
+                        None => return Err(outside(g)),
+                    }
+                }
+            }
+        }
+        // All it asked for, or nothing; and never a session with no method.
+        if !within || methods.is_empty() {
+            return Err(outside(g));
+        }
+        g.sessions.push(methods);
+        Ok(bind::methods::bind::Reply {
+            session: CapArg::Move(self.gives.clone().unwrap()),
+            minor,
+            unknown_: u(),
+        })
+    }
+}
+
+fn mint_req<'a>(number: u32, object: Option<[u8; 32]>) -> grants::methods::mint::Request<'a> {
+    grants::methods::mint::Request {
+        number,
+        object,
+        role: Some(7),
+        label: "client".into(),
+        unknown_: u(),
+    }
+}
+
+fn allow_req<'a>(
+    number: u32,
+    allows: grants::types::Allowed<'a>,
+) -> grants::methods::allow::Request<'a> {
+    grants::methods::allow::Request {
+        number,
+        allows,
+        unknown_: u(),
+    }
+}
+
+fn allow<'a>(groups: Option<&'a [Str<'a>]>) -> grants::types::Allowed<'a> {
+    grants::types::Allowed {
+        interface: catalog::ID,
+        major: 1,
+        groups: groups.map(Seq::Slice),
+        unknown_: u(),
+    }
+}
+
+fn bind_req<'a>(groups: Option<&'a [Str<'a>]>) -> bind::methods::bind::Request<'a> {
+    bind::methods::bind::Request {
+        object: None,
+        interface: catalog::ID,
+        major: 1,
+        minimum_minor: 0,
+        groups: groups.map(Seq::Slice),
+        credentials: None,
+        label: "client".into(),
+        unknown_: u(),
+    }
+}
+
+/// The root server mints a grant, and its client binds on it (ADR 0072,
+/// rules 1, 3, 4 and 5).
+#[test]
+fn a_client_binds_on_a_minted_grant() {
+    let discover = [Str::from("discover")];
+    let register = [Str::from("register")];
+    let mut l = Loop::new(Manager::default(), 0);
+    l.badge = MINTER;
+    let mut minter = grants::Client { channel: l };
+    for (number, object, groups) in [(4, Some(OBJECT), Some(&discover[..])), (5, None, None)] {
+        let grant = minter.channel.world.make(with_rights(FLOOR));
+        minter.channel.server.gives = Some(grant.clone());
+        let mut got = minter.mint(&OPTS, mint_req(number, object)).unwrap();
+        assert_eq!(got.caps.take(got.reply.grant), Some(grant));
+        // It allows nothing until its caller allows an interface.
+        assert!(minter.channel.server.grants[&number].allows.is_empty());
+        minter
+            .allow(&OPTS, allow_req(number, allow(groups)))
+            .unwrap();
+    }
+    assert_eq!(minter.channel.server.grants[&4].role, Some(7));
+    // Two clients never share a number, and a manifest's mistakes show when
+    // the grant is made.
+    let name = |e: CallError<'_, grants::errors::Error<'_>>| {
+        assert_eq!(e.outcome, Outcome::Refused);
+        match e.kind {
+            ErrorKind::App(e) => e.name().unwrap().to_string(),
+            ErrorKind::Rpc(e) => e.name().unwrap().to_string(),
+            k => panic!("{k:?}"),
+        }
+    };
+    let e = minter.mint(&OPTS, mint_req(4, None)).unwrap_err();
+    assert_eq!(name(e), "number_in_use");
+    let mut refused = |number, allows| {
+        let e = minter.allow(&OPTS, allow_req(number, allows)).unwrap_err();
+        name(e)
+    };
+    let typo = [Str::from("discovr")];
+    assert_eq!(refused(4, allow(Some(&typo))), "no_such_group");
+    let [mut major, mut interface] = [allow(None), allow(None)];
+    major.major = 2;
+    interface.interface = kinds::ID;
+    assert_eq!(refused(4, major), "version_unsupported");
+    assert_eq!(refused(4, interface), "no_such_interface");
+    assert_eq!(refused(4, allow(None)), "already_allowed");
+    assert_eq!(refused(6, allow(None)), "no_such_grant");
+    // A grant allows at most four interfaces.
+    let other = Allowed {
+        interface: [3; 32],
+        major: 1,
+        groups: None,
+    };
+    let g = minter.channel.server.grants.get_mut(&5).unwrap();
+    let kept = std::mem::replace(&mut g.allows, vec![other; 4]);
+    let e = minter.allow(&OPTS, allow_req(5, allow(None))).unwrap_err();
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(grants::errors::Error::TooManyInterfaces(ref d)) if d.maximum == 4
+    ));
+    minter.channel.server.grants.get_mut(&5).unwrap().allows = kept;
+
+    let mut l = minter.channel;
+    let full = FLOOR.union(Rights::GRANT);
+    l.server.gives = Some(l.world.make(with_rights(full)));
+    l.badge = GRANT | 4;
+    let mut client = bind::Client { channel: l };
+    // The grant names its object. The reply's session is checked as one of
+    // the interface asked for, at the minor the manager speaks.
+    let mut got = client.bind(&OPTS, bind_req(Some(&discover))).unwrap();
+    assert_eq!(got.reply.minor, 1);
+    let session = got
+        .caps
+        .take_session(got.reply.session, &catalog::META, got.reply.minor);
+    assert!(session.is_ok());
+    assert_eq!(client.channel.server.grants[&4].sessions, [[1, 2]]);
+
+    // Outside the grant: another group, every method, an undeclared group
+    // and none, which would give a session with no method.
+    let refused = |c: &mut bind::Client<Loop<Manager>>, req| {
+        let e = c.bind(&OPTS, req).unwrap_err();
+        assert_eq!(e.outcome, Outcome::Refused);
+        match e.kind {
+            ErrorKind::Rpc(e) => e.name().unwrap(),
+            k => panic!("{k:?}"),
+        }
+    };
+    for groups in [Some(&register[..]), None, Some(&typo[..]), Some(&[][..])] {
+        assert_eq!(refused(&mut client, bind_req(groups)), "bind_refused");
+    }
+    let other_object = bind::methods::bind::Request {
+        object: Some([1; 32]),
+        ..bind_req(Some(&discover))
+    };
+    assert_eq!(refused(&mut client, other_object), "no_such_object");
+    for (major, minimum_minor) in [(2, 0), (1, 2)] {
+        let req = bind::methods::bind::Request {
+            major,
+            minimum_minor,
+            ..bind_req(Some(&discover))
+        };
+        assert_eq!(refused(&mut client, req), "version_unsupported");
+    }
+    // Credentials this manager doesn't know are refused, never ignored.
+    let with_token = bind::methods::bind::Request {
+        credentials: Some(bind::types::Credentials::Unknown_ {
+            tag: 1,
+            octets: Bytes::Borrowed(&[1, 2]),
+        }),
+        ..bind_req(Some(&discover))
+    };
+    assert_eq!(refused(&mut client, with_token), "token_rejected");
+
+    // A grant that names no object: the bind does. It allows every method,
+    // the one in no group too.
+    client.channel.badge = GRANT | 5;
+    assert_eq!(refused(&mut client, bind_req(None)), "no_such_object");
+    let named = bind::methods::bind::Request {
+        object: Some(OBJECT),
+        ..bind_req(None)
+    };
+    let got = client.bind(&OPTS, named).unwrap();
+    assert_eq!(got.reply.minor, 1);
+    assert_eq!(client.channel.server.grants[&5].sessions, [[1, 2, 3]]);
+
+    // The client's process ended: its sessions end, and its grant stays.
+    let mut l = client.channel;
+    l.badge = MINTER;
+    let mut minter = grants::Client { channel: l };
+    let end = |number| grants::methods::end_sessions::Request {
+        number,
+        unknown_: u(),
+    };
+    minter.end_sessions(&OPTS, end(4)).unwrap();
+    assert!(minter.channel.server.grants[&4].sessions.is_empty());
+    let e = minter.end_sessions(&OPTS, end(6)).unwrap_err();
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(grants::errors::Error::NoSuchGrant(_))
+    ));
+}
+
+/// The bind request at 1.0: it never spills, so a server that takes no
+/// spilled body can serve it, and a field of a later minor is refused
+/// before anything runs, so a client binds again without it.
+#[test]
+fn a_bind_fits_one_message_and_refuses_a_newer_field() {
+    let m = bind::META.method(1).unwrap();
+    assert!(!m.request.may_spill && !m.local);
+    assert_eq!(m.request.max, 704);
+    assert_eq!(bind::META.session_rights, FLOOR);
+    assert!(!bind::META.local && grants::META.local && manager::META.local);
+    // Nor does any of the minter's, so a manager that takes no spilled body
+    // serves them too, and its session needs no grant.
+    for m in grants::META.methods {
+        assert!(!m.request.may_spill, "{}", m.name);
+    }
+    assert_eq!(grants::META.session_rights, FLOOR);
+
+    let long = "g".repeat(63);
+    let groups: Vec<Str<'_>> = (0..8).map(|_| Str::from(long.as_str())).collect();
+    let label = "x".repeat(64);
+    let largest = bind::methods::bind::Request {
+        object: Some(OBJECT),
+        label: label.as_str().into(),
+        ..bind_req(Some(&groups))
+    };
+    let body = raw_body(|w| largest.encode(w, &EncodeCx::ANY));
+    // The smallest credentials, of an arm 1.0 doesn't know, take the rest.
+    assert_eq!(body.len(), 704 - 12);
+
+    let mut l = Loop::new(Manager::default(), 0);
+    l.badge = GRANT | 4;
+    let mut body = raw_body(|w| bind_req(None).encode(w, &EncodeCx::ANY));
+    let n = body.len();
+    // One tail field, of tag 8.
+    body[n - 4..].copy_from_slice(&[0, 0, 0, 1]);
+    body.extend_from_slice(&[0, 8, 0, 0, 0, 1, 0]);
+    match l.refusal(1, &body, Vec::new()) {
+        RpcError::FieldTooNew(d) => assert_eq!(d.tags.iter().collect::<Vec<_>>(), [8]),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// What a process told its manager.
+#[derive(Default)]
+struct Boss {
+    ready: bool,
+    minter: Option<CapIn<Cap>>,
+    status: Option<(manager::types::Status, u32)>,
+    configured: Option<(CapIn<Cap>, u16, [u64; 4])>,
+}
+
+impl Serve for Boss {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        manager::dispatch(self, req, resp)
+    }
+}
+
+type MFail<'a> = Fail<'a, manager::errors::Error<'a>>;
+
+impl manager::Server for Boss {
+    type Cap = Cap;
+
+    fn ready<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: manager::methods::ready::Request<'a>,
+    ) -> Result<manager::methods::ready::Reply<'a>, MFail<'a>> {
+        self.ready = true;
+        Ok(manager::methods::ready::Reply { unknown_: u() })
+    }
+
+    fn announce<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        req: manager::methods::announce::Request<'a>,
+    ) -> Result<manager::methods::announce::Reply<'a>, MFail<'a>> {
+        self.minter = cx.cap(req.grant_minter).cloned();
+        Ok(manager::methods::announce::Reply { unknown_: u() })
+    }
+
+    fn report<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: manager::methods::report::Request<'a>,
+    ) -> Result<manager::methods::report::Reply<'a>, MFail<'a>> {
+        self.status = Some((req.status, req.detail));
+        Ok(manager::methods::report::Reply { unknown_: u() })
+    }
+
+    fn configure<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        req: manager::methods::configure::Request<'a>,
+    ) -> Result<manager::methods::configure::Reply<'a>, MFail<'a>> {
+        let nums = [req.budget, req.period, req.extra_refills, req.badge];
+        if req.budget > req.period {
+            return Err(Fail::app(manager::errors::Error::InvalidArgument(
+                manager::errors::detail::InvalidArgument { unknown_: u() },
+            )));
+        }
+        self.configured = Some((cx.cap(req.context).cloned().unwrap(), req.core, nums));
+        Ok(manager::methods::configure::Reply { unknown_: u() })
+    }
+}
+
+/// The manager session (ADR 0072, rule 5): a manager announces its minter,
+/// and a process has a scheduling context of its own configured.
+#[test]
+fn a_process_talks_to_its_manager() {
+    let mut c = manager::Client {
+        channel: Loop::new(Boss::default(), 0),
+    };
+    c.ready(&OPTS, manager::methods::ready::Request { unknown_: u() })
+        .unwrap();
+    assert!(c.channel.server.ready);
+    let minter = c.channel.world.make(with_rights(FLOOR));
+    let announce = manager::methods::announce::Request {
+        grant_minter: CapArg::Move(minter.clone()),
+        unknown_: u(),
+    };
+    c.announce(&OPTS, announce).unwrap();
+    assert_eq!(c.channel.server.minter, Some(CapIn::Slot(minter.clone())));
+    // A state a newer process knows still arrives.
+    for status in [manager::types::Status::DEGRADED, manager::types::Status(9)] {
+        let report = manager::methods::report::Request {
+            status,
+            detail: 5,
+            unknown_: u(),
+        };
+        c.report(&OPTS, report).unwrap();
+        assert_eq!(c.channel.server.status, Some((status, 5)));
+    }
+
+    // A scheduling context carries no rights, so only its kind is checked.
+    // The process keeps its own capability, and sends a copy.
+    let context = c.channel.world.make(Identity {
+        kind: Kind::Object("aspis.kernel.sched_context"),
+        rights: Rights::NONE,
+        immutable: false,
+    });
+    let req = |context, budget| manager::methods::configure::Request {
+        context,
+        core: 1,
+        budget,
+        period: 10_000,
+        extra_refills: 0,
+        badge: 77,
+        unknown_: u(),
+    };
+    c.configure(&OPTS, req(CapArg::Share(&context), 500))
+        .unwrap();
+    let copy = Cap(*c.channel.world.attenuated.last().unwrap());
+    assert_eq!(
+        c.channel.server.configured,
+        Some((CapIn::Slot(copy), 1, [500, 10_000, 0, 77]))
+    );
+    let e = c
+        .configure(&OPTS, req(CapArg::Share(&context), 20_000))
+        .unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(manager::errors::Error::InvalidArgument(_))
+    ));
+    // Any other capability is refused, though it lacks no right.
+    let e = c
+        .configure(&OPTS, req(CapArg::Share(&minter), 500))
+        .unwrap_err();
+    match e.kind {
+        ErrorKind::Rpc(RpcError::CapabilityRights(d)) => {
+            assert_eq!((d.position, d.missing), (0, 0));
+        }
+        k => panic!("{k:?}"),
+    }
+    // Both methods that take a capability are local, and the session needs
+    // grant to send one.
+    assert!(manager::META.method(4).unwrap().local);
+    assert!(manager::META.session_rights.contains(Rights::GRANT));
 }

@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The grant minter (ADR 0072, rules 4 and 5; docs/design/call-language.md,
+//! "Binding"): how whoever starts a manager's clients gets their bind grants
+//! from the manager.
+//!
+//! C18 writes it, and C19, whose root server is its first caller, publishes
+//! it. Every manager serves it. The manager hands the one session of it to
+//! its spawner, through [aspis.manager/1.announce]. That session is the
+//! authority to say who may bind, so it is given to nobody else. It speaks
+//! the highest minor the manager serves, as a bind capability does.
+//!
+//! Its object ID is `reserved(0x0214)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.bind.grants), object_id(reserved(0x0214)), version(1.0), local]
+interface grants {
+    /// Most interfaces one grant allows. A client has one grant for each
+    /// manager, so a grant covers each interface of it that the client uses.
+    const max_interfaces: u32 = 4;
+    /// Most action groups allowed of one interface, as in
+    /// [aspis.bind/1.bind].
+    const max_groups: u32 = 8;
+    /// The longest label, in octets.
+    const max_label: u32 = 64;
+
+    /// An interface a grant allows its holder to bind.
+    struct allowed {
+        interface: id,
+        major: u16,
+        /// The action groups allowed. Left out, every method is, those in
+        /// no group too.
+        groups: seq<string<63>, max_groups>?,
+    }
+
+    /// The manager already has a grant of this number. Two clients never
+    /// share one, so it isn't replaced.
+    [refused]
+    error number_in_use = 1;
+
+    /// The manager has no grant of this number.
+    [refused]
+    error no_such_grant = 2;
+
+    /// `allows` names an action group that its interface doesn't declare.
+    [refused]
+    error no_such_group = 3;
+
+    /// The manager can hold no more grants.
+    [refused]
+    error too_many_grants = 4 { maximum: u32 };
+
+    /// The grant already allows the interface at that major.
+    [refused]
+    error already_allowed = 5;
+
+    /// The grant already allows `maximum` interfaces.
+    [refused]
+    error too_many_interfaces = 6 { maximum: u32 };
+
+    /// Makes a bind grant: a bind capability for one client. It allows
+    /// nothing until `allow` adds an interface, and then only what `allow`
+    /// added. So the caller allows each interface before it hands the grant
+    /// to the client.
+    ///
+    /// - `number` names the grant. The caller picks it, and the grant's
+    ///   badge follows from it alone. So the same number, minted again after
+    ///   the manager restarts and allowed the same interfaces, makes the
+    ///   capability the client still holds work again (ADR 0082, rule 4).
+    /// - `object` is the object the grant names, which a bind on it may then
+    ///   leave out.
+    /// - `role` says what the client is to the manager, as a number whose
+    ///   meaning is the manager's. The entropy service reads a source's kind
+    ///   from it (ADR 0076, rule 3). It carries authority.
+    /// - `label` names the client in logs, and carries none.
+    @1 mint(
+        number: u32,
+        object: id?,
+        role: u32?,
+        label: string<max_label>,
+    ) -> (grant: cap<aspis.bind/1>) error(number_in_use, too_many_grants);
+
+    /// Ends every session bound through the grant, and their streams, as
+    /// the caller does when the client's process ends. The grant itself
+    /// stays, and its client's next run binds on it.
+    @2 end_sessions(number: u32) error(no_such_grant);
+
+    /// Lets the grant's holder bind one more interface. A manager refuses an
+    /// interface it doesn't serve with `no_such_interface`, and a major it
+    /// doesn't serve with `version_unsupported`. Sessions already bound
+    /// through the grant keep what they have.
+    ///
+    /// Each interface comes in its own call so that no request of this
+    /// interface spills: a manager that takes no spilled body, such as a
+    /// passive one, serves it as it serves a bind.
+    @3 allow(number: u32, allows: allowed)
+        error(no_such_grant, no_such_group, already_allowed, too_many_interfaces);
+}

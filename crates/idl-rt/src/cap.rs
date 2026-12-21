@@ -85,6 +85,37 @@ impl<C> CapArg<'_, C> {
     }
 }
 
+/// A capability a server received with a request (docs/design/
+/// call-language.md, "Unwrapped capabilities").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapIn<C> {
+    /// Copied into one of the server's receive slots.
+    Slot(C),
+    /// It named the endpoint the request came through, so the kernel gave
+    /// its badge and filled no slot (ADR 0054, rule 7). The badge is one
+    /// the server minted: it looks it up as it does a request's own, and
+    /// has nothing to delete.
+    Own(u64),
+}
+
+impl<C> CapIn<C> {
+    /// The capability's address, unless it came unwrapped.
+    pub fn slot(&self) -> Option<&C> {
+        match self {
+            CapIn::Slot(c) => Some(c),
+            CapIn::Own(_) => None,
+        }
+    }
+
+    /// The badge of one that came unwrapped.
+    pub fn own(&self) -> Option<u64> {
+        match self {
+            CapIn::Slot(_) => None,
+            CapIn::Own(b) => Some(*b),
+        }
+    }
+}
+
 /// Where an encoder puts each capability, in encoding order. It returns
 /// the index to write.
 pub trait CapSink<'r, K> {

@@ -102,6 +102,10 @@ pub const SHADOWED: &[&str] = &[
 /// Every interface major in the two roots, each with its wire minors,
 /// less the [`SHADOWED`] fixtures.
 pub const INTERFACES: &[RepoInterface] = &[
+    // The bind interface, which any client calls, and the grant minter's
+    // `[local]` interface (C18).
+    repo_interface!("aspis.bind", "interfaces/aspis/bind", 1, [0]),
+    repo_interface!("aspis.bind.grants", "interfaces/aspis/bind/grants", 1, [0]),
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(
@@ -231,6 +235,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // The `[local]` session every process holds to its manager (C18).
+    repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
     repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
     repo_interface!(
@@ -238,6 +244,12 @@ pub const INTERFACES: &[RepoInterface] = &[
         "crates/idl/tests/data/interfaces/org/example/base",
         1,
         [0, 1]
+    ),
+    repo_interface!(
+        "org.example.binder",
+        "crates/idl/tests/data/interfaces/org/example/binder",
+        1,
+        [0]
     ),
     repo_interface!(
         "org.example.kinds",

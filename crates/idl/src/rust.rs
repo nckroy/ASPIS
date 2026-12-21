@@ -134,6 +134,9 @@ fn with_gen<T>(checked: &Checked, f: impl FnOnce(&Gen<'_, '_>) -> T) -> T {
     f(&g)
 }
 
+/// The type of a `cap<session>` position, in generated code.
+const SESSION: &str = "&rt::meta::CapType::SESSION";
+
 /// Words Rust reserves: a member name that is one becomes a raw
 /// identifier. `self`, `super` and `crate` can't be, and the names
 /// grammar refuses them.
@@ -432,7 +435,7 @@ impl Gen<'_, '_> {
                 self.rty(ctx, u, e, k),
                 self.bound(u, b)
             ),
-            BaseType::Cap(..) => k.into(),
+            BaseType::Cap(..) | BaseType::Session => k.into(),
             BaseType::Slot(..) => "u64".into(),
             BaseType::Ref(r) => match self.s.resolve(u, r) {
                 Some(id) => format!("{}{}", self.tpath(ctx, id), self.use_generics(id, k)),
@@ -444,7 +447,7 @@ impl Gen<'_, '_> {
     /// Whether decoding a type expression uses the decoding context.
     fn needs_cx(&self, u: usize, t: &Type) -> bool {
         match &t.base {
-            BaseType::Seq(..) | BaseType::Array(..) | BaseType::Cap(..) => true,
+            BaseType::Seq(..) | BaseType::Array(..) | BaseType::Cap(..) | BaseType::Session => true,
             BaseType::Ref(r) => match self.s.resolve(u, r) {
                 Some(id) => match self.s.def(id) {
                     Def::Alias(t2) => self.needs_cx(id.unit, t2),
@@ -494,6 +497,7 @@ impl Gen<'_, '_> {
                 )
             }
             BaseType::Cap(i, q) => format!("cx.cap(r.u8()?, {})?", self.cap_type(i, q)),
+            BaseType::Session => format!("cx.cap(r.u8()?, {SESSION})?"),
             BaseType::Slot(..) => "r.u64()?".into(),
             BaseType::Ref(r) => match self.s.resolve(u, r) {
                 Some(id) => match self.s.def(id) {
@@ -614,6 +618,7 @@ impl Gen<'_, '_> {
                 self.enc(u, e, &x, d + 1)
             ),
             BaseType::Cap(i, q) => format!("w.u8(sink.put({v}, {})?)?;", self.cap_type(i, q)),
+            BaseType::Session => format!("w.u8(sink.put({v}, {SESSION})?)?;"),
             BaseType::Slot(..) => format!("w.u64(*{v})?;"),
             BaseType::Ref(r) => match self.s.resolve(u, r) {
                 Some(id) => match self.s.def(id) {
@@ -658,7 +663,7 @@ impl Gen<'_, '_> {
                 "j.begin_array(); for {x} in {v}.iter() {{ let {x} = &{x}; {} }} j.end_array();",
                 self.json(u, e, &x, false, d + 1)
             ),
-            BaseType::Cap(..) => format!("j.cap({v}.0);"),
+            BaseType::Cap(..) | BaseType::Session => format!("j.cap({v}.0);"),
             BaseType::Slot(..) => "j.null();".into(),
             BaseType::Ref(r) => match self.s.resolve(u, r) {
                 Some(id) => match self.s.def(id) {
@@ -758,6 +763,14 @@ impl Gen<'_, '_> {
             KERNEL_CALLED.contains(&unit.name.as_str())
         ));
         self.l(format!("session_rights: rt::cap::Rights({rights}),"));
+        self.l(match c.grant_since() {
+            Some(m) => format!("grant_since: ::core::option::Option::Some({m}),"),
+            None => "grant_since: ::core::option::Option::None,".into(),
+        });
+        self.l(format!(
+            "groups: {},",
+            names(ast::attr(&unit.file.interface.attrs, "groups"))
+        ));
         self.open("methods: &[");
         for m in lay.methods.clone() {
             let body = |b: &layout::Body| {
@@ -792,6 +805,7 @@ impl Gen<'_, '_> {
             self.l(format!("idempotent: {},", m.idempotent));
             self.l(format!("readonly: {},", m.readonly));
             let attrs = &unit.members()[m.member].attrs;
+            self.l(format!("groups: {},", names(ast::attr(attrs, "group"))));
             self.l(format!(
                 "requires: rt::cap::Rights({}),",
                 requires_bits(attrs)
@@ -1931,7 +1945,6 @@ impl Gen<'_, '_> {
             } else {
                 "&|w, cx, _| req.encode(w, cx)"
             };
-            let _ = rep_k;
             let docs = self.member_docs(self.root(), i);
             self.l("");
             self.docs(&docs);
@@ -1944,17 +1957,34 @@ impl Gen<'_, '_> {
                 self.close("}");
                 continue;
             }
-            let (ret, dec) = if self.s.item(i).is_some() {
+            let (ret, dec, scan) = if self.s.item(i).is_some() {
+                let dec = format!("|r, cx| rt::wire::Opened::decode(r, cx, {m}::Reply::decode)");
+                let ret = format!("rt::wire::Opened<{m}::Reply<'r>>");
+                let scan = format!(
+                    "|r, cx| rt::wire::Opened::decode(r, cx, {m}::Reply::<rt::cap::CapRef>::decode).map(|_| ())"
+                );
+                (ret, dec, scan)
+            } else {
                 (
-                    format!("rt::wire::Opened<{m}::Reply<'r>>"),
-                    format!("|r, cx| rt::wire::Opened::decode(r, cx, {m}::Reply::decode)"),
+                    format!("{m}::Reply<'r>"),
+                    format!("{m}::Reply::decode"),
+                    format!("|r, cx| {m}::Reply::<rt::cap::CapRef>::decode(r, cx).map(|_| ())"),
+                )
+            };
+            // A reply that may hold capabilities is read once more, first,
+            // for their types (`rt::channel::call_with_caps`).
+            let (ret, call, dec) = if rep_k {
+                (
+                    format!("rt::channel::WithCaps<{ret}, C::Cap>"),
+                    "call_with_caps",
+                    format!("{scan}, {dec}"),
                 )
             } else {
-                (format!("{m}::Reply<'r>"), format!("{m}::Reply::decode"))
+                (ret, "call", dec)
             };
             self.open(format!("pub fn {}<'r>(&'r mut self, opts: &rt::channel::CallOptions, req: {req_ty}) -> ::core::result::Result<{ret}, rt::error::CallError<'r, errors::Error<'r>>> {{", snake(&name)));
             self.l("let req = &req;");
-            self.l(format!("rt::channel::call(&mut self.channel, &{m}::INFO, opts, {enc}, {dec}, &rt::channel::Errors {{ interface: &ID, major: MAJOR, decode: errors::Error::decode }})"));
+            self.l(format!("rt::channel::{call}(&mut self.channel, &{m}::INFO, opts, {enc}, {dec}, &rt::channel::Errors {{ interface: &ID, major: MAJOR, decode: errors::Error::decode }})"));
             self.close("}");
         }
         self.close("}");
@@ -1989,7 +2019,18 @@ impl Gen<'_, '_> {
             } else {
                 rep
             };
-            self.l(format!("fn {}<'a>(&'a mut self, cx: &rt::channel::Ctx<'a, Self::Cap>, req: {m}::Request<'a>) -> ::core::result::Result<{ret}, rt::channel::Fail<'a, errors::Error<'a>>>;", snake(&name)));
+            if kernel_called {
+                if !docs.is_empty() {
+                    self.l("///");
+                }
+                self.l("/// `None` sends nothing, so the thread it is about stays stopped (\"Messages the kernel sends\").");
+            }
+            let ret = if kernel_called {
+                format!("::core::option::Option<{ret}>")
+            } else {
+                format!("::core::result::Result<{ret}, rt::channel::Fail<'a, errors::Error<'a>>>")
+            };
+            self.l(format!("fn {}<'a>(&'a mut self, cx: &rt::channel::Ctx<'a, Self::Cap>, req: {m}::Request<'a>) -> {ret};", snake(&name)));
         }
         if kernel_called {
             self.l("");
@@ -2000,9 +2041,7 @@ impl Gen<'_, '_> {
         self.l("");
         self.l("/// Dispatches one request: the checks before dispatch, the method, then its reply or error (\"Refusing what is too new\").");
         self.open("pub fn dispatch<'a, S: Server + ?Sized, R: rt::channel::Responder<Cap = S::Cap> + ?Sized>(server: &'a mut S, req: rt::channel::Request<'a, S::Cap>, resp: &mut R) {");
-        self.l(
-            "let cx = rt::channel::Ctx { session: req.session, caps: req.caps, badge: req.badge };",
-        );
+        self.l("let cx = req.cx();");
         self.open("match req.method {");
         for &i in &methods {
             let name = self.s.member_name(i).to_string();
@@ -2039,11 +2078,16 @@ impl Gen<'_, '_> {
                 } else {
                     enc.to_string()
                 };
-                self.open(format!("::core::result::Result::Ok(q) => match {call} {{"));
-                self.l(format!(
-                    "::core::result::Result::Ok(rep) => {{ let rep = &rep; rt::channel::reply(resp, &|w, cx, {sink}| {{ {body} }}); }}"
-                ));
-                self.l("::core::result::Result::Err(f) => rt::channel::fail(resp, f),");
+                if kernel_called {
+                    self.open(format!("::core::result::Result::Ok(q) => if let ::core::option::Option::Some(rep) = {call} {{"));
+                    self.l(format!(
+                        "let rep = &rep; rt::channel::resume(resp, &|w, cx, {sink}| {{ {body} }});"
+                    ));
+                } else {
+                    self.open(format!("::core::result::Result::Ok(q) => match {call} {{"));
+                    self.l(format!("::core::result::Result::Ok(rep) => {{ let rep = &rep; rt::channel::reply(resp, &|w, cx, {sink}| {{ {body} }}); }}"));
+                    self.l("::core::result::Result::Err(f) => rt::channel::fail(resp, f),");
+                }
                 self.close("},");
             }
             self.l(refused);
@@ -2226,7 +2270,21 @@ impl Gen<'_, '_> {
 /// The lints the generated code allows: the generator writes uniform
 /// code, so some of its shapes are ones a person would simplify.
 /// A method named `methods` nests `methods::methods`.
-const ALLOWS: &str = "#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]";
+const ALLOWS: &str = "#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, clippy::type_complexity, deprecated, unused_variables)]";
+
+/// The member names an attribute lists, as a slice of Rust string
+/// literals.
+fn names(a: Option<&ast::Attr>) -> String {
+    let list: Vec<String> = a
+        .iter()
+        .flat_map(|a| a.args.iter().flatten())
+        .filter_map(|x| match x {
+            ast::AttrArg::Member(n, _) => Some(lit(n)),
+            _ => None,
+        })
+        .collect();
+    format!("&[{}]", list.join(", "))
+}
 
 /// The rights `[requires(...)]` names, as `rt::cap::Rights` bits.
 pub fn requires_bits(attrs: &[ast::Attr]) -> u8 {

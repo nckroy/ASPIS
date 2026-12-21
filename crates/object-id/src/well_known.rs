@@ -32,7 +32,7 @@ pub const RPC: u16 = 0x0001;
 /// Held for `aspis.base`, the base discovery interface (ADR 0014, rule
 /// 5; C23 names it).
 pub const BASE: u16 = 0x0002;
-/// Held for `aspis.bind`, the bind interface (C18 names it).
+/// `aspis.bind`, the bind interface (ADR 0072, rule 1). C18 names it.
 pub const BIND: u16 = 0x0003;
 /// Held for the interface of RPC session 0, whose methods C29 defines.
 pub const RPC_SESSION: u16 = 0x0004;
@@ -105,8 +105,8 @@ pub const ENTROPY_INTERFACE: u16 = 0x0203;
 pub const KEY_INTERFACE: u16 = 0x0204;
 /// Held for `aspis.root`, the root server's interface (C19 names it).
 pub const ROOT_INTERFACE: u16 = 0x0205;
-/// Held for `aspis.manager`, the session every process holds to its
-/// manager (C18 and C19 name it).
+/// `aspis.manager`, the session every process holds to its manager (ADR
+/// 0072, rule 5). C18 names it.
 pub const MANAGER: u16 = 0x0206;
 /// Held for `aspis.entropy.source`, the entropy service's interface for
 /// sources (C21 names it).
@@ -145,6 +145,9 @@ pub const STORE: u16 = 0x0212;
 /// Held for `aspis.sequence`, which hands out sequence blocks (C22 names
 /// it).
 pub const SEQUENCE: u16 = 0x0213;
+/// `aspis.bind.grants`, the grant minter's interface (ADR 0072, rule 5).
+/// C18 names it.
+pub const BIND_GRANTS: u16 = 0x0214;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -291,7 +294,7 @@ pub const TABLE: &[Assignment] = &[
     row(0x0000, 0x0000, None, None, Use::Never, None),
     bound(RPC, "aspis.rpc"),
     held(BASE),
-    held(BIND),
+    bound(BIND, "aspis.bind"),
     held(RPC_SESSION),
     spare(0x0005, 0x00ff),
     bound(KERNEL_ENDPOINT, "aspis.kernel.endpoint"),
@@ -328,7 +331,7 @@ pub const TABLE: &[Assignment] = &[
     held(ENTROPY_INTERFACE),
     held(KEY_INTERFACE),
     held(ROOT_INTERFACE),
-    held(MANAGER),
+    bound(MANAGER, "aspis.manager"),
     held(ENTROPY_SOURCE),
     held(DEVICE_AUTHORITY),
     held(MEMORY_MANAGE),
@@ -342,7 +345,8 @@ pub const TABLE: &[Assignment] = &[
     held(LIFECYCLE),
     held(STORE),
     held(SEQUENCE),
-    spare(0x0214, 0x0fff),
+    bound(BIND_GRANTS, "aspis.bind.grants"),
+    spare(0x0215, 0x0fff),
     row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),

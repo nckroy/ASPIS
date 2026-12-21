@@ -4,7 +4,7 @@
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29, updated 2026-12-19
+- **Date:** 2026-11-29, updated 2026-12-20
 
 ## Context
 
@@ -93,7 +93,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0000 | — | — | never | — | Never assigned |
    | 0x0001 | reserved | interface | interface | `aspis.rpc` | The system errors ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 6). Published |
    | 0x0002 | reserved | interface | held | — | `aspis.base`, the base discovery interface ([0014](0014-versioned-object-apis.md), rule 5; [0079](0079-base-discovery-and-enumeration.md), rule 1). C23 names it |
-   | 0x0003 | reserved | interface | held | — | `aspis.bind`, the bind interface ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 1). C18 names it |
+   | 0x0003 | reserved | interface | interface | `aspis.bind` | The bind interface ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 1). C18 publishes it |
    | 0x0004 | reserved | interface | held | — | The interface of RPC (remote procedure call) session 0, whose methods C29 defines ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 6) |
    | 0x0005–0x00ff | reserved | interface | spare | — | Protocol interfaces |
    | 0x0100 | reserved | interface | interface | `aspis.kernel.endpoint` | The endpoint's own operations. A transferred endpoint stays typed as a session (C17a) |
@@ -130,7 +130,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0203 | reserved | interface | held | — | `aspis.entropy`, the entropy service's interface for consumers ([0076](0076-the-entropy-service.md), rule 5). C21 names it |
    | 0x0204 | reserved | interface | held | — | The key service's interface (C25 names it) |
    | 0x0205 | reserved | interface | held | — | `aspis.root`, the root server's interface ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6). C19 names it |
-   | 0x0206 | reserved | interface | held | — | `aspis.manager`, the session every process holds to its manager ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 and C19 name it |
+   | 0x0206 | reserved | interface | interface | `aspis.manager` | The session every process holds to its manager ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 writes it and C19 publishes it |
    | 0x0207 | reserved | interface | held | — | `aspis.entropy.source`, the entropy service's interface for sources ([0076](0076-the-entropy-service.md), rule 5). C21 names it |
    | 0x0208 | reserved | interface | held | — | `aspis.device_authority`, the root server's interface for the device manager ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6). C19 and C20b name it |
    | 0x0209 | reserved | interface | held | — | `aspis.memory.manage`, through which managers register jobs with the memory server ([0074](0074-the-memory-server.md), rule 6). C83 names it |
@@ -144,7 +144,8 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0211 | reserved | interface | held | — | `aspis.lifecycle`, through which the root server stops and supervises servers ([0081](0081-shutdown-reboot-and-power.md), rule 4). C72 and C73 name it |
    | 0x0212 | reserved | interface | held | — | `aspis.store`, the storage server's object-store interface for managers ([0077](0077-the-object-store-and-the-storage-servers.md), rule 1). C22 names it |
    | 0x0213 | reserved | interface | held | — | `aspis.sequence`, which hands out sequence blocks ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). C22 names it |
-   | 0x0214–0x0fff | reserved | interface | spare | — | System interfaces |
+   | 0x0214 | reserved | interface | interface | `aspis.bind.grants` | The grant minter, through which a manager's spawner has bind grants made ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 writes it and C19 publishes it |
+   | 0x0215–0x0fff | reserved | interface | spare | — | System interfaces |
    | 0x1000–0x1fff | reserved | type | type | — | Built-in types, such as `aspis.file`, `aspis.directory` and `aspis.principal` |
    | 0x2000–0x7fff | — | — | unassigned | — | |
    | 0x8000 | reserved | node_service | node service | — | The catalog object ([0028](0028-discovery-and-realm-catalog.md), rule 3), not the `aspis.catalog` interface |
@@ -161,7 +162,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **The kernel interfaces.** C17a confirmed the list (D29): one interface for each kind of capability a program uses, except frames, plus `aspis.kernel.clock`, which names no object. Each is bound above. M3's new kinds, the device and power objects, hold numbers until C20a and C72 bind them. A frame has no interface: DMA (direct memory access) uses memory objects ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and whether the kind is kept is C63's. The chunk that confirms a held name binds it by editing this table in place.
    - **A role takes a node-service number only if some client must name it by ID**: it binds by ID, from another node, or through the catalog, rather than through a capability its spawner routed. So the device manager, the drivers, `bootfb`, each volume's storage server and the root server take none ([0073](0073-the-root-server-and-the-boot-manifest.md); [0075](0075-the-device-manager-the-smmuv3-and-dma.md); [0077](0077-the-object-store-and-the-storage-servers.md)).
    - **`reserved(n)`** in the IDL is the reserved authority, sequence n, version 1, class `interface` and random 0. n must be an interface number, `0x0001`–`0x0fff`. An interface in `interfaces/` takes a bound or held number. A spare number is added to this table first.
-   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0100`–`0x0110`, `0x0112`–`0x0114`, `0x0120`–`0x0122`, and the example `aspis.catalog`'s `0x0201`). `0x0111`, `aspis.kernel.boot_framebuffer`, is bound but unpublished until C24 builds its object.
+   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0100`–`0x0110`, `0x0112`–`0x0114`, `0x0120`–`0x0122`, and the example `aspis.catalog`'s `0x0201`). `0x0111`, `aspis.kernel.boot_framebuffer`, is bound but unpublished until C24 builds its object. So are C18's three: `0x0003`, `aspis.bind`, until a real bind has used it, and `0x0206`, `aspis.manager`, and `0x0214`, `aspis.bind.grants`, until C19 serves them.
 6. **The random field.** Every minted ID takes 40 bits of CSPRNG output from the entropy service ([0021](0021-entropy-before-keys.md), rule 1). Every reserved ID, and every node-authority ID below 2^16, has the random field 0. A value derived from the other fields would add no uniqueness. A per-node random salt would make well-known IDs impossible to compute from the node's UUID, and an undetected clone copies the salt anyway.
 7. **Sequence blocks.** Minted numbers start at 2^16. Under an authority other than the reserved one and a node's, every number below 2^16 is unused.
    - The holder of an authority's counter records the last number of a block durably before it issues any number from it. After a crash it resumes after the recorded number. Gaps are allowed, reuse never, and the counter never wraps ([0001](0001-object-identifiers.md), rule 4).

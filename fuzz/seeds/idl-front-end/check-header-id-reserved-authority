@@ -1,0 +1,5 @@
+edition 2026;
+[id(org.example.y), object_id(ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000), version(1.0)]
+interface y {
+    @1 m();
+}

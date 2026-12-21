@@ -216,6 +216,27 @@ impl Checked {
         &self.unit().file
     }
 
+    /// The first minor whose sessions need the grant right ("Rights a
+    /// session needs"): None when no minor's do. A later minor may add the
+    /// first method whose request carries a capability, or a field with
+    /// which a request may spill, and takes neither away, so the minors that
+    /// need it are the last ones.
+    pub fn grant_since(&self) -> Option<u16> {
+        if !self.layout.session_rights.grant {
+            return None;
+        }
+        let (mut low, mut high) = (0, self.unit().version.minor);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.project(mid).layout.session_rights.grant {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(low)
+    }
+
     /// The file projected to one of its minors, with its own layout. The
     /// imports stay as they are: each is already at its `use` minor.
     pub fn project(&self, minor: u16) -> Checked {

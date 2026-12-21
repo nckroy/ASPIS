@@ -8,7 +8,7 @@
 #[doc = " errors\"). 1.0 is published, so its codes, detail fields and enum"]
 #[doc = " values are fixed. L23's tuning of the envelope's bounds, which aren't"]
 #[doc = " in this file, comes as a later minor."]
-#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]
+#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, clippy::type_complexity, deprecated, unused_variables)]
 pub mod v1 {
     #![forbid(unsafe_code)]
     #[allow(unused_imports)]
@@ -32,6 +32,8 @@ pub mod v1 {
         kernel: false,
         kernel_called: false,
         session_rights: rt::cap::Rights(10),
+        grant_since: ::core::option::Option::None,
+        groups: &[],
         methods: &[
         ],
     };

@@ -369,7 +369,7 @@ impl<'m> Walk<'m> {
                     _ => None,
                 }
             }
-            BaseType::Cap(..) => self
+            BaseType::Cap(..) | BaseType::Session => self
                 .nested
                 .then_some("a [kernel] call names capabilities by slot<...>"),
             BaseType::F32 | BaseType::F64 => Some("a [kernel] call carries no float"),

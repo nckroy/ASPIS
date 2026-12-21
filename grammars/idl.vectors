@@ -164,6 +164,10 @@ ok@type	cap<aspis.kernel.memory/1, read, immutable>
 ok@type	cap<aspis.kernel.memory/1 , read>
 ok@type	cap<org.example.sql.table/1.2>
 ok@type	cap<a.b/1, grant_reply, grant, write>
+ok@type	cap<session>
+ok@type	cap< session >?
+ok@type	cap<session//c\x0a>
+ok@type	cap<session.table/1>
 ok@type	slot<aspis.kernel.eventcount/1, read>
 ok@type	aspis.base/1.object_info
 ok@type	aspis.base/1.2.object_info
@@ -179,6 +183,11 @@ err@type	seq <u8, 4>
 err@type	cap<aspis.kernel.memory/1, execute>
 err@type	cap<aspis.kernel.memory, read>
 err@type	cap<aspis.kernel.memory/1,>
+err@type	cap<session, read>
+err@type	cap<session/1>
+err@type	cap<sessions>
+err@type	cap<Session>
+err@type	slot<session>
 err@type	string<>
 err@type	bytes<0xAB>
 err@type	array<u8>

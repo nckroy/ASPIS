@@ -4,7 +4,7 @@
 #[doc = " Eventcounts: the kernel's asynchronous primitive (ADR 0053; kernel"]
 #[doc = " specification, \"Eventcount operations\"). docs/design/call-language.md"]
 #[doc = " uses it as its example (\"Example: the eventcount interface\")."]
-#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, deprecated, unused_variables)]
+#[allow(clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, clippy::needless_question_mark, clippy::result_large_err, clippy::type_complexity, deprecated, unused_variables)]
 pub mod v1 {
     #![forbid(unsafe_code)]
     #[allow(unused_imports)]
@@ -28,6 +28,8 @@ pub mod v1 {
         kernel: true,
         kernel_called: false,
         session_rights: rt::cap::Rights(10),
+        grant_since: ::core::option::Option::None,
+        groups: &[],
         methods: &[
             rt::meta::MethodMeta {
                 number: 1,
@@ -37,6 +39,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: false,
+                groups: &[],
                 requires: rt::cap::Rights(2),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 4, caps: 0, may_spill: false },
@@ -51,6 +54,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: true,
+                groups: &[],
                 requires: rt::cap::Rights(1),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 26, caps: 0, may_spill: false },
@@ -65,6 +69,7 @@ pub mod v1 {
                 oneway: false,
                 idempotent: false,
                 readonly: true,
+                groups: &[],
                 requires: rt::cap::Rights(1),
                 is_static: false,
                 request: rt::meta::BodyMeta { max: 4, caps: 0, may_spill: false },

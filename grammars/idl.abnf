@@ -56,6 +56,7 @@ base-type    = %s"bool" / int-type / %s"f32" / %s"f64" / %s"id" / %s"uuid"
              / ( %s"string" / %s"bytes" ) "<" s bound s ">"
              / ( %s"seq" / %s"array" ) "<" s type s "," s bound s ">"
              / ( %s"cap" / %s"slot" ) "<" s interface-ref *( s "," s cap-qual ) s ">"
+             / %s"cap" "<" s %s"session" s ">"              ; a session of an interface named at run time
              / type-ref
 int-type     = uint-type / %s"i8" / %s"i16" / %s"i32" / %s"i64"
 uint-type    = %s"u8" / %s"u16" / %s"u32" / %s"u64"

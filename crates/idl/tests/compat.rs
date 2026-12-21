@@ -113,6 +113,11 @@ fn every_refused_change_fails() {
         "changed",
     );
     refused("struct s { a: u8? }", "struct s { a: u8 }", "changed");
+    refused(
+        "@1 m() -> (s: cap<org.example.base/1>);",
+        "@1 m() -> (s: cap<session>);",
+        "changed",
+    );
     // New fields: optional, of this minor.
     refused(
         "struct s { a: u8 }",

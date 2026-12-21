@@ -358,7 +358,7 @@ impl Gen<'_, '_, '_> {
                 Value::List(out)
             }
             // The encoder numbers capabilities in encoding order.
-            BaseType::Cap(..) => Value::Cap(0),
+            BaseType::Cap(..) | BaseType::Session => Value::Cap(0),
             BaseType::Slot(..) => Value::Slot(self.src.u64()),
             BaseType::Ref(r) => match s.resolve(u, r) {
                 Some(id) => self.named(id),

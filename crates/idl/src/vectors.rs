@@ -438,7 +438,7 @@ impl<'s, 'm> Gen<'s, 'm> {
             BaseType::Bytes(_) => Value::Bytes(Vec::new()),
             BaseType::Seq(..) => Value::List(Vec::new()),
             BaseType::Array(e, b) => self.list(self.minimal_elem(u, e), s.bound(u, b) as usize),
-            BaseType::Cap(..) => Value::Cap(0),
+            BaseType::Cap(..) | BaseType::Session => Value::Cap(0),
             BaseType::Slot(..) => Value::Slot(0),
             BaseType::Ref(r) => match s.resolve(u, r) {
                 Some(id) => self.minimal_named(id),
@@ -492,7 +492,7 @@ impl<'s, 'm> Gen<'s, 'm> {
             }
             BaseType::Seq(e, _) => Value::List(vec![self.full_elem(u, e)]),
             BaseType::Array(e, b) => self.list(self.full_elem(u, e), s.bound(u, b) as usize),
-            BaseType::Cap(..) => Value::Cap(0),
+            BaseType::Cap(..) | BaseType::Session => Value::Cap(0),
             BaseType::Slot(..) => Value::Slot(7),
             // A named type inside a full value is kept small: its own rule's
             // vectors vary it. Deeply nested values make the context-free
@@ -647,7 +647,7 @@ impl<'s, 'm> Gen<'s, 'm> {
                 out.push(self.list(self.minimal_elem(u, e), n));
                 out.push(self.list(self.full_elem(u, e), n));
             }
-            BaseType::Cap(..) => out.push(Value::Cap(0)),
+            BaseType::Cap(..) | BaseType::Session => out.push(Value::Cap(0)),
             BaseType::Slot(..) => out.extend([Value::Slot(0), Value::Slot(u64::MAX)]),
             BaseType::Ref(r) => {
                 if let Some(id) = s.resolve(u, r) {
