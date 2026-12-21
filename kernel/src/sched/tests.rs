@@ -22,11 +22,13 @@ use crate::cap::{self, DirectSlots, boot as cboot};
 use crate::ipc::testkit::answer_fault;
 use crate::testing::driver::run_until;
 use crate::testing::report;
+use crate::testing::trap::FORCE_BUDGET_END;
 use crate::testing::user::Program;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use kcap::cap::{Binding, Cap};
 use kcap::{mdb, ops};
 use kmem::untyped::ObjectType;
+use ksched::refill::Refill;
 use ksched::share::Refused;
 use ksched::time::Invalid;
 
@@ -547,6 +549,99 @@ crate::kernel_test!(head_refill_end_ends_the_slice, {
         assert!(r.ready(now));
         assert_eq!(r.head().amount, run_counts(20_000));
     });
+    testkit::finish(sc);
+});
+
+/// The budget retries counted before a test forced a turn-away.
+static RETRIES: AtomicU64 = AtomicU64::new(0);
+
+fn turned_away() -> bool {
+    this_core().stats.budget_retries > RETRIES.load(Ordering::Relaxed)
+}
+
+fn reported1() -> bool {
+    report::count_of(t1().0) > 0
+}
+
+crate::kernel_test!(a_turned_away_call_merges_its_refills, {
+    // ADR 0051, rule 1: a system call the budget check turns away (forced
+    // once, `FORCE_BUDGET_END`) merges its context's refills into one of
+    // the whole budget, at the last refill's time, and is made again on
+    // that refill, not on the next piece. The context has three refills,
+    // two of them ready: without the merge, the call would be made again
+    // at once, on the second.
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::CountReport);
+    spec.args = [2, 1_000, 0];
+    spec.budget_us = 3_000;
+    spec.period_us = 20_000;
+    spec.extra_refills = 2;
+    let u = spawn(&mut sc, spec);
+    let c = Sc(cap::cap(u.context).object().unwrap().0);
+    // Its first call goes ahead unforced, on the context's one refill of
+    // the whole budget. The forced turn-away is the second call's, on the
+    // pieces below. Run first after boot under TCG, the program's first
+    // dispatch, from its entry point to its first call, was seen to take
+    // 0.93 to 1.01 ms on a72-v2: as long as a 1 ms piece. When it was
+    // longer, the call trapped a few microseconds after the budget's
+    // deadline, before the timer's interrupt was taken, and the check
+    // turned it away by itself, with nothing left.
+    watch(u.tcb, None);
+    assert!(
+        run_until(reported1, ms(5_000)),
+        "the first call wasn't made"
+    );
+    let clock = super::run::clock();
+    let budget = run_counts(3_000);
+    let piece = budget / 3;
+    let now = crate::timer::now();
+    let first = now.saturating_sub(clock.counts_ceil(5_000));
+    let last = now.saturating_add(clock.counts_ceil(5_000));
+    c.refills(|r| {
+        r.st.head = 0;
+        r.st.count = 3;
+        r.ring[0] = Refill {
+            time: first,
+            amount: piece,
+        };
+        r.ring[1] = Refill {
+            time: first + piece + clock.counts_ceil(100),
+            amount: piece,
+        };
+        r.ring[2] = Refill {
+            time: last,
+            amount: budget - 2 * piece,
+        };
+        assert!(r.check());
+        assert!(r.ready(now) && r.get(1).time <= now);
+    });
+    let merges = this_core().stats.turn_away_merges;
+    RETRIES.store(this_core().stats.budget_retries, Ordering::Relaxed);
+    FORCE_BUDGET_END.store(true, Ordering::Relaxed);
+    let away = run_until(turned_away, ms(5_000));
+    let unused = FORCE_BUDGET_END.swap(false, Ordering::Relaxed);
+    assert!(away, "no call was turned away");
+    assert!(!unused, "the call wasn't turned away by the forced check");
+    let at = crate::timer::now();
+    assert_eq!(report::count_of(u.tcb.0), 1, "the call was made at once");
+    assert_eq!(
+        this_core().stats.turn_away_merges,
+        merges + 1,
+        "the turn-away didn't merge the refills"
+    );
+    c.refills(|r| {
+        assert!(r.check(), "the refills are malformed");
+        assert_eq!(r.count(), 1, "the refills weren't merged");
+        assert_eq!(r.head().amount, budget);
+        assert!(
+            r.head().time >= last,
+            "the merged refill comes before the last one did"
+        );
+        assert!(!r.ready(at), "the merged refill was ready at once");
+    });
+    // Made again once the merged refill comes, on the whole budget.
+    assert!(run_until(done1, ms(5_000)), "the call wasn't made again");
+    assert!(report::values_of(u.tcb.0).eq([1, 2]));
     testkit::finish(sc);
 });
 

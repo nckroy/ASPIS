@@ -12,8 +12,12 @@
 //!
 //! - **SVC.** First the budget check: a call goes ahead only if the
 //!   thread's budget still holds, with at least the minimum left; otherwise
-//!   the call is made again once the context's refill comes, as seL4's
-//!   `checkBudgetRestart` does (ADR 0051, rule 1). That is a retry
+//!   the thread's time slice ends, and the call is made again once the
+//!   context's refill comes, as seL4's `checkBudgetRestart` does (ADR 0051,
+//!   rule 1). The turn-away first merges the context's refills into one of
+//!   the whole budget, which seL4 doesn't, so the call is made again on
+//!   the whole budget, not on whatever piece comes next
+//!   ([`super::run::Stop::TurnedAway`]; ADR 0047, rule 3). That is a retry
 //!   ([`retry`]), not a restart: nothing was made in the entry it turned
 //!   away. The check reads the count at the trap, before the entry waits
 //!   for the kernel lock, where seL4 reads it after; the wait is still
@@ -223,7 +227,7 @@ fn svc(t: Tcb, esr: u64, trapped: u64) {
     if !super::run::budget_holds(t, at) || forced_budget_end() {
         retry(t);
         this_core().stats.budget_retries += 1;
-        super::run::stop_current(super::run::Stop::BudgetEnd);
+        super::run::stop_current(super::run::Stop::TurnedAway);
         return;
     }
     // The restart mark is consumed by this call, whatever it is (module

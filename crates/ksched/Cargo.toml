@@ -27,6 +27,10 @@ name = "refill"
 path = "tests/refill.rs"
 
 [[test]]
+name = "starve"
+path = "tests/starve.rs"
+
+[[test]]
 name = "share"
 path = "tests/share.rs"
 

@@ -22,7 +22,10 @@
 //! its budget ends, which the timer is programmed for. A preempted thread
 //! keeps its turn at the front of its queue; one whose head refill ran out
 //! goes as `endTimeslice` says ([`end_timeslice`]), even when its next
-//! refill is ready ([`Stop::BudgetEnd`]). An operation that may move
+//! refill is ready ([`Stop::BudgetEnd`]). A system call the budget check
+//! turns away ends the slice too, after its context's refills merge into
+//! one of the whole budget ([`Stop::TurnedAway`]; ADR 0051, rule 1), so
+//! the call is made again on the whole budget. An operation that may move
 //! a context away from the running thread charges it first
 //! ([`commit_current`]), as seL4's `commitTime`. Kernel time on a thread's
 //! behalf is charged to it, as in seL4, except a batch's, which is charged
@@ -304,11 +307,17 @@ pub enum Stop {
     /// A higher-priority thread runs, or the kernel stopped it to change
     /// it: it keeps its turn at the front of its queue.
     Preempted,
-    /// Its head refill ran out, or a system call found less than the
-    /// minimum left: its time slice ends, as seL4 17.0.0's
+    /// Its head refill ran out: its time slice ends, as seL4 17.0.0's
     /// `endTimeslice(true)`, whether or not its next refill is ready
     /// ([`end_timeslice`]).
     BudgetEnd,
+    /// The budget check turned its system call away: less than the minimum
+    /// was left at the trap (`super::entry`). Its time is charged, the
+    /// refills of the context it runs on merge into one of the whole
+    /// budget, at the last refill's time (`ksched::refill`'s turn-away),
+    /// and its time slice ends as at [`Stop::BudgetEnd`]. seL4 merges
+    /// nothing here (ADR 0047, rule 3; ADR 0051, rule 1).
+    TurnedAway,
     /// It yields: the rest of its head refill is charged, as seL4 MCS's
     /// yield, so it goes to the back of its queue or waits for its release.
     /// A yield never raises a timeout fault (seL4's `endTimeslice(false)`).
@@ -342,9 +351,13 @@ pub fn stop_current(how: Stop) {
         // `checkBudgetRestart` does before the call runs.
         c.exhausted = 0;
         let Some(sc) = t.sc() else { return };
-        if used > 0 && sc.is_configured() {
+        if sc.is_configured() {
             sc.with(|h| h.consumed = h.consumed.saturating_add(used));
-            sc.refills(|r| r.charge(start, used, now));
+            if how == Stop::TurnedAway {
+                turn_away(sc, start, used, now);
+            } else if used > 0 {
+                sc.refills(|r| r.charge(start, used, now));
+            }
         }
         if eligible(t) {
             end_timeslice(t, sc, true);
@@ -359,12 +372,18 @@ pub fn stop_current(how: Stop) {
         Stop::Yield => sc.refills(|r| r.head().amount).max(used),
         _ => used,
     };
-    let charged = sc.refills(|r| r.charge(start, usage, now));
+    let charged = if how == Stop::TurnedAway {
+        // Its slice ends whatever the merge leaves (below).
+        turn_away(sc, start, used, now);
+        Charged::Exhausted
+    } else {
+        sc.refills(|r| r.charge(start, usage, now))
+    };
     if !eligible(t) {
         return;
     }
     match (charged, how) {
-        (_, Stop::BudgetEnd) => end_timeslice(t, sc, true),
+        (_, Stop::BudgetEnd | Stop::TurnedAway) => end_timeslice(t, sc, true),
         (Charged::Exhausted, Stop::Yield) => end_timeslice(t, sc, false),
         (Charged::Exhausted, _) => end_timeslice(t, sc, true),
         (Charged::Ready, Stop::Preempted) => enqueue_front(t),
@@ -376,6 +395,16 @@ pub fn stop_current(how: Stop) {
                 release_insert(sc, now);
             }
         }
+    }
+}
+
+/// A turned-away system call's charge and merge ([`Stop::TurnedAway`]): the
+/// entry's `used` counts from `start` are charged, and the context's
+/// refills merge into one of the whole budget, counted in the core's
+/// `turn_away_merges` when there was more than one.
+fn turn_away(sc: Sc, start: u64, used: u64, now: u64) {
+    if sc.refills(|r| r.turn_away(start, used, now)) {
+        this_core().stats.turn_away_merges += 1;
     }
 }
 
