@@ -4,7 +4,7 @@
 # 0071. The call runtime: request IDs, the reply cache and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -38,6 +38,19 @@ On 2026-12-14 the project owner accepted the recommendation for each question:
 - a 30-second node default in network server A, per-channel defaults, and the smoothed RTT subtracted;
 - L23's and L24's values kept, with the cache's bounds added.
 
+On 2026-12-20, while C18 was built, the project owner changed two of these, and one rule of [0066](0066-capability-parameters-and-server-streams.md):
+
+- a reply may be forgotten as soon as a caller on the same node has it, with a client that never reuses a request ID once an answer came back (rules 4 and 5);
+- a request already past its deadline is answered, never dropped (rule 6);
+- in M3 no manager runs down idle sessions (0066, rule 5).
+
+On 2026-12-21 the project owner decided two more questions:
+
+- a cached answer whose deadline is more than 60 seconds ahead counts only against its own client's room (rule 4);
+- the rule that an answer spends its request ID stays as decided on 2026-12-20, though it limits what the C library may retry ([0012](0012-posix-compatibility-layer.md), rule 7). C29 decides whether its network server may let a client send the same ID again (rule 5).
+
+The same day the project owner accepted these values, which C18 had chosen: a retry of a call with no deadline is withdrawn 55 seconds after the first send (rule 5); a duplicate of a running request is told to come back in 1 millisecond (rule 3); a runtime retries by itself at most three times; and the reply cache's cells hold 960 octets, at most 16 for a badge and 32 for a grant, with at most 32 marks of one-way requests for a grant (rule 8; [L24](../design/call-language.md#l24-per-session-defaults)).
+
 This record edits [0064](0064-the-call-header-and-wire-encoding.md), rule 5 in the same change: "reused by a retry" becomes "a retry reuses it and its deadline", citing rule 5 here. The [call-language specification](../design/call-language.md) holds the mechanism. Claude drafted this record from the owner's decisions.
 
 ## Decision
@@ -51,42 +64,49 @@ This record edits [0064](0064-the-call-header-and-wire-encoding.md), rule 5 in t
    - `fork` gives the child a new prefix.
    - This is a client convention. Servers still treat request IDs as opaque, compared only for equality ([0064](0064-the-call-header-and-wire-encoding.md), rule 5).
 2. **Each manager's server runtime keeps the reply cache**, keyed by badge and request ID.
-   - It caches the methods that are neither `[idempotent]` nor `[readonly]`. An entry holds a SHA3-256 digest, from `aspis-crypto` ([0069](0069-cryptography-libraries.md), rule 2), of the method number and the request's octets, and then the reply or the failed error. A request whose ID matches an entry but whose digest doesn't is refused with `request_id_conflict`. A replayed answer sets `replayed`.
+   - It caches the methods that are neither `[idempotent]` nor `[readonly]`. An entry holds a SHA3-256 digest, from `aspis-crypto` ([0069](0069-cryptography-libraries.md), rule 2), of the method number, the number of capabilities and the request's body as the method reads it, after a spilled body is copied; never the header, since a retry may carry other extensions or spill differently. Then it holds the reply or the failed error. A request whose ID matches an entry but whose digest doesn't is refused with `request_id_conflict`. A replayed answer sets `replayed`.
    - It never caches refused errors, since nothing ran, nor requests the kernel sends, nor protocol methods ([0064](0064-the-call-header-and-wire-encoding.md), rules 8 and 9).
    - A one-way method has no reply, so its entry records only that the request was seen. A resent one-way request doesn't run twice.
    - A cached reply that carries capabilities keeps a derived copy of each, so a replay hands back the same objects. A cached reply that spilled keeps its own memory object ([0064](0064-the-call-header-and-wire-encoding.md), rule 11). So the per-session spill buffer that the call-language specification allows as an optimization serves only methods whose replies aren't cached.
 3. **A duplicate of a request that is still running is refused at once** with `overloaded`: outcome refused, disposition 1, with `retry_after`. NFSv4.1 answers NFS4ERR_DELAY in the same case. The duplicate itself didn't run, so "refused" is true of it. A client that then gives up reports the call's outcome as indeterminate, since the original may have run. No server holds a duplicate's reply capability, so passive servers keep [0051](0051-scheduling-timers-and-deadlines.md), rule 3.
 4. **A cached reply is kept until the request's deadline passes, plus an allowance.**
-   - The allowance covers the difference between the deadline a network server rebuilds and the client's own. Its value is C18's.
+   - The allowance covers the difference between the deadline a network server rebuilds and the client's own. It is 1 second (C18).
    - A call with no deadline keeps its reply for a fixed window after the reply, starting at 60 seconds.
-   - Per-badge bounds cap a badge's entries and their octets. How the capability copies an entry keeps count against them is C18's. When a badge's cache is full of entries that haven't expired, the runtime refuses new calls of cached methods with `overloaded` and a `retry_after` set to when the oldest entry expires. It never evicts a live entry.
+   - Per-badge bounds cap a badge's entries and their octets. The bounds are kept for each grant as well as for each badge, so no client can use up another's room, and a capability an entry keeps counts against its session's grant (C18; [Stream limits and rundown](../design/call-language.md#stream-limits-and-rundown)). When a badge's cache is full of entries that haven't expired, the runtime refuses new calls of cached methods with `overloaded` and a `retry_after` set to when the oldest entry expires. It never evicts a live entry.
+   - **An entry may go as soon as its caller has the answer.** When the kernel confirms that the reply reached a caller on the same node, the runtime frees the entry at once. It keeps the entry for the full time when the session is remote, for a one-way request, which no caller confirms, and whenever it can't tell that the reply arrived. Rule 5's first bullet is what makes this safe.
+   - **A session exported to another node** reaches its manager through the network server of the manager's own node, a caller on the same node. So the kernel's word says only that the network server has the reply, which may still be lost between the nodes. A client that then gets no answer may send the ID again (rule 5), and the method would run a second time. **Freeing an entry early is therefore not safe for an exported session.** No session is exported before C29. Before the first one is, C29 must have the manager keep an exported session's entries for the full time, as it keeps a remote session's, and settle how the manager learns of the export ([L07](../design/call-language.md#l07-sessions-across-reconnection)).
+   - **An entry whose deadline is more than 60 seconds ahead counts only against the room kept for its grant**, never the room for entries that grants share. So a client can't hold the shared room for entries longer than the window, whatever deadline it writes. The rule covers entries, not the capabilities they keep. Those count against their grant's own limit, at most 4, and beyond the first of them use slots that grants share, for as long as the entry stays.
    - `aspis.rpc` 1.0 has everything this needs. No new minor is needed.
 5. **A retry reuses the request ID and the deadline** of the call it repeats. [0064](0064-the-call-header-and-wire-encoding.md), rule 5 says so. No valid retry arrives after the deadline: the caller's kernel call has timed out by then, and network server A fails it locally.
+   - **No ID is sent again once an answer came back for it**, even one the client can't read, except an answer that says nothing ran: a refused or unreachable error. A reply can arrive and still be of no use, as when the kernel drops capabilities that don't fit and tells only the receiver. A client that breaks this rule can only make its own request run twice. An indeterminate envelope is an answer too, so its advice to retry later means a new ID in protocol version 1 ([Request IDs](../design/call-language.md#request-ids)). The generated bindings and C18's runtime keep it ([Request IDs](../design/call-language.md#request-ids)).
+   - **A retry of a call with no deadline** keeps 0 in its header, and is sent with a kernel deadline 55 seconds after the ID was first sent. So the kernel withdraws a retry still queued then, before the server's 60-second window ends (C18).
 6. **Deadlines pass through nested calls.**
    - The server runtime remembers the request each thread is serving. An outgoing call the thread makes defaults to that request's deadline, and an explicit deadline is clamped to the earlier of the two.
    - Work that rightly outlives the request, such as a write-back, detaches explicitly, and then carries its own deadline or none.
-   - A server drops, without dispatching, a request whose deadline has already passed when it is received. It sends nothing, since the caller's call has already timed out ([0054](0054-ipc-endpoints.md), rule 5) and its reply capability is no longer valid.
+   - A server never dispatches a request whose deadline had already passed when it was received. It answers `overloaded`, outcome refused, with disposition 0, "don't retry", and no `retry_after`, since no valid retry can arrive after the deadline (rule 5). An honest caller has usually timed out, and the answer goes nowhere. A caller whose deadline was false, or whose kernel timer was late, is still waiting, and a call left unanswered would keep the server's reply object in use ([0054](0054-ipc-endpoints.md), rule 5).
    - On a node the deadline passes unchanged, since the node has one virtual count. Between nodes the network servers convert it ([0064](0064-the-call-header-and-wire-encoding.md), rule 13).
 7. **Network server A gives a call with no deadline a default, and allows for the round trip.**
    - A gives a call that reaches it with no deadline a configurable node default, starting at 30 seconds. A client's binding may set a per-channel default instead. A refuses nothing for lacking a deadline, so a client still can't tell a proxy from a local endpoint ([0004](0004-network-transparency-and-failure.md), rule 2).
    - Before sending, A subtracts the connection's smoothed RTT (RFC 9002, section 5.3) from the time remaining. When nothing is left, A fails the call locally with `deadline_passed`, outcome unreachable, which is safe to retry.
    - Network server B adds no allowance of its own, since A has subtracted the round trip.
    - C29 sets the values from its measurements.
-8. **The error envelope's bounds and the per-session defaults stay** as the call-language specification gives them: an envelope of at most 768 octets, a cause depth of 3, and no free text ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 4); 256 imports, 64 badges and 16 streams per session, 60 seconds of idle rundown, and a 64 KiB floor for the QUIC window. L24's table gains the reply cache's per-badge bounds and its 60-second window.
+8. **The error envelope's bounds and the per-session defaults stay** as the call-language specification gives them: an envelope of at most 768 octets, a cause depth of 3, and no free text ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 4); 256 imports, 64 badges and 16 streams per session, 60 seconds of a stream's idle rundown, and a 64 KiB floor for the QUIC window. L24's table gains the reply cache's bounds, for each badge and each grant, its 1-second allowance and its 60-second window. A server may declare fewer badges a session than 64, and it declares limits for each grant, which must add up to what its capability space and memory hold (C18).
 
 The life of one cache entry, for a cached method:
 
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Running: first request, room in the badge's bounds
-    [*] --> [*]: badge's bounds full, refused with overloaded
+    [*] --> Running: first request, room in the bounds
+    [*] --> [*]: bounds full, refused with overloaded
+    [*] --> [*]: deadline passed, refused, don't retry
     Running --> Running: duplicate, refused with overloaded
     Running --> Done: reply or failed error
     Running --> [*]: refused error, nothing kept
     Done --> Done: duplicate, same digest, replayed
     Done --> Done: same ID, other digest, request_id_conflict
     Done --> [*]: deadline and allowance passed, or the window ended
+    Done --> [*]: a caller on the same node has the reply
 ```
 
 ## Consequences
@@ -96,14 +116,14 @@ stateDiagram-v2
 - **The startup block gains a record.** REQUEST_ID_PREFIX is type 10 of the startup block's minor 1.1, which C19a builds with the block's other new records. The minor keeps a worst-case block within one page, and a test checks it. Spawners after the gate need randomness for every spawn, which their own generator supplies.
 - **idl-rt's server types grow.** A server's `Request` and `Ctx` gain the request ID and the deadline, so that rule 6 can work (C18).
 - **Early servers keep a guessable prefix in M3.** A process started before the gate is named only when it can be named normally, after the key service reports the node's authority ([0050](0050-ids-for-kernel-objects.md), rule 6). M3 has no node authority, so its early servers keep their tagged spawn numbers for the boot. Their IDs stay unique on the node. But a co-holder of the same badge who could guess an ID and send the same octets would get a cached reply. A deterministic prefix is unique only on its node in its boot. Whether a process that still holds one may call across nodes is open, for C29, which brings the network server.
-- **"At most once" for a call with no deadline holds only within its window.** A client that retries such a call after the 60-second window, or after network server A's default has passed, may run it twice: A gives each retry a fresh default, so the manager's entry may have expired. A client that needs the guarantee for longer sets a deadline. How generated bindings and network server A keep such retries inside the window is open, for C18 and C29.
+- **"At most once" for a call with no deadline holds only within its window.** A client that retries such a call after the 60-second window, or after network server A's default has passed, may run it twice: A gives each retry a fresh default, so the manager's entry may have expired. A client that needs the guarantee for longer sets a deadline. C18's bindings send every retry of such a call with a kernel deadline 55 seconds after its first send (rule 5). How network server A keeps them inside the window is open, for C29.
 - **The digest is SHA3-256,** by the project owner's decision of 2026-12-14: [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 names the SHA-3 family for hashing in constructs ASPIS defines. The store's block checksum is SHA3-256 for the same reason ([0077](0077-the-object-store-and-the-storage-servers.md), rule 5).
 - **Idempotent methods aren't cached.** NFSv4.1 caches even idempotent writes, so that an old copy can't land after a newer one. ASPIS leaves that hazard to a method's author, who doesn't mark an order-sensitive write `[idempotent]`.
-- **A retried `session_dup` may mint a second badge**, since protocol methods aren't cached. The extra badge ends at idle rundown or with the session.
+- **A retried `session_dup` may mint a second badge**, since protocol methods aren't cached. The extra badge ends with the session: in M3, at the latest when its grant's sessions end ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
 - **A restarted manager starts with an empty cache.** It answers the old badges `session_ended`, refused, so nothing runs twice. That holds because a new instance never mints a badge an earlier one minted; how it avoids them is C73's ([0082](0082-supervision-of-system-servers.md), rule 4). If C73 ever restores a manager's session table across a restart, it restores the reply cache with it, or ends those sessions.
 - **`fork` re-keys the prefix** (rule 1), and duplicates each owned session rather than sharing its badge. The process server builds both in C41 ([design backlog, D95](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K10](../design/kernel-specification.md#k10-what-fork-copies)).
 - **A manager never hands out its unbadged endpoint capability.** The cache's key, like every decision a server makes from a badge, is only as good as that.
-- **Still open, each with its owner:** the cache's per-badge bounds and the retention allowance (C18, in L24's table); the tag's layout and the record's (C19a); network server A's default, its per-channel defaults and whether a deterministic prefix may cross nodes (C29); keeping retries of calls with no deadline inside the window (C18 and C29); `fork`'s re-keying (C41). L23's and L24's values may still be tuned by C18's and C29's measurements, through a minor of `aspis.rpc` (L23) or an edit of the specification (L24).
+- **Still open, each with its owner:** the tag's layout and the record's (C19a); network server A's default, its per-channel defaults and whether a deterministic prefix may cross nodes (C29); keeping an exported session's entries for the full time (rule 4), and whether its network server may let a client send the same ID again after an indeterminate answer (C29); keeping network server A's retries of calls with no deadline inside the window (C29); `fork`'s re-keying (C41). L23's and L24's values may still be tuned by C18's and C29's measurements, through a minor of `aspis.rpc` (L23) or an edit of the specification (L24).
 
 ## References
 

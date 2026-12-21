@@ -7,7 +7,7 @@
 //! `aspis-interfaces` and `idl-fixtures` hold only an `include!` of the
 //! modules their build scripts generate ([`GENERATED`]), and those modules
 //! are what `idl-decode`, `idl-generated` and the `idl-kernel-` rows
-//! fuzz. So:
+//! fuzz, and what C18's runtime rows call and serve through. So:
 //!
 //! - a row whose `paths` name one interface's directory,
 //!   `interfaces/<a>/<b>/<c>`, as each `idl-kernel-` row does, counts that

@@ -817,8 +817,8 @@ pub fn check_message_round_trip(input: &[u8], encode: impl Fn(&Message<'_>) -> V
     }
 }
 
-/// The rule of a protocol method's request, or of its reply. A reply of no
-/// octets, and one that doesn't exist, have none.
+/// The rule of a protocol method's request, or of its reply.
+/// `stream_next` has no reply.
 fn protocol_rule(method: ProtocolMethod, reply: bool) -> Option<&'static str> {
     use ProtocolMethod as M;
     Some(match (method, reply) {
@@ -829,15 +829,22 @@ fn protocol_rule(method: ProtocolMethod, reply: bool) -> Option<&'static str> {
         (M::SessionDup, false) => "session-dup",
         (M::StreamReady, true) => "stream-ready-rep",
         (M::SessionDup, true) => "session-dup-rep",
-        (M::StreamNext | M::StreamClose | M::SessionClose, true) => return None,
+        (M::StreamClose, true) => "stream-close-rep",
+        (M::SessionClose, true) => "session-close-rep",
+        (M::StreamNext, true) => return None,
     })
+}
+
+/// Whether a reply's rule is a close's, whose body is empty.
+fn body_is_empty(rule: &str) -> bool {
+    matches!(rule, "stream-close-rep" | "session-close-rep")
 }
 
 /// `call-protocol`'s agreement: a method's body, sent with `caps`
 /// capabilities, is `got` exactly as its rule in the grammar says. The
-/// rules of requests have no capabilities, so one that came with any is
-/// [`CallError::Capabilities`], as is a reply whose count or index alone
-/// is wrong. `stream_next` has no reply.
+/// rules of requests, and of the closes' replies, have no capabilities, so
+/// a body of theirs that came with any is [`CallError::Capabilities`], as
+/// is another reply whose count or index alone is wrong. `stream_next` has no reply.
 pub fn check_protocol_agreement(
     method: ProtocolMethod,
     reply: bool,
@@ -846,12 +853,11 @@ pub fn check_protocol_agreement(
     got: Result<(), CallError>,
 ) {
     let (shape, named) = match protocol_rule(method, reply) {
-        None if method == ProtocolMethod::StreamNext => {
+        None => {
             assert_eq!(got, Err(CallError::Type), "stream_next has no reply");
             return;
         }
-        None => (body.is_empty(), caps == 0),
-        Some(rule) if !reply => (call_accepts(rule, body, 0), caps == 0),
+        Some(rule) if !reply || body_is_empty(rule) => (call_accepts(rule, body, 0), caps == 0),
         Some(rule) => {
             if caps <= MAX_CAPS {
                 assert_eq!(got.is_ok(), call_accepts(rule, body, caps), "{rule}");
@@ -893,6 +899,19 @@ pub fn envelope_causes_valid(envelope: &[u8], depth: usize) -> bool {
         at = value.end;
     }
     true
+}
+
+/// `call-envelope`'s verdict on an error reply's body, apart from the
+/// decoder: an `error` by the grammar, which has the limit of 768 octets,
+/// with valid causes. Or the first of the two that it isn't, as a kind.
+pub fn envelope_verdict(envelope: &[u8]) -> Result<(), &'static str> {
+    if !call_accepts("error", envelope, 0) {
+        Err("malformed")
+    } else if !envelope_causes_valid(envelope, 0) {
+        Err("cause-invalid")
+    } else {
+        Ok(())
+    }
 }
 
 /// `call-stream`'s agreement on an opening reply's body: `got` is an error

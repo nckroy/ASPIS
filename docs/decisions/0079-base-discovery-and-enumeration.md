@@ -95,11 +95,8 @@ Claude drafted this record from the options set out for the project owner, who a
    - The client binds to the collection and enumerates under its own session.
    - The catalog holds no token for a caller and acts for no one. It stays an index. C51 builds it.
 7. **A manager library, `aspis-manager`, implements the common parts.**
-   - It is a library crate on C18's call runtime.
-   - It keeps the session table.
-   - It dispatches binds through a pluggable authorizer: the bootstrap authorizer now, and C39's policy enforcement point (PEP) later.
-   - It answers `aspis.base` from a registry of the objects a manager presents.
-   - It implements the changes feed of rule 4, with its readiness eventcount.
+   - It is a library crate on C18's call runtime. The runtime already keeps the session table and dispatches binds through a pluggable authorizer: the bootstrap authorizer now (C18), and C39's policy enforcement point (PEP) later.
+   - `aspis-manager` adds what every manager shares beyond that. It answers `aspis.base` from a registry of the objects a manager presents, and implements the changes feed of rule 4, with its readiness eventcount.
    - C23 builds it, and the name service uses it first. Its structure is C23's.
 
 ## Consequences

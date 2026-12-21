@@ -539,6 +539,16 @@ fn parsers_scale_linearly() {
             &tail(most),
             call::protocol,
         );
+        // C18's runtime: a server with 16 requests, and with 256, under
+        // the same few sessions, IDs and answers kept.
+        use fuzz_gate::call_server_target::{RECORDS, Script, op, server};
+        let script = |n: usize| {
+            let bound = Script::new(0).add(op::SHAPED, &[0, 12, 0, 0, 1, 0, 0, 0]);
+            let next = |s: Script, i: usize| s.add(op::SHAPED, &[7, 1, 0, 9, i as u8, 0, 0, 0]);
+            (1..n).fold(bound, next).0
+        };
+        let (small, large) = (script(RECORDS / 16), script(RECORDS));
+        scales_linearly("call-server", &small, &large, server);
     });
 }
 

@@ -321,6 +321,75 @@ pub fn call() -> Vec<Vec<u8>> {
     d
 }
 
+/// `call-server`: [`call`]'s, and what a script is made of: the start of a
+/// record of each kind, a request's head with a request ID, and the
+/// interface that its binds name.
+pub fn call_server() -> Vec<Vec<u8>> {
+    use crate::call_server_target::op;
+    let mut d = call();
+    d.extend((0..op::COUNT).map(|op| vec![op, 0, 8]));
+    d.push(vec![op::SHAPED, 0, 8, 7, 0, 0, 0, 5, 0, 0, 0]);
+    d.push(vec![op::SHAPED, 0, 8, 0, 12, 0, 0, 1, 0, 0, 0]);
+    d.push(vec![op::RAW, 0, 40, 7, 0]);
+    d.push(aspis_call::testing::fixtures::COUNTER.id.to_vec());
+    d.push(vec![0, 0, 0, 1, 0, 0, 0, 4, b'r', b'a', b'r', b'e']);
+    d
+}
+
+/// `call-client`: [`call`]'s, the start of a result of each kind, an
+/// envelope's "nothing ran, retry later", and a request, which is no
+/// answer.
+pub fn call_client() -> Vec<Vec<u8>> {
+    use crate::call_client_target::{own_request, results};
+    let mut d = call();
+    d.extend((0..=results::FAILED).map(|k| vec![k, 0, 0, 0]));
+    d.push(vec![results::SAYS, 0, 0, 3, 0, 1, 18]);
+    d.push(vec![results::SAYS, 0, 0, 5, 0, 1, 18, 0, 9]);
+    d.push(vec![results::REPLY, 5, 0, 5, 0, 0, 0, 0, 0]);
+    d.push(own_request());
+    d
+}
+
+/// `call-envelope`: [`call`]'s, and the start of an envelope for an error of
+/// each interface whose errors it reads.
+pub fn call_envelope() -> Vec<Vec<u8>> {
+    let mut d = call();
+    for t in crate::call_core_targets::TABLES {
+        let major = t.module.major.to_be_bytes();
+        d.push([&t.id[..], &major, &[0, 1]].concat());
+    }
+    d.push(vec![3, 1]);
+    d.push(vec![0, 0, 0, 4, 0, 0, 0, 0]);
+    d
+}
+
+/// `call-text`: integers, short strings with what JSON escapes, and the
+/// starts of tail fields.
+pub fn call_text() -> Vec<Vec<u8>> {
+    let mut d = be_integers();
+    d.extend(
+        ["\"", "\\", "\u{1}", "\u{7F}", "\u{2028}", "\u{10FFFF}"].map(|s| {
+            let n = (s.len() as u32).to_be_bytes();
+            [&n[..], s.as_bytes()].concat()
+        }),
+    );
+    d.extend((1..=8).map(|tag| vec![0, tag, 0, 0, 0, 4]));
+    d
+}
+
+/// `idl-bind`: a bind's tail fields, its interface, and lists of its
+/// groups.
+pub fn idl_bind() -> Vec<Vec<u8>> {
+    let mut d = be_integers();
+    d.push(aspis_call::testing::fixtures::COUNTER.id.to_vec());
+    for g in ["all", "rare"] {
+        d.push([&[0, 0, 0, g.len() as u8], g.as_bytes()].concat());
+    }
+    d.extend([0xAA, 0xBB, 0xCC].map(|b| vec![b; 32]));
+    d.extend((1..=6).map(|tag| vec![0, tag, 0, 0, 0, 32]));
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

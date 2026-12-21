@@ -492,7 +492,12 @@ fn a_change_selects_its_targets() {
             "initfs-parse",
             "call-header",
             "call-protocol",
-            "call-stream"
+            "call-stream",
+            "call-server",
+            "call-client",
+            "call-envelope",
+            "call-text",
+            "idl-bind"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -510,38 +515,62 @@ fn a_change_selects_its_targets() {
     };
     let idl3 = ["idl-front-end", "idl-decode", "idl-generated"];
     let idl4 = ["idl-names", "idl-front-end", "idl-decode", "idl-generated"];
-    // C18's framing codecs are built on idl-rt too.
-    let call = ["call-header", "call-protocol", "call-stream"];
+    // C18's framing codecs and its runtime are built on idl-rt too. The
+    // runtime speaks the bind interfaces' bindings, and the last three of
+    // its targets judge bindings by the compiler's dynamic codec.
+    let call = [
+        "call-header",
+        "call-protocol",
+        "call-stream",
+        "call-server",
+        "call-client",
+        "call-envelope",
+        "call-text",
+        "idl-bind",
+    ];
+    let (runtime, judged) = (&call[3..], &call[5..]);
+    let and = |a: &[&'static str], b: &[&'static str]| -> Vec<&str> { [a, b].concat() };
     let mut idl_rt = with_kernel(&idl4);
     idl_rt.extend(call);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
-    assert_eq!(names(&["crates/idl/src/value.rs"]), with_kernel(&idl3));
-    assert_eq!(
-        names(&["crates/interfaces/build.rs"]),
-        with_kernel(&["idl-decode", "idl-generated"])
-    );
+    let mut idl = with_kernel(&idl3);
+    idl.extend(judged);
+    assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
+    let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
+    interfaces.extend(runtime);
+    assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
-        ["idl-decode", "idl-generated"]
+        and(&["idl-decode", "idl-generated"], judged)
     );
-    assert_eq!(names(&["interfaces/aspis/rpc/v1.idl"]), idl3);
+    assert_eq!(names(&["interfaces/aspis/rpc/v1.idl"]), and(&idl3, judged));
+    assert_eq!(
+        names(&["interfaces/aspis/bind/v1.idl"]),
+        and(&idl3, runtime)
+    );
     assert_eq!(
         names(&["interfaces/aspis/kernel/log_ring/v1.idl"]),
         [
             "idl-front-end",
             "idl-decode",
             "idl-generated",
-            "idl-kernel-log-ring"
+            "idl-kernel-log-ring",
+            "call-envelope",
+            "call-text",
+            "idl-bind"
         ]
     );
-    assert_eq!(names(&["interfaces/aspis/kernel/clock/v1.idl"]), idl3);
+    assert_eq!(
+        names(&["interfaces/aspis/kernel/clock/v1.idl"]),
+        and(&idl3, judged)
+    );
     // The fixtures lie under crates/idl, which the kernel rows' coverage
     // is counted on, so they select those rows too.
     assert_eq!(
         names(&["crates/idl/tests/data/interfaces/org/example/kinds/v1.2.vectors"]),
-        with_kernel(&idl3)
+        idl
     );
-    assert_eq!(names(&["tools/idlc/src/main.rs"]), with_kernel(&idl3));
+    assert_eq!(names(&["tools/idlc/src/main.rs"]), idl);
     // C08's crate selects its three targets, and the front end, which
     // hashes each canonical form with aspis-crypto's SHA3-256; so do its
     // vectors, which the crypto targets' seeds are made from.
@@ -591,7 +620,7 @@ fn a_change_selects_its_targets() {
     };
     assert_eq!(
         names(&["grammars/names.abnf"]),
-        with(&["idl-names", "idl-front-end"])
+        with(&and(&["idl-names", "idl-front-end"], judged))
     );
     assert_eq!(names(&["grammars/names.vectors"]), with(&["idl-names"]));
     assert_eq!(names(&["grammars/idl.vectors"]), with(&["idl-front-end"]));
@@ -601,7 +630,7 @@ fn a_change_selects_its_targets() {
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
     assert_eq!(names(&["grammars/core.abnf"]), with(&idl_call));
-    // C18's framing: the crate, its grammar and its vectors.
+    // C18's crate, its grammar and its vectors.
     assert_eq!(names(&["crates/call/src/header.rs"]), call);
     for file in ["grammars/call-header.abnf", "grammars/call-header.vectors"] {
         assert_eq!(names(&[file]), with(&call), "{file}");
@@ -617,13 +646,13 @@ fn a_change_selects_its_targets() {
         names(&["grammars/object-id.vectors"]),
         with(&["object-id-text"])
     );
-    // And the kernel rows, whose interfaces' numbers are its table's.
+    // And the kernel rows, whose interfaces' numbers are its table's, and
+    // C18's targets that read a binding's names and numbers.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
-    assert_eq!(names(&["crates/object-id/src/text.rs"]), with_kernel(&id5));
-    assert_eq!(
-        names(&["crates/object-id/src/well_known.rs"]),
-        with_kernel(&id5)
-    );
+    let mut id = with_kernel(&id5);
+    id.extend(judged);
+    assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
+    assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
@@ -795,7 +824,8 @@ fn nightly_shards() {
     // minutes or more (525 s at 8; up to 7 keep the full 600 s). C17a's
     // 13 kernel rows took the table to 28, and the shards from 2 to 5, 6
     // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
-    // three framing rows to 34, 7 or 6 each. At 41
+    // three framing rows to 34, 7 or 6 each, and its five runtime rows to
+    // 39, 8 or 7 each. At 41
     // targets a shard would hold 9 (466 s), and a sixth shard comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
@@ -902,7 +932,7 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/crypto/src"], "{name}");
     }
     assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
-    for name in ["call-header", "call-protocol", "call-stream"] {
+    for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }
     // C17a's kernel rows: their modules are generated into

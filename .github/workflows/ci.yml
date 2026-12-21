@@ -239,16 +239,17 @@ jobs:
 
   # TLC over the TLA+ specs, with CI-sized constants, and trace validation
   # of ksched's donation, kipc's endpoints and eventcounts, kvm's pager
-  # protocol and snapshot clones, and kjob's jobs, when a spec or the traced
-  # code changes (crates/ksched/, crates/kipc/, crates/kvm/, crates/kjob/,
-  # and the crates they build on, crates/kcap/ and crates/kmem/; the paths are
+  # protocol and snapshot clones, kjob's jobs and call's reply cache, when a
+  # spec or the traced code changes (crates/ksched/, crates/kipc/,
+  # crates/kvm/, crates/kjob/, crates/call/, and the kernel crates they
+  # build on, crates/kcap/ and crates/kmem/; the paths are
   # tools/ci/code-changed.sh's) (ADR 0068, rule 10; call-language
   # specification, "Per change"). It runs in a matrix of three shards, each
   # on its own runner (C16): `cargo xtask tlc --shard i/3` runs the models
   # and trace validations that xtask/src/tlc.rs's CI_MODELS and TRACED
   # tables assign to shard i, within a 10-minute budget of its own, which
   # xtask enforces. Planned at 4.5 times a laptop's times, they take about
-  # 325, 340 and 260 s (specs/README.md, "Running them"). The job's
+  # 325, 340 and 335 s (specs/README.md, "Running them"). The job's
   # timeout is longer, so xtask's budget is what fails a shard that runs
   # long.
   #

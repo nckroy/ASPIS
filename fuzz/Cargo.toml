@@ -308,3 +308,38 @@ path = "fuzz_targets/call-stream.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "call-server"
+path = "fuzz_targets/call-server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-client"
+path = "fuzz_targets/call-client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-envelope"
+path = "fuzz_targets/call-envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-text"
+path = "fuzz_targets/call-text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "idl-bind"
+path = "fuzz_targets/idl-bind.rs"
+test = false
+doc = false
+bench = false

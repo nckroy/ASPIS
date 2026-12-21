@@ -858,3 +858,363 @@ fn call_stream_checks_catch_wrong_codecs() {
         }));
     });
 }
+
+/// `call-server`'s checks, against servers that answer wrongly.
+#[test]
+fn call_server_checks_catch_a_wrong_server() {
+    use fuzz_gate::call_server_target::{Wrong, server_seeds, server_with};
+    common::on_big_stack(|| {
+        let seeds = server_seeds();
+        // Whether a wrong server fails some seed. The right one passes all.
+        let caught = |wrong: Wrong<'_>| {
+            let mut all = seeds.iter();
+            all.any(|(_, d)| panics(|| server_with(d, wrong)))
+        };
+        assert!(!caught(&|_, _| {}));
+        // A method runs twice, or a refused one runs.
+        assert!(caught(&|_, ran| *ran *= 2));
+        assert!(caught(&|a, ran| *ran |= u32::from(a[1] == 3)));
+        // An answer to another method, a replay that says it isn't one, a
+        // refusal that says it ran, and another "retry".
+        assert!(caught(&|a, _| a[5] ^= 1));
+        assert!(caught(&|a, _| a[2] &= !1));
+        let error = |a: &mut Vec<u8>, at: usize, v: u8| {
+            if a[1] == 3 {
+                a[at] = v;
+            }
+        };
+        assert!(caught(&|a, _| error(a, 8, 2)));
+        assert!(caught(&|a, _| error(a, 9, 1)));
+        // A reply whose results are another call's.
+        assert!(caught(&|a, _| {
+            if a[1] == 2 && a.len() > 12 {
+                a[11] ^= 1;
+            }
+        }));
+        // A method outside what the session's bind was given runs: error 13
+        // of `aspis.rpc`, in the envelope from octet 8 on.
+        assert!(caught(&|a, ran| {
+            if a[1] == 3 && a[42..46] == [0, 1, 0, 13] {
+                a.truncate(8);
+                a[1] = 2;
+                a.extend([0, 0, 0, 1, 0, 0, 0, 0, 0]);
+                *ran = 1;
+            }
+        }));
+        // A full cache asks for half the wait: `retry_after`, the last
+        // field, whose tag is 8.
+        assert!(caught(&|a, _| {
+            if let Some((rest, last)) = a.split_last_chunk_mut::<8>()
+                && rest[1] == 3
+                && rest.ends_with(&[0, 8, 0, 0, 0, 8])
+            {
+                *last = (u64::from_be_bytes(*last) / 2).to_be_bytes();
+            }
+        }));
+    });
+}
+
+/// `call-client`'s checks, against runtimes that say or send the wrong
+/// thing.
+#[test]
+fn call_client_checks_catch_a_wrong_runtime() {
+    use aspis_call::testing::port::Cap;
+    use fuzz_gate::call_client_target::{
+        STUBS, Seen, Send, Stub, Value, client_seeds, client_with,
+    };
+    use idl_rt::error::Outcome;
+    // The channel's own session: the first capability there is.
+    const OWN: Cap = Cap(1);
+    const CLOSE: u16 = 0xFF04;
+    common::on_big_stack(|| {
+        let seeds = client_seeds();
+        // It is wrong about a call.
+        let caught = |wrong: &dyn Fn(&mut Vec<Send>, &mut Seen)| {
+            let wrong = |sends: &mut Vec<Send>, seen: Option<&mut Seen>| {
+                if let Some(seen) = seen {
+                    wrong(sends, seen);
+                }
+            };
+            let mut all = seeds.iter();
+            all.any(|(_, d)| panics(|| client_with(d, &wrong)))
+        };
+        // It leaves something undone, in the scripts that call a stub.
+        let caught_at_the_end = |stub: Stub, wrong: &dyn Fn(&mut Vec<Send>)| {
+            let wrong = |sends: &mut Vec<Send>, seen: Option<&mut Seen>| {
+                if seen.is_none() {
+                    wrong(sends);
+                }
+            };
+            let place = STUBS.iter().position(|s| *s == stub).unwrap();
+            let mut all = seeds.iter().filter(|(_, d)| usize::from(d[0]) == place);
+            all.any(|(_, d)| panics(|| client_with(d, &wrong)))
+        };
+        assert!(!caught(&|_, _| {}));
+        // "Nothing ran", when it may have; an answer that never came; a
+        // retry of an ID that an answer came for, and none where there is
+        // one; and a retry that doesn't know that it may have run.
+        assert!(caught(&|_, seen| {
+            if seen.outcome == Outcome::Indeterminate {
+                seen.outcome = Outcome::Unreachable;
+            }
+        }));
+        assert!(caught(&|_, seen| seen.ok = true));
+        assert!(caught(&|_, seen| seen.sent = None));
+        assert!(caught(&|_, seen| {
+            if let Some(s) = &mut seen.sent {
+                s.may_have_run = false;
+            }
+        }));
+        // A resend with other octets, too soon, once too often, without
+        // the kernel's deadline, and one that never came.
+        let second = |sends: &mut Vec<Send>, f: fn(&mut Send)| {
+            sends.get_mut(1).into_iter().for_each(f);
+        };
+        assert!(caught(&|s, _| second(s, |s| s.octets[31] ^= 1)));
+        assert!(caught(&|s, _| second(s, |s| s.at -= 1)));
+        assert!(caught(&|s, _| second(s, |s| s.limit = None)));
+        assert!(caught(&|s, _| s.extend(s.last().cloned())));
+        assert!(caught(&|s, _| s.truncate(1)));
+
+        // A reply in memory that it calls unusable, or reads as empty, and
+        // capabilities that it hands out in the wrong order.
+        let unusable = |seen: &mut Seen| {
+            seen.ok = false;
+            seen.value = Value::Nothing;
+            seen.outcome = Outcome::Indeterminate;
+            seen.name = Some("malformed");
+        };
+        assert!(caught(&|s, seen| {
+            if seen.ok && s.last().is_some_and(|s| s.spilled) {
+                unusable(seen);
+            }
+        }));
+        assert!(caught(&|_, seen| {
+            if let Value::Told(_, _, filling) = &mut seen.value {
+                *filling = 0;
+            }
+        }));
+        assert!(caught(&|_, seen| {
+            if let Value::Told(_, caps, _) = &mut seen.value {
+                caps.reverse();
+            }
+        }));
+        // An eventcount that can't be read, a dup that is asked of the
+        // channel's own session, and a pull after another position.
+        assert!(caught(&|s, seen| {
+            if !seen.ok && s.last().is_some_and(|s| s.method == 0xFF03) {
+                seen.ok = true;
+            }
+        }));
+        assert!(caught(&|s, _| {
+            for s in s.iter_mut().filter(|s| s.method == 0xFF08) {
+                s.on = OWN;
+            }
+        }));
+        assert!(caught(&|s, _| {
+            for s in s.iter_mut().filter(|s| s.method == 0xFF01) {
+                s.octets[32 + 4 + 7] += 1;
+            }
+        }));
+        // The deadline of the request that it serves is ignored, or is not
+        // the most that the caller's own may be.
+        for (from, to) in [(31_000, None), (31_000, Some(101_000))] {
+            assert!(caught(&|s, _| {
+                for s in s.iter_mut().filter(|s| s.limit == Some(from)) {
+                    (s.deadline, s.limit) = (to.unwrap_or(0), to);
+                    s.octets[8..16].copy_from_slice(&s.deadline.to_be_bytes());
+                }
+            }));
+        }
+        // A retry by hand that finds its capabilities gone.
+        assert!(caught(&|s, seen| {
+            // Only a resend has the kernel's own deadline.
+            if s.first()
+                .is_some_and(|s| s.deadline == 0 && s.limit.is_some())
+            {
+                let sent = seen.sent;
+                s.clear();
+                unusable(seen);
+                seen.name = Some("internal");
+                seen.sent = sent;
+            }
+        }));
+        // A dup that no call took, and a session that nobody could use,
+        // are deleted and not closed; and a close that failed is taken for
+        // done.
+        let closes = |sends: &mut Vec<Send>| {
+            sends.retain(|s| s.method != CLOSE || s.on == OWN);
+        };
+        assert!(caught_at_the_end(Stub::Take, &closes));
+        assert!(caught_at_the_end(Stub::Give, &closes));
+        assert!(caught_at_the_end(Stub::Close, &|sends| {
+            let first = sends.iter().position(|s| s.method == CLOSE);
+            let mut i = 0..;
+            sends.retain(|s| s.method != CLOSE || i.next() == Some(0) || first.is_none());
+        }));
+        // It closes what isn't its own to close.
+        assert!(caught_at_the_end(Stub::Run, &|sends| {
+            let mut close = sends[0].clone();
+            close.method = CLOSE;
+            sends.push(close);
+        }));
+    });
+}
+
+/// `call-envelope`'s checks, against bindings that read an error wrongly.
+#[test]
+fn call_envelope_checks_catch_a_wrong_binding() {
+    use fuzz_gate::call_core_targets::{Kind, Read, TABLES, Table, envelope_seeds, envelope_with};
+    use idl_rt::error::Outcome;
+    fn real(env: &[u8], minor: u16) -> Read {
+        (TABLES[1].read)(env, minor)
+    }
+    common::on_big_stack(|| {
+        let seeds: Vec<_> = envelope_seeds()
+            .into_iter()
+            .map(|(_, d)| d)
+            // Every seed's envelope, through one binding.
+            .filter(|d| d.len() > 3)
+            .collect();
+        let caught = |read: fn(&[u8], u16) -> Read| {
+            let t = Table { read, ..TABLES[1] };
+            let mut all = seeds.iter();
+            all.any(|d| panics(|| drop(envelope_with(&t, 0, &d[3..]))))
+        };
+        assert!(!caught(real));
+        // It calls what ran safe to send again.
+        assert!(caught(|e, m| Read {
+            again: true,
+            ..real(e, m)
+        }));
+        // It drops the envelope, or reads an unreadable one as a refusal.
+        assert!(caught(|e, m| Read {
+            raw: false,
+            ..real(e, m)
+        }));
+        assert!(caught(|e, m| {
+            let r = real(e, m);
+            let outcome = if r.raw { r.outcome } else { Outcome::Refused };
+            Read { outcome, ..r }
+        }));
+        // It names an error by its code alone, whosever it is; and it
+        // loses a detail.
+        assert!(caught(|e, m| {
+            let r = real(e, m);
+            match r.kind {
+                Kind::Rpc(t) => Read {
+                    kind: Kind::App(t),
+                    ..r
+                },
+                kind => Read { kind, ..r },
+            }
+        }));
+        assert!(caught(|e, m| {
+            let mut r = real(e, m);
+            if let Kind::Rpc(t) = &mut r.kind {
+                t.json = Some("{}".into());
+            }
+            r
+        }));
+    });
+}
+
+/// `call-text`'s checks, against texts that show a sensitive value or
+/// leave their grammar, and a writer that takes too little room.
+#[test]
+fn call_text_checks_catch_a_wrong_text() {
+    use fuzz_gate::call_core_targets::{METHODS, Method, text_seeds, text_with};
+    use idl_rt::json::Overflow;
+    fn change(
+        (a, buf): (&fuzz_gate::call_core_targets::Asked<'_>, &mut [u8]),
+        from: &str,
+        to: &str,
+    ) -> Option<Result<usize, Overflow>> {
+        let n = match (METHODS[0].call)(a, buf)? {
+            Ok(n) => n,
+            e => return Some(e),
+        };
+        let t = String::from_utf8(buf[..n].to_vec()).unwrap();
+        let t = t.replace(from, to);
+        let Some(room) = buf.get_mut(..t.len()) else {
+            return Some(Err(Overflow));
+        };
+        room.copy_from_slice(t.as_bytes());
+        Some(Ok(t.len()))
+    }
+    common::on_big_stack(|| {
+        let seeds: Vec<_> = text_seeds()
+            .into_iter()
+            .map(|(_, d)| d)
+            .filter(|d| d[0] == 0 && d.len() > 4 && d[1] & 3 == 0)
+            .collect();
+        let caught = |call| {
+            let m = Method { call, ..METHODS[0] };
+            let mut all = seeds.iter();
+            all.any(|d| panics(|| drop(text_with(&m, d[1], 0, &d[4..]))))
+        };
+        assert!(!caught(METHODS[0].call));
+        assert!(caught(|a, b| change(
+            (a, b),
+            "\"credentials\":null",
+            "\"credentials\":\"token\""
+        )));
+        assert!(caught(|a, b| change(
+            (a, b),
+            "aspis.bind/1",
+            "aspis.bind/01"
+        )));
+        assert!(caught(|a, b| change((a, b), " {", "  {")));
+        // A cut text, called whole.
+        assert!(caught(|a, b| match (METHODS[0].call)(a, b)? {
+            Err(Overflow) => Some(Ok(b.len())),
+            r => Some(r),
+        }));
+    });
+}
+
+/// `idl-bind`'s checks, against wrong decisions: the runtime disagrees
+/// with each.
+#[test]
+fn idl_bind_checks_catch_a_wrong_decision() {
+    use fuzz_gate::call_core_targets::{Decide, bind_seeds, bind_with, decide};
+    common::on_big_stack(|| {
+        let seeds = bind_seeds();
+        let caught = |wrong: Decide| {
+            let mut all = seeds.iter();
+            all.any(|(_, d)| panics(|| drop(bind_with(d, wrong))))
+        };
+        assert!(!caught(decide));
+        // Credentials, the grant's object, its groups and the smallest
+        // minor, each ignored.
+        assert!(caught(|n, g, a, q| {
+            let mut q = q.clone();
+            q.credentials = None;
+            decide(n, g, a, &q)
+        }));
+        assert!(caught(|n, _, a, q| decide(n, None, a, q)));
+        assert!(caught(|n, g, a, q| {
+            let whole: Vec<_> = a.iter().map(|(m, _)| (*m, None)).collect();
+            decide(n, g, &whole, q)
+        }));
+        assert!(caught(|n, g, a, q| {
+            let mut q = q.clone();
+            q.minimum_minor = 0;
+            decide(n, g, a, &q)
+        }));
+        // One refusal in place of another, and a method too many.
+        assert!(caught(|n, g, a, q| decide(n, g, a, q).map_err(|e| {
+            if e == "bind_refused" {
+                "no_such_object"
+            } else {
+                e
+            }
+        })));
+        assert!(caught(|n, g, a, q| decide(n, g, a, q).map(
+            |(x, y, mut m)| {
+                m.push(12);
+                (x, y, m)
+            }
+        )));
+    });
+}

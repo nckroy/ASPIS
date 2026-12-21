@@ -205,6 +205,11 @@ ok@session-close
 err@session-close	\x00
 ok@session-dup	
 err@session-dup	\x00
+# stream_close and session_close are calls, whose replies are empty too.
+ok@stream-close-rep	
+err@stream-close-rep	\x00
+ok@session-close-rep	
+err@session-close-rep	\x00
 # export_release, with a delta of 0; export_read, with lengths out of
 # range; export_ended. These go between network servers.
 ok@export-release	\x00\x00\x00\x00\x00\x00\x00\x05\x00\x00\x00\x01

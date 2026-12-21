@@ -76,6 +76,9 @@ name = "aspis-call"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-interfaces",
  "idl-rt",
  "kmsg",
 ]

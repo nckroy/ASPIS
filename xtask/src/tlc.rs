@@ -18,10 +18,11 @@
 //!   test of `crates/ksched`, the `endpoint_traces` and
 //!   `eventcount_traces` tests of `crates/kipc` (C14), and the
 //!   `pager_traces` and `share_traces` tests of `crates/kvm` (C15, C16),
-//!   and the `job_traces` test of `crates/kjob` (C16) write seeded traces
-//!   of the Rust, and `SchedDonationTrace.tla`, `IpcEndpointTrace.tla`,
-//!   `EventcountTrace.tla`, `PagerTrace.tla`, `PagerShareTrace.tla` and
-//!   `JobTrace.tla` check them step by step.
+//!   the `job_traces` test of `crates/kjob` (C16) and the `cache_traces`
+//!   test of `crates/call` (C18) write seeded traces of the Rust, and
+//!   `SchedDonationTrace.tla`, `IpcEndpointTrace.tla`,
+//!   `EventcountTrace.tla`, `PagerTrace.tla`, `PagerShareTrace.tla`,
+//!   `JobTrace.tla` and `ReplyCacheTrace.tla` check them step by step.
 //! - **The per-change shards** (C16). [`CI_MODELS`] and [`TRACED`] put
 //!   each per-change model and trace validation in one of three shards,
 //!   which `ci.yml`'s `tlc` job runs as parallel jobs: `--shard i/3` runs
@@ -68,8 +69,9 @@ const CI_SHARDS: usize = 3;
 /// and 65 s, so about 225, 280 and 295 s; with C16's raw revokes
 /// and untyped pages, on 2026-12-01, 72, 75 and 58 s, so about 325, 340
 /// and 260 s, each local total within 88 s (specs/README.md, "Running
-/// them").
-const CI_MODELS: [(&str, &str, usize); 25] = [
+/// them"). C18's reply cache adds about 10 s there,
+/// so about 45 s, to shard 3.
+const CI_MODELS: [(&str, &str, usize); 28] = [
     // Shard 1: the costliest donation models, 212 s on CI and 48 s on the
     // M-series machine.
     ("SchedDonation", "SchedDonation", 1),
@@ -112,6 +114,10 @@ const CI_MODELS: [(&str, &str, usize); 25] = [
     // C16's negative test of JobTrace's raw-revoke labels, a few
     // states, under 1 s.
     ("JobTraceReject", "JobTraceReject", 3),
+    // C18's reply cache: 5 s, then under 1 s and 1 s.
+    ("ReplyCache", "ReplyCache", 3),
+    ("ReplyCache", "ReplyCacheOneWay", 3),
+    ("ReplyCache", "ReplyCacheLife", 3),
 ];
 
 /// The nightly's shards, each a job of `nightly.yml` on a runner of its
@@ -121,18 +127,18 @@ const NIGHTLY_SHARDS: usize = 3;
 
 /// The nightly models: (spec, config, shard), each in the one shard this
 /// table names, after that shard's per-change models and traces. Within
-/// a shard, the models are listed cheapest first, but for `Job.nightly`,
-/// not yet measured, which runs last in its shard. The
-/// times are on an
+/// a shard, the models are listed cheapest first, but for `Job.nightly`
+/// and `ReplyCache.nightly`, not yet measured, which run last in their
+/// shards. The times are on an
 /// Apple M-series machine with 4 workers, on 2026-11-28, and on
 /// 2026-11-29 for C15's (specs/README.md, "Running them"); CI's runners
 /// took 2.3 to 4.3 times as long, and the shards are planned at 4.5
 /// times, with a third of each budget left free: about 34, 34 and 35
 /// minutes, with the per-change shard each starts with as measured on
 /// 2026-12-01, and C16's
-/// `MemoryRequest.nightly` (shard 1) and `Job.nightly` (shard 2), which
-/// are unmeasured.
-const NIGHTLY_MODELS: [(&str, &str, usize); 13] = [
+/// `MemoryRequest.nightly` (shard 1) and `Job.nightly` (shard 2) and C18's
+/// `ReplyCache.nightly` (shard 3), which are unmeasured.
+const NIGHTLY_MODELS: [(&str, &str, usize); 14] = [
     ("Eventcount", "EventcountSets.nightly", 1), // 26 s
     ("SchedDonation", "SchedDonationRefine.nightly", 1), // 40 s
     ("Eventcount", "EventcountBound.nightly", 1), // 74 s
@@ -156,6 +162,9 @@ const NIGHTLY_MODELS: [(&str, &str, usize); 13] = [
     ("Job", "Job.nightly", 2),
     ("SchedDonation", "SchedDonationQueue.nightly", 3), // 154 s
     ("SchedDonation", "SchedDonationLive.nightly", 3),  // 248 s
+    // C18's: unmeasured (specs/README.md), about 45 s by its parts. Last,
+    // where a blow-up can't starve the models before it.
+    ("ReplyCache", "ReplyCache.nightly", 3),
 ];
 
 /// A trace validation: the crate and test that write the traces, the
@@ -172,7 +181,7 @@ struct Traced {
     shard: usize,
 }
 
-static TRACED: [Traced; 7] = [
+static TRACED: [Traced; 8] = [
     Traced {
         krate: "ksched",
         test: "donation_traces",
@@ -239,6 +248,16 @@ static TRACED: [Traced; 7] = [
         count: "KVM_TRACES",
         steps: "KVM_TRACE_STEPS",
         module: "MemoryRequestTraces",
+        shard: 3,
+    },
+    // C18's reply cache.
+    Traced {
+        krate: "aspis-call",
+        test: "cache_traces",
+        out: "CALL_TRACE_OUT",
+        count: "CALL_TRACES",
+        steps: "CALL_TRACE_STEPS",
+        module: "ReplyCacheTraces",
         shard: 3,
     },
 ];

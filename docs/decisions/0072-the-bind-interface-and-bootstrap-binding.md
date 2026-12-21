@@ -4,7 +4,7 @@
 # 0072. The bind interface and bootstrap binding
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -43,7 +43,7 @@ The options, and why these were chosen:
 - **How a process gets a scheduling context configured.** Only a holder of scheduling control configures one ([0051](0051-scheduling-timers-and-deadlines.md), rule 1), and a passive server whose caller has left needs one to finish on ([0051](0051-scheduling-timers-and-deadlines.md), rule 3). The manager could do it on request, through a fourth method of the manager session (chosen). The root server could set up one spare from the boot manifest, but then the number is fixed. Or each passive server could get a copy of scheduling control for its core, but then more programs hold an authority that only managers hold today.
 - **How a forwarded bind is known to be remote.** A `forwarded` field honored only for the network server's credential would work only after C39, and a field is input a client can forge. Leaving all of it to C29 could let the bind message fixed now rule out the safe answer. So the principle is fixed now, and the mechanism waits for C29.
 
-Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14. The project owner chose rule 5's fourth method on 2026-12-20.
+Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14. The project owner chose rule 5's fourth method on 2026-12-20. On 2026-12-21, while C18 was built, the project owner decided which minor a capability speaks that no bind made, and accepted that a manager that presents no object by ID serves one object, itself (both in rule 1).
 
 ## Decision
 
@@ -51,15 +51,21 @@ Claude drafted this record from the options set out for the project owner, who a
    - `aspis.bind` is an IDL interface under the reserved authority, at `0x0003` ([0070](0070-the-object-id-format.md), rule 5), with one method, `bind`. C18 publishes `interfaces/aspis/bind/v1.idl`. So the bind gets generated grammars, vectors and the compatibility check like any interface, and its request, a trust-boundary parser, is fuzzed ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
    - A client calls it on a **bind capability**: a badged capability to the manager's endpoint, whose badge the manager records as one that may bind, never as a session.
    - The request carries:
-     - the object's ID, which may be left out when the bind capability names one object, and must match it when given;
+     - the object's ID, which may be left out when the bind capability names one object, and must match it when given. A manager that presents no object by ID, as the drivers and each volume's storage server don't ([0070](0070-the-object-id-format.md), rule 5), serves one object, itself, and a bind names it by leaving the field out;
      - the interface's ID, its major and the minimum minor ([0014](0014-versioned-object-apis.md), rule 4; [0063](0063-names-and-the-canonical-call-text.md), rule 5);
      - the action groups it asks for, at most 8 (rule 3);
-     - optional credentials, an open union: a bootstrap bind leaves them out (rule 4), and C39 adds the token and its proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), rules 2 and 3; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 4). Until then the union has no arm. A manager refuses an arm it doesn't know, and never ignores one. It answers `token_rejected` when the request came in one message. A request that spills reaches only a manager that takes spilled bodies, which one serving only 1.0 need not; otherwise its runtime answers `too_large` before the manager sees the arm. Either way nothing ran;
+     - optional credentials, an open union: a bootstrap bind leaves them out (rule 4), and C39 adds the token and its proof of possession ([0015](0015-jwt-tokens-and-oidc-identity.md), rules 2 and 3; [0022](0022-spiffe-and-wimse-workload-identity.md), rule 4). Until then the union has no arm. A manager refuses an arm it doesn't know, and never ignores one. It answers `token_rejected` when the request came in one message. A 1.0 request never spills, so the bind capability of a manager that serves only 1.0 has no grant right, and credentials that make the request spill get `malformed` before the manager sees the arm (below). Either way nothing ran;
      - a label of at most 64 octets, which names the client in logs and never carries authority.
    - With these bounds, a bind without credentials always fits one message and never spills ([0064](0064-the-call-header-and-wire-encoding.md), rule 11).
    - The request has no field that says a bind is remote or forwarded (rule 6).
    - The reply gives the session's first badge ([0066](0066-capability-parameters-and-server-streams.md), rule 5) and the minor the manager will speak ([0014](0014-versioned-object-apis.md), rule 4). A bind that fails answers with the system errors that already exist, such as `version_unsupported`, `no_such_object`, `bind_refused`, `tree_too_stale` and `local_only` ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rules 7 and 12; [0066](0066-capability-parameters-and-server-streams.md), rule 4).
-   - **A bind capability speaks the highest minor of `aspis.bind/1` that its manager serves.** Nothing tells the client which. A bind with a field the manager doesn't know is refused with `field_too_new` before anything runs ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12), so the client can bind again without the field. The manager session and the grant minter (rule 5), which no bind made, follow the same rule. These three are the exception to [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 11: no bind fixed their minor, so a client may send a field newer than its server's.
+   - **Every capability that no bind made speaks the highest minor its server serves**, of the interface it speaks.
+     - These are: a bind capability, which speaks `aspis.bind/1`; the manager session and the grant minter (rule 5); the runtime's `aspis.memory/1` badge, and every other route of rule 4; and a session that a method returns.
+     - The server records that minor when it makes the session. Nothing tells the client which it is.
+     - A request with a field the server doesn't know at that minor is refused with `field_too_new`, and nothing runs ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12). So the client can call again, or bind again, without the field.
+     - The exception is a newer field, or a newer method, that makes the request spill, when no request of the server's minor needs the grant right. The capability then lacks that right, so the body's memory object doesn't travel with the request ([0054](0054-ipc-endpoints.md), rule 7). The server can't read the body and answers `malformed`: nothing runs, but the client isn't told what was too new. Whether a client should do better is open, and C39's credentials are the first case.
+     - They are the exception to [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 11: no bind fixed their minor, so a client may send a field newer than its server's.
+     - The kernel's copy of a job's memory endpoint (rule 4) isn't one of them. It carries a kernel protocol, not a session, and the kernel's requests are read tolerantly.
 2. **A manager never hands out its unbadged endpoint capability.**
    - Every capability a manager gives out, its bind capabilities and its grant minter (rule 5) included, is a badged copy.
    - Every authority decision a server makes from a badge depends on this rule: bind grants, the two memory badges ([0074](0074-the-memory-server.md), rule 5) and the kinds of entropy sources ([0076](0076-the-entropy-service.md), rule 3).
@@ -123,7 +129,7 @@ sequenceDiagram
   - the token-carrying form of a bind, the credentials union's arms and their size (C39, the rest of D39 and L05);
   - the methods of RPC session 0, and how forwarder bind capabilities reach the network server (C29, with D66).
 - **One bind path from M3 to M9.** Early servers negotiate versions, get `version_unsupported` and grow by minors exactly as later clients do. C39 adds credentials, not a second path.
-- **Each manager keeps a new kind of badge.** Every manager has a grant-minting step and a table of grant badges beside its sessions. The manager library ([0079](0079-base-discovery-and-enumeration.md), rule 7) dispatches binds through its bootstrap authorizer, which checks the grant, until C39's policy enforcement point takes over.
+- **Each manager keeps a new kind of badge.** Every manager has a grant-minting step and a table of grant badges beside its sessions. C18's runtime, under the manager library ([0079](0079-base-discovery-and-enumeration.md), rule 7), dispatches binds through its bootstrap authorizer, which checks the grant, until C39's policy enforcement point takes over.
 - **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defines that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
 - **Name lookups return IDs only until C39.** The name service holds no other manager's bind capability, so before a PDP clients bind with the grants their manifest entries gave them ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 5).
 - **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). How the root server hands the grant table to the new instance is C73's.

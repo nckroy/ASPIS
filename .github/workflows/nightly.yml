@@ -9,8 +9,8 @@
 # cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
 # rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
 # crates/kvm's, crates/kjob's, crates/kinterface's, crates/klog's,
-# crates/spawn's, crates/ksyms's and crates/core-dump's seeded host tests at
-# 20 times their per-change runs.
+# crates/spawn's, crates/ksyms's, crates/core-dump's and crates/call's
+# seeded host tests at 20 times their per-change runs.
 
 name: Nightly
 
@@ -37,10 +37,10 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # five shards: `--shard i/5` runs every fifth target from the i-th, 7 or
-  # 6 of the 34 in each (C17a's 13 kernel interface rows took the table
+  # five shards: `--shard i/5` runs every fifth target from the i-th, 8 or
+  # 7 of the 39 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2; C17b's three loader rows from 28;
-  # C18's three framing rows from 31).
+  # C18's eight rows from 31).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -276,12 +276,13 @@ jobs:
       # aspis-spawn's seeded skeleton and spawn runs (C17b) 20 seconds at
       # 20 times on a developer's machine, and aspis-ksyms's damaged tables
       # and aspis-core-dump's generated snapshots (C70) well under a second
-      # each per change; so the step has its own timeout,
-      # within the 10 minutes the job keeps beside TLC's.
-      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table and core-dump runs, 20 times the per-change count
+      # each per change, and aspis-call's server and client against its
+      # reference model (C18) 8 seconds at 20 times there; so the step has
+      # its own timeout, within the 10 minutes the job keeps beside TLC's.
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump and call-protocol runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

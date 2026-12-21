@@ -18,9 +18,9 @@
 //!   arm newer than it (`value_too_new`), all with outcome refused ("Refusing
 //!   what is too new"). It attenuates each kernel object capability to its
 //!   declared rights, sends a moved session capability as it is, and dups
-//!   a shared one first. When a call that carried a dup'd badge comes back
-//!   unreachable, the stub closes that badge; an indeterminate one is left
-//!   to idle rundown ("Sessions, badges and proxies"). An error says
+//!   a shared one first. It does that once for a request ID: the channel
+//!   owns what a call carries, sends it again with a retry, and closes a
+//!   dup'd badge that never arrived ([`Channel::call`]). An error says
 //!   whether the call may be sent again with its request ID
 //!   ([`CallError::sent`]), and its outcome covers every time the ID was
 //!   sent.
@@ -133,6 +133,9 @@ impl<C> Outgoing<C> {
 }
 
 /// A message's outgoing capabilities, in list order.
+///
+/// Those of a retry are [`CapsOut::again`]: the channel has them from the
+/// first send.
 #[derive(Debug)]
 pub struct CapsOut<C> {
     items: [Option<Outgoing<C>>; MAX_CAPS as usize],
@@ -149,6 +152,16 @@ impl<C> Default for CapsOut<C> {
 }
 
 impl<C> CapsOut<C> {
+    /// The capabilities of a retry: only how many the call names. The
+    /// channel sends the ones it holds for the request ID.
+    pub fn again(count: u8) -> Self {
+        CapsOut {
+            len: count,
+            ..CapsOut::default()
+        }
+    }
+
+    /// How many capabilities the call names.
     pub fn len(&self) -> u8 {
         self.len
     }
@@ -157,6 +170,7 @@ impl<C> CapsOut<C> {
         self.len == 0
     }
 
+    /// Those to send for the first time.
     pub fn iter(&self) -> impl Iterator<Item = &Outgoing<C>> {
         self.items.iter().flatten()
     }
@@ -183,8 +197,11 @@ pub trait CapOps {
     /// A capability address in the caller's capability space. Which
     /// badges the binding owns is the runtime's to track.
     type Cap: Clone + 'static;
-    /// `session_dup`: another badge of the same session.
-    fn dup(&mut self, cap: &Self::Cap) -> Result<Self::Cap, LocalError>;
+    /// `session_dup`: another badge of the same session. It is a call to
+    /// that session's server, and takes no longer than `deadline`, the
+    /// deadline of the call that the badge is for. A server's reply gives
+    /// [`Deadline::Inherit`].
+    fn dup(&mut self, cap: &Self::Cap, deadline: Deadline) -> Result<Self::Cap, LocalError>;
     /// A copy with exactly these rights, in a scratch slot.
     fn attenuate(&mut self, cap: &Self::Cap, rights: Rights) -> Result<Self::Cap, LocalError>;
     /// `session_close`: releases a badge the binding owns.
@@ -201,6 +218,10 @@ pub enum Received<'a> {
     Reply { body: &'a [u8], caps: u8 },
     /// An error envelope.
     Error(&'a [u8]),
+    /// An answer came that isn't one: its octets are no answer's, or it
+    /// answers another method, 0 included, so the replies have crossed. The
+    /// method may have run, so the request ID is spent.
+    Unusable,
 }
 
 /// A call or a one-way send that got no answer.
@@ -215,21 +236,37 @@ pub struct Unanswered {
     pub sent: Option<Sent>,
 }
 
-/// A client's session with one object, at the minor its bind fixed.
+/// A client's session with one object, at the minor the client speaks.
 pub trait Channel: CapOps {
-    /// The session's minor, fixed at bind (ADR 0014, rule 4).
+    /// That minor: a bind's (ADR 0014, rule 4), or the newest known.
     fn session_minor(&self) -> u16;
     /// Makes a call, and reports the request ID and the deadline it used,
     /// whether or not an answer came. `body` writes the request body; it
-    /// may be called more than once. The channel takes the outgoing
-    /// capabilities, and deletes attenuated copies once sent. Before it
-    /// sends, it closes or deletes the capabilities of the last reply that
+    /// may be called more than once. Before it sends, the channel closes or
+    /// deletes the capabilities of the last reply that
     /// [`take`](Channel::take) didn't hand over.
     ///
-    /// For a retry (`opts.again`), it sends the same ID and deadline, and
-    /// returns `may_have_run` as it was given. If it sends the ID several
-    /// times itself, it sets `may_have_run` when a time before the last may
-    /// have been delivered unanswered. The stub turns both into the call's
+    /// **The outgoing capabilities are the channel's from here**, whatever
+    /// it returns, and the stub neither closes them nor sends them again.
+    /// The channel keeps them until one of these:
+    ///
+    /// - The request ID is spent: an answer came that isn't refused or
+    ///   unreachable, or that is [`Received::Unusable`]. The receiver has
+    ///   them. The channel deletes its own copies, and closes no badge.
+    /// - The call is given up: the next call isn't its retry, or the channel
+    ///   goes. If no send of the ID may have run, nobody else has them: the
+    ///   channel closes a dup'd badge, deletes an attenuated copy, and
+    ///   leaves a moved capability to whoever moved it. If one may have, it
+    ///   deletes its copies, and the badges stay until their session ends
+    ///   ("Sessions, badges and proxies").
+    ///
+    /// For a retry (`opts.again`), it sends the same ID and deadline, with
+    /// the capabilities it kept of the first send: `caps` says only how
+    /// many they are ([`CapsOut::again`]). When it no longer has them, since
+    /// it made another call in between, it refuses the retry. It returns
+    /// `may_have_run` as it was given. If it sends the ID several times
+    /// itself, it sets `may_have_run` when a time before the last may have
+    /// been delivered unanswered. The stub turns both into the call's
     /// outcome.
     fn call(
         &mut self,
@@ -248,7 +285,9 @@ pub trait Channel: CapOps {
     /// it checked them. A reply's capabilities are never unwrapped, since a
     /// reply travels through no endpoint (ADR 0054, rule 7).
     fn take(&mut self) -> [Option<Self::Cap>; MAX_CAPS as usize];
-    /// Sends a one-way request ([local] interfaces only).
+    /// Sends a one-way request (`[local]` interfaces only). The outgoing
+    /// capabilities are the channel's as they are of a
+    /// [`call`](Channel::call). Once the message is sent, its ID is spent.
     fn send(
         &mut self,
         method: u16,
@@ -418,7 +457,7 @@ fn refused(error: RpcError<'static>) -> LocalError {
     }
 }
 
-/// Releases outgoing capabilities that were never sent.
+/// Releases outgoing capabilities that the channel never took.
 fn release<O: CapOps + ?Sized>(ops: &mut O, caps: CapsOut<O::Cap>) {
     for o in caps {
         match o {
@@ -430,9 +469,11 @@ fn release<O: CapOps + ?Sized>(ops: &mut O, caps: CapsOut<O::Cap>) {
 }
 
 /// Collects a body's capabilities, in encoding order, and converts each:
-/// attenuated for a kernel object, moved or dup'd for a session.
+/// attenuated for a kernel object, moved or dup'd for a session. A dup takes
+/// no longer than `deadline`.
 fn outgoing<'q, 'c, O: CapOps + ?Sized>(
     ops: &mut O,
+    deadline: Deadline,
     cx: &EncodeCx,
     encode: Encode<'_, 'q, 'c, O::Cap>,
 ) -> Result<CapsOut<O::Cap>, LocalError> {
@@ -446,7 +487,7 @@ fn outgoing<'q, 'c, O: CapOps + ?Sized>(
         } else {
             match arg {
                 CapArg::Move(c) => Ok(Outgoing::Moved(c.clone())),
-                CapArg::Share(c) => ops.dup(c).map(Outgoing::Dup),
+                CapArg::Share(c) => ops.dup(c, deadline).map(Outgoing::Dup),
             }
         };
         match made {
@@ -461,14 +502,17 @@ fn outgoing<'q, 'c, O: CapOps + ?Sized>(
 }
 
 /// The stub's side of a call, up to sending: the method's `since`, the
-/// request's own checks, and its capabilities. Returns them, the dup'd
-/// badges to close if the call comes back unreachable, and the minor.
-#[allow(clippy::type_complexity)]
+/// request's own checks, and its capabilities. Returns them, and the minor.
+/// A retry's are the channel's already, so it only counts them.
+///
+/// The call isn't sent when this fails. A `session_dup` that got no answer
+/// may have run, but the call hasn't: it is unreachable.
 fn prepare<'q, 'c, C: Channel>(
     chan: &mut C,
     m: &MethodInfo,
+    opts: &CallOptions,
     encode: Encode<'_, 'q, 'c, C::Cap>,
-) -> Result<(CapsOut<C::Cap>, [Option<C::Cap>; 3], u16), LocalError> {
+) -> Result<(CapsOut<C::Cap>, u16), LocalError> {
     let minor = chan.session_minor();
     if m.since > minor {
         return Err(refused(RpcError::NoSuchMethod(detail::NoSuchMethod {
@@ -478,14 +522,21 @@ fn prepare<'q, 'c, C: Channel>(
             unknown_: Unknown::default(),
         })));
     }
-    let caps = outgoing(chan, &EncodeCx::at(minor), encode)?;
-    let mut dups: [Option<C::Cap>; 3] = [None, None, None];
-    for (d, o) in dups.iter_mut().zip(caps.iter()) {
-        if let Outgoing::Dup(c) = o {
-            *d = Some(c.clone());
-        }
-    }
-    Ok((caps, dups, minor))
+    let cx = EncodeCx::at(minor);
+    let caps = if opts.again.is_some() {
+        let mut col = Collect::new();
+        encode(&mut Writer::measure(), &cx, &mut col).map_err(|e| refused(encode_refusal(e)))?;
+        CapsOut::again(col.len())
+    } else {
+        outgoing(chan, opts.deadline, &cx, encode).map_err(|e| LocalError {
+            outcome: match e.outcome {
+                Outcome::Refused => Outcome::Refused,
+                _ => Outcome::Unreachable,
+            },
+            ..e
+        })?
+    };
+    Ok((caps, minor))
 }
 
 /// Sends a call and waits for what comes back, which the channel then
@@ -496,8 +547,8 @@ fn exchange<'q, 'c, 'r, C: Channel, E>(
     opts: &CallOptions,
     encode: Encode<'_, 'q, 'c, C::Cap>,
 ) -> Result<(Sent, u16), CallError<'r, E>> {
-    let (caps, dups, minor) =
-        prepare(chan, m, encode).map_err(|error| unsent(error, opts.again))?;
+    let (caps, minor) =
+        prepare(chan, m, opts, encode).map_err(|error| unsent(error, opts.again))?;
     let cx = EncodeCx::at(minor);
     let sent = chan.call(
         m.number,
@@ -505,18 +556,6 @@ fn exchange<'q, 'c, 'r, C: Channel, E>(
         &mut |w| encode(w, &cx, &mut Positions::new()),
         caps,
     );
-    let unreachable = match &sent {
-        Err(e) => e.error.outcome == Outcome::Unreachable,
-        Ok(_) => matches!(
-            chan.received(),
-            Received::Error(env) if env.first() == Some(&(Outcome::Unreachable as u8))
-        ),
-    };
-    if unreachable {
-        for d in dups.into_iter().flatten() {
-            chan.close(d);
-        }
-    }
     match sent {
         Ok(s) => Ok((s, minor)),
         Err(e) => Err(failed(e, opts.again)),
@@ -613,7 +652,7 @@ pub fn call_with_caps<'r, 'q, 'c, C: Channel, T, E>(
             let mut cx = DecodeCx::new(minor, Mode::Tolerant, caps);
             decode_all(body, &mut cx, scan).map(|()| Some(cx))
         }
-        Received::Reply { .. } => Err(DecodeError::Malformed),
+        Received::Reply { .. } | Received::Unusable => Err(DecodeError::Malformed),
         Received::Error(_) => Ok(None),
     };
     let cx = scanned.map_err(|_| unusable(malformed()))?;
@@ -673,6 +712,7 @@ fn read<'r, C: Channel, T, E>(
             decode_all(body, &mut cx, decode).map_err(|_| unusable(malformed()))
         }
         Received::Error(env) => Err(answered(error_of(env, minor, errors), sent)),
+        Received::Unusable => Err(unusable(malformed())),
     }
 }
 
@@ -683,8 +723,8 @@ pub fn send<'r, 'q, 'c, C: Channel, E>(
     opts: &CallOptions,
     encode: Encode<'_, 'q, 'c, C::Cap>,
 ) -> Result<(), CallError<'r, E>> {
-    let (caps, dups, minor) =
-        prepare(chan, m, encode).map_err(|error| unsent(error, opts.again))?;
+    let (caps, minor) =
+        prepare(chan, m, opts, encode).map_err(|error| unsent(error, opts.again))?;
     let cx = EncodeCx::at(minor);
     let sent = chan.send(
         m.number,
@@ -692,15 +732,7 @@ pub fn send<'r, 'q, 'c, C: Channel, E>(
         &mut |w| encode(w, &cx, &mut Positions::new()),
         caps,
     );
-    if let Err(e) = sent {
-        if e.error.outcome == Outcome::Unreachable {
-            for d in dups.into_iter().flatten() {
-                chan.close(d);
-            }
-        }
-        return Err(failed(e, opts.again));
-    }
-    Ok(())
+    sent.map_err(|e| failed(e, opts.again))
 }
 
 /// Reads an error envelope as the interface's own error, a system error,
@@ -739,7 +771,7 @@ fn error_of<'r, E>(env: &'r [u8], minor: u16, errors: &Errors<'r, E>) -> CallErr
 
 // ---- Servers ---------------------------------------------------------------
 
-/// What a session's bind fixed.
+/// What a session's server fixed when it made the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionState {
     pub minor: u16,
@@ -955,6 +987,16 @@ pub trait Responder: CapOps {
     /// position in the list (L41). Never asked of one that came unwrapped
     /// ([`CapIn::Own`]), which is in no slot.
     fn identify(&mut self, index: u8) -> Option<Identity<'static>>;
+    /// Checks a received capability that came unwrapped ([`CapIn::Own`])
+    /// against its parameter's type. The error is the rights it lacks.
+    ///
+    /// A runtime with badges of its own looks the badge up, and refuses one
+    /// that no live session has, or whose session is of another interface.
+    /// By default any badge passes as a session.
+    fn check_own(&mut self, index: u8, ty: &CapType) -> Result<(), Rights> {
+        let _ = index;
+        ty.check(Some(Identity::OWN))
+    }
     /// Sends the reply body (a stream method's opening reply included).
     fn reply(
         &mut self,
@@ -1086,13 +1128,14 @@ pub fn accept<'a, C, R: Responder + ?Sized, T>(
         return Err(Refusal::ValueTooNew { since });
     }
     for (i, cap) in (0..caps).zip(req.caps) {
-        let id = match cap {
-            CapIn::Slot(_) => resp.identify(i),
-            CapIn::Own(_) => Some(Identity::OWN),
+        let Some(ty) = cx.cap_type(i) else {
+            continue;
         };
-        if let Some(ty) = cx.cap_type(i)
-            && let Err(missing) = ty.check(id)
-        {
+        let checked = match cap {
+            CapIn::Slot(_) => ty.check(resp.identify(i)),
+            CapIn::Own(_) => resp.check_own(i, ty),
+        };
+        if let Err(missing) = checked {
             return Err(Refusal::CapabilityRights {
                 position: i,
                 missing,
@@ -1103,10 +1146,12 @@ pub fn accept<'a, C, R: Responder + ?Sized, T>(
 }
 
 /// Sends a reply with its capabilities. A reply that won't encode, or
-/// whose capabilities can't be sent, becomes a failed error: the method
-/// ran.
+/// whose capabilities can't be sent, becomes a failed error, whatever the
+/// outcome of what stopped it: the method ran. A capability it couldn't get
+/// may come with an error that says "refused, retry later", which is about
+/// that capability. It mustn't make the client send the call again.
 pub fn reply<'q, 'c, R: Responder + ?Sized>(resp: &mut R, encode: Encode<'_, 'q, 'c, R::Cap>) {
-    match outgoing(resp, &EncodeCx::ANY, encode) {
+    match outgoing(resp, Deadline::Inherit, &EncodeCx::ANY, encode) {
         Ok(caps) => resp.reply(
             &mut |w| encode(w, &EncodeCx::ANY, &mut Positions::new()),
             caps,
@@ -1120,7 +1165,14 @@ pub fn reply<'q, 'c, R: Responder + ?Sized>(resp: &mut R, encode: Encode<'_, 'q,
                 }
                 e => e,
             };
-            fail::<R, RpcError<'_>>(resp, Fail::rpc(e));
+            let fields = envelope::Fields {
+                outcome: Outcome::Failed,
+                disposition: Disposition::NONE,
+                key: e.key(),
+                cause: None,
+                retry_after: None,
+            };
+            resp.error(&fields, &mut |w| e.encode_detail(w, &EncodeCx::ANY));
         }
     }
 }
@@ -1129,7 +1181,7 @@ pub fn reply<'q, 'c, R: Responder + ?Sized>(resp: &mut R, encode: Encode<'_, 'q,
 /// No error reply is ever sent, since that would resume it too ("Messages
 /// the kernel sends"): a reply that won't encode sends nothing.
 pub fn resume<'q, 'c, R: Responder + ?Sized>(resp: &mut R, encode: Encode<'_, 'q, 'c, R::Cap>) {
-    if let Ok(caps) = outgoing(resp, &EncodeCx::ANY, encode) {
+    if let Ok(caps) = outgoing(resp, Deadline::Inherit, &EncodeCx::ANY, encode) {
         resp.reply(
             &mut |w| encode(w, &EncodeCx::ANY, &mut Positions::new()),
             caps,

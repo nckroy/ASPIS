@@ -239,7 +239,7 @@ impl InterfaceMeta {
 
     /// The rights a session at `minor` needs. An older manager gives its
     /// sessions no grant when no request of its minor carries a capability,
-    /// and a client never sends such a session what a newer minor added.
+    /// so what a newer minor lets spill can't reach it (ADR 0072, rule 1).
     pub fn rights_at(&self, minor: u16) -> Rights {
         match self.grant_since {
             Some(since) if minor < since => self.session_rights.missing_from(Rights::GRANT),

@@ -4,7 +4,7 @@
 # 0063. Names and the canonical call text
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-12
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -43,7 +43,7 @@ The grammar, vectors and examples are in the [call-language specification](../de
 7. **Action strings, groups and scopes** ([The names grammar](../design/call-language.md#the-names-grammar)).
    - An action string is `interface/major/method`, such as `aspis.catalog/1/watch`. A group is `interface/major/@group`, and all of a major's methods `interface/major/*`. Each is also a scope-token.
    - An error is named `interface/major!error`, such as `aspis.catalog/1!stream_expired`, or `id/major!#code` when its name isn't known.
-   - The minor is never in an action string. It is fixed at bind, and logged there.
+   - The minor is never in an action string. It is fixed when the session is made, by its bind if it has one, and logged there ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12).
    - An interface declares its action groups, each in one major. A minor may add a new method to a group. It never moves a method between groups or removes one.
    - A realm action that isn't a method, such as `discover` ([0028](0028-discovery-and-realm-catalog.md), rule 8), is a method of a well-known interface: `aspis.catalog/1/discover`.
 8. **One string serves everywhere** ([spec](../design/call-language.md#one-string-everywhere)). An action string, unchanged, names the Cedar action, with every interface's actions in the one namespace `aspis`. It is also the AuthZEN `action.name`, a token's scope-token, the OpenTelemetry span name and `rpc.method`, and, as a suggestion to D116, the HTTPS path. A type name becomes a Cedar entity type by replacing each `.` with `::`, and is the AuthZEN `resource.type` verbatim. Only the action type, `aspis::Action`, is capitalized.

@@ -10,8 +10,9 @@
 #   Documents are Markdown files anywhere, and everything under docs/.
 # - "specs=true" or "specs=false": whether it touches the TLA+ specs, the
 #   code that TLC's trace validation runs (crates/ksched/, crates/kipc/,
-#   crates/kvm/ and crates/kjob/, and the crates they build on, crates/kcap/ and
-#   crates/kmem/), or what defines the tlc job: xtask/, the workflows and
+#   crates/kvm/, crates/kjob/ and crates/call/, and the kernel crates they
+#   build on, crates/kcap/ and crates/kmem/), or what defines the tlc job:
+#   xtask/, the workflows and
 #   the shared setup action under .github/, and the toolchain, the
 #   workspace manifest and the lock file, which build the Rust that writes
 #   the traces. CI runs TLC only then (the
@@ -54,7 +55,7 @@ for f in $files; do
 	esac
 	case $f in
 	specs/* | crates/ksched/* | crates/kipc/* | crates/kvm/* | crates/kjob/* | crates/kcap/* | crates/kmem/* | \
-		xtask/* | .github/workflows/* | .github/actions/* | \
+		crates/call/* | xtask/* | .github/workflows/* | .github/actions/* | \
 		rust-toolchain.toml | Cargo.toml | Cargo.lock) specs=true ;;
 	esac
 done

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The ASPIS call protocol's framing: what surrounds the bodies that the
-//! IDL's generated bindings encode (ADR 0064; ADR 0066, rules 7 and 8;
-//! docs/design/call-language.md, "The call header and wire encoding").
+//! The ASPIS call protocol: what surrounds the bodies that the IDL's
+//! generated bindings encode, and what a server and a client do with it (ADR
+//! 0064; ADR 0066; ADR 0071; ADR 0072; docs/design/call-language.md).
+//!
+//! The framing ("The call header and wire encoding"):
 //!
 //! - [`header`]: the six message types on kernel IPC: word 0, the request
 //!   header, replies, error replies, stream items, stream ends and cancels.
@@ -13,6 +15,22 @@
 //!   session, and of their replies.
 //! - [`stream`]: batches of stream entries, stream ends, and the prefix of
 //!   a stream's opening reply.
+//!
+//! The protocol's core:
+//!
+//! - [`ids`]: a client's request IDs and deadlines, and when a call is sent
+//!   again.
+//! - [`limits`] and [`accounts`]: what a server declares about itself, and
+//!   what each of its clients may hold.
+//! - [`badge`]: the badges a server mints.
+//! - [`session`]: its grants, sessions and badges.
+//! - [`grants`] and [`authorize`]: the servers of `aspis.bind.grants/1` and
+//!   `aspis.bind/1`, and who decides a bind.
+//! - [`cache`]: the answers it keeps, so that no request runs twice.
+//! - [`streams`]: its open streams, and how a client reads one.
+//! - [`port`]: the capability operations all of it needs.
+//! - [`server`]: a server's runtime: one message in, one answer out.
+//! - [`client`]: a client's: the channel that generated stubs call through.
 //!
 //! The error envelope's codec is `idl_rt::envelope`. QUIC frames, the RPC
 //! request and the protocol methods between network servers are C29's.
@@ -27,8 +45,8 @@
 //!
 //! The crate is `no_std`, allocates nothing, has no `unsafe` code and
 //! never panics on its input (ADR 0068, rules 1 and 2). It does no I/O:
-//! capabilities come in as a count, and a spilled body is for the caller
-//! to fetch.
+//! the codecs take capabilities as a count, the core reaches the kernel
+//! through [`port::Port`], and a spilled body is for the caller to fetch.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -40,11 +58,28 @@
     clippy::unreachable
 )]
 
+#[cfg(feature = "testing")]
+extern crate std;
+
+pub mod accounts;
+pub mod authorize;
+pub mod badge;
+pub mod cache;
+pub mod client;
 pub mod extension;
+pub mod grants;
 pub mod header;
+pub mod ids;
+pub mod limits;
+pub mod port;
 pub mod protocol;
+pub mod server;
+pub mod session;
 pub mod spill;
 pub mod stream;
+pub mod streams;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use idl_rt::{
     error::RpcError,
