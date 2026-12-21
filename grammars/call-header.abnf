@@ -84,9 +84,11 @@ stream-next   = stream-id u64 max-items    ; method 0xFF01
 max-items     = u32
                 ; constraint: not 0
 stream-close  = stream-id                  ; method 0xFF02
+stream-close-rep = ""                      ; its reply: empty
 stream-ready  = stream-id                  ; method 0xFF03
 stream-ready-rep = cap-ref one-field-tail  ; its reply
 session-close = ""                         ; method 0xFF04: empty body
+session-close-rep = ""                     ; its reply: empty
 export-release = export-id wire-delta      ; method 0xFF05
 wire-delta    = u32
                 ; constraint: not 0

@@ -160,8 +160,8 @@ impl ProtocolRequest {
 /// answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolReply<'a> {
-    /// No octets: the answer to `stream_close` and `session_close`, when
-    /// they are called and not sent one-way.
+    /// No octets: the answer to `stream_close` and `session_close`, which
+    /// are always calls.
     Empty,
     /// One capability: `stream_ready`'s eventcount, with read, or
     /// `session_dup`'s new badge. The caller checks its kind and rights.

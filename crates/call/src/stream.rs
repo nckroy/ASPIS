@@ -172,13 +172,21 @@ pub struct BatchWriter<'b> {
     buf: &'b mut [u8],
     len: usize,
     count: u32,
+    credit: u32,
     last: Option<u64>,
+    cramped: bool,
 }
 
 impl<'b> BatchWriter<'b> {
     /// An empty batch. A buffer without room for its count is
     /// [`EncodeError::Overflow`].
     pub fn new(buf: &'b mut [u8]) -> Result<BatchWriter<'b>, EncodeError> {
+        BatchWriter::with_credit(buf, u32::MAX)
+    }
+
+    /// The same, for at most `credit` entries: the `max_items` of the pull
+    /// it answers. One more is [`EncodeError::Overflow`].
+    pub fn with_credit(buf: &'b mut [u8], credit: u32) -> Result<BatchWriter<'b>, EncodeError> {
         let mut w = Writer::new(buf);
         w.u32(0)?;
         let len = w.len();
@@ -186,7 +194,9 @@ impl<'b> BatchWriter<'b> {
             buf,
             len,
             count: 0,
+            credit,
             last: None,
+            cramped: false,
         })
     }
 
@@ -225,12 +235,18 @@ impl<'b> BatchWriter<'b> {
         if self.last.is_some_and(|l| position <= l) {
             return Err(EncodeError::Bounds);
         }
+        if self.count >= self.credit {
+            return Err(EncodeError::Overflow);
+        }
         let count = self.count.checked_add(1).ok_or(EncodeError::Bounds)?;
         let free = self.buf.get_mut(self.len..).unwrap_or(&mut []);
         let mut w = Writer::new(free);
-        w.u8(kind)?;
-        w.u64(position)?;
-        rest(&mut w)?;
+        let written = w
+            .u8(kind)
+            .and_then(|()| w.u64(position))
+            .and_then(|()| rest(&mut w));
+        self.cramped |= written == Err(EncodeError::Overflow);
+        written?;
         self.len += w.len();
         self.count = count;
         self.last = Some(position);
@@ -244,6 +260,12 @@ impl<'b> BatchWriter<'b> {
 
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    /// Whether an entry was refused because the buffer has no room for it,
+    /// rather than for want of credit.
+    pub fn is_cramped(&self) -> bool {
+        self.cramped
     }
 
     /// Writes the count, and gives the body's length in the buffer.

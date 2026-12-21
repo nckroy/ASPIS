@@ -24,8 +24,8 @@ use idl_fixtures::{
 use idl_rt::{
     cap::{CapArg, CapIn, CapRef, Rights},
     channel::{
-        self, CallOptions, CapOps, CapsOut, Channel, Ctx, Deadline, Fail, Received, Refusal,
-        Request, Responder, Sent, SessionState, Short, Unanswered,
+        self, CallOptions, CapOps, CapsOut, Channel, Ctx, Deadline, Fail, Outgoing, Received,
+        Refusal, Request, Responder, Sent, SessionState, Short, Unanswered,
     },
     envelope,
     error::{CallError, Disposition, ErrorKey, ErrorKind, LocalError, Outcome, RpcError},
@@ -93,7 +93,7 @@ impl World {
 
 impl CapOps for World {
     type Cap = Cap;
-    fn dup(&mut self, cap: &Cap) -> Result<Cap, LocalError> {
+    fn dup(&mut self, cap: &Cap, _: Deadline) -> Result<Cap, LocalError> {
         Ok(World::dup(self, cap))
     }
     fn attenuate(&mut self, cap: &Cap, rights: Rights) -> Result<Cap, LocalError> {
@@ -109,6 +109,8 @@ impl CapOps for World {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
+    /// To another method.
+    Crossed,
     Reply,
     Error,
 }
@@ -124,7 +126,7 @@ struct Resp<'w> {
 
 impl CapOps for Resp<'_> {
     type Cap = Cap;
-    fn dup(&mut self, cap: &Cap) -> Result<Cap, LocalError> {
+    fn dup(&mut self, cap: &Cap, _: Deadline) -> Result<Cap, LocalError> {
         Ok(self.world.dup(cap))
     }
     fn attenuate(&mut self, cap: &Cap, rights: Rights) -> Result<Cap, LocalError> {
@@ -210,6 +212,11 @@ struct Loop<S> {
     resends: bool,
     /// The last request's ID and deadline, as the server got them.
     asked: Option<([u8; 16], Option<u64>)>,
+    /// The next call's answer crosses with another's.
+    crossed: bool,
+    /// The request ID whose capabilities the channel holds, those, and
+    /// whether a send of it may have run.
+    held: Option<([u8; 16], Vec<Outgoing<Cap>>, bool)>,
 }
 
 impl<S: Serve> Loop<S> {
@@ -234,6 +241,48 @@ impl<S: Serve> Loop<S> {
             serving: None,
             resends: false,
             asked: None,
+            crossed: false,
+            held: None,
+        }
+    }
+
+    /// The capabilities of a call, as the channel holds them until its ID
+    /// is spent or it is given up (`Channel::call`). None for a retry whose
+    /// capabilities are gone.
+    fn hold(&mut self, sent: &Sent, retry: bool, caps: CapsOut<Cap>) -> Option<Vec<Cap>> {
+        if !retry {
+            if let Some((_, held, ran)) = self.held.take() {
+                for o in held {
+                    match o {
+                        Outgoing::Dup(c) if !ran => self.close(c),
+                        Outgoing::Moved(_) if !ran => {}
+                        o => self.delete(o.cap().clone()),
+                    }
+                }
+            }
+            self.held = Some((sent.request_id, caps.into_iter().collect(), false));
+        } else if caps.is_empty() {
+            return Some(Vec::new());
+        }
+        let (id, held, _) = self.held.as_ref()?;
+        (*id == sent.request_id).then(|| held.iter().map(|o| o.cap().clone()).collect())
+    }
+
+    /// Takes what came of a send: an answer that spends the ID, or one that
+    /// leaves it good.
+    fn settle(&mut self, outcome: Option<Outcome>) {
+        match outcome {
+            Some(Outcome::Refused | Outcome::Unreachable) => {}
+            Some(Outcome::Indeterminate) => {
+                if let Some((_, _, ran)) = &mut self.held {
+                    *ran = true;
+                }
+            }
+            _ => {
+                for o in self.held.take().into_iter().flat_map(|h| h.1) {
+                    self.delete(o.cap().clone());
+                }
+            }
         }
     }
 
@@ -306,7 +355,7 @@ impl<S: Serve> Loop<S> {
 
 impl<S> CapOps for Loop<S> {
     type Cap = Cap;
-    fn dup(&mut self, cap: &Cap) -> Result<Cap, LocalError> {
+    fn dup(&mut self, cap: &Cap, _: Deadline) -> Result<Cap, LocalError> {
         Ok(self.world.dup(cap))
     }
     fn attenuate(&mut self, cap: &Cap, rights: Rights) -> Result<Cap, LocalError> {
@@ -350,21 +399,41 @@ impl<S: Serve> Channel for Loop<S> {
             self.close(c);
         }
         let body = encode_body(body);
-        // The receiver gets a copy of each; the channel deletes the
-        // attenuated scratch copies once sent.
-        let caps: Vec<Cap> = caps.into_iter().map(|o| o.cap().clone()).collect();
+        let Some(caps) = self.hold(&sent, opts.again.is_some(), caps) else {
+            return Err(Unanswered {
+                error: gone(),
+                sent: Some(sent),
+            });
+        };
         if let Some(error) = self.fail.take() {
+            self.settle(Some(error.outcome));
             return Err(Unanswered {
                 error,
                 sent: Some(sent),
             });
         }
         if let Some(env) = self.canned.take() {
+            // An envelope that doesn't decode spends the ID, and so does an
+            // indeterminate one, which came from another node.
+            self.settle(match envelope::decode(&env) {
+                Ok(e) if e.outcome != Outcome::Indeterminate => Some(e.outcome),
+                _ => None,
+            });
             self.reply = env;
             self.answer = Some(Answer::Error);
             return Ok(sent);
         }
+        if std::mem::take(&mut self.crossed) {
+            self.settle(None);
+            self.answer = Some(Answer::Crossed);
+            return Ok(sent);
+        }
         self.deliver(method, &body, caps);
+        self.settle(match self.answer {
+            Some(Answer::Error) => envelope::decode(&self.reply).ok().map(|e| e.outcome),
+            Some(_) => None,
+            None => Some(Outcome::Indeterminate),
+        });
         if self.answer.is_none() {
             // The server left it unanswered, and the deadline passed.
             return Err(Unanswered {
@@ -381,6 +450,7 @@ impl<S: Serve> Channel for Loop<S> {
                 body: &self.reply,
                 caps: self.reply_caps.len() as u8,
             },
+            Some(Answer::Crossed) => Received::Unusable,
             _ => Received::Error(&self.reply),
         }
     }
@@ -408,14 +478,21 @@ impl<S: Serve> Channel for Loop<S> {
         let sent = self.stamp(opts);
         self.asked = Some((sent.request_id, sent.deadline));
         let body = encode_body(body);
-        let caps: Vec<Cap> = caps.into_iter().map(|o| o.cap().clone()).collect();
+        let Some(caps) = self.hold(&sent, opts.again.is_some(), caps) else {
+            return Err(Unanswered {
+                error: gone(),
+                sent: Some(sent),
+            });
+        };
         if let Some(error) = self.fail.take() {
+            self.settle(Some(error.outcome));
             return Err(Unanswered {
                 error,
                 sent: Some(sent),
             });
         }
         self.deliver(method, &body, caps);
+        self.settle(None);
         assert_eq!(self.answer, None, "a one-way call was answered");
         Ok(())
     }
@@ -428,6 +505,14 @@ const OPTS: CallOptions = CallOptions {
 
 fn u<'a>() -> Unknown<'a> {
     Unknown::default()
+}
+
+/// The channel no longer has a retry's capabilities.
+fn gone() -> LocalError {
+    LocalError {
+        outcome: Outcome::Refused,
+        error: RpcError::Internal(rpcd::Internal { unknown_: u() }),
+    }
 }
 
 fn unreachable() -> LocalError {
@@ -955,8 +1040,12 @@ fn a_dupd_badge_is_closed_when_the_call_is_unreachable() {
         )
         .unwrap_err();
     assert_eq!(e.outcome, Outcome::Unreachable);
-    assert_eq!(c.channel.world.closed, c.channel.world.dups);
-    // Indeterminate: it may have arrived, so it is left to idle rundown.
+    // A retry may still send it, so it is closed only once the client gives
+    // the call up, as another call does.
+    assert!(c.channel.world.closed.is_empty());
+    let given_up = c.channel.world.dups.clone();
+    // Indeterminate: it may have arrived, so it is left until its session
+    // ends.
     c.channel.fail = Some(indeterminate());
     let e = c
         .give(
@@ -970,8 +1059,82 @@ fn a_dupd_badge_is_closed_when_the_call_is_unreachable() {
         .unwrap_err();
     assert_eq!(e.outcome, Outcome::Indeterminate);
     assert_eq!(c.channel.world.dups.len(), 2);
-    assert_eq!(c.channel.world.closed.len(), 1);
+    assert_eq!(c.channel.world.closed, given_up);
     assert_eq!(c.channel.server.calls, 0);
+    // Refused, and given up: nothing ran, so nobody else has the badge.
+    let overloaded = Refusal::Overloaded { retry_after: None };
+    c.channel.canned = Some(envelope_of(Outcome::Refused, &overloaded.error()));
+    let share = |c: &mut kinds::Client<Loop<Kinds>>| {
+        let a = CapArg::Share(&s2);
+        let req = give_req(a, None, CapArg::Share(&mem));
+        c.give(&OPTS, req).ok().map(|r| r.result)
+    };
+    assert_eq!(share(&mut c), None);
+    assert_eq!(c.channel.world.closed, given_up);
+    assert_eq!(share(&mut c), Some(2));
+    let world = &c.channel.world;
+    assert_eq!(world.dups.len(), 4);
+    // The indeterminate one's badge stays, and so does the one that arrived.
+    assert_eq!(world.closed, [given_up[0], world.dups[2]]);
+}
+
+/// A retry sends what the first send did. The stub makes no second badge,
+/// and closes none.
+#[test]
+fn a_retry_sends_the_first_sends_capabilities() {
+    let mut c = kinds::Client {
+        channel: Loop::new(Kinds::default(), 2),
+    };
+    let w = &mut c.channel.world;
+    let s = w.make(session());
+    let mem = w.make(memory(Rights::READ, true));
+    let req = || give_req(CapArg::Share(&s), None, CapArg::Share(&mem));
+    c.channel.fail = Some(unreachable());
+    let sent = c.give(&OPTS, req()).unwrap_err().sent.unwrap();
+    c.channel.fail = Some(unreachable());
+    c.give(&CallOptions::again(sent), req()).unwrap_err();
+    let n = c.give(&CallOptions::again(sent), req()).unwrap().result;
+    assert_eq!(n, 2);
+    let world = &c.channel.world;
+    assert_eq!((world.dups.len(), world.attenuated.len()), (1, 1));
+    assert!(world.closed.is_empty());
+    assert_eq!(
+        c.channel.sent,
+        [[Cap(world.dups[0]), Cap(world.attenuated[0])]]
+    );
+
+    // Once another call came between, the channel has them no more, and a
+    // retry that names them never leaves.
+    c.channel.fail = Some(unreachable());
+    let sent = c.give(&OPTS, req()).unwrap_err().sent.unwrap();
+    c.give(&OPTS, req()).unwrap();
+    let e = c.give(&CallOptions::again(sent), req()).unwrap_err();
+    assert_eq!((e.outcome, e.sent), (Outcome::Refused, Some(sent)));
+    assert_eq!(c.channel.server.calls, 2);
+}
+
+/// An answer to another method, or octets that are no answer: the method
+/// may have run, and its ID is never sent again.
+#[test]
+fn a_crossed_answer_spends_the_id() {
+    let mut c = binder();
+    for again in [false, true] {
+        let mut opts = OPTS;
+        if again {
+            c.channel.fail = Some(unreachable());
+            let e = c.count(&OPTS, count_req()).unwrap_err();
+            opts = CallOptions::again(e.sent.unwrap());
+        }
+        c.channel.crossed = true;
+        let e = c.count(&opts, count_req()).unwrap_err();
+        assert_eq!((e.outcome, e.sent), (Outcome::Indeterminate, None));
+        assert!(matches!(e.rpc(), Some(RpcError::Malformed(_))));
+        // The same for a method whose reply may hold a capability.
+        c.channel.crossed = true;
+        let e = c.open(&OPTS, open_req()).unwrap_err();
+        assert_eq!((e.outcome, e.sent), (Outcome::Indeterminate, None));
+        assert!(matches!(e.rpc(), Some(RpcError::Malformed(_))));
+    }
 }
 
 #[test]

@@ -980,3 +980,58 @@ fn every_call_header_vector_is_a_seed() {
     ];
     assert_eq!(without, want.map(String::from).into());
 }
+
+/// `call-envelope` reads through the errors of every binding whose
+/// interface has messages, each once, and `aspis.rpc`'s. `call-text` writes
+/// every method of the interfaces it lists, in the IDL's order, and elides
+/// every `[sensitive]` parameter of theirs.
+#[test]
+fn the_call_tables_are_the_bindings() {
+    use fuzz_gate::call_core_targets::{METHODS, TABLES};
+    use idl::ast::MemberKind;
+    let name = |m: &idl_rt::rules::Module| (m.name, m.major, m.minor);
+    let kernel = |m: &idl_rt::rules::Module| {
+        let i = idl_repo::interface_of(m).unwrap();
+        idl::schema::Schema::new(&i.checked, m.minor).is_kernel()
+    };
+    let have: BTreeSet<_> = TABLES.iter().map(|t| name(t.module)).collect();
+    assert_eq!(have.len(), TABLES.len());
+    let want: BTreeSet<_> = idl_repo::MODULES
+        .iter()
+        .filter(|m| !kernel(m))
+        .map(|m| name(m))
+        .collect();
+    assert_eq!(have, want);
+
+    let mut of: Vec<_> = METHODS
+        .iter()
+        .map(|m| (m.module.name, m.module.major))
+        .collect();
+    of.dedup();
+    for (interface, major) in of {
+        let i = idl_repo::interface(interface, major).unwrap();
+        let (mut want, mut hidden) = (Vec::new(), Vec::new());
+        for m in i.checked.unit().members() {
+            if let MemberKind::Method(m) = &m.kind {
+                want.push(m.name.name.as_str());
+                for p in &m.params {
+                    if idl::ast::has_attr(&p.attrs, "sensitive") {
+                        hidden.push((m.name.name.as_str(), p.name.name.as_str()));
+                    }
+                }
+            }
+        }
+        let have: Vec<_> = METHODS
+            .iter()
+            .filter(|m| m.module.name == interface)
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(have, want, "{interface}");
+        for (method, param) in hidden {
+            let m = METHODS
+                .iter()
+                .find(|m| m.name == method && m.module.name == interface);
+            assert!(m.unwrap().hidden.contains(&param), "{method}'s {param}");
+        }
+    }
+}

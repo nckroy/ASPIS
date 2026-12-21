@@ -56,6 +56,9 @@ macro_rules! kinds {
 }
 
 pub mod abnf_targets;
+pub mod call_client_target;
+pub mod call_core_targets;
+pub mod call_server_target;
 pub mod call_targets;
 pub mod crypto_oracle;
 pub mod crypto_repo;
@@ -1025,6 +1028,148 @@ pub const CALL_STREAM: Target = Target {
     dict: dict::call,
 };
 
+/// What selects the targets of the call protocol's runtime, besides the
+/// framing's paths: the vectors are their seeds too. The reference matcher
+/// judges a server's answers, and the runtime serves and calls through the
+/// bind interfaces' bindings.
+const CALL_CORE_EXTRA_PATHS: &[&str] = &[
+    "crates/abnf",
+    "grammars/core.abnf",
+    "crates/idl-rt",
+    "crates/interfaces",
+    "interfaces/aspis/bind",
+];
+
+/// A server's runtime (C18), against a script of its clients', the
+/// kernel's, its spawner's and the clock's doings, with a reference model
+/// ([`call_server_target`]).
+pub const CALL_SERVER: Target = Target {
+    name: "call-server",
+    chunk: "C18",
+    adr: "0071; 0072; 0066, rules 4 to 8; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_CORE_EXTRA_PATHS,
+    // A script has no format limit, and stops at 256 records.
+    max_len: call_server_target::SERVER_MAX,
+    // The slowest seed took 3 ms in the test build, peak memory 0.7 MiB.
+    // The fuzz binary ran 476 scripts a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    // The answers match `ipc-message`; a script has no grammar.
+    grammar: None,
+    run: call_server_target::server,
+    kinds: call_server_target::SERVER_KINDS,
+    kinds_of: call_server_target::server_kinds,
+    seeds: call_server_target::server_seeds,
+    dict: dict::call_server,
+};
+
+/// A client's runtime (C18), and the stubs that call through it, against a
+/// kernel and a server that answer anything ([`call_client_target`]).
+pub const CALL_CLIENT: Target = Target {
+    name: "call-client",
+    chunk: "C18",
+    adr: "0071; 0064, rule 6; 0065, rules 2 to 5; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_CORE_EXTRA_PATHS,
+    // A script has no format limit, and stops at 16 results: 16 KiB holds
+    // as many of the longest message.
+    max_len: call_client_target::CLIENT_MAX,
+    // Every seed took under 1 ms in the test build, with next to no heap.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: call_client_target::client,
+    kinds: call_client_target::CLIENT_KINDS,
+    kinds_of: call_client_target::client_kinds,
+    seeds: call_client_target::client_seeds,
+    dict: dict::call_client,
+};
+
+/// What selects the targets that read through the bindings: the runtime's,
+/// and the compiler that makes the bindings and holds the dynamic codec
+/// they are judged by.
+const CALL_BINDING_EXTRA_PATHS: &[&str] = &[
+    "grammars/core.abnf",
+    "grammars/names.abnf",
+    "crates/idl-rt",
+    "crates/interfaces",
+    "crates/idl-fixtures",
+    "crates/idl",
+    "crates/abnf",
+    "crates/object-id",
+    "tools/idlc",
+    "interfaces",
+];
+
+/// An error reply as a stub reads it (C18): the envelope and its causes,
+/// then its detail through a binding's errors, against the grammar and the
+/// IDL compiler's dynamic codec ([`call_core_targets`]).
+pub const CALL_ENVELOPE: Target = Target {
+    name: "call-envelope",
+    chunk: "C18",
+    adr: "0065; 0064, rule 6; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_BINDING_EXTRA_PATHS,
+    max_len: call_core_targets::ENVELOPE_INPUT_MAX,
+    // The slowest seed, one with a long chain of causes, took 2 ms in the
+    // test build. Peak memory, 0.7 MiB.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "error")),
+    run: call_core_targets::envelope,
+    kinds: call_core_targets::ENVELOPE_KINDS,
+    kinds_of: call_core_targets::envelope_kinds,
+    seeds: call_core_targets::envelope_seeds,
+    dict: dict::call_envelope,
+};
+
+/// The canonical text of a call and of its reply (C18), from their octets,
+/// against the names grammar and the dynamic codec's JSON
+/// ([`call_core_targets`]).
+pub const CALL_TEXT: Target = Target {
+    name: "call-text",
+    chunk: "C18",
+    adr: "0063, rule 9; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_BINDING_EXTRA_PATHS,
+    max_len: call_core_targets::TEXT_MAX,
+    // The slowest seed took 2 ms in the test build. Peak memory, 0.7 MiB.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: call_core_targets::text,
+    kinds: call_core_targets::TEXT_KINDS,
+    kinds_of: call_core_targets::text_kinds,
+    seeds: call_core_targets::text_seeds,
+    dict: dict::call_text,
+};
+
+/// A bind's request (C18): its generated decoder, then the runtime's
+/// decision on it ([`call_core_targets`]).
+pub const IDL_BIND: Target = Target {
+    name: "idl-bind",
+    chunk: "C18",
+    adr: "0072; 0067, rule 9; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_BINDING_EXTRA_PATHS,
+    max_len: call_core_targets::BIND_MAX,
+    // The slowest seed took 1 ms in the test build, with next to no heap.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: call_core_targets::bind,
+    kinds: call_core_targets::BIND_KINDS,
+    kinds_of: call_core_targets::bind_kinds,
+    seeds: call_core_targets::bind_seeds,
+    dict: dict::idl_bind,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1038,8 +1183,10 @@ pub const CALL_STREAM: Target = Target {
 /// `fuzz::WORD_ARMS` is empty have none
 /// ([`idl_targets::KERNEL_WORD_ARMS`]). C17b's loader parsers, the ELF
 /// load policy, the startup block and `crates/initfs`, are the three rows
-/// after them ([`loader_targets`]), and C18's framing codecs are the three
-/// `call-` rows, last ([`call_targets`]). The order matters: the nightly deals
+/// after them ([`loader_targets`]), C18's framing codecs are the three
+/// `call-` rows after those ([`call_targets`]), and its runtime's five rows
+/// are last ([`call_server_target`], [`call_client_target`],
+/// [`call_core_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1079,14 +1226,19 @@ pub const TARGETS: &[Target] = &[
     CALL_HEADER,
     CALL_PROTOCOL,
     CALL_STREAM,
+    CALL_SERVER,
+    CALL_CLIENT,
+    CALL_ENVELOPE,
+    CALL_TEXT,
+    IDL_BIND,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Five keep each shard at 7 or 6 of the 34 targets,
-/// so each gets the full 600 s inside its shard's 4,200 s budget; a shard
-/// past 8 targets fails `nightly_shards`, and a sixth comes
+/// files against it). Five keep each shard at 8 or 7 of the 39 targets, so
+/// each gets 525 s or the full 600 s inside its shard's 4,200 s budget; a
+/// shard past 8 targets fails `nightly_shards`, and a sixth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 5;
 

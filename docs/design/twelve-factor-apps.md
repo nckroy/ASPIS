@@ -3,7 +3,7 @@
 
 # Twelve-factor apps, and the realm as their cloud
 
-*2026-11-24, updated 2026-12-01. Input to the design session. The decisions it led to are recorded in [ADR 0025](../decisions/0025-twelve-factor-app-contract.md) and [ADR 0026](../decisions/0026-realm-as-cloud-provider.md).*
+*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0025](../decisions/0025-twelve-factor-app-contract.md) and [ADR 0026](../decisions/0026-realm-as-cloud-provider.md).*
 
 1. [The tenet](#1-the-tenet)
 2. [Twelve-factor today](#2-twelve-factor-today)
@@ -455,7 +455,7 @@ Each is an object with an ID ([0001](../decisions/0001-object-identifiers.md)), 
 ### 5.4 The App API
 
 - **One interface, two bindings.** The API is resource-oriented. It is served over ASPIS RPC, from the IDL, and over HTTPS with JSON at the edge, as AuthZEN is ([0019](../decisions/0019-authzen-decision-protocol.md), rule 2).
-- **Safe retries.** Requests carry IDs, so a client can retry after an *indeterminate* outcome ([0004](../decisions/0004-network-transparency-and-failure.md), rule 3).
+- **Safe retries.** Requests carry IDs, so a client that got no answer can send the same request again, and it runs at most once ([0004](../decisions/0004-network-transparency-and-failure.md), rule 3). After an answer that says *indeterminate*, the ID is spent, and only an idempotent method can be tried again ([0071](../decisions/0071-the-call-runtime.md), rule 5).
 - **Authentication.**
   - External clients use OAuth access tokens.
   - CI systems exchange their own OIDC tokens at the edge (RFC 8693, [0017](../decisions/0017-openid-federation-membership.md)), so a pipeline deploys without a long-lived API key.

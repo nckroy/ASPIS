@@ -556,6 +556,8 @@ pub fn protocol_seeds() -> Vec<(String, Vec<u8>)> {
             "stream-ready" => (M::StreamReady, false),
             "session-close" => (M::SessionClose, false),
             "session-dup" => (M::SessionDup, false),
+            "stream-close-rep" => (M::StreamClose, true),
+            "session-close-rep" => (M::SessionClose, true),
             "stream-ready-rep" => (M::StreamReady, true),
             "session-dup-rep" => (M::SessionDup, true),
             _ => continue,

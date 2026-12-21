@@ -63,11 +63,27 @@ fn rows_count_the_generated_code_they_fuzz() {
         Part::Whole(interfaces).slug(),
         "aspis-interfaces-interfaces"
     );
+    // C18's runtime calls and serves through the interfaces' bindings, and
+    // its other three targets read through every binding.
+    for name in ["call-server", "call-client"] {
+        assert_eq!(parts(name), [Part::Whole(interfaces)], "{name}");
+    }
+    for name in ["call-envelope", "call-text", "idl-bind"] {
+        assert_eq!(parts(name), parts("idl-decode"), "{name}");
+    }
     // The front end and the names parser run no generated code, and the
     // other targets have none.
+    let some = [
+        "idl-decode",
+        "idl-generated",
+        "call-server",
+        "call-client",
+        "call-envelope",
+        "call-text",
+        "idl-bind",
+    ];
     for t in TARGETS {
-        if !t.name.starts_with("idl-kernel-") && !["idl-decode", "idl-generated"].contains(&t.name)
-        {
+        if !t.name.starts_with("idl-kernel-") && !some.contains(&t.name) {
             assert_eq!(generated::parts(t), [], "{}", t.name);
         }
     }

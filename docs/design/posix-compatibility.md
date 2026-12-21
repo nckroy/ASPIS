@@ -3,7 +3,7 @@
 
 # POSIX compatibility on ASPIS
 
-*2026-11-24, updated 2026-12-20. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
+*2026-11-24, updated 2026-12-21. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
 
 1. [Goal](#1-goal)
 2. [How other systems did it](#2-how-other-systems-did-it)
@@ -173,7 +173,7 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
 - **POSIX:** a local call either succeeds or fails, and few programs handle `EIO` well. NFS "hard" mounts hang instead of failing.
 - **ASPIS:** deadlines, plus *unreachable* and *indeterminate* outcomes ([0004](../decisions/0004-network-transparency-and-failure.md)).
 - **Resolution:** a per-subtree policy.
-  - **Default:** libc retries indeterminate requests until the deadline, then fails with `EIO` or `ETIMEDOUT`. Request IDs make those retries safe.
+  - **Default:** libc retries until the deadline, then fails with `EIO` or `ETIMEDOUT`. When no answer came, the retry reuses the request ID, which makes it safe. When an answer says *indeterminate*, the ID is spent ([0071](../decisions/0071-the-call-runtime.md), rule 5), so libc may try again only a method that is idempotent, and fails the others at once. C29 decides whether its network server may let a client send the same ID again.
   - **"Hard" subtrees:** wait indefinitely, but signals can still interrupt them, like NFS's interruptible hard mounts.
 
 ### 4.13 Locks

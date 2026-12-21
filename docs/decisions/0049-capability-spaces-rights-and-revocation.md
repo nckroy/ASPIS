@@ -4,7 +4,7 @@
 # 0049. Capability spaces, rights, badges and revocation
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -36,9 +36,9 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - When the last capability to an object is deleted, the object is destroyed. Its memory can be retyped again once every object made from the same untyped piece is gone, as in seL4. That is why a job's fault memory and the kernel's records for it are whole pages, counted rather than retyped, and why its processes retype from untyped pieces that the job can empty and return whole ([0058](0058-jobs-and-budgets.md), rule 4). The objects the kernel makes at boot belong to no job and are never destroyed ([0048](0048-kernel-memory-and-address-spaces.md), rules 1 and 2).
 5. **A manager tells sessions apart by badge.**
    - At bind, the manager makes a badged copy of its endpoint capability for the new session, keeps it, and hands the client a copy derived from it. The badge names the session.
-   - **A session may have several badges.** The protocol method `session_dup` asks for another badge of the session the call came on, and the manager makes it in the same way ([0064](0064-the-call-header-and-wire-encoding.md), rule 8). The manager's badge table maps each badge to its session, and records the minor version fixed at bind and whether the session is remote ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12; [0066](0066-capability-parameters-and-server-streams.md), rule 4).
+   - **A session may have several badges.** The protocol method `session_dup` asks for another badge of the session the call came on, and the manager makes it in the same way ([0064](0064-the-call-header-and-wire-encoding.md), rule 8). The manager's badge table maps each badge to its session, and records the session's minor version and whether the session is remote ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12; [0066](0066-capability-parameters-and-server-streams.md), rule 4).
    - To release a badge, the manager revokes the copy it kept, which deletes that badge's copies wherever they were passed, cancels the sends queued under the badge, and deletes the kept copy, as in seL4. Only then may it reuse the badge, so no message from the old session is delivered under a new one.
-   - `session_close` releases only the badge it is sent on. A session ends when its last badge is released, or when its token expires or it is revoked, and ending it releases every badge it has ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
+   - `session_close` releases only the badge it is sent on. A session ends when its last badge is released, when its token expires or it is revoked, or when its manager ends its grant's sessions, and ending it releases every badge it has ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
    - When a new root of the authorization tree revokes a branch ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1; [0019](0019-authzen-decision-protocol.md), rule 8), a manager uses its table from badges to the policies each session was bound under, and ends the sessions that relied on that branch.
 6. **Capabilities move in messages, up to three per message.** Sending one needs the grant right on the endpoint, and a reply carries them only under the rule for replies ([0054](0054-ipc-endpoints.md), rule 7). This departs from seL4, which transfers at most one capability per message ([0047](0047-the-kernel-follows-sel4.md), rule 3).
 7. **Copying a capability table is a library operation.**

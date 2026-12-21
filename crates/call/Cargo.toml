@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-call"
-description = "The ASPIS call protocol: the codecs of call headers, extensions, spill descriptors, protocol methods and stream messages (ADR 0064, ADR 0066)"
+description = "The ASPIS call protocol: the codecs of its messages, request IDs and deadlines, and a server's sessions, badges and grants (ADR 0064, ADR 0066, ADR 0071, ADR 0072)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,11 +15,22 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+# What tests and fuzz-gate share: a port that records what it is asked.
+# No product crate turns it on. It needs std.
+testing = []
+
 [dependencies]
 # The wire codecs, the error envelope and the system errors.
 idl-rt = { workspace = true, features = ["rpc"] }
+# The bind and the grant minter, which the runtime serves itself (ADR 0072).
+aspis-interfaces.workspace = true
+# SHA3-256, for the digest that tells a retry from another request.
+aspis-crypto = { workspace = true, features = ["sha3"] }
 
 [dev-dependencies]
+# Itself, with what its tests share.
+aspis-call = { path = ".", features = ["testing"] }
 # The reference matcher, for grammars/call-header.abnf.
 abnf.workspace = true
 # The kernel's own messages, which this crate's decoder must read.
@@ -55,3 +66,35 @@ path = "tests/refusals.rs"
 [[test]]
 name = "grammar"
 path = "tests/grammar.rs"
+
+[[test]]
+name = "ids"
+path = "tests/ids.rs"
+
+[[test]]
+name = "sessions"
+path = "tests/sessions.rs"
+
+[[test]]
+name = "cache"
+path = "tests/cache.rs"
+
+[[test]]
+name = "streams"
+path = "tests/streams.rs"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
+
+[[test]]
+name = "client"
+path = "tests/client.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"
+
+[[test]]
+name = "cache_traces"
+path = "tests/cache_traces.rs"
