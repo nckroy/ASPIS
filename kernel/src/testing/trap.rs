@@ -249,7 +249,10 @@ pub static LAST_DAIF: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static FORCE_PREEMPT: AtomicBool = AtomicBool::new(false);
 /// Makes the next SVC's budget check fail once, as if the budget had less
 /// than the minimum left, so a test sees the retry
-/// (`crate::sched::entry`). The first SVC to find it set clears it.
+/// (`crate::sched::entry`). The first SVC to find it set clears it. The
+/// turn-away merges the context's refills as a real one does, so the call
+/// is made again once the merged refill comes: about a period later, at
+/// the turned-away entry's own use (`crate::sched::run::Stop::TurnedAway`).
 pub static FORCE_BUDGET_END: AtomicBool = AtomicBool::new(false);
 
 /// K23-a's IRQ at the `svc`: the thread that takes an IRQ at its `svc`

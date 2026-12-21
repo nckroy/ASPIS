@@ -30,9 +30,16 @@
 //!   budget's end — is charged to the next refills, as if used at their
 //!   times, so the amounts still sum to the budget. A charge is capped at
 //!   the whole budget.
+//! - **A turned-away system call** — the budget check found less than the
+//!   minimum left at its trap — merges every refill into one of the whole
+//!   budget, at the last refill's time (ADR 0051, rule 1). Every unit of
+//!   budget moves later or stays. Split refills could otherwise each stay
+//!   too small for the call's trap and the minimum, and turn it away at
+//!   every dispatch; the merged refill holds the whole budget. seL4 has no
+//!   such merge (ADR 0047, rule 3).
 //! - **Round-robin**, a budget equal to its period, has one refill. When it
 //!   runs out, it is refilled whole and the thread goes to the back of its
-//!   queue.
+//!   queue. A turn-away leaves it as it is.
 //!
 //! All times and amounts are counts of the virtual timer.
 
@@ -389,6 +396,36 @@ impl<'a> Refills<'a> {
         } else {
             Charged::Exhausted
         }
+    }
+
+    /// Merges every refill into one of the whole budget, at the last
+    /// refill's time, so every unit of budget moves later or stays (module
+    /// docs). Round-robin, with its one refill, is left alone. Returns
+    /// whether anything changed: false for a context with one refill.
+    pub fn merge_all(&mut self) -> bool {
+        if self.is_round_robin() || self.st.count < 2 {
+            return false;
+        }
+        let last = self.get(self.st.count - 1);
+        self.st.head = 0;
+        self.st.count = 1;
+        self.ring[0] = Refill {
+            time: last.time,
+            amount: self.st.budget,
+        };
+        true
+    }
+
+    /// A system call the budget check turned away (ADR 0051, rule 1): the
+    /// entry's `usage` counts, used from `start`, are charged as
+    /// [`charge`](Self::charge) charges them, if there are any, and then
+    /// the refills merge ([`merge_all`](Self::merge_all)). This is the step
+    /// the kernel takes. Returns whether the merge changed anything.
+    pub fn turn_away(&mut self, start: u64, usage: u64, now: u64) -> bool {
+        if usage > 0 {
+            self.charge(start, usage, now);
+        }
+        self.merge_all()
     }
 
     /// Checks the invariants: the count within the maximum, the amounts
