@@ -99,9 +99,22 @@ impl Before {
 
     /// Checks the call after it, and counts what was checked (module docs).
     pub fn after(&self, t: Tcb) {
+        // The state a planted bug would leave goes in first, for the checks
+        // to find (`super::plant`).
+        super::plant::after(t, self.number, self.ended_ok(t), self.copy);
         for (n, made) in CHECKED.iter().zip(self.check(t)) {
             n.fetch_add(u64::from(made), Relaxed);
         }
+    }
+
+    /// Whether the call returned ok: its thread lives, doesn't wait and
+    /// isn't to make it again.
+    fn ended_ok(&self, t: Tcb) -> bool {
+        if t.has(flag::DEAD) {
+            return false;
+        }
+        let (x0, pc) = t.with(|b| (b.ctx.x[0], b.ctx.pc));
+        t.wait() == Wait::None && pc == self.pc && x0 & !DELIVERED == kipc::msg::Status::Ok as u64
     }
 
     /// Checks the call after it, and says whether it checked the target, a
@@ -169,7 +182,7 @@ impl Before {
                 "which no method of it serves"
             };
             panic!(
-                "postcondition: call {:#06x} went ahead on {:x?}, {why}",
+                "postcondition: target: call {:#06x} went ahead on {:x?}, {why}",
                 self.number, self.target
             );
         }

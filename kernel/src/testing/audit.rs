@@ -278,31 +278,41 @@ pub fn after_test(last: bool) {
 }
 
 /// After an entry from EL0 that began with `restarts` restarts on this
-/// core: if a preemption point a test forced has stopped the call, the
-/// audit of what it left half done.
-pub fn after_call(restarts: u64) {
-    if super::trap::FORCE_PREEMPT.load(Relaxed) && percore::this_core().stats.restarts != restarts {
+/// core: if a preemption point a test forced has stopped `t`'s call, the
+/// audit of what it left half done. In fuzz mode, only for the calls the
+/// fuzzer wants audited (`super::fuzz`).
+pub fn after_call(t: crate::sched::object::Tcb, restarts: u64) {
+    if super::trap::FORCE_PREEMPT.load(Relaxed)
+        && percore::this_core().stats.restarts != restarts
+        && super::fuzz::audits_points(t)
+    {
         audit();
         AT_POINTS.fetch_add(1, Relaxed);
     }
+}
+
+/// How many audits have run, and how many microseconds each took, on
+/// average.
+pub fn cost() -> (u64, u64) {
+    let n = AUDITS.load(Relaxed);
+    let us = TICKS.load(Relaxed) * 1_000_000 / crate::timer::frequency();
+    (n, us / n.max(1))
 }
 
 /// Prints what the audits and the postconditions covered, and the audits'
 /// cost, for the runner's last step. In a full run of `tests` tests, fails
 /// if any of them didn't run where it should (module docs).
 pub fn report(tests: usize) {
-    let n = AUDITS.load(Relaxed).max(1);
+    let (n, each) = cost();
     let (after, points) = (AFTER_TESTS.load(Relaxed), AT_POINTS.load(Relaxed));
     let [targets, copies, advances] = super::post::checked();
-    let us = TICKS.load(Relaxed) * 1_000_000 / crate::timer::frequency();
     let most = |i: usize| MOST[i].load(Relaxed);
     let mut line = crate::log::Line::new();
     let _ = core::fmt::write(
         &mut line,
         format_args!(
             "audits: {n}, {after} of them after a test and {points} at forced preemption points, \
-             {} us each; at most {} slot arrays, {} capabilities, {} objects, {} frames\n",
-            us / n,
+             {each} us each; at most {} slot arrays, {} capabilities, {} objects, {} frames\n",
             most(0),
             most(1),
             most(2),

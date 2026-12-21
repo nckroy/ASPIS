@@ -47,6 +47,13 @@ pub struct Options {
     /// 127.0.0.1, and write the debuggers' attach files (ADR 0061, rule 1;
     /// the `gdb` module).
     pub gdb: Option<u16>,
+    /// Write the UART's lines to this file, not to our output (C71: the
+    /// kernel-call fuzzer keeps each boot's log beside its findings).
+    pub log: Option<PathBuf>,
+    /// The run directory's name under `build/`, in place of the one made
+    /// from the images and the machine: so two runs at once of one
+    /// configuration don't share an ESP image or a QMP socket.
+    pub work: Option<String>,
 }
 
 impl Default for Options {
@@ -68,6 +75,8 @@ impl Default for Options {
             resolution: None,
             window: false,
             gdb: None,
+            log: None,
+            work: None,
         }
     }
 }
@@ -222,6 +231,40 @@ impl Qemu {
         }
     }
 
+    /// Waits for the reader to copy QEMU's last lines, once QEMU is gone,
+    /// and appends them.
+    pub fn finish(&mut self, seen: &mut String) {
+        self.kill();
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+        self.take_lines(seen);
+    }
+
+    /// Stops every core over QMP, then asks the monitor each of
+    /// `commands`, such as `info registers -a` for each core's registers,
+    /// and returns its answers: for a guest that has gone silent, such as a
+    /// kernel that spins with its lock held.
+    pub fn ask(&self, commands: &[String]) -> Result<Vec<String>, String> {
+        let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
+        let mut send = |msg: &str| -> Result<String, String> {
+            s.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
+            s.write_all(b"\n").map_err(|e| e.to_string())?;
+            qmp_return(&mut r)
+        };
+        send(r#"{"execute":"qmp_capabilities"}"#)?;
+        send(r#"{"execute":"stop"}"#)?;
+        commands
+            .iter()
+            .map(|c| {
+                let c = c.replace('\\', "\\\\").replace('"', "\\\"");
+                send(&format!(
+                    r#"{{"execute":"human-monitor-command","arguments":{{"command-line":"{c}"}}}}"#
+                ))
+            })
+            .collect()
+    }
+
     /// Kills QEMU, if it still runs, and reaps it.
     pub fn kill(&mut self) {
         let _ = self.child.kill();
@@ -274,18 +317,20 @@ pub fn start(o: &Options) -> Qemu {
     // A run with the gdbstub has a directory of its own port's, so a second
     // run at once with `--gdb-port` keeps its own ESP image, variables,
     // QMP socket and attach files.
-    let work = build_dir().join(format!(
-        "run-{}-{}-{}c-{}{}{}",
-        images.file_name().map_or_else(
-            || o.flavor.name().into(),
-            |n| n.to_string_lossy().into_owned()
-        ),
-        o.config,
-        o.smp,
-        o.memory,
-        if o.virtualization { "-el2" } else { "" },
-        o.gdb.map_or_else(String::new, |p| format!("-gdb{p}"))
-    ));
+    let work = build_dir().join(o.work.clone().unwrap_or_else(|| {
+        format!(
+            "run-{}-{}-{}c-{}{}{}",
+            images.file_name().map_or_else(
+                || o.flavor.name().into(),
+                |n| n.to_string_lossy().into_owned()
+            ),
+            o.config,
+            o.smp,
+            o.memory,
+            if o.virtualization { "-el2" } else { "" },
+            o.gdb.map_or_else(String::new, |p| format!("-gdb{p}"))
+        )
+    }));
     fs::create_dir_all(&work).unwrap();
     let esp_img = work.join("esp.img");
     if o.direct {
@@ -395,9 +440,14 @@ pub fn start(o: &Options) -> Qemu {
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
 
-    // Copy the UART to our output, and pass each line on.
+    // Copy the UART to our output, or to the log file, and pass each line
+    // on.
     let stdout = child.stdout.take().unwrap();
     let (tx, lines) = mpsc::channel::<String>();
+    let mut log = o
+        .log
+        .as_ref()
+        .map(|p| fs::File::create(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display()))));
     let reader = thread::spawn(move || {
         let mut r = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -407,11 +457,18 @@ pub fn start(o: &Options) -> Qemu {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buf).into_owned();
-                    print!("{line}");
-                    let _ = std::io::stdout().flush();
-                    if tx.send(line).is_err() {
-                        break;
+                    match log.as_mut() {
+                        Some(f) => {
+                            let _ = f.write_all(line.as_bytes());
+                        }
+                        None => {
+                            print!("{line}");
+                            let _ = std::io::stdout().flush();
+                        }
                     }
+                    // The receiver may have gone: the log goes on to the
+                    // end.
+                    let _ = tx.send(line);
                 }
             }
         }
@@ -513,6 +570,53 @@ fn qmp_connect(sock: &Path) -> Result<(UnixStream, BufReader<UnixStream>), Strin
         return Err(format!("not a QMP greeting: {}", greeting.trim()));
     }
     Ok((s, r))
+}
+
+/// Reads QMP's answer to a command, past any events, and returns what it
+/// returned: for `human-monitor-command`, the monitor's text, unescaped.
+fn qmp_return(r: &mut BufReader<UnixStream>) -> Result<String, String> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("QMP closed".into());
+        }
+        if line.contains("\"error\"") {
+            return Err(line.trim().to_string());
+        }
+        if let Some(at) = line.find("\"return\"") {
+            let v = line[at + 8..].trim_start_matches([':', ' ']).trim_end();
+            let v = v.strip_suffix('}').unwrap_or(v).trim_end();
+            let text = v.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            return Ok(text.map_or_else(|| v.to_string(), unescape));
+        }
+    }
+}
+
+/// A JSON string's text, for the escapes QEMU's monitor writes.
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('u') => {
+                let hex: String = it.by_ref().take(4).collect();
+                if let Some(c) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(c);
+                }
+            }
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out
 }
 
 /// Saves the screen as a PNG through QMP.

@@ -120,6 +120,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-fuzz-root"
+version = "0.1.0"
+dependencies = [
+ "aspis-kfuzz",
+ "aspis-kil-format",
+ "aspis-rt",
+ "aspis-spawn",
+ "aspis-startup-block",
+ "idl-rt",
+ "initfs",
+ "kmsg",
+]
+
+[[package]]
+name = "aspis-fuzz-worker"
+version = "0.1.0"
+dependencies = [
+ "aspis-kfuzz",
+ "aspis-rt",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [
@@ -172,6 +195,23 @@ dependencies = [
  "idl-rt",
  "kabi",
  "kinterface",
+]
+
+[[package]]
+name = "aspis-kfuzz"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-rt",
+ "idl",
+ "idl-rt",
+ "kabi",
+ "kcap",
+ "kinterface",
+ "kirq",
+ "ksched",
+ "kvm",
 ]
 
 [[package]]
@@ -1461,6 +1501,7 @@ dependencies = [
  "addr2line",
  "aspis-crypto",
  "aspis-elf",
+ "aspis-kfuzz",
  "aspis-kil-format",
  "aspis-ksyms",
  "aspis-object-id",

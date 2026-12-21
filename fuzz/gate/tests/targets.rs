@@ -33,6 +33,12 @@ fn names_are_unique_and_plain() {
     for p in PROBES {
         assert!(!names.contains(p), "{p} is a probe and a target");
     }
+    // Its regressions' directory is the kernel-call fuzzer's.
+    assert!(
+        !names.contains(fuzz_gate::KERNEL_REGRESSIONS),
+        "a target can't be named {}",
+        fuzz_gate::KERNEL_REGRESSIONS
+    );
 }
 
 #[test]
@@ -74,8 +80,11 @@ fn committed_inputs_belong_to_targets() {
             let (target, name) = rest
                 .split_once('/')
                 .unwrap_or_else(|| panic!("{p} isn't in a target's directory"));
+            // The kernel-call fuzzer's programs, which its own command
+            // reads, and refuses if this build wouldn't write them.
+            let kernel = kind == "regressions" && target == fuzz_gate::KERNEL_REGRESSIONS;
             assert!(
-                fuzz_gate::target(target).is_some(),
+                kernel || fuzz_gate::target(target).is_some(),
                 "{p}: no target {target}"
             );
             assert!(

@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-fuzz-root"
+description = "The kernel-call fuzzer's supervisor, the root server of its images (test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# in test builds (ADR 0036, rule 6), for the kernel fuzzer's image (C71).
+# It is linked with the flags its build.rs gives (ADR 0035, rule 5). It
+# doesn't build for the host, so the host test and clippy lists leave it
+# out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-fuzz-root"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+aspis-rt.workspace = true
+# The programs, what a worker shares with the supervisor, and the plan.
+aspis-kfuzz.workspace = true
+# The spawn engine, and what it needs: the initial image, the startup
+# block's layout and the kernel interface library's header.
+aspis-spawn = { path = "../../crates/spawn" }
+aspis-startup-block.workspace = true
+aspis-kil-format.workspace = true
+initfs.workspace = true
+# The kernel's messages: faults, and memory and page requests.
+kmsg.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[lints]
+workspace = true

@@ -133,6 +133,9 @@ pub mod ipc;
 pub mod kernel;
 pub mod library;
 pub mod listing;
+#[cfg(any(not(target_os = "none"), aspis_test_build))]
+#[allow(unsafe_code)]
+pub mod raw;
 pub mod slots;
 #[allow(unsafe_code)]
 pub mod start;

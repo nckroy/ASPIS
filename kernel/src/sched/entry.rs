@@ -173,7 +173,7 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     }
     // What a preemption point left half done (C71; `crate::testing::audit`).
     #[cfg(aspis_test_build)]
-    crate::testing::timing::leave_out(|| crate::testing::audit::after_call(restarts));
+    crate::testing::timing::leave_out(|| crate::testing::audit::after_call(t, restarts));
     super::run::exit()
 }
 
@@ -246,8 +246,8 @@ fn svc(t: Tcb, esr: u64, trapped: u64) {
     // docs).
     let cx = crate::syscall::Cx { mark: take_mark(t) };
     #[cfg(aspis_test_build)]
-    if imm == crate::testing::trap::IMM {
-        crate::testing::trap::handle(t, &cx);
+    if crate::testing::fuzz::takes(t, imm, &cx) {
+        // The test trap's call, or a planted bug's (C71).
         return;
     }
     // The call check comes before the dispatch: from outside the library,

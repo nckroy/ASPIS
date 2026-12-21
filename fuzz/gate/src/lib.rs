@@ -206,6 +206,13 @@ pub const ORACLE_LIMITS: Limits = Limits {
     ..FUZZ_LIMITS
 };
 
+/// The directory of the kernel-call fuzzer's committed regressions,
+/// `fuzz/regressions/kernel/` (C71; ADR 0068, rule 13). It is no target of
+/// this harness's: each file is a program of `aspis-kfuzz`'s, which
+/// `cargo xtask fuzz kernel regressions` boots, and `cargo xtask test`
+/// with it. It has no seeds.
+pub const KERNEL_REGRESSIONS: &str = "kernel";
+
 /// One fuzz target: a `fuzz/fuzz_targets/<name>.rs` file and its `[[bin]]`
 /// in `fuzz/Cargo.toml`, its committed `fuzz/seeds/<name>/` and
 /// `fuzz/regressions/<name>/`, and what the harness needs to run it.
