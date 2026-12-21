@@ -15,8 +15,8 @@
 //! so nothing about fuzzing enters the product lock file (ADR 0068,
 //! rule 3): not the engine, and not libcrux, `crypto-differential`'s
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
-//! `kargs`, C07's, `aspis-crypto` (with its `quic` feature) and C09's
-//! `aspis-object-id`, from their paths. It is `std` and host-only; the
+//! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
+//! `aspis-object-id` and C18's `aspis-call`, from their paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -56,6 +56,7 @@ macro_rules! kinds {
 }
 
 pub mod abnf_targets;
+pub mod call_targets;
 pub mod crypto_oracle;
 pub mod crypto_repo;
 pub mod crypto_targets;
@@ -928,6 +929,95 @@ pub const INITFS_PARSE: Target = Target {
     dict: dict::initfs_parse,
 };
 
+/// What selects each `call-` target: the framing crate, and the grammar
+/// with the vectors its seeds are made from.
+const CALL_PATHS: &[&str] = &[
+    "crates/call",
+    "grammars/call-header.abnf",
+    "grammars/call-header.vectors",
+];
+
+/// What else does: the core grammar that call-header.abnf uses, and idl-rt,
+/// whose reader, writer, struct tails and envelope the framing is built
+/// on.
+const CALL_EXTRA_PATHS: &[&str] = &["grammars/core.abnf", "crates/idl-rt"];
+
+/// A whole message on kernel IPC (C18): word 0, the request header, its
+/// extensions and the spill descriptor, against the grammar's
+/// `ipc-message` ([`call_targets`]).
+pub const CALL_HEADER: Target = Target {
+    name: "call-header",
+    chunk: "C18",
+    adr: "0064, rules 2 to 7, 10 and 11; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_EXTRA_PATHS,
+    // One message on kernel IPC, 960 octets, plus 1 KiB.
+    max_len: call_targets::HEADER_MAX,
+    // The slowest seed, `max-len`, took 0.6 ms in the test build and 5 ms
+    // in the fuzz binary, as its first input, which loads the grammars.
+    // Peak memory, 0.2 MiB, the reference matcher's.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "ipc-message")),
+    run: call_targets::header,
+    kinds: call_targets::HEADER_KINDS,
+    kinds_of: call_targets::header_kinds,
+    seeds: call_targets::header_seeds,
+    dict: dict::call,
+};
+
+/// The bodies of the protocol methods that ride any session, and of their
+/// replies (C18). Its `grammar` is the longest body; the oracle holds the
+/// decoders to seven of the grammar's rules ([`call_targets`]).
+pub const CALL_PROTOCOL: Target = Target {
+    name: "call-protocol",
+    chunk: "C18",
+    adr: "0064, rule 8; 0066, rules 5 and 8; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_EXTRA_PATHS,
+    // Two selectors, a body beside word 0, 952 octets, plus 1 KiB.
+    max_len: call_targets::PROTOCOL_MAX,
+    // The slowest seed, `max-len`, a tail of 328 fields matched twice,
+    // took 1.5 ms in the test build and 6 ms in the fuzz binary, as its
+    // first input. Peak memory, near zero.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "session-dup-rep")),
+    run: call_targets::protocol,
+    kinds: call_targets::PROTOCOL_KINDS,
+    kinds_of: call_targets::protocol_kinds,
+    seeds: call_targets::protocol_seeds,
+    dict: dict::call,
+};
+
+/// The bodies of stream messages (C18): an opening reply's prefix, a batch
+/// of entries, and a stream end with its error envelope. Its `grammar` is
+/// the longest body; the oracle holds the decoders to three of the
+/// grammar's rules ([`call_targets`]).
+pub const CALL_STREAM: Target = Target {
+    name: "call-stream",
+    chunk: "C18",
+    adr: "0066, rules 6 to 8; 0065, rule 1; 0068, rules 4 and 5",
+    paths: CALL_PATHS,
+    extra_paths: CALL_EXTRA_PATHS,
+    // A selector, a body beside word 0, 952 octets, plus 1 KiB.
+    max_len: call_targets::STREAM_MAX,
+    // The slowest seed, `max-len`, 219 entries, took 0.5 ms in the test
+    // build and 5 ms in the fuzz binary, as its first input. Peak memory,
+    // 0.1 MiB.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "stream-batch")),
+    run: call_targets::stream,
+    kinds: call_targets::STREAM_KINDS,
+    kinds_of: call_targets::stream_kinds,
+    seeds: call_targets::stream_seeds,
+    dict: dict::call,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -941,7 +1031,8 @@ pub const INITFS_PARSE: Target = Target {
 /// `fuzz::WORD_ARMS` is empty have none
 /// ([`idl_targets::KERNEL_WORD_ARMS`]). C17b's loader parsers, the ELF
 /// load policy, the startup block and `crates/initfs`, are the three rows
-/// after them ([`loader_targets`]). The order matters: the nightly deals
+/// after them ([`loader_targets`]), and C18's framing codecs are the three
+/// `call-` rows, last ([`call_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -978,12 +1069,15 @@ pub const TARGETS: &[Target] = &[
     ELF_LOAD_PLAN,
     STARTUP_BLOCK,
     INITFS_PARSE,
+    CALL_HEADER,
+    CALL_PROTOCOL,
+    CALL_STREAM,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Five keep each shard at 7 or 6 of the 31 targets,
+/// files against it). Five keep each shard at 7 or 6 of the 34 targets,
 /// so each gets the full 600 s inside its shard's 4,200 s budget; a shard
 /// past 8 targets fails `nightly_shards`, and a sixth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

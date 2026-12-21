@@ -297,6 +297,30 @@ pub fn object_id_text() -> Vec<Vec<u8>> {
     d
 }
 
+/// The `call-` targets: the call-header grammar's literals; word 0 of each
+/// message type, and the protocol methods' numbers; a trace context's
+/// first word; the spill length's limits; an envelope's `retry_after` and
+/// `cause` tags; and big-endian integers (ADR 0064; ADR 0066).
+pub fn call() -> Vec<Vec<u8>> {
+    use aspis_call::{MAX_MESSAGE, extension::TRACE_CONTEXT, protocol::ProtocolMethod};
+    let mut d = literals(&["call-header"]);
+    for (code, words) in [(1, 4), (2, 1), (3, 1), (4, 3), (5, 1), (6, 1)] {
+        d.push(vec![aspis_call::VERSION, code, 0, 0, 1, 2, words, 0]);
+    }
+    // An error reply with method 0, which no other message may carry.
+    d.push(vec![aspis_call::VERSION, 3, 0, 0, 0, 0, 1, 0]);
+    // A request with a trace context, and a spilled one.
+    d.push(vec![aspis_call::VERSION, 1, 0, 0, 1, 2, 8, 0]);
+    d.push(vec![aspis_call::VERSION, 1, 0, 1, 1, 2, 4, 0]);
+    d.extend(ProtocolMethod::ALL.map(|m| m.number().to_be_bytes().to_vec()));
+    d.push(vec![TRACE_CONTEXT, 3, 0, 1, 0, 0, 0, 0]);
+    let max = u64::from(MAX_MESSAGE);
+    d.extend([max, max - 8, max - 32].map(|n| n.to_be_bytes().to_vec()));
+    d.extend([vec![0, 7, 0, 0, 0, 50], vec![0, 8, 0, 0, 0, 8]]);
+    d.extend(be_integers());
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

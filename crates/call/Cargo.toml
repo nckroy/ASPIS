@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-call"
+description = "The ASPIS call protocol: the codecs of call headers, extensions, spill descriptors, protocol methods and stream messages (ADR 0064, ADR 0066)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/header 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The wire codecs, the error envelope and the system errors.
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+# The reference matcher, for grammars/call-header.abnf.
+abnf.workspace = true
+# The kernel's own messages, which this crate's decoder must read.
+kmsg.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "header"
+path = "tests/header.rs"
+
+[[test]]
+name = "extension"
+path = "tests/extension.rs"
+
+[[test]]
+name = "spill"
+path = "tests/spill.rs"
+
+[[test]]
+name = "protocol"
+path = "tests/protocol.rs"
+
+[[test]]
+name = "stream"
+path = "tests/stream.rs"
+
+[[test]]
+name = "refusals"
+path = "tests/refusals.rs"
+
+[[test]]
+name = "grammar"
+path = "tests/grammar.rs"

@@ -619,3 +619,242 @@ fn long_name_runs_are_left_unjudged() {
         );
     });
 }
+
+/// A seed of a `call-` target, by name.
+fn call_seed(seeds: Vec<(String, Vec<u8>)>, name: &str) -> Vec<u8> {
+    let found = seeds.into_iter().find(|(n, _)| n == name);
+    found.unwrap_or_else(|| panic!("no seed {name}")).1
+}
+
+/// `call-header`'s checks, each against a decoder or an encoder with one
+/// bug: one that takes what a receiver must refuse, one that gives another
+/// reason, one that refuses an unknown informational flag, one that
+/// miscounts capabilities, one that loses those flags, one that takes
+/// method 0 on another answer or refuses it on an error reply, and one that
+/// can't answer a request or echoes the wrong method.
+#[test]
+fn call_header_checks_catch_wrong_codecs() {
+    use aspis_call::{
+        Error,
+        extension::Extensions,
+        header::{Answer, Body, Cancel, Info, Message, Request, RequestHead, RequestId},
+        header::{Response, ResponseHead},
+        spill::SpillRef,
+    };
+    use fuzz_gate::call_targets::encode_message;
+    common::on_big_stack(|| {
+        let real = |d: &[u8]| Message::decode(d).map(drop);
+        let request = |info: u8, body: Body<'_>| {
+            encode_message(&Message::Request(Request {
+                head: RequestHead {
+                    info: Info(info),
+                    method: 1,
+                    deadline: 0,
+                    id: RequestId([1; 16]),
+                    extensions: Extensions::NONE,
+                },
+                body,
+            }))
+        };
+        // Word 4 is a critical extension of a kind nobody knows.
+        let mut critical = request(0, Body::Inline(&[0x80, 0, 0, 0, 0, 0, 0, 0]));
+        critical[6] = 5;
+        let mut cut = request(0, Body::Inline(&[0; 15]));
+        cut[3] = 1;
+        let spill = SpillRef {
+            offset: 0,
+            length: (1 << 24) - 32,
+        };
+        let mut long = request(0, Body::Spilled(spill));
+        *long.last_mut().unwrap() += 1;
+        for (input, why) in [
+            (&critical, Error::CriticalExtension),
+            (&cut, Error::SpillDescriptor),
+            (&long, Error::TooLarge),
+        ] {
+            assert_eq!(real(input), Err(why));
+            oracle::check_message_agreement(input, real);
+            assert!(panics(|| oracle::check_message_agreement(
+                input,
+                |_| Ok(())
+            )));
+            assert!(panics(|| oracle::check_message_agreement(input, |_| {
+                Err(Error::Truncated)
+            })));
+        }
+        let later = request(0x80, Body::Inline(b"body"));
+        oracle::check_message_agreement(&later, real);
+        assert!(panics(|| oracle::check_message_agreement(&later, |d| {
+            if d[2] > 1 { Err(Error::Flags) } else { real(d) }
+        })));
+        // A message the grammar rejects, taken, or refused for a reason
+        // that says the grammar takes it.
+        assert!(panics(|| oracle::check_message_agreement(
+            &later[..31],
+            |_| { Ok(()) }
+        )));
+        assert!(panics(|| oracle::check_message_agreement(
+            &later[..31],
+            |_| { Err(Error::TooLarge) }
+        )));
+
+        // Method 0: an error reply's, and no other message's.
+        for code in 1..=6u8 {
+            let words = [4, 1, 1, 3, 1, 1][usize::from(code) - 1];
+            let mut m = vec![1, code, 0, 0, 0, 0, words, 0];
+            m.resize(usize::from(words) * 8, 1);
+            oracle::check_message_agreement(&m, real);
+            let wrong = real(&m).err().map_or(Err(Error::Method), |_| Ok(()));
+            assert_eq!(wrong.is_err(), code == 3, "type {code}");
+            assert!(panics(|| oracle::check_message_agreement(&m, |_| wrong)));
+        }
+        let head = |d: &[u8]| {
+            let mut buf = [0; ResponseHead::OCTETS];
+            let mut w = idl_rt::wire::Writer::new(&mut buf);
+            ResponseHead::error_to(d).encode(&mut w, None)?;
+            Ok(buf.to_vec())
+        };
+        let mut unnamed = later.clone();
+        unnamed[4..6].fill(0);
+        for input in [&later, &unnamed, &later[..5].to_vec(), &Vec::new()] {
+            oracle::check_error_head(input, head);
+            assert!(panics(|| oracle::check_error_head(input, |_| {
+                Err(idl_rt::wire::EncodeError::Bounds)
+            })));
+        }
+        // One that never echoes, and one that reads a method that is cut.
+        assert!(panics(|| oracle::check_error_head(&later, |_| head(&[]))));
+        let mut cut = later[..5].to_vec();
+        cut[4] = 7;
+        assert!(panics(|| oracle::check_error_head(&cut, |d| {
+            head(&[d, &[0]].concat())
+        })));
+
+        oracle::check_message_round_trip(&later, encode_message);
+        assert!(panics(|| oracle::check_message_round_trip(&later, |m| {
+            let mut b = encode_message(m);
+            b[2] &= 1;
+            b
+        })));
+
+        // A spilled stream item has one capability: its memory object.
+        let item = Response {
+            head: ResponseHead {
+                answer: Answer::Item,
+                info: Info::NONE,
+                method: 1,
+            },
+            body: Body::Spilled(spill),
+        };
+        let input = encode_message(&Message::Response(item));
+        oracle::check_own_caps(&input, |n| item.own_caps(n));
+        assert!(panics(|| oracle::check_own_caps(&input, |n| {
+            n.checked_sub(1).ok_or(Error::Capabilities)
+        })));
+        assert!(panics(|| oracle::check_own_caps(&input, Ok)));
+
+        // A cancel: its informational flags are ignored and kept, as any
+        // message's are, and it has no capabilities.
+        let cancel = Message::Cancel(Cancel {
+            info: Info(0x80),
+            method: 1,
+            id: RequestId([1; 16]),
+        });
+        let input = encode_message(&cancel);
+        oracle::check_message_agreement(&input, real);
+        assert!(panics(|| oracle::check_message_agreement(&input, |_| {
+            Err(Error::Flags)
+        })));
+        oracle::check_own_caps(&input, |n| cancel.own_caps(n));
+        assert!(panics(|| oracle::check_own_caps(&input, |n| {
+            if n <= 3 {
+                Ok(n)
+            } else {
+                Err(Error::Capabilities)
+            }
+        })));
+    });
+}
+
+/// `call-protocol`'s agreement, against decoders that ignore the
+/// capability count or index, or give the wrong reason.
+#[test]
+fn call_protocol_agreement_catches_wrong_decoders() {
+    use aspis_call::{Error, protocol::ProtocolMethod as M};
+    common::on_big_stack(|| {
+        let check = |m, reply, body: &[u8], caps, got| {
+            !panics(|| oracle::check_protocol_agreement(m, reply, body, caps, got))
+        };
+        let caps = Err(Error::Capabilities);
+        let empty = [0u8; 5];
+        assert!(check(M::SessionDup, true, &empty, 1, Ok(())));
+        assert!(!check(M::SessionDup, true, &empty, 1, caps));
+        for n in [0, 2, 3, 4] {
+            assert!(check(M::SessionDup, true, &empty, n, caps), "{n}");
+            assert!(!check(M::SessionDup, true, &empty, n, Ok(())), "{n}");
+        }
+        let other = [1, 0, 0, 0, 0];
+        assert!(check(M::StreamReady, true, &other, 1, caps));
+        assert!(!check(M::StreamReady, true, &other, 1, Ok(())));
+        let stream = 7u32.to_be_bytes();
+        assert!(check(M::StreamClose, false, &stream, 0, Ok(())));
+        assert!(check(M::StreamClose, false, &stream, 1, caps));
+        assert!(!check(M::StreamClose, false, &stream, 1, Ok(())));
+        // Stream 0, taken, or blamed on the capabilities.
+        assert!(check(
+            M::StreamClose,
+            false,
+            &[0; 4],
+            1,
+            Err(Error::StreamId)
+        ));
+        assert!(!check(M::StreamClose, false, &[0; 4], 0, Ok(())));
+        assert!(!check(M::StreamClose, false, &[0; 4], 1, caps));
+        // The empty replies, and the reply that doesn't exist.
+        assert!(check(M::SessionClose, true, &[], 0, Ok(())));
+        assert!(!check(M::SessionClose, true, &[0], 0, Ok(())));
+        assert!(check(M::StreamNext, true, &[], 0, Err(Error::Type)));
+        assert!(!check(M::StreamNext, true, &[], 0, Ok(())));
+    });
+}
+
+/// `call-stream`'s checks, against decoders that take positions out of
+/// order, stream 0 or a cause nested 4 deep, and a writer that drops an
+/// entry or splits one.
+#[test]
+fn call_stream_checks_catch_wrong_codecs() {
+    use aspis_call::{Error, stream::StreamBatch};
+    use fuzz_gate::call_targets::{stream_seeds, write_batch};
+    common::on_big_stack(|| {
+        let twice = [&[0, 0, 0, 2][..], &[2; 9], &[2; 9]].concat();
+        oracle::check_batch_agreement(&twice, Err(Error::Position));
+        assert!(panics(|| oracle::check_batch_agreement(&twice, Ok(()))));
+        oracle::check_open_agreement(&[0; 12], Err(Error::StreamId));
+        assert!(panics(|| oracle::check_open_agreement(&[0; 12], Ok(()))));
+
+        let deep = |name: &str| call_seed(stream_seeds(), name)[1..].to_vec();
+        let refused = Err(Error::Envelope);
+        for name in ["nested-3", "nested-3-768"] {
+            oracle::check_end_agreement(&deep(name), Ok(()));
+            assert!(panics(|| oracle::check_end_agreement(&deep(name), refused)));
+        }
+        oracle::check_end_agreement(&deep("nested-4"), refused);
+        assert!(panics(|| {
+            oracle::check_end_agreement(&deep("nested-4"), Ok(()));
+        }));
+
+        let batch = call_seed(stream_seeds(), "most-entries")[1..].to_vec();
+        let entries: Vec<_> = StreamBatch::decode(&batch).unwrap().iter().collect();
+        oracle::check_batch_writer(&batch, &entries, write_batch);
+        assert!(panics(|| {
+            oracle::check_batch_writer(&batch, &entries, |e, room| write_batch(&e[1..], room));
+        }));
+        // Right with room for all, and short when there isn't.
+        assert!(panics(|| {
+            oracle::check_batch_writer(&batch, &entries, |e, room| {
+                let n = if room < batch.len() { 1 } else { e.len() };
+                write_batch(&e[..n], room)
+            });
+        }));
+    });
+}

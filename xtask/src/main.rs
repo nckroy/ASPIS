@@ -891,6 +891,8 @@ fn test(host_only: bool) {
                 "-p",
                 "idl-rt",
                 "-p",
+                "aspis-call",
+                "-p",
                 "idl",
                 "-p",
                 "idlc",
@@ -1541,6 +1543,8 @@ fn lint() {
         "-p",
         "idl-rt",
         "-p",
+        "aspis-call",
+        "-p",
         "idl",
         "-p",
         "idlc",
@@ -1623,7 +1627,8 @@ fn lint() {
     // server and the process manager run (C17b), and aspis-ksyms, the
     // panic symbol table's reader the kernel and the stub run,
     // aspis-kdebug, the kernel's debugging logic, and aspis-core-dump,
-    // the core writer and reader a fault handler runs (C70).
+    // the core writer and reader a fault handler runs (C70), and
+    // aspis-call, the call protocol every server and client runs (C18).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1634,7 +1639,7 @@ fn lint() {
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
-            .args(["-p", "aspis-core-dump"])
+            .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",

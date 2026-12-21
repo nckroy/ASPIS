@@ -472,8 +472,9 @@ fn a_change_selects_its_targets() {
     // whose oracle matches against kernel-args.abnf, the idl- targets,
     // whose oracles match against names.abnf, idl.abnf and the generated
     // grammars, object-id-text, whose oracle matches against
-    // object-id.abnf, and initfs-parse, whose one-way check matches
-    // against initfs.abnf.
+    // object-id.abnf, initfs-parse, whose one-way check matches against
+    // initfs.abnf, and the call- targets, whose oracles match against
+    // call-header.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -488,7 +489,10 @@ fn a_change_selects_its_targets() {
             "idl-decode",
             "idl-generated",
             "object-id-text",
-            "initfs-parse"
+            "initfs-parse",
+            "call-header",
+            "call-protocol",
+            "call-stream"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -506,7 +510,11 @@ fn a_change_selects_its_targets() {
     };
     let idl3 = ["idl-front-end", "idl-decode", "idl-generated"];
     let idl4 = ["idl-names", "idl-front-end", "idl-decode", "idl-generated"];
-    assert_eq!(names(&["crates/idl-rt/src/names.rs"]), with_kernel(&idl4));
+    // C18's framing codecs are built on idl-rt too.
+    let call = ["call-header", "call-protocol", "call-stream"];
+    let mut idl_rt = with_kernel(&idl4);
+    idl_rt.extend(call);
+    assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     assert_eq!(names(&["crates/idl/src/value.rs"]), with_kernel(&idl3));
     assert_eq!(
         names(&["crates/interfaces/build.rs"]),
@@ -591,7 +599,13 @@ fn a_change_selects_its_targets() {
         names(&["grammars/json.abnf"]),
         with(&["idl-names", "idl-front-end"])
     );
-    assert_eq!(names(&["grammars/core.abnf"]), with(&idl4));
+    let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
+    assert_eq!(names(&["grammars/core.abnf"]), with(&idl_call));
+    // C18's framing: the crate, its grammar and its vectors.
+    assert_eq!(names(&["crates/call/src/header.rs"]), call);
+    for file in ["grammars/call-header.abnf", "grammars/call-header.vectors"] {
+        assert_eq!(names(&[file]), with(&call), "{file}");
+    }
     // The object ID text form, which names.abnf, json.abnf and idl.abnf
     // use, and its library, which idl-rt and idl use (ADR 0070), select
     // their own target, object-id-text, and the IDL targets.
@@ -780,7 +794,8 @@ fn nightly_shards() {
     // so each target's share of a shard's 4200 s budget stays at about 8
     // minutes or more (525 s at 8; up to 7 keep the full 600 s). C17a's
     // 13 kernel rows took the table to 28, and the shards from 2 to 5, 6
-    // or 5 each; C17b's three loader rows to 31, 7 or 6 each. At 41
+    // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
+    // three framing rows to 34, 7 or 6 each. At 41
     // targets a shard would hold 9 (466 s), and a sixth shard comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
@@ -887,6 +902,9 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/crypto/src"], "{name}");
     }
     assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
+    for name in ["call-header", "call-protocol", "call-stream"] {
+        assert_eq!(dirs(name), ["crates/call/src"], "{name}");
+    }
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

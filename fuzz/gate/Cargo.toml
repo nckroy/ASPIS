@@ -69,6 +69,8 @@ initfs = { path = "../../crates/initfs", features = ["std"] }
 # "Engine and tools"). `unaligned` reads its fields from any offset, since
 # `aspis-elf` asks no alignment of `PT_DYNAMIC` or the relocation table.
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
+# C18's framing codecs, for the `call-` targets.
+aspis-call = { path = "../../crates/call" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

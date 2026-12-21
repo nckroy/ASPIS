@@ -10,9 +10,11 @@
 //!
 //! It also checks that `grammars/core.abnf` and `grammars/names.abnf` are
 //! byte for byte the blocks in docs/design/call-language.md ("The core
-//! grammar" and "The names grammar"), and that `grammars/object-id.abnf`,
-//! after its license lines, is the block in ADR 0070, rule 2, so the
-//! documents and the files can't drift apart.
+//! grammar" and "The names grammar"), that `grammars/call-header.abnf` is
+//! the two blocks there that make it up ("The call-header grammar" and
+//! "The error envelope"), and that `grammars/object-id.abnf`, after its
+//! license lines, is the block in ADR 0070, rule 2, so the documents and
+//! the files can't drift apart.
 
 use std::{collections::BTreeSet, fs, process::Command};
 
@@ -90,6 +92,19 @@ fn after_license(text: &[u8]) -> &[u8] {
     rest
 }
 
+/// `grammars/call-header.abnf` as the call-language note `doc` gives it:
+/// the block under "The call-header grammar", whose last line says that the
+/// error envelope's rules follow, with that line replaced by the block
+/// under "The error envelope".
+fn call_header_in_doc(doc: &str) -> Option<String> {
+    let header = block_in_doc(doc, "### The call-header grammar")?;
+    let (rules, last) = header.trim_end_matches('\n').rsplit_once('\n')?;
+    last.starts_with("; ---- The error envelope (ADR 0065) follows ")
+        .then_some(())?;
+    let envelope = block_in_doc(doc, "### The error envelope")?;
+    Some(format!("{rules}\n{envelope}"))
+}
+
 /// Checks every grammar and its vectors, and fails if any disagree.
 pub fn check() {
     let mut roots = vec!["grammars"];
@@ -132,6 +147,13 @@ pub fn check() {
                 failed = true;
             }
         }
+    }
+
+    let file = "grammars/call-header.abnf";
+    let text = fs::read(root().join(file)).unwrap_or_default();
+    if call_header_in_doc(NOTE).is_none_or(|b| b.as_bytes() != text) {
+        println!("FAIL {file}: differs from its two blocks in {NOTE}");
+        failed = true;
     }
 
     let grammars: Vec<&String> = files.iter().filter(|p| p.ends_with(".abnf")).collect();

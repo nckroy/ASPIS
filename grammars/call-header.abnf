@@ -1,0 +1,142 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: core
+;
+; The ASPIS call header, framing and protocol methods (ADR 0064),
+; stream entries (ADR 0066) and the error envelope (ADR 0065).
+
+; ---- Messages on kernel IPC -------------------------------------------
+ipc-message   = ipc-request / response / ipc-cancel
+ipc-request   = %x01 %x01 req-flags method hwords %x00 deadline-count
+                request-id *extension body
+                ; constraint: header words hwords
+deadline-count = u64                       ; absolute virtual count; 0 = none
+ipc-cancel    = %x01 %x04 OCTET %x00 method %x03 %x00 request-id
+
+response      = %x01 ( %x02 reply-flags method / %x03 OCTET %x00 error-method
+                     / %x05 item-flags method / %x06 OCTET %x00 method )
+                %x01 %x00 body
+
+req-flags     = OCTET ( %x00 / %x01 )      ; informational octet, then spilled
+reply-flags   = OCTET %x00-03              ; spilled, stream
+item-flags    = OCTET ( %x00 / %x01 )      ; spilled
+method        = u16
+                ; constraint: not 0
+error-method  = u16                        ; 0: the request's is 0 or missing
+hwords        = u8
+                ; constraint: in 1..32
+request-id    = 16OCTET
+body          = *OCTET                     ; per method, generated (ADR 0067)
+                ; constraint: remaining octets
+spill-ref     = u64 spill-length           ; offset, length, in the last capability
+spill-length  = u64
+                ; constraint: at most 16777216
+
+; ---- Header extensions ---------------------------------------------------
+extension     = trace-ext / other-ext
+trace-ext     = %x01 %x03 %x00 trace-flags 4%x00 trace-id parent-id
+trace-flags   = OCTET
+trace-id      = 16OCTET
+                ; constraint: not 0
+parent-id     = 8OCTET
+                ; constraint: not 0
+other-ext     = ext-kind ext-words 6OCTET ext-rest
+ext-kind      = %x02-7F / %x80-FF          ; bit 7: critical
+ext-words     = u8
+ext-rest      = *OCTET
+                ; constraint: exactly ext-words words
+
+; ---- Messages on QUIC streams --------------------------------------------
+rpc-frame     = frame-length frame-rest
+frame-length  = u32
+                ; constraint: at most 16777292
+frame-rest    = cap-count %x00.00.00 cap-table rpc-message
+                ; constraint: exactly frame-length octets
+cap-table     = *3cap-desc
+                ; constraint: exactly cap-count cap-desc elements
+cap-count     = %x00-03                    ; a closed code, not a growing count
+rpc-message   = rpc-request / rpc-response
+rpc-request   = %x01 %x01 rpc-flags method hwords %x00 time-remaining
+                request-id session-id *extension body
+                ; constraint: header words hwords
+rpc-response  = %x01 ( %x02 rpc-reply-flags method / %x03 rpc-flags error-method
+                     / %x05 rpc-flags method / %x06 rpc-flags method )
+                %x01 %x00 body
+rpc-flags     = OCTET %x00                 ; no spill on QUIC
+rpc-reply-flags = OCTET ( %x00 / %x02 )    ; stream
+time-remaining = u64                       ; nanoseconds
+                 ; constraint: not 0
+session-id    = u64                        ; 0 = the peer network server
+
+; capability descriptors (ADR 0066)
+cap-desc      = cap-kind rights 6%x00 export-id object-size
+cap-kind      = %x01                       ; sender export
+              / %x02                       ; receiver export: returned to its exporter
+              / %x03                       ; immutable memory object, read-only
+rights        = %x00-0F                    ; bit 0 read, 1 write, 2 grant, 3 grant-reply
+export-id     = u64
+object-size   = u64                        ; octets, for kind %x03; otherwise 0
+
+; ---- Protocol method bodies -------------------------------------------------
+stream-id     = u32
+                ; constraint: not 0
+stream-next   = stream-id u64 max-items    ; method 0xFF01
+max-items     = u32
+                ; constraint: not 0
+stream-close  = stream-id                  ; method 0xFF02
+stream-ready  = stream-id                  ; method 0xFF03
+stream-ready-rep = cap-ref one-field-tail  ; its reply
+session-close = ""                         ; method 0xFF04: empty body
+export-release = export-id wire-delta      ; method 0xFF05
+wire-delta    = u32
+                ; constraint: not 0
+export-read   = export-id u64 read-length  ; method 0xFF06
+read-length   = u32
+                ; constraint: in 1..65536
+export-read-rep = octets one-field-tail    ; its reply
+export-ended  = export-id                  ; method 0xFF07
+session-dup   = ""                         ; method 0xFF08: empty body
+session-dup-rep = cap-ref one-field-tail   ; its reply
+
+; The tail of a protocol reply struct with one required field (position 1):
+; no optional field is known, so every tail tag is 2 or above.
+one-field-tail = tail-count *later-field
+                 ; constraint: ascending tags
+                 ; constraint: exactly tail-count later-field elements
+later-field   = tag-after-1 octets
+tag-after-1   = u16
+                ; constraint: at least 2
+
+; ---- Stream messages (ADR 0066) ------------------------------------------------
+stream-open   = stream-id position         ; prefix of an opening reply's body
+stream-batch  = entry-count *stream-entry  ; body of a stream item
+                ; constraint: exactly entry-count stream-entry elements
+                ; constraint: ascending position
+entry-count   = u32                        ; 0: nothing yet (an empty batch)
+stream-entry  = item-entry / progress-entry / lost-entry
+item-entry    = %x01 position octets       ; the item, encoded per the IDL
+progress-entry = %x02 position             ; nothing for this stream up to position
+lost-entry    = %x03 position u64          ; that many items before position are lost
+position      = u64
+stream-end    = %x04 error                 ; error: an envelope follows
+              / %x00-03 / %x05-FF          ; 0 complete, 1 closed, 2 expired,
+                                           ; 3 session ended, 5 superseded;
+                                           ; others: unknown, read as closed
+
+; ---- The error envelope (ADR 0065) ------------------------------------------
+error         = outcome disposition object-id u16 error-code octets error-tail
+                ; constraint: length at most 768
+outcome       = %x01-04
+disposition   = OCTET                      ; open: unknown values mean "don't retry"
+error-code    = u16
+                ; constraint: not 0
+error-tail    = tail-count *error-opt
+                ; constraint: ascending tags
+                ; constraint: exactly tail-count error-opt elements
+error-opt     = error-cause / error-retry-after / error-unknown
+error-cause   = %x00.07 octets             ; holds an error; at most 3 nested (prose)
+error-retry-after = %x00.08 %x00.00.00.08 u64   ; nanoseconds
+error-unknown = error-unknown-tag octets   ; a field a later aspis.rpc minor adds
+error-unknown-tag = u16
+                ; constraint: at least 9
+error-key     = object-id u16 error-code   ; 36 octets: Fail and page-unavailable faults

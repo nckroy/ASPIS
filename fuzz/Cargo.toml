@@ -287,3 +287,24 @@ path = "fuzz_targets/initfs-parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "call-header"
+path = "fuzz_targets/call-header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-protocol"
+path = "fuzz_targets/call-protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-stream"
+path = "fuzz_targets/call-stream.rs"
+test = false
+doc = false
+bench = false

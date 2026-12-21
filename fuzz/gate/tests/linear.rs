@@ -489,6 +489,56 @@ fn parsers_scale_linearly() {
         // still give about 170.
         let (small, large) = proofs(512, 8192);
         scales_linearly("idl-decode", &small, &large, fuzz_gate::idl_targets::decode);
+        // C18's framing codecs, whole: their longest inputs are short, so
+        // each decoder runs alone too, on a spilled batch's 64 KiB.
+        use fuzz_gate::call_targets as call;
+        let body = |n: usize| {
+            let mut m = vec![1, 2, 0, 0, 0, 1, 1, 0];
+            m.resize(n, 0x5A);
+            m
+        };
+        let max = call::HEADER_MAX;
+        scales_linearly("call-header", &body(max / 16), &body(max), call::header);
+        let batch = |entries: u32| {
+            let mut b = vec![call::BATCH];
+            b.extend(entries.to_be_bytes());
+            for p in 0..u64::from(entries) {
+                b.push(2);
+                b.extend(p.to_be_bytes());
+            }
+            b
+        };
+        let most = (call::STREAM_MAX as u32 - 5) / 9;
+        let (small, large) = (batch(most / 16), batch(most));
+        scales_linearly("call-stream, a batch", &small, &large, call::stream);
+        scales_linearly(
+            "StreamBatch::decode",
+            &batch(450)[1..],
+            &batch(7200)[1..],
+            |b| {
+                assert_eq!(
+                    aspis_call::stream::StreamBatch::decode(b).unwrap().len() as usize,
+                    b.len() / 9
+                );
+            },
+        );
+        let tail = |fields: u32| {
+            let mut b = vec![0];
+            b.extend(fields.to_be_bytes());
+            for tag in 0..fields as u16 {
+                b.extend((tag + 2).to_be_bytes());
+                b.extend([0; 4]);
+            }
+            use aspis_call::protocol::ProtocolMethod::SessionDup;
+            call::protocol_input(SessionDup, true, 1, &b)
+        };
+        let most = (call::PROTOCOL_MAX as u32 - 7) / 6;
+        scales_linearly(
+            "call-protocol, a tail",
+            &tail(most / 16),
+            &tail(most),
+            call::protocol,
+        );
     });
 }
 
