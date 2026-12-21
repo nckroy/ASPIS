@@ -773,8 +773,9 @@ crate::kernel_test!(many_refills_release_in_batches, {
     const N: u64 = 300;
     let mut sc = scratch();
     let cs = many(&mut sc, ObjectType::SchedContext(8), N);
+    let budget = super::boot::timing().shortest_us(run::clock());
     for i in 0..N {
-        context::configure(control(), cs.offset(i), 10, 1_000_000, 0, 0).unwrap();
+        context::configure(control(), cs.offset(i), budget, 1_000_000, 0, 0).unwrap();
     }
     let start = crate::timer::now();
     for i in 0..N {

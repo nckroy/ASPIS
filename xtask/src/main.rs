@@ -977,7 +977,15 @@ fn test(host_only: bool) {
             flavor: Flavor::Production,
             config: config.into(),
             expect: Some("M1 ends here".into()),
-            require: vec!["root server: ".into(), "suspended until C19".into()],
+            // QEMU's budget minimums are the unmeasured ones, and the boot
+            // log says so (ADR 0051, rule 1; kernel specification K94).
+            require: vec![
+                "linux,dummy-virt: at least 5 us left for a call, 5 us from dispatch to trap, \
+                 shortest budget 10 us; unmeasured"
+                    .into(),
+                "root server: ".into(),
+                "suspended until C19".into(),
+            ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             ..qemu::Options::default()
         };

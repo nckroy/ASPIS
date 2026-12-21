@@ -18,8 +18,8 @@
 //! rule 1). The crate is `no_std`, has no `unsafe`, allocates nothing, and
 //! never panics on its input.
 //!
-//! - [`time`]: microseconds and counts of the virtual timer, and the compare
-//!   value (ADR 0051, rules 1 and 5).
+//! - [`time`]: microseconds and counts of the virtual timer, the platforms'
+//!   budget minimums (K94), and the compare value (ADR 0051, rules 1 and 5).
 //! - [`refill`]: the sporadic server's refills (ADR 0051, rule 1).
 //! - [`share`]: the share check against a job's share of a core (ADR 0058,
 //!   rule 8; K13).

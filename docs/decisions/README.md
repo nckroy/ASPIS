@@ -76,17 +76,17 @@ These come from the project brief and aren't re-decided here:
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25 |
 | [0039](0039-no-uefi-runtime-services.md) | No UEFI runtime services after boot | Accepted | 2026-11-25 |
 | [0040](0040-the-stub-checks-the-initial-image.md) | The stub checks the initial image against a digest in `aspis.efi` | Accepted | 2026-11-25 |
-| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25, updated 2026-12-19 |
+| [0041](0041-boot-abi.md) | The boot ABI: entry state, boot information and kernel arguments | Accepted | 2026-11-25, updated 2026-12-21 |
 | [0042](0042-log-ring-and-panic-path.md) | The kernel log ring and the panic path | Accepted | 2026-11-25, updated 2026-12-19 |
 | [0043](0043-qemu-boots-with-acpi-off.md) | QEMU configurations turn ACPI off, so the firmware passes the device tree | Superseded by [0036](0036-qemu-configuration-and-test-builds.md) | 2026-11-25 |
 | [0044](0044-stub-undoes-grubs-command-line.md) | The stub undoes GRUB's rewriting of the command line | Superseded by [0041](0041-boot-abi.md) | 2026-11-25 |
 | [0045](0045-linking-the-kernel-and-stub-on-stable-rust.md) | Linking the kernel and the stub on stable Rust | Superseded by [0035](0035-toolchain-image-linkage-and-esp-layout.md) | 2026-11-25 |
 | [0046](0046-fallback-fonts-for-wgl4-symbols.md) | Fallback Noto fonts for the WGL4 symbols Noto Sans Mono lacks | Accepted | 2026-11-25 |
-| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-20 |
+| [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-21 |
 | [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-12-19 |
 | [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-19 |
 | [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-19 |
-| [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-12-20 |
+| [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-12-21 |
 | [0052](0052-smp-bring-up-and-the-kernel-lock.md) | SMP: PSCI bring-up and one kernel lock | Accepted | 2026-11-25 |
 | [0053](0053-eventcounts.md) | Eventcounts | Accepted | 2026-11-25, updated 2026-11-27 |
 | [0054](0054-ipc-endpoints.md) | IPC: synchronous endpoints with deadlines and cancellation | Accepted | 2026-11-25 |

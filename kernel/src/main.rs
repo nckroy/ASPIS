@@ -314,7 +314,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     timer::init(fdt.as_ref());
     // The scheduler on the boot core, and the first thread (C12). From here
     // the boot core holds the kernel lock whenever it runs kernel code.
-    sched::init();
+    sched::init(fdt.as_ref(), s.sched_scale);
     // The root server's first thread: its spaces, IPC buffer and registers
     // (C17b). It stays suspended.
     root::start_thread();
@@ -670,5 +670,25 @@ mod tests {
         let s = settings::read(b"console=uart console.cell=24 log.size=64K", |_| {});
         assert!(s.console_uart && !s.console_fb);
         assert_eq!((s.cell, s.log_size), (Some(24), 64 * 1024));
+    });
+
+    crate::kernel_test!(sched_scale_only_raises, {
+        // ADR 0051, rule 1: the argument multiplies the platform's budget
+        // minimums by a whole number from 1; anything else is refused, and
+        // leaves them as they are.
+        assert_eq!(settings::read(b"log.level=debug", |_| {}).sched_scale, 1);
+        assert_eq!(settings::read(b"sched.scale=4", |_| {}).sched_scale, 4);
+        for bad in [
+            &b"sched.scale=0"[..],
+            b"sched.scale=-1",
+            b"sched.scale=0.5",
+            b"sched.scale=99999999999999999999",
+        ] {
+            let mut refused = 0;
+            let s = settings::read(bad, |n| {
+                refused += usize::from(matches!(n, settings::Note::BadValue("sched.scale")));
+            });
+            assert_eq!((s.sched_scale, refused), (1, 1));
+        }
     });
 }

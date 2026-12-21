@@ -4,7 +4,7 @@
 # 0041. The boot ABI: entry state, boot information and kernel arguments
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -92,6 +92,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - **The first keys are:**
      - `console` (`fb`, `uart` or `fb,uart`), and `console.cell` (`16`, `24` or `32`; [0034](0034-noto-fonts-under-ofl.md), rule 4);
      - `log.size` and `log.level` ([0042](0042-log-ring-and-panic-path.md));
+     - `sched.scale`, a whole number from 1, which multiplies the platform's minimum left for a call and its time from a dispatch to the trap, for slow simulators; the kernel ignores one that would take the shortest budget past 1 ms ([0051](0051-scheduling-timers-and-deadlines.md), rule 1);
      - `initfs`, an ESP path that only the stub reads (rule 6).
    - **Other keys.** Keys under `root.` are passed to the root server without being read. The root server reads `root.<entry>.<key>=v` as `key=v` in that entry's environment, and `root.<key>` as its own. No `root.` argument grants authority ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 10). In test builds, keys under `test.` are reserved ([0036](0036-qemu-configuration-and-test-builds.md), rule 7). Any other key is logged and ignored.
    - **The grammar file.** The grammar, each key's value rules and test vectors live in a grammar file that CI checks ([0013](0013-abnf-for-protocols-and-calls.md), rule 6). The parser is a fuzzing target (C71).

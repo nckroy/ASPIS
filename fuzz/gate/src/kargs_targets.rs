@@ -40,6 +40,7 @@ const LOOKED_UP: &[&str] = &[
     "console.cell",
     "log.size",
     "log.level",
+    "sched.scale",
     "initfs",
     "test.panic",
 ];

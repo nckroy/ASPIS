@@ -24,8 +24,8 @@
 //!   refills, as seL4's `MIN_REFILLS` is 2.
 //! - **When the list is full**, a new refill merges into the last one, which
 //!   moves the last one later.
-//! - **A head smaller than the minimum budget** merges into the next refill,
-//!   so the thread isn't dispatched for a sliver.
+//! - **A head smaller than the minimum left for a call** merges into the
+//!   next refill, so the thread isn't dispatched for a sliver.
 //! - **An overrun** — the timer interrupt is taken a little after the
 //!   budget's end — is charged to the next refills, as if used at their
 //!   times, so the amounts still sum to the budget. A charge is capped at
@@ -59,7 +59,9 @@ pub struct Refill {
 pub struct State {
     pub budget: u64,
     pub period: u64,
-    /// The smallest amount worth dispatching a thread for.
+    /// The smallest amount worth dispatching a thread for, and the least a
+    /// system call may have left at its trap: the platform's minimum left
+    /// for a call ([`crate::time::Timing::left`]).
     pub min_budget: u64,
     pub head: u32,
     pub count: u32,
@@ -79,7 +81,8 @@ pub enum Invalid {
 /// The result of charging time to a context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Charged {
-    /// The head refill is still ready, with at least the minimum budget.
+    /// The head refill is still ready, with at least the minimum left
+    /// for a call.
     Ready,
     /// The budget ran out: round-robin was refilled whole and its thread
     /// goes to the back of its queue; a sporadic context waits for its next
@@ -216,7 +219,8 @@ impl<'a> Refills<'a> {
         self.st.count > 0 && self.head().time <= now
     }
 
-    /// Whether the head refill is ready with at least the minimum budget.
+    /// Whether the head refill is ready with at least the minimum left for a
+    /// call.
     pub fn sufficient(&self, now: u64) -> bool {
         self.ready(now) && self.head().amount >= self.st.min_budget
     }
@@ -287,7 +291,7 @@ impl<'a> Refills<'a> {
     }
 
     /// Merges into the head the refills it reaches, and a head below the
-    /// minimum budget into the next refill.
+    /// minimum left for a call into the next refill.
     fn tidy_head(&mut self) {
         while self.st.count >= 2 {
             let h = self.get(0);

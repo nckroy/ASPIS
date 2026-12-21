@@ -128,10 +128,17 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     let trapped = crate::timer::now();
     #[cfg(aspis_test_build)]
     crate::testing::trap::entering(Tcb(entered), kind, esr);
+    // The timing probes' count at a call made again (K94).
+    #[cfg(aspis_test_build)]
+    if svc {
+        crate::testing::timing::trapped(Tcb(entered), trapped);
+    }
     c.entering.store(
         if svc { ENTERING_SVC } else { ENTERING_OTHER },
         Ordering::Relaxed,
     );
+    #[cfg(aspis_test_build)]
+    let asked = crate::timer::now();
     crate::smp::lock::lock();
     let c = this_core();
     c.entering.store(0, Ordering::Relaxed);
@@ -144,6 +151,8 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
         }
         super::run::exit()
     }
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::path_begins(kind == IRQ, esr, trapped, asked);
     let t = Tcb(entered);
     // C15: any entry but an abort may end the thread's fault attempt.
     if !(kind == SYNC && matches!((esr >> 26) & 0x3f, ec::DABT_LOWER | ec::IABT_LOWER)) {
@@ -164,7 +173,7 @@ extern "C" fn aspis_user_entry(kind: u64, esr: u64, far: u64) -> ! {
     }
     // What a preemption point left half done (C71; `crate::testing::audit`).
     #[cfg(aspis_test_build)]
-    crate::testing::audit::after_call(restarts);
+    crate::testing::timing::leave_out(|| crate::testing::audit::after_call(restarts));
     super::run::exit()
 }
 
@@ -224,8 +233,11 @@ pub const fn far_valid(esr: u64, far: u64) -> u64 {
 fn svc(t: Tcb, esr: u64, trapped: u64) {
     let imm = esr & 0xffff;
     let at = trapped.max(this_core().dispatch);
-    if !super::run::budget_holds(t, at) || forced_budget_end() {
+    let held = super::run::budget_holds(t, at);
+    if !held || forced_budget_end() {
         retry(t);
+        #[cfg(aspis_test_build)]
+        crate::testing::timing::turned_away(t, held);
         this_core().stats.budget_retries += 1;
         super::run::stop_current(super::run::Stop::TurnedAway);
         return;
@@ -307,6 +319,9 @@ pub fn take_mark(t: Tcb) -> Option<u64> {
 /// Clears `t`'s restart mark, if it has one (module docs).
 pub fn clear_mark(t: Tcb) {
     let _ = take_mark(t);
+    // Nor is its next `svc` a call made again (`crate::testing::timing`).
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::forget(t);
 }
 
 /// Makes the system call that `t` trapped with run when `t` next runs, as
@@ -320,6 +335,8 @@ pub fn clear_mark(t: Tcb) {
 pub fn retry(t: Tcb) {
     t.with(|b| b.ctx.pc -= 4);
     crate::debug::hw::rewound(t);
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::retried(t);
 }
 
 /// Whether a data or instruction fault status code (`ESR_EL1.ISS[5:0]`) is

@@ -22,6 +22,7 @@ use crate::cap::{self, DirectSlots, boot as cboot};
 use crate::ipc::testkit::answer_fault;
 use crate::testing::driver::run_until;
 use crate::testing::report;
+use crate::testing::timing;
 use crate::testing::trap::FORCE_BUDGET_END;
 use crate::testing::user::Program;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -30,7 +31,7 @@ use kcap::{mdb, ops};
 use kmem::untyped::ObjectType;
 use ksched::refill::Refill;
 use ksched::share::Refused;
-use ksched::time::Invalid;
+use ksched::time::{Invalid, Timing};
 
 /// The threads a test's conditions watch, and a report count.
 static T1: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +73,11 @@ fn reports_n() -> bool {
 
 fn reports_of_1_n() -> bool {
     report::count_of(t1().0) >= N.load(Ordering::Relaxed)
+}
+
+/// The node's shortest budget, in microseconds (K94).
+fn shortest_us() -> u64 {
+    boot::timing().shortest_us(super::run::clock())
 }
 
 /// A scratch space with room made on the boot core.
@@ -645,6 +651,48 @@ crate::kernel_test!(a_turned_away_call_merges_its_refills, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(qemus_budget_minimums_are_unmeasured, {
+    // ADR 0051, rule 1; K94: QEMU's `virt` has a row, which isn't measured
+    // and keeps the values from before the table. `sched.scale`, if this
+    // boot has it, multiplied both. The boot log's line about them is
+    // checked by `cargo xtask test`'s production boot, since the tests
+    // before this one may have wrapped the ring.
+    let t = boot::timing();
+    let by = t.left_us / Timing::UNMEASURED.left_us;
+    assert_eq!(Timing::UNMEASURED.raised(by), Some(t));
+    assert_eq!(shortest_us(), 10 * by);
+});
+
+crate::kernel_test!(the_timing_probes_see_a_call_made_again, {
+    // C63's probes (`crate::testing::timing`), on a call the budget check
+    // turned away (forced once): the dispatch that makes it again gives a
+    // time to its trap and a time to its return, and the call a path. The
+    // times are only the host's here, so none is compared with a limit.
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::CountReport);
+    spec.args = [2, 1_000, 0];
+    spec.budget_us = 3_000;
+    spec.period_us = 20_000;
+    let seen = &timing::SEEN;
+    let (_, again) = seen.to_trap.get();
+    let (_, dispatches) = seen.to_return.get();
+    let (_, trapped) = seen.paths[timing::TRAP].get();
+    let u = spawn(&mut sc, spec);
+    FORCE_BUDGET_END.store(true, Ordering::Relaxed);
+    watch(u.tcb, None);
+    let done = run_until(done1, ms(5_000));
+    let unused = FORCE_BUDGET_END.swap(false, Ordering::Relaxed);
+    assert!(done && !unused, "no call was turned away and made again");
+    let (counts, calls) = seen.to_trap.get();
+    assert!(calls > again && counts > 0, "no time to the trap");
+    let (counts, all) = seen.to_return.get();
+    assert!(all > dispatches && counts > 0, "no time to the return");
+    let (counts, paths) = seen.paths[timing::TRAP].get();
+    assert!(paths > trapped && counts > 0, "no path");
+    assert_eq!(u.tcb.state().retry, 0, "its mark outlived the call");
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(yield_raises_no_timeout_fault, {
     // A sporadic thread with a timeout endpoint yields with no other refill
     // ready: it waits for its refill, as seL4's `endTimeslice(false)`, and
@@ -739,7 +787,7 @@ crate::kernel_test!(share_check_refuses_past_share, {
     assert_eq!(context::used(me).fraction(), (1, 1));
     let x = sc.make(ObjectType::SchedContext(8));
     assert_eq!(
-        configure(control(), x, 10, 3_600_000_000, 0, 0),
+        configure(control(), x, shortest_us(), 3_600_000_000, 0, 0),
         Err(Error::Share(Refused::PastShare))
     );
     // Reconfiguring within the share is admitted; past it, refused, with
@@ -754,7 +802,7 @@ crate::kernel_test!(share_check_refuses_past_share, {
         300
     );
     cap::delete(cs[2]);
-    configure(control(), x, 10, 3_600_000_000, 0, 0).unwrap();
+    configure(control(), x, shortest_us(), 3_600_000_000, 0, 0).unwrap();
     testkit::finish(sc);
 });
 
@@ -762,8 +810,10 @@ crate::kernel_test!(configure_rejects_bad_parameters, {
     let mut sc = scratch();
     let c = sc.make(ObjectType::SchedContext(8));
     let bad = |b, p, e| configure(control(), c, b, p, e, 0);
+    // The node's shortest budget (K94): refused a microsecond below it.
+    let shortest = shortest_us();
     assert_eq!(
-        bad(9, 1_000, 0),
+        bad(shortest - 1, 1_000, 0),
         Err(Error::Limits(Invalid::BudgetTooShort))
     );
     assert_eq!(
@@ -771,13 +821,22 @@ crate::kernel_test!(configure_rejects_bad_parameters, {
         Err(Error::Limits(Invalid::BudgetPastPeriod))
     );
     assert_eq!(
-        bad(10, 3_600_000_001, 0),
+        bad(shortest, 3_600_000_001, 0),
         Err(Error::Limits(Invalid::PeriodTooLong))
     );
     // 2^8 bytes hold four refills: two plus two extra, not three (K15).
     assert_eq!(bad(100, 1_000, 3), Err(Error::TooManyRefills));
     assert_eq!(bad(100, 1_000, u32::MAX), Err(Error::TooManyRefills));
     assert!(!Sc(cap::cap(c).object().unwrap().0).is_configured());
+    // The shortest budget is accepted. Its refills carry the minimum left,
+    // which the budget check and the choice of thread both read, and the
+    // whole budget covers it and the time to the trap.
+    bad(shortest, 1_000, 0).unwrap();
+    let (timing, clock) = (boot::timing(), super::run::clock());
+    Sc(cap::cap(c).object().unwrap().0).refills(|r| {
+        assert_eq!(r.st.min_budget, timing.left(clock));
+        assert!(r.st.budget - r.st.min_budget >= clock.counts_floor(timing.to_trap_us));
+    });
     bad(100, 1_000, 2).unwrap();
     // The wrong kinds, and a core that isn't online.
     assert_eq!(configure(c, c, 100, 1_000, 0, 0), Err(Error::WrongKind));

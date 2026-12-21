@@ -26,7 +26,8 @@
 //!   (K13), which the root server reconfigures as its boot manifest divides
 //!   the core.
 //!
-//! [`init`] runs after `timer::init`: the boot core's per-core data, its
+//! [`init`] runs after `timer::init`: the platform's budget minimums
+//! ([`set_timing`], K94), the boot core's per-core data, its
 //! EL0 hygiene ([`init_cpu`]), SError unmasked ([`unmask_serror`], K77),
 //! the kernel lock, which the boot core holds from then on, and the objects
 //! above. Each secondary core runs [`init_cpu`] and [`unmask_serror`] for
@@ -36,14 +37,68 @@ use super::object::Tcb;
 use super::{context, percore, thread};
 use crate::cap::boot as cboot;
 use crate::cap::{self, DirectSlots};
+use crate::mm::BootCell;
 use kcap::SlotRef;
 use kcap::cap::Cap;
 use kcap::mdb;
+use ksched::time::{self, Timing};
 
 /// The first thread's priority and maximum controlled priority.
 pub const FIRST_THREAD_PRIORITY: u8 = 255;
 /// Its context's budget and period: seL4's `BOOT_THREAD_TIME_SLICE`.
 pub const FIRST_CONTEXT_US: u64 = 5_000;
+// The first thread's context is configured whatever the platform's minimums
+// and `sched.scale` are.
+const _: () = assert!(FIRST_CONTEXT_US >= 2 * time::MAX_SHORTEST_US);
+
+/// The node's budget minimums ([`timing`]).
+static TIMING: BootCell<Timing> = BootCell::new(Timing::UNMEASURED);
+
+/// The node's budget minimums (ADR 0051, rule 1; K94): the minimum left for
+/// a call and the time from a dispatch to the trap, in microseconds, as
+/// [`set_timing`] left them.
+pub fn timing() -> Timing {
+    // SAFETY: written once by `set_timing`, on the boot core, before any
+    // reader.
+    unsafe { *TIMING.get() }
+}
+
+/// Picks the node's budget minimums from the table in `ksched::time`, by
+/// the device tree root's `compatible`, raises them by the kernel argument
+/// `sched.scale`, and logs them and whether they were measured (ADR 0051,
+/// rule 1; K94). A platform with no row, or no device tree, gets the
+/// unmeasured values. Runs once, on the boot core, before the first context
+/// is configured.
+fn set_timing(fdt: Option<&fdt::Fdt<'_>>, scale: u64) {
+    let root = fdt.and_then(|f| f.find_node("/"));
+    let row = time::pick(root.and_then(|n| n.property("compatible")).map(|p| p.value));
+    let base = row.map_or(Timing::UNMEASURED, |r| r.timing);
+    let t = base.raised(scale).unwrap_or_else(|| {
+        crate::klog!(
+            Warning,
+            "sched",
+            "sched.scale={scale} would take the shortest budget past {} us; ignored",
+            time::MAX_SHORTEST_US
+        );
+        base
+    });
+    // SAFETY: once, at boot, before any reader.
+    unsafe { *TIMING.get_mut() = t };
+    log_timing(row.map_or("a platform with no row", |r| r.compatible), t);
+}
+
+/// The boot log's record of the budget minimums.
+fn log_timing(platform: &str, t: Timing) {
+    crate::klog!(
+        Info,
+        "sched",
+        "{platform}: at least {} us left for a call, {} us from dispatch to trap, shortest budget {} us; {}",
+        t.left_us,
+        t.to_trap_us,
+        t.shortest_us(super::run::clock()),
+        if t.measured { "measured" } else { "unmeasured" }
+    );
+}
 
 /// The boot pages `mm::seal` takes for the scheduler.
 #[derive(Clone, Copy, Debug)]
@@ -153,7 +208,9 @@ fn boot_core() -> usize {
 }
 
 /// Sets up the boot core and the scheduler's boot objects (module docs).
-pub fn init() {
+/// `scale` is the kernel argument `sched.scale`.
+pub fn init(fdt: Option<&fdt::Fdt<'_>>, scale: u64) {
+    set_timing(fdt, scale);
     let core = boot_core();
     percore::init(core);
     percore::set_tpidr(core);

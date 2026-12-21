@@ -22,6 +22,10 @@ pub struct Settings {
     pub log_size: usize,
     /// Records at or above this level reach the UART and the framebuffer.
     pub log_level: Level,
+    /// What `sched.scale` multiplies the platform's budget minimums by, 1
+    /// by default: a whole number from 1, so it never lowers them (ADR
+    /// 0051, rule 1; K94).
+    pub sched_scale: u64,
     /// `test.panic`: panic after boot, to show the panic path (test builds).
     pub test_panic: bool,
     /// `test.panic=fault`: the panic comes from a data abort at EL1, so its
@@ -37,6 +41,7 @@ impl Default for Settings {
             cell: None,
             log_size: crate::log::DEFAULT_SIZE,
             log_level: Level::Info,
+            sched_scale: 1,
             test_panic: false,
             test_panic_fault: false,
         }
@@ -53,7 +58,14 @@ pub enum Note<'a> {
     Ignored(&'a str),
 }
 
-pub const KNOWN: &[&str] = &["console", "console.cell", "log.size", "log.level", "initfs"];
+pub const KNOWN: &[&str] = &[
+    "console",
+    "console.cell",
+    "log.size",
+    "log.level",
+    "sched.scale",
+    "initfs",
+];
 
 /// Reads the settings, calling `note` for each thing worth reporting.
 pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
@@ -124,6 +136,12 @@ pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
         match Level::from_name(v) {
             Some(l) => s.log_level = l,
             None => note(Note::BadValue("log.level")),
+        }
+    }
+    if let Some(v) = get("sched.scale", &mut note) {
+        match v.parse() {
+            Ok(n) if n > 0 => s.sched_scale = n,
+            _ => note(Note::BadValue("sched.scale")),
         }
     }
     s

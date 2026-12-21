@@ -315,6 +315,10 @@ pub struct SchedState {
     /// last call (test builds; C71; `crate::testing::ring`).
     #[cfg(aspis_test_build)]
     pub ring: u64,
+    /// The timing probes' mark: whether its next `svc` makes a call again
+    /// (test builds; `crate::testing::timing`).
+    #[cfg(aspis_test_build)]
+    pub retry: u64,
 }
 
 /// A thread's state after its slots.
