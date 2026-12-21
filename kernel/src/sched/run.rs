@@ -485,8 +485,26 @@ fn end_timeslice(t: Tcb, sc: Sc, can_fault: bool) {
     }
 }
 
-/// Makes `t` the running thread.
+/// Makes `t` the running thread, dispatched at `now`, or at its head
+/// refill's time if that is later. The exit path reads its count before
+/// steps that may wake a thread on this core: a timeout fault that the end
+/// of a slice sends to a waiting handler, or a page fault raised after the
+/// batch. A thread so woken has its head refill restarted at its wake
+/// (`ksched::refill::Refills::unblock`), after `now`; dispatched at `now`,
+/// its refill wouldn't be ready at its dispatch, and its slice would end at
+/// once, with a timeout fault if it has a timeout endpoint (ADR 0051, rule
+/// 1). A queued thread's head was ready when it was placed, so its time is
+/// never ahead of the count.
 fn dispatch(t: Tcb, now: u64) {
+    let now = t
+        .sc()
+        .filter(|sc| sc.is_configured())
+        .map_or(now, |sc| sc.refills(|r| r.head().time).max(now));
+    debug_assert!(
+        now <= timer::now(),
+        "thread {:#x} is dispatched before its head refill's time",
+        t.0
+    );
     let c = this_core();
     c.current = t.0;
     c.dispatch = now;

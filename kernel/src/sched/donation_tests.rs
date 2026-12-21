@@ -767,6 +767,64 @@ crate::kernel_test!(a_batch_isnt_charged_to_the_thread_it_wakes, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(a_handler_woken_as_a_slice_ends_keeps_its_budget, {
+    // A spinning thread's budget runs out, and its timeout fault goes to a
+    // handler on the same core that waits to receive it. The exit path
+    // wakes the handler as it ends the spinner's slice, after it read its
+    // count, and the handler's head refill restarts at its wake
+    // (`ksched::refill::Refills::unblock`). With no batch to run, the
+    // handler is chosen in the same pass. It is dispatched no earlier than
+    // its wake, so its refill is ready at its dispatch, and it serves the
+    // faults on its budget, which is far more than they take: its slice
+    // doesn't end at once, with a timeout fault of its own (ADR 0051,
+    // rule 1).
+    const SERVED: usize = 3;
+    const BUDGET_US: u64 = 20_000;
+    fn served_or_faulted() -> bool {
+        report::count_of(w().0) >= SERVED || w().wait() == Wait::TimeoutSend
+    }
+    let mut sc = scratch();
+    let s = space(&mut sc);
+    let (r, _) = reply_obj(&mut sc);
+    let faults = endpoint(&mut sc);
+    // The handler's own timeout endpoint, which no one receives on.
+    let own = endpoint(&mut sc);
+    let mut spec = Spec::of(Program::Serve);
+    spec.args = [sc.addr_of(faults), 0, sc.addr_of(r)];
+    spec.priority = 20;
+    (spec.budget_us, spec.period_us) = (BUDGET_US, 5 * BUDGET_US);
+    let h = spawn_in(&mut sc, s, spec);
+    watch(h.tcb);
+    assert!(
+        run_until(w_receiving, ms(2_000)),
+        "the handler didn't receive"
+    );
+    thread::set_endpoint(h.thread, Binding::TimeoutEndpoint, Some(own)).unwrap();
+    let mut spec = Spec::of(Program::Spin);
+    (spec.budget_us, spec.period_us) = (500, 5_000);
+    let f = spawn_in(&mut sc, s, spec);
+    thread::set_endpoint(f.thread, Binding::TimeoutEndpoint, Some(faults)).unwrap();
+    let ctx = sc_of(h.context);
+    let before = ctx.header().consumed;
+    watch(h.tcb);
+    let held = run_until(served_or_faulted, ms(5_000));
+    let (used, budget) = (ctx.header().consumed - before, ms(BUDGET_US) / 1_000);
+    assert_ne!(
+        h.tcb.wait(),
+        Wait::TimeoutSend,
+        "the handler sent a timeout fault after it served {} faults and used {used} counts, of \
+         a budget of {budget}",
+        report::count_of(h.tcb.0),
+    );
+    assert!(
+        held,
+        "the handler served only {} faults",
+        report::count_of(h.tcb.0)
+    );
+    assert_eq!(queue_len(own), 0, "a fault is queued for the handler");
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(many_refills_release_in_batches, {
     // 300 contexts whose refills come due at one count: released in at
     // least three batches of at most 100.
