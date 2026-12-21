@@ -374,9 +374,10 @@ pub fn set_limit(parent: &Cap, child: &Cap, limit: u64) -> Result<(), Status> {
 /// names (ADR 0058, rules 8 and 9; K13); a period of 0 is no share.
 /// Refused "at limit" past the parent's share or below what the child's
 /// contexts and children use; "invalid argument" on the root job, for a
-/// core past the last, or when the parent's new sum would need too fine a
-/// fraction (`ksched::share`'s module docs); "job dying" while the child
-/// or an ancestor is dying.
+/// core past the last, for a budget or a period outside a context's limits
+/// (`ksched::time::check_limits`), or when the parent's new sum would need
+/// too fine a fraction (`ksched::share`'s module docs); "job dying" while
+/// the child or an ancestor is dying.
 pub fn set_share(
     parent: &Cap,
     child: &Cap,
@@ -388,7 +389,10 @@ pub fn set_share(
     if core >= kjob::CORES as u64 {
         return Err(Status::InvalidArgument);
     }
-    if period_us != 0 && ksched::time::check_limits(budget_us, period_us).is_err() {
+    // A share is held to a context's limits: the platform's shortest budget
+    // among them (K94).
+    let (timing, clock) = (crate::sched::boot::timing(), crate::sched::run::clock());
+    if period_us != 0 && ksched::time::check_limits(timing, clock, budget_us, period_us).is_err() {
         return Err(Status::InvalidArgument);
     }
     if period_us == 0 && budget_us != 0 {

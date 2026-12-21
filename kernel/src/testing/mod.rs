@@ -25,6 +25,7 @@ pub mod post;
 pub mod report;
 pub mod ring;
 pub mod status;
+pub mod timing;
 pub mod trap;
 pub mod user;
 
@@ -228,6 +229,7 @@ pub fn run(phase: Phase) {
         audit::after_test(is_last);
         if is_last {
             audit::report(count);
+            timing::report();
         }
         uart::write("test ");
         uart::write(case.name);

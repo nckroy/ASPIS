@@ -198,6 +198,7 @@ pub fn check(now: u64) {
     if !done {
         return;
     }
+    super::timing::driver_stops();
     run::stop_current(Stop::Preempted);
     ACTIVE.store(false, Ordering::Relaxed);
     // SAFETY: `run_until` filled the save area before it entered the

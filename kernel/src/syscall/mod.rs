@@ -167,7 +167,13 @@ pub struct CallPending;
 
 impl Pending for CallPending {
     fn pending(&mut self) -> bool {
-        forced() || crate::irq::pending()
+        let found = forced() || crate::irq::pending();
+        // The kernel's longest path ends at a preemption point (K94).
+        #[cfg(aspis_test_build)]
+        if !found {
+            crate::testing::timing::passed_point();
+        }
+        found
     }
 }
 

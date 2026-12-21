@@ -61,11 +61,6 @@ use ksched::runq::{QLinks, QueueStore};
 use ksched::time::{self, Clock, Wakeups};
 use ksched::tree::{self, Links, TreeStore};
 
-/// The least amount of a refill worth dispatching a thread for: 5 µs, half
-/// the shortest budget (seL4's `MIN_BUDGET` is twice its kernel's
-/// worst-case execution time).
-pub const MIN_DISPATCH_US: u64 = 5;
-
 /// The `SPSR_EL1` a thread returns to EL0 with: EL0t, FIQs masked (the
 /// kernel never uses them), IRQs, SErrors and debug exceptions unmasked
 /// (K77, K70). Only the bits EL0 owns come from the thread, and `SS`
@@ -334,6 +329,9 @@ pub fn stop_current(how: Stop) {
         return;
     }
     let t = Tcb(c.current);
+    // Whether a call made again was cut before its trap (K94).
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::stopped(t, how);
     let now = timer::now();
     let start = c.dispatch;
     // Inside a batch, the time since the batch began is no context's.
@@ -425,15 +423,23 @@ pub fn commit_current(now: u64) {
         return;
     };
     let used = now.saturating_sub(start);
+    #[cfg(aspis_test_build)]
+    let head = sc.refills(|r| r.head().amount);
     sc.with(|h| h.consumed = h.consumed.saturating_add(used));
-    if sc.refills(|r| r.charge(start, used, now)) == Charged::Exhausted {
+    let charged = sc.refills(|r| r.charge(start, used, now));
+    if charged == Charged::Exhausted {
         this_core().exhausted = sc.0;
     }
+    // Whether it left a piece of the head too small to go on with (K94).
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::charged(used, charged == Charged::Exhausted && used < head);
 }
 
 /// Whether the running thread `t`'s budget still holds at `now`, with at
-/// least the minimum left: a system call goes ahead only then, and is made
-/// again after the refill otherwise (seL4's `checkBudgetRestart`). The
+/// least the platform's minimum left (`super::boot::timing`; K94), which
+/// `configure` put in the refills' state: a system call goes ahead only
+/// then, and is made again after the refill otherwise (seL4's
+/// `checkBudgetRestart`). The
 /// entry passes the count at the trap, before its wait for the lock, where
 /// seL4 reads it after (ADR 0047, rule 3; ADR 0051, rule 1;
 /// `super::entry`).
@@ -524,6 +530,8 @@ fn choose(now: u64) {
         c.runq.remove(&mut Threads, p, t);
         Tcb(t).set(flag::QUEUED, false);
         dispatch(Tcb(t), now);
+        #[cfg(aspis_test_build)]
+        crate::testing::timing::dispatched(Tcb(t));
     }
 }
 
@@ -806,6 +814,8 @@ pub fn exit() -> ! {
             // the panic stop are served in the spin, and pending
             // interrupts are taken (ADR 0052, rule 2).
             this_core().stats.batch_yields += 1;
+            #[cfg(aspis_test_build)]
+            crate::testing::timing::returned();
             crate::smp::lock::unlock();
             crate::smp::lock::lock();
             while crate::irq::pending() {
@@ -829,6 +839,8 @@ fn idle() {
     if c.batch_pending || !c.work.is_empty() {
         c.stats.idle_with_work += 1;
     }
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::returned();
     crate::smp::lock::unlock();
     // SAFETY: waiting for an interrupt; WFI wakes on a pending one even
     // while PSTATE.I masks it.
@@ -899,6 +911,9 @@ fn return_to_user(t: Tcb) -> ! {
     };
     t.with(|b| b.ctx.spsr = (b.ctx.spsr & SPSR_FROM_EL0) | SPSR_EL0 | ss);
     let ctx = t.context_va();
+    // How long the dispatch and the entry took (K94).
+    #[cfg(aspis_test_build)]
+    crate::testing::timing::returned();
     // The last thing under the lock. Another core that changes `t` from now
     // on stalls it first, which waits for this core to take the remote
     // call's SGI: right after `ERET`, at EL0, with `t`'s registers saved

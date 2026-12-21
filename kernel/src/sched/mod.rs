@@ -173,7 +173,9 @@ pub fn timer_fired() {
     run::timer_fired();
 }
 
-/// Sets up the scheduler on the boot core, after `timer::init`.
-pub fn init() {
-    boot::init();
+/// Sets up the scheduler on the boot core, after `timer::init`: `fdt` names
+/// the platform whose budget minimums it uses, and `scale` is the kernel
+/// argument `sched.scale`, which raises them (K94).
+pub fn init(fdt: Option<&fdt::Fdt<'_>>, scale: u64) {
+    boot::init(fdt, scale);
 }

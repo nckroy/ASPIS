@@ -192,10 +192,10 @@ crate::kernel_test!(every_stub_loads_the_registers_its_row_names, {
         }
         // Six threads stay made until the scratch space goes, so each
         // takes a twentieth of its core, not the default fifth: 500 us in
-        // 10 ms, not 50 in 1 ms, since a call goes ahead only with 5 us of
-        // its slice left at its trap, and on a slow host the time from a
-        // dispatch to the thread's first call can take all of 50 us, in
-        // every period (ADR 0051, rule 1).
+        // 10 ms, not 50 in 1 ms, since a call goes ahead only with the
+        // minimum left of its slice (5 us on QEMU; K94) at its trap, and
+        // on a slow host the time from a dispatch to the thread's first
+        // call can take all of 50 us, in every period (ADR 0051, rule 1).
         let spec = Spec {
             budget_us: 500,
             period_us: 10_000,

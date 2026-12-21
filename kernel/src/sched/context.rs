@@ -12,7 +12,10 @@
 //! It checks, in this order, before it changes anything:
 //!
 //! 1. the core is online;
-//! 2. 10 µs ≤ budget ≤ period ≤ one hour ([`ksched::time::check_limits`]);
+//! 2. the platform's shortest budget ≤ budget ≤ period ≤ one hour, the
+//!    first compared in counts ([`ksched::time::check_limits`]; K94): the
+//!    minimum left for a call plus the time from a dispatch to the trap,
+//!    10 µs where they aren't measured ([`super::boot::timing`]);
 //! 3. the refills fit the context: two plus the extra, or one for
 //!    round-robin, within the capacity its size gives (K15);
 //! 4. the share check: the context's job's contexts on that core stay within
@@ -25,9 +28,10 @@
 //! its parent's sum as a context does (K13).
 
 use super::Error;
+use super::boot::timing;
 use super::object::{Sc, capacity, sc_flag};
 use super::percore::this_core;
-use super::run::{self, MIN_DISPATCH_US, Stop};
+use super::run::{self, Stop};
 use crate::cap;
 use crate::job::KJobs;
 use kcap::SlotRef;
@@ -88,7 +92,8 @@ pub fn configure(
     if core >= MAX_CORES || !is_online(core) {
         return Err(Error::CoreOffline);
     }
-    time::check_limits(budget_us, period_us).map_err(Error::Limits)?;
+    let (timing, clock) = (timing(), run::clock());
+    time::check_limits(timing, clock, budget_us, period_us).map_err(Error::Limits)?;
     let round_robin = budget_us == period_us;
     let max = if round_robin {
         1
@@ -140,14 +145,15 @@ pub fn configure(
         run::dequeue(t);
     }
     run::release_remove(c);
-    let clock = run::clock();
     let budget = clock.budget(budget_us);
     let period = if round_robin {
         budget
     } else {
         clock.period(period_us, budget)
     };
-    let min = clock.counts_ceil(MIN_DISPATCH_US);
+    // Both the least left at a call's trap (`run::budget_holds`) and the
+    // smallest head a thread is dispatched on.
+    let min = timing.left(clock);
     let now = crate::timer::now();
     // As seL4 17.0.0's `invokeSchedControl_ConfigureFlags`: a context in
     // use, on the same core with a runnable thread on it, keeps its head

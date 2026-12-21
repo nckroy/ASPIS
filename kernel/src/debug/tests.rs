@@ -547,8 +547,8 @@ crate::kernel_smp_test!(steps_stay_one_instruction_under_preemption, {
     );
     hw::configure_single_stepping(u.thread, 0).unwrap();
     // The budget has done its part. The two calls left go ahead only with
-    // 5 us of a slice left at their trap (ADR 0051, rule 1), so on a slow
-    // host they need a longer one.
+    // the minimum left of their slice (5 us on QEMU; K94) at their trap
+    // (ADR 0051, rule 1), so on a slow host they need a longer one.
     budget(&u, 900);
     h.resume();
     ends(&u);
