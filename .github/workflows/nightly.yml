@@ -6,11 +6,13 @@
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in five shards, and the ABNF differential on 20,000 generated
-# cases; and TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
-# rule 10), in three shards, the first after crates/ksched's, crates/kipc's,
-# crates/kvm's, crates/kjob's, crates/kinterface's, crates/klog's,
-# crates/spawn's, crates/ksyms's and crates/core-dump's seeded host tests at
-# 20 times their per-change runs.
+# cases; the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
+# self-test, then four seeds of 10 minutes each, which must reach every
+# method and fault kind together; and TLC with the nightly constants (C12,
+# C14, C15, C16; ADR 0068, rule 10), in three shards, the first after
+# crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
+# crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's and
+# crates/core-dump's seeded host tests at 20 times their per-change runs.
 
 name: Nightly
 
@@ -18,6 +20,12 @@ on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run one job alone. A scheduled run has no input and runs all.
+        type: choice
+        default: all
+        options: [all, matrix, fuzz, kernel-calls, abnf-differential, tlc]
 
 permissions:
   contents: read
@@ -28,6 +36,7 @@ env:
 jobs:
   matrix:
     name: QEMU matrix
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -63,11 +72,11 @@ jobs:
   # count, and the findings are encrypted with `age` to the triagers' keys
   # and kept for 1 day ("Triage and disclosure"). It isn't built yet.
   #
-  # The in-QEMU kernel-call fuzzer joins as a job of its own,
-  # `kernel-calls`, with C71, now that the kernel interfaces' IDL and the
-  # interface library exist (C07 and C17a; ADR 0068, rule 11).
+  # The in-QEMU kernel-call fuzzer is a job of its own, `kernel-calls`,
+  # below.
   fuzz:
     name: Fuzz targets (shard ${{ matrix.shard }}/5)
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'fuzz' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     strategy:
@@ -184,6 +193,65 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The kernel-call fuzzer (C71; ADR 0068, rule 11;
+  # docs/design/call-language.md, "The kernel-call fuzzer"; fuzz/README.md,
+  # "The kernel-call fuzzer"). The self-test arms each planted kernel bug in
+  # turn, and must find each; then four seeds, one after another, since a
+  # 4-core guest fills the runner, fuzz for 10 minutes each after boot.
+  # Three of the four audit after every 8th call and around each cleanup,
+  # the fourth after every random call (ADR 0068, rule 11). `--coverage`
+  # fails the night, though no seed found anything, if the seeds together
+  # never made a method, never had one return ok, or never met a fault
+  # kind, but for `aspis_kfuzz::coverage`'s exceptions. The seed is the run
+  # number, so `cargo xtask fuzz kernel --seeds 4 --time 600 --seed <n>`
+  # repeats the run, and `cargo xtask fuzz kernel replay <finding>` one
+  # finding. Expected about 51 minutes, at worst about 96, an estimate
+  # until a runner has measured it; the step's 130 leave a third free over
+  # the worst, and its timeout fails the step, rather than canceling the
+  # job, so the findings are still uploaded. The seeds run even when the
+  # self-test fails, and the step fails if either did.
+  # Don't write the sharding option on this job's lines:
+  # fuzz/gate/tests/harness.rs counts the nightly's sharded fuzz lines.
+  kernel-calls:
+    name: Kernel-call fuzzer
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'kernel-calls' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Fuzz the kernel's calls
+        timeout-minutes: 130
+        env:
+          SEED: ${{ github.run_number }}
+        run: |
+          status=0
+          cargo xtask fuzz kernel self-test --seed "$SEED" --budget 1200 || status=$?
+          cargo xtask fuzz kernel --seeds 4 --time 600 --seed "$SEED" --shrink-budget 1200 --coverage || status=$?
+          exit "$status"
+      - name: Run records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-calls-runs
+          path: |
+            build/fuzz-kernel/summary.txt
+            build/fuzz-kernel/methods.txt
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Findings
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-calls-findings
+          path: |
+            build/fuzz-kernel/findings
+            build/fuzz-kernel/self-test
+            build/fuzz-kernel/*/uart.log
+            build/fuzz-kernel/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
   # The two ABNF checkers on 20,000 generated grammars and their inputs
   # (ADR 0068, rule 6; "Differential tests"). The seed is the run
   # number, so `cargo xtask fuzz differential --seed <n> --cases 20000`
@@ -192,6 +260,7 @@ jobs:
   # rather than canceling the job, so the cases are still uploaded.
   abnf-differential:
     name: ABNF differential
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'abnf-differential' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -234,6 +303,7 @@ jobs:
   # CI-only tool, as in ci.yml's tlc job, and each shard sets it up.
   tlc:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     strategy:

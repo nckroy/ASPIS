@@ -15,7 +15,7 @@ This is ASPIS's fuzzing gate ([0068](../docs/decisions/0068-the-fuzzing-and-diff
 - `seeds/<target>/`: small hand-made seeds, committed. Every vector line is a seed as well. Those are generated from the embedded vector files, so they can't drift. So is every file of the `[kernel]` conformance corpus, `crates/idl/tests/data/kernel/{ok,bad}/`, for `idl-front-end`: `gate/build.rs` embeds whatever files the corpus holds.
 - C17b's loader targets (`gate/src/loader_targets.rs`): `elf-load-plan`, `startup-block` and `initfs-parse`. Their seeds are mostly generated: `aspis-elf`'s writer and refusal cases, the startup block's golden blocks in `crates/startup-block/tests/data/` (embedded), and `initfs.vectors`' lines with built images. Four are committed, in `seeds/elf-load-plan/`: `root-server.elf`, `test-root.elf` and `test-child.elf`, real programs from `cargo xtask build` and `cargo xtask build --test-build`, stripped of every symbol and debug section with the toolchain's own `llvm-strip --strip-all` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`, from the `llvm-tools` component), so they hold no build paths, only the toolchain's remapped `/rustc/<commit>/library/...` paths in panic locations. Regenerate them the same way, from `build/production/programs/` and `build/test/programs/`, with `chmod 644`, whenever those programs change, so the seeds keep their layout and relocation tables; nothing checks that they match. The fourth, `repeated-dt-flags.elf`, is `root-server.elf` with its `DT_DEBUG` and `DT_SYMTAB` tags rewritten as `DT_FLAGS` 0, refused as a repeated tag (C17b's coverage review); `aspis-elf`'s refusal cases build the same refusal from the writer's program, so it needn't follow `root-server.elf`.
 - C18's framing targets (`gate/src/call_targets.rs`): `call-header`, `call-protocol` and `call-stream`. Their seeds are all generated. Each line of `grammars/call-header.vectors` is a seed of the target that decodes its rule, framed for it, except the lines for traffic between network servers (C29) and the error key alone; `tests/targets.rs` lists the rules left out. Octet 0 of `call-protocol` picks one of ten bodies (`call_targets::BODIES`) and octet 1 the capability count; octet 0 of `call-stream` picks an opening prefix, a batch or a stream end.
-- `regressions/<target>/`: minimized findings, committed.
+- `regressions/<target>/`: minimized findings, committed. `regressions/kernel/` is the kernel-call fuzzer's, which no target reads ([The kernel-call fuzzer](#the-kernel-call-fuzzer)).
 - `differential/`: minimized disagreements between the two ABNF checkers, with RFC-correct tags, committed. It exists once a finding needs it.
 - `deny.toml`: cargo-deny's license and source checks for this workspace. It lists the targets the workspace builds for, so crates behind libcrux's custom cfgs, which are never built, aren't counted, and has one license exception besides the engine's: `unicode-ident`'s Unicode-3.0, in the build-time proc-macro stacks.
 
@@ -72,6 +72,33 @@ A parser's chunk passes the gate for each of its targets ([0068](../docs/decisio
 4. `cargo xtask fuzz coverage <target>`. Put the report's table, and `report`'s, in the pull request, and review the lines the corpus never reaches, in the target's crates and in its generated code: for an `idl-kernel-` row, its `generated-<part>.txt`, such as `generated-aspis-interfaces-aspis-kernel-job.txt`, lists them. The HTML stays under `build/fuzz/coverage/`. Review regions too, not only lines: a line counts as covered when any part of it ran, so the error arm of a `?` or an `ok_or` on an executed line shows only as a zero-count region (`llvm-cov show -show-regions`, or `llvm-cov export`, on the target's profile). A crate's row also counts its test-support modules compiled in for seeds only, such as `aspis-elf`'s `writer.rs` and `refusals.rs`, which the fuzz binary never runs, so judge a crate by its parsing files. And coverage doesn't measure cost: for a count the format bounds only by the input's size, such as an image's entries, add a seed at the most `max_len` holds and measure it (step 2).
 
 C71's first campaigns are recorded in [call-language L36](../docs/design/call-language.md#l36-coverage-thresholds).
+
+## The kernel-call fuzzer
+
+The in-QEMU fuzzer of the kernel's calls isn't a libFuzzer target and doesn't use this workspace: xtask runs it itself (`xtask/src/fuzz_kernel.rs`), and its parts are `crates/kfuzz`, `programs/fuzz-root`, `programs/fuzz-worker` and the test kernel's fuzz mode (`kernel/src/testing/fuzz.rs`). The mechanism is in [call-language.md, "The kernel-call fuzzer"](../docs/design/call-language.md#the-kernel-call-fuzzer). Everything it writes is under `build/fuzz-kernel/`.
+
+| Command | What it does |
+|---|---|
+| `cargo xtask fuzz kernel [--seeds n] [--time s] [--seed s] [--coverage]` | Fuzzes each seed for `--time` seconds after boot, one after another, and prints a summary, also `summary.txt`. `--coverage` fails, status 2, unless the seeds together made every method, had each return ok, and met every fault kind, but for `aspis_kfuzz::coverage`'s exceptions. Status 0 clean, 1 findings, 2 the harness failed |
+| `cargo xtask fuzz kernel show (<finding> \| --seed n --index i)` | Prints a program as text |
+| `cargo xtask fuzz kernel replay (<finding> \| --seed n --index i) [--tries n]` | Runs a program alone, up to 10 times, auditing after every call; if it never fails, after the 32 programs before it |
+| `cargo xtask fuzz kernel tmin <finding> [--budget s]` | Shrinks a finding's program, keeping each candidate only if it fails with the same title |
+| `cargo xtask fuzz kernel regressions` | Runs every committed regression; `cargo xtask test` does this on every change, with three golden programs |
+| `cargo xtask fuzz kernel self-test [--seed s] [--budget s]` | Arms each planted kernel bug in turn, and fails unless the fuzzer finds each, replays it and shrinks one |
+
+`--plant <name>` arms one planted bug (`kernel/src/testing/plant.rs`), to try the oracle; `--audit n` audits every n-th call; `--no-build` skips the build. The nightly's `kernel-calls` job runs the self-test, then `--seeds 4 --time 600 --shrink-budget 1200 --coverage`, with the run number as the seed; the seeds run even if the self-test failed.
+
+**Under `build/fuzz-kernel/`:** `findings/<title>-<seed>-<index>/`, each with the program (`program`, `program.txt`), the raw UART log, the symbolized report and a summary (`<title>-<seed>-outside/` for one in the supervisor's self-checks or warm-up program, which has no program); `seed-<seed>/`, each seed's images and UART log; `self-test/<plant>/`, each plant's find, and the self-test's other boots beside it, each a directory with its UART log; `methods.txt`, the last clean seed's counts of each method and fault kind; and `summary.txt`.
+
+**Triage.**
+
+1. **Get the finding.** The nightly uploads `build/fuzz-kernel/findings/`, `self-test/` and the logs on failure, kept for 7 days, and the run records always, for 14. Its seed is the run number, printed with each seed.
+2. **Reproduce it:** `cargo xtask fuzz kernel replay <finding>`. A kernel finding counts from its first occurrence: a race on four cores may not come back, and a finding that never replays is still a bug to find. So may a slow leak, whose finding names the program it began at.
+3. **Minimize it:** `cargo xtask fuzz kernel tmin <finding>`.
+4. **Fix the kernel at the cause,** with a named test of it that fails before the fix. If the oracle was wrong, fix it in `crates/kfuzz`, `programs/fuzz-root` or the test kernel, never by skipping the case.
+5. **Commit the shrunk program** as `regressions/kernel/<what-it-was>`. Regressions are read exactly: a program from an older format is refused, and must be shrunk again.
+
+A failure that says `the fuzzer itself failed:` is the harness's, not the kernel's: fix the harness.
 
 ## Triage and disclosure
 

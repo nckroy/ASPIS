@@ -104,6 +104,24 @@ const TEST: &[Program] = &[
     },
 ];
 
+/// The kernel-call fuzzer's programs (C71): its supervisor, as the root
+/// server, and the program whose threads make the calls. They are of the
+/// test flavor, in an initial image of their own (`fuzz_kernel`).
+pub const KERNEL_FUZZ: &[Program] = &[
+    Program {
+        package: "aspis-fuzz-root",
+        name: "fuzz-root",
+        entry: initfs::ROOT_SERVER_NAME,
+        dirty_tail: None,
+    },
+    Program {
+        package: "aspis-fuzz-worker",
+        name: "fuzz-worker",
+        entry: "fuzz-worker",
+        dirty_tail: None,
+    },
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -112,10 +130,10 @@ pub fn programs(flavor: Flavor) -> &'static [Program] {
     }
 }
 
-/// Every program of either flavor.
+/// Every program there is.
 #[cfg(test)]
 fn all() -> impl Iterator<Item = &'static Program> {
-    PRODUCTION.iter().chain(TEST)
+    PRODUCTION.iter().chain(TEST).chain(KERNEL_FUZZ)
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,
@@ -134,12 +152,11 @@ pub struct Built {
     pub file: PathBuf,
 }
 
-/// Builds a flavor's programs (module docs) and returns the files they
-/// were copied to, `build/<flavor>/programs/<name>.elf`, in
-/// [`programs`]' order, each followed by its dirty-tail copy if it has
+/// Builds `list`, programs of `flavor`'s (module docs), and returns the
+/// files they were copied to, `build/<flavor>/programs/<name>.elf`, in
+/// the list's order, each followed by its dirty-tail copy if it has
 /// one, `build/<flavor>/programs/<copy's entry>.elf`.
-pub fn build(flavor: Flavor) -> Vec<Built> {
-    let list = programs(flavor);
+pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
     let out = flavor.out().join("programs");
     fs::create_dir_all(&out).unwrap();
     if list.is_empty() {

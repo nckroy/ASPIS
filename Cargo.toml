@@ -24,6 +24,7 @@ members = [
     "crates/ksyms",
     "crates/kdebug",
     "crates/core-dump",
+    "crates/kfuzz",
     "crates/rt",
     "crates/elf",
     "crates/startup-block",
@@ -41,6 +42,8 @@ members = [
     "programs/root-server",
     "programs/test-root",
     "programs/test-child",
+    "programs/fuzz-root",
+    "programs/fuzz-worker",
     "tools/atlas",
     "tools/idlc",
     "tools/logo",
@@ -79,6 +82,9 @@ aspis-kdebug = { path = "crates/kdebug" }
 # The ELF core file writer for user processes, and its reader (ADR 0061,
 # rule 5; C70).
 aspis-core-dump = { path = "crates/core-dump" }
+# The kernel-call fuzzer's programs: for test programs and host tools only
+# (ADR 0068, rule 11; C71).
+aspis-kfuzz = { path = "crates/kfuzz" }
 aspis-rt = { path = "crates/rt" }
 # The ELF load policy, shared by the boot stub, spawners, xtask and the
 # fuzz gate (kernel specification K79; C17b).

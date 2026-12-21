@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-fuzz-worker"
+description = "The kernel-call fuzzer's worker: the threads that make random calls, and their victims (test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# in test builds (ADR 0036, rule 6), for the kernel fuzzer's image (C71).
+# It is linked with the flags its build.rs gives (ADR 0035, rule 5). It
+# doesn't build for the host, so the host test and clippy lists leave it
+# out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-fuzz-worker"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The runtime: the entry point, the calls, typed and raw, and the test
+# trap.
+aspis-rt.workspace = true
+# The programs, and the loop that makes their calls.
+aspis-kfuzz.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[lints]
+workspace = true

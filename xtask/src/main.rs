@@ -83,6 +83,7 @@
 mod esp;
 mod fuzz;
 mod fuzz_dict;
+mod fuzz_kernel;
 mod gdb;
 mod grammars;
 mod idl;
@@ -185,6 +186,8 @@ fn main() {
             // is checked without QEMU.
             build(Flavor::Test);
             check_test_markers();
+            let image = fuzz_kernel::image(&aspis_kfuzz::plan::Plan::default());
+            check_test_programs(&image, "fuzz-worker").unwrap_or_else(|e| fail(e));
         }
         "grub" => {
             grub();
@@ -194,6 +197,7 @@ fn main() {
         "grammars" => grammars::check(),
         "idl" => idl::check(rest.iter().any(|a| a == "--write")),
         "fuzz-dict" => fuzz_dict::write(),
+        "fuzz" if rest.first().is_some_and(|a| a == "kernel") => fuzz_kernel::run(&rest[1..]),
         "fuzz" => fuzz::run(rest),
         "tlc" => tlc::run(rest),
         "symbolize" => symbolize::run(rest),
@@ -412,10 +416,15 @@ const MANIFEST: &str = "# ASPIS boot manifest\n\
 
 /// Builds `initfs.img` (ADR 0037) with the manifest and the flavor's
 /// built programs, each an executable entry ([`programs`]' module docs),
-/// and returns it.
-fn initfs(out: &Path, programs: &[programs::Built]) -> Vec<u8> {
+/// and returns it. With `data`, it has a data entry too: its name and its
+/// octets.
+fn initfs(out: &Path, programs: &[programs::Built], data: Option<(&str, Vec<u8>)>) -> Vec<u8> {
     let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
     b.manifest(MANIFEST.as_bytes().to_vec());
+    if let Some((name, octets)) = data {
+        b.add(name, initfs::Kind::Data, octets)
+            .unwrap_or_else(|e| fail(format!("initfs: {name}: {e}")));
+    }
     for p in programs {
         let data = fs::read(&p.file).unwrap();
         b.add(p.entry, initfs::Kind::Executable, data)
@@ -464,11 +473,11 @@ pub fn build(flavor: Flavor) -> PathBuf {
 
     // 3. The user programs (ADR 0035, rule 5), linked with `-z text`
     // under the `user` profile's fat LTO, into build/<flavor>/programs.
-    let built = programs::build(flavor);
+    let built = programs::build(flavor, programs::programs(flavor));
 
     // 4. The initial image, with the programs, and its digest (ADR 0040,
     // rule 1).
-    let img = initfs(&out, &built);
+    let img = initfs(&out, &built, None);
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
@@ -532,12 +541,13 @@ pub fn grub() -> PathBuf {
 const RT_TEST_MARKER: &[u8] = b"ASPIS-RT-TESTING";
 
 /// The test build's marker, the test trap's (C12), the EL0 test
-/// programs' (C12) and `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]):
+/// programs' (C12), fuzz mode's (C71) and `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 4] = [
+const TEST_MARKERS: [&[u8]; 5] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
+    b"ASPIS-FUZZ-MODE!",
     RT_TEST_MARKER,
 ];
 
@@ -680,15 +690,15 @@ fn has_marker(bytes: &[u8], marker: &[u8]) -> bool {
     bytes.windows(marker.len()).any(|w| w == marker)
 }
 
-/// Checks the test image's programs: the test root program, as the
-/// `root-server` entry, and the child it spawns each carry
-/// [`RT_TEST_MARKER`] in what they load, and the test root program the
+/// Checks a test image's programs, the tests' or the kernel-call fuzzer's:
+/// its `root-server` entry, and `child`, the program it spawns, each carry
+/// [`RT_TEST_MARKER`] in what they load, and the root server the
 /// test trap's `svc` too, where [`check_production`]'s scan of
 /// `initfs.img` would find them. The child reports through its exit
 /// status, not the trap, so it holds no `svc` of it.
-fn check_test_programs(bytes: &[u8]) -> Result<(), String> {
+fn check_test_programs(bytes: &[u8], child: &str) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
-    for name in [initfs::ROOT_SERVER_NAME, "test-child"] {
+    for name in [initfs::ROOT_SERVER_NAME, child] {
         let e = image
             .entry(name)
             .ok_or_else(|| format!("the test initfs.img has no {name} entry"))?;
@@ -731,7 +741,7 @@ fn check_test_markers() {
         }
     }
     let initfs = fs::read(out.join("initfs.img")).unwrap();
-    check_test_programs(&initfs).unwrap_or_else(|e| fail(e));
+    check_test_programs(&initfs, "test-child").unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -871,6 +881,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-core-dump",
                 "-p",
+                "aspis-kfuzz",
+                "-p",
                 "aspis-rt",
                 "-p",
                 "aspis-elf",
@@ -993,6 +1005,14 @@ fn test(host_only: bool) {
         if qemu::run(&opts) != 0 {
             failed.push(format!("production boot on {config}"));
         }
+    }
+    // The kernel-call fuzzer's committed regressions and its golden
+    // programs, in one boot of the test kernel in fuzz mode on max-v3 (ADR
+    // 0068, rule 13). The programs are fixed, so this is no fuzzing (rule
+    // 11), and it keeps the fuzzer's harness working between nights.
+    eprintln!("xtask: the kernel-call fuzzer's regressions");
+    if !fuzz_kernel::regressions_for_test() {
+        failed.push("the kernel-call fuzzer's regressions".into());
     }
     // LLDB attaches to QEMU's gdbstub through the file `--gdb` writes, and
     // stops at a breakpoint in the kernel (ADR 0061, rule 1).
@@ -1449,30 +1469,19 @@ fn check_crypto_quic_users() {
 /// Fails if aspis-crypto's tree, with every feature, for the target
 /// without std, holds a crate of [`CRYPTO_FORBIDDEN`] (ADR 0069, rule 1).
 fn crypto_dependencies() {
-    let out = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(root())
-        .args(["tree", "--locked", "-p", "aspis-crypto", "--all-features"])
-        .args(["--target", "aarch64-unknown-none", "-e", "normal"])
-        .args(["--prefix", "none"])
-        .output()
-        .unwrap_or_else(|e| fail(format!("cargo tree: {e}")));
-    if !out.status.success() {
-        fail(format!(
-            "cargo tree failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let tree = String::from_utf8_lossy(&out.stdout);
-    let mut crates: Vec<&str> = tree
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|name| *name != "aspis-crypto")
-        .collect();
-    crates.sort_unstable();
-    crates.dedup();
+    let mut crates = cargo_tree(&[
+        "-p",
+        "aspis-crypto",
+        "--all-features",
+        "--target",
+        "aarch64-unknown-none",
+        "-e",
+        "normal",
+    ]);
+    crates.retain(|name| name != "aspis-crypto");
     let found: Vec<&str> = crates
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|name| CRYPTO_FORBIDDEN.contains(name))
         .collect();
     if !found.is_empty() {
@@ -1485,6 +1494,52 @@ fn crypto_dependencies() {
         "xtask: aspis-crypto's {} crates bring in no std or randomness",
         crates.len()
     );
+}
+
+/// Fails if anything a production image is built from depends on
+/// aspis-kfuzz, the kernel fuzzer's programs, which are for test builds
+/// only (ADR 0036, rule 8).
+fn production_dependencies() {
+    let mut args = vec!["-e", "normal,build", "--target", "all"];
+    let programs = programs::programs(Flavor::Production);
+    for p in ["aspis-stub", "aspis-kernel", "aspis-kernel-interface"]
+        .into_iter()
+        .chain(programs.iter().map(|p| p.package))
+    {
+        args.extend(["-p", p]);
+    }
+    let crates = cargo_tree(&args);
+    if crates.iter().any(|name| name == "aspis-kfuzz") {
+        fail("a production image depends on aspis-kfuzz, which is for test builds only");
+    }
+    eprintln!(
+        "xtask: none of the production images' {} crates is the kernel fuzzer's",
+        crates.len()
+    );
+}
+
+/// The names of the crates in `cargo tree`'s answer, sorted.
+fn cargo_tree(args: &[&str]) -> Vec<String> {
+    let out = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(root())
+        .args(["tree", "--locked", "--prefix", "none"])
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| fail(format!("cargo tree: {e}")));
+    if !out.status.success() {
+        fail(format!(
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let mut crates: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+    crates.sort_unstable();
+    crates.dedup();
+    crates
 }
 
 /// rustfmt and clippy over every crate, each for the target it builds for.
@@ -1530,6 +1585,8 @@ fn lint() {
         "aspis-kdebug",
         "-p",
         "aspis-core-dump",
+        "-p",
+        "aspis-kfuzz",
         "-p",
         "aspis-rt",
         "-p",
@@ -1636,7 +1693,9 @@ fn lint() {
     // panic symbol table's reader the kernel and the stub run,
     // aspis-kdebug, the kernel's debugging logic, and aspis-core-dump,
     // the core writer and reader a fault handler runs (C70), and
-    // aspis-call, the call protocol every server and client runs (C18).
+    // aspis-call, the call protocol every server and client runs (C18),
+    // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
+    // and workers run (C71).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1648,6 +1707,7 @@ fn lint() {
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
+            .args(["-p", "aspis-kfuzz"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",
@@ -1689,6 +1749,7 @@ fn lint() {
             .args(["--", "-D", "warnings"]),
     );
     crypto_dependencies();
+    production_dependencies();
     // The kernel and the stub need the build's inputs: lint against them.
     let out = build(Flavor::Production);
     let atlas = build_dir().join("atlas");
@@ -1753,6 +1814,11 @@ fn lint() {
             );
         for p in list {
             c.args(["-p", p.package]);
+        }
+        if flavor == Flavor::Test {
+            for p in programs::KERNEL_FUZZ {
+                c.args(["-p", p.package]);
+            }
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
     }
@@ -1883,26 +1949,29 @@ mod tests {
         };
         let good = program(layout::RELRO + 0x40, layout::TEXT + 0x10);
         assert_eq!(
-            check_test_programs(&image(good.clone(), good.clone())),
+            check_test_programs(&image(good.clone(), good.clone()), "test-child"),
             Ok(())
         );
 
         // The marker past every segment's file data isn't loaded.
         let unloaded = program(layout::DATA + 0x800, layout::TEXT + 0x10);
-        let e = check_test_programs(&image(good.clone(), unloaded)).unwrap_err();
+        let e = check_test_programs(&image(good.clone(), unloaded), "test-child").unwrap_err();
         assert!(e.contains("test-child lacks ASPIS-RT-TESTING"), "{e}");
         let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
-        let e = check_test_programs(&image(no_svc, good.clone())).unwrap_err();
+        let e = check_test_programs(&image(no_svc, good.clone()), "test-child").unwrap_err();
         assert!(e.contains("root-server lacks the test trap's svc"), "{e}");
         // The child reports through its exit status: no svc is needed.
         let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
-        assert_eq!(check_test_programs(&image(good.clone(), no_svc)), Ok(()));
+        assert_eq!(
+            check_test_programs(&image(good.clone(), no_svc), "test-child"),
+            Ok(())
+        );
 
         let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
         b.manifest(Vec::new());
         b.add(initfs::ROOT_SERVER_NAME, initfs::Kind::Executable, good)
             .unwrap();
-        let e = check_test_programs(&b.build().unwrap()).unwrap_err();
+        let e = check_test_programs(&b.build().unwrap(), "test-child").unwrap_err();
         assert!(e.contains("no test-child entry"), "{e}");
     }
 

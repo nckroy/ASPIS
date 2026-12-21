@@ -811,15 +811,15 @@ pub fn exit() -> ! {
         }
         let current = this_core().current;
         if current != 0 {
+            // The test build's checks of a thread on its way back to EL0
+            // (`crate::testing::returning`): the test driver's, K30's of
+            // the status in x0, K23-a's of an IRQ taken at a marked `svc`,
+            // and last the audit the kernel-call fuzzer asked for (C71).
+            // A call that left its core with no thread to run has its
+            // audit made by the next core that returns to EL0, so a
+            // production kernel's lines stay where they are.
             #[cfg(aspis_test_build)]
-            {
-                crate::testing::driver::returning(Tcb(current));
-                // A system call that has ended has its status in x0 now
-                // (K30; `crate::testing::status`).
-                crate::testing::status::returning(Tcb(current));
-                // K23-a's test of an IRQ taken at a marked `svc`.
-                crate::testing::trap::returning(Tcb(current));
-            }
+            crate::testing::returning(Tcb(current));
             return_to_user(Tcb(current));
         }
         // Nothing runs: no slot or step stays enabled (C70; K70).

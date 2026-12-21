@@ -327,7 +327,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     if s.test_panic {
         // Calls for the forced panic's report to show (C71).
         testing::ring::before_forced_panic();
-    } else {
+    } else if !testing::fuzz::note(info.kernel_placement().virtual_base, info.command_line()) {
         testing::run(testing::Phase::BootCore);
     }
 

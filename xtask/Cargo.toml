@@ -27,6 +27,8 @@ aspis-kil-format.workspace = true
 kipc.workspace = true
 # Every built user program must pass the ELF load policy (C17b).
 aspis-elf.workspace = true
+# The plan `cargo xtask fuzz kernel` gives the kernel-call fuzzer (C71).
+aspis-kfuzz.workspace = true
 # The root server must also pass the stub's own refusals (C17b).
 bootinfo = { workspace = true, features = ["elf"] }
 initfs = { workspace = true, features = ["std"] }

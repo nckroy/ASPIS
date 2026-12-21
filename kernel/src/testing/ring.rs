@@ -157,6 +157,11 @@ pub fn forgotten(t: Tcb) {
     }
 }
 
+/// The number of the last call any core began.
+pub fn last() -> u64 {
+    SEQ.load(Relaxed)
+}
+
 /// Calls `f` with each entry still kept, in the order the calls began, and
 /// its core.
 fn each(mut f: impl FnMut(usize, &Entry)) {
@@ -189,10 +194,16 @@ pub const FIRST_LINE: &str =
     "recent system calls, oldest first: number, core, thread, call(x0 to x7) = status";
 pub const LAST_LINE: &str = "end of the recent system calls";
 
-/// Calls `f` with each line of the report: [`FIRST_LINE`], a line a call,
-/// then [`LAST_LINE`]. It takes no lock: the panic path calls it once the
-/// other cores have stopped, or had their time to.
+/// Calls `f` with each line of the report: in fuzz mode the line that
+/// names the fuzzer's program (`super::fuzz::where_line`), then
+/// [`FIRST_LINE`], a line a call, then [`LAST_LINE`]. It takes no lock:
+/// the panic path calls it once the other cores have stopped, or had their
+/// time to.
 pub fn lines(mut f: impl FnMut(&str)) {
+    // In fuzz mode, which of the fuzzer's programs ran (C71).
+    if let Some(l) = super::fuzz::where_line() {
+        f(l.as_str());
+    }
     f(FIRST_LINE);
     each(|core, e| f(describe(core, e).as_str()));
     f(LAST_LINE);

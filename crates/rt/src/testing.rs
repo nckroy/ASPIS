@@ -7,8 +7,10 @@
 //! A test program, such as the test root program and the children it
 //! spawns, reports values into the test log and ends through the kernel's
 //! test trap: `svc #0x7e57` with the trap's call number in `x8`, REPORT
-//! (2) with the value in `x0`, and END (0). The module exists only in test
-//! builds (`cfg(aspis_test_build)`), for the target.
+//! (2) with the value in `x0`, and END (0). The kernel-call fuzzer's
+//! supervisor also raises interrupts with it, SPI_PEND (68) and MSI_WRITE
+//! (70), and its REPORTs carry an argument in `x1` ([`tell`]). The module
+//! exists only in test builds (`cfg(aspis_test_build)`), for the target.
 //!
 //! **The marker.** `cargo xtask check-production` refuses a production
 //! image that holds the test trap's `svc` or a test marker. This module's
@@ -31,6 +33,8 @@ static MARKER: [u8; 16] = *b"ASPIS-RT-TESTING";
 /// The trap's call numbers (`kernel/src/testing/trap.rs`).
 const END: u64 = 0;
 const REPORT: u64 = 2;
+const SPI_PEND: u64 = 68;
+const MSI_WRITE: u64 = 70;
 
 /// Reads one octet of the marker, so the marker stays in the program.
 fn touch() {
@@ -38,20 +42,63 @@ fn touch() {
     let _ = unsafe { core::ptr::read_volatile(MARKER.as_ptr()) };
 }
 
-/// Reports `value` into the test log.
-pub fn report(value: u64) {
+/// Makes the trap's call `number` with `x0` and `x1`, and returns its x0.
+fn trap(number: u64, x0: u64, x1: u64) -> u64 {
     touch();
-    // SAFETY: the test trap's REPORT reads x0 and x8 and returns a status
-    // in x0; it touches none of the program's memory. The registers the
-    // C ABI lets a call clobber are marked clobbered.
+    let status;
+    // SAFETY: the trap's calls this module makes read x0, x1 and x8 and
+    // return a status in x0; they touch none of the program's memory. The
+    // registers the C ABI lets a call clobber are marked clobbered.
     unsafe {
         core::arch::asm!(
             "svc #0x7e57",
-            inout("x0") value => _,
-            inout("x8") REPORT => _,
+            inout("x0") x0 => status,
+            inout("x1") x1 => _,
+            inout("x8") number => _,
             clobber_abi("C"),
         );
     }
+    status
+}
+
+/// Reports `value` into the test log.
+pub fn report(value: u64) {
+    trap(REPORT, value, 0);
+}
+
+/// Tells a kernel in fuzz mode `word`, one of `aspis_kfuzz::reports`', with
+/// its argument (C71; `kernel/src/testing/fuzz.rs`).
+pub fn tell(word: u64, argument: u64) {
+    trap(REPORT, word, argument);
+}
+
+/// The virtual count, read without a call. The barriers keep the read
+/// between the instructions around it.
+pub fn count() -> u64 {
+    let c: u64;
+    // SAFETY: reads a counter EL0 may read, and no memory.
+    unsafe { core::arch::asm!("isb", "mrs {}, cntvct_el0", "isb", out(reg) c, options(nostack)) };
+    c
+}
+
+/// How often [`count`] counts in a second.
+pub fn frequency() -> u64 {
+    let f: u64;
+    // SAFETY: as for `count`.
+    unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) f, options(nomem, nostack)) };
+    f
+}
+
+/// Raises the shared interrupt `intid`, as a device's line would. Returns
+/// the kernel's status.
+pub fn raise_spi(intid: u32) -> u64 {
+    trap(SPI_PEND, u64::from(intid), 0)
+}
+
+/// Raises the message-signaled interrupt whose handler's capability is at
+/// `handler`, as its device would. Returns the kernel's status.
+pub fn raise_msi(handler: u64) -> u64 {
+    trap(MSI_WRITE, handler, 0)
 }
 
 /// Ends the test program: the thread suspends itself. It never returns:

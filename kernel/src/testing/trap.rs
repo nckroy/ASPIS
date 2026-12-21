@@ -64,6 +64,10 @@
 //! | 71 | `0x0d03` | ITS_SETUP | x0 interrupt control, x1 the untyped capability the ITS's tables are made from | x0 status; x1 the size in bits the tables need, on "invalid argument" for a piece too small (K38) |
 //! | 72 | trap only | ITS_TEST (tests only) | x0 the operation: 0 make the next wait for the ITS fail, 1 restore a failed ITS, 2 read the queue's positions when the last device object was freed, 3 make the next IRQ_GET's trigger readback differ (the next one that decodes takes it, refused or not) | x0 status; for 2, x1 `GITS_CREADR`, x2 `GITS_CWRITER`, x3 the offset after the teardown's last `SYNC` |
 //!
+//! In fuzz mode (`crate::testing::fuzz`), REPORT takes a second argument,
+//! in x1, and the trap is closed to every thread but the first, except for
+//! an executor's two REPORTs: `svc #0x7e57` is an unknown system call.
+//!
 //! Trap numbers 23 to 31, 73 to 79 and 99 are unused, and no number is
 //! added after C16: a later call has a real number only (`kabi::call`),
 //! which tests reach through the kernel interface library. C15 took 32 to
@@ -484,7 +488,11 @@ pub fn handle(t: Tcb, cx: &syscall::Cx) {
             run::place(t);
         }
         REPORT => {
-            super::report::push(this_core().index, t.0, x0);
+            if super::fuzz::on() {
+                super::fuzz::report(t, x0, t.with(|b| b.ctx.x[1]));
+            } else {
+                super::report::push(this_core().index, t.0, x0);
+            }
             set_x0(t, Ended::Done as u64);
         }
         SLEEP_UNTIL => sleep(t, x0),

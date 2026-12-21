@@ -15,12 +15,17 @@
 //!
 //! After each test the runner audits every live object of the kernel
 //! ([`audit`]; C71), so a test also fails if it left a record broken.
+//!
+//! With `test.fuzz` on the command line no test runs: the kernel fuzzes
+//! itself instead ([`fuzz`]; C71).
 
 pub mod audit;
 mod audit_tests;
 pub mod catch;
 pub mod driver;
 pub mod dtb;
+pub mod fuzz;
+pub mod plant;
 pub mod post;
 pub mod report;
 pub mod ring;
@@ -196,12 +201,29 @@ const ROOT_SERVER: TestCase = TestCase {
     phase: Phase::AllCores,
 };
 
+/// What the test build checks of thread `t` on its way back to EL0, last
+/// before the return (`crate::sched::run::exit`): the test driver's step;
+/// a system call that has ended has its status in x0 now (K30;
+/// [`status`]); K23-a's test of an IRQ taken at a marked `svc` ([`trap`]);
+/// then the audit the kernel-call fuzzer asked for (C71; [`fuzz`]).
+pub fn returning(t: crate::sched::object::Tcb) {
+    driver::returning(t);
+    status::returning(t);
+    trap::returning(t);
+    fuzz::leaving();
+}
+
 /// Runs every test of `phase`. A failing test panics; the panic path
 /// reports it and exits with a failure status. The phases share one count:
 /// the first prints "running", the last the result. The last test is
 /// always [`LAST`], whatever `test.only` chooses, after [`ROOT_SERVER`]
 /// when it is chosen.
 pub fn run(phase: Phase) {
+    // With `test.fuzz`, the kernel fuzzes itself once every core is up, in
+    // place of its tests.
+    if phase == Phase::AllCores && fuzz::noted() {
+        fuzz::run();
+    }
     let cases = cases();
     let chosen = |c: &&TestCase| only().is_none_or(|o| c.name.contains(o));
     let root = Some(&ROOT_SERVER).filter(chosen);

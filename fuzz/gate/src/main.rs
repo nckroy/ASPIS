@@ -46,9 +46,11 @@
 //!                                            and report coverage
 //! ```
 //!
-//! There is no `kernel` command yet: the kernel-call fuzzer is a C71
-//! follow-up, now that C17a's interface library exists
-//! (docs/design/build-plan.md).
+//! `cargo xtask fuzz kernel` isn't this harness: xtask hands it to the
+//! kernel-call fuzzer (C71; `xtask/src/fuzz_kernel.rs`), which boots a test
+//! kernel in QEMU and makes random kernel calls from user space. Its
+//! committed regressions are in `fuzz/regressions/kernel/`
+//! ([`fuzz_gate::KERNEL_REGRESSIONS`]), which no target here reads.
 //!
 //! cargo-fuzz is used for `build` only: `cargo fuzz run`, `tmin` and
 //! `coverage` write under fuzz/, which is in iCloud in the real checkout.

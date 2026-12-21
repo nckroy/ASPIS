@@ -42,6 +42,7 @@
 //!   at once. The test goes on. The runner's last test,
 //!   `every_returned_status_is_declared` ([`final_check`]), fails the run
 //!   if any was recorded, listing them all.
+//!   In fuzz mode (C71; [`super::fuzz`]) the first one panics at once.
 //! - **That it ran.** The last test also prints the calls no status was
 //!   checked for, and the records dropped because the thread left its
 //!   call elsewhere. When every test ran (no `test.only`), it fails the
@@ -98,8 +99,11 @@ pub fn made(t: Tcb) {
     }
     let (record, pc, x0) = t.with(|b| (b.s.spare[0], b.ctx.pc, b.ctx.x[0]));
     // One made again from its `svc` hasn't ended, nor has one that waits.
-    if record != 0 && pc == record & PC_MASK && t.wait() == Wait::None {
-        super::ring::ended(t, x0);
+    if record != 0 && pc == record & PC_MASK {
+        if t.wait() == Wait::None {
+            super::ring::ended(t, x0);
+        }
+        super::fuzz::stopped(t, true);
     }
 }
 
@@ -124,6 +128,7 @@ pub fn returning(t: Tcb) {
     }
     if pc == after {
         super::ring::ended(t, x0);
+        super::fuzz::stopped(t, false);
     }
     forget(t);
     if pc != after {
@@ -166,6 +171,11 @@ const _: () = assert!(kabi::call::ALL.len() <= 128);
 /// Records that call `n` returned `status`, which it doesn't declare, and
 /// prints it the first time (module docs). Under the kernel lock.
 fn found(n: u16, status: u64) {
+    if super::fuzz::on() {
+        // SAFETY: as below.
+        line(n, status, unsafe { super::CURRENT });
+        panic!("fuzz finding: call {n:#06x} returned {status:#x}, which it doesn't declare");
+    }
     COUNT.fetch_add(1, Relaxed);
     let key = 1 << 63 | u64::from(n) << 32 | (status & 0xffff_ffff);
     for (e, (ptr, len)) in FOUND.iter().zip(&FOUND_IN) {

@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-kfuzz"
+description = "The kernel-call fuzzer's programs: their format, generator, shrinker and text dump, and the table of calls they draw on (ADR 0068, rule 11; test builds and tools only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/program 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The IPC buffer's layout and the message info word, which are the
+# library's public ABI. Never kabi: the private call numbers are the
+# library's and the kernel's alone (ADR 0059, rule 2).
+idl-rt.workspace = true
+# The word a library function returns, public too.
+aspis-kil-format.workspace = true
+
+[build-dependencies]
+# The build script generates the method table from the [kernel] interfaces.
+idl.workspace = true
+idl-rt.workspace = true
+
+[dev-dependencies]
+# The kernel's own method table, argument checks, capability lookup and
+# share check, which the tests hold this crate's tables against.
+kabi.workspace = true
+kcap.workspace = true
+kinterface.workspace = true
+kirq.workspace = true
+ksched.workspace = true
+kvm.workspace = true
+# The bindings' decoders, which the buffers a program fills are read with.
+aspis-interfaces.workspace = true
+# The runtime, whose host backend stands in for the library and the kernel
+# as an executor makes its calls.
+aspis-rt.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "table"
+path = "tests/table.rs"
+
+[[test]]
+name = "program"
+path = "tests/program.rs"
+
+[[test]]
+name = "generate"
+path = "tests/generate.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
+
+[[test]]
+name = "sandbox"
+path = "tests/sandbox.rs"
+
+[[test]]
+name = "shrink"
+path = "tests/shrink.rs"
+
+[[test]]
+name = "exec"
+path = "tests/exec.rs"
