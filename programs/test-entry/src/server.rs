@@ -8,15 +8,17 @@ use core::cell::RefCell;
 
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::{Authorizer, Bootstrap, Decision, Denied, Objects};
-use aspis_call::grants::Grant;
+use aspis_call::grants::{Grant, Groups};
 use aspis_call::limits::{Bound, Limits, Served, Table};
-use aspis_call::server::Service;
+use aspis_call::server::{Issue, Service};
 use aspis_call::session::{Label, Object};
 use aspis_interfaces::aspis::bind::v1::methods::bind;
+use aspis_interfaces::aspis::manager::v1::errors::Error;
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object as Kind;
 use aspis_session::{Parts, Rt, Server, Turn};
 use idl_rt::cap::CapArg;
+use idl_rt::error::CallError;
 
 use crate::{Process, limit};
 
@@ -140,13 +142,36 @@ pub fn announce(p: &Process<'_, '_>, server: &mut Tables<'_, '_>) {
     }
 }
 
-/// Offers the root server a session of `served`'s, the first of what the
-/// server serves, for the routes that ask for its offer `number`.
-///
-/// `aspis.manager` has no method for it before 1.1, which step 5 of C19
-/// writes. Until then the entries that offer are left out of the image.
-pub fn offer(_: &Process<'_, '_>, _: &mut Tables<'_, '_>, _: &Served, number: u16) {
-    panic!("the root server takes no offer yet, number {number}");
+/// Offers the root server a session of the first interface that the server
+/// serves, for the routes that ask for its offer `number`.
+pub fn offer(p: &Process<'_, '_>, server: &mut Tables<'_, '_>, of: &Served, number: u16) {
+    let (core, port) = server.split();
+    let Some(payer) = core.open_account() else {
+        panic!("no account for an offered session");
+    };
+    let issue = Issue {
+        served: 0,
+        groups: Groups::All,
+        object: Object::Unnamed,
+        label: "offered",
+    };
+    let session: CSlot = match core.issue(payer, issue, port) {
+        Ok(s) => s.cap,
+        Err(e) => panic!("no session to offer: {e:?}"),
+    };
+    let mut manager = p.manager();
+    if let Err(e) = manager.offer(number, of.meta, CapArg::Move(session), limit()) {
+        panic!("offer {number}: {e:?}");
+    }
+}
+
+/// Checks that the root server refused what comes at the wrong time.
+pub fn refused(what: &str, r: Result<(), CallError<'_, Error<'_>>>) {
+    let name = match &r {
+        Ok(()) => None,
+        Err(e) => e.rpc().and_then(|e| e.name()),
+    };
+    assert_eq!(name, Some("method_not_granted"), "{what}: {r:?}");
 }
 
 /// Serves for good.

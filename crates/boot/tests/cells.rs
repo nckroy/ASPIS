@@ -723,7 +723,7 @@ fn an_offer_has_the_place_of_its_first_route() {
         offered("c", "store", 9, 5),
     ]);
     let m = manifest_of(e);
-    let place = |by, number, n| offer_place(&m, by, number, &interface(n), 1);
+    let place = |by, number, n| Offers::of(&m, by).place(number, &interface(n), 1);
     assert_eq!(place("store", 7, 3), Some(0));
     assert_eq!(place("store", 4, 5), Some(1));
     assert_eq!(place("store", 9, 5), Some(2));
@@ -731,7 +731,7 @@ fn an_offer_has_the_place_of_its_first_route() {
     // Another number, another interface, another major, another entry.
     assert_eq!(place("store", 8, 3), None);
     assert_eq!(place("store", 7, 4), None);
-    assert_eq!(offer_place(&m, "store", 7, &interface(3), 2), None);
+    assert_eq!(Offers::of(&m, "store").place(7, &interface(3), 2), None);
     assert_eq!(place("client", 7, 3), None);
 
     let expected = Expected::of(&m, "store");

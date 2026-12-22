@@ -82,7 +82,7 @@ pub enum Mark {
     Ready,
     /// It handed over its grant minter.
     Announced,
-    /// It handed over the session at this place ([`offer_place`]).
+    /// It handed over the session at this place ([`Offers::place`]).
     Offer(u8),
 }
 
@@ -180,19 +180,28 @@ fn offers<'m>(m: &'m Manifest<'_>, by: &'m str) -> impl Iterator<Item = (u16, Id
         .map(|(_, o)| o)
 }
 
-/// The place, from 0, of the offer that the entry named `by` makes with
-/// this number, interface and major. None if no route expects it.
-pub fn offer_place(
-    m: &Manifest<'_>,
-    by: &str,
-    number: u16,
-    interface: &Id,
-    major: u16,
-) -> Option<u8> {
-    let place = offers(m, by)
-        .take(MAX_OFFERS)
-        .position(|o| o == (number, *interface, major))?;
-    u8::try_from(place).ok()
+/// The sessions that an entry is to offer, for S to compare each offer with.
+/// A route's place among them is that of its number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers([Option<(u16, Id, u16)>; MAX_OFFERS]);
+
+impl Offers {
+    /// Those that the manifest's routes name for the entry named `by`.
+    pub fn of(m: &Manifest<'_>, by: &str) -> Offers {
+        let mut all = Offers::default();
+        for (offer, place) in offers(m, by).zip(&mut all.0) {
+            *place = Some(offer);
+        }
+        all
+    }
+
+    /// The place, from 0, of the offer with this number, interface and
+    /// major. None if no route expects it.
+    pub fn place(&self, number: u16, interface: &Id, major: u16) -> Option<u8> {
+        let this = Some((number, *interface, major));
+        let place = self.0.iter().position(|o| *o == this)?;
+        u8::try_from(place).ok()
+    }
 }
 
 /// The manifest's conditions, for S to compare each report with.

@@ -17,7 +17,9 @@ use aspis_interfaces::aspis::manager::v1::{
     types::{Status, WaitingFor},
 };
 use aspis_rt::{slots::CSlot, start::Start};
-use idl_rt::{cap::CapArg, channel::CallOptions, error::CallError, view::Unknown};
+use idl_rt::{
+    cap::CapArg, channel::CallOptions, error::CallError, meta::InterfaceMeta, view::Unknown,
+};
 
 use crate::{
     kernel::Kernel,
@@ -82,6 +84,25 @@ impl<'a, K: Kernel> Manager<'a, K> {
             unknown_: Unknown::default(),
         };
         self.client.announce(&opts(until), req).map(|_| ())
+    }
+
+    /// Offers the manager a session of the interface `of`, which the process
+    /// serves, as the offer `number` that the manager expects of it.
+    pub fn offer(
+        &mut self,
+        number: u16,
+        of: &InterfaceMeta,
+        session: CapArg<'_, CSlot>,
+        until: Until,
+    ) -> Done<'_> {
+        let req = methods::offer::Request {
+            number,
+            interface: of.id,
+            major: of.major,
+            session,
+            unknown_: Unknown::default(),
+        };
+        self.client.offer(&opts(until), req).map(|_| ())
     }
 
     /// Reports how the process is doing. `detail` is a number of its own.

@@ -3113,6 +3113,7 @@ struct Boss {
         Option<manager::types::WaitingFor>,
     )>,
     configured: Option<(CapIn<Cap>, u16, [u64; 4])>,
+    offered: Option<(u16, [u8; 32], u16, CapIn<Cap>)>,
 }
 
 impl Serve for Boss {
@@ -3167,6 +3168,16 @@ impl manager::Server for Boss {
         self.configured = Some((cx.cap(req.context).cloned().unwrap(), req.core, nums));
         Ok(manager::methods::configure::Reply { unknown_: u() })
     }
+
+    fn offer<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        req: manager::methods::offer::Request<'a>,
+    ) -> Result<manager::methods::offer::Reply<'a>, MFail<'a>> {
+        let session = cx.cap(req.session).cloned().unwrap();
+        self.offered = Some((req.number, req.interface, req.major, session));
+        Ok(manager::methods::offer::Reply { unknown_: u() })
+    }
 }
 
 /// The manager session (ADR 0072, rule 5): a manager announces its minter,
@@ -3174,7 +3185,7 @@ impl manager::Server for Boss {
 #[test]
 fn a_process_talks_to_its_manager() {
     let mut c = manager::Client {
-        channel: Loop::new(Boss::default(), 0),
+        channel: Loop::new(Boss::default(), manager::MINOR),
     };
     c.ready(&OPTS, manager::methods::ready::Request { unknown_: u() })
         .unwrap();
@@ -3244,8 +3255,29 @@ fn a_process_talks_to_its_manager() {
         }
         k => panic!("{k:?}"),
     }
-    // Both methods that take a capability are local, and the session needs
-    // grant to send one.
+    // An offer is of any session, whose interface its caller names. The
+    // manager can check no more of the capability than that it is one.
+    let offer = |session| manager::methods::offer::Request {
+        number: 3,
+        interface: catalog::ID,
+        major: 1,
+        session,
+        unknown_: u(),
+    };
+    let session = c.channel.world.make(with_rights(FLOOR));
+    c.offer(&OPTS, offer(CapArg::Move(session.clone())))
+        .unwrap();
+    assert_eq!(
+        c.channel.server.offered,
+        Some((3, catalog::ID, 1, CapIn::Slot(session)))
+    );
+    let e = c.offer(&OPTS, offer(CapArg::Move(context))).unwrap_err();
+    assert!(matches!(
+        e.kind,
+        ErrorKind::Rpc(RpcError::CapabilityRights(_))
+    ));
+    // A method that takes a kernel object's capability is local, and the
+    // session needs grant to send any.
     assert!(manager::META.method(4).unwrap().local);
     assert!(manager::META.session_rights.contains(Rights::GRANT));
 }

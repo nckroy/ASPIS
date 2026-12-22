@@ -9,9 +9,12 @@ mod plain;
 
 use std::{cell::RefCell, rc::Rc};
 
-use aspis_interfaces::aspis::manager::v1::{
-    methods,
-    types::{Status, WaitingFor},
+use aspis_interfaces::aspis::{
+    bind::v1 as bind,
+    manager::v1::{
+        MINOR, methods,
+        types::{Status, WaitingFor},
+    },
 };
 use aspis_rt::{slots::Slots, start::Start, untyped::Pool};
 use aspis_session::{
@@ -104,7 +107,7 @@ fn read<T>(
     caps: u8,
     f: impl FnOnce(&mut Reader<'_>, &mut DecodeCx) -> Result<T, idl_rt::wire::DecodeError>,
 ) -> T {
-    let mut cx = DecodeCx::new(0, Mode::Strict, caps);
+    let mut cx = DecodeCx::new(MINOR, Mode::Strict, caps);
     idl_rt::wire::decode_all(body, &mut cx, f).unwrap()
 }
 
@@ -146,9 +149,14 @@ fn each_call_sends_what_it_is_given() {
         badge: 0xfeed,
     };
     m.configure(&context, c, Until::Never).unwrap();
+    let offered = p.space.alloc().unwrap();
+    k.mint(own, offered, 6).unwrap();
+    // Of any interface that the process serves.
+    m.offer(9, &bind::META, CapArg::Move(offered), Until::Never)
+        .unwrap();
 
     let got = got.borrow();
-    let [ready, report, announce, configure] = &got[..] else {
+    let [ready, report, announce, configure, offer] = &got[..] else {
         panic!("{got:?}")
     };
     assert_eq!((ready.0, ready.2), (methods::ready::NUMBER, 2_000));
@@ -176,6 +184,15 @@ fn each_call_sends_what_it_is_given() {
     let held = configure.3.unwrap();
     assert_eq!(held.interface, Some("aspis.kernel.sched_context"));
     assert_eq!(held.rights, Rights::NONE);
+
+    assert_eq!((offer.0, offer.2), (methods::offer::NUMBER, 0));
+    let q = read(&offer.1, 1, |r, cx| {
+        let q = methods::offer::Request::<CapRef>::decode(r, cx)?;
+        Ok((q.number, q.interface, q.major))
+    });
+    assert_eq!(q, (9, bind::ID, 1));
+    let held = offer.3.unwrap();
+    assert_eq!((held.interface, held.badge), (None, 6));
 
     // It is never closed.
     drop(m);

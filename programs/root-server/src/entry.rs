@@ -14,7 +14,7 @@
 use core::cell::Cell;
 
 use aspis_boot::badge::{Message, Run};
-use aspis_boot::cells::Work;
+use aspis_boot::cells::{Offers, Work};
 use aspis_boot::check::{KEEP, KEEP_MEMORY};
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::plan::{Outcome, Step};
@@ -123,10 +123,13 @@ impl<'b> Starts<'b> {
         }
     }
 
-    /// The session that another entry offered for a route: S's own. None
-    /// until step 5 of C19 has `offer`.
-    pub fn offered(&self, _: usize, _: usize) -> Option<CSlot> {
-        None
+    /// The session that another entry offered for a route: S's own.
+    pub fn offered(&self, client: usize, route: usize) -> Option<CSlot> {
+        let offer = self.entry(client).routes.iter().nth(route)?.offer?;
+        let by = self.m.entries.iter().position(|e| e.name == offer.by)?;
+        let offers = Offers::of(self.m, &offer.by);
+        let n = offers.place(offer.number, &offer.interface, offer.major)?;
+        Some(self.slots.rows.offer(by, n.into()))
     }
 
     /// Does one step.

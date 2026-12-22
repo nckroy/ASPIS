@@ -153,6 +153,11 @@ const MAIN: Run = Run {
         // Before it handed over its minter, and again after.
         "store run 1 says it is ready: refused, Early",
         "store run 1 hands over its grant minter: refused, Again",
+        "offer run 1 says it is ready: refused, Early",
+        "offer run 1 hands over the offer 2: refused, no route names it",
+        "offer run 1 hands over the offer 1: refused, Again",
+        // The first of this run's own calls.
+        "client-a: the offered session counts 1",
         "ready client-a run 1",
         "ready client-b run 1",
         "threads run 1 asks for 20000 us in 40000 us on core 0: refused, over_share",
@@ -193,6 +198,11 @@ const FAILURES: Run = Run {
         "ended panics run 1: exit status 101",
         "ended deaf run 1: it didn't answer in time",
         "not started deaf-client: minting its grant deaf at deaf wasn't answered in time",
+        "flood: sent ",
+        "flood run 1 hands over its grant minter: refused, Again",
+        "flood run 1 hands over the offer 1: refused, no route names it",
+        "the manager thread has its 123 slots after flood run 1",
+        "ended flood run 1: exit status 0",
         "crowd: has 20 threads",
         "lender: got all of its 1000 pages",
         "last: boot-test: passed",
@@ -205,6 +215,8 @@ const FAILURES: Run = Run {
         ("started lender run 1", "ended crowd run 1: fault 2 at"),
         ("ended crowd run 1: fault 2 at", "lender: got all"),
         ("no answer from deaf run 1 in time", "started last run 1"),
+        ("started flood run 1", "started crowd run 1"),
+        ("started crowd run 1", "flood: sent "),
     ],
     reject: &[
         "greedy: was refused nothing",

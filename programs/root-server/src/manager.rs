@@ -8,8 +8,9 @@
 //! ([`Work::End`]). An entry has one account for its sessions, opened once
 //! and kept across its runs, so S knows who asks by the account.
 //!
-//! **What a run hands over goes into its entry's row** ([`Place::Minter`]).
-//! S takes one of each kind, and refuses every other before it moves the
+//! **What a run hands over goes into its entry's row** ([`Place::Minter`],
+//! [`Place::Offers`]). S takes one minter, and one session for each offer
+//! that a route of the manifest names, and refuses every other before it moves the
 //! capability, which the runtime then deletes. It never gives one out: B
 //! calls on it where it is, and S deletes it when B says that the run has
 //! ended. So S deletes nothing that B may be calling on.
@@ -19,8 +20,8 @@ use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
-use aspis_boot::cells::{Conditions, Expected, Mark, Report, Row, Work};
-use aspis_boot::check::ROOT_SHARES;
+use aspis_boot::cells::{Conditions, Expected, Mark, Offers, Report, Row, Work};
+use aspis_boot::check::{MAX_OFFERS, ROOT_SHARES};
 use aspis_boot::manifest::consts::MAX_CONDITIONS;
 use aspis_boot::manifest::types::Manifest;
 use aspis_call::accounts::Payer;
@@ -118,6 +119,7 @@ pub struct Known {
     conditions: Conditions,
     condition_names: [&'static str; MAX_CONDITIONS as usize],
     expected: [Expected; ENTRIES],
+    offers: [Offers; ENTRIES],
 }
 
 static KNOWN: Handoff<Known> = Handoff::new();
@@ -129,9 +131,12 @@ pub fn know(m: &Manifest<'static>) {
         conditions: Conditions::of(m),
         condition_names: [""; MAX_CONDITIONS as usize],
         expected: [Expected::default(); ENTRIES],
+        offers: [Offers::default(); ENTRIES],
     };
-    for (name, expected) in known.names.iter().zip(&mut known.expected) {
+    let of = known.expected.iter_mut().zip(&mut known.offers);
+    for (name, (expected, offers)) in known.names.iter().zip(of) {
         *expected = Expected::of(m, name);
+        *offers = Offers::of(m, name);
     }
     for (c, name) in m.conditions.iter().zip(&mut known.condition_names) {
         *name = text(c.name);
@@ -322,6 +327,9 @@ impl Manager {
         }
         // The run can hand over nothing more.
         delete(&self.rows.slot(run.entry, Place::Minter));
+        for n in 0..MAX_OFFERS {
+            delete(&self.rows.offer(run.entry, n));
+        }
     }
 
     /// Who asks.
@@ -588,5 +596,28 @@ impl manager::Server for Manager {
         }
         let unknown_ = Unknown::default();
         Ok(methods::configure::Reply { unknown_ })
+    }
+
+    fn offer<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        req: methods::offer::Request<'a>,
+    ) -> Result<methods::offer::Reply<'a>, Fail<'a, Error<'a>>> {
+        let who = self.who()?;
+        let offers = self.known.as_ref().and_then(|k| k.offers.get(who.entry));
+        let place = offers.and_then(|o| o.place(req.number, &req.interface, req.major));
+        let what = format_args!("the offer {}", req.number);
+        let Some(n) = place else {
+            self.say(
+                &who,
+                Level::WARNING,
+                format_args!("hands over {what}: refused, no route names it"),
+            );
+            return Err(refused());
+        };
+        let to = self.rows.offer(who.entry, n.into());
+        self.keep(cx, req.session, (Mark::Offer(n), to), what)?;
+        let unknown_ = Unknown::default();
+        Ok(methods::offer::Reply { unknown_ })
     }
 }

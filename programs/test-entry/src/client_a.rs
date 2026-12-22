@@ -47,19 +47,17 @@ pub fn run(p: &Process<'_, '_>) -> ! {
     }
     did(&mut store, BOUND);
 
-    if p.start.cap("counter").is_some() {
-        let offered: Session<'_, aspis_session::Rt> =
-            Session::borrowed(p.caller, p.named("counter"), counter::MINOR);
-        let mut counter = counter::Client { channel: offered };
-        let req = counter::methods::next::Request {
-            unknown_: unknown_(),
-        };
-        match counter.next(&opts(), req) {
-            Ok(r) => say!(p, "the offered session counts {}", r.count),
-            Err(e) => panic!("next: {e:?}"),
-        }
-        did(&mut store, OFFERED);
+    let offered: Session<'_, aspis_session::Rt> =
+        Session::borrowed(p.caller, p.named("counter"), counter::MINOR);
+    let mut counter = counter::Client { channel: offered };
+    let req = counter::methods::next::Request {
+        unknown_: unknown_(),
+    };
+    match counter.next(&opts(), req) {
+        Ok(r) => say!(p, "the offered session counts {}", r.count),
+        Err(e) => panic!("next: {e:?}"),
     }
+    did(&mut store, OFFERED);
     p.ready();
     stay()
 }

@@ -268,7 +268,7 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     // The `[local]` session every process holds to its manager (C18).
-    repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0]),
+    repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
     // The `[local]` interfaces of network drivers and of the PCIe driver
     // (C20b).
     repo_interface!("aspis.net.link", "interfaces/aspis/net/link", 1, [0]),

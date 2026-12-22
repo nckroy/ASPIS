@@ -17,11 +17,6 @@ use idl_rt::wire::Id;
 
 use crate::table::{Entry, Resource, Thread, allows, condition};
 
-/// The entries that are left out of every image, since the root server can't
-/// take an offered session yet. What [`Table::Main`]'s `done` expects of them is left out
-/// with them. Step 5 empties the list.
-pub const OFF: &[&str] = &["offer", "flood"];
-
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
 /// A copy of it, one octet of whose recorded digest the harness flips.
@@ -59,7 +54,7 @@ impl Table {
         }
     }
 
-    /// Every entry of it, those that are [`OFF`] too.
+    /// Every entry of it, by its name.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
             Table::Main => main(),
@@ -70,12 +65,7 @@ impl Table {
 
     /// The entries that go into an image.
     pub fn entries(self) -> Vec<Entry> {
-        let on = |(name, _): &(&str, Entry)| is_on(name);
-        self.whole()
-            .into_iter()
-            .filter(on)
-            .map(|(_, e)| e)
-            .collect()
+        self.whole().into_iter().map(|(_, e)| e).collect()
     }
 
     /// Whether the tool's rule 8, that an entry reserves what its spawn
@@ -83,10 +73,6 @@ impl Table {
     pub fn may_be_short(self, name: &str) -> bool {
         self == Table::Failures && name == "short"
     }
-}
-
-fn is_on(name: &str) -> bool {
-    !OFF.contains(&name)
 }
 
 fn id(text: &str) -> Id {
@@ -121,7 +107,6 @@ fn main() -> Vec<(&'static str, Entry)> {
     let store = |groups: &[&str]| vec![allows(id(STORE_ID), 1, Some(groups))];
     let expected: Vec<String> = DONE
         .iter()
-        .filter(|&&(who, what)| is_on(who) && (is_on("offer") || (who, what) != ("client-a", 2)))
         .map(|(who, what)| format!("{who}:{what}"))
         .collect();
     vec![
@@ -136,15 +121,11 @@ fn main() -> Vec<(&'static str, Entry)> {
                 .keep_pages(4)
         }),
         entry("client-a", 1).with(|e| {
-            let e = e
-                .grant("store", "store", "store", Some(ROLE_OF_A), {
-                    store(&["read", "write"])
-                })
-                .env("ROLE", ROLE_OF_A.to_string());
-            match is_on("offer") {
-                true => e.offered("counter", "offer", 1, id(COUNTER_ID), 1),
-                false => e,
-            }
+            e.grant("store", "store", "store", Some(ROLE_OF_A), {
+                store(&["read", "write"])
+            })
+            .offered("counter", "offer", 1, id(COUNTER_ID), 1)
+            .env("ROLE", ROLE_OF_A.to_string())
         }),
         entry("client-b", 2).with(|e| e.grant("store", "store", "store", None, store(&["write"]))),
         entry("gate", 2).with(|e| e.condition("gate-open", 1)),
@@ -157,11 +138,13 @@ fn main() -> Vec<(&'static str, Entry)> {
         entry("late", 3).with(|e| e.may_be_late().ready_within_ms(500)),
         entry("crash", 1),
         entry("done", 0).with(|e| {
-            let e = e.env("EXPECT", expected.join(","));
-            match expected.is_empty() {
-                true => e,
-                false => e.grant("store", "store", "store", None, store(&["read"])),
-            }
+            e.env("EXPECT", expected.join(",")).grant(
+                "store",
+                "store",
+                "store",
+                None,
+                store(&["read"]),
+            )
         }),
     ]
 }
@@ -186,6 +169,13 @@ fn failures() -> Vec<(&'static str, Entry)> {
         entry("short", 1).with(|e| e.pages(16, 16)),
         entry("forged", 1).with(|e| e.executable(FORGED)),
         entry("panics", 2),
+        // While it runs, the next two start. It is over before `deaf`.
+        entry("flood", 3).with(|e| {
+            e.thread(Thread::on(3).budget_us(2_000, 40_000))
+                .pages(1_200, 2_048)
+                .env("PAGES", "1024")
+                .env("FOR_MS", "2000")
+        }),
         entry("crowd", 1).with(|e| {
             // Its threads are on three cores, so that many fault before the
             // first fault has stopped them all.
@@ -207,11 +197,6 @@ fn failures() -> Vec<(&'static str, Entry)> {
                 // `greedy` is over by then.
                 .env("AFTER_MS", "1000")
                 .env("EVERY_MS", "25")
-        }),
-        entry("flood", 3).with(|e| {
-            e.pages(1_200, 2_048)
-                .env("PAGES", "1024")
-                .env("FOR_MS", "2000")
         }),
         entry("deaf", 2).with(|e| e.serves("deaf", 127).ready_within_ms(1_000)),
         entry("deaf-client", 1).with(|e| {

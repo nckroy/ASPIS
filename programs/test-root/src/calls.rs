@@ -395,6 +395,14 @@ impl manager::Server for Desk<'_> {
         let unknown_ = unknown();
         Ok(methods::configure::Reply { unknown_ })
     }
+
+    fn offer<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        _: methods::offer::Request<'a>,
+    ) -> Result<methods::offer::Reply<'a>, Fail<'a, Error<'a>>> {
+        panic!("a child offers {:?}", cx.caps);
+    }
 }
 
 /// It has no streams.

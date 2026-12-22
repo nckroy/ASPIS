@@ -15,7 +15,7 @@ use boot_manifest::table::{
     Allowed, Class, Entry, Resource, STORE_HEADROOM_PAGES, Thread, Wait, allows, condition,
     manifest, ready, role,
 };
-use boot_manifest::test_entries::{COUNTER_ID, FORGED, OFF, PROGRAM, STORE_ID, Table};
+use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but};
 
 /// Programs of the names `names`, each the ELF writer's small program.
@@ -103,20 +103,17 @@ fn the_production_table_passes() {
     }
 }
 
-/// The boot test's tables pass, whole and without the entries that are
-/// off, for every number of cores. `short` alone needs its exception.
+/// The boot test's tables pass for every number of cores. `short` alone
+/// needs its exception.
 #[test]
 fn the_boot_tests_tables_pass() {
     let p = programs([PROGRAM, FORGED]);
     for t in Table::ALL {
-        let whole = t.whole().into_iter().map(|(_, e)| e).collect();
-        for entries in [whole, t.entries()] {
-            let m = manifest(entries);
-            let short = |name: &str| t.may_be_short(name);
-            let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
-                .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
-            assert_eq!(decode(&octets).expect("decodes"), m);
-        }
+        let m = manifest(t.entries());
+        let short = |name: &str| t.may_be_short(name);
+        let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
+            .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        assert_eq!(decode(&octets).expect("decodes"), m);
     }
     let m = manifest(Table::Failures.entries());
     let why = record(&m, Flavor::Test, &p).expect_err("refused");
@@ -126,27 +123,13 @@ fn the_boot_tests_tables_pass() {
     );
 }
 
-/// Every name of the list of entries that are off is one of a table's, and
-/// is in no image.
+/// The program has a module of each behavior's name.
 #[test]
-fn the_entries_that_are_off() {
-    let all: Vec<&str> = Table::ALL
-        .iter()
-        .flat_map(|t| t.whole())
-        .map(|(name, _)| name)
-        .collect();
-    for off in OFF {
-        assert!(all.contains(off), "{off}");
-    }
-    for t in Table::ALL {
-        let m = manifest(t.entries());
-        assert!(m.entries.iter().all(|e| !OFF.contains(&&*e.name)));
-        // The program has a module of each behavior's name.
-        for (name, _) in t.whole() {
-            let file = format!("{}.rs", name.replace('-', "_"));
-            let known = test_entry().join("src").join(file).exists();
-            assert!(known || name == "forged", "{name}");
-        }
+fn each_entry_has_a_behavior() {
+    for (name, _) in Table::ALL.iter().flat_map(|t| t.whole()) {
+        let file = format!("{}.rs", name.replace('-', "_"));
+        let known = test_entry().join("src").join(file).exists();
+        assert!(known || name == "forged", "{name}");
     }
 }
 

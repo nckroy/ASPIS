@@ -14,7 +14,7 @@ edition 2026;
 //! Its object ID is `reserved(0x0206)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
-[id(aspis.manager), object_id(reserved(0x0206)), version(1.0), local]
+[id(aspis.manager), object_id(reserved(0x0206)), version(1.1), local]
 interface manager {
     /// How a process is doing.
     enum status: u8 {
@@ -99,4 +99,17 @@ interface manager {
         extra_refills: u64,
         [sensitive] badge: u64,
     ) error(invalid_argument, busy, over_share);
+
+    /// Hands the manager a session of an interface that the process serves,
+    /// for another process that reaches it without a bind (ADR 0072, rule
+    /// 4). `number` is which of the process's offers it is, `interface` and
+    /// `major` say what the session speaks, and all three must be what the
+    /// manager's own configuration expects of the process: in the root
+    /// server's case, a route of the boot manifest. A process makes each
+    /// offer once, as it starts, and before `ready`. The manager refuses any
+    /// other with the system error `method_not_granted`, and doesn't keep
+    /// the session. It gives each user a duplicate, and keeps the session
+    /// that came until the process ends.
+    [since(1.1)]
+    @5 offer(number: u16, interface: id, major: u16, session: cap<session>);
 }

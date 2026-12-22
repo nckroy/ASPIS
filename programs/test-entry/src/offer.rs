@@ -9,12 +9,14 @@ use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_rt::slots::CSlot;
+use aspis_rt::untyped::Object as Kind;
+use idl_rt::cap::CapArg;
 use idl_rt::channel::{Request, Responder};
 
 use crate::interfaces::org::example::counter::v1 as counter;
 use crate::server::{self, Itself, Known};
 use crate::store::Counter;
-use crate::{Process, stay};
+use crate::{Process, limit, stay};
 
 static SERVED: [Served; 1] = [Served {
     meta: &counter::META,
@@ -44,6 +46,14 @@ impl Service<CSlot> for Offers {
     }
 }
 
+/// Makes an offer that the root server must refuse.
+fn refused(p: &mut Process<'_, '_>, number: u16) {
+    let session = CapArg::Move(p.make(Kind::Endpoint));
+    let mut manager = p.manager();
+    let r = manager.offer(number, &counter::META, session, limit());
+    server::refused("offer", r);
+}
+
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let run = aspis_boot::env::run(p.environment).unwrap_or(0);
     let _ = p.named(KEEP);
@@ -55,7 +65,12 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
 
     let known = Known::default();
     let mut server = server::start(p, "offer", &SERVED, &known);
+    // A route expects the offer, so it can't be ready before this.
+    server::refused("ready", p.manager().ready(limit()));
+    // No route names another number, and each is taken once in a run.
+    refused(p, NUMBER + 1);
     server::offer(p, &mut server, &SERVED[0], NUMBER);
+    refused(p, NUMBER);
     p.ready();
     server::serve(&mut server, &mut Offers(Counter { count: 0, run }));
     #[allow(unreachable_code)]

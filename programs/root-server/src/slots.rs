@@ -90,7 +90,8 @@ pub enum Place {
     KeepObject = 10,
     /// S: the grant minter the entry announced. B calls on it here.
     Minter = 11,
-    /// S: the sessions it offered: this one and the next two.
+    /// S: the sessions it offered: this one and the next two. B calls on
+    /// them here.
     Offers = 12,
     /// K: its copy of the instance job.
     JobCopy = 15,
@@ -111,6 +112,12 @@ impl Rows {
     pub fn endpoint(&self, entry: usize, n: usize) -> CSlot {
         debug_assert!(n < MAX_SERVES as usize);
         self.at(entry, Place::Endpoints as usize + n)
+    }
+
+    /// The slot of the session at place `n` of those that the entry offers.
+    pub fn offer(&self, entry: usize, n: usize) -> CSlot {
+        debug_assert!(n < MAX_OFFERS);
+        self.at(entry, Place::Offers as usize + n)
     }
 
     /// The slot at a place of the row of the entry at `entry`.
