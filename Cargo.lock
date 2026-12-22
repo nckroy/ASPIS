@@ -746,6 +746,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-x509",
  "idl",
  "idl-rt",
 ]

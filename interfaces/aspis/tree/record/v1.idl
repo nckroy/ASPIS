@@ -169,6 +169,8 @@ interface record {
         /// The serial number, as an unsigned big-endian integer with leading
         /// zeros.
         serial: array<u8, 16>,
+        /// Whom it is for. The root's certificate of another certificate
+        /// authority, a cross-certificate too, has that authority's own ID.
         principal: id,
         /// The hash of the public key.
         key: hash,

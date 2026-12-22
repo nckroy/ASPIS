@@ -33,6 +33,8 @@ aspis-interfaces = { workspace = true, optional = true }
 idl-rt = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The certificates whose keys and records tests/certificates.rs makes.
+aspis-x509 = { path = "../x509" }
 # The reference matcher, for grammars/authorization-tree.abnf.
 abnf.workspace = true
 # The records' layout, whose largest entry must fit a record.
@@ -82,3 +84,8 @@ required-features = ["record"]
 name = "root"
 path = "tests/root.rs"
 required-features = ["root"]
+
+[[test]]
+name = "certificates"
+path = "tests/certificates.rs"
+required-features = ["record"]
