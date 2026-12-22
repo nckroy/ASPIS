@@ -1326,7 +1326,10 @@ fn a_manifest_let_by_is_caught() {
         "short-phase": Reason::ShortPhase,
         "stops-too-long": Reason::StopsTooLong,
         "secrets-not-cleared": Reason::SecretsNotCleared,
+        "last-cleared": Reason::LastCleared,
         "too-much-to-clear": Reason::TooMuchToClear,
+        "routes-lifecycle": Reason::GivesLifecycle,
+        "grants-lifecycle": Reason::GivesLifecycle,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);

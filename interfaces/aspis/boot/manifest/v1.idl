@@ -112,7 +112,9 @@ interface manifest {
         /// may use until the end: the entropy service.
         secrets = 8,
         /// No phase asks or stops it, and the power call ends it: the
-        /// memory server, and the watchdog's driver.
+        /// memory server, and the watchdog's driver. Such an entry isn't
+        /// marked `never_debug`, since a shutdown ends the jobs of those
+        /// that are.
         last = 9,
     }
 

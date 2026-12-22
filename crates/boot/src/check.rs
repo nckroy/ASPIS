@@ -30,8 +30,9 @@
 //! | 18 | At most 4 routes give the root server's interface |
 //! | 19 | A shutdown's phases end, and those that no request shortens have some time |
 //! | 20 | The questions of a shutdown's phase fit in its time |
-//! | 21 | An entry with the phase `secrets` has `never_debug`, so its memory is cleared |
+//! | 21 | An entry with the phase `secrets` has `never_debug`, so its memory is cleared. One with `last` hasn't: the shutdown would end it while others still use it |
 //! | 22 | What the entries with `never_debug` may hold has a bound, since a shutdown ends their jobs |
+//! | 23 | No route and no grant gives `aspis.lifecycle`: only the root server stops a server |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10.
@@ -364,10 +365,16 @@ pub enum Reason {
     // Rule 21.
     /// The entry's phase is `secrets`, and it isn't marked `never_debug`.
     SecretsNotCleared,
+    /// The entry is marked `never_debug`, so a shutdown ends its jobs, and
+    /// its phase is `last`, so nothing but the power may end it.
+    LastCleared,
     // Rule 22.
     /// With the entry, the marked ones may hold more than
     /// [`MAX_CLEARED_PAGES`].
     TooMuchToClear,
+    // Rule 23.
+    /// A route or a grant of the entry's gives another's `aspis.lifecycle`.
+    GivesLifecycle,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -444,7 +451,9 @@ impl fmt::Display for Reason {
             ShortPhase => "gives a shutdown under 500 ms to stop devices or to clear secrets",
             StopsTooLong => "takes its phase of a shutdown past the phase's time",
             SecretsNotCleared => "stops with the secrets, and isn't marked never_debug",
+            LastCleared => "is marked never_debug, and only the power may end it in a shutdown",
             TooMuchToClear => "passes the 64 MiB that a shutdown clears",
+            GivesLifecycle => "gets a session to stop a server, which only the root server may do",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -790,14 +799,18 @@ fn service_parts(e: &Entry<'_>) -> u64 {
 }
 
 /// Rule 10's sum of what the root server gives, rule 11's allowed
-/// interfaces, and that each route has what its resource needs. `given`
-/// counts over the entries.
+/// interfaces, rule 23, and that each route has what its resource needs.
+/// `given` counts over the entries.
 fn gives(e: &Entry<'_>, given: &mut usize) -> Result<(), Reason> {
     for r in e.routes.iter() {
         if r.core.is_some() != (r.resource == Resource::SchedControl)
             || r.offer.is_some() != (r.resource == Resource::Offered)
         {
             return Err(Reason::BadRoute);
+        }
+        // Whatever its number and its major.
+        if r.offer.is_some_and(|o| o.interface == lifecycle::ID) {
+            return Err(Reason::GivesLifecycle);
         }
     }
     *given += e.grants.len() + e.routes.iter().filter(|r| r.offer.is_some()).count();
@@ -809,6 +822,9 @@ fn gives(e: &Entry<'_>, given: &mut usize) -> Result<(), Reason> {
             let mut before = g.allows.iter().take(n);
             if before.any(|b| b.interface == a.interface && b.major == a.major) {
                 return Err(Reason::AllowedTwice);
+            }
+            if a.interface == lifecycle::ID {
+                return Err(Reason::GivesLifecycle);
             }
         }
     }
@@ -1005,6 +1021,9 @@ fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         }
         if e.stops == StopPhase::Secrets && !e.never_debug {
             return Err(at(i, Reason::SecretsNotCleared));
+        }
+        if e.stops == StopPhase::Last && e.never_debug {
+            return Err(at(i, Reason::LastCleared));
         }
         if e.never_debug {
             // What its service job may hold, but for the job's piece.

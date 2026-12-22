@@ -110,7 +110,9 @@ kinds! {
         Reason::ShortPhase => "short-phase",
         Reason::StopsTooLong => "stops-too-long",
         Reason::SecretsNotCleared => "secrets-not-cleared",
+        Reason::LastCleared => "last-cleared",
         Reason::TooMuchToClear => "too-much-to-clear",
+        Reason::GivesLifecycle => "gives-lifecycle",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -342,6 +344,14 @@ fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usiz
             assert!(phase(e) == 9 || turn(i) < turn(used), "stops after it");
         }
         assert!(phase(e) != 8 || e.never_debug, "its secrets stay");
+        assert!(phase(e) != 9 || !e.never_debug, "ended too soon");
+        // Nobody but the root server may stop a server.
+        let (_, lifecycle, _) = LIFECYCLE_OFFER;
+        let mut offers = e.routes.iter().filter_map(|r| r.offer);
+        assert!(offers.all(|o| o.interface != lifecycle), "an offer");
+        for g in e.grants.iter() {
+            assert!(g.allows.iter().all(|a| a.interface != lifecycle), "a grant");
+        }
     }
     let routes = entries.iter().flat_map(|e| e.routes.iter());
     let holders = routes.filter(|r| r.resource == Resource::RootInterface);
@@ -522,7 +532,23 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("secrets-not-cleared", DRIVER, |e| {
             e.stops = StopPhase::Secrets;
         }),
+        ("last-cleared", GATE, |e| e.stops = StopPhase::Last),
         ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 16_385),
+        ("routes-lifecycle", CLIENT, |e| {
+            let mut stop = offered("stop", "gate", 1, 3);
+            if let Some(o) = &mut stop.offer {
+                o.interface = LIFECYCLE_OFFER.1;
+            }
+            e.routes = seq(vec![stop]);
+        }),
+        ("grants-lifecycle", CLIENT, |e| {
+            let mut stop = allowed(1, 1, None);
+            stop.interface = LIFECYCLE_OFFER.1;
+            e.grants = seq(vec![aspis_boot::manifest::types::Grant {
+                allows: seq(vec![stop]),
+                ..grant("files", "store", "main")
+            }]);
+        }),
     ];
     for (name, i, change) in changes {
         let mut e = entries();

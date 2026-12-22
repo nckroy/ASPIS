@@ -363,8 +363,9 @@ jobs:
       # reference model (C18) 8 seconds at 20 times there,
       # aspis-session's clients and server over a fake kernel (C18) about 15
       # seconds since its long messages, and
-      # aspis-boot's simulated boots (C19) 11 seconds at 20 times there,
-      # with 3 more for the model of its cells, which doesn't scale; so the
+      # aspis-boot's simulated boots (C19) 11 seconds at 20 times there, its
+      # seeded shutdowns (C72) 6 at 20 times, and 3 more for the model of
+      # its cells, which doesn't scale; so the
       # step has its own timeout, within the 10 minutes the job keeps beside
       # TLC's. On CI the step took 161 and 210 seconds in December 2026,
       # before kvm's DMA runs and those of call, session and boot. With them

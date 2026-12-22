@@ -19,8 +19,10 @@ use aspis_boot::check::{Cores, Flavor, Inputs, check};
 use aspis_boot::manifest::types::*;
 use aspis_boot::shutdown::{Answers, How, Order, Phase, Step, WORK_MS};
 use common::*;
+use idl_rt::view::{Array, Seq};
 
-/// The seeded runs, and the most steps that one may take.
+/// The seeded runs per change ([`runs`]), and the most steps that one may
+/// take.
 const RUNS: u64 = 2_000;
 const MOST_STEPS: usize = 1_000;
 
@@ -353,9 +355,50 @@ impl Rng {
     }
 }
 
-/// A random manifest that passes the checks, with up to 32 entries.
-fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
-    let count = rng.below(33) as usize;
+/// The most entries of a random manifest.
+const MOST: usize = 32;
+
+/// What random manifests are made of, made once. The helpers in `common`
+/// leak every text and list, which is little for 32 of each. For each seed
+/// anew, the nightly's 40,000 took over 4 GiB.
+struct Parts {
+    /// The entry `e<i>`, a grant of it, and an offered session of it.
+    entries: Vec<Entry<'static>>,
+    grants: Vec<Grant<'static>>,
+    offers: Vec<Route<'static>>,
+    rest: Manifest<'static>,
+}
+
+impl Parts {
+    fn new() -> Parts {
+        let name = |i: usize| format!("e{i}");
+        let one = |i: usize| {
+            let mut e = entry(&name(i));
+            // Half of a percent of core 1 each.
+            e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
+            e.thread.period_us = 200_000;
+            e.serves = seq(vec![served("main", 100)]);
+            e
+        };
+        let mut rest = manifest_of(Vec::new());
+        rest.trusted_core = None;
+        Parts {
+            entries: (0..MOST).map(one).collect(),
+            grants: (0..MOST)
+                .map(|j| grant(&format!("g{j}"), &name(j), "main"))
+                .collect(),
+            offers: (0..MOST)
+                .map(|j| offered(&format!("o{j}"), &name(j), 1, 3))
+                .collect(),
+            rest,
+        }
+    }
+}
+
+/// Makes a random manifest that passes the checks, with up to [`MOST`]
+/// entries, and gives it to `f`. It is gone afterwards.
+fn with_random_manifest(rng: &mut Rng, parts: &Parts, f: impl FnOnce(&mut Rng, &Manifest<'_>)) {
+    let count = rng.below(MOST as u64 + 1) as usize;
     let phases = [
         StopPhase::Workload,
         StopPhase::Server,
@@ -366,17 +409,19 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
         StopPhase::Secrets,
         StopPhase::Last,
     ];
-    let mut entries: Vec<Entry<'static>> = (0..count)
-        .map(|i| {
-            let mut e = entry(&format!("e{i}"));
-            // Half of a percent of core 1 each.
-            e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
-            e.thread.period_us = 200_000;
-            e.serves = seq(vec![served("main", 100)]);
+    let mut entries: Vec<Entry<'_>> = parts.entries[..count]
+        .iter()
+        .map(|e| {
+            let mut e = e.clone();
             e.stops = phases[rng.below(8) as usize];
             e.lifecycle = rng.percent(60);
             e.stop_within_ms = 1 + rng.below(2_000) as u32;
-            e.never_debug = e.stops == StopPhase::Secrets || rng.percent(15);
+            // Rule 21: one with `last` hasn't the mark.
+            e.never_debug = match e.stops {
+                StopPhase::Secrets => true,
+                StopPhase::Last => false,
+                _ => rng.percent(15),
+            };
             if rng.percent(15) {
                 e.start = Start::OnRequest;
             }
@@ -387,11 +432,11 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
     // later one that starts on request, stops later and uses nobody.
     let kinds: Vec<(StopPhase, Start)> = entries.iter().map(|e| (e.stops, e.start)).collect();
     let mut given = 0;
-    for (i, e) in entries.iter_mut().enumerate() {
+    let mut lists = vec![(Vec::new(), Vec::new()); count];
+    for (i, (e, (grants, routes))) in entries.iter().zip(&mut lists).enumerate() {
         if e.start == Start::OnRequest {
             continue;
         }
-        let (mut grants, mut routes) = (Vec::new(), Vec::new());
         for (j, &(stops, start)) in kinds.iter().enumerate() {
             let may = if j < i {
                 e.stops == StopPhase::Last || e.stops <= stops
@@ -402,27 +447,26 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
                 continue;
             }
             given += 1;
-            let of = format!("e{j}");
             if rng.percent(50) {
-                routes.push(offered(&format!("o{j}"), &of, 1, 3));
+                routes.push(parts.offers[j].clone());
             } else {
-                grants.push(grant(&format!("g{j}"), &of, "main"));
+                grants.push(parts.grants[j].clone());
             }
         }
-        (e.grants, e.routes) = (seq(grants), seq(routes));
     }
     // No manager has more than 16 grants.
-    for j in 0..count {
-        let name = format!("e{j}");
+    for manager in &parts.entries[..count] {
         let mut left = 16;
-        for e in &mut entries {
-            let kept = e.grants.iter().filter(|g| {
-                let of = *g.manager == *name;
+        for (grants, _) in &mut lists {
+            grants.retain(|g| {
+                let of = g.manager == manager.name;
                 left -= i32::from(of);
                 !of || left >= 0
             });
-            e.grants = seq(kept.collect());
         }
+    }
+    for (e, (grants, routes)) in entries.iter_mut().zip(&lists) {
+        (e.grants, e.routes) = (Seq::Slice(grants), Seq::Slice(routes));
     }
     // Each phase has the time of its questions, and often some more.
     let asks = |phase: StopPhase| {
@@ -444,9 +488,14 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
     ms[6] = more(rng, asks(StopPhase::Device)).max(500);
     ms[7] = more(rng, asks(StopPhase::Secrets)).max(500);
     ms[8] = more(rng, 0);
-    let mut m = with_phases(manifest_of(entries), ms);
-    m.trusted_core = None;
-    m
+    let m = Manifest {
+        entries: Seq::Slice(&entries),
+        shutdown: Shutdown {
+            phase_ms: Array(Seq::Slice(&ms)),
+        },
+        ..parts.rest.clone()
+    };
+    f(rng, &m);
 }
 
 /// What the runs met, so that a change of the manifests can't make them
@@ -462,7 +511,8 @@ struct Met {
     /// Pairs of a client and what it uses, both stopped.
     clients: usize,
     cleared: usize,
-    cleared_last: usize,
+    /// Entries that no phase stops.
+    left_running: usize,
     most_steps: usize,
 }
 
@@ -501,6 +551,10 @@ fn holds(
     for (i, e) in entries.iter().enumerate() {
         let is_last = e.stops == StopPhase::Last;
         assert_eq!(stop_at(i).is_none(), is_last, "{} stops", &*e.name);
+        // One with `last` runs until the power goes.
+        let ends = |g: &Given| g.step == Step::Clear { entry: i };
+        assert!(!is_last || !given.iter().any(ends), "{} ends", &*e.name);
+        met.left_running += usize::from(is_last);
         let grants = e.grants.iter().map(|g| g.manager);
         let offers = e.routes.iter().filter_map(|r| Some(r.offer?.by));
         for used in grants.chain(offers) {
@@ -553,13 +607,12 @@ fn holds(
             assert_eq!(g.step, Step::Stop { entry: i }, "in reverse order");
         }
     }
-    // Then the ends of the jobs with secrets, those with `last` too.
+    // Then the ends of the jobs with secrets, and of no other.
     for (i, e) in entries.iter().enumerate().rev() {
         if e.never_debug {
             let g = rest.next().expect("a step");
             assert_eq!(g.step, Step::Clear { entry: i });
             met.cleared += 1;
-            met.cleared_last += usize::from(e.stops == StopPhase::Last);
         }
     }
     assert_eq!(rest.next().map(|g| g.step), Some(Step::Power));
@@ -568,10 +621,15 @@ fn holds(
     met.most_steps = met.most_steps.max(given.len());
 }
 
-fn seeded(seed: u64, met: &mut Met, show: bool) {
-    let rng = &mut Rng::new(seed);
-    let m = random_manifest(rng);
-    passes(&m);
+fn seeded(seed: u64, parts: &Parts, met: &mut Met, show: bool) {
+    with_random_manifest(&mut Rng::new(seed), parts, |rng, m| {
+        shut_down(rng, m, met, show);
+    });
+}
+
+/// Shuts down the node of `m` with a random request.
+fn shut_down(rng: &mut Rng, m: &Manifest<'_>, met: &mut Met, show: bool) {
+    passes(m);
     let whole: u32 = m.shutdown.phase_ms.iter().sum();
     let within = match rng.below(6) {
         0 | 1 => None,
@@ -580,7 +638,7 @@ fn seeded(seed: u64, met: &mut Met, show: bool) {
         _ => Some(rng.below(u64::from(whole) * 5 / 4 + 1) as u32),
     };
     let scale = [1, 1, 1, 2, 3, 100][rng.below(6) as usize];
-    let mut order = Order::new(&m, within, scale, START);
+    let mut order = Order::new(m, within, scale, START);
     let mut asked = Answers::default();
     let given = run(&mut order, |step, now| match step {
         Step::Ask { until, .. } => {
@@ -617,11 +675,11 @@ fn seeded(seed: u64, met: &mut Met, show: bool) {
     });
     if show {
         println!("within {within:?}, scale {scale}: {:?}", m.shutdown);
-        for (g, line) in given.iter().zip(lines(&m, &given)) {
+        for (g, line) in given.iter().zip(lines(m, &given)) {
             println!("{:>9} {line}: {:?}", g.at - START, g.step);
         }
     }
-    holds(&m, (within, scale.into()), &given, &order, asked, met);
+    holds(m, (within, scale.into()), &given, &order, asked, met);
     let all = &mut met.answers;
     all.finished += asked.finished;
     all.unfinished += asked.unfinished;
@@ -633,14 +691,15 @@ fn seeded(seed: u64, met: &mut Met, show: bool) {
 #[test]
 fn every_shutdown_ends_in_time_and_in_order() {
     let mut met = Met::default();
+    let parts = Parts::new();
     if let Some(seed) = std::env::var("SHUTDOWN_SEED")
         .ok()
         .and_then(|v| v.parse().ok())
     {
-        return seeded(seed, &mut met, true);
+        return seeded(seed, &parts, &mut met, true);
     }
-    for seed in 0..RUNS {
-        let run = std::panic::AssertUnwindSafe(|| seeded(seed, &mut met, false));
+    for seed in 0..runs(RUNS) {
+        let run = std::panic::AssertUnwindSafe(|| seeded(seed, &parts, &mut met, false));
         if let Err(e) = std::panic::catch_unwind(run) {
             eprintln!("SHUTDOWN_SEED={seed} runs this one alone");
             std::panic::resume_unwind(e);
@@ -658,7 +717,7 @@ fn every_shutdown_ends_in_time_and_in_order() {
         (met.no_time, "questions there was no time for"),
         (met.clients, "clients"),
         (met.cleared, "jobs ended"),
-        (met.cleared_last, "jobs with secrets that no phase stops"),
+        (met.left_running, "entries that only the power ends"),
     ] {
         assert!(n >= 500, "only {n} {what}");
     }

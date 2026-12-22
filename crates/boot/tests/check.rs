@@ -1118,6 +1118,51 @@ fn rule_21_secrets_are_cleared() {
     );
 }
 
+/// The memory server and the watchdog's driver serve until the power goes,
+/// so a shutdown may not end their jobs to clear them.
+#[test]
+fn rule_21_what_only_the_power_ends_is_not_cleared() {
+    for name in ["memory", "watchdog"] {
+        assert_eq!(
+            refusal(&node(name, |e| e.never_debug = true)),
+            at(place(name), Reason::LastCleared)
+        );
+    }
+}
+
+/// Whoever held such a session could stop a server under its clients.
+#[test]
+fn rule_23_only_the_root_server_stops_a_server() {
+    use aspis_boot::check::LIFECYCLE_OFFER;
+    let (own, id, _) = LIFECYCLE_OFFER;
+    // By the entry's own offer or by one that a route makes up, whatever
+    // the number and the major.
+    for lifecycle in [true, false] {
+        for (number, major) in [(own, 1), (own, 2), (1, 1)] {
+            let mut e = entries();
+            e[GATE].serves = seq(vec![served("main", 100)]);
+            e[GATE].lifecycle = lifecycle;
+            let mut r = offered("o", "gate", number, 3);
+            let offer = r.offer.as_mut().expect("an offer");
+            (offer.interface, offer.major) = (id, major);
+            e[CLIENT].routes = seq(vec![r]);
+            assert_eq!(
+                refusal(&manifest_of(e)),
+                at(CLIENT, Reason::GivesLifecycle),
+                "{lifecycle} {number} {major}"
+            );
+        }
+    }
+    // By a grant to bind it.
+    let mut e = entries();
+    let mut a = allowed(3, 1, None);
+    a.interface = id;
+    let mut g = grant("g", "store", "main");
+    g.allows = seq(vec![allowed(3, 1, None), a]);
+    e[CLIENT].grants = seq(vec![g]);
+    assert_eq!(refusal(&manifest_of(e)), at(CLIENT, Reason::GivesLifecycle));
+}
+
 #[test]
 fn rule_22_what_a_shutdown_clears_has_a_bound() {
     // `gate` alone is marked. Its piece isn't counted.
@@ -1192,7 +1237,9 @@ fn reasons_read_as_sentences() {
         Reason::ShortPhase,
         Reason::StopsTooLong,
         Reason::SecretsNotCleared,
+        Reason::LastCleared,
         Reason::TooMuchToClear,
+        Reason::GivesLifecycle,
     ] {
         let t = r.to_string();
         assert!(

@@ -324,3 +324,14 @@ pub fn with_phases(m: Manifest<'static>, ms: [u32; 9]) -> Manifest<'static> {
         ..m
     }
 }
+
+/// How many seeds a seeded test tries: `n` per change, times
+/// `KSCHED_RUNS_SCALE` if it is set, as the nightly sets it.
+pub fn runs(n: u64) -> u64 {
+    let scale = std::env::var("KSCHED_RUNS_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    n.saturating_mul(scale)
+}

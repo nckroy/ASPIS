@@ -29,6 +29,7 @@
 //!   whatever the phases before took. The checks hold their questions to
 //!   their time, so each entry there gets all of its own.
 //! - **An entry with `last` is never asked or stopped.** The power ends it.
+//!   The checks refuse one with `never_debug`, whose job would end before.
 //!
 //! A shutdown makes nothing durable that no manager asked for: storage's
 //! phases write nothing back that nobody committed. That is Claude's
