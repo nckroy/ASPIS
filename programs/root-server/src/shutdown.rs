@@ -3,8 +3,9 @@
 
 //! The machine's power (ADR 0081).
 //!
-//! **There is no power object yet**, so nothing can turn the node off or
-//! reboot it. C72 owns this file. The boot's plan has what an orderly
+//! **Nothing here uses the power object yet**, whose capability the kernel
+//! gives the root server at boot, so nothing can turn the node off or reboot
+//! it. C72 owns this file. The boot's plan has what an orderly
 //! shutdown asks of it: `Plan::no_more_starts` and `Plan::started`
 //! (`aspis_boot::plan`).
 
@@ -19,8 +20,8 @@ use crate::threads::Maker;
 /// [`crate::serve::run`]: on an endpoint of its own, in `slots`, with the
 /// share [`SHUTDOWN_SHARE`] of the boot core and the desk
 /// [`crate::cells::SHUTDOWN`]. The arguments are as
-/// [`crate::devices::start_server`]'s. For now it does nothing, for want of a
-/// power object.
+/// [`crate::devices::start_server`]'s. For now it does nothing: C72's
+/// shutdown thread isn't built.
 pub fn start_server(maker: &mut Maker, slots: Slots, own: &mut Slots, memory: &mut Pool<1>) {
     debug_assert_eq!(slots.remaining(), crate::slots::SHUTDOWN_SLOTS);
     let _ = (maker, slots, own, memory, SHUTDOWN_SHARE);
