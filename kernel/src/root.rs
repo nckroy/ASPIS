@@ -8,7 +8,7 @@
 //! The stub found the initial image's `root-server` entry, planned it with
 //! `aspis-elf`, copied and relocated it for its base, and recorded where
 //! each segment lies (`bootinfo::RootServerImage`). The kernel parses no
-//! ELF: it builds the rest from that record, in three calls.
+//! ELF: it builds the rest from that record, in the calls below.
 //!
 //! 1. [`take_pages`], in `mm::seal` before the boot allocator is sealed:
 //!    reads and checks the record (a malformed one panics, naming the
@@ -48,15 +48,17 @@
 //!    unregister it, and writes its registers: the entry point, the
 //!    stack's top, and `x0` the startup block's address. `TPIDR_EL0` stays
 //!    0: the runtime sets it from the block (ADR 0060, rule 4). The thread
-//!    stays suspended, in production until C19's root server logic starts
-//!    it, and in a test build until the `root_server` test resumes it.
+//!    stays suspended.
 //! 4. [`publish_cpu_features`], at the end of
 //!    [`crate::smp::start_secondaries`], once no other core will come
 //!    online: writes the features every online core has into the startup
 //!    block (C19a). **The thread must stay suspended until then,** since the
 //!    root server reads its block once, at its start, and copies the word
-//!    into every process it spawns: C19 resumes it after
-//!    `start_secondaries`, never before.
+//!    into every process it spawns.
+//! 5. [`resume_thread`], in `kernel_main` after that: starts the root
+//!    server (C19), in production and in a test build's boot mode
+//!    (`crate::testing::boot`). In the kernel's own tests, the
+//!    `root_server` test resumes the thread instead.
 //!
 //! Every page the kernel takes here is boot memory, never given back (ADR
 //! 0048, rule 2).
@@ -675,16 +677,20 @@ pub fn start_thread() {
     if let Err(e) = crate::sched::thread::write_registers(thread, &regs) {
         panic!("can't write the root server's registers: {e:?}");
     }
-    #[cfg(not(aspis_test_build))]
-    let what = "suspended until C19";
-    #[cfg(aspis_test_build)]
-    let what = "the root_server test resumes it";
     crate::klog!(
         Info,
         "root",
-        "root server: {} segments at {:#x}, entry +{:#x}, {what}",
+        "root server: {} segments at {:#x}, entry +{:#x}",
         p.record.segments().len(),
         p.record.base,
         p.record.entry
     );
+}
+
+/// Starts the root server (module docs, 5). The caller holds the kernel lock
+/// and then enters the scheduler, which runs the thread.
+pub fn resume_thread() {
+    if let Err(e) = crate::sched::thread::resume(cboot::root_slot(cboot::FIRST_THREAD)) {
+        panic!("can't start the root server: {e:?}");
+    }
 }

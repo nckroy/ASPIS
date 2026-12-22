@@ -18,6 +18,8 @@
 //! cargo xtask check-production              no test code in production images,
 //!                                           and the test images hold what
 //!                                           that check looks for
+//! cargo xtask boot-test [<run>...]          the root server's boot test: the
+//!                                           runs named, or all (`boot_test`)
 //! cargo xtask matrix                        the nightly QEMU matrix
 //! cargo xtask lint                          rustfmt and clippy, every target,
 //!                                           and the no_std crates built for
@@ -80,6 +82,7 @@
 //! --gdb-port <port>       the gdbstub's port; implies --gdb
 //! ```
 
+mod boot_test;
 mod esp;
 mod fuzz;
 mod fuzz_dict;
@@ -157,7 +160,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|run|test|check-production|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
+            "usage: cargo xtask build|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
         );
         exit(2)
     };
@@ -189,6 +192,7 @@ fn main() {
             let image = fuzz_kernel::image(&aspis_kfuzz::plan::Plan::default());
             check_test_programs(&image, "fuzz-worker", false).unwrap_or_else(|e| fail(e));
         }
+        "boot-test" => boot_test::run(rest),
         "grub" => {
             grub();
         }
@@ -412,6 +416,7 @@ const BOOT_MANIFEST: &str = "boot-manifest.bin";
 /// `programs`, which its checks read, and returns the record it wrote to
 /// `build/<flavor>/boot-manifest.bin`. A test image's manifest has no
 /// entries: its root server is a test program, not the one that reads it.
+/// The boot test's images have manifests of their own (`boot_test`).
 ///
 /// The tool is a process, as the atlas's is, so that `xtask` doesn't link
 /// `aspis-interfaces`: `cargo xtask idl` must build when an interface
@@ -1086,12 +1091,14 @@ fn test(host_only: bool) {
         if qemu::run(&opts) != 0 {
             failed.push(format!("in-QEMU tests on {config}"));
         }
-        // A production boot through GRUB reaches the kernel's idle line,
-        // having built the root server, which waits for C19 (K80).
+        // A production boot through GRUB: the kernel starts the root
+        // server (K80), which starts every entry of the boot manifest
+        // (ADR 0073), none so far.
         let opts = qemu::Options {
             flavor: Flavor::Production,
             config: config.into(),
-            expect: Some("M1 ends here".into()),
+            expect: Some(boot_test::BOOTED.into()),
+            reject: Some("KERNEL PANIC".into()),
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
             require: vec![
@@ -1099,7 +1106,6 @@ fn test(host_only: bool) {
                  shortest budget 10 us; unmeasured"
                     .into(),
                 "root server: ".into(),
-                "suspended until C19".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             ..qemu::Options::default()
@@ -1109,6 +1115,8 @@ fn test(host_only: bool) {
             failed.push(format!("production boot on {config}"));
         }
     }
+    // The root server's own boot test (C19).
+    failed.extend(boot_test::for_test());
     // The kernel-call fuzzer's committed regressions and its golden
     // programs, in one boot of the test kernel in fuzz mode on max-v3 (ADR
     // 0068, rule 13). The programs are fixed, so this is no fuzzing (rule
@@ -1441,6 +1449,7 @@ fn drop_root_server(img: &[u8]) -> Result<Vec<u8>, String> {
 /// The nightly matrix (ADR 0036, rule 4): each CPU with each GIC, at 1, 4
 /// and 8 cores and 1 and 3 GiB, running the in-QEMU tests; then one run
 /// with the firmware at EL2, which tests the stub's path from EL2 to EL1.
+/// Then the boot test's nightly runs.
 fn matrix() {
     build(Flavor::Test);
     let mut runs = Vec::new();
@@ -1479,8 +1488,12 @@ fn matrix() {
             failed.push(name);
         }
     }
+    failed.extend(boot_test::for_matrix());
     if failed.is_empty() {
-        eprintln!("xtask: all {} matrix runs passed", runs.len());
+        eprintln!(
+            "xtask: all {} matrix runs passed, and the boot test's",
+            runs.len()
+        );
     } else {
         fail(format!("matrix runs failed: {}", failed.join("; ")));
     }
@@ -1988,7 +2001,7 @@ fn lint() {
             c.args(["-p", p.package]);
         }
         if flavor == Flavor::Test {
-            for p in programs::KERNEL_FUZZ {
+            for p in programs::KERNEL_FUZZ.iter().chain(programs::BOOT_TEST) {
                 c.args(["-p", p.package]);
             }
         }

@@ -316,7 +316,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // the boot core holds the kernel lock whenever it runs kernel code.
     sched::init(fdt.as_ref(), s.sched_scale);
     // The root server's first thread: its spaces, IPC buffer and registers
-    // (C17b). It stays suspended.
+    // (C17b). It stays suspended until every core is up.
     root::start_thread();
     // The firmware's PSCI, for the other cores (K21).
     smp::init(fdt.as_ref());
@@ -327,7 +327,9 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     if s.test_panic {
         // Calls for the forced panic's report to show (C71).
         testing::ring::before_forced_panic();
-    } else if !testing::fuzz::note(info.kernel_placement().virtual_base, info.command_line()) {
+    } else if !testing::fuzz::note(info.kernel_placement().virtual_base, info.command_line())
+        && !testing::boot::note(info.command_line())
+    {
         testing::run(testing::Phase::BootCore);
     }
 
@@ -346,22 +348,17 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     }
 
     #[cfg(aspis_test_build)]
-    {
+    if !testing::boot::noted() {
         testing::run(testing::Phase::AllCores);
         testing::exit(0);
     }
 
-    #[allow(unreachable_code)]
-    {
-        klog!(
-            Info,
-            "kernel",
-            "M1 ends here. The root server and the node's servers come in M2 and M3. Idling."
-        );
-        // The boot core's scheduler, on its entry stack, as every core's:
-        // it idles until a thread is ready.
-        sched::run::enter()
-    }
+    // The root server (C19), last: its startup block is complete once no
+    // other core will come online.
+    root::resume_thread();
+    // The boot core's scheduler, on its entry stack, as every core's: it
+    // runs the first thread, and idles when no thread is ready.
+    sched::run::enter()
 }
 
 fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {

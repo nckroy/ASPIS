@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-root-server"
-description = "The ASPIS root server: a placeholder that production images carry until C19 builds the real one"
+description = "The ASPIS root server: the first process, which starts the node's servers from the boot manifest (C19)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,8 @@ rust-version.workspace = true
 # A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
 # `cargo xtask build` with the `user` profile and linked with the flags
 # its build.rs gives (ADR 0035, rule 5). It doesn't build for the host,
-# so the host test and clippy lists leave it out.
+# so the host test and clippy lists leave it out, and what can be tested
+# there is in `aspis-boot`.
 autobins = false
 autotests = false
 autobenches = false
@@ -25,9 +26,22 @@ test = false
 bench = false
 
 [dependencies]
-# The runtime: the entry point, the startup block's decode and the exit
-# trap (K65, K81).
+# The runtime: the entry point, the startup block's decode, the thread
+# builder, the windows and the exit trap (K65, K81).
 aspis-rt.workspace = true
+aspis-startup-block.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The boot's logic, tested on the host.
+aspis-boot.workspace = true
+# What it reads at boot: the boot information, the kernel arguments and the
+# initial image.
+bootinfo.workspace = true
+kargs.workspace = true
+initfs.workspace = true
+# What it serves.
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
 
 [lints]
 workspace = true

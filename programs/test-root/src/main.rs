@@ -5,7 +5,7 @@
 //! K81).
 //!
 //! Test builds carry it as the initial image's `root-server` entry, in
-//! place of the production placeholder, so the in-QEMU tests run through
+//! place of the root server, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
 //! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R31 in

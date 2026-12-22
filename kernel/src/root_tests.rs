@@ -269,7 +269,7 @@ crate::kernel_test!(root_server_thread_is_ready_to_start, {
     assert_eq!(ctx.sp, p.area.stack_top());
     assert_eq!(ctx.x[0], p.area.block);
     assert_eq!(ctx.tpidr, 0);
-    // Suspended until the root_server test, or C19, starts it.
+    // Suspended until the root_server test starts it.
     assert!(!t.has(crate::sched::object::flag::RESUMED));
 });
 

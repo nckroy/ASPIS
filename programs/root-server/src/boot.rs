@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! B: the start-up of the root server, and then the boot's plan.
+//!
+//! The start-up goes in this order, and each part says why it is there:
+//!
+//! 1. the memory for its own objects, and B's own share of the boot core,
+//!    which nobody else can have until B is cut down to it;
+//! 2. the log;
+//! 3. the slots, S and K;
+//! 4. the kernel arguments;
+//! 5. the initial image and the boot manifest, with its digest and its
+//!    checks;
+//! 6. the store's pages, the hardware's tables;
+//! 7. every entry's service job;
+//! 8. the plan (`aspis_boot::plan`).
+//!
+//! **A failure in 1 to 7 says why, and stops the node:** there is nothing
+//! to run without them. From 8 on, no entry's failure does.
+
+use aspis_boot::badge::Run;
+use aspis_boot::cells::Work;
+use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, check};
+use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
+use aspis_boot::manifest::types::Manifest;
+use aspis_boot::plan::{Action, Level, Plan};
+use aspis_rt::interfaces::memory::v1 as memory_object;
+use aspis_rt::kernel::{Job, Memory as Object};
+use aspis_rt::start::Start;
+use aspis_rt::time;
+use aspis_rt::window::Ro;
+use bootinfo::BootInfo;
+use idl_rt::kernel::Slot;
+
+use crate::cores::Cores;
+use crate::memory::Memory;
+use crate::slots::Slots;
+use crate::threads::{self, Maker};
+use crate::{cells, devices, entry, jobs, log, manager, shutdown, supervise, watch};
+
+/// The root server the manifest is checked for.
+const FLAVOR: Flavor = if cfg!(aspis_test_build) {
+    Flavor::Test
+} else {
+    Flavor::Production
+};
+
+/// A count of the clock.
+pub fn now() -> u64 {
+    match time::now() {
+        Ok(n) => n,
+        Err(e) => panic!("no clock: {e:?}"),
+    }
+}
+
+/// The clock's count `ms` milliseconds from now.
+pub fn after_ms(ms: u64) -> u64 {
+    match time::to_counts(ms.saturating_mul(1_000_000)) {
+        Ok(n) => now().saturating_add(n),
+        Err(e) => panic!("no clock: {e:?}"),
+    }
+}
+
+/// The time now in milliseconds, which the plan goes by.
+fn now_ms() -> u64 {
+    match time::to_nanos(now()) {
+        Ok(ns) => ns / 1_000_000,
+        Err(e) => panic!("no clock: {e:?}"),
+    }
+}
+
+/// A capability that the boot gives under `name`.
+fn given(start: &Start<'_>, name: &str) -> Slot<0> {
+    match start.cap(name) {
+        Some(a) => Slot(a),
+        None => panic!("the boot gave no {name}"),
+    }
+}
+
+/// B's work, for good.
+pub fn run(start: &mut Start<'_>) -> ! {
+    // 1.
+    let self_ = start.block.self_;
+    let cores = Cores::of(start);
+    threads::cut_own(&self_, cores.boot(), ROOT_SHARES[0]);
+    let mut memory = Memory::take(start);
+
+    // 2. A panic before this has no line, and the kernel's report alone.
+    let Some(ring) = start.slots.alloc() else {
+        panic!("no slot for the log");
+    };
+    log::open(start, &ring);
+    log!(INFO, "the root server starts: {} cores online", cores.len());
+
+    // 3.
+    let mut slots = Slots::make(&self_, &mut start.slots, &mut memory.own);
+    let Some(area) = start.area() else {
+        panic!("the root server has no free addresses");
+    };
+    let mut maker = Maker::new(self_, cores.boot(), area);
+    start_threads(&mut maker, &mut slots, &mut memory);
+
+    // 4.
+    let arguments = arguments(start, &mut maker);
+    let scale = deadline_scale(arguments).unwrap_or_else(|| {
+        log!(
+            WARNING,
+            "{DEADLINE_SCALE} isn't a whole number from 1; ignored"
+        );
+        1
+    });
+
+    // 5.
+    let image = image(start, &mut maker);
+    let (m, sums) = manifest(&image, cores.len());
+    unknown_arguments(arguments, &m);
+
+    // 6.
+    let root = Job::from(Slot(given(start, "root_job").0));
+    let free = memory.fill_store(&root, sums.pages);
+    let control = given(start, "irq_control").0;
+    let its = memory.its;
+    slots
+        .own
+        .with(|own| devices::setup_its(control, its, &mut memory.own, own));
+    devices::setup_smmu(memory.smmu);
+
+    // 7.
+    jobs::make_service_jobs(&m, &root, &mut memory, &slots.rows, &cores);
+    let (originals, rest) = memory.rest();
+    log!(
+        INFO,
+        "{free} pages are free, {} of them promised; {} KiB of {} KiB are the entries' jobs'; \
+         the pool has {rest} pages in {originals} pieces",
+        sums.pages,
+        sums.bank >> 10,
+        jobs::half_of(&memory) >> 10,
+    );
+
+    // 8.
+    boot(&m, scale)
+}
+
+/// Makes B's bell and the other threads, and hears from each once.
+fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>) {
+    let from = &mut memory.own;
+    let (Some(s), Some(k)) = (slots.serve.take(), slots.kernel.take()) else {
+        panic!("the threads' slots are gone");
+    };
+    let seats = [
+        (&manager::SEAT, maker.seat(s, from)),
+        (&watch::SEAT, maker.seat(k, from)),
+    ];
+    for (to, seat) in seats {
+        if to.put(seat).is_err() {
+            panic!("a thread was started twice");
+        }
+    }
+    slots.own.with(|own| {
+        cells::hang_news(maker.bell(own, from).address);
+        for (spec, desk) in [
+            (&manager::SPEC, &cells::SERVE),
+            (&watch::SPEC, &cells::KERNEL),
+        ] {
+            let bell = maker.bell(own, from);
+            maker.start(spec, Some((desk, bell)), own, from);
+        }
+        if let Some(s) = slots.devices.take() {
+            devices::start_server(maker, s, own, from);
+        }
+        if let Some(s) = slots.shutdown.take() {
+            shutdown::start_server(maker, s, own, from);
+        }
+        #[cfg(aspis_test_build)]
+        if let Some(s) = slots.monitor.take() {
+            crate::monitor::start(maker, s, own, from);
+        }
+    });
+
+    // Both serve before anything depends on them. Ending a run that never
+    // was changes nothing.
+    let nobody = Run { entry: 0, run: 0 };
+    if !cells::end_sessions(nobody) || !cells::KERNEL.ask(Work::Drop, nobody) {
+        panic!("the root server's threads don't answer");
+    }
+}
+
+/// Maps one of the boot's memory objects, for good. No entry can take the
+/// mapping away: a copy that one gets is a child of the capability here.
+fn map(start: &Start<'_>, maker: &mut Maker, name: &str) -> &'static [u8] {
+    let object = Object::from(Slot(given(start, name).0));
+    let pages = match memory_object::Calls::info(&object) {
+        Ok(i) => i.pages,
+        Err(e) => panic!("{name}: {e:?}"),
+    };
+    match Ro::map_in(maker.addresses(pages), object, 0) {
+        Ok(view) => view.keep(),
+        Err((_, e)) => panic!("can't map {name}: {e:?}"),
+    }
+}
+
+/// The kernel arguments.
+fn arguments(start: &Start<'_>, maker: &mut Maker) -> &'static [u8] {
+    match BootInfo::parse(map(start, maker, "boot_info")) {
+        Ok(i) => i.command_line(),
+        Err(e) => panic!("the boot information: {e:?}"),
+    }
+}
+
+/// Says which of the kernel arguments are for the root server and mean
+/// nothing to it. The kernel has said which don't parse.
+fn unknown_arguments(line: &[u8], m: &Manifest<'_>) {
+    for arg in kargs::parse(line).map_while(Result::ok) {
+        let known = match root_key(arg.key) {
+            None => true,
+            Some(RootKey::Own(_)) => arg.key == DEADLINE_SCALE,
+            Some(RootKey::Entry { entry, .. }) => m.entries.iter().any(|e| *e.name == *entry),
+        };
+        if !known {
+            log!(WARNING, "unknown argument {}; ignored", arg.key);
+        }
+    }
+}
+
+/// The initial image.
+fn image(start: &Start<'_>, maker: &mut Maker) -> initfs::Image<'static> {
+    let octets = map(start, maker, "initial_image");
+    // The object is whole pages. The image is as long as its header says.
+    let parsed = match initfs::Image::parse(octets) {
+        Err(initfs::Error::LengthMismatch { declared, .. }) => {
+            let len = usize::try_from(declared).unwrap_or(usize::MAX);
+            initfs::Image::parse(octets.get(..len).unwrap_or(octets))
+        }
+        r => r,
+    };
+    match parsed {
+        Ok(i) => i,
+        Err(e) => panic!("the initial image: {e:?}"),
+    }
+}
+
+/// The boot manifest, once its digest is right and it passes every check for
+/// this machine's cores; and what it takes.
+fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>, Sums) {
+    let entry = image.manifest();
+    if !entry.verify() {
+        panic!("the boot manifest's digest doesn't match");
+    }
+    let m = match aspis_boot::decode(entry.data) {
+        Ok(m) => m,
+        Err(e) => panic!("the boot manifest doesn't decode: {e:?}"),
+    };
+    let inputs = Inputs {
+        executable: &|name| {
+            let e = image.entry(name);
+            e.is_some_and(|e| e.kind == initfs::Kind::Executable)
+        },
+        cores: Online::Online(cores),
+        flavor: FLAVOR,
+        spawn: None,
+    };
+    match check(&m, &inputs) {
+        Ok(sums) => (m, sums),
+        Err(r) => match r.entry.and_then(|i| m.entries.iter().nth(i)) {
+            Some(e) => panic!("the boot manifest: the entry {} {}", &*e.name, r.reason),
+            None => panic!("the boot manifest {}", r.reason),
+        },
+    }
+}
+
+/// Runs the plan: starts the entries, and deals with their ends, for good.
+fn boot(m: &Manifest<'_>, scale: u32) -> ! {
+    let Some(mut plan) = Plan::new(m, scale, supervise::policy()) else {
+        panic!("the boot manifest names what isn't there");
+    };
+    loop {
+        // The count first, then the cells: see `cells::seen`. The cells are
+        // read before every step, so an end cuts a start short.
+        let seen = cells::seen();
+        plan.read(now_ms(), &cells::TABLE);
+        match plan.next(now_ms()) {
+            Action::Step(step) => {
+                let outcome = entry::step(m, step);
+                plan.done(now_ms(), outcome);
+            }
+            Action::Log(line) => {
+                let level = match line.level() {
+                    Level::Info => log::Level::INFO,
+                    Level::Warning => log::Level::WARNING,
+                    Level::Error => log::Level::ERROR,
+                };
+                log::line(level, format_args!("{}", line.text(m)));
+            }
+            Action::Wait { until } => {
+                let until = until.map(|ms| after_ms(ms.saturating_sub(now_ms())));
+                cells::wait(seen, until);
+            }
+        }
+    }
+}

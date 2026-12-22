@@ -28,8 +28,9 @@
 //!
 //! **The initial image's entries.** Each program is an executable entry
 //! of the flavor's `initfs.img`, under its [`Program::entry`] name. The
-//! root server's entry, `root-server`, is the production placeholder in a
-//! production image and the test root program in a test image (C17b).
+//! root server's entry, `root-server`, is the root server (C19) in a
+//! production image and in the boot test's ([`BOOT_TEST`]), and the test
+//! root program in the kernel tests' image (C17b).
 //! The test image also carries `test-child-dirty-tail`
 //! ([`dirty_tail`]).
 //!
@@ -78,8 +79,7 @@ pub struct Program {
     pub dirty_tail: Option<&'static str>,
 }
 
-/// The production image's programs. The root server is a placeholder
-/// until C19 (C17b).
+/// The production image's programs: the root server (C19).
 const PRODUCTION: &[Program] = &[Program {
     package: "aspis-root-server",
     name: "root-server",
@@ -129,6 +129,16 @@ pub const KERNEL_FUZZ: &[Program] = &[
     },
 ];
 
+/// The boot test's programs (C19): the root server itself, with the test
+/// builds' flags. They are of the test flavor, in initial images of their
+/// own (`boot_test`).
+pub const BOOT_TEST: &[Program] = &[Program {
+    package: "aspis-root-server",
+    name: "root-server",
+    entry: initfs::ROOT_SERVER_NAME,
+    dirty_tail: None,
+}];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -140,7 +150,11 @@ pub fn programs(flavor: Flavor) -> &'static [Program] {
 /// Every program there is.
 #[cfg(test)]
 fn all() -> impl Iterator<Item = &'static Program> {
-    PRODUCTION.iter().chain(TEST).chain(KERNEL_FUZZ)
+    PRODUCTION
+        .iter()
+        .chain(TEST)
+        .chain(KERNEL_FUZZ)
+        .chain(BOOT_TEST)
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,

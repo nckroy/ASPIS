@@ -1,62 +1,91 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The root server's placeholder (C17b; kernel specification K80).
+//! The root server (ADR 0073; C19): the node's first process. It reads the
+//! boot manifest in the initial image, starts the servers that the manifest
+//! names, in order, and does what each one's end calls for.
 //!
-//! Production images carry it as the initial image's `root-server` entry
-//! until C19 builds the real root server. The boot stub places it and the
-//! kernel builds its address space and first thread, which production
-//! never resumes. It exits at once.
+//! # Its threads
 //!
-//! It starts through `aspis-rt`'s [`entry!`](aspis_rt::entry), which reads
-//! the startup block and installs the library (K65), and formats a value
-//! with `{:?}` so that its link pulls in `core::fmt`'s constants: those
-//! are what a plain `-z text` link refuses, and what the `user` profile's
-//! fat LTO makes position-independent (ADR 0035, rule 5; K79). `main`'s
-//! status is the process's exit status (K81).
+//! | Thread | Module | Does | Never does |
+//! |---|---|---|---|
+//! | **B**, the first | [`boot`] | Runs the boot's plan: starts entries, waits, ends them | Serves anybody |
+//! | **S** | [`manager`], [`serve`] | Serves `aspis.manager` | Calls a server, or waits for B |
+//! | **K** | [`watch`] | Takes the kernel's messages: faults, memory requests | Calls a server, or waits for B |
+//!
+//! B calls servers that it started, and such a server may at that moment be
+//! calling S, or waiting for memory that only K lends. S and K wait for
+//! nobody, so no cycle can form. How they talk is in [`cells`].
+//!
+//! # What it must never do
+//!
+//! - **Fault.** None of its threads has a fault endpoint, so a fault of one
+//!   stops the node, and nothing runs on after a broken root server (ADR
+//!   0082, rule 6). It also means that no page of its own may be missing:
+//!   its image and its first stack are resident from the boot, and every
+//!   other stack is touched before the first entry starts.
+//! - **Map what another process can take away.** The originals of what it
+//!   maps are its own or the kernel's, and no entry gets a right to revoke
+//!   them.
+//!
+//! # Its files, and who fills them in
+//!
+//! | File | Holds | Later |
+//! |---|---|---|
+//! | [`boot`] | B: the start-up order and the plan's loop | |
+//! | [`serve`], [`manager`] | the loop of every serving thread; `aspis.manager` | |
+//! | [`watch`] | K | |
+//! | [`cells`], [`threads`], [`slots`], [`cores`], [`log`] | how threads talk, how they are made, the capability slots, the cores online, the log | |
+//! | [`entry`](mod@entry), [`jobs`], [`grants`], [`routes`] | the steps of a start and an end | C22: the cache job, in [`jobs`] |
+//! | [`memory`] | the bank, the store, the pool, lending | C83 |
+//! | [`devices`] | the interrupt controller's tables, the device manager's thread | C20b, C20a |
+//! | [`entropy`] | the seed, request-ID prefixes | C21 |
+//! | [`display`] | the framebuffers | C24 |
+//! | [`shutdown`] | the machine's power | C72 |
+//! | [`supervise`] | what an end means | C73 |
+//! | `monitor` | the boot monitor, in test builds | |
+//!
+//! Step 3 of C19 made the files, the threads and the slots. What it left to
+//! a later step answers "not built yet" ([`entry::NOT_YET`]).
+//!
+//! The crate has no `unsafe` code of its own: `aspis-rt` holds it all.
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
+#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+// An error is returned by value: there is no allocator to box it in.
+#![allow(clippy::result_large_err)]
 
-use core::fmt::{self, Write as _};
-use core::hint::black_box;
+#[macro_use]
+mod log;
+
+mod boot;
+mod cells;
+mod cores;
+mod devices;
+mod display;
+mod entropy;
+mod entry;
+mod grants;
+mod jobs;
+mod manager;
+mod memory;
+#[cfg(aspis_test_build)]
+mod monitor;
+mod routes;
+mod serve;
+mod shutdown;
+mod slots;
+mod supervise;
+mod threads;
+mod watch;
 
 use aspis_rt::start::Start;
 
-/// A fixed buffer on the stack that `core::fmt` writes into.
-struct Buf {
-    bytes: [u8; 64],
-    len: usize,
-}
-
-impl fmt::Write for Buf {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let end = self.len + s.len();
-        let dst = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
-        dst.copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
-
-/// The root server's work, for now none: it formats one value and ends.
+/// The first thread, B.
 fn main(start: &mut Start<'_>) -> u64 {
-    // A tuple's and an option's `Debug` go through `core::fmt`'s builders.
-    let boot: (Option<u64>, &str) = (
-        black_box(Some(start.block.self_.first_free)),
-        black_box("root server"),
-    );
-    let mut buf = Buf {
-        bytes: [0; 64],
-        len: 0,
-    };
-    // Keep the formatted text alive, so the formatting isn't optimized out.
-    let status = match write!(buf, "{boot:?}") {
-        Ok(()) => 0,
-        Err(_) => 1,
-    };
-    black_box(buf.bytes.get(..buf.len));
-    status
+    boot::run(start)
 }
 
-aspis_rt::entry!(main);
+aspis_rt::entry!(main, panic = log::panic);

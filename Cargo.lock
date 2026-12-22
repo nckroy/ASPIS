@@ -256,7 +256,16 @@ dependencies = [
 name = "aspis-root-server"
 version = "0.1.0"
 dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-interfaces",
  "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
+ "bootinfo",
+ "idl-rt",
+ "initfs",
+ "kargs",
 ]
 
 [[package]]

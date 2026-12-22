@@ -18,8 +18,8 @@
 //!   priority 255, so the root server can give every other thread any
 //!   priority (ADR 0051, rule 2). It is suspended. Once it exists, C17b's
 //!   boot build gives it the root CNode, the root server's address space,
-//!   its IPC buffer and its registers (`crate::root::start_thread`); C19
-//!   starts it.
+//!   its IPC buffer and its registers (`crate::root::start_thread`), and
+//!   the end of the boot starts it (`crate::root::resume_thread`).
 //! - **its scheduling context**, one page, named by root slot 5: bound to
 //!   the first thread, on the boot core, round-robin with seL4's default
 //!   boot time slice of 5 ms. So it takes the whole of the boot core's share

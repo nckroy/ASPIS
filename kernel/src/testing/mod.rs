@@ -17,10 +17,12 @@
 //! ([`audit`]; C71), so a test also fails if it left a record broken.
 //!
 //! With `test.fuzz` on the command line no test runs: the kernel fuzzes
-//! itself instead ([`fuzz`]; C71).
+//! itself instead ([`fuzz`]; C71). With `test.boot`, none runs either, and
+//! the boot goes on as in production ([`boot`]; C19).
 
 pub mod audit;
 mod audit_tests;
+pub mod boot;
 pub mod catch;
 pub mod driver;
 pub mod dtb;

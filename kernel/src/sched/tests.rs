@@ -104,7 +104,8 @@ crate::kernel_test!(first_thread_is_suspended_at_priority_255, {
     assert_eq!(Sc(ptr).header().home, t.0);
     assert!(Sc(ptr).is_configured());
     // C17b gave it the root CNode, the root server's address space in
-    // root slot 3, and its IPC buffer; no endpoints: C19 sets them.
+    // root slot 3, and its IPC buffer; no endpoints: a fault
+    // of the root server stops the node.
     assert_eq!(t.slot_cap(1), cboot::root());
     let space = cap::cap(cboot::root_slot(cboot::ROOT_SPACE));
     assert!(matches!(space, Cap::AddressSpace { .. }));
