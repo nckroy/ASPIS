@@ -478,6 +478,7 @@ impl<'b> Starts<'b> {
         let spawned = self.with_spawner(run.entry, |spawner| -> Result<Process, SpawnError> {
             spawner.set_next_badge(badge);
             let mut s = spawner.begin(begin)?;
+            s.set_table_bits(e.jobs.table_bits)?;
             s.add(given.named())?;
             s.environment(environment)?;
             s.start(start)

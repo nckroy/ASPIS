@@ -340,7 +340,7 @@ const MAIN: Run = Run {
         "threads run 1 asks for 20000 us in 40000 us on core 0: refused, over_share",
         "threads: a second thread ran",
         // QEMU has them all (ADR 0036, rule 2).
-        "objects: tree true, information true, screen true, seed true",
+        "objects: tree true, information true, screen true, seed true, table 1024",
         "boot-test: passed",
     ],
     order: &[

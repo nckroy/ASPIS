@@ -45,6 +45,7 @@ fn table() -> Vec<Entry> {
             )
             .serves("main", 100)
             .serves_on_another_thread("other", 120)
+            .table_bits(10)
             .keep_slots(5)
             .keep_pages(4)
             .condition("open", 1)

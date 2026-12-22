@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Looks at the boot's objects that routes give it: which there are, and
-//! that it can do no more with each than it needs.
+//! that it can do no more with each than it needs. It also uses the whole of
+//! the capability table that its manifest entry gives it.
 
-use aspis_rt::interfaces::memory::v1 as memory;
-use aspis_rt::kernel::Memory;
+use aspis_rt::interfaces::{eventcount::v1 as eventcount, memory::v1 as memory};
+use aspis_rt::kernel::{Eventcount, Memory};
+use aspis_rt::untyped::Object;
 use aspis_rt::window::{Ro, Rw};
 use idl_rt::kernel::Slot;
 
@@ -37,7 +39,40 @@ fn read_only(p: &mut Process<'_, '_>, name: &str, f: impl FnOnce(&[u8]) -> bool)
     true
 }
 
+/// Takes every free slot of the table, uses the last one, and gives them all
+/// back. Returns how many slots the table has.
+fn table(p: &mut Process<'_, '_>) -> u64 {
+    let own = p.start.block.self_;
+    let slots = 1 << own.radix;
+    let free = p.caller.space.available();
+    let mut last = None;
+    for _ in 0..free {
+        last = p.caller.space.alloc().or(last);
+    }
+    assert_eq!(p.caller.space.available(), 0);
+    let Some(last) = last else {
+        panic!("no free slot");
+    };
+    assert_eq!(last.address, slots - 1, "the table's last slot");
+    if let Err(e) = p.start.untyped.retype(Object::Eventcount, 1, &last) {
+        panic!("can't make an object in the last slot: {e:?}");
+    }
+    let made = Eventcount::from(Slot(last.address));
+    assert!(eventcount::Calls::advance(&made).is_ok_and(|n| n == 1));
+    p.caller.space.discard(&p.caller.kernel, last);
+    for a in slots - free..slots - 1 {
+        match p.start.slot(a) {
+            Some(s) => p.caller.space.free(s),
+            None => panic!("no slot {a}"),
+        }
+    }
+    assert_eq!(p.caller.space.available(), free);
+    slots
+}
+
 pub fn run(p: &mut Process<'_, '_>) -> ! {
+    // Nothing has taken a slot yet, so the free ones are the last ones.
+    let table = table(p);
     let tree = read_only(p, "tree", |o| o.starts_with(&TREE));
     // The kernel's arguments are in it, and those of this test among them.
     let argument = b"test.boot";
@@ -55,7 +90,7 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     let seed = object(p, "seed").is_some();
     say!(
         p,
-        "tree {tree}, information {information}, screen {}, seed {seed}",
+        "tree {tree}, information {information}, screen {}, seed {seed}, table {table}",
         screen.is_some()
     );
     p.ready();

@@ -259,9 +259,11 @@ fn main() -> Vec<(&'static str, Entry)> {
         // its limit.
         entry("hungry", 2).with(|e| e.pages(256, 512).env("BORROW", "400").env("OBJECT", "600")),
         entry("threads", 0).with(|e| e.share(0, 2_000, 40_000)),
-        // Not one of them is there on every machine.
+        // Not one of them is there on every machine. It looks at its table
+        // too, which is larger than the others'.
         entry("objects", 1).with(|e| {
-            e.route("seed", Resource::Seed)
+            e.table_bits(10)
+                .route("seed", Resource::Seed)
                 .route("tree", Resource::DeviceTree)
                 .route("information", Resource::BootInformation)
                 .route("screen", Resource::Framebuffer)

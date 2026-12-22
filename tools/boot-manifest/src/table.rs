@@ -296,6 +296,13 @@ impl Entry {
         self
     }
 
+    /// A capability table of 2^`bits` slots for each run, from its piece. By
+    /// default 2^8.
+    pub fn table_bits(mut self, bits: u8) -> Entry {
+        self.record.jobs.table_bits = bits;
+        self
+    }
+
     /// A keep node of 2^`slots_bits` slots.
     pub fn keep_slots(mut self, slots_bits: u8) -> Entry {
         self.record.jobs.keep_slots_bits = slots_bits;
