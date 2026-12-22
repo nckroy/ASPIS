@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The memory server's interface for runtimes (ADR 0074, rule 4; ADR 0058,
+//! rule 6): how a process gets more memory once a call of its own failed
+//! with "no memory", and how it gives memory back.
+//!
+//! C83 writes it. Every process of a registered job holds one session of it,
+//! which its startup block's MEMORY_ENDPOINT record names, so it takes no
+//! bind. The session's badge names the job, and no method takes one. All
+//! that a method lends is the job's, whichever of its processes asked.
+//!
+//! No method waits for reclaim. When memory is short, a method starts
+//! reclaim, or joins what is at work, and fails with `exhausted` at once.
+//! The caller asks again after the time it is told. A fault that finds no
+//! memory is another matter: the kernel asks for it, and its thread waits.
+//!
+//! Its object ID is `reserved(0x0202)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.memory), object_id(reserved(0x0202)), version(1.0), local]
+interface memory {
+    /// The smallest piece, one page, as a power of two in octets.
+    const min_piece_bits: u8 = 12;
+    /// The largest piece, 64 MiB.
+    const max_piece_bits: u8 = 26;
+
+    /// How short of memory the node is.
+    enum level: u8 {
+        /// The pool has more free pages than its low watermark.
+        normal = 1,
+        /// It has fewer, so the server lends no more than was asked for.
+        warning = 2,
+        /// The node is reclaiming memory, or did a moment ago and found too
+        /// little.
+        critical = 3,
+    }
+
+    /// The memory would take the job past its limit, for `up` 0, or a job
+    /// it is inside, `up` generations above it. A job-memory capability
+    /// lists no ancestors, so when the job's own limit doesn't bind, `up`
+    /// is the nearest generation that the server can't rule out.
+    [refused]
+    error at_limit = 1 { up: u8 };
+
+    /// The node has too little memory to lend now. Either reclaim found too
+    /// little, or it is still at work. For `piece`, the job may also hold as
+    /// many pieces as the server keeps for one job, or the piece that had
+    /// the number is on its way back. The caller asks again after this many
+    /// milliseconds, and no sooner. The server ends the sessions of a job
+    /// that keeps asking too soon.
+    [refused, retry(later)]
+    error exhausted = 2 { retry_after_ms: u32 };
+
+    /// The piece asked for is over `max_piece_bits`. It is this interface's
+    /// own, apart from [aspis.rpc/1.too_large], which is about a message.
+    [refused]
+    error too_large = 3;
+
+    /// The job isn't registered any more: it has ended, or its manager
+    /// unregistered it.
+    [refused]
+    error not_registered = 4;
+
+    /// The piece of that number isn't certainly empty: something made from
+    /// it is left, or its capability was copied.
+    [refused]
+    error piece_in_use = 5;
+
+    /// The job has no piece of that number.
+    [refused]
+    error no_such_piece = 6;
+
+    /// Lends the job at least `count` free pages, and returns how many. It
+    /// may lend more, so that a job that grows page by page doesn't ask for
+    /// each. A count of 0 lends nothing.
+    @1 pages(count: u32) -> (lent: u32) error(at_limit, exhausted, not_registered);
+
+    /// Lends the job a piece of untyped memory of 2^`size_bits` octets. A
+    /// `size_bits` under `min_piece_bits` gets the smallest piece.
+    ///
+    /// `number` is the job's own name for the piece, for `release` and for
+    /// asking again. The server keeps no answer, since a kept one would need
+    /// a second copy of the piece. So a caller that lost an answer asks for
+    /// the same number again:
+    ///
+    /// - if the piece isn't certainly empty, the answer is `piece_in_use`;
+    /// - otherwise the server takes the piece back, answers `exhausted`, and
+    ///   the next try gets a new piece of that number.
+    ///
+    /// Any capability that an earlier answer brought is dead by then. So two
+    /// threads never use one number.
+    [idempotent]
+    @2 piece(number: u32, size_bits: u8) -> (piece: cap<aspis.kernel.untyped/1>)
+        error(at_limit, exhausted, too_large, not_registered, piece_in_use);
+
+    /// Says that the job is done with a piece. Everything made from it must
+    /// be deleted, and its capability not copied, or the answer is
+    /// `piece_in_use`. The piece's capability dies when the server takes it
+    /// back, which may be after this returns.
+    [idempotent]
+    @3 release(number: u32) error(not_registered, piece_in_use, no_such_piece);
+
+    /// The job's accounts, in pages of 4096 octets, and how short of memory
+    /// the node is. A runtime sizes itself by them.
+    [readonly]
+    @4 info() -> (
+        /// What the job's reservation promises it.
+        reserved: u64,
+        /// What it holds past that, pieces included.
+        borrowed: u64,
+        /// What it holds and doesn't use.
+        free: u64,
+        /// The most that its subtree may hold.
+        limit: u64,
+        /// What its subtree holds.
+        subtree: u64,
+        level: level,
+    ) error(not_registered);
+
+    /// The node's memory-pressure eventcount. The server advances it when it
+    /// needs memory that only runtimes can free, and then waits a short time
+    /// (ADR 0058, rule 7). A runtime that sees it advance decommits what it
+    /// doesn't need.
+    [idempotent]
+    @5 pressure() -> (eventcount: cap<aspis.kernel.eventcount/1, read>) error(not_registered);
+
+    /// The job's pager registration capability, which a runtime passes to
+    /// each pager that it hands memory to (ADR 0074, rule 7).
+    [idempotent]
+    @6 registration() -> (registration: cap<aspis.memory.pager/1>) error(not_registered);
+}

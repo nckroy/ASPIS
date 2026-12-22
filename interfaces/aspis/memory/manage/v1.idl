@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The memory server's interface for managers (ADR 0074, rule 6): how
+//! whoever makes jobs has the memory server lend to them.
+//!
+//! C83 writes it. The root server is its first client, for the entries of
+//! its boot manifest, and the process manager follows (C49). The memory
+//! server gives its one session of it to its own manager. No job that it
+//! lends to ever has one.
+//!
+//! Its object ID is `reserved(0x0209)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.memory.manage), object_id(reserved(0x0209)), version(1.0), local]
+interface manage {
+    /// The server has as many jobs as its own reservation covers. One that
+    /// has ended counts until the server is done with it.
+    [refused, retry(later)]
+    error full = 1;
+
+    /// No job is registered under that number.
+    [refused]
+    error no_such_job = 2;
+
+    /// The job hasn't ended. A job that runs keeps its registration, since
+    /// it may hold borrowed memory.
+    [refused, retry(later)]
+    error job_running = 3;
+
+    /// Registers a job, which the server lends to from then on.
+    ///
+    /// - `job` is the job's job-memory capability. The caller derives it from
+    ///   the job's own.
+    /// - `within` is the number of the registered job that this one is
+    ///   inside, the nearest if there are several, or 0 for none.
+    ///
+    /// The answer brings three capabilities and a number:
+    ///
+    /// - `kernel` is for the caller alone, who makes it the job's memory
+    ///   endpoint with [aspis.kernel.job/1.set_memory_endpoint] and deletes
+    ///   its own copy. The kernel sends the job's memory requests on it, and
+    ///   nothing else may.
+    /// - `runtime` is for the job's processes. The spawner puts it in each
+    ///   one's startup block.
+    /// - `pagers` is for whoever serves pages from the job's memory.
+    /// - `number` names the job here, and in [aspis.memory.reclaim/1.evict].
+    ///   It is never 0, and never names another job later.
+    @1 register(job: cap<aspis.kernel.job_memory/1>, within: u32) -> (
+        kernel: cap<aspis.kernel.memory_request/1>,
+        runtime: cap<aspis.memory/1>,
+        pagers: cap<aspis.memory.pager/1>,
+        number: u32,
+    ) error(full, no_such_job);
+
+    /// Ends the registration of a job that has ended, and every session of
+    /// it. It returns before all of that is done. The server also sees for
+    /// itself that a job has ended, and then the answer may be
+    /// `no_such_job`.
+    @2 unregister(number: u32) error(no_such_job, job_running);
+}

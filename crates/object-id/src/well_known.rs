@@ -96,7 +96,8 @@ pub const KERNEL_PAGER: u16 = 0x0121;
 pub const KERNEL_MEMORY_REQUEST: u16 = 0x0122;
 /// `aspis.catalog`, the interface (not the catalog object, [`CATALOG`]).
 pub const CATALOG_INTERFACE: u16 = 0x0201;
-/// `aspis.memory`, the memory server's interface (ADR 0058, rule 6).
+/// `aspis.memory`, the memory server's interface for runtimes (ADR 0074,
+/// rule 4).
 pub const MEMORY: u16 = 0x0202;
 /// Held for `aspis.entropy`, the entropy service's interface for
 /// consumers (C21 names it).
@@ -115,14 +116,14 @@ pub const ENTROPY_SOURCE: u16 = 0x0207;
 /// `aspis.device_authority`, the root server's interface for the device
 /// manager (ADR 0073, rule 6). C20b names it.
 pub const DEVICE_AUTHORITY: u16 = 0x0208;
-/// Held for `aspis.memory.manage`, through which managers register jobs
-/// with the memory server (C83 names it).
+/// `aspis.memory.manage`, through which managers register jobs with the
+/// memory server (ADR 0074, rule 6). C83 names it.
 pub const MEMORY_MANAGE: u16 = 0x0209;
-/// Held for `aspis.memory.pager`, through which pagers register for
-/// reclaim (C83 names it).
+/// `aspis.memory.pager`, through which pagers register for reclaim (ADR
+/// 0074, rule 7). C83 names it.
 pub const MEMORY_PAGER: u16 = 0x020a;
-/// Held for `aspis.memory.reclaim`, which pagers serve to the memory
-/// server (C83 names it).
+/// `aspis.memory.reclaim`, which pagers serve to the memory server (ADR
+/// 0074, rule 7). C83 names it.
 pub const MEMORY_RECLAIM: u16 = 0x020b;
 /// `aspis.page_error`, served on every pager-backed object's session (ADR
 /// 0077, rule 8). C22 names it.
@@ -351,9 +352,9 @@ pub const TABLE: &[Assignment] = &[
     bound(MANAGER, "aspis.manager"),
     bound(ENTROPY_SOURCE, "aspis.entropy.source"),
     bound(DEVICE_AUTHORITY, "aspis.device_authority"),
-    held(MEMORY_MANAGE),
-    held(MEMORY_PAGER),
-    held(MEMORY_RECLAIM),
+    bound(MEMORY_MANAGE, "aspis.memory.manage"),
+    bound(MEMORY_PAGER, "aspis.memory.pager"),
+    bound(MEMORY_RECLAIM, "aspis.memory.reclaim"),
     bound(PAGE_ERROR, "aspis.page_error"),
     bound(PCI, "aspis.pci"),
     bound(DISPLAY, "aspis.display"),

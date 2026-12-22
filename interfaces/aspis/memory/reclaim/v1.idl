@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The reclaim requests that the memory server sends to a pager (ADR 0074,
+//! rules 7 to 9; ADR 0058, rule 7).
+//!
+//! C83 writes it. A pager serves it on an endpoint of its own, which it
+//! registers with [aspis.memory.pager/1.register]. The requests are
+//! one-way, and go only to a pager that is receiving, so the memory server
+//! never waits for one.
+//!
+//! Its object ID is `reserved(0x020b)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.memory.reclaim), object_id(reserved(0x020b)), version(1.0), local]
+interface reclaim {
+    /// Which pages to evict.
+    enum phase: u8 {
+        /// Only pages that needn't be written back.
+        clean = 1,
+        /// Dirty pages too, each written back first.
+        dirty = 2,
+    }
+
+    /// Asks the pager to evict up to `pages` pages of its objects that the
+    /// job `job` pays for, those used longest ago first (ADR 0074, rule 8).
+    /// The request's deadline says until when. The pager then calls
+    /// [aspis.memory.pager/1.done] with `ask`, whatever it found.
+    [oneway]
+    @1 evict(job: u32, ask: u64, pages: u32, phase: phase);
+}

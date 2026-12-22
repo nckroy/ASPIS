@@ -17,7 +17,9 @@
 //! C18 writes (ADR 0072); the storage server's, which C22 writes (ADR
 //! 0077): the object store (`aspis.store`) and sequence blocks
 //! (`aspis.sequence`), both `[local]`, and `aspis.page_error`, which says
-//! why a pager can't supply a page; `aspis.boot.manifest`, the types of the
+//! why a pager can't supply a page; the memory server's four `[local]`
+//! interfaces, which C83 writes (ADR 0074): `aspis.memory` and, under it,
+//! `manage`, `pager` and `reclaim`; `aspis.boot.manifest`, the types of the
 //! boot manifest and no methods (ADR 0073, C19); the `[local]` interfaces of
 //! devices and their drivers, which C20b writes (ADR 0075): `aspis.block`,
 //! `aspis.net.link`, `aspis.pci`, `aspis.devices`,

@@ -272,6 +272,26 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.lifecycle", "interfaces/aspis/lifecycle", 1, [0]),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
+    // The memory server's `[local]` interfaces (C83).
+    repo_interface!("aspis.memory", "interfaces/aspis/memory", 1, [0]),
+    repo_interface!(
+        "aspis.memory.manage",
+        "interfaces/aspis/memory/manage",
+        1,
+        [0]
+    ),
+    repo_interface!(
+        "aspis.memory.pager",
+        "interfaces/aspis/memory/pager",
+        1,
+        [0]
+    ),
+    repo_interface!(
+        "aspis.memory.reclaim",
+        "interfaces/aspis/memory/reclaim",
+        1,
+        [0]
+    ),
     // The `[local]` interfaces of network drivers and of the PCIe driver
     // (C20b).
     repo_interface!("aspis.net.link", "interfaces/aspis/net/link", 1, [0]),

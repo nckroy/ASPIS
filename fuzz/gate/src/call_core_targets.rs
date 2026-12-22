@@ -172,6 +172,10 @@ tables![
     // New rows go last: an input names its row by its place.
     aspis_interfaces::aspis::lifecycle::v1,
     aspis_interfaces::aspis::root::v1,
+    aspis_interfaces::aspis::memory::v1,
+    aspis_interfaces::aspis::memory::manage::v1,
+    aspis_interfaces::aspis::memory::pager::v1,
+    aspis_interfaces::aspis::memory::reclaim::v1,
 ];
 
 /// A channel whose every call an error reply answers.

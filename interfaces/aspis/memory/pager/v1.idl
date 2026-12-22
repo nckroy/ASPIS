@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The pager registration capability (ADR 0074, rule 7): how a pager has
+//! the memory server ask it for pages when memory is short.
+//!
+//! C83 writes it. A session of it is one job's. Whoever gives a pager
+//! memory of a job, for the objects that the pager backs, passes it that
+//! job's session too, from [aspis.memory.manage/1.register] or
+//! [aspis.memory/1.registration].
+//!
+//! Its object ID is `reserved(0x020a)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.memory.pager), object_id(reserved(0x020a)), version(1.0), local]
+interface pager {
+    /// The job has as many pagers as the server keeps for one job.
+    [refused]
+    error full = 1;
+
+    /// The job isn't registered any more: it has ended, or its manager
+    /// unregistered it.
+    [refused]
+    error not_registered = 2;
+
+    /// The job has no pager of that number.
+    [refused]
+    error no_such_pager = 3;
+
+    /// Registers a pager of the job. The server sends its requests on
+    /// `endpoint`, one at a time. Returns the pager's number.
+    @1 register(endpoint: cap<aspis.memory.reclaim/1>) -> (number: u32) error(full, not_registered);
+
+    /// Says that the pager has done what it can for the request `ask`, and
+    /// how many pages it evicted. It only makes the server look at the job's
+    /// accounts sooner, and those say what was freed. An `ask` that is over
+    /// changes nothing.
+    @2 done(ask: u64, evicted: u32) error(not_registered);
+
+    /// Ends a pager's registration. The server sends it nothing more.
+    @3 unregister(number: u32) error(not_registered, no_such_pager);
+}

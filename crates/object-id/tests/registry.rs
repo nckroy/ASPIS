@@ -124,9 +124,9 @@ fn rows_are_consistent() {
     }
     assert_eq!(well_known::lookup(0x0117).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x011f).last, 0x011f);
-    // The M3 records hold 0x0004, 0x0209 to 0x020b, 0x020f and 0x0210, and
-    // the name service's node-service number, 0x8004. Of those they held,
-    // C18 binds 0x0003 and 0x0206, C20b 0x0207, 0x0208, 0x020d and 0x020e,
+    // The M3 records hold 0x0004, 0x020f and 0x0210, and the name service's
+    // node-service number, 0x8004. Of those they held, C18 binds 0x0003 and
+    // 0x0206, C20b 0x0207, 0x0208, 0x020d and 0x020e, C83 0x0209 to 0x020b,
     // C22 0x020c, 0x0212 and 0x0213, and C72 0x0205 and 0x0211. C18 binds
     // 0x0214 too, C19 0x0215, and C20b four spare ones.
     assert_eq!(well_known::name_of(0x0003), Some("aspis.bind"));
@@ -136,6 +136,9 @@ fn rows_are_consistent() {
         (0x0205, "aspis.root"),
         (0x0207, "aspis.entropy.source"),
         (0x0208, "aspis.device_authority"),
+        (0x0209, "aspis.memory.manage"),
+        (0x020a, "aspis.memory.pager"),
+        (0x020b, "aspis.memory.reclaim"),
         (0x020c, "aspis.page_error"),
         (0x020d, "aspis.pci"),
         (0x020e, "aspis.display"),
@@ -149,11 +152,7 @@ fn rows_are_consistent() {
     ] {
         assert_eq!(well_known::name_of(n), Some(name), "{n:#06x}");
     }
-    let held = [0x0004]
-        .into_iter()
-        .chain(0x0209..=0x020b)
-        .chain(0x020f..=0x0210);
-    for n in held {
+    for n in [0x0004, 0x020f, 0x0210] {
         assert_eq!(well_known::lookup(n).usage, Use::Held, "{n:#06x}");
     }
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
