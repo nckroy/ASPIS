@@ -30,7 +30,7 @@ Deadline(t) ==
 
 UnbindSC(c) ==
     /\ s.scalive[c] /\ s.home[c] # Nil
-    /\ s' = UnbindEffect(s, c, TB)
+    /\ s' \in UnbindOutcomes(s, c, TB)
 
 DestroyThread(t) ==
     /\ WithDestroy /\ s.talive[t]
@@ -42,7 +42,7 @@ DestroyReply(r) ==
 
 DestroySC(c) ==
     /\ WithDestroy /\ s.scalive[c]
-    /\ s' = DestroySCEffect(s, c, TB)
+    /\ s' \in DestroySCOutcomes(s, c, TB)
 
 Next ==
     \/ \E t \in Threads, r \in Replies: Recv(t, r) \/ Reply(t, r) \/ ReplyRecv(t, r)

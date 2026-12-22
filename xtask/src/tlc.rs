@@ -72,8 +72,9 @@ const CI_SHARDS: usize = 3;
 /// them"). C18's reply cache adds about 10 s there,
 /// so about 45 s, to shard 3, and C19a's gives to the store about 14 s, so
 /// about 65 s: shard 3 is then at about 88 s, an estimate from a busy
-/// machine's ratio.
-const CI_MODELS: [(&str, &str, usize); 28] = [
+/// machine's ratio. C18's passive server adds about 12 s there, so about
+/// 55 s, to shard 1, which was the shortest.
+const CI_MODELS: [(&str, &str, usize); 30] = [
     // Shard 1: the costliest donation models, 212 s on CI and 48 s on the
     // M-series machine.
     ("SchedDonation", "SchedDonation", 1),
@@ -81,6 +82,10 @@ const CI_MODELS: [(&str, &str, usize); 28] = [
     ("SchedDonation", "SchedDonationSuspend", 1),
     // C16's raw revokes of pieces, 23 s.
     ("Job", "JobRevoke", 1),
+    // C18's passive server and its guardian: safety, then liveness, about
+    // 12 s together.
+    ("PassiveGuardian", "PassiveGuardian", 1),
+    ("PassiveGuardian", "PassiveGuardianLife", 1),
     // Shard 2: the other donation models, C14's queued sends and faults
     // among them, and C14's endpoints, 135 s on CI and 41 s on the
     // M-series machine.

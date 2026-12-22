@@ -24,7 +24,8 @@
 (* and the kernel's wakes.  A delivered fault is a call whose caller has   *)
 (* flt set: however it ends, it ends with no result, so the thread         *)
 (* resumes and re-executes.  Destroying a call's reply object, or the      *)
-(* server it donated to, ends it "destroyed" (K30).                        *)
+(* server it donated to, ends it "destroyed" (K30).  A queued call whose   *)
+(* thread loses its own context ends "canceled" (C18; UnbindOutcomes).     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -306,11 +307,21 @@ EndAnyWait(st, t, x, TB(_, _, _)) ==
       [] OTHER -> EndWait(st, t, x)
 
 \* Unbinding context c from its home, taking it back first (KS, bindings).
+\* This is the unbinding alone: see UnbindOutcomes.
 UnbindEffect(st, c, TB(_, _, _)) ==
     LET h   == st.home[c]
         st1 == IF st.stack[c] # << >> THEN TB(st, st.stack[c][1], "canceled")
                ELSE st
     IN [st1 EXCEPT !.home[c] = Nil, !.holder[c] = Nil]
+
+\* C18: a call still queued when its thread loses its home context ends
+\* "canceled", undelivered, since it has no context left to donate.  A
+\* plain send, which donates nothing, stays queued.  Both are the state
+\* "send" here, so for a home thread in it either may happen.
+UnbindOutcomes(st, c, TB(_, _, _)) ==
+    LET h   == st.home[c]
+        st1 == UnbindEffect(st, c, TB)
+    IN {st1} \cup (IF st.ts[h] = "send" THEN {EndWait(st1, h, "canceled")} ELSE {})
 
 \* Destroying thread t: the donated call it serves is taken back for
 \* its caller, whose call ends "destroyed" (K30), then its own wait ends,
@@ -365,9 +376,9 @@ DestroyReplyEffect(st, r, TB(_, _, _)) ==
 
 \* Destroying context c: unbound first, taken back first if donated.  Its
 \* pending walks carry on: they need nothing from it.
-DestroySCEffect(st, c, TB(_, _, _)) ==
-    LET st1 == IF st.home[c] # Nil THEN UnbindEffect(st, c, TB) ELSE st
-    IN [st1 EXCEPT !.scalive[c] = FALSE]
+DestroySCOutcomes(st, c, TB(_, _, _)) ==
+    {[st1 EXCEPT !.scalive[c] = FALSE] :
+        st1 \in IF st.home[c] # Nil THEN UnbindOutcomes(st, c, TB) ELSE {st}}
 
 (***************************************************************************)
 (* The actions.  Those that a pending walk's step would decide differently *)
