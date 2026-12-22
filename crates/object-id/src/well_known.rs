@@ -173,6 +173,9 @@ pub const DIRECTORY_RECORD: u16 = 0x022b;
 /// since the interface [`DIRECTORY_INTERFACE`] has the same name and
 /// [`number_of`] finds a number by its name.
 pub const DIRECTORY_TYPE: u16 = 0x1001;
+/// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
+/// rule 9). C27 names it.
+pub const TREE_RECORD: u16 = 0x0224;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -379,7 +382,8 @@ pub const TABLE: &[Assignment] = &[
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
     spare(0x0216, 0x0218),
     bound(NET_LINK, "aspis.net.link"),
-    spare(0x021a, 0x0224),
+    spare(0x021a, 0x0223),
+    bound(TREE_RECORD, "aspis.tree.record"),
     bound(BLOCK, "aspis.block"),
     bound(DEVICES, "aspis.devices"),
     bound(WATCHDOG, "aspis.watchdog"),

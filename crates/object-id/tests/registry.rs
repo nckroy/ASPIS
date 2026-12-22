@@ -34,6 +34,9 @@ fn classes_are_unique_sorted_and_in_their_ranges() {
             "{name}"
         );
     }
+    // A group isn't a principal (ADR 0084, rule 9).
+    assert_eq!(Class::GROUP, Class(0x000d));
+    assert_eq!(Class::from_name("group"), Some(Class::GROUP));
     assert_eq!(Class(0).name(), None);
     assert_eq!(Class(0x0200).name(), None);
     assert_eq!(Class::from_name("nothing"), None);
@@ -157,14 +160,22 @@ fn rows_are_consistent() {
     assert_eq!(well_known::lookup(0x0004).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0215), Some("aspis.boot.manifest"));
-    for n in [0x0216, 0x0218, 0x021a, 0x0224, 0x0228, 0x022a] {
-        assert_eq!(well_known::lookup(n).usage, Use::Spare, "{n:#06x}");
+    // M4's records take numbers of their own, past those that M3's take.
+    // C27 binds the authorization tree's records.
+    assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
+    for (first, last) in [
+        (0x0216, 0x0218),
+        (0x021a, 0x0223),
+        (0x0228, 0x022a),
+        (0x022c, 0x0fff),
+    ] {
+        assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
+        assert_eq!(well_known::lookup(first).last, last);
     }
     assert_eq!(well_known::name_of(0x0002), Some("aspis.base"));
     assert_eq!(well_known::name_of(0x020f), Some("aspis.collection"));
     assert_eq!(well_known::name_of(0x0210), Some("aspis.directory"));
     assert_eq!(well_known::name_of(0x022b), Some("aspis.directory.record"));
-    assert_eq!(well_known::lookup(0x022c).last, 0x0fff);
     // The type has the interface's name, so its row has none, and the name
     // finds the interface.
     let ty = well_known::lookup(well_known::DIRECTORY_TYPE);

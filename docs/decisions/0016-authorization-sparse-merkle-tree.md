@@ -4,7 +4,7 @@
 # 0016. Authorization store: a sparse Merkle tree, revoked by branch
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-21
 
 ## Context
 
@@ -27,14 +27,15 @@ The [authorization tree design note](../design/authorization-tree.md) covers thi
 
 ## Decision
 
-1. **Permissions live in the tree.** Each realm keeps every policy in an authorization tree: a sparse Merkle tree with 256-bit keys, hashed with SHA3-256. Policies are Cedar policies ([0018](0018-cedar-policy-language.md), rules 1 and 2).
+1. **Permissions live in the tree.** Each realm keeps every policy in an authorization tree: a sparse Merkle tree, hashed with SHA3-256, of sixteen numbered trees of 256-bit keys under one root ([0084](0084-the-authorization-trees-format.md), rule 1). Policies are Cedar policies ([0018](0018-cedar-policy-language.md), rules 1 and 2).
    - **Grants** of access to an object are template-linked policies: a template (a fixed set of actions) linked to one principal and one resource. They sit at grant leaves under the object's branch. An object's ACL is the set of grants under that object's branch.
    - **Realm-wide policies** (static policies and templates) sit under a reserved realm-policy branch.
    - The signed root therefore commits to every policy in force.
    - Managers read permissions from the tree rather than storing them privately ([0002](0002-capability-security-model.md), rule 3).
-2. **Branches are revocation units.** Keys are laid out so that things revoked together share a prefix. The strawman, to be refined in the design session, has two trees:
-   - a **grant tree**, keyed by object and then by delegation path. One branch holds every grant on an object, and each grant's branch holds everything delegated from it.
-   - a **principal tree**, keyed by principal ID. Each principal is a leaf. Principal IDs begin with the authority that minted them ([0001](0001-object-identifiers.md)), so a single branch holds every principal a given node or service minted.
+2. **Branches are revocation units.** Keys are laid out so that things revoked together share a prefix. [0084](0084-the-authorization-trees-format.md), rules 1 and 4 give every tree and key. Among them:
+   - the **grant tree** is keyed by object, then by a generation, then by delegation path. It keeps the object's authority and sequence number as they are. So one branch holds every grant on the objects one authority minted, one holds every grant on an object, and each grant's branch holds everything delegated from it. After an object's grants are revoked, new ones use its next generation.
+   - the **principal tree** is keyed by principal ID. Each principal and each group is a leaf. IDs begin with the authority that minted them ([0001](0001-object-identifiers.md)), so a single branch holds every principal a given node or service minted.
+   - realm-wide policies, certificates and the catalog have trees of their own.
 3. **Revoking marks a branch.**
    - Revocation replaces the subtree at a prefix with a revoked marker whose hash commits to the prefix and the epoch.
    - A proof for any key under that prefix ends at the marker, so revocation is cheap to prove.
@@ -43,7 +44,7 @@ The [authorization tree design note](../design/authorization-tree.md) covers thi
 4. **Signed roots, ordered by epoch.**
    - The realm's authorization service applies changes in batches.
    - Each batch produces a new root, numbered with a 64-bit unsigned epoch and signed with the realm's key ([0003](0003-hybrid-post-quantum-cryptography.md)).
-   - Epochs, not clocks, order the tree's history.
+   - Epochs, not clocks, order the tree's history under one generation of the signing key. A root under a newer generation comes first, whatever its epoch, so a thief of the key can't outrun its replacement ([0084](0084-the-authorization-trees-format.md), rule 12).
 5. **Every node keeps a replica.**
    - Nodes hold the realm's tree, or the branches they need, and follow the signed roots.
    - When a client binds ([0014](0014-versioned-object-apis.md)), the node's decision point checks grants against the node's replica ([0019](0019-authzen-decision-protocol.md), rules 1 and 3).
@@ -58,10 +59,11 @@ The [authorization tree design note](../design/authorization-tree.md) covers thi
 
 - **Revocation is cheap and provable.** It is one cheap operation, anyone holding the new root can verify it, and it reaches every node with the next root. That removes bearer tokens' weakness of staying valid until they expire.
 - **New critical infrastructure.** The authorization service and root distribution must be replicated. Subtrees can be sharded by prefix if one writer isn't enough.
-- **Key layout sets limits.** It caps delegation depth and fan-out, so wide sharing goes through groups.
+- **Key layout sets limits.** A grant can be passed on at most twice, and to at most 65,535 others at each step ([0084](0084-the-authorization-trees-format.md), rule 7). So wide sharing goes through groups.
 - **Safety over availability during a partition.** New binds wait until a fresh root arrives.
 - **POSIX mode bits** ([0012](0012-posix-compatibility-layer.md)) become a view of the object's grant branch.
 
 ## References
 
 - [Authorization tree design note](../design/authorization-tree.md)
+- [0084. The authorization tree's format](0084-the-authorization-trees-format.md)
