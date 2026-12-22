@@ -655,6 +655,27 @@ pub fn reserved_pages(e: &Entry<'_>) -> u64 {
     u64::from(e.jobs.pages) + keep + u64::from(e.jobs.cache_pages)
 }
 
+/// The pages of a piece of 2^`bits` octets, which count against the limit of
+/// the job that has it, as its other pages do.
+fn piece_pages(bits: u8) -> u64 {
+    1u64.checked_shl(bits.into()).unwrap_or(u64::MAX) / kmem::PAGE_SIZE
+}
+
+/// The limit of a run's instance job, in pages: the manifest's, and the
+/// run's piece, which the manifest doesn't count.
+pub fn instance_limit(e: &Entry<'_>) -> u64 {
+    u64::from(e.jobs.limit_pages) + piece_pages(e.jobs.instance_piece_bits)
+}
+
+/// The limit of an entry's service job, in pages: what a run may hold, what
+/// is reserved beside it ([`reserved_pages`]), and the service job's piece,
+/// which has the run's in it. So a run may borrow up to the manifest's limit,
+/// and nothing else in the service job makes that less.
+pub fn service_limit(e: &Entry<'_>) -> u64 {
+    let beside = reserved_pages(e).saturating_sub(e.jobs.pages.into());
+    u64::from(e.jobs.limit_pages) + beside + piece_pages(e.jobs.service_piece_bits)
+}
+
 /// The slab pages that the kernel's index of a memory object takes, when
 /// the object holds all of its `pages` pages: a tree of nodes, each over
 /// 64 pages or nodes, up to one root (`kvm::index`).

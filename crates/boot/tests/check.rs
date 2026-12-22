@@ -597,6 +597,23 @@ fn rule_7_keep_memory_has_room_for_its_index() {
     assert_eq!(reserved_pages(&entry("e")), 128, "no keep memory");
 }
 
+/// The jobs' limits leave a run what the manifest says that it may borrow,
+/// as the kernel counts: pages, and the pages of each job's piece.
+#[test]
+fn a_run_may_borrow_up_to_its_limit() {
+    let mut e = entry("e");
+    for (service, instance, keep) in [(20, 19, 0), (12, 12, 0), (24, 13, 100)] {
+        e.jobs.service_piece_bits = service;
+        e.jobs.instance_piece_bits = instance;
+        e.jobs.keep_pages = keep;
+        let borrowed = u64::from(e.jobs.limit_pages - e.jobs.pages);
+        let run = u64::from(e.jobs.pages) + (1 << (instance - 12));
+        assert_eq!(instance_limit(&e), run + borrowed);
+        let service = reserved_pages(&e) + (1 << (service - 12));
+        assert_eq!(service_limit(&e), service + borrowed);
+    }
+}
+
 // Rule 8.
 
 #[test]
