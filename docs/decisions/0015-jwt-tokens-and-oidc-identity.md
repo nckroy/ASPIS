@@ -4,7 +4,7 @@
 # 0015. Security tokens: JWTs, with OpenID Connect for user and workload identity
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-19
+- **Date:** 2026-11-24, updated 2026-12-22
 
 ## Context
 
@@ -23,7 +23,7 @@ The [security tokens design note](../design/security-tokens.md) works through th
 1. **Two layers of authority.**
    - JWTs are the portable form of authority. A client presents one when it binds to an object interface ([0014](0014-versioned-object-apis.md)), when a session crosses nodes, and when authority is delegated to a party that will bind for itself, including across nodes ([0002](0002-capability-security-model.md), rule 5). A capability passed as a call parameter is not such a delegation: its session doesn't move, and a receiver on another node gets a proxy that routes back through the node that passed it, and ends with that session ([0066](0066-capability-parameters-and-server-streams.md), rules 4 and 5). Binds are the exception below the bootstrap line, before the first policy decision point runs: there a bind grant from the root server is the authority, and the client binds without a token ([0018](0018-cedar-policy-language.md), rule 5; [0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4).
    - The object's manager verifies the token once. It then returns a kernel capability for a local client, or a session bound to the secure channel for a remote one. Calls go through that capability or session, with no token per call.
-   - A session ends when its token expires, or as soon as a new root of the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md)) revokes a branch that holds one of the policies that determined its decision ([0019](0019-authzen-decision-protocol.md), rule 8). Renewing a session needs a fresh token.
+   - A session ends when its token expires, or as soon as a new root of the authorization tree ([0016](0016-authorization-sparse-merkle-tree.md)) revokes a branch that holds one of the policies that determined its decision, or anything else in the tree that the decision relied on, such as a group ([0019](0019-authzen-decision-protocol.md), rule 8). Renewing a session needs a fresh token.
    - The kernel never sees or parses tokens.
 2. **Identity is OIDC-based.**
    - Each realm runs an OpenID Provider and OAuth authorization server as part of its registry.
@@ -38,7 +38,7 @@ The [security tokens design note](../design/security-tokens.md) works through th
    - Tokens are sender-constrained. A `cnf` claim (RFC 7800) binds each token to its holder's key, and binding requires proof of possession.
    - Access tokens live for minutes. `exp`, `nbf` and `iat` are parsed as 64-bit integers.
    - Authorization claims name objects, interfaces, versions and methods. Their syntax is defined in ABNF ([0013](0013-abnf-for-protocols-and-calls.md)).
-   - Token scopes are an upper bound, enforced by a realm-wide Cedar `forbid` rule: no decision ever exceeds the token's scopes ([0019](0019-authzen-decision-protocol.md), rule 8). Revocation is tracked through the policies that determined each decision, not through grant keys named in the token (rule 1).
+   - Token scopes are an upper bound, enforced by a realm-wide Cedar `forbid` rule: no decision ever exceeds the token's scopes ([0019](0019-authzen-decision-protocol.md), rule 8). Revocation is tracked through the policies that determined each decision and what else it relied on, not through grant keys named in the token (rule 1).
 4. **Delegation and call chains.**
    - OAuth Token Exchange (RFC 8693) issues narrower or on-behalf-of tokens.
    - The OAuth Transaction Tokens draft is the model for carrying a user's context through a chain of calls.

@@ -92,7 +92,7 @@ Claude drafted this record from the options set out for the project owner, who a
 7. **A directory has exactly one parent. Other objects may have several.**
    - Each object's manager keeps the IDs of its parents, as part of the object. The name service's link and unlink update them. That is how a manager gives the PDP a resource's parent ([0018](0018-cedar-policy-language.md), rule 3), with no change to that rule or to [0002](0002-capability-security-model.md), rule 3.
    - A directory's ancestors are its path, which its name service knows.
-   - The protocol by which link and unlink reach the other manager, and how parents reach the PDP, are C31's and C39's ([call-language L44](../design/call-language.md#l44-object-types-in-cedar)).
+   - The protocol by which link and unlink reach the other manager is C39's. Parents reach the PDP with each request: the manager sends the object's direct parents, and the PDP completes the chain above them ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6, proposed).
 8. **`..` is lexical, in the client runtime.**
    - The runtime keeps each directory capability's resolved path, with symbolic links already expanded. `..` drops the last component.
    - `..` is clamped at the process's root and at `//`: `/..` is `/`, and `//..` is `//`.
@@ -184,7 +184,7 @@ sequenceDiagram
   - which realm service presents each realm directory: the registry (C36), the catalog (C51) and the control plane (C54) are the candidates, and who presents `sys` is not decided;
   - how other realms appear under `//` (D114);
   - where a new node's friendly name comes from, and its default before an administrator picks one (D94);
-  - how link and unlink reach the other manager, and how parents reach the PDP (C31 and C39; L44);
+  - how link and unlink reach the other manager (C39);
   - where a subtree's failure policy is recorded ([0012](0012-posix-compatibility-layer.md), rule 7), what `readlink` shows for a variant link, and remote paths such as `//<realm-domain>/nodes/<node>/…` in POSIX (C42);
   - assembling namespaces for the processes the process manager spawns (C49), and the exact contents of an app's namespace (D107);
   - reaching directories on other nodes (C29) and objects that moved (C50);
@@ -195,7 +195,8 @@ sequenceDiagram
 - [0001](0001-object-identifiers.md), [0002](0002-capability-security-model.md), [0004](0004-network-transparency-and-failure.md), [0012](0012-posix-compatibility-layer.md), [0014](0014-versioned-object-apis.md), [0016](0016-authorization-sparse-merkle-tree.md), [0018](0018-cedar-policy-language.md), [0019](0019-authzen-decision-protocol.md), [0025](0025-twelve-factor-app-contract.md), [0026](0026-realm-as-cloud-provider.md), [0027](0027-applications-extend-the-system.md), [0028](0028-discovery-and-realm-catalog.md), [0041](0041-boot-abi.md), [0050](0050-ids-for-kernel-objects.md), [0060](0060-processes-native-spawn-and-elf.md), [0070](0070-the-object-id-format.md)
 - [0072](0072-the-bind-interface-and-bootstrap-binding.md) (rules 2 and 4) and [0079](0079-base-discovery-and-enumeration.md) (rule 3)
 - [Design backlog](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate): D51, D52, D94, D107, D114; [Conflicts between accepted ADRs](../design/design-backlog.md#conflicts-between-accepted-adrs)
-- [Build plan](../design/build-plan.md): C23; [POSIX compatibility note, §4.4](../design/posix-compatibility.md#44-pathnames); [extensibility and discovery note, §8](../design/extensibility-and-discovery.md#8-open-questions); [node components](../design/node-components.md); [kernel specification, the startup block](../design/kernel-specification.md#the-startup-block); [call-language L44](../design/call-language.md#l44-object-types-in-cedar)
+- [Build plan](../design/build-plan.md): C23; [POSIX compatibility note, §4.4](../design/posix-compatibility.md#44-pathnames); [extensibility and discovery note, §8](../design/extensibility-and-discovery.md#8-open-questions); [node components](../design/node-components.md); [kernel specification, the startup block](../design/kernel-specification.md#the-startup-block)
+- [0085](0085-cedar-schemas-and-the-authzen-profile.md) (proposed), rule 6: how a manager sends an object's parents
 - [AEGIS and Domain/OS research note, §2.3](../research/aegis-domain-os.md#23-naming)
 - [comp.sys.apollo FAQ](https://jk.kom.tuwien.ac.at/Software/Apollo/FAQ.html), revision 5, December 2001: items 4.5, 4.22, 5.13 and 5.23
 - The Open Group, [*DCE 1.1: Directory Services*, chapter 1](https://pubs.opengroup.org/onlinepubs/9629499/chap01.htm)
