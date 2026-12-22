@@ -383,10 +383,11 @@ jobs:
       # machine, aspis-virtio's hostile devices (C20b) 15 seconds,
       # aspis-manager's readers of a changing collection (C23) a second, and
       # aspis-names's directory trees against a plain model (C23) 20 seconds,
-      # and its resolver against a slow one half as long.
+      # its resolver against a slow one half as long, and its stored
+      # directories, against a model and with crashes, 55 seconds.
       # aspis-store's crashes, damage and errors (C22) take over 160 seconds
       # at 20 times there, so they run at 5 times, which takes 50 to 75
-      # seconds. Unmeasured on CI, and estimated at under 4 minutes.
+      # seconds. Unmeasured on CI, and estimated at under 6 minutes.
       - name: Seeded device-tree, PCI, virtio, changes-feed and name-service runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 8

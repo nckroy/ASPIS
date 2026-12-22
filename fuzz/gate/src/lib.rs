@@ -1366,6 +1366,8 @@ pub const NAMES_STORED: Target = Target {
         "interfaces/aspis/directory/record",
     ],
     max_len: stored_target::STORED_MAX,
+    // The slowest seed took under 1 ms in the fuzz build, with 0.1 MiB: the
+    // tree is a small one.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,

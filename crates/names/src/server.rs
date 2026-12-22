@@ -477,10 +477,10 @@ impl<'t, 's, K: Kernel> Directories<'t, 's, K> {
 }
 
 impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
-    /// Over a tree that has started, and the store that it was read from. The eventcounts are its own for as long
-    /// as it lasts, with read and write: the program makes them once, since
-    /// their memory never comes back. `kernel` and `space` are the server
-    /// thread's.
+    /// Over a tree that has started, and the store that it was read from. The
+    /// eventcounts are its own for as long as it lasts, with read and write:
+    /// the program makes them once, since their memory never comes back.
+    /// `kernel` and `space` are the server thread's.
     pub fn stored(
         tree: &'t mut Tree,
         backing: B,
