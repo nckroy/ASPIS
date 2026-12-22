@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The PCIe driver's report to the device manager (ADR 0075, rules 1 and 5;
-//! plan of C20b, sections 2 and 3.6).
+//! The PCIe driver's report to the device manager (ADR 0075, rules 1 and 5).
 //!
 //! The device manager keeps the functions in memory only. When it ends in
 //! the middle of a report, what it was told is gone, and so is the session.

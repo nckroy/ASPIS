@@ -13,8 +13,8 @@
 //! What it all comes to is a list of [`Ask`]s: the calls of
 //! `aspis.device_authority`'s `start` that the device manager makes.
 //!
-//! **When an ask says `again`** (plan of C20b, section 2). `again` ends an
-//! entry that runs, and starts it anew. Only the entries of roles are ever
+//! **When an ask says `again`.** `again` ends an entry that runs, and
+//! starts it anew. Only the entries of roles are ever
 //! asked for so, and only when the PCIe driver says that its own run is new
 //! ([`roles::Functions::scanned`]): it has reset every function, and an
 //! idle driver can't notice that. The entries that the device tree asks for

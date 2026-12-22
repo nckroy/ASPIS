@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Which PCIe function gets which role, and which manifest entry drives it
-//! (ADR 0075, rule 1; plan of C20b, section 4.2).
+//! (ADR 0075, rule 1).
 //!
 //! The match is a table in code, [`RULES`]. A rule names a vendor, a device
 //! and a place: the first function of that kind by requester ID, or the

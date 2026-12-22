@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The PCIe (Peripheral Component Interconnect Express) driver's logic,
-//! tested on the host (ADR 0075, rule 5; plan of C20b, section 4.3).
+//! tested on the host (ADR 0075, rule 5).
 //!
 //! - [`config`]: configuration space, behind a trait;
 //! - [`scan`](mod@scan): one bus's functions, each turned off and then read

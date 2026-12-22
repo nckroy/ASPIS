@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A function that has a role, and how it goes from one driver to the next
-//! (ADR 0075, rule 5; plan of C20b, section 4.3).
+//! (ADR 0075, rule 5).
 //!
 //! **The latest `open` wins.** [`Unit::open`] takes the function from
 //! whoever had it, whether that driver still runs or not, in this order:

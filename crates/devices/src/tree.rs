@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The devices in the flattened device tree (ADR 0075, rule 1; plan of C20b,
-//! section 4.2; Devicetree Specification 0.4).
+//! The devices in the flattened device tree (ADR 0075, rule 1; Devicetree
+//! Specification 0.4).
 //!
 //! It knows three devices, by their `compatible` strings, and ignores all
 //! others:
