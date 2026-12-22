@@ -13,8 +13,8 @@
 //!
 //! **Finding every object.** Every object has a capability or a zombie, so
 //! the audit starts from the slots that no capability leads to: the boot
-//! originals page, the root CNode, the store's boot pieces and the ITS's
-//! header slots. It reads each of those slots. A full slot with none
+//! originals page, the root CNode, every slot page of the store's boot
+//! pieces and the ITS's header slots. It reads each of those slots. A full slot with none
 //! before it heads a list of the derivation tree; the audit walks the list,
 //! and each object it meets with slots of its own adds them to the slots to
 //! read: CNodes, threads, wait sets, address spaces with their mapping
@@ -50,7 +50,8 @@
 //!   checked: the call that stopped here may have just destroyed or stopped
 //!   it, and after a test there is none;
 //! - `frames`: each frame is held by one memory object or one share, and
-//!   lies in the store's memory (K47).
+//!   lies in the store's memory (K47), and none is one of the store's slot
+//!   pages (C19a).
 //!
 //! [`full`] adds what costs more: every empty slot's words are all zero;
 //! the store's list holds as many pages as it counts, and no frame or page
@@ -406,11 +407,6 @@ impl Found {
                 Home::Kernel,
             ),
             (
-                kjob::store::boot_slot(&KJobs, root, 0),
-                kjob::store::MAX_BOOT_PIECES,
-                Home::Kernel,
-            ),
-            (
                 crate::irq::its::slot_for_tests(kirq::its::Role::CommandQueue),
                 mdb::MAX_KEPT as u64,
                 Home::Its,
@@ -422,6 +418,17 @@ impl Found {
                 home,
             });
         }
+        // Every page of the store's boot pieces' slots (C19a). A later
+        // page's slot 0 is its link, which `kjob::store::check` checks with
+        // the jobs' accounts.
+        let slots = &mut self.slots;
+        kjob::store::for_each_slot_page(&KJobs, root, |page, first, count| {
+            slots.push(Slots {
+                base: page + first * SLOT_SIZE,
+                count,
+                home: Home::Kernel,
+            });
+        });
         let mut i = 0;
         while i < self.slots.len {
             let a = self.slots.v[i];
@@ -880,6 +887,18 @@ impl Found {
             });
             checked("frames", format_args!("the store's list"), r);
         }
+        // The store's later slot pages lie in its pieces too, and are no
+        // one's frames (C19a).
+        let pages = &mut self.frames;
+        kjob::store::for_each_slot_page(
+            &KJobs,
+            kjob::Job(crate::vm::pool::root_job().0),
+            |page, first, _| {
+                if first != 0 {
+                    pages.push(page);
+                }
+            },
+        );
         let frames = self.frames.all_mut();
         frames.sort_unstable();
         for w in frames.windows(2) {

@@ -492,3 +492,39 @@ crate::kernel_test!(the_audit_finds_broken_job_records, {
     full();
     testkit::finish(sc);
 });
+
+crate::kernel_test!(the_audit_reads_every_slot_page_of_the_store, {
+    // C19a: the store's header given a second slot page, a frame of the
+    // test's, which a boot has only once it has given the store 129 boot
+    // pieces.
+    let mut sc = scratch(18);
+    let page = base(sc.make(ObjectType::Frame4K));
+    let header = crate::vm::pool::root_job().0 + kjob::object::STORE;
+    let (second, slot_pages, untaken) = (header + 0x18, header + 0x38, header + 0xa0);
+    with_word(second, page, || {
+        // With no page counted, nothing reads it but the store's check.
+        finds("jobs", "Store");
+        with_word(slot_pages, 1, || {
+            finds("frames", "lie in the store");
+            // A capability in its last slot, in a list of its own that goes
+            // round: only an audit that reads that slot finds it.
+            let s = SlotRef(page).offset(127);
+            let e = cap::cap(cboot::root_slot(cboot::ROOT_SELF));
+            with_slot(
+                s,
+                |s| {
+                    s.cap = e;
+                    (s.prev, s.next) = (
+                        Some(SlotRef(page).offset(127)),
+                        Some(SlotRef(page).offset(127)),
+                    );
+                },
+                || finds("links", "the lists reach"),
+            );
+        });
+    });
+    // Its counts: a page that no piece holds.
+    with_word(untaken, KStore.read(untaken) + 1, || finds("jobs", "Store"));
+    audit();
+    testkit::finish(sc);
+});

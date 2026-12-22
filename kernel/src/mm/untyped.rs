@@ -4,7 +4,10 @@
 //! The boot untyped pieces: the RAM the boot allocator never handed out, and
 //! the device untyped memory, as naturally aligned power-of-two pieces
 //! (ADR 0048, rule 1; kernel specification, "Boot memory" and "Untyped
-//! memory and kernel records").
+//! memory and kernel records"). A RAM piece is at most 64 MiB (C19a; ADR
+//! 0074, rule 1), so the root server can divide the node's RAM between the
+//! store and untyped memory in steps of that; [`kmem::untyped::split`] is
+//! the one function that divides boot memory.
 //!
 //! Every piece but one goes to the root server, in the root job, as an
 //! untyped capability in the boot capability space ([`crate::cap::boot`]),
@@ -30,14 +33,14 @@ use super::arch;
 use core::sync::atomic::{AtomicBool, Ordering};
 use kmem::layout::direct_va;
 use kmem::memmap::ClassSet;
-use kmem::untyped::{BootPlacer, Placement, Untyped, decompose};
+use kmem::untyped::{BootPlacer, Placement, Untyped, split};
 
 /// The most pieces the boot capability space holds, RAM and device together
 /// (kernel specification, "Boot memory"): 16 untyped CNodes of 128 slots.
-/// QEMU's maps need fewer than 100: 34 to 39 RAM pieces and 36 to 41 device
+/// QEMU's maps need fewer than 150: 48 to 90 RAM pieces and 36 to 41 device
 /// pieces on `a72-v2` and `max-v3`, with 1 or 3 GiB. A fragmented map on
-/// real hardware needs more, so this leaves ample room; a test build panics
-/// if it is ever reached.
+/// real hardware needs more, and so does more RAM, 16 pieces a GiB (C19a),
+/// up to about 120 GiB; a test build panics if it is ever reached.
 pub const MAX_PIECES: usize = 2048;
 
 /// What [`build`] made of boot memory.
@@ -83,7 +86,7 @@ pub fn build(
     let mut placer = BootPlacer::new(store, MAX_PIECES);
     let mut push = |base: u64, bits: u8, device: bool| {
         let Some(piece) = Untyped::new(base, bits, device) else {
-            // `decompose` yields only aligned pieces of allowed sizes.
+            // `split` yields only aligned pieces of allowed sizes.
             panic!("bad untyped piece {base:#x}, 2^{bits}");
         };
         let at = placer.place(base, bits, device);
@@ -126,12 +129,12 @@ pub fn build(
         }
     };
     for (s, e) in ram.iter() {
-        for (base, bits) in decompose(s, e) {
+        for (base, bits) in split(s, e, false) {
             push(base, bits, false);
         }
     }
     for (s, e) in device.iter() {
-        for (base, bits) in decompose(s, e) {
+        for (base, bits) in split(s, e, true) {
             push(base, bits, true);
         }
     }

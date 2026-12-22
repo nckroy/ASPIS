@@ -26,10 +26,24 @@ pub const MIN_BITS: u8 = PAGE_SHIFT as u8;
 /// The largest piece: 128 TiB, the direct map's reach.
 pub const MAX_BITS: u8 = 47;
 
+/// The largest RAM boot piece, 2^26 octets, 64 MiB (C19a; ADR 0074, rule
+/// 1), so that the root server divides the node's RAM between fault pages
+/// and untyped memory in steps of at most that. Device pieces have no such
+/// limit.
+pub const RAM_PIECE_BITS: u8 = 26;
+
 /// Splits `[start, end)` into naturally aligned power-of-two pieces, largest
 /// first where alignment allows, between [`MIN_BITS`] and [`MAX_BITS`]. The
 /// range is first rounded inward to pages. Yields `(base, bits)`.
 pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
+    decompose_max(start, end, MAX_BITS)
+}
+
+/// [`decompose`], with no piece above `2^max_bits` octets: a larger one is
+/// divided into pieces of that size. `max_bits` is held between
+/// [`MIN_BITS`] and [`MAX_BITS`].
+pub fn decompose_max(start: u64, end: u64, max_bits: u8) -> impl Iterator<Item = (u64, u8)> {
+    let max = max_bits.clamp(MIN_BITS, MAX_BITS) as u32;
     let mut at = align_up(start, 1 << MIN_BITS).unwrap_or(u64::MAX);
     let end = align_down(end, 1 << MIN_BITS);
     core::iter::from_fn(move || {
@@ -38,11 +52,37 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
         }
         let align = if at == 0 { 64 } else { at.trailing_zeros() };
         let fits = 63 - (end - at).leading_zeros();
-        let bits = align.min(fits).min(MAX_BITS as u32) as u8;
+        let bits = align.min(fits).min(max) as u8;
         let piece = (at, bits);
         at += 1 << bits;
         Some(piece)
     })
+}
+
+/// The boot pieces of one range of boot memory, in address order: RAM in
+/// pieces of at most [`RAM_PIECE_BITS`], device memory in pieces of up to
+/// [`MAX_BITS`]. The kernel's boot, [`store_piece`] and [`piece_at`] all
+/// divide memory with this one function (kernel specification K91), so
+/// they agree on every piece.
+pub fn split(start: u64, end: u64, device: bool) -> impl Iterator<Item = (u64, u8)> {
+    decompose_max(start, end, if device { MAX_BITS } else { RAM_PIECE_BITS })
+}
+
+/// The `k`th boot piece of `ranges`, each a start, an end and whether it is
+/// device memory, in the order the kernel split them ([`split`]): its base,
+/// its bits and whether it is device memory. `None` past the last.
+///
+/// Splitting a range in two around one of its own pieces leaves its other
+/// pieces as they were, so ranges that leave the store's piece out this way
+/// give the pieces of the untyped CNodes, in their order.
+pub fn piece_at(
+    ranges: impl IntoIterator<Item = (u64, u64, bool)>,
+    k: usize,
+) -> Option<(u64, u8, bool)> {
+    ranges
+        .into_iter()
+        .flat_map(|(s, e, device)| split(s, e, device).map(move |(b, bits)| (b, bits, device)))
+        .nth(k)
 }
 
 /// The smallest boot piece the root job's store takes at boot: 2^23 octets,
@@ -51,13 +91,13 @@ pub fn decompose(start: u64, end: u64) -> impl Iterator<Item = (u64, u8)> {
 pub const STORE_PIECE_BITS: u8 = 23;
 
 /// The RAM boot piece the kernel gives the root job's store at boot
-/// (C17b): of the pieces [`decompose`] makes of `ram`, the smallest of at
+/// (C17b): of the pieces [`split`] makes of `ram`, the smallest of at
 /// least `2^min_bits` octets, the lowest address on a tie. `ram` is the
 /// RAM left once the boot allocator is sealed, in address order. `None`
 /// when no piece is that large.
 pub fn store_piece(ram: impl IntoIterator<Item = (u64, u64)>, min_bits: u8) -> Option<(u64, u8)> {
     ram.into_iter()
-        .flat_map(|(s, e)| decompose(s, e))
+        .flat_map(|(s, e)| split(s, e, false))
         .filter(|&(_, bits)| bits >= min_bits)
         // The first of the smallest: `min_by_key` keeps the first of equal
         // keys, and the pieces come in address order.

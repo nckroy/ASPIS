@@ -16,7 +16,8 @@
 //! first: a count of at most 32, then a join number per level.
 //!
 //! JOB_CHILD (its retype), JOB_TAKE_BACK of a piece, JOB_SET_MEMORY_EP
-//! (its deletion), JOB_STOP, JOB_RESUME and JOB_END are long: at a
+//! (its deletion), JOB_STOP, JOB_RESUME, JOB_END and JOB_GIVE_ROOT (its
+//! reset) are long: at a
 //! preemption point they return [`Preempted`], having made progress, and
 //! are made again from their `SVC` (K23).
 
@@ -479,15 +480,13 @@ pub fn owns(t: Tcb, a: [u64; 4]) {
 }
 
 /// JOB_GIVE_ROOT (98): x0 the root job (write), x1 a RAM untyped
-/// capability, a boot piece with nothing derived from it.
-pub fn give_root(t: Tcb, a: [u64; 4]) {
-    conclude(
-        t,
-        (|| {
-            let j = cap_at(t, a[0])?;
-            let (ut, _) = lookup(t, a[1])?;
-            ops::give_root(&j, ut)?;
-            Ok([0; 3])
-        })(),
-    );
+/// capability, a boot piece with nothing derived from it, which it resets
+/// first if it was used.
+pub fn give_root<P: Pending>(t: Tcb, a: [u64; 4], budget: &mut Budget<P>) -> Result<(), Preempted> {
+    let r = match cap_at(t, a[0]).and_then(|j| Ok((j, lookup(t, a[1])?.0))) {
+        Ok((j, ut)) => ops::give_root(&j, ut, budget)?,
+        Err(s) => Err(s),
+    };
+    conclude(t, r.map(|()| [0; 3]));
+    Ok(())
 }

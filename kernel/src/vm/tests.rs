@@ -449,7 +449,7 @@ crate::kernel_test!(vm_calls_check_their_arguments_first, {
     syscall::unmap(t, sc.addr_of(s), VA, 1, &mut cap::budget()).unwrap();
     assert_eq!(status(t).0, Status::Ok);
     // A piece with children can't feed the pool.
-    syscall::pool_give(t, vm::untyped_address(sc.ram));
+    syscall::pool_give(t, vm::untyped_address(sc.ram), &mut cap::budget()).unwrap();
     assert_eq!(status(t).0, Status::InvalidArgument);
     sc.finish();
 });

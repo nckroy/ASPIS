@@ -45,7 +45,13 @@ pub const TIMEOUT: u64 = kvm::MAX_TIMEOUT;
 pub fn ensure_pool() {
     if pool::pieces() == 0 {
         let p = free_piece(false, POOL_BITS);
-        pool::give_piece(p).unwrap_or_else(|e| panic!("can't feed the pool: {e:?}"));
+        let given = loop {
+            match pool::give_piece(p, &mut budget()) {
+                Ok(r) => break r,
+                Err(Preempted) => continue,
+            }
+        };
+        given.unwrap_or_else(|e| panic!("can't feed the pool: {e:?}"));
     }
 }
 

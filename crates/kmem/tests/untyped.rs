@@ -10,8 +10,9 @@ use kmem::untyped::{BootPlacer, Placement};
 use kmem::untyped::{
     EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX,
     MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_ITS_DEVICE_BITS,
-    MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RetypeError,
-    STORE_PIECE_BITS, THREAD_BITS, Untyped, decompose, store_piece, wait_set_entries,
+    MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RAM_PIECE_BITS,
+    RetypeError, STORE_PIECE_BITS, THREAD_BITS, Untyped, decompose, decompose_max, piece_at, split,
+    store_piece, wait_set_entries,
 };
 
 const KIB: u64 = 1024;
@@ -50,6 +51,92 @@ fn decomposition_tiles_the_range_with_aligned_pieces() {
     let v: Vec<_> = decompose(0x800, 0x3800).collect();
     assert_eq!(v, [(0x1000, 12), (0x2000, 12)]);
     assert_eq!(decompose(0x1800, 0x1c00).count(), 0);
+}
+
+#[test]
+fn ram_pieces_are_at_most_64_mib_and_cover_every_page_once() {
+    // ADR 0074, rule 1. A device range is not divided so.
+    assert_eq!(RAM_PIECE_BITS, 26);
+    let v: Vec<_> = split(0x4000_0000, 0x5400_0000, false).collect();
+    let want: Vec<_> = (0..5).map(|i| (0x4000_0000 + (i << 26), 26)).collect();
+    assert_eq!(v, want);
+    let v: Vec<_> = split(0x4000_0000, 0x5400_0000, true).collect();
+    assert_eq!(v, [(0x4000_0000, 28), (0x5000_0000, 26)]);
+    let mut rng = Lcg(0x64_317b);
+    let mut full = 0;
+    for _ in 0..300 {
+        let start = rng.below(1 << 36) << 12;
+        let end = start + (rng.below(1 << 18) << 12);
+        for (device, max) in [(false, RAM_PIECE_BITS), (true, MAX_BITS)] {
+            let mut at = start;
+            for (base, bits) in split(start, end, device) {
+                assert_eq!(base, at, "a gap or an overlap");
+                assert!((MIN_BITS..=max).contains(&bits));
+                assert_eq!(base % (1 << bits), 0);
+                // As large as its place and the limit allow.
+                if bits < max {
+                    let twice = 1u64 << (bits + 1);
+                    assert!(base % twice != 0 || base + twice > end);
+                }
+                full += u32::from(!device && bits == max);
+                at = base + (1 << bits);
+            }
+            assert_eq!(at, end);
+        }
+    }
+    assert!(full > 100, "only {full} pieces of 64 MiB");
+    // A limit out of range is held to what a piece can be.
+    assert_eq!(
+        decompose_max(0, 0x3000, 0).collect::<Vec<_>>(),
+        [(0, 12), (0x1000, 12), (0x2000, 12)]
+    );
+    assert_eq!(decompose_max(0, 1 << 48, 60).count(), 2);
+}
+
+#[test]
+fn a_range_split_around_one_of_its_pieces_keeps_the_others() {
+    // Kernel specification K91: the ranges the root server gets leave the
+    // store's piece out, and still give every other piece, in order.
+    let mut rng = Lcg(0x91);
+    for _ in 0..200 {
+        let ram = rng.below(1 << 30) << 12;
+        let ranges = [
+            (ram, ram + ((1 + rng.below(1 << 18)) << 12), false),
+            (1 << 45, (1 << 45) + ((1 + rng.below(1 << 20)) << 12), true),
+        ];
+        let all: Vec<(u64, u8, bool)> = ranges
+            .iter()
+            .flat_map(|&(s, e, d)| split(s, e, d).map(move |(b, bits)| (b, bits, d)))
+            .collect();
+        for (k, &p) in all.iter().enumerate() {
+            assert_eq!(piece_at(ranges, k), Some(p));
+        }
+        assert_eq!(piece_at(ranges, all.len()), None);
+        for (i, &(base, bits, device)) in all.iter().enumerate() {
+            let around: Vec<(u64, u64, bool)> = ranges
+                .iter()
+                .flat_map(|&(s, e, d)| {
+                    if d == device && (s..e).contains(&base) {
+                        vec![(s, base, d), (base + (1 << bits), e, d)]
+                    } else {
+                        vec![(s, e, d)]
+                    }
+                })
+                .collect();
+            let rest: Vec<_> = (0..all.len() - 1)
+                .map(|k| piece_at(around.iter().copied(), k))
+                .collect();
+            let want: Vec<_> = all
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, &p)| Some(p))
+                .collect();
+            assert_eq!(rest, want);
+            assert_eq!(piece_at(around.iter().copied(), all.len() - 1), None);
+        }
+    }
+    assert_eq!(piece_at([], 0), None);
 }
 
 #[test]
@@ -389,6 +476,8 @@ fn the_store_takes_the_smallest_piece_of_8_mib_lowest_first() {
         store_piece([(0, 1 << 30), (1 << 31, (1 << 31) + (32 << 20))], 23),
         Some((1 << 31, 25))
     );
+    // Of a large range, one of its 64 MiB pieces, never all of it.
+    assert_eq!(store_piece([(1 << 30, 1 << 31)], 23), Some((1 << 30, 26)));
     // None large enough.
     assert_eq!(
         store_piece([(0x4000_0000, 0x4000_0000 + 8 * MIB - 4096)], 23),

@@ -48,7 +48,8 @@ pub enum Broken {
     Tree(Job),
     /// A job's depth isn't its parent's plus one, or passes 32.
     Depth(Job),
-    /// The store's list is corrupt.
+    /// The store's list, its slot pages or its counts are corrupt
+    /// ([`store::walk`], [`store::check`]).
     Store,
 }
 
@@ -70,6 +71,7 @@ pub fn invariants<M: Mem>(m: &mut M, root: Job, jobs: &[Job]) -> Result<(), Brok
 /// kernel's audit checks these often, and the list only now and then (C71;
 /// `kernel/src/testing/audit.rs`).
 pub fn counts<M: Mem>(m: &mut M, root: Job, jobs: &[Job]) -> Result<(), Broken> {
+    store::check(m, root).map_err(|_| Broken::Store)?;
     let g = store::given(m, root);
     let ra = accounts(m, root);
     let (br, bb) = (ra.bound_reserved, ra.bound_borrowed);

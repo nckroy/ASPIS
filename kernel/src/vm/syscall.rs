@@ -107,11 +107,16 @@ pub(crate) fn retype_into<P: Pending>(
 /// POOL_GIVE: gives the node's store, the root job's, the RAM untyped
 /// capability at `ut` (`super::pool::give_piece`): JOB_GIVE_ROOT without
 /// its check of the root job's capability, which C15's tests keep using.
-/// The test trap's only.
+/// Long, as JOB_GIVE_ROOT is: it resets a used piece first. The test
+/// trap's only.
 #[cfg(aspis_test_build)]
-pub fn pool_give(t: Tcb, ut: u64) {
-    let s = lookup(t, ut).and_then(|(s, _)| pool::give_piece(s));
-    set_status(t, s.err().unwrap_or(Status::Ok));
+pub fn pool_give<P: Pending>(t: Tcb, ut: u64, budget: &mut Budget<P>) -> Result<(), Preempted> {
+    let r = match lookup(t, ut) {
+        Ok((s, _)) => pool::give_piece(s, budget)?,
+        Err(e) => Err(e),
+    };
+    set_status(t, r.err().unwrap_or(Status::Ok));
+    Ok(())
 }
 
 /// POOL_INFO: the root job's free pages, the pool, and the frames and slab

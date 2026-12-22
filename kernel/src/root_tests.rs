@@ -118,7 +118,8 @@ crate::kernel_test!(root_server_store_piece_is_the_smallest_of_8_mib, {
     assert!(pool::pieces() >= 1);
     let store = slot::cap(
         &DirectSlots,
-        kjob::store::boot_slot(&crate::job::KJobs, kjob::Job(pool::root_job().0), 0),
+        kjob::store::boot_slot(&crate::job::KJobs, kjob::Job(pool::root_job().0), 0)
+            .expect("the store's boot piece"),
     );
     let Cap::Untyped {
         base: sb,

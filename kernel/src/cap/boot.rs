@@ -484,7 +484,15 @@ pub fn give_store_piece(piece: &Untyped) {
             piece: None,
         },
     );
-    if let Err(e) = crate::vm::pool::give_piece(s) {
+    // Its watermark is 0, so there is nothing to reset, and no preemption
+    // point to stop at.
+    let given = loop {
+        match crate::vm::pool::give_piece(s, &mut super::budget()) {
+            Ok(r) => break r,
+            Err(kcap::preempt::Preempted) => continue,
+        }
+    };
+    if let Err(e) = given {
         panic!(
             "can't give the root job's store its boot piece at {:#x}: {e:?}",
             piece.base()

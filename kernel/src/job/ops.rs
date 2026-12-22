@@ -744,10 +744,18 @@ pub fn owns(job: &Cap, ut: &Cap) -> Result<bool, Status> {
 /// JOB_GIVE_ROOT: moves the RAM untyped capability in `ut`, a boot piece
 /// with nothing derived from it, into the node's store, as the root job's
 /// free and reserved pages (kernel specification, "Job memory"). Only the
-/// root job's write capability does it.
-pub fn give_root(job: &Cap, ut: SlotRef) -> Result<(), Status> {
-    if job_of(job, Need::Write)? != root() {
-        return Err(Status::InvalidArgument);
+/// root job's write capability does it. A used piece is reset first, which
+/// is long: at a preemption point it returns [`Preempted`], with the
+/// progress in the piece's watermark, and the call is made again
+/// (`crate::vm::pool::give_piece`; C19a).
+pub fn give_root<P: Pending>(
+    job: &Cap,
+    ut: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Result<(), Status>, Preempted> {
+    match job_of(job, Need::Write) {
+        Ok(j) if j == root() => crate::vm::pool::give_piece(ut, budget),
+        Ok(_) => Ok(Err(Status::InvalidArgument)),
+        Err(s) => Ok(Err(s)),
     }
-    crate::vm::pool::give_piece(ut)
 }

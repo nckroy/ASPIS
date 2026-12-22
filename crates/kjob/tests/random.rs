@@ -13,7 +13,9 @@
 //! frames; threads; stops, resumes and ends one unit a step, overlapping;
 //! ends through a job's zombie when its last capability goes; limits and
 //! shares, nested ones included, each parent's sums checked after every
-//! step to be exactly its live children's shares. At the end every job is
+//! step to be exactly its live children's shares; and boot originals given
+//! to the store as the jobs run, in some runs past the end of a slot page
+//! (C19a). At the end every job is
 //! ended, the root holds everything again, its sums of every core's shares
 //! included, and every piece is back with its giver (ADR 0047, rule 6:
 //! accounting back to zero). `KSCHED_RUNS_SCALE` scales the runs.
@@ -32,7 +34,7 @@ use kjob::{Job, Unit, Use, share, store};
 use ksched::share::{Share, Used};
 use std::collections::BTreeMap;
 
-const ACTIONS: usize = 20;
+const ACTIONS: usize = 21;
 
 struct Run {
     w: World,
@@ -304,6 +306,16 @@ impl Run {
                     self.w.revoke_units(c, |w| w.check()) > 0
                 }
             }
+            20 => {
+                // One more boot original for the store, some of a single
+                // page, which may have to supply a slot page.
+                if self.rng.below(2) != 0 {
+                    return;
+                }
+                let bits = 12 + self.rng.below(3) as u8;
+                self.w.feed(self.w.original(bits)).expect("an original");
+                true
+            }
             _ => {
                 // A unit of whatever runs on the job.
                 let want = match op::kind(&self.w, j) {
@@ -357,6 +369,7 @@ fn random_runs_keep_the_invariants_and_end_at_zero() {
     let mut total = [0u64; ACTIONS];
     let mut nested = 0;
     let mut orphans = 0;
+    let mut grown = 0;
     let mut taken = 0;
     let mut nested_shares = 0;
     for seed in 0..runs(40) {
@@ -371,6 +384,12 @@ fn random_runs_keep_the_invariants_and_end_at_zero() {
             nested_shares: 0,
             ops: [0; ACTIONS],
         };
+        // Some runs start a few slots short of the store's first slot page.
+        if seed % 8 == 0 {
+            for _ in 0..124 {
+                r.w.feed(r.w.original(12)).expect("an original");
+            }
+        }
         for _ in 0..200 {
             r.step();
             r.w.check();
@@ -392,6 +411,7 @@ fn random_runs_keep_the_invariants_and_end_at_zero() {
             assert!(guard < 1000);
         }
         assert!(r.jobs().is_empty());
+        grown += store::slot_pages(&r.w, ROOT);
         assert_eq!(
             acc(&r.w, ROOT).free,
             store::given(&r.w, ROOT),
@@ -436,6 +456,7 @@ fn random_runs_keep_the_invariants_and_end_at_zero() {
     assert!(orphans > 0, "no nested piece's giver deleted");
     assert!(taken > 0, "no take-back of a held piece reported done");
     assert!(nested_shares > 0, "no share set below a child of the root");
+    assert!(grown > 0, "the store never needed a second slot page");
     // Every kind of step ran.
     for (i, n) in total.iter().enumerate() {
         assert!(*n > 0, "action {i} never succeeded: {total:?}");

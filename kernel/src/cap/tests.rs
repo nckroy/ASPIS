@@ -390,6 +390,8 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         let sl = read(s);
         assert_eq!((sl.depth, sl.prev, sl.next), (0, None, None));
         assert!(base >= end[device as usize], "pieces overlap at {base:#x}");
+        // At most 64 MiB of RAM (C19a; ADR 0074, rule 1).
+        assert!(device || bits <= kmem::untyped::RAM_PIECE_BITS);
         end[device as usize] = base + (1 << bits);
         if device {
             dev += 1;
@@ -412,6 +414,7 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         else {
             panic!("the pool holds {c:x?}");
         };
+        assert!(bits <= kmem::untyped::RAM_PIECE_BITS);
         ram += 1;
         bytes += 1u64 << bits;
         slots += 1;

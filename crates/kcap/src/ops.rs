@@ -615,12 +615,19 @@ fn reset_piece<M: Mem, P: Pending>(
 /// reset at the start of [`retype`] does. It is refused with
 /// [`Error::InUse`] while anything derives from `ut`.
 ///
-/// seL4 has no such call: there a reset happens only inside a retype. This
-/// one is kernel-internal, and no system call reaches it. The kernel's
-/// tests use it to leave a piece as the boot left it, free and zero. C16
-/// doesn't use it when a job's piece comes back: the giver's next retype
-/// resets it, as seL4's `resetUntypedCap` does ([`bind_piece`]). On
-/// [`Error::Preempted`], call again to go on.
+/// seL4 has no such call: there a reset happens only inside a retype. In
+/// ASPIS a give to the node's store is the one system call that reaches
+/// this one (C19a; ADR 0074, rule 1): the store takes only untouched
+/// memory, so the kernel resets a boot original with a raised watermark
+/// first. The kernel's tests use it too, to leave a piece as the boot left
+/// it, free and zero. C16 doesn't use it when a job's piece comes back: the
+/// giver's next retype resets it, as seL4's `resetUntypedCap` does
+/// ([`bind_piece`]).
+///
+/// On [`Error::Preempted`], call again to go on: the progress is in the
+/// watermark and nowhere else, so between two calls the piece is an
+/// ordinary one, partly reset, which may be retyped, moved or deleted. The
+/// caller looks it up and checks it again each time.
 pub fn reset<M: Mem, P: Pending>(
     mem: &mut M,
     ut: SlotRef,

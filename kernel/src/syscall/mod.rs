@@ -196,7 +196,7 @@ pub fn budget() -> Budget<CallPending> {
 
 /// Makes the call again from its `svc` if a preemption point stopped it
 /// (module docs).
-fn long<T>(t: Tcb, r: Result<T, Preempted>) {
+pub fn long<T>(t: Tcb, r: Result<T, Preempted>) {
     if r.is_err() {
         restart(t);
     }
@@ -390,7 +390,7 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         JOB_DERIVE_MEMORY => job::derive_memory(t, a),
         JOB_ANSWER => job::answer(t, a),
         JOB_OWNS => job::owns(t, a),
-        JOB_GIVE_ROOT => job::give_root(t, a),
+        JOB_GIVE_ROOT => long(t, job::give_root(t, a, &mut budget())),
         // aspis.kernel.interrupt_control and interrupt_handler (ADR 0055;
         // C13b).
         INTERRUPT_CONTROL_GET => irq::get(t, x[0], x[1], x[2], x[3]),

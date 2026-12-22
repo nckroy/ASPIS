@@ -55,6 +55,11 @@ pub const SERVER_BASE: u64 = 0x2_0000_0000;
 pub const POOL_BASE: u64 = 0x4_0000_0000;
 pub const POOL_BITS: u8 = 28;
 
+/// The slots further boot originals start in ([`World::original`]).
+const ORIGINALS: u64 = 0x30_0000;
+/// Where their memory starts.
+const ORIGINALS_BASE: u64 = 0x20_0000_0000;
+
 /// A slab page of piece records: 32 records of 128 bytes.
 #[derive(Clone, Debug)]
 pub struct SlabPage {
@@ -88,6 +93,10 @@ pub struct Inner {
     /// Each job's reserved pieces: the process's copies, which the givers
     /// of its children's reserved pieces are retyped from.
     pub reserved: BTreeMap<Job, Vec<SlotRef>>,
+    /// How many boot originals [`World::original`] made, and the end of
+    /// the last one's memory.
+    pub originals: u64,
+    pub originals_end: u64,
     /// How many pieces' bindings were deleted, by any path.
     pub unbinds: u64,
     /// Drains that parked.
@@ -336,6 +345,41 @@ impl World {
         w.0.borrow_mut().server = server.0;
         w.0.borrow_mut().pool = pool.0;
         w
+    }
+
+    /// A fresh boot original of the root job, `2^bits` bytes of RAM, free,
+    /// zero and in no store: a root of the derivation tree.
+    pub fn original(&self, bits: u8) -> SlotRef {
+        let (s, base) = {
+            let mut b = self.0.borrow_mut();
+            let s = SlotRef(ORIGINALS).offset(b.originals);
+            let base = b
+                .originals_end
+                .max(ORIGINALS_BASE)
+                .next_multiple_of(1 << bits);
+            b.originals += 1;
+            b.originals_end = base + (1 << bits);
+            (s, base)
+        };
+        let cap = Cap::Untyped {
+            base,
+            bits,
+            device: false,
+            watermark: 0,
+            job: 0,
+            piece: None,
+        };
+        mdb::insert_root(&mut self.clone(), s, cap);
+        s
+    }
+
+    /// Gives the store the boot original in `s`, as the kernel does: the
+    /// give, then the root job's credit. Returns the pages it gave.
+    pub fn feed(&self, s: SlotRef) -> Result<u64, kjob::Error> {
+        let mut w = self.clone();
+        let pages = kjob::store::give(&mut w, ROOT, s)?;
+        accounts::give_root(&mut w, ROOT, pages);
+        Ok(pages)
     }
 
     /// The pool's untyped memory.

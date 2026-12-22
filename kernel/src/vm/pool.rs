@@ -13,10 +13,12 @@
 //! `kjob` for the root job. The rest of jobs is [`crate::job`]'s.
 //!
 //! **The record** is a boot page, of which the root job's 2 KiB record is
-//! the first half (`kjob::object`), and the store's 128 boot-piece slots
-//! are a second boot page. Boot pieces given to the store keep their place
-//! in the derivation tree in those slots, where no lookup reaches them, so
-//! nothing can revoke or retype them (`kjob::store::give`). The store holds
+//! the first half (`kjob::object`), and the store's first 128 boot-piece
+//! slots are a second boot page; past them, the store's own pieces supply
+//! the slot pages (C19a; `kjob::store`). Boot pieces given to the store
+//! keep their place in the derivation tree in those slots, where no lookup
+//! reaches them, so nothing can revoke or retype them
+//! (`kjob::store::give`). The store holds
 //! fault pages only: a job's untyped pieces are made from their givers'
 //! untyped memory, never from the store (`kjob::piece`).
 //!
@@ -32,13 +34,12 @@ use crate::job::KJobs;
 use core::sync::atomic::{AtomicU64, Ordering};
 use kcap::SlotRef;
 use kcap::cap::Cap;
+use kcap::ops::Error;
+use kcap::preempt::{Budget, Pending, Preempted};
 use kcap::slot;
 use kipc::msg::Status;
 use kvm::Job;
 use kvm::job::{Charges, Class, Use};
-
-/// The most boot pieces the store holds: one page of slots.
-pub const MAX_PIECES: u64 = kjob::store::MAX_BOOT_PIECES;
 
 /// The root job's record's address, with bit 0 set once [`init`] has run.
 static HEADER: AtomicU64 = AtomicU64::new(0);
@@ -140,31 +141,48 @@ pub fn free_pages() -> u64 {
 /// Gives the store the RAM untyped capability in `ut` (JOB_GIVE_ROOT, after
 /// its check of the root job's capability, and the test trap's POOL_GIVE,
 /// which checks no job capability): it must be a root of the
-/// derivation tree, a boot piece, with nothing derived from it and its
-/// watermark at 0, so all of its memory is free and zero. It moves into the
-/// store's slots, keeping its place in the tree, where no lookup can name
-/// it, and its pages are the root job's, free and reserved (`kjob`'s
-/// invariant 4). "busy" once the store holds [`MAX_PIECES`].
-pub fn give_piece(ut: SlotRef) -> Result<(), Status> {
+/// derivation tree, a boot piece, with nothing derived from it. It moves
+/// into the store's slots, which grow with any number of pieces, keeping
+/// its place in the tree, where no lookup can name it, and its pages are
+/// the root job's, free and reserved (`kjob`'s invariant 4).
+///
+/// **Reset-on-give** (C19a; ADR 0074, rule 1). A piece with a raised
+/// watermark is reset first, as a retype would, so all of it is zero. That
+/// is long: at a preemption point it returns [`Preempted`], with the
+/// progress in the piece's own watermark, and the call is made again, from
+/// the lookup of `ut` on. Every call checks the piece afresh, so one that
+/// another thread retyped from meanwhile is refused, and stays what it is.
+/// The give itself has no preemption point.
+pub fn give_piece<P: Pending>(
+    ut: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Result<(), Status>, Preempted> {
     let s = slot::read(&DirectSlots, ut);
-    match s.cap {
+    let used = match s.cap {
         Cap::Untyped {
             device: false,
-            watermark: 0,
+            watermark,
             job: 0,
             piece: None,
             ..
-        } if s.depth == 0 && !kcap::mdb::has_children(&DirectSlots, ut) => {}
-        Cap::Untyped { .. } => return Err(Status::InvalidArgument),
-        Cap::Null => return Err(Status::InvalidCapability),
-        _ => return Err(Status::WrongKind),
+        } if s.depth == 0 && !kcap::mdb::has_children(&DirectSlots, ut) => watermark != 0,
+        Cap::Untyped { .. } => return Ok(Err(Status::InvalidArgument)),
+        Cap::Null => return Ok(Err(Status::InvalidCapability)),
+        _ => return Ok(Err(Status::WrongKind)),
+    };
+    if used {
+        match crate::cap::reset_with(ut, budget) {
+            Ok(()) => {}
+            Err(Error::Preempted) => return Err(Preempted),
+            // Checked above: nothing derives from it.
+            Err(_) => return Ok(Err(Status::InvalidArgument)),
+        }
     }
-    if pieces() == MAX_PIECES {
-        return Err(Status::Busy);
-    }
-    let pages = kjob::store::give(&mut KJobs, root(), ut).map_err(|_| Status::InvalidArgument)?;
+    let Ok(pages) = kjob::store::give(&mut KJobs, root(), ut) else {
+        return Ok(Err(Status::InvalidArgument));
+    };
     kjob::accounts::give_root(&mut KJobs, root(), pages);
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// How many boot pieces the store holds.
@@ -176,10 +194,5 @@ pub fn pieces() -> u64 {
 /// account for every boot piece.
 #[cfg(aspis_test_build)]
 pub fn for_each_piece(mut f: impl FnMut(Cap)) {
-    for i in 0..pieces() {
-        f(slot::cap(
-            &DirectSlots,
-            kjob::store::boot_slot(&KJobs, root(), i),
-        ));
-    }
+    kjob::store::for_each_slot(&KJobs, root(), |s| f(slot::cap(&DirectSlots, s)));
 }

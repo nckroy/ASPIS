@@ -78,7 +78,7 @@
 //!
 //! | x8 | Real call | Call | Arguments | After |
 //! |---|---|---|---|---|
-//! | 32 | trap only | POOL_GIVE | x0 a root RAM untyped capability with nothing derived from it | x0 status |
+//! | 32 | trap only | POOL_GIVE | x0 a root RAM untyped capability with nothing derived from it, reset first if it was used | x0 status |
 //! | 33 | trap only | POOL_INFO | — | x1 free pages, x2 frames charged, x3 slab pages |
 //! | 34 | `0x0802` | MO_CREATE | x0 untyped, x1 pages, x2 destination slot | x0 status |
 //! | 37 | `0x0804` | DEVICE_CREATE | x0 device untyped, x1 size bits, x2 destination slot | x0 status |
@@ -126,7 +126,7 @@
 //! | 95 | `0x0c10` | JOB_DERIVE_MEMORY | x0 the job (write), x1 destination slot | x0 status |
 //! | 96 | `0x0c11` | MEM_ANSWER | x0 the paying job's job memory (or write job), x1 the sequence number, x2 1 lent, 2 freed, 3 refused | x0 status |
 //! | 97 | `0x0c12` | JOB_OWNS | x0 a job (read), x1 an untyped capability | x0 status, x1 1 if the untyped memory is the job's or a descendant's |
-//! | 98 | `0x0c13` | JOB_GIVE_ROOT | x0 the root job (write), x1 a RAM untyped boot piece with nothing derived from it | x0 status |
+//! | 98 | `0x0c13` | JOB_GIVE_ROOT | x0 the root job (write), x1 a RAM untyped boot piece with nothing derived from it, reset first if it was used | x0 status |
 //!
 //! POOL_GIVE stays as JOB_GIVE_ROOT without its capability check: it
 //! names no job, and needs only the untyped capability. POOL_INFO reads
@@ -496,7 +496,7 @@ pub fn handle(t: Tcb, cx: &syscall::Cx) {
             set_x0(t, Ended::Done as u64);
         }
         SLEEP_UNTIL => sleep(t, x0),
-        POOL_GIVE => vm::pool_give(t, x0),
+        POOL_GIVE => syscall::long(t, vm::pool_give(t, x0, &mut syscall::budget())),
         POOL_INFO => vm::pool_info(t),
         SPI_PEND => irq::spi_pend(t, x0),
         MSI_WRITE => irq::msi_write(t, x0),

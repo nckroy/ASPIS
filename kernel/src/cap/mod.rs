@@ -535,8 +535,8 @@ pub fn retype(
 }
 
 /// Resets the piece of the untyped capability in `ut`, which nothing may
-/// derive from (`kcap::ops::reset`). Under `budget`.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+/// derive from (`kcap::ops::reset`). Under `budget`. A give to the store
+/// uses it (C19a; `crate::vm::pool::give_piece`).
 pub fn reset_with<P: Pending>(ut: SlotRef, budget: &mut Budget<P>) -> Result<(), Error> {
     ops::reset(&mut DirectSlots, ut, budget)
 }

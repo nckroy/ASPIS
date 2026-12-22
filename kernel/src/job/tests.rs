@@ -52,8 +52,8 @@ use kjob::accounts::Accounts;
 use kjob::op::Want;
 use kmem::PAGE_SIZE;
 use kmem::untyped::{ObjectType, RetypeError};
-use kvm::Obj;
 use kvm::memreq::{self as mr, RState};
+use kvm::{Obj, PhysWords};
 
 const VA: u64 = 0x0100_0000;
 const VB: u64 = 0x0300_0000;
@@ -376,6 +376,149 @@ fn trap_job_with(
     cap::delete(ctx);
     (out, pa)
 }
+
+/// A free RAM boot original of at least 1 MiB, but not the scratch's, used:
+/// two objects of half a MiB made from its start, with a word written in
+/// every other page. Returns its slot and the objects'.
+fn used_original(sc: &mut Scratch) -> (SlotRef, SlotRef) {
+    let ut = cap::testkit::free_piece(false, 20);
+    let made = sc
+        .try_make(ut, ObjectType::Untyped(19), 2)
+        .unwrap_or_else(|e| panic!("can't use the original: {e:?}"));
+    for i in 0..128 {
+        KStore.write(base(ut) + 2 * i * PAGE_SIZE + 8, 0xdead_0000 + i);
+    }
+    (ut, made)
+}
+
+/// Checks that the store's last piece is the one that began at `pa`, that
+/// its slot `ut` is empty, that it gave the root job all its pages, and
+/// that its first MiB is zero, with `pieces` and `was` the store's count
+/// and the root job's accounts before.
+fn given(ut: SlotRef, pa: u64, pieces: u64, was: Accounts) {
+    use crate::vm::pool;
+    assert!(c(ut).is_null(), "the capability stayed: {:x?}", c(ut));
+    assert_eq!(pool::pieces(), pieces + 1);
+    let last = kjob::store::boot_slot(&KJobs, root(), pieces).expect("the piece");
+    let Cap::Untyped { base, bits, .. } = c(last) else {
+        panic!("the store holds {:x?}", c(last));
+    };
+    assert_eq!(base, pa);
+    let pages = 1u64 << (bits - 12);
+    let now = root_acc();
+    assert_eq!(
+        now.free + now.frames + now.slab + now.tables,
+        was.free + was.frames + was.slab + was.tables + pages
+    );
+    assert_eq!(now.reserved, was.reserved + pages);
+    for at in (0..1 << 20).step_by(8) {
+        assert_eq!(KStore.read(pa + at), 0, "{:#x} isn't zero", pa + at);
+    }
+}
+
+crate::kernel_test!(job_give_root_resets_a_used_original, {
+    // Reset-on-give (C19a; ADR 0074, rule 1): JOB_GIVE_ROOT takes a boot
+    // original with a raised watermark once nothing derives from it, and
+    // resets it first, stopping at each preemption point with the progress
+    // in the watermark. Every restart checks again.
+    let mut sc = scratch(16);
+    let rc = root_cap(&mut sc);
+    let j = child(&mut sc, rc, 1_000);
+    let (ut, made) = used_original(&mut sc);
+    let pa = base(ut);
+    let (pieces, was) = (crate::vm::pool::pieces(), root_acc());
+    let give = |by: SlotRef, ut: SlotRef| ops::give_root(&c(by), ut, &mut Budget::new(Always));
+    let refused = |by: SlotRef, ut: SlotRef, why: Status| {
+        let before = c(ut);
+        assert_eq!(give(by, ut), Ok(Err(why)));
+        assert_eq!(c(ut), before);
+        assert_eq!(crate::vm::pool::pieces(), pieces);
+    };
+    // While something derives from it, a piece below another, a device
+    // piece, no untyped memory, an empty slot, and another job's or no
+    // write right.
+    refused(rc, ut, Status::InvalidArgument);
+    refused(rc, made, Status::InvalidArgument);
+    refused(rc, sc.dev(), Status::InvalidArgument);
+    refused(rc, j, Status::WrongKind);
+    let empty = sc.take();
+    refused(rc, empty, Status::InvalidCapability);
+    cap::revoke(ut);
+    let used = watermark(ut);
+    assert_eq!(used, 1 << 20, "a revoke resets nothing");
+    refused(j, ut, Status::InvalidArgument);
+    let ro = sc.take();
+    cap::mint(rc, ro, Rights::READ, kcap::ops::MintData::None).unwrap();
+    refused(ro, ut, Status::MissingRight);
+
+    // Stopped once, and used by another thread before the call is made
+    // again: that retype finishes the reset, and the give is refused.
+    assert_eq!(give(rc, ut), Err(Preempted));
+    let left = watermark(ut);
+    assert!(left > 0 && left < used, "{left:#x} after one step");
+    audit();
+    let other = sc.make_from(ut, ObjectType::Untyped(19));
+    refused(rc, ut, Status::InvalidArgument);
+    let d = sc.take();
+    cap::copy(other, d).unwrap();
+    cap::revoke(ut);
+    assert!(c(other).is_null() && c(d).is_null());
+    assert_eq!(watermark(ut), 1 << 19);
+
+    // To the end, stopping on the way.
+    let mut stops = 0;
+    let r = loop {
+        match give(rc, ut) {
+            Ok(r) => break r,
+            Err(Preempted) => {
+                stops += 1;
+                assert_eq!(crate::vm::pool::pieces(), pieces);
+                audit();
+            }
+        }
+    };
+    assert_eq!(r, Ok(()));
+    assert!(stops > 0, "the reset never stopped");
+    given(ut, pa, pieces, was);
+    // Gone from its slot, so it can't be given twice.
+    assert_eq!(give(rc, ut), Ok(Err(Status::InvalidCapability)));
+    check(&[j]);
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(job_give_root_made_again_under_force_preempt, {
+    // K23: a JOB_GIVE_ROOT from EL0 that resets, stopped at every
+    // preemption point, is made again from its SVC until the piece is in
+    // the store (C19a).
+    use crate::testing::trap::{FORCE_PREEMPT, JOB_GIVE_ROOT, POOL_GIVE};
+    let mut sc = scratch(16);
+    let rc = root_cap(&mut sc);
+    let s = test_space(&mut sc);
+    // POOL_GIVE is the same without the root job's capability.
+    for num in [JOB_GIVE_ROOT, POOL_GIVE] {
+        let (ut, _) = used_original(&mut sc);
+        cap::revoke(ut);
+        let pa = base(ut);
+        let a_ut = crate::vm::testkit::untyped_address(ut);
+        let regs = if num == JOB_GIVE_ROOT {
+            [sc.addr_of(rc), a_ut, 0, 0, 0, 0, 0, 0]
+        } else {
+            [a_ut, 0, 0, 0, 0, 0, 0, 0]
+        };
+        let (pieces, was) = (crate::vm::pool::pieces(), root_acc());
+        let restarts = crate::sched::percore::this_core().stats.restarts;
+        FORCE_PREEMPT.store(true, Ordering::Relaxed);
+        let (r, _) = trap_job(&mut sc, s, num, regs, false);
+        FORCE_PREEMPT.store(false, Ordering::Relaxed);
+        assert_eq!(r[0], Status::Ok as u64, "call {num}");
+        assert!(
+            crate::sched::percore::this_core().stats.restarts > restarts,
+            "call {num} was never made again"
+        );
+        given(ut, pa, pieces, was);
+    }
+    testkit::finish(sc);
+});
 
 crate::kernel_test!(job_trap_decodes_pieces_and_child_listing, {
     // The test trap's table (`crate::testing::trap`), made from EL0:
