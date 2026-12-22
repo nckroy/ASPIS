@@ -477,6 +477,80 @@ crate::kernel_test!(equal_priorities_take_turns, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(a_slice_ends_with_its_head_refill, {
+    // Two threads of equal priority spin, each on a head refill of 300 us
+    // with the rest of its budget ready behind it. A slice lasts as long as
+    // the head refill: the timer is set for its end (kernel specification,
+    // "The timer and deadlines", Tickless). Then the thread goes behind the
+    // other, although it could go on (ADR 0051, rules 1 and 2).
+    //
+    // A slow host takes the timer's interrupt late, which looks like a slice
+    // that the kernel lets run on. So the test compares the compare value the
+    // kernel set with the thread's dispatch, both in the kernel's own counts,
+    // and not the slice's length with the clock. Nothing else is due in a
+    // slice, and the driver's own poll comes later than its end. The rest of
+    // the budget is 100 s, so only a stall as long fails the test, and no
+    // slice is thrown away.
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::Spin);
+    (spec.budget_us, spec.period_us) = (100_000_000, 1_000_000_000);
+    let users = [(); 2].map(|()| spawn(&mut sc, spec));
+    let context = |u: &testkit::User| Sc(cap::cap(u.context).object().unwrap().0);
+    let head = run_counts(300);
+    for slice in 0..8 {
+        let now = crate::timer::now();
+        for u in &users {
+            context(u).refills(|r| {
+                (r.st.head, r.st.count) = (0, 2);
+                r.ring[0] = Refill {
+                    time: now - 2 * head,
+                    amount: head,
+                };
+                r.ring[1] = Refill {
+                    time: now,
+                    amount: r.st.budget - head,
+                };
+                assert!(r.check(), "the refills are malformed");
+            });
+        }
+        let front = this_core().runq.next_to_run().unwrap().1;
+        let i = usize::from(users[1].tcb.0 == front);
+        let (t, other) = (&users[i], &users[1 - i]);
+        let used = context(t).header().consumed;
+        let outs = this_core().stats.budget_outs;
+        N.store(this_core().stats.switches as usize, Ordering::Relaxed);
+        assert!(
+            run_until(dispatched_and_stopped, ms(60_000)),
+            "slice {slice} didn't end"
+        );
+        let c = this_core();
+        let used = context(t).header().consumed - used;
+        assert_eq!(
+            c.stats.budget_outs,
+            outs + 1,
+            "it didn't end for its budget"
+        );
+        assert!(
+            used >= head,
+            "slice {slice} ended after {used} counts of {head}"
+        );
+        // Its stop left the count of its charge as the core's dispatch.
+        let dispatch = c.dispatch - used;
+        assert_eq!(
+            c.cval.wrapping_sub(dispatch),
+            head,
+            "slice {slice}: the timer wasn't set for the head refill's end"
+        );
+        assert!(t.tcb.has(flag::QUEUED), "a thread with budget isn't queued");
+        assert_eq!(
+            c.runq.next_to_run().map(|(_, n)| n),
+            Some(other.tcb.0),
+            "slice {slice}: the end of a budget didn't pass the turn"
+        );
+    }
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(round_robin_context_raises_no_timeout_fault, {
     // A round-robin context needs a whole core (K13), so the test lends the
     // first thread's: 5 ms round-robin again, bound to a test thread with
