@@ -334,6 +334,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-keys"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-kfuzz"
 version = "0.1.0"
 dependencies = [

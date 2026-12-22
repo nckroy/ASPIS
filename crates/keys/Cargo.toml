@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-keys"
+description = "The key service's records: the genesis slot, the rows of wrapped keys, and what each key is for (ADR 0021, ADR 0069)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/slot 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The composite keys, and the cipher that wraps them (ADR 0069, rule 2).
+aspis-crypto = { workspace = true, features = ["composite", "aead"] }
+# The records' bindings, and the runtime that decodes them.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# A key's ID, and the node's authority from its public key.
+aspis-object-id = { workspace = true, features = ["authority"] }
+# The context of the tree's signatures (ADR 0084, rule 11).
+aspis-tree = { path = "../tree", default-features = false, features = ["root"] }
+# A realm's domain name (ADR 0083). Never its feature `testing`.
+aspis-x509 = { path = "../x509" }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "slot"
+path = "tests/slot.rs"
+
+[[test]]
+name = "row"
+path = "tests/row.rs"
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"
