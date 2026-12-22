@@ -173,6 +173,9 @@ pub const DIRECTORY_RECORD: u16 = 0x022b;
 /// since the interface [`DIRECTORY_INTERFACE`] has the same name and
 /// [`number_of`] finds a number by its name.
 pub const DIRECTORY_TYPE: u16 = 0x1001;
+/// `aspis.pdp`, the policy decision point's interface (ADR 0019, rule 2).
+/// C31 names it.
+pub const PDP: u16 = 0x021e;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -382,7 +385,9 @@ pub const TABLE: &[Assignment] = &[
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
     spare(0x0216, 0x0218),
     bound(NET_LINK, "aspis.net.link"),
-    spare(0x021a, 0x0223),
+    spare(0x021a, 0x021d),
+    bound(PDP, "aspis.pdp"),
+    spare(0x021f, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
     bound(BLOCK, "aspis.block"),
     bound(DEVICES, "aspis.devices"),

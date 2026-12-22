@@ -4,7 +4,7 @@
 # 0018. Cedar as the realm's policy language and engine
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-21
 
 ## Context
 
@@ -37,7 +37,7 @@ The engine is written in Rust. The project keeps a definitional model of the lan
    - **Principals'** attributes and group memberships come from the principal tree alone. The realm registry still holds principals ([0002](0002-capability-security-model.md), rule 4), but a decision point reads what it needs about them only from its node's replica of the tree ([0019](0019-authzen-decision-protocol.md), rule 5).
    - **Resources**, with their attributes and parent (such as the containing directory), come from the object's manager.
    - **Context** comes from verified token claims ([0015](0015-jwt-tokens-and-oidc-identity.md)), including issuer, assurance, federation topology and trust marks, together with the tree's epoch and the calling channel.
-4. **The schema comes from the IDL.** The IDL compiler ([0013](0013-abnf-for-protocols-and-calls.md)) emits a Cedar schema fragment for each interface version ([0014](0014-versioned-object-apis.md)):
+4. **The schema comes from the IDL.** The IDL compiler ([0013](0013-abnf-for-protocols-and-calls.md)) emits a Cedar schema fragment for each interface major ([0014](0014-versioned-object-apis.md)), from its newest minor. Minors only add, and one fragment for each minor would declare the same actions twice:
    - each method becomes a Cedar action;
    - the action groups declared in the IDL (such as read, write or administer) become Cedar action groups;
    - object types become entity types.
