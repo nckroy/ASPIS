@@ -16,7 +16,10 @@ use super::{
 use crate::{
     Dir, MAX_STREAM_COUNT, Side, StreamId, TransportError, VarInt,
     coding::BufMutExt,
-    connection::stats::FrameStats,
+    connection::{
+        assembler::{self, Keeper},
+        stats::{FrameStats, ReassemblyStats},
+    },
     frame::{self, FrameStruct, StreamMetaVec},
     transport_parameters::TransportParameters,
 };
@@ -130,6 +133,10 @@ pub struct StreamsState {
     pub(super) send_window: u64,
     /// Configured upper bound for how much unacked data the peer can send us per stream
     pub(super) stream_receive_window: u64,
+    /// What keeps all of `recv` within the limits for received data
+    keeper: Keeper,
+    /// Whether data was received since `keeper` last looked
+    unkept: bool,
 
     // Pertinent state from the TransportParameters supplied by the peer
     initial_max_stream_data_uni: VarInt,
@@ -182,6 +189,8 @@ impl StreamsState {
             buffered_data: 0,
             send_window,
             stream_receive_window: stream_receive_window.into(),
+            keeper: Keeper::default(),
+            unkept: false,
             initial_max_stream_data_uni: 0u32.into(),
             initial_max_stream_data_bidi_local: 0u32.into(),
             initial_max_stream_data_bidi_remote: 0u32.into(),
@@ -255,13 +264,37 @@ impl StreamsState {
         self.data_blocked_limit = None;
     }
 
+    /// Keep what all receive streams hold within its limits, after a datagram of this size
+    pub(crate) fn keep(&mut self, datagram_size: usize) -> Result<(), TransportError> {
+        if !mem::take(&mut self.unkept) {
+            return Ok(());
+        }
+        let recv = &mut self.recv;
+        self.keeper
+            .keep(assembler::STREAMS, datagram_size, |f| {
+                recv.values_mut()
+                    .flatten()
+                    .filter_map(StreamRecv::as_open_recv_mut)
+                    .for_each(|rs| f(&mut rs.assembler))
+            })
+            .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))
+    }
+
+    /// Add what is known of the kept data to `stats`
+    pub(crate) fn record_kept(&self, stats: &mut ReassemblyStats) {
+        self.keeper.record(stats);
+    }
+
     /// Process incoming stream frame
+    ///
+    /// `datagram_size` is that of the whole datagram, whose memory the frame's data is a part of.
+    /// [`Self::keep`] has to be called once the datagram's frames are processed.
     ///
     /// If successful, returns whether a `MAX_DATA` frame needs to be transmitted
     pub(crate) fn received(
         &mut self,
         frame: frame::Stream,
-        payload_len: usize,
+        datagram_size: usize,
     ) -> Result<ShouldTransmit, TransportError> {
         let id = frame.id;
         self.validate_receive_id(id).inspect_err(|_e| {
@@ -286,7 +319,8 @@ impl StreamsState {
         }
 
         let (new_bytes, closed) =
-            rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
+            rs.ingest(frame, datagram_size, self.data_recvd, self.local_max_data)?;
+        self.unkept = true;
         self.data_recvd = self.data_recvd.saturating_add(new_bytes);
 
         if !rs.stopped {

@@ -23,7 +23,9 @@
 //! **What is checked,** besides panics, overflow, debug assertions and the
 //! memory bound: no datagram is empty or longer than the path allows, no
 //! answer to a stranger is over three times what it sent, each
-//! step ends within [`TURNS`] turns, and once the peer is silent the
+//! step ends within [`TURNS`] turns, what a connection keeps of its peer's
+//! streams is within the limits for all of them together and wasn't copied
+//! too often ([`World::check_kept`]), and once the peer is silent the
 //! connection is over and forgotten within [`QUIET_TURNS`] timers. So
 //! nothing a peer sends leaves state behind for ever.
 
@@ -41,8 +43,9 @@ use quinn_proto::time::{Duration, Instant, SystemTime};
 use quinn_proto::transport_parameters::TransportParameters;
 use quinn_proto::{
     ClientConfig, ConnectError, Connection, ConnectionError, ConnectionHandle, ConnectionId,
-    ConnectionIdGenerator, DatagramEvent, Dir, Endpoint, EndpointConfig, Event, NoneTokenStore,
-    ServerConfig, Side, StreamId, TimeSource, TransportConfig, TransportError, VarInt,
+    ConnectionIdGenerator, ConnectionStats, DatagramEvent, Dir, Endpoint, EndpointConfig, Event,
+    NoneTokenStore, ServerConfig, Side, StreamId, TimeSource, TransportConfig, TransportError,
+    VarInt,
 };
 
 use crate::KIB;
@@ -64,6 +67,15 @@ const TURNS: usize = 4096;
 /// The most timers until a connection whose peer is silent is gone. There
 /// are few: the timer of lost packets doubles, and the idle time is 30 s.
 const QUIET_TURNS: usize = 1000;
+/// The most separate pieces of its peer's data that a connection keeps after
+/// a packet, for all of its streams together: 1,024 of them, and 128 for the
+/// handshake in each of the three spaces.
+const PIECES: usize = 1024 + 3 * 128;
+/// The most octets that it keeps for them in vain.
+const WASTE: usize = (32 + 3 * 8) * KIB;
+/// The most octets that compacting copies for each octet that comes. It
+/// takes hundreds of tiny pieces that all grow at once to get near it.
+const COPIES: u64 = 32;
 /// The longest datagram that this node sends: the path's largest that is
 /// probed for, by quinn's defaults.
 const MTU: usize = 1452;
@@ -407,6 +419,9 @@ pub mod step {
     pub const SKIP: u8 = 15;
     /// The peer comes from another port from now on.
     pub const MOVE: u8 = 16;
+    /// Frames in a 1-RTT packet that PADDING makes long, so that a few
+    /// octets of an input keep a whole datagram.
+    pub const LONG_DATA: u8 = 17;
 }
 
 /// An endpoint, its connection, and the peer that the input plays.
@@ -585,6 +600,11 @@ impl World {
             step::INITIAL => self.frames(Space::Initial, octets),
             step::HANDSHAKE => self.frames(Space::Handshake, octets),
             step::DATA => self.frames(Space::Data, octets),
+            step::LONG_DATA => {
+                let mut frames = octets.to_vec();
+                frames.resize(octets.len().max(1100), 0);
+                self.frames(Space::Data, &frames);
+            }
             step::WAIT => {
                 let ms = octets.iter().take(3).fold(0, |n, o| n << 8 | u64::from(*o));
                 self.wait(Duration::from_millis(ms));
@@ -604,6 +624,7 @@ impl World {
             _ => self.application(kind, number(0), octets.get(1..).unwrap_or_default()),
         }
         self.turn();
+        self.check_kept();
     }
 
     fn application(&mut self, kind: u8, which: u8, octets: &[u8]) {
@@ -871,6 +892,31 @@ impl World {
         assert_eq!(self.endpoint.open_connections(), 0);
     }
 
+    /// What the connection keeps of its peer's data.
+    pub fn stats(&self) -> ConnectionStats {
+        let stats = self.connection.as_ref().map(|(_, c)| c.stats());
+        stats.unwrap_or_default()
+    }
+
+    /// Where a stream stands in the list that [`step::READ`] and its like
+    /// take a place of.
+    pub fn place(&self, id: u64) -> Option<u8> {
+        let place = self.streams.iter().position(|s| u64::from(*s) == id)?;
+        u8::try_from(place).ok()
+    }
+
+    /// The limits for what is kept hold for all streams together, and
+    /// keeping them doesn't cost much time.
+    fn check_kept(&self) {
+        let stats = self.stats();
+        let kept = stats.reassembly;
+        assert!(kept.chunks <= PIECES, "{} pieces", kept.chunks);
+        assert!(kept.waste <= WASTE, "{} wasted octets", kept.waste);
+        // The first windows may be copied before much more has come.
+        let most = COPIES * stats.udp_rx.bytes + 128 * KIB as u64;
+        assert!(kept.copied <= most, "{} copied octets", kept.copied);
+    }
+
     /// Whether the connection is established and open.
     pub fn is_open(&self) -> bool {
         let open = |(_, c): &(_, Connection)| !c.is_closed() && !c.is_handshaking();
@@ -1117,10 +1163,11 @@ pub fn datagram_seeds() -> Vec<(String, Vec<u8>)> {
         ),
     ];
     let connected = |more: &[u8], steps: &[(u8, &[u8])]| input(CONNECTED, more, steps);
-    let with_gaps = |packets: u64| {
+    // Packets of 200 octets with a gap after each, in this many streams.
+    let with_gaps = |streams: u64, packets: u64| {
+        let piece = |n: u64| stream(4 * (n % streams), 1 + 2 * (n / streams), b"x", false);
         let packets: Vec<Vec<u8>> = (0..packets)
-            .map(|p| (0..200).flat_map(move |i| stream(0, 1 + 2 * (200 * p + i), b"x", false)))
-            .map(Iterator::collect)
+            .map(|p| (0..200).flat_map(|i| piece(200 * p + i)).collect())
             .collect();
         let steps: Vec<(u8, &[u8])> = packets.iter().map(|p| (DATA, &p[..])).collect();
         connected(&[], &steps)
@@ -1401,10 +1448,23 @@ pub fn datagram_seeds() -> Vec<(String, Vec<u8>)> {
             input(DIALS | CONNECTED, &parameter(0x0d, &[1; 49]), &[]),
         ),
         ("a-cut-parameter", connected(&[0x03, 0x40], &[])),
-        // The costliest: as many gaps in one stream as quinn takes, and
-        // one packet more.
-        ("gaps", with_gaps(8)),
-        ("too-many-gaps", with_gaps(11)),
+        // The costliest: as many gaps as a connection takes before it
+        // compacts, and one packet more. In 8 streams the limit is the same.
+        ("gaps", with_gaps(1, 5)),
+        ("too-many-gaps", with_gaps(1, 6)),
+        ("gaps-in-all-streams", with_gaps(8, 5)),
+        ("too-many-gaps-in-all-streams", with_gaps(8, 6)),
+        // Compacted for the packets that single octets keep, not for their
+        // number; and then the stream becomes one piece and is read.
+        ("wasteful", {
+            let mut packets: Vec<Vec<u8>> = (0..36)
+                .map(|n| stream(4 * (n % 8), 1 + n / 8, b"x", false))
+                .collect();
+            packets.extend((0..8).map(|n| stream(4 * n, 0, b"x", true)));
+            let mut steps: Vec<(u8, &[u8])> = packets.iter().map(|p| (LONG_DATA, &p[..])).collect();
+            steps.extend([(READ, &[0, 0][..]), (READ, &[1, 1])]);
+            connected(&[], &steps)
+        }),
     ]);
     let named = seeds.into_iter().map(|(name, seed)| (name.into(), seed));
     named.collect()

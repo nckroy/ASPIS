@@ -128,6 +128,9 @@ aspis-rpc = { path = "../../crates/rpc" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
+# The limits of C29's connections, for the count of their heap
+# (`tests/quic_heap.rs`).
+aspis-quic = { path = "../../crates/quic" }
 # The core writer (C70), whose cores `tests/core_dump.rs` parses with
 # `object` above, as a second oracle beside the writer's own reader
 # (ADR 0061, rule 5). It has no dependencies of its own.

@@ -77,7 +77,7 @@ use spaces::Retransmits;
 use spaces::{PacketNumberFilter, PacketSpace, SendableFrames, SentPacket, ThinRetransmits};
 
 mod stats;
-pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
+pub use stats::{ConnectionStats, FrameStats, PathStats, ReassemblyStats, UdpStats};
 
 mod streams;
 #[cfg(fuzzing)]
@@ -232,6 +232,8 @@ pub struct Connection {
     receiving_ecn: bool,
     /// Number of packets authenticated
     total_authed_packets: u64,
+    /// Size of the datagram that is being processed, whose memory all its packets share
+    datagram_size: usize,
     /// Whether the last `poll_transmit` call yielded no data because there was
     /// no outgoing application data.
     app_limited: bool,
@@ -350,6 +352,7 @@ impl Connection {
             app_limited: false,
             receiving_ecn: false,
             total_authed_packets: 0,
+            datagram_size: 0,
 
             streams: StreamsState::new(
                 side,
@@ -1151,6 +1154,7 @@ impl Connection {
                 self.stats.udp_rx.datagrams += 1;
                 self.stats.udp_rx.bytes += first_decode.len() as u64;
                 let data_len = first_decode.len();
+                self.datagram_size = data_len + remaining.as_ref().map_or(0, |x| x.len());
 
                 self.handle_decode(now, remote, ecn, first_decode);
                 // The current `path` might have changed inside `handle_decode`,
@@ -1305,6 +1309,10 @@ impl Connection {
         stats.path.min_rtt = self.path.rtt.min();
         stats.path.cwnd = self.path.congestion.window();
         stats.path.current_mtu = self.path.mtud.current_mtu();
+        self.streams.record_kept(&mut stats.reassembly);
+        for space in &self.spaces {
+            space.crypto_keeper.record(&mut stats.reassembly);
+        }
 
         stats
     }
@@ -2068,6 +2076,7 @@ impl Connection {
         debug_assert!(self.side.is_server());
         let len = packet.header_data.len() + packet.payload.len();
         self.path.total_recvd = len as u64;
+        self.datagram_size = len + remaining.as_ref().map_or(0, |x| x.len());
 
         match self.state {
             State::Handshake(ref mut state) => {
@@ -2140,7 +2149,6 @@ impl Connection {
         &mut self,
         space: SpaceId,
         crypto: &frame::Crypto,
-        payload_len: usize,
     ) -> Result<(), TransportError> {
         let expected = if !self.state.is_handshake() {
             SpaceId::Data
@@ -2167,16 +2175,21 @@ impl Connection {
             ));
         }
 
+        // Messages after the handshake are short, and one connection may last long. This is the
+        // least that RFC 9000 (section 7.5) asks for.
+        let limit = match space {
+            SpaceId::Data => self.config.crypto_buffer_size.min(4096),
+            _ => self.config.crypto_buffer_size,
+        };
         let space = &mut self.spaces[space];
         let max = end.saturating_sub(space.crypto_stream.bytes_read());
-        if max > self.config.crypto_buffer_size as u64 {
+        if max > limit as u64 {
             return Err(TransportError::CRYPTO_BUFFER_EXCEEDED(""));
         }
 
         space
             .crypto_stream
-            .insert(crypto.offset, crypto.data.clone(), payload_len)
-            .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in crypto stream buffer"))?;
+            .push(crypto.offset, crypto.data.clone(), self.datagram_size);
 
         while let Some(chunk) = space.crypto_stream.read(usize::MAX, true) {
             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
@@ -2184,6 +2197,7 @@ impl Connection {
                 self.events.push_back(Event::HandshakeDataReady);
             }
         }
+        space.crypto_stream.trim();
 
         Ok(())
     }
@@ -2263,6 +2277,8 @@ impl Connection {
         }
         let space = &mut self.spaces[space_id];
         space.crypto = None;
+        // What came after a gap is of no use now
+        space.crypto_stream.clear();
         space.time_of_last_ack_eliciting_packet = None;
         space.loss_time = None;
         let sent_packets = mem::take(&mut space.sent_packets);
@@ -2782,7 +2798,6 @@ impl Connection {
         packet: Packet,
     ) -> Result<(), TransportError> {
         debug_assert_ne!(packet.header.space(), SpaceId::Data);
-        let payload_len = packet.payload.len();
         let mut ack_eliciting = false;
         for result in frame::Iter::new(packet.payload.freeze())? {
             let frame = result?;
@@ -2800,7 +2815,7 @@ impl Connection {
             match frame {
                 Frame::Padding | Frame::Ping => {}
                 Frame::Crypto(frame) => {
-                    self.read_crypto(packet.header.space(), &frame, payload_len)?;
+                    self.read_crypto(packet.header.space(), &frame)?;
                 }
                 Frame::Ack(ack) => {
                     self.on_ack_received(now, packet.header.space(), ack)?;
@@ -2825,6 +2840,7 @@ impl Connection {
                 .pending_acks
                 .set_immediate_ack_required();
         }
+        self.spaces[packet.header.space()].keep_crypto(self.datagram_size)?;
 
         self.write_crypto();
         Ok(())
@@ -2840,7 +2856,6 @@ impl Connection {
         let payload = packet.payload.freeze();
         let mut is_probing_packet = true;
         let mut close = None;
-        let payload_len = payload.len();
         let mut ack_eliciting = false;
         for result in frame::Iter::new(payload)? {
             let frame = result?;
@@ -2892,10 +2907,14 @@ impl Connection {
             }
             match frame {
                 Frame::Crypto(frame) => {
-                    self.read_crypto(SpaceId::Data, &frame, payload_len)?;
+                    self.read_crypto(SpaceId::Data, &frame)?;
                 }
                 Frame::Stream(frame) => {
-                    if self.streams.received(frame, payload_len)?.should_transmit() {
+                    if self
+                        .streams
+                        .received(frame, self.datagram_size)?
+                        .should_transmit()
+                    {
                         self.spaces[SpaceId::Data].pending.max_data = true;
                     }
                 }
@@ -3105,7 +3124,9 @@ impl Connection {
             }
         }
 
+        self.streams.keep(self.datagram_size)?;
         let space = &mut self.spaces[SpaceId::Data];
+        space.keep_crypto(self.datagram_size)?;
         if space
             .pending_acks
             .packet_received(now, number, ack_eliciting, &space.dedup)

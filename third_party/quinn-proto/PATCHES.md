@@ -3,7 +3,7 @@
 
 # quinn-proto, and what ASPIS changed in it
 
-*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, one new function, BBR taken out, and a seed that isn't printed. Nothing here was sent upstream.*
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, one new function, BBR taken out, a seed that isn't printed, and one limit for all that a connection keeps of its peer's data. Nothing here was sent upstream.*
 
 ## Where it comes from
 
@@ -78,13 +78,36 @@ ASPIS gets the signature and the verdict on a certificate from other servers, la
 - **`Connection::handshake_answer`** calls it, and then does what follows an Initial or Handshake packet: it sends the new messages, takes the peer's transport parameters and establishes the connection. An error ends the connection as a packet's does. Outside a handshake it does nothing.
 - What follows such a packet was in `process_decrypted_packet`. It moved into two functions, `accept_peer_params` and `complete_handshake`, so that both callers share it. The lines are the same.
 
+## What a connection keeps of its peer's data
+
+A peer may send its streams in any order and in any pieces, and quinn keeps what can't be read yet. Upstream bounds that for each stream: 1,024 pieces, and 32 KiB of allocations that hold nothing of use. A peer may open 40 streams here, so one peer that a node has let in could make a connection of 128 KiB keep 5.2 MiB (measured by C29). The whole network server has about twice that. So the bound is for the connection now, and it counts what is really held. Everything is in `src/connection/assembler.rs` (`Keeper`), `streams/` and a few lines of `src/connection/mod.rs`.
+
+| Change | Why |
+|---|---|
+| All receive streams of a connection together have 512 pieces after compacting, and 32 KiB of waste (or a quarter of what is buffered, if a caller sets windows over 128 KiB). Over the first, the connection ends with upstream's error, `too many gaps in stream buffer` | A limit for each stream is multiplied by the number of streams. A peer that means well and loses every other packet makes about 55 gaps in 128 KiB |
+| The limits are looked at once for each packet, after its frames, and no longer at each frame | A packet can have over 200 frames. Each was charged with the whole packet, so a packet of small ones made quinn compact again after every 27th frame |
+| A packet is counted once, however many pieces it is cut into (`loose`) | The same. It never counts less than is held |
+| A piece is charged with its whole **datagram**, and no longer with its packet's payload | Packets in one datagram share its memory. A short packet behind a long one that can't be read would have kept 1,200 octets and been charged with 12 |
+| A piece keeps its true size of allocation when it is found well used, and is looked at again each time | Upstream forgot the size then. What was read or overwritten later was waste that nobody saw |
+| Compacting gives each run of neighbors an allocation of its own | Upstream cut all of a stream's from one. A last octet could keep 64 KiB |
+| A small piece without a neighbor isn't copied again | Upstream copied each piece under 128 octets every time |
+| Neighbors under 1,024 octets are merged, and no longer those under 128 | Otherwise a full window in pieces of 128 octets, without one gap, would be over the limit of 512 |
+| A list gives its room back when it is empty or mostly empty: `reinit`, `clear`, and `trim` after reads | Upstream kept the capacity, for the next stream too. 40 streams that once had 1,000 pieces each would have kept 2 MiB with nothing in them |
+| A handshake's CRYPTO stream has 64 pieces and 8 KiB of waste in each packet number space, and is emptied with the space | It is the same type. A stranger can send it |
+| After the handshake, at most 4,096 octets of CRYPTO data wait for a gap | It is what RFC 9000, section 7.5 asks for at least. Nothing long comes then |
+| `ConnectionStats::reassembly` is new: pieces, waste, how often it compacted, and the octets that it copied | The tests and the fuzz target `quic-datagram` hold the bounds to it |
+
+**Compacting costs time,** so the tests count the octets that it copies. The worst that is known, 480 pieces which all grow by one octet at a time, copies 10 octets for each that comes, and no input of the fuzz target may cause over 32. A list compacts at the 1,025th piece and has to be at 512 then, so at least 513 frames lie between two times.
+
+Reads that aren't in order (`RecvStream::read(false)`) keep a set of ranges besides, which isn't counted. ASPIS reads in order.
+
 ## The manifest
 
 `Cargo.toml` is upstream's, cut to what is built. Gone are the features, which were all off; the dependencies that only they or a browser's target use (among them `ring`, `rustls`, `aws-lc-rs`, `web-time` and `ring`'s `untrusted`), and those of the tests. So none of them enters `Cargo.lock`.
 
 ## The tests
 
-quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. They were run again on the same day after the change to what a connection keeps, with the same result; the tests of `assembler.rs` take its limits by name, and `insert` there now asks the `Keeper` for one stream alone. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
 
 ## Its `unsafe`, read on 2026-12-22
 

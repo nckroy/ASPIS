@@ -47,7 +47,7 @@ impl Recv {
     pub(super) fn ingest(
         &mut self,
         frame: frame::Stream,
-        payload_len: usize,
+        datagram_size: usize,
         received: u64,
         max_data: u64,
     ) -> Result<(u64, bool), TransportError> {
@@ -84,9 +84,7 @@ impl Recv {
         // Don't bother storing data or releasing stream-level flow control credit if the stream's
         // already stopped
         if !self.stopped {
-            self.assembler
-                .insert(frame.offset, frame.data, payload_len)
-                .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
+            self.assembler.push(frame.offset, frame.data, datagram_size);
         }
 
         Ok((new_bytes, frame.fin && self.stopped))
@@ -375,6 +373,7 @@ impl<'a> Chunks<'a> {
             if max_stream_data.0 {
                 self.pending.max_stream_data.insert(self.id);
             }
+            rs.assembler.trim();
             // Return the stream to storage for future use
             self.streams
                 .recv

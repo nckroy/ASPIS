@@ -153,10 +153,10 @@ fn client(peer: &Peer) -> Meter {
 
 /// What a stranger gets with messages of very many small parts, which take
 /// far more room apart than on the wire. Each is refused before it is taken
-/// apart. Without the limits, 61 KiB of certificates took 1.2 MiB.
+/// apart. Before there were limits, 61 KiB of certificates took 1.2 MiB.
 fn many_small_parts(a: &Peer, b: &Peer) {
     let mut ends = Vec::new();
-    for more in [MAX_CERTIFICATES, 1000, 5000, 9200] {
+    for more in [MAX_CERTIFICATES, 1000, 4000] {
         let mut chain = a.chain[..1].to_vec();
         chain.resize(1 + more, vec![1]);
         let mut server = waiting(b, a);
@@ -192,8 +192,8 @@ fn many_small_parts(a: &Peer, b: &Peer) {
             matches!(result, Err(Fault::Alert(..))),
             "{name}: {result:?}"
         );
-        // What was measured is 176 KiB. All of it is octets as they came.
-        assert!(peak <= 200 * KIB, "{name}: {} KiB", peak / KIB);
+        // What was measured is 97 KiB. All of it is octets as they came.
+        assert!(peak <= 107 * KIB, "{name}: {} KiB", peak / KIB);
     }
 }
 
@@ -203,13 +203,12 @@ fn a_handshake() {
     let [a, b] = Peer::pair();
     many_small_parts(&a, &b);
     // The most that each may take: what was measured in December 2026, and
-    // about a tenth. The last chain nearly fills MAX_HANDSHAKE_OCTETS.
+    // about a tenth. The last two chains nearly fill MAX_HANDSHAKE_OCTETS.
     for (count, more, most) in [
         (2, 0, 120),
-        (2, 6 * KIB, 265),
-        (2, 12 * KIB, 385),
-        (2, 28 * KIB, 740),
-        (MAX_CERTIFICATES - 1, 7 * KIB, 740),
+        (2, 6 * KIB, 263),
+        (2, 11 * KIB, 363),
+        (MAX_CERTIFICATES - 1, 11 * KIB / 4, 363),
     ] {
         let peers = [
             peer("first", &a, count, more.max(1)),
@@ -280,4 +279,5 @@ fn a_handshake() {
         full / KIB,
         server.peak / KIB
     );
+    assert!(server.peak <= 363 * KIB, "over 363 KiB");
 }

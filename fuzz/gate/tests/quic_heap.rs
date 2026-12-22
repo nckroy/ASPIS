@@ -5,31 +5,25 @@
 //! smallest pieces that a peer can send (C29). The network server's heap is
 //! set from these numbers, so a change that raises them fails here first.
 //!
-//! It is its own test binary, with one test, so no other test's allocations
-//! are counted. TLS's keys aren't: `fuzz/quinn-oracle`'s `heap` measures
+//! It is its own test binary, whose tests take turns, so no other test's
+//! allocations are counted. TLS's keys aren't: `fuzz/quinn-oracle`'s `heap` measures
 //! those.
 
-use fuzz_gate::quic_targets::{Space, World, setting, step, stream_frame, transport, varint};
-use quinn_proto::VarInt;
+use std::sync::{Mutex, MutexGuard};
+
+use aspis_quic::config::{self, CONNECTION_WINDOW, STREAM_WINDOW, STREAMS_BOTH_WAYS};
+use fuzz_gate::quic_targets::{Space, World, setting, step, stream_frame, varint};
 
 #[global_allocator]
 static ALLOC: fuzz_alloc::Bounded = fuzz_alloc::Bounded::unlimited();
 
 const KIB: usize = 1024;
-/// Both windows. They and the number of streams are the plan's, for the
-/// network server.
-const WINDOW: usize = 128 * KIB;
+const WINDOW: usize = CONNECTION_WINDOW as usize;
+/// A stream takes half of it, so two fill it.
+const HALF: usize = STREAM_WINDOW as usize;
 
 fn world() -> World {
-    let mut transport = transport();
-    let window = VarInt::from_u32(WINDOW as u32);
-    transport
-        .receive_window(window)
-        .stream_receive_window(window)
-        .send_window(WINDOW as u64)
-        .max_concurrent_bidi_streams(VarInt::from_u32(32))
-        .max_concurrent_uni_streams(VarInt::from_u32(8));
-    World::new(setting::CONNECTED, &[], transport)
+    World::new(setting::CONNECTED, &[], config::transport())
 }
 
 /// Sends pieces of a stream, as many in a packet as fit.
@@ -77,91 +71,200 @@ fn fill_the_send_window(world: &mut World) {
     }
 }
 
-/// One octet, and then a gap, in each of 8 streams in turn.
-fn gap_in_8(i: usize) -> (u64, usize, usize) {
-    (4 * (i as u64 % 8), i / 8 * 2 + 1, 1)
+/// The streams that a peer may open at once, of both kinds.
+const STREAMS: u64 = 40;
+
+fn stream(i: u64) -> u64 {
+    let both_ways = u64::from(STREAMS_BOTH_WAYS);
+    match i % STREAMS {
+        i if i < both_ways => 4 * i,
+        i => 4 * (i - both_ways) + 2,
+    }
+}
+
+/// One octet, and then a gap, in each of `streams` streams in turn.
+fn gaps(streams: u64, count: u64) -> impl Iterator<Item = (u64, usize, usize)> {
+    (0..count).map(move |i| (stream(i % streams), (i / streams * 2 + 1) as usize, 1))
+}
+
+/// Both windows full, in pieces of this length.
+fn full(length: usize) -> impl DoubleEndedIterator<Item = (u64, usize, usize)> {
+    (0..WINDOW / length).map(move |i| {
+        let at = i * length;
+        (stream((at / HALF) as u64), at % HALF, length)
+    })
+}
+
+/// Each piece in a packet of its own, which is as long as a packet gets.
+fn send_alone(world: &mut World, pieces: impl Iterator<Item = (u64, usize, usize)>) {
+    for (id, offset, length) in pieces {
+        let mut frames = stream_frame(id, offset as u64, &[b'x'; 1200][..length], false);
+        frames.resize(1150, 0);
+        world.frames(Space::Data, &frames);
+    }
+}
+
+/// Every limit for what comes in, at once: windows that are full of long
+/// pieces, as many gaps as a connection takes, and packets that a few octets
+/// keep.
+fn fill_the_receive_window(world: &mut World) {
+    // 60 octets for the gaps in each of 38 streams.
+    let rest = WINDOW - 38 * 60;
+    send(
+        world,
+        (0..rest / 1024).map(|i| (stream((i / 63) as u64), i % 63 * 1024, 1024)),
+    );
+    let few = |i: usize| (stream(2 + i as u64 % 38), i / 38 * 2 + 1, 1);
+    // They are compacted at the 1,025th, and then as many come again. In
+    // packets of their own, they are compacted for what they waste.
+    send_alone(world, (0..480).map(few));
+    send(world, (480..500).chain(0..480).map(few));
+}
+
+/// Every stream has 1,000 pieces for a moment, each of them twice, and then
+/// the application reads it to its end or to the last octet that came.
+fn fill_and_read(world: &mut World, fin: bool) {
+    for i in 0..STREAMS {
+        send(world, (0..1000).map(|n| (stream(i), n / 2 * 2 + 1, 1)));
+        let rest = [b'x'; 600];
+        world.frames(Space::Data, &stream_frame(stream(i), 0, &rest, false));
+        world.frames(Space::Data, &stream_frame(stream(i), 600, &rest, fin));
+        let place = world.place(stream(i));
+        let place = place.unwrap_or_else(|| panic!("stream {i}: {:?}", world.kinds));
+        world.step(step::READ, &[place, 0]);
+    }
+}
+
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `stays` and `most` are what was measured in December 2026, and about a
+/// tenth.
+fn measure(name: &str, stays: usize, most: usize, fill: &dyn Fn(&mut World)) {
+    let before = fuzz_alloc::live();
+    fuzz_alloc::reset_peak();
+    let mut world = world();
+    fill(&mut world);
+    assert!(world.is_open(), "{name}: {:?}", world.kinds);
+    let live = fuzz_alloc::live() - before;
+    let peak = fuzz_alloc::peak() - before;
+    let kept = world.stats().reassembly;
+    eprintln!(
+        "{name}: {} KiB, at most {} KiB; {} pieces, {} wasted, {} copied in {} times",
+        live / KIB,
+        peak / KIB,
+        kept.chunks,
+        kept.waste,
+        kept.copied,
+        kept.compactions
+    );
+    assert!(live <= stays * KIB, "{name}: over {stays} KiB stay");
+    assert!(peak <= most * KIB, "{name}: over {most} KiB");
+    world.end();
 }
 
 #[test]
 fn a_connection_with_full_windows() {
+    let _turn = turn();
     // Whatever is made once for each process.
     drop(world());
-    // Each `most` is what was measured in December 2026, and about a tenth.
-    let measure = |name, most: usize, fill: &dyn Fn(&mut World)| {
-        let before = fuzz_alloc::live();
-        fuzz_alloc::reset_peak();
+    measure("idle", 10, 16, &|_| {});
+    measure("whole pieces", 170, 180, &|world| send(world, full(1024)));
+    measure("single octets", 270, 425, &|world| send(world, full(1)));
+    measure("single octets, the last first", 265, 510, &|world| {
+        send(world, full(1).rev())
+    });
+    // A connection takes 512 gaps, and looks when there are over 1,024
+    // pieces. In packets of their own, they waste more than it allows after
+    // the first 29.
+    for streams in [1, 8, STREAMS] {
+        let name = format!("gaps in {streams} streams");
+        measure(&name, 106, 110, &|world| send(world, gaps(streams, 1000)));
+        let name = format!("{name}, one in each packet");
+        measure(&name, 138, 161, &|world| {
+            send_alone(world, gaps(streams, 500))
+        });
+    }
+    measure("full windows with 500 gaps", 200, 207, &|world| {
+        send(
+            world,
+            (0..500).map(|i| (stream(i / 250), (i % 250) as usize * 262, 261)),
+        );
+    });
+    measure("all that may come", 300, 305, &fill_the_receive_window);
+    measure("streams with one octet", 26, 27, &|world| {
+        send(world, (0..STREAMS).map(|i| (stream(i), 0, 1)));
+    });
+    measure("streams that were read to their end", 59, 151, &|world| {
+        fill_and_read(world, true)
+    });
+    measure("streams that were read and are open", 59, 151, &|world| {
+        fill_and_read(world, false)
+    });
+    measure("sending", 150, 214, &fill_the_send_window);
+    measure("all that may come, and sending", 396, 461, &|world| {
+        fill_the_receive_window(world);
+        fill_the_send_window(world);
+    });
+}
+
+/// One gap more than a connection takes ends it, in however many streams
+/// they are. A peer that means well makes about 55 (`crates/quic`'s tests).
+#[test]
+fn too_many_gaps_end_the_connection() {
+    let _turn = turn();
+    for streams in [1, 8, STREAMS] {
+        let mut taken = world();
+        send_alone(&mut taken, gaps(streams, 512));
+        assert!(taken.is_open(), "{streams} streams: {:?}", taken.kinds);
+        // It looks when it has to compact, so not at the first one more.
+        send_alone(&mut taken, gaps(streams, 560).skip(512));
+        assert!(taken.kinds.contains(&"too-many-gaps"), "{streams} streams");
+        taken.end();
+
+        let mut many = world();
+        send(&mut many, gaps(streams, 1200));
+        assert!(many.kinds.contains(&"too-many-gaps"), "{streams} streams");
+        many.end();
+    }
+}
+
+/// What compacting costs: the octets that it copies for each octet that
+/// comes. [`World`] holds every input to a limit, which the fuzzer looks for
+/// a way over; these are the worst that are known.
+#[test]
+fn compacting_is_rare() {
+    let _turn = turn();
+    let measure = |name, most: u64, fill: &dyn Fn(&mut World)| {
         let mut world = world();
         fill(&mut world);
         assert!(world.is_open(), "{name}: {:?}", world.kinds);
-        let live = fuzz_alloc::live() - before;
-        let peak = fuzz_alloc::peak() - before;
-        eprintln!("{name}: {} KiB, at most {} KiB", live / KIB, peak / KIB);
-        assert!(peak <= most * KIB, "{name}: over {most} KiB");
+        let stats = world.stats();
+        let (came, kept) = (stats.udp_rx.bytes, stats.reassembly);
+        let packets = stats.udp_rx.datagrams;
+        eprintln!(
+            "{name}: {came} octets came in {packets} packets, {} copied in {} times",
+            kept.copied, kept.compactions
+        );
+        assert!(kept.copied <= most * came, "{name}: {}", kept.copied);
+        assert!(4 * kept.compactions <= packets, "{name}: at every packet");
         world.end();
     };
-
-    measure("idle", 20, &|_| {});
-    measure("whole pieces", 180, &|world| {
-        send(world, (0..WINDOW / 1024).map(|i| (0, i * 1024, 1024)));
+    measure("whole pieces", 1, &|world| send(world, full(1024)));
+    measure("single octets", 4, &|world| send(world, full(1)));
+    measure("one octet in each packet", 1, &|world| {
+        send_alone(world, (0..4000).map(|i| (0, i, 1)))
     });
-    measure("single octets", 475, &|world| {
-        send(world, (0..WINDOW).map(|i| (0, i, 1)));
+    measure("gaps, one in each packet", 1, &|world| {
+        send_alone(world, gaps(STREAMS, 500))
     });
-    measure("single octets, the last first", 475, &|world| {
-        send(world, (0..WINDOW).rev().map(|i| (0, i, 1)));
-    });
-    // quinn ends a connection with over 1,024 gaps in a stream. These are
-    // near the most that it takes, in few packets and in one packet each.
-    measure("gaps in one stream", 190, &|world| {
-        send(world, (0..1000).map(|i| (0, 2 * i + 1, 1)));
-    });
-    measure("gaps in 8 streams", 1025, &|world| {
-        send(world, (0..8 * 1000).map(gap_in_8));
-    });
-    measure("gaps, one in each packet", 330, &|world| {
-        for i in 0..1000 {
-            let mut frames = stream_frame(0, 2 * i + 1, b"x", false);
-            frames.resize(1150, 0);
-            world.frames(Space::Data, &frames);
-        }
-    });
-    measure("gaps in 8 streams, one in each packet", 1510, &|world| {
-        for (id, offset, _) in (0..8 * 1000).map(gap_in_8) {
-            let mut frames = stream_frame(id, offset as u64, b"x", false);
-            frames.resize(1150, 0);
-            world.frames(Space::Data, &frames);
-        }
-    });
-    // All that a peer may do at once: the streams of both kinds.
-    let everywhere = |i: usize| {
-        let stream = i as u64 % 40;
-        let id = if stream < 32 {
-            4 * stream
-        } else {
-            4 * (stream - 32) + 2
-        };
-        (id, i / 40 * 2 + 1, 1)
-    };
-    measure("gaps in all 40 streams", 4900, &|world| {
-        send(world, (0..40 * 1000).map(everywhere));
-    });
-    measure(
-        "gaps in all 40 streams, one in each packet",
-        6400,
-        &|world| {
-            for (id, offset, _) in (0..40 * 1000).map(everywhere) {
-                let mut frames = stream_frame(id, offset as u64, b"x", false);
-                frames.resize(1150, 0);
-                world.frames(Space::Data, &frames);
-            }
-        },
-    );
-    measure("full windows with 1,000 gaps", 330, &|world| {
-        send(world, (0..1000).map(|i| (0, i * 131, 130)));
-    });
-    measure("sending", 220, &fill_the_send_window);
-    measure("gaps in 8 streams, and sending", 1250, &|world| {
-        send(world, (0..8 * 1000).map(gap_in_8));
-        fill_the_send_window(world);
+    // 480 pieces of up to 190 octets, each of which grows by one octet at a
+    // time, so that all of them are copied each time.
+    measure("many that grow", 16, &|world| {
+        let grow = |n: usize| (0..480).map(move |i| (stream(i), i as usize / 40 * 200 + n + 1, 1));
+        send(world, (0..190).flat_map(grow));
     });
 }
