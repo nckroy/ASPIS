@@ -187,7 +187,7 @@ fn main() {
             build(Flavor::Test);
             check_test_markers();
             let image = fuzz_kernel::image(&aspis_kfuzz::plan::Plan::default());
-            check_test_programs(&image, "fuzz-worker").unwrap_or_else(|e| fail(e));
+            check_test_programs(&image, "fuzz-worker", false).unwrap_or_else(|e| fail(e));
         }
         "grub" => {
             grub();
@@ -551,10 +551,21 @@ const TEST_MARKERS: [&[u8]; 5] = [
     RT_TEST_MARKER,
 ];
 
-/// `svc #0x7e57`, the test trap's instruction (C12), as the images hold it:
-/// little-endian, at a 4-byte-aligned offset.
+/// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
+/// offset.
+fn svc(n: u16) -> [u8; 4] {
+    (0xd400_0001u32 | u32::from(n) << 5).to_le_bytes()
+}
+
+/// `svc #0x7e57`, the test trap's instruction (C12).
 fn svc_trap() -> [u8; 4] {
-    (0xd400_0001u32 | 0x7e57 << 5).to_le_bytes()
+    svc(kabi::TRAP)
+}
+
+/// `svc #0x1f01`, the test builds' UART read (C19a; kernel specification
+/// K92).
+fn svc_uart() -> [u8; 4] {
+    svc(kabi::TEST_UART_READ)
 }
 
 /// The parts of an image that are loaded, where [`check_production`] looks
@@ -695,8 +706,10 @@ fn has_marker(bytes: &[u8], marker: &[u8]) -> bool {
 /// [`RT_TEST_MARKER`] in what they load, and the root server the
 /// test trap's `svc` too, where [`check_production`]'s scan of
 /// `initfs.img` would find them. The child reports through its exit
-/// status, not the trap, so it holds no `svc` of it.
-fn check_test_programs(bytes: &[u8], child: &str) -> Result<(), String> {
+/// status, not the trap, so it holds no `svc` of it. With `reads_uart`,
+/// the root server holds the UART read's `svc` too, as the test root
+/// program does; the kernel-call fuzzer's supervisor never reads.
+fn check_test_programs(bytes: &[u8], child: &str, reads_uart: bool) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     for name in [initfs::ROOT_SERVER_NAME, child] {
         let e = image
@@ -713,6 +726,11 @@ fn check_test_programs(bytes: &[u8], child: &str) -> Result<(), String> {
         if name == initfs::ROOT_SERVER_NAME && !holds(&loaded, svc_trap()) {
             return Err(format!(
                 "the test {name} lacks the test trap's svc: check-production can't see it"
+            ));
+        }
+        if name == initfs::ROOT_SERVER_NAME && reads_uart && !holds(&loaded, svc_uart()) {
+            return Err(format!(
+                "the test {name} lacks the UART read's svc: check-production can't see it"
             ));
         }
     }
@@ -742,14 +760,15 @@ fn check_test_markers() {
     }
     let initfs = fs::read(out.join("initfs.img")).unwrap();
     for child in ["test-child", "test-call"] {
-        check_test_programs(&initfs, child).unwrap_or_else(|e| fail(e));
+        check_test_programs(&initfs, child, true).unwrap_or_else(|e| fail(e));
     }
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
 /// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
-/// `svc #0x7e57` or a semihosting call (`hlt #0xf000`) in what it loads
+/// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
+/// (`hlt #0xf000`) in what it loads
 /// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]).
 fn check_production() {
     let out = Flavor::Production.out();
@@ -781,6 +800,9 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
     if holds(&code, svc_trap()) {
         return Err(format!("{name} holds the test trap's svc"));
+    }
+    if holds(&code, svc_uart()) {
+        return Err(format!("{name} holds the test builds' UART read's svc"));
     }
     Ok(())
 }
@@ -1095,6 +1117,11 @@ fn test(host_only: bool) {
     if qemu::run(&opts) != 0 {
         failed.push("corrupt root server".into());
     }
+    eprintln!("xtask: an initial image with no root server");
+    if let Err(e) = no_root_server_case() {
+        eprintln!("xtask: {e}");
+        failed.push("no root server".into());
+    }
     if failed.is_empty() {
         eprintln!("xtask: all tests passed");
     } else {
@@ -1277,6 +1304,61 @@ fn corrupt_root_server() -> PathBuf {
     }
     fs::write(out.join("initfs.img"), &img).unwrap();
     out
+}
+
+/// The kernel's words for an initial image with no `root-server` entry.
+const NO_ROOT_SERVER: &str = "KERNEL PANIC: the initial image has no root-server entry";
+
+/// Boots the test kernel with an initial image that has no `root-server`
+/// entry ([`without_root_server`]): the stub finds none, and the kernel
+/// panics before it runs a test (ADR 0073, rule 10; C19a). The production
+/// kernel panics in the same place. A test kernel's panic ends QEMU with
+/// status 101.
+fn no_root_server_case() -> Result<(), String> {
+    let opts = qemu::Options {
+        flavor: Flavor::Test,
+        config: "a72-v2".into(),
+        images: Some(without_root_server()),
+        reject: Some("root server: ".into()),
+        ..qemu::Options::default()
+    };
+    match qemu::run_capturing(&opts) {
+        (101, seen) if seen.contains(NO_ROOT_SERVER) => Ok(()),
+        (101, _) => Err(format!("the kernel panicked without \"{NO_ROOT_SERVER}\"")),
+        (status, _) => Err(format!("status {status} instead of a panic's 101")),
+    }
+}
+
+/// A copy of the test images in `build/test-no-root/`, whose initial image
+/// holds every entry but `root-server`. A test build's stub waives the
+/// whole image's digest. Returns the directory.
+fn without_root_server() -> PathBuf {
+    let from = Flavor::Test.out();
+    let out = build_dir().join("test-no-root");
+    fs::create_dir_all(&out).unwrap();
+    fs::copy(from.join("aspis.efi"), out.join("aspis.efi")).unwrap();
+    let img = fs::read(from.join("initfs.img")).unwrap();
+    let img = drop_root_server(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
+    fs::write(out.join("initfs.img"), img).unwrap();
+    out
+}
+
+/// The initial image `img` without its `root-server` entry.
+fn drop_root_server(img: &[u8]) -> Result<Vec<u8>, String> {
+    let image = initfs::Image::parse(img).map_err(|e| e.to_string())?;
+    if image.entry(initfs::ROOT_SERVER_NAME).is_none() {
+        return Err("it has no root-server entry to leave out".into());
+    }
+    let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
+    for e in image.entries() {
+        if e.kind == initfs::Kind::Manifest {
+            b.manifest(e.data.to_vec());
+        } else if e.name != initfs::ROOT_SERVER_NAME {
+            b.add(e.name, e.kind, e.data.to_vec())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 /// The nightly matrix (ADR 0036, rule 4): each CPU with each GIC, at 1, 4
@@ -1896,6 +1978,13 @@ mod tests {
         let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
         assert!(e.contains("test trap's svc"), "{e}");
 
+        // The UART read's svc too.
+        let mut w = Writer::program();
+        w.patch(layout::TEXT + 0x40, &svc_uart());
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("UART read's svc"), "{e}");
+        assert_eq!(svc_uart(), 0xd403_e021u32.to_le_bytes());
+
         // Outside every PT_LOAD's file data, as debugging information may
         // hold it by chance: not loaded, so not found.
         let mut w = Writer::program();
@@ -1957,21 +2046,35 @@ mod tests {
         };
         let good = program(layout::RELRO + 0x40, layout::TEXT + 0x10);
         assert_eq!(
-            check_test_programs(&image(good.clone(), good.clone()), "test-child"),
+            check_test_programs(&image(good.clone(), good.clone()), "test-child", false),
+            Ok(())
+        );
+
+        // The UART read's svc is asked for only of a program that reads.
+        let e = check_test_programs(&image(good.clone(), good.clone()), "test-child", true)
+            .unwrap_err();
+        assert!(e.contains("root-server lacks the UART read's svc"), "{e}");
+        let mut w = Writer::program();
+        w.patch(layout::RELRO + 0x40, RT_TEST_MARKER);
+        w.patch(layout::TEXT + 0x10, &svc_trap());
+        w.patch(layout::TEXT + 0x14, &svc_uart());
+        assert_eq!(
+            check_test_programs(&image(w.build(), good.clone()), "test-child", true),
             Ok(())
         );
 
         // The marker past every segment's file data isn't loaded.
         let unloaded = program(layout::DATA + 0x800, layout::TEXT + 0x10);
-        let e = check_test_programs(&image(good.clone(), unloaded), "test-child").unwrap_err();
+        let e =
+            check_test_programs(&image(good.clone(), unloaded), "test-child", false).unwrap_err();
         assert!(e.contains("test-child lacks ASPIS-RT-TESTING"), "{e}");
         let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
-        let e = check_test_programs(&image(no_svc, good.clone()), "test-child").unwrap_err();
+        let e = check_test_programs(&image(no_svc, good.clone()), "test-child", false).unwrap_err();
         assert!(e.contains("root-server lacks the test trap's svc"), "{e}");
         // The child reports through its exit status: no svc is needed.
         let no_svc = program(layout::RELRO + 0x40, layout::DATA + 0x800);
         assert_eq!(
-            check_test_programs(&image(good.clone(), no_svc), "test-child"),
+            check_test_programs(&image(good.clone(), no_svc), "test-child", false),
             Ok(())
         );
 
@@ -1979,8 +2082,37 @@ mod tests {
         b.manifest(Vec::new());
         b.add(initfs::ROOT_SERVER_NAME, initfs::Kind::Executable, good)
             .unwrap();
-        let e = check_test_programs(&b.build().unwrap(), "test-child").unwrap_err();
+        let e = check_test_programs(&b.build().unwrap(), "test-child", false).unwrap_err();
         assert!(e.contains("no test-child entry"), "{e}");
+    }
+
+    /// The image with no root server keeps every other entry, and an image
+    /// without one is refused.
+    #[test]
+    fn the_image_without_a_root_server() {
+        let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
+        b.manifest(b"manifest".to_vec());
+        for (name, kind) in [
+            ("child", initfs::Kind::Executable),
+            (initfs::ROOT_SERVER_NAME, initfs::Kind::Executable),
+            ("plan", initfs::Kind::Data),
+        ] {
+            b.add(name, kind, name.as_bytes().to_vec()).unwrap();
+        }
+        let img = b.build().unwrap();
+        let without = drop_root_server(&img).unwrap();
+        let entries = |img: &[u8]| -> Vec<(String, initfs::Kind, Vec<u8>)> {
+            let image = initfs::Image::parse(img).unwrap();
+            image
+                .entries()
+                .map(|e| (e.name.to_string(), e.kind, e.data.to_vec()))
+                .collect()
+        };
+        let mut want = entries(&img);
+        want.retain(|(name, ..)| name != initfs::ROOT_SERVER_NAME);
+        assert_eq!(entries(&without), want);
+        assert_eq!(want.len(), 3);
+        assert!(drop_root_server(&without).is_err());
     }
 
     /// A PE image of the sections `(name, raw data)`, with no optional

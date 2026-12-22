@@ -11,7 +11,10 @@
 //! or queued on the endpoint as a sender, so the kernel never buffers the
 //! message (`crate::ipc::fault`, C14). A timeout fault donates no context.
 //! Without a fault endpoint, the thread is suspended and the fault logged
-//! (ADR 0042, rule 1). Without a timeout endpoint, a budget that runs out
+//! (ADR 0042, rule 1), but for a thread of the root server's
+//! (`crate::root::owns_thread`): no one would be left to notice, so the
+//! kernel panics, naming the thread and the fault (ADR 0082, rule 6; C19a).
+//! Without a timeout endpoint, a budget that runs out
 //! waits for its refill instead ([`super::run`]).
 //!
 //! The handler's reply on the fault's reply object resumes the thread: it
@@ -131,11 +134,20 @@ pub fn raise_with(t: Tcb, kind: Kind, esr: u64, addr: u64, extra: u64) {
 }
 
 /// A fault with no fault endpoint: the thread is suspended and the fault
-/// logged, unless the thread is being destroyed (K50).
+/// logged, unless the thread is being destroyed (K50). Panics for a thread
+/// of the root server's (module docs), with no register's contents but the
+/// PC and the fault's own.
 fn no_handler(t: Tcb, kind: Kind, esr: u64, pc: u64, addr: u64) {
     t.set(flag::RESUMED, false);
     if t.has(flag::DEAD) {
         return;
+    }
+    if crate::root::owns_thread(t) {
+        panic!(
+            "root server thread {:#x}: {} fault at PC {pc:#x}, ESR {esr:#x}, address {addr:#x}",
+            t.0,
+            kind.name()
+        );
     }
     crate::klog!(
         Warning,
@@ -157,7 +169,8 @@ fn no_handler(t: Tcb, kind: Kind, esr: u64, pc: u64, addr: u64) {
 /// The thread's copy of an endpoint in `role` is being removed (its unbind
 /// step). A fault still queued on that endpoint is withdrawn (K50): the
 /// thread is then one with no such endpoint. Without a fault endpoint it is
-/// suspended and the fault logged; without a timeout endpoint, a timeout
+/// suspended and the fault logged, or the kernel panics if it is the root
+/// server's (module docs); without a timeout endpoint, a timeout
 /// fault becomes a wait for the refill, and a context-withdrawn fault a
 /// silent strand (K08).
 pub fn unbind_endpoint(t: Tcb, role: Binding) {

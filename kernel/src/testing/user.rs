@@ -435,6 +435,17 @@ global_asm!(
     "    TRAP 0",
     "    b .",
     "",
+    // svc_uart(): the test builds' UART read, which only the root server's
+    // threads may make: an unknown-system-call fault here; if its handler
+    // resumes it, reports 0x51 and ends (C19a).
+    ".global aspis_user_svc_uart",
+    "aspis_user_svc_uart:",
+    "    svc #0x1f01",
+    "    mov x0, #0x51",
+    "    TRAP 2",
+    "    TRAP 0",
+    "    b .",
+    "",
     // C70's programs (kernel specification, "Debugger access to threads
     // and memory"; `crate::debug::tests`).
     //
@@ -570,6 +581,7 @@ unsafe extern "C" {
     static aspis_user_pager: u8;
     static aspis_user_library_calls: u8;
     static aspis_user_svc_real: u8;
+    static aspis_user_svc_uart: u8;
     static aspis_user_straight: u8;
     static aspis_user_step_loop: u8;
     static aspis_user_bytes_up: u8;
@@ -653,6 +665,9 @@ pub enum Program {
     /// `svc #0x0303`, a real call's number, from outside the library: an
     /// unknown-system-call fault; resumed, reports 0x51 and ends (C17a).
     SvcReal,
+    /// `svc #0x1f01`, the UART read, which is the root server's alone: an
+    /// unknown-system-call fault; resumed, reports 0x51 and ends (C19a).
+    SvcUart,
     /// Twelve adds to x0, reports it, ends (C70).
     Straight,
     /// x0 rounds of three instructions, counted in x1; reports the count,
@@ -713,6 +728,7 @@ impl Program {
             Program::Pager => &raw const aspis_user_pager,
             Program::LibraryCalls => &raw const aspis_user_library_calls,
             Program::SvcReal => &raw const aspis_user_svc_real,
+            Program::SvcUart => &raw const aspis_user_svc_uart,
             Program::Straight => &raw const aspis_user_straight,
             Program::StepLoop => &raw const aspis_user_step_loop,
             Program::BytesUp => &raw const aspis_user_bytes_up,

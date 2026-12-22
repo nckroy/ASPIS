@@ -8,8 +8,8 @@
 //! place of the production placeholder, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R29, then
-//! R31 (R30 is kept for the test-build UART read, K92), in order, reports `STEP | n` through the test trap as each passes, then
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R31 in
+//! order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
 //!
@@ -45,6 +45,7 @@
 //! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor, with two cores or more, is any of 25 that come from a pull's start to well after it |
 //! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, and nothing more but the close, on a session that it doesn't know |
 //! | R29 | A one-way request; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
+//! | R30 | The test builds' UART read (K92): the octets the kernel's test put in the receive FIFO, once, then none |
 //! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
@@ -1267,6 +1268,22 @@ fn rndr() -> Option<u64> {
     (ok == 1).then_some(n)
 }
 
+/// What the kernel's `root_server` test put in the UART's receive FIFO
+/// (`kernel/src/root_tests.rs` holds the same octets).
+const TYPED: &[u8] = b"aspis";
+
+/// R30: the UART read (module docs).
+fn serial() {
+    let r = testing::uart_read();
+    assert_eq!(r.octets.get(..r.len), Some(TYPED), "R30: the serial line");
+    assert!(
+        !r.overrun && r.octets.iter().skip(r.len).all(|&b| b == 0),
+        "R30: {r:?}"
+    );
+    let none = testing::UartInput::default();
+    assert_eq!(testing::uart_read(), none, "R30: a second read");
+}
+
 /// R31: the startup block's 1.1 records (module docs).
 fn prefixes(start: &Start<'_>, l: &mut Lab<'_>) {
     // Its own: number 0, which the kernel wrote (K90), read from the mapped
@@ -1330,7 +1347,7 @@ fn untyped_at(start: &Start<'_>, k: usize) -> Option<u64> {
     aspis_rt::untyped::physical(start, k)
 }
 
-/// Runs R0 to R29, then R31 (module docs).
+/// Runs R0 to R31 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));
@@ -1435,6 +1452,9 @@ fn main(start: &mut Start<'_>) -> u64 {
 
     debugging::run(&mut l, control[0]);
     calls::run(&mut l, &mut start.slots, control);
+
+    serial();
+    passed(30);
 
     prefixes(start, &mut l);
     passed(31);

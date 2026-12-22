@@ -59,8 +59,13 @@
 //!    `start_secondaries`, never before.
 //!
 //! Every page the kernel takes here is boot memory, never given back (ADR
-//! 0048, rule 2). Without a record, nothing is built, and root slots 3
-//! and 32 to 34 stay empty.
+//! 0048, rule 2).
+//!
+//! **A node without a root server stops** (C19a). Without a record, nothing
+//! is built, and [`start_thread`] panics, in both flavors: nothing would
+//! ever run (ADR 0073, rule 10). So does a fault in one of the root
+//! server's threads that no handler takes ([`owns_thread`];
+//! `crate::sched::fault`; ADR 0082, rule 6).
 
 use crate::cap::boot as cboot;
 use crate::cap::{self, boot::BootSpace};
@@ -137,10 +142,20 @@ pub struct Placed {
 static PLACED: BootCell<Option<Placed>> = BootCell::new(None);
 
 /// What [`place`] built, or `None` when the initial image has no root
-/// server.
+/// server, which [`start_thread`] refuses.
 pub fn placed() -> Option<Placed> {
     // SAFETY: written only by `place`, during boot.
     *unsafe { PLACED.get() }
+}
+
+/// Whether `t` is one of the root server's threads: its address space is
+/// the root server's. Every thread the root server makes for itself has
+/// that space, whoever made it, and a process it spawns has its own.
+pub fn owns_thread(t: crate::sched::object::Tcb) -> bool {
+    let Cap::AddressSpace { base, .. } = t.slot_cap(2) else {
+        return false;
+    };
+    placed().is_some_and(|p| p.space == base)
 }
 
 /// The start area's layout: one thread-pointer page and the default stack
@@ -625,11 +640,11 @@ pub fn publish_cpu_features(features: u64) {
 
 /// Gives the first thread its spaces, its IPC buffer and its registers,
 /// once the scheduler has made it, and logs where the root server is
-/// (module docs, step 3). Under the kernel lock, on the boot core.
+/// (module docs, step 3). Panics if there is none. Under the kernel lock,
+/// on the boot core.
 pub fn start_thread() {
     let Some(p) = placed() else {
-        crate::klog!(Notice, "root", "no root server in the initial image");
-        return;
+        panic!("the initial image has no root-server entry");
     };
     let thread = cboot::root_slot(cboot::FIRST_THREAD);
     if let Err(e) = crate::sched::thread::configure_space(

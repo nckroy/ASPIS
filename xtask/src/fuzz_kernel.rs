@@ -43,7 +43,8 @@
 //! silent for `--silence` seconds is one too: the host stops QEMU over its
 //! monitor, reads each core's registers and the program's index, and
 //! names the program counters. `the fuzzer itself failed:` is no finding
-//! but a failure of the harness. Each finding has a *title* ([`title`]),
+//! but a failure of the harness, and so is a fault of the supervisor's own,
+//! which the kernel calls a root server thread's ([`harness_failure`]). Each finding has a *title* ([`title`]),
 //! which a replay and a shrink must meet again, and a directory under
 //! `build/fuzz-kernel/findings/` with the program, the raw UART log, the
 //! symbolized report and a summary ([`Finding`]).
@@ -339,7 +340,7 @@ fn boot(m: &Machine, b: &Boot) -> Ran {
         index = at.or(index);
         End::Silent(message, pcs)
     } else if let Some(m) = seen.lines().find_map(|l| l.strip_prefix("KERNEL PANIC: ")) {
-        match m.strip_prefix("the fuzzer itself failed: ") {
+        match harness_failure(m) {
             Some(why) => End::Broken(why.to_string()),
             None => End::Finding(m.to_string()),
         }
@@ -355,6 +356,20 @@ fn boot(m: &Machine, b: &Boot) -> Ran {
         index,
         base,
     }
+}
+
+/// What the harness got wrong, if the panic `message` says that it failed,
+/// and not the kernel (module docs): in its own words, or as the kernel's
+/// words for a fault in a thread of the root server's, which is the
+/// supervisor in fuzz mode (`kernel/src/sched/fault.rs`; C19a).
+fn harness_failure(message: &str) -> Option<&str> {
+    message
+        .strip_prefix("the fuzzer itself failed: ")
+        .or_else(|| {
+            message
+                .starts_with("root server thread ")
+                .then_some(message)
+        })
 }
 
 /// Stops a silent guest and reads what it can: the message, each core's
@@ -2098,6 +2113,18 @@ fn find_plant(m: &Machine, p: &Planted, seed: u64, spacing: u64, silence: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_of_the_harness_is_no_finding() {
+        assert_eq!(
+            harness_failure("the fuzzer itself failed: it made no calls"),
+            Some("it made no calls")
+        );
+        let fault = "root server thread 0x41000: unmapped fault at PC 0x400000, ESR 0x92000046, address 0x0 (kernel/src/sched/fault.rs:150)";
+        assert_eq!(harness_failure(fault), Some(fault));
+        assert_eq!(harness_failure("audit: links: slot 0x4000"), None);
+        assert_eq!(harness_failure("fuzz finding: a root server thread "), None);
+    }
 
     #[test]
     fn titles() {

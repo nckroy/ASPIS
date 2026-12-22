@@ -1080,6 +1080,10 @@ mod tests {
         let mut img = good();
         code(&mut img)[i..i + 4].copy_from_slice(&svc(kabi::TRAP));
         refused(&img, "not a kabi call number");
+        // The UART read's, test builds' alone (K92).
+        let mut img = good();
+        code(&mut img)[i..i + 4].copy_from_slice(&svc(kabi::TEST_UART_READ));
+        refused(&img, "not a kabi call number");
         // Another call's number in a function.
         let mut img = good();
         code(&mut img)[i..i + 4].copy_from_slice(&svc(kabi::call::EVENTCOUNT_ADVANCE));

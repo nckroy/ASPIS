@@ -26,6 +26,7 @@
 //! | [`REAL_FIRST`]–[`REAL_LAST`] | Real numbers, blocks 0x00 to 0x13 |
 //! | [`SPARE_FIRST`]–[`SPARE_LAST`] | Spare: block 0x14 is `aspis.kernel.clock`'s (0x0114), which makes no call, and blocks 0x15 to 0x1f match ADR 0070's spare interface numbers 0x0115 to 0x011f; today an unknown-system-call fault |
 //! | [`FAULT_FROM`] and up | Always an unknown-system-call fault |
+//! | [`TEST_UART_READ`] | The root server's UART read, in test builds only; spare, so a fault, in production |
 //! | [`TRAP`] | The test trap, in test builds only |
 //!
 //! A number the kernel doesn't know, or any `svc` from outside the
@@ -64,6 +65,15 @@ pub const REAL_LAST: u16 = 0x13ff;
 pub const SPARE_FIRST: u16 = 0x1400;
 /// The last spare number.
 pub const SPARE_LAST: u16 = 0x1fff;
+/// The UART read's immediate, `svc #0x1f01`, in test builds only (C19a;
+/// kernel specification K92): the root server's boot monitor polls the
+/// serial line with it. Block 0x1f, the last spare one, is held for test
+/// builds. It is no call ([`is_call`]) and no method: the library, one
+/// binary for both flavors, has no function for it, and `cargo xtask
+/// check-production` refuses its encoding in the production image. A
+/// production kernel faults on it, as a test kernel does unless the caller
+/// is a thread of the root server's.
+pub const TEST_UART_READ: u16 = 0x1f01;
 /// From here every immediate is an unknown-system-call fault, whatever
 /// the kernel's version.
 pub const FAULT_FROM: u16 = 0x2000;

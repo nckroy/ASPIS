@@ -6,15 +6,23 @@
 //! 0048, rules 1, 2 and 4). A test image always carries a root server, the
 //! test root program, so each test asserts that the boot built it. They
 //! read what the boot made and change nothing: the `root_server` test
-//! resumes the thread.
+//! resumes the thread. The last ones give the root server's space threads
+//! of their own, for the panic at a fault no one handles and the UART read
+//! (C19a).
 
 use crate::cap::{self, DirectSlots, boot as cboot};
+use crate::ipc::testkit::{endpoint_obj, idle_thread_in, queue_len, scratch};
 use crate::mm::phys::{DirectMem, Window};
 use crate::root::{self, Placed};
-use crate::sched::object::Tcb;
+use crate::sched::object::{Tcb, Wait, flag};
+use crate::sched::testkit::{self, Spec};
+use crate::sched::{fault, thread};
+use crate::testing::user::Program;
+use crate::testing::{catch, driver};
 use crate::vm::{KStore, pool};
 use aspis_startup_block::{Block, Piece, layout};
 use bootinfo::segment_flags;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kcap::SlotRef;
 use kcap::cap::{Binding, Cap};
 use kcap::slot;
@@ -494,17 +502,114 @@ crate::kernel_smp_test!(root_server_features_are_every_cores, {
     );
 });
 
+/// The thread capability's slot and the thread that the tests below fault
+/// or watch: `catch::panics` and the driver take functions, which capture
+/// nothing.
+static FAULTING: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn faulting() -> (SlotRef, Tcb) {
+    let s = SlotRef(FAULTING[0].load(Relaxed));
+    (s, Tcb(FAULTING[1].load(Relaxed)))
+}
+
+fn set_faulting(s: SlotRef, t: Tcb) {
+    FAULTING[0].store(s.0, Relaxed);
+    FAULTING[1].store(t.0, Relaxed);
+}
+
+fn suspended() -> bool {
+    !faulting().1.has(flag::RESUMED)
+}
+
+/// A data abort's syndrome and address, for a thread that never ran.
+const ESR: u64 = 0x9200_0046;
+const ADDRESS: u64 = 0x1000_0000;
+
+/// Expects `run` to panic for the root server's thread `t`.
+fn ends_the_node(t: Tcb, run: fn()) {
+    let m = catch::panics(run);
+    let want = format_args!(
+        "root server thread {:#x}: unmapped fault at PC 0x400120, ESR {ESR:#x}, address {ADDRESS:#x}",
+        t.0
+    );
+    let mut line = crate::log::Line::new();
+    core::fmt::write(&mut line, want).unwrap();
+    assert_eq!(m.as_str(), line.as_str());
+}
+
+crate::kernel_test!(a_fault_no_one_handles_in_a_root_server_thread_panics, {
+    // ADR 0082, rule 6. Not the first thread but another of the root
+    // server's, which never runs: the test raises its fault.
+    let mut sc = scratch(20);
+    let space = cboot::root_slot(cboot::ROOT_SPACE);
+    let (s, t) = idle_thread_in(&mut sc, space, 10);
+    assert!(root::owns_thread(t));
+    assert!(root::owns_thread(Tcb(crate::sched::boot::first_thread())));
+    let regs = crate::sched::object::UserContext {
+        pc: 0x40_0120,
+        ..Default::default()
+    };
+    thread::write_registers(s, &regs).unwrap();
+    set_faulting(s, t);
+    // With no fault endpoint, at the fault.
+    ends_the_node(t, || {
+        fault::raise(faulting().1, fault::Kind::Unmapped, ESR, ADDRESS);
+    });
+    // With one, the fault waits there for a handler, as any thread's.
+    let (e, _) = endpoint_obj(&mut sc);
+    thread::set_endpoint(s, Binding::FaultEndpoint, Some(e)).unwrap();
+    fault::raise(t, fault::Kind::Unmapped, ESR, ADDRESS);
+    assert_eq!((t.wait(), queue_len(e)), (Wait::FaultSend, 1));
+    // Then the endpoint goes, with the fault still queued: the same end.
+    ends_the_node(t, || {
+        let _ = thread::set_endpoint(faulting().0, Binding::FaultEndpoint, None);
+    });
+    // The panic left the endpoint's copy in its slot, with no fault queued.
+    assert_eq!((t.wait(), queue_len(e)), (Wait::None, 0));
+    thread::set_endpoint(s, Binding::FaultEndpoint, None).unwrap();
+    // A thread being destroyed says nothing (K50), whoever's it is, and one
+    // in another space is suspended and logged.
+    t.set(flag::DEAD, true);
+    fault::raise(t, fault::Kind::Unmapped, ESR, ADDRESS);
+    t.set(flag::DEAD, false);
+    let other = testkit::space(&mut sc);
+    let (_, u) = idle_thread_in(&mut sc, other, 10);
+    assert!(!root::owns_thread(u));
+    fault::raise(u, fault::Kind::Unmapped, ESR, ADDRESS);
+    assert_eq!((u.wait(), u.has(flag::RESUMED)), (Wait::None, false));
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
+    // From a thread in another space, as in production from any: an
+    // unknown system call.
+    let mut sc = scratch(20);
+    let u = testkit::spawn(&mut sc, Spec::of(Program::SvcUart));
+    set_faulting(u.thread, u.tcb);
+    assert!(
+        driver::run_until(suspended, testkit::ms(2_000)),
+        "the thread wasn't suspended"
+    );
+    let f = u.tcb.state().fault;
+    assert_eq!(
+        (f.kind, f.addr, f.esr & 0xffff),
+        (fault::Kind::UnknownSyscall as u64, 0x1f01, 0x1f01)
+    );
+    assert_eq!(u.tcb.with(|b| b.ctx.x[..6].iter().sum::<u64>()), 0);
+    testkit::finish(sc);
+});
+
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps passes, R0 to R29, then R31 (R30 is
-/// kept for the test-build UART read, K92), then [`DONE`]; on a
+/// `STEP | n` as each of its steps passes, R0 to R31, then [`DONE`]; on a
 /// panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: [u64; 31] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 31,
-];
+const STEPS: u64 = 32;
+
+/// What the test puts in the UART's receive FIFO for R30 to read:
+/// `programs/test-root` holds the same octets.
+const TYPED: &[u8] = b"aspis";
 const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 60 s of the
@@ -531,8 +636,8 @@ fn message(values: &[u64]) -> ([u8; 256], usize) {
     (m, n)
 }
 
-/// Whether the first thread has stopped: ended, or suspended by a fault
-/// it had no endpoint for.
+/// Whether the first thread has stopped: it ended. A fault it had no
+/// endpoint for panics.
 fn stopped() -> bool {
     !Tcb(crate::sched::boot::first_thread()).has(crate::sched::object::flag::RESUMED)
 }
@@ -547,16 +652,19 @@ fn stopped() -> bool {
 /// the boot did, binds its context again, and configures it to 4 ms in
 /// 10 ms on the boot core. The children the program spawns, and the thread
 /// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
-/// at once. Those of the call steps, R19 on, share 6 ms of the 10. So the
+/// at once. Those of the call steps, R19 to R29, share 6 ms of the 10. So the
 /// boot core's share admits them whatever the core count.
 ///
-/// The program has no fault endpoint: a fault suspends it, and the test
-/// fails naming the fault, its registers and the last step reported. So
-/// does a program that hasn't stopped after [`WAIT_S`] seconds.
+/// The program has no fault endpoint: a fault panics, naming it
+/// (`crate::sched::fault`). A program that hasn't stopped after [`WAIT_S`]
+/// seconds fails the test, naming the last step reported.
+///
+/// The test first puts [`TYPED`] in the UART's receive FIFO, through its
+/// loopback, for the program's UART read (R30; K92).
 pub fn root_server() {
-    use crate::sched::object::{UserContext, flag};
-    use crate::sched::{context, thread};
-    use crate::testing::{driver, report};
+    use crate::sched::context;
+    use crate::sched::object::UserContext;
+    use crate::testing::report;
     let p = placed();
     let first = cboot::root_slot(cboot::FIRST_THREAD);
     let t = Tcb(crate::sched::boot::first_thread());
@@ -604,6 +712,9 @@ pub fn root_server() {
     context::configure(control, ctx, 4_000, 10_000, 0, 0)
         .unwrap_or_else(|e| panic!("can't configure the root server's context: {e:?}"));
 
+    crate::uart::loop_back(TYPED);
+    // QEMU also sends what it loops back: end its line in the log.
+    crate::uart::write("\n");
     report::clear();
     thread::resume(first).unwrap_or_else(|e| panic!("can't resume the root server: {e:?}"));
     let held = driver::run_until(stopped, crate::timer::frequency() * WAIT_S);
@@ -645,7 +756,7 @@ pub fn root_server() {
         );
     }
     // Every step, in order, then the end.
-    let expected = STEPS.iter().map(|k| STEP | k).chain([DONE]);
+    let expected = (0..STEPS).map(|k| STEP | k).chain([DONE]);
     assert!(
         values.iter().copied().eq(expected),
         "the root server reported {values:x?}"

@@ -24,7 +24,9 @@
 //!   charged to the thread, as in seL4 (ADR 0047, rule 3; kernel
 //!   specification, "Scheduling contexts and budgets"). In test builds,
 //!   `svc #0x7e57` is the test trap (`crate::testing::trap`), which skips
-//!   the next check. Then the call check: the `svc` must lie in the
+//!   the next check, and `svc #0x1f01` from one of the root server's
+//!   threads reads the UART (`crate::testing::uart_read`; C19a), which
+//!   skips it too. Then the call check: the `svc` must lie in the
 //!   thread's mapping of the kernel interface library's code
 //!   (`crate::library::called_from`). Then the dispatch: the SVC's
 //!   immediate is the call's number (`crate::syscall::run`; C17a). A
@@ -248,6 +250,10 @@ fn svc(t: Tcb, esr: u64, trapped: u64) {
     #[cfg(aspis_test_build)]
     if crate::testing::fuzz::takes(t, imm, &cx) {
         // The test trap's call, or a planted bug's (C71).
+        return;
+    }
+    #[cfg(aspis_test_build)]
+    if crate::testing::uart_read::takes(t, imm) {
         return;
     }
     // The call check comes before the dispatch: from outside the library,

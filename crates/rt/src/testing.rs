@@ -12,6 +12,9 @@
 //! (70), and its REPORTs carry an argument in `x1` ([`tell`]). The module
 //! exists only in test builds (`cfg(aspis_test_build)`), for the target.
 //!
+//! The root server also reads the serial line with an `svc` of its own,
+//! `svc #0x1f01` ([`uart_read`]; K92).
+//!
 //! **The marker.** `cargo xtask check-production` refuses a production
 //! image that holds the test trap's `svc` or a test marker. This module's
 //! marker, `ASPIS-RT-TESTING`, lies in its own section,
@@ -100,6 +103,56 @@ pub fn raise_spi(intid: u32) -> u64 {
 pub fn raise_msi(handler: u64) -> u64 {
     trap(MSI_WRITE, handler, 0)
 }
+
+/// What [`uart_read`] returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UartInput {
+    /// The octets, zero past [`len`](Self::len).
+    pub octets: [u8; 32],
+    /// How many there are, 0 to 32.
+    pub len: usize,
+    /// Whether the UART lost some since the last read, for want of a
+    /// reader: at the end of these octets, or before a later read's.
+    pub overrun: bool,
+}
+
+/// Takes what the serial line has received, at most 32 octets, without
+/// waiting (C19a; kernel specification K92; `kernel/src/testing/uart_read.rs`).
+/// None come on a machine with no UART. Only the root server's threads may
+/// call it: any other thread faults with an unknown system call.
+pub fn uart_read() -> UartInput {
+    touch();
+    let (status, count): (u64, u64);
+    let mut w = [0u64; 4];
+    // SAFETY: the call takes no arguments, returns in x0 to x5, and touches
+    // none of the program's memory. The registers the C ABI lets a call
+    // clobber are marked clobbered.
+    unsafe {
+        core::arch::asm!(
+            "svc #0x1f01",
+            lateout("x0") status,
+            lateout("x1") count,
+            lateout("x2") w[0],
+            lateout("x3") w[1],
+            lateout("x4") w[2],
+            lateout("x5") w[3],
+            clobber_abi("C"),
+        );
+    }
+    let mut r = UartInput::default();
+    if status != 0 {
+        return r;
+    }
+    for (o, w) in r.octets.as_chunks_mut::<8>().0.iter_mut().zip(w) {
+        *o = w.to_le_bytes();
+    }
+    r.len = (count & !OVERRUN) as usize;
+    r.overrun = count & OVERRUN != 0;
+    r
+}
+
+/// [`uart_read`]'s bit for octets lost, in the count.
+const OVERRUN: u64 = 1 << 63;
 
 /// Ends the test program: the thread suspends itself. It never returns:
 /// if anything resumed the thread, it would end again.

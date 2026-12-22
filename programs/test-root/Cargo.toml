@@ -38,7 +38,7 @@ aspis-elf.workspace = true
 aspis-kil-format.workspace = true
 aspis-interfaces.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
-# The call protocol over kernel IPC, for R19 on: the program is the manager
+# The call protocol over kernel IPC, for R19 to R29: the program is the manager
 # of test-call's processes, and a client of the server's grant minter (C18).
 aspis-session.workspace = true
 aspis-call.workspace = true

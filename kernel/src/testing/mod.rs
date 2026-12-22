@@ -32,6 +32,7 @@ pub mod ring;
 pub mod status;
 pub mod timing;
 pub mod trap;
+pub mod uart_read;
 pub mod user;
 
 use crate::uart;

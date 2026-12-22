@@ -8,6 +8,9 @@
 //! ([`init`]). Once the kernel has its own tables, the UART is mapped in the
 //! device window, and [`rebase`] moves the console there as soon as the
 //! kernel has switched to them.
+//!
+//! The kernel reads it only in test builds, for the root server's boot
+//! monitor ([`read`]; K92; `crate::testing::uart_read`).
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,6 +21,24 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 const DR: usize = 0x00;
 const FR: usize = 0x18;
 const FR_TXFF: u32 = 1 << 5;
+
+/// What only reading needs (test builds only).
+#[cfg(aspis_test_build)]
+mod input {
+    pub const LCR_H: usize = 0x2c;
+    pub const CR: usize = 0x30;
+    /// The data register's error bits: framing, parity and break errors,
+    /// about the octet read, and an overrun, about octets lost after it.
+    pub const DR_BAD: u32 = 0b111 << 8;
+    pub const DR_OVERRUN: u32 = 1 << 11;
+    pub const FR_BUSY: u32 = 1 << 3;
+    pub const FR_RXFE: u32 = 1 << 4;
+    pub const LCR_H_FEN: u32 = 1 << 4;
+    pub const CR_UARTEN: u32 = 1 << 0;
+    pub const CR_LBE: u32 = 1 << 7;
+    pub const CR_TXE: u32 = 1 << 8;
+    pub const CR_RXE: u32 = 1 << 9;
+}
 
 /// The `(base, size)` of the PL011 the kernel drives ([`node`]): the one
 /// `/chosen/stdout-path` names, else the first enabled one. `None`
@@ -98,4 +119,101 @@ pub fn write(s: &str) {
         }
         put(base, b);
     }
+}
+
+/// Reads the register at `offset` of the PL011 at `base`.
+#[cfg(aspis_test_build)]
+fn get(base: usize, offset: usize) -> u32 {
+    // SAFETY: as for `put`; `offset` is one of the PL011's registers.
+    unsafe { core::ptr::read_volatile((base + offset) as *const u32) }
+}
+
+/// Writes the register at `offset` of the PL011 at `base`.
+#[cfg(aspis_test_build)]
+fn set(base: usize, offset: usize, v: u32) {
+    // SAFETY: as for `get`; the callers write the control registers, whose
+    // effects stay in the UART.
+    unsafe { core::ptr::write_volatile((base + offset) as *mut u32, v) }
+}
+
+/// Makes sure the UART receives, through its FIFO. The firmware leaves it
+/// so on QEMU; elsewhere the line is reprogrammed as the PL011's manual
+/// (Arm DDI 0183, UARTCR) says: only once it has sent what it holds, with
+/// the UART disabled.
+#[cfg(aspis_test_build)]
+fn receiving(base: usize) {
+    use input::*;
+    let (cr, lcr) = (get(base, CR), get(base, LCR_H));
+    if cr & (CR_UARTEN | CR_RXE) == CR_UARTEN | CR_RXE && lcr & LCR_H_FEN != 0 {
+        return;
+    }
+    while get(base, FR) & FR_BUSY != 0 {
+        core::hint::spin_loop();
+    }
+    set(base, CR, cr & !CR_UARTEN);
+    set(base, LCR_H, lcr | LCR_H_FEN);
+    set(base, CR, cr | CR_UARTEN | CR_TXE | CR_RXE);
+}
+
+/// Takes the octets the UART has received, at most `out.len()`, without
+/// waiting: how many, and whether it lost any since the last read. One
+/// received with a framing, parity or break error is dropped. `None` if
+/// there is no UART. Under the kernel lock.
+#[cfg(aspis_test_build)]
+pub fn read(out: &mut [u8]) -> Option<(usize, bool)> {
+    use input::*;
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return None;
+    }
+    receiving(base);
+    let (mut n, mut overrun) = (0, false);
+    // At most as many reads as octets asked for, however many are dropped.
+    for _ in 0..out.len() {
+        if get(base, FR) & FR_RXFE != 0 {
+            break;
+        }
+        let d = get(base, DR);
+        overrun |= d & DR_OVERRUN != 0;
+        if d & DR_BAD == 0 {
+            out[n] = d as u8;
+            n += 1;
+        }
+    }
+    Some((n, overrun))
+}
+
+/// Puts `octets`, at most 16, a PL011's smallest FIFO, into the UART's
+/// receive FIFO through its loopback, after emptying it, so a test needs no
+/// one at the other end. Under the kernel lock, which keeps the console's
+/// text out of the loop.
+#[cfg(aspis_test_build)]
+pub fn loop_back(octets: &[u8]) {
+    use input::*;
+    let base = BASE.load(Ordering::Acquire);
+    assert!(
+        base != 0 && octets.len() <= 16,
+        "can't loop {octets:x?} back"
+    );
+    receiving(base);
+    let sent = || {
+        while get(base, FR) & FR_BUSY != 0 {
+            core::hint::spin_loop();
+        }
+    };
+    // What the console still sends isn't to come back.
+    sent();
+    for _ in 0..64 {
+        if get(base, FR) & FR_RXFE != 0 {
+            break;
+        }
+        get(base, DR);
+    }
+    let cr = get(base, CR);
+    set(base, CR, cr | CR_LBE);
+    for &b in octets {
+        put(base, b);
+    }
+    sent();
+    set(base, CR, cr);
 }

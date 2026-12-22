@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_object_id::well_known;
 use kabi::{
-    DECLARED, FAULT_FROM, Impl, METHODS, REAL_FIRST, REAL_LAST, SPARE_FIRST, SPARE_LAST, TRAP,
-    block, call, declared, iface, is_call, kind, number, op,
+    DECLARED, FAULT_FROM, Impl, METHODS, REAL_FIRST, REAL_LAST, SPARE_FIRST, SPARE_LAST,
+    TEST_UART_READ, TRAP, block, call, declared, iface, is_call, kind, number, op,
 };
 use kcap::cap::Kind;
 
@@ -28,6 +28,12 @@ fn the_ranges_follow_each_other_and_the_trap_lies_past_them() {
     // A production kernel faults on the trap's immediate.
     const { assert!(TRAP >= FAULT_FROM) };
     assert!(!is_call(TRAP));
+    // Nor is the test builds' UART read a call: it is spare, in the last
+    // block, whose interface number no interface has.
+    assert!((SPARE_FIRST..=SPARE_LAST).contains(&TEST_UART_READ));
+    assert_eq!((block(TEST_UART_READ), op(TEST_UART_READ)), (0x1f, 1));
+    assert!(iface::ALL.iter().all(|&(i, _)| i != 0x011f));
+    assert!(!is_call(TEST_UART_READ));
 }
 
 #[test]
@@ -215,6 +221,7 @@ fn the_declared_table_has_a_row_for_each_call_and_interface_it_serves() {
         assert!(rows.iter().all(|d| d.call == n));
     }
     assert!(declared(TRAP).is_empty());
+    assert!(declared(TEST_UART_READ).is_empty());
     // Statuses 0 to 2 are never an interface's own (K30).
     assert!(DECLARED.iter().all(|d| d.errors & 0b111 == 0));
 }
