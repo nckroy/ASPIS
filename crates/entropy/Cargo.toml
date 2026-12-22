@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-entropy"
+description = "The entropy service's logic: its pool, health tests, generator, reseeds and restores (ADR 0076; C21)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/gate 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[features]
+# The seed hook of test builds (ADR 0036, rule 7; ADR 0076, rule 13). Off by
+# default, so that a production service can't link it.
+hook = []
+# What the tests and fuzz-gate share: a model of the service, and the fuzz
+# target's entry. No product crate turns it on. It needs std.
+testing = []
+
+[dependencies]
+# HMAC_DRBG and SHA-512 (ADR 0021, rule 8).
+aspis-crypto = { workspace = true, features = ["sha2"] }
+
+[dev-dependencies]
+# Itself, with the hook and what its tests share.
+aspis-entropy = { path = ".", features = ["hook", "testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "cutoffs"
+path = "tests/cutoffs.rs"
+
+[[test]]
+name = "health"
+path = "tests/health.rs"
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+
+[[test]]
+name = "restore"
+path = "tests/restore.rs"
+
+[[test]]
+name = "feeder"
+path = "tests/feeder.rs"
+
+[[test]]
+name = "hook"
+path = "tests/hook.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"

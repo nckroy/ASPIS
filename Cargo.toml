@@ -37,6 +37,7 @@ members = [
     "crates/virtio",
     "crates/memory-server",
     "crates/pager",
+    "crates/entropy",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -153,6 +154,8 @@ aspis-manager = { path = "crates/manager" }
 aspis-names = { path = "crates/names" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }
+# The entropy service's logic (ADR 0076; C21).
+aspis-entropy = { path = "crates/entropy" }
 # The object ID library (ADR 0070, rule 11), without its default
 # `authority` feature: a user that only parses and prints IDs, such as
 # idl-rt, takes no cryptography. One that derives authorities adds it.
