@@ -384,16 +384,26 @@ pub fn give(on: &mut Starts<'_>, e: &Entry<'_>, run: Run) -> Outcome {
         return Outcome::Failed(0);
     };
     let job = jobs::instance(&on.slots.rows, run.entry);
+    let (_, before) = on.devices.pieces.counts();
     let made = on
         .devices
         .make(&on.slots.own, run.entry, &job, core.number, &r);
-    match made {
+    let done = match made {
         Ok(()) => Outcome::Done,
         Err((what, error)) => {
             log!(ERROR, "{name}: {what}: error {error}");
             Outcome::Failed(error)
         }
+    };
+    let (pieces, halves) = on.devices.pieces.counts();
+    if halves > before {
+        log!(
+            INFO,
+            "{name}'s registers are cut out: {halves} halves of {pieces} pieces of device memory \
+             so far"
+        );
     }
+    done
 }
 
 /// B: the run's job is gone, and with it all that it had, or it never came

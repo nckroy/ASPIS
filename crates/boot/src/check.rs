@@ -84,8 +84,10 @@ pub const ROOT_SHARES: [(u32, u32); 3] = [
 /// What a test build's boot monitor takes besides: 2%.
 pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
 /// What the thread that serves `aspis.device_authority` takes of core 0
-/// (C20b): 1%. A device manager asks for some eight drivers in a boot, and
-/// each request takes the thread well under a millisecond.
+/// (C20b): 1%. A device manager asks for some eight drivers in a boot. On
+/// QEMU the first run's requests took 220 to 260 ms each, two or three of
+/// these periods, and a later run's 36 to 104 ms. The drivers start side by
+/// side meanwhile, so nothing waits for the last request but the last driver.
 pub const DEVICES_SHARE: Option<(u32, u32)> = Some((1_000, 100_000));
 /// What the thread that shuts the node down takes of core 0 (C72): 1%. It
 /// waits until the end. In a shutdown it changes shares with the boot

@@ -1009,6 +1009,13 @@ fn crypto_tests() {
     );
 }
 
+/// What the drivers say in every production boot, before the boot is complete
+/// or after it.
+const DRIVERS_READY: [&str; 2] = [
+    "watchdog: ready: the watchdog is not armed",
+    "power-key: ready: ",
+];
+
 fn test(host_only: bool) {
     // The grammars and their vectors, with the Rust checker (ADR 0062,
     // rule 8), then the interfaces, their locks and generated files (ADR
@@ -1071,6 +1078,8 @@ fn test(host_only: bool) {
                 "aspis-boot",
                 "-p",
                 "aspis-devices",
+                "-p",
+                "aspis-driver",
                 "-p",
                 "aspis-pci",
                 "-p",
@@ -1187,11 +1196,13 @@ fn test(host_only: bool) {
         }
         // A production boot through GRUB: the kernel starts the root
         // server (K80), which starts every entry of the boot manifest
-        // (ADR 0073), none so far.
+        // (ADR 0073). The boot doesn't wait for the drivers, which the
+        // device manager asks for (ADR 0075).
         let opts = qemu::Options {
             flavor: Flavor::Production,
             config: config.into(),
-            expect: Some(boot_test::BOOTED.into()),
+            expect: Some("boot complete: ".into()),
+            also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
             reject: vec!["KERNEL PANIC".into()],
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
@@ -1200,6 +1211,8 @@ fn test(host_only: bool) {
                  shortest budget 10 us; unmeasured"
                     .into(),
                 "root server: ".into(),
+                "the SMMUv3 has its tables".into(),
+                "ready device-manager run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             ..qemu::Options::default()
@@ -1911,6 +1924,8 @@ fn lint() {
         "-p",
         "aspis-devices",
         "-p",
+        "aspis-driver",
+        "-p",
         "aspis-pci",
         "-p",
         "aspis-virtio",
@@ -2051,9 +2066,10 @@ fn lint() {
     // the object store the storage server runs, and aspis-gpt, which it
     // finds its partition with (C22), aspis-devices, aspis-pci and
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
-    // drivers' (C20b), aspis-memory, the memory server's policy, and
-    // aspis-pager, the pagers' sweep (C83), aspis-manager, what object
-    // managers share, and aspis-names, the name service's logic (C23).
+    // drivers', and aspis-driver, which all of them share (C20b),
+    // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
+    // sweep (C83), aspis-manager, what object managers share, and
+    // aspis-names, the name service's logic (C23).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2070,7 +2086,7 @@ fn lint() {
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
             .args(["-p", "aspis-store", "-p", "aspis-gpt"])
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
-            .args(["-p", "aspis-virtio"])
+            .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args([
                 "--features",
@@ -2180,7 +2196,11 @@ fn lint() {
             c.args(["-p", p.package]);
         }
         if flavor == Flavor::Test {
-            for p in programs::KERNEL_FUZZ.iter().chain(programs::BOOT_TEST) {
+            let more = programs::KERNEL_FUZZ
+                .iter()
+                .chain(programs::BOOT_TEST)
+                .chain(programs::DEVICE_TEST);
+            for p in more {
                 c.args(["-p", p.package]);
             }
         }

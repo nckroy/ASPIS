@@ -3,7 +3,7 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
-use crate::lines::{self, Script};
+use crate::lines::{self, Script, Send};
 use crate::{Flavor, build_dir, esp, fail, gdb, image};
 use std::{
     fs,
@@ -30,12 +30,15 @@ pub struct Options {
     /// Lines the UART must show before `expect`: a run that sees `expect`
     /// without each of them fails.
     pub require: Vec<String>,
+    /// Texts that may come before `expect` or after it. The run goes on until
+    /// it has seen them all.
+    pub also: Vec<String>,
     /// Pairs of texts that the UART must both show before `expect`, the
     /// first of each before the second.
     pub order: Vec<(String, String)>,
     /// Fail at once if the UART shows any of these texts.
     pub reject: Vec<String>,
-    /// What to send to the UART, and when. A run that sees `expect` before
+    /// What to send to the UART, or to QEMU, and when. A run that sees `expect` before
     /// all of it was sent fails.
     pub script: Script,
     /// How long to go on once `expect` came, for a run that must show that
@@ -75,6 +78,8 @@ pub struct Options {
     /// from the images and the machine: so two runs at once of one
     /// configuration don't share an ESP image or a QMP socket.
     pub work: Option<String>,
+    /// More arguments for QEMU, for one run's devices.
+    pub qemu: Vec<String>,
     /// Whether a reset ends QEMU, with status 0, as a power-off does (C72).
     pub no_reboot: bool,
 }
@@ -88,6 +93,7 @@ impl Default for Options {
             args: String::new(),
             expect: None,
             require: Vec::new(),
+            also: Vec::new(),
             order: Vec::new(),
             reject: Vec::new(),
             script: Script::default(),
@@ -106,6 +112,7 @@ impl Default for Options {
             gdb: None,
             log: None,
             work: None,
+            qemu: Vec::new(),
             no_reboot: false,
         }
     }
@@ -211,6 +218,19 @@ fn machine(config: &str) -> (&'static str, &'static str) {
     (cpu, gic)
 }
 
+/// The watchdog (ADR 0036, rule 2). It counts at a rate of its own, 1 GHz
+/// unless it is told another, and "must match the frequency used by the CPU's
+/// generic timer" (`hw/watchdog/sbsa_gwdt.c`), as real hardware does. That is
+/// 1 GHz for `max`, and 62.5 MHz for a Cortex-A72. Nothing starts it but its
+/// driver's client.
+fn watchdog(config: &str) -> String {
+    let hz = match config.starts_with("a72") {
+        true => 62_500_000,
+        false => 1_000_000_000,
+    };
+    format!("sbsa-gwdt,clock-frequency={hz}")
+}
+
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
 fn firmware_dir() -> PathBuf {
     let qemu = Command::new("sh")
@@ -260,6 +280,17 @@ impl Qemu {
                 .write_all(text.as_bytes())
                 .and_then(|()| input.flush());
         }
+    }
+
+    /// Has QEMU do `command`, one of QMP's without arguments. Unlike
+    /// [`Qemu::ask`], it doesn't stop the guest.
+    fn tell(&self, command: &str) -> Result<(), String> {
+        let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
+        for c in ["qmp_capabilities", command] {
+            writeln!(s, "{{\"execute\": \"{c}\"}}").map_err(|e| e.to_string())?;
+            qmp_return(&mut r)?;
+        }
+        Ok(())
     }
 
     /// Appends the UART lines that arrived since the last call.
@@ -458,6 +489,8 @@ pub fn start(o: &Options) -> Qemu {
     if o.flavor == Flavor::Test {
         cmd.args(["-semihosting-config", "enable=on,target=native"]);
     }
+    cmd.args(["-device", &watchdog(&o.config)]);
+    cmd.args(&o.qemu);
     if o.no_reboot {
         cmd.arg("-no-reboot");
     }
@@ -558,9 +591,25 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             break code;
         }
         q.take_lines(&mut seen);
-        while let Some(line) = script.due(&seen, started.elapsed()) {
-            eprintln!("xtask: sending \"{}\"", line.trim_end());
-            q.send(&line);
+        let mut refused = None;
+        while let Some(send) = script.due(&seen, started.elapsed()) {
+            match send {
+                Send::Line(line) => {
+                    eprintln!("xtask: sending \"{}\"", line.trim_end());
+                    q.send(&line);
+                }
+                Send::Qemu(command) => {
+                    eprintln!("xtask: has QEMU do {command}");
+                    if let Err(e) = q.tell(&command) {
+                        refused = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = refused {
+            q.kill();
+            eprintln!("xtask: QEMU refused a command: {e}");
+            break 1;
         }
         if let Some(late) = script.overdue(started.elapsed()) {
             eprintln!("xtask: waited too long for \"{late}\" to answer");
@@ -574,6 +623,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         }
         if let Some(e) = &o.expect
             && seen.contains(e.as_str())
+            && o.also.iter().all(|a| seen.contains(a.as_str()))
         {
             let unsent = script.waits_for().map(|w| format!("no \"{w}\" to answer"));
             let missing = lines::missing(&seen, &o.require, &o.order).or(unsent);
@@ -598,6 +648,9 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         {
             q.kill();
             eprintln!("xtask: timed out after {} s", o.timeout.unwrap_or_default());
+            for a in o.also.iter().filter(|a| !seen.contains(a.as_str())) {
+                eprintln!("xtask: no \"{a}\"");
+            }
             break 124;
         }
         thread::sleep(Duration::from_millis(50));

@@ -21,6 +21,8 @@ aspis-boot.workspace = true
 aspis-interfaces = { workspace = true, features = ["alloc"] }
 idl-rt.workspace = true
 aspis-object-id.workspace = true
+# The names of the entries that the device manager asks for.
+aspis-devices.workspace = true
 # What a spawn of each executable writes and makes.
 aspis-elf.workspace = true
 aspis-spawn.workspace = true

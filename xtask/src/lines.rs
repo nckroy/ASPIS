@@ -51,6 +51,27 @@ pub fn changed(seen: &str, steady: &[&str], until: &str) -> Option<String> {
     })
 }
 
+/// Why `seen` doesn't have each text as often as `times` says, if it doesn't.
+pub fn counted(seen: &str, times: &[(&str, usize)]) -> Option<String> {
+    times.iter().find_map(|&(text, times)| {
+        let n = seen.matches(text).count();
+        (n != times).then(|| format!("\"{text}\" {n} times, not {times}"))
+    })
+}
+
+/// What a step of a script sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Send {
+    /// A line for the UART, with its end.
+    Line(String),
+    /// A command for QEMU itself, over QMP (QEMU Machine Protocol), which
+    /// takes no arguments. The guest runs on meanwhile.
+    Qemu(String),
+}
+
+/// What a step begins with that sends a command to QEMU.
+pub const QEMU: &str = "qemu:";
+
 /// "When this appears, send that", one after the other.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Script {
@@ -64,11 +85,13 @@ pub struct Script {
     /// next one waits, as [`Script::due`] was told the time.
     within: Duration,
     since: Duration,
+    /// Texts that must come sooner than that.
+    soon: Vec<(String, Duration)>,
 }
 
 impl Script {
-    /// Each step's text to wait for, and what to send then, whose line end
-    /// is added. Each text must come `within` that long of the one before,
+    /// Each step's text to wait for, and what to send then: a line, whose end
+    /// is added, or after [`QEMU`] a command for QEMU. Each text must come `within` that long of the one before,
     /// so a run that waits in vain says for what, and soon.
     pub fn new(steps: Vec<(String, String)>, within: Duration) -> Script {
         Script {
@@ -78,27 +101,39 @@ impl Script {
         }
     }
 
+    /// The steps' texts that must come within a shorter time of the step
+    /// before.
+    pub fn soon(self, soon: Vec<(String, Duration)>) -> Script {
+        Script { soon, ..self }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
 
-    /// The line to send now, if the next step's text has come. `seen` is all
+    /// What to send now, if the next step's text has come. `seen` is all
     /// there is so far, and only ever grows. `at` is the time, from the
     /// start of the run.
-    pub fn due(&mut self, seen: &str, at: Duration) -> Option<String> {
+    pub fn due(&mut self, seen: &str, at: Duration) -> Option<Send> {
         let (when, send) = self.steps.get(self.next)?;
         let found = seen.get(self.from..)?.find(when.as_str())?;
         self.from += found + when.len();
         self.next += 1;
         self.since = at;
-        Some(format!("{send}\n"))
+        Some(match send.strip_prefix(QEMU) {
+            Some(command) => Send::Qemu(command.into()),
+            None => Send::Line(format!("{send}\n")),
+        })
     }
 
     /// The text that the next step has waited for too long at the time `at`,
     /// if it has.
     pub fn overdue(&self, at: Duration) -> Option<&str> {
         let waited = at.saturating_sub(self.since);
-        self.waits_for().filter(|_| waited > self.within)
+        self.waits_for().filter(|when| {
+            let soon = self.soon.iter().find(|(text, _)| text == when);
+            waited > soon.map_or(self.within, |(_, within)| *within)
+        })
     }
 
     /// The text that the script still waits for, so nothing after it was
@@ -171,20 +206,73 @@ mod tests {
     }
 
     #[test]
+    fn how_often_a_text_comes() {
+        let seen = "a key was pressed\na key was pressed\n";
+        assert_eq!(counted(seen, &[("pressed", 2), ("released", 0)]), None);
+        for n in [0, 1, 3] {
+            let why = counted(seen, &[("pressed", n)]).unwrap();
+            assert_eq!(why, format!("\"pressed\" 2 times, not {n}"));
+        }
+    }
+
+    /// The line that a step sends.
+    fn line(s: Option<Send>) -> Option<String> {
+        s.map(|s| match s {
+            Send::Line(l) => l,
+            Send::Qemu(c) => panic!("{c} is for QEMU"),
+        })
+    }
+
+    #[test]
+    fn a_step_may_be_for_qemu() {
+        let steps = pairs(&[("ready", "qemu:system_powerdown"), ("pressed", "jobs")]);
+        let mut s = Script::new(steps, WITHIN);
+        let to_qemu = Some(Send::Qemu("system_powerdown".into()));
+        assert_eq!(s.due("ready", Duration::ZERO), to_qemu);
+        let seen = "ready pressed";
+        assert_eq!(
+            s.due(seen, Duration::ZERO),
+            Some(Send::Line("jobs\n".into()))
+        );
+    }
+
+    #[test]
+    fn a_text_may_have_to_come_sooner() {
+        let at = Duration::from_secs;
+        let steps = pairs(&[("one", "x"), ("two", "y"), ("three", "z")]);
+        let mut s = Script::new(steps, WITHIN).soon(vec![("two".into(), at(3))]);
+        assert_eq!(s.overdue(at(10)), None);
+        assert!(s.due("one", at(10)).is_some());
+        assert_eq!(s.overdue(at(13)), None);
+        assert_eq!(s.overdue(at(14)), Some("two"));
+        assert!(s.due("one two", at(13)).is_some());
+        assert_eq!(s.overdue(at(23)), None);
+    }
+
+    #[test]
     fn a_script_goes_one_step_at_a_time() {
         let steps = pairs(&[("> ", "jobs"), ("> ", "stop a"), ("ended", "jobs")]);
         let mut s = Script::new(steps, WITHIN);
         let mut seen = String::from("booting\n");
         assert_eq!(s.due(&seen, Duration::ZERO), None);
         seen.push_str("> ");
-        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("jobs\n"));
+        assert_eq!(
+            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            Some("jobs\n")
+        );
         // The same prompt doesn't count twice.
         assert_eq!(s.due(&seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("> "));
         // Two at once are taken one by one, in order.
         seen.push_str("jobs: 3\n> a ended\n");
-        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("stop a\n"));
-        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("jobs\n"));
+        assert_eq!(
+            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            Some("stop a\n")
+        );
+        assert_eq!(
+            line(s.due(&seen, Duration::ZERO)).as_deref(),
+            Some("jobs\n")
+        );
         assert_eq!((s.due(&seen, Duration::ZERO), s.waits_for()), (None, None));
     }
 
@@ -194,7 +282,7 @@ mod tests {
     fn a_script_doesnt_look_back() {
         let mut s = Script::new(pairs(&[("second", "x"), ("first", "y")]), WITHIN);
         let seen = "first\nsecond\n";
-        assert_eq!(s.due(seen, Duration::ZERO).as_deref(), Some("x\n"));
+        assert_eq!(line(s.due(seen, Duration::ZERO)).as_deref(), Some("x\n"));
         assert_eq!(s.due(seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("first"));
         assert!(Script::default().is_empty() && !s.is_empty());

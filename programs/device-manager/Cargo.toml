@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-device-manager"
+description = "The device manager: it reads the device tree, matches PCIe functions to manifest entries, and has the root server start their drivers (ADR 0075)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-devices`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-device-manager"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The process, its server and its devices' register logic.
+aspis-driver.workspace = true
+# What the device tree says, and which entry drives what.
+aspis-devices.workspace = true
+# What it serves, and what it calls.
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The entry point, and the window onto the device tree.
+aspis-rt.workspace = true
+
+[lints]
+workspace = true

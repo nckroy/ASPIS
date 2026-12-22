@@ -130,12 +130,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-device-manager"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-devices",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-devices"
 version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
  "fdt",
  "kirq",
+]
+
+[[package]]
+name = "aspis-driver"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
 ]
 
 [[package]]
@@ -322,6 +347,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-power-key"
+version = "0.1.0"
+dependencies = [
+ "aspis-devices",
+ "aspis-driver",
+ "aspis-rt",
+]
+
+[[package]]
 name = "aspis-root-server"
 version = "0.1.0"
 dependencies = [
@@ -441,6 +475,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-device"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-devices",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-test-entry"
 version = "0.1.0"
 dependencies = [
@@ -475,6 +522,17 @@ dependencies = [
 [[package]]
 name = "aspis-virtio"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-watchdog"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "idl-rt",
+]
 
 [[package]]
 name = "atlas"
@@ -529,6 +587,7 @@ name = "boot-manifest"
 version = "0.1.0"
 dependencies = [
  "aspis-boot",
+ "aspis-devices",
  "aspis-elf",
  "aspis-interfaces",
  "aspis-object-id",

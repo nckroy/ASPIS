@@ -6,7 +6,7 @@
 //! table.
 
 mod bootfb;
-mod devices;
+pub mod devices;
 mod entropy;
 mod memory;
 mod names;

@@ -32,6 +32,7 @@ members = [
     "crates/spawn",
     "crates/boot",
     "crates/devices",
+    "crates/driver",
     "crates/pci",
     "crates/virtio",
     "crates/memory-server",
@@ -52,10 +53,14 @@ members = [
     "crates/interfaces",
     "crates/idl-fixtures",
     "programs/root-server",
+    "programs/device-manager",
+    "programs/watchdog",
+    "programs/power-key",
     "programs/test-root",
     "programs/test-child",
     "programs/test-call",
     "programs/test-entry",
+    "programs/test-device",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",
@@ -114,6 +119,10 @@ aspis-spawn = { path = "crates/spawn" }
 # The root server's boot logic: the boot manifest's checks and the
 # environment, which the build and the root server share (ADR 0073; C19).
 aspis-boot = { path = "crates/boot" }
+# What the driver programs share (ADR 0075; C20b).
+aspis-driver = { path = "crates/driver" }
+# The device manager's logic (ADR 0075; C20b).
+aspis-devices = { path = "crates/devices" }
 kvm = { path = "crates/kvm" }
 kjob = { path = "crates/kjob" }
 initfs = { path = "crates/initfs" }

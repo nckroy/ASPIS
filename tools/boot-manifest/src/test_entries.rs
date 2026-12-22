@@ -12,12 +12,15 @@
 //!   boot must still reach the last one.
 //! - [`Table::Hold`]: a critical entry that is never ready, which holds it.
 //!   Before it, one that asks for memory past its limit again and again.
+//! - [`Table::Devices`]: the device manager, its drivers and their clients,
+//!   which are another program's (`crate::test_devices`).
 
 use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
 use crate::table::{Entry, Resource, Thread, allows, condition};
+use crate::test_devices;
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -43,31 +46,38 @@ pub enum Table {
     Main,
     Failures,
     Hold,
+    Devices,
 }
 
 impl Table {
-    pub const ALL: [Table; 3] = [Table::Main, Table::Failures, Table::Hold];
+    pub const ALL: [Table; 4] = [Table::Main, Table::Failures, Table::Hold, Table::Devices];
 
     pub fn name(self) -> &'static str {
         match self {
             Table::Main => "main",
             Table::Failures => "failures",
             Table::Hold => "hold",
+            Table::Devices => "devices",
         }
     }
 
-    /// Every entry of it, by its name.
+    /// Every entry of it that `programs/test-entry` or `programs/test-device`
+    /// is, by its name.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
             Table::Main => main(),
             Table::Failures => failures(),
             Table::Hold => hold(),
+            Table::Devices => test_devices::clients(),
         }
     }
 
     /// The entries that go into an image.
     pub fn entries(self) -> Vec<Entry> {
-        self.whole().into_iter().map(|(_, e)| e).collect()
+        match self {
+            Table::Devices => test_devices::table(),
+            _ => self.whole().into_iter().map(|(_, e)| e).collect(),
+        }
     }
 
     /// Whether the tool's rule 8, that an entry reserves what its spawn

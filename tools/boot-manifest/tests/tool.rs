@@ -16,7 +16,7 @@ use boot_manifest::table::{
     Wait, allows, condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
-use boot_manifest::{Programs, entries, record, record_but};
+use boot_manifest::{Programs, entries, record, record_but, test_devices};
 
 /// Programs of the names `names`, each the ELF writer's small program.
 fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
@@ -110,7 +110,14 @@ fn the_production_table_passes() {
 /// needs its exception.
 #[test]
 fn the_boot_tests_tables_pass() {
-    let p = programs([PROGRAM, FORGED]);
+    let p = programs([
+        PROGRAM,
+        FORGED,
+        test_devices::PROGRAM,
+        "device-manager",
+        "watchdog",
+        "power-key",
+    ]);
     for t in Table::ALL {
         let m = manifest(t.entries());
         let short = |name: &str| t.may_be_short(name);
@@ -129,15 +136,25 @@ fn the_boot_tests_tables_pass() {
 /// The program has a module of each behavior's name.
 #[test]
 fn each_entry_has_a_behavior() {
-    for (name, _) in Table::ALL.iter().flat_map(|t| t.whole()) {
+    let tables = Table::ALL.iter().filter(|t| **t != Table::Devices);
+    let entries = tables
+        .flat_map(|t| t.whole())
+        .map(|(n, _)| (n, "test-entry"));
+    let clients = test_devices::clients();
+    let clients = clients.iter().map(|&(n, _)| (n, "test-device"));
+    for (name, program) in entries.chain(clients) {
         let file = format!("{}.rs", name.replace('-', "_"));
-        let known = test_entry().join("src").join(file).exists();
+        let known = programs_dir().join(program).join("src").join(file).exists();
         assert!(known || name == "forged", "{name}");
     }
 }
 
+fn programs_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs")
+}
+
 fn test_entry() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/test-entry")
+    programs_dir().join("test-entry")
 }
 
 /// The tables name the interfaces as their files do.
@@ -393,7 +410,7 @@ fn bad_arguments_fail() {
         ),
         (
             &["--out", out_, "--table", "other"],
-            "--table needs main, failures or hold",
+            "--table needs main, failures, hold or devices",
         ),
         (&["--out", out_, "--what=x"], "what is --what=x?"),
         (

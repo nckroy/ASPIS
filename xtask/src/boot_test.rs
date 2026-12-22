@@ -11,8 +11,8 @@
 //! build in every run, so a panic ends QEMU with status 101.
 //!
 //! **The images** go in `build/boot-test/<images>/`: the test build's
-//! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`] with a
-//! manifest of its own. A test build's stub waives the whole image's
+//! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], or for the
+//! devices' of [`programs::DEVICE_TEST`], with a manifest of its own. A test build's stub waives the whole image's
 //! digest, so an image can be changed after the build. Each run has its own
 //! directory, `build/boot-test/run-<name>/`.
 //!
@@ -45,6 +45,9 @@ enum Images {
     /// octet of its recorded digest flipped.
     Failures,
     Hold,
+    /// The table of `tools/boot-manifest/src/test_devices.rs`: the device
+    /// manager, its drivers and their clients (C20b).
+    Devices,
 }
 
 /// The name of the copy in the tool's table.
@@ -60,6 +63,15 @@ impl Images {
             Images::Main => "main",
             Images::Failures => "failures",
             Images::Hold => "hold",
+            Images::Devices => "devices",
+        }
+    }
+
+    /// The programs that its initial image holds.
+    fn programs(self) -> &'static [programs::Program] {
+        match self {
+            Images::Devices => programs::DEVICE_TEST,
+            _ => programs::BOOT_TEST,
         }
     }
 }
@@ -106,12 +118,20 @@ struct Run {
     /// Lines that end the run at once, and fail it, besides [`NEVER`].
     reject: &'static [&'static str],
     /// When the first text of a pair appears, the second is sent, a pair
-    /// after the other (`lines::Script`).
+    /// after the other (`lines::Script`). After `qemu:` it is a command for
+    /// QEMU.
     script: &'static [(&'static str, &'static str)],
+    /// Texts that the script waits for, and in how many seconds at most each
+    /// must come after the step before it.
+    soon: &'static [(&'static str, u64)],
+    /// Texts, and how often each must have come by the end.
+    times: &'static [(&'static str, usize)],
     /// Texts of the monitor's answers to `jobs`. What such a line says must
     /// be the same each time it comes, but for what a run's own job uses.
     steady: &'static [&'static str],
     end: End,
+    /// More arguments for QEMU.
+    qemu: &'static [&'static str],
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
     linger_ms: u64,
@@ -154,8 +174,11 @@ const EMPTY: Run = Run {
     order: &[],
     reject: &[],
     script: &[],
+    soon: &[],
+    times: &[],
     steady: &[],
     end: End::Line(BOOTED),
+    qemu: &[],
     linger_ms: 500,
 };
 
@@ -368,8 +391,90 @@ const RESTARTS: Run = Run {
     ..MAIN
 };
 
+/// The line of the power key's driver for one press.
+const PRESSED: &str = "power-key: the power key was pressed";
+
+/// The device manager and the drivers that it starts, on every device they
+/// drive (C20b; ADR 0075).
+///
+/// - `t-watchdog` has the watchdog run out once and pets it, and later finds
+///   it armed after a new run of its driver, which so has the same registers.
+///   QEMU doesn't reset the machine when a slow host misses the pet.
+/// - QEMU presses the power key twice, once for each run of its driver, and
+///   each press is one line.
+/// - `t-report` begins a report to the device manager, which is then started
+///   again. The report must start anew and go through, and the drivers keep
+///   their runs.
+/// - What the root server's jobs hold is the same after all of that: a run's
+///   devices went back.
+const DEVICES: Run = Run {
+    name: "devices",
+    images: Images::Devices,
+    require: &[
+        "the SMMUv3 has its tables",
+        "device-manager: ready: ",
+        "asks for watchdog: 2 regions, 1 interrupts",
+        "asks for power-key: 1 regions, 1 interrupts",
+        "power-key: ready: ",
+        "watchdog: ready: the watchdog is not armed",
+        "watchdog: ready: the watchdog is armed already",
+        "t-watchdog: it warned ",
+        "entry device-manager: run 2, running and ready",
+        "entry watchdog: run 2, running and ready",
+        "entry power-key: run 2, running and ready",
+        "entry t-watchdog: run 1, running and ready",
+        "entry t-report: run 1, running and ready",
+    ],
+    order: &[
+        ("ready device-manager run 1", "started power-key run 1"),
+        ("ready device-manager run 1", "started watchdog run 1"),
+        ("ended watchdog run 1: stopped", "started watchdog run 2"),
+        ("ended power-key run 1: stopped", "started power-key run 2"),
+        (
+            "ended device-manager run 1: stopped",
+            "started device-manager run 2",
+        ),
+    ],
+    reject: &[
+        "more messages of ",
+        "PANIC",
+        "panicked: ",
+        " isn't started: ",
+        "a device is left out",
+    ],
+    script: &[
+        ("the watchdog is armed, and its driver may end", "jobs"),
+        ("jobs of t-watchdog: ", "restart watchdog"),
+        ("the new run found it armed, and disarmed it", "entries"),
+        ("entry power-key: run 1, running and ready", {
+            "qemu:system_powerdown"
+        }),
+        (PRESSED, "restart power-key"),
+        ("power-key: ready: ", "qemu:system_powerdown"),
+        (PRESSED, "start t-report"),
+        ("t-report: stops after the first function", {
+            "restart device-manager"
+        }),
+        ("t-report: the repeated report went through whole", "jobs"),
+        ("jobs of t-watchdog: ", "entries"),
+        ("entry t-report: run 1, running and ready", "reboot"),
+    ],
+    soon: &[(PRESSED, 10)],
+    times: &[(PRESSED, 2)],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of device-manager: ",
+        "jobs of watchdog: ",
+        "jobs of power-key: ",
+        "jobs of t-watchdog: ",
+    ],
+    end: End::Line("No power object until C72"),
+    qemu: &["-action", "watchdog=none"],
+    ..EMPTY
+};
+
 /// The root server's line at the end of a boot with no entries.
-pub const BOOTED: &str = "boot complete: 0 entries";
+const BOOTED: &str = "boot complete: 0 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -457,6 +562,21 @@ const RUNS: &[Run] = &[
     Run {
         name: "failures",
         ..FAILURES
+    },
+    Run {
+        name: "devices-a72-v2",
+        ..DEVICES
+    },
+    Run {
+        name: "devices-max-v3",
+        config: "max-v3",
+        ..DEVICES
+    },
+    Run {
+        name: "devices-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..DEVICES
     },
     // A critical entry that is never ready holds the boot, for good. The
     // entry before it was refused memory some hundred times, and the root
@@ -558,12 +678,11 @@ pub fn for_matrix() -> Vec<String> {
 /// returns what failed.
 fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
     let runs: Vec<&Run> = RUNS.iter().filter(|r| which(r)).collect();
-    let built = programs::build(Flavor::Test, programs::BOOT_TEST);
     let mut images: Vec<Images> = runs.iter().map(|r| r.images).collect();
     images.sort_unstable();
     images.dedup();
     for i in images {
-        make(i, &built);
+        make(i, &programs::build(Flavor::Test, i.programs()));
     }
     let mut failed = Vec::new();
     for r in runs {
@@ -611,7 +730,7 @@ fn make(images: Images, built: &[programs::Built]) {
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
-        Images::Main | Images::Failures | Images::Hold => {
+        Images::Main | Images::Failures | Images::Hold | Images::Devices => {
             tool_manifest(&dir, &["--table", images.name()], &built)
         }
     };
@@ -682,6 +801,7 @@ fn options(r: &Run) -> qemu::Options {
         images: Some(out().join(r.images.name())),
         work: Some(format!("boot-test/run-{}", r.name)),
         timeout: Some(LIMIT),
+        qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         ..qemu::Options::default()
     };
     let reject = |more: &str| {
@@ -717,7 +837,9 @@ fn options(r: &Run) -> qemu::Options {
 }
 
 fn script(r: &Run) -> Script {
+    let within = |&(text, s): &(&str, u64)| (text.into(), Duration::from_secs(s));
     Script::new(pairs(r.script), Duration::from_secs(SCRIPT_STEP))
+        .soon(r.soon.iter().map(within).collect())
 }
 
 fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -751,7 +873,9 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     }
     let require: Vec<String> = r.require.iter().map(|&l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
-    match missing.or_else(|| lines::changed(seen, r.steady, "; its run's")) {
+    let counted = || lines::counted(seen, r.times);
+    let changed = || lines::changed(seen, r.steady, "; its run's");
+    match missing.or_else(counted).or_else(changed) {
         Some(why) => Err(why),
         None => Ok(()),
     }

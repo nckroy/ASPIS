@@ -79,13 +79,32 @@ pub struct Program {
     pub dirty_tail: Option<&'static str>,
 }
 
-/// The production image's programs: the root server (C19).
-const PRODUCTION: &[Program] = &[Program {
+/// The root server (C19).
+const ROOT_SERVER: Program = Program {
     package: "aspis-root-server",
     name: "root-server",
     entry: initfs::ROOT_SERVER_NAME,
     dirty_tail: None,
-}];
+};
+
+/// A program whose entry has its own name.
+const fn program(package: &'static str, name: &'static str) -> Program {
+    Program {
+        package,
+        name,
+        entry: name,
+        dirty_tail: None,
+    }
+}
+
+/// The device manager and the drivers (C20b).
+const DEVICE_MANAGER: Program = program("aspis-device-manager", "device-manager");
+const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
+const POWER_KEY: Program = program("aspis-power-key", "power-key");
+
+/// The production image's programs: the root server, and the executables of
+/// the boot manifest's entries.
+const PRODUCTION: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, WATCHDOG, POWER_KEY];
 
 /// The test image's programs: the test root program, as the root server;
 /// the child it spawns, with its dirty-tail copy (C17b); and the server and
@@ -132,19 +151,16 @@ pub const KERNEL_FUZZ: &[Program] = &[
 /// The boot test's programs (C19): the root server itself, with the test
 /// builds' flags, and the program that its entries are. They are of the
 /// test flavor, in initial images of their own (`boot_test`).
-pub const BOOT_TEST: &[Program] = &[
-    Program {
-        package: "aspis-root-server",
-        name: "root-server",
-        entry: initfs::ROOT_SERVER_NAME,
-        dirty_tail: None,
-    },
-    Program {
-        package: "aspis-test-entry",
-        name: "test-entry",
-        entry: "test-entry",
-        dirty_tail: None,
-    },
+pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, program("aspis-test-entry", "test-entry")];
+
+/// The programs of the boot test's device runs (C20b): production's, with the
+/// test builds' flags, and the drivers' clients.
+pub const DEVICE_TEST: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    WATCHDOG,
+    POWER_KEY,
+    program("aspis-test-device", "test-device"),
 ];
 
 /// A flavor's programs.
@@ -163,6 +179,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(TEST)
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST)
+        .chain(DEVICE_TEST)
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,

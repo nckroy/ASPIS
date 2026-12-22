@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the driver programs share, the device manager's included (ADR 0075;
+//! C20b).
+//!
+//! - [`process`](mod@process): the process as its program sees it: its log,
+//!   its named capabilities, its calls' deadlines, and its session with the
+//!   root server;
+//! - [`server`]: a server with a few clients and no streams, on the main
+//!   thread;
+//! - [`irq`]: an interrupt, with the eventcount that it advances;
+//! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
+//!   general-purpose I/O (GPIO) controller that the power key is on, tested
+//!   on the host against models.
+//!
+//! **A driver that can't go on panics.** The root server logs the message,
+//! and starts the entry again as the manifest says. What a device or a
+//! client can cause never panics.
+//!
+//! There is no unsafe code here or in a driver: what touches registers is
+//! `aspis_rt::window`'s.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod gwdt;
+pub mod irq;
+pub mod pl061;
+pub mod process;
+pub mod server;
+
+pub use process::{Calls, Process, limit, now_ms, opts, sleep_ms, stay, with};
+
+use aspis_rt::window::Mmio;
+
+/// Logs a line: `say!(p, "holds {n} pages")`.
+#[macro_export]
+macro_rules! say {
+    ($p:expr, $($text:tt)+) => { $p.say(format_args!($($text)+)) };
+}
+
+/// A device's registers of 32 bits, by their offsets.
+pub trait Registers {
+    fn read(&self, at: u64) -> u32;
+    fn write(&self, at: u64, value: u32);
+}
+
+impl Registers for Mmio {
+    fn read(&self, at: u64) -> u32 {
+        self.read32(at)
+    }
+
+    fn write(&self, at: u64, value: u32) {
+        self.write32(at, value);
+    }
+}

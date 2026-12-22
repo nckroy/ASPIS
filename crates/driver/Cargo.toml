@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-driver"
+description = "What the driver programs share: the process and its calls, a small server, and the platform devices' register logic (ADR 0075)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The environment, which holds the run's number.
+aspis-boot.workspace = true
+# The calls to the root server and to other servers, and the server's loop.
+aspis-session.workspace = true
+aspis-call.workspace = true
+# The runtime: windows onto registers, the clock and the slots.
+aspis-rt.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "gwdt"
+path = "tests/gwdt.rs"
+
+[[test]]
+name = "pl061"
+path = "tests/pl061.rs"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"

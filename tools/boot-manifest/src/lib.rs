@@ -15,6 +15,7 @@
 
 pub mod entries;
 pub mod table;
+pub mod test_devices;
 pub mod test_entries;
 
 use std::collections::BTreeMap;
