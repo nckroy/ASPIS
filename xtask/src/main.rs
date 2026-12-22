@@ -1408,6 +1408,8 @@ fn host_tests() {
                 "-p",
                 "aspis-x509",
                 "-p",
+                "aspis-tree",
+                "-p",
                 "xtask",
             ]),
     );
@@ -2753,6 +2755,8 @@ fn lint() {
         "-p",
         "aspis-x509",
         "-p",
+        "aspis-tree",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -2883,14 +2887,13 @@ fn lint() {
     // the core writer and reader a fault handler runs (C70), and
     // aspis-call, the call protocol every server and client runs (C18),
     // aspis-session, which runs it over kernel IPC (C18),
-    // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
-    // and workers run (C71), aspis-boot, the root server's boot logic
-    // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), aspis-store,
-    // the object store the storage server runs, aspis-storage, that
-    // server's logic, and aspis-gpt, which it finds its partition with
-    // (C22), aspis-devices, aspis-pci and
-    // aspis-virtio, the device manager's, the PCIe driver's and the virtio
-    // drivers', and aspis-driver, which all of them share (C20b),
+    // and aspis-kfuzz, the kernel fuzzer's programs, which its root server and
+    // workers run (C71), aspis-boot, the root server's boot logic (C19),
+    // aspis-ksmmu, the kernel's SMMUv3 logic (C20a), aspis-store, the object
+    // store the storage server runs, aspis-storage, that server's logic, and
+    // aspis-gpt, which it finds its partition with (C22), aspis-devices,
+    // aspis-pci and aspis-virtio, the device manager's, the PCIe driver's and
+    // the virtio drivers', and aspis-driver, which all of them share (C20b),
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
     // sweep (C83), aspis-manager, what object managers share, aspis-names, the
     // name service's logic (C23), aspis-entropy, the entropy service's logic,
@@ -2898,8 +2901,10 @@ fn lint() {
     // (C21), aspis-display, a display driver's (C24), aspis-seal, how a node's
     // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
-    // the kernel's panic path writes with (C73), and aspis-x509, the X.509
-    // library, without its `testing` feature (C28).
+    // the kernel's panic path writes with (C73), aspis-x509, the X.509
+    // library, without its `testing` feature (C28), and aspis-tree, the
+    // authorization tree, which the authorization service and every node's
+    // replica run (C27).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2923,7 +2928,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-unlock"])
-            .args(["-p", "aspis-x509"])
+            .args(["-p", "aspis-x509", "-p", "aspis-tree"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",

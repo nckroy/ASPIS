@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-tree"
+description = "The authorization tree: its paths, keys and hashing, and the form its nodes are stored in (ADR 0016, ADR 0084)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/key 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# SHA3-256 (ADR 0084, rule 3).
+aspis-crypto = { workspace = true, features = ["sha3"] }
+# Object IDs, and the signature algorithm's identifier.
+aspis-object-id = { workspace = true, features = ["authority"] }
+
+[dev-dependencies]
+# The reference matcher, for grammars/authorization-tree.abnf.
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "path"
+path = "tests/path.rs"
+
+[[test]]
+name = "key"
+path = "tests/key.rs"
+
+[[test]]
+name = "node"
+path = "tests/node.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "grammar"
+path = "tests/grammar.rs"

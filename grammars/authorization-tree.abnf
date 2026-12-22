@@ -1,0 +1,103 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: core
+;
+; The authorization tree's format (ADR 0084): paths and keys, what is
+; hashed, proofs and signed roots. The record is normative, and this file
+; restates it. crates/tree implements it. The records behind the leaves are
+; aspis.tree.record's, whose grammar the IDL compiler writes.
+
+; ---- Paths and keys (rules 1 and 4) ------------------------------------
+tree-path        = tree-number 32OCTET      ; the tree, then the key
+tree-number      = %x00-0F
+
+; The paths of the trees whose keys are defined. Any other is refused.
+tree-key-path    = realm-path / head-path / grant-path / principal-path
+                 / template-path / policy-path / schema-path
+                 / issuer-path / certificate-path
+realm-path       = %x00 %x01 31%x00
+head-path        = %x01 grant-object 8%x00
+grant-path       = %x01 grant-object grant-generation grant-first
+                   ( 4%x00 / grant-next ( 2%x00 / grant-next ) )
+grant-object     = id-authority id-sequence ; an object ID's first 24 octets
+grant-generation = %x01-FF
+grant-first      = 3OCTET
+                   ; constraint: not 0
+grant-next       = 2OCTET
+                   ; constraint: not 0
+principal-path   = %x02 object-id           ; a principal's or a group's
+template-path    = %x03 %x01 31OCTET        ; of the record's hash
+policy-path      = %x03 %x02 31OCTET        ; of a derived key, of the name
+schema-path      = %x03 %x03 31OCTET        ; of a derived key, of the
+                                            ; interface and its major
+issuer-path      = %x04 issuer-part 20%x00
+certificate-path = %x04 issuer-part expiry-week certificate-serial
+issuer-part      = 12OCTET                  ; of a derived key, of the issuer
+expiry-week      = u32                      ; notAfter / 604800, rounded down
+                   ; constraint: not 0
+certificate-serial = 16OCTET
+
+; ---- What is hashed (rule 3) -------------------------------------------
+; Every hash is SHA3-256 over one of these. In a branch, the bits of the
+; prefix from tree-branch-bit on are 0, and in a marker, the octets from
+; tree-marker-length on.
+tree-hash-input  = %s"aspis.tree/1" ( leaf-input / branch-input
+                 / marker-input / empty-input / record-input
+                 / root-body-input / key-id-input / derived-input )
+leaf-input       = %x00 tree-path tree-hash                    ; the record's
+branch-input     = %x01 tree-branch-bit tree-prefix tree-hash tree-hash
+marker-input     = %x02 tree-marker-length tree-prefix tree-marker-epoch
+empty-input      = %x03
+record-input     = %x04 *OCTET                                 ; as stored
+root-body-input  = %x05 root-body
+key-id-input     = %x06 root-algorithm 2350OCTET               ; the public key
+derived-input    = %x07 tree-number OCTET *OCTET               ; tree, kind, input
+tree-hash        = 32OCTET                  ; SHA3-256
+tree-prefix      = tree-path                ; 0 after the prefix's end
+tree-branch-bit  = u16                      ; also the prefix's length in bits
+                   ; constraint: in 4..263
+tree-marker-length = u8                     ; the prefix's length in octets
+                   ; constraint: in 2..33
+tree-marker-epoch = u64
+                   ; constraint: not 0
+
+; ---- Proofs (rule 8) ---------------------------------------------------
+; The verifier has the root and the path; a proof names neither. A decoder
+; also refuses a bit set after a prefix's end, in ends 04 and 05.
+tree-proof       = %x01 ( %x00.00 %x00 / tree-steps tree-end )
+tree-steps       = tree-step-count *260tree-step
+                   ; constraint: exactly tree-step-count tree-step elements
+                   ; constraint: ascending tree-step-bit
+tree-step-count  = u16
+tree-step        = tree-step-bit tree-hash  ; the sibling's, from the root down
+tree-step-bit    = u16
+                   ; constraint: in 4..263
+tree-end         = %x01 tree-hash                              ; present: the record's hash
+                 / %x02 tree-marker-length tree-marker-epoch   ; revoked
+                 / %x03 tree-path tree-hash                    ; absent: another leaf
+                 / %x04 tree-marker-length tree-prefix tree-marker-epoch
+                                                               ; absent: another marker
+                 / %x05 tree-branch-bit tree-prefix tree-hash tree-hash
+                                                               ; absent: a branch the path leaves
+
+; ---- Signed roots (rule 11) --------------------------------------------
+signed-root      = root-body root-signature
+root-body        = %s"ASPISTRT" %x00.01 root-algorithm root-realm
+                   root-generation root-key-id root-epochs root-tree
+                   root-audit root-date
+root-algorithm   = %x06.08.2b.06.01.05.05.07.06.29
+                                            ; id-MLDSA65-RSA3072-PSS-SHA512
+root-realm       = object-id
+root-generation  = u32                      ; the signing key's
+                   ; constraint: not 0
+root-key-id      = tree-hash
+root-epochs      = %x00.00.00.00.00.00.00.01 32%x00            ; the first epoch
+                 / root-later-epoch tree-hash                  ; the previous body's hash
+root-later-epoch = u64
+                   ; constraint: at least 2
+root-tree        = tree-hash
+root-audit       = tree-hash                ; the audit log's (C30)
+root-date        = %x00 / %x01 i64 root-nanos  ; seconds since 1970, UTC
+root-nanos       = u32
+                   ; constraint: at most 999999999
+root-signature   = 3693OCTET                ; over the body (ADR 0069, rule 4)
