@@ -218,19 +218,6 @@ fn machine(config: &str) -> (&'static str, &'static str) {
     (cpu, gic)
 }
 
-/// The watchdog (ADR 0036, rule 2). It counts at a rate of its own, 1 GHz
-/// unless it is told another, and "must match the frequency used by the CPU's
-/// generic timer" (`hw/watchdog/sbsa_gwdt.c`), as real hardware does. That is
-/// 1 GHz for `max`, and 62.5 MHz for a Cortex-A72. Nothing starts it but its
-/// driver's client.
-fn watchdog(config: &str) -> String {
-    let hz = match config.starts_with("a72") {
-        true => 62_500_000,
-        false => 1_000_000_000,
-    };
-    format!("sbsa-gwdt,clock-frequency={hz}")
-}
-
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
 fn firmware_dir() -> PathBuf {
     let qemu = Command::new("sh")
@@ -489,7 +476,10 @@ pub fn start(o: &Options) -> Qemu {
     if o.flavor == Flavor::Test {
         cmd.args(["-semihosting-config", "enable=on,target=native"]);
     }
-    cmd.args(["-device", &watchdog(&o.config)]);
+    // The watchdog (ADR 0036, rule 2), which only its driver's client starts.
+    // The `virt` machine gives it the rate of the CPU's counter, whatever its
+    // own property says.
+    cmd.args(["-device", "sbsa-gwdt"]);
     cmd.args(&o.qemu);
     if o.no_reboot {
         cmd.arg("-no-reboot");
