@@ -15,6 +15,7 @@ use crate::{
     Mac,
     checksum::{self, ICMPV6, UDP},
     nd::{NONCE, SOURCE_LINK, TARGET_LINK},
+    octets::Writer,
     receive::{
         ADVERTISEMENT, ECHO_REPLY, ETHER, ETHER_IPV6, HOP_BY_HOP, IPV6, PADN, REPORT, ROUTER_ALERT,
         ROUTER_SOLICITATION, SOLICITATION,
@@ -118,20 +119,7 @@ pub enum Outgoing<'a> {
     },
 }
 
-/// Writes octets one after the other, and stops at the buffer's end.
-struct Writer<'b> {
-    rest: &'b mut [u8],
-}
-
 impl Writer<'_> {
-    fn put(&mut self, octets: &[u8]) -> Option<()> {
-        let rest = core::mem::take(&mut self.rest);
-        let (place, rest) = rest.split_at_mut_checked(octets.len())?;
-        place.copy_from_slice(octets);
-        self.rest = rest;
-        Some(())
-    }
-
     /// A hardware address, as an option.
     fn link(&mut self, kind: u8, link: Mac) -> Option<()> {
         self.put(&[kind, 1])?;
