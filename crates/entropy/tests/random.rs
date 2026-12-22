@@ -109,6 +109,23 @@ fn sequences_against_the_model() {
     }
 }
 
+/// What the first run of the fuzzer found, a mistake in the model's own
+/// rules: a request with a bad length doesn't look for a restore, so a
+/// machine's ID that changes before it and back after it is never noticed.
+#[test]
+fn a_change_that_nobody_sees() {
+    let open = [2 << 4 | op::SUBMIT, 0, 0, 0];
+    let steps = [
+        open,
+        [op::MACHINE, 7, 0, 0],
+        [op::GENERATE_PR, 0, 3, 0],
+        [op::MACHINE, 0, 1, 0],
+        [op::GENERATE, 32, 0, 0],
+    ];
+    let events = fuzz::run(&[&[0][..], &steps.concat()].concat());
+    assert_eq!(events.last(), Some(&Event::Output));
+}
+
 /// Noise, and every short length of it.
 #[test]
 fn noise() {

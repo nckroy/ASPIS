@@ -556,11 +556,22 @@ impl Pair {
         }
     }
 
+    /// What a call finds that looks at the world.
     fn before(&mut self) -> World {
         if self.seen != (self.world.restores, self.world.machine) {
             self.since = [0; ROWS];
         }
         self.world.clone()
+    }
+
+    /// The same for a request for output. One with a bad length is refused
+    /// before the service looks, and a restore isn't noticed: if the machine's
+    /// ID is the old one again by the next call, it never is.
+    fn asked(&mut self, length: usize) -> World {
+        if length == 0 || length > OUTPUT {
+            return self.world.clone();
+        }
+        self.before()
     }
 
     fn after(&mut self) {
@@ -612,9 +623,10 @@ impl Pair {
     ) -> Result<Vec<u8>, Refusal> {
         assert_eq!(got, want, "the outputs differ");
         self.same();
-        if got != Err(Refusal::BadLength) {
-            self.told();
+        if got == Err(Refusal::BadLength) {
+            return got;
         }
+        self.told();
         if let Ok(octets) = &got {
             self.output(octets);
         }
@@ -623,7 +635,7 @@ impl Pair {
     }
 
     pub fn generate(&mut self, length: usize) -> Result<Vec<u8>, Refusal> {
-        let world = self.before();
+        let world = self.asked(length);
         let want = self.model.generate(length, self.now, &world);
         let mut octets = vec![0; length];
         let got = self
@@ -633,7 +645,7 @@ impl Pair {
     }
 
     pub fn generate_pr(&mut self, length: usize) -> Result<Vec<u8>, Refusal> {
-        let world = self.before();
+        let world = self.asked(length);
         let want = self.model.generate_pr(length, self.now, &world);
         let mut octets = vec![0; length];
         let got = self
