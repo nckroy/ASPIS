@@ -759,8 +759,8 @@ const TEST_MARKERS: [&[u8]; 16] = [
 /// production image holds them.
 ///
 /// It isn't one of the [`TEST_MARKERS`], which every test image must hold
-/// ([`check_test_markers`]): no program links the library's `testing`
-/// feature.
+/// ([`check_test_markers`]): no program there links the library's
+/// `example-number` feature.
 const EXAMPLE_NUMBER: [u8; 8] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xfd, 0x59];
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
@@ -2576,6 +2576,77 @@ fn check_x509_testing_users() {
     }
 }
 
+/// The manifests that may turn on aspis-x509's `example-number` feature,
+/// besides the fuzz workspace's: its own, and those of the tests and test
+/// builds that make or check a realm's certificates (C35's and C30a's; ADR
+/// 0083, rule 9). Not all of them are there yet.
+///
+/// Cargo gives a feature to every program of one build. This one holds the
+/// number alone, so a program that gets it that way gets nothing that could
+/// weaken it. `check-production` refuses an image that holds the number.
+const X509_EXAMPLE_USERS: &[&str] = &[
+    "crates/x509/Cargo.toml",
+    "crates/ceremony/Cargo.toml",
+    "crates/authz/Cargo.toml",
+    "crates/tree-replica/Cargo.toml",
+    "programs/ceremony/Cargo.toml",
+    "programs/authz-server/Cargo.toml",
+    "xtask/Cargo.toml",
+];
+
+/// The libraries of [`X509_EXAMPLE_USERS`] that programs link, which may
+/// turn the feature on for their own tests alone.
+const X509_EXAMPLE_TESTS: &[&str] = &[
+    "crates/ceremony/Cargo.toml",
+    "crates/authz/Cargo.toml",
+    "crates/tree-replica/Cargo.toml",
+];
+
+/// Whether the manifest `path` with this `text` may turn on aspis-x509's
+/// `example-number` feature, as it does.
+fn may_use_example_number(path: &str, text: &str) -> bool {
+    if path.starts_with("fuzz/") {
+        return true;
+    }
+    X509_EXAMPLE_USERS.contains(&path)
+        && (!X509_EXAMPLE_TESTS.contains(&path)
+            || !names_feature(
+                &without_dev_dependencies(text),
+                "aspis-x509",
+                "example-number",
+            ))
+}
+
+/// The manifest `text` without its tables of dev-dependencies.
+fn without_dev_dependencies(text: &str) -> String {
+    let mut dev = false;
+    text.lines()
+        .filter(|line| {
+            if line.trim_start().starts_with('[') {
+                dev = line.contains("dev-dependencies");
+            }
+            !dev
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// Fails if a manifest that [`may_use_example_number`] doesn't allow turns
+/// on aspis-x509's `example-number` feature.
+fn check_x509_example_users() {
+    for path in manifests_naming("aspis-x509", "example-number") {
+        let text =
+            fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        if !may_use_example_number(&path, &text) {
+            fail(format!(
+                "{path} may turn on aspis-x509's `example-number` feature; only fuzz/ and the \
+                 manifests in xtask's X509_EXAMPLE_USERS may, and a library there for its tests \
+                 alone (ADR 0083, rule 9)"
+            ));
+        }
+    }
+}
+
 /// Fails if aspis-crypto's tree, with every feature, for the target
 /// without std, holds a crate of [`CRYPTO_FORBIDDEN`] (ADR 0069, rule 1).
 fn crypto_dependencies() {
@@ -2908,6 +2979,7 @@ fn lint() {
     check_test_start_users();
     check_seal_testing_users();
     check_x509_testing_users();
+    check_x509_example_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
             cargo()
@@ -4004,6 +4076,64 @@ mod tests {
         }
         // The check sees the crate's own manifest, so it isn't blind.
         assert!(manifests_naming("aspis-x509", "testing").contains("crates/x509/Cargo.toml"));
+    }
+
+    /// The documentation number may reach the tests and the test builds that
+    /// need a realm, and nothing else. A library takes it for its tests
+    /// alone, or every program that links the library would have it.
+    #[test]
+    fn the_documentation_number_has_its_own_list() {
+        let dependency = "aspis-x509 = { path = \"x\", features = [\"example-number\"] }\n";
+        let table = "[dependencies.aspis-x509]\npath = \"x\"\nfeatures = [\"example-number\"]\n";
+        let product = format!("[dependencies]\n{dependency}[dev-dependencies]\n");
+        let tests = format!(
+            "[features]\n[dependencies]\naspis-x509 = {{ path = \"x\" }}\n\
+             [dev-dependencies]\n{dependency}[lints]\nworkspace = true\n"
+        );
+        let tests_table = format!("[dependencies]\n[dev-{}", &table[1..]);
+        for text in [&product, &tests, &tests_table, table] {
+            assert!(names_feature(text, "aspis-x509", "example-number"));
+        }
+
+        for anywhere in [
+            "crates/x509/Cargo.toml",
+            "fuzz/Cargo.toml",
+            "fuzz/gate/Cargo.toml",
+            "programs/ceremony/Cargo.toml",
+            "programs/authz-server/Cargo.toml",
+            "xtask/Cargo.toml",
+        ] {
+            assert!(may_use_example_number(anywhere, &product), "{anywhere}");
+            assert!(may_use_example_number(anywhere, &tests), "{anywhere}");
+        }
+        for library in X509_EXAMPLE_TESTS {
+            assert!(X509_EXAMPLE_USERS.contains(library), "{library}");
+            assert!(may_use_example_number(library, &tests), "{library}");
+            assert!(may_use_example_number(library, &tests_table), "{library}");
+            let forwarded = format!("[features]\nx = [\"aspis-x509/example-number\"]\n{tests}");
+            for text in [&product, table, &forwarded] {
+                assert!(!may_use_example_number(library, text), "{library}: {text}");
+            }
+        }
+        for refused in [
+            "Cargo.toml",
+            "crates/keys/Cargo.toml",
+            "crates/ceremony-more/Cargo.toml",
+            "programs/key-service/Cargo.toml",
+            "programs/fuzz/Cargo.toml",
+        ] {
+            for text in [&product, &tests] {
+                assert!(!may_use_example_number(refused, text), "{refused}");
+            }
+        }
+        // Whoever may have the number doesn't get the validators with it.
+        for path in X509_EXAMPLE_USERS {
+            assert_eq!(may_test_x509(path), *path == "crates/x509/Cargo.toml");
+        }
+        // The check sees the crate's own manifest, so it isn't blind.
+        assert!(
+            manifests_naming("aspis-x509", "example-number").contains("crates/x509/Cargo.toml")
+        );
     }
 
     /// A PE image of the sections `(name, raw data)`, with no optional

@@ -21,7 +21,7 @@ const ENTERPRISES: [Arc; 6] = [1, 3, 6, 1, 4, 1];
 /// The enterprise number for documentation (RFC 5612). Its place in an OID
 /// is compared as a number: the octets it is written with are what `cargo
 /// xtask check-production` looks for in an image, so they must not be in
-/// this crate outside `testing`.
+/// this crate without its feature `example-number`.
 const DOCUMENTATION: Arc = 32473;
 
 /// The arc under the enterprise number that holds the realms' policies.
@@ -57,7 +57,7 @@ impl EnterpriseNumber {
     /// 32473, for tests. It is read from the octets of 1.3.6.1.4.1.32473 as
     /// a certificate has them, so an image that links it holds those octets,
     /// and `cargo xtask check-production` can refuse it.
-    #[cfg(feature = "testing")]
+    #[cfg(feature = "example-number")]
     pub fn example() -> Self {
         static OCTETS: [u8; 8] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xfd, 0x59];
         let [_, _, _, _, _, a, b, c] = *core::hint::black_box(&OCTETS);
