@@ -217,6 +217,48 @@ fn the_order_of_the_set_changes_nothing() {
     assert_eq!(problems(&bad), want);
 }
 
+/// A type's names are read in the file that declares it: an imported struct
+/// holds an alias, an enum and a struct of its own file, and the importing
+/// file has others of the same names (ADR 0085, rule 3).
+#[test]
+fn an_imported_type_is_read_in_its_own_file() {
+    let lib = "edition 2026;
+        [id(org.example.lib), object_id(reserved(2)), version(1.0)]
+        interface lib {
+            alias label = string<8>;
+            enum shade: u8 { dark = 1 }
+            struct inner { a: label, s: shade }
+            alias inners = seq<inner, 4>;
+            struct outer { i: inner, n: inners?, l: label }
+        }";
+    let src = "edition 2026;
+        use org.example.lib/1.{outer, inners};
+        [id(org.example.t), object_id(reserved(1)), version(1.0)]
+        interface t {
+            alias label = u32;
+            flags shade: u8 { odd = 1 }
+            struct inner { mine: bool }
+            [type(org.example.o)]
+            object o { p: outer, q: seq<outer, 2>?, r: inners, own: inner, l: label, s: shade }
+        }";
+    let c = idl::check(
+        src.as_bytes(),
+        &mut |r| (r.name == "org.example.lib").then(|| lib.as_bytes().to_vec()),
+        &idl::Limits::default(),
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let inner = r#"{ "a": String, "s": String }"#;
+    let outer = format!(r#"{{ "i": {inner}, "n"?: Set<{inner}>, "l": String }}"#);
+    assert_eq!(
+        fragments(&[c])[0].text,
+        format!(
+            "namespace org::example {{\n  entity o = {{\n    \"p\": {outer},\n    \"q\"?: Set<{outer}>,\n    \
+             \"r\": Set<{inner}>,\n    \"own\": {{ \"mine\": Bool }},\n    \"l\": Long,\n    \
+             \"s\": Set<String>\n  }};\n}}\n"
+        )
+    );
+}
+
 /// What the join refuses, each naming the interface at fault.
 #[test]
 fn a_set_that_cant_join_is_refused() {
@@ -322,12 +364,14 @@ fn every_problem_is_reported() {
 }
 
 /// Struct `s0` holds `leaf`, and each of `s1` to `s<n>` holds the one
-/// before twice, so `s<n>` written in place is 2^n copies of `s0`.
-fn doubling(leaf: &str, n: usize, attributes: usize) -> Checked {
+/// before `width` times, so `s<n>` written in place is width^n copies of
+/// `s0`.
+fn growing(leaf: &str, width: usize, n: usize, attributes: usize) -> Checked {
     let mut body = format!("[closed] struct s0 {{ {leaf} }}\n");
     for i in 1..=n {
         let j = i - 1;
-        body += &format!("[closed] struct s{i} {{ a: s{j}, b: s{j} }}\n");
+        let fields: String = (0..width).map(|k| format!("a{k}: s{j}, ")).collect();
+        body += &format!("[closed] struct s{i} {{ {fields} }}\n");
     }
     let fields: String = (0..attributes).map(|i| format!("a{i}: s{n},")).collect();
     body += &format!("[type(org.example.big)] object big {{ {fields} }}\n@1 m();");
@@ -336,17 +380,17 @@ fn doubling(leaf: &str, n: usize, attributes: usize) -> Checked {
 
 /// Structs of structs are written in place, so a small file can ask for a
 /// text of any length. The checker bounds a type's octets on the wire, but
-/// a closed struct with no fields takes none, so it allows 2^29 of them.
+/// a closed struct with no fields takes none, so it allows 2^42 of them.
 /// The writer stops at its limit, in time that grows with the limit and not
 /// with the text.
 #[test]
 fn a_fragment_that_grows_without_end_stops() {
     let sets = [
-        [doubling("", 29, 1)],
-        // The most integers one message could hold.
-        [doubling("a: u8", 23, 1)],
+        [growing("", 64, 7, 1)],
+        // Millions of integers, which one message could still hold.
+        [growing("a: u8", 9, 7, 1)],
         // Every attribute asks for it again.
-        [doubling("", 29, 1000)],
+        [growing("", 64, 7, 63)],
     ];
     let start = std::time::Instant::now();
     for set in &sets {
@@ -356,61 +400,48 @@ fn a_fragment_that_grows_without_end_stops() {
             "its Cedar schema fragment is over 49152 octets",
         );
     }
-    // 2^29 records would take minutes, and this takes under a millisecond:
+    // 2^42 records would take days, and this takes under a millisecond:
     // a slow host has a wide margin.
     let took = start.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
     // One that fits is written whole.
-    let f = fragments(&[doubling("a: u8", 10, 1)]);
+    let f = fragments(&[growing("a: u8", 32, 2, 1)]);
     assert_eq!(f[0].text.matches("{ \"a\": Long }").count(), 1 << 10);
-    let f = fragments(&[doubling("", 10, 1)]);
+    let f = fragments(&[growing("", 32, 2, 1)]);
     assert_eq!(f[0].text.matches("{}").count(), 1 << 10);
 }
 
 /// The limit is on octets, to the octet, and holds the file's comments too.
 #[test]
 fn the_limit_is_exact() {
-    // Each attribute of a name of 60 letters takes a fixed length, and one
-    // last name fills the rest.
-    let with = |last: usize| {
-        let line = |i: usize, n: usize| format!("a{i:03}{}: u8, ", "x".repeat(n));
-        let mut body: String = (0..700).map(|i| line(i, 50)).collect();
-        body += &line(700, last);
-        interface(
-            "org.example.a",
-            "",
-            &format!("[type(org.example.b)] object b {{ {body} }}"),
-        )
-    };
-    let len = |c: &Checked| schema(&[c]).map(|f| f[0].text.len());
-    let short = len(&with(1)).unwrap();
-    assert!(short + 60 < MAX_TEXT);
-    // Grow to the limit by whole attributes of an object beside it.
+    // Twelve objects of many long attributes come near the limit, and one
+    // more object, grown by whole attributes, reaches it.
     let grown = |extra: usize| {
-        let mut set = with(1);
         let mut body = String::new();
-        let mut left = extra;
-        let mut i = 0;
-        // `,\n    "<name>": Long` is a name and 14 octets.
+        for o in 0..12 {
+            let long = "x".repeat(50);
+            let fields: String = (0..58).map(|i| format!("a{i:03}{long}: u8, ")).collect();
+            body += &format!("[type(org.example.o{o})] object o{o} {{ {fields} }}\n");
+        }
+        body += "[type(org.example.b)] object b { a: u8, ";
+        let (mut left, mut i) = (extra, 0);
+        // `,\n    "<name>": Long` is a name and 14 octets. A name is at
+        // least the 4 of `b000`, and at most 63.
         while left > 0 {
-            let n = if left >= 14 + 40 + 24 { 40 } else { left - 14 };
+            let n = if left >= (14 + 45) + (14 + 4) {
+                45
+            } else {
+                left - 14
+            };
             body += &format!("b{i:03}{}: u8, ", "y".repeat(n - 4));
             left -= n + 14;
             i += 1;
         }
-        let first: String = (0..700)
-            .map(|i| format!("a{i:03}{}: u8, ", "x".repeat(50)))
-            .collect();
-        if extra > 0 {
-            set = interface(
-                "org.example.a",
-                "",
-                &format!("[type(org.example.b)] object b {{ {first}a700x: u8, {body} }}"),
-            );
-        }
-        set
+        interface("org.example.a", "", &(body + "}"))
     };
-    assert_eq!(len(&grown(0)).unwrap(), short);
+    let len = |c: &Checked| schema(&[c]).map(|f| f[0].text.len());
+    let short = len(&grown(0)).unwrap();
+    assert!(short + 60 < MAX_TEXT);
     let exact = grown(MAX_TEXT - short);
     assert_eq!(len(&exact).unwrap(), MAX_TEXT);
     refused(

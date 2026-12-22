@@ -40,7 +40,7 @@ kinds! {
     /// an input that isn't UTF-8, and so no text at all, and each
     /// [`Refused`].
     pub const ANSWER_KINDS = [
-        "permit", "deny", "step-up", "stale", "batch", "ended-early", "subjects", "actions",
+        "permit", "expires", "deny", "step-up", "stale", "batch", "ended-early", "subjects", "actions",
         "next-page", "not-utf8",
     ];
     /// A refusal's kind.
@@ -98,6 +98,7 @@ enum One {
         policies: Vec<[u8; 33]>,
         depends: Vec<[u8; 33]>,
         epoch: u64,
+        expires: Option<u64>,
     },
     Deny {
         epoch: Option<u64>,
@@ -136,6 +137,7 @@ fn one(d: Decision<'_>) -> One {
                 policies: p.policies.map(|k| k.0).collect(),
                 depends: p.depends.map(|k| k.0).collect(),
                 epoch: p.epoch.get(),
+                expires: p.expires,
             }
         }
         Decision::Deny(d) => One::Deny {
@@ -243,6 +245,7 @@ fn model_one(v: &Value, min_epoch: Option<NonZeroU64>, p: &mut Problems) -> Opti
     let policies = member(&aspis, "policies", permit, p, paths);
     let depends = member(&aspis, "depends", permit, p, paths);
     let epoch = member(&aspis, "epoch", permit, p, |v| number(v).filter(|&n| n > 0));
+    let expires = member(&aspis, "expires", false, p, number);
     let step_up = member(&aspis, "step_up", false, p, |v| {
         let o = v.as_object()?;
         let acr = o.get("acr_values").map(text);
@@ -265,7 +268,7 @@ fn model_one(v: &Value, min_epoch: Option<NonZeroU64>, p: &mut Problems) -> Opti
             stale: reason.as_deref() == Some(TREE_TOO_STALE),
         });
     }
-    let known = ["policies", "depends", "epoch"];
+    let known = ["policies", "depends", "epoch", "expires"];
     let hints = ["step_up", "reason"];
     if aspis.keys().any(|k| hints.contains(&k.as_str()))
         || policies.as_ref().is_some_and(Vec::is_empty)
@@ -286,6 +289,7 @@ fn model_one(v: &Value, min_epoch: Option<NonZeroU64>, p: &mut Problems) -> Opti
         policies: policies?,
         depends: depends?,
         epoch: epoch?,
+        expires,
     })
 }
 
@@ -468,7 +472,11 @@ pub fn judge_broken(data: &[u8], refused: Option<Refused>) {
 
 fn kinds_of(how: How, got: &Result<Taken, Refused>) -> Vec<&'static str> {
     let of_one = |o: &One| match o {
-        One::Permit { .. } => vec!["permit"],
+        One::Permit { expires, .. } => {
+            let mut k = vec!["permit"];
+            k.extend(expires.is_some().then_some("expires"));
+            k
+        }
         One::Deny { step_up, stale, .. } => {
             let mut k = vec!["deny"];
             k.extend(step_up.is_some().then_some("step-up"));
@@ -575,6 +583,7 @@ pub fn answer_seeds() -> Vec<(String, Vec<u8>)> {
     add("refused-limit", 0, 0, &over);
     add("refused-unknown", 0, 0, &permit(r#","new":1"#));
     add("refused-epoch", 0, 10, &good);
+    add("refused-expires", 0, 0, &permit(r#","expires":"01""#));
     add("refused-count", 1, 3, &batch(&[&good, deny]));
     add(
         "refused-size",

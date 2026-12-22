@@ -43,12 +43,15 @@ err@authzen-search-action	{"subject":{"type":"aspis.principal","id":"0e8a3c1f-5b
 # ---- Answers -------------------------------------------------------------
 ok@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"depends":[],"epoch":"4127"}}}
 ok@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","0f0000000000000000000000000000000000000000000000000000000000000000"],"depends":["011111111111111111111111111111111111111111111111111111111111111111","02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],"epoch":"18446744073709551615"}}}
+ok@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"depends":[],"epoch":"4127","expires":"1800000000"}}}
 ok@authzen-decision	{"decision":false}
 ok@authzen-decision	{"decision":false,"context":{"aspis":{"epoch":"4127"}}}
 ok@authzen-decision	{"decision":false,"context":{"aspis":{"policies":[],"depends":["011111111111111111111111111111111111111111111111111111111111111111"],"epoch":"4127"}}}
 ok@authzen-decision	{"decision":false,"context":{"aspis":{"epoch":"4127","step_up":{"acr_values":"urn:example:mfa urn:example:key","max_age":"300"}}}}
 ok@authzen-decision	{"decision":false,"context":{"aspis":{"epoch":"4127","step_up":{"max_age":"0"}}}}
 ok@authzen-decision	{"decision":false,"context":{"aspis":{"epoch":"3","reason":"tree_too_stale"}}}
+err@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"depends":[],"epoch":"4127","expires":1800000000}}}
+err@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"depends":[],"epoch":"4127","expires":""}}}
 err@authzen-decision	{"decision":true}
 err@authzen-decision	{"decision":true,"context":{"aspis":{"policies":[],"depends":[],"epoch":"4127"}}}
 err@authzen-decision	{"decision":true,"context":{"aspis":{"policies":["10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"depends":[],"epoch":"4127"}}}

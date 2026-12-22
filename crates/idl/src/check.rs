@@ -23,6 +23,7 @@ use crate::{
         self, Arm, Attr, AttrArg, BaseType, Bound, Field, IdLit, IfaceRef, IntType, Member,
         MemberKind, ResultsKind, Type, Value, Version,
     },
+    cedar::{MAX_ATTRIBUTES, MAX_FIELDS, MAX_NESTING},
     diag::{Code, Diagnostic, Span},
     layout::{
         self, Facts, KERNEL_CALLED, KERNEL_NO_OBJECT, Types, is_kernel_object, result_fields,
@@ -98,6 +99,15 @@ impl Item {
             Item::Value => "an enum or flags value",
         }
     }
+}
+
+/// What a type of an object's attribute adds to a request about the object.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach<'m> {
+    /// How deep structs and sequences nest in it.
+    levels: u32,
+    /// A struct in it with too many fields.
+    wide: Option<&'m str>,
 }
 
 /// The highest IDL method number: `0xFF00` up are the call protocol's own
@@ -1291,6 +1301,8 @@ impl<'m> Checker<'m> {
         let members = self.members();
         // The declared types that the object attributes checked so far hold.
         let mut cedar = BTreeSet::new();
+        // What each declared type in one adds to a request.
+        let mut reaches = BTreeMap::new();
         for (i, m) in members.iter().enumerate() {
             let since = since_of(&m.attrs, base);
             let closed = ast::has_attr(&m.attrs, "closed");
@@ -1352,6 +1364,7 @@ impl<'m> Checker<'m> {
                 MemberKind::Object { name, fields } => {
                     let d = types.fields(u, fields, true).depth;
                     self.depth(m.span, &format!("object '{}'", name.name), d);
+                    self.fits_a_request(&name.name, fields, d, &mut reaches);
                     for f in fields {
                         self.elements(&mut types, &f.ty);
                         if let Some(what) = self.not_cedar(&f.ty, &mut cedar) {
@@ -1479,6 +1492,85 @@ impl<'m> Checker<'m> {
             return Some(format!("{what}{place}"));
         }
         None
+    }
+
+    /// Every object of a type must fit the request that asks about it, or no
+    /// manager could ever have one decided (ADR 0085, rule 6): its number of
+    /// attributes, the fields of each struct in one, and how deep they nest.
+    /// `depth` is the object's own, by the layout's count.
+    fn fits_a_request(
+        &mut self,
+        object: &str,
+        fields: &'m [Field],
+        depth: u32,
+        held: &mut BTreeMap<TypeId, Reach<'m>>,
+    ) {
+        const WHY: &str = "no request about the object could be written (ADR 0085, rule 6)";
+        let (n, max) = (fields.len(), MAX_ATTRIBUTES);
+        if n > max {
+            self.err(
+                fields[max].span,
+                Code::Limit,
+                format!("object '{object}' has {n} attributes, over {max}: {WHY}"),
+            );
+        }
+        // `reach` recurses once a level. Past the nesting limit there is an
+        // error already.
+        if depth as usize > self.nesting {
+            return;
+        }
+        for f in fields {
+            let r = self.reach(self.u, &f.ty, held);
+            let name = &f.name.name;
+            if r.levels > MAX_NESTING {
+                self.err(f.span, Code::Limit, format!("attribute '{name}' of object '{object}' nests {} structs and sequences, over {}: {WHY}", r.levels, MAX_NESTING));
+            }
+            if let Some(wide) = r.wide {
+                self.err(f.span, Code::Limit, format!("attribute '{name}' of object '{object}' holds struct '{wide}', of over {} fields: {WHY}", MAX_FIELDS));
+            }
+        }
+    }
+
+    /// What a type adds to a request. `held` remembers the declared types
+    /// already walked, so the walk is linear in the declarations. It runs
+    /// only when no type contains itself.
+    fn reach(&self, u: usize, t: &'m Type, held: &mut BTreeMap<TypeId, Reach<'m>>) -> Reach<'m> {
+        let id = match &t.base {
+            BaseType::Seq(e, _) => {
+                let r = self.reach(u, e, held);
+                return Reach {
+                    levels: r.levels + 1,
+                    ..r
+                };
+            }
+            BaseType::Ref(r) => self.model.resolve(u, r),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return Reach::default();
+        };
+        if let Some(r) = held.get(&id) {
+            return *r;
+        }
+        let r = match &self.model.member(id).kind {
+            MemberKind::Alias { ty, .. } => self.reach(id.unit, ty, held),
+            MemberKind::Struct { name, fields } => {
+                let mut all = Reach {
+                    levels: 0,
+                    wide: (fields.len() > MAX_FIELDS).then_some(name.name.as_str()),
+                };
+                for f in fields {
+                    let r = self.reach(id.unit, &f.ty, held);
+                    all.levels = all.levels.max(r.levels);
+                    all.wide = all.wide.or(r.wide);
+                }
+                all.levels += 1;
+                all
+            }
+            _ => Reach::default(),
+        };
+        held.insert(id, r);
+        r
     }
 
     /// Whether a type is `id` or a sequence of them, through aliases.
