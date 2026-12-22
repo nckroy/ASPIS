@@ -41,6 +41,7 @@ use kipc::Outcome;
 use kipc::msg::Status;
 use kmem::untyped::ObjectType;
 use ksched::donation::{Reply, Step};
+use ksched::refill::Refill;
 
 /// The thread a test's condition watches.
 static W: AtomicU64 = AtomicU64::new(0);
@@ -764,6 +765,120 @@ crate::kernel_test!(a_batch_isnt_charged_to_the_thread_it_wakes, {
         end - dispatch,
         now.batch_counts - st.batch_counts
     );
+    testkit::finish(sc);
+});
+
+/// What the condition of `a_batch_splits_a_turns_charge` does: at 0 it waits
+/// for the thread's first entry, at 1 for the batch, and at 2 it holds.
+static STAGE: AtomicU64 = AtomicU64::new(0);
+/// The slot of the first context whose refill that batch releases.
+static DUE: AtomicU64 = AtomicU64::new(0);
+/// What the condition saw: the thread's dispatch, the count when it saw
+/// it, the refills' time, and the count in the pass that ran the batch.
+static TURN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+crate::kernel_test!(a_batch_splits_a_turns_charge, {
+    // A release batch during a thread's turn (kernel specification,
+    // "Scheduling contexts and budgets", Charging; ADR 0058, rule 8). The
+    // kernel charges the running thread before the batch and restarts its
+    // dispatch after it. So the thread pays once for the time before the
+    // batch and once for the time after it, and not for the batch; and each
+    // of the two uses comes back one period after it began, as a refill of
+    // its own, since the batch lies between them.
+    //
+    // The refills of 64 contexts with no thread come due while an EL0 thread
+    // spins. They are set to come due once the thread has entered the kernel,
+    // so its dispatch is known, and its turn ends at the first entry after
+    // the batch's. Every expected value comes from the counts at the turn's
+    // four edges, so they hold on a stalled host too. The budget is 100 s and
+    // the wait 60 s, so only a stall as long as the wait fails the test, and
+    // no turn is thrown away.
+    const N: u64 = 64;
+    fn turn_over() -> bool {
+        let c = this_core();
+        match STAGE.load(Ordering::Relaxed) {
+            0 if c.current == w().0 => {
+                let now = crate::timer::now();
+                let due = now + ms(1);
+                for (seen, v) in TURN.iter().zip([c.dispatch, now, due]) {
+                    seen.store(v, Ordering::Relaxed);
+                }
+                for i in 0..N {
+                    let sc = sc_of(SlotRef(DUE.load(Ordering::Relaxed)).offset(i));
+                    sc.refills(|r| r.ring[r.st.head as usize].time = due);
+                    run::release_insert(sc, now);
+                }
+                STAGE.store(1, Ordering::Relaxed);
+                false
+            }
+            1 if c.release_root == 0 => {
+                TURN[3].store(crate::timer::now(), Ordering::Relaxed);
+                STAGE.store(2, Ordering::Relaxed);
+                false
+            }
+            stage => stage == 2,
+        }
+    }
+    let mut sc = scratch();
+    let cs = many(&mut sc, ObjectType::SchedContext(8), N);
+    let least = super::boot::timing().shortest_us(run::clock());
+    for i in 0..N {
+        context::configure(control(), cs.offset(i), least, 1_000_000, 0, 0).unwrap();
+    }
+    let s = space(&mut sc);
+    let mut spec = Spec::of(Program::Spin);
+    (spec.budget_us, spec.period_us) = (100_000_000, 1_000_000_000);
+    spec.extra_refills = 2;
+    let u = spawn_in(&mut sc, s, spec);
+    watch(u.tcb);
+    let ctx = sc_of(u.context);
+    let (budget, period) = ctx.refills(|r| (r.st.budget, r.st.period));
+    assert_eq!(ctx.refills(|r| (r.count(), r.head().amount)), (1, budget));
+    let used = ctx.header().consumed;
+    DUE.store(cs.0, Ordering::Relaxed);
+    STAGE.store(0, Ordering::Relaxed);
+    let st = this_core().stats;
+    let before = crate::timer::now();
+    let over = run_until(turn_over, ms(60_000));
+    let after = crate::timer::now();
+    assert!(over, "stage {}", STAGE.load(Ordering::Relaxed));
+    // The driver preempted it, which charged it and left the count of that
+    // charge as the core's dispatch.
+    let (now, stop) = (this_core().stats, this_core().dispatch);
+    let [dispatch, seen, due, batched] =
+        [0, 1, 2, 3].map(|i: usize| TURN[i].load(Ordering::Relaxed));
+    assert_eq!(now.switches - st.switches, 1, "it had more than one turn");
+    assert_eq!(now.budget_outs, st.budget_outs, "its budget ran out");
+    assert_eq!(now.releases - st.releases, N);
+    assert_eq!(now.batches - st.batches, 1, "not one batch");
+    // The turn's edges, each between two counts the test read itself.
+    let end = now.batch_end;
+    let start = end - (now.batch_counts - st.batch_counts);
+    assert!(before <= dispatch && dispatch <= seen, "its dispatch");
+    assert!(due <= start && start < end && end <= batched, "the batch");
+    assert!(batched <= stop && stop <= after, "its stop");
+    let (first, second) = (start - dispatch, stop - end);
+    let charged = ctx.header().consumed - used;
+    assert_eq!(
+        charged,
+        first + second,
+        "it ran for {first} counts, then {second} after a batch of {}",
+        end - start
+    );
+    ctx.refills(|r| {
+        assert!(r.check(), "the refills are malformed");
+        let refill = |time, amount| Refill { time, amount };
+        assert_eq!(
+            [r.get(0), r.get(1), r.get(2)],
+            [
+                refill(stop, budget - first - second),
+                refill(dispatch + period, first),
+                refill(end + period, second),
+            ],
+            "the refills after a turn from {dispatch} to {stop}, with a batch from {start} to {end}"
+        );
+        assert_eq!(r.count(), 3);
+    });
     testkit::finish(sc);
 });
 
