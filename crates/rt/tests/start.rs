@@ -8,7 +8,7 @@
 use aspis_rt::cspace;
 use aspis_rt::library::InstallError;
 use aspis_rt::slots::Slots;
-use aspis_rt::start::{Effects, Failure, Start, prepare, startup};
+use aspis_rt::start::{Effects, FREE, Failure, Start, prepare, startup};
 use aspis_rt::untyped::{Pool, physical};
 use aspis_startup_block::{
     Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, SelfRecord,
@@ -391,4 +391,31 @@ fn the_records_of_1_1() {
         assert_eq!(physical(start, 3), Some(want[3].0));
         assert_eq!(physical(start, 7), None);
     });
+}
+
+/// The free range, once, and never with something of the block's in it.
+#[test]
+fn the_free_range_is_given_once() {
+    let s = root_self();
+    let copy = copy_of(&block(&s));
+    let with = |base: u64| {
+        let mut block = Block::decode(&copy).unwrap();
+        block.library.base = base;
+        let untyped = &mut Box::new(Pool::new());
+        let slots = Slots::from_self(&s).unwrap();
+        let start = Start {
+            block,
+            slots,
+            untyped,
+        };
+        start.area()
+    };
+    assert_eq!(with(FREE.start), None, "the library lies in it");
+    let a = with(layout::LIBRARY_BASE).unwrap();
+    assert_eq!(a.space().address(), s.address_space);
+    assert_eq!(
+        (a.base(), a.base() + a.pages() * 4096),
+        (FREE.start, FREE.end)
+    );
+    assert_eq!(with(layout::LIBRARY_BASE), None, "given already");
 }

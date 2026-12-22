@@ -90,6 +90,15 @@ fn read_only_needs_an_immutable_object_and_a_range_inside_it() {
     );
     assert_eq!(unmap.input, vec![at, 2]);
 
+    // A window kept for good: the same octets, and nothing unmaps them.
+    // SAFETY: as above.
+    let r = unsafe { Ro::map(obj, space, at, 0, 1) }.unwrap();
+    let before = seen.borrow().len();
+    let octets: &'static [u8] = r.keep();
+    assert_eq!((octets.as_ptr() as u64, octets.len()), (at, 4096));
+    assert!(octets.iter().all(|&b| b == 7));
+    assert_eq!(seen.borrow().len(), before);
+
     // A failed map is the map's error.
     recorder(|c| {
         if c.method == memory_v1::info::INDEX {

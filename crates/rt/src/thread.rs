@@ -43,7 +43,7 @@ use idl_rt::kernel::Slot;
 use crate::kernel::{Memory, SchedContext, Thread};
 use crate::slots::{CSlot, Slots};
 use crate::untyped::{AllocError, Object, Pool};
-use crate::window::NO_PAGER_TIMEOUT;
+use crate::window::{Area, NO_PAGER_TIMEOUT};
 
 /// A page.
 const PAGE: u64 = 4096;
@@ -124,6 +124,7 @@ pub struct Builder {
     sc_bits: u8,
     priority: u8,
     mcp: u8,
+    resident: bool,
 }
 
 /// A thread made and ready to bind: its capabilities, with every right,
@@ -169,6 +170,7 @@ impl Builder {
             sc_bits: DEFAULT_SC_BITS,
             priority: 0,
             mcp: 0,
+            resident: false,
         }
     }
 
@@ -197,6 +199,14 @@ impl Builder {
     pub fn priority(mut self, priority: u8, mcp: u8) -> Builder {
         self.priority = priority;
         self.mcp = mcp;
+        self
+    }
+
+    /// Has [`Builder::make`] touch every page of the stack, so the job pays
+    /// for all of it now, and the thread never waits for a page of it. For
+    /// a thread that others' memory depends on.
+    pub fn resident(mut self) -> Builder {
+        self.resident = true;
         self
     }
 
@@ -232,6 +242,37 @@ impl Builder {
             .checked_add(tp)
             .and_then(|n| n.checked_add(5 * PAGE))
             .ok_or(BuildError::BadStack)
+    }
+
+    /// Makes the thread inside `area`, whose start is the window in place of
+    /// [`Builder::new`]'s, ready to bind and resume. It starts in `entry`,
+    /// with `argument`. The area is the thread's from here on, even when
+    /// this fails. What `entry` needs besides, it finds in a static
+    /// ([`crate::handoff`]).
+    pub fn make_in<const N: usize>(
+        &self,
+        area: Area,
+        pool: &mut Pool<N>,
+        slots: &mut Slots,
+        entry: extern "C" fn(u64) -> !,
+        argument: u64,
+    ) -> Result<Made, BuildError> {
+        let there = Builder {
+            window: area.base(),
+            ..*self
+        };
+        if area.pages() < there.span()?.div_ceil(PAGE)
+            || area.space().address() != self.self_.address_space
+        {
+            return Err(BuildError::BadStack);
+        }
+        let entry = entry as *const () as usize as u64;
+        // SAFETY: the area's promise: nothing else maps or unmaps its
+        // range, which holds the thread's span, in the process's own space.
+        // It is consumed here and never given out again, so that holds for
+        // the thread's life. `entry` is a function of the program's that
+        // never returns, and takes the argument as the ABI has it.
+        unsafe { there.make(pool, slots, entry, &[argument]) }
     }
 
     /// Makes the thread (module docs), ready to bind and resume, starting
@@ -317,6 +358,15 @@ impl Builder {
             tcb.write_volatile(0);
             tcb.wrapping_add((TCB_IPC_BUFFER / 8) as usize)
                 .write_volatile(ipc_buffer.to_le());
+        }
+        if self.resident {
+            for page in 0..self.stack / PAGE {
+                let at = stack_base + page * PAGE;
+                let at = core::ptr::with_exposed_provenance_mut::<u64>(at as usize);
+                // SAFETY: as above: the stack was just mapped read-write
+                // from `stack_base`, and nothing uses it yet.
+                unsafe { at.write_volatile(0) };
+            }
         }
         if let Some(t) = self.tls {
             // SAFETY: `tls_end` kept the block inside the area's pages,

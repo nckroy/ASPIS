@@ -14,11 +14,14 @@ use std::rc::Rc;
 use aspis_kil_format::word::Error;
 use aspis_rt::abi::{address_space_v1, cnode_v1, memory_v1, thread_v1, untyped_v1};
 use aspis_rt::interfaces::thread::v1 as thread;
+use aspis_rt::kernel::AddressSpace;
 use aspis_rt::slots::Slots;
 use aspis_rt::thread::{BuildError, Builder, Tls};
 use aspis_rt::untyped::Pool;
+use aspis_rt::window::Area;
 use aspis_startup_block::SelfRecord;
 use common::{Answer, Seen, TestPage, recorder};
+use idl_rt::kernel::Slot;
 use idl_rt::kernel::buffer::{BUFFER_WORDS, ROOM};
 
 fn child() -> SelfRecord {
@@ -470,4 +473,47 @@ fn names_the_root_servers_slots() {
     );
     assert_eq!(slots.alloc().unwrap().address, bridged(35), "given back");
     drop(win);
+}
+
+extern "C" fn never(_: u64) -> ! {
+    unreachable!("the backend runs no thread")
+}
+
+/// A thread in an area: at its start, with its entry and its argument. Its
+/// stack is touched, every page of it, before its registers are written.
+#[test]
+fn makes_a_resident_thread_in_an_area() {
+    let _page = TestPage::install();
+    let mut win = Box::new(Window([0xee; 16 * 4096]));
+    let base = win.0.as_mut_ptr() as u64;
+    let own = AddressSpace::from(Slot(child().address_space));
+    // A guard, 3 pages of stack, a guard, the buffer, a guard, the
+    // thread-pointer page and a guard: 9.
+    let b = Builder::new(child(), 0).stack(3 * 4096).resident();
+    let tp = base + 7 * 4096;
+    let (seen, at, _) = backend((tp + 8) as usize, (tp - 2 * 4096) as usize, None);
+    let mut slots = Slots::from_self(&child()).unwrap();
+    let mut pool = pool();
+    for (space, pages) in [(own, 8), (AddressSpace::from(Slot(77)), 16)] {
+        // SAFETY: the area is the test's own memory, which nothing else
+        // uses while it lives.
+        let area = unsafe { Area::new(space, base, pages) }.unwrap();
+        let r = b.make_in(area, &mut pool, &mut slots, never, 5);
+        assert_eq!(r.unwrap_err(), BuildError::BadStack, "{pages} pages");
+    }
+    assert!(seen.borrow().is_empty(), "a refusal makes no call");
+    // SAFETY: as above.
+    let area = unsafe { Area::new(own, base, 9) }.unwrap();
+    let made = b.make_in(area, &mut pool, &mut slots, never, 5).unwrap();
+    assert_eq!(made.stack_top, base + 4 * 4096);
+    let (r, _) = (*at.borrow()).unwrap();
+    let entry = never as extern "C" fn(u64) -> ! as *const () as usize as u64;
+    assert_eq!((r.pc, r.x[0], r.x[1]), (entry, 5, 0));
+    let page = |n: usize| &win.0[n * 4096..n * 4096 + 9];
+    for n in 1..4 {
+        assert_eq!(page(n), [0, 0, 0, 0, 0, 0, 0, 0, 0xee], "stack page {n}");
+    }
+    for guard in [0, 4] {
+        assert_eq!(page(guard), [0xee; 9], "the guard at {guard}");
+    }
 }

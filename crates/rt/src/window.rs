@@ -36,7 +36,8 @@
 //! it safely ([`Ro::map_in`], [`Rw::map_in`]), each owning its pages, and
 //! split and joined areas share one range among several windows. So a
 //! crate that maps many windows, such as the spawn engine, needs no
-//! `unsafe` of its own. [`Ro::map`] and [`Rw::map`] make the area and the
+//! `unsafe` of its own. A program gets its first one from
+//! [`crate::start::Start::area`]. [`Ro::map`] and [`Rw::map`] make the area and the
 //! window in one step.
 //!
 //! A window stays mapped until [`Ro::unmap`] or [`Rw::unmap`], which give
@@ -286,6 +287,16 @@ impl Ro {
         // `self` lives. The slice borrows `self`, so it can't outlive the window,
         // and `unmap` takes `self`. Its length is `pages × 4096`, which
         // `Area::new` kept from overflowing.
+        unsafe { core::slice::from_raw_parts(p, (self.area.pages * PAGE) as usize) }
+    }
+
+    /// Keeps the window for the process's life, for octets that every
+    /// thread reads, and gives them.
+    pub fn keep(self) -> &'static [u8] {
+        let p = core::ptr::with_exposed_provenance::<u8>(self.area.base as usize);
+        // SAFETY: as for `bytes`. The window is consumed here, so nothing
+        // can unmap it any more, and its area is never given back: the
+        // area's promise then holds for the process's life.
         unsafe { core::slice::from_raw_parts(p, (self.area.pages * PAGE) as usize) }
     }
 

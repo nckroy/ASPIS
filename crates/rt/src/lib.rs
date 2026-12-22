@@ -44,6 +44,7 @@
 //! - [`slots`] and [`untyped`]: the process's free slots and untyped
 //!   memory, from the block's SELF and UNTYPED records;
 //! - [`thread`]: making the process's own threads;
+//! - [`handoff`]: what a thread is given when it starts;
 //! - [`window`]: the process's own mappings of memory objects;
 //! - `testing`, in test builds only: the test trap's REPORT and END.
 //!
@@ -55,7 +56,8 @@
 //! block and its write of `TPIDR_EL0` ([`start::run`]), the exit `brk`
 //! ([`exit`]), the ID's reads from the mapped block ([`id`]), the
 //! windows' accesses to their mappings ([`window`]), the thread
-//! builder's writes to a new thread control block ([`thread`]), and the
+//! builder's writes to a new thread control block and stack ([`thread`]),
+//! the place where one thread leaves another a value ([`handoff`]), and the
 //! test trap with its marker (`testing`); and to the generated [`abi`] glue,
 //! whose every method body calls `glue::call` in an `unsafe` block, with
 //! one obligation: it passes its own method's `In` and `Out`, and the
@@ -124,6 +126,8 @@ pub mod cspace;
 pub mod exit;
 #[allow(unsafe_code)]
 mod glue;
+#[allow(unsafe_code)]
+pub mod handoff;
 #[cfg(not(target_os = "none"))]
 pub mod host;
 #[allow(unsafe_code)]

@@ -42,16 +42,30 @@
 //! its start and `main` need faults on its stack's guard (kernel
 //! specification K65, "The default layout").
 
-use aspis_startup_block::{Block, MAX_PIECES};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use aspis_startup_block::{Block, MAX_PIECES, layout};
 
 use crate::cspace::{self, RecordError};
-use crate::kernel::Endpoint;
+use crate::kernel::{AddressSpace, Endpoint};
 use crate::library::InstallError;
 use crate::slots::{CSlot, Slots};
 use crate::untyped::Pool;
+use crate::window::Area;
 
 /// The startup block's page.
 pub const PAGE: usize = aspis_startup_block::PAGE;
+
+/// The addresses that [`Start::area`] gives: 96 TiB between the programs'
+/// and the library's.
+pub const FREE: core::ops::Range<u64> = 0x1000_0000_0000..0x7000_0000_0000;
+
+// The default layout has nothing there: every program ends below it, and
+// the library, the environment and the start area lie above.
+const _: () = assert!(layout::PROGRAM_BASE + layout::MAX_PROGRAM_SPAN <= FREE.start);
+const _: () = assert!(FREE.end <= layout::LIBRARY_BASE);
+const _: () = assert!(layout::LIBRARY_BASE < layout::ENVIRONMENT_BASE);
+const _: () = assert!(layout::ENVIRONMENT_BASE < layout::START_TOP - layout::MAX_STACK);
 
 /// What a program's `main` gets: the decoded startup block, and the
 /// process's free slots and untyped memory.
@@ -96,6 +110,35 @@ impl<'a> Start<'a> {
         }
         let index = address & s.slots().wrapping_sub(1);
         all.slot(index).filter(|c| c.address == address)
+    }
+
+    /// The addresses that the default layout leaves to the program, for the
+    /// windows and the thread stacks it maps ([`FREE`]). None from the second
+    /// call on: whoever has the area is the only one who maps there. None
+    /// too when the startup block names something inside it, as another
+    /// layout's might (C78).
+    pub fn area(&self) -> Option<Area> {
+        static GIVEN: AtomicBool = AtomicBool::new(false);
+        let (b, m) = (&self.block, &self.block.main_thread);
+        let named = [
+            b.image.base,
+            b.library.base,
+            b.environment.map_or(0, |e| e.address),
+            m.stack_base,
+            m.ipc_buffer,
+            m.thread_pointer,
+        ];
+        if named.iter().any(|a| FREE.contains(a)) || GIVEN.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let space = AddressSpace::from(idl_rt::kernel::Slot(b.self_.address_space));
+        let pages = (FREE.end - FREE.start) / PAGE as u64;
+        // SAFETY: SELF's address space is the process's own. The creator
+        // mapped nothing in the range: it is outside every range of the
+        // default layout, which the constants beside it check, and the
+        // block names nothing in it. The flag gives the range once, so
+        // nothing else maps there but by a promise of its own.
+        unsafe { Area::new(space, FREE.start, pages) }
     }
 
     /// The processor features every core has
