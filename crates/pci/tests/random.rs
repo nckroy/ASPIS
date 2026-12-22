@@ -5,13 +5,15 @@
 //! untyped memory must agree with, and hostile ones through the fuzz
 //! target's entry function. A failure prints its seed.
 //!
-//! 4,000 and 20,000 cases per change, times `KSCHED_RUNS_SCALE` nightly.
+//! 2,000 to 20,000 cases per change each, times `KSCHED_RUNS_SCALE` nightly.
 
 mod common;
 
 use aspis_pci::fuzz::{self, CHANGES, FIXED, FUNCTIONS, NO_BAR, QEMU, QEMU_BARS, SPACE};
+use aspis_pci::place::next;
 use aspis_pci::{Fault, UNITS, Units, Window, scan};
 use common::{Bus, Model, Rng, WINDOW_BUS, runs};
+use kmem::untyped::{ObjectType, Untyped};
 
 /// Runs `case` for each seed, and names the seed that fails.
 fn each(n: u64, case: impl Fn(&mut Rng) + std::panic::RefUnwindSafe) {
@@ -80,6 +82,24 @@ fn honest_buses() {
         }
         units.stop(&mut bus).unwrap();
         assert!(bus.everything_is_off());
+    });
+}
+
+/// The rule itself, against the kernel's, for sizes in any order: largest
+/// first, as the driver places them, nothing ever needs rounding.
+#[test]
+fn the_kernels_rule() {
+    each(4_000, |rng| {
+        let base = 1 << 32;
+        let mut window = Untyped::new(base, 24, true).unwrap();
+        let mut watermark = 0;
+        for _ in 0..50 {
+            let bits = 12 + rng.below(9) as u8;
+            let theirs = window.retype(ObjectType::DeviceMemory(bits), 1).ok();
+            let ours = next(watermark, bits).filter(|p| p.1 <= 1 << 24);
+            assert_eq!(theirs, ours.map(|p| base + p.0));
+            watermark = ours.map_or(watermark, |p| p.1);
+        }
     });
 }
 
