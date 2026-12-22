@@ -622,7 +622,8 @@ fn a_change_selects_its_targets() {
     // vectors, which the crypto targets' seeds are made from. C28's five
     // are certificates, whose keys and signatures it reads. The tree-
     // targets hash with it, and verify a composite signature. key-record
-    // opens keys.
+    // opens keys, and `net-stack`'s identifiers and random numbers are its
+    // hashes.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -636,7 +637,7 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
-    let last = and(&tree, &["key-record"]);
+    let last = and(&tree, &["key-record", "net-stack"]);
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
@@ -754,7 +755,8 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[&file]), with(&tree[..2]), "{file}");
     }
     // C75's crate.
-    assert_eq!(names(&["crates/net/src/receive.rs"]), ["net-frame"]);
+    let net = ["net-frame", "net-stack"];
+    assert_eq!(names(&["crates/net/src/receive.rs"]), net);
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too.
     let call = and(&call, &["call-reader"]);
@@ -977,7 +979,7 @@ fn nightly_shards() {
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
-    // to 60, 8 or 7 each; C75's one to 61, 8 or 7 each. At 65 targets a
+    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each. At 65 targets a
     // shard would hold 9 (466 s), and a ninth comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
@@ -1096,7 +1098,9 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/tree/src"], "{name}");
     }
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
-    assert_eq!(dirs("net-frame"), ["crates/net/src"]);
+    for name in ["net-frame", "net-stack"] {
+        assert_eq!(dirs(name), ["crates/net/src"], "{name}");
+    }
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

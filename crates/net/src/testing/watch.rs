@@ -216,7 +216,8 @@ pub struct Watched {
     /// Counts in a second.
     pub second: u64,
     pub mac: Mac,
-    max_frame: usize,
+    /// The card and the longest frame, while the link is up.
+    link: Option<(Mac, usize)>,
     rng: Rng,
     /// What the last call did.
     pub did: Vec<Did>,
@@ -239,6 +240,9 @@ pub struct Watched {
     called: BTreeSet<Ipv6Addr>,
     /// Neighbors that said where they are.
     answered: BTreeSet<Ipv6Addr>,
+    /// The routers after the call before. A late server may ask one, and
+    /// remove it in the same call since its announcement is over too.
+    routers: Vec<Ipv6Addr>,
     asked: Rate,
     asked_new: Rate,
     advertised: Rate,
@@ -263,7 +267,7 @@ impl Watched {
             now: 0,
             second,
             mac,
-            max_frame: 1514,
+            link: None,
             rng,
             did: Vec::new(),
             frames: Vec::new(),
@@ -277,6 +281,7 @@ impl Watched {
             claims: BTreeMap::new(),
             called: BTreeSet::new(),
             answered: BTreeSet::new(),
+            routers: Vec::new(),
             asked: Rate::new("solicitations", 2 * SOLICITATIONS, second),
             asked_new: Rate::new("solicitations for new ones", SOLICITATIONS, second),
             advertised: Rate::new("answers", ANSWERS, second),
@@ -290,20 +295,30 @@ impl Watched {
         self.link(true, 1514, now);
     }
 
+    /// The driver's news. A change starts every address over, and the same
+    /// news again changes nothing.
     pub fn link(&mut self, up: bool, max_frame: usize, now: u64) {
         self.now = now;
-        self.max_frame = max_frame;
-        self.probes.clear();
-        self.claims.clear();
-        self.answered.clear();
+        let before: Vec<_> = self.stack.addresses().collect();
+        let fits = max_frame >= 1294 && self.mac.is_card();
+        let link = (up && fits).then_some((self.mac, max_frame.min(1514)));
+        let changed = link != self.link;
+        self.link = link;
+        if changed {
+            self.probes.clear();
+            self.claims.clear();
+            self.answered.clear();
+        }
         let mut out = Recorder::default();
         self.stack.link(up, self.mac, max_frame, now, &mut out);
         self.after(out);
-        assert!(
-            self.stack
-                .addresses()
-                .all(|(_, s)| s == AddressState::Tentative)
-        );
+        assert_eq!(self.stack.is_up(), link.is_some());
+        if changed {
+            let tentative = |(_, s)| s == AddressState::Tentative;
+            assert!(self.stack.addresses().all(tentative));
+        } else {
+            assert!(self.stack.addresses().eq(before));
+        }
     }
 
     /// Whether the stack uses an address.
@@ -342,7 +357,7 @@ impl Watched {
         }
         let local = Local {
             mac: self.mac,
-            max_frame: self.max_frame.min(1514),
+            max_frame: self.link.map_or(1514, |(_, longest)| longest),
             addresses: &addresses,
         };
         let up = self.stack.is_up();
@@ -431,6 +446,22 @@ impl Watched {
     /// Sends one octet to `remote`, port 51515, as a peer that we call.
     pub fn call(&mut self, remote: Ipv6Addr, now: u64) -> Sent {
         self.send(&to(remote), b"x", now).1
+    }
+
+    /// The client goes away, and its slots with it. A new one may come at
+    /// once.
+    pub fn close(&mut self, again: bool) {
+        self.stack.close(SESSION);
+        self.slots.clear();
+        if again {
+            assert!(self.stack.open(Some(ROLE), SESSION).is_some());
+        }
+        self.stack.audit().unwrap();
+    }
+
+    /// How many slots still wait.
+    pub fn waiting(&self) -> usize {
+        self.slots.len()
     }
 
     /// Whether a slot still waits.
@@ -533,6 +564,7 @@ impl Watched {
         for ip in &routers {
             assert!(ip.is_unicast_link_local() || self.stack.gateway() == Some(*ip));
         }
+        self.routers = routers;
     }
 
     /// An address may be used: a probe went out for it, a second passed, and
@@ -574,7 +606,8 @@ impl Watched {
             Some(135) => {
                 let ip = seen.target();
                 self.asked.count(self.now);
-                let router = self.stack.routers().any(|r| r == ip);
+                let now = self.stack.routers().any(|r| r == ip);
+                let router = now || self.routers.contains(&ip);
                 if !router && !self.answered.contains(&ip) {
                     self.asked_new.count(self.now);
                 }

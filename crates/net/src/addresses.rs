@@ -244,7 +244,7 @@ impl Own {
     }
 
     /// When it needs something, and what.
-    pub(crate) fn next(&self) -> Option<(u64, AddressNeed)> {
+    pub(crate) fn needs(&self) -> impl Iterator<Item = (u64, AddressNeed)> {
         let step = match self.step {
             Step::New { since } => Some(since),
             Step::Waiting { until } | Step::Probing { until } | Step::Failed { until } => {
@@ -257,10 +257,7 @@ impl Own {
         let expire = life.map(|l| (l.valid, AddressNeed::Expire));
         let deprecate = life.filter(|l| !l.deprecated);
         let deprecate = deprecate.map(|l| (l.preferred, AddressNeed::Deprecate));
-        [expire, deprecate, step]
-            .into_iter()
-            .flatten()
-            .min_by_key(|(at, _)| *at)
+        [expire, deprecate, step].into_iter().flatten()
     }
 }
 

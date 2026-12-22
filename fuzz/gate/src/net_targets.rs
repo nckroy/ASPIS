@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! C75's target: `net-frame`, one frame from the network (ADR 0068, rules
-//! 4 and 5).
+//! C75's targets (ADR 0068, rules 4 and 5): `net-frame`, one frame from the
+//! network, and [`net-stack`](stack), a node on a link.
+//!
+//! # `net-frame`
 //!
 //! The input is the frame's octets, as a card would give them. A fuzzer
 //! can't find a checksum, so each input is read twice: as it is, and with
@@ -109,6 +111,13 @@ pub fn frame(input: &[u8]) {
     if repaired != input {
         check(&repaired);
     }
+}
+
+/// `net-stack`: at most 200 frames, sends, jumps of the clock and changes of
+/// the link. `aspis_net::testing` has the reader of inputs and the oracle,
+/// which its seeded tests use too.
+pub fn stack(input: &[u8]) {
+    testing::script::run(input);
 }
 
 /// The kinds an input reaches in `net-frame`, as it is and with its

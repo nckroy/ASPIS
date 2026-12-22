@@ -1,0 +1,558 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A [`Stack`](crate::Stack) that is driven by octets, for the fuzz target
+//! `net-stack`.
+//!
+//! The input is a [`Config`], a seed for randomness, and then up to
+//! [`STEPS`] steps: frames, sends, jumps of the clock, and changes of the
+//! link and of the client. The oracle is [`Watched`], which the seeded link
+//! model uses too. At the end, when nothing more arrives, every datagram
+//! that still waits must be sent or given up.
+//!
+//! The stack draws its addresses, so an input can't name them. In a frame,
+//! [`OURS`], [`GLOBAL`] and [`TENTATIVE`] stand for the stack's first three
+//! addresses, with their groups.
+
+extern crate alloc;
+
+use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+use core::net::Ipv6Addr;
+
+use super::{
+    FAR, Frame, GLOBAL, NODES, OUR_MAC, OURS, PEER, PEER_MAC, TENTATIVE, announcement, bad_frames,
+    claim_frame, good_frames, group_mac, group_of, link_option, neighbor, prefix_option, repair,
+    udp,
+    watch::{Did, Seen, Watched, to},
+};
+use crate::{
+    Mac, Prefix,
+    stack::{Config, Line, Outbound, Refused, Sent},
+};
+
+/// Most steps that are taken from an input.
+pub const STEPS: usize = 200;
+/// The longest input: that is about 40 of the longest frames, or 200 of
+/// ordinary ones.
+pub const INPUT_MAX: usize = 64 << 10;
+
+/// The fixed address that an input can ask for.
+const FIXED: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xf, 0, 0, 0, 0, 7);
+/// A neighbor there.
+const NEAR: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xf, 0, 0, 0, 0, 8);
+
+/// Everything that an input can bring about.
+pub const KINDS: &[&str] = &[
+    "sent",
+    "parked",
+    "not-open",
+    "not-allowed",
+    "too-long",
+    "no-route",
+    "no-address",
+    "unreachable",
+    "given-up",
+    "delivered",
+    "keep",
+    "router-solicitation",
+    "probe",
+    "solicitation",
+    "advertisement",
+    "echo-reply",
+    "report",
+    "link-up",
+    "link-down",
+    "link-unfit",
+    "gateway-elsewhere",
+    "assigned",
+    "collision",
+    "defended",
+    "failed",
+    "router",
+    "router-gone",
+    "router-refused",
+    "managed",
+];
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn octet(&mut self) -> u8 {
+        self.take(1).first().copied().unwrap_or(0)
+    }
+
+    fn number(&mut self) -> u16 {
+        u16::from(self.octet()) << 8 | u16::from(self.octet())
+    }
+
+    fn take(&mut self, n: usize) -> &'a [u8] {
+        let (taken, rest) = self.0.split_at(n.min(self.0.len()));
+        self.0 = rest;
+        taken
+    }
+}
+
+/// The nth of a list, from the start again after its end.
+fn nth<T: Copy>(of: &[T], n: u8) -> T {
+    of[usize::from(n) % of.len()]
+}
+
+/// A router that may or may not exist.
+fn router(n: u8) -> Ipv6Addr {
+    match n {
+        0 => PEER,
+        n => Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xa, n.into()),
+    }
+}
+
+fn prefix(n: u8) -> Ipv6Addr {
+    match n {
+        0 => Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+        n => Ipv6Addr::new(0x2001, 0xdb8, 0xa, n.into(), 0, 0, 0, 0),
+    }
+}
+
+fn card(n: u8) -> Mac {
+    match n {
+        0 => PEER_MAC,
+        1 => OUR_MAC,
+        n => Mac([2, 0, 0, 0, 1, n]),
+    }
+}
+
+/// Puts the stack's addresses in the places of the seeds'.
+fn name(frame: &mut [u8], own: &[Ipv6Addr]) {
+    for (ip, seeds) in own.iter().zip([OURS, GLOBAL, TENTATIVE]) {
+        let swap = |frame: &mut [u8], from: &[u8], to: &[u8]| {
+            let mut at = 0;
+            while let Some(place) = frame.get_mut(at..at + from.len()) {
+                if place == from {
+                    place.copy_from_slice(to);
+                    at += from.len();
+                } else {
+                    at += 1;
+                }
+            }
+        };
+        swap(frame, &seeds.octets(), &ip.octets());
+        let (from, to) = (group_of(seeds), group_of(*ip));
+        swap(frame, &from.octets(), &to.octets());
+        if frame.get(..6) == Some(&group_mac(from).0[..]) {
+            frame[..6].copy_from_slice(&group_mac(to).0);
+        }
+    }
+}
+
+/// What a run has seen.
+struct Run {
+    w: Watched,
+    met: BTreeSet<&'static str>,
+    /// The last frames that the stack sent.
+    sent: Vec<Vec<u8>>,
+    /// The last neighbors that it asked for.
+    asked: Vec<Ipv6Addr>,
+}
+
+impl Run {
+    /// Notes what the last call did. The timers' calls keep only the last
+    /// one's list, so frames and lines are taken from where they gather.
+    fn note(&mut self) {
+        for did in &self.w.did {
+            match did {
+                Did::Keep(_) => self.met.insert("keep"),
+                Did::Deliver(..) => self.met.insert("delivered"),
+                _ => false,
+            };
+        }
+        if self.w.given_up > 0 {
+            self.met.insert("given-up");
+        }
+        self.w.got.clear();
+        for line in self.w.lines.drain(..) {
+            self.met.insert(match line {
+                Line::LinkUp(_) => "link-up",
+                Line::LinkDown => "link-down",
+                Line::LinkUnfit(_) => "link-unfit",
+                Line::GatewayElsewhere(_) => "gateway-elsewhere",
+                Line::Assigned(_) => "assigned",
+                Line::Collision(..) => "collision",
+                Line::Defended(..) => "defended",
+                Line::Failed(_) => "failed",
+                Line::Router(_) => "router",
+                Line::RouterGone(_) => "router-gone",
+                Line::RouterRefused(_) => "router-refused",
+                Line::Managed(_) => "managed",
+            });
+        }
+        for frame in self.w.frames.drain(..) {
+            let seen = Seen::new(&frame);
+            let kind = match seen.kind {
+                Some(133) => "router-solicitation",
+                Some(135) if seen.is_probe() => "probe",
+                Some(135) => {
+                    self.asked.push(seen.target());
+                    "solicitation"
+                }
+                Some(136) => "advertisement",
+                Some(129) => "echo-reply",
+                Some(143) => "report",
+                _ => "sent",
+            };
+            self.met.insert(kind);
+            self.sent.push(frame);
+        }
+        let old = self.sent.len().saturating_sub(16);
+        self.sent.drain(..old);
+        let old = self.asked.len().saturating_sub(16);
+        self.asked.drain(..old);
+    }
+
+    fn own(&self, n: u8) -> Ipv6Addr {
+        let own: Vec<_> = self.w.stack.addresses().map(|(ip, _)| ip).collect();
+        match own.is_empty() {
+            true => OURS,
+            false => nth(&own, n),
+        }
+    }
+
+    fn frame(&mut self, frame: &[u8]) {
+        let now = self.w.now;
+        self.w.frame(frame, now);
+    }
+
+    fn send(&mut self, d: &Outbound, length: usize) {
+        let now = self.w.now;
+        let (_, sent) = self.w.send(d, &[0x5a; 1500][..length], now);
+        self.met.insert(match sent {
+            Sent::Out => "sent",
+            Sent::Parked => "parked",
+            Sent::Refused(why) => match why {
+                Refused::NotOpen => "not-open",
+                Refused::NotAllowed => "not-allowed",
+                Refused::TooLong => "too-long",
+                Refused::NoRoute => "no-route",
+                Refused::NoAddress => "no-address",
+                Refused::Unreachable => "unreachable",
+            },
+        });
+    }
+
+    fn step(&mut self, input: &mut Reader<'_>) {
+        let tag = input.octet();
+        let (step, how) = (tag % 8, tag / 8);
+        match step {
+            RAW => {
+                let length = input.number().into();
+                let mut frame = input.take(length).to_vec();
+                if how & 2 == 0 {
+                    let own: Vec<_> = self.w.stack.addresses().map(|(ip, _)| ip).collect();
+                    name(&mut frame, &own);
+                }
+                if how & 1 == 0 {
+                    repair(&mut frame);
+                }
+                self.frame(&frame);
+            }
+            AGAIN => {
+                let Some(mut frame) = self.sent.iter().rev().nth(usize::from(how % 16)).cloned()
+                else {
+                    return;
+                };
+                if how & 16 != 0 {
+                    let at = usize::from(input.number()) % frame.len();
+                    frame[at] = input.octet();
+                    repair(&mut frame);
+                }
+                self.frame(&frame);
+            }
+            SEND => {
+                let whom = input.octet();
+                let near = |n: u8| Ipv6Addr::from_bits(prefix(0).to_bits() | u128::from(n));
+                let remote = match whom {
+                    0 => FAR,
+                    1 => NEAR,
+                    2 => NODES,
+                    3 => self.own(0),
+                    4 => GLOBAL,
+                    5..128 => router(whom - 5),
+                    _ => near(whom),
+                };
+                let mut d = to(remote);
+                d.unproved = how & 1 != 0;
+                if how & 2 != 0 {
+                    d.local = self.own(input.octet());
+                }
+                let length = nth(&[1, 100, 1232, 1452, 1453, 1500], how / 4);
+                self.send(&d, length);
+            }
+            CLOCK => {
+                let ms = self.w.second / 1000;
+                let by = match how % 4 {
+                    // Exactly to the next timer.
+                    0 => 0,
+                    1 => u64::from(input.number()) * ms,
+                    2 => u64::from(input.octet()) * self.w.second,
+                    // This is a server that slept.
+                    _ => u64::from(input.number()) * self.w.second,
+                };
+                let next = self.w.stack.next().filter(|_| by == 0);
+                self.w.tick(next.unwrap_or(self.w.now + by).max(self.w.now));
+            }
+            ANSWER => {
+                let Some(target) = self.asked.iter().rev().nth(usize::from(how % 8)).copied()
+                else {
+                    return;
+                };
+                let mac = card(input.octet());
+                let flags = nth(&[0x60, 0xe0, 0x40, 0x20], how / 8);
+                let packet = neighbor(136, flags, target, &link_option(2, mac));
+                let frame = Frame::new(self.own(0), 255, 58, packet).from(target);
+                self.frame(&frame.with(|f| f.from = mac).octets());
+            }
+            ANNOUNCE => {
+                let (r, p, times) = (input.octet(), input.octet(), input.octet());
+                let mac = card(r.wrapping_add(2));
+                let valid = nth(&[86_400, 0, 1, 600, 7200, u32::MAX], times);
+                let preferred = nth(&[valid, 0, 60], times / 6);
+                let option = [
+                    link_option(1, mac),
+                    prefix_option(prefix(p), 64, 0xc0, valid, preferred),
+                ];
+                let mut packet =
+                    announcement(if how & 4 != 0 { 0x80 } else { 0 }, &option.concat());
+                let lifetime: u16 = nth(&[1800, 0, 5, u16::MAX], how);
+                packet[6..8].copy_from_slice(&lifetime.to_be_bytes());
+                let frame = Frame::new(NODES, 255, 58, packet).from(router(r));
+                self.frame(&frame.with(|f| f.from = mac).octets());
+            }
+            CHANGE => {
+                let now = self.w.now;
+                match how % 6 {
+                    0 => self.w.link(true, 1514, now),
+                    1 => self.w.link(false, 1514, now),
+                    2 => self.w.link(true, 1293, now),
+                    3 => self.w.link(true, 9014, now),
+                    4 => self.w.close(true),
+                    _ => self.w.close(false),
+                }
+            }
+            // A stranger calls, and the client answers.
+            _ => {
+                let own = self.own(how);
+                let stranger = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 1, input.number());
+                let from = if own.is_unicast_link_local() {
+                    Ipv6Addr::from_bits(stranger.to_bits() & 0xffff_ffff | 0xfe80 << 112)
+                } else {
+                    stranger
+                };
+                let frame = Frame::new(own, 64, 17, udp(4000, 51515, b"hello")).from(from);
+                self.frame(&frame.octets());
+                if !self.w.got.is_empty() {
+                    self.met.insert("delivered");
+                    let mut d = to(from);
+                    d.unproved = true;
+                    d.local = own;
+                    self.send(&d, 5);
+                }
+            }
+        }
+    }
+}
+
+// The steps, in the low 3 bits of the first octet. The rest says how.
+const RAW: u8 = 0;
+const AGAIN: u8 = 1;
+const SEND: u8 = 2;
+const CLOCK: u8 = 3;
+const ANSWER: u8 = 4;
+const ANNOUNCE: u8 = 5;
+const CHANGE: u8 = 6;
+const STRANGER: u8 = 7;
+
+/// Runs an input, and says what it brought about. It panics when something
+/// is wrong.
+pub fn run(input: &[u8]) -> Vec<&'static str> {
+    let mut input = Reader(input);
+    let how = input.octet();
+    let config = Config {
+        counts: nth(&[1000, 62_500_000, 999_983, 1_000_000_000], how & 3),
+        address: (how & 4 != 0).then(|| (FIXED, Prefix::slash_64(&FIXED))),
+        gateway: nth(&[None, Some(PEER), Some(NEAR), Some(FAR)], how >> 3 & 3),
+    };
+    let seed = input.octet().into();
+    let mut run = Run {
+        w: Watched::new(config, None, OUR_MAC, seed),
+        met: BTreeSet::new(),
+        sent: Vec::new(),
+        asked: Vec::new(),
+    };
+    run.w.up(0);
+    run.note();
+    for _ in 0..STEPS {
+        if input.0.is_empty() {
+            break;
+        }
+        run.step(&mut input);
+        run.note();
+    }
+    // Nothing more arrives. Three tries at most 10 s apart, and a queue of
+    // 64 neighbors for 10 tries a second, are over in a minute.
+    let end = run.w.now + 60 * run.w.second;
+    run.w.run(end);
+    run.note();
+    assert_eq!(run.w.waiting(), 0, "datagrams wait forever");
+    run.met.into_iter().collect()
+}
+
+// ---- Seeds -------------------------------------------------------------
+
+/// Writes an input.
+struct Script(Vec<u8>);
+
+impl Script {
+    /// `how` is [`run`]'s first octet.
+    fn new(how: u8) -> Self {
+        Self([how, 1].to_vec())
+    }
+
+    fn add(mut self, step: u8, how: u8, rest: &[u8]) -> Self {
+        self.0.push(step | how << 3);
+        self.0.extend(rest);
+        self
+    }
+
+    fn raw(self, frame: &[u8]) -> Self {
+        let length = (frame.len() as u16).to_be_bytes();
+        self.add(RAW, 0, &[&length, frame].concat())
+    }
+
+    fn ms(self, ms: u16) -> Self {
+        self.add(CLOCK, 1, &ms.to_be_bytes())
+    }
+
+    /// Goes to the next timer, so many times.
+    fn timers(self, n: usize) -> Self {
+        (0..n).fold(self, |s, _| s.add(CLOCK, 0, &[]))
+    }
+
+    fn send(self, whom: u8) -> Self {
+        self.add(SEND, 0, &[whom])
+    }
+
+    /// New addresses are checked: a random wait of up to 1 s, the probe, and
+    /// 1 s more.
+    fn checked(self) -> Self {
+        self.ms(1000).ms(500).ms(1000)
+    }
+
+    /// The addresses of router 0's prefix are in use, and its card is known.
+    fn settled(self) -> Self {
+        self.checked()
+            .add(ANNOUNCE, 0, &[0, 0, 0])
+            .checked()
+            .send(0)
+            .add(ANSWER, 0, &[2])
+            .timers(2)
+    }
+}
+
+/// The generated seeds: cases that a random input wouldn't find.
+pub fn seeds() -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, s: Script| out.push((String::from(name), s.0));
+    let many = |s: Script, n: u8, f: &dyn Fn(Script, u8) -> Script| (0..n).fold(s, f);
+
+    for how in 0..32 {
+        let s = Script::new(how).settled().send(1).send(6).timers(6);
+        add(&format!("config-{how:02}"), s);
+    }
+    let good = good_frames();
+    let s = good
+        .iter()
+        .fold(Script::new(0).settled(), |s, (_, f)| s.raw(f));
+    add("good-frames", s.timers(10));
+    for (i, part) in bad_frames().chunks(20).enumerate() {
+        let s = part
+            .iter()
+            .fold(Script::new(0).settled(), |s, f| s.raw(&f.1));
+        add(&format!("bad-frames-{i}"), s);
+    }
+
+    let s = Script::new(0)
+        .checked()
+        .send(6)
+        .send(6)
+        .add(ANSWER, 0, &[3]);
+    add("cold-dial", s.send(6).timers(4));
+    let s = many(Script::new(0).settled(), 16, &|s, _| s.timers(1).send(6));
+    add("dead-peer", s);
+    let s = Script::new(0).settled();
+    let s = (0..24).fold(s, |s, how| match how & 2 {
+        0 => s.add(SEND, how, &[0]),
+        _ => s.add(SEND, how, &[0, how / 4]),
+    });
+    let s = (0..8).fold(s, |s, whom| s.send(whom));
+    let s = s.add(SEND, 2, &[0, 7]).add(SEND, 2, &[5, 1]);
+    add("sends", s);
+    let strangers = |s: Script, n: u8| s.add(STRANGER, 1, &[0, n]).ms(20);
+    add("strangers", many(Script::new(0).settled(), 90, &strangers));
+    let s = many(Script::new(0).settled(), 80, &|s, n| s.send(128 + n));
+    add("neighbors-80", s.timers(40));
+    let s = many(Script::new(0).checked(), 12, &|s, n| {
+        s.add(ANNOUNCE, 0, &[n + 1, n + 1, 0])
+    });
+    add("forged-routers", s.timers(30).settled());
+    let s = many(Script::new(0).settled(), 8, &|s, n| {
+        s.add(ANNOUNCE, 0, &[0, n + 1, n])
+    });
+    add("prefixes", s.ms(2000).add(CLOCK, 2, &[70]).timers(20));
+    let s = Script::new(0).settled().add(ANNOUNCE, 1, &[0, 0, 0]);
+    add("router-says-goodbye", s.send(0).timers(4));
+    // The lines of the first minute are used up.
+    let s = Script::new(0).settled().add(CLOCK, 2, &[61]);
+    let s = s.add(ANNOUNCE, 4, &[1, 1, 1]);
+    add("managed", s.timers(4));
+
+    let claim = |s: Script, _: u8| s.ms(1500).raw(&claim_frame(OURS).octets());
+    add("claims", many(Script::new(0), 12, &claim));
+    add("claims-fixed", many(Script::new(4), 12, &claim));
+    let s = many(Script::new(0), 8, &|s, _| {
+        s.timers(1).raw(&claim_frame(OURS).octets())
+    });
+    add(
+        "claims-while-tentative",
+        s.add(CLOCK, 2, &[250]).timers(4).add(CLOCK, 3, &[4, 0]),
+    );
+    let s = many(Script::new(0), 16, &|s, n| {
+        s.timers(1).add(AGAIN, n % 4, &[])
+    });
+    add("loops", s);
+    let s = many(Script::new(0).settled(), 16, &|s, n| {
+        s.add(AGAIN, 16 | n, &[0, 11, 9])
+    });
+    add("echoes-with-another-card", s);
+
+    let s = Script::new(0).settled().send(6);
+    let s = (0..6).fold(s, |s, how| {
+        s.add(CHANGE, how, &[]).send(6).checked().send(6)
+    });
+    add(
+        "changes",
+        s.add(CHANGE, 4, &[]).add(CHANGE, 0, &[]).settled(),
+    );
+    let s = Script::new(0).settled().add(CLOCK, 3, &[0xff, 0xff]);
+    add("slept", s.add(CLOCK, 3, &[0xff, 0xff]).settled());
+    add(
+        "steps-200",
+        many(Script::new(1).settled(), 200, &|s, n| {
+            s.add(n % 8, n / 8, &[n, n / 3])
+        }),
+    );
+    let mut longest = Script::new(0).settled();
+    while longest.0.len() < INPUT_MAX {
+        longest = longest.raw(&good[good.len() - 1].1);
+    }
+    longest.0.truncate(INPUT_MAX);
+    add("longest-input", longest);
+    out
+}

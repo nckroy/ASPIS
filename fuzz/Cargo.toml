@@ -497,3 +497,10 @@ path = "fuzz_targets/net-frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "net-stack"
+path = "fuzz_targets/net-stack.rs"
+test = false
+doc = false
+bench = false

@@ -1129,7 +1129,7 @@ pub fn x509_path() -> Vec<Vec<u8>> {
     d
 }
 
-/// `net-frame`: the addresses, card addresses and groups of the seeds'
+/// `net-frame` and `net-stack`: the addresses, card addresses and groups of the seeds'
 /// link, the numbers of headers, options and messages, and the prefix
 /// lengths around 128.
 pub fn net_frame() -> Vec<Vec<u8>> {
