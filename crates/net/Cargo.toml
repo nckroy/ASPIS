@@ -24,6 +24,10 @@ testing = []
 # For the test build of the server only: the flows of the tests' clients.
 test-flows = []
 
+[dependencies]
+# A node's authority is a UUID. No cryptography comes with it.
+aspis-object-id.workspace = true
+
 [dev-dependencies]
 aspis-net = { path = ".", features = ["testing", "test-flows"] }
 
@@ -49,3 +53,7 @@ path = "tests/bad_frames.rs"
 [[test]]
 name = "flows"
 path = "tests/flows.rs"
+
+[[test]]
+name = "locator"
+path = "tests/locator.rs"
