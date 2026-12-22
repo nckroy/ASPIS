@@ -272,7 +272,7 @@ fn library() -> (u64, u64, u64) {
 /// included, and names the slot for a CNode operation, such as the spawn
 /// engine's copy of a capability it gives a child. Empty slots are left
 /// out.
-const CAPS: [(&str, u64); 14] = [
+const CAPS: [(&str, u64); 15] = [
     (
         "sched_control",
         cboot::address(cboot::ROOT_BRIDGE, cboot::SCHED_CONTROL),
@@ -329,6 +329,7 @@ const CAPS: [(&str, u64); 14] = [
         "device_control",
         cboot::address(cboot::ROOT_BRIDGE, cboot::DEVICE_CONTROL),
     ),
+    ("power", cboot::address(cboot::ROOT_BRIDGE, cboot::POWER)),
 ];
 
 // SELF, UNTYPED's first slot and CAPS are the shared table's

@@ -31,6 +31,10 @@ pub struct Settings {
     /// `test.panic=fault`: the panic comes from a data abort at EL1, so its
     /// report is the exception path's, with `elr` and `lr` (test builds).
     pub test_panic_fault: bool,
+    /// `test.power=off|reset|returns`: take the machine down after boot
+    /// (`crate::power::testing`; test builds).
+    #[cfg(aspis_test_build)]
+    pub test_power: Option<crate::power::testing::Test>,
 }
 
 impl Default for Settings {
@@ -44,6 +48,8 @@ impl Default for Settings {
             sched_scale: 1,
             test_panic: false,
             test_panic_fault: false,
+            #[cfg(aspis_test_build)]
+            test_power: None,
         }
     }
 }
@@ -85,6 +91,14 @@ pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
                     if a.key == "test.panic" {
                         s.test_panic = true;
                         s.test_panic_fault = a.value.is_some_and(|v| v.raw() == "fault");
+                    }
+                    #[cfg(aspis_test_build)]
+                    if a.key == "test.power" {
+                        let name = a.value.map(|v| v.raw());
+                        s.test_power = name.and_then(crate::power::testing::Test::from_name);
+                        if s.test_power.is_none() {
+                            note(Note::BadValue("test.power"));
+                        }
                     }
                 } else {
                     note(Note::Ignored(a.key));

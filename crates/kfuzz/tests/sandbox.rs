@@ -69,7 +69,7 @@ fn the_pool_holds_nothing_global() {
     use aspis_kfuzz::table::kind;
     for s in Seed::ALL {
         assert!(
-            ![kind::INTERRUPT_CONTROL, kind::DEVICE_MEMORY].contains(&s.kind()),
+            ![kind::INTERRUPT_CONTROL, kind::DEVICE_MEMORY, kind::POWER].contains(&s.kind()),
             "{}",
             s.name()
         );

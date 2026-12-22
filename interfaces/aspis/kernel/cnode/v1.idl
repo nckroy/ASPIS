@@ -11,7 +11,7 @@ edition 2026;
 //! CNode capabilities carry no rights, as in seL4. `copy_table` is the
 //! library's own, made of the other calls (K09).
 
-[id(aspis.kernel.cnode), object_id(reserved(0x0107)), version(1.1), kernel]
+[id(aspis.kernel.cnode), object_id(reserved(0x0107)), version(1.2), kernel]
 interface cnode {
     /// No capability at an address the call names, or the lookup failed.
     [refused]
@@ -86,6 +86,9 @@ interface cnode {
         /// whose `info` tells them apart (ADR 0075, rule 3).
         [since(1.1)]
         device = 0x0115,
+        /// The power object (ADR 0081, rule 1). Nothing makes one.
+        [since(1.2)]
+        power = 0x0116,
     }
 
     /// Capability rights (ADR 0049, rule 2).

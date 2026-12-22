@@ -165,6 +165,7 @@ fn the_abi_modules_carry_the_idl() {
     const { assert!(!abi::log_ring_v1::write::BUFFER_OUT) };
     assert_eq!(abi::its_device_v1::INTERFACE, 0x010f);
     assert_eq!(abi::device_v1::INTERFACE, 0x0115);
+    assert_eq!(abi::power_v1::INTERFACE, 0x0116);
 }
 
 /// A table written by kil-format reads back through the runtime's reader.

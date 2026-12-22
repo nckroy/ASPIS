@@ -882,21 +882,22 @@ mod tests {
         // address space, at 1.1 since the debugger's calls (C70; ADR 0061,
         // rule 3), job memory and the log ring, at 1.1 since the
         // give-to-store call and the write method (C19a; ADR 0074, rule 3;
-        // ADR 0042, rule 5), the CNode and untyped memory, at 1.1 since
-        // their `kind` names the device (C20a; ADR 0075, rule 3), and the
-        // endpoint, at 1.1 since the calls-only mark (C18; ADR 0054, rule
-        // 2); and each entry the table holds has a minor.
+        // ADR 0042, rule 5), the endpoint, at 1.1 since the calls-only mark
+        // (C18; ADR 0054, rule 2), and the CNode and untyped memory, at 1.2
+        // since their `kind` names the device (C20a; ADR 0075, rule 3) and
+        // the power object (C72; ADR 0081, rule 1); and each entry the
+        // table holds has a minor.
         let mut want = zeros();
-        for iface in [
-            kabi::iface::ENDPOINT,
-            kabi::iface::THREAD,
-            kabi::iface::ADDRESS_SPACE,
-            kabi::iface::JOB_MEMORY,
-            kabi::iface::LOG_RING,
-            kabi::iface::CNODE,
-            kabi::iface::UNTYPED,
+        for (iface, minor) in [
+            (kabi::iface::ENDPOINT, 1),
+            (kabi::iface::THREAD, 1),
+            (kabi::iface::ADDRESS_SPACE, 1),
+            (kabi::iface::JOB_MEMORY, 1),
+            (kabi::iface::LOG_RING, 1),
+            (kabi::iface::CNODE, 2),
+            (kabi::iface::UNTYPED, 2),
         ] {
-            *want.get_mut(&(iface, 1)).expect("a [kernel] interface") = 1;
+            *want.get_mut(&(iface, 1)).expect("a [kernel] interface") = minor;
         }
         assert_eq!(minors(), want);
     }

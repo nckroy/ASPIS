@@ -624,6 +624,7 @@ pub fn seal() {
     crate::cap::boot::place_scheduling(sched);
     crate::cap::boot::place_interrupt_control();
     crate::cap::boot::place_device_control();
+    crate::cap::boot::place_power();
     crate::vm::boot::place(vm);
     crate::log_ring::place(log_ring);
     let t = untyped::build(

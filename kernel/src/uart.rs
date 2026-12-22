@@ -20,6 +20,7 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 
 const DR: usize = 0x00;
 const FR: usize = 0x18;
+const FR_BUSY: u32 = 1 << 3;
 const FR_TXFF: u32 = 1 << 5;
 
 /// What only reading needs (test builds only).
@@ -31,7 +32,6 @@ mod input {
     /// about the octet read, and an overrun, about octets lost after it.
     pub const DR_BAD: u32 = 0b111 << 8;
     pub const DR_OVERRUN: u32 = 1 << 11;
-    pub const FR_BUSY: u32 = 1 << 3;
     pub const FR_RXFE: u32 = 1 << 4;
     pub const LCR_H_FEN: u32 = 1 << 4;
     pub const CR_UARTEN: u32 = 1 << 0;
@@ -119,6 +119,14 @@ pub fn write(s: &str) {
         }
         put(base, b);
     }
+}
+
+/// Whether the UART still has something to send: the machine's power mustn't
+/// go before its last line has (`crate::power`). False until [`init`].
+pub fn busy() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    // SAFETY: as for `put`; reading the flags changes nothing.
+    base != 0 && unsafe { core::ptr::read_volatile((base + FR) as *const u32) } & FR_BUSY != 0
 }
 
 /// Reads the register at `offset` of the PL011 at `base`.

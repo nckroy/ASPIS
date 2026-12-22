@@ -87,6 +87,8 @@ use kirq::layout::{Frame, GicKind};
 use kirq::redist::{self, RedistRegs};
 use kirq::regs::{self, gicr};
 use kirq::sgi::{SgiError, V2Target, V3Target};
+use ksched::smp::psci::CPU_OFF;
+use ksched::smp::stop::{Leave, leave};
 
 pub use kirq::sgi::Sgi;
 
@@ -993,8 +995,8 @@ pub fn take_reschedule() -> bool {
     RESCHEDULE[me()].swap(false, Ordering::Relaxed)
 }
 
-/// The cores that took the stop and halted. The panic path waits for it,
-/// with a bound, and reports it.
+/// The cores that took the stop. The panic path waits for it, with a bound,
+/// and reports it, and so does a take-down (`crate::power`).
 pub static STOPPED: AtomicU32 = AtomicU32::new(0);
 
 /// One bit per INTID below 1024 that has been logged as unclaimed, so each
@@ -1166,7 +1168,8 @@ impl Irq {
 
 /// Sends the stop SGI to every core but this one: the panic path's, after
 /// it has written its report to the UART (ADR 0052, rule 4; kernel
-/// specification, "Cross-core signals and TLB maintenance"). One barrier
+/// specification, "Cross-core signals and TLB maintenance"), and a
+/// take-down's (`crate::power`). One barrier
 /// and one write, worked out at [`init`]; no lock, no borrow, nothing that
 /// can fail. Returns whether it was sent: not before [`init`] has
 /// finished, nor on a GICv3 from a core whose system-register interface
@@ -1199,7 +1202,10 @@ pub fn send_stop_to_others() -> bool {
     true
 }
 
-/// Stops this core for good: another core panicked (ADR 0052, rule 4).
+/// Stops this core for good: another core panicked (ADR 0052, rule 4), or
+/// takes the machine down (C72; ADR 0081, rule 2). Once it is counted, it
+/// halts for a panic, and turns itself off for a take-down
+/// (`ksched::smp::stop::leave`).
 pub fn stop_this_core() -> ! {
     // SAFETY: masking every exception.
     unsafe {
@@ -1209,6 +1215,13 @@ pub fn stop_this_core() -> ! {
         )
     };
     STOPPED.fetch_add(1, Ordering::Relaxed);
+    let psci = crate::smp::psci();
+    let panicked = crate::panicked();
+    let state = crate::smp::remote::stop_state();
+    if let (Leave::CpuOff, Some(p)) = (leave(panicked, state, psci.is_some()), psci) {
+        // It returns only if the firmware refuses.
+        crate::smp::psci::call(p.conduit, CPU_OFF, 0, 0, 0);
+    }
     crate::halt()
 }
 

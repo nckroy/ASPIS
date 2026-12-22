@@ -62,7 +62,7 @@ const GOLDEN_INDEX: u64 = 28;
 const GOLDEN: &str = "\
 2 executors, 2 victims (bad-calls, bad-calls), victim seed 0xf5ce2c810cdfe857
 r0 x2 endpoint/send(on endpoint-fault, msg_info 0x10035b, deadline never) buffer typed 0xc08e936ba849aa10
-r1 supervisor interrupt_control/msi_alloc(on own-eventcount, requester good, count good, table good, destination good) must be refused
+r1 supervisor interrupt_control/its_setup(on own-eventcount, memory good) must be refused
 r2 x2 job/list_children(on job-child, cursor 0, children run 4.0) buffer one-wrong 0xaabe7b394b6544a3
 r3 x2 thread/set_watchpoint(on victim-0, number 1, address data+0xc9a0, size 2, access both)
 r4 supervisor job_memory/lend(on good, target job, unit pages, amount 31, destination 0)
@@ -77,7 +77,7 @@ r12 supervisor job_memory/take_back(on job-memory, unit pages, amount 8)
 r13 x1 cnode/move(on cnode-full, index r13.0, depth 10, source_cnode pool, source_index r11.0, source_depth 10)
 r14 x1 device/map(on device, memory memory, io_address 0x104000, offset 11, pages 3, access 3)
 ";
-const GOLDEN_HASH: u64 = 0x1b79_7429_40e4_7fa3;
+const GOLDEN_HASH: u64 = 0x9e7d_0519_97d1_f5e1;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give

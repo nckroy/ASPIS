@@ -855,6 +855,19 @@ stub! {
     { doorbell = x1, data = x2, handlers = x3 },
 }
 
+// aspis.kernel.power (C72). Neither returns, unless it is refused.
+stub! {
+    kil_power_v1_system_off, POWER_SYSTEM_OFF, power_v1::system_off, Plain, mirror(false, false),
+    { x1 = reason },
+    {},
+}
+stub! {
+    kil_power_v1_system_reset, POWER_SYSTEM_RESET,
+    power_v1::system_reset, Plain, mirror(false, false),
+    { x1 = reason },
+    {},
+}
+
 // aspis.kernel.interrupt_handler
 stub! {
     kil_interrupt_handler_v1_ack, INTERRUPT_HANDLER_ACK,

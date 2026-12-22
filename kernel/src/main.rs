@@ -50,6 +50,8 @@ mod log;
 // The log ring object, read through a capability (C17a).
 mod log_ring;
 mod mm;
+// C72's power control: turning the machine off, and resetting it.
+mod power;
 // The root server's boot build (C17b): its image object, start area,
 // address space, mappings, startup block and first thread.
 mod root;
@@ -84,6 +86,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write as _;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use ksched::smp::stop::State;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -350,6 +353,11 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
         }
         panic!("forced by test.panic, to show the panic path");
     }
+    // A power-off or a reset, with nothing above the kernel (C72).
+    #[cfg(aspis_test_build)]
+    if let Some(test) = s.test_power {
+        power::testing::run(test);
+    }
 
     #[cfg(aspis_test_build)]
     if !testing::boot::noted() {
@@ -532,6 +540,14 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
 
 /// The core that is panicking, plus one; 0 while none is.
 static PANICKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a core is panicking, or has panicked. [`PANICKING`] says so from
+/// the panic path's first steps, before it prints anything, and the stop's
+/// state only once its report is out. A take-down of the machine asks this
+/// (`power`), as does every core that stops (`irq::stop_this_core`).
+pub fn panicked() -> bool {
+    PANICKING.load(Ordering::Acquire) != 0 || smp::remote::stop_state() == State::Panic
+}
 
 /// The panic path (ADR 0009, rule 5; ADR 0042, rule 7): always the UART,
 /// the framebuffer unless it is retired, and the ring. It takes no lock.

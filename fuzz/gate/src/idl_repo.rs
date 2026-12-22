@@ -215,6 +215,7 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         []
     ),
+    repo_interface!("aspis.kernel.power", "interfaces/aspis/kernel/power", 1, []),
     repo_interface!("aspis.kernel.reply", "interfaces/aspis/kernel/reply", 1, []),
     repo_interface!(
         "aspis.kernel.sched_context",

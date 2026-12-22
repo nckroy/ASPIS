@@ -86,7 +86,7 @@ pub const KERNEL_CLOCK: u16 = 0x0114;
 /// `aspis.kernel.device`, the device and device-control capabilities'
 /// (C20a; ADR 0075, rule 3).
 pub const KERNEL_DEVICE: u16 = 0x0115;
-/// Held for `aspis.kernel.power`, the power object (C72 names it).
+/// `aspis.kernel.power`, the power object's (C72; ADR 0081, rule 1).
 pub const KERNEL_POWER: u16 = 0x0116;
 /// `aspis.kernel.fault`. Published.
 pub const KERNEL_FAULT: u16 = 0x0120;
@@ -336,7 +336,7 @@ pub const TABLE: &[Assignment] = &[
     bound(KERNEL_JOB_MEMORY, "aspis.kernel.job_memory"),
     bound(KERNEL_CLOCK, "aspis.kernel.clock"),
     bound(KERNEL_DEVICE, "aspis.kernel.device"),
-    held(KERNEL_POWER),
+    bound(KERNEL_POWER, "aspis.kernel.power"),
     spare(0x0117, 0x011f),
     bound(KERNEL_FAULT, "aspis.kernel.fault"),
     bound(KERNEL_PAGER, "aspis.kernel.pager"),

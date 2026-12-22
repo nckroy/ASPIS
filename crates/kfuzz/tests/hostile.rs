@@ -54,6 +54,7 @@ impl Env for Supervisor {
             ("make_device", "requester") => 8,
             ("make_device", "bits") => 15,
             ("narrow", "first" | "last") => 8,
+            ("system_off" | "system_reset", "reason") => 0,
             _ => panic!("{}: {name}: a new operand?", m.name),
         }
     }
@@ -97,6 +98,8 @@ fn numbers_refused(m: &Method, w: &[u64; 7]) -> bool {
             let (first, last) = (u32::try_from(w[0]), u32::try_from(w[1]));
             !matches!((first, last), (Ok(f), Ok(l)) if f <= l)
         }
+        // `kernel/src/power.rs`: a reason of 32 bits. No break is of it.
+        "system_off" | "system_reset" => u32::try_from(w[0]).is_err(),
         "give_device" | "give_root" | "its_setup" | "setup" => false,
         n => panic!("{n} is a new global method"),
     }
@@ -196,7 +199,7 @@ fn a_hostile_global_call_always_has_something_wrong() {
         }
         assert!(reached.iter().all(|n| *n > 100), "{reached:?}");
     }
-    assert_eq!(checked, 11 * 200 * 64);
+    assert_eq!(checked, 13 * 200 * 64);
 }
 
 /// The generator's are too.

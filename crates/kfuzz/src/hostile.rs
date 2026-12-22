@@ -3,7 +3,7 @@
 
 //! How a program calls a global method: with exactly one thing wrong.
 //!
-//! Eleven methods change the whole machine, or can't be undone before the
+//! Thirteen methods change the whole machine, or can't be undone before the
 //! next boot ([`Class::Global`](crate::rows::Class)). The supervisor makes
 //! the few legal calls itself. A program's octets can ask for these methods
 //! too, so that their refusals are fuzzed, but the call must be refused, or
@@ -22,6 +22,11 @@
 //! `tests/hostile.rs` runs those checks on the values it gives. One that
 //! only might be refused has no place here: an MSI request's table of the
 //! wrong kind is left out, because through GICv2m the kernel needs none.
+//!
+//! **Power control's two methods are only ever called on the wrong object**
+//! (C72): a call on the right one that wasn't refused would end the run, and
+//! what it found with it. The kernel's own tests give the right one a reason
+//! that it refuses.
 
 use crate::program::{Choice, Operand};
 use crate::table::{Method, kind::*};
@@ -83,8 +88,8 @@ pub enum Break {
 /// how. Empty for any other method.
 pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
     use Break::*;
-    /// Not interrupt or device control, untyped memory, device memory, a job
-    /// or an address space.
+    /// Not interrupt, device or power control, untyped memory, device memory,
+    /// a job or an address space.
     const WRONG: Break = Names(Own::Eventcount);
     const FULL: Break = Names(Own::Eventcount);
     match (m.interface, m.name) {
@@ -175,6 +180,11 @@ pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
             ("first", Outside(9, 0xffff_ffff)),
             ("last", Outside(0, 7)),
             ("destination", FULL),
+        ],
+        (POWER, "system_off" | "system_reset") => &[
+            ("target", WRONG),
+            ("target", Names(Own::Ram)),
+            ("target", Names(Own::Job)),
         ],
         _ => &[],
     }

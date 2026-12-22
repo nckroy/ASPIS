@@ -5,7 +5,7 @@
 //! and the worker's executable, made once before the first program.
 //!
 //! Its capability space is `programs/test-root`'s, whose module docs
-//! explain the addresses, with a second CNode of 128 slots in root slot 37.
+//! explain the addresses, with a second CNode of 128 slots in root slot 38.
 //! The spawn engine has the first CNode. The second holds the [`Bank`] and
 //! what the supervisor keeps of one program's world.
 

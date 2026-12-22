@@ -37,7 +37,7 @@ pub const ADDRESS_SPACE: u64 = 3;
 /// The root slot of the main thread's scheduling context.
 pub const MAIN_SC: u64 = 5;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 36;
+pub const FIRST_FREE: u64 = 37;
 /// The root slot of the first untyped CNode: UNTYPED's piece `k` is at
 /// `(FIRST_UNTYPED << 7) + k`.
 pub const FIRST_UNTYPED: u64 = 16;
@@ -71,7 +71,7 @@ pub const fn self_record() -> SelfRecord {
 
 /// CAPS's names and the root slots they name, in CAPS's order. The kernel
 /// leaves out a name whose slot the boot left empty.
-pub const CAPS: [(&str, u64); 14] = [
+pub const CAPS: [(&str, u64); 15] = [
     ("sched_control", 4),
     ("irq_control", 6),
     ("root_job", 7),
@@ -86,4 +86,5 @@ pub const CAPS: [(&str, u64); 14] = [
     ("root_start", 33),
     ("root_cnode_bridge", BRIDGE),
     ("device_control", 35),
+    ("power", 36),
 ];

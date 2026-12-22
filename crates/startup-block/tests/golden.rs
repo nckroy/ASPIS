@@ -119,11 +119,11 @@ fn the_worst_cases_fit_a_page() {
     assert_eq!(b.unknown().next().unwrap().0, NAMESPACE);
     assert_eq!(b.unknown().next().unwrap().1.len(), NAMESPACE_LEN);
 
-    // The root server: 1.0's 3,072 octets, the same two records and 784
+    // The root server: 1.0's 3,120 octets, the same two records and 784
     // for 48 ranges.
     let root = read_golden("root-server");
-    assert_eq!(root.len(), 3072 + 16 + 16 + 784);
-    assert_eq!(root.len(), 3888);
+    assert_eq!(root.len(), 3120 + 16 + 16 + 784);
+    assert_eq!(root.len(), 3936);
     let b = Block::decode(&root).unwrap();
     assert_eq!(b.self_, root_self());
     let u = b.untyped.unwrap();

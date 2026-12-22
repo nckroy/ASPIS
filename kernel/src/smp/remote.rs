@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Remote calls and the panic stop's flag (ADR 0052, rule 4; kernel
+//! Remote calls and the stop's state (ADR 0052, rule 4; kernel
 //! specification, "Cross-core signals and TLB maintenance"). The shared
 //! state and its memory order are `ksched::smp::remote`'s.
 //!
@@ -45,6 +45,7 @@ use crate::sched::percore::{self, ENTERING_OTHER, ENTERING_SVC, this_core};
 use crate::sched::run::{self, Stop};
 use core::sync::atomic::Ordering;
 use ksched::smp::remote::{Outcome, Remote};
+use ksched::smp::stop::State;
 
 static REMOTE: Remote = Remote::new();
 
@@ -63,9 +64,20 @@ pub fn stop() {
     REMOTE.stop();
 }
 
-/// Whether a panic asked every core to stop.
+/// The same, for a take-down of the machine (C72; `crate::power`): true if
+/// nobody had stopped the cores before.
+pub fn claim_power() -> bool {
+    REMOTE.claim_power()
+}
+
+/// Whether every core was asked to stop, for a panic or a take-down.
 pub fn stopping() -> bool {
     REMOTE.stopping()
+}
+
+/// Why every core was asked to stop.
+pub fn stop_state() -> State {
+    REMOTE.stop_state()
 }
 
 /// What every spin in the kernel calls on each turn, on core `index`: the

@@ -636,14 +636,16 @@ const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 const PROGRAM_MARKERS: [&[u8]; 2] = [RT_TEST_MARKER, MONITOR_MARKER];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
-/// programs' (C12), fuzz mode's (C71), `aspis-rt`'s test trap module's
-/// ([`RT_TEST_MARKER`]) and the boot monitor's ([`MONITOR_MARKER`]):
+/// programs' (C12), fuzz mode's (C71), the kernel argument `test.power`'s
+/// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]) and the boot
+/// monitor's ([`MONITOR_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 6] = [
+const TEST_MARKERS: [&[u8]; 7] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
     b"ASPIS-FUZZ-MODE!",
+    b"ASPIS-TEST-POWER",
     RT_TEST_MARKER,
     MONITOR_MARKER,
 ];

@@ -91,6 +91,9 @@ pub type JobMemory = Object<{ wk::KERNEL_JOB_MEMORY }>;
 pub type Clock = Object<{ wk::KERNEL_CLOCK }>;
 /// A device, or device control: `info` says which (ADR 0075, rule 3).
 pub type Device = Object<{ wk::KERNEL_DEVICE }>;
+/// The root server's alone: other programs ask it, through `aspis.root`
+/// (ADR 0081, rule 1).
+pub type Power = Object<{ wk::KERNEL_POWER }>;
 
 /// An error the runtime makes with no call to the library, or about what
 /// a call returned.

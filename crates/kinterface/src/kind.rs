@@ -48,6 +48,7 @@ pub const fn public(private: u64) -> u16 {
         // Two kinds, one interface: its `info` tells them apart (ADR 0075,
         // rule 3).
         k::DEVICE_CONTROL | k::DEVICE => iface::DEVICE,
+        k::POWER => iface::POWER,
         // Null, a frame, and anything else.
         _ => NONE,
     }
@@ -58,7 +59,7 @@ pub const fn public(private: u64) -> u16 {
 /// object types that ASPIS has). Any other value is `None`, which the
 /// library refuses as `invalid_argument` before making the call. Memory
 /// objects, pagers, device memory, jobs, devices and the interrupt objects
-/// come from their own calls.
+/// come from their own calls, and power control from nowhere but the boot.
 pub const fn private(public: u16) -> Option<u8> {
     Some(match public {
         iface::UNTYPED => k::UNTYPED,

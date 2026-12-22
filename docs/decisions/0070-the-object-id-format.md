@@ -118,7 +118,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0113 | reserved | interface | interface | `aspis.kernel.job_memory` | The job-memory capability ([0058](0058-jobs-and-budgets.md), rule 9) |
    | 0x0114 | reserved | interface | interface | `aspis.kernel.clock` | The library's time conversions, which name no kernel object ([0051](0051-scheduling-timers-and-deadlines.md), rule 5; [0059](0059-the-kernel-interface-library.md), rule 1) |
    | 0x0115 | reserved | interface | interface | `aspis.kernel.device` | The device and device-control capabilities ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3) |
-   | 0x0116 | reserved | interface | held | — | `aspis.kernel.power`, the power object ([0081](0081-shutdown-reboot-and-power.md), rule 1). C72 names it |
+   | 0x0116 | reserved | interface | interface | `aspis.kernel.power` | The power object ([0081](0081-shutdown-reboot-and-power.md), rule 1). C72 writes and publishes it |
    | 0x0117–0x011f | reserved | interface | spare | — | Kernel object interfaces, and the library's own |
    | 0x0120 | reserved | interface | interface | `aspis.kernel.fault` | Published |
    | 0x0121 | reserved | interface | interface | `aspis.kernel.pager` | Published |

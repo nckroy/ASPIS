@@ -23,8 +23,8 @@
 //!
 //! | Numbers | Meaning |
 //! |---|---|
-//! | [`REAL_FIRST`]–[`REAL_LAST`] | Real numbers, blocks 0x00 to 0x15; block 0x14 is `aspis.kernel.clock`'s (0x0114), which makes no call |
-//! | [`SPARE_FIRST`]–[`SPARE_LAST`] | Spare: blocks 0x16 to 0x1f match ADR 0070's interface numbers 0x0116, held, and 0x0117 to 0x011f, spare; today an unknown-system-call fault |
+//! | [`REAL_FIRST`]–[`REAL_LAST`] | Real numbers, blocks 0x00 to 0x16; block 0x14 is `aspis.kernel.clock`'s (0x0114), which makes no call |
+//! | [`SPARE_FIRST`]–[`SPARE_LAST`] | Spare: blocks 0x17 to 0x1f match ADR 0070's spare interface numbers 0x0117 to 0x011f; today an unknown-system-call fault |
 //! | [`FAULT_FROM`] and up | Always an unknown-system-call fault |
 //! | [`TEST_UART_READ`] | The root server's UART read, in test builds only; spare, so a fault, in production |
 //! | [`TRAP`] | The test trap, in test builds only |
@@ -57,14 +57,13 @@
 
 /// The first real call number.
 pub const REAL_FIRST: u16 = 0x0001;
-/// The last real call number: block 0x15, `aspis.kernel.device`'s. Block
+/// The last real call number: block 0x16, `aspis.kernel.power`'s. Block
 /// 0x14 before it holds none: its interface, `aspis.kernel.clock` (0x0114),
 /// makes no call, since the library runs it at EL0.
-pub const REAL_LAST: u16 = 0x15ff;
-/// The first spare number, block 0x16. Blocks 0x16 to 0x1f match ADR 0070's
-/// interface numbers 0x0116, held for `aspis.kernel.power`, and 0x0117 to
-/// 0x011f, spare.
-pub const SPARE_FIRST: u16 = 0x1600;
+pub const REAL_LAST: u16 = 0x16ff;
+/// The first spare number, block 0x17. Blocks 0x17 to 0x1f match ADR 0070's
+/// spare interface numbers 0x0117 to 0x011f.
+pub const SPARE_FIRST: u16 = 0x1700;
 /// The last spare number.
 pub const SPARE_LAST: u16 = 0x1fff;
 /// The UART read's immediate, `svc #0x1f01`, in test builds only (C19a;
@@ -141,11 +140,12 @@ pub mod iface {
     pub const JOB_MEMORY: u16 = 0x0113;
     pub const CLOCK: u16 = 0x0114;
     pub const DEVICE: u16 = 0x0115;
+    pub const POWER: u16 = 0x0116;
 
     /// Every `[kernel]` interface, with its name after `aspis.kernel.`, in
     /// number order. The ITS device's has no methods: it exists so a slot
     /// can be typed as one and identify can name its kind.
-    pub const ALL: [(u16, &str); 22] = [
+    pub const ALL: [(u16, &str); 23] = [
         (ENDPOINT, "endpoint"),
         (REPLY, "reply"),
         (WAIT_SET, "wait_set"),
@@ -168,6 +168,7 @@ pub mod iface {
         (JOB_MEMORY, "job_memory"),
         (CLOCK, "clock"),
         (DEVICE, "device"),
+        (POWER, "power"),
     ];
 }
 
@@ -438,8 +439,15 @@ pub mod call {
     /// msi_alloc; long.
     pub const DEVICE_MSI_ALLOC: u16 = 0x1509;
 
+    // Block 0x16: aspis.kernel.power (ADR 0081; C72). Neither returns, unless
+    // it is refused.
+    /// system_off.
+    pub const POWER_SYSTEM_OFF: u16 = 0x1601;
+    /// system_reset.
+    pub const POWER_SYSTEM_RESET: u16 = 0x1602;
+
     /// Every call number, in number order.
-    pub const ALL: [u16; 108] = [
+    pub const ALL: [u16; 110] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -548,6 +556,8 @@ pub mod call {
         DEVICE_RESOLVE,
         DEVICE_FAULTS,
         DEVICE_MSI_ALLOC,
+        POWER_SYSTEM_OFF,
+        POWER_SYSTEM_RESET,
     ];
 }
 
@@ -795,6 +805,8 @@ pub const METHODS: &[Method] = &[
     m(DEVICE, 7, "resolve", Call(DEVICE_RESOLVE)),
     m(DEVICE, 8, "faults", Call(DEVICE_FAULTS)),
     m(DEVICE, 9, "msi_alloc", Call(DEVICE_MSI_ALLOC)),
+    m(POWER, 1, "system_off", Call(POWER_SYSTEM_OFF)),
+    m(POWER, 2, "system_reset", Call(POWER_SYSTEM_RESET)),
 ];
 
 /// The method `method` of major `major` of the interface numbered
@@ -866,8 +878,9 @@ pub mod rights {
 /// 2): its interface's number, the method's name, and the rights. A
 /// method not listed needs none: it is `[static]`, or its kind carries no
 /// rights, as CNodes, untyped memory, scheduling objects, interrupt
-/// objects, job memory, devices and device control don't, or it needs none of a kind that has them
-/// (a reply, a pager object, a memory object's `info`).
+/// objects, job memory, devices, device control and power don't, or it needs
+/// none of a kind that has them (a reply, a pager object, a memory object's
+/// `info`).
 ///
 /// `cargo xtask idl` checks each `[kernel]` method's `[requires(...)]`
 /// against this table, and an in-QEMU test calls each listed method
@@ -992,9 +1005,10 @@ pub mod kind {
     /// Device control and a device, two kinds of one interface.
     pub const DEVICE_CONTROL: u8 = 24;
     pub const DEVICE: u8 = 25;
+    pub const POWER: u8 = 27;
 
     /// Every code identify may report, in number order.
-    pub const ALL: [u8; 23] = [
+    pub const ALL: [u8; 24] = [
         NULL,
         UNTYPED,
         CNODE,
@@ -1018,5 +1032,6 @@ pub mod kind {
         ITS_DEVICE,
         DEVICE_CONTROL,
         DEVICE,
+        POWER,
     ];
 }

@@ -1415,6 +1415,7 @@ kernel_word_arms!(
     log_ring,
     memory,
     pager_object,
+    power,
     reply,
     sched_context,
     sched_control,
@@ -1466,11 +1467,11 @@ macro_rules! kernel_rows {
 // `untyped`'s `kind`,
 // or reads through its own code, such as `endpoint`'s and
 // `reply`'s deliveries (`ipc::take_delivery`); the rows hold the
-// generated codec to its contract all the same. The other 8 interfaces
+// generated codec to its contract all the same. The other 9 interfaces
 // declare no struct, enum or flags type and have no buffer-borne result,
 // so no arms and no row: `wait_set`, `eventcount`, `sched_context`,
-// `sched_control`, `interrupt_control`, `interrupt_handler` and `clock`,
-// and `its_device`, which declares nothing at all
+// `sched_control`, `interrupt_control`, `interrupt_handler`, `clock` and
+// `power`, and `its_device`, which declares nothing at all
 // ([`KERNEL_WORD_ARMS`]).
 kernel_rows!(
     endpoint,

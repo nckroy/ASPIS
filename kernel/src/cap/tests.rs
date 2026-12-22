@@ -323,6 +323,10 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         mdb::first_child(&DirectSlots, original),
         Some(boot::root_slot(boot::DEVICE_CONTROL))
     );
+    // C72's power capability, the only one: a root of the tree.
+    let power = boot::root_slot(boot::POWER);
+    assert_eq!(cap(power), Cap::Power);
+    assert!(!mdb::has_children(&DirectSlots, power));
     // C15's boot memory objects: each a copy of its original.
     for i in 0..boot::BOOT_MEMORY_OBJECTS as u64 {
         let c = cap(boot::root_slot(boot::BOOT_MEMORY + i));

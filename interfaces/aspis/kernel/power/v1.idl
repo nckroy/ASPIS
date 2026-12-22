@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Power control: turning the machine off, and resetting it (ADR 0081,
+//! rules 1 and 2; kernel specification, "Starting secondary cores", "Reset
+//! and power-off").
+//!
+//! The kernel gives the root server the only capability of this kind at
+//! boot. It can't be copied, so every other program asks the root server,
+//! through [aspis.root/1], which first stops the servers in order. It
+//! carries no rights. seL4 has no such object.
+//!
+//! **Nothing is saved here.** A call stops every other core at once,
+//! whatever it runs, logs the reason, and has the firmware turn the machine
+//! off or reset it. So whoever calls has finished everything else first.
+
+[id(aspis.kernel.power), object_id(reserved(0x0116)), version(1.0), kernel]
+interface power {
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call. A zombie, a deletion that a
+    /// preemption point stopped, is of no kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A reason past 32 bits.
+    [refused]
+    error invalid_argument = 7;
+
+    /// Turns the machine off. `reason` is a number of the caller's own, which
+    /// the kernel writes to its log and gives no meaning. A call that isn't
+    /// refused never returns: where the firmware can't do it, the machine
+    /// halts, and the log says so.
+    @1 system_off(reason: u32) error(invalid_capability, wrong_kind, invalid_argument);
+
+    /// Resets the machine: a cold reset, which keeps nothing of memory for
+    /// the next boot. Otherwise as `system_off`.
+    @2 system_reset(reason: u32) error(invalid_capability, wrong_kind, invalid_argument);
+}

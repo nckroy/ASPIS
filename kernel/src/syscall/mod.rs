@@ -76,6 +76,7 @@ pub mod untyped;
 use crate::ipc::syscall::{self as ipc, Args};
 use crate::irq::syscall as irq;
 use crate::job::syscall as job;
+use crate::power;
 use crate::sched::entry::restart;
 use crate::sched::object::{Ended, Tcb};
 use crate::sched::run::{self, Stop};
@@ -435,6 +436,10 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
             t,
             irq::device_msi_alloc(t, x[0], [x[1], x[2], x[3]], &mut budget()),
         ),
+        // aspis.kernel.power (ADR 0081, rule 1; C72): neither returns here,
+        // unless it is refused.
+        POWER_SYSTEM_OFF => power::system_off(t, x[0], x[1]),
+        POWER_SYSTEM_RESET => power::system_reset(t, x[0], x[1]),
         _ => {
             #[cfg(aspis_test_build)]
             crate::testing::status::forget(t);

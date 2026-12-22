@@ -62,7 +62,8 @@
 //! | 33 | The root server's start area (C17b), with read and write: a copy of its original |
 //! | 34 | The bridge (C17b): a copy of the root CNode's capability with no guard, so the address `34 << 7 \| r`, at depth 64, names root slot `r` itself, CNodes included |
 //! | 35 | Device control over every PCIe requester ID (C20a): a copy of its original |
-//! | 36 to 127 | Free: the tests use them now, and later the root server |
+//! | 36 | The power capability (C72), a root of the tree: it doesn't copy |
+//! | 37 to 127 | Free: the tests use them now, and later the root server |
 //!
 //! Root slots 3 and 32 to 34 are empty when the initial image has no root
 //! server (K80).
@@ -82,8 +83,12 @@
 //! refuses `IRQControl`, but it can be moved. Every handler descends from
 //! it.
 //!
+//! **The power capability** (C72; ADR 0081, rule 1) is kept the same way, in
+//! root slot 36 ([`place_power`]): it names no memory, can be moved and not
+//! copied, and the kernel keeps none itself, since it needs none.
+//!
 //! C19: the root server receives the root CNode's capability, and the
-//! layout of root slots 2 to 15 and 32 to 35. Its startup block names them
+//! layout of root slots 2 to 15 and 32 to 36. Its startup block names them
 //! (`crate::root`).
 
 use super::DirectSlots;
@@ -112,7 +117,7 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 36;
+pub const FIRST_FREE: u64 = 37;
 /// The root server's address space (C17b).
 pub const ROOT_SPACE: u64 = 3;
 /// The root server's image object (C17b).
@@ -124,6 +129,8 @@ pub const ROOT_START: u64 = 33;
 pub const ROOT_BRIDGE: u64 = 34;
 /// Device control (C20a; ADR 0075, rule 3).
 pub const DEVICE_CONTROL: u64 = 35;
+/// The power capability (C72; ADR 0081, rule 1).
+pub const POWER: u64 = 36;
 /// The originals of the root server's address space, image object and
 /// start area (C17b).
 pub const ORIGINAL_ROOT_SPACE: u64 = 29;
@@ -190,7 +197,8 @@ const _: () = assert!(
         && ROOT_IMAGE + 1 == ROOT_START
         && ROOT_START + 1 == ROOT_BRIDGE
         && ROOT_BRIDGE + 1 == DEVICE_CONTROL
-        && DEVICE_CONTROL + 1 == FIRST_FREE
+        && DEVICE_CONTROL + 1 == POWER
+        && POWER + 1 == FIRST_FREE
         && FIRST_FREE < SLOTS
 );
 const _: () = assert!(
@@ -404,6 +412,13 @@ pub fn place_device_control() {
     ) {
         panic!("can't copy device control into root slot {DEVICE_CONTROL}: {e:?}");
     }
+}
+
+/// Places the power capability in root slot [`POWER`], the only one there
+/// ever is: a root of the derivation tree, with no original, as interrupt
+/// control is (C72; module docs).
+pub fn place_power() {
+    mdb::insert_root(&mut DirectSlots, root_slot(POWER), Cap::Power);
 }
 
 /// Places the boot memory objects' capabilities (C15; `crate::vm::boot`):

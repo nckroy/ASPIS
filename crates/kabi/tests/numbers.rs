@@ -21,11 +21,10 @@ fn the_ranges_follow_each_other_and_the_trap_lies_past_them() {
     assert_eq!(REAL_FIRST, 1);
     assert_eq!(SPARE_FIRST, REAL_LAST + 1);
     assert_eq!(FAULT_FROM, SPARE_LAST + 1);
-    // The real blocks end with the device's, and the spare ones begin with
-    // the one held for the power object (C72). The clock's, among the real
-    // ones, makes no call.
-    assert_eq!(block(REAL_LAST), iface::DEVICE as u8);
-    assert_eq!(block(SPARE_FIRST), well_known::KERNEL_POWER as u8);
+    // The real blocks end with the power object's. The clock's, among them,
+    // makes no call.
+    assert_eq!(block(REAL_LAST), iface::POWER as u8);
+    assert_eq!(iface::POWER, well_known::KERNEL_POWER);
     assert!(call::ALL.iter().all(|&n| block(n) != iface::CLOCK as u8));
     // A production kernel faults on the trap's immediate.
     const { assert!(TRAP >= FAULT_FROM) };
@@ -151,7 +150,7 @@ fn every_interface_is_bound_in_adr_0070_s_table() {
         );
     }
     assert_eq!(iface::ALL.first().map(|i| i.0), Some(0x0100));
-    assert_eq!(iface::ALL.last().map(|i| i.0), Some(0x0115));
+    assert_eq!(iface::ALL.last().map(|i| i.0), Some(0x0116));
     // Every method is of one of them, and each but the ITS device's has
     // methods.
     let numbers: BTreeSet<u16> = iface::ALL.iter().map(|i| i.0).collect();
@@ -187,6 +186,7 @@ fn kind_codes_are_kcap_s_tags() {
         (kind::ITS_DEVICE, Kind::ItsDevice),
         (kind::DEVICE_CONTROL, Kind::DeviceControl),
         (kind::DEVICE, Kind::Device),
+        (kind::POWER, Kind::Power),
     ];
     assert_eq!(kinds.len(), kind::ALL.len());
     for ((code, k), all) in kinds.iter().zip(kind::ALL) {

@@ -81,6 +81,16 @@ pub const EXCEPTIONS: &[Exception] = &[
         why: "QEMU's SMMU translates for every requester, whose MSIs go through its device",
     },
     Exception {
+        what: "power/system_off",
+        never: Never::Ok,
+        why: "a call that isn't refused ends the run",
+    },
+    Exception {
+        what: "power/system_reset",
+        never: Never::Ok,
+        why: "a call that isn't refused ends the run",
+    },
+    Exception {
         what: "capability",
         never: Never::Arrives,
         why: "no code in the kernel raises it: only its name, encoder and tests exist",

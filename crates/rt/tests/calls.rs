@@ -22,9 +22,9 @@ use aspis_rt::interfaces::{
     device_memory::v1 as device_memory, endpoint::v1 as endpoint, eventcount::v1 as eventcount,
     interrupt_control::v1 as interrupt_control, interrupt_handler::v1 as interrupt_handler,
     job::v1 as job, job_memory::v1 as job_memory, log_ring::v1 as log_ring, memory::v1 as memory,
-    pager_object::v1 as pager_object, reply::v1 as reply, sched_context::v1 as sched_context,
-    sched_control::v1 as sched_control, thread::v1 as thread, untyped::v1 as untyped,
-    wait_set::v1 as wait_set,
+    pager_object::v1 as pager_object, power::v1 as power, reply::v1 as reply,
+    sched_context::v1 as sched_context, sched_control::v1 as sched_control, thread::v1 as thread,
+    untyped::v1 as untyped, wait_set::v1 as wait_set,
 };
 use aspis_rt::kernel::*;
 use common::{Answer, TestPage, WORD, recorder, scripted};
@@ -725,6 +725,22 @@ fn devices() {
         T,
         [1, 0, 3],
         d.msi_alloc(1, None, 3)
+    );
+}
+
+#[test]
+fn power_control() {
+    let _p = TestPage::install();
+    let seen = scripted();
+    let p = Power::from(Slot(T));
+    use power::Calls as _;
+    sweep!(seen, power_v1::system_off, T, [7], p.system_off(7));
+    sweep!(
+        seen,
+        power_v1::system_reset,
+        T,
+        [0xffff_ffff],
+        p.system_reset(u32::MAX)
     );
 }
 

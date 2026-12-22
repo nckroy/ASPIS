@@ -992,10 +992,12 @@ crate::kernel_test!(identify_reports_every_kind, {
     for (k, &(s, _)) in made.iter().enumerate() {
         cap::copy(s, at.offset(k as u64)).unwrap();
     }
-    // The interrupt control capability can't be copied: it is moved in for
-    // the call, and back after.
+    // The interrupt control and power capabilities can't be copied: they are
+    // moved in for the call, and back after.
     let irq = at.offset(made.len() as u64 + 1);
     cap::move_cap(cboot::root_slot(cboot::IRQ_CONTROL), irq).unwrap();
+    let power = at.offset(made.len() as u64 + 3);
+    cap::move_cap(cboot::root_slot(cboot::POWER), power).unwrap();
     // A zombie: a CNode's last capability, whose deletion a preemption
     // point stopped.
     let zombie = at.offset(made.len() as u64 + 2);
@@ -1012,7 +1014,7 @@ crate::kernel_test!(identify_reports_every_kind, {
     let mut p = Proc::new(&mut sc);
     use abi::cnode_v1::identify as id;
     let mut calls = [0usize; 32];
-    for (k, call) in calls.iter_mut().enumerate().take(made.len() + 3) {
+    for (k, call) in calls.iter_mut().enumerate().take(made.len() + 4) {
         let w = words(&id::In {
             index: k as u64,
             depth: 7,
@@ -1021,9 +1023,16 @@ crate::kernel_test!(identify_reports_every_kind, {
     }
     p.run(&mut sc);
     cap::move_cap(irq, cboot::root_slot(cboot::IRQ_CONTROL)).unwrap();
+    cap::move_cap(power, cboot::root_slot(cboot::POWER)).unwrap();
     let i = calls[made.len() + 1];
     let o = p.out::<id::Out>(i);
     assert_eq!((p.ret(i), o.kind), (0, u64::from(iface::INTERRUPT_CONTROL)));
+    let i = calls[made.len() + 3];
+    let o = p.out::<id::Out>(i);
+    assert_eq!(
+        (p.ret(i), o.kind, o.rights),
+        (0, u64::from(iface::POWER), 0)
+    );
     for (k, &(s, kind)) in made.iter().enumerate() {
         let o = p.out::<id::Out>(calls[k]);
         let held = cap::cap(at.offset(k as u64));

@@ -793,6 +793,9 @@ pub static ROWS: &[Row] = &[
         ],
     )
     .makes(Makes::One(INTERRUPT_HANDLER)),
+    // Power control, which nobody here has: called on wrong objects alone.
+    row(POWER, "system_off", Global, 0, &[("reason", Any)]),
+    row(POWER, "system_reset", Global, 0, &[("reason", Any)]),
 ];
 
 /// Whether the supervisor makes this method's calls itself when a program

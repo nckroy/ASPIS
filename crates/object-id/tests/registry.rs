@@ -111,17 +111,17 @@ fn rows_are_consistent() {
         well_known::name_of(0x0122),
         Some("aspis.kernel.memory_request")
     );
-    // C17a binds the kernel's interfaces, 0x0100 to 0x0114, and C20a
-    // 0x0115. The M3 records hold 0x0116, and leave 0x0117 to 0x011f spare.
+    // C17a binds the kernel's interfaces, 0x0100 to 0x0114, C20a 0x0115,
+    // and C72 0x0116. 0x0117 to 0x011f are spare.
     assert_eq!(well_known::name_of(0x010c), Some("aspis.kernel.job"));
     assert_eq!(well_known::name_of(0x0107), Some("aspis.kernel.cnode"));
     assert_eq!(well_known::name_of(0x0113), Some("aspis.kernel.job_memory"));
     assert_eq!(well_known::name_of(0x0114), Some("aspis.kernel.clock"));
     assert_eq!(well_known::name_of(0x0115), Some("aspis.kernel.device"));
-    for n in 0x0100..=0x0115 {
+    assert_eq!(well_known::name_of(0x0116), Some("aspis.kernel.power"));
+    for n in 0x0100..=0x0116 {
         assert_eq!(well_known::lookup(n).usage, Use::Interface, "{n:#06x}");
     }
-    assert_eq!(well_known::lookup(0x0116).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0117).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x011f).last, 0x011f);
     // The M3 records hold 0x0004, 0x0209 to 0x020b, 0x020f and 0x0210, and
