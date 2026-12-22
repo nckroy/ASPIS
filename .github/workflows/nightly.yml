@@ -42,9 +42,10 @@
 # crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
-# seeded host tests at 20 times their per-change runs, the second after
-# crates/memory-server's, crates/pager's (C83), crates/entropy's and
-# crates/random's (C21) at 20 times and crates/storage's at 5 times (C22), and
+# seeded host tests at 20 times their per-change runs, and crates/keys' lives
+# of the key service at 3 times (C25), the second after crates/memory-server's,
+# crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
+# and  crates/storage's at 5 times (C22), and
 # crates/tree's and crates/time's at 20 times, and the third after
 # crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
 # crates/manager's, crates/names's and crates/display's at 20 times and
@@ -496,6 +497,17 @@ jobs:
         run: cargo test --locked --release -p aspis-tree -p aspis-time
         env:
           KSCHED_RUNS_SCALE: "20"
+      # The key service's lives against models of its disk, its entropy and
+      # its search (C25), which have a variable of their own: a life is
+      # long, and 20,000 took 177 seconds on one thread of a developer's
+      # machine. 3,000 take about half a minute there. The step comes after
+      # the others, so that a slow night can't take their time.
+      - name: Seeded key-service lives, 3 times the per-change count
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: cargo test --locked --release -p aspis-keys --test machine
+        env:
+          KEYS_RUNS_SCALE: "3"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:
