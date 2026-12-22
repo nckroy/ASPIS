@@ -14,10 +14,14 @@
 //!   under a client's channel.
 //! - [`session`]: [`Session`], a client's handle, which closes itself when
 //!   it is dropped.
+//! - [`port`]: [`ServerPort`], the [`Port`](aspis_call::port::Port) under a
+//!   server's core.
+//! - [`server`]: [`Server`], an active server's checks at start and its loop.
 //!
 //! **What a program sets up.** It makes one [`Space`] for each thread that
 //! makes calls, from the slots that its start gave it, and a [`Caller`] with
-//! that space. A session is made from a `Caller` and a capability.
+//! that space. A session is made from a `Caller` and a capability,
+//! and a server from a `Caller`, an endpoint and a reply object.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code. Its
 //! host tests run it on a kernel of their own (the `testing` module), since
@@ -42,6 +46,8 @@ extern crate std;
 
 pub mod ids;
 pub mod kernel;
+pub mod port;
+pub mod server;
 pub mod session;
 pub mod space;
 #[cfg(feature = "testing")]
@@ -49,6 +55,8 @@ pub mod testing;
 pub mod transport;
 
 pub use kernel::{Kernel, Rt};
+pub use port::ServerPort;
+pub use server::{NotServing, Parts, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;
 pub use transport::{Caller, Wire};

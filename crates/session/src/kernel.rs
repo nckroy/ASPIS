@@ -11,7 +11,10 @@
 
 use core::marker::PhantomData;
 
-use aspis_call::client::{Slots, Stopped};
+use aspis_call::{
+    MAX_INLINE,
+    client::{Slots, Stopped},
+};
 use aspis_interfaces::aspis::kernel::{
     cnode::v1 as cnode, endpoint::v1 as endpoint, eventcount::v1 as eventcount, reply::v1 as reply,
 };
@@ -177,6 +180,17 @@ pub(crate) fn internal(outcome: Outcome) -> LocalError {
     LocalError {
         outcome,
         error: RpcError::Internal(detail::Internal {
+            unknown_: unknown(),
+        }),
+    }
+}
+
+/// What a body too long for a message gets, until C18 adds long messages.
+pub(crate) fn too_large() -> LocalError {
+    LocalError {
+        outcome: Outcome::Refused,
+        error: RpcError::TooLarge(detail::TooLarge {
+            limit: MAX_INLINE as u32,
             unknown_: unknown(),
         }),
     }

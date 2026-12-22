@@ -144,6 +144,7 @@ pub enum Op {
     NbSend(Sent),
     Recv,
     Reply { octets: Vec<u8>, caps: Vec<u64> },
+    ReplyRecv { octets: Vec<u8> },
     Mint { from: u64, to: u64, badge: u64 },
     Copy { from: u64, to: u64, rights: Rights },
     Move { from: u64, to: u64 },
@@ -624,6 +625,13 @@ impl Thread {
     /// Makes an eventcount, whose count is 0, with every right.
     pub fn eventcount(&self, at: CSlot) {
         self.create(at, Object::Eventcount(0), ALL_RIGHTS);
+    }
+
+    /// Sets an eventcount's count, as that many advances would.
+    pub fn count_to(&self, at: CSlot, count: u64) {
+        let mut s = self.node.0.borrow_mut();
+        let object = s.slots[&self.place(&s, at)].object;
+        s.objects[object] = Object::Eventcount(count);
     }
 
     /// Makes an object of any other kind, by its interface.
@@ -1108,15 +1116,19 @@ impl Kernel for Thread {
         message: &[u8],
         receive: &Three,
     ) -> Result<Delivered, RecvError> {
-        let fault = self.op(Op::Reply {
-            octets: message.into(),
-            caps: Vec::new(),
-        });
-        if fault.is_some() {
+        let octets = message.into();
+        let fault = self.op(Op::ReplyRecv { octets });
+        // The kernel checks everything first. A cancel, and the endpoint's
+        // end, find the thread receiving.
+        let waits = matches!(
+            fault,
+            None | Some(Fault::CancelBefore | Fault::CancelAfter | Fault::Gone)
+        );
+        if !waits || self.look(on, Rights::READ).is_none() {
             return Err(RecvError::Other);
         }
         match self.answer(reply, message, &[], None) {
-            Ok(()) | Err(ReplyError::NoCaller) => self.recv(on, reply, receive),
+            Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, fault),
             Err(ReplyError::Other) => Err(RecvError::Other),
         }
     }

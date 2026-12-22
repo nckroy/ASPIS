@@ -35,15 +35,14 @@ use aspis_call::{
 use aspis_rt::slots::CSlot;
 use idl_rt::{
     cap::{MAX_CAPS, Rights},
-    error::{LocalError, Outcome, RpcError},
+    error::{LocalError, Outcome},
     kernel::Bytes,
     meta::Identity,
-    rpc::v1::errors::detail,
 };
 
 use crate::{
     ids::{PROCESS, Prefix},
-    kernel::{Caps, Kernel, internal, unknown},
+    kernel::{Caps, Kernel, internal, too_large},
     space::Space,
 };
 
@@ -239,24 +238,12 @@ impl<K: Kernel> Transport for Wire<'_, K> {
     /// The server checks the rights of what it gets, so a copy that lacks
     /// one because `cap` does is refused there.
     fn attenuate(&mut self, cap: &CSlot, rights: Rights) -> Result<CSlot, LocalError> {
-        let to = self.space.alloc().ok_or(internal(Outcome::Refused))?;
-        match self.kernel.copy(*cap, to, rights) {
-            Ok(()) => Ok(to),
-            Err(e) => {
-                self.space.discard(&self.kernel, to);
-                Err(e)
-            }
-        }
+        let k = &self.kernel;
+        self.space.fill(k, |to| k.copy(*cap, to, rights))
     }
 
     fn spill(&mut self, _: &[u8]) -> Result<CSlot, LocalError> {
-        Err(LocalError {
-            outcome: Outcome::Refused,
-            error: RpcError::TooLarge(detail::TooLarge {
-                limit: MAX_INLINE as u32,
-                unknown_: unknown(),
-            }),
-        })
+        Err(too_large())
     }
 
     fn delete(&mut self, cap: CSlot) {

@@ -348,12 +348,14 @@ jobs:
       # 20 times on a developer's machine, and aspis-ksyms's damaged tables
       # and aspis-core-dump's generated snapshots (C70) well under a second
       # each per change, and aspis-call's server and client against its
-      # reference model (C18) 8 seconds at 20 times there; so the step has
-      # its own timeout, within the 10 minutes the job keeps beside TLC's.
-      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump and call-protocol runs, 20 times the per-change count
+      # reference model (C18) 8 seconds at 20 times there, and
+      # aspis-session's clients and server over a fake kernel (C18) 4 seconds;
+      # so the step has its own timeout, within the 10 minutes the job keeps
+      # beside TLC's.
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol and session runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
-        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models

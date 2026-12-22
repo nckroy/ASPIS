@@ -18,9 +18,12 @@
 use core::cell::{Cell, RefCell};
 
 use aspis_rt::slots::{CSlot, Slots};
-use idl_rt::cap::MAX_CAPS;
+use idl_rt::{
+    cap::MAX_CAPS,
+    error::{LocalError, Outcome},
+};
 
-use crate::kernel::Kernel;
+use crate::kernel::{Kernel, internal};
 
 /// The slots a receive names.
 pub type Three = [CSlot; MAX_CAPS as usize];
@@ -81,6 +84,36 @@ impl Space {
         } else {
             debug_assert!(false, "the kernel didn't delete from {slot:?}");
         }
+    }
+
+    /// How many slots are free.
+    pub fn available(&self) -> u64 {
+        let aside = self.arrive.get().map_or(0, |three| three.len() as u64);
+        self.slots.borrow().available() + aside
+    }
+
+    /// Takes an empty slot and has `f` put a capability in it. The slot goes
+    /// back when that fails. With none left, `f` isn't asked.
+    pub(crate) fn fill(
+        &self,
+        kernel: &impl Kernel,
+        f: impl FnOnce(CSlot) -> Result<(), LocalError>,
+    ) -> Result<CSlot, LocalError> {
+        let to = self.alloc().ok_or(internal(Outcome::Refused))?;
+        match f(to) {
+            Ok(()) => Ok(to),
+            Err(e) => {
+                self.discard(kernel, to);
+                Err(e)
+            }
+        }
+    }
+
+    /// Moves a capability into a slot of its own, such as one that came with
+    /// a request and that a method keeps. When this refuses, it stays where
+    /// it was.
+    pub fn keep(&self, kernel: &impl Kernel, from: CSlot) -> Result<CSlot, LocalError> {
+        self.fill(kernel, |to| kernel.move_to(from, to))
     }
 
     /// Three empty slots for an answer's capabilities, or none at all.

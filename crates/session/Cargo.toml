@@ -70,3 +70,11 @@ path = "tests/client.rs"
 [[test]]
 name = "session"
 path = "tests/session.rs"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"
