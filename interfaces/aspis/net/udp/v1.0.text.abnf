@@ -19,7 +19,7 @@ m-state--results--max-payload = %x22 %s"max_payload" %x22 ":" m-state--results--
 m-state--results--max-payload---value = json-uint
     ; constraint: at most 65535
 m-state--results--addresses = %x22 %s"addresses" %x22 ":" m-state--results--addresses---value
-m-state--results--addresses---value = "[" [ t-own-address *7( "," t-own-address ) ] "]"
+m-state--results--addresses---value = "[" [ t-own-address *8( "," t-own-address ) ] "]"
 m-state--results--dns = %x22 %s"dns" %x22 ":" m-state--results--dns---value
 m-state--results--dns---value = "[" [ t-ip *2( "," t-ip ) ] "]"
 m-state--results---unknown = %x22 "@" m-state--results---unknown-tag %x22 ":" json-bytes

@@ -51,7 +51,7 @@ interface udp {
     /// message, so no call needs memory of its own.
     const max_batch: u32 = 16;
     /// Most addresses that `state` gives.
-    const max_addresses: u32 = 8;
+    const max_addresses: u32 = 9;
     /// Most name servers that `state` gives.
     const max_dns: u32 = 3;
 
