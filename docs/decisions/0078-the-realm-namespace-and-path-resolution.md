@@ -4,7 +4,7 @@
 # 0078. The realm namespace and path resolution
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -62,8 +62,10 @@ Claude drafted this record from the options set out for the project owner, who a
 1. **`//` lists realms by their domain.** `//<realm-domain>/` is the realm's root. Under it are `nodes`, `sys`, `apps`, `catalog` and `principals`.
    - `sys` holds realm functions ([0027](0027-applications-extend-the-system.md), rule 8), `apps` the apps and their deploys ([0026](0026-realm-as-cloud-provider.md), rule 2), `catalog` the catalog's view ([0028](0028-discovery-and-realm-catalog.md)), and `principals` people, groups and services.
    - Each node's root directory has a `realm` link to its own realm's root, as DCE's `/.:` is, so a script needn't spell the domain.
+   - **Until the node belongs to a realm, `//` is empty** and takes no change, and `/` has no `realm` link. There is no domain to show yet, and a made-up one would mislead.
 2. **Friendly node names are entries in `//<realm-domain>/nodes/`,** each naming a node object's ID. The realm registry keeps them unique.
    - A friendly name is one lowercase DNS label: an LDH (letters, digits, hyphen) label of RFC 5890, section 2.3.1, with lowercase letters only. That is 1 to 63 octets of `a`–`z`, `0`–`9` and `-`, with no hyphen first or last. So it is also `<name>.<realm-domain>` in DNS, and fits ASCII kernel arguments.
+   - A name in the form of a UUID, 8-4-4-4-12 hexadecimal digits, isn't a friendly name, though it is such a label. It would hide the entry of the node that has this UUID (below).
    - A UTF-8 display name is a separate attribute of the node object.
    - A rename changes the entry, never an ID.
    - The text form of the node's UUID also resolves in `nodes/` ([0070](0070-the-object-id-format.md), rule 8, the node UUID; rule 2, its text form).
@@ -72,14 +74,16 @@ Claude drafted this record from the options set out for the project owner, who a
    - Realm directories are presented by the realm services that own their data, not copied into any name service.
    - Each node's name service builds `//` itself.
    - A POSIX instance has no name service of its own. Its `/` is a root directory capability ([0012](0012-posix-compatibility-layer.md), rule 3).
-4. **The client resolves a path.** The client runtime sends the rest of the path to the directory session it starts from. That manager resolves every component it owns, and returns either the final entry or a continuation: the next object and the path still to resolve.
-   - A continuation comes at a symbolic link, at a variant link, and at an entry whose target another manager serves (a shared mount, rule 12).
+4. **The client resolves a path.** The client runtime sends the rest of the path to the directory session it starts from. That manager resolves every component it owns, and returns either the final entry or a continuation. A continuation holds what to go on with, a link's target or the next object's ID, and how many octets of the path are done. The client has the path, so nobody sends the rest back.
+   - A continuation comes at a symbolic link, at a variant link, and at an entry whose target another manager serves (a shared mount, rule 12). A link that ends the path is one too: the client decides whether to follow it.
+   - A path that goes on past an object which is no directory and no mount is an error, which says how far the path got.
    - A resolution follows at most 40 continuations, Linux's limit. One that needs more fails.
    - So a path costs one call per manager crossed, not one per component, and no central resolver sits in every open.
 5. **An entry holds its target's ID and kind.** The kinds are an object, a symbolic link and a variant link (rule 9).
    - **From C39,** a lookup returns the target's ID and, where another manager serves it, a capability to that manager's bind endpoint. That capability grants only the right to ask for a bind, as a DCE server entry gave a binding. The bind is still made at the target's manager, which checks policy ([0002](0002-capability-security-model.md), rule 3).
    - **Until C39,** while binds still rest on the root server's grants, lookups return IDs only. A client binds a target with a grant its manifest already gave it ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). The name service holds no other manager's bind capability, so it can neither act as a confused deputy nor pass on grants beyond the caller's manifest.
-   - When the final object is one the name service itself serves, such as a directory, `open(path, interface, minimum minor)` resolves and binds in one round trip.
+   - When the final object is one the name service itself serves, such as a directory, `open(path, interface, major, minimum minor)` resolves and binds in one round trip.
+   - **`open` serves the directory interface alone,** and its session has the caller's own action groups at most. Any other interface is refused before the path is looked at. To list a directory is a right of its own, so `aspis.collection/1` is opened by another method, `open_collection`, in another group. `aspis.base/1` needs an ordinary bind ([0079](0079-base-discovery-and-enumeration.md), rule 2). Otherwise a client that may only look names up could list them all, or describe without a grant for it.
 6. **Every directory traversed is checked for lookup,** with one AuthZEN batch per manager crossed ([0019](0019-authzen-decision-protocol.md)). A walk starts from a directory session whose bind was checked, so it checks the directories below.
    - This gives directory permissions one meaning, for native and POSIX programs alike: a denial on a directory stops traversal past it ([0012](0012-posix-compatibility-layer.md), rule 6).
    - **Until C39,** each manager's bootstrap authorizer makes the check from the session's grant: a session whose grant includes the directory interface's `lookup` action group passes every directory that manager owns. Real per-directory checks start with C39's PDP batch.
@@ -103,14 +107,22 @@ Claude drafted this record from the options set out for the project owner, who a
     - **A process reaches `//` only if its spawner gives it**, as a prefix in this table ([0012](0012-posix-compatibility-layer.md), rule 5). The default POSIX instance's root includes it. An app's processes get only the four things of [0025](0025-twelve-factor-app-contract.md), rule 3, and reach realm objects through their bindings.
 11. **In M3 the name service serves volatile entries and reserved IDs.**
     - A volatile entry lives only in the name service's memory, and is lost when the node stops.
-    - Persistent entries, which name objects with node-authority IDs, are built in C23 and tested on the host with synthetic IDs. They are tested in QEMU (Quick Emulator) once C25 mints the genesis key. M3 adds no test authority now. If C22 or C23 needs end-to-end QEMU tests of stored, named objects, one shared test authority may be added then ([0077](0077-the-object-store-and-the-storage-servers.md), Consequences).
+    - Persistent entries, which name objects with node-authority IDs, are built in C23 and tested on the host with synthetic IDs. A chunk of its own, C23b, connects them to the storage server, and tests them in QEMU (Quick Emulator), once C25 mints the genesis key. M3 adds no test authority now. If C22 or C23 needs end-to-end QEMU tests of stored, named objects, one shared test authority may be added then ([0077](0077-the-object-store-and-the-storage-servers.md), Consequences).
+    - **`0xf001` is how a client names the node's root directory, and is never stored.** It follows from the node's authority ([0050](0050-ids-for-kernel-objects.md), rule 6), so a stored copy would no longer name this node's root once the node has a new authority. The stored root directory says that it is the root. The object that holds it in the store has an ordinary ID, which C23b keeps in one fixed place. No entry of a stored directory holds an ID below 2^16 under the node's own authority, for the same reason.
 12. **Shared mounts are entries, and per-process views are the namespace table.**
     - **A shared mount** is a directory entry whose target another manager serves. Resolution continues at that manager (rule 4). Everyone who resolves through the directory sees it. It is made with the directory interface's `mount` method. The administrator's mounts of [0027](0027-applications-extend-the-system.md), rule 8 are this kind.
     - **A per-process view** is the spawner's namespace table (rule 10). It needs no new mechanism.
     - **Until C39,** only a session whose grant includes the directory interface's `mount` action group may make a shared mount, and M3's manifest gives that to no one. So M3 makes no shared mounts. From C39 the PDP authorizes `mount` as a directory action.
     - In a POSIX instance, `mount` maps to a shared mount on a directory that instance's servers own, and `chroot` to a per-process view: the process gets a different root capability.
 
-The directory interface is `aspis.directory/1`, which holds the number `0x0210` ([0070](0070-the-object-id-format.md), rule 5). It builds on the enumeration interface, `aspis.collection/1` ([0079](0079-base-discovery-and-enumeration.md), rule 3). The built-in type `aspis.directory` takes a number in `0x1000`–`0x1fff`, which C23 picks.
+The directory interface is `aspis.directory/1`, number `0x0210` ([0070](0070-the-object-id-format.md), rule 5). It builds on the enumeration interface, `aspis.collection/1` ([0079](0079-base-discovery-and-enumeration.md), rule 3). The built-in type `aspis.directory` is `0x1001`. The interface's methods are in `interfaces/aspis/directory/v1.idl`, in four action groups:
+
+- `lookup`: `walk` and `open`;
+- `list`: `open_collection`;
+- `change`: `link`, `link_symbolic`, `link_variant`, `make_directory`, `unlink` and `rename`, which replaces nothing and stays below the session's directory;
+- `mount`: `mount`.
+
+It stays unpublished until its first real client, which publishes it with `aspis.collection/1`.
 
 This diagram shows a resolution that crosses two managers from C39, when lookups return a capability to the next manager's bind endpoint (rule 5). Before C39 the continuation carries no capability, and the client binds manager B with a grant from its manifest.
 
@@ -121,7 +133,7 @@ sequenceDiagram
     participant B as Manager B
     C->>A: walk "a/b/c/d" on a directory session
     A->>A: check lookup on its directories in the path, in one batch
-    A-->>C: continuation at b: target ID, B's bind capability, rest "c/d"
+    A-->>C: continuation at b: target ID, B's bind capability, 3 octets done
     C->>B: bind the target ID, aspis.directory/1
     B-->>C: directory session
     C->>B: walk "c/d"
@@ -135,15 +147,15 @@ sequenceDiagram
 - **The 0018 gap closes without an edit.** Rule 7 gives each manager its objects' parents, as [0018](0018-cedar-policy-language.md), rule 3 requires, and gives `..` a single meaning. The cost: link and unlink become two-manager operations.
 - **A walk costs one PDP batch per manager crossed,** from C39. POSIX programs and administrators get the behavior they expect from directory permissions.
 - **Until C39, lookups return IDs only.** A client must hold a manifest grant for every manager it binds. In M3 that costs nothing: the name service's entries are volatile or name reserved IDs, and no shared mount exists.
-- **M3's QEMU tests don't show persistent directories** (rule 11). C22's store has no named objects to show either. Host tests cover the logic, which doesn't depend on where IDs come from.
+- **M3's QEMU tests don't show persistent directories** (rule 11). C23b's do, in M4. C22's store has no named objects to show either. Host tests cover the logic, which doesn't depend on where IDs come from.
 - **Directory capabilities stay confined.** No server resolves `..`, so a capability to a directory reaches only what is below it.
 - **Variant links keep the AEGIS feature** without reinterpreting ordinary links. The set of variables must be curated, and grows only by editing rule 9.
 - **The startup block gains a record.** Its page was nearly full in the worst case, which is why the table is bounded (rule 10).
 - **Still open, each with its owner:**
   - the exact layout of the NAMESPACE record, which comes in the startup block's minor 1.2 ([kernel specification K91](../design/kernel-specification.md#k91-the-startup-blocks-minor-11); C23), with how the spawner passes the variant-link variables and their values' forms (C23; the [kernel specification's startup block](../design/kernel-specification.md#the-startup-block));
-  - the directory interface: its methods (such as `walk`, `open`, `link`, `unlink`, `rename` and `mount`), its action groups beyond `lookup` and `mount`, the continuation's form, the error for a resolution past 40 continuations, and the type number (C23);
-  - what a node shows at `//` before it belongs to a realm (C23);
-  - whether the registry refuses a friendly name that has a UUID's form, which would collide with rule 2's UUID entry (C23's grammar, with C36's registry);
+  - the error for a resolution past 40 continuations (C23, with the client's resolver);
+  - where the ID of the root directory's stored object is kept, how large a stored directory may be, and what the name service keeps of it in memory (C23b);
+  - a limit for each account on the entries it makes. Until then a client that may change a directory can fill the name service's table for everyone (C49);
   - which realm service presents each realm directory: the registry (C36), the catalog (C51) and the control plane (C54) are the candidates, and who presents `sys` is not decided;
   - how other realms appear under `//` (D114);
   - where a new node's friendly name comes from, and its default before an administrator picks one (D94);

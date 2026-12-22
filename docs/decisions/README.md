@@ -85,7 +85,7 @@ These come from the project brief and aren't re-decided here:
 | [0047](0047-the-kernel-follows-sel4.md) | The kernel follows seL4's design, with ASPIS's own objects where the records need them | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0048](0048-kernel-memory-and-address-spaces.md) | Kernel memory: untyped memory, 4 KiB pages, and no access to user addresses | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0049](0049-capability-spaces-rights-and-revocation.md) | Capability spaces, rights, badges and revocation | Accepted | 2026-11-25, updated 2026-12-22 |
-| [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-19 |
+| [0050](0050-ids-for-kernel-objects.md) | User-space servers name the kernel objects they present | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0051](0051-scheduling-timers-and-deadlines.md) | Scheduling, the timer and deadlines | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0052](0052-smp-bring-up-and-the-kernel-lock.md) | SMP: PSCI bring-up and one kernel lock | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0053](0053-eventcounts.md) | Eventcounts | Accepted | 2026-11-25, updated 2026-11-27 |
@@ -113,8 +113,8 @@ These come from the project brief and aren't re-decided here:
 | [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-22 |
-| [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-21 |
-| [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-20 |
+| [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-22 |
+| [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-22 |

@@ -4,7 +4,7 @@
 # 0079. Base discovery and enumeration
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -60,10 +60,10 @@ Claude drafted this record from the options set out for the project owner, who a
 ## Decision
 
 1. **`aspis.base/1` has two methods: `describe` and `supports`.**
-   - Its number is `0x0002`, held for it in [0070](0070-the-object-id-format.md)'s well-known table (rule 5). C23 binds the row and publishes 1.0.
+   - Its number is `0x0002`, in [0070](0070-the-object-id-format.md)'s well-known table (rule 5). C23 binds the row. The first manager whose objects have typed attributes publishes 1.0. A published bound never changes, and until then nothing tries this interface's: how many interfaces an object may name, and how long its attributes may be.
    - `describe()` returns the object's ID, class, type and publisher, and its catalog entry if it has one. It also returns the interfaces the object serves, with each one's majors and the highest minor of each. Last come the object's attributes, encoded as its object type's struct ([0067](0067-the-aspis-idl.md), rule 3). The reply names the type, so a generic tool can decode the attributes after fetching the type's IDL ([0014](0014-versioned-object-apis.md), rule 2).
    - `supports(interface_req)` names an interface, a major and a minimum minor. It returns the minor the object serves for that major, or nothing.
-   - `aspis.base/1` defines the types `object_info` and `interface_req`. The call-language specification's import example already assumes them. Their fields and the IDL are C23's.
+   - `aspis.base/1` defines the types `object_info` and `interface_req`. The call-language specification's import example names them. Their fields are in the IDL, `interfaces/aspis/base/v1.idl`.
    - The server that presents the object answers both methods ([0050](0050-ids-for-kernel-objects.md), rule 2).
 2. **Calling `aspis.base` needs an ordinary bind.**
    - A client binds to the object with `aspis.base/1`, as it would to any interface ([0014](0014-versioned-object-apis.md), rule 4; [0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 1). Its methods are Cedar actions like any others.
@@ -71,10 +71,11 @@ Claude drafted this record from the options set out for the project owner, who a
    - An object whose manager holds no grants of its own for it, such as a process that a process manager presents, falls under that default. Policies on its Cedar parent, which its manager supplies, also apply ([0018](0018-cedar-policy-language.md), rule 3).
    - Before a PDP exists, the manager authorizes the bind from the client's bind grant, like any other bind ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4).
 3. **A collection is any object with an ID whose manager serves `aspis.collection/1`.**
-   - The interface's number is `0x020f`, held in [0070](0070-the-object-id-format.md)'s table (rule 5).
+   - The interface's number is `0x020f`, in [0070](0070-the-object-id-format.md)'s table (rule 5).
+   - **A directory reached only by a capability** has no ID, as no directory has one in M3. It serves `aspis.collection/1` all the same, to whoever has a session of that interface on it: the capability is the right. It doesn't serve `aspis.base`, whose answer names the object's ID ([0050](0050-ids-for-kernel-objects.md), rule 7).
    - `list(after_key, limit)` returns a page of rows in key order, starting after `after_key`. A page's last key is where the next page starts.
    - Directories are keyed by name. Other collections are keyed by ID, such as all the processes a process manager holds.
-   - Each row carries the member's key, its ID where it has one, and the position of the row's last change. Each page carries the collection's current position. The rows' other fields are C23's.
+   - Each row carries the member's key, its ID where it has one, and the position of the row's last change. It also says what the member is: an object, a collection such as a directory, a symbolic link or a variant link. Each page carries the collection's current position, which is that of its last change. A manager that gives several collections their positions from one counter never shows that counter, since it would tell a reader that other collections change.
    - `watch(after)` follows changes as a server stream ([0066](0066-capability-parameters-and-server-streams.md), rule 6), as rule 4 describes.
    - The directory interface, `aspis.directory/1` (`0x0210`), builds on it ([0078](0078-the-realm-namespace-and-path-resolution.md)). A directory serves both: `aspis.collection/1` to list and watch its entries, and `aspis.directory/1` for the rest.
 4. **Watches are a changes feed.**
@@ -82,13 +83,21 @@ Claude drafted this record from the options set out for the project owner, who a
    - `watch(after = p)` streams every row that changed after `p` once, at its latest change. Deletions arrive as tombstones. A row's intermediate states are skipped.
    - `watch(after = 0)` streams every live row once, in position order, then follows changes. So one lossless stream can serve as a list and a watch.
    - A client that lists page by page and then watches from the first page's position drops repeats by comparing positions. That gives every collection [0028](0028-discovery-and-realm-catalog.md), rule 6's promise to miss no change and see none twice.
-   - History is how long tombstones are kept. Each collection declares a floor, which it may raise. By default, it keeps every tombstone for at least 5 minutes, and it always keeps at least its 1,024 most recent tombstones. C23 sets the final default values.
-   - A stream resumed from an `after` older than the oldest purged tombstone ends `expired`, and the client lists again ([0066](0066-capability-parameters-and-server-streams.md), rule 6).
+   - History is how long tombstones are kept. Each collection declares a floor, which it may raise. By default, it keeps every tombstone for at least 5 minutes, and it always keeps at least its 1,024 most recent tombstones. A collection held in a fixed table may declare a smaller floor, or none.
+   - A stream that is behind the newest purged tombstone ends `expired`, and the client lists again ([0066](0066-capability-parameters-and-server-streams.md), rule 6). A watch opened with such an `after` is refused with the system error `stream_expired`. So is one opened with a position past the current one, which the manager never gave.
+   - A stream from 0 reads live rows that may be older than that tombstone. It has missed nothing, so it goes on. It ends `expired` only if another tombstone is purged before it has read everything.
+   - A stream that has everything gets a progress bookmark at the current position. So a reader who keeps up is never behind, even when the last change was a deletion whose tombstone is purged.
    - A pull reads the index, so the server keeps only the stream's filter, never a buffer per client ([0066](0066-capability-parameters-and-server-streams.md), rule 8). Watchers wait on the collection's readiness eventcount.
-   - A collection's positions never go back, even after its manager restarts, so an old `after` never skips a later change. C23 decides how a volatile collection keeps that promise.
+   - A collection's positions never go back, even after its manager restarts, so an old `after` never skips a later change. No position is 0.
+     - A stored collection keeps its highest position with its rows.
+     - A volatile collection, which lives in its manager's memory alone, takes its positions from the node's virtual count when the manager starts, or from 1 if that is larger, and goes up by one for each change. The count runs faster than a manager can make changes, so a restarted manager starts above every position of its last run.
+     - A volatile collection's floor starts at that same position, or at the position of its making if it is made later. So an `after` from before a restart is refused. With a floor of 0 the reader would go on, and keep rows that are gone.
+     - The virtual count starts again when the node does. No client outlives that.
 5. **Each collection declares who may see its rows** (with the edit of [0028](0028-discovery-and-realm-catalog.md), rule 1).
    - **By a permission on the collection.** Whoever may list the collection sees every row, as Unix read permission on a directory allows. Directories work this way.
    - **Per row.** The rows of each page are checked in one batch ([0019](0019-authzen-decision-protocol.md)), and rows the caller may not see are left out. Sensitive sets, such as the catalog and process lists, work this way. A watch skips the hidden rows and sends progress bookmarks past them ([0066](0066-capability-parameters-and-server-streams.md), rule 7).
+     - A tombstone is shown only to those who could have seen its row. So it keeps what the check needs: the member's ID and its parent.
+     - A row that the caller stops being able to see gets no message in a watch, and the next listing leaves it out. To say that it went would say that it is there.
    - Before a PDP exists, the manager's bootstrap authorizer makes both checks from the session's grant ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4).
 6. **The catalog answers enumeration by referral** (with the edit of [0028](0028-discovery-and-realm-catalog.md), rule 2).
    - The catalog may be asked to enumerate a collection that it doesn't list eagerly. It then returns the collection's ID and how to reach its manager.
@@ -96,8 +105,9 @@ Claude drafted this record from the options set out for the project owner, who a
    - The catalog holds no token for a caller and acts for no one. It stays an index. C51 builds it.
 7. **A manager library, `aspis-manager`, implements the common parts.**
    - It is a library crate on C18's call runtime. The runtime already keeps the session table and dispatches binds through a pluggable authorizer: the bootstrap authorizer now (C18), and C39's policy enforcement point (PEP) later.
-   - `aspis-manager` adds what every manager shares beyond that. It answers `aspis.base` from a registry of the objects a manager presents, and implements the changes feed of rule 4, with its readiness eventcount.
-   - C23 builds it, and the name service uses it first. Its structure is C23's.
+   - `aspis-manager` adds what every manager shares beyond that. It answers `aspis.base` from what the manager says of an object it presents, and implements the pages of rule 3 and the changes feed of rule 4, with its readiness eventcounts.
+   - These are two parts that don't know each other, and the library keeps no rows. A manager has its own table, index or store, and gives the feed its rows. So a manager can take either part, whatever it stores and however.
+   - C23 builds it, and the name service uses it first. Managers built before it, C83's memory server, C21's entropy service and C22's storage servers, needn't move onto it in M3: none of them lists a set of objects.
 
 ## Consequences
 
@@ -105,22 +115,20 @@ Claude drafted this record from the options set out for the project owner, who a
 - **D54 is settled.** Rule 3 says what a collection is, and gives paging and ordering. Rule 4 gives consistency under change, rule 5 visibility, and rule 6 identity. A referral leaves no delegated enumeration, so D54's question of whose identity it runs under goes away.
 - **The call-language questions.** [L19](../design/call-language.md#l19-base-discovery-and-enumeration-interfaces) is settled by rules 1 to 3. [L18](../design/call-language.md#l18-stream-history-and-replicas) is settled for enumeration by rule 4. Its catalog part stays with D112 and C51: how much history the catalog keeps, and whether a stream resumes on another replica.
 - **[0028](0028-discovery-and-realm-catalog.md) is edited in place** in the same change. Rule 1 says how a collection decides visibility (rule 5), and rule 2 says that the catalog refers rather than delegates (rule 6). The build plan's C51 row and the discovery and realm notes change with it.
-- **One pattern for every manager.** Every set that a manager holds is listed and watched the same way. There are no snapshots, no change logs and no per-client buffers, and a quiet watcher resumes after a restart.
+- **One pattern for every manager.** Every set that a manager holds is listed and watched the same way. There are no snapshots, no change logs and no per-client buffers, and a quiet watcher of a stored collection resumes after a restart. One of a volatile collection is told that its position has expired, and lists again.
 - **Costs.**
   - Describing an object costs a bind, even for a client that already holds a session to it. A protocol method may be added later, in the reserved numbers, only if profiling shows that binds dominate.
   - Each collection keeps a second index and its tombstones.
+  - A collection without a floor can make its readers start again at any time. If it loses tombstones faster than a reader gets through it, a stream from 0 never finishes. Pages by `list` always do.
   - A watch skips a row's intermediate states. That is fine for state, but a watch is no audit trail. Logs are.
   - Per-row collections pay a PDP batch for each page.
   - A referral costs the client a second round trip.
-- **What M3 exercises.** In M3 no directory has an ID, because the node has no authority. So the base and collection interfaces are tested on the host with synthetic IDs, as [0078](0078-the-realm-namespace-and-path-resolution.md), rule 11 tests named objects.
-- **Open for C23:**
-  - the library's structure, and whether managers built before it, such as C83's memory server, C21's entropy service and C22's storage servers, move onto it;
-  - the final values of the tombstone floor;
-  - the IDL of `aspis.base/1` and `aspis.collection/1`, including the rows' fields;
-  - how a volatile collection keeps its positions increasing after a restart;
-  - how a per-row collection treats tombstones, and rows that the caller stops being able to see during a watch;
-  - whether an object reached only by capability, such as the node's root directory before the node has an authority, may serve `aspis.collection/1` on its session ([0050](0050-ids-for-kernel-objects.md), rules 6 and 7).
-- **Open beyond C23:** the realm default's policy text, which no chunk writes yet (C32, the node PDP, is the first that needs it); the PEP that replaces the bootstrap authorizer (C39); the catalog's referral and its replicas (C51, with D111 to D114).
+- **What M3 exercises.** In M3 no directory has an ID, because the node has no authority. So a directory serves its collection by capability alone, and the only object that the name service describes is itself, node service `0x8004`. Objects with other IDs are tested on the host with synthetic ones, as [0078](0078-the-realm-namespace-and-path-resolution.md), rule 11 tests named objects.
+- **Still open, each with its owner:**
+  - the bounds of `aspis.base/1`, which can change until it is published (the first manager whose objects have typed attributes), and those of `aspis.collection/1`, such as a page's few rows (its first real client);
+  - checking a collection's rows one by one (rule 5), which nothing builds yet (C39 and C51);
+  - when the node services that have reserved IDs and were built before the library, such as the entropy service and the memory server, describe themselves through `aspis.base/1`, as [0014](0014-versioned-object-apis.md), rule 5 asks. No chunk has it yet.
+- **Open beyond M3:** the realm default's policy text, which no chunk writes yet (C32, the node PDP, is the first that needs it); the PEP that replaces the bootstrap authorizer (C39); the catalog's referral and its replicas (C51, with D111 to D114).
 
 ## References
 

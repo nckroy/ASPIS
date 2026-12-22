@@ -4,7 +4,7 @@
 # 0050. User-space servers name the kernel objects they present
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -42,6 +42,7 @@ Claude drafted this record on 2026-11-25.
    - Objects made after the gate but before storage can't take a sequence number from a durably recorded block ([0001](0001-object-identifiers.md), rule 4). Per-boot processes exist before the gate but take an ID only after it, so until storage runs they can't take one either. Both stay unnamed, reached by capability, until the node's ID allocator has a durable block. Then a per-boot process takes its ID through its startup block's ID record ([kernel specification K67](../design/kernel-specification.md#k67-a-process-named-after-it-starts)). Until then, logs name it by its manifest entry and a per-boot spawn counter ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 9).
 7. **Discovery covers the objects that have an ID.** Only they implement the base discovery interface, and only they are reached by enumeration ([0014](0014-versioned-object-apis.md), rule 5; [0027](0027-applications-extend-the-system.md), rule 2; [0028](0028-discovery-and-realm-catalog.md), rules 1 and 2).
    - A kernel object reached only by capability has no ID and no base interface. Its holders reach it through its kernel interface, by way of the kernel interface library ([0059](0059-the-kernel-interface-library.md), rule 1), until a server presents it (rule 2).
+   - A directory reached only by capability lists its entries to whoever holds a session of it ([0079](0079-base-discovery-and-enumeration.md), rule 3), those without an ID among them. That isn't discovery: it reaches nothing that the session doesn't.
 
 ## Consequences
 
