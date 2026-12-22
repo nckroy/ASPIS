@@ -13,9 +13,9 @@
 # C14, C15, C16; ADR 0068, rule 10), in three shards, the first after
 # crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
-# crates/core-dump's, crates/call's, crates/session's and crates/boot's
-# seeded host tests at 20 times their per-change runs, and crates/store's
-# at 5 times.
+# crates/core-dump's, crates/call's, crates/session's, crates/boot's,
+# crates/devices's, crates/pci's and crates/virtio's seeded host tests at 20
+# times their per-change runs, and crates/store's at 5 times.
 
 name: Nightly
 
