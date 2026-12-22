@@ -16,6 +16,7 @@ use aspis_keys::scheme::{Composite, MAX_CERTIFICATE, Scheme, Statement};
 use aspis_keys::service::{Keys, ManageError, Phase};
 use aspis_keys::{PrivateKey, Purpose};
 use aspis_object_id::ObjectId;
+use aspis_time::Date;
 use aspis_x509::genesis::verify_genesis;
 use aspis_x509::time::life;
 use aspis_x509::{Certificate, PathError, RealmDomain, UnixTime, Validity};
@@ -136,6 +137,94 @@ fn the_genesis_key_certifies_the_operational_key() {
     until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
     assert_eq!(keys.certify_node(REALM, NOW), refused);
     keys.certify_node(&realm, NOW).unwrap();
+}
+
+/// The key service, the certificate library and the time service take the
+/// same numbers of seconds for a date, and no others.
+#[test]
+fn one_number_of_seconds_is_one_date_to_all() {
+    let last = UnixTime::MAX.seconds();
+    assert_eq!((Date::MIN.seconds(), Date::MAX.seconds()), (0, last));
+    let (_, mut keys, _) = service();
+    for (seconds, is_date, is_certified) in [
+        (i64::MIN, false, false),
+        (-1, false, false),
+        // The certificate would begin before 1970, or end after 9999.
+        (0, true, false),
+        (life::BACKDATE - 1, true, false),
+        (life::BACKDATE, true, true),
+        (NOW, true, true),
+        (last - 7 * life::DAY + life::BACKDATE + 1, true, true),
+        (last - 7 * life::DAY + life::BACKDATE + 2, true, false),
+        (last, true, false),
+        (last + 1, false, false),
+        (i64::MAX, false, false),
+    ] {
+        let clock = Date::new(seconds, 0).map(|d| d.seconds());
+        let library = UnixTime::new(seconds).map(|t| t.seconds());
+        assert_eq!(clock.ok(), is_date.then_some(seconds));
+        assert_eq!(library.ok(), is_date.then_some(seconds));
+        let certificate = keys.certify_node(REALM, seconds).map(|_| ());
+        let want = is_certified.then_some(()).ok_or(ManageError::BadDate);
+        assert_eq!(certificate, want, "{seconds}");
+    }
+}
+
+/// The date that the time service gives is the one in the founding node's
+/// certificate, and the one at which the validator takes it. Each period is
+/// also written by hand, as DER writes it: with two digits of the year up
+/// to 2049, and with four from 2050 (RFC 5280, section 4.1.2.5).
+#[test]
+fn a_founding_certificate_has_the_clocks_dates() {
+    let (_, mut keys, _) = service();
+    let realm = RealmDomain::parse(REALM).unwrap();
+    let genesis = public("genesis");
+    for (seconds, from, to) in [
+        (60, "700101000000Z", "700107235959Z"),
+        (NOW, "270115075900Z", "270122075859Z"),
+        // Both forms in one certificate.
+        (2_524_608_000, "491231235900Z", "20500107235859Z"),
+        (2_524_608_059, "491231235959Z", "20500107235958Z"),
+        (2_524_608_060, "20500101000000Z", "20500107235959Z"),
+        // More seconds than 32 bits hold.
+        (4_294_967_355, "21060207062815Z", "21060214062814Z"),
+        (253_401_696_060, "99991225000000Z", "99991231235959Z"),
+    ] {
+        // A certificate has whole seconds.
+        let now = Date::new(seconds, 999_999_999).unwrap();
+        let der = keys.certify_node(REALM, now.seconds()).unwrap();
+        let time = |text: &str| {
+            let tag = if text.len() == 13 { 0x17 } else { 0x18 };
+            [&[tag, text.len() as u8], text.as_bytes()].concat()
+        };
+        let period = [time(from), time(to)].concat();
+        let period = [&[0x30, period.len() as u8], &period[..]].concat();
+        assert!(der.windows(period.len()).any(|w| w == period), "{seconds}");
+
+        let certificate = Certificate::decode(&der).unwrap();
+        let first = seconds - life::BACKDATE;
+        let last = first + 7 * life::DAY - 1;
+        let validity = certificate.validity();
+        assert_eq!(validity.not_before().seconds(), first);
+        assert_eq!(validity.not_after().seconds(), last);
+        for (seconds, nanos, taken) in [
+            (first - 1, 999_999_999, false),
+            (first, 0, true),
+            (seconds, 999_999_999, true),
+            (last, 999_999_999, true),
+            (last + 1, 0, false),
+        ] {
+            // The seconds before 1970 and after 9999 are no dates.
+            let Ok(now) = Date::new(seconds, nanos) else {
+                assert!(!taken && UnixTime::new(seconds).is_err());
+                continue;
+            };
+            let now = UnixTime::new(now.seconds()).unwrap();
+            let got = verify_genesis(&certificate, &genesis, &realm, now).map(|_| ());
+            let want = taken.then_some(()).ok_or(PathError::Dates);
+            assert_eq!(got, want, "{seconds}");
+        }
+    }
 }
 
 /// A genesis key never certifies itself.

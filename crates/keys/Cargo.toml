@@ -28,6 +28,10 @@ aspis-tree = { path = "../tree", default-features = false, features = ["root"] }
 # A realm's domain name (ADR 0083). Never its feature `testing`.
 aspis-x509 = { path = "../x509" }
 
+[dev-dependencies]
+# The time service's dates, which must be the certificates' (`tests/real.rs`).
+aspis-time = { path = "../time" }
+
 [lints]
 workspace = true
 
