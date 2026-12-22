@@ -86,6 +86,12 @@ impl Sizes {
             File::Segment(_) => None,
         }
     }
+
+    /// A segment that is deleted, and so closed.
+    pub fn forget(&mut self, row: u8) {
+        self.older = self.older.filter(|(older, _)| *older != row);
+        self.leaving.retain(|leaving| *leaving != row);
+    }
 }
 
 /// The files, for one turn.
@@ -320,24 +326,29 @@ impl<W: World> Disk<'_, W> {
         }
     }
 
-    /// Writes an entry and its link, and says so in the state. A new segment
-    /// gets an ID with `random`.
-    pub fn append(&mut self, state: &mut State, new: &NewEntry<'_>) -> Result<Point, Trouble> {
+    /// Writes an entry and its link, and says so in the state. The log may be
+    /// filled up to `room`.
+    pub fn append(
+        &mut self,
+        state: &mut State,
+        new: &NewEntry<'_>,
+        room: LogRoom,
+    ) -> Result<Point, Trouble> {
         const LEN: Trouble = Trouble::Damaged("an entry's length");
         let (newest, folded) = state
             .realm
             .map_or((Point::NONE, Point::NONE), |r| (r.newest, r.folded));
         let number = newest.number.checked_add(1).ok_or(Trouble::LogFull)?;
-        if number - folded.number > LINKS {
+        if number - folded.number > room.links {
             return Err(Trouble::LogFull);
         }
         let len = HEAD + new.what.len() + new.who.len();
         let len = u32::try_from(len).map_err(|_| LEN)?;
-        if state.contents() + u64::from(len) > CONTENTS {
+        if state.contents() + u64::from(len) > room.contents {
             return Err(Trouble::LogFull);
         }
         let date = new.date.map(|d| d.seconds());
-        let (row, at, id) = self.room_in_segment(state, len, date, new.random)?;
+        let (row, at, id) = self.room_in_segment(state, len, date, new)?;
         let head = Head {
             kind: new.kind,
             number,
@@ -389,28 +400,30 @@ impl<W: World> Disk<'_, W> {
         state: &State,
         len: u32,
         date: Option<i64>,
-        random: [u8; 5],
+        new: &NewEntry<'_>,
     ) -> Result<(u8, u32, ObjectId), Trouble> {
         let (step, most) = (u64::from(SEGMENT_GROW), u64::from(SEGMENT));
+        let rows = (0..).zip(&state.segments);
+        let mut free = rows.filter(|(row, s)| s.is_none() && Some(*row) != new.erased);
         if let Some((row, s)) = state.current() {
             let old = date
                 .zip(s.dates)
-                .is_some_and(|(now, (first, _))| now.saturating_sub(first) >= SEGMENT_AGE);
+                .is_some_and(|(now, (first, _))| now.saturating_sub(first) >= SEGMENT_AGE)
+                && free.clone().count() > SEGMENTS_KEPT;
             let end = u64::from(s.octets) + u64::from(len);
             if !old && end <= most {
                 self.grow(File::Segment(row), end, step, most)?;
                 return Ok((row, s.octets, s.id));
             }
         }
-        let free = (0..).zip(&state.segments).find(|(_, s)| s.is_none());
-        let (row, _) = free.ok_or(Trouble::LogFull)?;
+        let (row, _) = free.next().ok_or(Trouble::LogFull)?;
         let size = u64::from(len).div_ceil(step) * step;
         if size > most {
             return Err(Trouble::LogFull);
         }
         let until = self.until()?;
         *self.dirty = true;
-        let id = self.w.create(File::Segment(row), random, size, until)?;
+        let id = self.w.create(File::Segment(row), new.random, size, until)?;
         // The one before stays open, since a revert may bring it back.
         let before = self.sizes.current.replace((row, size));
         let older = core::mem::replace(&mut self.sizes.older, before);
@@ -451,6 +464,9 @@ pub(crate) struct NewEntry<'a> {
     pub random: [u8; 5],
     pub epoch: u64,
     pub date: Option<Date>,
+    /// The row of a segment that the same commit deletes. Its place isn't
+    /// free before.
+    pub erased: Option<u8>,
 }
 
 /// Where a public file of this kind is, if there is one.
@@ -473,6 +489,17 @@ pub(crate) fn settings(octets: &[u8]) -> Option<Settings> {
 /// How many octets lie between a place and the end of its page.
 fn in_page(at: u64) -> usize {
     PAGE - (at % PAGE as u64) as usize
+}
+
+/// Frees the units of a record that no newer tree has.
+pub(crate) fn free_record(used: &mut Bitmap, record: &RecordRef) -> Result<(), Trouble> {
+    let first = u32::try_from(record.at.0).unwrap_or(UNITS);
+    for unit in first..first.saturating_add(units(record.len)) {
+        if !used.set(unit, false) {
+            return Err(Trouble::Damaged("a free unit in use"));
+        }
+    }
+    Ok(())
 }
 
 /// How many units a record of this length takes.

@@ -57,6 +57,10 @@ name = "read"
 path = "tests/read.rs"
 
 [[test]]
+name = "upkeep"
+path = "tests/upkeep.rs"
+
+[[test]]
 name = "trust"
 path = "tests/trust.rs"
 

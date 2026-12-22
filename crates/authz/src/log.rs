@@ -319,6 +319,9 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// The kind of an entry that says what was erased.
+pub(crate) const ERASED: u8 = 5;
+
 /// The kind of what happened, if this version knows it.
 pub(crate) const fn kind_of(what: &What<'_>) -> Option<u8> {
     Some(match what {
@@ -326,7 +329,7 @@ pub(crate) const fn kind_of(what: &What<'_>) -> Option<u8> {
         What::Removed(_) => 2,
         What::NewKey(_) => 3,
         What::NewCrl(_) => 4,
-        What::Erased(_) => 5,
+        What::Erased(_) => ERASED,
         _ => return None,
     })
 }

@@ -334,8 +334,7 @@ fn a_person_says_that_there_was_no_realm() {
         assert_eq!(sim.durable.len(), before.len() + 5);
         drop(sim);
         assert_eq!(start(&mut life), Phase::NoRealm);
-        (life.epoch, life.plain) = Default::default();
-        life.machine.sim().bodies.clear();
+        life.forget();
         life.found();
         life.check();
     }

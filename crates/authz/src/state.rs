@@ -61,7 +61,7 @@ use aspis_tree::{Addr, Hash, Link, root::RootBody};
 
 use crate::{
     bitmap::Bitmap,
-    limits::{NODES, PAGE, PUBLIC, SEGMENTS, SWEEPS},
+    limits::{DAY, FOLD, FOLD_FROM, NODES, PAGE, PUBLIC, SEGMENTS, SWEEPS},
     log::Segment,
     octets::{padded, state_hash, take, take_hash, take_u32, take_u64, take_zeros},
 };
@@ -443,6 +443,44 @@ impl State {
     pub fn contents(&self) -> u64 {
         let segments = self.segments.iter().flatten();
         segments.map(|s| u64::from(s.octets)).sum()
+    }
+
+    /// The log's oldest segment and its row, if its newest entry was made
+    /// more than `keep` days before `today`. An entry without a date counts
+    /// from the next one that has a date. If there is none yet, nobody knows
+    /// how old it is.
+    pub(crate) fn old_segment(&self, today: i64, keep: u32) -> Option<(u8, Segment)> {
+        let rows = (0..).zip(&self.segments);
+        let mut rows: Vec<(u8, &Segment)> = rows
+            .filter_map(|(row, s)| Some((row, s.as_ref()?)))
+            .collect();
+        rows.sort_by_key(|(_, s)| s.first);
+        let mut rows = rows.into_iter();
+        let (row, oldest) = rows.next()?;
+        let date = match oldest.dates {
+            Some((_, last)) if !oldest.undated => last,
+            _ => rows.find_map(|(_, s)| s.dates)?.0,
+        };
+        let kept = i64::from(keep) * DAY;
+        (today.saturating_sub(date) > kept).then_some((row, *oldest))
+    }
+
+    /// The last link that may be folded in the next commit, if three quarters
+    /// of the room for links are used and the entries of some of the oldest
+    /// are gone. `erased` is the row of a segment that goes in that commit.
+    pub(crate) fn foldable(&self, erased: Option<u8>) -> Option<u64> {
+        let realm = self.realm?;
+        if realm.newest.number - realm.folded.number < FOLD_FROM {
+            return None;
+        }
+        let rows = (0..).zip(&self.segments);
+        let kept = rows.filter(|(row, _)| Some(*row) != erased);
+        let first = kept.filter_map(|(_, s)| s.as_ref().map(|s| s.first)).min();
+        let gone = first.map_or(realm.newest.number, |first| first.saturating_sub(1));
+        let last = gone
+            .min(realm.body_link.saturating_sub(1))
+            .min(realm.folded.number.saturating_add(FOLD));
+        (last > realm.folded.number).then_some(last)
     }
 
     fn rows(&self) -> Vec<u8> {

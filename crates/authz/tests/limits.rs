@@ -129,26 +129,49 @@ fn usual_sets_leave_room_for_revocations() {
     assert_eq!(life.service.phase(), Phase::Serving);
 }
 
-/// The records' room ends first, and then the log's, since the log keeps the
-/// records of every set.
+const LONG: usize = 7_900;
+
+/// Sets of 16 long records each, and their deletion.
+fn sixteen(n: u32) -> (Asks, Asks) {
+    let name = |i| format!("{n}-{i}");
+    let new = |i| Ask::put(policy_path(&name(i)), policy(&name(i), LONG), None);
+    let gone = |i| Ask::delete(policy_path(&name(i)), &policy(&name(i), LONG));
+    (Asks::new((0..16).map(new)), Asks::new((0..16).map(gone)))
+}
+
+/// Sends a set after so many days, and lets the service do its work.
+fn after(life: &mut Life<Cheap>, days: u64, set: &Asks) -> Result<(), SetError> {
+    life.machine.sim().now += days * 86_400 * SECOND + 30 * SECOND;
+    let done = life.send(&POLICY, set);
+    life.idle();
+    done.map(|(_, changed)| assert!(changed))
+}
+
+fn keeps(life: &mut Life<Cheap>, days: u32) {
+    let record = |days| realm_record(realm(), days);
+    let old = record(life.plain.keeps() as u32);
+    let set = [Ask::put(
+        aspis_tree::Key::Realm.path(),
+        record(days),
+        Some(old),
+    )];
+    life.machine.sim().signer = cheap(NEXT);
+    let from = life.machine.look().today().unwrap();
+    let certificate = tree_from(ROOT_CER, 2, NEXT, from - from % 86_400, 30);
+    let done = life.new_key(&Asks::new(set), certificate, EMPTY_CRL);
+    assert_eq!(done, Ok(life.epoch));
+}
+
+/// The log keeps the records of every set, so it is full first, unless old
+/// parts of it go.
 #[test]
-fn records_and_the_log_end_with_their_room() {
+fn the_records_end_with_their_room() {
     let mut life = Life::<Cheap>::founded(1, cheap(TREE));
-    let record = |n: u32, i: u32| policy(&format!("{n}-{i}"), 7_900);
-    let path = |n: u32, i: u32| policy_path(&format!("{n}-{i}"));
-    let new = |n| Asks::new((0..16).map(|i| Ask::put(path(n, i), record(n, i), None)));
-    let gone = |n| Asks::new((0..16).map(|i| Ask::delete(path(n, i), &record(n, i))));
-    // Sends a set at its writer's pace, and lets the service do its work.
-    let send = |life: &mut Life<Cheap>, set: &Asks| {
-        life.machine.sim().now += 30 * SECOND;
-        let done = life.send(&POLICY, set);
-        life.idle();
-        done
-    };
+    keeps(&mut life, 7);
     let mut n = 0;
     let end = loop {
-        match send(&mut life, &new(n)) {
-            Ok(_) => n += 1,
+        match after(&mut life, 5, &sixteen(n).0) {
+            Ok(()) => n += 1,
             Err(e) => break e,
         }
         assert!(n < 100, "the records never fill");
@@ -157,23 +180,48 @@ fn records_and_the_log_end_with_their_room() {
     let units = life.service.state().unwrap().records.used();
     let most = UNITS - UNITS_KEPT;
     assert!(units <= most && units > most - 600, "{units}");
+    assert!(life.log.erased > 40);
     life.check();
-    // What is freed is used again, until the log is full.
-    let mut turns = 0;
+    // What is freed is used again.
+    assert_eq!(after(&mut life, 5, &sixteen(0).1), Ok(()));
+    assert_eq!(after(&mut life, 5, &sixteen(0).0), Ok(()));
+    life.check();
+}
+
+/// Usual sets fill the log, then only deletions pass, and then those don't
+/// either. A new key with a shorter time ends that.
+#[test]
+fn the_log_ends_with_its_room_and_goes_on() {
+    let mut life = Life::<Cheap>::founded(1, cheap(TREE));
+    let mut n = 0;
+    let mut warned = false;
     let end = loop {
-        assert_eq!(send(&mut life, &gone(turns)).map(|done| done.1), Ok(true));
-        if let Err(e) = send(&mut life, &new(turns)) {
-            break e;
+        match after(&mut life, 0, &sixteen(n).0) {
+            Ok(()) => n += 1,
+            Err(e) => break e,
         }
-        turns += 1;
-        assert!(turns < n, "the log never fills");
+        warned |= life.service.status().log_filling;
+        assert!(n < 100, "the log never fills");
     };
+    let contents = |life: &Life<Cheap>| life.service.state().unwrap().contents();
     assert_eq!(end, SetError::LogFull);
-    let contents = life.service.state().unwrap().contents();
-    assert!(contents > CONTENTS - 131_072 && contents <= CONTENTS);
-    assert!(life.service.status().log_filling);
+    assert!(warned);
+    let most = Room::USUAL.log.contents;
+    assert!(contents(&life) > most - 131_072 && contents(&life) <= most);
     life.check();
+    for n in 0..n {
+        assert_eq!(after(&mut life, 0, &sixteen(n).1), Ok(()));
+    }
+    assert!(contents(&life) <= Room::CUTTING.log.contents);
     life.restart(true);
     life.recover();
+    life.check();
+    assert_eq!(after(&mut life, 0, &sixteen(0).0), Err(SetError::LogFull));
+    keeps(&mut life, 7);
+    assert_eq!(after(&mut life, 0, &sixteen(0).0), Err(SetError::LogFull));
+    // The set that was refused brings the time to erase what is old.
+    assert_eq!(after(&mut life, 8, &sixteen(0).0), Err(SetError::LogFull));
+    assert!(!life.service.status().log_filling);
+    assert_eq!(after(&mut life, 0, &sixteen(0).0), Ok(()));
     life.check();
 }

@@ -13,7 +13,7 @@ use aspis_authz::{
     state::State,
 };
 use aspis_object_id::ObjectId;
-use aspis_tree::{Addr, Item, Link, Node, Path, Prefix, ReadNodes, RecordRef, hash};
+use aspis_tree::{Addr, Item, Key, Link, Node, Path, Prefix, ReadNodes, RecordRef, hash, record};
 
 use super::{
     records::{Ask, Asks},
@@ -27,6 +27,15 @@ pub struct Plain {
     pub markers: BTreeMap<Prefix, u64>,
 }
 
+/// What a revocation cut off, which the log must say later.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Gone {
+    /// The path, and the record's hash.
+    Leaf([u8; 33], [u8; 32]),
+    /// The first octets of a branch that was revoked before, and when.
+    Marker(Vec<u8>, u64),
+}
+
 impl Plain {
     pub fn is_revoked(&self, path: &Path) -> bool {
         // The few prefixes that `Unit` knows are at most the whole path.
@@ -34,8 +43,10 @@ impl Plain {
         before.next().is_some_and(|(p, _)| p.covers(path))
     }
 
-    /// Makes a set, which is known to be right.
-    pub fn apply(&mut self, set: &Asks, epoch: u64) {
+    /// Makes a set, which is known to be right, and gives what its
+    /// revocations cut off.
+    pub fn apply(&mut self, set: &Asks, epoch: u64) -> Vec<Gone> {
+        let mut gone = Vec::new();
         for change in &set.changes {
             match change {
                 Ask::Put { path, record, .. } => {
@@ -54,12 +65,28 @@ impl Plain {
                     if self.markers.keys().any(covered) {
                         continue;
                     }
-                    self.records.retain(|path, _| !prefix.covers(path));
-                    self.markers.retain(|m, _| !prefix.covers(m.first()));
+                    let under = |path: &Path| prefix.covers(path);
+                    for (path, record) in self.records.extract_if(.., |path, _| under(path)) {
+                        gone.push(Gone::Leaf(path.octets(), hash::record(&record).octets()));
+                    }
+                    for (m, epoch) in self.markers.extract_if(.., |m, _| under(m.first())) {
+                        let len = usize::from(m.bits() / 8);
+                        gone.push(Gone::Marker(m.as_octets()[..len].to_vec(), epoch));
+                    }
                     self.markers.insert(prefix, epoch);
                 }
             }
         }
+        gone
+    }
+
+    /// The days that the realm keeps its log.
+    pub fn keeps(&self) -> i64 {
+        let record = &self.records[&Key::Realm.path()];
+        let Ok(record::Entry::Realm(realm)) = record::decode(record) else {
+            panic!("the realm's record");
+        };
+        realm.keep_log_days.into()
     }
 }
 
@@ -124,7 +151,7 @@ fn used(bitmap: &Bitmap, all: u32) -> BTreeSet<u32> {
 /// The entries of the log that were compared before, so that each start
 /// needn't hash them all again.
 #[derive(Default)]
-pub struct Seen(BTreeMap<u64, LogLink>);
+pub struct Seen(pub BTreeMap<u64, LogLink>);
 
 /// The disk as it was last committed is what the plain map is.
 pub fn disk(sim: &Sim, plain: &Plain, seen: &mut Seen) {
@@ -169,12 +196,28 @@ pub fn disk(sim: &Sim, plain: &Plain, seen: &mut Seen) {
     log(sim, &state, seen);
 }
 
+/// The newest link, and its entry's octets.
+pub fn newest(sim: &Sim, state: &State) -> (LogLink, Vec<u8>) {
+    let number = state.realm.unwrap().newest.number;
+    let links = &sim.durable[&state.ids.links];
+    let stored = links.get((number - 1) % LINKS * 128, 128);
+    let link = LogLink::decode(&stored.try_into().unwrap()).unwrap();
+    assert_eq!(link.number, number);
+    let (_, segment) = state.segment_of(number).unwrap();
+    let file = &sim.durable[&segment.id];
+    let octets = file.get(link.at.into(), link.entry_len() as usize);
+    (link, octets)
+}
+
 /// The log's chain holds, from what was folded to the newest link.
 fn log(sim: &Sim, state: &State, seen: &mut Seen) {
     let realm = state.realm.unwrap();
     let links = &sim.durable[&state.ids.links];
     let mut before = realm.folded.hash;
     let mut epoch = 0;
+    if let Some(folded) = seen.0.get(&realm.folded.number) {
+        assert_eq!(folded.link, before, "the folded link");
+    }
     for number in realm.folded.number + 1..=realm.newest.number {
         let stored = links.get((number - 1) % LINKS * 128, 128);
         let link = LogLink::decode(&stored.try_into().unwrap()).unwrap();

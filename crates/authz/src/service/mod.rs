@@ -11,6 +11,7 @@ mod read;
 mod set;
 mod start;
 mod trust;
+mod upkeep;
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -32,6 +33,7 @@ use crate::{
     world::{Note, Time, World},
 };
 use start::Stage;
+use upkeep::Upkeep;
 
 /// What the service is doing (`aspis.authz`'s `phase`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,7 +75,7 @@ pub struct Status {
     pub expired: bool,
     /// The node has no date, so nobody has compared them with one.
     pub undated: bool,
-    /// Three quarters of the audit log are used.
+    /// The audit log comes near the end of its room ([`LOG_FILLING`]).
     pub log_filling: bool,
     /// Three quarters of the room for the tree are used.
     pub tree_filling: bool,
@@ -156,6 +158,8 @@ pub struct Authz<W: World, S: Scheme = Composite> {
     /// The last papers that somebody brought, and how far their check came.
     tried: Tried,
     rates: Rates,
+    /// How far the service's own work has come.
+    upkeep: Upkeep,
 }
 
 impl<W: World, S: Scheme> Authz<W, S> {
@@ -182,6 +186,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             look_at: Time(0),
             tried: Tried::default(),
             rates: Rates::default(),
+            upkeep: Upkeep::default(),
         }
     }
 
@@ -220,7 +225,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             undated: realm.is_some() && self.today.is_none(),
             log_filling: state.is_some_and(|s| {
                 let links = realm.map_or(0, |r| r.newest.number - r.folded.number);
-                most(s.contents(), CONTENTS) || most(links, LINKS)
+                s.contents() >= LOG_FILLING.contents || links >= LOG_FILLING.links
             }),
             tree_filling: state.is_some_and(|s| {
                 most(s.nodes.used().into(), NODES.into())
@@ -248,7 +253,10 @@ impl<W: World, S: Scheme> Authz<W, S> {
         }
     }
 
-    /// Does at most one piece of work of the service's own.
+    /// Does at most one piece of work of the service's own: a start's; else
+    /// the signature that is missing; else a look at the date once a minute;
+    /// else what a revocation cut off, what has expired, and the log's oldest
+    /// part, in this order.
     pub fn background(&mut self) -> Next {
         let turn = self.turn();
         if self.phase == Phase::Damaged {
@@ -268,8 +276,13 @@ impl<W: World, S: Scheme> Authz<W, S> {
             Phase::Starting => self.start(turn),
             Phase::Unsigned if !waits => self.sign_again(turn),
             _ if !self.sizes.leaving.is_empty() => self.close_one(turn),
+            // It tells the work after it what has expired.
             _ if self.has_realm() && self.look_at <= now => self.look_at_the_date(),
+            Phase::Serving if self.sweeps(now) => self.sweep(turn),
+            Phase::Serving if self.collects(now) => self.collect(turn),
+            Phase::Serving if self.upkeep.erase_at <= now => self.erase(turn),
             Phase::Unsigned => Next::At(self.retry.at.min(self.look_at)),
+            Phase::Serving => Next::Idle(Some(self.look_at.min(self.next_upkeep()))),
             _ => Next::Idle(self.has_realm().then_some(self.look_at)),
         }
     }

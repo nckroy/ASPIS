@@ -9,7 +9,6 @@ mod common;
 use aspis_authz::{
     SetError,
     error::WaitsFor,
-    limits::SWEEPS,
     service::Phase,
     world::{File, Note, SECOND},
 };
@@ -410,31 +409,4 @@ fn damage_that_shows_later_stops_the_service() {
     assert!(done.is_err());
     assert_eq!(life.service.phase(), Phase::Damaged);
     assert_eq!(life.service.newest(&REPLICA).unwrap().root, None);
-}
-
-#[test]
-fn no_more_revoked_branches_wait_than_there_is_room_for() {
-    let mut life = founded();
-    let person = |n| Ask::put(person_path(n), person_record(n, true), None);
-    let mark = |n| Ask::Revoke(person_path(n).octets().to_vec());
-    let sets = SWEEPS as u64 / 64;
-    for i in 0..=sets {
-        let set = |of: &dyn Fn(u64) -> Ask| Asks::new((1..=64).map(|n| of(i * 64 + n)));
-        life.make(&REGISTRY, &set(&person));
-        if i < sets {
-            life.make(&REGISTRY, &set(&mark));
-        }
-    }
-    let state = life.machine.look().durable_state().unwrap();
-    assert_eq!(state.sweeps.len(), SWEEPS);
-    life.check();
-    let one = Asks::new([mark(sets * 64 + 1)]);
-    let done = life.send(&REGISTRY, &one);
-    assert_eq!(done, Err(SetError::NotNow(WaitsFor::SWEEPS)));
-    life.check();
-    // Anything else goes on, also after a restart.
-    life.restart(true);
-    life.recover();
-    life.make(&REGISTRY, &Asks::new([person(100_000)]));
-    life.check();
 }

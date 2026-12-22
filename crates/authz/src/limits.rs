@@ -58,6 +58,89 @@ pub const CERTIFICATE: u32 = 10_240;
 pub const CRL: u32 = 65_536;
 /// Most revoked branches that wait to be swept.
 pub const SWEEPS: usize = 1_024;
+/// How many more there can be while one is swept, since what is left of it
+/// waits too: at most 261 for the one (`aspis_tree::Sweep::left`).
+const SWEEPING: usize = 260;
+
+/// How far the audit log may be filled. A limit is reached when either is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LogRoom {
+    /// The octets of the entries in all segments.
+    pub contents: u64,
+    /// The links that aren't folded.
+    pub links: u64,
+}
+
+/// What a change may use up. **Whoever makes room gets more of it,** so that
+/// a full tree or a full log can't end a realm.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// Nodes that stay free.
+    pub nodes_kept: u32,
+    /// Units of records that stay free.
+    pub units_kept: u32,
+    /// The log.
+    pub log: LogRoom,
+    /// Revoked branches that may wait when it is done.
+    pub sweeps: usize,
+}
+
+const KIB: u64 = 1_024;
+
+impl Room {
+    /// Usual sets.
+    pub const USUAL: Self = Self {
+        nodes_kept: NODES_KEPT,
+        units_kept: UNITS_KEPT,
+        log: LogRoom {
+            contents: 6_144 * KIB,
+            links: LINKS - 2_048,
+        },
+        ..Self::CUTTING
+    };
+    /// Sets of nothing but revocations and deletions.
+    pub const CUTTING: Self = Self {
+        log: LogRoom {
+            contents: 6_656 * KIB,
+            links: LINKS - 1_024,
+        },
+        sweeps: Self::ROOT.sweeps - CHANGES,
+        ..Self::ROOT
+    };
+    /// The service's own sweeps and collection.
+    pub const UPKEEP: Self = Self {
+        log: LogRoom {
+            contents: 7_680 * KIB,
+            links: LINKS - 128,
+        },
+        ..Self::CUTTING
+    };
+    /// The root's sessions, and erasure.
+    pub const ROOT: Self = Self {
+        nodes_kept: 0,
+        units_kept: 0,
+        log: LogRoom {
+            contents: CONTENTS,
+            links: LINKS,
+        },
+        // So that a sweep of any of them never needs more than there is.
+        sweeps: SWEEPS - SWEEPING,
+    };
+}
+
+/// From where on `status` says that the log is filling: three quarters of the
+/// contents of usual sets; and for links half of the way from where folding
+/// begins ([`FOLD_FROM`]) to where usual sets end, since a log that is folded
+/// in time is always near three quarters.
+pub const LOG_FILLING: LogRoom = LogRoom {
+    contents: Room::USUAL.log.contents / 4 * 3,
+    links: (FOLD_FROM + Room::USUAL.log.links) / 2,
+};
+
+/// The rows of the table of segments that stay free for those that end by
+/// their length. Past it a segment doesn't end by its age. The longest entry
+/// is some 137 KiB, so no more than 22 full ones have room in the log.
+pub const SEGMENTS_KEPT: usize = 24;
 
 /// The places for a kind of public file (`aspis.tree`'s `file_kind`), of as
 /// many octets each as the longest needs. The two kinds that are replaced
@@ -142,12 +225,33 @@ const _: () = assert!(LONGEST_TURN_MS < 60_000);
 pub const START_AGAIN: u64 = 5 * SECOND;
 /// Between two looks at the date.
 pub const LOOK_AGAIN: u64 = 60 * SECOND;
+/// Between two tries of a piece of upkeep that failed, and between two looks
+/// at the log's oldest segment.
+pub const UPKEEP_AGAIN: u64 = 60 * SECOND;
+/// Between two sets that collect what has expired.
+pub const COLLECT_AGAIN: u64 = 60 * SECOND;
+/// Between the end of one pass over the tree for what has expired, and the
+/// next.
+pub const PASS_AGAIN: u64 = 3_600 * SECOND;
 /// The first and the longest wait between two tries of a signature.
 pub const SIGN_AGAIN: (u64, u64) = (SECOND, 30 * SECOND);
 
 /// Most nodes that one `list` reads after its first item, but for those on
 /// the way to its last.
 pub const LIST_NODES: u32 = 256;
+
+/// Most nodes that one piece of a sweep frees (`max_removed` of
+/// `aspis.audit`).
+pub const SWEEP_NODES: usize = 256;
+/// Most nodes that one piece of collection reads, but for those on the way to
+/// where it goes on.
+pub const COLLECT_NODES: u32 = 256;
+/// The oldest links are folded once this many are used, three quarters.
+pub const FOLD_FROM: u64 = LINKS / 4 * 3;
+/// Most links that one commit folds.
+pub const FOLD: u64 = 1_024;
+/// A day, in seconds.
+pub const DAY: i64 = 86_400;
 
 /// One turn: what the service does for one message, or one piece of work of
 /// its own.
@@ -164,6 +268,12 @@ impl Turn {
     /// Whether the part that reads and writes is over.
     pub const fn is_late(&self, now: Time) -> bool {
         now.since(self.began) >= FIRST_PART
+    }
+
+    /// Whether half of it is. A piece of work that can be cut short ends then,
+    /// so that there is time to write what it did.
+    pub const fn is_half(&self, now: Time) -> bool {
+        now.since(self.began) >= FIRST_PART / 2
     }
 
     /// By when a call of the first part must return.
