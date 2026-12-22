@@ -1,0 +1,86 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# quinn-proto, and what ASPIS changed in it
+
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, and one new function. Nothing here was sent upstream.*
+
+## Where it comes from
+
+- **The published crate:** quinn-proto 0.11.19 from crates.io. The SHA-256 of `quinn-proto-0.11.19.crate` is `0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe`. Its `src/` is the same, file for file, as the tag `quinn-proto-0.11.19` of <https://github.com/quinn-rs/quinn>.
+- **The later fixes:** the branch `0.11.x` of that repository, whose head was `88901258338ff2dcf9c07c95d381b00281a14c54` on 2026-12-22. It is 57 commits past the tag, and none of them is published. Those that touch only `quinn`, `quinn-udp` or the lock file aren't listed below.
+- **License:** MIT or Apache-2.0, at the user's choice, © 2018 The quinn Developers (`LICENSE-MIT`, `LICENSE-APACHE`). ASPIS's changes to quinn's files are under the same two licenses.
+- **`Cargo.toml.orig`** is upstream's manifest, unchanged. `rustfmt.toml` is upstream's too, from the root of its repository: `cargo fmt --all` reads it, so it leaves upstream's lines as they are.
+
+## Fixes taken from `0.11.x`
+
+Each applied without a change, in this order.
+
+| Commit | What it fixes |
+|---|---|
+| `5303ccc1` | Data that was read is given again when a stream is switched to unordered reads |
+| `50f5519c` | A refused ordered read lost the stream's state |
+| `9ba03eb5` | Transport parameters whose integers aren't in the shortest form were refused |
+| `e716bf53` | A server that turned the idle timeout off still had one |
+| `98c9372f` | A long reason for a close could pass the packet's limit |
+| `4b52785a` | Credit for a reset stream was given twice, so the window grew |
+| `77a51bdc` | MTU probes went to an address that wasn't validated |
+| `a9ae122f` | A client took 0-RTT packets |
+| `110a6d35` | No change in behavior: it splits `finish_packet` off, which the next fix and `handshake_answer` need |
+| `9d943fbb` | A connection that its first packet closes stayed until its idle timeout |
+| `e533a3fd` | A final size below what had come was taken, which broke the connection's flow control |
+| `e388a7e6` | A repeated RESET_STREAM could close a good connection |
+| `71e4f567` | Each octet of PADDING was a frame of its own, which costs a receiver time |
+| `88901258` | The receive window could grow past its limit when it was made smaller and larger (pull request 3135) |
+
+## Fixes put in by hand
+
+| Source | What it fixes | Why by hand |
+|---|---|---|
+| `55489d21` and `4fb7c665` (pull request 3057) | A generator that gives only connection IDs in use made the endpoint loop for ever. It now gives up after 64 | Upstream's version stands on a new way to accept connections, which is left out. `accept` sends the same refusal with the functions that 0.11.19 has. Upstream's tests came along |
+| `a40ce371`, NewReno's part (pull request 3113, open against `main`) | An overflow in NewReno's window | The rest of the pull request is about controllers that ASPIS doesn't choose |
+
+## Fixes left out
+
+| Commit | Why |
+|---|---|
+| `8edb4028` | Only in `src/crypto/rustls.rs`, quinn's own TLS adapter, which ASPIS doesn't build. `aspis-quic` has its own, and gives the protocol only when it is known. A test asks for another ClientHello, which is the case the commit fixes |
+| `8a1e53da`, `0369aceb`, `f0f31151`, `9ec5320f`, `0f7a08bd`, `42b46a13`, `c27754a5`, `4872c86c`, `f05ac735`, `caac98b4`, `bb5da26c`, `28e8a3a2`, `8f60667e`, `5aebe8f7` | They change how a connection is accepted, so that TLS can be set up outside a lock. They fix nothing for ASPIS, whose engine has one thread |
+| `e367976e` | About datagram frames, which are off |
+| `1e46ea63` | About 0-RTT, which is off |
+| `ab34a3fd`, `680bddae`, `c6f873a1` | Speed alone, for large windows |
+| `ad1eff00`, `d529b185` | A new function, `RecvStream::set_window` |
+| `c5bb306b` | About BBR, which ASPIS doesn't choose |
+
+## The port to `no_std`
+
+Upstream's crate needs `std`. The change is small, because `std` is replaced by a crate of that name:
+
+- **`src/lib.rs`** is `no_std` without a `std` feature, and links `crates/quic-std` as `std`. Upstream's `use std::...` lines stay. Files that used the prelude for `Box`, `Vec` or `String` begin with `use std::prelude::v1::*`.
+- **What asked the system for something asks the caller:** `EndpointConfig::with_sources`, `ServerConfig::with_time_source` and `ClientConfig::with_sources` are new. The old constructors, the random and hashed connection ID generators, `StdSystemTime` and `TokenMemoryCache` stay behind `cfg(feature = "std")`, which this manifest doesn't have. `Endpoint::new` panics without a seed.
+- **Hash maps are ordered maps** (`BTreeMap`), which need no random key and which a peer can't make slow. So `ConnectionId` and a few others got `Ord`.
+- **`ResetTokenTable`** holds a list of tokens for each address and compares them in constant time. An ordered map would compare them octet by octet and stop at the first that differs, which tells an attacker about the token.
+- Conversions to `std::io::Error` stay behind `std`.
+
+## `Connection::handshake_answer`
+
+ASPIS gets the signature and the verdict on a certificate from other servers, later. Upstream reads from the TLS session only when a packet comes, so an answer after the last packet would stay unread.
+
+- **`crypto::Session::answer`** hands an answer to the session. By default it is refused, so other sessions are as before.
+- **`Connection::handshake_answer`** calls it, and then does what follows an Initial or Handshake packet: it sends the new messages, takes the peer's transport parameters and establishes the connection. An error ends the connection as a packet's does. Outside a handshake it does nothing.
+- What follows such a packet was in `process_decrypted_packet`. It moved into two functions, `accept_peer_params` and `complete_handshake`, so that both callers share it. The lines are the same.
+
+## The manifest
+
+`Cargo.toml` is upstream's, cut to what is built. Gone are the features, which were all off; the dependencies that only they or a browser's target use (among them `ring`, `rustls`, `aws-lc-rs`, `web-time` and `ring`'s `untrusted`), and those of the tests. So none of them enters `Cargo.lock`.
+
+## The tests
+
+quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources, with upstream's manifest and its `std` feature, on 2026-12-22: see the commit that added this file. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+
+## To update it
+
+1. Unpack the new release, and check its SHA-256 against crates.io's index.
+2. Drop the fixes above that it has, and read what else changed in the code that ASPIS builds.
+3. Apply the rest of the diff between this folder and 0.11.19.
+4. Run upstream's tests on a copy, then `cargo xtask lint`, `cargo xtask test --host` and `cargo xtask fuzz build`.

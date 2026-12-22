@@ -55,6 +55,8 @@ members = [
     "crates/tree",
     "crates/keys",
     "crates/net",
+    "crates/quic-std",
+    "crates/quic",
     "crates/idl-rt",
     "crates/authzen",
     "crates/call",
@@ -93,8 +95,10 @@ members = [
     "xtask",
 ]
 # The fuzz targets are a separate workspace with their own lock file, so
-# fuzz dependencies never enter this one (ADR 0068, rule 3).
-exclude = ["fuzz"]
+# fuzz dependencies never enter this one (ADR 0068, rule 3). third_party/
+# holds other projects' code with ASPIS's patches (C29): not a member, so
+# it isn't formatted, linted or tested as ours.
+exclude = ["fuzz", "third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -205,6 +209,15 @@ aspis-gpt = { path = "crates/gpt" }
 # versions accept beyond DER and RFC 5280, so an update is read first.
 x509-cert = { version = "=0.3.2", default-features = false }
 der = { version = "=0.8.3", default-features = false }
+# QUIC and TLS for secure RPC between nodes (ADR 0071; C29).
+# quinn-proto is vendored, with the patches
+# third_party/quinn-proto/PATCHES.md lists; it takes crates/quic-std for std.
+# rustls is unmodified, and exact: it is a pre-release, and aspis-quic
+# relies on the order of its random draws.
+quinn-proto = { path = "third_party/quinn-proto", default-features = false }
+rustls = { version = "=0.24.0-dev.4", default-features = false }
+bytes = { version = "1.12.2", default-features = false }
+libm = { version = "0.2.16", default-features = false }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,
 # default features off, so none brings in std, getrandom or another source
 # of randomness. Only aspis-crypto uses them, apart from sha2, which the
