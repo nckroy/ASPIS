@@ -4,7 +4,7 @@
 //! The root record: the superblock, the tree's root, the log's start and
 //! the node's own records (ADR 0077, rules 2, 4 and 10).
 //!
-//! A record is 8,192 octets, two blocks. Two slots alternate: the record
+//! A record is 16,384 octets, four blocks. Two slots alternate: the record
 //! of generation g goes to slot g mod 2, at block 0 or block 64.
 //!
 //! | Octets | Field |
@@ -38,9 +38,9 @@
 //! | 1776–1839 | the persisted seed |
 //! | 1840–1841 | the genesis record's length in octets, u16; 0 for none |
 //! | 1842–1847 | zero |
-//! | 1848–5943 | the genesis record |
-//! | 5944–8159 | zero |
-//! | 8160–8191 | SHA3-256 of octets 0 to 8,159 |
+//! | 1848–10039 | the genesis record |
+//! | 10040–16351 | zero |
+//! | 16352–16383 | SHA3-256 of octets 0 to 16,351 |
 //!
 //! **Versions.** Another major, block size, algorithm, or an unknown
 //! incompatible feature is refused as unsupported. So is an unknown
@@ -68,7 +68,9 @@ use super::{
 use crate::BLOCK_SIZE;
 
 /// A root record's length in octets.
-pub const ROOT_LEN: usize = 2 * BLOCK_SIZE;
+pub const ROOT_LEN: usize = ROOT_BLOCKS as usize * BLOCK_SIZE;
+/// How many blocks a root record takes.
+pub const ROOT_BLOCKS: u64 = 4;
 /// The first blocks of the two slots.
 pub const SLOTS: [u64; 2] = [0, 64];
 /// The format's major version.
@@ -80,7 +82,7 @@ pub const MAX_COUNTERS: usize = 64;
 /// The persisted seed's length in octets.
 pub const SEED_LEN: usize = 64;
 /// The longest genesis record, in octets.
-pub const MAX_GENESIS: usize = 4096;
+pub const MAX_GENESIS: usize = 8192;
 
 const MAGIC: &[u8; 8] = b"ASPISTOR";
 const BLOCK_SHIFT: u8 = 12;

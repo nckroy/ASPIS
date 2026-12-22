@@ -224,8 +224,8 @@ pub fn logs() -> [(Octets, Position); 3] {
 
 /// Makes a root record's checksum right again.
 pub fn reseal_root(octets: &mut [u8; ROOT_LEN]) {
-    let sum = aspis_crypto::hash::sha3_256(&octets[..8160]);
-    octets[8160..].copy_from_slice(&sum);
+    let sum = aspis_crypto::hash::sha3_256(&octets[..16352]);
+    octets[16352..].copy_from_slice(&sum);
 }
 
 /// Makes a log block's checksum right again.

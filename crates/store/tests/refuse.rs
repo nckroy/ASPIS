@@ -9,6 +9,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
+use aspis_store::BLOCK_SIZE;
 use aspis_store::format::{
     Refusal, Volume,
     key::{Key, Part},
@@ -16,7 +17,7 @@ use aspis_store::format::{
     node::{HEADER_LEN, MIN_FILL, NodeMut, NodeRef, Place, verify},
     pointer::{Pointer, node_checksum},
     record::{NO_FLOOR, Value},
-    root::{ROOT_LEN, Root},
+    root::{Fields, LogStart, MAX_GENESIS, ROOT_BLOCKS, ROOT_LEN, Root},
 };
 use common::*;
 
@@ -297,13 +298,13 @@ fn roots() -> BTreeSet<&'static str> {
         (&[(1768, &[2])], Flags),
         (&[(1768, &[0])], Reserved),
         (&[(1769, ONE)], Reserved),
-        (&[(1840, &[0x10, 1])], Value),
+        (&[(1840, &[0x20, 1])], Value),
         (&[(1841, &[4])], Reserved),
         (&[(1842, ONE)], Reserved),
         (&[(1853, ONE)], Reserved),
-        (&[(5943, ONE)], Reserved),
-        (&[(5944, ONE)], Reserved),
-        (&[(8159, ONE)], Reserved),
+        (&[(10039, ONE)], Reserved),
+        (&[(10040, ONE)], Reserved),
+        (&[(16351, ONE)], Reserved),
     ];
     let mut met = Vec::new();
     let good = root();
@@ -576,6 +577,44 @@ fn every_refusal() {
     met.extend(transactions());
     let all: BTreeSet<_> = Refusal::ALL.iter().map(|r| r.name()).collect();
     assert_eq!(met, all);
+}
+
+/// A root record whose write was torn, at any of its four blocks, is
+/// refused: it has some blocks of the new record and some of the one that
+/// was in the slot before.
+#[test]
+fn a_torn_root_record() {
+    let record = |generation, genesis| {
+        let mut root = Box::new(Root::ZERO);
+        root.init();
+        let fields = Fields {
+            generation,
+            ..fields(LogStart::Here(400))
+        };
+        root.set_fields(&fields).unwrap();
+        // Long enough that every block of the two differs.
+        root.set_genesis(&[genesis; MAX_GENESIS]).unwrap();
+        root.seal();
+        root
+    };
+    let (old, new) = (record(9, 1), record(11, 2));
+    let blocks = ROOT_BLOCKS as usize;
+    for landed in 0..1_u32 << blocks {
+        let mut torn = Box::new(Root::ZERO);
+        *torn.octets_mut() = *old.octets();
+        for i in (0..blocks).filter(|i| landed & 1 << i != 0) {
+            let block = i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE;
+            assert_ne!(old.octets()[block.clone()], new.octets()[block.clone()]);
+            torn.octets_mut()[block.clone()].copy_from_slice(&new.octets()[block]);
+        }
+        let whole = landed == 0 || landed + 1 == 1 << blocks;
+        let want = if whole {
+            Ok(())
+        } else {
+            Err(Refusal::Checksum)
+        };
+        assert_eq!(torn.check(1), want, "{landed:04b}");
+    }
 }
 
 /// A bit flipped in any octet of any block is found out: by its checksum,

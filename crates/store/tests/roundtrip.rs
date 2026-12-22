@@ -313,5 +313,5 @@ fn names() {
     assert_eq!(Error::from(Refusal::Unsupported), Error::Unsupported);
     assert_eq!(Error::from(Refusal::Order), Error::Corrupt);
     assert_eq!(Root::ZERO.check(0), Err(Refusal::Magic));
-    assert_eq!(ROOT_LEN, 8192);
+    assert_eq!(ROOT_LEN, 16384);
 }

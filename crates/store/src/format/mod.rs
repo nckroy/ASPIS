@@ -8,8 +8,8 @@
 //!
 //! | Blocks | What |
 //! |---|---|
-//! | 0–1 | root slot 0: the root records of even generations ([`root`]) |
-//! | 64–65 | root slot 1: the root records of odd generations |
+//! | 0–3 | root slot 0: the root records of even generations ([`root`]) |
+//! | 64–67 | root slot 1: the root records of odd generations |
 //! | the rest of 0–127 | reserved, zero |
 //! | 128–N | tree nodes ([`node`]), objects' pages and log blocks ([`log`]) |
 //!
