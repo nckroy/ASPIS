@@ -4,7 +4,7 @@
 # 0052. SMP: PSCI bring-up and one kernel lock
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -35,7 +35,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - The kernel moves a thread to another core only when a donated scheduling context takes it to that context's core, as in seL4 MCS. A passive server therefore runs on its caller's core for each call ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
    - Otherwise a thread moves only by an explicit call, such as configuring its scheduling context for another core. The kernel never migrates threads to balance load.
 4. **Cores signal each other with software-generated interrupts, and TLB maintenance needs none.**
-   - Software-generated interrupts are the kernel's alone. It uses them to make another core reschedule, for cross-core requests, and to stop every core at a panic.
+   - Software-generated interrupts are the kernel's alone. It uses them to make another core reschedule, for cross-core requests, and to stop every core, at a panic or before the machine is turned off or reset ([0081](0081-shutdown-reboot-and-power.md), rule 2).
    - TLB maintenance uses the broadcast inner-shareable `TLBI` instructions, which reach every core and complete before the following `DSB ISH` does ([kernel specification](../design/kernel-specification.md#cross-core-signals-and-tlb-maintenance)).
 
 ## Consequences

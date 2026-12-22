@@ -131,6 +131,7 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
     - It lives in the store ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). Storage starts after the gate ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 4), and hands the seed in through a source session of the kind "persisted seed", which is credited 0.
     - Once it is mixed in, the seed is replaced at once with DRBG output drawn after it was mixed in, so a crash never reuses it.
     - It is rewritten again at an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 4) and after a detected restore or resume, with output drawn after the latest reseed. It is never rewritten on a timer.
+    - At a shutdown the storage server makes the rewrite, in its `stop`. It leaves it out when too little time is left, since the boot has rewritten the seed already (C72's default).
     - The exact exchange between the storage server and the service is C21's and C22's.
 12. **User space learns FEAT_RNG from the startup block.** The CPU_FEATURES record (type 12, minor 1.1, which C19a builds) carries a feature word that holds for every core, FEAT_RNG first. Its layout, and how a spawner passes it on, is [K90](../design/kernel-specification.md#k90-the-cpu_features-record) in the kernel specification.
 13. **With the test seed hook set, nothing else is mixed in.**

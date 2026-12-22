@@ -718,7 +718,7 @@ sequenceDiagram
 
 ## 12. Shutting down a node
 
-An orderly shutdown or reboot, from the request to the firmware call. It runs in phases, in reverse boot order, so that storage writes back and commits before the drivers stop, and secrets are zeroed before the power goes ([0081](../decisions/0081-shutdown-reboot-and-power.md), rules 1 to 4). C72 builds it.
+An orderly shutdown or reboot, from the request to the firmware call. It runs in phases, in reverse boot order, so that managers commit while storage still serves, storage finishes before the drivers stop, and secrets are zeroed before the power goes ([0081](../decisions/0081-shutdown-reboot-and-power.md), rules 1 to 4). C72 has built the kernel's part, steps 10 to 15 with the call in step 9, and the order of the phases. The root server's thread that runs them, and the servers' `stop`, aren't built yet, so no node shuts down in order yet.
 
 ```mermaid
 ---
@@ -732,23 +732,23 @@ sequenceDiagram
     participant RQ as Requester
     participant RS as Root server
     participant W as Workloads
-    participant SV as Servers with<br/>no stored data
+    participant SV as Other servers
     participant SS as Storage servers
     participant ES as Entropy and<br/>key services
     participant DR as Drivers
     participant K as Kernel
     participant FW as Firmware (PSCI)
-    RQ->>RS: shutdown(kind, reason,<br/>deadline) on aspis.root/1
+    RQ->>RS: shutdown(kind, reason,<br/>within_ms) on aspis.root/1
     Note over RQ,RS: Only the holders the boot<br/>manifest names hold<br/>aspis.root/1
     RS->>RS: announce: log the request,<br/>start no more entries
     RS->>W: stop the workloads
-    RS->>SV: stop(deadline) on<br/>aspis.lifecycle/1, in<br/>reverse start order
-    RS->>SS: as pagers, clean and<br/>write back every dirty page
-    Note over RS,ES: Rewrite the persisted seed. The exchange<br/>between storage and the entropy service<br/>is open, for C72 with C21 and C22
-    RS->>SS: commit, and flush<br/>the device's caches
+    RS->>SV: stop() on aspis.lifecycle/1,<br/>last in the manifest first
+    SV->>SS: a manager commits<br/>what it has to keep
+    RS->>SS: stop(): finish the request<br/>under way, rewrite the<br/>seed, take a checkpoint,<br/>flush the device's caches
+    Note over RS,ES: Storage commits nothing that no manager<br/>asked for (Claude's default). Its exchange with<br/>the entropy service for the new seed is open,<br/>for C72 with C21 and C22
     RS->>DR: stop DMA,<br/>disable MSIs
-    RS->>ES: zero the generators'<br/>state and keys
-    Note over RS: A server that misses<br/>its phase's deadline<br/>is logged, and its<br/>job is ended
+    RS->>ES: zero the generators'<br/>state and keys, then<br/>their jobs are ended
+    Note over RS: A server that misses<br/>its phase's deadline<br/>is logged. Each other<br/>job is only stopped
     RS->>K: system_off or system_reset<br/>on the power object
     K->>K: mask interrupts
     K->>K: SGI 2 to the<br/>other cores
@@ -762,15 +762,20 @@ sequenceDiagram
 
 **Notes**
 
-- **Step 1.** A shutdown is asked of the root server with `shutdown(kind, reason, deadline)` on `aspis.root/1`, where the kind is off or reset. The root server gives `aspis.root/1` only to the holders its boot manifest names. In M3 they are the power-key driver, which QEMU's `system_powerdown` triggers, and in test builds the test harness. A test build's boot monitor is part of the root server, and starts the same path directly. The root server's own supervision asks too, when it escalates to a reboot. Until a PDP runs, holding the capability is the whole authority ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 3; [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 6 and 11; [0082](../decisions/0082-supervision-of-system-servers.md), rule 1; [0018](../decisions/0018-cedar-policy-language.md), rule 5).
-- **Steps 2–8.** The root server runs the phases in order, each with a deadline that the boot manifest sets: announce; stop workloads, which in M3 are test programs; stop the servers that hold no stored data and that no later phase uses, in M3 the name service and `bootfb`, in reverse start order, through `aspis.lifecycle/1`'s `stop(deadline)`, while storage, the drivers, the device manager and the entropy service stay until their phases are done; write back, as the storage servers clean and write back every dirty page of their objects; rewrite the persisted seed; commit, as storage commits and flushes the device's caches; quiesce devices, as drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts); and zero secrets, as the entropy service, and from M4 the key service, zero their generators' state and keys ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4; [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 8; [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rules 1 and 3; [0076](../decisions/0076-the-entropy-service.md), rule 11). The memory server has no phase: it serves the others' memory, and the power call ends it.
-- **Step 9.** The root server holds the power object, `aspis.kernel.power/1`, and passes no copy on, so every request goes through step 1 ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 1).
-- **Steps 10–15.** The kernel masks interrupts, stops the other cores with SGI 2 (software-generated interrupt 2, the panic stop's), and has each call PSCI's `CPU_OFF` (PSCI is Arm's Power State Coordination Interface). A core whose `CPU_OFF` fails parks with every exception masked. The kernel logs the reason in the log ring, drains the UART (the serial port), and calls `SYSTEM_OFF` or `SYSTEM_RESET`. If that call returns, it halts, with a log line. A reset is a cold reset ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 2; [0052](../decisions/0052-smp-bring-up-and-the-kernel-lock.md), rule 1).
+- **Step 1.** A shutdown is asked of the root server with `shutdown(kind, reason, within_ms)` on `aspis.root/1`, where the kind is off or reset, and `within_ms`, which may be left out, is the most time it may take. An answer means that it has begun. The first request wins. The root server gives `aspis.root/1` only to the holders its boot manifest names. In M3 they are the power-key driver, which QEMU's `system_powerdown` triggers, and in test builds the test harness. A test build's boot monitor is part of the root server, and starts the same path directly. The root server's own supervision asks too, when it escalates to a reboot. Until a PDP runs, holding the capability is the whole authority ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 3; [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rules 6 and 11; [0082](../decisions/0082-supervision-of-system-servers.md), rule 1; [0018](../decisions/0018-cedar-policy-language.md), rule 5).
+- **Steps 2–8.** The root server runs the phases in order, each with a deadline that the boot manifest sets. Within a phase it goes through the entries in the reverse of the manifest's order ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4).
+  - It announces the shutdown, and stops the workloads, which in M3 are test programs (steps 2 and 3).
+  - It stops the servers that no later phase uses, in M3 the name service and `bootfb`. One that would lose something by its end is asked first, through `aspis.lifecycle/1`'s `stop`, whose deadline is the call's own. A manager with changes to keep commits them there, while storage still serves (steps 4 and 5).
+  - It asks each storage server once: to finish the request under way, to rewrite the persisted seed, and to take a checkpoint and flush the device's caches, so that the next mount has nothing to replay (step 6; [0076](../decisions/0076-the-entropy-service.md), rule 11). Storage writes back and commits nothing that no manager committed, since that could make half of an update durable ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3). That is Claude's default (C72, choice 25).
+  - Drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts) (step 7).
+  - The entropy service zeroes its generators' state and keys. The key service, which comes in M4 and is a client of storage, has cleared its keys in step 4. Then the root server ends the job of every entry that may hold secrets, whether it answered or not, so that the kernel clears its memory (step 8). Every other job is only stopped.
+  - A request's `within_ms` shortens the steps up to 6 alone. The memory server has no phase: it serves the others' memory, and the power call ends it.
+- **Step 9.** The root server holds the power object, `aspis.kernel.power/1`, which can't be copied, so every request goes through step 1 ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 1).
+- **Steps 10–15.** The kernel masks interrupts, stops the other cores with SGI 2 (software-generated interrupt 2, the panic stop's), and has each call PSCI's `CPU_OFF` (PSCI is Arm's Power State Coordination Interface). A core whose `CPU_OFF` fails parks with every exception masked. The kernel logs the reason in the log ring, drains the UART (the serial port), and calls `SYSTEM_OFF` or `SYSTEM_RESET`. If that call returns, it halts, with a log line. If a core panics meanwhile, the panic comes first, so its report isn't cut short ([kernel specification](kernel-specification.md#starting-secondary-cores), "Reset and power-off"). A reset is a cold reset ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 2; [0052](../decisions/0052-smp-bring-up-and-the-kernel-lock.md), rule 1).
 - **Not orderly.** A kernel panic, a watchdog reset or a power cut skips every phase. A node whose watchdog is armed resets after a kernel panic, since nothing pets the watchdog then, and the persistent panic region keeps the record if the reset keeps its RAM. Storage then relies on its crash consistency, and the seed was already rewritten after it was read at boot ([0081](../decisions/0081-shutdown-reboot-and-power.md), Consequences; [0082](../decisions/0082-supervision-of-system-servers.md), rules 7 and 8).
 - **Open.**
-  - The phases' default deadlines, how the request's deadline relates to them, and what the root server does with a second request while one runs (C72).
+  - The phases' default times, which are guesses until C72 measures them with the real servers.
   - The exchange between storage and the entropy service that rewrites the seed (C72, with C21 and C22).
-  - How the root server reaches each server's lifecycle session, and `aspis.lifecycle/1`'s other methods (C72 with C73).
-  - When each server that a later phase uses stops once its phases are done (C72).
+  - `aspis.lifecycle/1`'s liveness method (C73).
   - A warm reset that keeps RAM, and what the hardware watchdog and its driver do while a shutdown runs (C73).
   - The PDP's check on shutdown requests, which no chunk yet owns ([0081](../decisions/0081-shutdown-reboot-and-power.md), Consequences).

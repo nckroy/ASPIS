@@ -80,7 +80,8 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - its capability routes and its bind grants ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4);
    - its environment;
    - its restart class ([0082](0082-supervision-of-system-servers.md), rule 1);
-   - its readiness condition (rule 3).
+   - its readiness condition (rule 3);
+   - the phase of an orderly shutdown that stops it, how long it may take, and whether it offers the root server a session of `aspis.lifecycle/1` ([0081](0081-shutdown-reboot-and-power.md), rule 4).
 
    An entry carries the reserved role ID exactly when its role is one that [0070](0070-the-object-id-format.md), rule 5 lists as a node service.
 
@@ -108,7 +109,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
    No process mints or presents an ID before the gate ([0021](0021-entropy-before-keys.md), rule 3; [0050](0050-ids-for-kernel-objects.md), rule 6). Processes may start before it, as the root server and the entries of steps 1 to 5 do. They are named later (rule 9).
 5. **The root server keeps what it can't recover, and routes the rest.**
-   - It keeps every original it can't recover: interrupt control, the device untyped originals, and from C20a the device-control capability over every requester ID ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). It hands out narrowed copies and derived objects along the manifest's routes.
+   - It keeps every original it can't recover: interrupt control, the device untyped originals, from C20a the device-control capability over every requester ID ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3), and from C72 the power capability, which can't be copied ([0081](0081-shutdown-reboot-and-power.md), rule 1). It hands out narrowed copies and derived objects along the manifest's routes.
    - At boot it gives the kernel's store of fault pages what the manifest's entries reserve, plus a stated headroom ([0074](0074-the-memory-server.md), rule 2). A manifest whose headroom is under 1,088 pages is refused: the root server keeps 1,024 for itself, and lends 64 at once.
    - The seed's capability goes only to the entropy service, unread, and the root server deletes its own copy ([0076](0076-the-entropy-service.md), rule 1).
    - The framebuffer's memory object goes to `bootfb`, and from C24 the boot framebuffer's kernel object too ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 5).
@@ -118,7 +119,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - **The exception is the pool's free RAM originals.** The root server moves them into the memory server's keep capability node ([0082](0082-supervision-of-system-servers.md), rule 3) when it spawns the memory server. It never copies or transfers them, because the store takes only a root of the derivation tree ([0074](0074-the-memory-server.md), rule 2).
 6. **The root server serves three interfaces**, each on its own badged endpoint:
    - `aspis.manager/1` to the processes it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5);
-   - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 3);
+   - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown: the entries with a route for it, at most 4 routes in all (C72's default; [0081](0081-shutdown-reboot-and-power.md), rule 3);
    - `aspis.device_authority/1` (`0x0208`) to the device manager, to make interrupt handlers, give device pieces and start a driver entry.
 
    Until the memory server runs, the root server also answers memory requests on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4).
@@ -151,7 +152,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 - **K16's second half is settled** for servers the manifest starts (rule 8), and so is D153's C19 part. The dynamic case moves to C49.
 - **K62 moves wholly to C49** (rule 7). This keeps K83's open problem out of the most trusted process. The cost: a driver that isn't in the image can't start before C49. Whether the process manager's spawn interface replaces the device-authority interface's "start a driver entry" method is C49's.
 - **C17b's leftovers are settled:**
-  - CAPS keeps its 13 names. C20a added `device_control`, in root slot 35 ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). C24 adds `boot_framebuffer`, and C72 the power object ([0081](0081-shutdown-reboot-and-power.md), rule 1), each naming its own slot and name.
+  - CAPS keeps its 13 names. C20a added `device_control`, in root slot 35 ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). C72 added `power`, the power capability, in root slot 36 ([0081](0081-shutdown-reboot-and-power.md), rule 1). C24 adds `boot_framebuffer`, and names its slot.
   - The root server's image pages are boot objects, and are never reclaimed.
   - No untyped capability nodes are recorded for `copy_table`, since the root server never copies its own table.
   - A production image must carry a root server (rule 10). A test image's `root-server` entry is the test root program, as in C17b.
@@ -179,7 +180,6 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - the environment's lasting format ([design backlog, D107](../design/design-backlog.md#m7-workloads-and-discovery)). Until then it is `NAME=value` with a zero octet after each, one page at most, and names that start with `ASPIS_` are the root server's;
   - the headroom's measured value ([0074](0074-the-memory-server.md), C83);
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
-  - the shutdown holders ([0081](0081-shutdown-reboot-and-power.md), C72);
   - whether the PCIe driver or the device manager mints device capabilities, from device control narrowed from the root server's (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);
   - priorities of callers the process manager starts (C49).
 

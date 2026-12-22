@@ -4,7 +4,7 @@
 # 0081. Shutdown, reboot and power
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -36,13 +36,13 @@ The options considered:
 - **The order.** Phases in reverse boot order, each with a deadline (chosen). A dependency graph, as Fuchsia has, needs routes that only the process manager (C49) will know. Broadcasting a stop and waiting a fixed time has no order, so storage could stop before its clients have written back.
 - **Idle and suspend.** WFI only in M3 (chosen). PSCI idle states would gain nothing on QEMU, and their support on the Pi 4's firmware is unchecked. Core hotplug, suspend and hibernate need measurements on hardware.
 
-Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14.
+Claude drafted this record from the options set out for the project owner, who accepted every recommendation on 2026-12-14. The edits of 2026-12-22 to rules 1, 3 and 4 and to the Consequences are Claude's defaults, from C72's plan and the first part of its build. The one that matters most is that a shutdown commits nothing that no manager asked for (rules 4.3, 4.4 and 4.6). It takes the place of the write-back and commit of everything that the project owner accepted on 2026-12-14.
 
 ## Decision
 
 1. **Power control is a kernel object.**
    - Its interface is `aspis.kernel.power/1`, one interface for the kind as for every kernel object ([0059](0059-the-kernel-interface-library.md), rule 1), at the held number `0x0116` ([0070](0070-the-object-id-format.md), rule 5), with `kabi` block `0x16`. It has two methods: `system_off(reason)` and `system_reset(reason)`. Per-core calls and suspend come in later minors.
-   - It is a control capability, like interrupt control, which the kernel gives to the root server at boot. The root server keeps it and passes no copy on, so every request goes through rule 3.
+   - It is a control capability, like interrupt control, which the kernel gives to the root server at boot. The root server keeps it, and it can't be copied, so every request goes through rule 3.
    - seL4 has no such object. This is a departure in [0047](0047-the-kernel-follows-sel4.md), rule 3.
    - Its slots, the form of the reason, and the calls' encoding are the [kernel specification](../design/kernel-specification.md#starting-secondary-cores)'s.
 2. **The kernel takes the machine down in a fixed order.** On either call, the kernel:
@@ -54,21 +54,24 @@ Claude drafted this record from the options set out for the project owner, who a
 
    Without usable PSCI, K21's halt stands. A reset is a cold reset. A warm reset, PSCI's `SYSTEM_RESET2`, comes later, if C73 needs RAM (random-access memory) kept across a reset. How a stopped core tells a shutdown from a panic is the kernel specification's.
 3. **A shutdown is asked of the root server, and only by the holders its manifest names.**
-   - The request is `shutdown(kind, reason, deadline)` on `aspis.root/1` (`0x0205`; [0073](0073-the-root-server-and-the-boot-manifest.md), rule 6). The kind is off or reset.
+   - The request is `shutdown(kind, reason, within_ms)` on `aspis.root/1` (`0x0205`; [0073](0073-the-root-server-and-the-boot-manifest.md), rule 6). The kind is off or reset. The reason is one of a short open list, for the log. `within_ms` is the most time the shutdown may take; left out, it is the manifest's.
+   - An answer means that the shutdown has begun, and nothing takes it back. The first request wins, and no later one is answered.
    - The root server gives `aspis.root/1` only to the holders its boot manifest names. In M3 they are the test harness, a test-build program, and the power-key driver ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). A test build's boot monitor is part of the root server itself ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11), so it holds no capability to `aspis.root/1` and starts the same orderly path directly. The root server's own supervision asks too, when it escalates to a reboot ([0082](0082-supervision-of-system-servers.md), rule 1).
    - Until a PDP (policy decision point) runs, that capability is the whole authority ([0018](0018-cedar-policy-language.md), rule 5). Later the PDP authorizes each request. Which chunk adds that check is not decided.
-4. **An orderly shutdown runs in phases, in reverse boot order.** Each phase has a deadline that the boot manifest sets. The root server runs them in this order:
+4. **An orderly shutdown runs in phases, in reverse boot order.** Each phase has a deadline that the boot manifest sets, and the manifest names the phase that stops each entry. Within a phase, entries stop in the reverse of the manifest's order, since a restart changes the order in which they started. The manifest's checks see to it that no entry stops after one that it uses. The root server runs the phases in this order:
    1. **Announce.** Log the request, its kind, its reason and its requester, and start no more manifest entries.
    2. **Stop workloads.** In M3 these are test programs. From C49, the process manager stops its instances. Each workload's manager then stops its job's threads ([0058](0058-jobs-and-budgets.md), rule 9), so nothing dirties more pages.
-   3. **Stop the servers that hold no stored data and that no later phase uses**, in reverse start order: in M3, the name service and `bootfb`. Storage, the drivers, the device manager and the entropy service stay until the later phases that use them are done. Each gets `stop(deadline)` on `aspis.lifecycle/1` (`0x0211`), which asks it to finish its work and end by the deadline. Supervision shares this interface ([0082](0082-supervision-of-system-servers.md)).
-   4. **Write back.** The storage servers, as pagers, clean and write back every dirty page of their objects ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 8; [0077](0077-the-object-store-and-the-storage-servers.md), rule 1).
+   3. **Stop the servers that no later phase uses**: in M3, the name service and `bootfb`. Storage, the drivers, the device manager and the entropy service stay until the later phases that use them are done.
+      - A server that would lose something by its end gets `stop()` on `aspis.lifecycle/1` (`0x0211`), which asks it to finish its work. The deadline is the call's own. An answer means that the server may be ended, and it doesn't exit by itself. The same holds in the later phases. Its manifest entry says that it has such a session, which it gives the root server before it is ready. Any other server is stopped without being asked. Supervision shares this interface ([0082](0082-supervision-of-system-servers.md)).
+      - A manager that has changes to keep commits them in its `stop`, while storage still serves (Claude's default).
+   4. **Finish storage's work.** The storage servers finish the request under way. They write back and commit nothing that no manager has committed: the next mount would drop such pages, and committing them could make half an update durable ([0077](0077-the-object-store-and-the-storage-servers.md), rule 3). This is Claude's default (C72, choice 25).
    5. **Rewrite the persisted seed** ([0076](0076-the-entropy-service.md), rule 11).
-   6. **Commit.** Storage commits and flushes the device's caches ([0077](0077-the-object-store-and-the-storage-servers.md), rule 3).
+   6. **Checkpoint.** Storage takes a checkpoint and flushes the device's caches, so the next mount has nothing to replay. A checkpoint makes no uncommitted change durable ([0077](0077-the-object-store-and-the-storage-servers.md), rule 3). One `stop` of each storage server covers phases 4 to 6, with the sum of their times.
    7. **Quiesce devices.** Drivers stop DMA (direct memory access) and disable MSIs (message-signaled interrupts).
-   8. **Zero secrets.** The entropy service, and from M4 the key service, zero their generators' state and keys. A reset may leave RAM readable by the next boot's code.
+   8. **Zero secrets.** The entropy service, and from M4 the key service, zero their generators' state and keys. A reset may leave RAM readable by the next boot's code. The key service, a client of storage, clears its keys in phase 3. Then the root server ends the job of every entry that may hold secrets, which the manifest marks `never_debug`, whether it answered or not, so the kernel clears its memory ([0058](0058-jobs-and-budgets.md), rule 10).
    9. **Power.** The root server calls the power object (rule 1).
 
-   A server that misses its phase's deadline is logged, and its job is ended ([0058](0058-jobs-and-budgets.md), rule 10). The shutdown goes on with the next phase.
+   A server that misses its phase's deadline is logged, and the shutdown goes on. Every other job is stopped, not ended ([0058](0058-jobs-and-budgets.md), rule 9), since the power goes next. A request's `within_ms` shortens phases 1 to 6 alone. Phases 7 to 9 keep their times whatever the request says, so devices are quiet and secrets are cleared before the power goes.
 5. **M3 idles with WFI.**
    - `CPU_OFF` is used only on the shutdown path (rule 2).
    - PSCI idle states, core hotplug, suspend, hibernate and the Pi 4's thermal throttling are MH's ([design backlog, D164](../design/design-backlog.md#mh-hardware-and-hardening)).
@@ -79,17 +82,17 @@ Claude drafted this record from the options set out for the project owner, who a
 - **D56 is settled for M3.** Rules 1 and 2 settle how a node powers off and resets, rules 3 and 4 who asks and what an orderly shutdown does, and rule 5 how it idles. Suspend, resume, hibernate, idle states, core hotplug and thermal throttling move to D164, in MH. D49's timing of the seed rewrite is [0076](0076-the-entropy-service.md)'s; this record only places the rewrite in the shutdown's order.
 - **The kernel gains a kind.** [0047](0047-the-kernel-follows-sel4.md), rule 3 lists it as a departure, [0070](0070-the-object-id-format.md)'s table holds `0x0116` for it, and C72 publishes its IDL (interface definition language) file and adds `kabi` block `0x16`. The [kernel specification](../design/kernel-specification.md#starting-secondary-cores) writes out "Reset and power-off".
 - **One path, one log.** Every orderly shutdown goes through the root server, so every one is logged with its reason and requester. A kernel panic, a watchdog reset ([0082](0082-supervision-of-system-servers.md), rule 7) or a power cut skips every phase. A node whose watchdog is armed resets after a kernel panic, since nothing pets the watchdog then (0082, rule 7). Storage then relies on its crash consistency ([0077](0077-the-object-store-and-the-storage-servers.md), rules 2 and 3), the seed was already rewritten after it was read ([0076](0076-the-entropy-service.md), rule 11), and nothing was zeroed.
+- **An orderly shutdown keeps what managers committed, and nothing else** (Claude's default; rules 4.3 to 4.6). A manager that never commits loses its changes at a shutdown, as it does at a power cut. In return no shutdown leaves half of an update behind, which a commit of every dirty page could: phase 2 stops programs at any instruction. If uncommitted changes should survive, their manager has to say when they are consistent, and its `stop` is the place.
+- **The memory of a job that is only stopped isn't cleared.** Code that runs after a reset may read it. Only the jobs that the manifest marks `never_debug` are ended, and so cleared.
 - **The memory server has no phase.** It serves every other phase's memory, and the power call ends it.
-- **Continuous integration (CI) can test the orderly path on QEMU.** With ACPI (Advanced Configuration and Power Interface) off ([0036](0036-qemu-configuration-and-test-builds.md), rule 2), QEMU's `virt` board describes a `gpio-keys` power key on its PL061 GPIO (general-purpose input/output) controller. The QMP (QEMU Machine Protocol) command `system_powerdown` raises it, and the power-key driver asks for a shutdown. On QEMU, `SYSTEM_OFF` ends the QEMU process.
+- **Continuous integration (CI) can test the orderly path on QEMU.** With ACPI (Advanced Configuration and Power Interface) off ([0036](0036-qemu-configuration-and-test-builds.md), rule 2), QEMU's `virt` board describes a `gpio-keys` power key on its PL061 GPIO (general-purpose input/output) controller. The QMP (QEMU Machine Protocol) command `system_powerdown` raises it, and the power-key driver asks for a shutdown. On QEMU, `SYSTEM_OFF` ends the QEMU process. How a run tells that from a crash is [0036](0036-qemu-configuration-and-test-builds.md), rule 5's.
 - **The order is static.** Reverse boot order is all M3's static manifest can give. A dependency order, as Fuchsia's, needs the routes that the process manager (C49) keeps. Moving to one is an edit to this record.
 - **The Pi 4 halts at power-off** ([0039](0039-no-uefi-runtime-services.md), Consequences). Its driver list is C63's and MH's.
 - **Still open, each with its owner:**
-  - how the request's deadline relates to the phases' deadlines, the phases' default deadlines, measured on the CI runner with 4 virtual CPUs (central processing units), and what the root server does with a second request while one runs (C72);
-  - the reason's form, and the power object's slots and encoding (C72, in the kernel specification);
-  - `aspis.lifecycle/1`'s other methods, and how the root server reaches each server's lifecycle session (C72 with C73);
+  - the phases' default times, which are guesses until C72 measures them with the real servers, on the CI runner with 4 virtual CPUs (central processing units) too;
+  - `aspis.lifecycle/1`'s liveness method (C73);
   - the exchange between storage and the entropy service that rewrites the seed (C72, with C21 and C22);
-  - how a QEMU test tells a clean power-off from a crash, since tests otherwise end QEMU through semihosting ([0036](0036-qemu-configuration-and-test-builds.md), rule 5) (C72);
-  - when each server that a later phase uses stops once its phases are done (C72), and what the hardware watchdog and its driver do while a shutdown runs (C73);
+  - what the hardware watchdog and its driver do while a shutdown runs (C73);
   - a warm reset that keeps RAM (C73);
   - the PDP's check on shutdown requests (not yet assigned to a chunk);
   - everything D164 holds (MH).
