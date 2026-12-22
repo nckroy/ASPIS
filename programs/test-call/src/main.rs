@@ -7,9 +7,10 @@
 //! The test root program (`programs/test-root`, `calls.rs`) spawns it, once
 //! for each process that a step needs, and is itself the manager of each. The
 //! environment block says what the process is: its first octet is a [`mode`],
-//! the next eight are its request-ID prefix, which no other process of the
-//! tests has, and the last is a server's epoch. C19a's startup record takes
-//! the prefix's place.
+//! the next eight are the request-ID prefix its calls use, which no other
+//! process of the tests has, and the last is a server's epoch. Its startup
+//! block carries a prefix too (C19a), which it doesn't read: C19 connects that
+//! record to `aspis-session`.
 //!
 //! A client makes its calls, checks what comes of them, and exits with status
 //! 0. A failed check panics: the parent reads the message and fails with it.
