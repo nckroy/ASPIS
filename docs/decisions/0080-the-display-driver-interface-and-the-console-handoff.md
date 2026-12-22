@@ -40,7 +40,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
 
 ## Decision
 
-1. **Display drivers serve `aspis.display/1`.** Its number is `0x020e`, held in [0070](0070-the-object-id-format.md)'s well-known table (rule 5), which C24 binds when it publishes the interface.
+1. **Display drivers serve `aspis.display/1`.** Its number is `0x020e`, in [0070](0070-the-object-id-format.md)'s well-known table (rule 5). C20b bound it with a first draft of the interface, which C24 completes and publishes.
    - It lists outputs from 1.0, so several displays need no new major.
    - A client claims an output exclusively. Display SVG is one instance per display ([0010](0010-svg-core-primitive.md), rule 6), so one client per output is enough.
    - A driver allocates no buffers for clients. Driver-owned buffers don't exist in `aspis.display/1`.

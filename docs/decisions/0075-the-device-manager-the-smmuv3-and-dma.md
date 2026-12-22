@@ -84,7 +84,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **`interrupt_control.msi_alloc` refuses a translated requester**, with `invalid_argument`, an error it already declares, and serves untranslated requesters only ([0055](0055-interrupt-objects.md), rule 4). `aspis.kernel.interrupt_control` needs no new minor.
    - **The Frame kernel object gets no interface, and DMA doesn't use it.** Whether the kind is kept is C63's, with a contiguous property for the Raspberry Pi 4's DMA memory ([0070](0070-the-object-id-format.md), rule 5).
 5. **The PCIe driver keeps configuration space.**
-   - It gives each function's driver a filtered session of `aspis.pci`, at the held number `0x020d`. The session filters writes to the BARs, to the bus-master bit and to the MSI and MSI-X capabilities.
+   - It gives each function's driver a filtered session of `aspis.pci`, at number `0x020d`. The session filters writes to the BARs, to the bus-master bit and to the MSI and MSI-X capabilities. In M3 it passes no write to configuration space, and turns bus mastering on or off through a method of its own.
    - It assigns BARs itself, from the host bridge's windows, rather than trusting the firmware's assignment.
    - It uses MSI-X only in M3, with no legacy pin-based (INTx) interrupts.
    - Before it deletes a device's interrupt handlers, it turns off the device's MSI and bus mastering. GICv2m can't tell devices apart, and only the holder of configuration space can do this ([kernel specification](../design/kernel-specification.md#msi-and-the-gicv3-its)).
@@ -112,7 +112,7 @@ Claude drafted this record from the options set out for the project owner, who a
   - [0055](0055-interrupt-objects.md), rule 4 sends a translated requester's MSI through its device capability.
   - [0057](0057-memory-objects-and-the-pager-protocol.md), rules 1 and 8 and Consequences say how DMA reaches anonymous memory, and that eviction and decommit skip frames pinned for DMA.
   - [0047](0047-the-kernel-follows-sel4.md), rule 3 lists the SMMUv3 as a departure from seL4.
-  - [0070](0070-the-object-id-format.md), rule 5 binds `0x0115`, holds `0x020d`, and its note says that frames have no interface.
+  - [0070](0070-the-object-id-format.md), rule 5 binds `0x0115` and `0x020d`, and its note says that frames have no interface.
 - **Revocation stays complete.** No user process can point a device at kernel memory, at the ITS's tables, or at memory that has become another object. A driver's end revokes its DMA mappings with its job, and the device's later DMA aborts at the SMMUv3.
 - **The kernel grows.** It gains an SMMUv3 driver: a command queue, a stream table, context descriptors and an event queue. The kernel waits for the SMMUv3 under its lock, as it waits for the ITS ([kernel specification K39](../design/kernel-specification.md#k39-waiting-for-the-its)), so that wait has a bound, 2^20 reads.
 - **The SMMUv3 is on the path to the entropy gate on QEMU's `cortex-a72` configuration.** That processor has no hardware random number instruction, so the gate opens only through virtio-rng, which is a PCIe device behind the SMMUv3. So C20a and C20b come before C21's gate there. On `max`, the processor's random number instruction can open the gate without them ([0036](0036-qemu-configuration-and-test-builds.md), rule 3).

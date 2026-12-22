@@ -4,7 +4,7 @@
 # 0076. The entropy service
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -104,7 +104,7 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - `aspis.entropy/1` (`0x0203`) is for consumers: `generate`, which gives at most 2^16 octets a call; `generate_pr`, a reseed from physical sources and then a generate (SP 800-90C now defines prediction resistance as a reseed and then a generate, and the choice of physical sources for the reseed is ASPIS's); `instantiate_child`; `status`, which reports the gate, the credited bits, each source's health and what a waiting request waits for; and `wait_points`, which returns copies of the eventcounts of rules 4 and 9, with the read right only, and the generation word's page, read-only (rule 8).
    - `aspis.entropy.source/1` (`0x0207`) is for sources: `submit`, which hands in samples, and `demand`, which returns the demand eventcount.
    - Consumers and sources reach the service by a bind on a bootstrap grant that the root server hands out from the boot manifest ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). A bind works before the gate. `aspis-rt` binds on a process's first request for randomness.
-   - C21 binds both numbers by editing [0070](0070-the-object-id-format.md), rule 5's table, where both are held. The methods' exact parameters and error keys are C21's interface files.
+   - C21 binds `0x0203` by editing [0070](0070-the-object-id-format.md), rule 5's table. C20b bound `0x0207` with a first draft of `aspis.entropy.source`, which C21 completes and publishes. The methods' exact parameters and error keys are C21's interface files.
 6. **The root DRBG reseeds on a timer.**
    - As Linux does: every second early in boot, the interval growing with the uptime to every 60 seconds after the first two minutes. Rule 9's events add reseeds.
    - A due reseed waits until 256 fresh credited bits exist, and never holds up output.
