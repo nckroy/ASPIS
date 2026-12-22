@@ -124,4 +124,5 @@ These come from the project brief and aren't re-decided here:
 | [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Proposed | 2026-12-22 |
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22 |
+| [0089](0089-node-networking.md) | Node networking | Proposed | 2026-12-22 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23 |

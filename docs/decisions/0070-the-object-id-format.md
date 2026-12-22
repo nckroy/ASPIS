@@ -153,7 +153,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0217 | reserved | interface | interface | `aspis.store.genesis` | The genesis slot, which the storage server serves to the key service alone ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4; [0086](0086-key-records-and-the-key-service.md), rule 12, proposed). C25 writes it |
    | 0x0218 | reserved | interface | interface | `aspis.time` | The time service's interface for whoever needs a date ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). C34a writes it, and it is published once C29 has used it |
    | 0x0219 | reserved | interface | interface | `aspis.net.link` | A network driver's interface: Ethernet frames through shared slots ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C75 |
-   | 0x021a | reserved | interface | interface | `aspis.net.udp` | A node's UDP: datagrams over IPv6 through shared slots (ADR 0089, proposed). C75 writes it |
+   | 0x021a | reserved | interface | interface | `aspis.net.udp` | A node's UDP: datagrams over IPv6 through shared slots ([0089](0089-node-networking.md), Proposed). C75 writes it |
    | 0x021b–0x021d | reserved | interface | spare | — | System interfaces |
    | 0x021e | reserved | interface | interface | `aspis.pdp` | The policy decision point, asked in AuthZEN's messages ([0019](0019-authzen-decision-protocol.md), rule 2). C31 writes it and C32 publishes it |
    | 0x021f–0x0223 | reserved | interface | spare | — | System interfaces |

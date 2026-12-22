@@ -70,8 +70,8 @@ fn a_dead_peer_is_unreachable_after_three_tries() {
     assert_eq!(w.call(near(5), w.now), Sent::Parked);
 }
 
-/// Line 1 of the plan's section 3: with `smoltcp`, everybody would wait for
-/// the dead one.
+/// ADR 0089's first reason not to ship `smoltcp`: with it, everybody would
+/// wait for the dead one.
 #[test]
 fn a_dead_peer_delays_nobody() {
     let mut w = settled(config());

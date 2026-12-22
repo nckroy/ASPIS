@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! A node's IPv6 and UDP (C75).
+//! A node's IPv6 and UDP (C75; ADR 0089, proposed).
 //!
 //! This is the logic of the server that owns a node's network card. It has
 //! no input or output of its own, no heap and no `unsafe` code. Time and

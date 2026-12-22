@@ -1732,7 +1732,7 @@ pub const KEY_RECORD: Target = Target {
 pub const NET_FRAME: Target = Target {
     name: "net-frame",
     chunk: "C75",
-    adr: "0089, rule 2 (proposed); 0068, rules 4 and 5",
+    adr: "0089, rule 2; 0068, rules 4 and 5",
     paths: &["crates/net"],
     extra_paths: &[],
     max_len: net_targets::FRAME_MAX,
@@ -1752,7 +1752,7 @@ pub const NET_FRAME: Target = Target {
 pub const NET_STACK: Target = Target {
     name: "net-stack",
     chunk: "C75",
-    adr: "0089 (proposed); 0068, rules 4 and 5",
+    adr: "0089, rules 12 to 14; 0068, rules 4 and 5",
     paths: &["crates/net"],
     // The hash that makes identifiers and random numbers.
     extra_paths: &["crates/crypto", "Cargo.toml"],
