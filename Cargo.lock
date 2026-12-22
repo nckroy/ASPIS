@@ -283,6 +283,20 @@ name = "aspis-memory"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-names"
+version = "0.1.0"
+dependencies = [
+ "abnf",
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-manager",
+ "aspis-object-id",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [

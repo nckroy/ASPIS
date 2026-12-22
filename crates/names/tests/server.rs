@@ -1,0 +1,777 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The name service on `aspis-session`'s loop and its fake kernel: what each
+//! method does and refuses, who may do what, and what becomes of sessions and
+//! streams when a directory goes (ADR 0078; ADR 0079).
+
+#[path = "common/place.rs"]
+mod place;
+
+use std::{cell::RefCell, rc::Rc};
+
+use aspis_call::{
+    limits::{Tables, Timing, check},
+    stream::EndReason,
+};
+use aspis_interfaces::aspis::{
+    base::v1::{self as base, methods as asking},
+    collection::v1 as collection,
+    directory::v1 as directory,
+};
+use aspis_names::{
+    name::MAX_PATH,
+    server::{LIMITS, NETWORK_ROLE, Names, SERVED, WATCHED},
+    tree::DIRECTORIES,
+};
+use aspis_session::{Rt, Until, stream::Pull, stream::Pulled};
+use place::{At, Dir, GROUPS, List, MOST, Member, NOW, Place, members, service, u};
+
+/// An object of no class that matters here.
+const ID: [u8; 32] = [7; 32];
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn member(name: &str, kind: u8, gone: bool) -> Member {
+    (name.to_owned(), kind, gone)
+}
+
+fn err<T>(e: &str) -> Result<T, String> {
+    Err(e.to_owned())
+}
+
+/// The limits hold together for the three interfaces, no message of theirs
+/// needs a buffer, and the server fits the stack of the thread that starts
+/// it, twice.
+#[test]
+fn the_server_is_small() {
+    let tables = Tables {
+        grants: 8,
+        accounts: 9,
+        badges: 72,
+        streams: 36,
+        cells: 28,
+        marks: 0,
+    };
+    assert_eq!(Tables::for_limits(&LIMITS), Some(tables));
+    check(&LIMITS, &Timing::at(24_000_000), &tables, &SERVED).unwrap();
+    for m in SERVED.iter().flat_map(|s| s.meta.methods) {
+        assert!(!m.request.may_spill && !m.reply.unwrap().may_spill);
+    }
+    let size = size_of::<Names<'static, Rt>>();
+    println!("the server takes {size} octets");
+    assert!(size <= 64 << 10, "{size}");
+}
+
+/// Two clients: one makes and moves things, the other looks and lists.
+#[test]
+fn two_clients_share_a_tree() {
+    let p = Place::new();
+    let (a, b) = (p.client(MOST), p.client(&["lookup", "list"]));
+    let mut a = a.directory(MOST);
+    let mut root = b.directory(&["lookup", "list"]);
+    a.make_directory(&"bin").unwrap();
+    a.make_directory(&"tmp").unwrap();
+    a.link(&"bin/x", ID).unwrap_err();
+    a.link(&"self", ID).unwrap();
+    let mut bin = a.open("bin").unwrap();
+    bin.link(&"sh", ID).unwrap();
+    bin.link_symbolic(&"bash", &"sh").unwrap();
+    bin.link_variant(&"cc", &"/$(SYSTYPE)/$(ARCH)/cc").unwrap();
+
+    assert_eq!(root.walk(""), Ok(At::Directory));
+    assert_eq!(root.walk("bin"), Ok(At::Directory));
+    assert_eq!(root.walk("bin/sh"), Ok(At::Object(ID)));
+    let bash = At::Link(3, b"sh".to_vec(), 8);
+    assert_eq!(root.walk("bin/bash"), Ok(bash.clone()));
+    let cc = At::Link(4, b"/$(SYSTYPE)/$(ARCH)/cc".to_vec(), 6);
+    assert_eq!(root.walk("bin/cc/lib"), Ok(cc.clone()));
+    assert_eq!(root.walk("bin/zsh"), err("no_such_entry 3"));
+    assert_eq!(root.walk("bin/sh/x"), err("not_a_directory 6"));
+    assert_eq!(root.walk("bin/.."), err("invalid_path"));
+    // A session is on its directory, and reaches nothing above it.
+    let mut there = root.open("bin").unwrap();
+    assert_eq!(there.walk("sh"), Ok(At::Object(ID)));
+    assert_eq!(there.walk("bin"), err("no_such_entry 0"));
+    // An open ends where a walk does.
+    let open = |d: &mut Dir, path: &str| {
+        let r = d.open_as(path, directory::ID, 1, 0);
+        r.map(|r| r.map(drop))
+    };
+    assert_eq!(open(&mut root, "bin/bash/x"), Ok(Err(bash.clone())));
+    assert_eq!(open(&mut root, "bin/sh"), err("not_a_directory 6"));
+    assert_eq!(open(&mut root, "x"), err("no_such_entry 0"));
+    assert_eq!(open(&mut root, "/bin"), err("invalid_path"));
+    assert_eq!(root.list("bin/bash", 0).unwrap().err(), Some(bash));
+    assert_eq!(root.list("bin/cc/x", 0).unwrap().err(), Some(cc));
+    assert_eq!(
+        root.collection("self").err(),
+        Some("not_a_directory 4".into())
+    );
+
+    // Pages, in the order of the keys, the other client's changes too.
+    let mut l = root.collection("bin").unwrap();
+    let (page, more, position) = l.page(None, None).unwrap();
+    assert_eq!((page, more), (names(&["bash", "cc", "sh"]), false));
+    a.rename(&"bin/cc", &"bin/c89").unwrap();
+    a.rename(&"self", &"bin/a").unwrap();
+    let (page, more, now) = l.page(None, None).unwrap();
+    assert_eq!((page, more), (names(&["a", "bash", "c89"]), true));
+    assert!(now > position);
+    let (page, more, _) = l.page(Some("c89"), Some(8)).unwrap();
+    assert_eq!((page, more), (names(&["sh"]), false));
+    assert_eq!(l.page(None, Some(0)).unwrap().0, names(&[]));
+
+    // Both kinds of removal, and what each refuses.
+    assert_eq!(a.unlink(&"bin", true), err("not_empty"));
+    assert_eq!(a.unlink(&"bin", false), err("is_a_directory"));
+    assert_eq!(bin.unlink(&"sh", true), err("not_a_directory 2"));
+    assert_eq!(bin.unlink(&"zsh", false), err("no_such_entry 0"));
+    assert_eq!(bin.link(&"sh", ID), err("entry_exists"));
+    assert_eq!(bin.link_variant(&"v", &"$(HOME)"), err("unknown_variable"));
+    assert_eq!(bin.link_symbolic(&"v", &""), err("invalid_path"));
+    // A symbolic link that looks like a variant one is kept as it is.
+    bin.link_symbolic(&"s", &"$(HOME)").unwrap();
+    assert_eq!(there.walk("s"), Ok(At::Link(3, b"$(HOME)".to_vec(), 1)));
+    assert_eq!(a.rename(&"bin", &"bin/x"), err("inside_itself"));
+    assert_eq!(a.rename(&"bin", &"tmp"), err("entry_exists"));
+    assert_eq!(a.rename(&"bin/sh/x", &"y"), err("not_a_directory 6"));
+    for name in ["a", "bash", "c89", "sh", "s"] {
+        bin.unlink(&name, false).unwrap();
+    }
+    a.unlink(&"bin", true).unwrap();
+    assert_eq!(root.walk("bin"), err("no_such_entry 0"));
+    assert_eq!(p.entries(), 1);
+}
+
+/// Calls each of the ten methods, and says which the session has. None of
+/// them changes the tree.
+fn methods(d: &mut Dir) -> [bool; 10] {
+    let has = |r: Result<(), String>| match r {
+        Err(e) if e == "method_not_granted" => false,
+        Ok(()) => true,
+        // It ran, as far as its refusal.
+        Err(e) => {
+            assert!(["invalid_path", "not_supported"].contains(&&*e), "{e}");
+            true
+        }
+    };
+    let bad = &"..";
+    [
+        has(d.walk("").map(drop)),
+        has(d.open("").map(drop)),
+        has(d.collection("").map(drop)),
+        has(d.link(bad, ID)),
+        has(d.link_symbolic(bad, &"x")),
+        has(d.link_variant(bad, &"x")),
+        has(d.make_directory(bad)),
+        has(d.unlink(bad, false)),
+        has(d.rename(bad, bad)),
+        has(d.mount(bad, ID)),
+    ]
+}
+
+/// For each set of groups, a session has the methods of its groups, and one
+/// that it opens has exactly the same.
+#[test]
+fn an_open_never_widens() {
+    for set in 0..16_usize {
+        let p = Place::new();
+        let maker = p.client(MOST);
+        maker.directory(MOST).make_directory(&"d").unwrap();
+        let has: Vec<&str> = GROUPS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| set >> i & 1 != 0)
+            .map(|(_, g)| *g)
+            .collect();
+        // The grant allows more, so it isn't what holds the new session.
+        let c = p.client(&GROUPS);
+        if set == 0 {
+            // A session without a method is of no use, and isn't made.
+            let r = c.bind_as(&directory::META, None, Some(&has));
+            assert_eq!(r.err(), Some("no_such_object"));
+            continue;
+        }
+        let of = |g: &str| has.contains(&g);
+        let (lookup, list, change, mount) = (of("lookup"), of("list"), of("change"), of("mount"));
+        let want = [
+            lookup, lookup, list, change, change, change, change, change, change, mount,
+        ];
+        let mut d = c.directory(&has);
+        assert_eq!(methods(&mut d), want, "{has:?}");
+        if lookup {
+            let mut below = d.open("d").unwrap();
+            assert_eq!(methods(&mut below), want, "{has:?}, opened");
+            // Nor does the next.
+            let mut again = below.open("").unwrap();
+            assert_eq!(methods(&mut again), want, "{has:?}, opened twice");
+        } else {
+            assert_eq!(d.open("d").err(), Some("method_not_granted".into()));
+        }
+        // A grant with these groups gives no more to a bind for others.
+        let narrow = p.client(&has);
+        for g in GROUPS {
+            let r = narrow.bind_as(&directory::META, None, Some(&[g]));
+            assert_eq!(r.is_ok(), of(g), "{g} from {has:?}");
+        }
+    }
+}
+
+/// `open` serves one interface, and says so before it looks at the path: a
+/// client that may only look names up can neither list nor describe by it.
+#[test]
+fn an_open_gives_no_other_interface() {
+    let p = Place::new();
+    let c = p.client_with(None, None, &[(&directory::META, Some(&["lookup"]))]);
+    let mut d = c.directory(&["lookup"]);
+    for (i, major) in [
+        (collection::ID, collection::MAJOR),
+        (base::ID, base::MAJOR),
+        (ID, 1),
+        ([0; 32], 9),
+    ] {
+        for path in ["", "nothing", ".."] {
+            let r = d.open_as(path, i, major, 0).err();
+            assert_eq!(r, Some("no_such_interface".into()), "{path:?}");
+        }
+    }
+    for (major, minor) in [(0, 0), (2, 0), (1, 1), (1, u16::MAX)] {
+        let r = d.open_as("..", directory::ID, major, minor).err();
+        assert_eq!(r, Some("version_unsupported".into()));
+    }
+    assert_eq!(d.collection("").err(), Some("method_not_granted".into()));
+    // Nor does its grant bind one of them.
+    for (i, object) in [(&collection::META, None), (&base::META, Some(service()))] {
+        assert_eq!(c.bind_as(i, object, None).err(), Some("no_such_object"));
+    }
+    let mut l = p.client(MOST).directory(MOST);
+    let r = l.list("..", 1).err();
+    assert_eq!(r, Some("version_unsupported".into()));
+}
+
+/// Which object a bind gets, by its grant's role and what it names.
+#[test]
+fn a_bind_gets_what_its_role_says() {
+    let all = [
+        (&directory::META, None),
+        (&collection::META, None),
+        (&base::META, None),
+    ];
+    let (none, refused) = (Some("no_such_object"), Some("bind_refused"));
+    let me = Some(service());
+    // The grant's role and object, what the bind names, and then what comes
+    // of a bind for each interface.
+    for (role, names, asks, want) in [
+        (None, None, None, [None, None, none]),
+        (Some(NETWORK_ROLE), None, None, [None, None, none]),
+        (Some(0), None, None, [none; 3]),
+        (Some(2), None, None, [none; 3]),
+        (None, None, me, [none, none, None]),
+        (Some(NETWORK_ROLE), None, me, [none, none, None]),
+        (None, None, Some(ID), [none; 3]),
+        (None, me, None, [refused, refused, None]),
+        (None, me, me, [refused, refused, None]),
+        (None, Some(ID), None, [none; 3]),
+    ] {
+        let p = Place::new();
+        let maker = p.client(MOST);
+        maker.directory(MOST).link(&"x", ID).unwrap();
+        let c = p.client_with(role, names, &all);
+        for ((i, _), want) in all.into_iter().zip(want) {
+            let r = c.bind_as(i, asks, None);
+            assert_eq!(
+                r.as_ref().err(),
+                want.as_ref(),
+                "{role:?} {names:?} {asks:?}"
+            );
+            // Which root it is shows in what it has.
+            if let Ok(s) = r
+                && i.id == directory::ID
+            {
+                let there = c.dir(s).walk("x");
+                let root = role.is_none();
+                assert_eq!(there.is_ok(), root);
+            }
+        }
+    }
+}
+
+/// `//` is there and empty, and takes no change from anyone (ADR 0078, rule
+/// 1, before there is a realm).
+#[test]
+fn the_network_root_is_empty() {
+    let p = Place::new();
+    let c = p.client_with(
+        Some(NETWORK_ROLE),
+        None,
+        &[(&directory::META, None), (&collection::META, None)],
+    );
+    let mut n = c.directory(&GROUPS);
+    assert_eq!(n.walk(""), Ok(At::Directory));
+    assert_eq!(n.walk("example.org"), err("no_such_entry 0"));
+    let no = err("not_supported");
+    assert_eq!(n.link(&"x", ID), no);
+    assert_eq!(n.link_symbolic(&"x", &"y"), no);
+    assert_eq!(n.link_variant(&"x", &"y"), no);
+    assert_eq!(n.make_directory(&"x"), no);
+    assert_eq!(n.unlink(&"x", false), no);
+    assert_eq!(n.rename(&"x", &"y"), no);
+    assert_eq!(n.mount(&"x", ID), no);
+    // So does the same directory, opened on itself.
+    assert_eq!(n.open("").unwrap().make_directory(&"x"), no);
+    let mut l = c.collection();
+    assert_eq!(l.page(None, None).unwrap().0, names(&[]));
+    let (stream, mut after) = l.watch(Some(0)).unwrap();
+    assert_eq!(l.drain(stream, &mut after), Ok(vec![]));
+}
+
+/// A shared mount is C39's (ADR 0078, rule 12).
+#[test]
+fn nobody_mounts() {
+    let p = Place::new();
+    let mut d = p.client(&GROUPS).directory(&GROUPS);
+    for name in ["x", ".."] {
+        assert_eq!(d.mount(&name, ID), err("not_supported"));
+    }
+    assert_eq!(p.entries(), 0);
+}
+
+/// The service's own object serves `aspis.base` and nothing else, and says
+/// so.
+#[test]
+fn the_service_describes_itself() {
+    let p = Place::new();
+    let c = p.client_with(None, None, &[(&base::META, None)]);
+    let mut b = c.base();
+    let r = b.describe(&NOW, asking::describe::Request { unknown_: u() });
+    let i = r.unwrap().info;
+    assert_eq!((i.object, i.class), (service(), service_class()));
+    assert!(i.r#type.is_none() && i.publisher.is_none() && i.attributes.is_none());
+    let served: Vec<_> = i
+        .interfaces
+        .iter()
+        .map(|v| (v.interface, v.major))
+        .collect();
+    assert_eq!(served, [(base::ID, base::MAJOR)]);
+    for (interface, minor) in [(base::ID, Some(0)), (directory::ID, None)] {
+        let req = base::types::InterfaceReq {
+            interface,
+            major: 1,
+            min_minor: 0,
+        };
+        let req = asking::supports::Request { req, unknown_: u() };
+        assert_eq!(b.supports(&NOW, req).unwrap().minor, minor);
+    }
+}
+
+fn service_class() -> u16 {
+    aspis_object_id::Class::NODE_SERVICE.0
+}
+
+/// A directory goes while one client waits for its changes, and another has
+/// it open. The one wakes, and its stream ends. Each session of it is
+/// refused, and the next directory, which has its row, is nobody's by
+/// mistake.
+#[test]
+fn a_directory_goes_while_it_is_watched() {
+    let p = Place::new();
+    let (a, b) = (p.client(MOST), p.client(MOST));
+    let maker = Rc::new(RefCell::new(a.directory(MOST)));
+    maker.borrow_mut().make_directory(&"d").unwrap();
+    maker
+        .borrow_mut()
+        .open("d")
+        .unwrap()
+        .link(&"x", ID)
+        .unwrap();
+    let mut root = b.directory(MOST);
+    let mut held = root.open("d").unwrap();
+    let mut listed = root.collection("d").unwrap();
+    let mut l = root.collection("d").unwrap();
+    let mut other = root.collection("d").unwrap();
+    let (stream, start) = l.watch(Some(0)).unwrap();
+    let (quiet, mut after) = other.watch(None).unwrap();
+    assert_eq!(p.free_watches(), WATCHED - 1);
+
+    let now = p.node.now();
+    let m = maker.clone();
+    p.node.at(now + 100, move || {
+        let mut m = m.borrow_mut();
+        m.open("d").unwrap().unlink(&"x", false).unwrap();
+        m.unlink(&"d", true).unwrap();
+    });
+    {
+        let limit = Until::At(now + 10_000);
+        let mut pull = Pull::new(&mut l.of.channel, stream, start, 16);
+        match pull.next(limit).unwrap() {
+            Pulled::Batch(b) => assert_eq!(members(b.iter()), [member("x", 1, false)]),
+            other => panic!("{other:?}"),
+        }
+        // What was in it is gone with it: only the end is told.
+        match pull.next(limit).unwrap() {
+            Pulled::End(e) => assert_eq!(e.reason, EndReason::CLOSED),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.node.now(), now + 100, "it was woken, and didn't wait");
+    }
+    // The other stream keeps its slot until it is pulled.
+    assert_eq!((p.streams(), p.free_watches()), (1, WATCHED - 1));
+
+    maker.borrow_mut().make_directory(&"d").unwrap();
+    let mut new = root.open("d").unwrap();
+    new.link(&"y", ID).unwrap();
+    let gone = err("no_such_object");
+    assert_eq!(held.walk(""), err("no_such_object"));
+    assert_eq!(held.walk("y"), err("no_such_object"));
+    assert_eq!(held.open("").err(), Some("no_such_object".into()));
+    assert_eq!(held.collection("").err(), Some("no_such_object".into()));
+    assert_eq!(held.link(&"z", ID), gone);
+    assert_eq!(held.link_symbolic(&"z", &"y"), gone);
+    assert_eq!(held.link_variant(&"z", &"y"), gone);
+    assert_eq!(held.make_directory(&"z"), gone);
+    assert_eq!(held.unlink(&"y", false), gone);
+    assert_eq!(held.rename(&"y", &"z"), gone);
+    assert_eq!(listed.page(None, None), Err("no_such_object"));
+    assert_eq!(listed.watch(Some(0)), err("no_such_object"));
+    // Its name leads to the new one, and so does nothing else.
+    let mut on_new = root.collection("d").unwrap();
+    let (s, mut from) = on_new.watch(Some(0)).unwrap();
+    assert_eq!(p.free_watches(), WATCHED - 2);
+    assert_eq!(on_new.drain(s, &mut from), Ok(vec![member("y", 1, false)]));
+    assert_eq!(other.pull(quiet, &mut after), Err(EndReason::CLOSED));
+    assert_eq!((p.streams(), p.free_watches()), (1, WATCHED - 1));
+    assert_eq!(new.walk("y"), Ok(At::Object(ID)));
+}
+
+/// A client reads a directory that another changes, and has what is there.
+#[test]
+fn a_watcher_follows_the_changes() {
+    let p = Place::new();
+    let (a, b) = (p.client(MOST), p.client(MOST));
+    let mut maker = a.directory(MOST);
+    let many: Vec<String> = (0..40).map(|i| format!("n{i:02}")).collect();
+    for n in &many {
+        maker.link(n, ID).unwrap();
+    }
+    let mut l = b.collection();
+    let (s, mut after) = l.watch(Some(0)).unwrap();
+    let all = l.drain(s, &mut after).unwrap();
+    assert!(all.iter().map(|m| &m.0).eq(&many));
+    maker.unlink(&"n03", false).unwrap();
+    maker.make_directory(&"dir").unwrap();
+    maker.link_symbolic(&"sym", &"x").unwrap();
+    maker.link_variant(&"n03", &"x").unwrap();
+    maker.rename(&"n04", &"m04").unwrap();
+    let want = [
+        member("dir", 2, false),
+        member("sym", 3, false),
+        // The name that came back is told once, as it is now.
+        member("n03", 4, false),
+        member("m04", 1, false),
+        member("n04", 1, true),
+    ];
+    assert_eq!(l.drain(s, &mut after).unwrap(), want);
+    assert_eq!(l.pull(s, &mut after), Ok(vec![]));
+    // From where it is, on another stream, it misses nothing.
+    let (again, start) = l.watch(Some(after)).unwrap();
+    assert_eq!(start, after);
+    maker.unlink(&"sym", false).unwrap();
+    let mut from = start;
+    let gone = vec![member("sym", 3, true)];
+    assert_eq!(l.drain(again, &mut from), Ok(gone.clone()));
+    assert_eq!(l.drain(s, &mut after), Ok(gone));
+    // And one that opens with nothing starts now.
+    let (last, mut from) = l.watch(None).unwrap();
+    assert_eq!(l.drain(last, &mut from), Ok(vec![]));
+}
+
+fn eight(p: &Place, d: &mut Dir) -> Vec<String> {
+    let v: Vec<String> = (0..=WATCHED).map(|i| format!("d{i}")).collect();
+    for name in &v {
+        d.make_directory(name).unwrap();
+    }
+    assert_eq!(p.entries() as usize, WATCHED + 1);
+    v
+}
+
+/// Eight directories are watched at one time, by however many streams, and
+/// nothing is made for a watch or lost by one.
+#[test]
+fn a_ninth_watched_directory_waits_for_a_slot() {
+    let p = Place::new();
+    let mut maker = p.client(MOST).directory(MOST);
+    let dirs = eight(&p, &mut maker);
+    let clients: Vec<_> = (0..3).map(|_| p.client(MOST)).collect();
+    let mut of: Vec<Dir> = clients.iter().map(|c| c.directory(MOST)).collect();
+    // Four streams for each account, in a session each.
+    let mut open: Vec<(List, u32)> = Vec::new();
+    for (i, d) in dirs[..WATCHED].iter().enumerate() {
+        let mut l = of[i / 4].collection(d).unwrap();
+        let (s, _) = l.watch(None).unwrap();
+        open.push((l, s));
+    }
+    assert_eq!((p.streams(), p.free_watches()), (WATCHED, 0));
+    let kept = p.kept();
+    let mut ninth = of[2].collection(&dirs[WATCHED]).unwrap();
+    let with = p.kept();
+    assert_eq!(ninth.watch(Some(0)), err("overloaded"));
+    assert_eq!((p.streams(), p.kept()), (WATCHED, with), "nothing was kept");
+    // One that is watched already has its slot.
+    let mut shared = of[2].collection(&dirs[0]).unwrap();
+    let (s, _) = shared.watch(None).unwrap();
+    assert_eq!((p.streams(), p.free_watches()), (WATCHED + 1, 0));
+    // The slot comes free with the last stream of the two.
+    let (mut first, stream) = open.remove(0);
+    first.of.channel.stream_close(stream);
+    assert_eq!(ninth.watch(Some(0)), err("overloaded"));
+    shared.of.channel.stream_close(s);
+    assert_eq!(p.free_watches(), 1);
+    // A fifth stream of a client's is over its own limit, and no slot is
+    // taken for it, nor is a copy left behind.
+    let mut fifth = of[1].collection(&dirs[WATCHED]).unwrap();
+    let with = p.kept();
+    assert_eq!(fifth.watch(None), err("resource_limit"));
+    assert_eq!((p.free_watches(), p.kept()), (1, with));
+    ninth.watch(Some(0)).unwrap();
+    assert_eq!(p.free_watches(), 0);
+    drop((ninth, shared, first, fifth, open));
+    assert_eq!((p.streams(), p.free_watches()), (0, WATCHED));
+    assert!(p.kept() < kept);
+}
+
+/// Watches that come and go leave everything as it was.
+#[test]
+fn watches_come_and_go() {
+    let p = Place::new();
+    let mut maker = p.client(MOST).directory(MOST);
+    let dirs = eight(&p, &mut maker);
+    let c = p.client(MOST);
+    let mut root = c.directory(MOST);
+    let mut l: Vec<List> = dirs[..3]
+        .iter()
+        .map(|d| root.collection(d).unwrap())
+        .collect();
+    let kept = p.kept();
+    for i in 0..1_000 {
+        let l = &mut l[i % 3];
+        let (s, _) = l.watch(Some(0)).unwrap();
+        l.of.channel.stream_close(s);
+        assert_eq!((p.free_watches(), p.kept()), (WATCHED, kept));
+    }
+}
+
+/// A position that nobody gave, or that is from before a purge or a restart,
+/// opens nothing.
+#[test]
+fn a_bad_position_opens_nothing() {
+    let p = Place::at(5_000);
+    let c = p.client(MOST);
+    let mut root = c.directory(MOST);
+    root.make_directory(&"d").unwrap();
+    root.link(&"x", ID).unwrap();
+    let (mut l, mut below) = (c.collection(), root.collection("d").unwrap());
+    let kept = p.kept();
+    for (after, want) in [
+        (1, err("stream_expired 5000")),
+        (4_999, err("stream_expired 5000")),
+        (5_003, err("stream_expired 5000")),
+        (u64::MAX, err("stream_expired 5000")),
+        (5_000, Ok(5_000)),
+        (5_002, Ok(5_002)),
+        (0, Ok(0)),
+    ] {
+        let r = l.watch(Some(after)).map(|(s, start)| {
+            l.of.channel.stream_close(s);
+            start
+        });
+        assert_eq!(r, want, "{after}");
+        assert_eq!(
+            (p.streams(), p.free_watches(), p.kept()),
+            (0, WATCHED, kept)
+        );
+    }
+    assert_eq!(l.watch(None).map(|w| w.1), Ok(5_002));
+    // A directory that was made later starts at its making.
+    assert_eq!(below.watch(Some(5_000)), err("stream_expired 5001"));
+    assert_eq!(below.watch(None).map(|w| w.1), Ok(5_001));
+
+    // The next run of the service starts at a later count. What a client
+    // holds of the last one is too old, for a directory of the same name too.
+    let p = Place::at(6_000);
+    let c = p.client(MOST);
+    let mut root = c.directory(MOST);
+    root.make_directory(&"d").unwrap();
+    assert_eq!(
+        c.collection().watch(Some(5_002)),
+        err("stream_expired 6000")
+    );
+    let mut below = root.collection("d").unwrap();
+    assert_eq!(below.watch(Some(5_001)), err("stream_expired 6001"));
+}
+
+/// 64 names come and go in each of eight watched directories, more than the
+/// table has rows for. A new name still finds one, and only those who watch
+/// the directory that lost a tombstone start again.
+#[test]
+fn only_who_lost_something_starts_again() {
+    let p = Place::new();
+    let mut maker = p.client(MOST).directory(MOST);
+    let clients = [p.client(MOST), p.client(MOST)];
+    let mut roots = [0, 1].map(|i: usize| clients[i].directory(MOST));
+    let mut watchers = Vec::new();
+    for i in 0..WATCHED {
+        let name = format!("d{i}");
+        maker.make_directory(&name).unwrap();
+        let mut l = roots[i % 2].collection(&name).unwrap();
+        let (s, after) = l.watch(None).unwrap();
+        watchers.push((l, s, after));
+    }
+    for i in 0..WATCHED {
+        let mut d = maker.open(format!("d{i}")).unwrap();
+        for n in 0..64 {
+            d.link(&format!("n{n}"), ID).unwrap();
+            d.unlink(&format!("n{n}"), false).unwrap();
+        }
+    }
+    maker.open("d7").unwrap().link(&"new", ID).unwrap();
+    for (i, (l, s, after)) in watchers.iter_mut().enumerate() {
+        let got = l.drain(*s, after);
+        if i == 0 {
+            assert_eq!(got, Err(EndReason::EXPIRED));
+        } else {
+            let got = got.unwrap();
+            assert_eq!(got.iter().filter(|m| m.2).count(), 64, "d{i}");
+            assert_eq!(got.len(), if i == 7 { 65 } else { 64 });
+        }
+    }
+    // It reads the directory again, and goes on.
+    let (l, ..) = &mut watchers[0];
+    let (s, mut after) = l.watch(Some(0)).unwrap();
+    l.drain(s, &mut after).unwrap();
+    maker.open("d0").unwrap().link(&"back", ID).unwrap();
+    assert_eq!(l.drain(s, &mut after), Ok(vec![member("back", 1, false)]));
+}
+
+/// Names, paths and targets at each limit, and one past it. One octet too
+/// many never reaches the service.
+#[test]
+fn everything_at_its_limit() {
+    let p = Place::new();
+    let c = p.client(MOST);
+    let mut d = c.directory(MOST);
+    let long = |n: usize| "n".repeat(n);
+    d.link(&long(255), ID).unwrap();
+    assert_eq!(d.walk(long(255)), Ok(At::Object(ID)));
+    assert_eq!(d.walk(long(256)), err("invalid_path"));
+    let over = |r: Result<(), String>| assert_eq!(r, err("malformed"));
+    over(d.link(&long(256), ID));
+    over(d.make_directory(&long(256)));
+    over(d.unlink(&long(256), false));
+    d.link_symbolic(&"s", &long(400)).unwrap();
+    d.link_variant(&"v", &long(400)).unwrap();
+    let link = |kind, n| Ok(At::Link(kind, long(400).into_bytes(), n));
+    assert_eq!(d.walk("s"), link(3, 1));
+    assert_eq!(d.walk("v/x"), link(4, 1));
+    over(d.link_symbolic(&"t", &long(401)));
+    over(d.link_variant(&"t", &long(401)));
+
+    // A path of 512 octets and one of 513.
+    let (one, two) = (long(255), "m".repeat(255));
+    d.make_directory(&two).unwrap();
+    let path = format!("{two}/{one}/");
+    assert_eq!(path.len(), MAX_PATH);
+    assert_eq!(d.walk(&path), err("invalid_path"));
+    let mut below = d.open(&two).unwrap();
+    below.make_directory(&long(254)).unwrap();
+    below.open(long(254)).unwrap().link(&"x", ID).unwrap();
+    let path = format!("{two}/{}/x", long(254));
+    assert_eq!(path.len(), MAX_PATH);
+    assert_eq!(d.walk(&path), Ok(At::Object(ID)));
+    assert_eq!(d.walk(format!("{path}y")), err("malformed"));
+
+    // 320 octets for each path of a rename.
+    let to = format!("{two}/{}", "k".repeat(64));
+    assert_eq!(to.len(), 320);
+    d.rename(&"s", &to).unwrap();
+    d.rename(&to, &"s").unwrap();
+    over(d.rename(&"s", &format!("{to}k")));
+    over(d.rename(&format!("{to}k"), &"s"));
+
+    // 64 names, and one more. No tree is that deep: the names run out first.
+    let names = |n: usize| vec!["a"; n].join("/");
+    assert_eq!(d.walk(names(64)), err("no_such_entry 0"));
+    assert_eq!(d.walk(names(65)), err("invalid_path"));
+
+    // As many directories as there may be: two roots and two so far.
+    for i in 4..DIRECTORIES {
+        d.make_directory(&format!("d{i}")).unwrap();
+    }
+    assert_eq!(d.make_directory(&"more"), err("limit_reached 64"));
+    // As many links: two so far.
+    for i in 2..64 {
+        d.link_symbolic(&format!("l{i}"), &"x").unwrap();
+    }
+    assert_eq!(d.link_variant(&"more", &"x"), err("limit_reached 64"));
+    // And as many rows for entries, whoever has them.
+    let used = |p: &Place| {
+        let service = p.service.borrow();
+        let t = service.tree();
+        let root = aspis_names::tree::DirId::ROOT;
+        t.len(root).unwrap() + 2
+    };
+    for i in used(&p)..512 {
+        d.link(&format!("o{i}"), ID).unwrap();
+    }
+    assert_eq!(d.link(&"more", ID), err("directory_full"));
+    assert_eq!(below.link(&"more", ID), err("directory_full"));
+    assert_eq!(d.rename(&"l2", &"more"), err("directory_full"));
+    d.unlink(&"l2", false).unwrap();
+    below.link(&"more", ID).unwrap();
+}
+
+/// A client that opens sessions without end stops at its own limit, and
+/// takes nothing from another.
+#[test]
+fn a_client_opens_so_many() {
+    let p = Place::new();
+    let (a, b) = (p.client(MOST), p.client(MOST));
+    let mut d = a.directory(MOST);
+    d.make_directory(&"d").unwrap();
+    let mut held = Vec::new();
+    for _ in 1..LIMITS.badges.max {
+        held.push(d.open("d").unwrap());
+    }
+    let kept = p.kept();
+    assert_eq!(d.open("d").err(), Some("resource_limit".into()));
+    assert_eq!(d.collection("d").err(), Some("resource_limit".into()));
+    assert_eq!(p.kept(), kept);
+    b.directory(MOST).open("d").unwrap();
+    held.pop();
+    d.open("d").unwrap();
+}
+
+/// Whatever the clients did, the server has all its slots back once their
+/// sessions are closed, but for those of the grants.
+#[test]
+fn nothing_is_lost() {
+    let p = Place::new();
+    let c = p.client(MOST);
+    let before = p.kept();
+    let mut d = c.directory(MOST);
+    d.make_directory(&"d").unwrap();
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(d.open("d").unwrap());
+    }
+    let mut l = d.collection("d").unwrap();
+    l.watch(Some(0)).unwrap();
+    // An answer that the client never got keeps a session until the client
+    // asks again or its badge goes.
+    assert!(p.kept() > before);
+    drop((d, held, l));
+    assert_eq!((p.kept(), p.streams()), (before, 0));
+    assert_eq!(p.node.lost(), 0);
+}

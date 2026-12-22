@@ -1,0 +1,693 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The name service as a server: `aspis.directory/1` and
+//! `aspis.collection/1` on each directory of a [`Tree`], and `aspis.base/1`
+//! on the service's own object, node service `0x8004` (ADR 0078, rule 3; ADR
+//! 0079).
+//!
+//! # What a session is on
+//!
+//! - **A directory,** by its number in the tree ([`Object::Local`]). It has
+//!   no ID (ADR 0078, rule 11), so it serves its collection on a session, and
+//!   no `aspis.base` (ADR 0050, rule 7). Once it is removed, each call on a
+//!   session of it is refused with `no_such_object`.
+//! - **The service itself,** `0x8004`, which serves `aspis.base` alone.
+//!
+//! A bind that names no object gets a root: `/`, or `//` where its grant has
+//! the role [`NETWORK_ROLE`] ([`Roles`]). Every other directory is reached by
+//! `open` and `open_collection`, on a session of one above it.
+//!
+//! # Nobody gains by `open`
+//!
+//! - A session from `open` has the caller's own action groups.
+//! - `open` serves `aspis.directory` alone, and refuses anything else before
+//!   it looks at the path. Otherwise a client that may only look names up
+//!   could list them, or could describe without a grant for it.
+//! - A session from `open_collection`, which has a group of its own, may read
+//!   the collection and nothing else.
+//!
+//! # When a directory is removed
+//!
+//! The runtime lets a method end only the streams of its own session. So the
+//! streams of other clients on the directory are woken, and each ends with
+//! `closed` at its next pull. A client that doesn't pull keeps its place
+//! until the stream has been idle for a minute.
+//!
+//! # What it doesn't do yet
+//!
+//! - `//` is empty and takes no change, whatever a grant says: the node has
+//!   no realm.
+//! - `mount` is refused, until C39 (ADR 0078, rule 12). So no walk leads to
+//!   another manager, and no answer is `elsewhere`.
+//! - A client that may change a directory can fill the table for everybody.
+//!   Each such client is in the boot manifest.
+
+use aspis_call::{
+    authorize::{Authorizer, Bootstrap, Decision, Denied, Objects},
+    grants::{Grant, Groups},
+    limits::{Bound, Limits, Served, Table},
+    server::{Host, Issue, Service},
+    session::{NotMade, Object, Session},
+    stream::{BatchWriter, EndReason},
+    streams::{Pulled, Source},
+};
+use aspis_interfaces::aspis::{
+    base::v1 as base,
+    bind::v1::methods::bind,
+    collection::v1::{self as collection, methods as listing},
+    directory::v1::{
+        self as directory,
+        errors::{Error, detail as own},
+        methods, types,
+    },
+};
+use aspis_manager::{
+    feed::{self, Cookie, MemberKind, NotOpened, Page, Signal, Watched},
+    registry::{Base, Info, Presents},
+};
+use aspis_object_id::well_known;
+use aspis_rt::slots::CSlot;
+use aspis_session::{Kernel, Rt, Server, Space};
+use idl_rt::{
+    cap::{CapArg, Rights},
+    channel::{Ctx, Fail, Request, Responder},
+    error::{LocalError, Outcome, RpcError},
+    rpc::v1::{errors::detail as rpc, types::VersionRange},
+    view::{Bytes, Seq, Unknown},
+    wire::Opened,
+};
+
+use crate::tree::{Changed, DirId, Found, Refused, Tree};
+
+/// Directories that are watched at one time. Each has a readiness eventcount
+/// of its own.
+pub const WATCHED: usize = 8;
+
+/// The role of a grant that binds `//`. One without a role binds `/`. No
+/// other means anything.
+pub const NETWORK_ROLE: u32 = 1;
+
+/// The interfaces, by their places in [`SERVED`].
+const DIRECTORY: u8 = 0;
+const COLLECTION: u8 = 1;
+const BASE: u8 = 2;
+
+/// What the name service serves.
+pub static SERVED: [Served; 3] = [
+    Served {
+        meta: &directory::META,
+        highest_minor: directory::MINOR,
+    },
+    Served {
+        meta: &collection::META,
+        highest_minor: collection::MINOR,
+    },
+    Served {
+        meta: &base::META,
+        highest_minor: base::MINOR,
+    },
+];
+
+/// Its limits, for eight grants.
+pub const LIMITS: Limits = Limits {
+    slots: 128,
+    runtime_slots: 32,
+    grants: 8,
+    issued: 0,
+    badges: Bound { floor: 2, max: 8 },
+    held: Bound { floor: 1, max: 4 },
+    streams: Bound { floor: 1, max: 4 },
+    // Nine accounts: 18 cells are floors, and ten are shared.
+    cells: Table {
+        total: 28,
+        floor: 2,
+        max: 8,
+    },
+    // No interface here has a one-way method.
+    marks: Table {
+        total: 0,
+        floor: 0,
+        max: 0,
+    },
+    badges_per_session: 4,
+    cells_per_badge: 6,
+    marks_per_badge: 0,
+    streams_per_session: 4,
+    spilled_per_account: 0,
+    spare_replies: 0,
+    expiry_per_message: 4,
+};
+
+/// The server with the tables that [`LIMITS`] needs, which is at most 64 KiB.
+/// It serves a [`Directories`].
+pub type Names<'s, K = Rt> = Server<'s, K, Roles, 8, 9, 72, 36, 28, 0>;
+
+/// The name service's ID, on every node.
+fn service() -> [u8; 32] {
+    well_known::reserved(well_known::NAME_SERVICE)
+        .map(|id| id.octets())
+        .unwrap_or_default()
+}
+
+fn u() -> Unknown<'static> {
+    Unknown::default()
+}
+
+// ---- Binds --------------------------------------------------------------
+
+/// The objects a bind may name: the service itself. What names none is a
+/// root, and [`Roles`] says which.
+struct Itself;
+
+impl Objects for Itself {
+    fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
+        match object {
+            None => Some(Object::Unnamed),
+            Some(id) => (*id == service()).then_some(Object::Id(*id)),
+        }
+    }
+}
+
+impl Presents for Itself {
+    fn info(&self, object: &Object) -> Option<Info<'_>> {
+        static INTERFACES: [base::types::InterfaceVersion; 1] = [base::types::InterfaceVersion {
+            interface: base::ID,
+            major: base::MAJOR,
+            highest_minor: base::MINOR,
+        }];
+        (*object == Object::Id(service())).then(|| Info {
+            object: service(),
+            ty: None,
+            publisher: None,
+            catalog_entry: None,
+            interfaces: &INTERFACES,
+        })
+    }
+}
+
+/// Decides binds: [`Bootstrap`] checks one against its grant, and this gives
+/// it its object (module docs). It refuses every other pair of an object and
+/// an interface, whatever the grant allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Roles;
+
+impl Authorizer for Roles {
+    fn authorize<C>(
+        &mut self,
+        grant: &Grant<C>,
+        req: &bind::Request<'_>,
+        served: &[Served],
+        objects: &dyn Objects,
+    ) -> Result<Decision, Denied> {
+        let d = Bootstrap.authorize(grant, req, served, objects)?;
+        let object = match (d.object, d.served, grant.role) {
+            (Object::Id(_), BASE, _) => Some(d.object),
+            (Object::Unnamed, DIRECTORY | COLLECTION, None) => Some(DirId::ROOT.into()),
+            (Object::Unnamed, DIRECTORY | COLLECTION, Some(NETWORK_ROLE)) => {
+                Some(DirId::NETWORK.into())
+            }
+            _ => None,
+        };
+        // As `Bootstrap` answers what is outside a grant: only a holder whose
+        // grant names the object is told that there is one.
+        let object = object.ok_or_else(|| {
+            Denied::Error(match grant.object {
+                None => no_such_object(),
+                Some(_) => RpcError::BindRefused(rpc::BindRefused {
+                    acr_values: None,
+                    max_age: None,
+                    unknown_: u(),
+                }),
+            })
+        })?;
+        Ok(Decision { object, ..d })
+    }
+}
+
+impl From<DirId> for Object {
+    fn from(d: DirId) -> Object {
+        Object::Local(d.raw())
+    }
+}
+
+/// The directory of a session. Whatever is none of the tree's makes a number
+/// that isn't there.
+fn directory_of(object: &Object) -> DirId {
+    DirId::from_raw(match object {
+        Object::Local(n) => *n,
+        Object::Id(_) | Object::Unnamed => 0,
+    })
+}
+
+// ---- Errors ---------------------------------------------------------------
+
+fn no_such_object() -> RpcError<'static> {
+    RpcError::NoSuchObject(rpc::NoSuchObject { unknown_: u() })
+}
+
+fn internal() -> RpcError<'static> {
+    RpcError::Internal(rpc::Internal { unknown_: u() })
+}
+
+/// One of the interface's own errors.
+macro_rules! own {
+    ($e:ident $(, $f:ident: $v:expr)?) => {
+        Fail::app(Error::$e(own::$e {
+            $($f: $v,)?
+            unknown_: u(),
+        }))
+    };
+}
+
+fn fail<'a>(r: Refused) -> Fail<'a, Error<'a>> {
+    // A path has at most 512 octets, and a table at most 512 rows.
+    match r {
+        Refused::Gone => Fail::rpc(no_such_object()),
+        Refused::NoSuchEntry { consumed } => own!(NoSuchEntry, consumed: consumed as u16),
+        Refused::NotADirectory { consumed } => own!(NotADirectory, consumed: consumed as u16),
+        Refused::InvalidPath => own!(InvalidPath),
+        Refused::EntryExists => own!(EntryExists),
+        Refused::NotEmpty => own!(NotEmpty),
+        Refused::IsADirectory => own!(IsADirectory),
+        Refused::Full => own!(DirectoryFull),
+        Refused::InsideItself => own!(InsideItself),
+        Refused::UnknownVariable => own!(UnknownVariable),
+        Refused::Fixed => own!(NotSupported),
+        Refused::Limit { maximum } => own!(LimitReached, maximum: maximum as u32),
+    }
+}
+
+/// Refuses a version that isn't served, and lists what is.
+fn version<'a>(
+    s: &Served,
+    list: &'static [VersionRange],
+    major: u16,
+    min_minor: u16,
+) -> Result<(), Fail<'a, Error<'a>>> {
+    if s.meta.major == major && min_minor <= s.highest_minor {
+        return Ok(());
+    }
+    Err(Fail::rpc(RpcError::VersionUnsupported(
+        rpc::VersionUnsupported {
+            served: Seq::Slice(list),
+            unknown_: u(),
+        },
+    )))
+}
+
+static DIRECTORY_VERSIONS: [VersionRange; 1] = [VersionRange {
+    major: directory::MAJOR,
+    highest_minor: directory::MINOR,
+}];
+static COLLECTION_VERSIONS: [VersionRange; 1] = [VersionRange {
+    major: collection::MAJOR,
+    highest_minor: collection::MINOR,
+}];
+
+// ---- The service ------------------------------------------------------------
+
+/// Copies the readiness eventcounts, and advances them.
+#[derive(Debug)]
+struct Bells<'s, K> {
+    kernel: K,
+    space: &'s Space,
+}
+
+impl<K: Kernel> Signal for Bells<'_, K> {
+    type Cap = CSlot;
+
+    fn copy(&self, eventcount: &CSlot) -> Result<CSlot, LocalError> {
+        let to = self.space.alloc().ok_or(LocalError {
+            outcome: Outcome::Refused,
+            error: internal(),
+        })?;
+        let rights = Rights::READ.union(Rights::WRITE);
+        match self.kernel.copy(*eventcount, to, rights) {
+            Ok(()) => Ok(to),
+            Err(e) => {
+                self.space.discard(&self.kernel, to);
+                Err(e)
+            }
+        }
+    }
+
+    fn advance(&self, eventcount: &CSlot) {
+        let ok = self.kernel.advance(*eventcount);
+        debug_assert!(ok, "a readiness eventcount is gone");
+    }
+}
+
+/// The directories, as [`Names`] serves them (module docs).
+#[derive(Debug)]
+pub struct Directories<'t, 's, K> {
+    tree: &'t mut Tree,
+    watched: Watched<CSlot, WATCHED>,
+    bells: Bells<'s, K>,
+    /// The answer of the last `list`, while it is written.
+    page: Page,
+}
+
+impl<'t, 's, K: Kernel> Directories<'t, 's, K> {
+    /// Over a tree that has started. The eventcounts are its own for as long
+    /// as it lasts, with read and write: the program makes them once, since
+    /// their memory never comes back. `kernel` and `space` are the server
+    /// thread's.
+    pub fn new(
+        tree: &'t mut Tree,
+        eventcounts: [CSlot; WATCHED],
+        kernel: K,
+        space: &'s Space,
+    ) -> Self {
+        Directories {
+            tree,
+            watched: Watched::new(eventcounts),
+            bells: Bells { kernel, space },
+            page: Page::new(),
+        }
+    }
+
+    pub fn tree(&self) -> &Tree {
+        self.tree
+    }
+
+    /// How many more directories can be watched now.
+    pub fn free_watches(&self) -> usize {
+        self.watched.free()
+    }
+
+    /// Wakes whoever watches what a change touched.
+    fn wake(&self, c: Changed) {
+        for d in c.iter() {
+            self.watched.changed(&self.bells, d.raw());
+        }
+    }
+}
+
+impl<K: Kernel> Source for Directories<'_, '_, K> {
+    fn pull(&mut self, cookie: u64, after: u64, out: &mut BatchWriter<'_>) -> Pulled {
+        let cookie = Cookie::from_raw(cookie);
+        let of = self.watched.collection(cookie).map(DirId::from_raw);
+        match of.and_then(|d| self.tree.feed(d)) {
+            Some((rows, floor)) => feed::pull(rows, floor, cookie, after, out),
+            None => Pulled::End(EndReason::CLOSED),
+        }
+    }
+
+    fn ended(&mut self, cookie: u64) {
+        self.watched.ended(Cookie::from_raw(cookie));
+    }
+}
+
+impl<K: Kernel> Service<CSlot> for Directories<'_, '_, K> {
+    fn objects(&self) -> &dyn Objects {
+        &Itself
+    }
+
+    fn dispatch(
+        &mut self,
+        host: &mut dyn Host<CSlot>,
+        served: u8,
+        req: Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        let object = host.session().object;
+        let mut on = On {
+            dir: directory_of(&object),
+            service: self,
+            host,
+        };
+        match served {
+            DIRECTORY => directory::dispatch(&mut on, req, resp),
+            COLLECTION => collection::dispatch(&mut on, req, resp),
+            _ => base::dispatch(&mut Base::new(Itself, object), req, resp),
+        }
+    }
+}
+
+/// One request on a session of a directory.
+struct On<'v, 't, 's, K> {
+    dir: DirId,
+    service: &'v mut Directories<'t, 's, K>,
+    host: &'v mut dyn Host<CSlot>,
+}
+
+/// The action groups of `aspis.directory` that a session has: those of which
+/// it has every method there is at its minor. A group with none yet at that
+/// minor isn't the session's, since a new session may speak a later one.
+fn groups_of(s: &Session) -> Groups {
+    let meta = &directory::META;
+    let mut bits = 0;
+    for (i, g) in meta.groups.iter().enumerate() {
+        let methods = meta.methods.iter().enumerate();
+        let of = methods.filter(|(_, m)| m.since <= s.minor && m.groups.contains(g));
+        let mut has = of.map(|(place, _)| s.granted.contains(place)).peekable();
+        if has.peek().is_some() && has.all(|h| h) {
+            bits |= 1 << i;
+        }
+    }
+    Groups::Some(bits)
+}
+
+/// A new session on a directory, or where the path leads instead.
+type Opens<'a> = (types::Opened<'a>, Option<CapArg<'a, CSlot>>);
+
+impl<K: Kernel> On<'_, '_, '_, K> {
+    fn changed<'a, R>(
+        &self,
+        c: Result<Changed, Refused>,
+        reply: R,
+    ) -> Result<R, Fail<'a, Error<'a>>> {
+        self.service.wake(c.map_err(fail)?);
+        Ok(reply)
+    }
+
+    /// Resolves a path, and opens a session of this interface on the
+    /// directory that it leads to.
+    fn open_at(
+        &mut self,
+        path: &[u8],
+        served: u8,
+        groups: Groups,
+    ) -> Result<Opens<'_>, Fail<'_, Error<'_>>> {
+        let w = self.service.tree.walk(self.dir, path).map_err(fail)?;
+        let dir = match w.found {
+            Found::Directory(d) => d,
+            Found::Link { kind, target } => {
+                let at = at_link(kind, target, w.consumed);
+                return Ok((types::Opened::Link(at), None));
+            }
+            Found::Object(_) => {
+                let consumed = w.consumed;
+                return Err(fail(Refused::NotADirectory { consumed }));
+            }
+        };
+        let label = self.host.session().label;
+        let session = self.host.issue(Issue {
+            served,
+            groups,
+            object: dir.into(),
+            label: label.as_str(),
+        });
+        let cap = session.map_err(|e| {
+            Fail::rpc(match e {
+                NotMade::Limit(l) => l.error(),
+                NotMade::Port(e) => e.error,
+                NotMade::NotLive | NotMade::NotServed | NotMade::TooMany => internal(),
+            })
+        })?;
+        let here = types::Here {
+            object: None,
+            unknown_: u(),
+        };
+        Ok((types::Opened::Directory(here), Some(CapArg::Move(cap))))
+    }
+}
+
+/// The kind, as `aspis.directory` has it. It takes the type from
+/// `aspis.collection`, and its binding has a copy.
+fn own_kind(kind: MemberKind) -> types::u1::MemberKind {
+    types::u1::MemberKind(kind.0)
+}
+
+fn at_link(kind: MemberKind, target: &[u8], consumed: usize) -> types::AtLink<'_> {
+    types::AtLink {
+        kind: own_kind(kind),
+        target: Bytes::Borrowed(target),
+        consumed: consumed as u16,
+        unknown_: u(),
+    }
+}
+
+impl<K: Kernel> directory::Server for On<'_, '_, '_, K> {
+    type Cap = CSlot;
+
+    fn walk<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::walk::Request<'a>,
+    ) -> Result<methods::walk::Reply<'a>, Fail<'a, Error<'a>>> {
+        let w = self.service.tree.walk(self.dir, &req.path).map_err(fail)?;
+        let entry = |kind, object, directory| {
+            types::Walked::Entry(types::Found {
+                kind: own_kind(kind),
+                object,
+                directory,
+                unknown_: u(),
+            })
+        };
+        Ok(methods::walk::Reply {
+            result: match w.found {
+                Found::Directory(_) => entry(MemberKind::COLLECTION, None, true),
+                Found::Object(id) => entry(MemberKind::OBJECT, Some(*id), false),
+                Found::Link { kind, target } => {
+                    types::Walked::Link(at_link(kind, target, w.consumed))
+                }
+            },
+            unknown_: u(),
+        })
+    }
+
+    fn open<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::open::Request<'a>,
+    ) -> Result<methods::open::Reply<'a, CapArg<'a, CSlot>>, Fail<'a, Error<'a>>> {
+        if req.interface != directory::ID {
+            return Err(Fail::rpc(RpcError::NoSuchInterface(rpc::NoSuchInterface {
+                unknown_: u(),
+            })));
+        }
+        let [s, ..] = &SERVED;
+        version(s, &DIRECTORY_VERSIONS, req.major, req.min_minor)?;
+        let groups = groups_of(self.host.session());
+        let (result, session) = self.open_at(&req.path, DIRECTORY, groups)?;
+        Ok(methods::open::Reply {
+            result,
+            minor: session.as_ref().map(|_| directory::MINOR),
+            session,
+            unknown_: u(),
+        })
+    }
+
+    fn open_collection<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::open_collection::Request<'a>,
+    ) -> Result<methods::open_collection::Reply<'a, CapArg<'a, CSlot>>, Fail<'a, Error<'a>>> {
+        let [_, s, _] = &SERVED;
+        version(s, &COLLECTION_VERSIONS, collection::MAJOR, req.min_minor)?;
+        let read = Groups::named(&collection::META, ["read"]).unwrap_or(Groups::Some(0));
+        let (result, session) = self.open_at(&req.path, COLLECTION, read)?;
+        Ok(methods::open_collection::Reply {
+            result,
+            minor: session.as_ref().map(|_| collection::MINOR),
+            session,
+            unknown_: u(),
+        })
+    }
+
+    fn link<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::link::Request<'a>,
+    ) -> Result<methods::link::Reply<'a>, Fail<'a, Error<'a>>> {
+        let c = self.service.tree.link(self.dir, &req.name, &req.object);
+        self.changed(c, methods::link::Reply { unknown_: u() })
+    }
+
+    fn link_symbolic<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::link_symbolic::Request<'a>,
+    ) -> Result<methods::link_symbolic::Reply<'a>, Fail<'a, Error<'a>>> {
+        let tree = &mut *self.service.tree;
+        let c = tree.link_symbolic(self.dir, &req.name, &req.target);
+        self.changed(c, methods::link_symbolic::Reply { unknown_: u() })
+    }
+
+    fn link_variant<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::link_variant::Request<'a>,
+    ) -> Result<methods::link_variant::Reply<'a>, Fail<'a, Error<'a>>> {
+        let tree = &mut *self.service.tree;
+        let c = tree.link_variant(self.dir, &req.name, &req.target);
+        self.changed(c, methods::link_variant::Reply { unknown_: u() })
+    }
+
+    fn make_directory<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::make_directory::Request<'a>,
+    ) -> Result<methods::make_directory::Reply<'a>, Fail<'a, Error<'a>>> {
+        let c = self.service.tree.make_directory(self.dir, &req.name);
+        self.changed(c, methods::make_directory::Reply { unknown_: u() })
+    }
+
+    fn unlink<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::unlink::Request<'a>,
+    ) -> Result<methods::unlink::Reply<'a>, Fail<'a, Error<'a>>> {
+        let c = self.service.tree.unlink(self.dir, &req.name, req.directory);
+        self.changed(c, methods::unlink::Reply { unknown_: u() })
+    }
+
+    fn rename<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::rename::Request<'a>,
+    ) -> Result<methods::rename::Reply<'a>, Fail<'a, Error<'a>>> {
+        let c = self.service.tree.rename(self.dir, &req.from, &req.to);
+        self.changed(c, methods::rename::Reply { unknown_: u() })
+    }
+
+    fn mount<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: methods::mount::Request<'a>,
+    ) -> Result<methods::mount::Reply<'a>, Fail<'a, Error<'a>>> {
+        let there = self.service.tree.len(self.dir).is_some();
+        Err(fail(if there { Refused::Fixed } else { Refused::Gone }))
+    }
+}
+
+impl<K: Kernel> collection::Server for On<'_, '_, '_, K> {
+    type Cap = CSlot;
+
+    fn list<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: listing::list::Request<'a>,
+    ) -> Result<listing::list::Reply<'a>, Fail<'a, collection::errors::Error<'a>>> {
+        let s = &mut *self.service;
+        let gone = || Fail::rpc(no_such_object());
+        let (rows, floor) = s.tree.feed(self.dir).ok_or_else(gone)?;
+        // No key is longer than the interface allows.
+        s.page
+            .fill(rows, floor, req.after_key.as_deref(), req.limit)
+            .map_err(|_| Fail::rpc(internal()))?;
+        Ok(s.page.reply())
+    }
+
+    fn watch<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: listing::watch::Request<'a>,
+    ) -> Result<Opened<listing::watch::Reply<'a>>, Fail<'a, collection::errors::Error<'a>>> {
+        let s = &mut *self.service;
+        let gone = || Fail::rpc(no_such_object());
+        let (rows, floor) = s.tree.feed(self.dir).ok_or_else(gone)?;
+        let start = feed::start(rows, floor, req.after).map_err(|e| Fail::rpc(e.error()))?;
+        let host = &mut *self.host;
+        let open = |cookie, eventcount| host.open_stream(cookie, eventcount);
+        let opened = s.watched.watch(&s.bells, self.dir.raw(), start, open);
+        opened.map_err(|e| {
+            if let NotOpened::Refused(_, copy) = &e {
+                s.bells.space.discard(&s.bells.kernel, *copy);
+            }
+            Fail::rpc(e.error())
+        })
+    }
+}

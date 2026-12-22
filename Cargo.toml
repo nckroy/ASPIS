@@ -47,6 +47,7 @@ members = [
     "crates/call",
     "crates/session",
     "crates/manager",
+    "crates/names",
     "crates/idl",
     "crates/interfaces",
     "crates/idl-fixtures",
@@ -132,6 +133,8 @@ aspis-call = { path = "crates/call" }
 aspis-session = { path = "crates/session" }
 # What object managers share (ADR 0079, rule 7).
 aspis-manager = { path = "crates/manager" }
+# The name service's logic (ADR 0078).
+aspis-names = { path = "crates/names" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }
 # The object ID library (ADR 0070, rule 11), without its default

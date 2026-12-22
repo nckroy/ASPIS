@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-names"
+description = "The logic of ASPIS's name service: the rules of names, the directory tree, and the server of aspis.directory (ADR 0078)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/tree 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The wire codecs, the error envelope and the system errors.
+idl-rt = { workspace = true, features = ["rpc"] }
+# The bindings of aspis.base, aspis.collection and aspis.directory.
+aspis-interfaces.workspace = true
+# The answers of aspis.base, and a directory's changes feed.
+aspis-manager.workspace = true
+# The call runtime that the server is a service of, and the kernel under it.
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-rt.workspace = true
+# The service's own ID, and the class of an ID that `link` is given.
+aspis-object-id.workspace = true
+
+[dev-dependencies]
+# The vectors of grammars/namespace.abnf.
+abnf.workspace = true
+# The fake kernel that the server's tests run on.
+aspis-session = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "name"
+path = "tests/name.rs"
+
+[[test]]
+name = "tree"
+path = "tests/tree.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
