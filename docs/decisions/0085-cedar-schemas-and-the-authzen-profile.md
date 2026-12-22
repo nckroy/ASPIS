@@ -54,7 +54,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
    - **A new type rewrites other fragments.** When a type that implements an existing interface arrives, that interface's fragment changes too. Both are written in one batch, so no signed root holds half of the change ([0016](0016-authorization-sparse-merkle-tree.md), rule 4).
    - **The join refuses**, and names the interface at fault: a type declared twice; a parent or an `[entity(...)]` type declared nowhere; `implements(...)` of an interface that isn't in the set or has no actions; the same major twice; a type under `aspis.` from an interface that isn't under `aspis.`; and any declaration of `aspis.principal` or `aspis.group`. Who owns any other prefix is D110's.
    - A fragment is at most 49,152 octets. Its comment lines count. The compiler stops at the first octet over that, because structs inside structs are written in place and can grow very long.
-   - **Nothing in the schema says that a fragment is missing,** unless another fragment names a type in it. A PDP that must notice one needs a list of them, which C30 and C33 keep.
+   - **Nothing in the schema says that a fragment is missing,** unless another fragment names a type in it. A PDP that must notice one needs a list of them, which C30a and C33 keep.
 2. **Two additions to the IDL** ([0067](0067-the-aspis-idl.md), rule 5).
    - **`implements(name/major, ...)`** on an object type names the interface majors that objects of the type serve. A file's own interface isn't implied: leaving it out fails closed, since no policy can then allow the action on that type. The list is fixed once published. Letting it grow in a minor later would break nothing.
    - **`[entity(type)]`** on an object type's own attribute, of type `id` or `seq<id, N>`, says that the ID is an entity of that type. Then a policy can say `resource.owner == principal`. Any other ID is a string to Cedar.
@@ -91,7 +91,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 5. **A group may grow in a minor (working default; Q16 is open).**
    - A grant names the group, so it covers a method that a later minor adds to the group.
    - `idlc check` and `idlc lock` print each method that a minor adds to a group an earlier minor has, so that a reviewer sees the widening. It is a note, never an error, and there is none for an interface without actions.
-   - The realm's audit log records the widening when the new fragment is written. C30 and C33 build that.
+   - The realm's audit log records the widening when the new fragment is written. C30a and C33 build that.
 6. **`aspis.pdp/1` carries AuthZEN's JSON unchanged, as text.**
    - It has four methods: `evaluate`, `evaluations`, `search_subject` and `search_action`. Requests and answers are at most 65,536 octets each. A PDP that can't read a request, or can't answer it whole, gives the error `bad_request`. The interface takes the reserved number `0x021e` ([0070](0070-the-object-id-format.md), rule 5), and C32 serves and publishes it. Resource search has no method number yet ([0019](0019-authzen-decision-protocol.md), rule 9; C61).
    - Both sides are `[sensitive]`: they hold token claims and other people's access.
@@ -149,7 +149,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 - **No published interface changes.** The two additions are new forms, and no published interface declares an object type.
 - **A set holds about 1,500 object types,** by an estimate. `discover` lists every type in one fragment, and a fragment has a limit (rule 1). Past it the join fails and says so, and never leaves a type out. Splitting the list, or a higher limit, is a later change.
 - **The host tests take longer to build.** Cedar adds about 77 seconds to a cold build of the fuzz workspace's tests on the project's Mac, and about 1.1 GB. The product workspace, its lock file and the images don't change.
-- **Left to later chunks:** the PDP (C32); checking policies, the names of enums' values and flags in them, and storing fragments (C33, C30); sessions' tags (C39); what scopes mean (D85, C37); topologies and trust marks (C59); the HTTPS binding and resource search (C61); and object types on the real interfaces, each with its interface's chunk.
+- **Left to later chunks:** the PDP (C32); checking policies, the names of enums' values and flags in them, and storing fragments (C33, C30a); sessions' tags (C39); what scopes mean (D85, C37); topologies and trust marks (C59); the HTTPS binding and resource search (C61); and object types on the real interfaces, each with its interface's chunk.
 
 ## References
 

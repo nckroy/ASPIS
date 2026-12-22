@@ -764,7 +764,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** each grant is a template-linked Cedar policy ([0018](../decisions/0018-cedar-policy-language.md), rule 2), but the record's encoding is open ([authorization tree note §6](authorization-tree.md#6-open-questions)). Memberships come from the principal tree alone ([0018](../decisions/0018-cedar-policy-language.md), rule 3), so they must be recorded there (Consequences).
 - **Options:** a principal record that holds its memberships; a separate group branch.
 - **Blocks:** C27. **Depends on:** D61.
-- **Proposed:** [0084](../decisions/0084-the-authorization-trees-format.md), 2026-12-21, rules 9 and 10. C27 is built on it, as Claude's default. Records are structs of `aspis.tree.record/1` (`0x0224`), whose ABNF the IDL compiler generates. A principal's record lists the groups it is directly in, and groups have records of their own beside the principals. C30 publishes the interface when it stores the first record, and until then the records can change.
+- **Proposed:** [0084](../decisions/0084-the-authorization-trees-format.md), 2026-12-21, rules 9 and 10. C27 is built on it, as Claude's default. Records are structs of `aspis.tree.record/1` (`0x0224`), whose ABNF the IDL compiler generates. A principal's record lists the groups it is directly in, and groups have records of their own beside the principals. The interface is published once C35 has founded the first realm that is kept, and until then the records can change (Claude's default, with C30a).
 
 **D63. Certificate profile details**
 
@@ -818,36 +818,47 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Decide:** the batch interval; the distribution protocol; the staleness bound, and how a root's age is measured; how a stale PDP answers; how a node learns and trusts the tree-signing public key.
 - **Why open:** [0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 7 refuses binds past "a policy bound", and rule 4 orders roots by epoch, not by clock. A node trusts one anchor, its realm's root ([0020](../decisions/0020-realm-certificate-authority.md), rule 10), and the root signs only intermediate certificates, cross-certificates, the tree-signing key's certificate and its CRL (rule 1).
 - **Options:** a signed issue time in each root, with heartbeat roots; the enforcement point judging age from the decision's epoch; the key published in ASPIS-native metadata, or delivered at enrollment. The root certifies the key ([0020](../decisions/0020-realm-certificate-authority.md), rule 1); how a node gets that certificate and its CRL is still open.
-- **Blocks:** C30. **Depends on:** D61.
+- **Blocks:** C30a. **Depends on:** D61.
 - **Settled in part:** [0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), accepted 2026-11-25: how a bind is answered when the node's root is too old. It gets the system error `tree_too_stale`, with a `retry_after`, before any check of whether the object exists (rules 6 and 7; [The system errors](call-language.md#the-system-errors)). Still open: the batch interval, the distribution protocol, the staleness bound and how a root's age is measured ([L20](call-language.md#l20-the-tree-staleness-bound)), and how a node learns and trusts the tree-signing key.
+- **Proposed, 2026-12-22.** C30a's part 1 is built on these defaults, all of them Claude's and none the project owner's decision. Their record comes with part 2.
+  - **No batch interval.** One set of changes is one epoch, answered once its root is signed.
+  - **On the service's own node** a replica asks for the newest root at least every 30 s, and at once when the service's eventcount advances. Its age is the time since the request went out whose answer confirmed the newest epoch. A root's date plays no part.
+  - **The bound** is `staleness_s` in the realm's record: 10 minutes by default, from 2 minutes to 24 hours (Q12, for the project owner). `retry_after` is the time to the replica's next try, 1 to 30 s.
+  - **The key's trust path** is the realm's root certificate, the tree-signing certificate and the root's CRL. The service hands out all three as public files. On the founding node a program believes the service about the root's certificate, since there is no other source. A node that enrolls gets it with a fingerprint that a person compared (C36). What a running replica has accepted isn't held to its dates again. One that never saw a certificate or a CRL refuses it once it has expired.
+  - **Left to C30b:** how roots travel between nodes, a heartbeat, and a replica on disk.
 
 **D69. The authorization service: availability, its signing key, transparency and read access**
 
 - **Decide:** replication, consensus or sharding by prefix; custody of the online tree-signing key in a replicated service; whether signed roots also go into a transparency log; who may read which branches.
 - **Why open:** the authorization service and root distribution must be replicated, and subtrees can be sharded by prefix ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), Consequences). How is open ([authorization tree note §6](authorization-tree.md#6-open-questions)).
 - **Options:** one active signer with failover; threshold signing; a key per shard, certified by a ceremony key.
-- **Blocks:** C30. **Depends on:** D58.
+- **Blocks:** C30a. **Depends on:** D58.
+- **Proposed, 2026-12-22,** Claude's defaults, with C30a: one service for a realm, with one key, until after M5. C25's key service keeps the key, and the root certifies it. No transparency log; each root names the one before it, which keeps one possible. Every node may hold the whole tree (Q13, for the project owner), and who may read which branch is a role in the grant that a client binds with.
+- **Open, for the project owner: whether the old tree may be used after a restore.** Access that was revoked after the backup would work again. It is built as no: nothing is signed or served until a root session has brought a new tree key. That is Claude's default, and one constant in `crates/authz` holds it (`AFTER_A_RESTORE`).
 
 **D70. The write path into the authorization service**
 
 - **Decide:** how changes reach the authorization service; batching; whether the policy service alone writes policy branches while the CAs, the catalog and the registry write their own; how the registry's principals and memberships reach the principal tree; how records that aren't policies are validated.
 - **Why open:** [0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 4 has the authorization service apply batches, and [0018](../decisions/0018-cedar-policy-language.md), rule 7 has the policy service validate policy changes. [0018](../decisions/0018-cedar-policy-language.md) leaves how registry changes reach the tree to the write path (Consequences).
 - **Options:** one typed submission interface; a writer per branch.
-- **Blocks:** C30. **Depends on:** D61, D62.
+- **Blocks:** C30a. **Depends on:** D61, D62.
+- **Proposed, 2026-12-22,** Claude's defaults, with C30a: one method, `aspis.authz/1.submit`, takes a set of at most 64 changes, which is made whole or not at all. Each change to a record names the hash of the record that it replaces. Several writers have a role for their branches: the policy service, the registry, the CAs and the catalog. The service checks form, places, indexes and epochs. What a change means is its writer's to check (C33, C36, C51).
 
 **D71. Collecting expired grants and records**
 
 - **Decide:** how expired grants and certificate records are collected, given that revocation is permanent and each parent has a fixed number of grant slots.
 - **Why open:** [0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 3 makes revocation permanent, a grant can be passed on to at most 65,535 others and an object can have at most 16,777,215 grants in one generation ([0084](../decisions/0084-the-authorization-trees-format.md), rule 7, proposed; [authorization tree note §3.1](authorization-tree.md#31-grant-tree)), and collection is open ([authorization tree note §6](authorization-tree.md#6-open-questions)).
 - **Options:** collection reclaims expired leaves but never reuses a revoked key; grants revoked one by one where access may return.
-- **Blocks:** C30. **Depends on:** D61.
+- **Blocks:** C30a. **Depends on:** D61.
+- **Proposed, 2026-12-22,** Claude's defaults, with C30a: the service deletes a grant a day after it expired, once nothing is left beneath it, and a certificate's record a day after the week in which it expired. It looks once an hour, only when it knows the date. An index is never used again, and a revoked marker stays.
 
 **D72. The audit log**
 
 - **Decide:** which component keeps the realm's audit log; where it is stored; its interface; retention.
 - **Why open:** the audit log records what each revoked marker removed ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 3) and every admin run ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 10), and no decision says which service keeps it ([realm view §2](realm-containers.md#2-identity-pki-and-authorization)).
 - **Options:** append-only objects in the single-level store; a log-router stream; hashes committed in the tree.
-- **Blocks:** C30, C58. **Depends on:** D50.
+- **Blocks:** C30a, C58. **Depends on:** D50.
+- **Proposed, 2026-12-22,** Claude's defaults, with C30a: the authorization service keeps the log, in objects of the store beside the tree. Each commit has an entry of two parts, what changed and who asked for it. Each part has a random salt, and only their hashes are in the chain that each signed root commits to. What was logged is erased after `keep_log_days` of the realm's record, a year by default (Q14, for the project owner), and the hashes stay. `aspis.audit/1` reads it. A log that is full refuses new grants, and never revocations. The log of admin runs is C58's.
 
 **D73. Cedar schema generated from the IDL**
 

@@ -49,8 +49,9 @@
 # crates/net's at 20 times, and crates/keys' root-key sessions (C35), at 20
 # times too, and the third after crates/devices's, crates/pci's,
 # crates/virtio's, crates/driver's, crates/manager's, crates/names's and
-# crates/display's at 20 times and crates/store's at 5 times, and crates/rpc's
-# runs of two network servers at 20 times (C29).
+# crates/display's at 20 times and crates/store's at 5 times, crates/rpc's runs
+# of two network servers at 20 times (C29), and crates/authz's and
+# crates/tree-replica's lives at 10 times (C30a).
 
 name: Nightly
 
@@ -388,7 +389,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 100
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -464,7 +465,7 @@ jobs:
       # every block is encrypted. That makes 225 seconds in all, and beside
       # other work the whole step took 261, with 24 for the build. Unmeasured
       # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
-      # TLC's 65 its 15 stay within the job's 100.
+      # TLC's 65 its 15 stay within the job's 105.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 15
@@ -485,7 +486,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 202 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
-      # minutes. With TLC's 65 that stays within the job's 100.
+      # minutes. With TLC's 65 that stays within the job's 105.
       - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 14
@@ -541,6 +542,20 @@ jobs:
         run: cargo test --locked --release -p aspis-rpc --test peers_random
         env:
           KSCHED_RUNS_SCALE: "20"
+      # In shard 3 only, outside its TLC budget, and in a step of their own,
+      # since they don't fit in shard 2's: the lives of the authorization
+      # service against a model of its disk and its key service, and of a
+      # replica that reads from it (C30a). At 20 times they took 85 seconds
+      # with a stand-in for signatures, 41 with real ones, and 33 for the
+      # replica on a developer's machine, on up to 6 threads, or 856 seconds
+      # of processor time. So at 10 times about 4.5 minutes on four cores
+      # that are 2.5 times slower, without the builds. Unmeasured on CI.
+      - name: Seeded authorization-service and replica lives, 10 times the per-change count
+        if: matrix.shard == 3
+        timeout-minutes: 10
+        run: cargo test --locked --release -p aspis-authz -p aspis-tree-replica
+        env:
+          KSCHED_RUNS_SCALE: "10"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:
