@@ -286,6 +286,7 @@ impl World {
             world: self,
             at: Vec::new(),
             network: false,
+            within: None,
             left: VecDeque::new(),
             directory: ends_as_directory(path),
             links: 0,
@@ -473,6 +474,9 @@ struct Slow<'w> {
     /// The names resolved so far, and their root.
     at: Vec<Vec<u8>>,
     network: bool,
+    /// How many names the open directory's path has, as long as this path
+    /// goes down from it.
+    within: Option<usize>,
     left: VecDeque<Vec<u8>>,
     directory: bool,
     links: usize,
@@ -486,10 +490,10 @@ impl Slow<'_> {
         [root, &self.at.join(&b'/')].concat()
     }
 
-    /// The bound on what is resolved and what is left.
+    /// The bound on what is resolved and what is left, as one path.
     fn fits(&self) -> Result<(), Error> {
-        let all = self.path().len() + length(self.left.iter());
-        if all > MAX_PATH {
+        let root = 1 + usize::from(self.network);
+        if root + length(self.at.iter().chain(&self.left)) > MAX_PATH {
             return Err(Error::TooLong);
         }
         Ok(())
@@ -500,7 +504,7 @@ impl Slow<'_> {
     fn prefix(&self) -> Option<(usize, usize)> {
         let ahead = self.left.iter().take_while(|n| *n != b"..");
         let all: Vec<&Vec<u8>> = self.at.iter().chain(ahead).collect();
-        let start = self.world.start.iter();
+        let start = self.world.start.iter().filter(|_| self.within.is_some());
         let table = self.world.table.iter().filter(|_| !self.world.beneath);
         let mut found: Option<(usize, usize)> = None;
         for (path, directory) in start.chain(table) {
@@ -519,12 +523,10 @@ impl Slow<'_> {
         if path.is_empty() {
             return Err(Error::NoSuchName);
         }
-        let mut base = 0;
-        if let Some((start, _)) = &self.world.start {
-            if !is_clean_path(start) {
-                return Err(Error::InvalidPath);
-            }
-            base = names(start).count();
+        if let Some((start, _)) = &self.world.start
+            && !is_clean_path(start)
+        {
+            return Err(Error::InvalidPath);
         }
         match (path[0] == b'/', &self.world.start) {
             (true, Some(_)) if self.world.beneath => return Err(Error::Escapes),
@@ -533,6 +535,7 @@ impl Slow<'_> {
             (false, Some((start, _))) => {
                 self.network = is_network(start);
                 self.at = names(start).collect();
+                self.within = Some(self.at.len());
             }
         }
         self.before(path)?;
@@ -541,10 +544,11 @@ impl Slow<'_> {
             self.turns += 1;
             if self.left.front().is_some_and(|n| n == b"..") {
                 self.left.pop_front();
-                if self.world.beneath && self.at.len() == base {
+                if self.world.beneath && self.within == Some(self.at.len()) {
                     return Err(Error::Escapes);
                 }
                 self.at.pop();
+                self.within = self.within.filter(|n| *n <= self.at.len());
                 continue;
             }
             let ahead = self.left.iter().take_while(|n| *n != b"..").count();
@@ -628,6 +632,7 @@ impl Slow<'_> {
                 return Err(Error::Escapes);
             }
             self.at.clear();
+            self.within = None;
             self.network = is_network(&target);
         }
         self.fits()

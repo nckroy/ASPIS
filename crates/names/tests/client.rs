@@ -272,6 +272,49 @@ fn an_open_directory_is_a_start() {
     assert_eq!(l.p.kept(), sessions - 5);
 }
 
+/// A path that would be too long once it is resolved is refused before any
+/// call. So no session is opened for it, and the caller's own method isn't
+/// run.
+#[test]
+fn a_path_that_is_too_long_asks_nobody() {
+    let mut l = laid();
+    let maker = l.p.client(MOST);
+    let mut d = maker.directory(MOST);
+    let long = "n".repeat(250);
+    for name in ["o", &long, &long] {
+        d.make_directory(&name).unwrap();
+        d = d.open(name).unwrap();
+    }
+    for name in ["seven77", "eight888"] {
+        d.make_directory(&name).unwrap();
+    }
+    let mut o = l.n.open(b"/o", From::Table, NEVER).unwrap();
+    let path = |name: &str| format!("{long}/{long}/{name}").into_bytes();
+    // `/o`, a `/` and the path: 512 octets, and 513.
+    let (fits, too_long) = (path("seven77"), path("eight888"));
+    let whole = |p: &[u8]| o.path.len() + 1 + p.len();
+    assert_eq!((whole(&fits), whole(&too_long)), (512, 513));
+    let r = l.n.open(&fits, From::Open(&mut o), NEVER).unwrap();
+    assert_eq!(r.path.len(), 512);
+    drop(r);
+    let sessions = l.p.kept();
+    l.c.process.k.take_ops();
+    let refused = Some(Failed::Path(Error::TooLong));
+    let r = l.n.open(&too_long, From::Open(&mut o), NEVER);
+    assert_eq!(r.err(), refused);
+    let r = l.n.walk(&too_long, From::Beneath(&mut o), true, NEVER);
+    assert_eq!(r.err(), refused);
+    let mut ran = 0;
+    let r =
+        l.n.resolve(&too_long, From::Open(&mut o), true, NEVER, |_, _, _| {
+            ran += 1;
+            Ok((aspis_names::resolve::Answer::Directory, ()))
+        });
+    assert_eq!((r.err(), ran), (refused, 0));
+    assert_eq!(l.calls(), []);
+    assert_eq!(l.p.kept(), sessions);
+}
+
 /// The caller's own method, which stops at a link as `walk` does.
 #[test]
 fn any_method_that_takes_a_path() {

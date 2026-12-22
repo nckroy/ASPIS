@@ -31,9 +31,17 @@
 //! the table that is no longer. Beneath a directory, it is the only one, and
 //! what would leave it is refused, as Linux's `RESOLVE_BENEATH` does.
 //!
+//! **An open directory counts only until the path leaves it:** by a `..`
+//! above it, or by a link to an absolute path. For an absolute path it never
+//! counts. From then on the table alone says what a name is. The directory
+//! may have been renamed since it was opened, and another made in its place.
+//! An absolute name is then the other's, as with POSIX's `openat`.
+//!
 //! **Bounds.** At most [`MAX_LINKS`] links and [`MAX_CALLS`] calls, and
-//! [`MAX_PATH`] octets for what is resolved and what is left together. The
-//! caller has to give the calls their deadline: one for all of them.
+//! [`MAX_PATH`] octets for what is resolved and what is left together, with
+//! the `/` between them. What is too long is refused before a call is made
+//! for it. The caller has to give the calls their deadline: one for all of
+//! them.
 
 use aspis_startup_block::Systype;
 use aspis_startup_block::namespace::is_clean_path;
@@ -265,14 +273,14 @@ struct Asked {
 /// One resolution of one path. It takes about 1.2 KiB.
 pub struct Resolver<'a> {
     table: &'a [&'a [u8]],
+    /// The table alone, once the path has left an open directory.
     origin: Origin<'a>,
     variables: Variables<'a>,
     /// Whether a link at the path's end is followed.
     follow: bool,
     /// The path: what is resolved, up to `resolved`, and what the step that
-    /// was asked for adds, up to `end`. Both parts together have an octet
-    /// more than what they were counted as, for the `/` between them.
-    octets: [u8; MAX_PATH + 1],
+    /// was asked for adds, up to `end`.
+    octets: [u8; MAX_PATH],
     resolved: usize,
     end: usize,
     left: Left,
@@ -300,7 +308,7 @@ impl<'a> Resolver<'a> {
             origin,
             variables,
             follow,
-            octets: [0; MAX_PATH + 1],
+            octets: [0; MAX_PATH],
             resolved: 0,
             end: 0,
             left: Left::NONE,
@@ -320,7 +328,10 @@ impl<'a> Resolver<'a> {
             Origin::Beneath(_) if absolute => return Err(Error::Escapes),
             Origin::Table if !absolute => return Err(Error::NoStart),
             Origin::Open(start) | Origin::Beneath(start) if !absolute => start,
-            _ => root(path),
+            _ => {
+                r.origin = Origin::Table;
+                root(path)
+            }
         };
         let to = r.octets.get_mut(..start.len()).ok_or(Error::TooLong)?;
         to.copy_from_slice(start);
@@ -452,6 +463,11 @@ impl<'a> Resolver<'a> {
             return Err(Error::Escapes);
         }
         self.resolved = self.parent(self.resolved);
+        if let Origin::Open(start) = self.origin
+            && self.resolved < start.len()
+        {
+            self.origin = Origin::Table;
+        }
         Ok(())
     }
 
@@ -505,6 +521,7 @@ impl<'a> Resolver<'a> {
             if matches!(self.origin, Origin::Beneath(_)) {
                 return Err(Error::Escapes);
             }
+            self.origin = Origin::Table;
             let root = root(target);
             for (to, c) in self.octets.iter_mut().zip(root) {
                 *to = *c;
@@ -515,9 +532,12 @@ impl<'a> Resolver<'a> {
         self.fits()
     }
 
-    /// Whether what is resolved and what is left fit in a path.
+    /// Whether what is resolved and what is left fit in a path, with the `/`
+    /// between them.
     fn fits(&self) -> Result<(), Error> {
-        match self.resolved + self.left.get().len() <= MAX_PATH {
+        let (path, left) = (self.octets.get(..self.resolved), self.left.get());
+        let slash = !left.is_empty() && self.resolved > root(path.unwrap_or(&[])).len();
+        match self.resolved + usize::from(slash) + left.len() <= MAX_PATH {
             true => Ok(()),
             false => Err(Error::TooLong),
         }

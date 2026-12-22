@@ -275,14 +275,15 @@ fn from_an_open_directory() {
     leads(&w, "../tmp/x", n.x, "/tmp/x", TMP);
     leads(&w, "../../..", 0, "/", ROOT);
     leads(&w, "top", n.etc, "/etc", ROOT);
-    // It counts for an absolute path too, and by its whole names.
-    leads(&w, "/a/b", n.b, "/a/b", On::Start);
-    leads(&w, "/etc/../a/b", n.b, "/a/b", On::Start);
+    // An absolute path is the table's.
+    leads(&w, "/a/b", n.b, "/a/b", ROOT);
+    leads(&w, "/etc/../a/b", n.b, "/a/b", ROOT);
     // At the same path as a prefix, it is chosen, whatever it is: the open
     // directory is the one that the caller has.
     w.start = Some((b"/tmp".to_vec(), n.b));
     leads(&w, "c", n.c, "/tmp/c", On::Start);
-    leads(&w, "/tmp/c", n.c, "/tmp/c", On::Start);
+    refused(&w, "/tmp/c", Error::NoSuchName);
+    leads(&w, "/tmp/x", n.x, "/tmp/x", TMP);
     // A prefix that is longer goes before it.
     w.start = Some((b"/".to_vec(), 0));
     leads(&w, "tmp/x", n.x, "/tmp/x", TMP);
@@ -298,6 +299,55 @@ fn from_an_open_directory() {
         w.start = Some((start.into(), n.a));
         assert_eq!(refused(&w, "b", Error::InvalidPath), 0);
         assert_eq!(refused(&w, "/b", Error::InvalidPath), 0);
+    }
+}
+
+/// Somebody renamed the open directory, and made another in its place. A name
+/// that doesn't go down from the open one is what the name says now: an
+/// absolute path, a link to one, and a path that left it by `..` (ADR 0078,
+/// rules 8 and 9).
+#[test]
+fn an_open_directory_that_was_renamed() {
+    let mut w = World::new();
+    w.prefix("/", 0);
+    let old = w.directory(0, "old");
+    let old_f = w.directory(old, "f");
+    let new = w.directory(0, "a");
+    let new_f = w.directory(new, "f");
+    let d = w.directory(old, "d");
+    w.symbolic(old, "absolute", "/a/f");
+    w.symbolic(old, "relative", "f");
+    w.symbolic(old, "up", "../a/f");
+    w.variant(old, "variant", "/a/f");
+    // Opened as `/a`, and it is the caller's still.
+    w.start = Some((b"/a".to_vec(), old));
+    for path in ["f", "relative", "d/../f", "./f/."] {
+        leads(&w, path, old_f, "/a/f", On::Start);
+    }
+    for path in [
+        "/a/f",
+        "/a/../a/f",
+        "absolute",
+        "variant",
+        "up",
+        "../a/f",
+        "d/../../a/f",
+        "../../a/f",
+    ] {
+        leads(&w, path, new_f, "/a/f", ROOT);
+    }
+    // Once it is left, it doesn't come back.
+    leads(&w, "absolute/..", new, "/a", ROOT);
+    // `..` at the root leaves nothing.
+    w.start = Some((b"/".to_vec(), old));
+    leads(&w, "../d", d, "/d", On::Start);
+    leads(&w, "d/../../f", old_f, "/f", On::Start);
+    // Without a table, there is nothing but what is below it.
+    w.table.clear();
+    w.start = Some((b"/a".to_vec(), old));
+    leads(&w, "f", old_f, "/a/f", On::Start);
+    for (path, calls) in [("/a/f", 0), ("../a/f", 0), ("absolute", 1), ("up", 1)] {
+        assert_eq!(refused(&w, path, Error::NoSuchName), calls, "{path}");
     }
 }
 
@@ -437,6 +487,34 @@ fn bounds() {
     let padded = format!("{}/.{path}{}", "/".repeat(600), "/.".repeat(600));
     let (r, _) = w.check(padded.as_bytes());
     assert_eq!(r.expect("fits").2.len(), 512);
+    // So does the `/` between an open directory's path and the rest, and what
+    // is too long is so before a call.
+    let mut deep = World::new();
+    let open = deep.directory(0, "o");
+    let mut d = deep.directory(open, &"n".repeat(250));
+    d = deep.directory(d, &"n".repeat(250));
+    deep.directory(d, "seven77");
+    deep.directory(d, "eight888");
+    for (start, beneath) in [("/o", false), ("/o", true), ("//o", false)] {
+        deep.start = Some((start.into(), open));
+        deep.beneath = beneath;
+        for name in ["seven77", "eight888"] {
+            let path = format!("{0}/{0}/{name}", "n".repeat(250));
+            let whole = start.len() + 1 + path.len();
+            if whole <= 512 {
+                let (r, _) = deep.check(path.as_bytes());
+                assert_eq!(r.expect("fits").2.len(), whole);
+            } else {
+                assert!(whole <= 514 && path.len() + start.len() <= 513);
+                assert_eq!(refused(&deep, &path, Error::TooLong), 0);
+            }
+        }
+    }
+    // At a root there is none.
+    deep.start = Some((b"/".to_vec(), 0));
+    let path = format!("o/{0}/{0}/seven77", "n".repeat(250));
+    let (r, _) = deep.check(path.as_bytes());
+    assert_eq!(r.expect("fits").2.len(), path.len() + 1);
     // A link's target counts with what is left.
     w.symbolic(0, "link", &long);
     let (r, _) = w.check(format!("/link/{long}").as_bytes());

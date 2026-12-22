@@ -238,6 +238,11 @@ pub fn names_resolve_seeds() -> Vec<(String, Vec<u8>)> {
     w.start = Some((b"/a".to_vec(), 1));
     seed("open", &w, b"b/../l");
     seed("open-up", &w, b"../tmp/c");
+    seed("open-up-and-back", &w, b"../a/b");
+    seed("open-absolute", &w, b"/a/b");
+    // `/a`, a `/` and 510 octets: one too many.
+    let one_more = [&long[..], b"/", &long[1..]].concat();
+    seed("open-too-long", &w, &one_more);
     w.beneath = true;
     seed("beneath", &w, b"b/../tmp/c");
     for (name, path) in [
