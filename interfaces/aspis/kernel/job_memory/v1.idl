@@ -134,7 +134,8 @@ interface job_memory {
     @2 lend_memory(target: slot<aspis.kernel.job_memory/1>, unit: unit, [sensitive] amount: u64, [sensitive] destination: u64) -> u64 error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_memory, job_dying, at_limit, too_deep);
 
     /// Takes back free borrowed pages, or an empty borrowed piece by its
-    /// base address. Returns the pages moved. A long operation.
+    /// base address. Returns the pages moved, and 0 for a piece. A long
+    /// operation.
     @3 take_back(unit: unit, amount: u64) -> u64 error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, job_dying);
 
     /// Lists the job's pieces from base address `cursor` into the caller's
