@@ -656,6 +656,13 @@ const TEST_MARKERS: [&[u8]; 8] = [
     EARLY_OFF_MARKER,
 ];
 
+/// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
+/// rule 13; `aspis_entropy::hook::MARKER`): with it, all "randomness" comes
+/// from a seed that somebody chose. No production image holds it. It isn't
+/// one of the [`TEST_MARKERS`], since no test image holds it either until
+/// C21's step 4 builds the service.
+const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
+
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
 /// offset.
 fn svc(n: u16) -> [u8; 4] {
@@ -902,7 +909,8 @@ fn check_test_markers() {
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
-/// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
+/// any of the [`TEST_MARKERS`] or the seed hook's ([`SEED_HOOK_MARKER`])
+/// anywhere in it, or the test trap's
 /// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
 /// (`hlt #0xf000`) in what it loads
 /// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]). Fails too if
@@ -919,7 +927,7 @@ fn check_production() {
 /// [`check_production`]'s check of one image.
 fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     let hlt_f000 = 0xd45e_0000u32.to_le_bytes();
-    for marker in TEST_MARKERS {
+    for marker in TEST_MARKERS.into_iter().chain([SEED_HOOK_MARKER]) {
         if has_marker(bytes, marker) {
             return Err(format!(
                 "{name} holds the test marker {}",
@@ -2341,6 +2349,14 @@ mod tests {
             let e = production_image("kernel.elf", marker).unwrap_err();
             assert!(e.contains("holds the test marker"), "{e}");
         }
+
+        // The entropy service's seed hook, by the marker it really has.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, SEED_HOOK_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-ENTROPY-HOOK"), "{e}");
+        let hook = include_str!("../../crates/entropy/src/hook.rs");
+        assert!(hook.contains("*b\"ASPIS-ENTROPY-HOOK\""));
 
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();

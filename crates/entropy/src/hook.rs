@@ -17,8 +17,8 @@
 //!   generator from the hook's stream, and answers at once.
 //! - A restore reseeds every generator from that stream, without a pause.
 //!
-//! It is compiled only with the feature `hook`, and `check-production` looks
-//! for [`MARKER`].
+//! It is compiled only with the feature `hook`, and `check-production` refuses
+//! a production image that holds [`MARKER`].
 
 use aspis_crypto::{Zeroizing, hash::Sha512};
 
