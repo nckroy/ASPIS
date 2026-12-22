@@ -62,6 +62,21 @@ fn a_freed_block_is_held_for_two_checkpoints() {
     assert!(!space.is_taken(block));
 }
 
+/// What a damaged or hostile older root record names can't take the last
+/// free blocks, which the mount of the newer one needs.
+#[test]
+fn an_older_root_record_leaves_some_blocks_free() {
+    let mut words = vec![0; Space::words(2048)];
+    let mut space = Space::new(&mut words);
+    assert!(space.reset(2048));
+    let marked = (DATA_START..2048).filter(|&b| space.mark_older(b)).count();
+    assert_eq!(marked as u64, 2048 - DATA_START - 64);
+    assert_eq!(space.free(), 64);
+    // A block of the newer one's is marked whatever is left.
+    assert!(space.mark(2047));
+    assert_eq!(space.free(), 63);
+}
+
 #[test]
 fn matches_a_model() {
     for seed in 0..runs(20) {

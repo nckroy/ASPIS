@@ -395,6 +395,99 @@ fn a_lost_root_record_falls_back_to_the_older_ones_log() {
     assert!(back > 100 && replayed > 100 && behind > 20, "{seen:?}");
 }
 
+/// What the older root record needs isn't used again, however much is
+/// written before a newer one takes its slot: not its tree, not its log,
+/// and not a page that only its log names.
+#[test]
+fn what_the_older_root_record_needs_is_held() {
+    // Every block that is free is written in each generation. Or none is,
+    // and then the first blocks that a mount takes are those that the first
+    // generation freed.
+    // How many leaves change moves the blocks that it writes, over those of
+    // the older log's pages too.
+    the_older_root_record_mounts(BLOCKS + 100, 100);
+    for attributes in (5..=100).step_by(5) {
+        the_older_root_record_mounts(0, attributes);
+    }
+}
+
+fn the_older_root_record_mounts(spare: u64, attributes: u32) {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let ids = [object(1, [1; 5]), object(2, [1; 5])];
+    let mut disk = empty(&mut room);
+    let mut model = Model::default();
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    for id in ids {
+        let create = Op::Create(id, 9, 4 * PAGE);
+        model.apply(&mut store, &create).unwrap();
+        model.apply(&mut store, &Op::Commit(vec![id])).unwrap();
+    }
+    // The state at the end of each generation, and its image then.
+    let mut ends = Vec::new();
+    for round in 0..5 {
+        for a in 0..attributes {
+            let value = vec![round as u8; 500];
+            let set = Op::SetAttribute(ids[0], 0x100 + a, value);
+            model.apply(&mut store, &set).unwrap();
+        }
+        for n in 0..6 {
+            for page in 0..4 {
+                let write = Op::Write(ids[0], page, 100 * round + 10 * n + page);
+                model.apply(&mut store, &write).unwrap();
+            }
+            let commit = Op::Commit(vec![ids[0]]);
+            model.apply(&mut store, &commit).unwrap();
+            // The page before is in the log only.
+            model.apply(&mut store, &Op::Work(u64::MAX)).unwrap();
+        }
+        ends.push((model.committed(), device(&mut store).image().clone()));
+        for tag in 0..spare {
+            model.apply(&mut store, &Op::Write(ids[1], 0, tag)).unwrap();
+        }
+        model.apply(&mut store, &Op::Checkpoint).unwrap();
+    }
+
+    // While the volume is in use, the newest root record is lost.
+    let roots = root_writes(&disk);
+    for (n, (committed, _)) in ends.iter().enumerate() {
+        // The record that ended this generation, after those of the mount.
+        let i = roots.len() - ends.len() + n;
+        let until = match roots.get(i + 1) {
+            Some(next) => next[0],
+            None => disk.events(),
+        };
+        let image = disk.without(until, &roots[i]);
+        let mut disk = SimDisk::from_image(image);
+        let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
+        assert_eq!(
+            (report.replayed, report.cut),
+            (6 + 2 * u64::from(n == 0), None)
+        );
+        check(&mut store, &report, std::slice::from_ref(committed));
+    }
+
+    // While a mount replays the newest one's log, that record is lost.
+    for n in 1..ends.len() {
+        let image = ends[n].1.clone();
+        let of = |slot| plant::read(&image, slot).fields().generation;
+        let slot = usize::from(of(1) > of(0));
+        let mut mounted = SimDisk::from_image(image);
+        let (_, report) = mount(&mut mounted, room.memory()).unwrap();
+        assert_eq!((report.replayed, report.fell_back), (6, None));
+        let first = root_writes(&mounted)[0][0];
+        for point in 0..=first {
+            let mut image = mounted.crash(point, Loss::None);
+            for block in SLOTS[slot]..SLOTS[slot] + ROOT_BLOCKS {
+                image.set_block(block, &[0; BLOCK_SIZE]);
+            }
+            let mut disk = SimDisk::from_image(image);
+            let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
+            assert_eq!(report.cut, None);
+            check(&mut store, &report, std::slice::from_ref(&ends[n - 1].0));
+        }
+    }
+}
+
 /// The same disk loses the last root record of each run, over and over,
 /// also the one that a mount wrote with its raised marks.
 #[test]
@@ -615,11 +708,14 @@ fn a_full_volume_is_replayed_with_checkpoints() {
     let (generation, available) = (store.info().generation, store.info().available);
     assert_eq!(available, 0);
 
-    for id in &ids {
-        for a in (0..EACH).step_by(3) {
-            assert_eq!(store.remove_attribute(*id, 0x100 + a), Ok(true));
+    // The largest set there is takes the most room to replay.
+    for set in ids.chunks(MAX_SET) {
+        for id in set {
+            for a in (0..EACH).step_by(3) {
+                assert_eq!(store.remove_attribute(*id, 0x100 + a), Ok(true));
+            }
         }
-        store.commit(&[*id]).unwrap();
+        store.commit(set).unwrap();
     }
     assert_eq!(store.info().promoting, 20);
     // The number in each page is of the write that made it.
@@ -952,15 +1048,23 @@ fn damage_to_any_kind_of_block_is_detected() {
         };
         let mut calls = Workload::new(seed + 30, shape);
         let (disk, start) = started(&mut room, &mut calls, 600);
-        let mut left = 150;
+        let (mut made, mut commits) = (0, 0);
+        let mut last = start.clone();
         let run = Run::new(disk, &mut room, &start, Setup::default(), |model| {
-            left -= 1;
-            let op = (left > 0).then(|| calls.next(model));
-            // Few checkpoints, and one in time for a stale root record.
-            op.map(|op| match op {
-                Op::Checkpoint if left < 60 => Op::Work(3),
-                op => op,
-            })
+            made += 1;
+            if model.committed() != last {
+                last = model.committed();
+                commits += u64::from(made > 100);
+            }
+            // One checkpoint at least, so that both root records are of
+            // this run: a swap may damage the older one's log too. And none
+            // later, so that there is a log, of some commits.
+            match calls.next(model) {
+                _ if commits == 8 || made == 1000 => None,
+                _ if made == 100 => Some(Op::Checkpoint),
+                Op::Checkpoint if made > 100 => Some(Op::Work(3)),
+                op => Some(op),
+            }
         });
         let mut states: Vec<Committed> = Vec::new();
         for commit in &run.commits {

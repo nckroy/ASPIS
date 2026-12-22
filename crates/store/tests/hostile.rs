@@ -773,6 +773,27 @@ fn logs_that_no_commit_wrote() {
         image.set_block(head.address, &block);
     });
     assert_eq!(of(nobody), Err(Error::Corrupt));
+    // A mark that is lower than the one before it doesn't bring numbers
+    // back.
+    let mut image = planted(|image| (leaf(image, 200, 0, 0, 0), 0));
+    let mut root = plant::read(&image, 1);
+    root.set_mark(&common::AUTHORITY, 1 << 40).unwrap();
+    root.seal();
+    for (i, part) in root.octets().as_chunks().0.iter().enumerate() {
+        image.set_block(SLOTS[1] + i as u64, part);
+    }
+    let mut block = common::blank();
+    let mut writer = LogWriter::new(&mut block, &common::UUID, &root.log(), true);
+    writer.counter(&common::AUTHORITY, 70_000).unwrap();
+    writer.finish(1001, true).unwrap();
+    image.set_block(root.log().address, &block);
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::from_image(image);
+    let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!((report.replayed, report.cut), (1, None));
+    let (first, _) = store.reserve_block(&common::AUTHORITY, 1).unwrap();
+    assert!(first > 1 << 40, "{first}");
+
     // As many blocks as a log has, and then nothing more is read.
     let full = logged(&tree, |image, head| {
         let mut at = head;
@@ -823,7 +844,9 @@ fn any_damage_to_a_log_with_right_checksums() {
         for _ in 0..1 + rng.below(2) {
             let address = log[rng.below(log.len() as u64) as usize];
             let mut block = *image.block(address);
-            let used = usize::from(u16::from_be_bytes([block[8], block[9]]));
+            // The length before any damage, which may already be another.
+            let length = &whole.block(address)[8..10];
+            let used = usize::from(u16::from_be_bytes([length[0], length[1]]));
             let at = match rng.below(8) {
                 // The flags, the counts, and the next block's address.
                 0 => 4 + rng.below(6) as usize,
