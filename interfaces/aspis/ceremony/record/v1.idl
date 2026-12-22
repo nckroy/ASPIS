@@ -1,0 +1,322 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What the realm ceremony reads and writes on its own disk (ADR 0029): the
+//! facts that each of its questions rests on, the answers, the recovery key
+//! of a realm's root, and the results. It has types and no methods, and
+//! nobody serves it.
+//!
+//! C35 writes it. It stays unpublished until C36 has used it. The crate
+//! `aspis-ceremony` reads and writes the records, and checks what a field
+//! may hold beyond its type.
+//!
+//! **The disk has four areas,** each of whole sectors of 512 octets. Each
+//! holds one [aspis.ceremony.record/1.disk_header], then as many octets of
+//! body as it says, then zeros to the end of that sector. An area of zeros
+//! is empty.
+//!
+//! | Sectors | Magic | Body |
+//! |---|---|---|
+//! | 0 to 127 | `ASPISCEA` | [aspis.ceremony.record/1.answers] |
+//! | 128 to 135 | `ASPISCEK` | the root key's file, encrypted: a type of `aspis.keys.record/1` |
+//! | 136 | `ASPISCEY` | [aspis.ceremony.record/1.recovery_key], in test images only |
+//! | 256 to 767 | `ASPISCER` | [aspis.ceremony.record/1.results] |
+//!
+//! **How a question is asked and answered.** The ceremony logs a question's
+//! number and its facts, as the octets of the struct for that question. An
+//! answer repeats those octets. It counts only if they are the ones that the
+//! ceremony would log now. So no answer is ever taken for another node, or
+//! for things that have changed since it was given.
+//!
+//! Its object ID is `reserved(0x022e)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.keys/1.0.{key_state};
+use aspis.keys.record/1.0.{purpose};
+use aspis.time.date/1.0.{date};
+
+[id(aspis.ceremony.record), object_id(reserved(0x022e)), version(1.0), local]
+interface record {
+    /// The longest domain name of a realm, in octets (ADR 0083).
+    const max_domain: u32 = 249;
+    /// The longest name of a person, in octets, as in the tree's records.
+    const max_name: u32 = 255;
+    /// The rows of the key table.
+    const max_rows: u32 = 8;
+    /// The longest facts of a question, in octets.
+    const max_facts: u32 = 512;
+    /// The longest signed root of the tree, in octets.
+    const max_root: u32 = 3898;
+    /// Most files of a realm.
+    const max_files: u32 = 8;
+    /// Most octets of a realm's files together.
+    const max_file_octets: u32 = 98304;
+
+    /// What stands before the body in each area: 46 octets.
+    [closed]
+    struct disk_header {
+        /// Which area it is, in ASCII.
+        magic: array<u8, 8>,
+        /// The version of this form: 1.
+        format: u16,
+        /// The body's length in octets.
+        length: u32,
+        /// The body's SHA3-256.
+        hash: array<u8, 32>,
+    }
+
+    /// What a run of the ceremony does.
+    [closed]
+    enum session_kind: u8 {
+        /// It founds a realm.
+        found = 1,
+        /// It makes a new revocation list (CRL) with the saved root key.
+        crl = 2,
+    }
+
+    /// What the authorization service says of a realm on this node's disk.
+    [closed]
+    enum standing: u8 {
+        /// There is none, and it is certain that there was none.
+        no_realm = 1,
+        /// There is one.
+        realm = 2,
+        /// There is none now, and there may have been one.
+        not_known = 3,
+    }
+
+    /// Where the realm's policy numbers come from.
+    [closed]
+    enum policy_number: u8 {
+        /// The enterprise number that RFC 5612 keeps for documentation. A
+        /// realm with it is a test realm.
+        documentation = 1,
+    }
+
+    /// A public file of the realm, with the numbers of the authorization
+    /// service's own list, which takes this one's place once it is there.
+    [closed]
+    enum file_kind: u8 {
+        /// The root's own certificate.
+        root_certificate = 1,
+        /// The certificate of the key that signs the tree's roots.
+        tree_certificate = 2,
+        /// The certificate of the CA (certificate authority) for calls
+        /// between nodes.
+        rpc_ca_certificate = 3,
+        /// The certificate of the CA for HTTPS.
+        https_ca_certificate = 4,
+        /// The founding node's certificate.
+        node_certificate = 5,
+        /// The root's CRL.
+        crl = 6,
+        /// The signing request of the CA for calls between nodes.
+        rpc_ca_request = 7,
+        /// The signing request of the CA for HTTPS.
+        https_ca_request = 8,
+    }
+
+    // Question 1: which session is this?
+
+    [closed]
+    struct session_facts {
+        /// The node's authority.
+        node: uuid,
+        standing: standing,
+        /// The realm, if there is one.
+        realm: id?,
+    }
+
+    [closed]
+    struct session_answer {
+        facts: bytes<max_facts>,
+        kind: session_kind,
+    }
+
+    // Question 2: what is the realm called? It can never change.
+
+    [closed]
+    struct name_facts {
+        node: uuid,
+        /// The name that this node's identity is bound to already.
+        bound: string<max_domain>?,
+    }
+
+    [closed]
+    struct name_answer {
+        facts: bytes<max_facts>,
+        domain: string<max_domain>,
+        /// The same again.
+        again: string<max_domain>,
+    }
+
+    // Question 3: what time is it?
+
+    [closed]
+    struct time_facts {
+        node: uuid,
+        /// Whether somebody vouched for the clock already.
+        trusted: bool,
+    }
+
+    /// The time isn't the same when the answer is read, so the answer is a
+    /// window, at most an hour long.
+    [closed]
+    struct time_answer {
+        facts: bytes<max_facts>,
+        earliest: date,
+        latest: date,
+        /// The seconds to add to what the clock says, 0 if it is right.
+        offset_s: i64,
+        /// Whether the time may be before the clock's floor. It is for
+        /// someone who confirmed a date in the future by mistake.
+        go_back: bool,
+    }
+
+    // Question 4: who is the first administrator?
+
+    [closed]
+    struct administrator_facts {
+        node: uuid,
+        domain: string<max_domain>,
+    }
+
+    [closed]
+    struct administrator_answer {
+        facts: bytes<max_facts>,
+        /// 1 octet at least.
+        name: string<max_name>,
+    }
+
+    // Question 5: which policy number?
+
+    [closed]
+    struct number_facts {
+        domain: string<max_domain>,
+    }
+
+    [closed]
+    struct number_answer {
+        facts: bytes<max_facts>,
+        number: policy_number,
+    }
+
+    // Question 6: may these leftover keys be destroyed?
+
+    /// A row of the key table that no realm of this node's uses.
+    [closed]
+    struct leftover {
+        row: u8,
+        state: key_state,
+        /// These are absent if the row doesn't show them.
+        key: id?,
+        purpose: purpose?,
+    }
+
+    [closed]
+    struct leftovers_facts {
+        /// A damaged row may show nothing but its number, so without this
+        /// the facts could be another node's.
+        node: uuid,
+        /// By ascending row.
+        leftovers: seq<leftover, max_rows>,
+    }
+
+    [closed]
+    struct leftovers_answer {
+        facts: bytes<max_facts>,
+        /// Only yes is an answer.
+        yes: bool,
+    }
+
+    // Question 7: may the root key's file on this disk be replaced?
+
+    [closed]
+    struct file_facts {
+        /// The SHA3-256 of the area's 8 sectors.
+        hash: array<u8, 32>,
+    }
+
+    [closed]
+    struct file_answer {
+        facts: bytes<max_facts>,
+        /// Only yes is an answer.
+        yes: bool,
+    }
+
+    // Question 8: was there ever a realm on this node's disk?
+
+    [closed]
+    struct before_facts {
+        node: uuid,
+        /// The authority that the node had before this one, if the key
+        /// service names one.
+        former: uuid?,
+    }
+
+    [closed]
+    struct before_answer {
+        facts: bytes<max_facts>,
+        /// Whether there was one. **If no is wrong, the old tree stays on
+        /// the disk for good, unread.**
+        was: bool,
+        /// The authority that the node had when there was one, and absent if
+        /// there was none.
+        authority: uuid?,
+    }
+
+    /// The answers, in one record. One that is absent hasn't been given.
+    [closed]
+    struct answers {
+        session: session_answer?,
+        name: name_answer?,
+        time: time_answer?,
+        administrator: administrator_answer?,
+        number: number_answer?,
+        leftovers: leftovers_answer?,
+        file: file_answer?,
+        before: before_answer?,
+    }
+
+    /// The key that the root key's file is encrypted under. **Whoever has
+    /// both has the realm.** It is on the disk in test images only.
+    [closed]
+    struct recovery_key {
+        [sensitive] key: array<u8, 32>,
+    }
+
+    /// One of the realm's files, whose octets follow one another in the order
+    /// of these.
+    [closed]
+    struct file {
+        kind: file_kind,
+        length: u32,
+    }
+
+    /// What a run made. All of it is public.
+    [closed]
+    struct results {
+        kind: session_kind,
+        realm: id,
+        domain: string<max_domain>,
+        /// The founding node's object.
+        node: id,
+        /// The first administrator.
+        administrator: id,
+        /// The administrators' group.
+        administrators: id,
+        /// The authorization service.
+        service: id,
+        /// What a person compares to know the realm (ADR 0083).
+        fingerprint: array<u8, 32>,
+        /// The newest signed epoch.
+        epoch: u64,
+        /// The number of the newest CRL.
+        crl_number: u64,
+        /// The newest signed root (ADR 0084, rule 11).
+        root: bytes<max_root>,
+        files: seq<file, max_files>,
+        octets: bytes<max_file_octets>,
+    }
+}

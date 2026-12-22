@@ -42,8 +42,10 @@
 //! C25's `[local]` interfaces of the key service, `aspis.keys` and
 //! `aspis.keys.manage`, its records `aspis.keys.record`, which have no
 //! methods, and `aspis.store.genesis`, through which it reaches the storage
-//! server's genesis slot; the `[local]` interfaces of messages the kernel
-//! sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! server's genesis slot; `aspis.ceremony.record`, what the realm ceremony
+//! reads and writes on its disk, which has no methods (ADR 0029, C35); the
+//! `[local]` interfaces of messages the kernel sends (`aspis.kernel.fault`,
+//! `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

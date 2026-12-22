@@ -526,7 +526,7 @@ fn decode_frames_pick_what_c07_picks() {
 }
 
 /// Rules whose worst-case body doesn't fit idl-rt's 16 KiB cap with 1 KiB
-/// to spare, so `idl-decode` can't reach their upper range. Two of the
+/// to spare, so `idl-decode` can't reach their upper range. Three of the
 /// interfaces are stored, and no message has one of their rules as its body:
 ///
 /// - The boot manifest's (C19; `idl_targets::STORED`) the root server reads
@@ -535,8 +535,11 @@ fn decode_frames_pick_what_c07_picks() {
 /// - The authorization tree's (C27) are the records with a policy's text of
 ///   up to 48 KiB, and the union of the records, at most 65,536 octets each,
 ///   and `tree-record` reads them at their full size.
+/// - The realm ceremony's (C35) are its results, with up to 96 KiB of the
+///   realm's public files as one string of octets. `aspis-ceremony`'s tests
+///   read one at its full size.
 ///
-/// The third's are messages: every request and answer of the policy decision
+/// The fourth's are messages: every request and answer of the policy decision
 /// point's (C31), each one string of at most 65,536 octets. Past 16 KiB only
 /// the string's length differs, and
 /// [`the_longest_texts_of_the_pdp_are_judged`] judges both sides of that
@@ -544,6 +547,8 @@ fn decode_frames_pick_what_c07_picks() {
 const OUT_OF_REACH: &[&str] = &[
     "aspis.boot.manifest 1.0 t-entry",
     "aspis.boot.manifest 1.0 t-manifest",
+    "aspis.ceremony.record 1.0 t-results",
+    "aspis.ceremony.record 1.0 r-results",
     "aspis.pdp 1.0 evaluate request",
     "aspis.pdp 1.0 evaluate reply",
     "aspis.pdp 1.0 evaluations request",
@@ -1124,10 +1129,11 @@ fn the_call_tables_are_the_bindings() {
     };
     let have: BTreeSet<_> = TABLES.iter().map(|t| name(t.module)).collect();
     assert_eq!(have.len(), TABLES.len());
-    // aspis.keys.record, aspis.time.date and aspis.tree.record declare neither
-    // methods nor errors, so no reply can name an error of theirs. Nor do
-    // aspis.boot.manifest (C19) and aspis.directory.record (C23), which have
-    // rows all the same: an input names its row by its place, so the rows stay.
+    // aspis.ceremony.record, aspis.keys.record, aspis.time.date and
+    // aspis.tree.record declare neither methods nor errors, so no reply can
+    // name an error of theirs. Nor do aspis.boot.manifest (C19) and
+    // aspis.directory.record (C23), which have rows all the same: an input
+    // names its row by its place, so the rows stay.
     let has_messages = |m: &idl_rt::rules::Module| {
         let i = idl_repo::interface_of(m).unwrap();
         let mut members = i.checked.unit().members().iter();
