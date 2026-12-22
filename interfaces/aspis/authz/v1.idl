@@ -114,7 +114,8 @@ interface authz {
         /// The node has no clock that may be relied on, so nobody has
         /// compared their dates with one.
         undated = 4,
-        /// Three quarters of the audit log are used.
+        /// Three quarters of the audit log that usual sets may use are used,
+        /// or its links come near their end though the oldest are folded.
         log_filling = 8,
         /// Three quarters of the room for the tree are used.
         tree_filling = 16,

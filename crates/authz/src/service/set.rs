@@ -22,9 +22,9 @@ use idl_rt::{
     wire::{EncodeCx, EncodeError, Writer as Wire},
 };
 
-use super::{Authz, Phase};
+use super::{Authz, Phase, upkeep::Upkeep};
 use crate::{
-    disk::{NewEntry, NewNodes, Trouble},
+    disk::{Disk, NewEntry, NewNodes, Sizes, Trouble, free_record},
     error::{SetError, WaitsFor},
     limits::*,
     log::kind_of,
@@ -108,12 +108,8 @@ impl<W: World, S: Scheme> Authz<W, S> {
         if !self.rates.take(caller.client, cutting, now) {
             return Err(SetError::NotNow(WaitsFor::RATE));
         }
-        let kept = if cutting {
-            (0, 0)
-        } else {
-            (NODES_KEPT, UNITS_KEPT)
-        };
-        let done = self.make(turn, caller, &set, writer, kept, &Purpose::Next);
+        let room = if cutting { Room::CUTTING } else { Room::USUAL };
+        let done = self.make(turn, caller, &set, writer, &room, &Purpose::Next);
         if matches!(done, Err(SetError::NotNow(_))) {
             let now = self.w.now();
             self.rates.give_back(caller.client, cutting, now);
@@ -133,43 +129,29 @@ impl<W: World, S: Scheme> Authz<W, S> {
         }))
     }
 
-    /// Checks, writes, commits and signs a set whose form is right. `kept`
-    /// slots of nodes and units of records stay free.
+    /// Checks, writes, commits and signs a set whose form is right, within
+    /// this room.
     pub(super) fn make(
         &mut self,
         turn: Turn,
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        kept: (u32, u32),
+        room: &Room,
         purpose: &Purpose<'_>,
     ) -> Result<(u64, bool), SetError> {
         self.revert(turn).map_err(|e| self.refused(e))?;
         let sizes = self.sizes.clone();
-        let made = match self.write(turn, caller, set, writer, kept, purpose) {
+        let made = match self.write(turn, caller, set, writer, room, purpose) {
             Ok(Some(made)) => made,
             Ok(None) => return Ok((self.state().map_or(0, State::epoch), false)),
             Err(stop) => {
                 // What was written goes with the next turn's revert.
                 self.sizes = sizes;
-                return Err(match stop {
-                    Stop::Refused(e) => e,
-                    Stop::Trouble(e) => self.refused(e),
-                });
+                return Err(self.stopped(stop));
             }
         };
-        // No commit begins after the first part, so none ends too late. And
-        // nothing follows a page that came at the last moment.
-        let now = self.w.now();
-        let committed = if turn.is_late(now) {
-            Err(SetError::NotNow(WaitsFor::TIME))
-        } else {
-            self.commit(&made.files, now.after(STORAGE_LIMIT))
-        };
-        if let Err(e) = committed {
-            self.sizes = sizes;
-            return Err(e);
-        }
+        self.commit_in_time(turn, &made.files, sizes)?;
         // The epoch exists. From here on no page is touched.
         let was = self.state().map_or(0, State::epoch);
         if let Some(signed) = &mut self.signed
@@ -180,6 +162,10 @@ impl<W: World, S: Scheme> Authz<W, S> {
         }
         self.state = Some(made.state);
         self.today = made.date.map(|d| d.seconds());
+        if matches!(purpose, Purpose::First(..) | Purpose::NewKey(_)) {
+            // The realm's record may say something else now.
+            self.upkeep = Upkeep::default();
+        }
         if let Some(Accepted { proven, .. }) = purpose.accepted() {
             self.key = Some(proven.key.clone());
             self.dates = Some(proven.dates);
@@ -194,6 +180,37 @@ impl<W: World, S: Scheme> Authz<W, S> {
         Err(SetError::Unsigned(made.epoch))
     }
 
+    /// Why a turn's work on the files stopped, as its caller hears it.
+    pub(super) fn stopped(&mut self, stop: Stop) -> SetError {
+        match stop {
+            Stop::Refused(e) => e,
+            Stop::Trouble(e) => self.refused(e),
+        }
+    }
+
+    /// Commits what the first part of a turn wrote, or puts back the `sizes`
+    /// from before it.
+    ///
+    /// No commit begins after the first part, so none ends too late. And
+    /// nothing follows a page that came at the last moment.
+    pub(super) fn commit_in_time(
+        &mut self,
+        turn: Turn,
+        files: &[File],
+        sizes: Sizes,
+    ) -> Result<(), SetError> {
+        let now = self.w.now();
+        let done = if turn.is_late(now) {
+            Err(SetError::NotNow(WaitsFor::TIME))
+        } else {
+            self.commit(files, now.after(STORAGE_LIMIT))
+        };
+        if done.is_err() {
+            self.sizes = sizes;
+        }
+        done
+    }
+
     /// Steps 2 to 4 of a set: random octets, the checks, and everything that
     /// is written. `None` if the set changes nothing.
     fn write(
@@ -202,20 +219,12 @@ impl<W: World, S: Scheme> Authz<W, S> {
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        (nodes_kept, units_kept): (u32, u32),
+        room: &Room,
         purpose: &Purpose<'_>,
     ) -> Result<Option<Made>, Stop> {
         const NO_STATE: Stop = Stop::Refused(SetError::NotNow(WaitsFor::START));
         let old = self.state.take().ok_or(NO_STATE)?;
-        let result = self.write_after(
-            turn,
-            caller,
-            set,
-            writer,
-            (nodes_kept, units_kept),
-            purpose,
-            &old,
-        );
+        let result = self.write_after(turn, caller, set, writer, room, purpose, &old);
         self.state = Some(old);
         result
     }
@@ -227,7 +236,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        (nodes_kept, units_kept): (u32, u32),
+        room: &Room,
         purpose: &Purpose<'_>,
         old: &State,
     ) -> Result<Option<Made>, Stop> {
@@ -241,15 +250,9 @@ impl<W: World, S: Scheme> Authz<W, S> {
             _ => return Err(SetError::Sealed.into()),
         };
         let mut disk = self.disk(turn);
-        // 2: two salts, and the random field of an ID. The rest is spare, so
-        // that a set always draws the same.
-        let mut random = [0; 96];
-        let until = turn.call(disk.look()?, SMALL_LIMIT);
-        if disk.w.generate(&mut random, until).is_err() {
-            return Err(SetError::NotNow(WaitsFor::ENTROPY).into());
-        }
-        let until = turn.call(disk.look()?, SMALL_LIMIT);
-        let date = disk.w.date(until);
+        // 2.
+        let drawn = Drawn::draw(&mut disk)?;
+        let date = drawn.date;
         // 3.
         let check = Check::new(&mut disk, top, set, writer, realm, epoch);
         let Allowed {
@@ -271,28 +274,23 @@ impl<W: World, S: Scheme> Authz<W, S> {
             .collect();
         // At most `RECORD_MAX` each.
         let lens: Vec<u32> = records.iter().map(|r| r.len() as u32).collect();
-        let places = disk.place_records(&mut state.records, &lens, units_kept)?;
+        let places = disk.place_records(&mut state.records, &lens, room.units_kept)?;
         for (place, octets) in places.iter().zip(&records) {
             let at = u64::from(*place) * u64::from(UNIT);
             disk.put(File::Records, at, octets)?;
         }
-        let mut nodes = NewNodes::new(&mut disk, &mut state.nodes, nodes_kept);
+        let mut nodes = NewNodes::new(&mut disk, &mut state.nodes, room.nodes_kept);
         let top = aspis_tree::apply(&mut nodes, top, epoch, &changes(set, &places))
             .map_err(unexpected)?;
         let detached = nodes.finish()?;
-        if state.sweeps.len() + detached.len() > SWEEPS {
+        if !detached.is_empty() && state.sweeps.len() + detached.len() > room.sweeps {
             return Err(SetError::NotNow(WaitsFor::SWEEPS).into());
         }
         state.sweeps.extend(detached);
         // The old records' units are free for a later set, like the nodes'
         // slots: the new ones have their places already.
         for record in replaced.iter().flatten() {
-            let first = u32::try_from(record.at.0).unwrap_or(UNITS);
-            for unit in first..first.saturating_add(crate::disk::units(record.len)) {
-                if !state.records.set(unit, false) {
-                    return Err(Trouble::Damaged("a free unit in use").into());
-                }
-            }
+            free_record(&mut state.records, record)?;
         }
         let was = old.realm.map_or(NO_FILES, |r| r.files);
         let new = purpose.accepted();
@@ -328,26 +326,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             }),
         };
         let who = who(caller, set.actor, date);
-        let encoded = (
-            encode(MINOR, |w, cx| what.encode(w, cx)),
-            encode(MINOR, |w, cx| who.encode(w, cx)),
-            kind_of(&what),
-        );
-        let (Ok(what), Ok(who), Some(kind)) = encoded else {
-            return Err(Trouble::Damaged("an entry for the log").into());
-        };
-        let mut random = random.chunks(16);
-        let mut salt = || padded(random.next().unwrap_or_default());
-        let entry = NewEntry {
-            kind,
-            what: &what,
-            who: &who,
-            salts: (salt(), salt()),
-            random: padded(&salt()),
-            epoch,
-            date,
-        };
-        let newest = disk.append(&mut state, &entry)?;
+        let newest = drawn.log(&mut disk, &mut state, (&what, &who), epoch, None, room.log)?;
         let contents = Contents {
             tree: aspis_tree::root(top),
             audit: newest.hash,
@@ -420,6 +399,64 @@ impl<W: World, S: Scheme> Authz<W, S> {
     }
 }
 
+/// What each commit draws anew.
+pub(super) struct Drawn {
+    /// Two salts, and the random field of an ID. The rest is spare, so that
+    /// every commit draws the same.
+    random: [u8; 96],
+    pub date: Option<Date>,
+}
+
+impl Drawn {
+    pub fn draw<W: World>(disk: &mut Disk<'_, W>) -> Result<Self, Stop> {
+        let mut random = [0; 96];
+        let now = disk.look()?;
+        let until = disk.turn.call(now, SMALL_LIMIT);
+        if disk.w.generate(&mut random, until).is_err() {
+            return Err(SetError::NotNow(WaitsFor::ENTROPY).into());
+        }
+        let now = disk.look()?;
+        let until = disk.turn.call(now, SMALL_LIMIT);
+        let date = disk.w.date(until);
+        Ok(Self { random, date })
+    }
+
+    /// Writes an entry of the log. It is about this epoch, or was made while
+    /// it was the newest. `erased` is the row of a segment that goes in the
+    /// same commit.
+    pub fn log<W: World>(
+        &self,
+        disk: &mut Disk<'_, W>,
+        state: &mut State,
+        (what, who): (&What<'_>, &Who<'_>),
+        epoch: u64,
+        erased: Option<u8>,
+        room: LogRoom,
+    ) -> Result<Point, Trouble> {
+        let encoded = (
+            encode(MINOR, |w, cx| what.encode(w, cx)),
+            encode(MINOR, |w, cx| who.encode(w, cx)),
+            kind_of(what),
+        );
+        let (Ok(what), Ok(who), Some(kind)) = encoded else {
+            return Err(Trouble::Damaged("an entry for the log"));
+        };
+        let mut random = self.random.chunks(16);
+        let mut salt = || padded(random.next().unwrap_or_default());
+        let entry = NewEntry {
+            kind,
+            what: &what,
+            who: &who,
+            salts: (salt(), salt()),
+            random: padded(&salt()),
+            epoch,
+            date: self.date,
+            erased,
+        };
+        disk.append(state, &entry, room)
+    }
+}
+
 /// `apply` refuses nothing that the checks let pass, but for the files'
 /// trouble.
 fn unexpected(e: Error<Trouble>) -> Trouble {
@@ -429,7 +466,7 @@ fn unexpected(e: Error<Trouble>) -> Trouble {
     }
 }
 
-fn who<'a>(caller: &Caller<'a>, actor: Option<ObjectId>, date: Option<Date>) -> Who<'a> {
+pub(super) fn who<'a>(caller: &Caller<'a>, actor: Option<ObjectId>, date: Option<Date>) -> Who<'a> {
     Who {
         label: Str::from(caller.label),
         role: logged::Role(caller.role.0),

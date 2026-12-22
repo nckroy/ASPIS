@@ -100,6 +100,8 @@ pub(crate) enum Writer {
     Client(Role),
     /// The realm ceremony, by `found` and `replace_key`.
     Ceremony,
+    /// The service itself, which deletes what has expired.
+    Service,
 }
 
 /// A set whose form is right.

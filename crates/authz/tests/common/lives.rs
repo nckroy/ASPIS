@@ -11,7 +11,7 @@ use std::{
 
 use super::{Rng, model::*, papers::*, records::*, shop::Shop, sim::*};
 use aspis_authz::{Scheme, SetError, error::ReadError, service::Phase, world::SECOND};
-use aspis_tree::{Proof, proof::Answer};
+use aspis_tree::{Key, Proof, proof::Answer};
 
 const STEPS: u64 = 300;
 
@@ -62,6 +62,9 @@ struct Met {
     keys: AtomicU64,
     crls: AtomicU64,
     moves: AtomicU64,
+    collected: AtomicU64,
+    removed: AtomicU64,
+    erased: AtomicU64,
 }
 
 fn more(count: &AtomicU64) {
@@ -103,7 +106,11 @@ fn read<S: Scheme>(life: &mut Life<S>, rng: &mut Rng) {
             let asked = 1 + rng.below(epoch);
             let done = life.turn(|s| s.changes(&REPLICA, asked, 0));
             if let Done::Well(done) = done {
-                assert!(matches!(done, Ok(_) | Err(ReadError::NotNow)), "{done:?}");
+                let erased = life.log.made[&asked] <= life.log.erased;
+                match done {
+                    Ok(_) => assert!(!erased),
+                    Err(e) => assert!(e == ReadError::NotNow || erased && e == ReadError::Gone),
+                }
             }
         }
         _ => {
@@ -165,12 +172,23 @@ fn refused<S: Scheme>(life: &Life<S>, e: SetError, stored: bool, met: &Met) {
     }
 }
 
+/// The first day of what the root signs now. There are few, so that many
+/// lives use the same papers.
+fn issued<S: Scheme>(life: &Life<S>) -> i64 {
+    let today = life.machine.look().today().unwrap();
+    today - (today - MADE) % (30 * 86_400)
+}
+
 /// The root's work: a new key with one of the writers' sets, or a newer CRL.
 struct Roots {
     signer: fn(usize) -> Signer,
     key: usize,
     generation: u32,
     crl: u64,
+    /// The CRL's octets, since a number has one list.
+    list: &'static [u8],
+    /// How long the realm keeps its log.
+    keep: u32,
     /// The disk has moved, and no new key has come since. Then nothing is
     /// signed.
     restored: bool,
@@ -190,19 +208,31 @@ impl Roots {
         }
         let keys = [TREE, NEXT, LATER];
         let key = keys[(self.generation as usize) % keys.len()];
-        let (generation, number) = (self.generation + 1, self.crl + rng.below(2));
+        let generation = self.generation + 1;
+        let from = issued(life);
+        let (number, list) = match rng.below(2) {
+            0 => (self.crl, self.list),
+            _ => (self.crl + 1, crl_from(self.crl + 1, from, 90, &[])),
+        };
         // The key service has made a new key, and keeps the old one until
         // the new one is taken.
         life.machine.sim().signer = (self.signer)(key);
-        let certificate = tree(generation, key);
-        let set = wish.set.clone();
-        let done = life.turn(|s| {
-            let list = if number == 1 { EMPTY_CRL } else { crl(number) };
-            replace_key(s, &CEREMONY, &set, certificate, list)
-        });
+        let certificate = tree_from(ROOT_CER, generation, key, from, 90);
+        let mut set = wish.set.clone();
+        let keep = *rng.pick(&[7, 20, 365]).unwrap();
+        if keep != self.keep && set.changes.len() < 64 {
+            let record = |keep| realm_record(realm(), keep);
+            let change = Ask::put(Key::Realm.path(), record(keep), Some(record(self.keep)));
+            set = Asks {
+                next: set.next,
+                ..Asks::new(set.changes.into_iter().chain([change]))
+            };
+        }
+        let done = life.turn(|s| replace_key(s, &CEREMONY, &set, certificate, list));
         if life.settle(&set) {
             *shop = wish.then.clone();
-            (self.key, self.generation, self.crl) = (key, generation, number);
+            (self.key, self.generation) = (key, generation);
+            (self.crl, self.list, self.keep) = (number, list, life.plain.keeps() as u32);
             self.restored = false;
             more(&met.keys);
             assert!(matches!(
@@ -219,11 +249,11 @@ impl Roots {
     }
 
     fn new_crl<S: Scheme>(&mut self, life: &mut Life<S>, met: &Met) {
-        let list = crl(self.crl + 1);
+        let list = crl_from(self.crl + 1, issued(life), 90, &[]);
         let done = life.turn(|s| set_crl(s, &CEREMONY, list));
         let stored = life.settle(&Asks::default());
         if stored {
-            self.crl += 1;
+            (self.crl, self.list) = (self.crl + 1, list);
             more(&met.crls);
         }
         if let Done::Well(Err(e)) = done {
@@ -255,6 +285,7 @@ fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
 fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, met: &Met) {
     life.machine.sim().all_well();
     life.idle();
+    shop.collected(&life.collected);
     let mut rng = Rng::new(1);
     let mut bound = super::Bound::new(100, 60);
     while life.service.phase() == Phase::Restored {
@@ -263,6 +294,9 @@ fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, m
         roots.new_key(life, shop, &mut rng, met);
     }
     life.recover();
+    // A piece of upkeep that failed is tried again in a minute.
+    life.machine.sim().now += 60 * SECOND;
+    life.idle();
 }
 
 fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
@@ -273,6 +307,8 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
         key: TREE,
         generation: 1,
         crl: 1,
+        list: EMPTY_CRL,
+        keep: 365,
         restored: false,
     };
     let mut shop = Shop::default();
@@ -291,6 +327,8 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
             page: 20,
         },
     ][rng.below(4) as usize];
+    // In some lives a part of the log gets old.
+    let quiet = *rng.pick(&[2, 20, 80]).unwrap();
     let own = Rng::new(rng.next());
     life.machine.sim().reset(fates(own, weather));
     let mut starts = life.starts;
@@ -304,7 +342,9 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
             69 if rng.percent(30) => moves(&mut life, &mut roots, met),
             69 => {}
             70..92 => read(&mut life, &mut rng),
-            92..98 => life.machine.sim().now += rng.below(120 * SECOND),
+            92..96 => life.machine.sim().now += rng.below(120 * SECOND),
+            // Days in which nobody comes.
+            96 | 97 => life.machine.sim().now += rng.below(quiet * 86_400) * SECOND,
             power => life.restart(power == 98),
         }
         // The program calls this after every message, unless the next one
@@ -312,6 +352,10 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
         for _ in 0..rng.below(8) {
             life.turn(|s| s.background());
         }
+        shop.collected(&life.collected);
+        met.collected
+            .fetch_add(life.collected.len() as u64, Ordering::Relaxed);
+        life.collected.clear();
         // Each step moves the clock on a little.
         life.machine.sim().now += rng.below(10 * SECOND);
         assert_ne!(
@@ -331,6 +375,10 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
     met.starts.fetch_add(life.starts.into(), Ordering::Relaxed);
     end_well(&mut life, &mut shop, &mut roots, met);
     life.check();
+    life.all_removed();
+    met.removed
+        .fetch_add(life.log.removed.len() as u64, Ordering::Relaxed);
+    met.erased.fetch_add(life.log.erased, Ordering::Relaxed);
     assert_eq!(life.listed(), life.plain, "as a replica has it");
     // Whoever starts next finds the same.
     life.restart(true);
@@ -370,7 +418,8 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
     let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
     println!(
         "{seeds} lives in {:?}: {} epochs, {} starts, {} unfinished, {} unsigned, {} refused, \
-         {} broken, {} that changed nothing, {} new keys, {} new CRLs, {} moves",
+         {} broken, {} that changed nothing, {} new keys, {} new CRLs, {} moves, \
+         {} collected, {} swept, {} erased",
         began.elapsed(),
         count(&met.epochs),
         count(&met.starts),
@@ -382,6 +431,9 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         count(&met.keys),
         count(&met.crls),
         count(&met.moves),
+        count(&met.collected),
+        count(&met.removed),
+        count(&met.erased),
     );
     // Each of these came up often, or the lives aren't what they say.
     if seeds < 100 {
@@ -398,6 +450,9 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         &met.keys,
         &met.crls,
         &met.moves,
+        &met.collected,
+        &met.removed,
+        &met.erased,
     ] {
         assert!(count(met) >= seeds / 10);
     }

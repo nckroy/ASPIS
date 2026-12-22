@@ -4,6 +4,7 @@
 //! The service on a machine of the model, and one life of it.
 
 use std::{
+    collections::BTreeMap,
     num::NonZeroU32,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::LazyLock,
@@ -11,13 +12,18 @@ use std::{
 
 use aspis_authz::{
     Authz, Caller, Scheme, SetError,
+    log::Entry,
     service::{Next, Phase},
+    state::State,
     world::*,
 };
 use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN};
-use aspis_interfaces::aspis::tree::v1::{MINOR, types::Item};
+use aspis_interfaces::aspis::{
+    audit::v1::types::{Erased, RemovedItem, What, u1 as logged},
+    tree::v1::{MINOR, types::Item},
+};
 use aspis_tree::{
-    Path, Prefix,
+    Path, Prefix, record,
     root::{RootBody, TreeKey},
 };
 use aspis_x509::EnterpriseNumber;
@@ -25,11 +31,23 @@ use idl_rt::wire::{DecodeCx, Mode, Reader};
 
 use super::{
     Bound,
-    check::{self, Plain, Seen},
+    check::{self, Gone, Plain, Seen},
     papers,
     records::*,
     sim::*,
 };
+
+/// Whether a record's end was a day ago, or for a certificate the end of its
+/// week.
+fn is_over(record: &[u8], today: i64) -> bool {
+    const WEEK: i64 = 604_800;
+    let end = match record::decode(record).unwrap() {
+        record::Entry::Grant(grant) => grant.expires.unwrap().seconds,
+        record::Entry::Certificate(c) => (c.not_after.seconds / WEEK + 1) * WEEK,
+        other => panic!("{other:?} never expires"),
+    };
+    end + 86_400 <= today
+}
 
 /// The keys of aspis-x509's tests (`crates/x509/tests/data/README.md`).
 pub static KEYS: LazyLock<Vec<CompositeSigningKey>> = LazyLock::new(|| {
@@ -102,6 +120,29 @@ pub struct Life<S: Scheme> {
     /// The newest epoch that the disk has.
     pub epoch: u64,
     pub starts: u32,
+    /// What the log says.
+    pub log: Log,
+    /// What revocations cut off, which the log must say sometime.
+    pub gone: Vec<Gone>,
+    /// What the service has deleted since somebody asked.
+    pub collected: Vec<Path>,
+}
+
+/// What a reader of the log has learned, from entries that may be erased by
+/// now.
+#[derive(Default)]
+pub struct Log {
+    /// The number of the newest entry.
+    pub newest: u64,
+    /// How many commits were looked at.
+    commits: u64,
+    pub dates: BTreeMap<u64, i64>,
+    /// The number of the entry that made each epoch.
+    pub made: BTreeMap<u64, u64>,
+    pub removed: Vec<Gone>,
+    /// The last entry that was erased, and the last that was folded.
+    pub erased: u64,
+    pub folded: u64,
 }
 
 impl<S: Scheme> Life<S> {
@@ -115,6 +156,9 @@ impl<S: Scheme> Life<S> {
             seen: Seen::default(),
             epoch: 0,
             starts: 0,
+            log: Log::default(),
+            gone: Vec::new(),
+            collected: Vec::new(),
         };
         life.idle();
         assert_eq!(life.service.phase(), Phase::NoRealm);
@@ -168,6 +212,7 @@ impl<S: Scheme> Life<S> {
         self.machine.sim().begin_turn();
         let done = catch_unwind(AssertUnwindSafe(|| act(&mut self.service)));
         self.machine.sim().end_turn();
+        self.follow();
         match done {
             Ok(done) => Done::Well(done),
             Err(payload) => match payload.downcast::<Crash>() {
@@ -190,7 +235,119 @@ impl<S: Scheme> Life<S> {
     /// The set was stored as the next epoch.
     pub fn stored(&mut self, set: &Asks) {
         self.epoch += 1;
-        self.plain.apply(set, self.epoch);
+        self.gone.extend(self.plain.apply(set, self.epoch));
+    }
+
+    /// Reads the entry of the last turn's commit, if there was one, and
+    /// learns from it what the service did of itself.
+    pub fn follow(&mut self) {
+        let sim = self.machine.look();
+        let commits = sim.stored;
+        if commits == std::mem::replace(&mut self.log.commits, commits) {
+            return;
+        }
+        let state = sim.durable_state().unwrap();
+        let newest = state.realm.unwrap().newest.number;
+        let before = std::mem::replace(&mut self.log.newest, newest);
+        if newest == before {
+            return;
+        }
+        assert_eq!(newest, before + 1, "one entry for each commit");
+        let (link, octets) = check::newest(&sim, &state);
+        let entry = Entry::decode(&octets).unwrap();
+        let at = entry.who.at.as_ref().map(|at| at.seconds);
+        self.log.dates.extend(at.map(|at| (newest, at)));
+        // The service may have had a date before, and none for this entry.
+        let today = at.or_else(|| sim.today());
+        drop(sim);
+        let own = entry.who.role.0 == 0;
+        assert_eq!(own, entry.who.label.is_empty());
+        match &entry.what {
+            What::ChangeSet(set) if own => {
+                self.epoch += 1;
+                for change in set.changes.iter() {
+                    let logged::Change::Delete(gone) = change else {
+                        panic!("{change:?} by the service");
+                    };
+                    let path: Vec<u8> = gone.path.0.iter().collect();
+                    let path = Path::from_octets(path.try_into().unwrap()).unwrap();
+                    let record = self.plain.records.remove(&path).unwrap();
+                    assert!(is_over(&record, today.unwrap()), "{path:?} is needed");
+                    self.collected.push(path);
+                }
+            }
+            What::Removed(removed) => {
+                assert!(own && !removed.items.is_empty());
+                for item in removed.items.iter() {
+                    self.log.removed.push(match item {
+                        RemovedItem::Leaf(leaf) => {
+                            let path: Vec<u8> = leaf.path.0.iter().collect();
+                            let hash: Vec<u8> = leaf.hash.0.iter().collect();
+                            Gone::Leaf(path.try_into().unwrap(), hash.try_into().unwrap())
+                        }
+                        RemovedItem::Marker(marker) => {
+                            Gone::Marker(marker.prefix.to_vec(), marker.epoch)
+                        }
+                        other => panic!("{other:?}"),
+                    });
+                }
+            }
+            What::Erased(erased) => {
+                assert!(own);
+                self.erased(erased, today, &state);
+            }
+            _ => assert!(!own),
+        }
+        let makes = matches!(link.kind, 1 | 3 | 4);
+        assert_eq!(link.epoch, self.epoch + u64::from(makes && !own));
+        if makes {
+            assert!(self.log.made.insert(link.epoch, newest).is_none());
+        }
+    }
+
+    /// Only what is old enough goes, and all of it in order.
+    fn erased(&mut self, erased: &Erased<'_>, today: Option<i64>, state: &State) {
+        let log = &mut self.log;
+        let folded = state.realm.unwrap().folded.number;
+        if erased.first == 0 {
+            assert_eq!(erased.last, 0);
+            assert!(erased.folded.is_some(), "an entry about nothing");
+        } else {
+            assert_eq!(erased.first, log.erased + 1);
+            log.erased = erased.last;
+            // An entry without a date counts from the next one with a date.
+            let (_, date) = log.dates.range(erased.last..).next().unwrap();
+            let kept = self.plain.keeps() * 86_400;
+            assert!(*date + kept < today.unwrap(), "erased too early");
+        }
+        assert!((1..=log.erased).all(|n| state.segment_of(n).is_none()));
+        assert!(state.segment_of(log.erased + 1).is_some());
+        if let Some(point) = &erased.folded {
+            assert!(point.number == folded && folded > log.folded && folded <= log.erased);
+        }
+        assert_eq!(erased.folded.is_some(), folded != log.folded);
+        log.folded = folded;
+    }
+
+    /// Whatever was cut off is in the log, once, when nothing waits.
+    #[track_caller]
+    pub fn all_removed(&mut self) {
+        let state = self.machine.look().durable_state().unwrap();
+        assert!(state.sweeps.is_empty());
+        self.gone.sort();
+        self.log.removed.sort();
+        assert_eq!(self.gone, self.log.removed, "what was removed");
+    }
+
+    /// Somebody said that there never was a realm on this disk.
+    pub fn forget(&mut self) {
+        (self.epoch, self.plain, self.seen) = Default::default();
+        (self.gone, self.log.removed) = Default::default();
+        self.log = Log {
+            commits: self.log.commits,
+            ..Log::default()
+        };
+        self.machine.sim().bodies.clear();
     }
 
     /// Whatever became of a set, the disk says it. Gives whether it was
@@ -221,6 +378,18 @@ impl<S: Scheme> Life<S> {
                 }
                 Done::Well(Next::Idle(_)) => return,
             }
+        }
+    }
+
+    /// The service starts again, all goes well, and it has done none of its
+    /// own work yet but to sign.
+    pub fn begin(&mut self) {
+        self.restart(true);
+        self.machine.sim().all_well();
+        let mut bound = Bound::new(100, 60);
+        while self.service.phase() != Phase::Serving {
+            bound.step();
+            self.turn(|s| s.background()).well();
         }
     }
 

@@ -137,7 +137,8 @@ interface audit {
         hash: hash,
     }
 
-    /// Entries whose parts were erased. It makes no epoch.
+    /// Entries whose parts were erased, or links that were folded, or both.
+    /// It makes no epoch. `first` and `last` are 0 if no part was erased.
     struct erased {
         first: u64,
         last: u64,

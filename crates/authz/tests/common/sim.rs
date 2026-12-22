@@ -44,7 +44,7 @@ pub struct Octets {
 }
 
 impl Octets {
-    fn resize(&mut self, size: u64) {
+    pub fn resize(&mut self, size: u64) {
         assert!(size.is_multiple_of(PAGE as u64), "a size of {size}");
         let pages = size as usize / PAGE;
         assert!(pages >= self.pages.len(), "a file gets shorter");
@@ -259,6 +259,8 @@ pub struct Sim {
     pub bodies: BTreeMap<u64, Vec<u8>>,
     /// The epochs of the commits since the last reset.
     pub commits: Vec<u64>,
+    /// How many commits of a realm there ever were.
+    pub stored: u64,
     /// The most pages that a commit had, for each kind of file.
     pub pages: BTreeMap<File, usize>,
     pub most_pages: usize,
@@ -291,6 +293,7 @@ impl Sim {
             longest: 0,
             bodies: BTreeMap::new(),
             commits: Vec::new(),
+            stored: 0,
             pages: BTreeMap::new(),
             most_pages: 0,
             changes: 0,
@@ -459,7 +462,13 @@ impl Sim {
             let first = self.bodies.entry(epoch).or_insert_with(|| body.clone());
             assert_eq!(*first, body, "two bodies of epoch {epoch}");
             self.commits.push(epoch);
+            self.stored += 1;
         }
+    }
+
+    /// The date now, in seconds, if the node has one.
+    pub fn today(&self) -> Option<i64> {
+        self.date.map(|date| date + (self.now / SECOND) as i64)
     }
 
     /// The disk is an empty one.

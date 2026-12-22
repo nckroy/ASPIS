@@ -228,3 +228,67 @@ fn a_late_set_is_unsigned() {
     life.recover();
     life.check();
 }
+
+/// The service's own work: a look at the date, a sweep, the two trees of a
+/// pass for what has expired, the set that deletes it, and an erasure.
+#[test]
+fn no_piece_of_upkeep_is_too_long() {
+    let ready = || {
+        let mut life = founded();
+        life.machine.sim().signer = cheap(NEXT);
+        let path = aspis_tree::Key::Realm.path();
+        let days = |days| realm_record(realm(), days);
+        let shorter = Asks::new([Ask::put(path, days(7), Some(days(365)))]);
+        assert_eq!(life.new_key(&shorter, tree(2, NEXT), EMPTY_CRL), Ok(2));
+        let mut grant = GrantAt::new(object(1), Place(1, 1, 0, 0), 3, 0);
+        grant.expires = life.machine.look().today();
+        let set = Asks::new([
+            Head::new(object(1), 1, 1).put(None),
+            grant.put(None),
+            Ask::put(person_path(1), person_record(1, true), None),
+        ]);
+        life.make(&ALL, &set.next(3));
+        let gone = Ask::Revoke(person_path(1).octets().to_vec());
+        life.make(&ALL, &Asks::new([gone]));
+        life.machine.sim().now += 10 * 86_400 * SECOND;
+        life
+    };
+    let mut life = ready();
+    life.machine.sim().all_well();
+    life.idle();
+    assert_eq!((life.log.removed.len(), life.collected.len()), (1, 1));
+    // Their entries are new, so nothing is erased before they are old.
+    assert_eq!((life.log.newest, life.log.erased), (6, 0));
+    let later = || {
+        let mut life = ready();
+        life.machine.sim().all_well();
+        life.idle();
+        life.machine.sim().now += 10 * 86_400 * SECOND;
+        life
+    };
+    let mut life = later();
+    life.idle();
+    assert_eq!((life.log.newest, life.log.erased), (7, 6));
+    let mut longest = Vec::new();
+    for before in 0..16 {
+        let made = || {
+            let mut life = if before < 8 { ready() } else { later() };
+            life.machine.sim().all_well();
+            for _ in 0..before % 8 {
+                life.turn(|s| s.background()).well();
+            }
+            life
+        };
+        // The last ones have nothing to do, which takes no call.
+        let mut last = made();
+        last.machine.sim().all_well();
+        last.turn(|s| s.background()).well();
+        if last.machine.look().trace.is_empty() {
+            continue;
+        }
+        longest.push(slow_at_each(made, |s| s.background()) / MS);
+    }
+    println!("longest pieces of upkeep in ms: {longest:?}");
+    let most = LONGEST_TURN_MS - VERIFY / MS;
+    assert!(longest.len() >= 8 && longest.iter().all(|ms| *ms <= most));
+}

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use aspis_authz::Caller;
 use aspis_tree::{Path, hash};
 
-use super::{Rng, records::*};
+use super::{Rng, papers::MADE, records::*};
 
 #[derive(Clone)]
 struct Thing {
@@ -30,6 +30,16 @@ pub struct Shop {
     weeks: BTreeSet<u32>,
     /// Numbers are given once.
     last: u64,
+}
+
+/// The first of the weeks in which certificates expire. It ends in the first
+/// days of a life.
+const FIRST_WEEK: u32 = 2_976;
+
+/// Many things expire within the year of a life, and some never.
+fn some_day(rng: &mut Rng) -> Option<i64> {
+    let day = MADE + rng.below(200) as i64 * 86_400;
+    rng.percent(60).then_some(day)
 }
 
 /// A set, and what is expected of it.
@@ -55,6 +65,17 @@ fn covers(place: &Place, inner: &Place) -> bool {
 }
 
 impl Shop {
+    /// The service has deleted these, since they expired.
+    pub fn collected(&mut self, paths: &[Path]) {
+        for path in paths {
+            for thing in &mut self.things {
+                thing.grants.retain(|_, grant| grant.path() != *path);
+            }
+            self.certificates
+                .retain(|(week, n), _| certificate_path(issuer(1), *week, *n) != *path);
+        }
+    }
+
     fn number(&mut self) -> u64 {
         self.last += 1;
         self.last
@@ -117,7 +138,8 @@ impl Shop {
         let mut changes = vec![head.put(None)];
         let mut grants = BTreeMap::new();
         for n in 1..=head.highest {
-            let grant = GrantAt::new(object, Place(1, n, 0, 0), epoch, rng.below(3) as u8);
+            let mut grant = GrantAt::new(object, Place(1, n, 0, 0), epoch, rng.below(3) as u8);
+            grant.expires = some_day(rng);
             changes.push(grant.put(None));
             grants.insert(grant.place, grant);
         }
@@ -155,7 +177,8 @@ impl Shop {
         let mut changes = vec![thing.head.put(Some(&old))];
         for n in old.highest + 1..=thing.head.highest {
             let place = Place(generation, n, 0, 0);
-            let grant = GrantAt::new(old.object, place, epoch, rng.below(3) as u8);
+            let mut grant = GrantAt::new(old.object, place, epoch, rng.below(3) as u8);
+            grant.expires = some_day(rng);
             changes.push(grant.put(None));
             thing.grants.insert(place, grant);
         }
@@ -177,7 +200,8 @@ impl Shop {
         } else {
             Place(generation, a, b, children)
         };
-        let grant = GrantAt::new(above.object, place, epoch, above.passes - 1);
+        let mut grant = GrantAt::new(above.object, place, epoch, above.passes - 1);
+        grant.expires = some_day(rng);
         let raised = GrantAt { children, ..above };
         let grants = &mut then.things[i].grants;
         grants.insert(raised.place, raised);
@@ -193,7 +217,7 @@ impl Shop {
         let mut then = self.clone();
         let new = GrantAt {
             passes: old.passes - rng.below(u64::from(old.passes) + 1) as u8,
-            expires: Some(rng.below(1 << 40) as i64),
+            expires: some_day(rng),
             ..old
         };
         then.things[i].grants.insert(new.place, new);
@@ -307,7 +331,7 @@ impl Shop {
     }
 
     fn certificate(&self, rng: &mut Rng) -> Option<Wish> {
-        let week = 3_000 + rng.below(3) as u32;
+        let week = FIRST_WEEK + rng.below(12) as u32;
         if self.weeks.contains(&week) {
             return None;
         }

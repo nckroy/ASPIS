@@ -192,10 +192,13 @@ struct Measured {
     service: Authz<Apart, Composite>,
     /// What it keeps between turns.
     own: usize,
+    /// What must be on the disk. Its own service isn't used.
+    life: Life<Composite>,
 }
 
 impl Measured {
-    fn new(machine: &Machine) -> Self {
+    fn new(life: Life<Composite>) -> Self {
+        let machine = &life.machine;
         let meter = Meter::default();
         let apart = Apart(machine.clone(), meter.clone());
         let before = live();
@@ -205,6 +208,7 @@ impl Measured {
             machine: machine.clone(),
             meter,
             service,
+            life,
         }
     }
 
@@ -224,6 +228,7 @@ impl Measured {
         self.meter.look();
         self.own = live() - self.meter.0.others.get();
         self.machine.sim().end_turn();
+        self.life.follow();
         (done, self.meter.0.most.get())
     }
 
@@ -283,9 +288,9 @@ impl Measured {
 
 #[test]
 fn the_largest_sets_fit_in_the_heap() {
-    let (mut life, policies) = full::<Composite>(real(TREE));
+    let (life, policies) = full::<Composite>(real(TREE));
     life.machine.sim().crash(true);
-    let mut service = Measured::new(&life.machine);
+    let mut service = Measured::new(life);
     service.idle("a start");
 
     // The sets of `limits.rs`.
@@ -295,8 +300,8 @@ fn the_largest_sets_fit_in_the_heap() {
         Ask::put(path, longer(some(i), 131_072 / 64 - 40), Some(old))
     }));
     let done = service.submit("64 records of 2 KB", &POLICY, &long);
-    assert_eq!(done, Ok((life.epoch + 1, true)));
-    life.stored(&long);
+    assert_eq!(done, Ok((service.life.epoch + 1, true)));
+    service.life.stored(&long);
 
     let gone = |weeks: std::ops::Range<u32>| {
         Asks::new(weeks.map(|week| {
@@ -308,16 +313,16 @@ fn the_largest_sets_fit_in_the_heap() {
     assert_eq!(done, Err(SetError::Spread));
     let set = gone(0..WEEKS / 2);
     let done = service.submit("32 deep deletions", &CA, &set);
-    assert_eq!(done, Ok((life.epoch + 1, true)));
-    life.stored(&set);
+    assert_eq!(done, Ok((service.life.epoch + 1, true)));
+    service.life.stored(&set);
     // The long records' room is free again after this.
     let set = Asks::new((0..64).map(|i| {
         let path = small(some(i)).0;
         Ask::delete(path, &longer(some(i), 131_072 / 64 - 40))
     }));
     let done = service.submit("64 deletions", &POLICY, &set);
-    assert_eq!(done, Ok((life.epoch + 1, true)));
-    life.stored(&set);
+    assert_eq!(done, Ok((service.life.epoch + 1, true)));
+    service.life.stored(&set);
     // So is that of enough nodes for the next one.
     for n in 10..18 {
         let set = Asks::new((0..64).map(|i| {
@@ -325,8 +330,8 @@ fn the_largest_sets_fit_in_the_heap() {
             Ask::delete(path, &record)
         }));
         let done = service.submit("64 deletions", &POLICY, &set);
-        assert_eq!(done, Ok((life.epoch + 1, true)));
-        life.stored(&set);
+        assert_eq!(done, Ok((service.life.epoch + 1, true)));
+        service.life.stored(&set);
     }
     // As many octets as a call carries, and as many nodes too.
     let mut both = gone(WEEKS / 2..WEEKS).changes;
@@ -338,17 +343,17 @@ fn the_largest_sets_fit_in_the_heap() {
     let octets = both.records().len();
     assert!((126_000..=131_072).contains(&octets), "{octets}");
     let done = service.submit("32 of them, with 32 records of 4 KB", &ALL, &both);
-    assert_eq!(done, Ok((life.epoch + 1, true)));
-    life.stored(&both);
+    assert_eq!(done, Ok((service.life.epoch + 1, true)));
+    service.life.stored(&both);
     // The branches that a revocation leaves are swept.
     let marks = Asks::new((0..64).map(|i| Ask::Revoke(small(some(i) + 1).0.octets().to_vec())));
     let done = service.submit("64 revocations", &POLICY, &marks);
-    assert_eq!(done, Ok((life.epoch + 1, true)));
-    life.stored(&marks);
+    assert_eq!(done, Ok((service.life.epoch + 1, true)));
+    service.life.stored(&marks);
     service.idle("the work after them");
 
     // What reads.
-    let epoch = life.epoch;
+    let epoch = service.life.epoch;
     let path = small(some(3) + 5).0.octets();
     let list = service.show(
         "list",
@@ -368,12 +373,22 @@ fn the_largest_sets_fit_in_the_heap() {
     assert_eq!(service.show("links", links, |r| r.map(|l| l.len())), Ok(64));
     let entry = |s: &mut Authz<Apart, _>| s.entry(epoch - 1, true, 0);
     assert!(service.show("entry", entry, |r| r.is_ok()));
+
+    // A year later much has expired, and the log is old.
+    let was = service.life.collected.len();
+    for _ in 0..60 {
+        let days = if service.life.log.erased == 0 { 700 } else { 0 };
+        service.machine.sim().now += (days * 86_400 + 60) * SECOND;
+        service.idle("collection and erasure");
+    }
+    assert!(service.life.collected.len() - was > 1_000);
+    assert!(service.life.log.erased > 0);
     // The stack at the calls to the world. What a check of a signature takes
     // isn't in it.
     let depth = service.meter.0.depth.get();
     println!("the stack: {} KiB", depth.div_ceil(1024));
     assert!(depth > 0 && depth <= STACK, "{depth} octets of the stack");
-    drop(service);
+    let mut life = service.life;
 
     // All of it was on the disk.
     life.restart(true);

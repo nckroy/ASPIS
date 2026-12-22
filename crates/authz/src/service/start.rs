@@ -15,7 +15,7 @@ use aspis_interfaces::aspis::{authz::v1::types::Role, tree::v1::types::FileKind}
 use aspis_object_id::{ObjectId, Uuid, well_known};
 use aspis_tree::{Node, ReadNodes, root::TreeKey};
 
-use super::{Authz, Next, Phase, Retry, Signed};
+use super::{Authz, Next, Phase, Retry, Signed, upkeep::Upkeep};
 use crate::{
     disk::{Sizes, Trouble},
     error::{SetError, WaitsFor, Why},
@@ -363,6 +363,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             },
         };
         self.state = Some(state);
+        self.upkeep = Upkeep::default();
         self.enter(phase);
     }
 
