@@ -12,7 +12,9 @@
 //! - [`receive()`]: one frame from the wire, checked in a fixed order. The
 //!   first failure drops it, and [`Dropped`] says why;
 //! - [`nd`]: the options of neighbor discovery's messages;
-//! - [`send`]: the frames that a node sends.
+//! - [`send`]: the frames that a node sends;
+//! - [`policy`]: who may use UDP, on which port and with whom;
+//! - [`flows`]: which session has each of those ports now.
 //!
 //! **The wire is hostile.** Nothing is answered while a frame is checked.
 //! A node sends no ICMPv6 errors, so nobody can use it to reflect traffic
@@ -35,8 +37,10 @@
 pub mod addr;
 pub mod checksum;
 mod drops;
+pub mod flows;
 pub mod nd;
 mod octets;
+pub mod policy;
 mod receive;
 pub mod send;
 #[cfg(feature = "testing")]

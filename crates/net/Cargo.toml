@@ -21,8 +21,11 @@ autotests = false
 # frames. It uses the heap.
 testing = []
 
+# For the test build of the server only: the flows of the tests' clients.
+test-flows = []
+
 [dev-dependencies]
-aspis-net = { path = ".", features = ["testing"] }
+aspis-net = { path = ".", features = ["testing", "test-flows"] }
 
 [lints]
 workspace = true
@@ -42,3 +45,7 @@ path = "tests/messages.rs"
 [[test]]
 name = "bad_frames"
 path = "tests/bad_frames.rs"
+
+[[test]]
+name = "flows"
+path = "tests/flows.rs"
