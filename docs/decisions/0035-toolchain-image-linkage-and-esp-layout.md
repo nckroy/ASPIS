@@ -30,7 +30,8 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 
 1. **The toolchain is pinned stable Rust.**
    - `rust-toolchain.toml` pins Rust 1.100.0, with the `aarch64-unknown-uefi` and `aarch64-unknown-none` targets. Moving to a newer release is a commit of its own, which must keep the build reproducible ([0038](0038-reproducible-builds-and-provenance.md)).
-   - No nightly feature is used. If a later chunk needs one, that is a decision for that chunk.
+   - No nightly feature is used, with one exception, which the project owner decided on 2026-12-22: the policy decision point (C32) and the policy service (C33), and no other program, may be built with unstable Rust features. Cedar, their policy engine ([0018](0018-cedar-policy-language.md)), needs Rust's standard library, `std`, which ASPIS can't build without them (rule 5). The compiler stays the pinned stable one, and one setting, `RUSTC_BOOTSTRAP=1`, turns the features on for the builds of those two programs. The check that no other program has the setting comes with C26a, the part of C26 that makes a small `std` for the two. Neither is built yet.
+   - If a later chunk needs an unstable feature for another program, that is a decision for that chunk. The graphics layer (C44) is expected to ask.
 2. **The stub and the kernel are built separately.**
    - The boot stub is built for `aarch64-unknown-uefi`.
    - The kernel is built for `aarch64-unknown-none` as a static, position-independent ELF, linked in the upper half of the address space with a linker script of its own. C05 fixes the exact base.
@@ -45,7 +46,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 5. **User-space programs are `no_std` until there is a std port.**
    - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and link settings.
    - Each program is a static position-independent executable (PIE), linked with `-pie`, `--no-dynamic-linker`, `-z text`, `-z max-page-size=4096`, `-z separate-loadable-segments` and `--build-id=none`, in the `user` profile, which turns on fat LTO. LTO compiles the prebuilt `core` with the program's relocation model, so no relocation lands in a read-only segment: the spawner maps read-only segments in place, and the stub's copy of the root server never patches a read-only page ([kernel specification, K79](../design/kernel-specification.md#k79-relocations-in-user-programs)). Each program's `build.rs` passes the flags, and the build checks every program against the load policy.
-   - A Rust standard library for ASPIS needs a custom target, and so nightly, until `build-std` is stable. Whether and when to port it is decided when the POSIX personality or applications need it.
+   - A Rust standard library for ASPIS needs a custom target, and so nightly, until `build-std` is stable. C26a makes a small one for the two programs of rule 1's exception. Whether and when to port it for others is decided when the POSIX personality or applications need it.
 6. **The disk has a GUID Partition Table (GPT), and its EFI system partition has two slots.**
 
    | Path | Contents |
@@ -70,7 +71,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 
 ## Consequences
 
-- **Stable Rust only.** Upgrades are predictable, and nothing in M1 depends on an unstable feature. The cost comes later: a std port needs either nightly or a stable `build-std`.
+- **Stable Rust, but for two programs.** Upgrades are predictable, and nothing built so far depends on an unstable feature. The policy decision point and the policy service will (rule 1): their small `std` has to be kept in step with each Rust release, and the features may change.
 - **The kernel keeps its own target and linker script.** The stub does the PE work, and the kernel never deals with PE relocation.
 - **The stub has more to do.** It parses an ELF, places it and applies relocations, which is about what a small loader does. In return, the stub can place the kernel anywhere, which C78's hardening needs.
 - **The stub's loader must handle every relocation.** It applies every entry of the `DT_RELA` table, including those in read-only segments. It refuses any relocation type other than `R_AARCH64_RELATIVE`, and an image that has any other kind of relocation table: `DT_REL`, `DT_RELR` or PLT relocations (`DT_JMPREL`).
@@ -86,4 +87,4 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 - [LLD COFF driver](https://github.com/llvm/llvm-project/blob/main/lld/COFF/Driver.cpp) (`/version`, `/Brepro`, `/DEBUG:NONE`)
 - [Linux arm64 booting](https://docs.kernel.org/arch/arm64/booting.html); [UAPI Group: Unified Kernel Image](https://uapi-group.org/specifications/specs/unified_kernel_image/)
 - [GRUB 2.14 `linux` loader for EFI](https://cgit.git.savannah.gnu.org/cgit/grub.git/tree/grub-core/loader/efi/linux.c?h=grub-2.14)
-- [0006. Boot: a UEFI PE32+ image loaded by GRUB](0006-uefi-boot-image.md); [0045. Linking the kernel and the stub on stable Rust](0045-linking-the-kernel-and-stub-on-stable-rust.md)
+- [0006. Boot: a UEFI PE32+ image loaded by GRUB](0006-uefi-boot-image.md); [0018. Cedar as the realm's policy language and engine](0018-cedar-policy-language.md); [0045. Linking the kernel and the stub on stable Rust](0045-linking-the-kernel-and-stub-on-stable-rust.md)
