@@ -75,8 +75,8 @@ impl Shared for Traced<'_> {
     fn size(&self) -> usize {
         self.0.size()
     }
-    fn address(&self) -> u64 {
-        self.0.address()
+    fn address(&self, at: usize) -> u64 {
+        self.0.address(at)
     }
     fn load8(&mut self, at: usize) -> u8 {
         self.log(Load(at, 1));

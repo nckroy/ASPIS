@@ -804,8 +804,8 @@ impl Shared for Bench<'_, '_> {
     fn size(&self) -> usize {
         MEMORY
     }
-    fn address(&self) -> u64 {
-        ADDRESS
+    fn address(&self, at: usize) -> u64 {
+        ADDRESS + at as u64
     }
     fn load8(&mut self, at: usize) -> u8 {
         u8::from_le_bytes(self.load(at))

@@ -8,7 +8,7 @@ mod common;
 
 use std::cell::RefCell;
 
-use aspis_virtio::model::{BAR, COMMON, DATA, Device, MEMORY, NOTIFY};
+use aspis_virtio::model::{ADDRESS, BAR, COMMON, DATA, Device, MEMORY, NOTIFY};
 use aspis_virtio::queue::{MAX_SIZE, RINGS};
 use aspis_virtio::{Broken, Queue, Refused, Regions, Registers, Segment, Shared, Transport};
 use common::{Driver, FEATURES, device, slot};
@@ -344,15 +344,17 @@ fn bad_requests_are_refused() {
     assert_eq!(ends, Ok(()));
 }
 
-/// The model's memory, said to be larger than any one request may be.
-struct Large<S>(S);
+/// The model's memory, said to be larger than any one request may be. The
+/// device sees each page this much further on than where it would follow the
+/// one before.
+struct Large<S>(S, u64);
 
 impl<S: Shared> Shared for Large<S> {
     fn size(&self) -> usize {
         1 << 40
     }
-    fn address(&self) -> u64 {
-        self.0.address()
+    fn address(&self, at: usize) -> u64 {
+        self.0.address(at) + at as u64 / 4096 * self.1
     }
     fn load8(&mut self, at: usize) -> u8 {
         self.0.load8(at)
@@ -402,7 +404,7 @@ fn the_longest_request() {
     let device = RefCell::new(Device::new());
     let mut driver = Driver::new(&device);
     driver.settle().unwrap();
-    let mut memory = Large(driver.bench);
+    let mut memory = Large(driver.bench, 0);
     let mut queue = Queue::new(0);
     driver
         .transport
@@ -474,4 +476,32 @@ fn a_queue_is_told_at_its_own_place() {
         assert_eq!(told, Ok(true));
     }
     assert_eq!(log.1, [(NOTIFY + 20, 1), (NOTIFY + 36, 0)]);
+}
+
+/// Without an IOMMU each page may be anywhere. The device gets each
+/// segment's own address, and never one that runs on into a page elsewhere.
+#[test]
+fn pages_that_dont_follow() {
+    let device = RefCell::new(Device::new());
+    let mut driver = Driver::new(&device);
+    driver.settle().unwrap();
+    let mut memory = Large(driver.bench, 0x10_0000);
+    let mut queue = Queue::new(0);
+    driver
+        .transport
+        .attach(&mut memory, &mut queue, 0, None)
+        .unwrap();
+    let (r, w) = (Segment::readable, Segment::writable);
+    for over in [r(RINGS + 4095, 2), w(RINGS, 4097), w(RINGS + 1, 4096)] {
+        let refused = queue.submit(&mut memory, &[over], 0);
+        assert_eq!(refused, Err(Refused::Place), "{over:?}");
+    }
+    let good = [r(RINGS, 4096), w(2 * RINGS + 8, 4088)];
+    queue.submit(&mut memory, &good, 0).unwrap();
+    let at = |n: usize| {
+        let d = device.borrow();
+        u64::from_le_bytes(d.memory[16 * n..][..8].try_into().unwrap())
+    };
+    assert_eq!(at(0), ADDRESS + 0x1000 + 0x10_0000);
+    assert_eq!(at(1), ADDRESS + 0x2000 + 0x20_0000 + 8);
 }

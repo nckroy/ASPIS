@@ -7,8 +7,11 @@
 //! as a slice, which would let the compiler read a value twice, or make up a
 //! write: each load and store is a call, and data is copied in and out.
 
+/// The page of 4 KiB: within one, the device's addresses follow each other.
+pub const PAGE: usize = 4096;
+
 /// One stretch of shared memory: the driver sees it at offsets from 0, and
-/// the device from [`address`](Shared::address) on.
+/// the device at each page's [`address`](Shared::address).
 ///
 /// - Each load and store is one access of its size, which the compiler
 ///   neither repeats, splits, merges nor drops. `at` is a multiple of its
@@ -26,8 +29,12 @@
 pub trait Shared {
     /// Its size in octets.
     fn size(&self) -> usize;
-    /// Where the device sees its first octet.
-    fn address(&self) -> u64;
+    /// Where the device sees the octet `at`, which is inside. The addresses
+    /// of one [`PAGE`] follow each other, and it starts at a multiple of the
+    /// page's size. The next page may be anywhere, where no IOMMU
+    /// (input/output memory management unit) stands between the device and
+    /// memory.
+    fn address(&self, at: usize) -> u64;
 
     fn load8(&mut self, at: usize) -> u8;
     fn load16(&mut self, at: usize) -> u16;

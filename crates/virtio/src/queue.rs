@@ -15,7 +15,7 @@
 //! | An entry's `len` | Once. It is no more than the octets that the device may write in that chain, or the queue is broken |
 //! | `used.flags` | Once for each notification, as a hint |
 
-use crate::Shared;
+use crate::{Shared, memory::PAGE};
 
 /// Most entries of a queue.
 pub const MAX_SIZE: u16 = 64;
@@ -84,7 +84,8 @@ pub enum Refused {
     Order,
     /// A segment has no octets, or the request has 2^32 or more.
     Length,
-    /// A segment isn't inside the shared memory, or meets the queue's rings.
+    /// A segment isn't inside the shared memory, meets the queue's rings, or
+    /// crosses into a page that doesn't follow for the device.
     Place,
 }
 
@@ -251,10 +252,8 @@ impl Queue {
         if !self.rings.is_multiple_of(RINGS) || end > memory.size() {
             return None;
         }
-        // The whole of the memory has addresses, so no segment's overflows.
-        memory.address().checked_add(memory.size() as u64)?;
-        let page = memory.address() + self.rings as u64;
-        if !page.is_multiple_of(16) {
+        let page = memory.address(self.rings);
+        if !page.is_multiple_of(16) || page.checked_add(RINGS as u64).is_none() {
             return None;
         }
         for at in (self.rings..end).step_by(8) {
@@ -306,7 +305,7 @@ impl Queue {
             if left > 0 {
                 flags |= NEXT;
             }
-            memory.store64(descriptor, memory.address() + s.at as u64);
+            memory.store64(descriptor, memory.address(s.at));
             memory.store32(descriptor + 8, s.octets);
             memory.store16(descriptor + 12, flags);
             memory.store16(descriptor + 14, if left > 0 { next } else { 0 });
@@ -354,7 +353,7 @@ impl Queue {
             }
             let end = s.at.checked_add(s.octets as usize).ok_or(Refused::Place)?;
             let apart = end <= self.rings || s.at >= self.rings + RINGS;
-            if end > memory.size() || !apart {
+            if end > memory.size() || !apart || !in_one_run(memory, s.at, end) {
                 return Err(Refused::Place);
             }
         }
@@ -442,4 +441,18 @@ impl Queue {
         self.free += descriptors;
         self.out -= 1;
     }
+}
+
+/// Whether the device sees the octets from `at` to before `end`, which are
+/// inside the memory, at addresses that follow each other.
+fn in_one_run<M: Shared>(memory: &M, at: usize, end: usize) -> bool {
+    let first = memory.address(at);
+    let mut next = at - at % PAGE + PAGE;
+    while next < end {
+        if first.checked_add((next - at) as u64) != Some(memory.address(next)) {
+            return false;
+        }
+        next += PAGE;
+    }
+    true
 }
