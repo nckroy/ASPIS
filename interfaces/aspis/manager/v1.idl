@@ -64,25 +64,30 @@ interface manager {
     error over_share = 3;
 
     /// The process is ready to serve. An ordered start waits for this
-    /// before it starts what comes next (ADR 0073, rule 3).
+    /// before it starts what comes next (ADR 0073, rule 3). It comes after
+    /// what the manager needs of the process for others, its grant minter
+    /// above all: before that the manager refuses it, as it does a second
+    /// `announce`, with the system error `method_not_granted`.
     [idempotent]
     @1 ready();
 
     /// Hands the manager the capability that mints the process's bind
-    /// grants. A process that serves others calls it once, as it starts.
+    /// grants. A process that serves others calls it once, as it starts, and
+    /// before `ready`.
     @2 announce(grant_minter: cap<aspis.bind.grants/1>);
 
     /// Reports the process's state. `detail` is a number of the process's
     /// own, for the log. An ordered start may wait for a process to report
     /// `running` with a certain `detail` before it starts what comes next
-    /// (ADR 0073, rule 3). `waiting_for` comes with `waiting` alone.
+    /// (ADR 0073, rule 3), and no later report takes that back.
+    /// `waiting_for` comes with `waiting` alone.
     @3 report(status: status, detail: u32, waiting_for: waiting_for?);
 
     /// Configures a scheduling context that the process made, since only
     /// its manager holds scheduling control: a budget of `budget`
     /// microseconds every `period` microseconds on core `core`, with
-    /// `extra_refills` refills past the minimum, and the badge its faults
-    /// carry. The arguments are
+    /// `extra_refills` refills past the minimum, and the badge its timeout
+    /// faults carry. `core` counts the cores online, from 0. The others are
     /// [aspis.kernel.sched_control/1.configure]'s. The kernel checks the
     /// share of the job whose memory the context was made from, whoever
     /// asks. The manager keeps no copy of the context.
