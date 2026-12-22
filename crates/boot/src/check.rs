@@ -56,10 +56,11 @@ pub const BOOT_PRIORITY: u8 = 64;
 pub const MAX_PRIORITY: u8 = 254;
 
 /// What each of the root server's threads takes of core 0, as a budget and
-/// a period in microseconds: 45% in all.
+/// a period in microseconds: 30% in all.
 pub const ROOT_SHARES: [(u32, u32); 3] = [
-    // The boot thread.
-    (3_000, 10_000),
+    // The boot thread. It works at the boot, and when an entry starts or
+    // ends, so what it lacks costs time and nothing else.
+    (3_000, 20_000),
     // The thread that serves `aspis.manager`.
     (1_000, 10_000),
     // The thread that takes the kernel's messages.
@@ -67,6 +68,12 @@ pub const ROOT_SHARES: [(u32, u32); 3] = [
 ];
 /// What a test build's boot monitor takes besides: 2%.
 pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
+/// What the thread that serves `aspis.device_authority` takes of core 0,
+/// once there is one (C20b).
+pub const DEVICES_SHARE: Option<(u32, u32)> = None;
+/// What the thread that serves the machine's power takes of core 0, once
+/// there is one (C72).
+pub const SHUTDOWN_SHARE: Option<(u32, u32)> = None;
 
 /// The shortest budget, in microseconds: the longest that any platform's
 /// shortest budget may be, so every platform takes it.
@@ -119,7 +126,11 @@ impl Flavor {
     /// The root server's shares of core 0.
     fn root_shares(self) -> impl Iterator<Item = (u32, u32)> {
         let monitor = matches!(self, Flavor::Test).then_some(MONITOR_SHARE);
-        ROOT_SHARES.into_iter().chain(monitor)
+        ROOT_SHARES
+            .into_iter()
+            .chain(DEVICES_SHARE)
+            .chain(SHUTDOWN_SHARE)
+            .chain(monitor)
     }
 }
 
