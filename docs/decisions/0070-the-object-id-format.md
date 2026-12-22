@@ -57,7 +57,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **A node service** is a lasting role that a system server fills on every node. Its ID names the role, never the process that fills it.
    - IDs of classes `node` and `node_service` are only well-known IDs (rule 5). No sequence block mints them.
    - **Application types** use the general-purpose class, with the type as an attribute ([0027](0027-applications-extend-the-system.md), rule 4).
-   - **A group** ([0018](0018-cedar-policy-language.md), rule 3) has a class of its own, not `principal`. A group never logs in, so its ID can never be a token's subject, and the class alone shows it ([0084](0084-the-authorization-trees-format.md), rule 9, proposed).
+   - **A group** ([0018](0018-cedar-policy-language.md), rule 3) has a class of its own, not `principal`. A group never logs in, so its ID can never be a token's subject, and the class alone shows it ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). To Cedar it is a type of its own too, `aspis::group` ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 4, proposed).
    - **Still open:** whether memory objects and jobs get classes when a server presents them ([0050](0050-ids-for-kernel-objects.md), rule 2; C22 and C49: the memory server names jobs by badge and presents no objects, [0074](0074-the-memory-server.md), rule 11), and the class of an issuer's trust registration (rule 9; C36).
    - The table's layout is fixed, so a tool can read it: each class as `0x` and four lowercase hex digits, its name in backticks. `cargo xtask idl` checks it against the library (rule 11).
 

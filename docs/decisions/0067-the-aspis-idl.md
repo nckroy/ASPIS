@@ -4,7 +4,7 @@
 # 0067. The ASPIS IDL
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -41,7 +41,7 @@ This record edits no accepted record. The [call-language specification](../desig
    - Every variable-length type declares its maximum. The compiler checks each method's worst-case size and capability count ([0064](0064-the-call-header-and-wire-encoding.md), rule 14; [0066](0066-capability-parameters-and-server-streams.md), rule 3), and decoders never allocate without a bound.
    - Structs, unions, enums and flags are open unless declared `[closed]` ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 10).
    - Edition 2026 has no maps, user-defined generic types, recursive types or inheritance; an object implements several interfaces instead ([0014](0014-versioned-object-apis.md), rule 5).
-   - **Object types** are `object` declarations with `type(...)` and `parents(...)`, in the serving manager's file. They become Cedar entity types ([0018](0018-cedar-policy-language.md), rule 4). Their attributes use only types Cedar can hold, and grow as struct fields do.
+   - **Object types** are `object` declarations with `type(...)`, `parents(...)` and `implements(...)` (rule 5), in the serving manager's file. They become Cedar entity types ([0018](0018-cedar-policy-language.md), rule 4). Their attributes use only types Cedar can hold ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 3, proposed), and grow as struct fields do.
 4. **Methods, results and errors.**
    - A method is `@n name(params) -> results error(...)`. Its parameters form the request struct, so optional ones sit in the tail ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 9).
    - Results are one type or named fields, optionally followed by a server stream ([0066](0066-capability-parameters-and-server-streams.md), rule 6).
@@ -70,7 +70,7 @@ This record edits no accepted record. The [call-language specification](../desig
     - C07 builds the Rust `no_std` binding (views, allocation-free encoders, client stubs, server dispatchers), an `alloc` feature with owned types for host tools and the later `std` port, the JSON encoder, the doc model and fuzz support.
     - Generated crates forbid `unsafe`. The function-table glue for `[kernel]` interfaces lives in `aspis-rt` ([0059](0059-the-kernel-interface-library.md), rule 8).
     - The `std` binding is the `alloc` feature. Async bindings for the `std` port are open ([L31](../design/call-language.md#l31-async-rust-bindings)).
-    - C31 adds Cedar schema fragments, and C52 the HTTPS binding and OpenAPI. The C binding waits for a C consumer.
+    - C31 adds Cedar schema fragments, one for each interface major, committed and checked as the grammars are ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 1, proposed). C52 adds the HTTPS binding and OpenAPI. The C binding waits for a C consumer.
 11. **The compiler** ([Crates](../design/call-language.md#crates)).
     - `crates/idl` is `no_std` with `alloc`, so the catalog runs CI's checks ([0027](0027-applications-extend-the-system.md), rule 2). Beside it are `crates/idl-rt`, the generated code's runtime, and `tools/idlc`. All are MPL-2.0, on pinned stable Rust.
     - The parser is hand-written, tested against the normative `grammars/idl.abnf` and its vectors, and fuzzed against it ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 6).
@@ -81,7 +81,7 @@ This record edits no accepted record. The [call-language specification](../desig
 - **One source for every interface artifact.** ASPIS's and applications' interfaces pass the same compiler and checks, and every method's worst-case size is known at compile time.
 - **C07 comes before C17a and C18.** CLAUDE.md's layout gains `interfaces/`.
 - **This record settles D28.** Syntax and ABNF: rules 2, 4 and 11. Types: rules 3 and 4. Annotations: rule 5. Bindings: rule 10.
-- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)).
+- **Open in the specification:** support periods ([L17](../design/call-language.md#l17-registration-documentation-revisions-and-support-periods)), rendering doc comments ([L32](../design/call-language.md#l32-rendering-doc-comments)), async Rust ([L31](../design/call-language.md#l31-async-rust-bindings)), the C binding ([L30](../design/call-language.md#l30-the-c-binding)), application IDs ([L03](../design/call-language.md#l03-minting-application-ids-and-prefix-ownership)), HTTPS ([L15](../design/call-language.md#l15-the-https-binding)), client streams ([L29](../design/call-language.md#l29-client-and-bidirectional-streams)) and dynamic invocation ([L33](../design/call-language.md#l33-dynamic-invocation)). Cedar ([L12](../design/call-language.md#l12-cedar-schema-details), [L44](../design/call-language.md#l44-object-types-in-cedar)) is settled by proposed [0085](0085-cedar-schemas-and-the-authzen-profile.md).
 
 ## References
 

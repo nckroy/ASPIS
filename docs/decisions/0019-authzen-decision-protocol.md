@@ -4,7 +4,7 @@
 # 0019. AuthZEN for requesting and receiving authorization decisions
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-21
+- **Date:** 2026-11-24, updated 2026-12-22
 
 ## Context
 
@@ -37,7 +37,7 @@ See the [design note](../design/policy-and-decisions.md).
    - The subject is a principal, identified by its object ID.
    - The resource is an object, identified by its ID and typed by its object type.
    - The action name is the interface, major version and method.
-   - The context carries verified token claims, the tree epoch and the calling channel.
+   - The context carries verified token claims, the calling channel, and the oldest tree epoch the caller accepts ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 7, proposed).
 5. **Attribute trust (ASPIS profile).** AuthZEN lets enforcement points supply properties without verification. In ASPIS:
    - the PDP resolves principal attributes and group memberships itself, from the principal tree;
    - an enforcement point may supply properties only for objects it manages, and the PDP checks that it does.
@@ -61,7 +61,7 @@ See the [design note](../design/policy-and-decisions.md).
 
 - **Standards compatibility.** Every decision in the system uses a standard protocol, and the same PDP can serve external enforcement points.
 - **JSON parsing.** Parsing JSON adds cost to each decision. That's acceptable because decisions happen at bind time, not on every call ([0015](0015-jwt-tokens-and-oidc-identity.md)).
-- **An ASPIS profile.** ASPIS needs its own AuthZEN profile covering the RPC binding, attribute trust, context keys and type and action naming. It should be published so other implementations can interoperate.
+- **An ASPIS profile.** ASPIS needs its own AuthZEN profile covering the RPC binding, attribute trust, context keys and type and action naming. [0085](0085-cedar-schemas-and-the-authzen-profile.md) (proposed), rules 6 to 11, is that profile. It is published in this repository, so other implementations can interoperate.
 - **New forbid policies.** A newly added `forbid` doesn't appear as a revoked branch. Managers must re-evaluate the sessions it could affect when a new root touches the relevant branches.
 
 ## References
