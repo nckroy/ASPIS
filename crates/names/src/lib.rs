@@ -5,9 +5,18 @@
 //!
 //! - [`name`]: the forms of names, paths and variant links, and of a node's
 //!   friendly name.
-//! - [`tree`]: the directories, in tables of a fixed size.
-//! - [`server`]: `aspis.directory`, and `aspis.collection` on each directory,
+//! - `tree`: the directories, in tables of a fixed size.
+//! - `server`: `aspis.directory`, and `aspis.collection` on each directory,
 //!   on `aspis-session`'s loop, with `aspis.base` for the service itself.
+//! - [`resolve`]: the client's side of a path: links, `..` and the prefixes
+//!   of the process's namespace, without a call.
+//! - `client`: the same with the calls, over `aspis-session`.
+//! - `testing`: a world to resolve paths in, for tests and the fuzz gate.
+//!
+//! **Features.** Names and the resolver come without any, and need neither
+//! `aspis-session` nor `aspis-rt`. `server` adds the tree and the server, and
+//! `client` the client. A program takes the one it is. `testing` needs std,
+//! and no product crate turns it on.
 //!
 //! Every entry here is volatile (ADR 0078, rule 11): it lasts as long as the
 //! service's process does.
@@ -27,6 +36,19 @@
 // and idl-rt's bindings do the same.
 #![allow(clippy::result_large_err)]
 
+#[cfg(feature = "client")]
+pub mod client;
 pub mod name;
+pub mod resolve;
+#[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "testing")]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+pub mod testing;
+#[cfg(feature = "server")]
 pub mod tree;

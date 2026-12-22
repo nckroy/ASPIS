@@ -382,15 +382,16 @@ jobs:
       # hostile buses (C20b) take 4 seconds each at 20 times on a developer's
       # machine, aspis-virtio's hostile devices (C20b) 15 seconds,
       # aspis-manager's readers of a changing collection (C23) a second, and
-      # aspis-names's directory trees against a plain model (C23) 20 seconds.
+      # aspis-names's directory trees against a plain model (C23) 20 seconds,
+      # and its resolver against a slow one half as long.
       # aspis-store's crashes, damage and errors (C22) take over 160 seconds
       # at 20 times there, so they run at 5 times, which takes 50 to 75
       # seconds. Unmeasured on CI, and estimated at under 4 minutes.
-      - name: Seeded device-tree, PCI, virtio, changes-feed and directory-tree runs, 20 times the per-change count, and object-store runs, 5 times
+      - name: Seeded device-tree, PCI, virtio, changes-feed and name-service runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 8
         run: |
-          cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio -p aspis-manager -p aspis-names
+          cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio -p aspis-manager -p aspis-names --features aspis-names/server,aspis-names/client
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"

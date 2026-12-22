@@ -89,6 +89,9 @@ impl Process {
     }
 }
 
+/// An interface that a grant allows, with these action groups or with all.
+pub type Allows<'g> = (&'static InterfaceMeta, Option<&'g [&'g str]>);
+
 pub struct Place {
     pub node: Node,
     pub server: Process,
@@ -165,14 +168,15 @@ impl Place {
         Place::at(5_000)
     }
 
-    /// A client whose grant has this role and names this object, and allows
-    /// these interfaces, with these groups or with all.
-    pub fn client_with(
+    /// Gives a process a grant that has this role and names this object, and
+    /// allows these interfaces, with these groups or with all.
+    pub fn grant(
         &self,
+        to: (&Process, CSlot),
         role: Option<u32>,
         object: Option<[u8; 32]>,
-        allows: &[(&'static InterfaceMeta, Option<&[&str]>)],
-    ) -> Client {
+        allows: &[Allows<'_>],
+    ) {
         let mut minter = self.minter.borrow_mut();
         let number = self.grants.replace_with(|n| *n + 1) + 1;
         let req = minting::mint::Request {
@@ -200,6 +204,18 @@ impl Place {
             };
             minter.allow(&NOW, req).unwrap();
         }
+        self.node
+            .give((&self.root.k, cap), (&to.0.k, to.1), Rights(15), 0);
+        self.root.space.discard(&self.root.k, cap);
+    }
+
+    /// A client whose one grant is like that.
+    pub fn client_with(
+        &self,
+        role: Option<u32>,
+        object: Option<[u8; 32]>,
+        allows: &[Allows<'_>],
+    ) -> Client {
         const PREFIXES: [Prefix; 8] = [
             || Some(*b"client01"),
             || Some(*b"client02"),
@@ -210,11 +226,10 @@ impl Place {
             || Some(*b"client07"),
             || Some(*b"client08"),
         ];
-        let process = Process::new(&self.node, PREFIXES[number as usize - 1]);
+        let number = self.grants.borrow().to_owned() as usize;
+        let process = Process::new(&self.node, PREFIXES[number]);
         let grant = process.k.slot(1);
-        self.node
-            .give((&self.root.k, cap), (&process.k, grant), Rights(15), 0);
-        self.root.space.discard(&self.root.k, cap);
+        self.grant((&process, grant), role, object, allows);
         Client { process, grant }
     }
 

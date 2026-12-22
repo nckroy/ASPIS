@@ -957,6 +957,24 @@ const CRYPTO_SOFT_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg keccak_bac
      --cfg chacha20_backend=\"soft\" --cfg poly1305_backend=\"soft\" \
      --cfg curve25519_dalek_backend=\"serial\"";
 
+/// What a build of aspis-names adds to the names and the resolver: the name
+/// service takes the first, a program the second, and the tests of the client
+/// against the real server take both (ADR 0078). The runs over many crates
+/// build it with neither.
+const NAMES_FEATURES: [&str; 3] = ["server", "client", "server,client"];
+
+/// aspis-names's tests with each of its features.
+fn names_tests() {
+    for features in NAMES_FEATURES {
+        run_cmd(
+            Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(root())
+                .args(["test", "--locked", "--quiet", "-p", "aspis-names"])
+                .args(["--features", features]),
+        );
+    }
+}
+
 /// aspis-crypto's host tests beyond the default run (ADR 0069, rule 7):
 /// without `alloc`, which changes how the lattice key state is stored and
 /// which `composite`, a default family, turns on; with every feature; and
@@ -1111,6 +1129,7 @@ fn test(host_only: bool) {
             .args(["-p", "boot-manifest"])
             .args(["--features", "aspis-interfaces/alloc"]),
     );
+    names_tests();
     crypto_tests();
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
@@ -1955,6 +1974,21 @@ fn lint() {
             ])
             .args(["--no-default-features", "--", "-D", "warnings"]),
     );
+    // aspis-names with each of its features: nothing is left unused, and each
+    // builds without std.
+    for features in NAMES_FEATURES {
+        run_cmd(
+            cargo()
+                .args(["clippy", "--locked", "--all-targets", "-p", "aspis-names"])
+                .args(["--features", features, "--", "-D", "warnings"]),
+        );
+        run_cmd(
+            cargo()
+                .args(["build", "--locked", "--target", "aarch64-unknown-none"])
+                .args(["-p", "aspis-names", "--features", features])
+                .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+        );
+    }
     // Each crypto family alone, as a user such as the IDL compiler builds
     // it (ADR 0069, rule 2): every target still compiles, nothing is left
     // unused, and the family alone builds without std.

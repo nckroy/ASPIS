@@ -290,9 +290,11 @@ dependencies = [
  "aspis-call",
  "aspis-interfaces",
  "aspis-manager",
+ "aspis-names",
  "aspis-object-id",
  "aspis-rt",
  "aspis-session",
+ "aspis-startup-block",
  "idl-rt",
 ]
 
