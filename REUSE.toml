@@ -125,6 +125,21 @@ precedence = "override"
 SPDX-FileCopyrightText = "2017 IETF Trust and the persons identified as the document authors"
 SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
 
+# So is RFC 9106 (Argon2).
+[[annotations]]
+path = "crates/crypto/tests/data/rfc9106.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2021 IETF Trust and the persons identified as the document authors"
+SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
+
+# Argon2id's tags for inputs of our own, as OpenSSL gives them: outputs of a
+# program, which carry no notice of its authors.
+# crates/crypto/tests/data/README.md has the commands.
+[[annotations]]
+path = "crates/crypto/tests/data/argon2id-openssl.json"
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Project Wycheproof's vectors for RSASSA-PSS, an unchanged copy
 # (crates/crypto/tests/data/README.md names the commit).
 [[annotations]]

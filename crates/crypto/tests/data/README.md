@@ -3,9 +3,9 @@
 
 # aspis-crypto's known-answer vectors
 
-*2026-11-26, updated 2026-12-19. The vectors of [ADR 0069](../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, and where each comes from.*
+*2026-11-26, updated 2026-12-22. The vectors of [ADR 0069](../../../../docs/decisions/0069-cryptography-libraries.md), rule 7, and where each comes from.*
 
-Each file here holds test vectors copied from a standard, or from a project that publishes them. The values are unchanged. The RFCs' are written as lowercase hex, without the spaces and line breaks of the source. RFC 10073's Appendix E is the exception: it is JSON with base64 values, kept as published without its line breaks. The files of `acvp/` and `wycheproof/` keep their publishers' form. Each file keeps its source's notice ([0033](../../../../docs/decisions/0033-contributions-docs-license-and-notice-years.md), rule 3), recorded in `REUSE.toml`, and its source's legends are repeated below.
+Each file here holds test vectors copied from a standard, or from a project that publishes them, except `argon2id-openssl.json`, whose tags were made for this repository. The values are unchanged. The RFCs' are written as lowercase hex, without the spaces and line breaks of the source. RFC 10073's Appendix E is the exception: it is JSON with base64 values, kept as published without its line breaks. The files of `acvp/` and `wycheproof/` keep their publishers' form. Each file keeps its source's notice ([0033](../../../../docs/decisions/0033-contributions-docs-license-and-notice-years.md), rule 3), recorded in `REUSE.toml`, and its source's legends are repeated below.
 
 The RFCs' files share one shape, close to NIST ACVP's: `{"source": "...", "tests": [{"tcId": "...", ...}]}`. Each field takes the RFC's own name. `rfc10073.json` keeps its two appendices apart, and `rfc9001.json` adds two fields beside its tests, as described below.
 
@@ -99,6 +99,29 @@ Some vectors aren't kept here:
   > Copyright (c) 2021 IETF Trust and the persons identified as the document authors. All rights reserved.
   >
   > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document. Code Components extracted from this document must include Simplified BSD License text as described in Section 4.e of the Trust Legal Provisions and are provided without warranty as described in the Simplified BSD License.
+
+## `rfc9106.json`: Argon2id
+
+- **Source:** RFC 9106, "Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications", A. Biryukov, D. Dinu, D. Khovratovich and S. Josefsson, September 2021, an IRTF Stream document, section 5.3. Its inputs are written out in full, as `password`, `salt`, `secret` and `associatedData`. The blocks after each pass are left out. The vector has four lanes, a secret and associated data, which the public API doesn't take, so `../../src/kat.rs` runs it.
+- **License:** `LicenseRef-IETF-BCP78`, as for RFC 8439.
+- **The RFC's notice:**
+
+  > Copyright (c) 2021 IETF Trust and the persons identified as the document authors. All rights reserved.
+  >
+  > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document.
+
+## `argon2id-openssl.json`: Argon2id at our own costs
+
+No standard publishes a vector with one lane and no secret, so these tags come from another implementation: OpenSSL 4.1.0 (23 October 2026), whose Argon2 was written apart from both RustCrypto's and the reference program. They were made on 2026-12-22, each with this command, where the capitals stand for the fields of the test:
+
+```sh
+openssl kdf -keylen 32 -kdfopt hexpass:PASSPHRASE -kdfopt hexsalt:SALT \
+    -kdfopt memcost:MEMORYKIB -kdfopt iter:PASSES -kdfopt lanes:LANES ARGON2ID
+```
+
+- **The first test is the reference program's own.** Its repository (`https://github.com/P-H-C/phc-winner-argon2`, `src/test.c`) publishes the same tag for the passphrase `password`, the salt `somesalt`, 2 passes, 64 MiB and one lane. Its salt has 8 octets, so `../../src/kat.rs` runs it.
+- **The last is the cost of a node's passphrase:** 256 MiB and 3 passes.
+- **License:** `MPL-2.0`. The inputs are ours, and a program's output carries no notice of its authors.
 
 ## `wycheproof/`: RSASSA-PSS
 
