@@ -74,6 +74,14 @@ impl Prefix {
         Some(Self { address, length })
     }
 
+    /// The 64-bit prefix that holds `address`.
+    pub const fn slash_64(address: &Ipv6Addr) -> Self {
+        Self {
+            address: Ipv6Addr::from_bits(address.to_bits() & mask(64)),
+            length: 64,
+        }
+    }
+
     /// The first address in it.
     pub const fn address(&self) -> &Ipv6Addr {
         &self.address
