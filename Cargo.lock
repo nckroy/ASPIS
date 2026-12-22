@@ -340,6 +340,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-time",
  "aspis-tree",
  "aspis-x509",
  "idl-rt",
