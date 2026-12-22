@@ -119,7 +119,10 @@ pub mod endpoint_v1 {
     #[doc = " Replies on `reply`, then receives, as seL4's ReplyRecv. \"no caller\""]
     #[doc = " is the one result that can follow the reply, and it doesn't stop the"]
     #[doc = " receive. On an endpoint marked calls-only it does what recv does, and"]
-    #[doc = " is refused before the reply if it has a deadline."]
+    #[doc = " is refused before the reply if it has a deadline; and \"no caller\" is"]
+    #[doc = " its result there, with nothing received, so that the server learns"]
+    #[doc = " whether its answer arrived. It has a scheduling context of its own"]
+    #[doc = " then, and receives next."]
     pub mod reply_recv {
         /// The method's number: its index in the function table.
         pub const INDEX: u16 = 5;
