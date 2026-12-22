@@ -1438,6 +1438,14 @@ impl Connection {
         self.path.remote
     }
 
+    /// Whether the peer has shown that it is at [`Self::remote_address`]
+    ///
+    /// It is no longer so when the peer has moved to another address, until the new one is
+    /// validated too. For a client, the server's address counts as validated from the start.
+    pub fn remote_address_validated(&self) -> bool {
+        self.path.validated
+    }
+
     /// The local IP address which was used when the peer established
     /// the connection
     ///
@@ -1737,6 +1745,15 @@ impl Connection {
             _ => 2,
         };
         self.spaces[space].loss_probes = self.spaces[space].loss_probes.saturating_add(count);
+        // Lost handshake data that congestion control holds back goes with the probe (RFC 9002,
+        // section 6.2.4). A client's 1-RTT packets aren't acknowledged before the server has that
+        // data, so without this it would wait behind them until the idle timeout.
+        for earlier in SpaceId::iter().filter(|earlier| *earlier < space) {
+            let earlier = &mut self.spaces[earlier];
+            if earlier.crypto.is_some() && !earlier.pending.crypto.is_empty() {
+                earlier.loss_probes = earlier.loss_probes.saturating_add(count);
+            }
+        }
         self.pto_count = self.pto_count.saturating_add(1);
         self.set_loss_detection_timer(now);
     }

@@ -3,7 +3,7 @@
 
 # quinn-proto, and what ASPIS changed in it
 
-*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, one new function, BBR taken out, a seed that isn't printed, and one limit for all that a connection keeps of its peer's data. Nothing here was sent upstream.*
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, three more put in by hand, a port to `no_std`, two new functions, BBR taken out, a seed that isn't printed, and one limit for all that a connection keeps of its peer's data. Nothing here was sent upstream.*
 
 ## Where it comes from
 
@@ -39,6 +39,7 @@ Each applied without a change, in this order.
 |---|---|---|
 | `55489d21` and `4fb7c665` (pull request 3057) | A generator that gives only connection IDs in use made the endpoint loop for ever. It now gives up after 64 | Upstream's version stands on a new way to accept connections, which is left out. `accept` sends the same refusal with the functions that 0.11.19 has. Upstream's tests came along |
 | `a40ce371`, NewReno's part (pull request 3113, open against `main`) | An overflow in NewReno's window | The rest of the pull request is about controllers that ASPIS doesn't choose |
+| ASPIS's own, found by the seeded runs of `aspis-rpc` (2026-12-22) | A client whose handshake is complete at its end sends 1-RTT packets, which the server drops until it has the client's certificates. If a piece of those is lost, and the packets fill the congestion window, the piece was never sent again, and both ends waited for the idle timeout. A probe now takes such a piece with it, as RFC 9002, section 6.2.4 says. `crates/quic`'s test `a_lost_piece_of_the_handshake_goes_before_a_full_window` loses each datagram in turn | There is no fix to take: upstream's `main` had the same code that day |
 
 ## Fixes left out
 
@@ -78,6 +79,10 @@ ASPIS gets the signature and the verdict on a certificate from other servers, la
 - **`Connection::handshake_answer`** calls it, and then does what follows an Initial or Handshake packet: it sends the new messages, takes the peer's transport parameters and establishes the connection. An error ends the connection as a packet's does. Outside a handshake it does nothing.
 - What follows such a packet was in `process_decrypted_packet`. It moved into two functions, `accept_peer_params` and `complete_handshake`, so that both callers share it. The lines are the same.
 
+## `Connection::remote_address_validated`
+
+It says whether the peer has shown that it is at the address where packets go now. After a peer has moved to another address, ASPIS doesn't take that address for a proven one before this says so.
+
 ## What a connection keeps of its peer's data
 
 A peer may send its streams in any order and in any pieces, and quinn keeps what can't be read yet. Upstream bounds that for each stream: 1,024 pieces, and 32 KiB of allocations that hold nothing of use. A peer may open 40 streams here, so one peer that a node has let in could make a connection of 128 KiB keep 5.2 MiB (measured by C29). The whole network server has about twice that. So the bound is for the connection now, and it counts what is really held. Everything is in `src/connection/assembler.rs` (`Keeper`), `streams/` and a few lines of `src/connection/mod.rs`.
@@ -107,7 +112,7 @@ Reads that aren't in order (`RecvStream::read(false)`) keep a set of ranges besi
 
 ## The tests
 
-quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. They were run again on the same day after the change to what a connection keeps, with the same result; the tests of `assembler.rs` take its limits by name, and `insert` there now asks the `Keeper` for one stream alone. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. They were run again on the same day after the change to what a connection keeps, and after the one to the probes, with the same result; the tests of `assembler.rs` take its limits by name, and `insert` there now asks the `Keeper` for one stream alone. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
 
 ## Its `unsafe`, read on 2026-12-22
 

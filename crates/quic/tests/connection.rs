@@ -131,6 +131,33 @@ fn a_round_trip_with_loss() {
     net.round_trip().unwrap();
 }
 
+/// Any one datagram of the client's may be lost. When it has a piece of the
+/// certificates, the server can't read the 1-RTT packets behind it, so no
+/// acknowledgment makes room for the piece in a full congestion window: a
+/// probe has to take it along (`PATCHES.md`, "Fixes put in by hand").
+#[test]
+fn a_lost_piece_of_the_handshake_goes_before_a_full_window() {
+    let _lock = lock();
+    let big = Plan {
+        payload: MIB,
+        ..CLIENT
+    };
+    for lost in 0..24 {
+        let mut net = net(big, SERVER);
+        let mut number = 0;
+        net.tamper = Some(Box::new(move |to_server, packet| {
+            number += usize::from(to_server);
+            let gone = to_server && number == lost + 1;
+            if gone { vec![] } else { vec![packet.to_vec()] }
+        }));
+        let start = net.now;
+        net.round_trip()
+            .unwrap_or_else(|e| panic!("without datagram {lost}: {e}"));
+        let took = net.now - start;
+        assert!(took < Duration::from_secs(10), "{lost}: {took:?}");
+    }
+}
+
 /// The same seeds and the same times give the same datagrams, so a failure
 /// can be run again.
 #[test]
