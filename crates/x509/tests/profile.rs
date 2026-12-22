@@ -1049,7 +1049,9 @@ fn a_server_has_names_in_its_realm() {
     refused(spec(&[]), WriteError::Host);
     refused(spec(&["realm.test", "realm.test"]), WriteError::Host);
 
-    let too_long = format!("a{}", longest[0]);
+    // One octet over, in labels that are short enough.
+    let too_long = longest[0].replace(".realm.test", "a.realm.test");
+    assert_eq!(too_long.len(), 254);
     for host in [
         "",
         "test",
