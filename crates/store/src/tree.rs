@@ -191,6 +191,10 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
     /// The most blocks, and the most frames, that one change takes in a
     /// tree of this height: a node, a sibling and a new node a level, and a
     /// new root.
+    ///
+    /// With so many frames to spare before it, a change leaves enough for a
+    /// search after it: it dirties at most two nodes a level and a new
+    /// root, and a search needs a frame a level.
     pub fn change_cost(&self) -> u64 {
         3 * self.height() + 2
     }

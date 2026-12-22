@@ -129,6 +129,38 @@ fn an_error_in_writing_takes_the_volume_offline() {
     }
 }
 
+/// A change writes dirty nodes itself when it needs their frames, and an
+/// error there counts as much as one in a checkpoint.
+#[test]
+fn an_error_in_a_changes_own_writes_takes_the_volume_offline() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let (image, mut model) = volume(&mut room);
+    let mut disk = SimDisk::from_image(image);
+    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let last = engine.generation();
+    let before = model.records.clone();
+    engine.tree().device().fail_write(0, false);
+    // A new value for one attribute after the other: only the frames can
+    // make a change write.
+    let attributes = before.iter();
+    let mut attributes = attributes.filter(|(_, held)| matches!(held, Held::Attribute(_)));
+    let failed = loop {
+        let (key, _) = attributes.next().expect("no change wrote");
+        let held = Held::Attribute(vec![5; 100]);
+        match engine.tree().insert_or_replace(key, &held.value()) {
+            Ok(()) => model.records.insert(*key, held),
+            Err(e) => break e,
+        };
+    };
+    assert_eq!(failed, Error::Media);
+    refuses_changes(&mut engine);
+    model.check(&mut engine).unwrap();
+    let _ = engine.into_device();
+    let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!((report.generation, report.fell_back), (last, None));
+    assert!(audit(&mut engine).unwrap().records == before);
+}
+
 #[test]
 fn an_error_in_reading_changes_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
@@ -220,8 +252,8 @@ fn an_error_in_a_mount_ends_it() {
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image.clone());
     let (_, report) = mount(&mut disk, room.memory()).unwrap();
-    // Both root records, four blocks each, and each node. The reads after that are of the
-    // older root record's tree, which mount can do without.
+    // Both root records, four blocks each, and each node. The reads after
+    // that are of the older root record's tree, which mount can do without.
     let needed = 8 + report.totals.nodes;
     for after in 0..needed {
         let mut disk = SimDisk::from_image(image.clone());

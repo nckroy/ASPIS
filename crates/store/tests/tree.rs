@@ -8,7 +8,8 @@ mod common;
 
 use aspis_object_id::Uuid;
 use aspis_store::{
-    Error, Memory,
+    Block, Error, Memory,
+    cache::{Cache, Tag},
     engine::MARGIN,
     format::{
         key::{Key, Part},
@@ -93,6 +94,8 @@ fn a_tree_empties() {
         let tree = engine.tree();
         tree.insert_or_replace(&key(i), &Value::Attribute(&value))
             .unwrap();
+        // However many frames the change left dirty, a search has enough.
+        assert_eq!(tree.get(&key(i / 2)), Ok(Some(Value::Attribute(&value))));
     }
     let full = audit(&mut engine).unwrap();
     assert!(full.height >= 3 && full.records.len() == 1500);
@@ -272,6 +275,27 @@ fn too_little_memory_is_refused() {
     }
     assert_eq!(disk.events(), events);
     assert_eq!(Memory::bitmap_words(2048), 96);
+}
+
+#[test]
+fn a_frame_in_use_is_not_reused() {
+    let mut frames = [const { Block::ZERO }; 3];
+    let mut tags = [Tag::FREE; 3];
+    let mut cache = Cache::new(&mut frames, &mut tags);
+    let first = cache.take(200).unwrap();
+    let second = cache.take(201).unwrap();
+    let third = cache.take(202).unwrap();
+    assert_eq!(cache.take(203), None);
+    // The next operation may reuse what it doesn't use, and isn't dirty.
+    cache.begin();
+    cache.touch(first);
+    cache.set_dirty(second, true);
+    assert_eq!(cache.take(203), Some(third));
+    assert_eq!(cache.take(204), None);
+    assert_eq!(
+        [200, 202, 203].map(|a| cache.find(a)),
+        [Some(first), None, Some(third)]
+    );
 }
 
 #[test]

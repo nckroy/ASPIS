@@ -493,6 +493,24 @@ fn any_damage_with_right_checksums() {
     );
 }
 
+/// A node that was right in the newer root record's tree isn't taken for
+/// one that the older record names wrongly.
+#[test]
+fn a_fallback_checks_every_node_again() {
+    let image = |birth: u64| {
+        let mut image = Image::new(BLOCKS);
+        let [first, (bound, mut second)] = two_leaves(&mut image);
+        second.checksum[0] ^= 1;
+        let newer = interior(&mut image, 1, 202, &[first, (bound, second)], |_| {});
+        plant::root(&mut image, VOLUME, 9, (newer, 1), LOG, |_| {});
+        let older = Pointer { birth, ..first.1 };
+        plant::root(&mut image, VOLUME, 8, (older, 0), LOG + 1, |_| {});
+        image
+    };
+    assert_eq!(mounted(image(5)), Ok(()));
+    refused(image(4));
+}
+
 #[test]
 fn another_volumes_older_record_is_left_alone() {
     // The older slot has a volume of another UUID: nothing of it is held.

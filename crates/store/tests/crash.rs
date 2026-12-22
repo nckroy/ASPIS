@@ -232,7 +232,22 @@ fn a_lost_node_falls_back_to_the_root_record_before() {
             }
             assert_eq!(report.generation, generation - 1);
             fell_back += 1;
-            run.check(&mut room, image);
+            let (_, disk) = run.check(&mut room, image);
+            // The mount wrote over the root record that it went back from.
+            // A crash on the way leaves the same records.
+            let mut crashes = disk.crashes();
+            loop {
+                for loss in [Loss::All, Loss::None, Loss::Random(lost as u64)] {
+                    let mut again = SimDisk::from_image(crashes.image(loss));
+                    let (mut engine, report) = mount(&mut again, room.memory()).unwrap();
+                    assert!((generation - 1..=generation).contains(&report.generation));
+                    let found = audit(&mut engine).unwrap();
+                    assert!(found.records == run.done[&(generation - 1)].0);
+                }
+                if !crashes.advance() {
+                    break;
+                }
+            }
         }
     }
     assert!(fell_back > 20, "{fell_back} fell back");
