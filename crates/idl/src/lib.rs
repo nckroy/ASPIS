@@ -23,6 +23,8 @@
 //! - [`lock`]: the lock file;
 //! - [`rust`]: the Rust `no_std` back end: types, codecs, client stubs,
 //!   server dispatchers and metadata, generated as text;
+//! - [`cedar`]: the Cedar back end: one schema fragment for each interface
+//!   major, joined over a whole set of interfaces (ADR 0085);
 //! - [`doc`]: the doc model, and the checker's rule for cross-references;
 //! - [`conformance`]: the conformance runner, which checks a generated
 //!   binding against its grammars and vectors;
@@ -41,6 +43,7 @@ extern crate alloc;
 pub mod abnf_gen;
 pub mod ast;
 pub mod canon;
+pub mod cedar;
 pub mod check;
 pub mod compat;
 pub mod conformance;

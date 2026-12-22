@@ -182,6 +182,7 @@ tables![
     aspis_interfaces::aspis::directory::record::v1,
     aspis_interfaces::aspis::entropy::v1,
     idl_fixtures::org::example::shelf::v1,
+    aspis_interfaces::aspis::pdp::v1,
 ];
 
 /// A channel whose every call an error reply answers.

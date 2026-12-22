@@ -313,6 +313,9 @@ pub const INTERFACES: &[RepoInterface] = &[
     // session serves (C22).
     repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),
     repo_interface!("aspis.pci", "interfaces/aspis/pci", 1, [0]),
+    // The policy decision point, whose requests and answers are AuthZEN's
+    // JSON as text (C31).
+    repo_interface!("aspis.pdp", "interfaces/aspis/pdp", 1, [0]),
     // The root server's interface for shutdown (C72).
     repo_interface!("aspis.root", "interfaces/aspis/root", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
