@@ -33,7 +33,7 @@
 //! is built where it stays: a `static` that starts as [`Tree::VACANT`], which
 //! [`Tree::start`] makes a tree. No function returns one.
 
-use aspis_manager::feed::{Floor, MemberKind, Position, Row};
+use aspis_manager::feed::{History, MemberKind, Position, Row};
 use aspis_object_id::{Class, ObjectId};
 
 use crate::name::{
@@ -89,15 +89,18 @@ impl DirId {
 ///
 /// `consumed` counts octets of the path, as `aspis.directory` does: up to
 /// the end of the last name that was found, without the `/` after it.
+/// `in_to` says that the path is the second one of a rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// The directory that was asked isn't there any more.
     Gone,
     NoSuchEntry {
         consumed: usize,
+        in_to: bool,
     },
     NotADirectory {
         consumed: usize,
+        in_to: bool,
     },
     InvalidPath,
     EntryExists,
@@ -113,6 +116,28 @@ pub enum Refused {
     Limit {
         maximum: usize,
     },
+}
+
+impl Refused {
+    fn no_entry(consumed: usize) -> Refused {
+        let in_to = false;
+        Refused::NoSuchEntry { consumed, in_to }
+    }
+
+    fn no_directory(consumed: usize) -> Refused {
+        let in_to = false;
+        Refused::NotADirectory { consumed, in_to }
+    }
+
+    /// The same, for the second path of a rename.
+    fn of_to(self) -> Refused {
+        let in_to = true;
+        match self {
+            Refused::NoSuchEntry { consumed, .. } => Refused::NoSuchEntry { consumed, in_to },
+            Refused::NotADirectory { consumed, .. } => Refused::NotADirectory { consumed, in_to },
+            other => other,
+        }
+    }
 }
 
 /// What a path leads to.
@@ -227,7 +252,7 @@ struct Dir {
     parent: DirId,
     /// How many live entries it has.
     live: u32,
-    floor: Floor,
+    history: History,
 }
 
 /// A link's target. An empty one is a free row.
@@ -311,7 +336,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
                 *d = Some(Dir {
                     parent: DirId::NONE,
                     live: 0,
-                    floor: Floor::new(position.current()),
+                    history: History::new(position.current()),
                 });
                 *g = root.generation();
             }
@@ -360,10 +385,10 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         core::iter::successors(above(&id), above).take(D)
     }
 
-    /// A directory's rows, tombstones too, and its floor: what its changes
+    /// A directory's rows, tombstones too, and its history: what its changes
     /// feed needs. None when it isn't there.
-    pub fn feed(&self, id: DirId) -> Option<(impl Iterator<Item = Row<'_>>, &Floor)> {
-        let floor = &self.dir(id).ok()?.floor;
+    pub fn feed(&self, id: DirId) -> Option<(impl Iterator<Item = Row<'_>>, &History)> {
+        let history = self.history(id)?;
         let of = move |e: &&Entry| e.state != State::Free && e.parent == id;
         let rows = self.entries.iter().filter(of).map(|e| Row {
             key: e.name(),
@@ -380,7 +405,13 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             position: e.position,
             gone: e.state == State::Gone,
         });
-        Some((rows, floor))
+        Some((rows, history))
+    }
+
+    /// A directory's last change, and how far back its readers may go on
+    /// from. None when it isn't there.
+    pub fn history(&self, id: DirId) -> Option<&History> {
+        self.dir(id).ok().map(|d| &d.history)
     }
 
     /// The row of a live entry, and what it leads to.
@@ -404,7 +435,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         for (name, end) in components(path) {
             let (row, target) = self
                 .live(&Key::new(at, name))
-                .ok_or(Refused::NoSuchEntry { consumed })?;
+                .ok_or(Refused::no_entry(consumed))?;
             consumed = end;
             let link = |kind, text: u16| Found::Link {
                 kind,
@@ -419,7 +450,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
                     continue;
                 }
                 Target::Object(_) if end != path.len() => {
-                    return Err(Refused::NotADirectory { consumed });
+                    return Err(Refused::no_directory(consumed));
                 }
                 Target::Object(_) => match self.entries.get(row).map(|e| &e.target) {
                     Some(Target::Object(id)) => Found::Object(id),
@@ -446,9 +477,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         let w = self.walk(from, above)?;
         match w.found {
             Found::Directory(d) => Ok((d, name.strip_prefix(b"/").unwrap_or(name))),
-            _ => Err(Refused::NotADirectory {
-                consumed: w.consumed,
-            }),
+            _ => Err(Refused::no_directory(w.consumed)),
         }
     }
 
@@ -500,7 +529,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         if let Some((of, position)) = room.purges
             && let Some(d) = self.dir_mut(of)
         {
-            d.floor.purge(position);
+            d.history.purge(position);
         }
         let position = self.next_position();
         if let Some(e) = self.entries.get_mut(room.at) {
@@ -519,6 +548,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         }
         if let Some(d) = self.dir_mut(k.parent) {
             d.live += 1;
+            d.history.changed(position);
         }
         position
     }
@@ -531,6 +561,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         }
         if let Some(d) = self.dir_mut(parent) {
             d.live -= 1;
+            d.history.changed(position);
         }
     }
 
@@ -589,7 +620,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
                 live: 0,
                 // Its readers start at its making: an older position is from
                 // before a restart, or was never given.
-                floor: Floor::new(position),
+                history: History::new(position),
             });
         }
         Ok(Changed([Some(dir), None]))
@@ -653,7 +684,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             return Err(Refused::InvalidPath);
         }
         let k = Key::new(dir, name);
-        let (at, target) = self.live(&k).ok_or(Refused::NoSuchEntry { consumed: 0 })?;
+        let (at, target) = self.live(&k).ok_or(Refused::no_entry(0))?;
         let removed = match (target, directory) {
             (Target::Directory(d), true) if self.dir(d)?.live != 0 => {
                 return Err(Refused::NotEmpty);
@@ -661,9 +692,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             (Target::Directory(d), true) => Some(d),
             (Target::Directory(_), false) => return Err(Refused::IsADirectory),
             (_, true) => {
-                return Err(Refused::NotADirectory {
-                    consumed: name.len(),
-                });
+                return Err(Refused::no_directory(name.len()));
             }
             (_, false) => None,
         };
@@ -698,12 +727,10 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             return Err(Refused::InvalidPath);
         }
         let (old, name) = self.parent_of(dir, from)?;
-        let (at, target) = self
-            .live(&Key::new(old, name))
-            .ok_or(Refused::NoSuchEntry {
-                consumed: (from.len() - name.len()).saturating_sub(1),
-            })?;
-        let (new, name) = self.parent_of(dir, to)?;
+        let (at, target) = self.live(&Key::new(old, name)).ok_or(Refused::no_entry(
+            (from.len() - name.len()).saturating_sub(1),
+        ))?;
+        let (new, name) = self.parent_of(dir, to).map_err(Refused::of_to)?;
         if let Target::Directory(d) = target
             && (new == d || self.ancestors(new).any(|a| a == d))
         {

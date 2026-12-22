@@ -105,14 +105,22 @@ interface directory {
     }
 
     /// The path's next name after `consumed` octets isn't in its directory.
-    /// `rename` counts in `from`, and in `to` once `from` is found.
     [refused]
-    error no_such_entry = 1 { consumed: u16 };
+    error no_such_entry = 1 {
+        consumed: u16,
+        /// The path is `rename`'s `to`, whose `from` was found. False for
+        /// `from`, and for every other method.
+        in_to: bool,
+    };
 
     /// What the first `consumed` octets of the path name isn't a directory,
     /// and it has to be.
     [refused]
-    error not_a_directory = 2 { consumed: u16 };
+    error not_a_directory = 2 {
+        consumed: u16,
+        /// As in [aspis.directory/1.no_such_entry].
+        in_to: bool,
+    };
 
     /// A name, a path or a target isn't in the form this file gives. A path
     /// with `..` in it is one.
@@ -181,6 +189,10 @@ interface directory {
 
     /// The same for a session of `aspis.collection/1`, to list the directory
     /// and watch it. It has that interface's group `read`.
+    ///
+    /// To go down a path is to look names up. So a path that isn't empty
+    /// also needs the group `lookup`, and is refused without it with
+    /// `method_not_granted`, before it is looked at (ADR 0078, rule 6).
     [group(list)]
     @3 open_collection(path: bytes<max_path>, min_minor: u16)
         -> (result: opened, session: cap<session>?, minor: u16?)
@@ -219,6 +231,10 @@ interface directory {
     /// Moves an entry, a directory with all that is below it. Both paths
     /// start at the session's directory. A link on the way isn't followed,
     /// and is `not_a_directory`. A link that `from` ends at is moved itself.
+    ///
+    /// A path of more than one name also needs the group `lookup`, as in
+    /// `open_collection`. Within the session's own directory, `change` is
+    /// enough.
     [group(change)]
     @9 rename(from: bytes<max_rename_path>, to: bytes<max_rename_path>)
         error(invalid_path, no_such_entry, not_a_directory, entry_exists, inside_itself, directory_full, damaged, not_supported);

@@ -9,8 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use aspis_interfaces::aspis::collection::v1::types;
-use aspis_manager::feed::{Cookie, Floor, MemberKind, Position, Row, pull};
+use aspis_interfaces::aspis::collection::v1::{consts::MAX_ROWS, types};
+use aspis_manager::feed::{BATCH, Cookie, History, MemberKind, Page, Position, Row, pull};
 use idl_rt::wire::{DecodeCx, Mode, decode_all};
 
 use aspis_call::{
@@ -31,7 +31,7 @@ pub struct Owned {
 #[derive(Debug)]
 pub struct Table {
     pub rows: Vec<Owned>,
-    pub floors: BTreeMap<u64, Floor>,
+    pub histories: BTreeMap<u64, History>,
     pub positions: Position,
     /// How many rows it has room for.
     pub room: usize,
@@ -44,7 +44,7 @@ impl Table {
     pub fn starting_at(count: u64, room: usize) -> Table {
         Table {
             rows: Vec::new(),
-            floors: BTreeMap::new(),
+            histories: BTreeMap::new(),
             positions: Position::starting_at(count),
             room,
             purged: Vec::new(),
@@ -56,8 +56,8 @@ impl Table {
         if later {
             self.positions.next().unwrap();
         }
-        let floor = Floor::new(self.positions.current());
-        assert!(self.floors.insert(collection, floor).is_none());
+        let history = History::new(self.positions.current());
+        assert!(self.histories.insert(collection, history).is_none());
     }
 
     pub fn rows(&self, collection: u64) -> impl Iterator<Item = Row<'_>> {
@@ -82,7 +82,7 @@ impl Table {
             collection,
             key: key.into(),
             object,
-            position: self.positions.next().unwrap(),
+            position: self.change(collection),
             gone: false,
         };
         match at {
@@ -98,8 +98,15 @@ impl Table {
             return false;
         };
         self.rows[i].gone = true;
-        self.rows[i].position = self.positions.next().unwrap();
+        self.rows[i].position = self.change(collection);
         true
+    }
+
+    fn change(&mut self, collection: u64) -> u64 {
+        let position = self.positions.next().unwrap();
+        let history = self.histories.get_mut(&collection).unwrap();
+        history.changed(position);
+        position
     }
 
     /// Takes the oldest tombstone of the whole table.
@@ -109,7 +116,7 @@ impl Table {
             return false;
         };
         let r = self.rows.swap_remove(i);
-        self.floors
+        self.histories
             .get_mut(&r.collection)
             .unwrap()
             .purge(r.position);
@@ -131,7 +138,7 @@ impl Table {
     /// The position of the last change, or the collection's first one. Not
     /// from the feed.
     pub fn last(&self, collection: u64) -> u64 {
-        let floor = self.floors[&collection].position();
+        let floor = self.histories[&collection].floor();
         self.rows(collection)
             .map(|r| r.position)
             .chain([floor])
@@ -139,22 +146,57 @@ impl Table {
             .unwrap()
     }
 
-    /// One pull, with room for a message and this credit.
+    /// One pull, with room for a message and this credit. A manager with an
+    /// index by position gives only the rows that the answer can hold and one
+    /// more, and has to come to the same.
     pub fn pull(&self, collection: u64, cookie: Cookie, after: u64, credit: u32) -> Batch {
-        let mut buf = [0; 952];
-        let mut w = BatchWriter::with_credit(&mut buf, credit).unwrap();
-        let floor = &self.floors[&collection];
-        match pull(self.rows(collection), floor, cookie, after, &mut w) {
-            Pulled::Batch => {
-                let n = w.finish().unwrap();
-                Batch::Entries(read(&StreamBatch::decode(&buf[..n]).unwrap()))
-            }
-            Pulled::End(why) => {
-                assert_eq!(why, EndReason::EXPIRED);
-                Batch::Expired
-            }
-            Pulled::Error(e) => panic!("{e:?}"),
+        let history = &self.histories[&collection];
+        let all = answer(self.rows(collection), history, cookie, after, credit);
+        let mut index: Vec<_> = self.rows(collection).collect();
+        index.retain(|r| r.position > after);
+        index.sort_by_key(|r| r.position);
+        index.truncate(BATCH + 1);
+        let indexed = answer(index.into_iter(), history, cookie, after, credit);
+        assert_eq!(indexed, all, "an index gives another answer");
+        all
+    }
+
+    /// Fills a page. The same goes for an index by key.
+    pub fn fill(&self, page: &mut Page, collection: u64, after: Option<&[u8]>, limit: Option<u32>) {
+        let history = &self.histories[&collection];
+        page.fill(self.rows(collection), history, after, limit)
+            .unwrap();
+        let mut index: Vec<_> = self.rows(collection).collect();
+        index.retain(|r| !r.gone && after.is_none_or(|k| r.key > k));
+        index.sort_by_key(|r| r.key);
+        index.truncate(MAX_ROWS as usize + 1);
+        let mut indexed = Page::new();
+        indexed
+            .fill(index.into_iter(), history, after, limit)
+            .unwrap();
+        assert_eq!(indexed.reply(), page.reply(), "an index gives another page");
+    }
+}
+
+fn answer<'r>(
+    rows: impl Iterator<Item = Row<'r>>,
+    history: &History,
+    cookie: Cookie,
+    after: u64,
+    credit: u32,
+) -> Batch {
+    let mut buf = [0; 952];
+    let mut w = BatchWriter::with_credit(&mut buf, credit).unwrap();
+    match pull(rows, history, cookie, after, &mut w) {
+        Pulled::Batch => {
+            let n = w.finish().unwrap();
+            Batch::Entries(read(&StreamBatch::decode(&buf[..n]).unwrap()))
         }
+        Pulled::End(why) => {
+            assert_eq!(why, EndReason::EXPIRED);
+            Batch::Expired
+        }
+        Pulled::Error(e) => panic!("{e:?}"),
     }
 }
 

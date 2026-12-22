@@ -6,20 +6,33 @@
 //!
 //! A collection is a set of rows, each with a key and the position of its
 //! last change. A row that was removed stays for a while as a tombstone, so
-//! that those who watch are told. The rows are the manager's own: it gives
-//! them to [`Page::fill`], [`start`] and [`pull`] in any order, all of one
-//! collection, tombstones too. Each looks at every row once.
+//! that those who watch are told. The rows are the manager's own, and it
+//! gives them to [`Page::fill`] and [`pull`], in any order.
+//!
+//! - **A manager without an index** gives all rows of the collection,
+//!   tombstones too, and each answer costs one pass over them.
+//! - **One with an index,** by key or by position (ADR 0079, rule 4), gives
+//!   only those that the answer can hold, and one more. [`Page::fill`] and
+//!   [`pull`] say which. What it leaves out can't mislead a reader, since the
+//!   collection's position comes from its [`History`] and never from the
+//!   rows.
+//!
+//! The rows are borrowed, and an answer keeps up to [`BATCH`] of them, or
+//! [`MAX_ROWS`] for a page, until it is written. So a manager that reads its
+//! rows from a disk has those in memory at one time. One buffer that each
+//! row overwrites isn't enough.
 //!
 //! # Positions
 //!
-//! [`Position`] gives each change its position. [`Floor`] is the lowest
-//! position that a reader may still go on from. Both start above 0, since
-//! `after` 0 means everything.
+//! [`Position`] gives each change its position. A collection's [`History`]
+//! has the position of its last change, and its floor: the lowest position
+//! that a reader may still go on from. All start above 0, since `after` 0
+//! means everything.
 //!
-//! - A manager that removes a tombstone to make room calls
-//!   [`Floor::purge`] with its position. A reader who was past it has seen
-//!   it, and one who wasn't is told `expired`, and reads the collection
-//!   again.
+//! - A manager calls [`History::changed`] with the position of each change.
+//! - One that removes a tombstone to make room calls [`History::purge`] with
+//!   its position. A reader who was past it has seen it, and one who wasn't
+//!   is told `expired`, and reads the collection again.
 //! - A collection's floor starts at the position it was made at, or at its
 //!   manager's first one. A floor of 0 would let a reader go on from a
 //!   position of the time before a restart, and keep rows that are gone.
@@ -142,40 +155,63 @@ impl Position {
     }
 }
 
-/// How far back a collection's readers may go on from.
+/// The position of a collection's last change, and how far back its readers
+/// may go on from. The manager keeps one for each collection. One that stores
+/// its rows stores [`last`](History::last) and [`floor`](History::floor) with
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Floor {
-    at: u64,
+pub struct History {
+    last: u64,
+    floor: u64,
     purges: u64,
 }
 
 /// The bits of the count of purges that a cookie holds.
 const PURGES: u64 = (1 << 48) - 1;
 
-impl Floor {
-    /// The floor of a collection whose changes are all above `start`: the
+impl History {
+    /// That of a collection whose changes are all above `start`: the
     /// position at which it was made, or the one its manager started at.
-    pub const fn new(start: u64) -> Floor {
-        Floor {
-            at: if start == 0 { 1 } else { start },
+    pub const fn new(start: u64) -> History {
+        let start = if start == 0 { 1 } else { start };
+        History {
+            last: start,
+            floor: start,
             purges: 0,
         }
     }
 
-    pub const fn position(&self) -> u64 {
-        self.at
+    /// The position of the collection's last change, or its first one. It
+    /// never goes back.
+    pub const fn last(&self) -> u64 {
+        self.last
+    }
+
+    /// The lowest position that a reader may go on from.
+    pub const fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// A row of the collection has changed, or is a tombstone now, and has
+    /// this position. Every change is told here: a reader that has read up to
+    /// [`last`](History::last) is told that there is nothing more.
+    pub fn changed(&mut self, position: u64) {
+        self.last = self.last.max(position);
     }
 
     /// The tombstone at this position is gone for good. One that a new row
     /// of the same key took the place of isn't: the reader gets the row.
     pub fn purge(&mut self, position: u64) {
-        self.at = self.at.max(position);
+        self.changed(position);
+        self.floor = self.floor.max(position);
         self.purges = (self.purges + 1) & PURGES;
     }
 
-    /// Whether a reader who has every change up to `after` can go on.
+    /// Whether a reader who has every change up to `after` can go on. A
+    /// position past the last change is one that nobody gave it, and it would
+    /// miss what comes next.
     fn keeps(&self, after: u64, whole: Option<u64>) -> bool {
-        after == 0 || after >= self.at || whole == Some(self.purges)
+        after <= self.last && (after == 0 || after >= self.floor || whole == Some(self.purges))
     }
 }
 
@@ -211,26 +247,17 @@ impl Start {
     }
 }
 
-/// The position of a collection's last change. It never goes back: a purge
-/// raises the floor to what it removes.
-pub fn current<'r>(rows: impl Iterator<Item = Row<'r>>, floor: &Floor) -> u64 {
-    rows.map(|r| r.position).fold(floor.at, u64::max)
-}
-
 /// Checks the `after` that a client opens a watch with, before anything is
 /// taken for it: 0 means everything, and none from now on.
-pub fn start<'r>(
-    rows: impl Iterator<Item = Row<'r>>,
-    floor: &Floor,
-    after: Option<u64>,
-) -> Result<Start, Expired> {
-    let now = current(rows, floor);
+pub fn start(history: &History, after: Option<u64>) -> Result<Start, Expired> {
     let start = |position, whole| Ok(Start { position, whole });
     match after {
-        None => start(now, None),
-        Some(0) => start(0, Some(floor.purges)),
-        Some(a) if a < floor.at || a > now => Err(Expired { oldest: floor.at }),
-        Some(a) => start(a, None),
+        None => start(history.last, None),
+        Some(0) => start(0, Some(history.purges)),
+        Some(a) if history.keeps(a, None) => start(a, None),
+        Some(_) => Err(Expired {
+            oldest: history.floor,
+        }),
     }
 }
 
@@ -281,34 +308,33 @@ impl<T: Copy, const N: usize> Least<T, N> {
 
 /// Most entries in one batch. A batch of the shortest rows has room for
 /// more, but a longer one costs each pull a longer look at every row.
-const BATCH: usize = 16;
+pub const BATCH: usize = 16;
 
-/// Answers a pull of a stream that [`Watched::watch`] opened, from the rows
-/// of its collection: the changes after `after`, as many as fit.
+/// Answers a pull of a stream that [`Watched::watch`] opened: the changes
+/// after `after`, as many as fit.
+///
+/// `rows` has at least the first [`BATCH`] rows after `after`, by position,
+/// and one more if there is one. More of them, and rows at or before `after`,
+/// do no harm.
 ///
 /// A stream whose collection is gone is the manager's to end, with
 /// [`EndReason::CLOSED`].
 pub fn pull<'r>(
     rows: impl Iterator<Item = Row<'r>>,
-    floor: &Floor,
+    history: &History,
     cookie: Cookie,
     after: u64,
     out: &mut BatchWriter<'_>,
 ) -> Pulled {
-    if !floor.keeps(after, cookie.whole()) {
+    if !history.keeps(after, cookie.whole()) {
         return Pulled::End(EndReason::EXPIRED);
     }
-    let mut now = floor.at;
     let mut next = Least::<Row<'r>, BATCH>::new(BATCH);
     for r in rows {
-        now = now.max(r.position);
+        debug_assert!(r.position <= history.last, "a change that wasn't told");
         if r.position > after {
             next.put(r, |a, b| a.position < b.position);
         }
-    }
-    if after > now {
-        // Nobody gave it this position, and it would miss what comes next.
-        return Pulled::End(EndReason::EXPIRED);
     }
     let mut last = after;
     for r in next.iter() {
@@ -326,9 +352,9 @@ pub fn pull<'r>(
         }
         last = r.position;
     }
-    if !next.more && last < now {
+    if !next.more && last < history.last {
         // Without room for it, the next pull gets it.
-        let _ = out.progress(now);
+        let _ = out.progress(history.last);
     }
     Pulled::Batch
 }
@@ -365,18 +391,21 @@ impl Page {
 
     /// Fills the page with the live rows after `after_key`, at most `limit`
     /// of them. It fails only for a key that is too long for the interface.
+    ///
+    /// `rows` has at least the first [`MAX_ROWS`] live rows after
+    /// `after_key`, by key, and one more if there is one. More of them,
+    /// tombstones, and rows at or before `after_key` do no harm.
     pub fn fill<'r>(
         &mut self,
         rows: impl Iterator<Item = Row<'r>>,
-        floor: &Floor,
+        history: &History,
         after_key: Option<&[u8]>,
         limit: Option<u32>,
     ) -> Result<(), EncodeError> {
-        let mut now = floor.at;
         let limit = limit.unwrap_or(MAX_ROWS).min(MAX_ROWS);
         let mut next = Least::<Row<'r>, { MAX_ROWS as usize }>::new(limit as usize);
         for r in rows {
-            now = now.max(r.position);
+            debug_assert!(r.position <= history.last, "a change that wasn't told");
             if !r.gone && after_key.is_none_or(|k| r.key > k) {
                 next.put(r, |a, b| a.key < b.key);
             }
@@ -393,7 +422,7 @@ impl Page {
             }
             .encode(&mut w, &EncodeCx::ANY)?;
         }
-        (self.len, self.position, self.more) = (w.len(), now, next.more);
+        (self.len, self.position, self.more) = (w.len(), history.last, next.more);
         Ok(())
     }
 

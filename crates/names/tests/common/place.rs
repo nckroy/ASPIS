@@ -308,12 +308,13 @@ pub type Says = String;
 pub fn says(e: CallError<'_, Error<'_>>) -> Says {
     // Whatever this service refuses, it did nothing.
     assert_eq!(e.outcome, Outcome::Refused, "{e:?}");
+    let of = |in_to: bool| if in_to { " of to" } else { "" };
     match e.app() {
         Some(e) => {
             let name = e.name().unwrap();
             match e {
-                Error::NoSuchEntry(d) => format!("{name} {}", d.consumed),
-                Error::NotADirectory(d) => format!("{name} {}", d.consumed),
+                Error::NoSuchEntry(d) => format!("{name} {}{}", d.consumed, of(d.in_to)),
+                Error::NotADirectory(d) => format!("{name} {}{}", d.consumed, of(d.in_to)),
                 Error::LimitReached(d) => format!("{name} {}", d.maximum),
                 _ => name.into(),
             }

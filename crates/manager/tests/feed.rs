@@ -8,7 +8,7 @@
 mod table;
 
 use aspis_interfaces::aspis::collection::v1::methods::list;
-use aspis_manager::feed::{Cookie, Expired, Page, Start, Watched, current, start};
+use aspis_manager::feed::{Cookie, Expired, Page, Start, Watched, start};
 use idl_rt::{
     error::RpcError,
     wire::{DecodeCx, EncodeCx, Mode, Writer, decode_all},
@@ -45,14 +45,14 @@ fn cookie(start: Start) -> Cookie {
 }
 
 fn begin(t: &Table, after: Option<u64>) -> Result<Start, Expired> {
-    start(t.rows(C), &t.floors[&C], after)
+    start(&t.histories[&C], after)
 }
 
 /// A page as its client reads it: the keys, the position and whether there
 /// are more.
 fn page(t: &Table, after: Option<&[u8]>, limit: Option<u32>) -> (Vec<Vec<u8>>, u64, bool) {
     let mut p = Page::new();
-    p.fill(t.rows(C), &t.floors[&C], after, limit).unwrap();
+    t.fill(&mut p, C, after, limit);
     let mut buf = [0; 952];
     let mut w = Writer::new(&mut buf);
     p.reply().encode(&mut w, &EncodeCx::ANY).unwrap();
@@ -157,7 +157,7 @@ fn a_reader_below_the_floor_is_told() {
     t.put(C, b"d", None); // 105
     let open = begin(&t, Some(103)).unwrap();
     assert!(t.purge());
-    assert_eq!(t.floors[&C].position(), 104);
+    assert_eq!(t.histories[&C].floor(), 104);
 
     let too_old = Err(Expired { oldest: 104 });
     assert_eq!(begin(&t, Some(1)), too_old);
@@ -204,7 +204,7 @@ fn a_watch_from_0_outlives_older_purges() {
     }
     t.remove(C, &[39]);
     assert!(t.purge());
-    assert_eq!(t.floors[&C].position(), 141);
+    assert_eq!(t.histories[&C].floor(), 141);
 
     let c = cookie(begin(&t, Some(0)).unwrap());
     let mut got = Vec::new();
@@ -242,8 +242,7 @@ fn a_bookmark_comes_after_the_last_change() {
     assert_eq!(positions(&t.pull(C, c, 0, 1).entries()), [101]);
     let got = t.pull(C, c, 101, 1).entries();
     assert_eq!(got, [Entry::Mark(103)]);
-    let last = current(t.rows(C), &t.floors[&C]);
-    assert_eq!((last, t.last(C)), (103, 103));
+    assert_eq!((t.histories[&C].last(), t.last(C)), (103, 103));
 }
 
 /// A manager whose rows are in memory alone starts again: a reader of the
@@ -261,21 +260,21 @@ fn a_position_of_the_time_before_a_restart_has_expired() {
     let later = C + 1;
     t.make(later, true);
     for c in [C, later] {
-        let floor = t.floors[&c].position();
+        let floor = t.histories[&c].floor();
         for after in [1, old - 1, old, floor - 1] {
-            let r = start(t.rows(c), &t.floors[&c], Some(after));
+            let r = start(&t.histories[&c], Some(after));
             assert_eq!(r, Err(Expired { oldest: floor }), "{c}, {after}");
         }
-        let r = start(t.rows(c), &t.floors[&c], Some(floor));
+        let r = start(&t.histories[&c], Some(floor));
         assert_eq!(r.map(|s| s.position()), Ok(floor));
         // Once it has changed, the old position is no longer above
         // everything there is. It has expired all the same.
         t.put(c, b"a", None);
-        let r = start(t.rows(c), &t.floors[&c], Some(old));
+        let r = start(&t.histories[&c], Some(old));
         assert_eq!(r, Err(Expired { oldest: floor }));
     }
     // One that is made later has no position that another had before it.
-    assert!(t.floors[&later].position() > t.floors[&C].position());
+    assert!(t.histories[&later].floor() > t.histories[&C].floor());
 }
 
 /// Even when the count is 0, 0 stays the position of nothing.
@@ -283,7 +282,7 @@ fn a_position_of_the_time_before_a_restart_has_expired() {
 fn positions_start_above_0() {
     let mut t = Table::starting_at(0, usize::MAX);
     t.make(C, false);
-    assert_eq!(t.floors[&C].position(), 1);
+    assert_eq!(t.histories[&C].floor(), 1);
     assert_eq!(begin(&t, None).map(|s| s.position()), Ok(1));
     t.put(C, b"a", None);
     assert_eq!(t.last(C), 2);

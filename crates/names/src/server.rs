@@ -26,6 +26,9 @@
 //!   could list them, or could describe without a grant for it.
 //! - A session from `open_collection`, which has a group of its own, may read
 //!   the collection and nothing else.
+//! - Every way below the session's own directory needs the group `lookup`, for
+//!   `open_collection` and `rename` too (ADR 0078, rule 6). Whoever may only
+//!   list, or only change, does that in the one directory.
 //!
 //! # When a directory is removed
 //!
@@ -48,7 +51,7 @@ use aspis_call::{
     grants::{Grant, Groups},
     limits::{Bound, Limits, Served, Table},
     server::{Host, Issue, Service},
-    session::{NotMade, Object, Session},
+    session::{Limit, NotMade, Object, Session},
     stream::{BatchWriter, EndReason},
     streams::{Pulled, Source},
 };
@@ -73,7 +76,10 @@ use idl_rt::{
     cap::{CapArg, Rights},
     channel::{Ctx, Fail, Request, Responder},
     error::{LocalError, Outcome, RpcError},
-    rpc::v1::{errors::detail as rpc, types::VersionRange},
+    rpc::v1::{
+        errors::detail as rpc,
+        types::{LimitKind, VersionRange},
+    },
     view::{Bytes, Seq, Unknown},
     wire::Opened,
 };
@@ -81,8 +87,14 @@ use idl_rt::{
 use crate::tree::{Changed, DirId, Found, Refused, Tree};
 
 /// Directories that are watched at one time. Each has a readiness eventcount
-/// of its own.
-pub const WATCHED: usize = 8;
+/// of its own. There are as many as all grants may have streams ([`LIMITS`]),
+/// so no client can keep another from watching.
+pub const WATCHED: usize = 16;
+
+const _: () = assert!(
+    WATCHED >= LIMITS.grants as usize * LIMITS.streams.max as usize && LIMITS.issued == 0,
+    "a client could find every slot taken by others"
+);
 
 /// The role of a grant that binds `//`. One without a role binds `/`. No
 /// other means anything.
@@ -117,7 +129,8 @@ pub const LIMITS: Limits = Limits {
     issued: 0,
     badges: Bound { floor: 2, max: 8 },
     held: Bound { floor: 1, max: 4 },
-    streams: Bound { floor: 1, max: 4 },
+    // One to follow a directory, and one to read another meanwhile.
+    streams: Bound { floor: 1, max: 2 },
     // Nine accounts: 18 cells are floors, and ten are shared.
     cells: Table {
         total: 28,
@@ -133,7 +146,7 @@ pub const LIMITS: Limits = Limits {
     badges_per_session: 4,
     cells_per_badge: 6,
     marks_per_badge: 0,
-    streams_per_session: 4,
+    streams_per_session: 2,
     spilled_per_account: 0,
     spare_replies: 0,
     expiry_per_message: 4,
@@ -141,7 +154,7 @@ pub const LIMITS: Limits = Limits {
 
 /// The server with the tables that [`LIMITS`] needs, which is at most 64 KiB.
 /// It serves a [`Directories`].
-pub type Names<'s, K = Rt> = Server<'s, K, Roles, 8, 9, 72, 36, 28, 0>;
+pub type Names<'s, K = Rt> = Server<'s, K, Roles, 8, 9, 72, 18, 28, 0>;
 
 /// The name service's ID, on every node.
 fn service() -> [u8; 32] {
@@ -252,9 +265,9 @@ fn internal() -> RpcError<'static> {
 
 /// One of the interface's own errors.
 macro_rules! own {
-    ($e:ident $(, $f:ident: $v:expr)?) => {
+    ($e:ident $(, $f:ident: $v:expr)*) => {
         Fail::app(Error::$e(own::$e {
-            $($f: $v,)?
+            $($f: $v,)*
             unknown_: u(),
         }))
     };
@@ -264,8 +277,12 @@ fn fail<'a>(r: Refused) -> Fail<'a, Error<'a>> {
     // A path has at most 512 octets, and a table at most 512 rows.
     match r {
         Refused::Gone => Fail::rpc(no_such_object()),
-        Refused::NoSuchEntry { consumed } => own!(NoSuchEntry, consumed: consumed as u16),
-        Refused::NotADirectory { consumed } => own!(NotADirectory, consumed: consumed as u16),
+        Refused::NoSuchEntry { consumed, in_to } => {
+            own!(NoSuchEntry, consumed: consumed as u16, in_to: in_to)
+        }
+        Refused::NotADirectory { consumed, in_to } => {
+            own!(NotADirectory, consumed: consumed as u16, in_to: in_to)
+        }
         Refused::InvalidPath => own!(InvalidPath),
         Refused::EntryExists => own!(EntryExists),
         Refused::NotEmpty => own!(NotEmpty),
@@ -389,7 +406,7 @@ impl<K: Kernel> Source for Directories<'_, '_, K> {
         let cookie = Cookie::from_raw(cookie);
         let of = self.watched.collection(cookie).map(DirId::from_raw);
         match of.and_then(|d| self.tree.feed(d)) {
-            Some((rows, floor)) => feed::pull(rows, floor, cookie, after, out),
+            Some((rows, history)) => feed::pull(rows, history, cookie, after, out),
             None => Pulled::End(EndReason::CLOSED),
         }
     }
@@ -449,10 +466,29 @@ fn groups_of(s: &Session) -> Groups {
     Groups::Some(bits)
 }
 
+/// Whether a session may look names up, and so go below its own directory.
+fn may_look_up(s: &Session) -> bool {
+    let mut all = directory::META.methods.iter();
+    let walk = all.position(|m| m.number == methods::walk::NUMBER);
+    walk.is_some_and(|place| s.granted.contains(place))
+}
+
 /// A new session on a directory, or where the path leads instead.
 type Opens<'a> = (types::Opened<'a>, Option<CapArg<'a, CSlot>>);
 
 impl<K: Kernel> On<'_, '_, '_, K> {
+    /// Refuses to go below the session's directory without the group
+    /// `lookup`. It is said before the path is looked at, so the answer tells
+    /// nothing of what is there.
+    fn goes_down<'a>(&self, goes: bool) -> Result<(), Fail<'a, Error<'a>>> {
+        if !goes || may_look_up(self.host.session()) {
+            return Ok(());
+        }
+        Err(Fail::rpc(RpcError::MethodNotGranted(
+            rpc::MethodNotGranted { unknown_: u() },
+        )))
+    }
+
     fn changed<'a, R>(
         &self,
         c: Result<Changed, Refused>,
@@ -479,7 +515,8 @@ impl<K: Kernel> On<'_, '_, '_, K> {
             }
             Found::Object(_) => {
                 let consumed = w.consumed;
-                return Err(fail(Refused::NotADirectory { consumed }));
+                let in_to = false;
+                return Err(fail(Refused::NotADirectory { consumed, in_to }));
             }
         };
         let label = self.host.session().label;
@@ -577,6 +614,7 @@ impl<K: Kernel> directory::Server for On<'_, '_, '_, K> {
     ) -> Result<methods::open_collection::Reply<'a, CapArg<'a, CSlot>>, Fail<'a, Error<'a>>> {
         let [_, s, _] = &SERVED;
         version(s, &COLLECTION_VERSIONS, collection::MAJOR, req.min_minor)?;
+        self.goes_down(!req.path.is_empty())?;
         let read = Groups::named(&collection::META, ["read"]).unwrap_or(Groups::Some(0));
         let (result, session) = self.open_at(&req.path, COLLECTION, read)?;
         Ok(methods::open_collection::Reply {
@@ -639,6 +677,7 @@ impl<K: Kernel> directory::Server for On<'_, '_, '_, K> {
         _: &Ctx<'a, CSlot>,
         req: methods::rename::Request<'a>,
     ) -> Result<methods::rename::Reply<'a>, Fail<'a, Error<'a>>> {
+        self.goes_down([&req.from, &req.to].iter().any(|p| p.contains(&b'/')))?;
         let c = self.service.tree.rename(self.dir, &req.from, &req.to);
         self.changed(c, methods::rename::Reply { unknown_: u() })
     }
@@ -663,10 +702,10 @@ impl<K: Kernel> collection::Server for On<'_, '_, '_, K> {
     ) -> Result<listing::list::Reply<'a>, Fail<'a, collection::errors::Error<'a>>> {
         let s = &mut *self.service;
         let gone = || Fail::rpc(no_such_object());
-        let (rows, floor) = s.tree.feed(self.dir).ok_or_else(gone)?;
+        let (rows, history) = s.tree.feed(self.dir).ok_or_else(gone)?;
         // No key is longer than the interface allows.
         s.page
-            .fill(rows, floor, req.after_key.as_deref(), req.limit)
+            .fill(rows, history, req.after_key.as_deref(), req.limit)
             .map_err(|_| Fail::rpc(internal()))?;
         Ok(s.page.reply())
     }
@@ -678,8 +717,8 @@ impl<K: Kernel> collection::Server for On<'_, '_, '_, K> {
     ) -> Result<Opened<listing::watch::Reply<'a>>, Fail<'a, collection::errors::Error<'a>>> {
         let s = &mut *self.service;
         let gone = || Fail::rpc(no_such_object());
-        let (rows, floor) = s.tree.feed(self.dir).ok_or_else(gone)?;
-        let start = feed::start(rows, floor, req.after).map_err(|e| Fail::rpc(e.error()))?;
+        let history = s.tree.history(self.dir).ok_or_else(gone)?;
+        let start = feed::start(history, req.after).map_err(|e| Fail::rpc(e.error()))?;
         let host = &mut *self.host;
         let open = |cookie, eventcount| host.open_stream(cookie, eventcount);
         let opened = s.watched.watch(&s.bells, self.dir.raw(), start, open);
@@ -687,7 +726,16 @@ impl<K: Kernel> collection::Server for On<'_, '_, '_, K> {
             if let NotOpened::Refused(_, copy) = &e {
                 s.bells.space.discard(&s.bells.kernel, *copy);
             }
-            Fail::rpc(e.error())
+            Fail::rpc(match e {
+                // There is a slot for every stream that all clients may have
+                // ([`WATCHED`]), so this one has all of its own.
+                NotOpened::Full => {
+                    let maximum = LIMITS.streams.max.into();
+                    let kind = LimitKind::STREAMS_PER_SESSION;
+                    Limit { kind, maximum }.error()
+                }
+                e => e.error(),
+            })
         })
     }
 }

@@ -191,20 +191,20 @@ m-mount--rep---tail = tail-count *m-mount--rep---opt
 m-mount--rep---opt = m-mount--rep---unknown
 
 ; error "no_such_entry": its detail
-e-no-such-entry = u16 e-no-such-entry---tail
+e-no-such-entry = u16 bool e-no-such-entry---tail
 e-no-such-entry---unknown = e-no-such-entry---unknown-tag octets
-e-no-such-entry---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+e-no-such-entry---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 e-no-such-entry---tail = tail-count *e-no-such-entry---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-no-such-entry---opt elements
 e-no-such-entry---opt = e-no-such-entry---unknown
 
 ; error "not_a_directory": its detail
-e-not-a-directory = u16 e-not-a-directory---tail
+e-not-a-directory = u16 bool e-not-a-directory---tail
 e-not-a-directory---unknown = e-not-a-directory---unknown-tag octets
-e-not-a-directory---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+e-not-a-directory---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 e-not-a-directory---tail = tail-count *e-not-a-directory---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-not-a-directory---opt elements

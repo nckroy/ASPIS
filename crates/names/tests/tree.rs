@@ -61,15 +61,22 @@ fn rows(t: &Tree, d: DirId) -> Vec<(String, u64, bool)> {
 }
 
 fn floor(t: &Tree, d: DirId) -> u64 {
-    t.feed(d).unwrap().1.position()
+    t.history(d).unwrap().floor()
 }
 
 fn no_entry(consumed: usize) -> Refused {
-    Refused::NoSuchEntry { consumed }
+    let in_to = false;
+    Refused::NoSuchEntry { consumed, in_to }
 }
 
 fn no_directory(consumed: usize) -> Refused {
-    Refused::NotADirectory { consumed }
+    let in_to = false;
+    Refused::NotADirectory { consumed, in_to }
+}
+
+fn no_directory_in_to(consumed: usize) -> Refused {
+    let in_to = true;
+    Refused::NotADirectory { consumed, in_to }
 }
 
 #[test]
@@ -164,11 +171,17 @@ fn each_change_says_why_it_is_refused() {
         (t.rename(ROOT, b"a/x", b"y"), no_entry(1)),
         (t.rename(ROOT, b"a/b/x", b"y"), no_entry(3)),
         (t.rename(ROOT, b"a/x/b", b"y"), no_entry(1)),
-        (t.rename(ROOT, b"a/obj", b"y/z"), no_entry(0)),
+        (
+            t.rename(ROOT, b"a/obj", b"y/z"),
+            Refused::NoSuchEntry {
+                consumed: 0,
+                in_to: true,
+            },
+        ),
         // A link on the way isn't followed, nor is an object a directory.
         (t.rename(ROOT, b"a/sym/b", b"y"), no_directory(5)),
-        (t.rename(ROOT, b"a/obj", b"a/var/b"), no_directory(5)),
-        (t.rename(ROOT, b"a/sym", b"a/obj/b"), no_directory(5)),
+        (t.rename(ROOT, b"a/obj", b"a/var/b"), no_directory_in_to(5)),
+        (t.rename(ROOT, b"a/sym", b"a/obj/b"), no_directory_in_to(5)),
         // Nothing is replaced, not even by itself.
         (t.rename(ROOT, b"a/obj", b"a/sym"), Refused::EntryExists),
         (t.rename(ROOT, b"a/obj", b"a/obj"), Refused::EntryExists),
@@ -400,10 +413,7 @@ fn tombstones_give_way() {
     // Of 512 rows, 8 are the directories: 8 of the first one's tombstones,
     // the oldest, went.
     let went = |t: &Tree| {
-        let told = |d: &&DirId| {
-            let (rows, floor) = t.feed(**d).unwrap();
-            start(rows, floor, Some(before)).is_err()
-        };
+        let told = |d: &&DirId| start(t.history(**d).unwrap(), Some(before)).is_err();
         dirs.iter().filter(told).copied().collect::<Vec<_>>()
     };
     assert_eq!(went(&t), [dirs[0]]);
@@ -425,17 +435,13 @@ fn tombstones_give_way() {
 #[test]
 fn an_older_runs_position_is_too_old() {
     let old = sample();
-    let last = |t: &Tree, d| {
-        let (rows, floor) = t.feed(d).unwrap();
-        start(rows, floor, None).unwrap().position()
-    };
+    let last = |t: &Tree, d| start(t.history(d).unwrap(), None).unwrap().position();
     let held = [last(&old, ROOT), last(&old, at(&old, "a"))];
     let mut new = Box::new(Tree::VACANT);
     new.start(COUNT + 1_000);
     let a = mkdir(&mut new, ROOT, "a");
     for (d, position) in [(ROOT, held[0]), (a, held[1])] {
-        let (rows, floor) = new.feed(d).unwrap();
-        assert!(start(rows, floor, Some(position)).is_err());
+        assert!(start(new.history(d).unwrap(), Some(position)).is_err());
     }
     // A count of 0 gives no position 0, which would mean everything.
     new.start(0);

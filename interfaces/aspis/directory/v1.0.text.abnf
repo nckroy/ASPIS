@@ -196,11 +196,13 @@ e-no-such-entry = "{" e-no-such-entry--consumed e-no-such-entry---a1 "}"
 e-no-such-entry--consumed = %x22 %s"consumed" %x22 ":" e-no-such-entry--consumed---value
 e-no-such-entry--consumed---value = json-uint
     ; constraint: at most 65535
+e-no-such-entry--in-to = %x22 %s"in_to" %x22 ":" json-bool
 e-no-such-entry---unknown = %x22 "@" e-no-such-entry---unknown-tag %x22 ":" json-bytes
 e-no-such-entry---unknown-tag = json-uint
-    ; constraint: in 2..65535
+    ; constraint: in 3..65535
 e-no-such-entry---unknowns = e-no-such-entry---unknown *( "," e-no-such-entry---unknown )
-e-no-such-entry---a1 = *1( "," e-no-such-entry---unknowns )
+e-no-such-entry---a1 = "," e-no-such-entry--in-to e-no-such-entry---a2
+e-no-such-entry---a2 = *1( "," e-no-such-entry---unknowns )
     ; constraint: ascending e-no-such-entry---unknown-tag
 
 ; error "not_a_directory": its detail
@@ -208,11 +210,13 @@ e-not-a-directory = "{" e-not-a-directory--consumed e-not-a-directory---a1 "}"
 e-not-a-directory--consumed = %x22 %s"consumed" %x22 ":" e-not-a-directory--consumed---value
 e-not-a-directory--consumed---value = json-uint
     ; constraint: at most 65535
+e-not-a-directory--in-to = %x22 %s"in_to" %x22 ":" json-bool
 e-not-a-directory---unknown = %x22 "@" e-not-a-directory---unknown-tag %x22 ":" json-bytes
 e-not-a-directory---unknown-tag = json-uint
-    ; constraint: in 2..65535
+    ; constraint: in 3..65535
 e-not-a-directory---unknowns = e-not-a-directory---unknown *( "," e-not-a-directory---unknown )
-e-not-a-directory---a1 = *1( "," e-not-a-directory---unknowns )
+e-not-a-directory---a1 = "," e-not-a-directory--in-to e-not-a-directory---a2
+e-not-a-directory---a2 = *1( "," e-not-a-directory---unknowns )
     ; constraint: ascending e-not-a-directory---unknown-tag
 
 ; error "invalid_path": its detail

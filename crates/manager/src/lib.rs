@@ -9,9 +9,10 @@
 //! - [`feed`] answers `aspis.collection/1`: a page of a collection, and the
 //!   changes since a position.
 //!
-//! The crate keeps no objects and no rows. A manager has its own table,
-//! index or disk, and hands the feed its rows, one after the other. So any
-//! manager can use either part, whatever it stores and however.
+//! The crate keeps no objects and no rows. A manager has its own table or
+//! index, and keeps a [`feed::History`] for each collection. It gives the
+//! feed all rows of a collection, or only those that an answer can hold. The
+//! rows of one answer, at most 16, are in memory together.
 //!
 //! It makes no kernel call and allocates nothing. What it needs of the
 //! kernel is behind [`feed::Signal`].

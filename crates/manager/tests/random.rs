@@ -111,7 +111,7 @@ impl World {
         view: BTreeMap<Vec<u8>, Option<[u8; 32]>>,
     ) -> Reader {
         let t = &self.table;
-        let s = start(t.rows(collection), &t.floors[&collection], Some(after)).unwrap();
+        let s = start(&t.histories[&collection], Some(after)).unwrap();
         assert_eq!(s.position(), after);
         let mut raw = 0;
         let open = |c, ()| {
@@ -161,7 +161,7 @@ impl World {
                 self.expired += 1;
                 let (c, after) = (r.collection, r.after);
                 let t = &self.table;
-                assert!(start(t.rows(c), &t.floors[&c], Some(after)).is_err());
+                assert!(start(&t.histories[&c], Some(after)).is_err());
                 self.reopen(i, c, 0, BTreeMap::new());
                 return false;
             }
@@ -204,9 +204,7 @@ impl World {
         loop {
             assert!(left > 0, "the pages don't come to an end");
             left -= 1;
-            let floor = &t.floors[&collection];
-            page.fill(t.rows(collection), floor, after.as_deref(), Some(limit))
-                .unwrap();
+            t.fill(&mut page, collection, after.as_deref(), Some(limit));
             let r = page.reply();
             assert_eq!(r.position, t.last(collection));
             got.extend(r.rows.iter().map(|r| (r.key.to_vec(), r.object)));
@@ -249,7 +247,7 @@ impl World {
                 let r = &self.readers[i];
                 let (c, after) = (r.collection, r.after);
                 let t = &self.table;
-                if start(t.rows(c), &t.floors[&c], Some(after)).is_ok() {
+                if start(&t.histories[&c], Some(after)).is_ok() {
                     let view = if after == 0 {
                         BTreeMap::new()
                     } else {
@@ -257,7 +255,7 @@ impl World {
                     };
                     self.reopen(i, c, after, view);
                 } else {
-                    let low = after < t.floors[&c].position();
+                    let low = after < t.histories[&c].floor();
                     assert!(low, "a position that was given is refused");
                 }
             }
@@ -282,7 +280,7 @@ impl World {
         for i in 0..READERS {
             let (c, after) = (self.readers[i].collection.min(2), self.readers[i].after);
             let t = &self.table;
-            let r = start(t.rows(c), &t.floors[&c], Some(after));
+            let r = start(&t.histories[&c], Some(after));
             assert_eq!(r.is_ok(), after == 0);
             self.readers[i] = self.open(c, 0, BTreeMap::new());
         }

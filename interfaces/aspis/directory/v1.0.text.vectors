@@ -426,22 +426,36 @@ err@m-mount--reply	OK {}
 err@m-mount--results	{ "@1":"AQI"}
 err@m-mount--reply	ok { "@1":"AQI"}
 err@m-mount--reply	OK {"@1":"AQI"}
-ok@e-no-such-entry	{"consumed":0}
-ok@e-no-such-entry	{"consumed":1}
-ok@e-no-such-entry	{"consumed":65535}
-ok@e-no-such-entry	{"consumed":0,"@2":"AQI"}
-ok@e-no-such-entry	{"consumed":1,"@2":"AQI"}
-err@e-no-such-entry	{ "consumed":0}
-errc@e-no-such-entry	{"consumed":99999999999999999999}
-err@e-no-such-entry	{ "consumed":1}
-ok@e-not-a-directory	{"consumed":0}
-ok@e-not-a-directory	{"consumed":1}
-ok@e-not-a-directory	{"consumed":65535}
-ok@e-not-a-directory	{"consumed":0,"@2":"AQI"}
-ok@e-not-a-directory	{"consumed":1,"@2":"AQI"}
-err@e-not-a-directory	{ "consumed":0}
-errc@e-not-a-directory	{"consumed":99999999999999999999}
-err@e-not-a-directory	{ "consumed":1}
+ok@e-no-such-entry	{"consumed":0,"in_to":false}
+ok@e-no-such-entry	{"consumed":1,"in_to":true}
+ok@e-no-such-entry	{"consumed":65535,"in_to":false}
+ok@e-no-such-entry	{"consumed":1,"in_to":false}
+ok@e-no-such-entry	{"consumed":0,"in_to":true}
+ok@e-no-such-entry	{"consumed":0,"in_to":false,"@3":"AQI"}
+ok@e-no-such-entry	{"consumed":1,"in_to":true,"@3":"AQI"}
+err@e-no-such-entry	{ "consumed":0,"in_to":false}
+err@e-no-such-entry	{"consumed":0,"in_to":FALSE}
+errc@e-no-such-entry	{"consumed":99999999999999999999,"in_to":false}
+err@e-no-such-entry	{"in_to":false,"consumed":0}
+err@e-no-such-entry	{ "consumed":1,"in_to":true}
+err@e-no-such-entry	{"consumed":1,"in_to":True}
+errc@e-no-such-entry	{"consumed":99999999999999999999,"in_to":true}
+err@e-no-such-entry	{"in_to":true,"consumed":1}
+ok@e-not-a-directory	{"consumed":0,"in_to":false}
+ok@e-not-a-directory	{"consumed":1,"in_to":true}
+ok@e-not-a-directory	{"consumed":65535,"in_to":false}
+ok@e-not-a-directory	{"consumed":1,"in_to":false}
+ok@e-not-a-directory	{"consumed":0,"in_to":true}
+ok@e-not-a-directory	{"consumed":0,"in_to":false,"@3":"AQI"}
+ok@e-not-a-directory	{"consumed":1,"in_to":true,"@3":"AQI"}
+err@e-not-a-directory	{ "consumed":0,"in_to":false}
+err@e-not-a-directory	{"consumed":0,"in_to":FALSE}
+errc@e-not-a-directory	{"consumed":99999999999999999999,"in_to":false}
+err@e-not-a-directory	{"in_to":false,"consumed":0}
+err@e-not-a-directory	{ "consumed":1,"in_to":true}
+err@e-not-a-directory	{"consumed":1,"in_to":True}
+errc@e-not-a-directory	{"consumed":99999999999999999999,"in_to":true}
+err@e-not-a-directory	{"in_to":true,"consumed":1}
 ok@e-invalid-path	{}
 ok@e-invalid-path	{"@1":"AQI"}
 err@e-invalid-path	{ }

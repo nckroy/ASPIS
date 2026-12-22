@@ -48,6 +48,16 @@ impl Rng {
     }
 }
 
+fn no_entry(consumed: usize) -> Refused {
+    let in_to = false;
+    Refused::NoSuchEntry { consumed, in_to }
+}
+
+fn no_directory(consumed: usize) -> Refused {
+    let in_to = false;
+    Refused::NotADirectory { consumed, in_to }
+}
+
 /// A path from the root, name by name.
 type Path = Vec<Vec<u8>>;
 
@@ -148,12 +158,12 @@ impl Model {
         for (i, name) in path.split(|c| *c == b'/').enumerate() {
             match what {
                 Some(What::Link(..)) => break,
-                Some(What::Object(_)) => return Err(Refused::NotADirectory { consumed }),
+                Some(What::Object(_)) => return Err(no_directory(consumed)),
                 _ => {}
             }
             at.push(name.to_vec());
             let Some((w, _)) = self.there.get(&at) else {
-                return Err(Refused::NoSuchEntry { consumed });
+                return Err(no_entry(consumed));
             };
             what = Some(w.clone());
             consumed += name.len() + usize::from(i > 0);
@@ -167,7 +177,7 @@ impl Model {
         let (at, what, consumed) = self.walk(dir, &names.join(&b'/'))?;
         match what {
             None | Some(What::Directory(_)) => Ok((at, name)),
-            Some(_) => Err(Refused::NotADirectory { consumed }),
+            Some(_) => Err(no_directory(consumed)),
         }
     }
 
@@ -241,13 +251,11 @@ impl Model {
         let mut at = dir.clone();
         at.push(name.to_vec());
         match self.there.get(&at) {
-            None => Err(Refused::NoSuchEntry { consumed: 0 }),
+            None => Err(no_entry(0)),
             Some((What::Directory(_), _)) if !directory => Err(Refused::IsADirectory),
             Some((What::Directory(_), _)) if self.below(&at).count() > 0 => Err(Refused::NotEmpty),
             Some((What::Directory(_), _)) => Ok(()),
-            Some(_) if directory => Err(Refused::NotADirectory {
-                consumed: name.len(),
-            }),
+            Some(_) if directory => Err(no_directory(name.len())),
             Some(_) => Ok(()),
         }
     }
@@ -262,11 +270,19 @@ impl Model {
         old.push(name.clone());
         let Some((what, _)) = self.there.get(&old) else {
             let consumed = from.len() - name.len();
-            return Err(Refused::NoSuchEntry {
-                consumed: consumed.saturating_sub(1),
-            });
+            return Err(no_entry(consumed.saturating_sub(1)));
         };
-        let (above, name) = self.parent(dir, to)?;
+        let (above, name) = self.parent(dir, to).map_err(|e| match e {
+            Refused::NoSuchEntry { consumed, .. } => Refused::NoSuchEntry {
+                consumed,
+                in_to: true,
+            },
+            Refused::NotADirectory { consumed, .. } => Refused::NotADirectory {
+                consumed,
+                in_to: true,
+            },
+            other => other,
+        })?;
         if matches!(what, What::Directory(_)) && above.starts_with(&old) {
             return Err(Refused::InsideItself);
         }
@@ -403,6 +419,11 @@ impl World {
     fn count(&mut self, e: &Refused) {
         let name = format!("{e:?}");
         let name = name.split([' ', '{']).next().unwrap().to_owned();
+        let name = match e {
+            Refused::NoSuchEntry { in_to: true, .. }
+            | Refused::NotADirectory { in_to: true, .. } => format!("{name} in to"),
+            _ => name,
+        };
         let name = match e {
             Refused::Limit { maximum } => format!("{name}{maximum}"),
             _ => name,
@@ -553,13 +574,17 @@ impl World {
         for dir in self.dirs() {
             let id = self.model.id(&dir);
             let want = &rows[&id];
-            let (rows, floor) = self.tree.feed(id).unwrap();
+            let (rows, history) = self.tree.feed(id).unwrap();
             let mut got: Vec<Row<'_>> = rows
                 .map(|r| (r.key, r.object, r.kind, r.position, r.gone))
                 .collect();
             got.sort_by_key(|r| r.0);
             assert_eq!(got, *want, "{dir:?}");
-            assert_eq!(floor.position(), self.model.floors[&id]);
+            let floor = self.model.floors[&id];
+            assert_eq!(history.floor(), floor);
+            // A purge raises the floor to a change that has no row now.
+            let last = want.iter().map(|r| r.3).fold(floor, u64::max);
+            assert_eq!(history.last(), last);
             let live = want.iter().filter(|r| !r.4).count();
             assert_eq!(self.tree.len(id), Some(live as u32));
             let above = (0..dir.len()).rev().map(|n| self.model.id(&dir[..n]));
@@ -590,7 +615,9 @@ fn the_tree_is_a_map_of_paths() {
     for name in [
         "Gone",
         "NoSuchEntry",
+        "NoSuchEntry in to",
         "NotADirectory",
+        "NotADirectory in to",
         "InvalidPath",
         "EntryExists",
         "NotEmpty",

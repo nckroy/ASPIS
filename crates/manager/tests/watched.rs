@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 
 use aspis_call::{limits::Limits, session::Limit};
-use aspis_manager::feed::{Cookie, Floor, NotOpened, Signal, Start, Watched, start};
+use aspis_manager::feed::{Cookie, History, NotOpened, Signal, Start, Watched, start};
 use idl_rt::{
     error::{LocalError, Outcome, RpcError},
     rpc::v1::{errors::detail, types::LimitKind},
@@ -51,7 +51,7 @@ fn slots() -> Watched<usize, SLOTS> {
 }
 
 fn now() -> Start {
-    start(core::iter::empty(), &Floor::new(50), None).unwrap()
+    start(&History::new(50), None).unwrap()
 }
 
 /// Opens a stream, and gives its cookie and its eventcount.

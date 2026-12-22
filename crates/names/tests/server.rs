@@ -11,7 +11,9 @@ mod place;
 use std::{cell::RefCell, rc::Rc};
 
 use aspis_call::{
+    badge::Badge,
     limits::{Tables, Timing, check},
+    session::Lookup,
     stream::EndReason,
 };
 use aspis_interfaces::aspis::{
@@ -24,7 +26,11 @@ use aspis_names::{
     server::{LIMITS, NETWORK_ROLE, Names, SERVED, WATCHED},
     tree::DIRECTORIES,
 };
-use aspis_session::{Rt, Until, stream::Pull, stream::Pulled};
+use aspis_session::{
+    Rt, Until,
+    stream::{Pull, Pulled},
+    testing::{Fault, Op},
+};
 use place::{At, Dir, GROUPS, List, MOST, Member, NOW, Place, members, service, u};
 
 /// An object of no class that matters here.
@@ -51,7 +57,7 @@ fn the_server_is_small() {
         grants: 8,
         accounts: 9,
         badges: 72,
-        streams: 36,
+        streams: 18,
         cells: 28,
         marks: 0,
     };
@@ -63,6 +69,9 @@ fn the_server_is_small() {
     let size = size_of::<Names<'static, Rt>>();
     println!("the server takes {size} octets");
     assert!(size <= 64 << 10, "{size}");
+    // All the streams of all clients can be on directories of their own.
+    let most = usize::from(LIMITS.grants) * usize::from(LIMITS.streams.max);
+    assert!(WATCHED >= most, "{most} streams, and {WATCHED} slots");
 }
 
 /// Two clients: one makes and moves things, the other looks and lists.
@@ -137,7 +146,19 @@ fn two_clients_share_a_tree() {
     assert_eq!(there.walk("s"), Ok(At::Link(3, b"$(HOME)".to_vec(), 1)));
     assert_eq!(a.rename(&"bin", &"bin/x"), err("inside_itself"));
     assert_eq!(a.rename(&"bin", &"tmp"), err("entry_exists"));
-    assert_eq!(a.rename(&"bin/sh/x", &"y"), err("not_a_directory 6"));
+    // A rename says which of its paths went wrong, and `from` comes first.
+    for (from, to, e) in [
+        ("bin/sh/x", "y", "not_a_directory 6"),
+        ("bin/s/x", "bin/sh/y", "not_a_directory 5"),
+        ("bin/sh", "bin/sh/y", "not_a_directory 6 of to"),
+        ("bin/sh", "bin/s/y", "not_a_directory 5 of to"),
+        ("zz/x", "q/y", "no_such_entry 0"),
+        ("bin/zz", "q/y", "no_such_entry 3"),
+        ("bin/sh", "zz/y", "no_such_entry 0 of to"),
+        ("bin/sh", "bin/zz/y", "no_such_entry 3 of to"),
+    ] {
+        assert_eq!(a.rename(&from, &to), err(e), "{from} to {to}");
+    }
     for name in ["a", "bash", "c89", "sh", "s"] {
         bin.unlink(&name, false).unwrap();
     }
@@ -218,6 +239,63 @@ fn an_open_never_widens() {
             assert_eq!(r.is_ok(), of(g), "{g} from {has:?}");
         }
     }
+}
+
+/// Without `lookup`, a session lists or changes its own directory alone.
+/// Whatever path goes below it is refused in the same way, so its answer
+/// doesn't say what is there (ADR 0078, rule 6).
+#[test]
+fn nobody_goes_down_without_lookup() {
+    let p = Place::new();
+    let mut maker = p.client(MOST).directory(MOST);
+    maker.make_directory(&"a").unwrap();
+    maker.make_directory(&"a/b").unwrap_err();
+    let mut a = maker.open("a").unwrap();
+    a.make_directory(&"b").unwrap();
+    a.link_symbolic(&"s", &"//secret/target").unwrap();
+    a.open("b").unwrap().link(&"hidden", ID).unwrap();
+    maker.link(&"mine", ID).unwrap();
+    let paths = [
+        "a",
+        "a/b",
+        "a/s",
+        "a/zz",
+        "zz",
+        "a/b/hidden",
+        "mine",
+        "..",
+        "/a",
+    ];
+
+    let no = "method_not_granted".to_owned();
+    let mut lists = p.client(&["list"]).directory(&["list"]);
+    for path in paths {
+        assert_eq!(lists.list(path, 0).err(), Some(no.clone()), "{path}");
+        assert_eq!(lists.walk(path), Err(no.clone()));
+    }
+    let mut own = lists.collection("").unwrap();
+    let (page, ..) = own.page(None, None).unwrap();
+    assert_eq!(page, names(&["a", "mine"]));
+
+    let mut changes = p.client(&["change"]).directory(&["change"]);
+    for path in paths.into_iter().filter(|p| p.contains('/')) {
+        assert_eq!(changes.rename(&path, &"x"), Err(no.clone()), "{path}");
+        assert_eq!(changes.rename(&"mine", &path), Err(no.clone()), "{path}");
+        assert_eq!(changes.rename(&"nothing", &path), Err(no.clone()));
+    }
+    changes.rename(&"mine", &"x").unwrap();
+    changes.rename(&"x", &"mine").unwrap();
+    assert_eq!(changes.rename(&"x", &"y"), err("no_such_entry 0"));
+
+    // With `lookup`, each goes where it may.
+    let mut both = p.client(MOST).directory(&["lookup", "list"]);
+    let (page, ..) = both.collection("a/b").unwrap().page(None, None).unwrap();
+    assert_eq!(page, names(&["hidden"]));
+    let link = At::Link(3, b"//secret/target".to_vec(), 3);
+    assert_eq!(both.list("a/s", 0).unwrap().err(), Some(link));
+    let mut moves = p.client(MOST).directory(&["lookup", "change"]);
+    moves.rename(&"a/b/hidden", &"x").unwrap();
+    assert_eq!(both.walk("x"), Ok(At::Object(ID)));
 }
 
 /// `open` serves one interface, and says so before it looks at the path: a
@@ -446,6 +524,93 @@ fn a_directory_goes_while_it_is_watched() {
     assert_eq!(new.walk("y"), Ok(At::Object(ID)));
 }
 
+/// Each kind of change wakes whoever waits on the directory, at once: a
+/// reader that had to pull now and then to find it would be told nothing in
+/// between.
+#[test]
+fn every_change_wakes_who_waits() {
+    type Change = fn(&mut Dir) -> Result<(), String>;
+    let changes: [(&str, Change, &str, Vec<Member>); 9] = [
+        (
+            "link",
+            |d| d.link(&"o", ID),
+            "",
+            vec![member("o", 1, false)],
+        ),
+        (
+            "link_symbolic",
+            |d| d.link_symbolic(&"s", &"x"),
+            "",
+            vec![member("s", 3, false)],
+        ),
+        (
+            "link_variant",
+            |d| d.link_variant(&"v", &"x"),
+            "",
+            vec![member("v", 4, false)],
+        ),
+        (
+            "make_directory",
+            |d| d.make_directory(&"new"),
+            "",
+            vec![member("new", 2, false)],
+        ),
+        (
+            "unlink",
+            |d| d.unlink(&"s", false),
+            "",
+            vec![member("s", 3, true)],
+        ),
+        (
+            "unlink a directory",
+            |d| d.unlink(&"new", true),
+            "",
+            vec![member("new", 2, true)],
+        ),
+        (
+            "rename here",
+            |d| d.rename(&"o", &"p"),
+            "",
+            vec![member("p", 1, false), member("o", 1, true)],
+        ),
+        (
+            "rename, where it was",
+            |d| d.rename(&"d/x", &"e/x"),
+            "d",
+            vec![member("x", 1, true)],
+        ),
+        (
+            "rename, where it goes",
+            |d| d.rename(&"e/x", &"d/x"),
+            "d",
+            vec![member("x", 1, false)],
+        ),
+    ];
+    let p = Place::new();
+    let (a, b) = (p.client(MOST), p.client(MOST));
+    let maker = Rc::new(RefCell::new(a.directory(MOST)));
+    for name in ["d", "e"] {
+        maker.borrow_mut().make_directory(&name).unwrap();
+    }
+    let mut d = maker.borrow_mut().open("d").unwrap();
+    d.link(&"x", ID).unwrap();
+    let mut root = b.directory(MOST);
+    for (what, change, of, want) in changes {
+        let mut l = root.collection(of).unwrap();
+        let (stream, start) = l.watch(None).unwrap();
+        let now = p.node.now();
+        let m = maker.clone();
+        p.node
+            .at(now + 100, move || change(&mut m.borrow_mut()).unwrap());
+        let mut pull = Pull::new(&mut l.of.channel, stream, start, 16);
+        match pull.next(Until::At(now + 5_000)) {
+            Ok(Pulled::Batch(b)) => assert_eq!(members(b.iter()), want, "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+        assert_eq!(p.node.now(), now + 100, "{what}: it slept on");
+    }
+}
+
 /// A client reads a directory that another changes, and has what is there.
 #[test]
 fn a_watcher_follows_the_changes() {
@@ -483,63 +648,123 @@ fn a_watcher_follows_the_changes() {
     let gone = vec![member("sym", 3, true)];
     assert_eq!(l.drain(again, &mut from), Ok(gone.clone()));
     assert_eq!(l.drain(s, &mut after), Ok(gone));
+    l.of.channel.stream_close(s);
     // And one that opens with nothing starts now.
     let (last, mut from) = l.watch(None).unwrap();
     assert_eq!(l.drain(last, &mut from), Ok(vec![]));
 }
 
-fn eight(p: &Place, d: &mut Dir) -> Vec<String> {
-    let v: Vec<String> = (0..=WATCHED).map(|i| format!("d{i}")).collect();
+/// Makes this many directories in the root.
+fn make(p: &Place, d: &mut Dir, n: usize) -> Vec<String> {
+    let v: Vec<String> = (0..n).map(|i| format!("d{i}")).collect();
     for name in &v {
         d.make_directory(name).unwrap();
     }
-    assert_eq!(p.entries() as usize, WATCHED + 1);
+    assert_eq!(p.entries() as usize, n);
     v
 }
 
-/// Eight directories are watched at one time, by however many streams, and
-/// nothing is made for a watch or lost by one.
+/// Whatever the others watch, each client opens as many streams as it may
+/// have: seven of the eight hold all of theirs, on directories of their own,
+/// and the last still gets both of its. Nothing is made for a watch or lost
+/// by one.
 #[test]
-fn a_ninth_watched_directory_waits_for_a_slot() {
+fn nobody_keeps_another_from_watching() {
     let p = Place::new();
-    let mut maker = p.client(MOST).directory(MOST);
-    let dirs = eight(&p, &mut maker);
-    let clients: Vec<_> = (0..3).map(|_| p.client(MOST)).collect();
+    let each = usize::from(LIMITS.streams.max);
+    let clients: Vec<_> = (0..LIMITS.grants).map(|_| p.client(MOST)).collect();
     let mut of: Vec<Dir> = clients.iter().map(|c| c.directory(MOST)).collect();
-    // Four streams for each account, in a session each.
+    let dirs = make(&p, &mut of[0], WATCHED + 1);
     let mut open: Vec<(List, u32)> = Vec::new();
     for (i, d) in dirs[..WATCHED].iter().enumerate() {
-        let mut l = of[i / 4].collection(d).unwrap();
+        let mut l = of[i / each].collection(d).unwrap();
         let (s, _) = l.watch(None).unwrap();
         open.push((l, s));
+        assert_eq!((p.streams(), p.free_watches()), (i + 1, WATCHED - i - 1));
     }
-    assert_eq!((p.streams(), p.free_watches()), (WATCHED, 0));
     let kept = p.kept();
-    let mut ninth = of[2].collection(&dirs[WATCHED]).unwrap();
+    // One more is over the client's own limit, and it is told so, whether
+    // there is a slot left or not. No slot is taken for it, nor is a copy
+    // left behind.
+    let mut more = of[7].collection(&dirs[WATCHED]).unwrap();
     let with = p.kept();
-    assert_eq!(ninth.watch(Some(0)), err("overloaded"));
-    assert_eq!((p.streams(), p.kept()), (WATCHED, with), "nothing was kept");
-    // One that is watched already has its slot.
-    let mut shared = of[2].collection(&dirs[0]).unwrap();
-    let (s, _) = shared.watch(None).unwrap();
-    assert_eq!((p.streams(), p.free_watches()), (WATCHED + 1, 0));
-    // The slot comes free with the last stream of the two.
+    assert_eq!(more.watch(Some(0)), err("resource_limit"));
+    assert_eq!((p.streams(), p.kept()), (WATCHED, with));
+    let (mut other, stream) = open.remove(2);
+    other.of.channel.stream_close(stream);
+    assert_eq!(p.free_watches(), 1);
+    let with = p.kept();
+    assert_eq!(more.watch(Some(0)), err("resource_limit"));
+    assert_eq!((p.free_watches(), p.kept()), (1, with));
+    let (stream, _) = other.watch(None).unwrap();
+    open.insert(2, (other, stream));
+    // Two streams on one directory have one slot, which comes free with the
+    // last of them.
+    let (mut last, stream) = open.pop().unwrap();
+    last.of.channel.stream_close(stream);
+    assert_eq!(p.free_watches(), 1);
+    let mut shared = of[7].collection(&dirs[0]).unwrap();
+    let (second, _) = shared.watch(None).unwrap();
+    assert_eq!((p.streams(), p.free_watches()), (WATCHED, 1));
     let (mut first, stream) = open.remove(0);
     first.of.channel.stream_close(stream);
-    assert_eq!(ninth.watch(Some(0)), err("overloaded"));
-    shared.of.channel.stream_close(s);
     assert_eq!(p.free_watches(), 1);
-    // A fifth stream of a client's is over its own limit, and no slot is
-    // taken for it, nor is a copy left behind.
-    let mut fifth = of[1].collection(&dirs[WATCHED]).unwrap();
-    let with = p.kept();
-    assert_eq!(fifth.watch(None), err("resource_limit"));
-    assert_eq!((p.free_watches(), p.kept()), (1, with));
-    ninth.watch(Some(0)).unwrap();
-    assert_eq!(p.free_watches(), 0);
-    drop((ninth, shared, first, fifth, open));
+    shared.of.channel.stream_close(second);
+    assert_eq!(p.free_watches(), 2);
+    more.watch(Some(0)).unwrap();
+    assert_eq!(p.free_watches(), 1);
+    drop((more, shared, first, last, open));
     assert_eq!((p.streams(), p.free_watches()), (0, WATCHED));
     assert!(p.kept() < kept);
+}
+
+/// The kernel doesn't copy the eventcount: the watch is refused, and nothing
+/// is kept for it, however often it happens. The next one opens.
+#[test]
+fn a_copy_that_fails_keeps_nothing() {
+    let p = Place::new();
+    let mut l = p.client(MOST).collection();
+    let kept = p.kept();
+    let copies = |op: &Op| matches!(op, Op::Copy { .. });
+    for _ in 0..3 {
+        p.server.k.before(copies, || Some(Fault::Refuse));
+        let req = collection::methods::watch::Request {
+            after: Some(0),
+            unknown_: u(),
+        };
+        let e = l.of.watch(&NOW, req).map(|o| o.id).unwrap_err();
+        assert_eq!(e.rpc().unwrap().name(), Some("internal"));
+        assert_eq!((p.streams(), p.free_watches()), (0, WATCHED));
+        assert_eq!(p.kept(), kept, "a slot was lost");
+    }
+    l.watch(Some(0)).unwrap();
+    assert_eq!((p.streams(), p.free_watches()), (1, WATCHED - 1));
+}
+
+/// A session from `open` or `open_collection` is the same client's, so it
+/// has its label.
+#[test]
+fn an_opened_session_keeps_the_label() {
+    let p = Place::new();
+    let c = p.client(MOST);
+    let mut d = c.directory(MOST);
+    let mut below = d.open("").unwrap();
+    let again = below.open("").unwrap();
+    let l = below.collection("").unwrap();
+    for cap in [
+        d.of.channel.cap(),
+        below.of.channel.cap(),
+        again.of.channel.cap(),
+        l.of.channel.cap(),
+    ] {
+        let badge = Badge(c.process.k.holds(*cap).unwrap().badge);
+        let mut names = p.names.borrow_mut();
+        let sessions = names.split().0.registry();
+        let Lookup::Session(id) = sessions.lookup(badge) else {
+            panic!("{badge:?} is no session's");
+        };
+        assert_eq!(sessions.session(id).unwrap().label.as_str(), "client");
+    }
 }
 
 /// Watches that come and go leave everything as it was.
@@ -547,13 +772,10 @@ fn a_ninth_watched_directory_waits_for_a_slot() {
 fn watches_come_and_go() {
     let p = Place::new();
     let mut maker = p.client(MOST).directory(MOST);
-    let dirs = eight(&p, &mut maker);
+    let dirs = make(&p, &mut maker, 3);
     let c = p.client(MOST);
     let mut root = c.directory(MOST);
-    let mut l: Vec<List> = dirs[..3]
-        .iter()
-        .map(|d| root.collection(d).unwrap())
-        .collect();
+    let mut l: Vec<List> = dirs.iter().map(|d| root.collection(d).unwrap()).collect();
     let kept = p.kept();
     for i in 0..1_000 {
         let l = &mut l[i % 3];
@@ -612,6 +834,9 @@ fn a_bad_position_opens_nothing() {
     assert_eq!(below.watch(Some(5_001)), err("stream_expired 6001"));
 }
 
+/// Directories in the next test.
+const BUSY: usize = 8;
+
 /// 64 names come and go in each of eight watched directories, more than the
 /// table has rows for. A new name still finds one, and only those who watch
 /// the directory that lost a tombstone start again.
@@ -619,17 +844,17 @@ fn a_bad_position_opens_nothing() {
 fn only_who_lost_something_starts_again() {
     let p = Place::new();
     let mut maker = p.client(MOST).directory(MOST);
-    let clients = [p.client(MOST), p.client(MOST)];
-    let mut roots = [0, 1].map(|i: usize| clients[i].directory(MOST));
+    // Each may have two streams.
+    let mut roots = [(); BUSY / 2].map(|()| p.client(MOST).directory(MOST));
     let mut watchers = Vec::new();
-    for i in 0..WATCHED {
+    for i in 0..BUSY {
         let name = format!("d{i}");
         maker.make_directory(&name).unwrap();
-        let mut l = roots[i % 2].collection(&name).unwrap();
+        let mut l = roots[i / 2].collection(&name).unwrap();
         let (s, after) = l.watch(None).unwrap();
         watchers.push((l, s, after));
     }
-    for i in 0..WATCHED {
+    for i in 0..BUSY {
         let mut d = maker.open(format!("d{i}")).unwrap();
         for n in 0..64 {
             d.link(&format!("n{n}"), ID).unwrap();
