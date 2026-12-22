@@ -4,7 +4,7 @@
 # 0083. The certificate profile and its library
 
 - **Status:** Proposed
-- **Date:** 2026-12-21
+- **Date:** 2026-12-21, updated 2026-12-22
 
 ## Context
 
@@ -45,6 +45,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - Certificate chains of the public Web are out of scope.
 2. **Strict DER, in one crate, `aspis-x509`.** It is `no_std` with `alloc`, and forbids `unsafe`.
    - Decoding has three steps. A scan checks the length, the nesting depth and the number of elements, before anything is allocated. Then `x509-cert` decodes. Then the value is encoded again, and input whose octets differ is refused. So there is never a doubt about which octets were signed.
+   - The scan's limits: a certificate or a request is at most 16 KiB and 512 elements, one extension's value 256 elements, and nothing nests more than 16 deep. A certificate has at most 16 extensions, and a name at most 16 parts. Rule 10 gives the CRL's and the bundle's limits.
    - ASPIS checks what that doesn't catch: a CRL date before 2050 written as GeneralizedTime, a name part that is empty or holds two attributes, an empty key usage, a serial number that is zero, negative or over 20 octets, parameters on the algorithm, a repeated extension, and empty lists.
    - `x509-cert` and `der` supply types and decoding, pinned to exact versions (0.3.2 and 0.8.3), with default features off. ASPIS writes the DER writer, the profile checks, the validator and the CMS bundle.
    - Signing is two steps, because the key service signs in another process. The writer gives the octets to sign. Given the signature, it checks it, decodes its own output and checks the profile. So the library never returns a certificate it would refuse. It decodes and checks once before signing too, so the key service is never asked to sign one.
@@ -52,6 +53,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - **A CA's name** is the realm's domain as domain components, then a common name with a role and a generation, such as `DC=org, DC=example, CN=ASPIS RPC CA G1`. The roles are `ASPIS Root CA`, `ASPIS RPC CA`, `ASPIS HTTPS CA` and, though it isn't a CA, `ASPIS Tree`. A new key gets a new generation, and so a new name.
    - **A leaf** has an empty subject and a critical SAN. A readable name could disagree with the SAN.
    - **A node or workload** has exactly one name, the URI `spiffe://<realm-domain>/<object-id-text>` ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 2), and `grammars/identity-uri.abnf` gives its form. It has no port, user, query, fragment, second slash, uppercase letter or percent sign.
+   - **An HTTPS server** is named by DNS names in the realm's domain, each once and written in lowercase. A wildcard name is refused.
    - **A node differs from a workload by its object ID.** A node's has class `node` and the number `0xf000`; a workload's has class `principal`.
    - **The founding node's first certificate** ([0029](0029-founding-node-self-signed-certificate.md)) has `CN=<node UUID>` as both subject and issuer, because RFC 5280 doesn't allow an empty issuer.
    - **A realm's domain** is 2 to 8 lowercase labels of letters, digits and hyphens. The last starts with a letter, so a domain is never an IP address. It is at most 249 octets, so that `pki.<realm>` (rule 5) still fits DNS's 253. `none.invalid` is refused, because rule 6 uses it for "no host".
@@ -79,7 +81,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - An extension not marked critical above is not critical.
    - `noRevAvail` tells a verifier outside ASPIS that the issuer publishes no revocation data. ASPIS's own verifiers still check the tree.
    - The URLs are `http://pki.<realm>/root-g<n>.crl`, `/rpc-g<n>.p7c` and `/https-g<n>.p7c`, where `<n>` is the CA's generation.
-6. **Name constraints cover every kind of name a TLS verifier reads.** These are the octets of each constraint's base, chosen so that OpenSSL and Go read them alike. An empty excluded URI isn't used, because the two disagree on it.
+6. **Name constraints cover every kind of name a TLS verifier reads.** These are the octets of each constraint's base, chosen so that OpenSSL and Go should read them alike. An empty excluded URI isn't used, because the two disagree on it. OpenSSL 4.1.0 was run on these octets and refuses what they should refuse. Go's reading comes from its source, and wasn't run.
 
    | CA | Permitted | Excluded |
    |---|---|---|
@@ -105,20 +107,21 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
 
    - A certificate's life starts 60 seconds before it is issued, for clocks that differ. The 60 seconds are part of the life, so 7 days stays the ceiling of [0020](0020-realm-certificate-authority.md), rule 7. Both ends count.
    - They are the writer's defaults. The validator holds only leaves to a fixed ceiling, 7 days.
-   - No certificate outlives its issuer's.
+   - The writer refuses a certificate that would outlive its issuer's. The validator doesn't compare the two: it checks the time against all three certificates (rule 1), so a leaf can't be used after its CA's certificate or its root's ends.
 9. **Policy numbers come from one enterprise number and the realm's ID.** An enterprise number is the arc under 1.3.6.1.4.1 that IANA (the Internet Assigned Numbers Authority) gives an organization, written `<PEN>` here.
    - A realm's policies are `1.3.6.1.4.1.<PEN>.1.<a>.<b>.<c>.<d>.<e>`, then `.1` for nodes and workloads or `.2` for servers. The five arcs are the first 140 bits of SHA3-256 over a tagged frame, `text("aspis.policy/1")` then `octets(realm ID)`, 28 bits each, big-endian. The frame is that of [0070](0070-the-object-id-format.md), rule 9.
-   - A realm with an arc of its own may use that instead.
+   - A realm with an arc of its own may use that instead, if it has at least 3 numbers and each policy fits in 32 octets.
    - **Whether ASPIS registers an enterprise number is an open question for the project owner** (Q3 of the M4 design questions). No number is chosen here. Until there is one, tests use 32473, the number RFC 5612 reserves for documentation. The library refuses it outside tests, and `cargo xtask check-production` refuses an image that holds it. So no real realm can be made before Q3 is answered.
 10. **CSRs, CRLs and bundles are the smallest form that serves.**
     - **A CA's CSR** proposes what [0020](0020-realm-certificate-authority.md), rule 8 lists, and also the key identifier, the EKU and, for the RPC CA, its SAN. The root and every partner sign from the same request. Whoever signs says which realm and which policies it expects, so a request can't choose them. For a leaf, the CA takes only the key from the request.
-    - **The CRL** is one full list for each generation of the root. It has a number that only grows, a next update, and the revoked serial numbers in ascending order. There is no delta, partitioned or indirect CRL. It covers the CA certificates, the cross-certificates and the tree certificate. Its only extensions are the root's key identifier and the number. A revocation may give a reason, one of RFC 5280's codes 1 to 5 and 9, and nothing else. A CRL has at most 1,024 revocations and 64 KiB.
+    - **The CRL** is one full list for each generation of the root. It has a number of at most 64 bits that only grows, a next update, and the revoked serial numbers in ascending order. There is no delta, partitioned or indirect CRL. It covers the CA certificates, the cross-certificates and the tree certificate. Its only extensions are the root's key identifier and the number. A revocation may give a reason, one of RFC 5280's codes 1 to 5 and 9, and nothing else. A CRL has at most 1,024 revocations, 16,384 elements and 64 KiB.
     - **The bundle** is a CMS `SignedData` with certificates and no signers. Its certificates stay undecoded, since a partner may sign one with an algorithm ASPIS doesn't have. It holds 1 to 16 of them, each at most 16 KiB, and is at most 256 KiB.
 11. **ASPIS never fetches a URL from a certificate.** A peer sends its chain. The URLs serve verifiers outside ASPIS.
 12. **Tests.**
     - RFC 10073's own certificate is the first vector. It must decode and verify, and fail every purpose.
     - `certval`, pinned, is the differential oracle: whatever ASPIS accepts, it must accept. It stays in the fuzz workspace, in a package of its own ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 3).
-    - Five fuzz targets cover the certificate, the CSR, the CRL, the bundle and the path.
+    - Five fuzz targets cover the certificate, the CSR, the CRL, the bundle and the path. The certificate's also compares the identity URI's parser with `grammars/identity-uri.abnf`.
+    - **The gate isn't passed yet.** The targets have had only runs of a few seconds. The CPU-hour for each target and the coverage review that [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5 requires are still owed.
 
 ## Consequences
 
@@ -126,7 +129,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
 - **The names, the constraints and the policy numbers are hard to change** once a real realm exists: they sit in certificates that live for years and that partners copy. The rest is code or a setting.
 - **A build-time dependency carries a license no record names.** `x509-cert`'s derive macros use `unicode-ident`, whose license is `(MIT OR Apache-2.0) AND Unicode-3.0`. [0008](0008-mpl-2.0-license.md), rule 4 doesn't list Unicode-3.0. The crate runs only while ASPIS is built and is never linked into an image. It is already in the product's lock file, for the boot stub's macros. Accepting this record accepts that use. The other way is to write these types by hand on `der`, without its macros.
 - **The dependency is young.** `x509-cert` 0.3.2 was 5 days old when it was pinned. It differs from 0.3.1, a month old, only in the OID of one CRL extension, which 0.3.2 corrects and this library refuses.
-- **Some `unsafe` sits below the parser.** `x509-cert` forbids it. `der`, `const-oid` and `flagset` hold a few casts, which were read. The targets of rule 12 reach them through ASPIS's wrapper.
+- **Some `unsafe` sits below the parser.** `x509-cert` forbids it. `der` has four pointer casts and `const-oid` one, each from a type to a transparent wrapper of it, and `flagset` has one constructor that skips a check, called on constants only. They were read ([call-language L39](../design/call-language.md#l39-third-party-parsers)). The targets of rule 12 reach them through ASPIS's wrapper.
 - **Old CRLs can be replayed.** The library gives out a CRL's number and dates. What a node remembers and compares comes with the authorization service.
 - **A web of trust between public sites isn't served.** Login pages and other edge endpoints need a Web PKI library, which later records choose.
 - **Accepted records change with this one.** The edits are in a commit of their own, so that they can be refused alone:
