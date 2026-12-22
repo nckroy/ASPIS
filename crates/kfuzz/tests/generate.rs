@@ -77,7 +77,7 @@ r12 x2 endpoint/nb_send(on 0x800000000000, msg_info job-memory) buffer noise 0x1
 r13 x2 thread/configure_space(on thread-spare, cnode cnode-full, space r10.3)
 r14 x2 thread/unset_breakpoint(on victim-1, kind watchpoint, number 0)
 ";
-const GOLDEN_HASH: u64 = 0x7629_7917_32e6_759f;
+const GOLDEN_HASH: u64 = 0x9a59_433b_f0b4_2ff6;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give
@@ -309,6 +309,28 @@ fn a_typed_fill_is_what_the_method_takes() {
     );
     let takes = METHODS.iter().filter(|m| m.buffer_in()).count();
     assert_eq!(seen.len(), takes, "{seen:?}");
+}
+
+/// Many of `log_ring/read`'s calls name a position it can read from, not
+/// one in a hundred: 0, whether or not the call says it names one.
+#[test]
+fn log_reads_can_work() {
+    let (mut all, mut can) = (0u64, 0u64);
+    for p in programs(8, 4000) {
+        for r in p.records() {
+            let Some(m) = r.method() else { continue };
+            if (m.interface_name, m.name) != ("log_ring", "read") {
+                continue;
+            }
+            let word = |name| {
+                let i = m.words.iter().position(|w| w.name == name).unwrap();
+                r.words(&At)[i]
+            };
+            all += 1;
+            can += u64::from(word("after") == 0 && word("after_present") <= 1);
+        }
+    }
+    assert!(all > 100 && can * 5 > all, "{can} of {all}");
 }
 
 /// One wrong word is one wrong word; noise writes where a typed fill may;

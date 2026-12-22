@@ -647,12 +647,22 @@ pub static ROWS: &[Row] = &[
     row(INTERRUPT_HANDLER, "ack", Pool, 2, &[]),
     row(INTERRUPT_HANDLER, "set_eventcount", Pool, 2, &[]),
     row(INTERRUPT_HANDLER, "clear", Pool, 1, &[]),
+    // With no position to read after, `after` must be 0, and with one, few
+    // positions start a record: 0 always does or lies before the oldest.
+    // So a third of the reads can work, and the rest name a place inside a
+    // record, one the ring may have dropped, and ones past the head.
     row(
         LOG_RING,
         "read",
         Free,
         2,
-        &[("after", Range(0, 255)), ("offset", Range(0, 64))],
+        &[
+            (
+                "after",
+                OneOf(&[0, 0, 0, 8, 64, 100, 1 << 12, 1 << 40, u64::MAX]),
+            ),
+            ("offset", Range(0, 64)),
+        ],
     ),
     // A count the ring has passed returns at once; the others wait.
     row(
