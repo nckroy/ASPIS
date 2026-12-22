@@ -36,8 +36,9 @@ pub const NOW: i64 = 1_798_761_600;
 pub const PARTNER: &str = "partner.test";
 
 /// The keys, in the order of the file. Each has the name of what it signs
-/// or is certified as.
-pub const KEYS: [&str; 12] = [
+/// or is certified as. **A new one goes at the end,** so that nothing that is
+/// here changes.
+pub const KEYS: [&str; 14] = [
     "root",
     "rpc-ca",
     "https-ca",
@@ -50,6 +51,8 @@ pub const KEYS: [&str; 12] = [
     "partner-rpc-ca",
     "next-root",
     "spare",
+    "peer",
+    "bad-node",
 ];
 
 /// `tests/data/<name>`.
@@ -74,7 +77,7 @@ pub fn golden(name: &str) -> &'static [u8] {
         "root.cer" "partner-root.cer" "rpc-ca.cer" "https-ca.cer" "cross.cer"
         "node.cer" "workload.cer" "server.cer" "tree.cer" "genesis.cer"
         "rpc-ca.csr" "https-ca.csr" "node.csr" "root.crl" "root-empty.crl"
-        "rpc.p7c"
+        "rpc.p7c" "peer.cer" "bad-node.cer"
     }
 }
 
@@ -167,6 +170,18 @@ pub fn node() -> Uuid {
     authority::node(&public("genesis").to_bytes())
 }
 
+/// The authority of the node that [`Pki::peer`] is for. It is made from a
+/// genesis key, which may not be the key that is certified. Two keys that
+/// have no other use here are the genesis keys of these two nodes.
+pub fn peer() -> Uuid {
+    authority::node(&public("spare").to_bytes())
+}
+
+/// The authority of the node that [`Pki::bad_node`] is for.
+pub fn bad_node() -> Uuid {
+    authority::node(&public("next-root").to_bytes())
+}
+
 /// The workload's object ID.
 pub fn workload() -> ObjectId {
     ObjectId::from_parts(
@@ -205,7 +220,14 @@ pub struct Pki {
     pub crl: Crl,
     pub empty_crl: Crl,
     pub bundle: Bundle,
-    /// Each certificate's profile, by the name of its golden file.
+    /// Another node of the realm: the peer that means well, in C29's tests of
+    /// connections.
+    pub peer: Certificate,
+    /// A third one, whose certificate is as good as the others' and which
+    /// breaks the rules.
+    pub bad_node: Certificate,
+    /// The profile of each kind of certificate, by the name of its golden
+    /// file.
     pub profiles: BTreeMap<&'static str, Profile>,
 }
 
@@ -287,6 +309,17 @@ fn make() -> Pki {
         &node_certificate.unsigned(serial("node")).unwrap(),
         "rpc-ca",
     );
+    let another_node = |label: &str, node| {
+        let spec = NodeSpec {
+            ca: &rpc,
+            node,
+            key: public(label),
+            validity: dates(life::NODE),
+        };
+        sign(&spec.unsigned(serial(label)).unwrap(), "rpc-ca")
+    };
+    let peer = another_node("peer", peer());
+    let bad_node = another_node("bad-node", bad_node());
     let node_request = KeyRequestSpec {
         key: public("node"),
     };
@@ -373,6 +406,8 @@ fn make() -> Pki {
         crl,
         empty_crl,
         bundle,
+        peer,
+        bad_node,
         profiles,
     }
 }

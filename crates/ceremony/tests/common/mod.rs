@@ -56,7 +56,7 @@ static KEYS: LazyLock<Vec<TestKey>> = LazyLock::new(|| {
             public: hex(&public),
         })
         .collect();
-    assert_eq!(keys.len(), 12);
+    assert_eq!(keys.len(), 14);
     keys
 });
 

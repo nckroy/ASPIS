@@ -186,7 +186,7 @@ fn keys() -> Vec<(Vec<u8>, CompositeVerifyingKey)> {
             .collect()
     };
     let (private, public) = (field("private"), field("public"));
-    assert_eq!((private.len(), public.len()), (12, 12));
+    assert_eq!((private.len(), public.len()), (14, 14));
     private
         .into_iter()
         .zip(public)

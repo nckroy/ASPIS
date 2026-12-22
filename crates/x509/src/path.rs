@@ -353,6 +353,26 @@ pub struct TreeStatuses {
     pub leaf: TreeStatus,
 }
 
+impl TreeStatuses {
+    /// Whether both certificates are listed as in force, or else what is
+    /// wrong. The CA comes first.
+    ///
+    /// For a path that [`NeedsTree::resolve`] has already accepted, this is
+    /// what a later answer about it says.
+    pub fn check(self) -> Result<(), PathError> {
+        match self.ca {
+            TreeStatus::Listed => {}
+            TreeStatus::NotListed => return Err(PathError::CaNotListed),
+            TreeStatus::Revoked => return Err(PathError::CaRevoked),
+        }
+        match self.leaf {
+            TreeStatus::Listed => Ok(()),
+            TreeStatus::NotListed => Err(PathError::NotListed),
+            TreeStatus::Revoked => Err(PathError::Revoked),
+        }
+    }
+}
+
 /// What finds a certificate in the authorization tree.
 #[derive(Clone, Copy, Debug)]
 pub struct Listing<'a> {
@@ -390,6 +410,7 @@ pub struct Lookup<'a> {
 }
 
 /// What a [`Listing`] borrows.
+#[derive(Clone, Debug)]
 struct Listed {
     issuer: CaName,
     issuer_key: KeyId,
@@ -420,6 +441,37 @@ impl Listed {
     }
 }
 
+/// What to look for in the trees, for one path, in a copy of its own:
+/// [`NeedsTree::listings`] makes it. A caller that keeps it can ask the tree
+/// again later, or have another thread ask.
+///
+/// **It vouches for nobody.** It says what to look for and has no key, so
+/// nothing here turns it into a [`Peer`].
+#[derive(Clone, Debug)]
+pub struct Listings {
+    ca: Listed,
+    leaf: Listed,
+    principal: Option<ObjectId>,
+    hosts: Vec<String>,
+}
+
+impl Listings {
+    /// What to look for, and in whose tree.
+    pub fn lookup(&self) -> Lookup<'_> {
+        Lookup {
+            ca: self.ca.listing(),
+            leaf: self.leaf.listing(),
+            principal: self.principal.as_ref(),
+            hosts: &self.hosts,
+        }
+    }
+
+    /// The last second in which both certificates are valid.
+    pub fn not_after(&self) -> UnixTime {
+        self.ca.not_after.min(self.leaf.not_after)
+    }
+}
+
 /// A valid path, whose two certificates the caller must now look up in the
 /// authorization tree: [`Self::resolve`] takes the answers.
 #[must_use = "a valid path isn't a trusted peer: look its certificates up in the tree"]
@@ -446,18 +498,21 @@ impl NeedsTree {
         }
     }
 
+    /// A copy of what [`Self::lookup`] gives, to keep and to ask with again.
+    pub fn listings(&self) -> Listings {
+        let lookup = self.lookup();
+        Listings {
+            principal: lookup.principal.copied(),
+            hosts: lookup.hosts.to_vec(),
+            ca: self.ca.clone(),
+            leaf: self.leaf.clone(),
+        }
+    }
+
     /// The peer, if the trees list both certificates as in force.
     pub fn resolve(self, statuses: TreeStatuses) -> Result<Peer, PathError> {
-        match statuses.ca {
-            TreeStatus::Listed => {}
-            TreeStatus::NotListed => return Err(PathError::CaNotListed),
-            TreeStatus::Revoked => return Err(PathError::CaRevoked),
-        }
-        match statuses.leaf {
-            TreeStatus::Listed => Ok(self.peer),
-            TreeStatus::NotListed => Err(PathError::NotListed),
-            TreeStatus::Revoked => Err(PathError::Revoked),
-        }
+        statuses.check()?;
+        Ok(self.peer)
     }
 }
 
