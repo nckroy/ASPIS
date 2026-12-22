@@ -98,7 +98,7 @@ Measured on 2026-11-27 on an Apple M-series machine, under `nice`, with 2 worker
 | `SchedDonationDestroy.cfg` | 3, 2, 1, destruction | Destruction in full interleaving, with `WalksEnd` | 134,676 | 11 s on 4 workers, with `WalksEnd` (6 s before it, on 2) |
 | `SchedDonationSuspend.cfg` | 3, 2, 1 | Suspend, and setting and removing timeout endpoints | 1,880,416 | 69 s |
 | `SchedDonationQueue.cfg` | 3, 2, 1, `WithQueue` | C14's queued sends and faults, their delivery and wakes: invariants, action properties, `FaultResumesSilently`, `WalksEnd` | 167,236 | 17 s |
-| `SchedDonationTrace.cfg` | 4, 3, 2, every action, `WithQueue` | 100 traces of 80 steps from the Rust | 8,088 | 3 s |
+| `SchedDonationTrace.cfg` | 4, 3, 2, every action, `WithQueue` | 100 traces of 80 steps from the Rust | 8,100 | 3 s |
 | `SchedDonation.nightly.cfg` | 4, 3, 1, two timeout endpoints, destruction | Chains of three: invariants and action properties, nightly only (shard 2) | 10,352,018 | 309 s on 4 workers |
 | `SchedDonationLive.nightly.cfg` | 4, 3, 1, two timeout endpoints | Chains of three: invariants, action properties and `WalksEnd`, nightly only (shard 3) | 1,846,334 | 248 s on 4 workers |
 | `SchedDonationQueue.nightly.cfg` | 3, 2, 1, destruction, `SetTep`, `WithQueue` | Queued sends and faults with destruction and timeout endpoints set and removed: invariants and action properties, nightly only (shard 3) | 4,531,512 | 154 s on 4 workers |
