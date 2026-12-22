@@ -22,7 +22,7 @@
 //! shards from 5 to 6, C20b's two to 45, C19's boot manifest to 46, C23's two
 //! to 48, C21's to 49, and the shards to 7, C18's `call-reader` to 50, C28's
 //! five to 55, C27's three to 58, and the shards to eight, C31's one to 59,
-//! C25's one to 60, C75's one to 61, 8 or 7 targets each.
+//! C25's one to 60, C75's two to 62, 8 or 7 targets each.
 
 use std::{fs, process::Command};
 

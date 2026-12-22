@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod script;
 pub mod watch;
 pub mod world;
 

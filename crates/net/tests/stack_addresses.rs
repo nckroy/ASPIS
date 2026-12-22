@@ -427,6 +427,27 @@ fn the_two_hour_rule() {
     assert_eq!(w.stack.addresses().count(), 1);
 }
 
+/// A server that slept past the end of an address, with much to do that was
+/// due before that, sends nothing from it.
+#[test]
+fn a_late_server_sends_nothing_from_an_ended_address() {
+    let mut w = settled(config());
+    let short = prefix_option(ip("2001:db8:1::"), 64, 0xc0, 20, 10);
+    w.frame(&announce(1, 1800, &short), w.now);
+    w.run(w.now + 2 * SECOND);
+    let own = w.address_in(ip("2001:db8:1::")).unwrap();
+    // A neighbor in the prefix is looked for, from that address.
+    assert_eq!(w.call(ip("2001:db8:1::99"), w.now), Sent::Parked);
+    w.tick(w.now);
+    let frames = taken(&mut w);
+    let asked = Seen::new(frames.last().unwrap());
+    assert_eq!((asked.kind, asked.source), (Some(135), own));
+    // `Watched` looks at the source of whatever is sent now.
+    w.tick(w.now + 60 * SECOND);
+    assert!(!taken(&mut w).is_empty());
+    assert_eq!(state(&w, own), None);
+}
+
 /// Prefixes that give no address: the wrong length, link-local, groups, and
 /// one without the flag.
 #[test]

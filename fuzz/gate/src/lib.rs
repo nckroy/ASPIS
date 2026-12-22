@@ -1747,6 +1747,27 @@ pub const NET_FRAME: Target = Target {
     dict: dict::net_frame,
 };
 
+/// Frames, sends and jumps of the clock for the network's stack, watched as
+/// in the seeded tests (C75; [`net_targets`]).
+pub const NET_STACK: Target = Target {
+    name: "net-stack",
+    chunk: "C75",
+    adr: "0089 (proposed); 0068, rules 4 and 5",
+    paths: &["crates/net"],
+    // The hash that makes identifiers and random numbers.
+    extra_paths: &["crates/crypto", "Cargo.toml"],
+    max_len: aspis_net::testing::script::INPUT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: net_targets::stack,
+    kinds: aspis_net::testing::script::KINDS,
+    kinds_of: aspis_net::testing::script::run,
+    seeds: aspis_net::testing::script::seeds,
+    dict: dict::net_frame,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1774,8 +1795,8 @@ pub const NET_FRAME: Target = Target {
 /// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
-/// [`key_targets`]), and the network's one `net-` rows (C75;
-/// [`net_targets`]), which is last. The order matters: the nightly deals
+/// [`key_targets`]), and the network's two `net-` rows (C75;
+/// [`net_targets`]), which are last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1842,12 +1863,13 @@ pub const TARGETS: &[Target] = &[
     AUTHZEN_ANSWER,
     KEY_RECORD,
     NET_FRAME,
+    NET_STACK,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 61
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 62
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

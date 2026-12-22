@@ -15,6 +15,9 @@
 //! - [`Stack::tick`] serves the timers that are due by then, at most
 //!   [`TIMERS`] in one call. [`Stack::next`] says when the next is.
 //!
+//! After each wake, a server calls [`Stack::tick`] first, until it gives
+//! `false`. An address or a router that has ended is only gone then.
+//!
 //! **The wire can't fill a table, and strangers can't take what live peers
 //! need**: `neighbors` says how, and `addresses` how a full table of
 //! routers or prefixes gives up what is dead and keeps what is alive.
@@ -1415,16 +1418,20 @@ impl Stack {
     }
 
     /// The timer that is due first. With several solicitations due at
-    /// `now`, the most important one stands for them.
+    /// `now`, the most important one stands for them. The end of an address
+    /// comes before everything else that is due, so that a server that was
+    /// late sends nothing from an address that has ended.
     fn first(&self, now: u64) -> Option<(u64, Timer)> {
         self.link?;
         let neighbor = self.neighbors.next(now, &self.times);
         let neighbor = neighbor.map(|(at, need)| (at, Timer::Neighbor(need)));
         let routers = self.neighbors.routers();
         let routers = routers.filter_map(|(i, r)| Some((r.until?, Timer::Router(i))));
-        let own = self.own.iter().enumerate().filter_map(|(i, o)| {
-            let (at, need) = o.as_ref()?.next()?;
-            Some((at, Timer::Address(i, need)))
+        let own = self.own.iter().enumerate();
+        let own = own.filter_map(|(i, o)| Some((i, o.as_ref()?)));
+        let own = own.flat_map(|(i, o)| {
+            o.needs()
+                .map(move |(at, need)| (at, Timer::Address(i, need)))
         });
         let on_link = self.on_link.iter().enumerate();
         let on_link = on_link.filter_map(|(i, x)| Some((x.as_ref()?.until, Timer::OnLink(i))));
@@ -1443,7 +1450,10 @@ impl Stack {
             .chain(on_link)
             .chain(dns)
             .chain(rest)
-            .min_by_key(|(at, _)| *at)
+            .min_by_key(|(at, timer)| {
+                let ends = matches!(timer, Timer::Address(_, AddressNeed::Expire));
+                (!(ends && *at <= now), *at)
+            })
     }
 
     /// Serves what is due by `now`, the earliest first, at most [`TIMERS`]

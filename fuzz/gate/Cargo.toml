@@ -110,8 +110,9 @@ aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.153"
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
-# C75's packet codec, for `net-frame`. `testing` adds the second writer of
-# frames, whose good and bad frames are the seeds.
+# C75's packet codec and stack, for `net-frame` and `net-stack`. `testing`
+# adds the second writer of frames, whose good and bad frames are the seeds,
+# and what the stack is watched with.
 aspis-net = { path = "../../crates/net", features = ["testing"] }
 # `net-frame`'s oracle, in fuzz/ only (ADR 0068, rule 3): only the `wire`
 # module is used, for Ethernet and IPv6. `socket-udp` is there because the
