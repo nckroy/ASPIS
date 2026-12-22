@@ -101,6 +101,7 @@ const fn program(package: &'static str, name: &'static str) -> Program {
 const DEVICE_MANAGER: Program = program("aspis-device-manager", "device-manager");
 const PCIE: Program = program("aspis-pcie", "pcie");
 const VIRTIO_BLK: Program = program("aspis-virtio-blk", "virtio-blk");
+const VIRTIO_NET: Program = program("aspis-virtio-net", "virtio-net");
 const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
@@ -112,6 +113,7 @@ const PRODUCTION: &[Program] = &[
     DEVICE_MANAGER,
     PCIE,
     VIRTIO_BLK,
+    VIRTIO_NET,
     WATCHDOG,
     POWER_KEY,
     // Its entry comes with the entropy service (C21).
@@ -172,6 +174,7 @@ pub const DEVICE_TEST: &[Program] = &[
     DEVICE_MANAGER,
     PCIE,
     VIRTIO_BLK,
+    VIRTIO_NET,
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,

@@ -9,6 +9,17 @@ use core::fmt;
 
 use aspis_virtio::{Fault, Queue, Registers, Shared, Transport};
 
+/// The memory that a driver shares with its client: an object of the driver's run.
+pub trait Buffer {
+    /// Ends what the last client was given.
+    fn take_back(&mut self);
+    /// Clears it.
+    fn clear(&mut self);
+    /// Copies octets out of it, and into it. The range is inside.
+    fn read(&mut self, at: usize, to: &mut [u8]);
+    fn write(&mut self, at: usize, from: &[u8]);
+}
+
 /// What a request needs at once.
 pub struct Held<'a, R, M, const N: usize> {
     pub transport: &'a mut Transport<R>,

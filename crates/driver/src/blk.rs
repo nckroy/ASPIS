@@ -26,8 +26,8 @@ use aspis_interfaces::aspis::block::v1::consts::SECTOR_SIZE;
 use aspis_virtio::queue::RINGS;
 use aspis_virtio::{Broken, Fault, Features, Refused, Registers, Segment, Shared, Transport};
 
-use crate::Device;
 use crate::virtio::Shape;
+use crate::{Buffer, Device};
 
 /// How long a request may take, in milliseconds.
 pub const REQUEST_MS: u64 = 5_000;
@@ -105,17 +105,6 @@ pub mod status {
 pub const SERIAL: usize = 20;
 /// How many lines a run logs about requests that failed.
 const LINES: u32 = 64;
-
-/// The client's buffer: an object of the driver's run.
-pub trait Buffer {
-    /// Ends what the last client was given.
-    fn take_back(&mut self);
-    /// Clears it.
-    fn clear(&mut self);
-    /// Copies octets out of it, and into it. The range is inside.
-    fn read(&mut self, at: usize, to: &mut [u8]);
-    fn write(&mut self, at: usize, from: &[u8]);
-}
 
 /// Why a call failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

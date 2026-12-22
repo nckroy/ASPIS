@@ -174,6 +174,33 @@ impl<'a> Start<'a> {
     }
 }
 
+/// Hands `start` to `f` for as long as the process lives, so that `f` can
+/// give it to another thread ([`crate::handoff`]). Neither ever returns.
+///
+/// It is for a program whose main thread only makes the thread that does the
+/// work: `main` is called once, so there is one `start` to give.
+pub fn for_good(start: &mut Start<'_>, f: impl FnOnce(&'static mut Start<'static>) -> !) -> ! {
+    /// Keeps the frames where a panic of `f` would unwind past them, as it
+    /// does on a host. On the target no panic unwinds.
+    struct Stays;
+    impl Drop for Stays {
+        fn drop(&mut self) {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    let _stays = Stays;
+    let start = core::ptr::from_mut(start).cast::<Start<'static>>();
+    // SAFETY: this is the only reference to the value from here on: the
+    // caller's was given up for it, and never comes back, since this doesn't
+    // return, and `Stays` lets nothing unwind past it. For the same reason
+    // the value and all that it borrows, from this thread's frames or longer
+    // lived, stay where they are for the process's life. A lifetime changes
+    // no layout.
+    f(unsafe { &mut *start })
+}
+
 /// Where the environment is: its address, and its length, which is written
 /// last. 0 octets until [`install_environment`].
 static ENVIRONMENT: (AtomicUsize, AtomicUsize) = (AtomicUsize::new(0), AtomicUsize::new(0));

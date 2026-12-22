@@ -14,7 +14,7 @@
 
 use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
 use aspis_devices::roles::role;
-use aspis_driver::blk;
+use aspis_driver::{blk, net};
 use aspis_interfaces::aspis::{
     devices::v1 as devices, entropy::source::v1 as source, pci::v1 as pci,
 };
@@ -33,6 +33,10 @@ pub const VIRTIO_RNG: &str = "virtio-rng";
 pub const VIRTIO_BLK: &str = "virtio-blk";
 /// Its endpoint, which serves `aspis.block`.
 pub const BLOCK: &str = "block";
+/// The entry and the executable of a virtio network device's driver.
+pub const VIRTIO_NET: &str = "virtio-net";
+/// Its endpoint, which serves `aspis.net.link`.
+pub const LINK: &str = "link";
 
 /// The priorities: each above its callers'.
 const MANAGER_AT: u8 = 170;
@@ -44,6 +48,7 @@ pub fn entries() -> Vec<Entry> {
         device_manager(),
         pcie(),
         virtio_blk(VIRTIO_BLK, role::BLK),
+        virtio_net(VIRTIO_NET, role::NET),
         watchdog(),
         power_key(),
     ]
@@ -141,6 +146,29 @@ pub fn virtio_blk(name: &str, role: u32) -> Entry {
         .ready_within_ms(DISK_WITHIN_MS)
         .must_be_ready()
 }
+
+/// The driver of the virtio network device of this role, which serves
+/// `aspis.net.link`. It gets 2% of core 0, nearly all for a worker
+/// (`aspis_driver::worker`), which is the thread that serves.
+///
+/// A client's entry has a grant on it, with the groups `receive` and `send`.
+/// A node without a network goes on. A client whose driver is late isn't
+/// started, so this one has as long as the disk's.
+pub fn virtio_net(name: &str, role: u32) -> Entry {
+    let whole = net::SHARE.whole;
+    let main = Thread::on(net::SHARE.core)
+        .priority(net::PRIORITY)
+        .budget_us(whole.budget_us as u32, whole.period_us as u32);
+    function_driver(name, role, net::PAGES as u32)
+        .executable(VIRTIO_NET)
+        .thread(main)
+        .serves_on_another_thread(LINK, net::PRIORITY)
+        .ready_within_ms(NET_WITHIN_MS)
+}
+
+const _: () = assert!(net::PRIORITY == DRIVERS_AT);
+/// How long it has to get ready.
+const NET_WITHIN_MS: u32 = 20_000;
 
 /// The driver of the random number generator of this role, a source of the
 /// entropy service: the entry `service`, at its endpoint `endpoint`, which

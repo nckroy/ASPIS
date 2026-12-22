@@ -11,9 +11,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
+use aspis_driver::Buffer;
 use aspis_driver::blk::{
-    BUFFER, Buffer, Disk, Ended, Error, FLUSH_MS, LONGEST_MS, PAGES, REQUEST_MS, SECTOR, SHAPE,
-    feature, kind, status,
+    BUFFER, Disk, Ended, Error, FLUSH_MS, LONGEST_MS, PAGES, REQUEST_MS, SECTOR, SHAPE, feature,
+    kind, status,
 };
 use aspis_virtio::Fault;
 use aspis_virtio::model::MEMORY;
@@ -685,8 +686,8 @@ impl Client {
     }
 
     fn wrote(&mut self, sector: u64, data: &[u8], outcome: &Outcome) {
-        for (n, s) in (sector..).zip(data.chunks_exact(SECTOR)) {
-            self.waiting.insert(n, s.try_into().unwrap());
+        for (n, s) in (sector..).zip(data.as_chunks::<SECTOR>().0) {
+            self.waiting.insert(n, *s);
         }
         match outcome {
             Outcome::Said(Ok(())) => {}

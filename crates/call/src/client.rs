@@ -848,6 +848,8 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     /// Stamps and writes a call, whose capabilities are the channel's from
     /// here.
+    // The error is returned by value: there may be no allocator to box it.
+    #[allow(clippy::result_large_err)]
     fn prepare(
         &mut self,
         method: u16,

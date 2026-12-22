@@ -32,7 +32,8 @@ const LINE: usize = 256;
 const TRIES: u32 = 50;
 const TRY_MS: u64 = 20;
 
-/// A process with one thread that calls servers.
+/// A process, as the one thread that calls servers has it: the main thread,
+/// or a worker ([`crate::worker`]).
 pub struct Process<'p, 's> {
     pub start: &'p mut Start<'s>,
     pub caller: &'p Calls<'p>,
@@ -49,6 +50,18 @@ pub struct Process<'p, 's> {
 pub fn with<R>(
     start: &mut Start<'_>,
     name: &'static str,
+    f: impl FnOnce(&mut Process<'_, '_>) -> R,
+) -> R {
+    let area = start.area();
+    with_area(start, name, area, |p| f(p))
+}
+
+/// The same, with these addresses for what the process maps. When `f` is
+/// done, `start` has its slots again.
+pub(crate) fn with_area<R>(
+    start: &mut Start<'_>,
+    name: &'static str,
+    area: Option<Area>,
     f: impl FnOnce(&mut Process<'_, '_>) -> R,
 ) -> R {
     let Some(run) = env::run(start.environment()) else {
@@ -68,13 +81,15 @@ pub fn with<R>(
         prefix: id::request_prefix,
         timing: Timing::at(hz),
     };
-    f(&mut Process {
-        area: start.area(),
+    let r = f(&mut Process {
+        area,
         start,
         caller: &caller,
         name,
         run,
-    })
+    });
+    start.slots = space.into_slots();
+    r
 }
 
 /// How long a call may take: 20 s from now. The root server's threads run
@@ -224,6 +239,11 @@ impl<'p> Process<'p, '_> {
             Ok(_) => s,
             Err(e) => panic!("can't make {what:?}: {e:?}"),
         }
+    }
+
+    /// All the addresses that nothing uses yet, for another thread.
+    pub(crate) fn rest(&mut self) -> Option<Area> {
+        self.area.take()
     }
 
     /// Cuts `pages` off the addresses that nothing uses yet.

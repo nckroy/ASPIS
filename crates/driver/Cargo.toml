@@ -39,6 +39,10 @@ name = "blk"
 path = "tests/blk.rs"
 
 [[test]]
+name = "net"
+path = "tests/net.rs"
+
+[[test]]
 name = "gwdt"
 path = "tests/gwdt.rs"
 
@@ -49,3 +53,7 @@ path = "tests/pl061.rs"
 [[test]]
 name = "server"
 path = "tests/server.rs"
+
+[[test]]
+name = "worker"
+path = "tests/worker.rs"

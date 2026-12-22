@@ -8,14 +8,16 @@
 //! capability derives from a copy that the driver made for that client, so
 //! taking that back ends the client's mappings and leaves the driver's.
 
-use aspis_rt::kernel::Memory;
+use aspis_rt::interfaces::eventcount::v1 as eventcount;
+use aspis_rt::kernel::{Eventcount, Memory};
 use aspis_rt::slots::CSlot;
+use aspis_rt::untyped::Object;
 use aspis_rt::window::Rw;
 use aspis_session::kernel::Kernel;
 use idl_rt::cap::Rights;
 use idl_rt::kernel::Slot;
 
-use crate::{Calls, Process, blk};
+use crate::{Buffer, Calls, Process, net};
 
 const PAGE: u64 = 4096;
 const READ_WRITE: Rights = Rights(Rights::READ.0 | Rights::WRITE.0);
@@ -74,6 +76,35 @@ impl<'c> Lent<'c> {
     }
 }
 
+/// An eventcount that the driver advances and its client waits on. A client
+/// gets the right to read it alone.
+pub struct LentCount<'c> {
+    pub lent: Lent<'c>,
+    count: Eventcount,
+}
+
+impl<'c> LentCount<'c> {
+    pub fn make(p: &mut Process<'c, '_>) -> LentCount<'c> {
+        let own = p.make(Object::Eventcount);
+        LentCount {
+            lent: Lent::new(p, own, Rights::READ),
+            count: Eventcount::from(Slot(own.address)),
+        }
+    }
+}
+
+impl net::Events for LentCount<'_> {
+    fn take_back(&mut self) {
+        self.lent.take_back();
+    }
+
+    fn advance(&mut self) {
+        if let Err(e) = eventcount::Calls::advance(&self.count) {
+            panic!("a client's eventcount doesn't advance: {e:?}");
+        }
+    }
+}
+
 /// Memory that the driver shares with its client.
 pub struct LentMemory<'c> {
     pub lent: Lent<'c>,
@@ -108,7 +139,7 @@ impl<'c> LentMemory<'c> {
     }
 }
 
-impl blk::Buffer for LentMemory<'_> {
+impl Buffer for LentMemory<'_> {
     fn take_back(&mut self) {
         self.lent.take_back();
     }

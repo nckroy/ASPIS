@@ -13,12 +13,13 @@ use aspis_devices::entries::{PCIE, WATCHDOG};
 use aspis_devices::roles::role;
 use aspis_interfaces::aspis::boot::manifest::v1::types::Allowed;
 use aspis_interfaces::aspis::{
-    block::v1 as block, devices::v1 as devices, pci::v1 as pci, watchdog::v1 as watchdog,
+    block::v1 as block, devices::v1 as devices, net::link::v1 as link, pci::v1 as pci,
+    watchdog::v1 as watchdog,
 };
 
 use crate::entries::devices::{
-    BLOCK, DEVICE_MANAGER, DEVICES, PCI, VIRTIO_BLK, VIRTIO_RNG, entries, function_driver,
-    virtio_blk, virtio_rng,
+    BLOCK, DEVICE_MANAGER, DEVICES, LINK, PCI, VIRTIO_BLK, VIRTIO_NET, VIRTIO_RNG, entries,
+    function_driver, virtio_blk, virtio_rng,
 };
 use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
 
@@ -79,6 +80,17 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
         client("t-block-read", |e| {
             e.waits_for(ready(VIRTIO_BLK))
                 .grant(BLOCK, VIRTIO_BLK, BLOCK, None, vec![disk(READ)])
+        }),
+        // The one client of the network. C75's server takes its place in a
+        // boot of its own, never in the same one.
+        client("t-link", |e| {
+            e.waits_for(ready(VIRTIO_NET)).grant(
+                LINK,
+                VIRTIO_NET,
+                LINK,
+                None,
+                vec![allows(link::ID, link::META.major, None)],
+            )
         }),
         // The boot monitor starts it once a driver has ended in a read.
         client("t-pages", |e| e.on_request().pages(1_200, 1_600)),

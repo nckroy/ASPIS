@@ -117,6 +117,7 @@ fn the_boot_tests_tables_pass() {
         "device-manager",
         "pcie",
         "virtio-blk",
+        "virtio-net",
         "virtio-rng",
         "watchdog",
         "power-key",

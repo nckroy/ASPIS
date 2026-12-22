@@ -157,6 +157,8 @@ pub struct Device<'a> {
     pub drops_features_ok: bool,
     /// Its configuration's generation changes at each look.
     pub generation_moves: bool,
+    /// The configuration's generation, for a test to move.
+    pub generation: u8,
     pub no_vectors: bool,
     /// It works through its queues as soon as it is told, in order.
     pub serves: bool,
@@ -186,7 +188,6 @@ pub struct Device<'a> {
     /// A register lied about where a queue's notification is.
     lied: bool,
     resetting: u32,
-    generation: u8,
     select: u16,
     queues: [Side; QUEUES],
     master: bool,

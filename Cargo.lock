@@ -553,6 +553,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-virtio-net"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-virtio-rng"
 version = "0.1.0"
 dependencies = [

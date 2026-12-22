@@ -411,6 +411,10 @@ const SLOW: &str = "qemu:block_set_io_throttle {\"id\": \"scratch/virtio-backend
 const FAST: &str = "qemu:block_set_io_throttle {\"id\": \"scratch/virtio-backend\", \"bps\": 0, \
                     \"bps_rd\": 0, \"bps_wr\": 0, \"iops\": 0, \"iops_rd\": 0, \"iops_wr\": 0}";
 
+/// Has QEMU unplug the network device's cable, and plug it in again.
+const DOWN: &str = "qemu:set_link {\"name\": \"net0\", \"up\": false}";
+const UP: &str = "qemu:set_link {\"name\": \"net0\", \"up\": true}";
+
 /// The device manager and the drivers that it starts, on every device they
 /// drive (C20b; ADR 0075).
 ///
@@ -433,6 +437,9 @@ const FAST: &str = "qemu:block_set_io_throttle {\"id\": \"scratch/virtio-backend
 ///   between a flush and a read, and then ends in the middle of a read, which
 ///   QEMU holds for some 8 s. `t-pages` takes the memory that comes free, and
 ///   the read must not end up there. See [`SLOW`].
+/// - `virtio-net` serves `t-link`, which asks for 10.0.2.2 by ARP (Address
+///   Resolution Protocol). QEMU takes the link down and up, and the client
+///   hears of both.
 /// - A new run of the PCIe driver, which nobody calls at that time, brings
 ///   new runs of its functions' drivers.
 /// - What the root server's jobs hold is the same after all of that: a run's
@@ -470,6 +477,13 @@ const DEVICES: Run = Run {
         "virtio-rng-1: run 2: the device lost its memory: ",
         "virtio-rng-1: run 3: the device has room for ",
         "ended virtio-rng-1 run 3: exit status 0",
+        "virtio-net: ready: the link is up, behind an IOMMU",
+        "t-link: 10.0.2.2 is at [52, 55, 0a, 00, 02, 02], by the try ",
+        "t-link: the link is up again",
+        "t-link: 10.0.2.2 answers again, by the try ",
+        "t-link: 10.0.2.2 answers the next run, by the try ",
+        "entry t-link: run 1, running and ready",
+        "entry virtio-net: run 2, running and ready",
         "t-block-read: the boot disk has ",
         "t-block: the disk goes to who opens it, and the reader can't write",
         "t-block: 256 runs were written, flushed and read back in ",
@@ -541,13 +555,19 @@ const DEVICES: Run = Run {
         (GAVE, "restart virtio-rng"),
         (GAVE, "restart virtio-rng"),
         (GAVE, "help"),
-        ("ever:t-block: the data is right after", "restart pcie"),
+        ("ever:t-block: the data is right after", "help"),
+        ("ever:t-link: 10.0.2.2 answers again", "restart pcie"),
+        // The other drivers get new runs before this one.
+        ("started virtio-rng run 7", "help"),
         (GAVE, "help"),
-        ("ever:ready virtio-blk run 2", "jobs"),
+        ("ever:ready virtio-blk run 2", "help"),
+        ("ever:t-link: 10.0.2.2 answers the next run", "jobs"),
         ("jobs of t-entropy: ", "entries"),
         ("entry virtio-rng: run 7, running and ready", "reboot"),
     ],
     whenever: &[
+        ("t-link: the link may go down", DOWN, 1),
+        ("t-link: the link went down", UP, 1),
         ("t-block: needs a slow disk", SLOW, 3),
         // The driver gives up on the read after 5 s, and that is a try lost.
         ("t-block: sends a read that waits", "stop virtio-blk-1", 3),

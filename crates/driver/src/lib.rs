@@ -18,7 +18,11 @@
 //!   sees it, which a test gives a model in place of;
 //! - [`rng`]: a virtio random number generator;
 //! - [`blk`]: a virtio disk, behind `aspis.block`, tested on the host;
+//! - [`net`]: a virtio network device, behind `aspis.net.link`, tested on
+//!   the host;
 //! - [`lent`]: the memory and the eventcount that a client has for a while;
+//! - [`worker`](mod@worker): the thread that a server needs which an
+//!   eventcount wakes too;
 //! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
 //!   general-purpose I/O (GPIO) controller that the power key is on, tested
 //!   on the host against models.
@@ -38,6 +42,7 @@ pub mod device;
 pub mod gwdt;
 pub mod irq;
 pub mod lent;
+pub mod net;
 pub mod pci;
 pub mod pl061;
 pub mod process;
@@ -45,8 +50,9 @@ pub mod reporter;
 pub mod rng;
 pub mod server;
 pub mod virtio;
+pub mod worker;
 
-pub use device::{Device, Held};
+pub use device::{Buffer, Device, Held};
 pub use process::{Calls, Log, Process, limit, now_ms, opts, sleep_ms, stay, with};
 
 use aspis_rt::window::Mmio;
