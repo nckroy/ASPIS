@@ -11,6 +11,7 @@
 //!   changes to both, and an audit of a mounted volume.
 //! - [`objects`]: a reference model of a volume's objects, seeded calls on
 //!   both, and a check of a mounted volume.
+//! - [`samples`]: a sound block of every kind.
 //! - [`plant`]: volumes that no honest writer makes, with right checksums.
 
 pub mod disk;
@@ -18,6 +19,7 @@ pub mod objects;
 pub mod plant;
 pub mod rig;
 pub mod roundtrip;
+pub mod samples;
 
 pub use disk::{Image, Loss, SimDisk};
 pub use objects::{Committed, Model, Op, Shape, Workload};

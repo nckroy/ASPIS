@@ -1218,3 +1218,104 @@ fn idl_bind_checks_catch_a_wrong_decision() {
         )));
     });
 }
+
+/// `gpt-read`'s second reader, against readers that never take the backup,
+/// take the first of two partitions, look for another type, or give an
+/// error where there is an answer.
+#[test]
+fn the_second_table_reader_catches_a_wrong_one() {
+    use aspis_gpt::{Error, Guid, find};
+    use fuzz_gate::gpt_targets::{Reader, check, gpt_read_seeds};
+    let cases: &[(&str, Reader)] = &[
+        ("signature", |disk, scratch, kind| {
+            match find(disk, scratch, kind)? {
+                f if f.fell_back.is_some() => Err(Error::Signature),
+                f => Ok(f),
+            }
+        }),
+        ("ambiguous", |disk, scratch, kind| {
+            find(disk, scratch, kind).map_err(|_| Error::NotFound)
+        }),
+        ("sound-1", |disk, scratch, _| {
+            find(disk, scratch, Guid::EFI_SYSTEM)
+        }),
+        ("not-found", |disk, scratch, kind| {
+            find(disk, scratch, kind).map_err(|_| Error::Range)
+        }),
+        ("sound-0", |disk, scratch, kind| {
+            let mut found = find(disk, scratch, kind)?;
+            found.partition.attributes ^= 1;
+            Ok(found)
+        }),
+    ];
+    for (name, broken) in cases {
+        let seed = call_seed(gpt_read_seeds(), name);
+        check(&seed, find);
+        assert!(panics(|| drop(check(&seed, *broken))), "{name}");
+    }
+}
+
+/// `store-format`'s checks of a node in its place, against a check of the
+/// node alone: it takes one of another place, with other bounds, or of a
+/// volume too small for its pointers.
+#[test]
+fn a_nodes_place_catches_a_check_of_the_node_alone() {
+    use aspis_store::format::node::NodeRef;
+    use fuzz_gate::store_targets::{check_placed, store_format_seeds};
+    let seed = |name| call_seed(store_format_seeds(), name);
+    assert_eq!(
+        check_placed(&seed("placed-leaf"), |o, _, _| NodeRef::check(o)),
+        Ok(())
+    );
+    for name in [
+        "placed-volume",
+        "placed-address",
+        "placed-birth",
+        "placed-level",
+        "placed-low",
+        "placed-high",
+        "placed-small",
+    ] {
+        let broken = || assert!(check_placed(&seed(name), |o, _, _| NodeRef::check(o)).is_ok());
+        assert!(panics(broken), "{name}");
+    }
+}
+
+/// `store-mount`'s comparison of what was committed with what the last
+/// mount gives, against disks that a broken store could leave: one without
+/// the newer root record, which had the last commits, and one with every
+/// page and node damaged.
+#[test]
+fn a_volume_that_lost_a_commit_is_caught() {
+    use aspis_store::{
+        BLOCK_SIZE,
+        format::root::SLOTS,
+        testing::{SimDisk, plant},
+    };
+    use fuzz_gate::store_targets::{check_mount, store_mount_seeds};
+    fn without_the_newer(disk: &mut SimDisk) {
+        let mut image = disk.image().clone();
+        let of = |slot| plant::read(disk.image(), slot).fields().generation;
+        image.set_block(SLOTS[usize::from(of(1) > of(0))], &[0; BLOCK_SIZE]);
+        *disk = SimDisk::from_image(image);
+    }
+    fn damaged(disk: &mut SimDisk) {
+        let mut image = disk.image().clone();
+        let blocks: Vec<u64> = image.written().filter(|b| *b >= 128).collect();
+        for block in blocks {
+            image.flip(block, 4000, 1);
+        }
+        *disk = SimDisk::from_image(image);
+    }
+    let seed = call_seed(store_mount_seeds(), "calls-commit");
+    check_mount(&seed, |_| {});
+    for (name, meddle) in [
+        (
+            "the newer root record",
+            without_the_newer as fn(&mut SimDisk),
+        ),
+        ("damage", damaged),
+    ] {
+        assert!(panics(|| drop(check_mount(&seed, meddle))), "{name}");
+    }
+}

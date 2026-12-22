@@ -110,6 +110,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-gpt"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [
@@ -124,6 +128,14 @@ version = "0.1.0"
 [[package]]
 name = "aspis-startup-block"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-store"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-object-id",
+]
 
 [[package]]
 name = "autocfg"
@@ -482,9 +494,11 @@ dependencies = [
  "aspis-core-dump",
  "aspis-crypto",
  "aspis-elf",
+ "aspis-gpt",
  "aspis-interfaces",
  "aspis-object-id",
  "aspis-startup-block",
+ "aspis-store",
  "fuzz-alloc",
  "idl",
  "idl-fixtures",

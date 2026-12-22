@@ -505,13 +505,12 @@ fn a_change_selects_its_targets() {
     // modules aspis-interfaces generates with idl's back end, so those
     // crates select them all; each interface's own directory selects only
     // its row, and an interface with no row only the three C07 targets.
-    // C20a's row is last in the table, after C18's.
-    const LAST: &str = "idl-kernel-device";
-    assert_eq!(TARGETS.last().map(|t| t.name), Some(LAST));
+    // C20a's row is after C18's in the table, apart from the other 13.
+    const DEVICE: &str = "idl-kernel-device";
     let kernel: Vec<&str> = TARGETS
         .iter()
         .map(|t| t.name)
-        .filter(|n| n.starts_with("idl-kernel-") && *n != LAST)
+        .filter(|n| n.starts_with("idl-kernel-") && *n != DEVICE)
         .collect();
     let with_kernel = |a: &[&'static str]| -> Vec<&str> {
         a.iter().copied().chain(kernel.iter().copied()).collect()
@@ -535,15 +534,15 @@ fn a_change_selects_its_targets() {
     let and = |a: &[&'static str], b: &[&'static str]| -> Vec<&str> { [a, b].concat() };
     let mut idl_rt = with_kernel(&idl4);
     idl_rt.extend(call);
-    idl_rt.push(LAST);
+    idl_rt.push(DEVICE);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
-    idl.push(LAST);
+    idl.push(DEVICE);
     assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
-    interfaces.push(LAST);
+    interfaces.push(DEVICE);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -586,9 +585,18 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
-    assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
-    assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
-    assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
+    // The object store's checksums are aspis-crypto's too (C22).
+    let store = ["store-format", "store-mount"];
+    let with_store = and(&crypto, &store);
+    assert_eq!(names(&["crates/crypto/src/hash.rs"]), with_store);
+    assert_eq!(
+        names(&["crates/crypto/tests/data/rfc8032.json"]),
+        with_store
+    );
+    assert_eq!(names(&["crates/crypto/Cargo.toml"]), with_store);
+    // C22's crates.
+    assert_eq!(names(&["crates/store/src/mount.rs"]), store);
+    assert_eq!(names(&["crates/gpt/src/read.rs"]), ["gpt-read"]);
     // The root manifest pins aspis-crypto's primitives, their versions and
     // features, in `[workspace.dependencies]`, and initfs's SHA-512; a
     // crate's own manifest isn't the root one.
@@ -657,7 +665,9 @@ fn a_change_selects_its_targets() {
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
-    id.push(LAST);
+    id.push(DEVICE);
+    // The store keeps objects by their IDs.
+    id.extend(store);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -832,8 +842,9 @@ fn nightly_shards() {
     // 13 kernel rows took the table to 28, and the shards from 2 to 5, 6
     // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
-    // 39, 8 or 7 each; and C20a's device row to 40, 8 each. At 41
-    // targets a shard would hold 9 (466 s), and a sixth shard comes
+    // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
+    // took it to 43, and the shards to 6, 8 or 7 each. At 49 targets a
+    // shard would hold 9 (466 s), and a seventh comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {

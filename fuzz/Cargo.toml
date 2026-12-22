@@ -350,3 +350,24 @@ path = "fuzz_targets/idl-kernel-device.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "store-format"
+path = "fuzz_targets/store-format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store-mount"
+path = "fuzz_targets/store-mount.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gpt-read"
+path = "fuzz_targets/gpt-read.rs"
+test = false
+doc = false
+bench = false

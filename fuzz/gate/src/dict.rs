@@ -776,3 +776,55 @@ pub fn initfs_parse() -> Vec<Vec<u8>> {
     d.extend(le_integers());
     d
 }
+
+/// Big-endian `values` at `width` octets.
+fn be(values: &[u64], width: usize) -> Vec<Vec<u8>> {
+    let octets = values.iter().map(|v| v.to_be_bytes());
+    octets.map(|o| o[8 - width..].to_vec()).collect()
+}
+
+/// `store-format`: the magics, the sample blocks' UUIDs and first object,
+/// the addresses and generations that they name, the working versions'
+/// attributes, the longest attribute and the largest object, and
+/// big-endian integers (ADR 0077; the store's `format`).
+pub fn store_format() -> Vec<Vec<u8>> {
+    use aspis_store::{format::key, testing::samples};
+    let mut d = words(&["ASND", "ASLG", "ASPISTOR"]);
+    d.push(samples::UUID.as_octets().to_vec());
+    d.push(samples::AUTHORITY.as_octets().to_vec());
+    d.push(samples::a().as_octets().to_vec());
+    d.extend(be(&[7, 8, 9, 10, 127, 128, 200, 201, 400, 401], 8));
+    d.extend(be(&[4096, key::MAX_SIZE], 8));
+    let working = u64::from(key::WORKING);
+    let first = u64::from(key::FIRST_ATTRIBUTE);
+    d.extend(be(&[1, first, working, working | 1, working | first], 4));
+    d.extend(be(&[36, 48, 92, 96, 512], 2));
+    d.extend(be_integers());
+    d
+}
+
+/// `store-mount`: the calls that a record may start with, offsets of the
+/// fields that a volume is held together by, and `store-format`'s.
+pub fn store_mount() -> Vec<Vec<u8>> {
+    let mut d: Vec<Vec<u8>> = (0x80..0x90).chain([0xfe, 0xff]).map(|c| vec![c]).collect();
+    // In a root record, an interior node, a leaf and a log block.
+    d.extend(u16s(&[56, 64, 112, 168, 176, 224, 232, 248]));
+    d.extend(u16s(&[108, 116, 124, 200, 208]));
+    d.extend(store_format());
+    d
+}
+
+/// `gpt-read`: the signature, the types that the images have, the sectors
+/// of a small disk's tables, and little-endian integers.
+pub fn gpt_read() -> Vec<Vec<u8>> {
+    use aspis_gpt::Guid;
+    let mut d = words(&["EFI PART"]);
+    d.push(Guid::ASPIS_STORE.octets().to_vec());
+    d.push(Guid::EFI_SYSTEM.octets().to_vec());
+    d.push(vec![0x55, 0xaa]);
+    d.push(vec![0xee]);
+    d.extend(le(&[1, 2, 33, 34, 35, 66, 67, 68, 99], 8));
+    d.extend(le(&[92, 128, 512, 0x1_0000], 4));
+    d.extend(le_integers());
+    d
+}

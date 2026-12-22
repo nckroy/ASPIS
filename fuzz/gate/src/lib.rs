@@ -16,7 +16,8 @@
 //! rule 3): not the engine, and not libcrux, `crypto-differential`'s
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
-//! `aspis-object-id` and C18's `aspis-call`, from their paths. It is `std` and host-only; the
+//! `aspis-object-id`, C18's `aspis-call`, and C22's `aspis-store` and
+//! `aspis-gpt`, from their paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -65,6 +66,7 @@ pub mod crypto_repo;
 pub mod crypto_targets;
 pub mod dict;
 pub mod generate;
+pub mod gpt_targets;
 pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
@@ -74,6 +76,7 @@ pub mod object_id_targets;
 pub mod oracle;
 pub mod repo;
 pub mod seeds;
+pub mod store_targets;
 
 use abnf::Limits;
 
@@ -838,7 +841,7 @@ kernel_row!(
     device_memory
 );
 kernel_row!(IDL_KERNEL_JOB_MEMORY, "idl-kernel-job-memory", job_memory);
-// C20a's, last in [`TARGETS`].
+// C20a's, after C18's rows in [`TARGETS`].
 kernel_row!(IDL_KERNEL_DEVICE, "idl-kernel-device", device);
 
 /// The ELF load policy (C17b; K79): `aspis_elf::plan` on any file, the
@@ -1172,6 +1175,82 @@ pub const IDL_BIND: Target = Target {
     dict: dict::idl_bind,
 };
 
+/// What selects the object store's targets, besides its crate: the
+/// checksum's and the object IDs' libraries, which have targets of their
+/// own.
+const STORE_EXTRA_PATHS: &[&str] = &["crates/crypto", "crates/object-id"];
+
+/// The codecs of the object store's blocks (C22), each held to its round
+/// trip ([`store_targets`]).
+pub const STORE_FORMAT: Target = Target {
+    name: "store-format",
+    chunk: "C22",
+    adr: "0077, rules 2, 3, 5 and 10; 0068, rules 1, 4 and 5",
+    paths: &["crates/store"],
+    extra_paths: STORE_EXTRA_PATHS,
+    // Four blocks of a log and its position.
+    max_len: store_targets::FORMAT_MAX,
+    // Every seed took under 1 ms in the test build. Peak memory, 0.1 MiB.
+    // The fuzz binary ran 12,000 inputs a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: store_targets::store_format,
+    kinds: store_targets::FORMAT_KINDS,
+    kinds_of: store_targets::store_format_kinds,
+    seeds: store_targets::store_format_seeds,
+    dict: dict::store_format,
+};
+
+/// A small volume of the object store (C22), changed, mounted and used
+/// ([`store_targets`]).
+pub const STORE_MOUNT: Target = Target {
+    name: "store-mount",
+    chunk: "C22",
+    adr: "0077, rules 2, 3, 5, 6 and 10; 0068, rules 1, 4 and 5",
+    paths: &["crates/store"],
+    extra_paths: STORE_EXTRA_PATHS,
+    // A script has no format limit, and stops at 96 records.
+    max_len: store_targets::MOUNT_MAX,
+    // The slowest seeds, `calls-full` and `max-len`, took 4 ms and 3 ms in
+    // the test build, and 8 ms and 15 ms in the fuzz binary. Peak memory,
+    // 0.7 MiB. The fuzz binary ran 430 scripts a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: store_targets::store_mount,
+    kinds: store_targets::MOUNT_KINDS,
+    kinds_of: store_targets::store_mount_kinds,
+    seeds: store_targets::store_mount_seeds,
+    dict: dict::store_mount,
+};
+
+/// The partition table's reader (C22), against a second one
+/// ([`gpt_targets`]).
+pub const GPT_READ: Target = Target {
+    name: "gpt-read",
+    chunk: "C22",
+    adr: "0077, rule 9; 0068, rules 1, 4 and 5",
+    paths: &["crates/gpt"],
+    extra_paths: &[],
+    // The smallest disk that has a partition, whole. The reader reads no
+    // more than 67 sectors of a larger one, which a script can make.
+    max_len: gpt_targets::GPT_MAX,
+    // The slowest seed took 1 ms in the test build, with next to no heap.
+    // The fuzz binary ran 1,400 disks a second.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: gpt_targets::gpt_read,
+    kinds: gpt_targets::GPT_KINDS,
+    kinds_of: gpt_targets::gpt_read_kinds,
+    seeds: gpt_targets::gpt_read_seeds,
+    dict: dict::gpt_read,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1188,7 +1267,9 @@ pub const IDL_BIND: Target = Target {
 /// after them ([`loader_targets`]), C18's framing codecs are the three
 /// `call-` rows after those ([`call_targets`]), and its runtime's five rows
 /// come next ([`call_server_target`], [`call_client_target`],
-/// [`call_core_targets`]). C20a's `idl-kernel-device` is last. The order matters: the nightly deals
+/// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, and
+/// C22's three, for the object store and the partition table, are last
+/// ([`store_targets`], [`gpt_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1234,16 +1315,19 @@ pub const TARGETS: &[Target] = &[
     CALL_TEXT,
     IDL_BIND,
     IDL_KERNEL_DEVICE,
+    STORE_FORMAT,
+    STORE_MOUNT,
+    GPT_READ,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Five keep each shard at 8 of the 40 targets, so
-/// each gets 525 s inside its shard's 4,200 s budget; a
-/// shard past 8 targets fails `nightly_shards`, and a sixth comes
+/// files against it). Six since C22, which hold 8 or 7 of the 43 targets
+/// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
+/// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 5;
+pub const NIGHTLY_SHARDS: usize = 6;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

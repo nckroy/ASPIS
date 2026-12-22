@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The `idl-` and `crypto-` targets' limits, `abnf-generated`'s,
-//! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets'
-//! and C18's three framing targets', hold on their seeds ("The gate for each target", item 1; fuzz/README.md, "Passing the gate",
+//! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets',
+//! C18's framing and runtime targets' and C22's three, hold on their seeds ("The gate for each target", item 1; fuzz/README.md, "Passing the gate",
 //! step 2). This test build (opt-level 1) is faster than the fuzz
 //! build, which adds debug assertions, overflow checks and coverage
 //! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
@@ -82,13 +82,15 @@ const FUZZ_BUILD: f64 = 2.0;
 /// `initfs-parse`'s `max-entries` (64 to 66 ms here, 163 to 168 ms in
 /// the fuzz binary; `grammar-max` took 40 ms and 84 to 89 ms), and 6.2
 /// for `elf-load-plan`'s `most-relocations` (1.3 ms here, 8 ms there,
-/// its 40,960 relocations read several times over).
+/// its 40,960 relocations read several times over), and 5 for
+/// `store-mount`'s `max-len` (3 ms here, 15 ms there).
 fn fuzz_build(target: &str) -> f64 {
     match target {
         "abnf-generated" => 3.5,
         "abnf-vectors" => 2.8,
         "initfs-parse" => 2.6,
         "elf-load-plan" => 6.2,
+        "store-mount" => 5.0,
         t if t.starts_with("crypto-") => 2.9,
         _ => FUZZ_BUILD,
     }
@@ -125,6 +127,7 @@ fn targets_stay_within_their_bounds() {
                 || t.name == "object-id-text"
                 || t.chunk == "C17b"
                 || t.chunk == "C18"
+                || t.chunk == "C22"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

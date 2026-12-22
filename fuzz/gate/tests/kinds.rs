@@ -125,3 +125,34 @@ fn call_kinds_are_the_crates() {
     }
     assert_eq!(seen, Error::ALL.iter().map(|e| e.name()).collect());
 }
+
+/// The store's and the partition table's tables name each refusal and
+/// each error as the crates do, and hold exactly them and the outcomes. A
+/// refusal of the log's position has a name of its own, since a log that
+/// is accepted is `log`.
+#[test]
+fn store_and_gpt_kinds_are_the_crates() {
+    use aspis_store::format::Refusal;
+    use fuzz_gate::{gpt_targets::*, store_targets::*};
+    fn table(
+        kinds: &[&str],
+        outcomes: usize,
+        errors: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) {
+        let (ours, crates): (Vec<_>, Vec<_>) = errors.into_iter().unzip();
+        assert_eq!(ours, crates);
+        assert_eq!(kinds[outcomes..], ours);
+    }
+    table(
+        FORMAT_KINDS,
+        5,
+        Refusal::ALL.iter().map(|r| match r {
+            Refusal::Log => (refusal_kind(r), "log-position"),
+            r => (refusal_kind(r), r.name()),
+        }),
+    );
+    let errors = aspis_store::Error::ALL.iter();
+    table(MOUNT_KINDS, 13, errors.map(|e| (store_kind(e), e.name())));
+    let errors = aspis_gpt::Error::ALL.iter();
+    table(GPT_KINDS, 2, errors.map(|e| (gpt_kind(e), e.name())));
+}

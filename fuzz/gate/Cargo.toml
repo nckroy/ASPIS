@@ -73,6 +73,11 @@ object = { version = "=0.41.0", default-features = false, features = ["read_core
 # the server, the capability ledger and the reference model that its own
 # tests use.
 aspis-call = { path = "../../crates/call", features = ["testing"] }
+# C22's object store and partition table, for `store-format`, `store-mount`
+# and `gpt-read`. `testing` adds the store's simulated disk, round trips,
+# reference model and audit.
+aspis-store = { path = "../../crates/store", features = ["testing"] }
+aspis-gpt = { path = "../../crates/gpt" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
