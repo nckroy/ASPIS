@@ -13,9 +13,10 @@
 # C14, C15, C16; ADR 0068, rule 10), in three shards, the first after
 # crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
-# crates/core-dump's, crates/call's, crates/session's, crates/boot's,
-# crates/devices's, crates/pci's and crates/virtio's seeded host tests at 20
-# times their per-change runs, and crates/store's at 5 times.
+# crates/core-dump's, crates/call's, crates/session's and crates/boot's
+# seeded host tests at 20 times their per-change runs, and the third after
+# crates/devices's, crates/pci's and crates/virtio's at 20 times and
+# crates/store's at 5 times.
 
 name: Nightly
 
@@ -358,21 +359,32 @@ jobs:
       # and aspis-core-dump's generated snapshots (C70) well under a second
       # each per change, and aspis-call's server and client against its
       # reference model (C18) 8 seconds at 20 times there,
-      # aspis-session's clients and server over a fake kernel (C18) 4 seconds,
+      # aspis-session's clients and server over a fake kernel (C18) about 15
+      # seconds since its long messages, and
       # aspis-boot's simulated boots (C19) 11 seconds at 20 times there,
-      # with 3 more for the model of its cells, which doesn't scale, and
-      # aspis-devices' changed device trees and aspis-pci's hostile buses
-      # (C20b) 4 seconds each at 20 times there, and aspis-virtio's hostile
-      # devices (C20b) 15 seconds; so the step has its own timeout, within
-      # the 10 minutes the job keeps beside TLC's.
-      # aspis-store's crashes, damage and errors (C22) take over 160 seconds
-      # at 20 times on a developer's machine, too long for that here, so they
-      # run at 5 times, which takes 75 seconds there while it is busy.
-      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session, boot, device-tree, PCI and virtio runs, 20 times the per-change count, and object-store runs, 5 times
+      # with 3 more for the model of its cells, which doesn't scale; so the
+      # step has its own timeout, within the 10 minutes the job keeps beside
+      # TLC's. On CI the step took 161 and 210 seconds in December 2026,
+      # before kvm's DMA runs and those of call, session and boot. With them
+      # it is estimated at about 5 minutes, so the runs below are in shard 3.
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session and boot runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 8
+        run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot
+        env:
+          KSCHED_RUNS_SCALE: "20"
+      # In shard 3 only, outside its TLC budget, since shard 1's step has no
+      # room for them: aspis-devices' changed device trees and aspis-pci's
+      # hostile buses (C20b) take 4 seconds each at 20 times on a developer's
+      # machine, and aspis-virtio's hostile devices (C20b) 15 seconds.
+      # aspis-store's crashes, damage and errors (C22) take over 160 seconds
+      # at 20 times there, so they run at 5 times, which takes 50 to 75
+      # seconds. Unmeasured on CI, and estimated at about 3 minutes.
+      - name: Seeded device-tree, PCI and virtio runs, 20 times the per-change count, and object-store runs, 5 times
+        if: matrix.shard == 3
+        timeout-minutes: 8
         run: |
-          cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot -p aspis-devices -p aspis-pci -p aspis-virtio
+          cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"
