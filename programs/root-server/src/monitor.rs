@@ -215,7 +215,11 @@ impl Monitor {
             Command::Stop(name) => self.ask(name, Want::Stop, "stop"),
             Command::Restart(name) => self.ask(name, Want::Restart, "restart"),
             Command::Fault(name) => self.ask(name, Want::Fault, "fault"),
-            Command::Reboot => self.say(format_args!("No power object until C72")),
+            Command::Reboot => {
+                self.say(format_args!(
+                    "No reboot until C72's shutdown thread is built"
+                ));
+            }
         }
     }
 

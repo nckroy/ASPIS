@@ -311,7 +311,7 @@ const MONITOR: Run = Run {
         ("no such command: ", LONG_LINE),
         ("a line was too long", "reboot"),
     ],
-    end: End::Line("No power object until C72"),
+    end: End::Line("No reboot until C72's shutdown thread is built"),
     ..MAIN
 };
 
@@ -364,7 +364,7 @@ const RESTARTS: Run = Run {
         "jobs of client-b: ",
         "jobs of done: ",
     ],
-    end: End::Line("No power object until C72"),
+    end: End::Line("No reboot until C72's shutdown thread is built"),
     ..MAIN
 };
 

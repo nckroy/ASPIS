@@ -5,9 +5,14 @@
 //!
 //! **Nothing here uses the power object yet**, whose capability the kernel
 //! gives the root server at boot, so nothing can turn the node off or reboot
-//! it. C72 owns this file. The boot's plan has what an orderly
-//! shutdown asks of it: `Plan::no_more_starts` and `Plan::started`
-//! (`aspis_boot::plan`).
+//! it. C72 owns this file.
+//!
+//! **What an orderly shutdown does next** comes from
+//! `aspis_boot::shutdown::Order`, which goes by the manifest: within a phase,
+//! entries stop in the reverse of its order, not of the order in which they
+//! started. By C72's plan, the shutdown thread first suspends the boot
+//! thread, so nothing starts, restarts or tears down an entry any more. It
+//! doesn't use the boot's plan (`aspis_boot::plan`).
 
 use aspis_boot::check::SHUTDOWN_SHARE;
 use aspis_rt::slots::Slots;

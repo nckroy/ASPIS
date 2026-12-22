@@ -134,7 +134,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
     - `root.<entry>.<key>=v` becomes `key=v` in that entry's environment, and `root.<key>` is the root server's own.
 11. **A boot monitor, in test builds only.**
     - The root server of a test build has a boot monitor. It reads the kernel's UART through a kernel call that exists in test builds only ([kernel specification K92](../design/kernel-specification.md#k92-the-test-build-uart-read)).
-    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), and `reboot`, which answers that there is no power object until C72 builds it.
+    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), and `reboot`, which answers that nothing reboots the node until C72 builds the root server's shutdown thread.
     - It is a thread of the lowest priority, and uses no capability of an entry. What a command asks for, the thread that runs the boot does.
     - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
     - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).

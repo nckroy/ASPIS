@@ -297,9 +297,9 @@ pub trait Policy {
 }
 
 /// The policy until C73: nothing restarts by itself, and the end of a
-/// critical entry stops the boot. Nothing can reboot the node before C72's
-/// power object, and a node that stays up and says why tells more than a
-/// panic.
+/// critical entry stops the boot. Nothing reboots the node before C72's
+/// shutdown thread is built, and a node that stays up and says why tells
+/// more than a panic.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Interim;
 
@@ -1095,8 +1095,10 @@ impl<P: Policy> Plan<P> {
         }
     }
 
-    /// Nothing starts from here on: an orderly shutdown's first phase (ADR
-    /// 0081, rule 4). A start that is under way is undone.
+    /// Nothing starts from here on, as after a [`Verdict::Halt`]. A start
+    /// that is under way is undone. An orderly shutdown (ADR 0081, rule 4)
+    /// isn't to call it: by C72's plan, it suspends the thread that runs
+    /// this plan.
     pub fn no_more_starts(&mut self) {
         self.no_more = true;
         for i in 0..self.count {
@@ -1109,8 +1111,10 @@ impl<P: Policy> Plan<P> {
         }
     }
 
-    /// The entries that have a process, in the order they started, for an
-    /// orderly shutdown to stop in reverse.
+    /// The entries that have a process, in the order they started. An
+    /// orderly shutdown doesn't go by it, since a restart changes it: it
+    /// stops entries in the reverse of the manifest's order
+    /// ([`crate::shutdown::Order`]).
     pub fn started(&self) -> impl Iterator<Item = usize> + '_ {
         let mut last = 0;
         core::iter::from_fn(move || {
