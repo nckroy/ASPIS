@@ -110,6 +110,15 @@ aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.153"
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
+# C75's packet codec, for `net-frame`. `testing` adds the second writer of
+# frames, whose good and bad frames are the seeds.
+aspis-net = { path = "../../crates/net", features = ["testing"] }
+# `net-frame`'s oracle, in fuzz/ only (ADR 0068, rule 3): only the `wire`
+# module is used, for Ethernet and IPv6. `socket-udp` is there because the
+# crate doesn't compile without some socket. It is pinned exactly, since the
+# target lists where the two differ. It and `managed`, which it needs, are
+# 0BSD (../deny.toml).
+smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv6", "socket-udp"] }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

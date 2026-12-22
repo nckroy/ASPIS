@@ -214,6 +214,8 @@ const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
     // slh-dsa 0.2.0-rc.5, which certval's `pqc` feature brings, asks for
     // sha3 0.11. Only `x509-oracle` builds it.
     ("sha3", "0.11.0"),
+    // smoltcp, `net-frame`'s oracle, asks for bitflags 1. Only it uses that.
+    ("bitflags", "1.3.2"),
 ];
 
 /// The fuzz workspace builds the product crates it fuzzes, so the

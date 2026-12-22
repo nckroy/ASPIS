@@ -1128,3 +1128,31 @@ pub fn x509_path() -> Vec<Vec<u8>> {
     d.extend(crate::x509_targets::pieces::times());
     d
 }
+
+/// `net-frame`: the addresses, card addresses and groups of the seeds'
+/// link, the numbers of headers, options and messages, and the prefix
+/// lengths around 128.
+pub fn net_frame() -> Vec<Vec<u8>> {
+    use aspis_net::testing::{
+        FAR, GLOBAL, NODES, OUR_MAC, OURS, PEER, PEER_MAC, TENTATIVE, group_mac, group_of,
+    };
+    let mut d = be_integers();
+    let groups = [NODES, group_of(OURS), group_of(GLOBAL), group_of(TENTATIVE)];
+    d.extend(
+        [OURS, GLOBAL, TENTATIVE, PEER, FAR]
+            .iter()
+            .chain(&groups)
+            .map(|ip| ip.octets().to_vec()),
+    );
+    d.extend(groups.map(|g| group_mac(g).0.to_vec()));
+    d.extend([OUR_MAC, PEER_MAC].map(|m| m.0.to_vec()));
+    d.push(vec![0x86, 0xdd]);
+    // Upper layers and extension headers, then messages.
+    d.extend([0, 17, 43, 44, 58, 60].map(|n| vec![n, 0]));
+    d.extend([128, 130, 133, 134, 135, 136, 137].map(|n| vec![n, 0]));
+    // The router alert, and the starts of neighbor discovery's options.
+    d.push(vec![5, 2, 0, 0]);
+    d.extend([[1, 1], [2, 1], [3, 4], [5, 1], [14, 1], [25, 3]].map(|o| o.to_vec()));
+    d.extend([64, 128, 129, 192, 255].map(|length| vec![3, 4, length]));
+    d
+}

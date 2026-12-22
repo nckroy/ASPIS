@@ -34,9 +34,10 @@ allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "NCSA"]
 unused-allowed-license = "allow"
 # ASPIS's own crates (the fuzz workspace's, and the product crates it uses
 # by path: abnf, kargs, idl, idl-rt, aspis-interfaces, idl-fixtures,
-# aspis-crypto, aspis-object-id, aspis-authzen, aspis-x509, aspis-elf,
-# aspis-startup-block, initfs and, for tests, aspis-core-dump) are
-# unpublished, MPL-2.0 like every ASPIS crate (ADR 0008).
+# aspis-crypto, aspis-object-id, aspis-authzen, aspis-x509, aspis-tree,
+# aspis-net, aspis-elf, aspis-startup-block, initfs and, for tests,
+# aspis-core-dump) are unpublished, MPL-2.0 like every ASPIS crate (ADR
+# 0008).
 private = { ignore = true }
 
 # unicode-ident is `(MIT OR Apache-2.0) AND Unicode-3.0`: Unicode's data
@@ -77,6 +78,23 @@ allow = ["Zlib"]
 [[licenses.exceptions]]
 crate = "ar_archive_writer@=0.5.5"
 allow = ["Apache-2.0 WITH LLVM-exception"]
+
+# smoltcp's `wire` module is `net-frame`'s oracle (C75), and smoltcp can't
+# be built without managed. Both are 0BSD, which asks for even less than
+# MIT, but isn't on ADR 0008's list. They are used only here, in CI and on
+# developers' machines, and never shipped (ADR 0068, rule 2);
+# `fuzz_gate::harness::NET_ORACLE_CRATES` keeps them out of the product's
+# lock file. This is Claude's default, and the project owner's answer to
+# question Q2, on such licenses, is still open. If it is no, the oracle and
+# these two exceptions go, and the table of frames in `aspis_net::testing`
+# takes its place.
+[[licenses.exceptions]]
+crate = "smoltcp"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
+crate = "managed"
+allow = ["0BSD"]
 
 [bans]
 multiple-versions = "warn"

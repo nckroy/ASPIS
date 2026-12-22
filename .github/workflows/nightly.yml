@@ -45,11 +45,10 @@
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
 # of the key service at 3 times (C25), the second after crates/memory-server's,
 # crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
-# and  crates/storage's at 5 times (C22), and
-# crates/tree's and crates/time's at 20 times, and the third after
-# crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
-# crates/manager's, crates/names's and crates/display's at 20 times and
-# crates/store's at 5 times.
+# and  crates/storage's at 5 times (C22), and crates/tree's, crates/time's and
+# crates/net's at 20 times, and the third after crates/devices's, crates/pci's,
+# crates/virtio's, crates/driver's, crates/manager's, crates/names's and
+# crates/display's at 20 times and crates/store's at 5 times.
 
 name: Nightly
 
@@ -100,13 +99,13 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # eight shards: `--shard i/8` runs every eighth target from the i-th, 8 or 7
-  # of the 60 in each (C17a's 13 kernel interface rows took the table from 15,
+  # of the 61 in each (C17a's 13 kernel interface rows took the table from 15,
   # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
   # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
   # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
   # C23's two from 46; C21's is the 49th, and took the shards to 7; C18's
   # `call-reader` is the 50th; C28's five from 50; C27's three from 55, and
-  # the shards to 8; C31's one from 58; C25's one from 59).
+  # the shards to 8; C31's one from 58; C25's one from 59; C75's one from 60).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -488,13 +487,16 @@ jobs:
           KSCHED_RUNS_SCALE: "20"
       # In shard 2 too, in a step of their own, since no other step has room
       # for them: aspis-tree's histories, damaged stores and spliced proofs
-      # (C27) take 30 seconds at 20 times on a developer's machine, and
-      # aspis-time's clock, lying drivers and keeper (C34a) 18 seconds.
-      # Unmeasured on CI, and estimated at 2 to 3 minutes with the builds.
-      - name: Seeded authorization-tree and clock runs, 20 times the per-change count
+      # (C27) take 30 seconds at 20 times on a developer's machine,
+      # aspis-time's clock, lying drivers and keeper (C34a) 18 seconds, and
+      # aspis-net's link with an attacker (C75) 15 seconds, or 110 seconds of
+      # processor time on up to 16 threads, so about half a minute on four
+      # such cores. Unmeasured on CI, and estimated at about 3 minutes with
+      # the builds.
+      - name: Seeded authorization-tree, clock and network runs, 20 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 8
-        run: cargo test --locked --release -p aspis-tree -p aspis-time
+        run: cargo test --locked --release -p aspis-tree -p aspis-time -p aspis-net
         env:
           KSCHED_RUNS_SCALE: "20"
       # The key service's lives against models of its disk, its entropy and

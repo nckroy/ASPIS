@@ -18,9 +18,9 @@
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
-//! `aspis-tree` and C25's `aspis-keys`, from their paths. It is `std` and
-//! host-only; the parsers it tests stay `no_std` and `#![forbid(unsafe_code)]`
-//! (rule 2), and so does this crate.
+//! `aspis-tree`, C25's `aspis-keys` and C75's `aspis-net`, from their paths.
+//! It is `std` and host-only; the parsers it tests stay `no_std` and
+//! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
 
@@ -82,6 +82,7 @@ pub mod key_targets;
 pub mod late_alarm;
 pub mod loader_targets;
 pub mod names_target;
+pub mod net_targets;
 pub mod object_id_targets;
 pub mod oracle;
 pub mod repo;
@@ -1726,6 +1727,26 @@ pub const KEY_RECORD: Target = Target {
     dict: dict::key_record,
 };
 
+/// A frame from a network, against smoltcp's codec (C75;
+/// [`net_targets`]).
+pub const NET_FRAME: Target = Target {
+    name: "net-frame",
+    chunk: "C75",
+    adr: "0089, rule 2 (proposed); 0068, rules 4 and 5",
+    paths: &["crates/net"],
+    extra_paths: &[],
+    max_len: net_targets::FRAME_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: net_targets::frame,
+    kinds: &net_targets::FRAME_KINDS,
+    kinds_of: net_targets::frame_kinds,
+    seeds: net_targets::frame_seeds,
+    dict: dict::net_frame,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1752,8 +1773,9 @@ pub const KEY_RECORD: Target = Target {
 /// the reason above. M4's rows follow: C28's five `x509-` rows
 /// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
 /// [`tree_targets`]), C31's reader of authorization answers
-/// ([`authzen_targets`]), and the key service's `key-record` (C25;
-/// [`key_targets`]), which is last. The order matters: the nightly deals
+/// ([`authzen_targets`]), the key service's `key-record` (C25;
+/// [`key_targets`]), and the network's one `net-` rows (C75;
+/// [`net_targets`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1819,12 +1841,13 @@ pub const TARGETS: &[Target] = &[
     TREE_RECORD,
     AUTHZEN_ANSWER,
     KEY_RECORD,
+    NET_FRAME,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 60
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 61
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

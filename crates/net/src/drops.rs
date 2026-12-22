@@ -18,6 +18,9 @@ macro_rules! drops {
             /// Every reason, in order.
             pub const ALL: &[Self] = &[$(Self::$variant,)+];
 
+            /// Every reason's name, in the same order.
+            pub const NAMES: &[&'static str] = &[$($name,)+];
+
             /// Its name, for a log or a test.
             pub const fn name(self) -> &'static str {
                 match self {
