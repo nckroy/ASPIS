@@ -4,7 +4,7 @@
 # 0068. The fuzzing and differential-testing gate
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-20
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -24,7 +24,7 @@ Checked on 2026-11-25: cargo-fuzz with `--sanitizer none` needs no nightly featu
 
 1. **A parser at a trust boundary isn't done until it passes the gate.** Its input comes from another principal, the network, removable media, the boot command line, or a publisher through the catalog. Its chunk brings its targets, and its pull request records the pass. Boot-information records and the device tree are trusted on the boot path; their targets are optional.
 2. **Engine and toolchain.** cargo-fuzz and libFuzzer, with `--sanitizer none`, on the pinned stable toolchain only ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 1).
-   - With no sanitizers, **every crate that parses input from across a trust boundary is `#![forbid(unsafe_code)]`**, every IDL-generated interface crate included. The `unsafe` glue to the kernel interface library lives in `aspis-rt`, and parses nothing ([0059](0059-the-kernel-interface-library.md), rule 8).
+   - With no sanitizers, **every ASPIS crate that parses input from across a trust boundary is `#![forbid(unsafe_code)]`**, every IDL-generated interface crate included. A third-party parser is fuzzed through ASPIS's wrapper (rule 4), and the chunk that brings it reads its `unsafe` code, with that of the crates it parses with, and records what it found. The `unsafe` glue to the kernel interface library lives in `aspis-rt`, and parses nothing ([0059](0059-the-kernel-interface-library.md), rule 8).
    - The oracle is panics, overflow checks and debug assertions. Fuzz-only hooks sit behind `cfg(fuzzing)`, never a Cargo feature ([0036](0036-qemu-configuration-and-test-builds.md), rule 6).
    - If libFuzzer fails on the pinned toolchain, afl.rs takes its place, and the gate is unchanged.
    - A tool that only runs in CI, and is never linked into ASPIS code or shipped, is outside [0008](0008-mpl-2.0-license.md), rule 4. That covers libFuzzer's NCSA license and the JRE that runs TLC.

@@ -4,7 +4,7 @@
 # 0020. The realm as its own certificate authority, with hybrid post-quantum certificates
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-19
+- **Date:** 2026-11-24, updated 2026-12-21
 
 ## Context
 
@@ -25,7 +25,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
   - Composite keys drop into PKCS #10 requests unchanged.
   - A composite's component keys must never be used on their own.
 - **Hybrid key exchange is standardized.** RFC 10024 (Proposed Standard, August 2026) defines `X25519MLKEM768` for TLS 1.3. TLS 1.3 itself is now RFC 9846 (July 2026), which obsoletes RFC 8446.
-- **Composite signatures in TLS have no codepoint yet.** `draft-ietf-tls-composite-mldsa-00` (October 2026) names `mldsa65_rsa3072_pss_sha512`, but its codepoint is still TBD.
+- **Composite signatures in TLS have no assigned codepoint yet.** `draft-ietf-tls-composite-mldsa-01`, a draft of 21 December 2026, names `mldsa65_rsa3072_pss_sha512` and requests 0x0A10 for it. IANA hasn't assigned that value.
 - **The public Web PKI won't carry these certificates.** Chrome has no immediate plan to admit post-quantum X.509 certificates to its root store. Its post-quantum route is Merkle Tree Certificates, with a root store that accepts only those planned for Q3 2027.
 - **Workload identity in certificates.** The WIMSE drafts put exactly one workload identifier in a URI subjectAltName. The identifier's authority is its trust domain, a DNS name.
 - **Size.** A composite ML-DSA-65 + RSA-3072 key is 2,350 bytes and a signature 3,693 bytes. A certificate is therefore about 6.6 KB, and each side that authenticates in a handshake sends about 17 KB.
@@ -33,11 +33,12 @@ Facts this decision relies on (details and sources in the [design note](../desig
 ## Decision
 
 1. **Each realm runs its own CA hierarchy.**
-   - **An offline root.** It signs only intermediate certificates, cross-certificates and its CRL, in a ceremony. Its key is used for nothing else, and is distinct from the realm's tree-signing and federation keys.
+   - **An offline root.** It signs only intermediate certificates, cross-certificates, the tree-signing key's certificate and its CRL, in a ceremony. Its key is used for nothing else, and is distinct from the realm's tree-signing and federation keys.
+   - **The tree-signing key's certificate** can issue nothing (`cA` is false) and is good for one purpose, signing the authorization tree's roots ([0016](0016-authorization-sparse-merkle-tree.md), rule 4). So a node trusts that key through its one anchor.
    - **One intermediate per purpose**, each with its own key:
      - the **RPC CA** certifies nodes and workloads, named by URI;
      - the **HTTPS CA** certifies servers in the realm's DNS domain, named by DNS name.
-   - The root limits each intermediate to the realm's names, with path length 0. More intermediates can be added the same way.
+   - The root limits each intermediate to the realm's names, with path length 0. A constraint on one kind of name doesn't limit the others, so each intermediate is also kept out of the kinds it doesn't certify: the RPC CA excludes DNS names and IP addresses, and the HTTPS CA excludes IP addresses and permits no URI that names a real host. More intermediates can be added the same way.
 2. **Every certificate is hybrid.**
    - Every certificate, CSR and CRL the realm issues uses `id-MLDSA65-RSA3072-PSS-SHA512` (RFC 10073). That matches [0003](0003-hybrid-post-quantum-cryptography.md) rule 2 and the token signatures of [0015](0015-jwt-tokens-and-oidc-identity.md).
    - TLS signatures use `mldsa65_rsa3072_pss_sha512` from `draft-ietf-tls-composite-mldsa`. Until IANA assigns its codepoint, ASPIS uses a private-use value and pins the draft revision.
@@ -66,15 +67,16 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - Renewal authenticates with the current certificate and uses a new key.
    - No CA issues the founding node's initial certificate, so no decision point is asked for it. Its replacement is an ordinary renewal ([0029](0029-founding-node-self-signed-certificate.md)).
 7. **Short lives, with revocation through the tree.**
-   - End-entity certificates live for seven days at most. They renew automatically and carry no revocation pointers.
+   - End-entity certificates live for seven days at most. They renew automatically and carry no revocation pointers. The tree-signing key's certificate (rule 1) is the exception: it lives for years, is renewed in a ceremony, and points to the root's CRL.
    - The CA records every certificate it issues in the authorization tree, under a branch for the issuing CA ([0016](0016-authorization-sparse-merkle-tree.md)). The signed root then commits to every certificate in force, which is the realm's equivalent of Certificate Transparency.
-   - **Inside ASPIS the tree is authoritative.**
+   - **Inside ASPIS the tree is authoritative,** for every certificate but the tree-signing key's own.
      - During the handshake, a peer checks the certificate's principal and serial number against its replica.
      - A peer from another realm is checked against that realm's signed roots (0016, rule 8).
      - When a new root revokes a certificate, the connections that use it close.
      - Revoking a principal's branch or a CA's branch revokes every certificate under it.
+     - A tree can't revoke the key that signs it. So the root's CRL revokes the tree-signing key's certificate, inside ASPIS too.
    - **Outside ASPIS:**
-     - the root publishes a CRL, generated from the tree, covering intermediates and cross-certificates;
+     - the root publishes a CRL, generated from the tree, covering intermediates and cross-certificates, and the tree-signing key's certificate;
      - end-entity certificates rely on expiry;
      - there is no OCSP.
 8. **Intermediates are published as CSRs.**
@@ -82,8 +84,10 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - An `extensionRequest` attribute (RFC 2985) proposes the constraints a signer should apply:
      - CA, with path length 0;
      - `keyCertSign` and `cRLSign`;
-     - name constraints that permit only the realm's domain;
-     - the realm's certificate policy OID.
+     - name constraints that permit only the realm's domain, with rule 1's exclusions;
+     - the realm's certificate policy OID;
+     - the subject key identifier and the extended key usage, so that every signer issues matching certificates;
+     - for the RPC CA, its subjectAltName, `spiffe://<realm-domain>` ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 3).
    - The realm publishes the CSRs over HTTPS, under its entity identifier, and in its ASPIS-native federation metadata, which the realm's federation key signs.
    - A CSR proves that the requester holds the key, not who owns it. The federation statement or the importer's own vetting supplies that.
    - The realm publishes a certificate policy in RFC 3647's framework, so that a signer can map its own policies onto the realm's.

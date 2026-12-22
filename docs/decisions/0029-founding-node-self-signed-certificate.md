@@ -4,7 +4,7 @@
 # 0029. The founding node's initial certificate is self-signed
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-19
+- **Date:** 2026-11-24, updated 2026-12-21
 
 ## Context
 
@@ -14,7 +14,7 @@ The normal path can't produce that first certificate:
 
 - The RPC CA certifies a node only after the registry has enrolled it ([0020](0020-realm-certificate-authority.md), rule 4).
 - Issuing is an authorized call: the CA asks its node's decision point first ([0020](0020-realm-certificate-authority.md), rule 6). During the ceremony no decision point runs yet. Until one starts, authority comes only from the capabilities the root server hands out ([0018](0018-cedar-policy-language.md), rule 5).
-- The root signs only intermediate certificates, cross-certificates and its CRL ([0020](0020-realm-certificate-authority.md), rule 1), so it can't certify the node either.
+- The root signs only intermediate certificates, cross-certificates, the tree-signing key's certificate and its CRL ([0020](0020-realm-certificate-authority.md), rule 1), so it can't certify the node either.
 
 The [key flows](../design/key-flows.md#3-realm-creation-ceremony) listed this as open. Nicole decided it on 2026-11-24: the founding node generates its initial certificate as self-signed, signed with the node's genesis key. Rules 3 to 6 below spell that decision out. Claude proposed them, and the project owner accepted them on 2026-11-25.
 
@@ -38,7 +38,7 @@ The [key flows](../design/key-flows.md#3-realm-creation-ceremony) listed this as
 - **The initial certificate can be checked without a CA.** Its signature verifies with the node's genesis public key, and the node's UUID is a hash of that key ([0001](0001-object-identifiers.md), rule 3). A verifier that holds the genesis public key, such as the registry, which enrolls nodes by it ([0020](0020-realm-certificate-authority.md), rule 4), can check both.
 - **The genesis key's role is unchanged.** It still certifies only operational keys ([0001](0001-object-identifiers.md), rule 3); this certificate is one such certification.
 - **0020 rule 6 holds for every certificate a CA issues.** The ceremony needs no exception to the decision-point check, and no decision point before genesis.
-- **The root's role is unchanged.** It still signs only intermediates, cross-certificates and its CRL ([0020](0020-realm-certificate-authority.md), rule 1).
+- **The root's role is unchanged.** It still signs only intermediates, cross-certificates, the tree-signing key's certificate and its CRL ([0020](0020-realm-certificate-authority.md), rule 1).
 - **There is a short bootstrap window.** Until its first renewal, the founding node holds a certificate that no CA issued. The window is bounded by the certificate's seven-day life and by the requirement to renew before another node enrolls. The tree records the certificate throughout, so it is auditable.
 - **The genesis tree state grows.** It must record the initial certificate and the founding node's principal with its genesis public key. It must also hold the policies that let the founding node renew, enroll the next node and run the realm's services. Designing that state is part of the ceremony's design.
 
