@@ -243,3 +243,24 @@ fn seeded_runs_keep_what_was_configured() {
         }
     }
 }
+
+#[test]
+fn it_knows_an_address_with_any_port_until_it_is_given_up() {
+    let mut l = Locator::new(HZ);
+    assert!(!l.knows(at(1).ip()));
+    l.configure(authority(1), at(1)).unwrap();
+    l.proved(authority(2), at(2), 1).unwrap();
+    // The port isn't part of the question, and neither is a failure.
+    let other = Location::new(*at(3).ip(), 9).unwrap();
+    l.proved(authority(2), other, 2).unwrap();
+    l.failed(authority(2), at(2), 3);
+    for host in 1..=3 {
+        assert!(l.knows(at(host).ip()), "{host}");
+    }
+    assert!(!l.knows(at(4).ip()));
+    // What isn't configured goes when there is no room.
+    for host in 10..10 + LOCATIONS as u16 {
+        l.proved(authority(2), at(host), host.into()).unwrap();
+    }
+    assert!(!l.knows(at(2).ip()) && !l.knows(at(3).ip()) && l.knows(at(1).ip()));
+}

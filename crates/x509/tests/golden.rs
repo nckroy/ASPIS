@@ -35,6 +35,8 @@ fn objects() -> Vec<(&'static str, &'static [u8])> {
         ("root.crl", p.crl.as_der()),
         ("root-empty.crl", p.empty_crl.as_der()),
         ("rpc.p7c", p.bundle.as_der()),
+        ("peer.cer", p.peer.as_der()),
+        ("bad-node.cer", p.bad_node.as_der()),
     ]
 }
 

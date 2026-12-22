@@ -218,6 +218,14 @@ impl Locator {
         }
     }
 
+    /// Whether some node was configured at this address or proved itself
+    /// there, whatever the port. It doesn't say which, and not that the node
+    /// is there now: anybody can write an address on a datagram.
+    pub fn knows(&self, ip: &Ipv6Addr) -> bool {
+        let mut entries = self.nodes.iter().flatten().flat_map(Node::known);
+        entries.any(|e| e.location.ip == *ip)
+    }
+
     fn still_failed(&self, entry: &Entry, now: u64) -> Option<u64> {
         entry
             .failed

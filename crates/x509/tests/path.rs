@@ -16,7 +16,7 @@ use std::slice::from_ref;
 use aspis_object_id::ObjectId;
 use aspis_x509::issue::{NodeSpec, RootSpec, WorkloadSpec};
 use aspis_x509::path::{
-    MAX_CANDIDATES, NeedsTree, Peer, PeerName, Purpose, TreeStatus, TreeStatuses, validate,
+    Lookup, MAX_CANDIDATES, NeedsTree, Peer, PeerName, Purpose, TreeStatus, TreeStatuses, validate,
     validate_tree_signer,
 };
 use aspis_x509::testing::{validate_tree_signer_with, validate_with};
@@ -262,6 +262,25 @@ fn the_tree_decides() {
         }
         // Nor does printing it give the key.
         assert!(!format!("{:?}", answer()).contains("Key(2350"));
+    }
+}
+
+/// The copy says the same as the path that it is of, and is still there when
+/// the path has gone.
+#[test]
+fn the_listings_say_what_the_path_did() {
+    for (what, path) in paths() {
+        let answer = path.run().0.unwrap();
+        let listings = answer.listings();
+        let shown = |lookup: Lookup<'_>| format!("{lookup:?}");
+        let before = shown(answer.lookup());
+        assert_eq!(shown(listings.lookup()), before, "{what}");
+        let lookup = listings.lookup();
+        let ends = lookup.ca.not_after.min(lookup.leaf.not_after);
+        assert_eq!(listings.not_after(), ends, "{what}");
+        assert!(!format!("{listings:?}").contains("Key(2350"), "{what}");
+        resolve(answer, TreeStatus::Listed, TreeStatus::Listed).unwrap();
+        assert_eq!(shown(listings.clone().lookup()), before, "{what}");
     }
 }
 

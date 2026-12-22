@@ -7,8 +7,8 @@
 
 | File | What it holds |
 |---|---|
-| `keys.json` | 12 composite keys: each one's name, the seed it was made from, and its private and public octets, in hex |
-| `*.cer` | One certificate of each kind, in DER |
+| `keys.json` | 14 composite keys: each one's name, the seed it was made from, and its private and public octets, in hex |
+| `*.cer` | One certificate of each kind, in DER, and two more nodes': `peer.cer`, a peer that means well, and `bad-node.cer`, one that doesn't, for C29's tests of connections |
 | `*.csr` | The requests of the two CAs, and one of a node's key |
 | `root.crl`, `root-empty.crl` | The root's revocation list, with three revocations and with none |
 | `rpc.p7c` | The RPC CA's bundle: the certificate from its own root, and the partner's cross-certificate, so that it holds two |
@@ -25,4 +25,4 @@ The keys are committed because making them is a search for primes. To make them 
 cargo test -p aspis-x509 --test golden -- --ignored rewrite_the_test_keys
 ```
 
-New keys change every other file, so write those again too.
+New keys change every other file, so write those again too. **A key that is added at the end of the list changes none:** `git diff` must then show only `keys.json` and the files for the new key.
