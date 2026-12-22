@@ -45,7 +45,8 @@
 //!   memory, from the block's SELF and UNTYPED records;
 //! - [`thread`]: making the process's own threads;
 //! - [`handoff`]: what a thread is given when it starts;
-//! - [`window`]: the process's own mappings of memory objects;
+//! - [`window`]: the process's own mappings of memory objects, and copies
+//!   out of objects that somebody else controls;
 //! - `testing`, in test builds only: the test trap's REPORT and END.
 //!
 //! **Unsafe code** is confined to two modules, `glue` (the one call

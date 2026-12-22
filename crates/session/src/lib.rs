@@ -7,6 +7,8 @@
 //!
 //! - [`kernel`]: the kernel operations it uses, behind the [`Kernel`] trait,
 //!   and what each kernel result means to a call.
+//! - [`buffer`]: [`Buffer`], memory of the process's own that holds one long
+//!   body for others to read.
 //! - [`space`]: one thread's free slots, and the three that a call's answer
 //!   brings capabilities in.
 //! - [`ids`]: the process's one source of request IDs.
@@ -48,6 +50,7 @@
 extern crate std;
 
 pub mod bind;
+pub mod buffer;
 pub mod ids;
 pub mod kernel;
 pub mod manager;
@@ -61,6 +64,7 @@ pub mod testing;
 pub mod transport;
 
 pub use bind::{Binder, NotBound, Want};
+pub use buffer::Buffer;
 pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
 pub use port::ServerPort;

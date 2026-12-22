@@ -138,3 +138,7 @@ path = "tests/thread.rs"
 [[test]]
 name = "window"
 path = "tests/window.rs"
+
+[[test]]
+name = "copier"
+path = "tests/copier.rs"

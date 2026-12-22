@@ -54,6 +54,7 @@ use aspis_rt::{
     slots::{CSlot, Slots},
     time,
     untyped::{Object as Obj, Piece},
+    window::CopyError,
 };
 use aspis_session::{
     Caller, Kernel, Parts, Rt, Server, Session, Space, Stop, Turn,
@@ -123,6 +124,8 @@ struct Patient(Rt);
 
 impl Kernel for Patient {
     type Serving = <Rt as Kernel>::Serving;
+    type Copier = <Rt as Kernel>::Copier;
+    type Window = <Rt as Kernel>::Window;
 
     fn recv(&self, on: CSlot, reply: CSlot, receive: &Three) -> Result<Delivered, RecvError> {
         let by = after_ms(PATIENCE_MS);
@@ -217,6 +220,22 @@ impl Kernel for Patient {
     }
     fn serve(&self, deadline: Option<u64>) -> Self::Serving {
         self.0.serve(deadline)
+    }
+    fn copy_out(
+        &self,
+        copier: &mut Self::Copier,
+        from: CSlot,
+        offset: u64,
+        out: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), CopyError> {
+        self.0.copy_out(copier, from, offset, out, go_on)
+    }
+    fn write(&self, window: &Self::Window, offset: u64, data: &[u8]) -> bool {
+        self.0.write(window, offset, data)
+    }
+    fn window_len(&self, window: &Self::Window) -> u64 {
+        self.0.window_len(window)
     }
 }
 

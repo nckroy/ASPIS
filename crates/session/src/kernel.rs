@@ -23,9 +23,10 @@ use aspis_rt::{
     cspace,
     identify::identify,
     ipc::Delivered,
-    kernel::{CNode, Endpoint, Eventcount, Reply},
+    kernel::{CNode, Endpoint, Eventcount, Memory, Reply},
     slots::CSlot,
     time,
+    window::{self, CopyError},
 };
 use idl_rt::{
     cap::Rights,
@@ -85,6 +86,10 @@ pub enum WaitError {
 pub trait Kernel: Clone {
     /// The mark that the thread serves a request ([`Kernel::serve`]).
     type Serving;
+    /// What copies octets out of memory that somebody else controls.
+    type Copier;
+    /// A mapping of the process's own memory, through which it writes.
+    type Window;
 
     /// The node's virtual count.
     fn now(&self) -> u64;
@@ -175,6 +180,27 @@ pub trait Kernel: Clone {
     /// Says that the thread serves a request with this deadline, until what
     /// it returns is dropped. Those nest.
     fn serve(&self, deadline: Option<u64>) -> Self::Serving;
+
+    /// Fills `out` with the octets of the memory object in `from`, from octet
+    /// `offset`. After an error, `out` is all zeros. `go_on` is asked before
+    /// each piece, and ends the copy by returning false. The object's owner
+    /// may do anything to it meanwhile, and the thread never faults
+    /// ([`window::Copier::copy`]).
+    fn copy_out(
+        &self,
+        copier: &mut Self::Copier,
+        from: CSlot,
+        offset: u64,
+        out: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), CopyError>;
+    /// Writes octets through a window, from octet `offset` of it. False when
+    /// they don't lie inside, and then it wrote nothing. It is no kernel
+    /// call: a page that isn't there yet is the job's to give, and a mapping
+    /// that is gone faults.
+    fn write(&self, window: &Self::Window, offset: u64, data: &[u8]) -> bool;
+    /// A window's length in octets.
+    fn window_len(&self, window: &Self::Window) -> u64;
 }
 
 pub(crate) fn unknown() -> Unknown<'static> {
@@ -220,10 +246,15 @@ pub(crate) fn malformed(outcome: Outcome) -> LocalError {
 
 /// What a body too long for a message gets, until C18 adds long messages.
 pub(crate) fn too_large() -> LocalError {
+    longer_than(MAX_INLINE as u64)
+}
+
+/// What a body of more octets than this gets.
+pub(crate) fn longer_than(limit: u64) -> LocalError {
     LocalError {
         outcome: Outcome::Refused,
         error: RpcError::TooLarge(detail::TooLarge {
-            limit: MAX_INLINE as u32,
+            limit: u32::try_from(limit).unwrap_or(u32::MAX),
             unknown_: unknown(),
         }),
     }
@@ -398,6 +429,8 @@ fn changed<E>(r: Result<(), CallError<'static, E>>) -> Result<(), LocalError> {
 
 impl Kernel for Rt {
     type Serving = Option<Serving>;
+    type Copier = window::Copier;
+    type Window = window::Rw;
 
     fn now(&self) -> u64 {
         let now = time::now();
@@ -553,6 +586,25 @@ impl Kernel for Rt {
         let s = Serving::new(deadline);
         debug_assert!(s.is_some(), "the thread has lost its IPC buffer");
         s
+    }
+
+    fn copy_out(
+        &self,
+        copier: &mut window::Copier,
+        from: CSlot,
+        offset: u64,
+        out: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), CopyError> {
+        copier.copy(Memory::from(Slot(from.address)), offset, out, go_on)
+    }
+
+    fn write(&self, window: &window::Rw, offset: u64, data: &[u8]) -> bool {
+        window.write(offset, data)
+    }
+
+    fn window_len(&self, window: &window::Rw) -> u64 {
+        window.len()
     }
 }
 

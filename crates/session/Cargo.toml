@@ -92,3 +92,7 @@ path = "tests/server.rs"
 [[test]]
 name = "random"
 path = "tests/random.rs"
+
+[[test]]
+name = "buffer"
+path = "tests/buffer.rs"

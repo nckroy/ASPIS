@@ -28,10 +28,20 @@
 //! ([`Thread::fault_at`]) or by what it is ([`Thread::before`]), which can
 //! also have something else happen just before it.
 //!
+//! **Memory objects** have contents, and pages that are there once somebody
+//! wrote or read them ([`Thread::memory`]). A mapping is a child of the
+//! capability that it was made with, so a revoke takes it away, as the
+//! kernel's does ([`Thread::map`]). A copy out of an object is one map, a read
+//! for each piece and one unmap, and each is an operation that can fail, with
+//! `aspis_rt::window::Copier`'s rules of whose doing it is. A write or a read
+//! through a mapping is no operation. Where a real one would fault, a write
+//! panics.
+//!
 //! What it holds to the kernel's rules: rights, badges, the derivation tree,
 //! what a transfer does with receive slots, when a reply finds no caller, and
 //! what destroying an object ends. `tests/fake.rs` holds its capability
-//! operations to `kcap`'s. It has no scheduler, and no preemption.
+//! operations to `kcap`'s, and those of its mappings. It has no scheduler, and
+//! no preemption.
 
 // A test's helper stops the test.
 #![allow(
@@ -54,6 +64,7 @@ use aspis_call::{client::Stopped, header::peek, port::ALL_RIGHTS};
 use aspis_rt::{
     ipc::Delivered,
     slots::{CSlot, Slots},
+    window::CopyError,
 };
 use aspis_startup_block::SelfRecord;
 use idl_rt::{
@@ -73,6 +84,13 @@ use crate::{
 pub const MEMORY: &str = "aspis.kernel.memory";
 pub const EVENTCOUNT: &str = "aspis.kernel.eventcount";
 pub const REPLY: &str = "aspis.kernel.reply";
+/// Memory that maps as any other, and that the kernel reads for nobody.
+pub const DEVICE_MEMORY: &str = "aspis.kernel.device_memory";
+
+/// A page of a memory object, in octets.
+const PAGE: u64 = 4096;
+/// The most octets of one read.
+const PIECE: usize = 512;
 
 /// What goes wrong with an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +98,9 @@ pub enum Fault {
     /// The kernel refuses it, and nothing is done.
     Refuse,
     /// The capability it is made on is gone. Any operation but a call or a
-    /// send is refused.
+    /// send is refused. A map or a read fails as it does when the object is
+    /// destroyed, which is its owner's doing. Any other fault of theirs is
+    /// the copying process's own.
     Gone,
     /// The wait ends before the message is delivered.
     TimeOutBefore,
@@ -144,18 +164,46 @@ pub enum Op {
     Send(Sent),
     NbSend(Sent),
     Recv,
-    Reply { octets: Vec<u8>, caps: Vec<u64> },
-    ReplyRecv { octets: Vec<u8> },
-    Mint { from: u64, to: u64, badge: u64 },
-    Copy { from: u64, to: u64, rights: Rights },
-    Move { from: u64, to: u64 },
+    Reply {
+        octets: Vec<u8>,
+        caps: Vec<u64>,
+    },
+    ReplyRecv {
+        octets: Vec<u8>,
+    },
+    Mint {
+        from: u64,
+        to: u64,
+        badge: u64,
+    },
+    Copy {
+        from: u64,
+        to: u64,
+        rights: Rights,
+    },
+    Move {
+        from: u64,
+        to: u64,
+    },
     Revoke(u64),
     Delete(u64),
     CancelSends(u64),
     Identify(u64),
     Advance(u64),
     Count(u64),
-    Wait { target: u64, deadline: Option<u64> },
+    Wait {
+        target: u64,
+        deadline: Option<u64>,
+    },
+    /// Of a copy: it maps these pages of the object in the slot, reads so
+    /// many octets, and unmaps.
+    Map {
+        from: u64,
+        first: u64,
+        pages: u64,
+    },
+    ReadMemory(usize),
+    Unmap,
 }
 
 /// What a slot holds.
@@ -171,6 +219,35 @@ pub struct Held {
 
 /// A slot of a process: its process and its address.
 type Place = (usize, u64);
+
+/// The addresses from here on are those of a process's mappings, each of
+/// which holds a capability, as in the kernel. No slot has one.
+const MAPPINGS: u64 = 1 << 63;
+
+/// A process's mapping of pages of a memory object, for as long as it is
+/// there. Clones are the same mapping.
+#[derive(Clone)]
+pub struct Window {
+    node: Node,
+    at: Place,
+    /// The object's first page that it maps, and how many.
+    first: u64,
+    pages: u64,
+}
+
+/// What a process copies out of others' objects with.
+#[derive(Debug)]
+pub struct Copier {
+    /// The pages of its area. None once an unmap has failed.
+    pages: Option<u64>,
+}
+
+impl Copier {
+    /// The most octets that it copies at once.
+    pub fn longest(&self) -> u64 {
+        self.pages.map_or(0, |n| (n - 1) * PAGE + 1)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -191,8 +268,30 @@ enum Object {
     /// The call it holds.
     Reply(Option<usize>),
     Eventcount(u64),
+    Memory(Memory),
     Other(&'static str, bool),
     Destroyed,
+}
+
+struct Memory {
+    /// None for one that isn't there. It reads as zeros once somebody
+    /// touches it.
+    pages: Vec<Option<Box<[u8; PAGE as usize]>>>,
+    immutable: bool,
+}
+
+impl Memory {
+    fn object(pages: usize, immutable: bool) -> Object {
+        let pages = (0..pages).map(|_| None).collect();
+        Object::Memory(Memory { pages, immutable })
+    }
+
+    /// The page that octet `at` is on, and where on it, once touched.
+    fn touch(&mut self, at: u64) -> (&mut [u8; PAGE as usize], usize) {
+        let page = &mut self.pages[usize::try_from(at / PAGE).unwrap()];
+        let page = page.get_or_insert_with(|| Box::new([0; PAGE as usize]));
+        (page, usize::try_from(at % PAGE).unwrap())
+    }
 }
 
 /// How a message's wait ended.
@@ -272,6 +371,8 @@ struct State {
     events: Vec<(u64, Event)>,
     log: Vec<(usize, Op)>,
     lost: usize,
+    /// How many mappings were ever made.
+    mapped: u64,
 }
 
 impl State {
@@ -546,6 +647,59 @@ impl Node {
     }
 }
 
+impl Window {
+    /// Whether it is still mapped.
+    pub fn is_there(&self) -> bool {
+        self.node.0.borrow().slots.contains_key(&self.at)
+    }
+
+    /// What it maps, in octets.
+    fn size(&self) -> u64 {
+        self.pages * PAGE
+    }
+
+    /// Has `f` do something with each octet that lies in the range, which
+    /// must be mapped. False when it isn't.
+    fn each(&self, at: u64, len: usize, mut f: impl FnMut(usize, &mut u8)) -> bool {
+        let mut s = self.node.0.borrow_mut();
+        let Some(object) = s.slots.get(&self.at).map(|e| e.object) else {
+            return false;
+        };
+        let Object::Memory(m) = &mut s.objects[object] else {
+            return false;
+        };
+        if at.checked_add(len as u64).is_none_or(|e| e > self.size()) {
+            return false;
+        }
+        for i in 0..len {
+            let (page, on) = m.touch(self.first * PAGE + at + i as u64);
+            f(i, &mut page[on]);
+        }
+        true
+    }
+
+    /// Reads through the mapping, as whoever has it can. False when it is
+    /// gone, where a real read would fault.
+    pub fn read(&self, at: u64, out: &mut [u8]) -> bool {
+        self.each(at, out.len(), |i, b| out[i] = *b)
+    }
+
+    /// Reads as the kernel does for a copier: what isn't there stays so.
+    fn resident(&self, at: u64, out: &mut [u8]) -> bool {
+        let there = {
+            let s = self.node.0.borrow();
+            let object = s.slots.get(&self.at).map(|e| &s.objects[e.object]);
+            let (first, last) = (at / PAGE, (at + out.len() as u64 - 1) / PAGE);
+            match object {
+                Some(Object::Memory(m)) => (self.first + first..=self.first + last)
+                    .all(|p| m.pages[usize::try_from(p).unwrap()].is_some()),
+                _ => false,
+            }
+        };
+        there && self.read(at, out)
+    }
+}
+
 /// A thread of a process of a node's: a [`Kernel`]. Clones are the same
 /// thread.
 #[derive(Clone)]
@@ -587,6 +741,152 @@ impl Thread {
         let caps: Vec<u64> = caps.iter().map(|c| c.address).collect();
         let receive = receive.map(|r| r.address);
         s.transfer((me, &caps), grant, unwrap, (me, &receive))
+    }
+
+    /// Makes an anonymous memory object, with every right. None of its pages
+    /// is there.
+    pub fn memory(&self, at: CSlot, pages: usize) {
+        self.create(at, Memory::object(pages, false), ALL_RIGHTS);
+    }
+
+    /// Maps pages of the object in a slot, as `memory/map` does: `write` asks
+    /// for the write right too. None when the kernel would refuse.
+    pub fn map(&self, from: CSlot, first: u64, pages: u64, write: bool) -> Option<Window> {
+        let e = self.look(from, Rights::READ)?;
+        let mut s = self.node.0.borrow_mut();
+        let has = match &s.objects[e.object] {
+            Object::Memory(m) if write && m.immutable => return None,
+            Object::Memory(m) => m.pages.len() as u64,
+            // Its size is nobody's business here.
+            Object::Other(DEVICE_MEMORY, _) => u64::MAX / PAGE,
+            _ => return None,
+        };
+        if pages == 0
+            || first.checked_add(pages).is_none_or(|end| end > has)
+            || (write && !e.rights.contains(Rights::WRITE))
+        {
+            return None;
+        }
+        s.mapped += 1;
+        let parent = Some(self.place(&s, from));
+        let at = (s.threads[self.id].process, MAPPINGS + s.mapped);
+        s.put(at, Entry { parent, ..e });
+        Some(Window {
+            node: self.node.clone(),
+            at,
+            first,
+            pages,
+        })
+    }
+
+    /// Ends a mapping, and what derives from it.
+    pub fn unmap(&self, w: &Window) {
+        let mut s = self.node.0.borrow_mut();
+        s.revoke(w.at);
+        s.remove(w.at);
+    }
+
+    /// How many mappings the process has.
+    pub fn mappings(&self) -> usize {
+        let s = self.node.0.borrow();
+        let mine = s.threads[self.id].process;
+        s.slots
+            .keys()
+            .filter(|p| p.0 == mine && p.1 >= MAPPINGS)
+            .count()
+    }
+
+    /// What copies out of others' objects, with room for so many pages.
+    pub fn copier(&self, pages: u64) -> Copier {
+        assert!(pages > 0);
+        Copier { pages: Some(pages) }
+    }
+
+    /// How many pages of the memory object in a slot are there.
+    pub fn resident(&self, at: CSlot) -> usize {
+        let mut s = self.node.0.borrow_mut();
+        let m = self.memory_at(&mut s, at);
+        m.pages.iter().flatten().count()
+    }
+
+    /// Drops a page of the memory object in a slot, as `memory/decommit`
+    /// does.
+    pub fn decommit(&self, at: CSlot, page: usize) {
+        let mut s = self.node.0.borrow_mut();
+        self.memory_at(&mut s, at).pages[page] = None;
+    }
+
+    /// Destroys the object in a slot: every capability to it goes, and every
+    /// mapping, as when the memory it was made from is revoked.
+    pub fn destroy(&self, at: CSlot) {
+        let mut s = self.node.0.borrow_mut();
+        let object = s.slots[&self.place(&s, at)].object;
+        s.slots.retain(|_, e| e.object != object);
+        s.destroy(object);
+    }
+
+    fn memory_at<'s>(&self, s: &'s mut State, at: CSlot) -> &'s mut Memory {
+        let object = s.slots[&self.place(s, at)].object;
+        match &mut s.objects[object] {
+            Object::Memory(m) => m,
+            _ => panic!("{at:?} is no memory object"),
+        }
+    }
+
+    /// What [`Kernel::copy_out`] does before it clears what it can't fill.
+    /// The order of the checks is `aspis_rt::window::Copier`'s.
+    fn copy_pieces(
+        &self,
+        copier: &mut Copier,
+        from: CSlot,
+        offset: u64,
+        out: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), CopyError> {
+        let len = out.len() as u64;
+        if len == 0 {
+            return Ok(());
+        }
+        if len > copier.longest() {
+            return Err(CopyError::Ours);
+        }
+        let end = offset.checked_add(len).ok_or(CopyError::Theirs)?;
+        let first = offset / PAGE;
+        let pages = end.div_ceil(PAGE) - first;
+        let whose = |f| match f {
+            None => Ok(()),
+            Some(Fault::Gone) => Err(CopyError::Theirs),
+            Some(_) => Err(CopyError::Ours),
+        };
+        whose(self.op(Op::Map {
+            from: from.address,
+            first,
+            pages,
+        }))?;
+        let window = self.map(from, first, pages, false);
+        let window = window.ok_or(CopyError::Theirs)?;
+        let mut at = offset - first * PAGE;
+        let mut r = Ok(());
+        for piece in out.chunks_mut(PIECE) {
+            if !go_on() {
+                r = Err(CopyError::Stopped);
+                break;
+            }
+            r = whose(self.op(Op::ReadMemory(piece.len())));
+            if r.is_ok() && !window.resident(at, piece) {
+                r = Err(CopyError::Theirs);
+            }
+            if r.is_err() {
+                break;
+            }
+            at += piece.len() as u64;
+        }
+        if self.op(Op::Unmap).is_some() {
+            copier.pages = None;
+        } else {
+            self.unmap(&window);
+        }
+        r
     }
 
     /// The process's free slots, all 128 of them. Call it once.
@@ -652,9 +952,14 @@ impl Thread {
         s.objects[object] = Object::Eventcount(count);
     }
 
-    /// Makes an object of any other kind, by its interface.
+    /// Makes an object of any other kind, by its interface, or a memory
+    /// object of one page.
     pub fn object(&self, at: CSlot, interface: &'static str, rights: Rights, immutable: bool) {
-        self.create(at, Object::Other(interface, immutable), rights);
+        let o = match interface {
+            MEMORY => Memory::object(1, immutable),
+            _ => Object::Other(interface, immutable),
+        };
+        self.create(at, o, rights);
     }
 
     /// What a slot holds.
@@ -667,6 +972,7 @@ impl Thread {
                 Object::Endpoint { .. } => None,
                 Object::Reply(_) => Some(REPLY),
                 Object::Eventcount(_) => Some(EVENTCOUNT),
+                Object::Memory(_) => Some(MEMORY),
                 Object::Other(name, _) => Some(name),
                 Object::Destroyed => panic!("a capability to an object that is gone"),
             },
@@ -679,8 +985,8 @@ impl Thread {
     pub fn full(&self) -> Vec<u64> {
         let s = self.node.0.borrow();
         let mine = s.threads[self.id].process;
-        let mine = s.slots.keys().filter(|p| p.0 == mine);
-        mine.map(|p| p.1).collect()
+        let slots = s.slots.keys().filter(|p| p.0 == mine && p.1 < MAPPINGS);
+        slots.map(|p| p.1).collect()
     }
 
     /// The thread's next calls and sends go wrong like this, one each. With
@@ -1073,6 +1379,8 @@ fn told(end: Result<End, End>) -> Result<Option<Delivered>, Stopped> {
 
 impl Kernel for Thread {
     type Serving = Served;
+    type Copier = Copier;
+    type Window = Window;
 
     fn now(&self) -> u64 {
         self.node.now()
@@ -1289,7 +1597,11 @@ impl Kernel for Thread {
         Some(Identity {
             kind: held.interface.map_or(Kind::Endpoint, Kind::Object),
             rights: held.rights,
-            immutable: matches!(s.objects[held.object], Object::Other(_, true)),
+            immutable: match &s.objects[held.object] {
+                Object::Memory(m) => m.immutable,
+                Object::Other(_, immutable) => *immutable,
+                _ => false,
+            },
         })
     }
 
@@ -1355,5 +1667,29 @@ impl Kernel for Thread {
             before: self.state(|t| std::mem::replace(&mut t.served, served)),
             thread: self.clone(),
         }
+    }
+
+    fn copy_out(
+        &self,
+        copier: &mut Copier,
+        from: CSlot,
+        offset: u64,
+        out: &mut [u8],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<(), CopyError> {
+        let r = self.copy_pieces(copier, from, offset, out, go_on);
+        if r.is_err() {
+            out.fill(0);
+        }
+        r
+    }
+
+    fn write(&self, window: &Window, offset: u64, data: &[u8]) -> bool {
+        assert!(window.is_there(), "a write to a mapping that is gone");
+        window.each(offset, data.len(), |i, b| *b = data[i])
+    }
+
+    fn window_len(&self, window: &Window) -> u64 {
+        window.size()
     }
 }
