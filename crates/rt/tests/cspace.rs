@@ -17,6 +17,7 @@ use aspis_rt::cspace::{
 };
 use aspis_rt::interfaces::cnode::v1 as cnode;
 use aspis_rt::kernel::Untyped;
+use aspis_rt::time::Deadline;
 use common::{Answer, recorder};
 use idl_rt::kernel::Slot;
 
@@ -232,4 +233,29 @@ fn changes_take_turns() {
         t.join().unwrap();
     }
     assert_eq!(layout().len(), 1);
+}
+
+/// Whoever suspends another thread holds the record, so that the other isn't
+/// in the middle of it. On a host there is no clock, so nobody waits for it.
+#[test]
+fn a_held_record_keeps_everyone_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    install_root(Slot(ROOT), 8, 0, 0).unwrap();
+    let soon = Deadline::at(1);
+    let held = cspace::hold(soon).expect("nobody has it");
+    // Neither a second holder nor a type check gets in.
+    assert!(cspace::hold(soon).is_none());
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            assert_eq!(cspace::resolve(0x10 << 56), Some((0x10, 8)));
+            done.store(true, Ordering::Release);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!done.load(Ordering::Acquire), "it got in");
+        drop(held);
+    });
+    assert!(done.load(Ordering::Acquire));
+    drop(cspace::hold(soon).expect("it is free again"));
 }

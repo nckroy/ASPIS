@@ -135,6 +135,14 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         self.channel.transport().set_long(long)
     }
 
+    /// From here on, whatever capabilities come with an answer are deleted
+    /// unread ([`ClientChannel::take_nothing`]). So the drop of a session
+    /// that is [`borrowed`](Session::borrowed) then never waits, unless a
+    /// call was to give something away.
+    pub fn take_nothing(&mut self) {
+        self.channel.take_nothing();
+    }
+
     /// The session's capability, which stays the handle's: to share, with
     /// `CapArg::Share`.
     pub fn cap(&self) -> &CSlot {

@@ -262,6 +262,8 @@ pub struct ClientChannel<T: Transport, const BUF: usize> {
     close_by: u64,
     /// A message has left since this was last cleared.
     went: bool,
+    /// Nothing that comes with an answer is looked at.
+    takes_nothing: bool,
 }
 
 fn u() -> Unknown<'static> {
@@ -341,7 +343,18 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             closes: [const { None }; CLOSES],
             close_by: 0,
             went: false,
+            takes_nothing: false,
         }
+    }
+
+    /// From here on, whatever capabilities come with an answer are deleted
+    /// unread. It is for a caller whose methods give none, and who can't
+    /// afford what an unasked one costs: to look at it may wait for another
+    /// thread of the process, and a session is closed, which is a call to a
+    /// server that whoever sent it chose. Such a badge stays open until its
+    /// session ends.
+    pub fn take_nothing(&mut self) {
+        self.takes_nothing = true;
     }
 
     pub fn transport(&mut self) -> &mut T {
@@ -478,7 +491,8 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             Got::Nothing => 0,
         };
         self.got = Got::Nothing;
-        for i in 0..caps {
+        let read = if self.takes_nothing { 0 } else { caps };
+        for i in 0..read {
             if CapType::SESSION.check(self.transport.identify(i)).is_ok()
                 && let Some(c) = self.transport.take(i)
             {

@@ -55,6 +55,30 @@ fn a_borrowed_session_stays_open() {
     w.done();
 }
 
+/// The thread that shuts the node down can wait for no other thread and for
+/// no server but the one that it asks (C72). So it deletes what an answer
+/// brings, and neither looks at it, which takes a lock of the process's, nor
+/// closes it, which is a call to a server that the answer chose.
+#[test]
+fn a_session_that_takes_nothing_deletes_what_comes() {
+    let mut w = World::new();
+    let cap = w.fixed(1);
+    let mut s: Session<'_, Thread> = Session::borrowed(&w.caller(), cap, 0);
+    s.take_nothing();
+    leave(&mut s, GIVE, 3);
+    // A later call finds nothing to close either.
+    leave(&mut s, GIVE, 1);
+    w.client.take_ops();
+    let from = w.node.now();
+    drop(s);
+    let ops = w.client.take_ops();
+    assert!(matches!(ops[..], [Op::Delete(_)]), "{ops:?}");
+    assert_eq!(w.node.now(), from, "it took no time");
+    // They stay open until their session ends.
+    assert_eq!(w.open(), 5);
+    w.done();
+}
+
 #[test]
 fn a_session_given_up_stays_open() {
     let w = World::new();

@@ -33,6 +33,8 @@
 //! takes care with it: it must not stop a thread that holds the lock and
 //! then wait for it, or make a type check that waits for it, and a child
 //! that inherits the memory of a held lock must start with it free.
+//! **Whoever suspends a thread of its own process, for good or for long,
+//! holds the record meanwhile** ([`hold`]), so that the thread doesn't.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -41,6 +43,7 @@ use idl_rt::error::CallError;
 use idl_rt::kernel::{Bounded, Slot};
 
 use crate::kernel::{CNode, Untyped};
+use crate::time::Deadline;
 
 /// `aspis.kernel.cnode`'s number: a root's slot type, and retype's kind.
 const CNODE: u16 = aspis_object_id::well_known::KERNEL_CNODE;
@@ -93,19 +96,21 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ROOT: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: [AtomicU64; MAX * WORDS] = [const { AtomicU64::new(0) }; MAX * WORDS];
 
-/// Waits while the lock's word holds [`CONTENDED`], until a wake.
+/// Waits while the lock's word holds [`CONTENDED`], until a wake or the
+/// deadline.
 #[cfg(target_os = "none")]
-fn wait() {
+fn wait(until: Option<Deadline>) {
     use crate::kernel::AddressSpace;
     use aspis_interfaces::aspis::kernel::address_space::v1 as space;
     // A wake, a changed word or an error all go back to the lock's loop,
     // which looks at the word again.
-    let _ = <AddressSpace as space::Calls>::word_wait(LOCK.as_ptr() as u64, 8, CONTENDED, None);
+    let until = until.map(Deadline::counts);
+    let _ = <AddressSpace as space::Calls>::word_wait(LOCK.as_ptr() as u64, 8, CONTENDED, until);
 }
 
 /// A host has no word waits: the waiter yields.
 #[cfg(not(target_os = "none"))]
-fn wait() {
+fn wait(_: Option<Deadline>) {
     std::thread::yield_now();
 }
 
@@ -121,6 +126,7 @@ fn wake() {
 fn wake() {}
 
 /// Holds the record's lock until dropped.
+#[derive(Debug)]
 struct Locked;
 
 impl Locked {
@@ -134,9 +140,25 @@ impl Locked {
             return Locked;
         }
         while LOCK.swap(CONTENDED, Ordering::Acquire) != FREE {
-            wait();
+            wait(None);
         }
         Locked
+    }
+
+    /// The same, until `until` at the latest.
+    ///
+    /// It takes the lock as contended even when it was free. A thread that
+    /// was stopped after it had let go, and before its wake, leaves waiters
+    /// that nobody wakes. The wake at the end of this one then does it.
+    fn take_by(until: Deadline) -> Option<Locked> {
+        while LOCK.swap(CONTENDED, Ordering::Acquire) != FREE {
+            // Without a clock there is no waiting.
+            if until.has_passed() != Ok(false) {
+                return None;
+            }
+            wait(Some(until));
+        }
+        Some(Locked)
     }
 
     fn get(&self, i: usize) -> Layout {
@@ -310,6 +332,20 @@ pub fn forget(address: u64, depth: u8) -> bool {
     }
     COUNT.store(kept, Ordering::Release);
     gone
+}
+
+/// Keeps every other thread out of the record, until it is dropped.
+#[derive(Debug)]
+pub struct Hold {
+    _lock: Locked,
+}
+
+/// Holds the record, for a thread that is about to suspend another one of its
+/// process: the other isn't in the middle of it then, and doesn't take it
+/// away with it. None if somebody still had it at `until`. While it is held,
+/// this thread may neither check a capability's type nor make a CNode.
+pub fn hold(until: Deadline) -> Option<Hold> {
+    Locked::take_by(until).map(|_lock| Hold { _lock })
 }
 
 /// The slot an invocation of `address` reaches, as an index and a depth
