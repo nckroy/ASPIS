@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-authzen"
+description = "ASPIS's profile of AuthZEN 1.0: writes a manager's requests to the policy decision point, and reads its answers strictly (ADR 0085, rules 6 to 8)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/read 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Counts the reader's steps, for tests/bounds.rs. No product crate turns it
+# on.
+testing = []
+
+[dependencies]
+# The JSON writer, the I-JSON check and the name parsers. Without `rpc`:
+# this library makes no call.
+idl-rt.workspace = true
+# Object IDs and their text form (ADR 0070, rule 2), without authority
+# derivation, so no cryptography.
+aspis-object-id.workspace = true
+
+[dev-dependencies]
+# Itself, with the step count.
+aspis-authzen = { path = ".", features = ["testing"] }
+# The reference matcher, for grammars/authzen.abnf.
+abnf.workspace = true
+
+[[test]]
+name = "write"
+path = "tests/write.rs"
+
+[[test]]
+name = "read"
+path = "tests/read.rs"
+
+[[test]]
+name = "bounds"
+path = "tests/bounds.rs"

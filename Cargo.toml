@@ -54,6 +54,7 @@ members = [
     "crates/x509",
     "crates/tree",
     "crates/idl-rt",
+    "crates/authzen",
     "crates/call",
     "crates/session",
     "crates/manager",

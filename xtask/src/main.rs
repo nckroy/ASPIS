@@ -1410,6 +1410,8 @@ fn host_tests() {
                 "-p",
                 "aspis-tree",
                 "-p",
+                "aspis-authzen",
+                "-p",
                 "xtask",
             ]),
     );
@@ -2760,6 +2762,8 @@ fn lint() {
         "-p",
         "aspis-tree",
         "-p",
+        "aspis-authzen",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -2922,9 +2926,10 @@ fn lint() {
     // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
-    // library, without its `testing` feature (C28), and aspis-tree, the
+    // library, without its `testing` feature (C28), aspis-tree, the
     // authorization tree, which the authorization service and every node's
-    // replica run (C27).
+    // replica run (C27), and aspis-authzen, with which every manager asks the
+    // policy decision point (C31).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2949,6 +2954,7 @@ fn lint() {
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree"])
+            .args(["-p", "aspis-authzen"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",

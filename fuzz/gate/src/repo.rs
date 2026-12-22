@@ -49,8 +49,9 @@ macro_rules! repo_grammar {
 /// tree's format (ADR 0084).
 /// C07's grammars (`json`, `names`, `idl`, `idl-lock`) are here as
 /// inputs to C06's checker, and `names` and `idl` as the references
-/// `idl-names` and `idl-front-end` agree with. C23's `namespace` (ADR 0078)
-/// is an input to C06's checker too. The generated wire
+/// `idl-names` and `idl-front-end` agree with. C23's `namespace` (ADR 0078) is
+/// an input to C06's checker too. C31's `authzen`, after the grammars it uses,
+/// is what `authzen-answer` takes at least. The generated wire
 /// grammars are in [`crate::idl_repo`].
 pub const GRAMMARS: &[RepoGrammar] = &[
     repo_grammar!("core", "grammars"),
@@ -63,6 +64,7 @@ pub const GRAMMARS: &[RepoGrammar] = &[
     repo_grammar!("json", "grammars"),
     repo_grammar!("names", "grammars"),
     repo_grammar!("namespace", "grammars"),
+    repo_grammar!("authzen", "grammars"),
     repo_grammar!("idl", "grammars"),
     repo_grammar!("idl-lock", "grammars"),
     repo_grammar!("identity-uri", "grammars"),

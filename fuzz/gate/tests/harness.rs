@@ -478,9 +478,10 @@ fn a_change_selects_its_targets() {
     // object-id.abnf, initfs-parse, whose one-way check matches against
     // initfs.abnf, the call- targets, whose oracles match against
     // call-header.abnf, names-resolve, whose oracle matches against
-    // namespace.abnf, x509-certificate, whose oracle matches
-    // against identity-uri.abnf, and the tree- targets, whose oracles match
-    // against authorization-tree.abnf and the records' generated grammar.
+    // namespace.abnf, x509-certificate, whose oracle matches against
+    // identity-uri.abnf, the tree- targets, whose oracles match against
+    // authorization-tree.abnf and the records' generated grammar, and
+    // authzen-answer, whose one-way check matches against authzen.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -508,7 +509,8 @@ fn a_change_selects_its_targets() {
             "x509-certificate",
             "tree-proof",
             "tree-root",
-            "tree-record"
+            "tree-record",
+            "authzen-answer"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -550,6 +552,9 @@ fn a_change_selects_its_targets() {
     // interface, and hold object IDs.
     let tree = ["tree-proof", "tree-root", "tree-record"];
     idl_rt.push("tree-record");
+    // The I-JSON check and action strings, which the reader of
+    // authorization answers calls (C31).
+    idl_rt.push("authzen-answer");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -695,16 +700,20 @@ fn a_change_selects_its_targets() {
     };
     assert_eq!(
         names(&["grammars/names.abnf"]),
-        with(&and(&["idl-names", "idl-front-end"], judged))
+        with(&and(
+            &and(&["idl-names", "idl-front-end"], judged),
+            &["authzen-answer"]
+        ))
     );
     assert_eq!(names(&["grammars/names.vectors"]), with(&["idl-names"]));
     assert_eq!(names(&["grammars/idl.vectors"]), with(&["idl-front-end"]));
     assert_eq!(
         names(&["grammars/json.abnf"]),
-        with(&["idl-names", "idl-front-end"])
+        with(&["idl-names", "idl-front-end", "authzen-answer"])
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
-    let core = and(&and(&idl_call, &["x509-certificate"]), &tree);
+    let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
+    core.push("authzen-answer");
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -736,7 +745,8 @@ fn a_change_selects_its_targets() {
             "idl-names",
             "idl-front-end",
             "object-id-text",
-            "x509-certificate"
+            "x509-certificate",
+            "authzen-answer"
         ])
     );
     assert_eq!(
@@ -755,9 +765,15 @@ fn a_change_selects_its_targets() {
     id.extend(store);
     id.extend(x509);
     id.extend(tree);
+    id.push("authzen-answer");
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
+    // C31's crate, its grammar and its vectors.
+    assert_eq!(names(&["crates/authzen/src/read.rs"]), ["authzen-answer"]);
+    for file in ["grammars/authzen.abnf", "grammars/authzen.vectors"] {
+        assert_eq!(names(&[file]), with(&["authzen-answer"]), "{file}");
+    }
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
     let all: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
@@ -934,9 +950,9 @@ fn nightly_shards() {
     // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
-    // the shards to 8, 8 or 7 each. At 65 targets a shard would hold 9 (466
-    // s), and a ninth comes (docs/design/call-language.md, "Seams for
-    // later", `--shard`).
+    // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each. At 65
+    // targets a shard would hold 9 (466 s), and a ninth comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
