@@ -42,7 +42,7 @@ use aspis_object_id::{Class, ObjectId, Random, Uuid, well_known};
 use idl_rt::wire::EncodeCx;
 
 use crate::{
-    stored::{Backing, IN_PAGE, NotDone, Outcome, PAGE, SLOT, Unread, pages, put},
+    stored::{Backing, IN_PAGE, NotDone, Outcome, PAGE, SLOT, Unread, get, pages, put},
     tree::{Changed, DirId, Found, Refused, Tree},
 };
 
@@ -609,6 +609,53 @@ pub struct Script {
 /// The most changes that a script makes.
 const MAX_CHANGES: usize = 16;
 
+/// Compares each page that was read with the page that a tree would write
+/// for it, and panics where they differ. True if a tombstone was left out: its slot is written free,
+/// and only its.
+pub fn same(t: &Little, m: &Memory) -> bool {
+    let mut forgotten = false;
+    let mut left = vec![DirId::ROOT];
+    while let Some(d) = left.pop() {
+        let Some((rows, history)) = t.feed(d) else {
+            continue;
+        };
+        let of = |r: &[u8]| match t.walk(d, r).map(|w| w.found) {
+            Ok(Found::Directory(d)) => Some(d),
+            _ => None,
+        };
+        left.extend(rows.filter(|r| !r.gone).filter_map(|r| of(r.key)));
+        let read = m.get(&t.id(d).expect("an ID")).expect("an object");
+        let mut now = [0; PAGE];
+        for (n, page) in read.iter().enumerate() {
+            assert!(t.page(d, n as u32, &mut now), "page {n} of {d:?}");
+            let slots = page.as_chunks::<SLOT>().0.iter();
+            for (i, (was, is)) in slots.zip(now.as_chunks::<SLOT>().0).enumerate() {
+                if was == is {
+                    continue;
+                }
+                let mut p = *page;
+                if n == 0 {
+                    // A purge while it was read raises the floor.
+                    let end = 2 + usize::from(u16::from_be_bytes([p[0], p[1]]));
+                    let floor = &mut p[end - 8..end];
+                    assert!(*floor <= history.floor().to_be_bytes()[..]);
+                    floor.copy_from_slice(&history.floor().to_be_bytes());
+                    assert_eq!(p, now, "the header of {d:?}");
+                } else {
+                    assert!(is.iter().all(|o| *o == 0), "slot {i} of {n} in {d:?}");
+                    // It was no more than a tombstone, and those who watch
+                    // are told by the floor.
+                    let e = get(was, types::Entry::decode).expect("an entry");
+                    assert!(e.gone && e.position <= history.floor());
+                }
+                forgotten = true;
+            }
+        }
+        assert!(!t.page(d, read.len() as u32, &mut now));
+    }
+    forgotten
+}
+
 impl Script {
     pub fn read(script: &[u8]) -> Script {
         let mut rest = script;
@@ -674,7 +721,7 @@ impl Script {
         out
     }
 
-    fn memory(&self) -> Memory {
+    pub fn memory(&self) -> Memory {
         let mut m = Memory::new();
         for (i, pages) in self.objects.iter().enumerate() {
             m.set(directory(i as u64), pages.clone());
@@ -687,7 +734,7 @@ impl Script {
     ///
     /// - A start reads each directory at most once, a page at a time.
     /// - A directory is written back as it was read, but for the tombstones
-    ///   that the tables or the floor leave out ([`Script::same`]).
+    ///   that the tables or the floor leave out ([`same`]).
     /// - After each change the store has what the tree has, and after each
     ///   refusal both have what they had.
     ///
@@ -717,7 +764,7 @@ impl Script {
                 });
             }
         }
-        if self.same(&t, &m) {
+        if same(&t, &m) {
             kinds.insert("forgotten");
         }
         let again: Box<Little> = read_again(&m, COUNT);
@@ -725,7 +772,7 @@ impl Script {
 
         for c in &self.changes {
             let before = dump(&t);
-            let r = self.change(&mut t, &mut m, c);
+            let r = Script::change(&mut t, &mut m, c);
             let after = dump(&t);
             let stored: Box<Little> = read_again(&m, COUNT);
             match r {
@@ -735,10 +782,13 @@ impl Script {
                 }
                 Err(e) => {
                     kinds.insert(kind_of(e));
+                    let failed = Err(Refused::StorageFailed);
+                    let broken = after.values().any(|d| *d == failed);
                     for (path, d) in &before {
-                        let now = &after[path];
-                        let failed = *now == Err(Refused::StorageFailed);
-                        assert!(now == d || (failed && e == Refused::StorageFailed));
+                        // Nobody sees what is below one that has failed.
+                        let now = after.get(path);
+                        let same = now == Some(d);
+                        assert!(same || (broken && now.is_none_or(|n| *n == failed)));
                     }
                 }
             }
@@ -753,50 +803,7 @@ impl Script {
         kinds.into_iter().collect()
     }
 
-    /// Compares each page that was read with the page that a tree would write
-    /// for it. True if a tombstone was left out: its slot is written free,
-    /// and only its.
-    fn same(&self, t: &Little, m: &Memory) -> bool {
-        let mut forgotten = false;
-        let mut left = vec![DirId::ROOT];
-        while let Some(d) = left.pop() {
-            let Some((rows, history)) = t.feed(d) else {
-                continue;
-            };
-            let of = |r: &[u8]| match t.walk(d, r).map(|w| w.found) {
-                Ok(Found::Directory(d)) => Some(d),
-                _ => None,
-            };
-            left.extend(rows.filter(|r| !r.gone).filter_map(|r| of(r.key)));
-            let read = m.get(&t.id(d).expect("an ID")).expect("an object");
-            let mut now = [0; PAGE];
-            for (n, page) in read.iter().enumerate() {
-                assert!(t.page(d, n as u32, &mut now), "page {n} of {d:?}");
-                let slots = page.as_chunks::<SLOT>().0.iter();
-                for (i, (was, is)) in slots.zip(now.as_chunks::<SLOT>().0).enumerate() {
-                    if was == is {
-                        continue;
-                    }
-                    let mut p = *page;
-                    if n == 0 {
-                        // A purge while it was read raises the floor.
-                        let end = 2 + usize::from(u16::from_be_bytes([p[0], p[1]]));
-                        let floor = &mut p[end - 8..end];
-                        assert!(*floor <= history.floor().to_be_bytes()[..]);
-                        floor.copy_from_slice(&history.floor().to_be_bytes());
-                        assert_eq!(p, now, "the header of {d:?}");
-                    } else {
-                        assert!(is.iter().all(|o| *o == 0), "slot {i} of {n} in {d:?}");
-                    }
-                    forgotten = true;
-                }
-            }
-            assert!(!t.page(d, read.len() as u32, &mut now));
-        }
-        forgotten
-    }
-
-    fn change(&self, t: &mut Little, m: &mut Memory, c: &[u8; 4]) -> Result<Changed, Refused> {
+    fn change(t: &mut Little, m: &mut Memory, c: &[u8; 4]) -> Result<Changed, Refused> {
         let [what, place, name, with] = *c;
         m.faults.end();
         if what & 0x10 != 0 {

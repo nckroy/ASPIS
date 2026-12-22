@@ -81,6 +81,7 @@ pub mod oracle;
 pub mod repo;
 pub mod seeds;
 pub mod store_targets;
+pub mod stored_target;
 
 use abnf::Limits;
 
@@ -1352,6 +1353,30 @@ pub const NAMES_RESOLVE: Target = Target {
     dict: dict::names_resolve,
 };
 
+/// Stored directories (C23): a store of any pages, which a tree is read
+/// from, and changes to it, some of which fail ([`stored_target`]).
+pub const NAMES_STORED: Target = Target {
+    name: "names-stored",
+    chunk: "C23",
+    adr: "0078, rules 7 and 11; 0068, rules 1, 4 and 5",
+    paths: &["crates/names"],
+    // The record's form, and the changes feed's history and rows.
+    extra_paths: &[
+        "crates/manager/src/feed.rs",
+        "interfaces/aspis/directory/record",
+    ],
+    max_len: stored_target::STORED_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: stored_target::names_stored,
+    kinds: stored_target::STORED_KINDS,
+    kinds_of: stored_target::names_stored_kinds,
+    seeds: stored_target::names_stored_seeds,
+    dict: dict::names_stored,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1372,8 +1397,8 @@ pub const NAMES_RESOLVE: Target = Target {
 /// C22's three, for the object store and the partition table
 /// ([`store_targets`], [`gpt_targets`]), then C20b's two
 /// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), and
-/// C23's `names-resolve` is last
-/// ([`names_target`]). The order matters: the nightly deals
+/// C23's `names-resolve` and `names-stored` are last ([`names_target`],
+/// [`stored_target`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1426,13 +1451,14 @@ pub const TARGETS: &[Target] = &[
     VIRTIO_DEVICE,
     BOOT_MANIFEST,
     NAMES_RESOLVE,
+    NAMES_STORED,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 or 7 of the 47 targets
-/// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
+/// files against it). Six since C22, which hold 8 of the 48 targets
+/// each, so each gets 525 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 6;

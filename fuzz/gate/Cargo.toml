@@ -86,9 +86,10 @@ aspis-virtio = { path = "../../crates/virtio" }
 # environment that rely on them.
 aspis-boot = { path = "../../crates/boot" }
 kmem = { path = "../../crates/kmem" }
-# C23's names and path resolver, for `names-resolve`. `testing` adds the
-# world of its scripts and the second resolver.
-aspis-names = { path = "../../crates/names", features = ["testing"] }
+# C23's names, path resolver and stored directories, for `names-resolve` and
+# `names-stored`. `testing` adds the scripts, the second resolver and a store
+# in memory, and `server` the directories.
+aspis-names = { path = "../../crates/names", features = ["server", "testing"] }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

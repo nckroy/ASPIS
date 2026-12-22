@@ -220,7 +220,7 @@ pub(crate) fn put(
 }
 
 /// Reads one that [`put`] wrote.
-fn get<'p, T>(
+pub(crate) fn get<'p, T>(
     from: &'p [u8],
     f: impl FnOnce(&mut Reader<'p>, &mut DecodeCx) -> Result<T, DecodeError>,
 ) -> Result<T, Bad> {

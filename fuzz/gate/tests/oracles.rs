@@ -1434,6 +1434,80 @@ fn the_slow_resolver_and_the_grammar_catch_a_wrong_name() {
     }
 }
 
+/// `names-stored`'s two checks: of the pages that a tree would write against
+/// those that it read, and of what a store has against what the tree has.
+#[test]
+fn the_stored_pages_and_the_tree_catch_a_wrong_directory() {
+    use aspis_names::{
+        testing::stored::{
+            Dump, Little, Memory, Script, agrees, directory, dump, read_again, same,
+        },
+        tree::Refused,
+    };
+    use fuzz_gate::stored_target::names_stored_seeds;
+    let script = |name| Script::read(&call_seed(names_stored_seeds(), name));
+    let store = script("sound").memory();
+    let tree: Box<Little> = read_again(&store, 40);
+    assert!(!same(&tree, &store), "nothing is left out");
+
+    // The store has another octet than what was read: in a header, in an
+    // entry, in a slot that is free.
+    for (n, page, at) in [(0, 0, 20), (0, 0, 30), (0, 1, 5), (1, 1, 30), (0, 2, 2048)] {
+        let mut other = Memory::new();
+        for d in 0..3 {
+            let mut pages = store.get(&directory(d)).unwrap();
+            if d == n {
+                pages[page][at] ^= 1;
+            }
+            other.set(directory(d), pages);
+        }
+        let caught = panics(|| assert!(!same(&tree, &other)));
+        assert!(caught, "octet {at} of page {page} of {n}");
+    }
+    // A tombstone that is left out is said to be.
+    let low = script("gone-below-the-floor").memory();
+    assert!(same(&read_again::<24, 6, 4, 16>(&low, 40), &low));
+
+    let wrote = dump(&tree);
+    agrees(&wrote, &wrote).unwrap();
+    type Spoil = fn(&mut Dump);
+    let spoils: [(&str, Spoil); 8] = [
+        ("an entry is lost", |d| {
+            let l = d.get_mut(&b""[..]).unwrap().as_mut().unwrap();
+            l.members.remove(&b"a"[..]);
+        }),
+        ("a tombstone is lost", |d| {
+            let l = d.get_mut(&b""[..]).unwrap().as_mut().unwrap();
+            l.members.remove(&b"x.y"[..]);
+        }),
+        ("an entry has another position", |d| {
+            let l = d.get_mut(&b"dd"[..]).unwrap().as_mut().unwrap();
+            l.members.get_mut(&b"a"[..]).unwrap().position += 1;
+        }),
+        ("a link leads elsewhere", |d| {
+            let l = d.get_mut(&b""[..]).unwrap().as_mut().unwrap();
+            l.members.get_mut(&b"b"[..]).unwrap().target.push(b'x');
+        }),
+        ("the floor went up", |d| {
+            d.get_mut(&b""[..]).unwrap().as_mut().unwrap().floor += 1;
+        }),
+        ("the last position went back", |d| {
+            d.get_mut(&b"dd"[..]).unwrap().as_mut().unwrap().last -= 1;
+        }),
+        ("a directory is damaged", |d| {
+            d.insert(b"dd".to_vec(), Err(Refused::Damaged));
+        }),
+        ("there is one more", |d| {
+            d.insert(b"q".to_vec(), Err(Refused::Damaged));
+        }),
+    ];
+    for (what, spoil) in spoils {
+        let mut read = wrote.clone();
+        spoil(&mut read);
+        assert!(agrees(&wrote, &read).is_err(), "{what}");
+    }
+}
+
 /// `store-format`'s checks of a node in its place, against a check of the
 /// node alone: it takes one of another place, with other bounds, or of a
 /// volume too small for its pointers.

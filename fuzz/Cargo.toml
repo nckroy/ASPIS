@@ -399,3 +399,10 @@ path = "fuzz_targets/names-resolve.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "names-stored"
+path = "fuzz_targets/names-stored.rs"
+test = false
+doc = false
+bench = false

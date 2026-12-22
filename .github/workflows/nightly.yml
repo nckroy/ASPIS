@@ -52,12 +52,12 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # six shards: `--shard i/6` runs every sixth target from the i-th, 8 or
-  # 7 of the 47 in each (C17a's 13 kernel interface rows took the table
+  # six shards: `--shard i/6` runs every sixth target from the i-th, 8
+  # of the 48 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three
   # rows from 40, and the shards to 6; C20b's two from 43; C19's boot manifest
-  # is the 46th; C23's from 46).
+  # is the 46th; C23's two from 46).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.

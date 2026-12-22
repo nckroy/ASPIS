@@ -136,11 +136,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-kil-format"
+version = "0.1.0"
+
+[[package]]
+name = "aspis-manager"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-names"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-interfaces",
+ "aspis-manager",
+ "aspis-object-id",
+ "aspis-rt",
+ "aspis-session",
  "aspis-startup-block",
+ "idl-rt",
 ]
 
 [[package]]
@@ -150,6 +170,29 @@ version = "0.1.0"
 [[package]]
 name = "aspis-pci"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-rt"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-object-id",
+ "aspis-startup-block",
+ "idl",
+ "idl-rt",
+ "kmem",
+]
+
+[[package]]
+name = "aspis-session"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "idl-rt",
+]
 
 [[package]]
 name = "aspis-startup-block"
