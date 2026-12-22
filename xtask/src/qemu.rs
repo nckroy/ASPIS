@@ -3,7 +3,7 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
-use crate::{Flavor, build_dir, esp, fail, gdb};
+use crate::{Flavor, build_dir, esp, fail, gdb, image};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -51,6 +51,9 @@ pub struct Options {
     pub resolution: Option<String>,
     /// Show the screen in a window, not only through `--screenshot`.
     pub window: bool,
+    /// Boot a whole disk image, with a partition table and an empty store
+    /// partition of so many MiB (the `image` module), not the ESP alone.
+    pub gpt: Option<u64>,
     /// Start QEMU stopped, with its gdbstub listening on this port of
     /// 127.0.0.1, and write the debuggers' attach files (ADR 0061, rule 1;
     /// the `gdb` module).
@@ -83,6 +86,7 @@ impl Default for Options {
             iommu: true,
             resolution: None,
             window: false,
+            gpt: None,
             gdb: None,
             log: None,
             work: None,
@@ -118,19 +122,14 @@ impl Options {
                 "--virtualization" => o.virtualization = true,
                 "--no-iommu" => o.iommu = false,
                 "--resolution" => {
-                    let r = value()?;
-                    let ok = r.split_once('x').is_some_and(|(w, h)| {
-                        w.parse::<u32>().is_ok_and(|w| w > 0)
-                            && h.parse::<u32>().is_ok_and(|h| h > 0)
-                    });
-                    if !ok {
-                        return Err(format!(
-                            "bad --resolution {r}; use <width>x<height>, such as 1024x768"
-                        ));
-                    }
-                    o.resolution = Some(r);
+                    o.resolution = Some(esp::resolution(&value()?)?);
                 }
                 "--window" => o.window = true,
+                // `--store-size` implies `--gpt`, whichever comes first.
+                "--gpt" => {
+                    o.gpt.get_or_insert(image::DEFAULT_STORE_MIB);
+                }
+                "--store-size" => o.gpt = Some(image::store_size(&value()?)?),
                 "--timeout" => {
                     o.timeout = Some(value()?.parse().map_err(|_| "bad --timeout")?);
                     timeout_given = true;
@@ -343,19 +342,21 @@ pub fn start(o: &Options) -> Qemu {
         )
     }));
     fs::create_dir_all(&work).unwrap();
-    let esp_img = work.join("esp.img");
-    if o.direct {
-        if !o.args.is_empty() {
-            fail("--direct boots without GRUB, so it can't pass --args");
-        }
-        if o.resolution.is_some() {
-            fail("--direct boots without GRUB, so it can't set --resolution");
-        }
-        esp::direct(&esp_img, &images);
+    let boot = esp::Boot {
+        direct: o.direct,
+        args: o.args.clone(),
+        resolution: o.resolution.clone(),
+    };
+    // The disk: the ESP alone, or a whole image with its partition table.
+    let disk = if let Some(store) = o.gpt {
+        let disk = work.join("disk.img");
+        image::write(&disk, &images, &boot, store);
+        disk
     } else {
-        let grub = crate::grub();
-        esp::grub(&esp_img, &images, &grub, &o.args, o.resolution.as_deref());
-    }
+        let disk = work.join("esp.img");
+        esp::write(&disk, &images, &boot, None);
+        disk
+    };
     let fw = firmware_dir();
     let vars = work.join("vars.fd");
     fs::copy(fw.join("edk2-arm-vars.fd"), &vars).unwrap();
@@ -385,10 +386,7 @@ pub fn start(o: &Options) -> Qemu {
         vars.display()
     ))
     .arg("-drive")
-    .arg(format!(
-        "if=none,id=esp,format=raw,file={}",
-        esp_img.display()
-    ))
+    .arg(format!("if=none,id=esp,format=raw,file={}", disk.display()))
     // Each virtio device sits behind the SMMUv3 (ADR 0036, rule 2): without
     // `iommu_platform=on` QEMU's devices bypass it. QEMU refuses that on a
     // device with the legacy interface, which these have on the root bus

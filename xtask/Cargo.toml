@@ -32,6 +32,8 @@ aspis-kfuzz.workspace = true
 # The root server must also pass the stub's own refusals (C17b).
 bootinfo = { workspace = true, features = ["elf"] }
 initfs = { workspace = true, features = ["std"] }
+# The disk image's partition table (ADR 0077, rule 9; C22).
+aspis-gpt.workspace = true
 sha2.workspace = true
 # The kernel's panic symbol table and build ID (ADR 0061, rule 2; C70):
 # the table's writer, the ELF reader for kernel.elf's symbols, the

@@ -160,6 +160,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-gpt"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [
@@ -1593,6 +1597,7 @@ dependencies = [
  "addr2line",
  "aspis-crypto",
  "aspis-elf",
+ "aspis-gpt",
  "aspis-kfuzz",
  "aspis-kil-format",
  "aspis-ksyms",

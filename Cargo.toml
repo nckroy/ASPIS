@@ -37,6 +37,7 @@ members = [
     "crates/crypto",
     "crates/object-id",
     "crates/store",
+    "crates/gpt",
     "crates/idl-rt",
     "crates/call",
     "crates/session",
@@ -130,6 +131,8 @@ aspis-crypto = { path = "crates/crypto", default-features = false }
 aspis-object-id = { path = "crates/object-id", default-features = false }
 # The object store's format and logic (ADR 0077).
 aspis-store = { path = "crates/store" }
+# The disk's partition table (ADR 0077, rule 9).
+aspis-gpt = { path = "crates/gpt" }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,
 # default features off, so none brings in std, getrandom or another source
 # of randomness. Only aspis-crypto uses them, apart from sha2, which the

@@ -6,6 +6,9 @@
 //! ```text
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
+//! cargo xtask image [options]               build, and write the disk image,
+//!                                           build/<flavor>/aspis.img
+//!                                           (`image`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
 //! cargo xtask test [--host | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
@@ -76,6 +79,11 @@
 //! --no-iommu              a machine without the SMMUv3
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window
+//! --gpt                   boot a disk image as `cargo xtask image` writes
+//!                         it, with a partition table and an empty store
+//!                         partition, not the ESP alone
+//! --store-size <MiB>      the store partition's size (default 64); implies
+//!                         --gpt
 //! --gdb                   start stopped, with QEMU's gdbstub on
 //!                         127.0.0.1:1234, write attach.lldb and attach.gdb
 //!                         into the run directory and print how to attach
@@ -92,6 +100,7 @@ mod fuzz_kernel;
 mod gdb;
 mod grammars;
 mod idl;
+mod image;
 mod ksyms;
 mod library;
 mod programs;
@@ -162,7 +171,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
+            "usage: cargo xtask build|image|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
         );
         exit(2)
     };
@@ -176,6 +185,7 @@ fn main() {
         "build" => {
             build(flavor);
         }
+        "image" => image::run(rest),
         "run" => {
             let opts = qemu::Options::parse(rest);
             build(opts.flavor);
@@ -1030,6 +1040,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-store",
                 "-p",
+                "aspis-gpt",
+                "-p",
                 "xtask",
             ]),
     );
@@ -1852,6 +1864,8 @@ fn lint() {
         "-p",
         "aspis-store",
         "-p",
+        "aspis-gpt",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -1929,8 +1943,9 @@ fn lint() {
     // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
     // and workers run (C71), aspis-boot, the root server's boot logic
-    // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), and
-    // aspis-store, the object store the storage server runs (C22).
+    // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), aspis-store,
+    // the object store the storage server runs, and aspis-gpt, which it
+    // finds its partition with (C22).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1944,7 +1959,7 @@ fn lint() {
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
             .args(["-p", "aspis-session"])
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
-            .args(["-p", "aspis-store"])
+            .args(["-p", "aspis-store", "-p", "aspis-gpt"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",
