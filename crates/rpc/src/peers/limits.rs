@@ -22,19 +22,22 @@ pub const PER_PEER: usize = 2;
 /// beside [`CONNECTIONS`].
 pub const DIALED: usize = 2;
 /// Handshakes that others have begun.
-pub const COMING: usize = 2;
-/// Of those, the ones from addresses that the locator doesn't know. So one
-/// place is left for the others.
+pub const COMING: usize = FROM_STRANGERS + FROM_KNOWN;
+/// Of those, the ones from addresses where the locator has no node.
 pub const FROM_STRANGERS: usize = 1;
-/// The time between two handshakes from one address, and between two from
-/// addresses that the locator doesn't know.
+/// And the ones from known nodes, each of which has one at a time. So it
+/// takes as many bad nodes, which the tree still lists, to keep a good one
+/// out.
+pub const FROM_KNOWN: usize = 3;
+/// The time between two handshakes from one address, between two of one
+/// known node, and between two of strangers.
 pub const BETWEEN: u64 = 2 * SECOND;
 /// Addresses that are remembered for [`BETWEEN`]. When they are as many,
 /// nobody new is let in until one is old enough.
 pub const RECENT: usize = 16;
 /// Signatures that wait while one is being made. No handshake has two
 /// questions at once, so there are never more.
-pub const SIGNATURES_WAITING: usize = 4;
+pub const SIGNATURES_WAITING: usize = DIALED + COMING - 1;
 
 /// The time for the questions that one end asks with no packet from its
 /// peer in between. The peer's idle timeout of 30 s runs in that time.
@@ -71,4 +74,4 @@ pub const FRAMES: usize = 256 * 1024;
 /// The heap of the process that runs the engine. With every limit full at
 /// once, by peers that don't mean well, a quarter of it is still free
 /// (`fuzz/gate/tests/peers_heap.rs`), because a full heap ends the process.
-pub const HEAP: usize = 10 * 1024 * 1024;
+pub const HEAP: usize = 11 * 1024 * 1024;

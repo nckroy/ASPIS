@@ -264,3 +264,39 @@ fn it_knows_an_address_with_any_port_until_it_is_given_up() {
     }
     assert!(!l.knows(at(2).ip()) && !l.knows(at(3).ip()) && l.knows(at(1).ip()));
 }
+
+/// Who is at an address counts for a node that comes from there. One that is
+/// refused after it was let in loses that, wherever it had proved itself.
+#[test]
+fn a_node_that_is_refused_owns_no_address() {
+    let mut l = Locator::new(HZ);
+    let (a, b) = (authority(1), authority(2));
+    let owners = |l: &Locator, host| l.owners(at(host).ip()).collect::<Vec<_>>();
+    l.configure(a, at(1)).unwrap();
+    l.configure(a, at(2)).unwrap();
+    l.proved(a, at(2), 1).unwrap();
+    l.proved(a, at(3), 2).unwrap();
+    l.proved(b, at(3), 3).unwrap();
+    l.proved(b, at(4), 4).unwrap();
+    assert_eq!(owners(&l, 1), [a]);
+    assert_eq!(owners(&l, 3), [a, b], "two may have had one address");
+    l.refused(a);
+    for host in 1..=2 {
+        assert!(!l.knows(at(host).ip()));
+    }
+    assert_eq!(owners(&l, 3), [b]);
+    // What is configured is still tried, and a failure changes nothing.
+    assert_eq!(order(&l, a, 5), [at(1), at(2)]);
+    l.failed(a, at(1), 5);
+    l.configure(a, at(1)).unwrap();
+    assert!(!l.knows(at(1).ip()));
+    // Where it is let in again, it is known again, and only there.
+    l.proved(a, at(1), 6).unwrap();
+    assert!(l.knows(at(1).ip()) && !l.knows(at(2).ip()));
+    // Nothing is left of one that wasn't configured, and nothing happens
+    // for one that isn't here.
+    l.refused(b);
+    l.refused(authority(9));
+    assert_eq!(l.candidates(b, 7), None);
+    assert!(!l.knows(at(3).ip()) && !l.knows(at(4).ip()));
+}

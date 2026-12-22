@@ -132,7 +132,8 @@ fn there_are_ten_connections() {
         let locator = &mut world.hosts[A].locator;
         locator.configure(node(n).id.authority(), at).unwrap();
         world.raw(raw, |r, now| r.dial(now, to));
-        assert!(world.run_until(SECOND, |w| w.raws[raw].connected));
+        // A node begins one in two seconds.
+        assert!(world.run_until(4 * SECOND, |w| w.raws[raw].connected));
         world.run_for(SECOND / 10);
         raw
     };

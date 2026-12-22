@@ -85,6 +85,9 @@ struct Entry {
     proved: Option<u64>,
     /// When it last failed, if that was after `proved`.
     failed: Option<u64>,
+    /// The node was refused after it had been let in, and hasn't proved
+    /// itself here since.
+    refused: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +132,7 @@ impl Node {
             configured: false,
             proved: None,
             failed: None,
+            refused: false,
         }))
     }
 }
@@ -197,6 +201,7 @@ impl Locator {
         let entry = self.node(authority)?.entry(location)?;
         entry.proved = Some(now);
         entry.failed = None;
+        entry.refused = false;
         Ok(())
     }
 
@@ -218,12 +223,44 @@ impl Locator {
         }
     }
 
-    /// Whether some node was configured at this address or proved itself
-    /// there, whatever the port. It doesn't say which, and not that the node
-    /// is there now: anybody can write an address on a datagram.
+    /// Says that a node which had been let in is refused now. The addresses
+    /// where it proved itself are forgotten. Those that are configured stay
+    /// and may be tried, but [`Self::owners`] leaves them out until the node
+    /// proves itself there again.
+    ///
+    /// **Not for a node that is refused as soon as it comes:** anybody can
+    /// show an old certificate of a good node's.
+    pub fn refused(&mut self, authority: Uuid) {
+        let of = |n: &Option<Node>| n.is_some_and(|n| n.authority == authority);
+        let Some(place) = self.nodes.iter_mut().find(|n| of(n)) else {
+            return;
+        };
+        let Some(node) = place else { return };
+        let mut kept = node.entries.into_iter().flatten().filter(|e| e.configured);
+        node.entries = core::array::from_fn(|_| {
+            kept.next().map(|e| Entry {
+                proved: None,
+                refused: true,
+                ..e
+            })
+        });
+        if !node.is_configured() {
+            *place = None;
+        }
+    }
+
+    /// The nodes that were configured at this address or proved themselves
+    /// there, whatever the port. It doesn't say that one is there now:
+    /// anybody can write an address on a datagram.
+    pub fn owners(&self, ip: &Ipv6Addr) -> impl Iterator<Item = Uuid> {
+        let nodes = self.nodes.iter().flatten();
+        let at = nodes.filter(move |n| n.known().any(|e| e.location.ip == *ip && !e.refused));
+        at.map(|n| n.authority)
+    }
+
+    /// Whether an address has an owner.
     pub fn knows(&self, ip: &Ipv6Addr) -> bool {
-        let mut entries = self.nodes.iter().flatten().flat_map(Node::known);
-        entries.any(|e| e.location.ip == *ip)
+        self.owners(ip).next().is_some()
     }
 
     fn still_failed(&self, entry: &Entry, now: u64) -> Option<u64> {

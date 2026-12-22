@@ -55,9 +55,6 @@ pub struct Standing {
     /// The value of the node's count until which this stands. After it, a
     /// node with no newer answer knows nothing.
     pub until: u64,
-    /// The tree's count of changes, read **before** the statuses were. So a
-    /// change that came between is asked about again.
-    pub changes: u64,
 }
 
 /// Who this node is to its peers. The private key stays where it is.
@@ -91,12 +88,15 @@ pub trait Tree {
     ///
     /// None if the tree can't say now, which is no word against the peer and
     /// none for it.
+    ///
+    /// Whoever answers for the tree says so with
+    /// [`Peers::tree_changed`](super::Peers::tree_changed) when an answer may
+    /// have changed, or when it doesn't know whether one has.
     fn statuses(&mut self, lookup: &Lookup<'_>) -> Option<(TreeStatuses, u64)>;
-    /// A number that grows whenever the answers may have changed.
-    fn changes(&mut self) -> u64;
 }
 
-/// The date.
+/// The date. A change of it that isn't time passing, such as a correction, is
+/// said with [`Peers::date_changed`](super::Peers::date_changed).
 pub trait Clock {
     /// None if there is no date that may be relied on.
     fn now(&mut self) -> Option<Now>;
@@ -113,13 +113,8 @@ pub fn answer(
         Ask::Signature(digest) => Answer::Signature(identity.sign(digest)),
         Ask::Date => Answer::Date(clock.now()),
         Ask::Tree(listings) => {
-            let changes = tree.changes();
             let found = tree.statuses(&listings.lookup());
-            Answer::Tree(found.map(|(statuses, until)| Standing {
-                statuses,
-                until,
-                changes,
-            }))
+            Answer::Tree(found.map(|(statuses, until)| Standing { statuses, until }))
         }
     }
 }
@@ -146,9 +141,6 @@ impl Tree for Nobody {
             leaf: NotListed,
         };
         Some((statuses, u64::MAX))
-    }
-    fn changes(&mut self) -> u64 {
-        0
     }
 }
 

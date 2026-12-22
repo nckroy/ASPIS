@@ -13,7 +13,7 @@ use aspis_quic::config::transport;
 use aspis_quic::quinn_proto::{Dir, VarInt};
 use aspis_rpc::codes::{Close, Reset};
 use aspis_rpc::peers::limits::{
-    AGAIN, FIRST_ANSWER, HANDSHAKE, HELLO, LONGEST_WAIT, PORT, SECOND, SILENCE, WANTED,
+    AGAIN, FIRST_ANSWER, HANDSHAKE, HELLO, LONGEST_WAIT, PORT, SECOND, SILENCE, STATELESS, WANTED,
 };
 use aspis_rpc::peers::{
     Answer, Ask, BadCredentials, Event, Nobody, Peers, Quic, Stage, Turn, Unwanted, Why, ask,
@@ -437,10 +437,26 @@ fn a_change_of_the_tree_is_asked_about() {
     world.run_for(10 * SECOND);
     assert_eq!(asked(&world), 3);
     assert!(world.is_one(A, B));
-    // An older count is no news.
-    world.with(A, |p, turn| p.tree_changed(turn, 1));
-    world.run_for(10 * SECOND);
-    assert_eq!(asked(&world), 3);
+}
+
+/// The tree's service may say so without an end, as when it starts again and
+/// again. Each peer's question is asked once a second at most, and the last
+/// news is never left out.
+#[test]
+fn news_of_the_tree_is_asked_about_once_a_second() {
+    let _lock = lock();
+    let mut world = joined(43);
+    let asked = |w: &Net| w.hosts[A].tree.asked.len();
+    for _ in 0..1000 {
+        world.change_tree(A, |_| {});
+        world.run_for(10 * MS);
+    }
+    assert!((10..=13).contains(&asked(&world)), "{}", asked(&world));
+    world.change_tree(A, |tree| {
+        tree.revoked.insert(peer().as_octets().to_vec());
+    });
+    world.run_for(AGAIN + MS);
+    assert!(world.standing(A, B).is_none());
 }
 
 #[test]
@@ -512,6 +528,82 @@ fn a_connection_ends_with_the_certificate() {
     assert!(world.standing(A, B).is_none());
     world.run_for(SECOND);
     assert!(world.links(B).is_empty());
+}
+
+/// The date is corrected while a connection stands, as after a laptop's
+/// sleep: the node's count stood still, and the certificates have ended. And
+/// the other way: a date that was too late made the end too early.
+#[test]
+fn a_corrected_date_moves_the_end() {
+    let _lock = lock();
+    let certificate = Certificate::decode(golden("peer.cer")).unwrap();
+    let last = certificate.validity().not_after().seconds();
+    let dates = |w: &Net| {
+        let asked = w.hosts[A].questions.iter();
+        asked.filter(|(_, q)| matches!(q.ask, Ask::Date)).count()
+    };
+    for told in [true, false] {
+        let mut world = joined(44);
+        let by = last - DATE + 86_400;
+        if told {
+            world.change_date(A, Some(by));
+            world.run_for(MS);
+        } else {
+            // Nobody says so. It is found when the tree is asked again.
+            world.hosts[A].date = Some(DATE + by);
+            world.run_for(STANDS / 2 - 2 * SECOND);
+            assert!(world.is_one(A, B));
+            world.run_for(4 * SECOND);
+        }
+        assert!(world.standing(A, B).is_none(), "{told}");
+        world.run_for(SECOND);
+        assert!(world.links(B).is_empty());
+        // Once at the start and once again. Then A dials B once more, whose
+        // certificate has ended.
+        assert!((2..=3).contains(&dates(&world)), "{}", dates(&world));
+        // It isn't that the node was refused, so it is still known.
+        let at = *location(world.hosts[B].at).ip();
+        assert!(world.hosts[A].locator.knows(&at));
+    }
+    // 100 s are left, and then the date goes back by 50.
+    let mut world = Net::pair(45);
+    world.hosts[A].date = Some(last - 100);
+    world.hold(A, B);
+    assert!(world.run_until(10 * SECOND, |w| w.is_one(A, B)));
+    world.change_date(A, Some(-50));
+    world.run_for(151 * SECOND - world.now - 1);
+    assert!(world.is_one(A, B));
+    world.run_for(1);
+    assert!(world.standing(A, B).is_none());
+    // Without a date, the last end holds, and nobody asks without end.
+    let mut world = Net::pair(46);
+    world.hosts[A].date = Some(last - 100);
+    world.hold(A, B);
+    assert!(world.run_until(10 * SECOND, |w| w.is_one(A, B)));
+    world.change_date(A, None);
+    world.run_for(101 * SECOND - world.now - 1);
+    assert!(world.is_one(A, B));
+    assert_eq!(dates(&world), 2);
+    world.run_for(1);
+    assert!(world.standing(A, B).is_none());
+}
+
+/// It is corrected between the answer about the date and the verdict.
+#[test]
+fn a_date_that_changes_during_a_handshake_is_asked_for_again() {
+    let _lock = lock();
+    let certificate = Certificate::decode(golden("peer.cer")).unwrap();
+    let last = certificate.validity().not_after().seconds();
+    let mut world = Net::pair(47);
+    world.hosts[A].replies = after(Some(0), Some(0), Some(3 * SECOND));
+    world.hold(A, B);
+    world.run_for(SECOND);
+    assert_eq!(world.hosts[A].tree.asked.len(), 1);
+    world.change_date(A, Some(last - DATE + 60));
+    world.run_for(3 * SECOND);
+    let ended = Event::Ended { node: peer() };
+    assert!(world.links(A).is_empty() && !world.events(A).contains(&ended));
+    assert!(world.standing(B, A).is_none());
 }
 
 /// The date was good, and the tree took longer than the certificate had.
@@ -868,6 +960,45 @@ fn a_peer_that_starts_again_takes_the_place_of_what_it_was() {
     }
 }
 
+/// A node loses its certificates at any moment while two connections begin,
+/// and has them again a second later. Both ends still choose the same
+/// connection, whatever they could have asked meanwhile. The world checks
+/// that a confirmed connection stands or is leaving.
+#[test]
+fn certificates_that_go_and_come_back_change_no_choice() {
+    let _lock = lock();
+    let mut refused = 0;
+    for host in [A, B] {
+        // Two connections begin 40 ms apart, and each message takes 5.
+        for at in (0..200).step_by(9) {
+            let mut world = Net::pair(48);
+            world.latency = (5 * MS, 5 * MS);
+            for h in &mut world.hosts {
+                h.replies = after(Some(7 * MS), Some(3 * MS), Some(11 * MS));
+            }
+            world.hold(A, B);
+            let end = world.now + at * MS;
+            world.run_for(40 * MS.min(at * MS));
+            world.hold(B, A);
+            world.run_for(end.saturating_sub(world.now));
+            world.credentials(host, false);
+            world.run_for(SECOND);
+            refused += usize::from(world.standing(A, B).is_none());
+            world.credentials(host, true);
+            let name = format!("{host} at {at} ms");
+            assert!(world.run_until(100 * SECOND, |w| w.is_one(A, B)), "{name}");
+            world.run_for(100 * SECOND);
+            assert!(world.is_one(A, B), "{name}");
+            for host in [A, B] {
+                let ended = |e: &Event| matches!(e, Event::Ended { .. });
+                assert!(!world.events(host).iter().any(ended), "{name}");
+            }
+        }
+    }
+    println!("{refused} times there was no connection without them");
+    assert!((5..40).contains(&refused), "{refused}");
+}
+
 // ---- The hello ----------------------------------------------------------------------
 
 /// The octets of a hello with this number.
@@ -1081,6 +1212,17 @@ fn a_first_packet_gets_a_retry_and_nothing_is_kept() {
     assert!(world.hosts[A].questions.is_empty());
     // In one turn there is room for a few, and the rest are dropped.
     world.nowhere.clear();
+    world.with(A, |p, turn| {
+        for host in 0..100 {
+            p.receive(turn, address(4000 + host), packet);
+        }
+    });
+    world.run_for(SECOND);
+    let answered: Vec<_> = world.nowhere.iter().map(|(_, _, to, _)| *to).collect();
+    let first = (0..STATELESS as u16).map(|host| address(4000 + host));
+    assert_eq!(answered, first.collect::<Vec<_>>());
+    // When those are sent, there is room again. What no node sends takes none.
+    world.nowhere.clear();
     for host in 0..100 {
         world.with(A, |p, turn| {
             let from = address(3000 + host);
@@ -1171,6 +1313,114 @@ fn a_flood_of_strangers_leaves_a_place_for_the_known() {
     println!("dialing took {} ms", (world.now - start) / MS);
 }
 
+/// A node that was let in has proved four addresses, as many as the locator
+/// keeps, and has another. It dials from all of them without an end. It never answers its own questions, so that each handshake lasts, and
+/// it begins again when one is over. It can't keep another out: neither while
+/// the tree lists it nor after it was revoked.
+#[test]
+fn a_bad_node_with_many_addresses_keeps_nobody_out() {
+    let _lock = lock();
+    for (revoked, configured) in [(false, false), (true, false), (true, true)] {
+        let mut world = Net::new(49);
+        world.add(&NODE);
+        world.add(&PEER);
+        world.introduce(A, B);
+        world.introduce(B, A);
+        let to = world.hosts[A].at;
+        let raws = [(); 5].map(|()| world.add_raw(&BAD, transport()));
+        let ip = |w: &Net| *location(w.raws[raws[0]].at).ip();
+        if configured {
+            let at = location(world.raws[raws[0]].at);
+            let locator = &mut world.hosts[A].locator;
+            locator.configure(BAD.id.authority(), at).unwrap();
+        }
+        // It is let in once.
+        greet(&mut world, raws[0]);
+        assert!(world.hosts[A].locator.knows(&ip(&world)));
+        for raw in &raws[1..4] {
+            let (at, now) = (location(world.raws[*raw].at), world.now);
+            let locator = &mut world.hosts[A].locator;
+            locator.proved(BAD.id.authority(), at, now).unwrap();
+        }
+        if revoked {
+            world.change_tree(A, |tree| {
+                tree.revoked.insert(BAD.id.as_octets().to_vec());
+            });
+            world.run_for(SECOND);
+            assert!(world.links(A).is_empty());
+            assert!(!world.hosts[A].locator.knows(&ip(&world)));
+        }
+        // Then it holds what it can for a minute, before the other comes.
+        let attack = |world: &mut Net| {
+            for raw in raws {
+                let r = &mut world.raws[raw];
+                r.answers = false;
+                let over = r.lost.is_some() || r.connected || r.connection.is_none();
+                world.raw(raw, |r, now| {
+                    if over {
+                        r.dial(now, to);
+                    } else {
+                        r.quic().ping();
+                    }
+                });
+            }
+        };
+        let most = |world: &Net| {
+            let of = |l: &aspis_rpc::peers::View| l.stage == Stage::Handshake && !l.dialed;
+            world.links(A).into_iter().filter(of).count()
+        };
+        let mut held = 0;
+        for _ in 0..120 {
+            attack(&mut world);
+            world.run_for(SECOND / 2);
+            held = held.max(most(&world));
+        }
+        // A node's place and the strangers', or the strangers' alone.
+        assert_eq!(held, if revoked { 1 } else { 2 });
+        world.hold(B, A);
+        let start = world.now;
+        let mut joined = false;
+        for _ in 0..40 {
+            attack(&mut world);
+            joined = world.run_until(SECOND / 2, |w| w.is_one(A, B));
+            if joined {
+                break;
+            }
+        }
+        let time = (world.now - start) / MS;
+        println!("revoked: {revoked}, configured: {configured}: {time} ms");
+        assert!(joined, "{revoked}, {configured}: {}", world.shown(A));
+    }
+}
+
+/// Anybody can show a node's old certificate, which the tree has revoked. So
+/// that doesn't take the good node's place away.
+#[test]
+fn an_old_certificate_costs_a_good_node_nothing() {
+    let _lock = lock();
+    let mut world = Net::new(50);
+    world.add(&NODE);
+    let raw = world.add_raw(&PEER, transport());
+    let good = address(700);
+    let locator = &mut world.hosts[A].locator;
+    let authority = peer().authority();
+    locator.configure(authority, location(good)).unwrap();
+    locator
+        .proved(authority, location(address(701)), SECOND)
+        .unwrap();
+    world.hosts[A]
+        .tree
+        .revoked
+        .insert(peer().as_octets().to_vec());
+    let to = world.hosts[A].at;
+    world.raw(raw, |r, now| r.dial(now, to));
+    world.run_for(SECOND);
+    assert!(world.raws[raw].lost.is_some() && world.hosts[A].tree.asked.len() == 1);
+    for host in [700, 701] {
+        assert!(world.hosts[A].locator.knows(location(address(host)).ip()));
+    }
+}
+
 /// One signature is made at a time, and the one that waited longest is next.
 #[test]
 fn signatures_take_turns() {
@@ -1236,10 +1486,10 @@ fn a_node_without_an_identity_is_silent() {
 /// identity, no key, no date, and a tree that lists nothing.
 #[test]
 fn production_has_nobody_and_refuses_everybody() {
-    use aspis_rpc::peers::{Clock, Identity, Tree};
+    use aspis_rpc::peers::{Clock, Identity};
     let _lock = lock();
     assert!(Nobody.credentials().is_none() && Clock::now(&mut Nobody).is_none());
-    assert_eq!((Nobody.changes(), Nobody.sign(&[0; 64])), (0, None));
+    assert_eq!(Nobody.sign(&[0; 64]), None);
     // Even with certificates and a date, that tree lets nobody in.
     for dials in [A, B] {
         let mut world = Net::pair(39);
@@ -1301,7 +1551,7 @@ fn credentials_are_a_nodes_of_the_realm() {
     assert_eq!(try_with(vec![node, ca], partner), Err(BadCredentials));
     assert_eq!(try_with(vec![], realm()), Err(BadCredentials));
     assert_eq!(try_with(vec![vec![1, 2, 3]], realm()), Err(BadCredentials));
-    assert_eq!(peers.own(), None, "a failure leaves none");
+    assert_eq!(peers.own(), Some(NODE.id), "a failure changes nothing");
 }
 
 #[test]

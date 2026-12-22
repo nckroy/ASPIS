@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Two nodes that both want a connection, over a bad network, with slow
-//! servers behind them, and which are started again now and then (C29).
+//! servers behind them, which are started again now and then, and which lose
+//! their certificates for a moment (C29).
 //!
 //! In the end they have **one** connection, which is the same at both ends.
 //! And what both ends had confirmed is never lost, unless one of them was
@@ -48,6 +49,8 @@ fn one() -> Option<u64> {
 struct Seen {
     restarts: AtomicU64,
     cuts: AtomicU64,
+    /// Times that a node had no certificates for a while.
+    without: AtomicU64,
     /// Moments with two connections at one end.
     doubles: AtomicU64,
     /// Numbers that both ends had confirmed.
@@ -93,7 +96,7 @@ fn run<S: Sort>(seed: u64, seen: &Seen) {
         }
         if world.now >= next {
             next = world.now + SECOND + rng.below(20 * SECOND);
-            match rng.below(4) {
+            match rng.below(5) {
                 0 => {
                     let host = rng.below(2) as usize;
                     if world.trace {
@@ -117,6 +120,22 @@ fn run<S: Sort>(seed: u64, seen: &Seen) {
                     held.cut = long;
                     held.excused |= long;
                     seen.cuts.fetch_add(1, Ordering::Relaxed);
+                }
+                2 => {
+                    // It is renewed, or its key is gone for a while.
+                    let host = rng.below(2) as usize;
+                    let time = [0, 10, 100, 2000][rng.below(4) as usize];
+                    let back = world.now + rng.below(time + 1) * MS;
+                    if world.trace {
+                        println!("{:>8} ms, {host} has no certificates", world.now / MS);
+                    }
+                    world.credentials(host, false);
+                    world.run_until(back - world.now, |w| {
+                        held.look(w, seen);
+                        false
+                    });
+                    world.credentials(host, true);
+                    seen.without.fetch_add(1, Ordering::Relaxed);
                 }
                 _ => {}
             }
@@ -216,8 +235,8 @@ fn every<S: Sort>(runs: u64, threads: usize) -> Seen {
     let failed = failed.into_inner().unwrap();
     assert!(failed.is_empty(), "these seeds failed: {failed:?}");
     println!(
-        "{runs} runs: {:?} restarts, {:?} cuts, {:?} with two connections at once, {:?} agreements, at most {:?} steps",
-        seen.restarts, seen.cuts, seen.doubles, seen.agreed, seen.most_steps
+        "{runs} runs: {:?} restarts, {:?} cuts, {:?} times without certificates, {:?} with two connections at once, {:?} agreements, at most {:?} steps",
+        seen.restarts, seen.cuts, seen.without, seen.doubles, seen.agreed, seen.most_steps
     );
     seen
 }
@@ -233,6 +252,7 @@ fn two_nodes_that_dial_at_once_keep_one_connection() {
     assert!(seen.doubles.into_inner() > runs / 20);
     assert!(seen.restarts.into_inner() > runs / 2);
     assert!(seen.cuts.into_inner() > runs / 2);
+    assert!(seen.without.into_inner() > runs / 2);
 }
 
 #[test]

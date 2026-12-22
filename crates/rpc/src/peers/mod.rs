@@ -27,8 +27,10 @@
 //! The verdict isn't for good. A connection is closed with
 //! [`Close::NotInForce`] when the first of the certificates ends, when the
 //! tree revokes one or the node, and when the tree's last answer no longer
-//! stands. The tree is asked again when its count of changes advances
-//! ([`Peers::tree_changed`]), and when half of its answer's time is gone.
+//! stands. The tree and the date are asked again when they may have changed
+//! ([`Peers::tree_changed`], [`Peers::date_changed`]), and when half of the
+//! time of the tree's answer is gone. While there is no date, the end that
+//! was worked out last holds.
 //!
 //! # One connection for each pair
 //!
@@ -50,8 +52,9 @@
 //!
 //! The limits are in [`limits`]. A first packet from an address that hasn't
 //! sent back a token gets a Retry, for which nothing is kept. Handshakes
-//! have places, some of which are kept for addresses that the locator
-//! knows. One signature is made at a time.
+//! have places: one for all strangers, and others for nodes that the locator
+//! has at the address, of which each has one at a time. One signature is
+//! made at a time.
 //!
 //! # What isn't here yet
 //!
@@ -101,8 +104,8 @@ use crate::frame::{Frame, HeadReader};
 use crate::message::{Head, Message, RequestHead};
 use crate::peer::{PeerMethod, PeerRequest};
 use limits::*;
-use link::{LONGEST_HELLO, Link, Pending, Verdict, Want};
-use strangers::{Coming, Gate};
+use link::{Ends, LONGEST_HELLO, Link, Pending, Verdict, Want};
+use strangers::Gate;
 use tls::Shared;
 
 /// What each call is given.
@@ -290,8 +293,8 @@ pub struct Peers<T: Tls> {
     signing: Option<(u64, u64)>,
     /// The last number of a question, and of a connection.
     last: u64,
-    /// The tree's count of changes.
-    changes: u64,
+    /// How often there was news: of the tree, and of the date.
+    news: [u64; 2],
     questions: VecDeque<Question>,
     events: VecDeque<Event>,
     stateless: VecDeque<(SocketAddr, Vec<u8>)>,
@@ -326,7 +329,7 @@ impl<T: Tls> Peers<T> {
             gate: Gate::default(),
             signing: None,
             last: 0,
-            changes: 0,
+            news: [0; 2],
             questions: VecDeque::new(),
             events: VecDeque::new(),
             stateless: VecDeque::new(),
@@ -335,11 +338,15 @@ impl<T: Tls> Peers<T> {
     }
 
     /// Who this node is, from now on. Connections that stand stay as they
-    /// are. Without credentials nothing new begins.
+    /// are. Without credentials nothing new begins, and a peer whose
+    /// certificates weren't looked at yet is refused. If these aren't good,
+    /// nothing changes.
     pub fn set_credentials(&mut self, who: Option<&Credentials>) -> Result<(), BadCredentials> {
-        self.local = None;
-        self.endpoint.set_server_config(None);
-        let Some(who) = who else { return Ok(()) };
+        let Some(who) = who else {
+            self.local = None;
+            self.endpoint.set_server_config(None);
+            return Ok(());
+        };
         let own = own_id(who).ok_or(BadCredentials)?;
         let tls = self.tls.identity(&who.chain).ok_or(BadCredentials)?;
         let listen = self.tls.listen(&tls, &self.shared);
@@ -398,10 +405,28 @@ impl<T: Tls> Peers<T> {
         }))
     }
 
-    /// Says how often the tree has changed. If that is more than when it
-    /// was asked about a peer, it is asked again.
-    pub fn tree_changed(&mut self, turn: &mut Turn<'_>, changes: u64) {
-        self.changes = self.changes.max(changes);
+    /// Says that the tree may have changed: its service says so, or has
+    /// started again, so that nobody knows. It is asked again about every
+    /// peer, at once, but about each at most once in a second ([`AGAIN`]).
+    ///
+    /// It takes no count. The service's own begins again with each of its
+    /// runs, so two counts say nothing about which is newer.
+    pub fn tree_changed(&mut self, turn: &mut Turn<'_>) {
+        self.changed(turn, TREE);
+    }
+
+    /// Says that the date may have changed by more than the time that has
+    /// passed: it was corrected, the machine slept, or there is one again
+    /// after there was none. The end of every peer's certificates is worked
+    /// out again.
+    pub fn date_changed(&mut self, turn: &mut Turn<'_>) {
+        self.changed(turn, DATE);
+    }
+
+    fn changed(&mut self, turn: &mut Turn<'_>, what: usize) {
+        if let Some(news) = self.news.get_mut(what) {
+            *news = news.saturating_add(1);
+        }
         self.ask(turn.now);
     }
 
@@ -494,27 +519,24 @@ impl<T: Tls> Peers<T> {
             self.endpoint.ignore(incoming);
             return;
         };
-        let known = turn.locator.knows(at.ip());
-        let coming = self.links.values().filter(|l| !l.dialed);
-        let coming = coming.filter(|l| l.verdict.is_none() || l.stage == Stage::Handshake);
-        let coming = coming.filter_map(|l| {
-            let ip = *location(l.quic.remote_address())?.ip();
-            let known = turn.locator.knows(&ip);
-            Some(Coming { ip, known })
-        });
-        let now = turn.now;
-        if !self.gate.admit(now, *at.ip(), known, coming) {
+        let open = self.links.values();
+        let open = open.filter(|l| l.verdict.is_none() || l.stage == Stage::Handshake);
+        let open = open.filter_map(|l| l.place);
+        let owners = turn.locator.owners(at.ip());
+        let (now, own) = (turn.now, local.own);
+        let Some(place) = self.gate.admit(now, *at.ip(), owners, open) else {
             self.endpoint.ignore(incoming);
             return;
-        }
+        };
         let seed = turn.seed();
         let config = Arc::new(self.tls.accept(&local.tls, seed, &self.shared));
         let at = turn.instant();
         match self.endpoint.accept(incoming, at, &mut out, Some(config)) {
             Ok((at, quic)) => {
                 let id = self.new_link();
-                self.links
-                    .insert(at.0, Link::new(id, quic, false, None, now));
+                let mut link = Link::new(id, quic, own, None, now);
+                link.place = Some(place);
+                self.links.insert(at.0, link);
                 self.pump(turn, at.0);
             }
             Err(e) => {
@@ -541,16 +563,15 @@ impl<T: Tls> Peers<T> {
         }
         let mut found = None;
         for (at, link) in &self.links {
-            let asked = [(false, &link.asked), (true, &link.again)];
-            for (again, pending) in asked {
-                if pending.as_ref().is_some_and(|p| p.number == Some(number)) {
-                    found = Some((*at, again));
-                }
+            if link.pending().any(|p| p.number == Some(number)) {
+                let is = |p: &Option<Pending>| p.as_ref().is_some_and(|p| p.number == Some(number));
+                found = Some((*at, link.again.iter().position(is)));
             }
         }
         let taken = match found {
-            Some((at, false)) => self.answered(turn, at, answer),
-            Some((at, true)) => self.answered_again(turn, at, answer),
+            Some((at, None)) => self.answered(turn, at, answer),
+            Some((at, Some(TREE))) => self.tree_again(turn, at, answer),
+            Some((at, Some(_))) => self.date_again(turn, at, answer),
             None => false,
         };
         self.ask(turn.now);
@@ -584,7 +605,7 @@ impl<T: Tls> Peers<T> {
                 return true;
             }
             (Want::Date(chain), Answer::Date(Some(date))) => {
-                match self.look_at(at, &chain, date) {
+                match self.look_at(at, &chain, date, pending.news) {
                     Ok(needs) => {
                         // The verdict is one question, so its time goes on.
                         pending.number = None;
@@ -602,12 +623,13 @@ impl<T: Tls> Peers<T> {
                     pending.number = None;
                     pending.from = turn.now.saturating_add(AGAIN);
                     (Want::Tree(needs, ends), None)
-                } else if ends <= turn.now {
+                } else if ends.at <= turn.now {
                     // They have ended while the tree was asked.
                     self.refuse(turn, at, question, Why::NotInForce);
                     return true;
                 } else {
-                    self.verdict(turn, at, question, *needs, ends, standing);
+                    let news = pending.news;
+                    self.verdict(turn, at, question, *needs, ends, (standing, news));
                     return true;
                 }
             }
@@ -621,9 +643,9 @@ impl<T: Tls> Peers<T> {
         answer.is_none()
     }
 
-    /// Checks a peer's certificates at a date. What is left to ask is the
-    /// tree.
-    fn look_at(&self, at: usize, chain: &[Vec<u8>], date: Now) -> Result<Want, Why> {
+    /// Checks a peer's certificates at a date, asked for after this news.
+    /// What is left to ask is the tree.
+    fn look_at(&self, at: usize, chain: &[Vec<u8>], date: Now, news: u64) -> Result<Want, Why> {
         let (Some(local), Some(link)) = (&self.local, self.links.get(&at)) else {
             return Err(Why::Shutdown);
         };
@@ -631,8 +653,7 @@ impl<T: Tls> Peers<T> {
         let (leaf, issuers) = chain.split_first().ok_or(Why::Handshake)?;
         let leaf = Certificate::decode(leaf).map_err(|_| Why::Handshake)?;
         let issuers: Vec<&[u8]> = issuers.iter().map(Vec::as_slice).collect();
-        let seconds = date.time.seconds();
-        let now = UnixTime::new(seconds).map_err(|_| Why::NotInForce)?;
+        let now = UnixTime::new(date.time.seconds()).map_err(|_| Why::NotInForce)?;
         let purpose = Purpose::RpcNode;
         let needs = validate(&leaf, &issuers, &local.root, &local.realm, purpose, now)
             .map_err(Why::Certificate)?;
@@ -644,18 +665,14 @@ impl<T: Tls> Peers<T> {
             Some(meant) => meant == *node,
             None => true,
         };
-        if !expected || *node == local.own {
+        if !expected || *node == local.own || *node == link.own {
             return Err(Why::AnotherNode);
         }
-        // The first moment after the last second of the three.
         let last = needs
             .listings()
             .not_after()
             .min(local.root.validity().not_after());
-        let left = last.seconds().saturating_add(1).saturating_sub(seconds);
-        let left = u64::try_from(left).unwrap_or(0).saturating_mul(SECOND);
-        let left = left.saturating_sub(date.time.nanos().into());
-        Ok(Want::Tree(Box::new(needs), date.at.saturating_add(left)))
+        Ok(Want::Tree(Box::new(needs), Ends::new(last, date, news)))
     }
 
     /// What the tree says decides.
@@ -665,8 +682,8 @@ impl<T: Tls> Peers<T> {
         at: usize,
         question: [u8; 32],
         needs: NeedsTree,
-        ends: u64,
-        standing: Standing,
+        ends: Ends,
+        (standing, news): (Standing, u64),
     ) {
         let listings = needs.listings();
         let peer = match needs.resolve(standing.statuses) {
@@ -683,7 +700,8 @@ impl<T: Tls> Peers<T> {
                 ends,
                 until: standing.until,
                 again: half(turn.now, standing.until),
-                changes: standing.changes,
+                news,
+                asked: [None; 2],
             });
         }
         let key: CompositeVerifyingKey = peer.key().clone();
@@ -706,27 +724,58 @@ impl<T: Tls> Peers<T> {
     }
 
     /// The tree was asked again about a peer that is in.
-    fn answered_again(&mut self, turn: &mut Turn<'_>, at: usize, answer: Answer) -> bool {
+    fn tree_again(&mut self, turn: &mut Turn<'_>, at: usize, answer: Answer) -> bool {
         let Some(link) = self.links.get_mut(&at) else {
             return false;
         };
         let Answer::Tree(standing) = answer else {
             return false;
         };
+        let [again, _] = &mut link.again;
         let Some(standing) = standing.filter(|s| s.until > turn.now) else {
-            if let Some(pending) = &mut link.again {
+            if let Some(pending) = again {
                 pending.number = None;
                 pending.from = turn.now.saturating_add(AGAIN);
             }
             return true;
         };
-        link.again = None;
+        let news = again.take().map_or(0, |p| p.news);
         if standing.statuses.check().is_err() {
+            // It isn't let in before the others any more. A peer that is
+            // refused in its handshake doesn't lose this: whoever it was may
+            // have shown an old certificate of a good node's.
+            if let Some(node) = link.node.filter(|_| link.proved.is_some()) {
+                turn.locator.refused(node.authority());
+            }
             self.close(turn, at, Close::NotInForce, Why::NotInForce);
         } else if let Some(verdict) = &mut link.verdict {
             verdict.until = standing.until;
             verdict.again = half(turn.now, standing.until);
-            verdict.changes = standing.changes;
+            verdict.news = news;
+        }
+        true
+    }
+
+    /// And so was the date. If there is none, the end stays as it was, until
+    /// there is news or the tree is asked again.
+    fn date_again(&mut self, turn: &mut Turn<'_>, at: usize, answer: Answer) -> bool {
+        let Some(link) = self.links.get_mut(&at) else {
+            return false;
+        };
+        let Answer::Date(date) = answer else {
+            return false;
+        };
+        let [_, again] = &mut link.again;
+        let news = again.take().map_or(0, |p| p.news);
+        let Some(verdict) = &mut link.verdict else {
+            return false;
+        };
+        match date {
+            Some(date) => verdict.ends = Ends::new(verdict.ends.last, date, news),
+            None => verdict.ends.news = news,
+        }
+        if verdict.ends.at <= turn.now {
+            self.close(turn, at, Close::NotInForce, Why::NotInForce);
         }
         true
     }
@@ -787,6 +836,7 @@ impl<T: Tls> Peers<T> {
             },
             tls: question.id,
             number: None,
+            news: 0,
             from: now,
             until,
         });
@@ -938,9 +988,11 @@ impl<T: Tls> Peers<T> {
         }
     }
 
-    /// Chooses between this connection and the one that stands.
+    /// Chooses between this connection and the one that stands. **Then this
+    /// one stands, is leaving or is over,** whatever has become of this
+    /// node's credentials meanwhile: the peer chooses too, and knows nothing
+    /// of that.
     fn confirm(&mut self, turn: &mut Turn<'_>, at: usize, node: ObjectId, theirs: [u8; 16]) {
-        let Some(own) = self.own() else { return };
         let still = |l: &Link| l.stage != Stage::Over;
         if !self.links.get(&at).is_some_and(still) {
             return;
@@ -967,8 +1019,8 @@ impl<T: Tls> Peers<T> {
             return self.stands(node, at);
         };
         let opener = |at: usize| {
-            let dialed = self.links.get(&at).is_some_and(|l| l.dialed);
-            if dialed { own } else { node }
+            let dialed = self.links.get(&at).filter(|l| l.dialed);
+            dialed.map_or(node, |l| l.own)
         };
         let (stays, goes) = if opener(at) < opener(first) {
             (at, first)
@@ -1017,7 +1069,8 @@ impl<T: Tls> Peers<T> {
             return;
         }
         link.enter(Stage::Over, turn.now);
-        let numbers = [link.asked.take(), link.again.take()];
+        let [tree, date] = &mut link.again;
+        let numbers = [link.asked.take(), tree.take(), date.take()];
         let (node, dialed, remote) = (link.node, link.dialed, link.dialed_to);
         for number in numbers.into_iter().flatten().filter_map(|p| p.number) {
             let taken = !self.questions.iter().any(|q| q.number == number);
@@ -1140,12 +1193,17 @@ impl<T: Tls> Peers<T> {
             link.pinged = now;
             link.quic.ping();
         }
-        if let Some(lost) = link.again.take_if(|p| p.until <= now) {
-            // It is asked again, under another number.
-            self.questions.retain(|q| Some(q.number) != lost.number);
+        for again in &mut link.again {
+            if let Some(lost) = again.take_if(|p| p.until <= now) {
+                // It is asked again, under another number.
+                self.questions.retain(|q| Some(q.number) != lost.number);
+                if let Some(verdict) = &mut link.verdict {
+                    verdict.again = now;
+                }
+            }
         }
         let verdict = link.verdict.as_ref();
-        if verdict.is_some_and(|v| v.ends.min(v.until) <= now) {
+        if verdict.is_some_and(|v| v.ends.at.min(v.until) <= now) {
             return self.close(turn, at, Close::NotInForce, Why::NotInForce);
         }
         if link.asked.as_ref().is_some_and(|p| p.until <= now) {
@@ -1176,34 +1234,34 @@ impl<T: Tls> Peers<T> {
         if self.signing.is_some_and(|(_, until)| until <= now) {
             self.signing = None;
         }
-        let changes = self.changes;
+        let news = self.news;
         for link in self.links.values_mut() {
             if link.stage == Stage::Over {
                 continue;
             }
-            if let Some(verdict) = &link.verdict
-                && link.again.is_none()
-                && (verdict.again <= now || verdict.changes < changes)
-            {
-                link.again = Some(Pending {
-                    want: Want::Again,
-                    tls: [0; 32],
-                    number: None,
-                    from: now,
-                    until: now.saturating_add(SILENCE),
-                });
-            }
-            let listings = link.verdict.as_ref().map(|v| &v.listings);
-            for pending in [&mut link.asked, &mut link.again].into_iter().flatten() {
+            link.renew(now, news);
+            let Link {
+                asked,
+                again: [tree, date],
+                verdict,
+                ..
+            } = link;
+            let listings = verdict.as_ref().map(|v| &v.listings);
+            for pending in [asked, tree, date].into_iter().flatten() {
                 if pending.number.is_some() || pending.from > now {
                     continue;
                 }
+                let [of_tree, of_date] = news;
                 let ask = match (&pending.want, listings) {
-                    (Want::Date(_), _) => Ask::Date,
+                    (Want::Date(_) | Want::DateAgain, _) => Ask::Date,
                     (Want::Tree(needs, _), _) => Ask::Tree(Box::new(needs.listings())),
-                    (Want::Again, Some(listings)) => Ask::Tree(Box::new(listings.clone())),
+                    (Want::TreeAgain, Some(listings)) => Ask::Tree(Box::new(listings.clone())),
                     // Signatures take turns, below.
-                    (Want::Signature(_) | Want::Again, _) => continue,
+                    (Want::Signature(_) | Want::TreeAgain, _) => continue,
+                };
+                pending.news = match ask {
+                    Ask::Date => of_date,
+                    _ => of_tree,
                 };
                 self.last += 1;
                 pending.number = Some(self.last);
@@ -1277,13 +1335,14 @@ impl<T: Tls> Peers<T> {
 
     fn open(&mut self, turn: &mut Turn<'_>, node: ObjectId, to: Location) -> Option<()> {
         let local = self.local.as_ref()?;
+        let own = local.own;
         let config = self.tls.client(&local.tls, turn.seed(), &self.shared);
         let remote = SocketAddr::from((*to.ip(), to.port()));
         let at = turn.instant();
         let (at, quic): (_, Connection) =
             self.endpoint.connect(at, config, remote, NO_NAME).ok()?;
         let id = self.new_link();
-        let mut link = Link::new(id, quic, true, Some(node), turn.now);
+        let mut link = Link::new(id, quic, own, Some(node), turn.now);
         link.dialed_to = Some(to);
         self.links.insert(at.0, link);
         self.pump(turn, at.0);
@@ -1309,7 +1368,7 @@ impl<T: Tls> Peers<T> {
             }
             let peer = link.node.and_then(|n| self.peers.get(&n));
             link.limit(peer).into_iter().for_each(&mut at);
-            for pending in [&link.asked, &link.again].into_iter().flatten() {
+            for pending in link.pending() {
                 at(pending.until);
                 // A signature that waits for its turn is seen to when the one
                 // before it is there.
@@ -1319,8 +1378,9 @@ impl<T: Tls> Peers<T> {
                 }
             }
             if let Some(verdict) = &link.verdict {
-                at(verdict.ends.min(verdict.until));
-                if link.again.is_none() {
+                at(verdict.ends.at.min(verdict.until));
+                let [tree, _] = &link.again;
+                if tree.is_none() {
                     at(verdict.again);
                 }
             }
@@ -1367,6 +1427,10 @@ impl<T: Tls> Peers<T> {
         None
     }
 }
+
+/// The places in [`Peers`]'s and a link's pairs for the tree and the date.
+const TREE: usize = 0;
+const DATE: usize = 1;
 
 /// The name that quinn wants to have for a server. It is in no packet.
 const NO_NAME: &str = "node.invalid";
@@ -1472,6 +1536,43 @@ fn read_hello(octets: &[u8]) -> Option<[u8; 16]> {
 }
 
 impl Link {
+    /// Every question that isn't answered yet.
+    fn pending(&self) -> impl Iterator<Item = &Pending> {
+        self.asked.iter().chain(self.again.iter().flatten())
+    }
+
+    /// The tree and the date are due to be asked again, for a peer that is
+    /// in: the tree when half of its answer's time is gone or when there is
+    /// news of it, and the date each time that the tree is, and when there is
+    /// news of the date.
+    fn renew(&mut self, now: u64, [tree, date]: [u64; 2]) {
+        let Some(verdict) = &mut self.verdict else {
+            return;
+        };
+        let [tree_again, date_again] = &mut self.again;
+        let [tree_asked, date_asked] = &mut verdict.asked;
+        let again = |want, slot: &mut Option<Pending>, asked: &mut Option<u64>| {
+            // News may come often, and each answer costs its server a while.
+            let from = asked.map_or(now, |at| at.saturating_add(AGAIN).max(now));
+            *asked = Some(from);
+            *slot = Some(Pending {
+                want,
+                tls: [0; 32],
+                number: None,
+                news: 0,
+                from,
+                until: from.saturating_add(SILENCE),
+            });
+        };
+        let of_tree = tree_again.is_none() && (verdict.again <= now || verdict.news < tree);
+        if of_tree {
+            again(Want::TreeAgain, tree_again, tree_asked);
+        }
+        if date_again.is_none() && (of_tree || verdict.ends.news < date) {
+            again(Want::DateAgain, date_again, date_asked);
+        }
+    }
+
     /// Lets quinn do what is due. A timer may be set again for a time that
     /// has passed too: each of quinn's probes doubles the time to the next.
     fn time_passes(&mut self, now: u64) {

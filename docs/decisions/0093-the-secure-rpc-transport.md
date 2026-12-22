@@ -44,7 +44,9 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    - Then the tree is asked about the certificate, its CA's, and the node itself. A node that is revoked, absent or not active is refused.
    - **A node that was dialed must be the one that was meant.** One that dialed us may be any node of the realm but ourselves.
    - Only a finished handshake tells the locator where a node is ([0089](0089-node-networking.md), rule 5, proposed).
-   - **The verdict isn't for good.** The connection closes when the first of the certificates ends, when the tree revokes one of them or the node, or when the tree's last answer no longer stands. That is for as long as the realm lets a node go without a newer root. The tree is asked again when it has changed, and at the latest when half of that time is gone. This is [0020](0020-realm-certificate-authority.md), rule 7.
+   - **The verdict isn't for good.** The connection closes when the first of the certificates ends, when the tree revokes one of them or the node, or when the tree's last answer no longer stands. That is for as long as the realm lets a node go without a newer root. The tree is asked again when it may have changed, and at the latest when half of that time is gone. This is [0020](0020-realm-certificate-authority.md), rule 7.
+   - **The engine takes no count of the tree's changes.** The tree's service counts from its own start, so a count that is lower may be the newer one. Whoever answers for the tree says only that something may have changed, also when that service was started again. News that comes often costs one question a second for each peer.
+   - **The date is asked for again with the tree,** and when it was corrected or the node slept. Then the end of the certificates is worked out again: a node's count stands still in sleep, and a date can be wrong ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). While there is no date, the last end holds.
    - **Planned:** C30a's library answers for the tree. Until it is joined, production has a tree that lists nobody.
 5. **One connection for each pair of nodes, with calls both ways.** *The connections are built. The calls are planned.*
    - **Each end says hello first:** the method `peer_hello`, alone on the end's first one-way stream, with one number. The number stands for all that the end holds of its peer. It is drawn at random when the end holds nothing, and dropped with the last connection that carried it.
@@ -57,12 +59,13 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 7. **Codes that close a connection:** 0x10, another connection stays; 0x11, a certificate isn't in force; 0x12, no place; 0x13, a rule was broken. *Built.* The six codes that reset a stream are the [call-language note's](../design/call-language.md#quic-resets).
 8. **What a stranger can use up is small.** *Built.*
    - A first packet from an address without a valid token gets a Retry, and nothing is kept for it.
-   - At most 4 handshakes run at once: 2 that this node dialed and 2 that came. Of those 2, one is only for addresses that the locator knows. One address has one handshake at a time, and begins one every 2 seconds. All unknown addresses together begin one every 2 seconds.
+   - At most 6 handshakes run at once: 2 that this node dialed and 4 that came. Of those 4, one is for strangers, and 3 are for known nodes: those that the locator has at the address that the handshake comes from. One address has one handshake at a time, and begins one every 2 seconds. So does one known node, wherever it comes from. All strangers together have one, and begin one every 2 seconds.
+   - **A place is a node's and not an address's,** so a bad node with many addresses has one place. **When the tree refuses a node that was let in, the locator no longer counts it as known.** A node whose handshake is refused keeps what it had, because anybody can show an old certificate of a good node.
    - **Over these limits the node is silent,** so the client asks again by itself.
    - One signature is asked for at a time.
    - Questions that follow each other with nothing from the peer in between have 20 seconds together, since the peer gives up after 30 seconds of silence. A handshake has 60 seconds. At the end that dialed, that includes the peer's hello. A server waits 10 seconds for the client's.
    - A handshake message has at most 4 KiB, a chain of certificates at most 9 of them, and all handshake octets of an end 32 KiB.
-   - **A stranger with a real address can keep the one open place busy.** Known peers and the node's own dialing go on.
+   - **A stranger with a real address can keep the one open place busy.** Known peers and the node's own dialing go on. So a node that this one has never met, and that nobody configured, may have to wait for as long as that goes on, or be dialed from here.
 9. **The limits of a connection.** *Built. None is part of the protocol, and each is one constant.*
 
    | Limit | Value |
@@ -74,11 +77,13 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    | Idle timeout | 30 s |
    | Keep-alive | Every 10 s, while something is held of the peer |
    | A datagram's payload | 1,200 octets, then probed up to 1,452 |
+   | Packets remembered until the peer has them | For each of QUIC's three packet number spaces, 128 that ask for an acknowledgment and the last 64 that don't. At 128, only probes are sent |
    | Pieces of streams, for a connection | 512 after neighbors are joined, and 32 KiB that only small pieces keep alive. Over it, the connection ends |
    | After an attempt to connect fails | 1 s, doubling to 60 s |
 
    - **The bound on pieces counts all of a connection's streams together.** quinn counts each stream alone, so that one peer could make a connection keep 5.8 MiB. Now the most that was measured is 0.5 MiB. A peer that means well makes about 55 gaps when it loses every other packet of a full window.
-   - **The heap has 10 MiB. With every limit full at once, a quarter of it is still free.** A test runs the whole engine that way and holds the constant to it. It adds the long messages of rule 11, which aren't built, by their size.
+   - **The bound on remembered packets is ours too.** quinn bounds the octets that are on their way, and not how many packets they are in. A peer that acknowledged nothing could fill the heap, even a stranger during its handshake.
+   - **The heap has 11 MiB. With every limit full at once, a quarter of it is still free.** A test runs the whole engine that way and holds the constant to it. It adds the long messages of rule 11, which aren't built, by their size.
    - An idle timeout of 30 seconds is shorter than the 38 for which a dead router can go unnoticed ([0089](0089-node-networking.md), Consequences). So the connection ends, and the next address is tried.
 10. **The port is UDP 51515,** for what a node dials too, so where a peer comes from is where it can be dialed. *Built in the engine. The IP server's table has the same number.*
 11. **Long messages.** *Planned, but for the limit.* A message's body has at most 256 KiB between nodes. The limit is built. An end sends one long message at a time on a connection, and a receiver has one place for each peer, so that messages can't block each other.
@@ -102,7 +107,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 - **The handshake costs a second run of its key exchange for each question.** In return, nothing on the node waits for the key service, and rustls isn't patched. A new version of rustls that draws its randomness in another order would still work. One whose runs can't be repeated wouldn't, and a test would say so.
 - **One handshake runs at a time in a process,** since rustls takes its randomness through a static. The engine has one thread, so nothing waits for this. Tests take turns.
 - **ASPIS carries a changed quinn-proto,** and has to move the changes to each new version. The tests against the unmodified one show that the two still understand each other.
-- **An approved node can still do harm within its limits:** it can end its own connections, and keep its own places busy. Which node may call what is C39's to decide.
+- **An approved node can still do harm within its limits:** it can end its own connections, and keep its own places busy. Three such nodes together can keep the three places for known nodes busy, until the tree revokes them. The node's own dialing goes on, with 2 places in which the nodes that it wants take turns. Which node may call what is C39's to decide.
 - **[0051](0051-scheduling-timers-and-deadlines.md), rule 3 gets a pointer to rule 12.** Other accepted records change when the code that they speak of is built: [0070](0070-the-object-id-format.md), rule 5 (two numbers), [0071](0071-the-call-runtime.md), rules 4, 5 and 7, [0072](0072-the-bind-interface-and-bootstrap-binding.md), rules 5 and 6, [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2 and [0082](0082-supervision-of-system-servers.md), rule 2.
 - **[0069](0069-cryptography-libraries.md), rule 6 waits for the answer to Q21** (rule 2).
 - **Still open:** how much of a core the server gets, and how long a handshake takes on the target; what a session's life across a long break is; more than 256 KiB in a message; and whether the peer's certificate may be renewed without a new connection, which C36 has to say.
