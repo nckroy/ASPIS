@@ -54,8 +54,11 @@ interface interrupt_control {
     /// slots after it; through GICv2m the handlers go from `destination`,
     /// their count rounded up to a power of two. `table` from a dying
     /// job's untyped memory is refused `job_dying`. Returns the doorbell's
-    /// physical address, vector 0's data, and the handlers made. A long
-    /// operation.
+    /// physical address, vector 0's data, and the handlers made. A
+    /// requester that an IOMMU translates for is refused
+    /// `invalid_argument`: its MSIs go through its device capability alone
+    /// (`aspis.kernel.device`'s `msi_alloc`; ADR 0075, rule 4), since only
+    /// that maps the doorbell for it. A long operation.
     @2 msi_alloc(requester: u32, count: u64, table: slot<aspis.kernel.untyped/1>?, [sensitive] destination: u64) -> (doorbell: u64, data: u64, handlers: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable, no_memory, job_dying);
 
     /// Sets up the ITS's tables from `memory`. A piece too small is

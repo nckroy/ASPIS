@@ -427,6 +427,10 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         DEVICE_UNMAP => long(t, device::unmap(t, x[0], x[1], &mut budget())),
         DEVICE_RESOLVE => device::resolve(t, x[0], x[1]),
         DEVICE_FAULTS => device::faults(t, x[0]),
+        DEVICE_MSI_ALLOC => long(
+            t,
+            irq::device_msi_alloc(t, x[0], [x[1], x[2], x[3]], &mut budget()),
+        ),
         _ => {
             #[cfg(aspis_test_build)]
             crate::testing::status::forget(t);

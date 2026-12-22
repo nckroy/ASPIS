@@ -52,7 +52,7 @@ use crate::mm::phys::{DirectMem, Window};
 use crate::mm::{self, BootCell, devices};
 use aspis_ksmmu::caps::{Caps, Unusable};
 use aspis_ksmmu::cmd::Command;
-use aspis_ksmmu::idmap::{Properties, RootComplex};
+use aspis_ksmmu::idmap::{Properties, RootComplex, Route};
 use aspis_ksmmu::queue::{COMMANDS, EVENTS, Failure, WAIT_BOUND, WaitStep, wait_step};
 use aspis_ksmmu::regs::{self, CR0_CMDQEN, CR0_EVENTQEN, CR0_SMMUEN};
 use aspis_ksmmu::size::{self, Role, Tables};
@@ -62,7 +62,7 @@ use kcap::cap::{Cap, SmmuRole};
 use kcap::ops::{self, Error};
 use kcap::preempt::{Budget, Pending, Preempted};
 use kipc::msg::Status;
-use kirq::msi::MAX_BRIDGES;
+use kirq::msi::{MAX_BRIDGES, Rid};
 
 /// Why the kernel doesn't drive an SMMU: every stream through it aborts, and
 /// a device behind it is unavailable.
@@ -684,6 +684,34 @@ pub fn setup<P: Pending>(
         );
     }
     Ok(r.map_err(SetupError::from))
+}
+
+/// Whether no IOMMU translates for the PCIe requester `rid`, so that
+/// interrupt control may ask for its MSIs (ADR 0075, rule 4). False too where
+/// the device tree doesn't say how it reaches memory, or no host bridge
+/// serves it.
+pub fn is_untranslated(rid: Rid) -> bool {
+    #[cfg(aspis_test_build)]
+    if AS_UNTRANSLATED.load(Ordering::Relaxed) {
+        return true;
+    }
+    matches!(with(|s| s.route(rid.word())), Route::Untranslated(_))
+}
+
+/// In test builds, makes [`is_untranslated`] true of every requester.
+#[cfg(aspis_test_build)]
+static AS_UNTRANSLATED: AtomicBool = AtomicBool::new(false);
+
+/// In test builds, runs `f` as on a machine with no IOMMU, as far as
+/// interrupt control's `msi_alloc` can tell: QEMU's SMMU translates for every
+/// requester, so none of its calls from EL0 would succeed there. Only the
+/// tests of those calls use it, around each call alone.
+#[cfg(aspis_test_build)]
+pub fn as_untranslated<R>(f: impl FnOnce() -> R) -> R {
+    assert!(!AS_UNTRANSLATED.swap(true, Ordering::Relaxed));
+    let r = f();
+    AS_UNTRANSLATED.store(false, Ordering::Relaxed);
+    r
 }
 
 /// In test builds, makes a later wait for the SMMU fail, as one that never

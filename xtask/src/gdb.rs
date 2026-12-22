@@ -396,13 +396,14 @@ mod tests {
             "--smp",
             "1",
             "--virtualization",
+            "--no-iommu",
             "--direct",
             "--window",
         ]))
         .unwrap();
         assert_eq!(o.gdb, Some(DEFAULT_PORT));
         assert_eq!(o.flavor, Flavor::Test);
-        assert!(o.virtualization && o.direct && o.window);
+        assert!(o.virtualization && !o.iommu && o.direct && o.window);
     }
 
     #[test]

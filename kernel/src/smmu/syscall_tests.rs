@@ -8,8 +8,8 @@
 //! declares. The calls' work is tested in `super::device_tests`.
 //!
 //! `super::tests`'s sequence calls [`setup_refused`] while the SMMU is off
-//! and
-//! [`devices`] and [`long_calls`] once it translates; the control's own calls need no SMMU.
+//! and [`devices`], [`long_calls`] and [`msis`] once it translates; the
+//! control's own calls need no SMMU.
 
 use super::device_tests::{BITS, RID};
 use super::*;
@@ -130,6 +130,7 @@ crate::kernel_test!(device_control_calls, {
         dv::unmap::INDEX,
         dv::resolve::INDEX,
         dv::faults::INDEX,
+        dv::msi_alloc::INDEX,
     ] {
         // Map looks its memory up first, so it names the control for that.
         let w = [ca, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -302,6 +303,129 @@ pub fn devices(sc: &mut Scratch) {
     cap::revoke(ram);
     assert!(cap::cap(dev).is_null());
     assert_eq!(super::device::live_streams(), 0);
+}
+
+/// A device's MSIs (ADR 0075, rule 4): interrupt control may not ask for
+/// them behind the SMMU, and the device gets exactly as many as it asks for,
+/// at its doorbell's I/O address, from the kernel's own interrupt control.
+/// Through GICv2m, and through the ITS where a test has set it up; until
+/// then the device is refused too.
+pub fn msis(sc: &mut Scratch) {
+    use crate::irq::its;
+    use crate::irq::its::ItsState;
+    use abi::interrupt_control_v1 as ic;
+    use kvm::dma::DOORBELL_IO;
+    const UNAVAILABLE: u64 = own(Status::Unavailable as u16);
+    let v2m = crate::irq::get().and_then(|i| i.v2m_frames().next());
+    let on = v2m.is_some() || its::state() == ItsState::Enabled;
+    let c = root_control(sc);
+    let ram = sc.make(ObjectType::Untyped(17));
+    let table = sc.make(ObjectType::Untyped(19));
+    let dev = sc.take();
+    // The ITS's object goes first, then three handlers; the fourth slot is
+    // GICv2m's to leave alone, which rounds nothing up here.
+    let slots: [SlotRef; 4] = core::array::from_fn(|_| sc.take());
+    let (ca, da) = (sc.addr_of(c), sc.addr_of(dev));
+    let (dst, full) = (sc.addr_of(slots[0]), da);
+    let ut = if v2m.is_some() { 0 } else { sc.addr_of(table) };
+    let control = cboot::address(cboot::IRQ_CONTROL, 0);
+    let count = 3 | 1 << (32 + this_core().index);
+
+    let mut p = Proc::new(sc);
+    let refused = p.push(
+        iface::INTERRUPT_CONTROL,
+        ic::msi_alloc::INDEX,
+        control,
+        &words(&ic::msi_alloc::In {
+            requester: u64::from(RID),
+            count,
+            table: ut,
+            destination: dst,
+        }),
+    );
+    let made = p.push(
+        DEVICE,
+        dv::make_device::INDEX,
+        ca,
+        &words(&dv::make_device::In {
+            requester: u64::from(RID),
+            memory: sc.addr_of(ram),
+            bits: u64::from(BITS),
+            destination: da,
+        }),
+    );
+    let ask = |count, table, destination| {
+        words(&dv::msi_alloc::In {
+            count,
+            table,
+            destination,
+        })
+    };
+    let m = dv::msi_alloc::INDEX;
+    let cores = count & !0xff;
+    let bad = [
+        (ask(cores, ut, dst), INVALID_ARGUMENT),
+        (ask(cores | 65, ut, dst), INVALID_ARGUMENT),
+        (ask(3, ut, dst), INVALID_ARGUMENT),
+        (ask(1 << 40 | count, ut, dst), INVALID_ARGUMENT),
+        (ask(count, ut, 1 << 63), INVALID_CAPABILITY),
+        (ask(count, ut, full), if on { BUSY } else { UNAVAILABLE }),
+    ]
+    .map(|(w, want)| (p.push(DEVICE, m, da, &w), want));
+    let asked = p.push(DEVICE, m, da, &ask(count, ut, dst));
+    let resolved = p.push(
+        DEVICE,
+        dv::resolve::INDEX,
+        da,
+        &words(&dv::resolve::In {
+            io_address: DOORBELL_IO,
+        }),
+    );
+    p.run(sc);
+    assert_eq!(p.ret(refused), INVALID_ARGUMENT);
+    assert_eq!(p.ret(made), OK);
+    for (k, (i, want)) in bad.into_iter().enumerate() {
+        assert_eq!(p.ret(i), want, "refusal {k}");
+    }
+    // The doorbell is no mapping of the driver's.
+    assert_eq!(p.ret(resolved), INVALID_ARGUMENT);
+    crate::testing::audit::full();
+    if !on {
+        assert_eq!(p.ret(asked), UNAVAILABLE);
+        assert!(slots.iter().all(|&s| cap::cap(s).is_null()));
+        cap::revoke(ram);
+        return;
+    }
+    assert_eq!(p.ret(asked), OK);
+    let o = p.out::<dv::msi_alloc::Out>(asked);
+    let page = PAGE_SIZE - 1;
+    let doorbell = v2m.map_or_else(its::doorbell, |f| f.doorbell());
+    assert_eq!((o.doorbell, o.handlers), (DOORBELL_IO | doorbell & page, 3));
+    let first = usize::from(v2m.is_none());
+    let handlers = &slots[first..first + 3];
+    let own = cboot::original(cboot::ORIGINAL_IRQ_CONTROL);
+    for &h in handlers {
+        assert!(matches!(cap::cap(h), Cap::IrqHandler { .. }));
+        assert!(crate::root_tests::is_child(own, h));
+        assert!(!crate::root_tests::is_child(
+            cboot::root_slot(cboot::IRQ_CONTROL),
+            h
+        ));
+    }
+    assert_eq!(cap::cap(slots[3]).is_null(), v2m.is_some());
+    // Revoking the device's memory ends the device, and its stream with
+    // it; the handlers are no part of it, and go when they are deleted.
+    cap::revoke(ram);
+    assert!(cap::cap(dev).is_null());
+    assert_eq!(super::device::live_streams(), 0);
+    crate::testing::audit::full();
+    for &h in handlers {
+        assert!(!cap::cap(h).is_null());
+        cap::delete(h);
+    }
+    if v2m.is_none() {
+        cap::delete(slots[0]);
+    }
 }
 
 /// The long calls, with every preemption point finding an interrupt

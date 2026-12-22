@@ -439,6 +439,78 @@ err@m-faults--reply	OK {"count":"1","address":"1","reason":"page_request","write
 err@m-faults--reply	ok {"count":"1","address":"1","reason":"page_request","write":True}
 err@m-faults--reply	ok {"count":1,"address":"1","reason":"page_request","write":true}
 err@m-faults--reply	ok {"address":"1","count":"1","reason":"page_request","write":true}
+ok@m-msi-alloc--args	{"count":"0","table":null,"destination":null}
+ok@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"0","table":null,"destination":null}
+ok@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc -
+ok@m-msi-alloc--args	{"count":"1","table":null,"destination":null}
+ok@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"1","table":null,"destination":null}
+ok@m-msi-alloc--args	{"count":"18446744073709551615","table":null,"destination":null}
+ok@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"18446744073709551615","table":null,"destination":null}
+err@m-msi-alloc--args	{ "count":"0","table":null,"destination":null}
+err@m-msi-alloc--args	{"count":"0","table":Null,"destination":null}
+err@m-msi-alloc--args	{"count":0,"table":null,"destination":null}
+err@m-msi-alloc--args	{"count":"0","table":"x","destination":null}
+err@m-msi-alloc--args	{"table":null,"count":"0","destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - { "count":"0","table":null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"0","table":Null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":0,"table":null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"0","table":"x","destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"table":null,"count":"0","destination":null}
+err@m-msi-alloc--args	{ "count":"1","table":null,"destination":null}
+err@m-msi-alloc--args	{"count":"1","table":Null,"destination":null}
+err@m-msi-alloc--args	{"count":1,"table":null,"destination":null}
+err@m-msi-alloc--args	{"count":"1","table":"x","destination":null}
+err@m-msi-alloc--args	{"table":null,"count":"1","destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - { "count":"1","table":null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"1","table":Null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":1,"table":null,"destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"count":"1","table":"x","destination":null}
+err@m-msi-alloc--call	aspis.kernel.device/1/msi_alloc - {"table":null,"count":"1","destination":null}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"0","handlers":"0"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"0","handlers":"0"}
+ok@m-msi-alloc--reply	ok
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!invalid_capability
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!wrong_kind
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!invalid_argument
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!busy
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!unavailable
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!no_memory
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!job_dying
+ok@m-msi-alloc--reply	failed aspis.kernel.device/1!at_limit
+ok@m-msi-alloc--reply	refused aspis.rpc/1!malformed
+ok@m-msi-alloc--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-msi-alloc--results	{"doorbell":"1","data":"1","handlers":"1"}
+ok@m-msi-alloc--reply	ok {"doorbell":"1","data":"1","handlers":"1"}
+ok@m-msi-alloc--results	{"doorbell":"18446744073709551615","data":"0","handlers":"0"}
+ok@m-msi-alloc--reply	ok {"doorbell":"18446744073709551615","data":"0","handlers":"0"}
+ok@m-msi-alloc--results	{"doorbell":"1","data":"0","handlers":"0"}
+ok@m-msi-alloc--reply	ok {"doorbell":"1","data":"0","handlers":"0"}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"18446744073709551615","handlers":"0"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"18446744073709551615","handlers":"0"}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"1","handlers":"0"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"1","handlers":"0"}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"0","handlers":"18446744073709551615"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"0","handlers":"18446744073709551615"}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"0","handlers":"1"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"0","handlers":"1"}
+ok@m-msi-alloc--results	{"doorbell":"0","data":"0","handlers":"0","@4":"AQI"}
+ok@m-msi-alloc--reply	ok {"doorbell":"0","data":"0","handlers":"0","@4":"AQI"}
+ok@m-msi-alloc--results	{"doorbell":"1","data":"1","handlers":"1","@4":"AQI"}
+ok@m-msi-alloc--reply	ok {"doorbell":"1","data":"1","handlers":"1","@4":"AQI"}
+err@m-msi-alloc--results	{ "doorbell":"0","data":"0","handlers":"0"}
+err@m-msi-alloc--results	{"doorbell":0,"data":"0","handlers":"0"}
+err@m-msi-alloc--results	{"data":"0","doorbell":"0","handlers":"0"}
+err@m-msi-alloc--reply	ok { "doorbell":"0","data":"0","handlers":"0"}
+err@m-msi-alloc--reply	OK {"doorbell":"0","data":"0","handlers":"0"}
+err@m-msi-alloc--reply	ok {"doorbell":0,"data":"0","handlers":"0"}
+err@m-msi-alloc--reply	ok {"data":"0","doorbell":"0","handlers":"0"}
+err@m-msi-alloc--results	{ "doorbell":"1","data":"1","handlers":"1"}
+err@m-msi-alloc--results	{"doorbell":1,"data":"1","handlers":"1"}
+err@m-msi-alloc--results	{"data":"1","doorbell":"1","handlers":"1"}
+err@m-msi-alloc--reply	ok { "doorbell":"1","data":"1","handlers":"1"}
+err@m-msi-alloc--reply	OK {"doorbell":"1","data":"1","handlers":"1"}
+err@m-msi-alloc--reply	ok {"doorbell":1,"data":"1","handlers":"1"}
+err@m-msi-alloc--reply	ok {"data":"1","doorbell":"1","handlers":"1"}
 ok@e-object-destroyed	{}
 ok@e-object-destroyed	{"@1":"AQI"}
 err@e-object-destroyed	{ }

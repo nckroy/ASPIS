@@ -690,7 +690,7 @@ fn step_end_to_end(sc: &mut Scratch, s: SlotRef, id: u16) {
     let (ua, fa) = (sc.addr_of(u), sc.addr_of(first));
     let x2 = 2 | (online() as u64) << 32;
     let spec = trap_regs_call(MSI_ALLOC, [CONTROL, rid(id).word() as u64, x2, ua, fa], 0);
-    let got: [u64; 4] = run_restarted(sc, s, spec);
+    let got: [u64; 4] = crate::smmu::as_untranslated(|| run_restarted(sc, s, spec));
     let pa = crate::mm::gic_layout().unwrap().its().unwrap().frame.base;
     assert_eq!(got, [Status::Ok as u64, pa + reg::TRANSLATER as u64, 0, 2]);
     assert!(matches!(cap::cap(first), Cap::ItsDevice { .. }));

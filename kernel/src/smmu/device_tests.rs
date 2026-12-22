@@ -128,6 +128,7 @@ pub fn steps(f: Mmio) {
     for step in [
         super::syscall_tests::devices,
         super::syscall_tests::long_calls,
+        super::syscall_tests::msis,
         mint_end_and_mint_again,
         aliases,
         mappings,
@@ -138,7 +139,8 @@ pub fn steps(f: Mmio) {
         untranslated,
         the_audit_finds_broken_devices,
     ] {
-        let mut sc = scratch(20);
+        // Room for an ITS device's table, of 2^19 octets, beside the rest.
+        let mut sc = scratch(21);
         step(&mut sc);
         sc.finish();
         full();

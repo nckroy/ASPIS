@@ -164,6 +164,7 @@ const ROWS: &[(u16, u16, [Src; 8])] = &[
     (iface::DEVICE, abi::device_v1::unmap::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
     (iface::DEVICE, abi::device_v1::resolve::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
     (iface::DEVICE, abi::device_v1::faults::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::msi_alloc::INDEX, [T, W(0), W(1), W(2), Z, Z, Z, Z]),
 ];
 
 /// Request word `i`'s sentinel.

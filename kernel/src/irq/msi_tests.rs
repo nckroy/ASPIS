@@ -245,7 +245,9 @@ crate::kernel_smp_test!(v2m_alloc_and_write, {
     let uart = irq().reserved().uart;
     let is_free =
         |i: u32| uart != Some(Intid(i)) && handler::is_clear(handler::entry(Intid(i)).unwrap());
-    let (block, _) = kirq::msi::v2m_block(f.first, f.count, 4, is_free).expect("no free block");
+    let (block, _) =
+        kirq::msi::v2m_block(f.first, f.count, 4, kirq::msi::Block::PowerOfTwo, is_free)
+            .expect("no free block");
     for hook in [&super::TARGET_FAILS, &super::v2m::ISSUE_FAILS] {
         hook.set(3);
         assert_eq!(
@@ -343,14 +345,14 @@ crate::kernel_smp_test!(v2m_trap_calls, {
     // Reserved bits refused.
     let bad = call(fa, 1 << 32, x2);
     assert_eq!(
-        run_call(&mut sc, s, bad),
+        crate::smmu::as_untranslated(|| run_call(&mut sc, s, bad)),
         [Status::InvalidArgument as u64, 0]
     );
     // Destinations that run past the CNode's last slot.
     let last = sc.addr(cboot::SLOTS - 1);
     assert!(cap::cap(sc.slot(cboot::SLOTS - 1)).is_null());
     assert_eq!(
-        run_call(&mut sc, s, call(last, DEVICE.word() as u64, x2)),
+        crate::smmu::as_untranslated(|| run_call(&mut sc, s, call(last, DEVICE.word() as u64, x2))),
         [Status::InvalidArgument as u64, 0]
     );
     assert!(cap::cap(sc.slot(cboot::SLOTS - 1)).is_null());
@@ -373,14 +375,19 @@ crate::kernel_smp_test!(v2m_trap_calls, {
     assert_eq!(b, a.offset(cboot::SLOTS), "the CNodes aren't adjacent");
     let end_of_a = cboot::address(r, cboot::SLOTS - 1);
     assert_eq!(
-        run_call(&mut sc, s, call(end_of_a, DEVICE.word() as u64, x2)),
+        crate::smmu::as_untranslated(|| run_call(
+            &mut sc,
+            s,
+            call(end_of_a, DEVICE.word() as u64, x2)
+        )),
         [Status::InvalidArgument as u64, 0]
     );
     assert!(cap::cap(a.offset(cboot::SLOTS - 1)).is_null() && cap::cap(b).is_null());
     cap::delete(cboot::root_slot(r));
     cap::delete(cboot::root_slot(r + 1));
     // Two vectors on this core.
-    let got = run_call(&mut sc, s, call(fa, DEVICE.word() as u64, x2));
+    let got =
+        crate::smmu::as_untranslated(|| run_call(&mut sc, s, call(fa, DEVICE.word() as u64, x2)));
     assert_eq!(got, [0, f.doorbell()]);
     let (h0, h1) = (entry(first), entry(first.offset(1)));
     assert_eq!(handler::state_of(h1).kind, EntryKind::V2mSpi);

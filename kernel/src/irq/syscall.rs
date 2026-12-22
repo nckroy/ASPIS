@@ -32,8 +32,11 @@ use crate::ipc::endpoint::set_status;
 use crate::ipc::syscall::lookup;
 use crate::sched::object::Tcb;
 use kcap::SlotRef;
+use kcap::cap::Cap;
 use kcap::preempt::{Budget, Pending, Preempted};
 use kipc::msg::Status;
+use kirq::abi::MsiAllocArgs;
+use kirq::msi::Block;
 
 /// The empty slot `addr` names at depth 64 in `t`'s capability space.
 pub(crate) fn dest(t: Tcb, addr: u64) -> Result<SlotRef, Status> {
@@ -114,38 +117,98 @@ pub fn clear<P: Pending>(t: Tcb, h: u64, budget: &mut Budget<P>) -> Result<(), P
 /// made (`size` through GICv2m); on failure all three are 0. A request
 /// through the ITS stops at a preemption point while its retype resets the
 /// piece, and is made again.
+///
+/// "Invalid argument" for a requester that an IOMMU translates for, or
+/// whose way to memory the device tree doesn't say: its MSIs go through its
+/// device capability alone ([`device_msi_alloc`]; ADR 0075, rule 4).
 pub fn msi_alloc<P: Pending>(
     t: Tcb,
     control: u64,
     [x1, x2, untyped, dst]: [u64; 4],
     budget: &mut Budget<P>,
 ) -> Result<(), Preempted> {
-    let r = (|| {
-        let (c, _) = lookup(t, control).map_err(Ok)?;
-        let args = kirq::abi::decode_msi_alloc(x1, x2).map_err(|_| Ok(Status::InvalidArgument))?;
-        let ut = match untyped {
-            0 => None,
-            a => Some(lookup(t, a).map_err(Ok)?.0),
-        };
-        let first = locate(t, dst).map_err(Ok)?;
-        let slots = |k: u64| first.after(k).ok_or(Status::InvalidArgument);
-        match msi::alloc_with(c, args, ut, &slots, budget) {
-            Ok(r) => r.map_err(Ok),
-            Err(p) => Err(Err(p)),
+    let asked = (|| {
+        let (c, held) = lookup(t, control)?;
+        if held != Cap::IrqControl {
+            return Err(Status::WrongKind);
         }
+        let r = request(t, x1, x2, untyped, dst)?;
+        if !crate::smmu::is_untranslated(r.args.rid) {
+            return Err(Status::InvalidArgument);
+        }
+        Ok((c, r))
     })();
-    let (x1, x2, x3) = match r {
-        Ok(v) => (v.doorbell, v.data as u64, v.handlers as u64),
-        Err(Err(p)) => return Err(p),
-        Err(Ok(_)) => (0, 0, 0),
+    let r = match asked {
+        Ok((c, r)) => {
+            let block = Block::PowerOfTwo;
+            msi::alloc_with(c, r.args, block, r.untyped, &|k| r.slot(k), budget)?
+        }
+        Err(e) => Err(e),
     };
-    set_status(t, r.err().map_or(Status::Ok, |e| e.unwrap_or(Status::Ok)));
-    t.with(|b| {
-        b.ctx.x[1] = x1;
-        b.ctx.x[2] = x2;
-        b.ctx.x[3] = x3;
-    });
+    vectors(t, r);
     Ok(())
+}
+
+/// `aspis.kernel.device`'s `msi_alloc` (C20a; ADR 0075, rule 4): asks for
+/// MSI-X vectors for the device whose capability is at `dev`, as
+/// [`msi_alloc`] does with the requester left out, and with exactly the
+/// handlers asked for through GICv2m too. x1 is the address the device must
+/// write (`crate::smmu::device::msi_alloc`).
+pub fn device_msi_alloc<P: Pending>(
+    t: Tcb,
+    dev: u64,
+    [x1, untyped, dst]: [u64; 3],
+    budget: &mut Budget<P>,
+) -> Result<(), Preempted> {
+    let asked = (|| {
+        let (_, d) = lookup(t, dev)?;
+        let (requester, _) = crate::smmu::device::identity(&d)?;
+        Ok((d, request(t, u64::from(requester), x1, untyped, dst)?))
+    })();
+    let r = match asked {
+        Ok((d, r)) => {
+            crate::smmu::device::msi_alloc(&d, r.args, r.untyped, &|k| r.slot(k), budget)?
+        }
+        Err(e) => Err(e),
+    };
+    vectors(t, r);
+    Ok(())
+}
+
+/// An MSI request, decoded.
+struct Request {
+    args: MsiAllocArgs,
+    untyped: Option<SlotRef>,
+    first: kcap::lookup::Located,
+}
+
+impl Request {
+    /// The `k`-th destination slot.
+    fn slot(&self, k: u64) -> Result<SlotRef, Status> {
+        self.first.after(k).ok_or(Status::InvalidArgument)
+    }
+}
+
+/// Decodes a request's requester ID, its count and cores, its untyped
+/// capability's address and its first destination's ([`msi_alloc`]).
+fn request(t: Tcb, rid: u64, count: u64, untyped: u64, dst: u64) -> Result<Request, Status> {
+    let args = kirq::abi::decode_msi_alloc(rid, count).map_err(|_| Status::InvalidArgument)?;
+    let untyped = match untyped {
+        0 => None,
+        a => Some(lookup(t, a)?.0),
+    };
+    Ok(Request {
+        args,
+        untyped,
+        first: locate(t, dst)?,
+    })
+}
+
+/// Writes a request's status, and its results into x1 to x3.
+fn vectors(t: Tcb, r: Result<msi::Vectors, Status>) {
+    set_status(t, r.err().unwrap_or(Status::Ok));
+    let out = r.map_or([0; 3], |v| [v.doorbell, v.data.into(), v.handlers.into()]);
+    t.with(|b| b.ctx.x[1..4].copy_from_slice(&out));
 }
 
 /// `its_setup`: sets the ITS up with tables made from the untyped

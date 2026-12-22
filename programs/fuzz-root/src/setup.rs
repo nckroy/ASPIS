@@ -72,8 +72,10 @@ const SMMU_BITS: u8 = 23;
 /// How many times, 10 ms apart, `its_setup` and `device/setup` are tried
 /// while they are busy.
 const BUSY_TRIES: u32 = 100;
-/// The pool's device: enough behind an SMMU for seven tables (`kvm::dma`).
-pub const DEVICE_BITS: u8 = 15;
+/// The pool's device: enough behind an SMMU for 14 table pages (`kvm::dma`),
+/// three of which the MSI doorbell's page takes. Every address the calls name
+/// needs six more at most.
+pub const DEVICE_BITS: u8 = 16;
 /// The size of the piece the victims' data is made from: its object
 /// record and page index, whose pages come from its job's free pages.
 const DATA_BITS: u8 = 14;

@@ -32,14 +32,15 @@
 //! can fill the log.
 
 use super::*;
+use crate::irq::msi::{self, DstSlots, Vectors};
 use crate::vm::KStore;
 use aspis_ksmmu::cd;
 use aspis_ksmmu::event::Event;
-use aspis_ksmmu::idmap::{DmaRanges, Route, route};
+use aspis_ksmmu::idmap::{DmaRanges, route};
 use aspis_ksmmu::queue::{events_read, overflowed};
 use aspis_ksmmu::ste;
 use kipc::msg::Status;
-use kirq::msi::Rid;
+use kirq::abi::MsiAllocArgs;
 use kvm::PhysWords;
 use kvm::dma::{self, Dev, Faults, MapArgs, Reach};
 
@@ -265,7 +266,7 @@ fn admit(control: SlotRef, requester: u32, bits: u8) -> Result<Option<u16>, Stat
 }
 
 impl Smmu {
-    fn route(&self, requester: u32) -> Route {
+    pub(super) fn route(&self, requester: u32) -> Route {
         route(
             &self.bridges[..self.kept],
             self.total,
@@ -431,6 +432,32 @@ pub fn resolve(dev: &Cap, io: u64) -> Result<Reach, Status> {
     let d = device(dev)?;
     let bus = Bus::of(d);
     dma::resolve(&KStore, d, io, &|pa, len| bus.address(pa, len))
+}
+
+/// `msi_alloc` (ADR 0075, rule 4): MSI-X vectors for the device `dev`, whose
+/// requester ID `args` names. The doorbell's page is mapped in its stream
+/// before any vector is taken (`kvm::dma::map_doorbell`), and stays there
+/// until the device ends, whether the request succeeds or not: the device
+/// may write any interrupt number there, but no memory. A request made again,
+/// after a preemption point too, finds it mapped.
+///
+/// The refusals are `irq::msi`'s, and "at limit" where the device's object
+/// has no table page left for the doorbell's.
+pub fn msi_alloc<P: Pending>(
+    dev: &Cap,
+    args: MsiAllocArgs,
+    untyped: Option<SlotRef>,
+    dst: &DstSlots<'_>,
+    budget: &mut Budget<P>,
+) -> Result<Result<Vectors, Status>, Preempted> {
+    let mapped = device(dev)
+        .and_then(|d| msi::doorbell(args).and_then(|at| dma::map_doorbell(&mut KStore, d, at)));
+    let doorbell = match mapped {
+        Ok(at) => at,
+        Err(e) => return Ok(Err(e)),
+    };
+    let r = msi::alloc_for_device(args, untyped, dst, budget)?;
+    Ok(r.map(|v| Vectors { doorbell, ..v }))
 }
 
 /// The requester ID the device `dev` was made for, and whether the SMMU

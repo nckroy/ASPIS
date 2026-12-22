@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # The nightly QEMU matrix (C68; ADR 0036, rule 4): each CPU with each GIC,
-# at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2.
+# at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2
+# and one with no IOMMU (C20a).
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in five shards, and the ABNF differential on 20,000 generated

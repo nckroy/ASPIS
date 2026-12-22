@@ -2232,11 +2232,18 @@ mod tests {
         // ok; neither met a debug fault, and neither reached an exception.
         let (mut one, mut two) = (String::new(), String::new());
         for l in all.lines() {
-            let none = aspis_kfuzz::coverage::EXCEPTIONS.iter().any(|e| {
+            let exception = aspis_kfuzz::coverage::EXCEPTIONS.iter().find(|e| {
                 l.starts_with(&format!("fuzz: method {} ", e.what))
                     || l.starts_with(&format!("fuzz: fault {} ", e.what))
             });
-            if none || l == "fuzz: fault debug 1" {
+            // A method that needn't return ok must still be made.
+            if let Some(e) = exception
+                && e.never == aspis_kfuzz::coverage::Never::Ok
+            {
+                one += &format!("fuzz: method {} 1 made 0 ok 1 refused\n", e.what);
+                continue;
+            }
+            if exception.is_some() || l == "fuzz: fault debug 1" {
                 continue;
             }
             if l.starts_with("fuzz: method cnode/copy ") {

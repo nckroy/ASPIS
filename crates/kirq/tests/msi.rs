@@ -4,7 +4,7 @@
 //! Naming a device for MSIs through a host bridge's `msi-map`, and
 //! GICv2m's SPIs (C13b; kernel specification K35).
 
-use kirq::msi::{self, HostBridge, MAX_MAP, MsiError, Rid};
+use kirq::msi::{self, Block, HostBridge, MAX_MAP, MsiError, Rid};
 
 fn cells(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|c| c.to_be_bytes()).collect()
@@ -414,27 +414,71 @@ fn v2m_block_alloc_aligned_power_of_two() {
     };
     // A frame of SPIs 82 to 145: a request for 3 takes an aligned block of
     // 4, from 84.
-    let a = msi::v2m_block(82, 64, 3, free).unwrap();
+    let a = msi::v2m_block(82, 64, 3, Block::PowerOfTwo, free).unwrap();
     assert_eq!(a, (84, 4));
     take(a);
     // Another request of 4 gets the next aligned block.
-    let b = msi::v2m_block(82, 64, 4, free).unwrap();
+    let b = msi::v2m_block(82, 64, 4, Block::PowerOfTwo, free).unwrap();
     assert_eq!(b, (88, 4));
     take(b);
     // A request for 1 fits in the frame's unaligned start.
-    assert_eq!(msi::v2m_block(82, 64, 1, free), Some((82, 1)));
+    assert_eq!(
+        msi::v2m_block(82, 64, 1, Block::PowerOfTwo, free),
+        Some((82, 1))
+    );
     // All 4 of the first block are held until each is freed.
     held.borrow_mut()[84] = false;
-    assert_eq!(msi::v2m_block(84, 4, 2, free), None);
+    assert_eq!(msi::v2m_block(84, 4, 2, Block::PowerOfTwo, free), None);
     for i in 85..88 {
         held.borrow_mut()[i] = false;
     }
-    assert_eq!(msi::v2m_block(84, 4, 4, free), Some((84, 4)));
+    assert_eq!(
+        msi::v2m_block(84, 4, 4, Block::PowerOfTwo, free),
+        Some((84, 4))
+    );
     // 32 needs an aligned 32 inside 82..146: 96.
-    assert_eq!(msi::v2m_block(82, 64, 32, free), Some((96, 32)));
+    assert_eq!(
+        msi::v2m_block(82, 64, 32, Block::PowerOfTwo, free),
+        Some((96, 32))
+    );
     // Too big, or nothing asked.
-    assert_eq!(msi::v2m_block(82, 64, 64, free), None);
-    assert_eq!(msi::v2m_block(82, 64, 0, free), None);
+    assert_eq!(msi::v2m_block(82, 64, 64, Block::PowerOfTwo, free), None);
+    assert_eq!(msi::v2m_block(82, 64, 0, Block::PowerOfTwo, free), None);
+}
+
+#[test]
+fn v2m_block_exact_takes_what_is_asked() {
+    use std::cell::RefCell;
+    let held = RefCell::new(vec![false; 288]);
+    let free = |i: u32| !held.borrow()[i as usize];
+    let ask = |want| msi::v2m_block(82, 64, want, Block::Exact, free);
+    // Neither rounded nor aligned: 3 from the frame's odd start, then 5
+    // right after them.
+    assert_eq!(ask(3), Some((82, 3)));
+    held.borrow_mut()[82..85].fill(true);
+    assert_eq!(ask(5), Some((85, 5)));
+    held.borrow_mut()[85..90].fill(true);
+    // A freed run is used again only by what fits in it.
+    held.borrow_mut()[82..85].fill(false);
+    assert_eq!(ask(4), Some((90, 4)));
+    assert_eq!(ask(3), Some((82, 3)));
+    // Up to the frame's last SPI, 145, and no further.
+    assert_eq!(ask(56), Some((90, 56)));
+    assert_eq!(ask(57), None);
+    held.borrow_mut()[145] = true;
+    assert_eq!(ask(56), None);
+    assert_eq!(ask(55), Some((90, 55)));
+    // Nothing asked, and ranges at the end of the numbers.
+    assert_eq!(ask(0), None);
+    let all = |want| msi::v2m_block(u32::MAX - 4, 4, want, Block::Exact, |_| true);
+    assert_eq!(all(4), Some((u32::MAX - 4, 4)));
+    assert_eq!(all(5), None);
+    assert_eq!(all(u32::MAX), None);
+    // The whole frame of 64, which no aligned block can be.
+    assert_eq!(
+        msi::v2m_block(82, 64, 64, Block::Exact, |_| true),
+        Some((82, 64))
+    );
 }
 
 #[test]

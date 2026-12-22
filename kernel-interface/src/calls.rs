@@ -836,6 +836,12 @@ stub! {
     {},
     { count = x1, address = x2, reason = x3, write = x4 },
 }
+stub! {
+    kil_device_v1_msi_alloc, DEVICE_MSI_ALLOC,
+    device_v1::msi_alloc, Plain, mirror(false, false),
+    { x1 = count, x2 = table, x3 = destination },
+    { doorbell = x1, data = x2, handlers = x3 },
+}
 
 // aspis.kernel.interrupt_handler
 stub! {

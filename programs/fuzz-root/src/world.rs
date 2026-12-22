@@ -97,9 +97,6 @@ const VICTIM_START_MS: u64 = 100;
 /// (`kernel/src/irq/handler_tests.rs`). Records raise it as its device
 /// would (`aspis_kfuzz::program::Op::RaiseSpi`).
 pub const POOL_SPI: u32 = 248;
-/// The requester ID of the pool's MSI: segment 0, bus 0, device 2,
-/// function 0, which QEMU's host bridge serves.
-const MSI_REQUESTER: u32 = 2 << 3;
 /// The requester ID of the pool's device: segment 0, bus 0, device 31,
 /// function 0, which QEMU's host bridge serves and no hardware is behind, so
 /// nothing reads or writes what a program maps for it.
@@ -1055,7 +1052,8 @@ impl Pool<'_, '_> {
         self.copy(Seed::LogRingRead, self.lab.log_ring);
 
         let pager = self.pager(w);
-        let (spi, msi) = (self.spi(), self.msi());
+        let device_ = self.device();
+        let (spi, msi) = (self.spi(), self.msi(device_));
         for (seed, h) in [(Seed::InterruptSpi, spi), (Seed::InterruptMsi, msi)] {
             if let Some(h) = h {
                 let handler = InterruptHandler::from(Slot(h));
@@ -1067,7 +1065,6 @@ impl Pool<'_, '_> {
                 self.copy(seed, h);
             }
         }
-        self.device();
         Filled {
             child,
             pager,
@@ -1137,7 +1134,7 @@ impl Pool<'_, '_> {
     /// The pool's device: two global calls every program makes, device
     /// control narrowed to [`DMA_REQUESTER`] and the device from it. Its
     /// object is from the bank, so it is gone before the next program's.
-    fn device(&mut self) {
+    fn device(&mut self) -> Device {
         let lab = &mut *self.lab;
         let (control, made) = (slot(&mut lab.slots), slot(&mut lab.slots));
         let all = Device::from(Slot(lab.device_control));
@@ -1156,13 +1153,15 @@ impl Pool<'_, '_> {
         note(&mut lab.tally, ("device", "make_device"), &r);
         must("make the pool's device", r);
         self.copy(Seed::Device, made.address);
+        Device::from(Slot(made.address))
     }
 
-    /// One MSI vector's handler, on every core: through the ITS, its
-    /// device's table is from the bank, and the device's object goes in
-    /// the slot before the handler. A machine with no MSI controller
-    /// refuses, and the pool has no MSI handler.
-    fn msi(&mut self) -> Option<u64> {
+    /// One MSI vector's handler, on every core, which the pool's device
+    /// asks for, as it must behind the SMMU: through the ITS, its table is
+    /// from the bank, and the ITS's object goes in the slot before the
+    /// handler. A machine with no MSI controller refuses, and the pool has
+    /// no MSI handler.
+    fn msi(&mut self, device_: Device) -> Option<u64> {
         let lab = &mut *self.lab;
         let its = lab.msi == Msi::Its;
         let Some(first) = lab.slots.alloc_run(1 + u64::from(its)) else {
@@ -1170,15 +1169,8 @@ impl Pool<'_, '_> {
         };
         let cores = (1u64 << lab.control.len()) - 1;
         let table = its.then_some(Slot(lab.bank.msi.slot));
-        let control = InterruptControl::from(Slot(lab.interrupt_control));
-        let r = interrupt_control::Calls::msi_alloc(
-            &control,
-            MSI_REQUESTER,
-            1 | cores << 32,
-            table,
-            first.address,
-        );
-        note(&mut lab.tally, ("interrupt_control", "msi_alloc"), &r);
+        let r = device::Calls::msi_alloc(&device_, 1 | cores << 32, table, first.address);
+        note(&mut lab.tally, ("device", "msi_alloc"), &r);
         let made = r.ok()?;
         if made.handlers == 0 {
             return None;

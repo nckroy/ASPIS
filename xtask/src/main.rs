@@ -7,7 +7,8 @@
 //! cargo xtask build [--test-build]          aspis.efi, initfs.img and the
 //!                                           user programs
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host | --keep-core]   host tests, then QEMU tests
+//! cargo xtask test [--host | --keep-core | --no-iommu]
+//!                                           host tests, then QEMU tests
 //!                                           (--host: the grammars, the
 //!                                           interfaces and the host
 //!                                           crates' tests only;
@@ -72,6 +73,7 @@
 //! --smp <n>               cores (default 4)
 //! --memory <size>         memory (default 1G)
 //! --virtualization        the firmware runs at EL2
+//! --no-iommu              a machine without the SMMUv3
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window
 //! --gdb                   start stopped, with QEMU's gdbstub on
@@ -181,6 +183,7 @@ fn main() {
             exit(code);
         }
         "test" if rest.iter().any(|a| a == "--keep-core") => keep_core(),
+        "test" if rest.iter().any(|a| a == "--no-iommu") => no_iommu(),
         "test" => test(rest.iter().any(|a| a == "--host")),
         "check-production" => {
             build(Flavor::Production);
@@ -1216,6 +1219,36 @@ fn test(host_only: bool) {
     }
 }
 
+/// `cargo xtask test --no-iommu`: the in-QEMU tests on a machine without an
+/// SMMUv3, on the two per-change configurations (ADR 0075, rule 4). The SMMU's
+/// own tests skip themselves there, and the test root program's device uses
+/// bus addresses. The nightly matrix runs one such configuration.
+fn no_iommu() {
+    build(Flavor::Test);
+    let id = fs::read_to_string(Flavor::Test.out().join("kernel.build-id"))
+        .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
+    let mut failed = Vec::new();
+    for config in ["a72-v2", "max-v3"] {
+        let opts = qemu::Options {
+            flavor: Flavor::Test,
+            config: config.into(),
+            args: format!("test.build-id={}", id.trim()),
+            iommu: false,
+            timeout: Some(300),
+            ..qemu::Options::default()
+        };
+        eprintln!("xtask: in-QEMU tests on {config}, with no IOMMU");
+        if qemu::run(&opts) != 0 {
+            failed.push(config);
+        }
+    }
+    if failed.is_empty() {
+        eprintln!("xtask: all tests passed with no IOMMU");
+    } else {
+        fail(format!("failed with no IOMMU on {}", failed.join(", ")));
+    }
+}
+
 /// `cargo xtask test --keep-core`, for developers (ADR 0061, rule 5;
 /// kernel specification, "User crash dumps"): builds the test flavor, runs
 /// the in-QEMU tests once on `a72-v2` with `test.keep-core`, so the
@@ -1450,7 +1483,8 @@ fn drop_root_server(img: &[u8]) -> Result<Vec<u8>, String> {
 
 /// The nightly matrix (ADR 0036, rule 4): each CPU with each GIC, at 1, 4
 /// and 8 cores and 1 and 3 GiB, running the in-QEMU tests; then one run
-/// with the firmware at EL2, which tests the stub's path from EL2 to EL1.
+/// with the firmware at EL2, which tests the stub's path from EL2 to EL1,
+/// and one with no IOMMU, where devices use bus addresses (ADR 0075, rule 4).
 /// Then the boot test's nightly runs.
 fn matrix() {
     build(Flavor::Test);
@@ -1476,14 +1510,22 @@ fn matrix() {
         timeout: Some(300),
         ..qemu::Options::default()
     });
+    runs.push(qemu::Options {
+        flavor: Flavor::Test,
+        config: "max-v3".into(),
+        iommu: false,
+        timeout: Some(300),
+        ..qemu::Options::default()
+    });
     let mut failed = Vec::new();
     for (i, o) in runs.iter().enumerate() {
         let name = format!(
-            "{}, {} cores, {}{}",
+            "{}, {} cores, {}{}{}",
             o.config,
             o.smp,
             o.memory,
-            if o.virtualization { ", EL2" } else { "" }
+            if o.virtualization { ", EL2" } else { "" },
+            if o.iommu { "" } else { ", no IOMMU" }
         );
         eprintln!("xtask: matrix {}/{}: {name}", i + 1, runs.len());
         if qemu::run(o) != 0 {

@@ -774,6 +774,23 @@ pub static ROWS: &[Row] = &[
     row(DEVICE, "unmap", Pool, 2, &[IO_ADDRESS]),
     row(DEVICE, "resolve", Free, 1, &[IO_ADDRESS]),
     row(DEVICE, "faults", Free, 1, &[]),
+    // A few vectors, on core 0 or cores 0 and 1. Through GICv2m they are the
+    // program's until its pool goes; through the ITS the supervisor's own
+    // request came first, so the device's table is made and it is busy.
+    row(
+        DEVICE,
+        "msi_alloc",
+        Sandbox,
+        2,
+        &[
+            (
+                "count",
+                OneOf(&[1 << 32 | 1, 1 << 32 | 2, 3 << 32 | 1, 3 << 32 | 3, 3 << 32]),
+            ),
+            DEST,
+        ],
+    )
+    .makes(Makes::One(INTERRUPT_HANDLER)),
 ];
 
 /// Whether the supervisor makes this method's calls itself when a program

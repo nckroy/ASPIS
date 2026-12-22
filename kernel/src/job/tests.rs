@@ -1837,7 +1837,9 @@ crate::kernel_test!(job_msi_allocation_checks_the_untyped_memorys_job, {
             0,
             0,
         ];
-        let r = trap_job_with(&mut sc, s, crate::testing::trap::MSI_ALLOC, regs, None).0;
+        let r = crate::smmu::as_untranslated(|| {
+            trap_job_with(&mut sc, s, crate::testing::trap::MSI_ALLOC, regs, None).0
+        });
         assert_eq!(r[0], Status::JobDying as u64, "MSI_ALLOC from a dying job");
         assert!(
             slots.iter().all(|&s| c(s).is_null()),

@@ -24,6 +24,7 @@
 //! | 4 | the faults since the last read, saturating |
 //! | 5 | the last fault's address |
 //! | 6 | the last fault's reason (0-15), a write (16) |
+//! | 7 | the frame of the MSI doorbell mapped at [`DOORBELL_IO`], or 0 |
 //!
 //! | Record word | Holds |
 //! |---|---|
@@ -39,8 +40,11 @@
 //! gives through a function from a frame's address and length.
 //!
 //! **I/O addresses.** 48 bits, translated by the four levels a CPU's address
-//! space has. Below [`IO_BASE`] is the kernel's. The rule holds for an
-//! untranslated device too, so that a bad address fails on every platform.
+//! space has. Below [`IO_BASE`] is the kernel's, which maps one page there:
+//! the MSI doorbell's, for a device that has asked for MSIs
+//! ([`map_doorbell`]). It is no mapping of a driver's, takes no record, and
+//! stays until the device ends. The rule holds for an untranslated device
+//! too, so that a bad address fails on every platform.
 //!
 //! **A page is the object's own and pinned before the device reaches it,
 //! and the device has stopped reaching it before it is unpinned.** The pin
@@ -92,6 +96,8 @@ use crate::{Obj, PAGE_SIZE, PhysWords, Status, USER_TOP, buffer, mapping, range}
 /// The lowest I/O address a driver may map: what is below is the kernel's
 /// (K86).
 pub const IO_BASE: u64 = 1 << 20;
+/// Where a translated device finds its MSI doorbell's page (K86).
+pub const DOORBELL_IO: u64 = 0x1_0000;
 /// Where the context descriptor lies in a device object.
 pub const CONTEXT: u64 = 0x800;
 /// The size at least, in bits, of a translated device's object: six table
@@ -107,6 +113,7 @@ const TABLES_USED: u64 = HEADER + 24;
 const FAULTS: u64 = HEADER + 32;
 const FAULT_ADDRESS: u64 = HEADER + 40;
 const FAULT_KIND: u64 = HEADER + 48;
+const DOORBELL: u64 = HEADER + 56;
 
 const TRANSLATED: u64 = 1;
 const STOPPED: u64 = 1 << 1;
@@ -561,58 +568,118 @@ fn fill<S: VmStore, P: Pending>(
     };
     // Everything else that can fail comes before the pin, or is the pin.
     let io = r.io + r.filled * PAGE_SIZE;
-    let used = s.read(d.0 + TABLES_USED);
-    let mut need = 0;
-    if h.stream.is_none() {
+    let room = if h.stream.is_none() {
         if bus(frame, PAGE_SIZE).is_none() {
             return Ok(Err(Status::Unavailable));
         }
+        None
     } else {
-        let t = s.tables();
-        need = match tables::<S>(&t, d).walk(io) {
-            Walk::Invalid { level } => u64::from(3 - level.min(3)),
-            Walk::Leaf { .. } => return Ok(Err(Status::Busy)),
-        };
-        if used + need > pool_pages(h.bits) {
-            return Ok(Err(Status::AtLimit));
+        match room(s, d, h.bits, io) {
+            Ok(r) => Some(r),
+            Err(e) => return Ok(Err(e)),
         }
-    }
+    };
     let root = object::index_root(s, o);
     if let Err(e) = index::pin(s, &root, page, true) {
         return Ok(Err(e));
     }
     buffer::add_pinned(s, o, true);
-    if h.stream.is_some() {
-        s.write(d.0 + TABLES_USED, used + need);
-        let mut pool = Pool {
-            next: d.root() + used * PAGE_SIZE,
-            end: d.root() + (used + need) * PAGE_SIZE,
-        };
-        // The frame's zeroes or its copy reach the SMMU's walks before the
-        // entry does, and so do the new tables', which the retype wrote.
-        s.before_entries();
-        let perm = UserPerm {
-            write: r.write,
-            exec: false,
-        };
-        let attrs = UserAttrs {
-            mem: UserMem::Normal,
-            access_flag: true,
-        };
-        let t = s.tables();
-        let stored = tables::<S>(&t, d).map(
-            io,
-            frame,
-            PAGE_SIZE,
-            &mut |pa, level| desc::user_leaf_with(pa, level, perm, attrs),
-            &mut pool,
-        );
-        // The address is a page's inside the I/O space, nothing is mapped
-        // there, and the tables it needs were counted.
-        debug_assert!(stored.is_ok(), "the entry at {io:#x}: {stored:?}");
-        s.entries_stored();
+    if let Some(room) = room {
+        store(s, d, room, io, frame, UserMem::Normal, r.write);
     }
     Ok(Ok(()))
+}
+
+/// The table pages a new entry takes: how many the device `d` has in use,
+/// and how many more the entry needs.
+#[derive(Clone, Copy)]
+struct Room {
+    used: u64,
+    need: u64,
+}
+
+/// The [`Room`] for an entry at the I/O address `io` of the translated
+/// device `d`, of `2^bits` octets: "busy" if one is there, and "at limit" if
+/// its object has too few table pages left.
+fn room<S: VmStore>(s: &S, d: Dev, bits: u8, io: u64) -> Result<Room, Status> {
+    let used = s.read(d.0 + TABLES_USED);
+    let t = s.tables();
+    let need = match tables::<S>(&t, d).walk(io) {
+        Walk::Invalid { level } => u64::from(3 - level.min(3)),
+        Walk::Leaf { .. } => return Err(Status::Busy),
+    };
+    if used + need > pool_pages(bits) {
+        return Err(Status::AtLimit);
+    }
+    Ok(Room { used, need })
+}
+
+/// Stores the entry of the page at `pa`, memory of the kind `mem`, at the I/O
+/// address `io` of the translated device `d`, in the [`room`] found for it.
+/// Nothing was mapped there, and the SMMU caches no invalid entry (IHI 0070
+/// H.a, 3.21.1), so there is nothing to invalidate.
+fn store<S: VmStore>(
+    s: &mut S,
+    d: Dev,
+    Room { used, need }: Room,
+    io: u64,
+    pa: u64,
+    mem: UserMem,
+    write: bool,
+) {
+    s.write(d.0 + TABLES_USED, used + need);
+    let mut pool = Pool {
+        next: d.root() + used * PAGE_SIZE,
+        end: d.root() + (used + need) * PAGE_SIZE,
+    };
+    // The frame's zeroes or its copy reach the SMMU's walks before the
+    // entry does, and so do the new tables', which the retype wrote.
+    s.before_entries();
+    let perm = UserPerm { write, exec: false };
+    let attrs = UserAttrs {
+        mem,
+        access_flag: true,
+    };
+    let t = s.tables();
+    let stored = tables::<S>(&t, d).map(
+        io,
+        pa,
+        PAGE_SIZE,
+        &mut |pa, level| desc::user_leaf_with(pa, level, perm, attrs),
+        &mut pool,
+    );
+    // The address is a page's inside the I/O space, nothing is mapped
+    // there, and the tables it needs were counted.
+    debug_assert!(stored.is_ok(), "the entry at {io:#x}: {stored:?}");
+    s.entries_stored();
+}
+
+/// Maps the page of the MSI doorbell at `doorbell`, a physical address, at
+/// [`DOORBELL_IO`] of the device `d`, for it to write as device memory, and
+/// returns the address the device must write. A page mapped already is found
+/// there, so a call made again changes nothing. An untranslated device
+/// writes the physical address itself.
+///
+/// "At limit" with no table page left in the device's object, and
+/// "unavailable" where another doorbell's page is mapped: each requester has
+/// one MSI controller, so that is a kernel bug, refused all the same.
+pub fn map_doorbell<S: VmStore>(s: &mut S, d: Dev, doorbell: u64) -> Result<u64, Status> {
+    let h = header(s, d).ok_or(Status::WrongKind)?;
+    if h.stream.is_none() {
+        return Ok(doorbell);
+    }
+    let within = doorbell % PAGE_SIZE;
+    let page = doorbell - within;
+    match s.read(d.0 + DOORBELL) {
+        0 => {
+            let room = room(s, d, h.bits, DOORBELL_IO)?;
+            store(s, d, room, DOORBELL_IO, page, UserMem::Device, true);
+            s.write(d.0 + DOORBELL, page);
+        }
+        p if p == page => {}
+        _ => return Err(Status::Unavailable),
+    }
+    Ok(DOORBELL_IO + within)
 }
 
 /// The table pages an object of `2^bits` octets holds, the level-0 table
@@ -901,7 +968,24 @@ pub(crate) fn broken<S: VmStore>(s: &S, d: Dev) -> Option<&'static str> {
             mapped += 1;
         }
     }
-    // Every entry is some mapping's: each of theirs was found above.
+    match s.read(d.0 + DOORBELL) {
+        0 => {}
+        page => {
+            let t = s.tables();
+            let Walk::Leaf { leaf, .. } = tables::<S>(&t, d).walk(DOORBELL_IO) else {
+                return Some("doorbell not mapped");
+            };
+            let device = leaf.attr_index == desc::MAIR_DEVICE;
+            if h.stream.is_none() || leaf.pa != page || leaf.size() != PAGE_SIZE || !device {
+                return Some("doorbell's entry");
+            }
+            if !leaf.el0_write || !leaf.uxn || !leaf.pxn || !leaf.access_flag {
+                return Some("doorbell's rights");
+            }
+            mapped += 1;
+        }
+    }
+    // Every entry is some mapping's or the doorbell's, found above.
     if h.stream.is_some() {
         let mut leaves = 0u64;
         let t = s.tables();
@@ -920,4 +1004,5 @@ const _: () = {
     assert!(DEVICE_SLOTS * SLOT_SIZE <= CONTEXT);
     assert!(RECORDS + DEVICE_SLOTS * RECORD_BYTES <= TABLES);
     assert!(IO_BASE < USER_TOP);
+    assert!(DOORBELL_IO + PAGE_SIZE <= IO_BASE && DOORBELL_IO > 0);
 };

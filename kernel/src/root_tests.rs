@@ -49,7 +49,7 @@ fn mapping(p: &Placed, va: u64) -> kvm::mapping::MapRec {
 /// Whether `child` is a child of `parent` in the derivation tree: after
 /// it, before anything at `parent`'s depth or shallower, one level deeper
 /// (as `cap::tests`' own).
-fn is_child(parent: SlotRef, child: SlotRef) -> bool {
+pub fn is_child(parent: SlotRef, child: SlotRef) -> bool {
     let d = slot::read(&DirectSlots, parent).depth;
     let mut at = slot::read(&DirectSlots, parent).next;
     while let Some(s) = at {

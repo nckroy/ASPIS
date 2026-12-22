@@ -703,6 +703,20 @@ fn devices() {
     sweep!(seen, device_v1::unmap, T, [1], d.unmap(1));
     sweep!(seen, device_v1::resolve, T, [1], d.resolve(1));
     sweep!(seen, device_v1::faults, T, [], d.faults());
+    sweep!(
+        seen,
+        device_v1::msi_alloc,
+        T,
+        [1, 2, 3],
+        d.msi_alloc(1, Some(Slot(2)), 3)
+    );
+    sweep!(
+        seen,
+        device_v1::msi_alloc,
+        T,
+        [1, 0, 3],
+        d.msi_alloc(1, None, 3)
+    );
 }
 
 #[test]

@@ -31,7 +31,9 @@
 //! originals: its address space's in slot 29, its image object's in slot
 //! 30 and its start area's in slot 31 ([`place_root_server`]); and slot 32
 //! is the scratch slot through which the root job's store takes its boot
-//! piece ([`give_store_piece`]), empty again once it has. From C20a slots 34
+//! piece ([`give_store_piece`]), empty again once it has. From C20a slot 33
+//! holds an interrupt control of the kernel's own, the parent of the
+//! handlers that devices ask for (`crate::irq::msi`), slots 34
 //! to 36 hold the SMMUv3's shared tables, once the root server sets it up
 //! (`crate::smmu`), and slot 37 device control's original
 //! ([`place_device_control`]).
@@ -130,6 +132,9 @@ pub const ORIGINAL_ROOT_START: u64 = 31;
 /// The scratch original through which the store takes its boot piece
 /// (C17b): empty but for that one call.
 pub const ORIGINAL_SCRATCH: u64 = 32;
+/// The kernel's own interrupt control (C20a), a root of the tree: the parent
+/// of the MSI handlers that device capabilities ask for (`crate::irq::msi`).
+pub const ORIGINAL_IRQ_CONTROL: u64 = 33;
 /// The first of the SMMUv3's shared tables' slots (C20a; `crate::smmu`): the
 /// stream table's, then the command queue's and the event queue's. They hold
 /// the tables' only capabilities, each a child of the untyped memory the
@@ -196,7 +201,8 @@ const _: () = assert!(
         && ORIGINAL_SCRATCH < SLOTS
 );
 const _: () = assert!(
-    ORIGINAL_SCRATCH < ORIGINAL_SMMU_TABLES
+    ORIGINAL_SCRATCH < ORIGINAL_IRQ_CONTROL
+        && ORIGINAL_IRQ_CONTROL < ORIGINAL_SMMU_TABLES
         && ORIGINAL_SMMU_TABLES + SMMU_TABLES == ORIGINAL_DEVICE_CONTROL
         && ORIGINAL_DEVICE_CONTROL < SLOTS
 );
@@ -369,9 +375,14 @@ pub fn place_scheduling(p: crate::sched::boot::Pages) {
 }
 
 /// Places interrupt control in root slot [`IRQ_CONTROL`], as a root of the
-/// derivation tree (C13b; module docs).
+/// derivation tree (C13b; module docs), and the kernel's own in the
+/// originals page, slot 33, another root (C20a): what the holder of the
+/// first revokes doesn't reach a device's handlers, and what it deletes
+/// doesn't stop a device from asking for them.
 pub fn place_interrupt_control() {
     mdb::insert_root(&mut DirectSlots, root_slot(IRQ_CONTROL), Cap::IrqControl);
+    let own = original(ORIGINAL_IRQ_CONTROL);
+    mdb::insert_root(&mut DirectSlots, own, Cap::IrqControl);
 }
 
 /// Places device control over every requester ID (C20a; ADR 0075, rule 3):

@@ -20,9 +20,10 @@
 //!   and the device tree's `arm,msi-base-spi` and `arm,msi-num-spis`
 //!   together may override. As in Linux, only both, neither 0, replace it;
 //!   the kernel also needs each to be exactly one cell, where Linux takes
-//!   the first cell of a longer property. A request takes a power-of-two
-//!   block of them, aligned to its size, since a device that sends several
-//!   messages changes the data's low bits.
+//!   the first cell of a longer property. A request for plain MSI takes a
+//!   power-of-two block of them, aligned to its size, since a device that
+//!   sends several messages changes the data's low bits. One for MSI-X
+//!   takes exactly what it asks for, anywhere ([`Block`]; ADR 0075, rule 4).
 
 use crate::dt;
 use crate::regs::v2m;
@@ -433,28 +434,46 @@ pub fn v2m_plan(
     }
 }
 
-/// A block for `want` MSIs in a GICv2m frame's SPIs `[base, base + count)`:
-/// the first run of `want` rounded up to a power of two free SPIs whose
-/// first INTID is aligned to the block's size, as `is_free` says. Returns
-/// `(first INTID, block size)`; every SPI of the block gets a handler, so
-/// none is handed to another driver while the device may raise it.
+/// How a request's vectors lie among a GICv2m frame's SPIs (ADR 0075, rule
+/// 4). The ITS gives each device numbers of its own, and rounds neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    /// Plain MSI: the count rounded up to a power of two, and the first
+    /// INTID aligned to it, since the device changes the data's low bits.
+    PowerOfTwo,
+    /// MSI-X: exactly the count, anywhere, since each vector has its own
+    /// data in the device's table.
+    Exact,
+}
+
+/// The SPIs for `want` MSIs in a GICv2m frame's `[base, base + count)`: the
+/// first run of free ones, as `is_free` says, that `block` allows. Returns
+/// `(first INTID, size)`; every SPI of the run gets a handler, so none is
+/// handed to another driver while the device may raise it.
 pub fn v2m_block(
     base: u32,
     count: u32,
     want: u32,
+    block: Block,
     is_free: impl Fn(u32) -> bool,
 ) -> Option<(u32, u32)> {
     if want == 0 {
         return None;
     }
-    let size = want.checked_next_power_of_two()?;
+    let (size, step) = match block {
+        Block::PowerOfTwo => {
+            let size = want.checked_next_power_of_two()?;
+            (size, size)
+        }
+        Block::Exact => (want, 1),
+    };
     let end = base.checked_add(count)?;
-    let mut at = base.checked_next_multiple_of(size)?;
+    let mut at = base.checked_next_multiple_of(step)?;
     while at.checked_add(size)? <= end {
         if (at..at + size).all(&is_free) {
             return Some((at, size));
         }
-        at += size;
+        at += step;
     }
     None
 }

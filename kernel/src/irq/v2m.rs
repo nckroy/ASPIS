@@ -20,7 +20,8 @@
 //!
 //! **A request** ([`alloc`]) takes a block of the frame's SPIs: its count
 //! rounded up to a power of two, aligned to its size in INTID terms, since a
-//! device that sends several messages changes the data's low bits. Each SPI
+//! device that sends several messages changes the data's low bits; or, for
+//! MSI-X through a device capability, exactly its count (C20a). Each SPI
 //! is made edge-triggered, read back, and routed to its core, read back,
 //! and gets a handler: every SPI of the block, so a spare vector the device
 //! raises is unbound, masked and logged, and never another driver's. The
@@ -30,11 +31,13 @@
 //! **Teardown** is each handler's deletion, which frees its SPI: there is
 //! no device object.
 //!
-//! **Isolation:** none. The frame ignores the device ID, so any device can
-//! write any of its SPIs, and a device still programmed with a freed SPI's
-//! data can raise it for its next owner. C20 disables a device's MSI before
-//! it deletes its handlers. Only an ITS, or an SMMU (C20), isolates
-//! devices.
+//! **Isolation:** none. The frame ignores the device ID, so any device that
+//! reaches the doorbell can write any of its SPIs, and a device still
+//! programmed with a freed SPI's data can raise it for its next owner. The
+//! PCIe driver turns a device's MSI off before it deletes its handlers
+//! (ADR 0075, rule 5; C20b). An SMMU keeps the doorbell from a device that
+//! asked for no MSI, or that has ended; only an ITS tells the others' SPIs
+//! apart.
 
 use super::Irq;
 use super::handler::{note_rwp, status_of, table};
@@ -50,6 +53,7 @@ use kirq::handler::{EntryKind, State};
 use kirq::intid::Intid;
 use kirq::its::MAX_MSIS;
 use kirq::layout::{GicLayout, MAX_MSI_FRAMES};
+use kirq::msi::Block;
 use kirq::regs::v2m;
 
 /// In test builds, makes a later handler of [`alloc`] fail to be issued,
@@ -226,7 +230,8 @@ fn reset(irq: &Irq, i: Intid) {
     irq.set_target(i, irq.cores().boot());
 }
 
-/// Asks `frame` for `args.count` MSIs (module docs): the interrupt control
+/// Asks `frame` for `args.count` MSIs, rounded up or not as `block` says
+/// (module docs): the interrupt control
 /// capability is in `control`, which `super::msi::alloc` checked, as it
 /// checked `args`' cores; `dst(k)` names the k-th destination slot, and the
 /// block's handlers go into slots 0 to its size less one, which must be
@@ -234,13 +239,14 @@ fn reset(irq: &Irq, i: Intid) {
 ///
 /// - "invalid argument" with an untyped capability, or when an SPI's
 ///   trigger or route doesn't take, with every SPI put back;
-/// - "unavailable" when the frame has no free block that large;
+/// - "unavailable" when the frame has no free block for them;
 /// - "busy" when a destination isn't empty.
 pub fn alloc(
     irq: &Irq,
     frame: Frame,
     control: SlotRef,
     args: MsiAllocArgs,
+    block: Block,
     untyped: Option<SlotRef>,
     dst: &DstSlots<'_>,
 ) -> Result<Vectors, Status> {
@@ -257,7 +263,7 @@ pub fn alloc(
                 .entry(Intid(i))
                 .is_some_and(|e| state::read(e).state == State::Free)
     };
-    let (first, size) = kirq::msi::v2m_block(frame.first, frame.count, args.count, is_free)
+    let (first, size) = kirq::msi::v2m_block(frame.first, frame.count, args.count, block, is_free)
         .ok_or(Status::Unavailable)?;
     // A block is at most the request's 64, rounded up: 64.
     debug_assert!(size <= MAX_MSIS);

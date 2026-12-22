@@ -76,6 +76,11 @@ pub const EXCEPTIONS: &[Exception] = &[
         why: "the library has no call for it until C24",
     },
     Exception {
+        what: "interrupt_control/msi_alloc",
+        never: Never::Ok,
+        why: "QEMU's SMMU translates for every requester, whose MSIs go through its device",
+    },
+    Exception {
         what: "capability",
         never: Never::Arrives,
         why: "no code in the kernel raises it: only its name, encoder and tests exist",

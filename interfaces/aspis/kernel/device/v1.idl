@@ -3,13 +3,14 @@
 edition 2026;
 
 //! Devices that do direct memory access (DMA), and the authority to make
-//! them (ADR 0075, rules 2 to 4; kernel specification K85 to K88).
+//! them, and those devices' message-signaled interrupts (MSI; ADR 0075,
+//! rules 2 to 4; kernel specification K85 to K88).
 //!
 //! Two kinds of capability have this interface, as rule 3 gives it. *Device
 //! control* covers a range of PCIe requester IDs, sets the SMMUv3 up, and
 //! makes devices: `setup`, `make_device` and `narrow` take it. A *device*
-//! is one requester's I/O address space: `map`, `unmap`, `resolve` and
-//! `faults` take it. `aspis.kernel.cnode`'s `identify` reports `device` for
+//! is one requester's I/O address space and its MSIs: `map`, `unmap`,
+//! `resolve`, `faults` and `msi_alloc` take it. `aspis.kernel.cnode`'s `identify` reports `device` for
 //! both, and `info`, which takes either, tells them apart. A method called
 //! on the other kind is refused `wrong_kind`. Neither kind carries rights.
 //!
@@ -53,7 +54,8 @@ interface device {
     error invalid_argument = 7 { need_bits: u8? };
 
     /// The object, a destination slot, the requester's stream, or a part of
-    /// the I/O address range, is in use.
+    /// the I/O address range, is in use; or the device has MSIs already,
+    /// through the ITS.
     [refused, retry(later)]
     error busy = 8;
 
@@ -64,8 +66,9 @@ interface device {
     /// The IOMMU in front of the requester isn't set up, isn't one the
     /// kernel drives, or has failed; the device tree doesn't say how the
     /// requester reaches memory; or a device with no IOMMU can't reach the
-    /// memory given.
-    [refused]
+    /// memory given. For `msi_alloc`, the same of the requester's MSI
+    /// controller, or it has no vector free (K39). The one error that can
+    /// come after a change.
     error unavailable = 14;
 
     /// The untyped memory given has no room left for the device's object, or
@@ -208,4 +211,31 @@ interface device {
     /// the first fault after each call, and no more until the next, so a
     /// driver that polls keeps the log useful (K88).
     @8 faults() -> (count: u64, address: u64, reason: fault_reason, write: bool) error(invalid_capability, wrong_kind);
+
+    /// Allocates `count` MSI-X vectors for the device: exactly as many as it
+    /// says, with no rounding. Behind an IOMMU this is the only way to a
+    /// requester's MSIs, and `interrupt_control`'s call of this name refuses
+    /// it. `count` is in bits 0 to 31 (1 to 64) and the core set from bit
+    /// 32, as there: vector i goes to the (i mod k)-th of the k cores.
+    ///
+    /// Through GICv3's Interrupt Translation Service (ITS), `table` is
+    /// untyped memory for the device's table, and the device's ITS object
+    /// goes to the slot at `destination`, at depth 64, and the handlers to
+    /// the slots after it. Through GICv2m, which takes no `table`, the
+    /// handlers go from `destination`. `table` from a dying job's memory is
+    /// refused `job_dying`.
+    ///
+    /// Returns the address the device must write, vector 0's data, which
+    /// each next vector's is one more than, and the handlers made. Behind
+    /// an IOMMU the address is an I/O address below 2^20, where the kernel
+    /// maps the MSI doorbell's page, and nothing else, until the device
+    /// ends. The page needs at most three of the object's pages for tables,
+    /// so a device with none left is refused `at_limit`.
+    ///
+    /// The handlers aren't the device's children: they outlive it, silent
+    /// once it can't reach the doorbell. Through GICv2m, which can't tell
+    /// devices apart, a device that was given the doorbell can raise any
+    /// vector of the frame's, so its driver must turn its MSI-X off before
+    /// it deletes a handler. A long operation.
+    @9 msi_alloc(count: u64, table: slot<aspis.kernel.untyped/1>?, [sensitive] destination: u64) -> (doorbell: u64, data: u64, handlers: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable, no_memory, job_dying, at_limit);
 }

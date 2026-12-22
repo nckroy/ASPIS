@@ -880,6 +880,11 @@ const fn lpi(base: u32, e: u32) -> Intid {
     Intid(base + e)
 }
 
+/// The doorbell's physical address: `GITS_TRANSLATER`.
+pub fn doorbell() -> u64 {
+    with(|its| its.pa) + reg::TRANSLATER as u64
+}
+
 /// `msi_alloc` through the ITS: `args.count` MSIs for the device whose
 /// device ID is `devid` (`super::msi::alloc` translated its requester ID
 /// and checked its cores), from the interrupt control capability in
@@ -987,9 +992,8 @@ pub fn alloc<P: Pending>(
             return Ok(Err(status_of(err)));
         }
     }
-    let doorbell = with(|its| its.pa) + reg::TRANSLATER as u64;
     Ok(Ok(Vectors {
-        doorbell,
+        doorbell: doorbell(),
         data: 0,
         handlers: args.count,
     }))

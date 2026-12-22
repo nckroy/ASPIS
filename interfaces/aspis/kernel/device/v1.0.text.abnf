@@ -192,6 +192,40 @@ m-faults--results---a4 = *1( "," m-faults--results---unknowns )
     ; constraint: ascending m-faults--results---unknown-tag
 m-faults--reply = %s"ok" [ SP m-faults--results ] / outcome-word SP error-ref
 
+; method 9 "msi_alloc": the request, strict
+m-msi-alloc--args = "{" m-msi-alloc--args--count "," m-msi-alloc--args--table "," m-msi-alloc--args--destination "}"
+m-msi-alloc--args--count = %x22 %s"count" %x22 ":" m-msi-alloc--args--count---value
+m-msi-alloc--args--count---value = %x22 m-msi-alloc--args--count---value---digits %x22
+m-msi-alloc--args--count---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-msi-alloc--args--table = %x22 %s"table" %x22 ":" json-null
+m-msi-alloc--args--destination = %x22 %s"destination" %x22 ":" json-null
+m-msi-alloc--call = %s"aspis.kernel.device/1/msi_alloc" SP "-" [ SP m-msi-alloc--args ]
+
+; method 9 "msi_alloc": the reply
+m-msi-alloc--results = "{" m-msi-alloc--results--doorbell m-msi-alloc--results---a1 "}"
+m-msi-alloc--results--doorbell = %x22 %s"doorbell" %x22 ":" m-msi-alloc--results--doorbell---value
+m-msi-alloc--results--doorbell---value = %x22 m-msi-alloc--results--doorbell---value---digits %x22
+m-msi-alloc--results--doorbell---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-msi-alloc--results--data = %x22 %s"data" %x22 ":" m-msi-alloc--results--data---value
+m-msi-alloc--results--data---value = %x22 m-msi-alloc--results--data---value---digits %x22
+m-msi-alloc--results--data---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-msi-alloc--results--handlers = %x22 %s"handlers" %x22 ":" m-msi-alloc--results--handlers---value
+m-msi-alloc--results--handlers---value = %x22 m-msi-alloc--results--handlers---value---digits %x22
+m-msi-alloc--results--handlers---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-msi-alloc--results---unknown = %x22 "@" m-msi-alloc--results---unknown-tag %x22 ":" json-bytes
+m-msi-alloc--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-msi-alloc--results---unknowns = m-msi-alloc--results---unknown *( "," m-msi-alloc--results---unknown )
+m-msi-alloc--results---a1 = "," m-msi-alloc--results--data m-msi-alloc--results---a2
+m-msi-alloc--results---a2 = "," m-msi-alloc--results--handlers m-msi-alloc--results---a3
+m-msi-alloc--results---a3 = *1( "," m-msi-alloc--results---unknowns )
+    ; constraint: ascending m-msi-alloc--results---unknown-tag
+m-msi-alloc--reply = %s"ok" [ SP m-msi-alloc--results ] / outcome-word SP error-ref
+
 ; error "object_destroyed": its detail
 e-object-destroyed = "{" *1( e-object-destroyed---unknowns ) "}"
     ; constraint: ascending e-object-destroyed---unknown-tag

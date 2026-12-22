@@ -11,9 +11,19 @@
 //! ([`kirq::msi::translate`]), into an MSI controller's phandle and a device
 //! ID. The controller must be one of the kernel's GICv2m frames or its ITS.
 //! User space never sees a device ID; GICv2m ignores it and takes the same
-//! request. In C13b holding interrupt control is enough to claim any
-//! device's MSIs, as it is for any SPI; narrowing that authority to one
-//! device is C20's.
+//! request.
+//!
+//! **Who may ask** (C20a; ADR 0075, rule 4). Behind the SMMUv3 only a
+//! device capability asks, for its own requester ID and for MSI-X
+//! ([`alloc_for_device`]): the device's stream must map the doorbell, which
+//! interrupt control has no part in, so its `msi_alloc` refuses such a
+//! requester (`super::syscall::msi_alloc`). Where no IOMMU translates,
+//! interrupt control still claims any device's MSIs, as it does any SPI.
+//! The handlers a device capability asks for are children of an interrupt
+//! control the kernel keeps ([`cboot::ORIGINAL_IRQ_CONTROL`]), not of the
+//! device: a handler lies in no untyped memory, so one below the device
+//! would end the run of what derives from the memory the device is made of,
+//! and hide the rest from a revocation.
 //!
 //! **A request names its cores** (K36): a non-empty set of cores that have
 //! started, and vector i targets the (i mod k)-th of its k cores, which
@@ -30,13 +40,13 @@
 //! segment 0.
 
 use super::handler::irq;
-use crate::cap;
+use crate::cap::{self, boot as cboot};
 use kcap::SlotRef;
 use kcap::cap::Cap;
 use kcap::preempt::{Budget, Pending, Preempted};
 use kipc::msg::Status;
 use kirq::abi::MsiAllocArgs;
-use kirq::msi::{Controller, HostBridge, MAX_BRIDGES, RouteError};
+use kirq::msi::{Block, Controller, HostBridge, MAX_BRIDGES, RouteError};
 
 /// The PCIe host bridges the kernel translates requester IDs through.
 pub struct Bridges {
@@ -135,8 +145,8 @@ pub type DstSlots<'a> = dyn Fn(u64) -> Result<SlotRef, Status> + 'a;
 /// how many handlers it made. Vector i's data is `data + i`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vectors {
-    /// The doorbell's physical address. Behind a translating SMMUv3, C20
-    /// maps it in the device's stream.
+    /// The doorbell's physical address. Behind the SMMUv3 the device's
+    /// call maps it in the device's stream (`crate::smmu::device`).
     pub doorbell: u64,
     pub data: u32,
     pub handlers: u32,
@@ -148,7 +158,8 @@ pub struct Vectors {
 /// device's table from `untyped`: the device's object goes into `dst(0)`
 /// and the handlers into `dst(1)` to `dst(count)`. GICv2m takes no memory,
 /// and its handlers go into `dst(0)` to `dst(size - 1)`, where `size` is
-/// the count rounded up to a power of two. Everything is checked before anything changes:
+/// the count, rounded up to a power of two unless `block` is exact.
+/// Everything is checked before anything changes:
 ///
 /// - "wrong kind" unless `control` holds interrupt control;
 /// - "invalid argument" for a core that isn't in the core table or hasn't
@@ -165,6 +176,7 @@ pub struct Vectors {
 pub fn alloc_with<P: Pending>(
     control: SlotRef,
     args: MsiAllocArgs,
+    block: Block,
     untyped: Option<SlotRef>,
     dst: &DstSlots<'_>,
     budget: &mut Budget<P>,
@@ -174,15 +186,46 @@ pub fn alloc_with<P: Pending>(
             super::its::alloc(control, args, device, untyped, dst, budget)
         }
         Ok((Controller::V2m, phandle, _)) => Ok(match irq().v2m.by_phandle(phandle) {
-            Some(frame) => super::v2m::alloc(irq(), frame, control, args, untyped, dst),
+            Some(frame) => super::v2m::alloc(irq(), frame, control, args, block, untyped, dst),
             None => Err(Status::Unavailable),
         }),
         Err(s) => Ok(Err(s)),
     }
 }
 
-/// [`alloc_with`], run to the end: a call stopped at a preemption point is
-/// made again (the tests' form).
+/// The kernel's own interrupt control (module docs).
+fn own_control() -> SlotRef {
+    cboot::original(cboot::ORIGINAL_IRQ_CONTROL)
+}
+
+/// The physical address of the doorbell that the device `args.rid` writes
+/// its MSIs to, with [`alloc_with`]'s checks of `args`.
+pub fn doorbell(args: MsiAllocArgs) -> Result<u64, Status> {
+    match checked(own_control(), args)? {
+        (Controller::Its, ..) => Ok(super::its::doorbell()),
+        (Controller::V2m, phandle, _) => irq()
+            .v2m
+            .by_phandle(phandle)
+            .map(|f| f.doorbell())
+            .ok_or(Status::Unavailable),
+    }
+}
+
+/// [`alloc_with`] for a device capability's request (module docs): exactly
+/// `args.count` vectors, their handlers under the kernel's own interrupt
+/// control. The caller has shown its authority over `args.rid`.
+pub fn alloc_for_device<P: Pending>(
+    args: MsiAllocArgs,
+    untyped: Option<SlotRef>,
+    dst: &DstSlots<'_>,
+    budget: &mut Budget<P>,
+) -> Result<Result<Vectors, Status>, Preempted> {
+    alloc_with(own_control(), args, Block::Exact, untyped, dst, budget)
+}
+
+/// [`alloc_with`] with interrupt control's rounding, run to the end: a call
+/// stopped at a preemption point is made again (the tests' form).
+#[cfg(aspis_test_build)]
 pub fn alloc(
     control: SlotRef,
     args: MsiAllocArgs,
@@ -190,7 +233,14 @@ pub fn alloc(
     dst: &DstSlots<'_>,
 ) -> Result<Vectors, Status> {
     loop {
-        if let Ok(r) = alloc_with(control, args, untyped, dst, &mut cap::budget()) {
+        if let Ok(r) = alloc_with(
+            control,
+            args,
+            Block::PowerOfTwo,
+            untyped,
+            dst,
+            &mut cap::budget(),
+        ) {
             return r;
         }
     }

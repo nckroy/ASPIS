@@ -431,9 +431,11 @@ pub mod call {
     pub const DEVICE_RESOLVE: u16 = 0x1507;
     /// faults.
     pub const DEVICE_FAULTS: u16 = 0x1508;
+    /// msi_alloc; long.
+    pub const DEVICE_MSI_ALLOC: u16 = 0x1509;
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 105] = [
+    pub const ALL: [u16; 106] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -539,6 +541,7 @@ pub mod call {
         DEVICE_UNMAP,
         DEVICE_RESOLVE,
         DEVICE_FAULTS,
+        DEVICE_MSI_ALLOC,
     ];
 }
 
@@ -783,6 +786,7 @@ pub const METHODS: &[Method] = &[
     m(DEVICE, 6, "unmap", Call(DEVICE_UNMAP)),
     m(DEVICE, 7, "resolve", Call(DEVICE_RESOLVE)),
     m(DEVICE, 8, "faults", Call(DEVICE_FAULTS)),
+    m(DEVICE, 9, "msi_alloc", Call(DEVICE_MSI_ALLOC)),
 ];
 
 /// The method `method` of major `major` of the interface numbered

@@ -8,7 +8,8 @@
 //! refused "invalid argument", never cut down.
 //!
 //! [`setup`], [`make_device`] and [`narrow`] take device control, [`map`],
-//! [`unmap`], [`resolve`] and [`faults`] a device, and [`info`] either. The
+//! [`unmap`], [`resolve`] and [`faults`] a device, as does `msi_alloc`,
+//! which `crate::irq::syscall` decodes, and [`info`] either. The
 //! wrong one of the two is "wrong kind", as any other capability is. The long ones,
 //! [`setup`], [`make_device`], [`map`] and [`unmap`], return [`Preempted`]
 //! at a preemption point and are made again from their `SVC`

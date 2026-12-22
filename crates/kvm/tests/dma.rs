@@ -666,6 +666,54 @@ fn faults_are_counted_until_read() {
     check(&sys, &[], &[]);
 }
 
+/// The page of a doorbell, which no object's memory is.
+const BELL: u64 = 0x0802_0000;
+
+#[test]
+fn the_doorbell_is_one_page_below_the_drivers_addresses() {
+    let sys = Sys::new(64, 64);
+    let (mo, o) = sys.anonymous(4, J1);
+    let (dc, d) = sys.dma_device(SMALL, 8, Some(8));
+    let ring = |d, at| dma::map_doorbell(&mut sys.clone(), d, at);
+    assert_eq!(ring(d, BELL + 0x40), Ok(dma::DOORBELL_IO + 0x40));
+    assert_eq!(sys.dma_access(d, dma::DOORBELL_IO, true), Some(BELL));
+    assert_eq!(sys.dma_access(d, dma::DOORBELL_IO + P, false), None);
+    check(&sys, &[], &[o]);
+    // It takes no mapping, and asking again changes nothing. Its three
+    // tables are those a mapping near it uses.
+    assert_eq!(used(&sys, d), 0);
+    assert_eq!(ring(d, BELL + 0x40), Ok(dma::DOORBELL_IO + 0x40));
+    assert_eq!(ring(d, BELL + P), Err(Status::Unavailable));
+    sys.dma_map(d, mo, IO, 0, 4, WRITE).expect("map");
+    sys.dma_map(d, mo, 1 << 30, 0, 1, WRITE).expect("map");
+    // No driver's call ends it: not an unmap, nor the revocation of the
+    // device's capability.
+    let e = Err(Status::InvalidArgument);
+    assert_eq!(sys.dma_unmap(d, dma::DOORBELL_IO), e);
+    assert_eq!(
+        sys.dma_map(d, mo, dma::DOORBELL_IO, 0, 1, READ).err(),
+        e.err()
+    );
+    dma::end_mappings(&mut sys.clone(), d, &mut Budget::new(Never)).expect("no preemption");
+    assert_eq!(used(&sys, d), 0);
+    assert_eq!(sys.dma_access(d, dma::DOORBELL_IO, true), Some(BELL));
+    check(&sys, &[], &[o]);
+    // The device's end does, with a mapping too.
+    sys.dma_map(d, mo, IO, 0, 4, WRITE).expect("map");
+    sys.delete(dc);
+    assert!(sys.log(|l| l.devices.is_empty() && l.dma_tlb.is_empty()));
+    // With no table page left there is no doorbell, and nothing changes.
+    let (_, d) = sys.dma_device(SMALL, 9, Some(9));
+    sys.dma_map(d, mo, 1 << 40, 0, 1, READ).expect("map");
+    assert_eq!(ring(d, BELL), Err(Status::AtLimit));
+    assert_eq!(sys.dma_entry(d, dma::DOORBELL_IO), None);
+    check(&sys, &[], &[o]);
+    // An untranslated device writes the physical address, and has no page.
+    let (_, d) = sys.dma_device(13, 0x100, None);
+    assert_eq!(ring(d, BELL + 0x40), Ok(BELL + 0x40));
+    check(&sys, &[], &[o]);
+}
+
 /// The checker finds each kind of damage.
 #[test]
 fn the_checker_finds_what_is_broken() {
@@ -696,6 +744,16 @@ fn the_checker_finds_what_is_broken() {
         );
         PhysWords::write(&mut sys.clone(), at, was);
     }
+    // An entry below the drivers' addresses with no doorbell to explain it,
+    // and a doorbell that another page's entry is for.
+    dma::map_doorbell(&mut sys.clone(), d, BELL).expect("doorbell");
+    check(&sys, &[], &[o]);
+    for v in [0, BELL + P] {
+        PhysWords::write(&mut sys.clone(), d.0 + 0x878, v);
+        assert!(kvm::check::device(&sys, d).is_err(), "{v:#x}");
+    }
+    PhysWords::write(&mut sys.clone(), d.0 + 0x878, BELL);
+    check(&sys, &[], &[o]);
     // A page unpinned while the device reaches it.
     kvm::index::pin(&mut sys.clone(), &object::index_root(&sys, o), 1, false).expect("unpin");
     assert!(kvm::check::device(&sys, d).is_err());
@@ -718,6 +776,8 @@ enum Call {
     RevokeDevice(usize),
     /// Deleting it, and making a new one for the stream.
     EndDevice(usize),
+    /// An MSI request's doorbell.
+    Doorbell(usize),
     Decommit(SlotRef, u64, u64),
     /// A clone of an object: its capability and record once they are made.
     Clone(SlotRef, u64, Option<(SlotRef, Obj)>),
@@ -737,7 +797,7 @@ struct World {
     all: Vec<Obj>,
     space: (SlotRef, u64),
     thread: u64,
-    done: [u32; 8],
+    done: [u32; 9],
 }
 
 impl World {
@@ -752,7 +812,7 @@ impl World {
             all: vec![],
             space,
             thread,
-            done: [0; 8],
+            done: [0; 9],
             sys,
         };
         for i in 0..2u16 {
@@ -785,7 +845,7 @@ impl World {
         let (own, _, copies) = &self.objects[rng.below(self.objects.len() as u64) as usize];
         let offset = rng.below(PAGES);
         let pages = 1 + rng.below(PAGES - offset);
-        match rng.below(20) {
+        match rng.below(21) {
             0..8 => {
                 let src = copies.last().copied().unwrap_or(*own);
                 let a = MapArgs {
@@ -814,6 +874,7 @@ impl World {
             14 => Call::RevokeDevice(d),
             15 => Call::EndDevice(d),
             16 | 17 => Call::Decommit(*own, offset, pages),
+            18 => Call::Doorbell(d),
             _ => match self.clones.len() {
                 0..3 => Call::Clone(*own, pages, None),
                 _ => Call::Delete(self.clones[rng.below(3) as usize].0),
@@ -898,6 +959,17 @@ impl World {
                     return first.is_err().then_some(Call::Delete(c));
                 }
                 false
+            }
+            Call::Doorbell(d) => {
+                let d = self.devices[d].1;
+                match dma::map_doorbell(m, d, BELL + 8) {
+                    Ok(at) => {
+                        assert_eq!(at, dma::DOORBELL_IO + 8);
+                        self.done[8] += 1;
+                    }
+                    Err(e) => assert_eq!(e, Status::AtLimit),
+                }
+                true
             }
             Call::Decommit(s, first, count) => {
                 let cap = sys.cap(s);
@@ -992,7 +1064,7 @@ impl World {
 
 #[test]
 fn seeded_runs_keep_devices_inside_their_pins() {
-    let mut done = [0u32; 8];
+    let mut done = [0u32; 9];
     for seed in 0..runs(15) {
         let mut rng = Lcg(0xd3a0 + seed);
         let mut w = World::new();

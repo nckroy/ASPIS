@@ -42,6 +42,10 @@ pub struct Options {
     pub smp: u32,
     pub memory: String,
     pub virtualization: bool,
+    /// Whether the machine has an SMMUv3 (ADR 0036, rule 2). Without one a
+    /// device uses bus addresses (ADR 0075, rule 4): `--no-iommu`, for the
+    /// kernel's and the drivers' paths on such a machine.
+    pub iommu: bool,
     /// A video mode for GRUB to set, such as `1024x768`. QEMU's ramfb
     /// under EDK2 offers 640x480, 800x600 (the default) and 1024x768.
     pub resolution: Option<String>,
@@ -76,6 +80,7 @@ impl Default for Options {
             smp: 4,
             memory: "1G".into(),
             virtualization: false,
+            iommu: true,
             resolution: None,
             window: false,
             gdb: None,
@@ -111,6 +116,7 @@ impl Options {
                 "--smp" => o.smp = value()?.parse().map_err(|_| "bad --smp")?,
                 "--memory" => o.memory = value()?,
                 "--virtualization" => o.virtualization = true,
+                "--no-iommu" => o.iommu = false,
                 "--resolution" => {
                     let r = value()?;
                     let ok = r.split_once('x').is_some_and(|(w, h)| {
@@ -323,7 +329,7 @@ pub fn start(o: &Options) -> Qemu {
     // QMP socket and attach files.
     let work = build_dir().join(o.work.clone().unwrap_or_else(|| {
         format!(
-            "run-{}-{}-{}c-{}{}{}",
+            "run-{}-{}-{}c-{}{}{}{}",
             images.file_name().map_or_else(
                 || o.flavor.name().into(),
                 |n| n.to_string_lossy().into_owned()
@@ -332,6 +338,7 @@ pub fn start(o: &Options) -> Qemu {
             o.smp,
             o.memory,
             if o.virtualization { "-el2" } else { "" },
+            if o.iommu { "" } else { "-noiommu" },
             o.gdb.map_or_else(String::new, |p| format!("-gdb{p}"))
         )
     }));
@@ -360,7 +367,8 @@ pub fn start(o: &Options) -> Qemu {
     cmd.args([
         "-machine",
         &format!(
-            "virt,gic-version={gic},iommu=smmuv3,acpi=off,virtualization={}",
+            "virt,gic-version={gic}{},acpi=off,virtualization={}",
+            if o.iommu { ",iommu=smmuv3" } else { "" },
             if o.virtualization { "on" } else { "off" }
         ),
     ])
@@ -384,7 +392,9 @@ pub fn start(o: &Options) -> Qemu {
     // Each virtio device sits behind the SMMUv3 (ADR 0036, rule 2): without
     // `iommu_platform=on` QEMU's devices bypass it. QEMU refuses that on a
     // device with the legacy interface, which these have on the root bus
-    // unless `disable-legacy=on` takes it away.
+    // unless `disable-legacy=on` takes it away. On a machine without an
+    // IOMMU the property only offers `VIRTIO_F_ACCESS_PLATFORM`, and the
+    // device uses bus addresses.
     .arg("-device")
     .arg(format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0"))
     .args(["-device", "ramfb"])
