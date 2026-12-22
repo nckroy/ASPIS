@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-net"
+description = "A node's IPv6 and UDP: the packet codec, UDP flows and their policy, the settings and the locator (C75)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/frames 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# For tests and the fuzz workspace only, never for a program: a second
+# writer of frames that shares no code with the codec, and a table of bad
+# frames. It uses the heap.
+testing = []
+
+[dev-dependencies]
+aspis-net = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "address"
+path = "tests/address.rs"
+
+[[test]]
+name = "checksum"
+path = "tests/checksum.rs"
+
+[[test]]
+name = "messages"
+path = "tests/messages.rs"
+
+[[test]]
+name = "bad_frames"
+path = "tests/bad_frames.rs"
