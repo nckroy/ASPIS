@@ -1446,6 +1446,44 @@ fn a_grant_with_no_object_binds_the_unnamed_object() {
     }
 }
 
+/// The server gives sessions of an object by a number of its own. A bind
+/// names 32 octets or nothing, so it never reaches one, whatever it names.
+#[test]
+fn no_bind_names_a_local_object() {
+    let mut w = World::new(0);
+    let o = w
+        .reg
+        .issue(
+            Payer::SERVER,
+            0,
+            Groups::All,
+            Object::Local(7),
+            false,
+            "",
+            &w.port,
+        )
+        .unwrap();
+    let s = w.reg.session(o.session).unwrap();
+    assert_eq!(s.object, Object::Local(7));
+    // The number is no part of an ID.
+    assert_ne!(Object::Local(0), Object::Id([0; 32]));
+    assert_ne!(Object::Local(0), Object::Unnamed);
+    w.mint(1, None).unwrap();
+    w.allow(1, STORE.id, 1, None).unwrap();
+    let mut seven = [0; 32];
+    seven[31] = 7;
+    for asked in [None, Some(seven), Some([7; 32])] {
+        for objects in [&One as &dyn Objects, &Itself] {
+            if let Ok((c, _)) = w.bind_to(objects, 1, bind_req(asked, None)) {
+                let Lookup::Session(s) = w.reg.lookup(w.badge(c)) else {
+                    panic!("a session's badge");
+                };
+                assert_eq!(w.reg.session(s).unwrap().object, Object::Unnamed);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_bind_gets_the_methods_of_its_groups() {
     let mut w = World::new(0);

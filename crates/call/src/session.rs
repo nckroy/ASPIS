@@ -116,6 +116,11 @@ pub enum Object {
     /// The server itself, when it presents no object by ID, as a driver
     /// doesn't (ADR 0070, rule 5).
     Unnamed,
+    /// An object without an ID, such as a directory that lives in memory
+    /// alone, by the server's own number for it. No bind can name one: a
+    /// client gets a session of it only from the server, through a method or
+    /// an [`Authorizer`](crate::authorize::Authorizer) of the server's own.
+    Local(u64),
 }
 
 /// Which interface a session speaks.
