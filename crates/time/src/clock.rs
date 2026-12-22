@@ -1,0 +1,618 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! [`Clock`], what the time service knows of the date, and how sure it is
+//! (ADR 0088).
+//!
+//! **It is a state machine that calls nothing.** Every moment comes in as
+//! nanoseconds of the node's count, so a test runs a year in a moment.
+//! Inside, a date is an `i128` of nanoseconds since 1970, which nothing from
+//! 1970 to 9999 overflows.
+//!
+//! **Nothing is believed until an administrator has vouched for it,** in
+//! this run ([`Clock::confirm`]) or in an earlier one, through the stored
+//! record ([`Clock::take_in`]). What they vouch for is a time, and with it
+//! the hardware clock beside it. The clock's uncertainty is measured
+//! against that, not against true UTC.
+//!
+//! **A hardware clock can't lead the date away.** The clock's *anchor* is
+//! the time that the last confirmation gave, or the first reading of this
+//! run. A reading must lie wholly in the *window*: [`WINDOW`] on each side
+//! of the anchor's line, and [`PPM`] of the time since. Neither a rate nor a
+//! number of readings is limited, since none of them moves the window. A
+//! reading outside it says that the clock jumped, and then there is no date
+//! until a person confirms one, or the clock is back where it was.
+//!
+//! **The floor** is a date that no answer is below. It rises to the earliest
+//! that it can be with every record that is written, and only a confirmation
+//! with `go_back` lowers it.
+
+use aspis_interfaces::aspis::time::{
+    control::v1::types::{Problem, StoreState},
+    v1::types::State,
+};
+
+use crate::{
+    Date, LONGEST_READ, SECOND, WIDEST_READING,
+    record::{MILLISECOND, Record, Trust},
+};
+
+/// How fast the node's count may drift, in parts per million.
+pub const PPM: u64 = 100;
+/// An uncertainty up to this is [`State::SYNCHRONIZED`]'s.
+pub const SURE: u64 = 5 * SECOND;
+/// The largest uncertainty that [`Clock::now`] answers with.
+pub const USABLE: u64 = 60 * SECOND;
+/// How long after it last agreed a trusted clock still counts as agreeing.
+/// A driver reads it every 10 s.
+pub const SILENCE: u64 = 35 * SECOND;
+/// How old a reading may be when it is submitted.
+pub const OLDEST_READING: u64 = 10 * SECOND;
+/// The uncertainty of a time that a person gives.
+pub const PERSON: u64 = SECOND;
+/// How long ago the moment may be that a person speaks of.
+pub const LONGEST_ANSWER: u64 = 3600 * SECOND;
+/// The window's half width at the anchor, without the count's drift.
+pub const WINDOW: u64 = 60 * SECOND;
+/// How far above the floor the first reading of a run may be: 400 days.
+pub const FAR_AHEAD: u64 = 400 * 86_400 * SECOND;
+/// The most that a hardware clock's offset may be wrong by, as a
+/// confirmation leaves it.
+pub const LARGEST_OFFSET_ERROR: u64 = 2_200 * MILLISECOND;
+/// The largest uncertainty right after a reading was taken.
+pub const LARGEST_READING: u64 = 3 * SECOND;
+
+/// How many nanoseconds of the count drift by one.
+const PER_DRIFT: u64 = 1_000_000 / PPM;
+/// Half of the widest reading, with the time that the read took.
+const HALF_READING: u64 = (WIDEST_READING + LONGEST_READ) / 2;
+
+// An honest reading leaves a clock that is sure: its own half width, the
+// offset's error, and the drift while it was read and waited.
+const _: () = assert!(
+    HALF_READING
+        + LARGEST_OFFSET_ERROR
+        + (LONGEST_READ + OLDEST_READING).div_ceil(PER_DRIFT)
+        + MILLISECOND
+        <= LARGEST_READING
+        && LARGEST_READING < SURE
+        && SURE < USABLE
+        && USABLE <= WINDOW
+);
+// An offset's error is what the person's time and the reading beside it
+// leave, each with its drift, and two roundings to a millisecond.
+const _: () = assert!(
+    PERSON
+        + LONGEST_ANSWER.div_ceil(PER_DRIFT)
+        + HALF_READING
+        + (LONGEST_READ + SILENCE).div_ceil(PER_DRIFT)
+        + 2 * MILLISECOND
+        <= LARGEST_OFFSET_ERROR
+);
+
+/// How far the count may have drifted in this time.
+fn drift(time: u64) -> i128 {
+    time.div_ceil(PER_DRIFT).into()
+}
+
+/// The start of the second.
+fn whole_seconds(nanos: i128) -> i128 {
+    nanos.saturating_sub(nanos.rem_euclid(SECOND.into()))
+}
+
+/// The date, or the nearest one there is.
+fn date(nanos: i128) -> Date {
+    Date::from_nanos(nanos.clamp(Date::MIN.as_nanos(), Date::MAX.as_nanos())).unwrap_or(Date::MAX)
+}
+
+/// The earliest and the latest that it can be at a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    earliest: i128,
+    latest: i128,
+    at: u64,
+}
+
+impl Span {
+    /// The same at a later moment: both ends move on with the count, and
+    /// apart by its drift.
+    fn forward(self, now: u64) -> Span {
+        let time = now.saturating_sub(self.at);
+        Span {
+            earliest: self
+                .earliest
+                .saturating_add(time.into())
+                .saturating_sub(drift(time)),
+            latest: self
+                .latest
+                .saturating_add(time.into())
+                .saturating_add(drift(time)),
+            at: now.max(self.at),
+        }
+    }
+
+    fn width(self) -> i128 {
+        self.latest.saturating_sub(self.earliest)
+    }
+
+    fn middle(self) -> i128 {
+        self.earliest.saturating_add(self.width().div_euclid(2))
+    }
+
+    /// How far the middle may be from either end, rounded up.
+    fn uncertainty(self) -> u64 {
+        u64::try_from(self.width().saturating_add(1).div_euclid(2)).unwrap_or(u64::MAX)
+    }
+
+    /// The same with both ends moved.
+    fn moved(self, by: i128, apart: u64) -> Span {
+        Span {
+            earliest: self
+                .earliest
+                .saturating_add(by)
+                .saturating_sub(apart.into()),
+            latest: self.latest.saturating_add(by).saturating_add(apart.into()),
+            at: self.at,
+        }
+    }
+}
+
+/// The middle of a time that was vouched for, and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Anchor {
+    time: i128,
+    at: u64,
+}
+
+impl Anchor {
+    /// The window's half width at this moment.
+    fn reach(self, now: u64) -> i128 {
+        drift(now.saturating_sub(self.at)).saturating_add(WINDOW.into())
+    }
+
+    /// Whether the span lies wholly within `reach` of the anchor's line.
+    fn holds(self, span: Span, reach: i128) -> bool {
+        let line = self
+            .time
+            .saturating_add(span.at.saturating_sub(self.at).into());
+        span.earliest >= line.saturating_sub(reach) && span.latest <= line.saturating_add(reach)
+    }
+}
+
+/// What kind of source a reading comes from: the role of its grant, never
+/// what it says itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source(pub u32);
+
+impl Source {
+    /// A hardware clock on this node, which its administrator vouches for.
+    pub const HARDWARE_CLOCK: Source = Source(1);
+    // 2 is another node's clock, C34b's.
+}
+
+/// A reading as a source hands it in: at some moment between `before` and
+/// `after`, the time was `earliest` or up to `width` later. Both are
+/// nanoseconds of the node's count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub earliest: Date,
+    pub width: u64,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Why a reading isn't even looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadReading {
+    /// This kind of source is unknown.
+    NotAClock,
+    /// Its counts are out of order, in the future or too old, or it is too
+    /// wide or took too long.
+    Bad,
+}
+
+/// Why a confirmation is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The first try at the stored record isn't over.
+    Loading,
+    /// The moment is in the future, or over [`LONGEST_ANSWER`] ago.
+    BadMoment,
+    /// The time is before the service was built, on this date.
+    BeforeBuild(Date),
+    /// The time is before the floor.
+    BeforeFloor(Date),
+}
+
+/// The date at one moment. What was vouched for is within `uncertainty` of
+/// `time`, on either side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub time: Date,
+    pub uncertainty: u64,
+}
+
+/// What `status` of `aspis.time/1` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub state: State,
+    /// The best guess, even when it may not be relied on.
+    pub guess: Option<Answer>,
+    pub floor: Date,
+}
+
+/// What `clock` of `aspis.time.control/1` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// The middle of the last reading, with the offset if the clock is
+    /// trusted. None without a reading, and if that is no date.
+    pub time: Option<Date>,
+    /// The moment that it holds at. Now, if there is no time.
+    pub at: u64,
+    pub trusted: bool,
+    pub problem: Option<Problem>,
+    pub store: StoreState,
+    pub confirmed: u64,
+    pub durable: u64,
+}
+
+/// What became of a stored record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// Nobody had confirmed a time in this run: its floor and its trust are
+    /// the clock's.
+    Whole,
+    /// Somebody had, and that stands. The floor is the later of the two.
+    Floor,
+    /// Somebody had confirmed a time that can only be below its floor. The
+    /// clock has no time any more, and they are to be asked again.
+    Overruled,
+}
+
+/// The node's clock (module docs).
+#[derive(Clone, Debug)]
+pub struct Clock {
+    /// The image's build date, in whole seconds.
+    build: i128,
+    /// In whole seconds, as it is stored.
+    floor: i128,
+    trust: Option<Trust>,
+    estimate: Option<Span>,
+    /// There is one whenever there is an estimate.
+    anchor: Option<Anchor>,
+    /// While the clock has jumped: the window's half width at that moment.
+    jumped_reach: Option<i128>,
+    /// When the trusted clock last agreed.
+    last_good: Option<u64>,
+    /// The last reading, as it came.
+    candidate: Option<Span>,
+    problem: Option<Problem>,
+    confirmed: u64,
+    /// The last confirmation whose record is on the disk.
+    pub(crate) durable: u64,
+    pub(crate) store: StoreState,
+}
+
+impl Clock {
+    /// The clock of a new run: without a time, and with the build date as
+    /// its floor. The build date is the program's, compiled in.
+    pub fn new(build: Date) -> Clock {
+        let build = whole_seconds(build.as_nanos());
+        Clock {
+            build,
+            floor: build,
+            trust: None,
+            estimate: None,
+            anchor: None,
+            jumped_reach: None,
+            last_good: None,
+            candidate: None,
+            problem: None,
+            confirmed: 0,
+            durable: 0,
+            store: StoreState::LOADING,
+        }
+    }
+
+    /// The estimate at this moment, never below the floor.
+    fn estimate(&self, now: u64) -> Option<Span> {
+        let span = self.estimate?.forward(now);
+        Some(Span {
+            earliest: span.earliest.max(self.floor),
+            ..span
+        })
+    }
+
+    pub fn state(&self, now: u64) -> State {
+        let Some(span) = self.estimate(now) else {
+            return State::UNSET;
+        };
+        let uncertainty = span.uncertainty();
+        if self.jumped_reach.is_some() || uncertainty > USABLE {
+            return State::UNSYNCHRONIZED;
+        }
+        let agrees = self
+            .last_good
+            .is_some_and(|at| now.saturating_sub(at) <= SILENCE);
+        if agrees && self.trust.is_some() && uncertainty <= SURE {
+            State::SYNCHRONIZED
+        } else {
+            State::HOLDOVER
+        }
+    }
+
+    /// The date, if it may be relied on. If not, the state that says why.
+    pub fn now(&self, now: u64) -> Result<Answer, State> {
+        let state = self.state(now);
+        match self.guess(now) {
+            Some(answer) if state == State::SYNCHRONIZED || state == State::HOLDOVER => Ok(answer),
+            _ => Err(state),
+        }
+    }
+
+    fn guess(&self, now: u64) -> Option<Answer> {
+        let span = self.estimate(now)?;
+        Some(Answer {
+            time: date(span.middle()),
+            uncertainty: span.uncertainty(),
+        })
+    }
+
+    pub fn status(&self, now: u64) -> Status {
+        Status {
+            state: self.state(now),
+            guess: self.guess(now),
+            floor: date(self.floor),
+        }
+    }
+
+    /// What to show the administrator.
+    pub fn clock(&self, now: u64) -> Shown {
+        let offset = self.trust.map_or(0, Trust::offset);
+        let shown = self.candidate.and_then(|c| {
+            let time = Date::from_nanos(c.middle().saturating_add(offset)).ok()?;
+            Some((time, c.at))
+        });
+        Shown {
+            time: shown.map(|(time, _)| time),
+            at: shown.map_or(now, |(_, at)| at),
+            trusted: self.trust.is_some(),
+            problem: self.problem,
+            store: self.store,
+            confirmed: self.confirmed,
+            durable: self.durable,
+        }
+    }
+
+    /// The first moment after this one at which the state changes by itself,
+    /// if it does: without a reading, a confirmation or a record.
+    pub fn next_change(&self, now: u64) -> Option<u64> {
+        // Counted from when the estimate was made, as its width is. The
+        // floor is never above its earliest end, and narrows nothing.
+        let span = self.estimate?;
+        // The first moment at which the uncertainty is over this. The width
+        // grows by twice the drift.
+        let over = |limit: u64| {
+            let room = i128::from(limit)
+                .saturating_mul(2)
+                .saturating_sub(span.width());
+            let drifts = u64::try_from(room.div_euclid(2)).unwrap_or(0);
+            span.at
+                .saturating_add(drifts.saturating_mul(PER_DRIFT))
+                .saturating_add(1)
+        };
+        match self.state(now) {
+            State::SYNCHRONIZED => {
+                let silent = self.last_good?.saturating_add(SILENCE).saturating_add(1);
+                Some(silent.min(over(SURE)))
+            }
+            State::HOLDOVER => Some(over(USABLE)),
+            _ => None,
+        }
+    }
+
+    /// Takes one reading. An answer without an error doesn't say that the
+    /// time was taken: [`Clock::clock`]'s `problem` says why it wasn't.
+    pub fn reading(
+        &mut self,
+        source: Source,
+        reading: &Reading,
+        now: u64,
+    ) -> Result<(), BadReading> {
+        if source != Source::HARDWARE_CLOCK {
+            return Err(BadReading::NotAClock);
+        }
+        let took = reading.after.checked_sub(reading.before);
+        let age = now.checked_sub(reading.after);
+        if took.is_none_or(|t| t > LONGEST_READ)
+            || age.is_none_or(|t| t > OLDEST_READING)
+            || reading.width > WIDEST_READING
+        {
+            return Err(BadReading::Bad);
+        }
+        // The time was read at `before` at the earliest, and that is then
+        // the oldest that it can be at `after`.
+        let earliest = reading.earliest.as_nanos();
+        let read = Span {
+            earliest,
+            latest: earliest.saturating_add(reading.width.into()),
+            at: reading.before,
+        };
+        let candidate = Span {
+            earliest,
+            ..read.forward(reading.after)
+        };
+        self.candidate = Some(candidate);
+        if let Some(trust) = self.trust {
+            let span = candidate.moved(trust.offset(), trust.error()).forward(now);
+            match self.judge(span, now) {
+                Ok(taken) => {
+                    self.estimate = Some(Span {
+                        earliest: taken.earliest.max(self.floor),
+                        ..taken
+                    });
+                    self.last_good = Some(now);
+                    self.problem = None;
+                    self.jumped_reach = None;
+                }
+                Err(problem) => self.problem = Some(problem),
+            }
+        }
+        Ok(())
+    }
+
+    /// What a trusted clock's reading makes of the estimate, or why it is
+    /// refused.
+    fn judge(&mut self, span: Span, now: u64) -> Result<Span, Problem> {
+        if span.latest < self.floor {
+            return Err(Problem::BEFORE_FLOOR);
+        }
+        let (Some(estimate), Some(anchor)) = (self.estimate(now), self.anchor) else {
+            // The first of this run. A clock that is years ahead would take
+            // the floor with it.
+            if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
+                return Err(Problem::FAR_AHEAD);
+            }
+            self.anchor = Some(Anchor {
+                time: span.middle(),
+                at: now,
+            });
+            return Ok(span);
+        };
+        let reach = self.jumped_reach.unwrap_or_else(|| anchor.reach(now));
+        if !anchor.holds(span, reach) {
+            self.jumped_reach = Some(reach);
+            return Err(Problem::JUMPED);
+        }
+        let both = Span {
+            earliest: span.earliest.max(estimate.earliest),
+            latest: span.latest.min(estimate.latest),
+            at: now,
+        };
+        // Without a moment that both allow, as after a short pause of the
+        // machine, the clock is right.
+        Ok(if both.earliest <= both.latest {
+            both
+        } else {
+            span
+        })
+    }
+
+    /// An administrator vouches that it was `time` at the moment `at`, and
+    /// for the hardware clock if it was read lately. Answers with the
+    /// confirmation's number, from 1 in each run.
+    ///
+    /// With `go_back`, the time may be below the floor, which it lowers.
+    ///
+    /// Whoever calls this stores the record too: [`Desk::confirm`] does
+    /// both.
+    ///
+    /// [`Desk::confirm`]: crate::keeper::Desk::confirm
+    pub fn confirm(
+        &mut self,
+        time: Date,
+        at: u64,
+        go_back: bool,
+        now: u64,
+    ) -> Result<u64, Refused> {
+        if self.store == StoreState::LOADING {
+            return Err(Refused::Loading);
+        }
+        if now.checked_sub(at).is_none_or(|age| age > LONGEST_ANSWER) {
+            return Err(Refused::BadMoment);
+        }
+        // Everything below compares times of the same moment.
+        let span = Span {
+            earliest: time.as_nanos(),
+            latest: time.as_nanos(),
+            at,
+        }
+        .moved(0, PERSON)
+        .forward(now);
+        if span.latest < self.build {
+            return Err(Refused::BeforeBuild(date(self.build)));
+        }
+        if span.latest < self.floor && !go_back {
+            return Err(Refused::BeforeFloor(date(self.floor)));
+        }
+        let least = if go_back { self.build } else { self.floor };
+        let span = Span {
+            earliest: span.earliest.max(least),
+            ..span
+        };
+        let beside = self
+            .candidate
+            .filter(|c| now.saturating_sub(c.at) <= SILENCE);
+        self.trust = beside.map(|c| {
+            let c = c.forward(now);
+            Trust::new(
+                span.middle().saturating_sub(c.middle()),
+                span.uncertainty().saturating_add(c.uncertainty()),
+            )
+        });
+        self.last_good = beside.map(|c| c.at);
+        self.estimate = Some(span);
+        self.anchor = Some(Anchor {
+            time: span.middle(),
+            at: now,
+        });
+        // At least the old floor, but with `go_back`: `least` is a whole
+        // second.
+        self.floor = whole_seconds(span.earliest);
+        self.problem = None;
+        self.jumped_reach = None;
+        self.confirmed = self.confirmed.saturating_add(1);
+        Ok(self.confirmed)
+    }
+
+    /// Takes in the record of an earlier run, whenever it is found.
+    pub fn take_in(&mut self, record: &Record, now: u64) -> Taken {
+        let floor = i128::from(record.floor).saturating_mul(SECOND.into());
+        self.floor = self.floor.max(floor);
+        if self.confirmed == 0 {
+            self.trust = record.trust;
+            return Taken::Whole;
+        }
+        // With the floor in it already: an estimate that is below it
+        // altogether has its ends the wrong way round.
+        match self.estimate(now) {
+            Some(span) if span.earliest <= span.latest => {
+                self.estimate = Some(span);
+                Taken::Floor
+            }
+            _ => {
+                self.trust = None;
+                self.estimate = None;
+                self.anchor = None;
+                self.jumped_reach = None;
+                self.last_good = None;
+                self.problem = Some(Problem::BEFORE_FLOOR);
+                Taken::Overruled
+            }
+        }
+    }
+
+    /// Raises the floor to the earliest that it can be, if the date may be
+    /// relied on, and says whether it may.
+    pub fn raise_floor(&mut self, now: u64) -> bool {
+        let sure = self.now(now).is_ok();
+        if let Some(span) = self.estimate(now).filter(|_| sure) {
+            self.floor = self.floor.max(whole_seconds(span.earliest));
+        }
+        sure
+    }
+
+    /// What to store.
+    pub fn record(&self) -> Record {
+        Record {
+            // It is a date's whole seconds.
+            floor: date(self.floor).seconds(),
+            trust: self.trust,
+        }
+    }
+
+    /// The last confirmation's number, 0 before the first.
+    pub fn confirmed(&self) -> u64 {
+        self.confirmed
+    }
+}
