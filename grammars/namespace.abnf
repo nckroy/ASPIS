@@ -1,0 +1,39 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+;
+; The names of the realm's namespace (ADR 0078): what a directory's entries
+; are called, the paths that aspis.directory/1 takes, the targets of variant
+; links, and the friendly names of nodes.
+;
+; Names, paths and targets are octets. No server reads them as text, so
+; octets above %x7F stand for themselves, in UTF-8 or not.
+
+; ---- Names and paths ----------------------------------------------------
+entry-name     = 1*name-octet
+                 ; constraint: length at most 255
+                 ; constraint: not word . ..
+name-octet     = %x01-2E / %x30-FF            ; any but the zero octet and "/"
+
+; A path relative to a directory. An empty one is the directory itself. The
+; client's runtime resolves "..", and leaves out "." and any "/" that is
+; doubled or last (rule 8).
+walk-path      = [ entry-name *63( "/" entry-name ) ]
+                 ; constraint: length at most 512
+
+; ---- Variant links --------------------------------------------------------
+; A target (rule 9). "$" does nothing but start a variable.
+variant-target = 1*( target-octet / variable-ref )
+                 ; constraint: length at most 400
+target-octet   = %x01-23 / %x25-FF            ; any but the zero octet and "$"
+variable-ref   = "$(" variable-name ")"
+variable-name  = %s"SYSTYPE" / %s"ARCH" / %s"NODE" / %s"REALM"
+
+; ---- Nodes ----------------------------------------------------------------
+; A node's friendly name (rule 2): one LDH label of RFC 5890, section 2.3.1,
+; in lowercase. It also isn't in the form of a UUID, 8-4-4-4-12 hexadecimal
+; digits: "nodes/" resolves the text of a node's UUID too, and a friendly
+; name in that form would hide it. No constraint says that, so the vectors
+; don't show it: the code that checks a name has its own tests.
+node-name      = let-dig *( *"-" let-dig )
+                 ; constraint: length at most 63
+let-dig        = %x61-7A / DIGIT

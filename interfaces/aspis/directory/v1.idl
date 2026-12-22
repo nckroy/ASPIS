@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A directory: names for objects (ADR 0078).
+//!
+//! A session is on one directory. It reaches that directory and what is
+//! below it, and never its parent.
+//!
+//! **Names and paths** are octets, in the form that
+//! grammars/namespace.abnf gives. A name has 1 to 255 octets, without `/`
+//! or a zero octet, and is neither `.` nor `..`. A path is up to 64 names
+//! with one `/` between two. It has no `/` at either end. The client's
+//! runtime makes it so: it resolves `..` itself (ADR 0078, rule 8). An empty
+//! path is the session's own directory, for `walk`, `open` and
+//! `open_collection` alone.
+//!
+//! **The client resolves.** `walk` and `open` go as far as this manager can.
+//! At a link, or at an entry that another manager serves, they stop and say
+//! what is there and how much of the path is done. The client goes on from
+//! there (ADR 0078, rule 4). A link that comes last isn't followed either:
+//! that is the client's to decide.
+//!
+//! **Listing** is `aspis.collection/1`'s, on a session from
+//! `open_collection` or from a bind. It has its own action group, since to
+//! look up a name one knows and to read all names are different rights.
+//!
+//! No method's request or reply spills, so a server of this interface needs
+//! no buffer for a long message. C23 writes it, and it stays unpublished
+//! until its first real client uses it.
+//!
+//! Its object ID is `reserved(0x0210)`, its number in ADR 0070's
+//! well-known table (rule 5). The type's is `0x1001`.
+
+use aspis.collection/1.{member_kind};
+
+[id(aspis.directory), object_id(reserved(0x0210)), version(1.0), groups(lookup, list, change, mount)]
+interface directory {
+    /// The longest name, in octets.
+    const max_name: u32 = 255;
+    /// The longest path, in octets.
+    const max_path: u32 = 512;
+    /// Most names in one path.
+    const max_components: u32 = 64;
+    /// The longest target of a link, in octets.
+    const max_target: u32 = 400;
+    /// The longest path that `rename` takes, in octets.
+    const max_rename_path: u32 = 320;
+
+    /// A directory.
+    [type(aspis.directory), parents(aspis.directory)]
+    object directory {
+        /// How many entries it has.
+        entries: u32,
+    }
+
+    /// The path ends at this entry, which is no link.
+    struct found {
+        kind: member_kind,
+        /// Its ID, where it has one.
+        object: id?,
+        /// Whether `open` opens it: it is a directory of this manager. A
+        /// client reads it here, and not from a `kind` it may not know.
+        directory: bool,
+    }
+
+    /// The path leads to a link, which the client follows or not.
+    struct at_link {
+        /// Whether it is a symbolic or a variant link.
+        kind: member_kind,
+        target: bytes<max_target>,
+        /// How many octets of the path are done, the link's own name among
+        /// them. What follows them, less one `/`, is still to resolve.
+        consumed: u16,
+    }
+
+    /// The path leads to an object that another manager serves.
+    struct at_other {
+        object: id,
+        /// As in [aspis.directory/1.at_link].
+        consumed: u16,
+    }
+
+    /// Where a walk ended.
+    union walked {
+        @1 entry: found,
+        @2 link: at_link,
+        @3 elsewhere: at_other,
+    }
+
+    /// The directory that was opened.
+    struct here {
+        /// Its ID, where it has one.
+        object: id?,
+    }
+
+    /// Where an `open` ended.
+    union opened {
+        /// The session is on this directory.
+        @1 directory: here,
+        /// There is no session yet.
+        @2 link: at_link,
+        /// Nor here.
+        @3 elsewhere: at_other,
+    }
+
+    /// The path's next name after `consumed` octets isn't in its directory.
+    /// `rename` counts in `from`, and in `to` once `from` is found.
+    [refused]
+    error no_such_entry = 1 { consumed: u16 };
+
+    /// What the first `consumed` octets of the path name isn't a directory,
+    /// and it has to be.
+    [refused]
+    error not_a_directory = 2 { consumed: u16 };
+
+    /// A name, a path or a target isn't in the form this file gives. A path
+    /// with `..` in it is one.
+    [refused]
+    error invalid_path = 3;
+
+    /// The directory has an entry of this name. Nothing is ever replaced.
+    [refused]
+    error entry_exists = 4;
+
+    /// The directory still has entries.
+    [refused]
+    error not_empty = 5;
+
+    /// It is a directory, or a directory's ID, and may not be one here.
+    [refused]
+    error is_a_directory = 6;
+
+    /// The directory, or the manager's table of all entries, takes no more.
+    [refused]
+    error directory_full = 7;
+
+    /// A directory can't move below itself.
+    [refused]
+    error inside_itself = 8;
+
+    /// The ID may not be stored: it is one of the node's own well-known
+    /// IDs, which mean something else once the node has a new authority.
+    [refused]
+    error not_storable = 9;
+
+    /// What is stored of a directory on the path is damaged.
+    [refused]
+    error damaged = 10;
+
+    /// The target names a variable that there isn't.
+    [refused]
+    error unknown_variable = 11;
+
+    /// This directory doesn't take this change from anyone.
+    [refused]
+    error not_supported = 12;
+
+    /// The manager holds as many directories, or links, as it can.
+    [refused]
+    error limit_reached = 13 { maximum: u32 };
+
+    /// Says what `path` leads to.
+    [group(lookup), readonly, idempotent]
+    @1 walk(path: bytes<max_path>) -> (result: walked)
+        error(no_such_entry, not_a_directory, invalid_path, damaged);
+
+    /// Resolves `path`, and opens a session on the directory it leads to
+    /// (ADR 0078, rule 5).
+    ///
+    /// - `interface` is `aspis.directory`. Any other is refused with the
+    ///   system error `no_such_interface`, before the path is looked at: to
+    ///   list has its own right, and `aspis.base` needs a bind.
+    /// - The session has the action groups of the caller's own, and no more.
+    /// - `session` and `minor`, the minor it speaks, are there exactly when
+    ///   `result` is `directory`.
+    [group(lookup)]
+    @2 open(path: bytes<max_path>, interface: id, major: u16, min_minor: u16)
+        -> (result: opened, session: cap<session>?, minor: u16?)
+        error(no_such_entry, not_a_directory, invalid_path, damaged);
+
+    /// The same for a session of `aspis.collection/1`, to list the directory
+    /// and watch it. It has that interface's group `read`.
+    [group(list)]
+    @3 open_collection(path: bytes<max_path>, min_minor: u16)
+        -> (result: opened, session: cap<session>?, minor: u16?)
+        error(no_such_entry, not_a_directory, invalid_path, damaged);
+
+    /// Makes an entry for an object. A directory has one parent (ADR 0078,
+    /// rule 7), so an ID of the class `directory` is `is_a_directory`.
+    [group(change)]
+    @4 link(name: bytes<max_name>, object: id)
+        error(invalid_path, entry_exists, is_a_directory, directory_full, not_storable, damaged, not_supported);
+
+    /// Makes a symbolic link. No manager reads its target, but it isn't
+    /// empty.
+    [group(change)]
+    @5 link_symbolic(name: bytes<max_name>, target: bytes<max_target>)
+        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, not_supported);
+
+    /// Makes a variant link. Its target may name the variables `SYSTYPE`,
+    /// `ARCH`, `NODE` and `REALM`, as `$(SYSTYPE)`, and has no other `$`.
+    [group(change)]
+    @6 link_variant(name: bytes<max_name>, target: bytes<max_target>)
+        error(invalid_path, entry_exists, directory_full, limit_reached, unknown_variable, damaged, not_supported);
+
+    /// Makes an empty directory.
+    [group(change)]
+    @7 make_directory(name: bytes<max_name>)
+        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, not_supported);
+
+    /// Removes an entry. With `directory` it has to be a directory, an empty
+    /// one. Without, it may not be one. The object that an entry names isn't
+    /// touched.
+    [group(change)]
+    @8 unlink(name: bytes<max_name>, directory: bool)
+        error(invalid_path, no_such_entry, not_a_directory, is_a_directory, not_empty, damaged, not_supported);
+
+    /// Moves an entry, a directory with all that is below it. Both paths
+    /// start at the session's directory. A link on the way isn't followed,
+    /// and is `not_a_directory`. A link that `from` ends at is moved itself.
+    [group(change)]
+    @9 rename(from: bytes<max_rename_path>, to: bytes<max_rename_path>)
+        error(invalid_path, no_such_entry, not_a_directory, entry_exists, inside_itself, directory_full, damaged, not_supported);
+
+    /// Makes a shared mount: an entry for an object that another manager
+    /// serves (ADR 0078, rule 12). Refused until C39 builds it.
+    [group(mount)]
+    @10 mount(name: bytes<max_name>, object: id)
+        error(invalid_path, entry_exists, directory_full, damaged, not_supported);
+}

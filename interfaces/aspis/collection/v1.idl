@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A set of objects that a manager lists, and whose changes can be watched
+//! (ADR 0079, rules 3 to 5).
+//!
+//! **Keys.** Each member has a key, which no other member has. A directory's
+//! keys are its entries' names. Another collection's are its members' IDs,
+//! 32 octets each. Keys are compared octet by octet, and a key that another
+//! one begins with comes before it.
+//!
+//! **Positions.** Each change of the collection gets a position higher than
+//! any before it, also after the manager has restarted. A member's position
+//! is that of its last change. Positions aren't contiguous, and none is 0.
+//!
+//! **To read a whole collection, use `watch` with `after` 0.** It gives
+//! every member once, and a batch holds as many as fit a message. `list`
+//! has room for few: each could have the longest key.
+//!
+//! C23 writes it, and it stays unpublished until its first real client
+//! uses it. Until then its bounds can change.
+//!
+//! Its object ID is `reserved(0x020f)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.collection), object_id(reserved(0x020f)), version(1.0), groups(read)]
+interface collection {
+    /// Most rows in one page. With more, the reply could spill.
+    const max_rows: u32 = 3;
+    /// The longest key, in octets.
+    const max_key: u32 = 255;
+
+    /// What a member is.
+    enum member_kind: u8 {
+        /// An object that isn't a collection itself.
+        object = 1,
+        /// A collection, such as a directory in a directory.
+        collection = 2,
+        /// A symbolic link (ADR 0078, rule 9).
+        symbolic_link = 3,
+        /// A variant link, whose target names variables (ADR 0078, rule 9).
+        variant_link = 4,
+    }
+
+    /// A member.
+    [closed]
+    struct row {
+        key: bytes<max_key>,
+        /// Its ID, where it has one.
+        object: id?,
+        /// The position of its last change.
+        position: u64,
+        kind: member_kind,
+    }
+
+    /// A member's last change. Its position is the stream entry's own.
+    [closed]
+    struct change {
+        key: bytes<max_key>,
+        object: id?,
+        kind: member_kind,
+        /// The member is gone. `object` and `kind` then say what it was.
+        gone: bool,
+    }
+
+    /// Reads a page, in the order of the keys.
+    ///
+    /// - `after_key` is the key the page starts after. Left out, it starts
+    ///   with the first. It needn't be a member's: the key of one that has
+    ///   gone since still says where to go on.
+    /// - `limit` is the most rows wanted. Left out or above `max_rows`, it
+    ///   means `max_rows`. With 0 no row comes, only the position.
+    /// - `position` is that of the collection's last change. A client that
+    ///   has read page by page watches after the first page's position, and
+    ///   drops what it knows already by comparing positions.
+    /// - `more` says whether members follow the last row here.
+    [group(read), readonly]
+    @1 list(after_key: bytes<max_key>?, limit: u32?)
+        -> (position: u64, rows: seq<row, max_rows>, more: bool);
+
+    /// Streams every member that changed after `after`, once, at its last
+    /// change and in the order of positions. Then it follows the changes.
+    /// What a member was in between isn't told.
+    ///
+    /// - `after` 0 gives every member there is, then the changes.
+    /// - Left out, it means from now on.
+    /// - A member that has gone comes with `gone` set. The collection
+    ///   forgets such members in time. An `after` from before the oldest it
+    ///   still knows is refused with the system error `stream_expired`,
+    ///   whose `oldest` is the lowest `after` that works. A stream that
+    ///   falls so far behind ends `expired`. In both cases the client reads
+    ///   the collection again from 0.
+    [group(read), readonly]
+    @2 watch(after: u64?) -> stream<change>;
+}

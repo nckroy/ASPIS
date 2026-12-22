@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What an object is, and which interfaces it serves (ADR 0014, rule 5;
+//! ADR 0079, rules 1 and 2).
+//!
+//! The manager that presents an object answers both methods, for every
+//! object that has an ID. A client binds to the object with this interface
+//! as it would with any other. An object reached only by a capability,
+//! without an ID, doesn't serve it.
+//!
+//! C23 writes it. It stays unpublished: a published bound never changes,
+//! and nothing has tried these yet. The first manager whose objects have
+//! typed attributes publishes 1.0.
+//!
+//! Its object ID is `reserved(0x0002)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.base), object_id(reserved(0x0002)), version(1.0), groups(describe)]
+interface base {
+    /// Most interface majors one object serves. With more, the reply could
+    /// spill.
+    const max_interfaces: u32 = 12;
+    /// The longest encoding of an object's attributes, in octets.
+    const max_attributes: u32 = 256;
+
+    /// One major of an interface that the object serves. An interface with
+    /// two majors has two rows.
+    [closed]
+    struct interface_version {
+        interface: id,
+        major: u16,
+        highest_minor: u16,
+    }
+
+    /// An interface, and the versions of it that the caller can use.
+    [closed]
+    struct interface_req {
+        interface: id,
+        major: u16,
+        min_minor: u16,
+    }
+
+    /// What an object says of itself.
+    struct object_info {
+        object: id,
+        /// The class of `object` (ADR 0070, rule 3).
+        class: u16,
+        /// The object's type, whose IDL says how to read `attributes`.
+        type: id?,
+        /// The principal that published it.
+        publisher: id?,
+        /// Its entry in the realm's catalog.
+        catalog_entry: id?,
+        /// The interfaces it serves, each major once.
+        interfaces: seq<interface_version, max_interfaces>,
+        /// Its attributes, encoded as the struct of its type (ADR 0067,
+        /// rule 3). Never here without `type`.
+        attributes: bytes<max_attributes>?,
+    }
+
+    /// Describes the object that the session is on.
+    [group(describe), readonly, idempotent]
+    @1 describe() -> (info: object_info);
+
+    /// The highest minor the object serves of the major named. Absent when
+    /// it doesn't serve that major, or only minors below `min_minor`. It
+    /// never says otherwise than `describe`.
+    [group(describe), readonly, idempotent]
+    @2 supports(req: interface_req) -> (minor: u16?);
+}

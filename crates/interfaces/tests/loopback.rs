@@ -13,11 +13,14 @@
 use std::collections::BTreeMap;
 
 use aspis_interfaces::aspis::{
+    base::v1 as object_base,
     bind::{grants::v1 as grants, v1 as bind},
     block::v1 as block,
     catalog::v1 as catalog,
+    collection::v1 as collection,
     device_authority::v1 as device_authority,
     devices::v1 as devices,
+    directory::{record::v1 as record, v1 as directory},
     display::v1 as display,
     entropy::source::v1 as source,
     manager::v1 as manager,
@@ -3967,4 +3970,107 @@ fn nothing_the_storage_server_says_spills() {
     // A manager's own memory never leaves the node, and why a page isn't
     // there does.
     assert!(store::META.local && sequence::META.local && !page_error::META.local);
+}
+
+/// No request, reply or stream item of the name service's three interfaces
+/// spills, so it starts without buffers for long messages, and could become
+/// passive (ADR 0078; ADR 0079). The numbers are the compiler's worst cases,
+/// so a field or a bound that grows shows here.
+#[test]
+fn nothing_the_name_service_says_spills() {
+    let mut sizes = Vec::new();
+    for meta in [&object_base::META, &collection::META, &directory::META] {
+        for m in meta.methods {
+            let name = format!("{}.{}", meta.name, m.name);
+            let reply = m.reply.expect("no one-way method");
+            assert!(!m.request.may_spill && !reply.may_spill, "{name}");
+            assert!(m.request.max <= idl::layout::INLINE_REQUEST, "{name}");
+            assert!(reply.max <= idl::layout::INLINE_REPLY, "{name}");
+            // An item goes in a batch, after the count of its entries.
+            let batch = m.stream.map_or(0, |s| 4 + s.entry_max);
+            assert!(batch <= idl::layout::INLINE_REPLY, "{name}");
+            sizes.push((m.name, m.request.max, reply.max.max(batch)));
+        }
+        assert_eq!(meta.session_rights, FLOOR, "{}", meta.name);
+        assert_eq!(meta.grant_since, None);
+        // They cross nodes, as a realm's directories have to.
+        assert!(!meta.local, "{}", meta.name);
+    }
+    // The longest path, name or target of each request, and of each reply.
+    assert_eq!(
+        sizes,
+        [
+            ("describe", 4, 858),
+            ("supports", 40, 12),
+            ("list", 279, 920),
+            ("watch", 18, 311),
+            ("walk", 520, 421),
+            ("open", 556, 436),
+            ("open_collection", 522, 436),
+            ("link", 295, 4),
+            ("link_symbolic", 667, 4),
+            ("link_variant", 667, 4),
+            ("make_directory", 263, 4),
+            ("unlink", 264, 4),
+            ("rename", 652, 4),
+            ("mount", 295, 4),
+        ]
+    );
+}
+
+/// The bounds of the name service's interfaces, and of what it stores
+/// (ADR 0078, rule 11).
+#[test]
+fn a_directorys_bounds() {
+    use collection::types::MemberKind as K;
+    assert_eq!(object_base::consts::MAX_INTERFACES, 12);
+    assert_eq!(object_base::consts::MAX_ATTRIBUTES, 256);
+    assert_eq!(collection::consts::MAX_ROWS, 3);
+    let kinds = [K::OBJECT, K::COLLECTION, K::SYMBOLIC_LINK, K::VARIANT_LINK];
+    assert_eq!(kinds.map(|k| k.0), [1, 2, 3, 4]);
+    // One name fits a directory's entry, its row in a list and its slot.
+    use directory::consts as d;
+    assert_eq!(d::MAX_NAME, 255);
+    assert_eq!(collection::consts::MAX_KEY, d::MAX_NAME);
+    assert_eq!(record::consts::MAX_NAME, d::MAX_NAME);
+    assert_eq!(record::consts::MAX_TARGET, d::MAX_TARGET);
+    assert_eq!((d::MAX_PATH, d::MAX_COMPONENTS), (512, 64));
+    assert_eq!((d::MAX_TARGET, d::MAX_RENAME_PATH), (400, 320));
+    // `open` never gives a right to change what its caller may only read.
+    assert_eq!(
+        directory::META.groups,
+        ["lookup", "list", "change", "mount"]
+    );
+
+    // The largest entry fits a slot of 1 KiB with its length of 2 octets,
+    // and the largest header its page.
+    let (name, target) = ([0xff; 255], [0xff; 400]);
+    let targets = [
+        record::types::Target::VariantLink(Bytes::Borrowed(&target)),
+        record::types::Target::SymbolicLink(Bytes::Borrowed(&target)),
+        record::types::Target::Directory(object(1)),
+        record::types::Target::Object(object(1)),
+    ];
+    let largest = targets.map(|target| {
+        let entry = record::types::Entry {
+            name: Bytes::Borrowed(&name),
+            position: u64::MAX,
+            gone: true,
+            target,
+        };
+        let octets = raw_body(|w| entry.encode(w, &EncodeCx::ANY));
+        // An empty slot is all zeros, and no entry looks so.
+        assert!(octets.iter().any(|b| *b != 0));
+        octets.len()
+    });
+    assert_eq!(largest, [674, 674, 302, 302]);
+    assert!(largest.iter().all(|n| *n <= 1024 - 2));
+    let header = record::types::Header {
+        format: record::consts::FORMAT,
+        parent: record::types::Parent::Directory(object(1)),
+        highest_position: u64::MAX,
+        floor: u64::MAX,
+    };
+    let octets = raw_body(|w| header.encode(w, &EncodeCx::ANY));
+    assert_eq!(octets.len(), 52);
 }

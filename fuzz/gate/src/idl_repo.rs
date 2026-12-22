@@ -102,6 +102,8 @@ pub const SHADOWED: &[&str] = &[
 /// Every interface major in the two roots, each with its wire minors,
 /// less the [`SHADOWED`] fixtures.
 pub const INTERFACES: &[RepoInterface] = &[
+    // What an object is, and what it serves (C23).
+    repo_interface!("aspis.base", "interfaces/aspis/base", 1, [0]),
     // The bind interface, which any client calls, and the grant minter's
     // `[local]` interface (C18).
     repo_interface!("aspis.bind", "interfaces/aspis/bind", 1, [0]),
@@ -116,9 +118,12 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
+    // Collections (C23).
+    repo_interface!("aspis.collection", "interfaces/aspis/collection", 1, [0]),
     // The `[local]` interfaces of the root server for the device manager,
     // of the device manager for the PCIe driver, and of display drivers
     // and entropy sources (C20b; C24 and C21 complete the last two).
+    // Between them, directories and the types of a stored one (C23).
     repo_interface!(
         "aspis.device_authority",
         "interfaces/aspis/device_authority",
@@ -126,6 +131,13 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     repo_interface!("aspis.devices", "interfaces/aspis/devices", 1, [0]),
+    repo_interface!("aspis.directory", "interfaces/aspis/directory", 1, [0]),
+    repo_interface!(
+        "aspis.directory.record",
+        "interfaces/aspis/directory/record",
+        1,
+        [0]
+    ),
     repo_interface!("aspis.display", "interfaces/aspis/display", 1, [0]),
     repo_interface!(
         "aspis.entropy.source",

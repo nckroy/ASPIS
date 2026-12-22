@@ -29,8 +29,8 @@ pub const RESERVED_AUTHORITY: Uuid = Uuid::MAX;
 
 /// `aspis.rpc`, the system errors (ADR 0065, rule 6). Published.
 pub const RPC: u16 = 0x0001;
-/// Held for `aspis.base`, the base discovery interface (ADR 0014, rule
-/// 5; C23 names it).
+/// `aspis.base`, the base discovery interface (ADR 0014, rule 5; ADR 0079,
+/// rule 1). C23 names it.
 pub const BASE: u16 = 0x0002;
 /// `aspis.bind`, the bind interface (ADR 0072, rule 1). C18 names it.
 pub const BIND: u16 = 0x0003;
@@ -134,10 +134,11 @@ pub const PCI: u16 = 0x020d;
 /// `aspis.display`, the display driver interface (ADR 0080, rule 1). C20b
 /// names it, and C24 publishes it.
 pub const DISPLAY: u16 = 0x020e;
-/// Held for `aspis.collection` (C23 names it).
+/// `aspis.collection`, which lists a collection and watches it (ADR 0079,
+/// rule 3). C23 names it.
 pub const COLLECTION: u16 = 0x020f;
-/// Held for `aspis.directory`, the directory interface (C23 names it).
-/// The type `aspis.directory` takes a built-in type number instead.
+/// `aspis.directory`, the directory interface (ADR 0078). C23 names it.
+/// The type of the same name is [`DIRECTORY_TYPE`].
 pub const DIRECTORY_INTERFACE: u16 = 0x0210;
 /// `aspis.lifecycle`, through which the root server stops and supervises
 /// servers (ADR 0081, rule 4). C72 names it, and C73 adds to it.
@@ -166,6 +167,13 @@ pub const DEVICES: u16 = 0x0226;
 /// `aspis.watchdog`, the watchdog driver's interface (ADR 0082, rule 7).
 /// C20b names it.
 pub const WATCHDOG: u16 = 0x0227;
+/// `aspis.directory.record`, the types of a stored directory (ADR 0078, rule
+/// 11). C23 names it.
+pub const DIRECTORY_RECORD: u16 = 0x022b;
+/// The built-in type `aspis.directory` (ADR 0078). [`TABLE`] doesn't name it,
+/// since the interface [`DIRECTORY_INTERFACE`] has the same name and
+/// [`number_of`] finds a number by its name.
+pub const DIRECTORY_TYPE: u16 = 0x1001;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -296,6 +304,11 @@ const fn spare(first: u16, last: u16) -> Assignment {
     row(first, last, R, IFACE, Use::Spare, None)
 }
 
+/// Numbers of built-in types.
+const fn built_in(first: u16, last: u16) -> Assignment {
+    row(first, last, R, Some(Class::TYPE), Use::Type, None)
+}
+
 /// A node service's number.
 const fn service(n: u16) -> Assignment {
     row(n, n, R, SERVICE, Use::NodeService, None)
@@ -311,7 +324,7 @@ const fn node_object_row(n: u16, class: Class) -> Assignment {
 pub const TABLE: &[Assignment] = &[
     row(0x0000, 0x0000, None, None, Use::Never, None),
     bound(RPC, "aspis.rpc"),
-    held(BASE),
+    bound(BASE, "aspis.base"),
     bound(BIND, "aspis.bind"),
     held(RPC_SESSION),
     spare(0x0005, 0x00ff),
@@ -358,8 +371,8 @@ pub const TABLE: &[Assignment] = &[
     bound(PAGE_ERROR, "aspis.page_error"),
     bound(PCI, "aspis.pci"),
     bound(DISPLAY, "aspis.display"),
-    held(COLLECTION),
-    held(DIRECTORY_INTERFACE),
+    bound(COLLECTION, "aspis.collection"),
+    bound(DIRECTORY_INTERFACE, "aspis.directory"),
     bound(LIFECYCLE, "aspis.lifecycle"),
     bound(STORE, "aspis.store"),
     bound(SEQUENCE, "aspis.sequence"),
@@ -371,8 +384,12 @@ pub const TABLE: &[Assignment] = &[
     bound(BLOCK, "aspis.block"),
     bound(DEVICES, "aspis.devices"),
     bound(WATCHDOG, "aspis.watchdog"),
-    spare(0x0228, 0x0fff),
-    row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
+    spare(0x0228, 0x022a),
+    bound(DIRECTORY_RECORD, "aspis.directory.record"),
+    spare(0x022c, 0x0fff),
+    built_in(0x1000, 0x1000),
+    built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
+    built_in(0x1002, 0x1fff),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
@@ -471,6 +488,12 @@ pub fn node(authority: Uuid, n: u16) -> Option<ObjectId> {
 /// `aspis.rpc`'s ID: `reserved(0x0001)`.
 pub const fn rpc() -> ObjectId {
     well_known(RESERVED_AUTHORITY, RPC, Class::INTERFACE)
+}
+
+/// The ID of the built-in type `aspis.directory`. The interface's is
+/// `reserved(0x0210)`.
+pub const fn directory_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, DIRECTORY_TYPE, Class::TYPE)
 }
 
 /// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`

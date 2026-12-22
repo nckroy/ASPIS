@@ -124,11 +124,11 @@ fn rows_are_consistent() {
     }
     assert_eq!(well_known::lookup(0x0117).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x011f).last, 0x011f);
-    // The M3 records hold 0x0004, 0x020f and 0x0210, and the name service's
-    // node-service number, 0x8004. Of those they held, C18 binds 0x0003 and
-    // 0x0206, C20b 0x0207, 0x0208, 0x020d and 0x020e, C83 0x0209 to 0x020b,
-    // C22 0x020c, 0x0212 and 0x0213, and C72 0x0205 and 0x0211. C18 binds
-    // 0x0214 too, C19 0x0215, and C20b four spare ones.
+    // The M3 records hold 0x0004, and the name service's node-service number,
+    // 0x8004. Of those they held, C18 binds 0x0003 and 0x0206, C20b 0x0207,
+    // 0x0208, 0x020d and 0x020e, C83 0x0209 to 0x020b, C22 0x020c, 0x0212 and
+    // 0x0213, C72 0x0205 and 0x0211, and C23 0x020f and 0x0210. C18 binds
+    // 0x0214 too, C19 0x0215, C20b four spare ones, and C23 0x022b.
     assert_eq!(well_known::name_of(0x0003), Some("aspis.bind"));
     assert_eq!(well_known::name_of(0x0206), Some("aspis.manager"));
     assert_eq!(well_known::name_of(0x0214), Some("aspis.bind.grants"));
@@ -152,14 +152,23 @@ fn rows_are_consistent() {
     ] {
         assert_eq!(well_known::name_of(n), Some(name), "{n:#06x}");
     }
-    for n in [0x0004, 0x020f, 0x0210] {
-        assert_eq!(well_known::lookup(n).usage, Use::Held, "{n:#06x}");
-    }
+    assert_eq!(well_known::lookup(0x0004).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0215), Some("aspis.boot.manifest"));
-    for n in [0x0216, 0x0218, 0x021a, 0x0224, 0x0228] {
+    for n in [0x0216, 0x0218, 0x021a, 0x0224, 0x0228, 0x022a] {
         assert_eq!(well_known::lookup(n).usage, Use::Spare, "{n:#06x}");
     }
+    assert_eq!(well_known::name_of(0x0002), Some("aspis.base"));
+    assert_eq!(well_known::name_of(0x020f), Some("aspis.collection"));
+    assert_eq!(well_known::name_of(0x0210), Some("aspis.directory"));
+    assert_eq!(well_known::name_of(0x022b), Some("aspis.directory.record"));
+    assert_eq!(well_known::lookup(0x022c).last, 0x0fff);
+    // The type has the interface's name, so its row has none, and the name
+    // finds the interface.
+    let ty = well_known::lookup(well_known::DIRECTORY_TYPE);
+    assert_eq!((ty.first, ty.last, ty.usage), (0x1001, 0x1001, Use::Type));
+    assert_eq!(ty.name, None);
+    assert_eq!(well_known::number_of("aspis.directory"), Some(0x0210));
     assert_eq!(well_known::lookup(0x8004).usage, Use::NodeService);
     assert_eq!(well_known::lookup(0x8005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));
@@ -221,6 +230,10 @@ fn named_constructors() {
     let reserved = |n| well_known::reserved(n).unwrap();
     assert_eq!(well_known::rpc(), reserved(well_known::RPC));
     assert_eq!(well_known::rpc().class(), Class::INTERFACE);
+    let ty = well_known::directory_type();
+    assert_eq!(ty, reserved(well_known::DIRECTORY_TYPE));
+    assert_eq!(ty.class(), Class::TYPE);
+    assert_ne!(ty, reserved(well_known::DIRECTORY_INTERFACE));
     assert_eq!(well_known::catalog(), reserved(well_known::CATALOG));
     assert_eq!(well_known::catalog().class(), Class::NODE_SERVICE);
     assert_ne!(

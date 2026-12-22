@@ -176,6 +176,10 @@ tables![
     aspis_interfaces::aspis::memory::manage::v1,
     aspis_interfaces::aspis::memory::pager::v1,
     aspis_interfaces::aspis::memory::reclaim::v1,
+    aspis_interfaces::aspis::base::v1,
+    aspis_interfaces::aspis::collection::v1,
+    aspis_interfaces::aspis::directory::v1,
+    aspis_interfaces::aspis::directory::record::v1,
 ];
 
 /// A channel whose every call an error reply answers.

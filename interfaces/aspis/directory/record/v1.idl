@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What a name service stores of a directory (ADR 0078, rule 11).
+//!
+//! The interface has types and no methods. One directory is one object of
+//! the store ([aspis.store/1]), of pages of 4 KiB. The first page has a
+//! [aspis.directory.record/1.header]. Every other has 4 slots of 1 KiB, each
+//! for one [aspis.directory.record/1.entry]: its length as a u16, big-endian
+//! as every number here, then its octets in the wire encoding, then zeros. A
+//! free slot is all zeros.
+//!
+//! No entry has a date, since nothing on a node can supply one yet. When a
+//! date comes, it is an optional field of the shared type
+//! `aspis.time.date/1.date`, absent where the date isn't known.
+//!
+//! Every type is `[closed]`: a reader refuses what it doesn't know, and
+//! `format` says which form it has. C23 writes it, and it stays unpublished
+//! until a node stores a directory.
+//!
+//! Its object ID is `reserved(0x022b)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.directory.record), object_id(reserved(0x022b)), version(1.0), local]
+interface record {
+    /// The form that this file describes, in `header.format`.
+    const format: u16 = 1;
+    /// The longest name, in octets: [aspis.directory/1]'s.
+    const max_name: u32 = 255;
+    /// The longest target of a link, in octets: [aspis.directory/1]'s.
+    const max_target: u32 = 400;
+
+    /// A directory without a parent, by what it is and not by its ID, which
+    /// follows from the node's authority.
+    [closed]
+    enum top: u8 {
+        /// The node's root directory.
+        root = 1,
+    }
+
+    /// Where a directory is.
+    [closed]
+    union parent {
+        @1 top: top,
+        /// In the directory of this ID.
+        @2 directory: id,
+    }
+
+    /// A directory's first page.
+    [closed]
+    struct header {
+        format: u16,
+        parent: parent,
+        /// No change of the directory has a higher position. Positions go on
+        /// from here after a restart.
+        highest_position: u64,
+        /// The feed's floor: the lowest `after` that a watch may resume
+        /// from. An entry that is gone, at or below it, is a free slot.
+        floor: u64,
+    }
+
+    /// What an entry names.
+    [closed]
+    union target {
+        /// An object that isn't a directory of this node.
+        @1 object: id,
+        /// A directory, whose own header names this one as its parent.
+        @2 directory: id,
+        @3 symbolic_link: bytes<max_target>,
+        @4 variant_link: bytes<max_target>,
+    }
+
+    /// One entry.
+    [closed]
+    struct entry {
+        name: bytes<max_name>,
+        /// The position of its last change.
+        position: u64,
+        /// It was removed. It is kept so that those who watch are told.
+        gone: bool,
+        /// What it names, or named.
+        target: target,
+    }
+}
