@@ -46,6 +46,8 @@ impl Caller<'_> {
     pub(crate) const fn may_read(&self, tree: u8, single: bool) -> bool {
         let network = if single { Role::NETWORK.0 } else { 0 };
         let bits = match tree {
+            // The realm's own record says for how long an answer stands.
+            0 => network,
             1 | 3 => Role::POLICY.0,
             2 => Role::POLICY.0 | Role::REGISTRY.0 | network,
             4 => Role::CA.0 | network,

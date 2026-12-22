@@ -54,6 +54,7 @@ members = [
     "crates/x509",
     "crates/tree",
     "crates/authz",
+    "crates/tree-replica",
     "crates/keys",
     "crates/ceremony",
     "crates/net",

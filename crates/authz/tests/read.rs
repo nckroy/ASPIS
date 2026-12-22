@@ -50,7 +50,7 @@ fn each_reader_has_its_own_trees() {
         (R::CATALOG, &[5], &[5]),
         (R::CEREMONY, all, all),
         (R::REPLICA, all, all),
-        (R::NETWORK, &[4][..0], &[2, 4]),
+        (R::NETWORK, &[4][..0], &[0, 2, 4]),
         (Role(0), none, none),
         (Role(1 << 20), none, none),
     ] {
