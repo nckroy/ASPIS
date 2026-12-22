@@ -111,13 +111,16 @@ fn the_known_roots_are_the_test_keys() {
             CompositeSigningKey::from_bytes(&unhex(private), &public).unwrap()
         })
         .collect();
-    let mut text = String::from(
-        "# SPDX-FileCopyrightText: 2026 Nicole Roy\n\
-         # SPDX-License-Identifier: MPL-2.0\n\
+    // The tags' names are apart from "SPDX-", or the REUSE check reads them
+    // here as this file's own.
+    let mut text = format!(
+        "# SPDX-{}: 2026 Nicole Roy\n\
+         # SPDX-{}: MPL-2.0\n\
          #\n\
          # The signatures of tree_targets::bodies(), one a line, after the root's\n\
          # name. tests/tree.rs signs them again and compares, and writes this file\n\
          # with ASPIS_WRITE_TREE_ROOTS=1.\n",
+        "FileCopyrightText", "License-Identifier",
     );
     for (n, (name, key, body)) in targets::bodies().into_iter().enumerate() {
         let randomness = [0x30 + n as u8; RANDOMNESS_LEN];
