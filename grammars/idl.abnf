@@ -69,7 +69,7 @@ decl-name    = member-name                                  ; a declared type's 
 ; ---- Attributes and literals ------------------------------------------
 attrs        = "[" s attr *( s "," s attr ) s "]"
 attr         = member-name [ "(" s attr-arg *( s "," s attr-arg ) s ")" ]
-attr-arg     = version-lit / int-lit / interface-name / member-name / id-lit
+attr-arg     = version-lit / int-lit / interface-ref / interface-name / member-name / id-lit
 version-lit  = number "." number
 id-lit       = %s"reserved(" s int-lit s ")" / object-id-text  ; ADR 0070, rules 2 and 5
 int-lit      = [ "-" ] ( "0" / %x31-39 *DIGIT ) / %s"0x" 1*( DIGIT / %x61-66 )

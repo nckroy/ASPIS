@@ -285,3 +285,55 @@ fn reused_lines_give_the_canonical_form() {
         }
     }
 }
+
+/// `implements` follows `parents` and is a set, sorted and without minors.
+/// `entity` follows `nonzero`'s place. Both parse back.
+#[test]
+fn object_attributes_in_the_canonical_form() {
+    let form = |attrs: &str| {
+        let src = format!(
+            "edition 2026;\n[id(org.example.t), object_id(reserved(1)), version(1.1)]\ninterface t {{\n\
+             [{attrs}] object o {{ a: u8, [entity(aspis.principal), since(1.1)] b: id? }}\n}}\n"
+        );
+        let c = common::check(src.as_bytes()).unwrap_or_else(|d| panic!("{src}\n{d:#?}"));
+        canonical(c.file())
+    };
+    let c = form(
+        "since(1.0), implements(org.b/2, org.a/1 , org.b/1), parents(org.p.c, org.p.b), type(org.example.o)",
+    );
+    assert!(
+        c.contains(
+            "[type(org.example.o), parents(org.p.b, org.p.c), implements(org.a/1, org.b/1, org.b/2)] \
+             object o {@1 a: u8, [since(1.1), entity(aspis.principal)] @2 b: id?}\n"
+        ),
+        "{c}"
+    );
+    let back = common::check(c.as_bytes()).unwrap_or_else(|d| panic!("{c}\n{d:#?}"));
+    assert_eq!(canonical(back.file()), c);
+    // Reordering the set is no change.
+    assert_eq!(
+        form(
+            "type(org.example.o), implements(org.a/1, org.b/1, org.b/2), parents(org.p.b, org.p.c)"
+        ),
+        c
+    );
+}
+
+/// No published interface declares an object type, so the attributes C31
+/// added change no published canonical form.
+#[test]
+fn no_published_interface_uses_the_new_attributes() {
+    for p in common::idl_files() {
+        let c = common::check_file(&p);
+        let text = std::fs::read(format!("{}.lock", p.display())).unwrap();
+        let lock = idl::lock::parse(&text, c.unit().major()).unwrap();
+        for m in 0..lock.hashes.len() {
+            let canon = canonical(&project(c.file(), m as u16));
+            assert!(
+                !canon.contains("implements(") && !canon.contains("entity("),
+                "{} at minor {m}",
+                p.display()
+            );
+        }
+    }
+}

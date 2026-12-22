@@ -136,6 +136,51 @@ fn lock_publishes_once() {
     assert!(ok && canon.starts_with("edition 2026;\n"), "{canon}");
 }
 
+/// A method the newest minor adds to a group an earlier minor has is
+/// printed, by `check` and by `lock`, and fails neither (ADR 0085, rule 5).
+#[test]
+fn a_group_that_grows_is_noted() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("widened");
+    let _ = fs::remove_dir_all(&root);
+    let dir = root.join("org/example/grow");
+    fs::create_dir_all(&dir).unwrap();
+    let idl = dir.join("v1.idl");
+    let write = |minor: u16, more: &str| {
+        let text = format!(
+            "// SPDX-FileCopyrightText: 2026 Example\n// SPDX-License-Identifier: Apache-2.0\n\
+             edition 2026;\n\
+             [id(org.example.grow), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100d2-01-0006-0000000000), version(1.{minor}), groups(read)]\n\
+             interface grow {{\n    [group(read)] @1 one() -> u8;\n{more}}}\n"
+        );
+        fs::write(&idl, text).unwrap();
+    };
+    let path = idl.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let (ok, out) = idlc(args, &[&root]);
+        assert!(ok, "{out}");
+        out
+    };
+    write(0, "");
+    assert!(!run(&["check", "--write", path]).contains("note:"));
+    assert!(!run(&["lock", path]).contains("note:"));
+    let two = "    [since(1.1), group(read)] @2 two() -> u8;\n    [since(1.1)] @3 three();\n";
+    write(1, two);
+    let note =
+        format!("{path}: note: 1.1 adds two to @read: every grant of that group covers it\n");
+    for args in [
+        &["check", "--write", path][..],
+        &["check", path],
+        &["lock", path],
+    ] {
+        let out = run(args);
+        assert_eq!(out.matches("note:").count(), 1, "{out}");
+        assert!(out.contains(&note), "{out}");
+    }
+    // It is the newest minor's: 1.2 adds nothing to the group.
+    write(2, &format!("{two}    [since(1.2)] @4 four();\n"));
+    assert!(!run(&["check", "--write", path]).contains("note:"));
+}
+
 #[test]
 fn check_write_makes_a_new_files_lock_and_grammars() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("new");

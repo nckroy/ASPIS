@@ -11,7 +11,7 @@ use std::fs;
 
 use idl::{
     Code, Limits,
-    ast::{BaseType, MemberKind, ResultsKind},
+    ast::{AttrArg, BaseType, MemberKind, ResultsKind},
     diag::line_col,
     parse::parse,
 };
@@ -128,6 +128,38 @@ fn an_uppercase_object_id_points_at_the_digit() {
             "{}",
             d.message
         );
+    }
+}
+
+/// An attribute's argument that is a dotted name goes on as an interface's
+/// major when a slash and a digit follow. A second slash starts a comment.
+#[test]
+fn an_attributes_argument_may_name_a_major() {
+    let args = |text: &str| {
+        let src = wrap(&format!("[x({text})] struct s {{}}"));
+        let f = parse(&src, &Limits::default()).unwrap_or_else(|d| panic!("{text}: {d}"));
+        f.interface.members[0].attrs[0].args.clone().unwrap()
+    };
+    match &args("a.b/7, a.c/1.2, a.d// a comment\n, a.e/3// another\n")[..] {
+        [
+            AttrArg::Interface(b),
+            AttrArg::Interface(c),
+            AttrArg::Name(d, _),
+            AttrArg::Interface(e),
+        ] => {
+            assert_eq!((b.name.as_str(), b.major, b.minor), ("a.b", 7, None));
+            assert_eq!((c.name.as_str(), c.major, c.minor), ("a.c", 1, Some(2)));
+            assert_eq!(d, "a.d");
+            assert_eq!((e.name.as_str(), e.major, e.minor), ("a.e", 3, None));
+            // The span is the reference's own.
+            assert_eq!(b.span.end - b.span.start, 5);
+        }
+        other => panic!("{other:?}"),
+    }
+    for bad in ["a.b/", "a.b/x", "a.b/01", "a.b/65536", "a/1", "a.b /1"] {
+        let src = wrap(&format!("[x({bad})] struct s {{}}"));
+        let d = parse(&src, &Limits::default()).unwrap_err();
+        assert_eq!(d.code, Code::Syntax, "{bad}");
     }
 }
 

@@ -344,6 +344,13 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0, 1, 2]
     ),
+    // Object types with an attribute of every kind Cedar holds (C31).
+    repo_interface!(
+        "org.example.shelf",
+        "crates/idl/tests/data/interfaces/org/example/shelf",
+        1,
+        [0]
+    ),
 ];
 
 /// Serves the embedded IDL files to `idl::check` by name and major, from

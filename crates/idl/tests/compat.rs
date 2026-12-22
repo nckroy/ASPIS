@@ -10,7 +10,7 @@ mod common;
 use idl::{
     Limits,
     ast::File,
-    compat::{Violation, step},
+    compat::{Violation, step, widened},
     parse::parse,
     project::project,
 };
@@ -83,6 +83,68 @@ fn refused(prev: &str, next: &str, kind: &str) {
         v.iter().any(|v| v.kind == kind),
         "expected {kind}, got {v:?}\n{prev}\n---\n{next}"
     );
+}
+
+/// What an object type implements, and which of its IDs are entities, are
+/// fixed once published (ADR 0085, rule 2). A new optional attribute may be
+/// either.
+#[test]
+fn an_objects_new_attributes_are_fixed() {
+    let object =
+        |attrs: &str, fields: &str| format!("[type(org.example.o){attrs}] object o {{ {fields} }}");
+    let plain = object("", "a: id");
+    let one = object(", implements(org.example.t/1)", "a: id");
+    let two = object(", implements(org.example.t/1, org.example.u/1)", "a: id");
+    let owner = object("", "[entity(aspis.principal)] a: id");
+    let group = object("", "[entity(aspis.group)] a: id");
+    for (prev, next) in [
+        (&plain, &one),
+        (&one, &plain),
+        (&one, &two),
+        (&two, &one),
+        (&plain, &owner),
+        (&owner, &plain),
+        (&owner, &group),
+    ] {
+        refused(prev, next, "changed");
+    }
+    let grown = object("", "a: id, [since(1.1), entity(aspis.principal)] b: id?");
+    assert_eq!(between(&plain, &grown), Vec::new());
+    // The order of a set is no change.
+    let turned = object(", implements(org.example.u/1, org.example.t/1)", "a: id");
+    assert_eq!(between(&two, &turned), Vec::new());
+}
+
+/// Each method a minor adds to a group the minor before has is a widening
+/// (ADR 0085, rule 5): not one in a new group, in no group, or in an
+/// interface whose methods are no Cedar actions.
+#[test]
+fn a_group_that_grows_is_reported() {
+    let body = "[group(a)] @1 m();
+        [since(1.1), group(c, b, a)] @2 n();
+        [group(b)] @3 o();
+        [since(1.1), group(c)] @4 p();
+        [since(1.1)] @5 q();
+        [since(1.1), group(b)] @6 r();
+        [deprecated(1.1), group(a)] @7 s();";
+    let found = |header: &str| -> Vec<String> {
+        let f = file(header, body);
+        widened(&project(&f, 0), &project(&f, 1))
+            .into_iter()
+            .map(|w| format!("{} @{}", w.method, w.group))
+            .collect()
+    };
+    assert_eq!(
+        found("version(1.1), groups(a, b, c)"),
+        ["n @a", "n @b", "r @b"]
+    );
+    assert_eq!(found("version(1.1), groups(a, b, c), local").len(), 3);
+    assert!(found("version(1.1), groups(a, b, c), kernel").is_empty());
+    // An interface the kernel calls: the kernel asks no PDP.
+    let src = "edition 2026;\n[id(aspis.kernel.pager), object_id(reserved(1)), version(1.1), local, groups(a)]\n\
+               interface pager {\n[group(a)] @1 m();\n[since(1.1), group(a)] @2 n();\n}\n";
+    let f = parse(src.as_bytes(), &Limits::default()).unwrap();
+    assert!(widened(&project(&f, 0), &project(&f, 1)).is_empty());
 }
 
 #[test]

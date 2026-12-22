@@ -15,6 +15,10 @@
 //! Items are compared through their canonical text, without
 //! `deprecated(...)`, which a minor may add. Both files must have passed
 //! the checker.
+//!
+//! [`widened`] lists the methods a step adds to groups that exist already.
+//! A minor may do that, and it widens every grant of the group (ADR 0085,
+//! rule 5), so idlc prints it.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +31,7 @@ use alloc::{
 use crate::{
     ast::{self, Arm, Attr, Field, File, Member, MemberKind, Value, Version},
     canon,
-    layout::{result_fields, since_of},
+    layout::{KERNEL_CALLED, result_fields, since_of},
 };
 
 /// One thing a step does that a minor may not.
@@ -56,6 +60,60 @@ pub fn step(prev: &File, next: &File) -> Vec<Violation> {
     s.uses(prev, next);
     s.members(prev, next);
     s.out
+}
+
+/// A method that a minor adds to an action group an earlier minor has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Widening {
+    /// The group's name, without its `@`.
+    pub group: String,
+    pub method: String,
+}
+
+/// The methods new in `next` (M.m) that join a group `prev` (M.(m-1))
+/// declares, in the order `next` declares them. A `[kernel]` interface and
+/// one the kernel calls have none: their methods aren't Cedar actions, so
+/// no grant names their groups (ADR 0085, rule 4).
+pub fn widened(prev: &File, next: &File) -> Vec<Widening> {
+    let attrs = &next.interface.attrs;
+    let called = matches!(
+        ast::attr(attrs, "id").and_then(|a| a.args.as_deref()),
+        Some([ast::AttrArg::Name(n, _)]) if KERNEL_CALLED.contains(&n.as_str())
+    );
+    if called || ast::has_attr(attrs, "kernel") {
+        return Vec::new();
+    }
+    let before = names_in(&prev.interface.attrs, "groups");
+    let had: BTreeSet<String> = prev.interface.members.iter().map(key).collect();
+    let mut out = Vec::new();
+    for m in &next.interface.members {
+        let MemberKind::Method(method) = &m.kind else {
+            continue;
+        };
+        if had.contains(&key(m)) {
+            continue;
+        }
+        for group in names_in(&m.attrs, "group").intersection(&before) {
+            out.push(Widening {
+                group: group.clone(),
+                method: method.name.name.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The member names an attribute lists: `groups(...)`'s or `group(...)`'s.
+fn names_in(attrs: &[Attr], name: &str) -> BTreeSet<String> {
+    ast::attr(attrs, name)
+        .and_then(|a| a.args.as_ref())
+        .into_iter()
+        .flatten()
+        .filter_map(|x| match x {
+            ast::AttrArg::Member(g, _) => Some(g.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 struct Step<'a> {
@@ -133,20 +191,8 @@ impl Step<'_> {
         if prev.interface.name.name != next.interface.name.name {
             self.violation("header", "the interface's name changed".into());
         }
-        let groups = |f: &File| -> BTreeSet<String> {
-            ast::attr(&f.interface.attrs, "groups")
-                .and_then(|a| a.args.as_ref())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| match x {
-                            ast::AttrArg::Member(g, _) => Some(g.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let (pg, ng) = (groups(prev), groups(next));
+        let pg = names_in(&prev.interface.attrs, "groups");
+        let ng = names_in(&next.interface.attrs, "groups");
         for g in pg.difference(&ng) {
             self.violation("removed", format!("group '{g}' was removed"));
         }

@@ -1417,3 +1417,285 @@ error bad = 1;
         }
     }
 }
+
+/// `implements(...)` names interface majors, on an object type alone (ADR
+/// 0085, rule 2).
+#[test]
+fn implements_names_majors() {
+    let on = |attr: &str| iface(&format!("[type(org.example.o){attr}] object o {{ a: u8 }}"));
+    accepted(&on(", implements(org.example.t/1)"));
+    // Two majors of one interface are two entries. An interface that isn't
+    // there is the schema join's to refuse, not this file's.
+    accepted(&on(
+        ", implements(org.example.t/1, org.example.t/2, org.no.such/7)",
+    ));
+    for bad in [
+        // A minor, a bare name, the same major twice, and nothing.
+        ", implements(org.example.t/1.0)",
+        ", implements(org.example.t/1.1)",
+        ", implements(org.example.t)",
+        ", implements(t)",
+        ", implements(1.0)",
+        ", implements(org.example.t/1, org.example.t/1)",
+        ", implements",
+        ", implements(org.example.t/1), implements(org.example.u/1)",
+    ] {
+        refused(&on(bad), Code::Attribute);
+    }
+    refused(&on(", implements()"), Code::Syntax);
+    // An interface-ref is no argument of another attribute.
+    refused(&on(", parents(org.example.t/1)"), Code::Attribute);
+    for bad in [
+        "[implements(org.example.t/1)] struct s { a: u8 }",
+        "[implements(org.example.t/1)] @1 m();",
+        "struct s { [implements(org.example.t/1)] a: u8 }",
+        "[implements(org.example.t/1)] alias a = u8;",
+    ] {
+        refused(&iface(bad), Code::Attribute);
+    }
+    refused(
+        &iface_with(
+            "id(org.example.t), object_id(reserved(1)), version(1.0), implements(org.example.t/1)",
+            "",
+        ),
+        Code::Attribute,
+    );
+}
+
+/// `[entity(type)]` stands on an object type's own attribute whose type is
+/// `id` or a sequence of IDs, through aliases, and nowhere else (ADR 0085,
+/// rule 2).
+#[test]
+fn entity_stands_on_an_objects_ids() {
+    let on = |ty: &str| {
+        iface(&format!(
+            "alias one = id;\nalias two = one;\nalias many = seq<two, 4>;\nalias n = u64;\n\
+             struct s {{ i: id }}\n\
+             [type(org.example.o)] object o {{ [entity(aspis.principal)] a: {ty} }}"
+        ))
+    };
+    for ty in [
+        "id",
+        "id?",
+        "seq<id, 4>",
+        "seq<id, 4>?",
+        "two",
+        "two?",
+        "seq<two, 4>",
+        "many",
+        "many?",
+    ] {
+        accepted(&on(ty));
+    }
+    for ty in [
+        "u64",
+        "uuid",
+        "string<72>",
+        "n",
+        "s",
+        "seq<u64, 4>",
+        "seq<seq<id, 4>, 4>",
+        "seq<many, 4>",
+        "seq<id?, 4>",
+    ] {
+        refused(&on(ty), Code::Attribute);
+    }
+    for bad in [
+        // Not on a parameter, a result, a nested struct's field, an
+        // error's detail, an arm or a type.
+        "@1 m([entity(aspis.principal)] a: id);",
+        "@1 m() -> ([entity(aspis.principal)] a: id);",
+        "struct s { [entity(aspis.principal)] a: id }",
+        "error e = 1 { [entity(aspis.principal)] a: id };",
+        "union u { [entity(aspis.principal)] @1 a: id }",
+        "[type(org.example.o), entity(aspis.principal)] object o { a: id }",
+        // One dotted name, once.
+        "[type(org.example.o)] object o { [entity] a: id }",
+        "[type(org.example.o)] object o { [entity(principal)] a: id }",
+        "[type(org.example.o)] object o { [entity(aspis.principal/1)] a: id }",
+        "[type(org.example.o)] object o { [entity(aspis.principal, aspis.group)] a: id }",
+        "[type(org.example.o)] object o { [entity(a.b), entity(a.c)] a: id }",
+    ] {
+        refused(&iface(bad), Code::Attribute);
+    }
+}
+
+/// An object's own attribute takes `since`, `deprecated` and `entity`, and
+/// nothing a wire field takes besides (ADR 0067, rule 5).
+#[test]
+fn an_objects_attribute_takes_three_attributes() {
+    accepted(&iface(
+        "[type(org.example.o)] object o { a: u8, [since(1.1), deprecated(1.1), entity(aspis.group)] b: id? }",
+    ));
+    for (attr, ty) in [
+        ("sensitive", "string<4>"),
+        ("nonzero", "u32"),
+        ("format(json)", "string<4>"),
+        ("closed", "u8"),
+        ("readonly", "u8"),
+    ] {
+        refused(
+            &iface(&format!(
+                "[type(org.example.o)] object o {{ [{attr}] a: {ty} }}"
+            )),
+            Code::Attribute,
+        );
+    }
+}
+
+/// Checks `src` with one import, `org.example.lib/1`, whose body is `lib`.
+fn with_lib(lib: &str, src: &str) -> Result<idl::Checked, Vec<idl::Diagnostic>> {
+    let lib = format!(
+        "edition 2026;\n[id(org.example.lib), object_id(reserved(2)), version(1.0)]\ninterface lib {{\n{lib}\n}}\n"
+    );
+    idl::check(
+        src.as_bytes(),
+        &mut |r: &idl_rt::names::InterfaceRef<'_>| {
+            (r.name == "org.example.lib" && r.major == 1).then(|| lib.clone().into_bytes())
+        },
+        &idl::Limits::default(),
+    )
+}
+
+/// What Cedar can't hold is refused in an object's attribute wherever it
+/// sits: written there, behind an alias, in a struct, in a sequence of
+/// structs, and through an import; and the diagnostic, on the attribute,
+/// names it (ADR 0085, rule 3).
+#[test]
+fn what_cedar_cant_hold_is_refused_wherever_it_sits() {
+    let object = |ty: &str| format!("[type(org.example.o)] object o {{ ok: u8, bad: {ty} }}");
+    let mut imported = 0;
+    // The declaration it needs, its type, and what the diagnostic calls it.
+    for (decl, ty, what) in [
+        ("", "f32", "a float"),
+        ("", "f64", "a float"),
+        ("", "bytes<4>", "bytes"),
+        ("", "array<u8, 2>", "an array"),
+        ("", "seq<array<id, 2>, 2>", "an array"),
+        ("", "seq<u8?, 2>", "a sequence of optional elements"),
+        ("", "cap<org.example.base/1>", "a capability"),
+        ("", "cap<session>", "a capability"),
+        ("union u { @1 a: u8 }", "u", "a union, 'u'"),
+        ("[closed] union u { @1 a: u8 }", "u", "a union, 'u'"),
+        (
+            "struct hidden { [sensitive] s: string<4> }",
+            "hidden",
+            "a [sensitive] field, 's' of struct 'hidden'",
+        ),
+    ] {
+        // Each case: the declarations beside the object, and its type.
+        let alias = format!("{decl}\nalias al = {ty};\nalias al2 = al;");
+        let nested = format!(
+            "{decl}\nalias al = {ty};\nstruct inner {{ a: u8, x: al? }}\nstruct outer {{ i: inner }}"
+        );
+        for (decls, ty) in [
+            (decl, ty.to_string()),
+            (decl, format!("{ty}?")),
+            (&alias, "al2".into()),
+            (&nested, "inner".into()),
+            (&nested, "outer?".into()),
+            (&nested, "seq<outer, 3>".into()),
+        ] {
+            // A capability in a sequence is refused as an element too.
+            let check = |r: Result<idl::Checked, Vec<idl::Diagnostic>>, src: &str| {
+                let d = r.err().unwrap_or_else(|| panic!("accepted:\n{src}"));
+                assert!(
+                    d.iter().any(|d| d.code == Code::Type
+                        && d.message.contains("attribute 'bad' of object 'o'")
+                        && d.message.contains(what)
+                        && src[d.span.start as usize..].starts_with("bad: ")),
+                    "no {what:?}:\n{src}\n{d:#?}"
+                );
+            };
+            let src = iface(&format!("{decls}\n{}", object(&ty)));
+            check(common::check(src.as_bytes()), &src);
+            // The same, with the declarations imported.
+            let name = ty
+                .trim_end_matches('?')
+                .trim_start_matches("seq<")
+                .trim_end_matches(", 3>");
+            if !decls.contains(&format!(" {name} ")) {
+                continue;
+            }
+            let src = format!(
+                "edition 2026;\nuse org.example.lib/1.{{{name}}};\n\
+                 [id(org.example.t), object_id(reserved(1)), version(1.0)]\n\
+                 interface t {{\n{}\n}}\n",
+                object(&ty)
+            );
+            check(with_lib(decls, &src), &src);
+            imported += 1;
+        }
+    }
+    // An alias and three of structs for every case, and each declared type.
+    assert_eq!(imported, 11 * 4 + 3 * 2);
+    // A slot stands only in a [kernel] interface, which imports nothing.
+    let kernel = |body: &str| {
+        iface_with(
+            "id(aspis.kernel.t), object_id(reserved(1)), version(1.0), kernel",
+            body,
+        )
+    };
+    let slot = "slot<aspis.kernel.memory/1>";
+    for body in [
+        object(slot),
+        format!("alias al = {slot};\n{}", object("al")),
+        format!("[closed] struct s {{ x: {slot} }}\n{}", object("s")),
+    ] {
+        let d = common::check(kernel(&body).as_bytes()).unwrap_err();
+        assert!(
+            d.iter()
+                .any(|d| d.code == Code::Type && d.message.contains("a slot")),
+            "{body}\n{d:#?}"
+        );
+    }
+}
+
+/// What Cedar can hold is accepted, nested and imported alike.
+#[test]
+fn what_cedar_can_hold_is_accepted() {
+    let decls = "enum e: u16 { a = 1 }
+        flags f: u64 { a = 1 }
+        alias al = string<8>;
+        struct inner { a: i8?, b: seq<al, 4>, [nonzero] c: u64, [format(json)] d: string<8> }
+        struct outer { i: inner, n: seq<seq<inner, 2>, 2>?, e: e, f: f }";
+    let object = "[type(org.example.o)] object o {
+        b: bool, i: i64, u: u64, s: string<4>, d: id, w: uuid, o: outer, q: seq<outer, 2>?, r: seq<u8, 3>
+    }";
+    accepted(&iface(&format!("{decls}\n{object}")));
+    let src = format!(
+        "edition 2026;\nuse org.example.lib/1.{{outer}};\n\
+         [id(org.example.t), object_id(reserved(1)), version(1.0)]\n\
+         interface t {{\n{object}\n}}\n"
+    );
+    with_lib(decls, &src).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+/// The walk of an attribute's type passes each declared type once: 31
+/// structs that each hold the one before twice have 2^31 paths, and no
+/// octets, so no size limit stops them.
+#[test]
+fn an_attributes_walk_is_linear() {
+    let chain = |n: usize| {
+        let mut s = String::from("[closed] struct t0 {}\n");
+        for i in 1..n {
+            s += &format!("[closed] struct t{i} {{ a: t{}, b: t{} }}\n", i - 1, i - 1);
+        }
+        s
+    };
+    let attrs = |ty: &str| {
+        (0..200)
+            .map(|i| format!("a{i}: {ty}, "))
+            .collect::<String>()
+    };
+    let object = |n: usize| {
+        iface(&format!(
+            "{}[type(org.example.o)] object o {{ {} }}",
+            chain(n),
+            attrs(&format!("t{}", n - 1))
+        ))
+    };
+    accepted(&object(31));
+    // An object's attributes nest at most 32 deep, as every value does.
+    refused(&object(40), Code::Limit);
+}

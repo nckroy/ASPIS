@@ -20,12 +20,13 @@
 //! - Members in source order. Struct, union, enum, flags, error and object
 //!   bodies on one line. Every field writes its position, `@n`.
 //! - Attributes in the order of the note's attribute table. Set-valued
-//!   lists sorted: `groups`, `group`, `requires`, `parents`, a
-//!   capability's qualifiers, and a `use` line's names. So reordering a
+//!   lists sorted: `groups`, `group`, `requires`, `parents`,
+//!   `implements`, a capability's qualifiers, and a `use` line's names. So reordering a
 //!   set is no change.
 //! - Integers in decimal, `reserved(n)` included; an object ID's text form
 //!   as written (ADR 0070, rule 2), since it has one form per value.
-//!   Interface references always carry their minor. Bounds keep a
+//!   Interface references always carry their minor, except in
+//!   `implements(...)`, which names majors and takes none. Bounds keep a
 //!   constant's name. An imported type is written by its bare name, which
 //!   its `use` line brings into scope.
 //! - What means the same is written the same: a `since` no later than the
@@ -49,11 +50,12 @@ use crate::{
 
 /// The attribute table's order (docs/design/call-language.md,
 /// "Attributes").
-pub const ATTRIBUTE_ORDER: [&str; 24] = [
+pub const ATTRIBUTE_ORDER: [&str; 26] = [
     "id",
     "object_id",
     "type",
     "parents",
+    "implements",
     "version",
     "kernel",
     "local",
@@ -70,6 +72,7 @@ pub const ATTRIBUTE_ORDER: [&str; 24] = [
     "deprecated",
     "sensitive",
     "nonzero",
+    "entity",
     "closed",
     "refused",
     "retry",
@@ -77,7 +80,7 @@ pub const ATTRIBUTE_ORDER: [&str; 24] = [
 ];
 
 /// Attributes whose arguments are a set.
-const SETS: [&str; 4] = ["groups", "group", "requires", "parents"];
+const SETS: [&str; 5] = ["groups", "group", "requires", "parents", "implements"];
 
 /// The canonical form of a file, which should already be projected to the
 /// minor its `version(...)` names.
@@ -349,6 +352,11 @@ fn arg(a: &AttrArg) -> String {
     match a {
         AttrArg::Version(v, _) => format!("{}.{}", v.major, v.minor),
         AttrArg::Int(i) => int(i),
+        // The checker refuses a minor here.
+        AttrArg::Interface(r) => match r.minor {
+            None => format!("{}/{}", r.name, r.major),
+            Some(_) => iface_ref(r),
+        },
         AttrArg::Name(n, _) | AttrArg::Member(n, _) => n.clone(),
         AttrArg::Id(IdLit::Reserved(n), _) => format!("reserved({})", int(n)),
         AttrArg::Id(IdLit::Text(id), _) => id.to_string(),
