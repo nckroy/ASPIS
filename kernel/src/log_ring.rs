@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The log ring object: reading the kernel's log ring through a capability
-//! (C17a; ADR 0042, rule 5; kernel specification, "The log ring").
+//! The log ring object: reading the kernel's log ring, and adding records
+//! to it, through a capability (C17a and C19a; ADR 0042, rule 5; kernel specification, "The log ring").
 //!
 //! **The capability.** A log-ring capability (`kcap::cap::Cap::LogRing`)
-//! names the kernel's one ring and carries rights only: the read right
-//! reads it. It names no memory and is never destroyed. Its original is in
-//! the originals page, slot 22, and root slot 14 holds a copy with the
-//! read right ([`place`]; `crate::cap::boot`).
+//! names the kernel's one ring and carries rights and a badge: the read
+//! right reads the ring, and the write right adds records, which the kernel
+//! tags with the badge (C19a; `crate::syscall::log::write`). It names no
+//! memory and is never destroyed. Its original is in the originals page,
+//! slot 22, and root slot 14 holds a copy with the read and write rights
+//! and no badge ([`place`]; `crate::cap::boot`): the root server passes on
+//! read-only copies, and write-only copies with a badge each.
 //!
 //! **Reading by position.** The ring's records have different lengths, so
 //! a read by sequence number would have to walk the ring from the oldest
@@ -53,7 +56,7 @@ static PUBLISHED: AtomicU64 = AtomicU64::new(0);
 /// `mm::seal` took before it sealed the allocator (a zeroed record is an
 /// eventcount at 0 with no waiters), and places the ring's capabilities:
 /// the original, with every right, in originals slot 22, and a copy with
-/// the read right in root slot 14 (module docs).
+/// the read and write rights in root slot 14 (module docs).
 pub fn place(page: u64) {
     assert!(
         EVENTCOUNT.swap(page, Ordering::Relaxed) == 0,
@@ -62,6 +65,7 @@ pub fn place(page: u64) {
     PUBLISHED.store(crate::log::committed(), Ordering::Relaxed);
     crate::cap::boot::place_log_ring(Cap::LogRing {
         rights: Rights::ALL,
+        badge: 0,
     });
 }
 

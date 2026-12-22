@@ -723,6 +723,14 @@ fn interrupts_log_framebuffer_and_clock() {
         [1, 0],
         log_ring::Calls::wait(&r, 1, None)
     );
+    // Minor 1.1: a record of the holder's, its text in the buffer (C19a).
+    sweep!(
+        seen,
+        log_ring_v1::write,
+        T,
+        [2],
+        log_ring::Calls::write(&r, log_ring::types::Level::NOTICE, "ready")
+    );
     let f = BootFramebuffer::from(Slot(T));
     use boot_framebuffer::Calls as _;
     sweep!(seen, boot_framebuffer_v1::adopt, T, [], f.adopt());

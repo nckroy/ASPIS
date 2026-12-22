@@ -21,7 +21,8 @@
 //! shape). A copy's rights are masked by x6, so a copy never gains a
 //! right (ADR 0049, rule 2); a mask with a bit set past the four rights is
 //! "invalid argument", as `pager_object/derive`'s is. Mint's x7, and mutate's x6, is the data
-//! word: a badge for a copy of an unbadged endpoint (ADR 0049, rule 3);
+//! word: a badge for a copy of an unbadged endpoint (ADR 0049, rule 3), or
+//! of an unbadged log-ring capability, below 2^44 (C19a; ADR 0042, rule 2);
 //! for a CNode, the guard's size in bits 0 to 5 and its value from bit 6;
 //! for anything else, 0. A copy or a move of untyped memory of a dying
 //! job, or inside a piece being taken back, is refused first, "job dying"
@@ -141,8 +142,9 @@ pub fn copy(t: Tcb, x: &[u64; 8], mint: bool) {
             // As seL4's mint, a CNode's guard is always the data's.
             (true, Cap::CNode { .. }, d) => MintData::Guard(guard_of(d)),
             (true, _, 0) => MintData::None,
-            // `kcap` refuses a badge on an endpoint that has one.
-            (true, Cap::Endpoint { .. }, b) => MintData::Badge(b),
+            // `kcap` refuses a badge on a capability that has one, and one
+            // too large for a log ring's.
+            (true, Cap::Endpoint { .. } | Cap::LogRing { .. }, b) => MintData::Badge(b),
             _ => return Err(Status::InvalidArgument),
         };
         crate::cap::mint(src, dst, rights, data).map_err(cap_status)

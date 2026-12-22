@@ -19,7 +19,7 @@ use aspis_kfuzz::program::{
 use aspis_kfuzz::rows::{self, Class};
 use aspis_kfuzz::table::{METHODS, MethodId, Type};
 use common::{At, encoded};
-use idl_rt::kernel::{Bounded, Bytes, Words, buffer, decode_span};
+use idl_rt::kernel::{Bounded, Bytes, Text, Words, buffer, decode_span};
 
 fn programs(seed: u64, n: u64) -> impl Iterator<Item = Program> {
     (0..n).map(move |i| {
@@ -63,21 +63,21 @@ const GOLDEN: &str = "\
 2 executors, 2 victims (bad-calls, bad-calls), victim seed 0xf5ce2c810cdfe857
 r0 x2 endpoint/send(on endpoint-fault, msg_info 0x10035b, deadline never) buffer typed 0xc08e936ba849aa10
 r1 supervisor interrupt_control/get(on good, intid 0x47e, mode good, destination good) must be refused
-r2 x2 job/set_limit(on job-child, child job-read, limit 960)
-r3 x1 pager_object/evict(on pager, offset 6, pages 4)
-r4 x2 endpoint/nb_send(on endpoint-served, msg_info 0x4000956) buffer typed 0xa93ff77c9f55277f
-r5 x2 memory/clone(on memory-read, memory untyped, offset 3, pages 7, destination r5.0)
-r6 x2 endpoint/call(on endpoint-served, msg_info 0x6080c, deadline past) buffer typed 0x654bc2733c5929ad
-r7 x2 pager_object/fail(on pager, offset 9, pages 3, key_w0 50, key_w1 16, key_w2 0x10000, key_w3 0x176a5, key_w4 0x4000000)
-r8 supervisor interrupt_control/its_setup(on own-eventcount, memory good) must be refused
-r9 x2 job/list_threads(on 9, cursor 1023, threads pool, spaces 10) buffer noise 0xd8df98d5b9bf3f4a
-r10 x2 clock/now()
-r11 x1 cnode/delete(on pool, index r5.0, depth 10)
-r12 x1 thread/write_fp_registers(on victim-1) buffer typed 0xb88fe3223fbaafbe
-r13 x1 job_memory/answer(on job-memory, sequence 0, answer lent)
-r14 x1 address_space/list(on space-spare, cursor 0, destination r14.0)
+r2 x2 job/set_share(on job-child, child victim-1, core 0, budget 600, period 0x2710)
+r3 supervisor job/give_root(on own-eventcount, piece good) must be refused
+r4 x1 memory/decommit(on memory-paged, offset 14, pages 6)
+r5 supervisor job/lend_memory(on good, target job-memory, unit pages, amount 54, destination 0)
+r6 x1 eventcount/wait(on eventcount-waited, target 0, deadline past)
+r7 x2 job/list_children(on job, cursor 0, children 0) buffer typed 0x434795f7c4f1286b
+r8 x2 job_memory/answer(on job-memory, sequence 0x4000000000000004, answer refused)
+r9 x2 thread/set_watchpoint(on 10, number pool, address 0x30c38cd, size 1023, access 0x1000000000000)
+r10 x2 untyped/retype(on untyped-other, type address_space, size_bits 0, root pool, node_index 0, node_depth 0, offset r10.0, count 4)
+r11 x1 untyped/retype(on untyped, type eventcount, size_bits 0, root pool, node_index 0, node_depth 0, offset 823, count 1)
+r12 x2 endpoint/nb_send(on 0x800000000000, msg_info job-memory) buffer noise 0x162702537be01e24
+r13 x2 thread/configure_space(on thread-spare, cnode cnode-full, space r10.3)
+r14 x2 thread/unset_breakpoint(on victim-1, kind watchpoint, number 0)
 ";
-const GOLDEN_HASH: u64 = 0x0c94_e5e3_6f14_671c;
+const GOLDEN_HASH: u64 = 0x7629_7917_32e6_759f;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give
@@ -261,6 +261,7 @@ fn decodes<T: Words>(r: &Record, page: &[u8], put: &[bool]) {
 #[test]
 fn a_typed_fill_is_what_the_method_takes() {
     let mut seen = BTreeSet::new();
+    let mut texts = (0u64, 0u64);
     for p in programs(6, 4000) {
         for r in p.records().iter().filter(|r| r.fill == Fill::Typed) {
             let m = r.method().unwrap();
@@ -275,6 +276,13 @@ fn a_typed_fill_is_what_the_method_takes() {
                     decodes::<Bounded<api::cnode::v1::plain::CnodeLayout, 16>>(r, &page, &put)
                 }
                 "write_memory" => decodes::<Bytes<512>>(r, &page, &put),
+                "write" => {
+                    decodes::<Text<512>>(r, &page, &put);
+                    let at = buffer::BUFFER_WORDS;
+                    let n = u64::from_le_bytes(page[at..at + 8].try_into().unwrap()) as usize;
+                    texts.0 += 1;
+                    texts.1 += u64::from(klog::user_text(&page[at + 8..at + 8 + n]).is_some());
+                }
                 "list_threads" | "list_children" => decodes::<Bounded<u64, 32>>(r, &page, &put),
                 _ => {
                     assert!(m.message || m.receive, "{r}: what does it take?");
@@ -293,6 +301,12 @@ fn a_typed_fill_is_what_the_method_takes() {
             }
         }
     }
+    // Most texts are ones `log_ring/write` takes, and some aren't.
+    let (all, taken) = texts;
+    assert!(
+        taken * 8 > all * 6 && taken * 20 < all * 19,
+        "{taken} of {all} texts are a user record's"
+    );
     let takes = METHODS.iter().filter(|m| m.buffer_in()).count();
     assert_eq!(seen.len(), takes, "{seen:?}");
 }

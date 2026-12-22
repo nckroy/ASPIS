@@ -50,7 +50,7 @@
 //! | 7 | The root job (C16), with every right: a copy of its original |
 //! | 8 to 12 | The boot memory objects (C15; `crate::vm::boot`): the initial image, the device tree, the boot information, the framebuffer and the seed's page |
 //! | 13 | The kernel interface library's memory object (C17a; `crate::library`), with the read right only: a copy of its original |
-//! | 14 | The log ring (C17a; `crate::log_ring`), with the read right: a copy of its original |
+//! | 14 | The log ring (C17a; `crate::log_ring`), with read and, since C19a, write, and no badge: a copy of its original |
 //! | 15 | Kept for the boot framebuffer's kernel object (C24) |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 | The root server's image object (C17b), with read and write: a copy of its original |
@@ -411,7 +411,9 @@ pub fn place_library(cap: Cap) {
 
 /// Places the log ring's capability (C17a; `crate::log_ring`), `cap`: its
 /// original, with every right, a root of the tree in the originals page,
-/// slot 22, and a copy with the read right in root slot 14. No lookup
+/// slot 22, and a copy with the read and write rights and no badge in root
+/// slot 14, from which the root server makes each writer's badged copy
+/// (C19a). No lookup
 /// reaches the original, so no delete or revoke through the root CNode
 /// reaches it, and every capability to the ring derives from a boot root
 /// (kernel specification, "What the root server receives"). Nothing hands
@@ -423,7 +425,7 @@ pub fn place_log_ring(cap: Cap) {
         &mut DirectSlots,
         original(ORIGINAL_LOG_RING),
         root_slot(LOG_RING),
-        kcap::rights::Rights::READ,
+        kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE),
         ops::MintData::None,
     ) {
         panic!("can't copy the log ring into root slot {LOG_RING}: {e:?}");

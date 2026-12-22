@@ -59,6 +59,8 @@
 pub mod cnode;
 pub mod log;
 #[cfg(aspis_test_build)]
+mod log_tests;
+#[cfg(aspis_test_build)]
 mod path_tests;
 #[cfg(aspis_test_build)]
 mod regs_tests;
@@ -407,6 +409,7 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         // aspis.kernel.log_ring (ADR 0042, rule 5).
         LOG_RING_READ => log::read(t, &x),
         LOG_RING_WAIT => log::wait(t, &x),
+        LOG_RING_WRITE => log::write(t, &x),
         _ => {
             #[cfg(aspis_test_build)]
             crate::testing::status::forget(t);

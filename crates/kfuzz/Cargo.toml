@@ -34,6 +34,8 @@ idl-rt.workspace = true
 kabi.workspace = true
 kcap.workspace = true
 kinterface.workspace = true
+# What a user record's text may hold.
+klog.workspace = true
 kirq.workspace = true
 ksched.workspace = true
 kvm.workspace = true

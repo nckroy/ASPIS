@@ -156,6 +156,7 @@ dependencies = [
  "idl-rt",
  "kipc",
  "kjob",
+ "klog",
  "kvm",
 ]
 
@@ -213,6 +214,7 @@ dependencies = [
  "kcap",
  "kinterface",
  "kirq",
+ "klog",
  "ksched",
  "kvm",
 ]

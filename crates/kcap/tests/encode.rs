@@ -8,8 +8,8 @@ mod common;
 
 use kcap::SlotRef;
 use kcap::cap::{
-    Binding, Cap, FrameSize, HANDLER_SLOTS, ItsRole, JOB_SLOTS, Kind, MAX_JOB_PIECE_BITS, Piece,
-    RECORD_SLOTS, SlotArray, THREAD_SLOTS, ZombieKind, wait_set_slots,
+    Binding, Cap, FrameSize, HANDLER_SLOTS, ItsRole, JOB_SLOTS, Kind, LOG_BADGE_BITS,
+    MAX_JOB_PIECE_BITS, Piece, RECORD_SLOTS, SlotArray, THREAD_SLOTS, ZombieKind, wait_set_slots,
 };
 use kcap::derive::derive;
 use kcap::rights::Rights;
@@ -1747,23 +1747,46 @@ fn a_jobs_memory_endpoint_role_fits_only_an_endpoint() {
 
 #[test]
 fn the_log_ring_round_trips_with_its_rights_and_is_one_object() {
-    // C17a's kind: tag 18 and four bits of rights, nothing else.
+    // C17a's kind: tag 18 and four bits of rights, and nothing else while
+    // it has no badge.
     for rights in all_rights() {
-        let c = Cap::LogRing { rights };
+        let c = Cap::LogRing { rights, badge: 0 };
         round_trip(c);
         assert_eq!(c.encode(), [18 | (rights.bits() as u64) << 5, 0]);
         let [w0, w1] = c.encode();
         assert_eq!(Cap::decode([w0 | 1 << 9, w1]), None, "{c:x?}");
         assert_eq!(Cap::decode([w0 | 1 << 63, w1]), None, "{c:x?}");
-        assert_eq!(Cap::decode([w0, 1]), None, "{c:x?}");
         assert_eq!(kcap::ops::identify(&c), (Kind::LogRing, rights));
         assert_eq!(c.masked(Rights::READ).rights(), rights.mask(Rights::READ));
+        // C19a's badge, the second word, below 2^44; dropping a right
+        // keeps it, and identify never tells it.
+        for badge in [1, 0x2a, (1 << LOG_BADGE_BITS) - 1] {
+            let b = Cap::LogRing { rights, badge };
+            round_trip(b);
+            assert_eq!(b.encode(), [w0, badge]);
+            assert_eq!(kcap::ops::identify(&b), (Kind::LogRing, rights));
+            assert_eq!(
+                b.masked(Rights::WRITE),
+                Cap::LogRing {
+                    rights: rights.mask(Rights::WRITE),
+                    badge
+                }
+            );
+            assert!(b.same_object(&c) && c.same_object(&b));
+            assert_eq!(derive(&b, true), Ok(b));
+        }
+        for bad in [1 << LOG_BADGE_BITS, 1 << 63, u64::MAX] {
+            assert_eq!(Cap::decode([w0, bad]), None, "{c:x?} badged {bad:#x}");
+            assert!(!Cap::LogRing { rights, badge: bad }.is_valid());
+        }
     }
     let all = Cap::LogRing {
         rights: Rights::ALL,
+        badge: 0,
     };
     let read = Cap::LogRing {
         rights: Rights::READ,
+        badge: 0,
     };
     // One ring: no memory, no slots, no queue, no zombie, never a binding.
     assert_eq!(all.object(), None);
@@ -1846,7 +1869,10 @@ fn kind_codes_are_the_tags() {
         },
         Cap::Job { ptr: 0, rights: r },
         Cap::JobMemory { ptr: 0 },
-        Cap::LogRing { rights: r },
+        Cap::LogRing {
+            rights: r,
+            badge: 0,
+        },
         Cap::IrqControl,
         Cap::IrqHandler { ptr: 0 },
         Cap::ItsDevice { ptr: 0, bits: 9 },

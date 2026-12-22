@@ -55,6 +55,8 @@ pub enum Shape {
     Word(Type),
     /// A length word, then at most this many octets, padded to a word.
     Octets(u64),
+    /// The same, of octets that are UTF-8.
+    Text(u64),
     /// A count word, then at most this many elements.
     Seq(&'static Shape, u64),
     /// This many elements.

@@ -37,6 +37,7 @@ idl-fixtures.workspace = true
 aspis-kdebug.workspace = true
 kipc.workspace = true
 kjob.workspace = true
+klog.workspace = true
 kvm.workspace = true
 
 [[test]]

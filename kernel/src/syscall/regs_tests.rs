@@ -155,6 +155,7 @@ const ROWS: &[(u16, u16, [Src; 8])] = &[
     (iface::INTERRUPT_HANDLER, abi::interrupt_handler_v1::clear::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
     (iface::LOG_RING, abi::log_ring_v1::read::INDEX, [T, W(1), W(2), W(0), Z, Z, Z, Z]),
     (iface::LOG_RING, abi::log_ring_v1::wait::INDEX, [T, W(0), Z, Z, Z, Z, Z, W(1)]),
+    (iface::LOG_RING, abi::log_ring_v1::write::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
 ];
 
 /// Request word `i`'s sentinel.

@@ -55,7 +55,7 @@ pub enum DeriveError {
 /// its job. A job and a job-memory capability copy unchanged.
 ///
 /// C17a: a log-ring capability copies unchanged, as scheduling control
-/// does.
+/// does; with its badge, since C19a.
 pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
     match *cap {
         Cap::Null => Err(DeriveError::Empty),

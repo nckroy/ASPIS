@@ -371,6 +371,8 @@ impl Gen {
                 let value = self.rng.word() & ((1 << size.min(4)) - 1);
                 Operand::raw(size | value << 6)
             }
+            // A badge below 2^44 is right, and half of these are.
+            kind::LOG_RING => Operand::raw(self.rng.below(1 << 45)),
             _ => Operand::ZERO,
         }
     }

@@ -290,11 +290,13 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
             ..
         }
     ));
-    // C17a's log ring, with the read right: a copy of its original.
+    // C17a's log ring, with the read right and C19a's write right, and no
+    // badge: a copy of its original.
     assert_eq!(
         cap(boot::root_slot(boot::LOG_RING)),
         Cap::LogRing {
-            rights: kcap::rights::Rights::READ
+            rights: kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE),
+            badge: 0,
         }
     );
     assert_eq!(

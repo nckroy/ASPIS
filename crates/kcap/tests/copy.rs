@@ -7,7 +7,7 @@
 mod common;
 
 use common::{World, ram, sl};
-use kcap::cap::{Cap, Kind, ZombieKind};
+use kcap::cap::{Cap, Kind, LOG_BADGE_BITS, ZombieKind};
 use kcap::mdb;
 use kcap::ops::{Error, Guard, MintData, copy, identify, mint, move_cap, mutate};
 use kcap::rights::Rights;
@@ -74,13 +74,55 @@ fn a_badge_is_set_once() {
         mint(&mut w.mem, ep, sl(35), Rights::ALL, MintData::Badge(0)),
         Err(Error::InvalidData)
     );
-    // Only endpoints take a badge.
+    // Of what untyped memory makes, only endpoints take a badge.
     let f = w.make(ObjectType::Frame4K, 40);
     assert_eq!(
         mint(&mut w.mem, f, sl(41), Rights::ALL, MintData::Badge(1)),
         Err(Error::InvalidData)
     );
     assert!(w.empty(sl(35)) && w.empty(sl(41)));
+    w.check();
+}
+
+#[test]
+fn a_log_rings_badge_is_set_once() {
+    // C19a: the root server mints a badged copy of its unbadged log-ring
+    // capability for each writer.
+    let mut w = World::new();
+    let ring = |rights, badge| Cap::LogRing { rights, badge };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let own = sl(32);
+    mdb::insert_root(&mut w.mem, own, ring(rw, 0));
+    let top = (1 << LOG_BADGE_BITS) - 1;
+    for (i, badge) in [(33, 1), (34, 0x2a), (35, top)] {
+        let data = MintData::Badge(badge);
+        mint(&mut w.mem, own, sl(i), Rights::WRITE, data).unwrap();
+        assert_eq!(w.cap(sl(i)), ring(Rights::WRITE, badge));
+    }
+    // A badge of 0 or of 2^44 or more, and a badge over a badge.
+    let refused = |w: &mut World, from, badge| {
+        let data = MintData::Badge(badge);
+        let r = mint(&mut w.mem, from, sl(40), Rights::ALL, data);
+        assert_eq!(r, Err(Error::InvalidData), "badge {badge:#x}");
+        assert!(w.empty(sl(40)));
+    };
+    for badge in [0, 1 << LOG_BADGE_BITS, 1 << 63, u64::MAX] {
+        refused(&mut w, own, badge);
+    }
+    for badge in [1, 0x2a, 7] {
+        refused(&mut w, sl(34), badge);
+    }
+    // A copy keeps the badge, and what it lost of the rights stays lost.
+    copy(&mut w.mem, sl(34), sl(36)).unwrap();
+    assert_eq!(w.cap(sl(36)), ring(Rights::WRITE, 0x2a));
+    // An unbadged copy, read-only, can be badged still.
+    mint(&mut w.mem, own, sl(37), Rights::READ, MintData::None).unwrap();
+    let data = MintData::Badge(9);
+    mint(&mut w.mem, sl(37), sl(38), Rights::ALL, data).unwrap();
+    assert_eq!(w.cap(sl(38)), ring(Rights::READ, 9));
+    // A revoke takes a writer's copies, and no other writer's.
+    w.revoke(sl(34));
+    assert!(w.empty(sl(36)) && !w.empty(sl(33)) && !w.empty(sl(35)));
     w.check();
 }
 

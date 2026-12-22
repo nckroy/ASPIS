@@ -390,6 +390,8 @@ pub mod call {
     pub const LOG_RING_READ: u16 = 0x1001;
     /// wait: for the ring's event count to pass a value.
     pub const LOG_RING_WAIT: u16 = 0x1002;
+    /// write, 1.1: one record, its text in the caller's IPC buffer.
+    pub const LOG_RING_WRITE: u16 = 0x1003;
 
     // Block 0x11, aspis.kernel.boot_framebuffer, has none until C24.
     // Block 0x12, aspis.kernel.device_memory, and block 0x13,
@@ -397,7 +399,7 @@ pub mod call {
     // job's calls.
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 96] = [
+    pub const ALL: [u16; 97] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -494,6 +496,7 @@ pub mod call {
         INTERRUPT_HANDLER_CLEAR,
         LOG_RING_READ,
         LOG_RING_WAIT,
+        LOG_RING_WRITE,
     ];
 }
 
@@ -713,6 +716,7 @@ pub const METHODS: &[Method] = &[
     m(INTERRUPT_HANDLER, 3, "clear", Call(INTERRUPT_HANDLER_CLEAR)),
     m(LOG_RING, 1, "read", Call(LOG_RING_READ)),
     m(LOG_RING, 2, "wait", Call(LOG_RING_WAIT)),
+    m(LOG_RING, 3, "write", Call(LOG_RING_WRITE)),
     m(BOOT_FRAMEBUFFER, 1, "adopt", Unbuilt("C24")),
     m(BOOT_FRAMEBUFFER, 2, "retire", Unbuilt("C24")),
     m(BOOT_FRAMEBUFFER, 3, "state", Unbuilt("C24")),
@@ -874,6 +878,7 @@ pub const NEEDS: &[(u16, &str, u8)] = {
         (JOB, "lend_memory", WRITE),
         (LOG_RING, "read", READ),
         (LOG_RING, "wait", READ),
+        (LOG_RING, "write", WRITE),
         // Unbuilt: the rights C24's object is to check.
         (BOOT_FRAMEBUFFER, "adopt", WRITE),
         (BOOT_FRAMEBUFFER, "retire", WRITE),

@@ -204,7 +204,12 @@ seeds! {
     InterruptSpi, "interrupt-spi", INTERRUPT_HANDLER, ALL;
     /// The handler of the message-signaled interrupt the supervisor raises.
     InterruptMsi, "interrupt-msi", INTERRUPT_HANDLER, ALL;
-    LogRing, "log-ring", LOG_RING, READ;
+    /// The log ring, with a badge, so that the executors' records are told
+    /// from the kernel's.
+    LogRing, "log-ring", LOG_RING, READ | WRITE;
+    /// The log ring with the read right only, and no badge, so that a mint
+    /// can set one.
+    LogRingRead, "log-ring-read", LOG_RING, READ;
 }
 
 /// The radix of [`Seed::CnodeFull`] and [`Seed::CnodeEmpty`].

@@ -140,6 +140,27 @@ crate::kernel_test!(the_audit_finds_a_broken_derivation_tree, {
         },
         || finds("badge", "isn't its parent's"),
     );
+    // The same of a log-ring capability (C19a).
+    let ring = crate::cap::boot::root_slot(crate::cap::boot::LOG_RING);
+    let writer = sc.take();
+    cap::mint(
+        ring,
+        writer,
+        Rights::WRITE,
+        kcap::ops::MintData::Badge(0xb1),
+    )
+    .unwrap();
+    let writers = copy_with(&mut sc, writer, Rights::ALL);
+    audit();
+    with_slot(
+        writers,
+        |s| {
+            if let Cap::LogRing { badge, .. } = &mut s.cap {
+                *badge = 0xb2;
+            }
+        },
+        || finds("badge", "isn't its parent's"),
+    );
     // Untyped memory that says it is free where its objects are, and an
     // object outside it.
     let ram = sc.ram;

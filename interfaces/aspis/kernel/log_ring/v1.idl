@@ -5,11 +5,13 @@ edition 2026;
 //! The kernel's log ring (ADR 0042, rule 5; kernel specification, "The log
 //! ring").
 //!
-//! Every capability to it names the one ring. The read right reads it. The
-//! ring is lossy: a writer never waits for a reader, so records a reader
-//! didn't read in time are overwritten, and reported as lost.
+//! Every capability to it names the one ring. The read right reads it, and
+//! the write right adds records to it, tagged with the capability's badge,
+//! which `cnode/mint` sets once, below 2^44. The ring is lossy: a writer
+//! never waits for a reader, so records a reader didn't read in time are
+//! overwritten, and reported as lost.
 
-[id(aspis.kernel.log_ring), object_id(reserved(0x0110)), version(1.0), kernel]
+[id(aspis.kernel.log_ring), object_id(reserved(0x0110)), version(1.1), kernel]
 interface log_ring {
     /// No capability at an address the call names, or the lookup failed.
     [refused]
@@ -27,6 +29,11 @@ interface log_ring {
     /// An argument out of range, or a state the call can't act on.
     [refused]
     error invalid_argument = 7;
+
+    /// The writer has used up what its badge may write for now. No record
+    /// was written, and the call never waits.
+    [since(1.1), refused, retry(later)]
+    error busy = 8;
 
     /// A record's level.
     enum level: u8 {
@@ -65,4 +72,13 @@ interface log_ring {
     /// committed; it is not a record count. Returns it.
     [requires(read), readonly]
     @2 wait(count: u64, deadline: u64?) -> u64 error(invalid_capability, wrong_kind, missing_right);
+
+    /// Adds a record with `text`, 1 to 512 octets with no control
+    /// character, at any level but `panic`, which is the kernel's own. The
+    /// kernel tags it `user:` and the capability's badge in hexadecimal, 0
+    /// for none, so no writer can pose as another or as the kernel. Copies
+    /// of one badge share a limit: 8 KiB of the ring at once, then 1 KiB a
+    /// second. Over it, the call is busy.
+    [since(1.1), requires(write)]
+    @3 write(level: level, text: string<512>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
 }

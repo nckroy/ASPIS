@@ -34,7 +34,7 @@
 //! | Interrupt handler | tag, entry pointer >> 7 (5-45) | 0 |
 //! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
 //! | ITS device | tag, size bits (5-8), pointer >> 9 (9-47) | 0 |
-//! | Log ring | tag, rights (5-8) | 0 |
+//! | Log ring | tag, rights (5-8) | badge (0-43), 0 if unbadged |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
@@ -142,6 +142,10 @@ const TAG_DEVICE_MEMORY: u64 = 15;
 const TAG_JOB: u64 = 16;
 const TAG_JOB_MEMORY: u64 = 17;
 const TAG_LOG_RING: u64 = 18;
+/// The bits of a log-ring capability's badge (C19a): the kernel's tag for
+/// a holder's records, `user:` and the badge in hexadecimal, has 16 octets
+/// (ADR 0042, rule 2), so 11 digits.
+pub const LOG_BADGE_BITS: u32 = 44;
 // Tag 19 is kept for the boot framebuffer's object, which C24 builds
 // (C17a; ADR 0042, rule 5). Tags 24 to 31 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
@@ -834,9 +838,11 @@ pub enum Cap {
     JobMemory { ptr: u64 },
     /// The kernel log ring (C17a; ADR 0042, rule 5; kernel specification,
     /// "The log ring"). The read right reads its records and waits for
-    /// more; no right writes, since only the kernel writes the ring. It
-    /// names no memory, and copies like any capability.
-    LogRing { rights: Rights },
+    /// more; the write right adds a record of the holder's (C19a), whose
+    /// tag the kernel makes from `badge`. The badge is below
+    /// 2^[`LOG_BADGE_BITS`], or 0 for none, and is set once, by a mint, as
+    /// an endpoint's. It names no memory, and copies like any capability.
+    LogRing { rights: Rights, badge: u64 },
 }
 
 impl Cap {
@@ -955,7 +961,7 @@ impl Cap {
                 0,
             ],
             Cap::IrqControl => [TAG_IRQ_CONTROL, 0],
-            Cap::LogRing { rights } => [TAG_LOG_RING | (rights.bits() as u64) << 5, 0],
+            Cap::LogRing { rights, badge } => [TAG_LOG_RING | (rights.bits() as u64) << 5, badge],
             Cap::IrqHandler { ptr } => [TAG_IRQ_HANDLER | ((ptr & ADDR_MASK) >> 7) << 5, 0],
             Cap::ItsTable { ptr, bits, role } => [
                 TAG_ITS_TABLE
@@ -1103,6 +1109,7 @@ impl Cap {
             TAG_IRQ_CONTROL => Cap::IrqControl,
             TAG_LOG_RING => Cap::LogRing {
                 rights: Rights::from_bits((w0 >> 5) as u8),
+                badge: w1,
             },
             TAG_IRQ_HANDLER => Cap::IrqHandler {
                 ptr: ((w0 >> 5) & mask(41)) << 7,
@@ -1222,7 +1229,8 @@ impl Cap {
             Cap::WaitSet { ptr, bits, .. } => {
                 (MIN_WAIT_SET_BITS..=MAX_WAIT_SET_BITS).contains(&bits) && aligned(ptr, bits as u32)
             }
-            Cap::IrqControl | Cap::LogRing { .. } => true,
+            Cap::IrqControl => true,
+            Cap::LogRing { badge, .. } => badge >> LOG_BADGE_BITS == 0,
             Cap::IrqHandler { ptr } => aligned(ptr, HANDLER_BITS),
             Cap::ItsTable { ptr, bits, .. } => {
                 (MIN_ITS_TABLE_BITS..=MAX_ITS_TABLE_BITS).contains(&bits)
@@ -1336,7 +1344,7 @@ impl Cap {
             | Cap::Pager { rights, .. }
             | Cap::DeviceMemory { rights, .. }
             | Cap::Job { rights, .. }
-            | Cap::LogRing { rights } => rights,
+            | Cap::LogRing { rights, .. } => rights,
             _ => Rights::NONE,
         }
     }
@@ -1416,8 +1424,9 @@ impl Cap {
                 ptr,
                 rights: rights.mask(mask),
             },
-            Cap::LogRing { rights } => Cap::LogRing {
+            Cap::LogRing { rights, badge } => Cap::LogRing {
                 rights: rights.mask(mask),
+                badge,
             },
             Cap::DeviceMemory {
                 base,

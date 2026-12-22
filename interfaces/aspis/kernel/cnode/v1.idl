@@ -145,8 +145,9 @@ interface cnode {
     @3 copy(index: u64, depth: u8, source: slot_name, rights: rights) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
 
     /// Copies, with `rights` masked and `data` set: a badge for an
-    /// unbadged endpoint; for a CNode, the guard's size in bits 0 to 5 and
-    /// its value from bit 6; otherwise 0.
+    /// unbadged endpoint, or for an unbadged log-ring capability, below
+    /// 2^44; for a CNode, the guard's size in bits 0 to 5 and its value
+    /// from bit 6; otherwise 0.
     @4 mint(index: u64, depth: u8, source: slot_name, rights: rights, [sensitive] data: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, job_dying, not_derivable);
 
     /// Moves `source`'s capability into the empty slot at `index`,

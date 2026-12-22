@@ -32,10 +32,20 @@
 //! `crate::log_ring`): [`read`] reads the record after a ring position, in
 //! O(1), under the kernel lock, and [`committed`] counts the commits, so
 //! the log ring's event count can follow them.
+//!
+//! **User records** (C19a; rules 2, 3 and 5). A holder of the ring's write
+//! right adds records through `log_ring/write` (`crate::syscall::log`), and
+//! [`user`] writes them, under the kernel lock as all are. Their tag is
+//! `user:` and the badge of the capability used, which no tag of the
+//! kernel's starts with, and each badge writes within a limit
+//! (`klog::limit`). The UART shows every record's tag. The framebuffer
+//! shows the kernel's text alone, so there a user record's tag comes before
+//! its text: a server's line never looks like the kernel's.
 
 use core::fmt::{self, Write as _};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+pub use klog::limit::Busy;
 pub use klog::{At, DEFAULT_SIZE, Invalid, Level, MAX_TEXT, Piece, Record};
 
 /// The largest ring the kernel's arguments may ask for (rule 1).
@@ -47,6 +57,13 @@ static RING: klog::Ring<{ MAX_SIZE / 8 }> = klog::Ring::new();
 static THRESHOLD: AtomicU8 = AtomicU8::new(Level::Info as u8);
 static TO_UART: AtomicBool = AtomicBool::new(true);
 static TO_FB: AtomicBool = AtomicBool::new(true);
+/// When each bucket of user records is full again (`klog::limit`), used
+/// under the kernel lock.
+static USER_LIMITS: [AtomicU64; klog::limit::BUCKETS] =
+    [const { AtomicU64::new(0) }; klog::limit::BUCKETS];
+
+// The badge a capability holds is the badge a tag shows.
+const _: () = assert!(kcap::cap::LOG_BADGE_BITS == klog::USER_BADGE_BITS);
 
 /// Sets the ring's size and where records go. Call once, before any
 /// record is written that should survive; earlier records are dropped. A
@@ -144,16 +161,52 @@ impl fmt::Write for Line {
     }
 }
 
-/// Writes a record to the ring, and to the UART and the framebuffer if its
-/// level is at or above the threshold.
+/// Writes a record of the kernel's to the ring, and to the UART and the
+/// framebuffer if its level is at or above the threshold.
 pub fn log(level: Level, tag: &str, args: fmt::Arguments<'_>) {
+    debug_assert!(
+        !tag.starts_with(klog::USER_TAG),
+        "a record of the kernel's tagged as a user's"
+    );
+    let mut line = Line::new();
+    let _ = line.write_fmt(args);
+    write(level, tag, line.as_str(), false);
+}
+
+/// Writes a record for the holder of a log-ring capability with this badge
+/// (module docs), if its bucket has room for it: else nothing is written,
+/// and nothing taken. `text` is a user record's (`klog::user_text`).
+pub fn user(level: Level, badge: u64, text: &str) -> Result<(), Busy> {
+    let tag = klog::user_tag(badge);
+    let tag = tag.as_str();
+    let full_at = &USER_LIMITS[klog::limit::bucket(badge)];
+    let next = klog::limit::take(
+        full_at.load(Ordering::Relaxed),
+        crate::timer::now(),
+        crate::timer::frequency(),
+        klog::record_octets(tag.len(), text.len()),
+    )?;
+    full_at.store(next, Ordering::Relaxed);
+    write(level, tag, text, true);
+    Ok(())
+}
+
+/// What the framebuffer shows of a record: a `user`'s with its tag, the
+/// kernel's without (module docs).
+fn screen_line<'a>(tag: &'a str, text: &'a str, user: bool) -> [&'a str; 4] {
+    if user {
+        [tag, ": ", text, "\n"]
+    } else {
+        ["", "", text, "\n"]
+    }
+}
+
+/// Writes a record, a `user`'s or the kernel's, and shows it ([`log`]).
+fn write(level: Level, tag: &str, text: &str, user: bool) {
     assert!(
         crate::smp::online_count() <= 1 || crate::smp::lock::in_kernel_state(),
         "a log record written without the kernel lock"
     );
-    let mut line = Line::new();
-    let _ = line.write_fmt(args);
-    let text = line.as_str();
     push(level, tag, text);
     if (level as u8) < THRESHOLD.load(Ordering::Relaxed) {
         return;
@@ -172,11 +225,18 @@ pub fn log(level: Level, tag: &str, args: fmt::Arguments<'_>) {
                 Level::Debug => crate::console::DIM,
                 _ => fg,
             };
-            c.write_str(text);
-            c.write_str("\n");
+            for part in screen_line(tag, text, user) {
+                c.write_str(part);
+            }
             c.fg = fg;
         });
     }
+}
+
+/// When the bucket of the capabilities with this badge is full again.
+#[cfg(aspis_test_build)]
+pub fn user_limit(badge: u64) -> u64 {
+    USER_LIMITS[klog::limit::bucket(badge)].load(Ordering::Relaxed)
 }
 
 #[macro_export]
@@ -208,6 +268,19 @@ mod tests {
             }
         });
         assert_eq!(seen, 2);
+    });
+
+    // C19a: a user's line on the screen starts with its tag, and the
+    // kernel's is its text alone.
+    crate::kernel_test!(a_users_line_on_the_screen_has_its_tag, {
+        let mut line = Line::new();
+        for part in screen_line("user:2a", "root server: ready", true) {
+            let _ = line.write_str(part);
+        }
+        for part in screen_line("root", "ready", false) {
+            let _ = line.write_str(part);
+        }
+        assert_eq!(line.as_str(), "user:2a: root server: ready\nready\n");
     });
 
     // C17a: a walk by position from the oldest record reaches the head,

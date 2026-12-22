@@ -121,7 +121,7 @@ fn numbers(name: &'static str, s: &Shape, out: &mut BTreeSet<&'static str>) {
         Shape::Word(Type::Uint(_)) => {
             out.insert(name);
         }
-        Shape::Word(_) | Shape::Octets(_) => {}
+        Shape::Word(_) | Shape::Octets(_) | Shape::Text(_) => {}
         Shape::Seq(e, _) | Shape::Array(e, _) => numbers(name, e, out),
         Shape::Struct(fields) => {
             for (n, f) in *fields {

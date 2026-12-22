@@ -90,6 +90,9 @@ mod badge {
     pub const STARVED: u64 = POOL + 2;
     /// A page request for the pool's pager object.
     pub const PAGER: u64 = 5 << 32;
+    /// The pool's log-ring capability, whose records the kernel tags
+    /// `user:f`. No message carries it.
+    pub const LOG: u64 = 0xf;
 }
 
 /// Text on its way to the kernel, 8 octets at a time.

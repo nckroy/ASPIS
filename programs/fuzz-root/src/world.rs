@@ -1046,7 +1046,8 @@ impl Pool<'_, '_> {
             job::Calls::derive_memory(&job_, s.address),
         );
         self.copy(Seed::JobMemory, s.address);
-        self.copy(Seed::LogRing, self.lab.log_ring);
+        self.badge(Seed::LogRing, self.lab.log_ring, badge::LOG);
+        self.copy(Seed::LogRingRead, self.lab.log_ring);
 
         let pager = self.pager(w);
         let (spi, msi) = (self.spi(), self.msi());

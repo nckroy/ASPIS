@@ -353,7 +353,8 @@ fn shape(c: &Checked, t: &Type) -> String {
     }
     let bound = |b| model.bound(u, b).expect("a checked bound");
     match k::deref_base(model, u, t).expect("a checked type") {
-        BaseType::Bytes(b) | BaseType::String(b) => format!("Shape::Octets({})", bound(b)),
+        BaseType::Bytes(b) => format!("Shape::Octets({})", bound(b)),
+        BaseType::String(b) => format!("Shape::Text({})", bound(b)),
         BaseType::Seq(e, b) => format!("Shape::Seq(&{}, {})", shape(c, e), bound(b)),
         BaseType::Array(e, b) => format!("Shape::Array(&{}, {})", shape(c, e), bound(b)),
         _ => panic!("a value the buffer doesn't carry"),

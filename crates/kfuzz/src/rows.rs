@@ -662,6 +662,10 @@ pub static ROWS: &[Row] = &[
         1,
         &[("count", OneOf(&[0, 1, 8, 1 << 12, u64::MAX]))],
     ),
+    // One level in six is the kernel's own, and a text's control character
+    // is refused (`crate::fill`). What the badge's limit lets through is
+    // the pool's writer's (`Seed::LogRing`).
+    row(LOG_RING, "write", Free, 2, &[]),
     row(BOOT_FRAMEBUFFER, "adopt", Unbuilt, 0, &[]),
     row(BOOT_FRAMEBUFFER, "retire", Unbuilt, 0, &[]),
     row(BOOT_FRAMEBUFFER, "state", Unbuilt, 0, &[]),

@@ -27,7 +27,9 @@
 
 use kmem::untyped::{ObjectType, RetypeError, Untyped};
 
-use crate::cap::{Binding, Cap, FrameSize, ItsRole, Kind, MAX_JOB_PIECE_BITS, Piece, guard_ok};
+use crate::cap::{
+    Binding, Cap, FrameSize, ItsRole, Kind, LOG_BADGE_BITS, MAX_JOB_PIECE_BITS, Piece, guard_ok,
+};
 use crate::derive::{DeriveError, derive};
 use crate::mdb::{self, InsertError};
 use crate::preempt::{Budget, Pending, Preempted};
@@ -111,8 +113,10 @@ impl From<Preempted> for Error {
 pub enum MintData {
     /// Nothing but the rights.
     None,
-    /// A badge for a copy of an unbadged endpoint. A badge is set once
-    /// (ADR 0049, rule 3), and 0 means unbadged, so it must not be 0.
+    /// A badge for a copy of an unbadged endpoint or, since C19a, of an
+    /// unbadged log-ring capability, where it is below
+    /// 2^[`LOG_BADGE_BITS`]. A badge is set once (ADR 0049, rule 3), and 0
+    /// means unbadged, so it must not be 0.
     Badge(u64),
     /// A CNode's guard.
     Guard(Guard),
@@ -196,6 +200,11 @@ pub fn mint<M: Mem>(
             badge: b,
             binding,
         },
+        (MintData::Badge(b), Cap::LogRing { rights, badge: 0 })
+            if b != 0 && b >> LOG_BADGE_BITS == 0 =>
+        {
+            Cap::LogRing { rights, badge: b }
+        }
         (MintData::Guard(g), c) => with_guard(c, g)?,
         _ => return Err(Error::InvalidData),
     };

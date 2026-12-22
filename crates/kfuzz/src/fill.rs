@@ -167,12 +167,7 @@ impl<E: Env> Walk<'_, E> {
                 }
             }
             Shape::Octets(max) => {
-                let n = if self.rng.chance(3, 4) {
-                    self.rng.range(1, 16)
-                } else {
-                    self.rng.range(1, *max)
-                }
-                .min(*max);
+                let n = self.length(*max);
                 self.next(at, n);
                 for i in 0..n.div_ceil(WORD as u64) {
                     // Zeros past the last octet, as every writer pads.
@@ -183,6 +178,50 @@ impl<E: Env> Walk<'_, E> {
                     };
                     let v = self.rng.word() & mask;
                     self.next(at, v);
+                }
+            }
+            Shape::Text(max) => {
+                let n = self.length(*max);
+                self.next(at, n);
+                self.text(n, at);
+            }
+        }
+    }
+
+    /// How many octets a value of at most `max` has: mostly a few.
+    fn length(&mut self, max: u64) -> u64 {
+        if self.rng.chance(3, 4) {
+            self.rng.range(1, 16)
+        } else {
+            self.rng.range(1, max)
+        }
+        .min(max)
+    }
+
+    /// `n` octets of UTF-8, from octet `at` on, padded with zeros to a
+    /// word: mostly letters, some characters of more octets, and in one
+    /// text in eight a control character, which `log_ring/write` refuses.
+    fn text(&mut self, n: u64, at: &mut usize) {
+        const WIDE: &[char] = &['é', '€', '𝄞', ' '];
+        const CONTROLS: &[char] = &['\n', '\r', '\x1b', '\0', '\x7f', '\u{85}'];
+        let control = self.rng.chance(1, 8).then(|| self.rng.below(n));
+        let (mut word, mut i) = (0, 0);
+        while i < n {
+            let from = match control {
+                Some(c) if c == i => CONTROLS,
+                _ if self.rng.chance(1, 16) => WIDE,
+                _ => &[],
+            };
+            let c = match self.rng.pick(from) {
+                Some(c) if i + c.len_utf8() as u64 <= n => *c,
+                _ => char::from(b'a' + self.rng.below(26) as u8),
+            };
+            for o in c.encode_utf8(&mut [0; 4]).bytes() {
+                word |= u64::from(o) << (8 * (i % 8));
+                i += 1;
+                if i.is_multiple_of(8) || i == n {
+                    self.next(at, word);
+                    word = 0;
                 }
             }
         }

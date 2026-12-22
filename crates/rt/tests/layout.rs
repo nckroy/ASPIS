@@ -135,6 +135,7 @@ fn in_and_out_are_words_in_order() {
         abi::pager_object_v1::fail::In => [offset, pages, key_w0, key_w1, key_w2, key_w3, key_w4];
         abi::log_ring_v1::read::In => [after_present, after, offset];
         abi::log_ring_v1::read::Out => [position, written, length, present, lost];
+        abi::log_ring_v1::write::In => [level];
         abi::address_space_v1::word_wait::In => [address, size, expected, deadline];
         abi::sched_control_v1::configure::In => [context, budget, period, extra_refills, badge, flags];
         abi::clock_v1::now::In => [];
@@ -156,6 +157,8 @@ fn the_abi_modules_carry_the_idl() {
     const { assert!(abi::clock_v1::now::STATIC) };
     const { assert!(!abi::eventcount_v1::advance::STATIC) };
     const { assert!(abi::log_ring_v1::read::BUFFER_OUT) };
+    const { assert!(abi::log_ring_v1::write::BUFFER_IN) };
+    const { assert!(!abi::log_ring_v1::write::BUFFER_OUT) };
     assert_eq!(abi::its_device_v1::INTERFACE, 0x010f);
 }
 

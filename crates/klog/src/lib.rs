@@ -33,8 +33,16 @@
 //! and commits it by writing its first word last, with release; a reader
 //! stops at a record not yet committed. The oldest position only moves
 //! forward, by compare-and-swap.
+//!
+//! **User records** (C19a). `log_ring/write` adds a record for a holder of
+//! the write right. The kernel makes its tag from the capability's badge
+//! ([`user_tag`]), so a server can't pose as the kernel, takes only one
+//! line of text with no control character ([`user_text`]), and limits how
+//! much each badge writes ([`limit`]).
 
 #![no_std]
+
+pub mod limit;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -50,6 +58,14 @@ pub const MAX_TAG: usize = 16;
 /// A record's header: its first word, its sequence number, its ticks, and
 /// a word of the tag's and the text's lengths.
 pub const HEADER: usize = 32;
+/// What a user record's tag starts with, and no tag of the kernel's own
+/// ([`user_tag`]).
+pub const USER_TAG: &str = "user:";
+/// The bits of a badge that [`user_tag`] shows: what is left of
+/// [`MAX_TAG`], in hexadecimal digits.
+pub const USER_BADGE_BITS: u32 = 4 * (MAX_TAG - USER_TAG.len()) as u32;
+/// The longest text of a user record, in octets.
+pub const MAX_USER_TEXT: usize = 512;
 const KIND_RECORD: u8 = 1;
 const KIND_PAD: u8 = 2;
 /// A record whose writer hasn't committed it yet.
@@ -147,6 +163,57 @@ impl Piece {
             u64::from(self.lost),
         ]
     }
+}
+
+/// The octets of the ring that a record of a `tag` and a `text` this long
+/// takes, neither longer than a record keeps.
+pub const fn record_octets(tag: usize, text: usize) -> u64 {
+    (HEADER + tag + text).next_multiple_of(8) as u64
+}
+
+/// A user record's tag ([`user_tag`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tag {
+    octets: [u8; MAX_TAG],
+    len: usize,
+}
+
+impl Tag {
+    pub fn as_str(&self) -> &str {
+        // ASCII, as `user_tag` made it.
+        core::str::from_utf8(&self.octets[..self.len]).unwrap_or(USER_TAG)
+    }
+}
+
+/// The tag of a record written through a log-ring capability with this
+/// badge, 0 for none: `user:` and the badge in lowercase hexadecimal, with
+/// no leading zeros, such as `user:2a`, and `user:0`. A badge has at most
+/// [`USER_BADGE_BITS`] bits (`kcap`), so its digits fit.
+pub fn user_tag(badge: u64) -> Tag {
+    debug_assert!(badge >> USER_BADGE_BITS == 0, "a badge the tag can't show");
+    let mut t = Tag {
+        octets: [0; MAX_TAG],
+        len: USER_TAG.len(),
+    };
+    t.octets[..USER_TAG.len()].copy_from_slice(USER_TAG.as_bytes());
+    let digits = (u64::BITS - badge.leading_zeros()).div_ceil(4).max(1);
+    for d in (0..digits.min(USER_BADGE_BITS / 4)).rev() {
+        t.octets[t.len] = b"0123456789abcdef"[(badge >> (4 * d) & 15) as usize];
+        t.len += 1;
+    }
+    t
+}
+
+/// `octets` as a user record's text: 1 to [`MAX_USER_TEXT`] octets of
+/// UTF-8 with no control character, neither C0, DEL nor C1, so it is one
+/// line, which can't pose as another record's, or drive a terminal, where
+/// the kernel shows it. None otherwise.
+pub fn user_text(octets: &[u8]) -> Option<&str> {
+    if octets.is_empty() || octets.len() > MAX_USER_TEXT {
+        return None;
+    }
+    let s = core::str::from_utf8(octets).ok()?;
+    (!s.chars().any(char::is_control)).then_some(s)
 }
 
 /// A read the ring refuses: "invalid argument".
@@ -287,7 +354,7 @@ impl<const WORDS: usize> Ring<WORDS> {
             text_len -= 1;
         }
         let text = &text.as_bytes()[..text_len];
-        let need = (HEADER + tag.len() + text.len()).next_multiple_of(8) as u64;
+        let need = record_octets(tag.len(), text.len());
 
         // Reserve: the record's octets, after a pad to the ring's end if it
         // doesn't fit before it. Positions are multiples of 8, so a pad has

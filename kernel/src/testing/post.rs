@@ -208,7 +208,8 @@ impl Before {
         // Only a mint reads x7.
         let data = (self.number == CNODE_MINT).then_some(self.x[7]);
         match (to, *from) {
-            (Cap::Endpoint { badge, .. }, Cap::Endpoint { badge: was, .. }) => {
+            (Cap::Endpoint { badge, .. }, Cap::Endpoint { badge: was, .. })
+            | (Cap::LogRing { badge, .. }, Cap::LogRing { badge: was, .. }) => {
                 if badge != data.filter(|&d| d != 0).unwrap_or(was) {
                     fail("badge");
                 }

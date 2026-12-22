@@ -151,6 +151,11 @@ impl Model {
                 _ => char::from(b'a' + ((i as u64 + r.below(3)) % 26) as u8),
             })
             .collect();
+        // Now and then a server's record, with the tag the kernel gives it.
+        let tag = match r.below(6) {
+            0 => String::from(klog::user_tag(r.next() >> (20 + r.below(44))).as_str()),
+            _ => tag,
+        };
         let ascii_tag = tag.len().min(klog::MAX_TAG);
         // Short, around a read's room, longer than a record keeps, and
         // ending exactly at the ring's end or just past it.

@@ -33,3 +33,7 @@ workspace = true
 [[test]]
 name = "model"
 path = "tests/model.rs"
+
+[[test]]
+name = "user"
+path = "tests/user.rs"

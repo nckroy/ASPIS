@@ -814,7 +814,7 @@ stub! {
 }
 
 // aspis.kernel.log_ring. read: x1 the position to read after, x2 the
-// text offset, x3 1 if x1 is given.
+// text offset, x3 1 if x1 is given. write's text is in the IPC buffer.
 stub! {
     kil_log_ring_v1_read, LOG_RING_READ, log_ring_v1::read, Plain, mirror(false, false),
     { x1 = after, x2 = offset, x3 = after_present },
@@ -824,4 +824,9 @@ stub! {
     kil_log_ring_v1_wait, LOG_RING_WAIT, log_ring_v1::wait, Plain, mirror(false, false),
     { x1 = count, x7 = deadline },
     { result = x1 },
+}
+stub! {
+    kil_log_ring_v1_write, LOG_RING_WRITE, log_ring_v1::write, Plain, mirror(false, false),
+    { x1 = level },
+    {},
 }

@@ -3,7 +3,8 @@
 
 //! The log ring's calls (`aspis.kernel.log_ring`; ADR 0042, rule 5;
 //! kernel specification, "The log ring"; module docs of
-//! `crate::log_ring`). Both need the ring capability's read right, in x0.
+//! `crate::log_ring`), with the ring's capability in x0. `read` and `wait`
+//! need its read right, and `write` its write right.
 //!
 //! **read** (0x1001) reads one record, by ring position, in O(1). The
 //! decision is `klog::Ring::read`'s (`crate::log::read`), which a seeded
@@ -51,9 +52,33 @@
 //! **wait** (0x1002) waits on the ring's event count until it reaches x1
 //! plus one, saturating, or until the deadline in x7, as an eventcount
 //! wait does (ADR 0053): x1 the count on return.
+//!
+//! **write** (0x1003; C19a; ADR 0042, rules 2, 3 and 5) adds one record for
+//! the caller: x1 its level, and in the IPC buffer, from its buffer words
+//! on, the text's length word, then its octets, as
+//! `address_space/write_memory` takes its own (`crate::vm::debug`). In
+//! order:
+//!
+//! 1. The capability is the ring's, with the write right.
+//! 2. The caller has an IPC buffer, and the level is below `panic`, which
+//!    only the kernel writes.
+//! 3. The length is read once, and the text copied out of the buffer, once:
+//!    another thread can write the buffer meanwhile, so everything after
+//!    this looks at the kernel's copy only.
+//! 4. The copy is a user record's text (`klog::user_text`): 1 to 512 octets
+//!    of UTF-8 with no control character, so it is one line.
+//! 5. The badge's bucket has room for the record (`klog::limit`), else the
+//!    call is "busy": it never waits. Copies of one badge share a bucket.
+//! 6. The record is written, tagged with the capability's badge
+//!    (`klog::user_tag`), and shown as the kernel's own are
+//!    (`crate::log::user`).
+//!
+//! What fails in steps 2 to 4 is "invalid argument". A call that is refused
+//! writes nothing, and takes nothing from its bucket.
 
 use super::results;
 use crate::ipc::endpoint::set_status;
+use crate::log::Level;
 use crate::sched::object::Tcb;
 use kcap::cap::Cap;
 use kcap::rights::Rights;
@@ -64,24 +89,32 @@ use kipc::msg::{self, Status};
 /// every buffer-borne value (`idl::kernel::BUFFER_ROOM`).
 const ROOM: u64 = msg::buffer::USER_DATA - msg::buffer::BUFFER_WORDS;
 
-/// Checks that the capability at `addr` is the log ring's, with the read
-/// right.
-fn ring(t: Tcb, addr: u64) -> Result<(), Status> {
+// A user record's text and its length word fit there.
+const _: () = assert!(msg::WORD + klog::MAX_USER_TEXT as u64 <= ROOM);
+
+/// Checks that the capability at `addr` is the log ring's, with the right
+/// `need`. Returns its badge.
+fn ring(t: Tcb, addr: u64, need: Rights) -> Result<u64, Status> {
     match crate::ipc::syscall::lookup(t, addr)?.1 {
-        Cap::LogRing { rights } if rights.contains(Rights::READ) => Ok(()),
+        Cap::LogRing { rights, badge } if rights.contains(need) => Ok(badge),
         Cap::LogRing { .. } => Err(Status::MissingRight),
         _ => Err(Status::WrongKind),
+    }
+}
+
+/// The page of `t`'s IPC buffer: "invalid argument" without one.
+fn buffer_page(t: Tcb) -> Result<u64, Status> {
+    match crate::ipc::object::ipc(t).buf_pa {
+        0 => Err(Status::InvalidArgument),
+        pa => Ok(pa),
     }
 }
 
 /// `log_ring/read` (module docs).
 pub fn read(t: Tcb, x: &[u64; 8]) {
     let r = (|| {
-        ring(t, x[0])?;
-        let pa = match crate::ipc::object::ipc(t).buf_pa {
-            0 => return Err(Status::InvalidArgument),
-            pa => pa,
-        };
+        ring(t, x[0], Rights::READ)?;
+        let pa = buffer_page(t)?;
         let after = match x[3] {
             0 if x[1] != 0 => return Err(Status::InvalidArgument),
             0 => None,
@@ -104,12 +137,39 @@ pub fn read(t: Tcb, x: &[u64; 8]) {
 
 /// `log_ring/wait` (module docs).
 pub fn wait(t: Tcb, x: &[u64; 8]) {
-    match ring(t, x[0]) {
-        Ok(()) => {
+    match ring(t, x[0], Rights::READ) {
+        Ok(_) => {
             let target = x[1].saturating_add(1);
             let e = crate::log_ring::eventcount();
             let _ = crate::ipc::eventcount::wait(t, e, Rights::READ, target, x[7]);
         }
         Err(s) => set_status(t, s),
     }
+}
+
+/// `log_ring/write` (module docs).
+pub fn write(t: Tcb, x: &[u64; 8]) {
+    let r = (|| {
+        let badge = ring(t, x[0], Rights::WRITE)?;
+        let pa = buffer_page(t)?;
+        if x[1] >= Level::Panic as u64 {
+            return Err(Status::InvalidArgument);
+        }
+        // Below `panic`, so the cast is exact.
+        let level = Level::from_u8(x[1] as u8);
+        let length = crate::ipc::buffer::read_word(pa, msg::buffer::BUFFER_WORDS);
+        let mut copy = [0u8; klog::MAX_USER_TEXT];
+        let octets = usize::try_from(length)
+            .ok()
+            .and_then(|n| copy.get_mut(..n))
+            .ok_or(Status::InvalidArgument)?;
+        for (i, chunk) in octets.chunks_mut(msg::WORD as usize).enumerate() {
+            let off = msg::buffer::BUFFER_WORDS + (1 + i as u64) * msg::WORD;
+            let w = crate::ipc::buffer::read_word(pa, off).to_le_bytes();
+            chunk.copy_from_slice(&w[..chunk.len()]);
+        }
+        let text = klog::user_text(octets).ok_or(Status::InvalidArgument)?;
+        crate::log::user(level, badge, text).map_err(|klog::limit::Busy| Status::Busy)
+    })();
+    set_status(t, r.err().unwrap_or(Status::Ok));
 }

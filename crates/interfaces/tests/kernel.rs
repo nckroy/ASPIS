@@ -342,6 +342,34 @@ fn write_memory_is_the_kernels_layout() {
     );
 }
 
+/// log_ring/write: the runtime writes a length word, then `text` padded
+/// with zeros to a word, which the kernel reads back
+/// (`kernel/src/syscall/log.rs`'s `write`; C19a). Over 512 octets, klog's
+/// `MAX_USER_TEXT`, is [`Overflow`](idl_rt::kernel::Overflow).
+#[test]
+fn a_user_records_text_is_the_kernels_layout() {
+    use idl_rt::kernel::Overflow;
+    use klog::{MAX_USER_TEXT, user_text};
+    use log_ring::v1::buffer::encode_write;
+    const { assert!(WORD + MAX_USER_TEXT <= ROOM) };
+    let text = "é".repeat(MAX_USER_TEXT / 2) + "x";
+    for n in [1, 2, 8, 9, 16, 256] {
+        let text: String = text.chars().rev().take(n).collect();
+        let mut out = [0xffu8; ROOM];
+        let len = encode_write(&text, &mut out).unwrap();
+        assert_eq!(len, WORD + text.len().next_multiple_of(WORD));
+        let length = u64::from_le_bytes(out[..WORD].try_into().unwrap());
+        assert_eq!(length, text.len() as u64);
+        let body = &out[WORD..len];
+        assert_eq!(user_text(&body[..text.len()]), Some(&text[..]));
+        assert!(body[text.len()..].iter().all(|&o| o == 0));
+        assert!(out[len..].iter().all(|&o| o == 0xff));
+    }
+    let mut out = [0u8; ROOM];
+    assert_eq!(text.len(), MAX_USER_TEXT + 1);
+    assert_eq!(encode_write(&text, &mut out), Err(Overflow));
+}
+
 /// A log record round-trips through the stream item's codec.
 #[test]
 fn a_log_record_round_trips() {

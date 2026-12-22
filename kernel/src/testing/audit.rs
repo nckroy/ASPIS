@@ -29,10 +29,11 @@
 //! - `derivation`: each capability relates to its nearest ancestor; with
 //!   untyped memory above it, its object lies below the watermark;
 //! - `rights`, `badge`: a capability to its ancestor's object has no right
-//!   the ancestor lacks, and a badged endpoint's badge (ADR 0049, rules 2
-//!   and 3). This catches a right that grew. A copy that kept a right it
-//!   was asked to drop has no more than its parent, so it passes: the
-//!   postcondition of `cnode/copy` catches that ([`super::post`]);
+//!   the ancestor lacks, and a badged endpoint's or log ring's badge (ADR
+//!   0049, rules 2 and 3). This catches a right that grew. A copy that kept
+//!   a right it was asked to drop has no more than its parent, so it
+//!   passes: the postcondition of `cnode/copy` catches that
+//!   ([`super::post`]);
 //! - `piece`: a job's piece is its giver's only child, and its giver is
 //!   full ([`kcap::ops`], `bind_piece`);
 //! - `zombie`: a zombie's slots from its count on are empty;
@@ -955,7 +956,8 @@ fn related(top: &mut Above, s: SlotRef, c: &Slot) {
             ),
         )
     };
-    if let (Cap::Endpoint { badge: a, .. }, Cap::Endpoint { badge: b, .. }) = (above, cap)
+    if let (Cap::Endpoint { badge: a, .. }, Cap::Endpoint { badge: b, .. })
+    | (Cap::LogRing { badge: a, .. }, Cap::LogRing { badge: b, .. }) = (above, cap)
         && above.same_object(cap)
         && *a != 0
         && a != b
