@@ -1,0 +1,68 @@
+{
+  "source": "OpenSSL 4.1.0 (23 October 2026), openssl kdf ARGON2ID; the commands are in README.md",
+  "tests": [
+    {
+      "tcId": "the reference program's published tag",
+      "passphrase": "70617373776f7264",
+      "salt": "736f6d6573616c74",
+      "memoryKiB": 65536,
+      "passes": 2,
+      "lanes": 1,
+      "tag": "09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7"
+    },
+    {
+      "tcId": "the least cost, and no passphrase",
+      "passphrase": "",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "memoryKiB": 8,
+      "passes": 1,
+      "lanes": 1,
+      "tag": "31ed41e2d73f27fdfe4eb4bec651341e58ba43477051c6fe4adad735d82ee08a"
+    },
+    {
+      "tcId": "11 KiB, which Argon2 rounds down to 8 blocks",
+      "passphrase": "6f6e65206f66207468652073686f72746572",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "memoryKiB": 11,
+      "passes": 2,
+      "lanes": 1,
+      "tag": "13ef32c48bc18196bf8bc8c5bbaacbc1e1f734788f474833f9e6a9470fe238c1"
+    },
+    {
+      "tcId": "the weak cost of tests, 256 KiB and one pass",
+      "passphrase": "6669667465656e206c657474657273",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "memoryKiB": 256,
+      "passes": 1,
+      "lanes": 1,
+      "tag": "c7ac775f87e6e58fe487f255a0af447ecf9a786d99fb925cf577360407b6c9c1"
+    },
+    {
+      "tcId": "a passphrase of 128 characters",
+      "passphrase": "7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
+      "salt": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "memoryKiB": 1024,
+      "passes": 3,
+      "lanes": 1,
+      "tag": "ad2f659034c80589accbf39259e824e4390eb549fc61c26510aa226518459e5c"
+    },
+    {
+      "tcId": "64 MiB and 3 passes",
+      "passphrase": "6120706872617365206f662074686520766563746f7273",
+      "salt": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "memoryKiB": 65536,
+      "passes": 3,
+      "lanes": 1,
+      "tag": "5bef4e679605ea9a779935bb6fccd81e93f84b6474a9a18e455afaea4ca4d164"
+    },
+    {
+      "tcId": "256 MiB and 3 passes, what a node uses",
+      "passphrase": "6120706872617365206f662074686520766563746f7273",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "memoryKiB": 262144,
+      "passes": 3,
+      "lanes": 1,
+      "tag": "602a7dd5ed184b0a8ae743252ec86e9932e530985738ff32e76e86f10be9d42d"
+    }
+  ]
+}

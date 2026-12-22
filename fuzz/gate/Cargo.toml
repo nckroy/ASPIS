@@ -100,6 +100,11 @@ fuzz-alloc = { path = "../alloc" }
 # `object` above, as a second oracle beside the writer's own reader
 # (ADR 0061, rule 5). It has no dependencies of its own.
 aspis-core-dump = { path = "../../crates/core-dump" }
+# A second Argon2id, written apart from RustCrypto's, for `tests/argon2.rs`
+# (ADR 0069, rule 8): libcrux has none. In fuzz/ only (ADR 0068, rule 3), and
+# pinned exactly, as the other oracles are. Its default feature brings in
+# threads, which one lane doesn't need.
+rust-argon2 = { version = "=3.0.0", default-features = false }
 
 [[bin]]
 name = "fuzz-gate"
@@ -153,6 +158,10 @@ path = "tests/differential.rs"
 [[test]]
 name = "crypto"
 path = "tests/crypto.rs"
+
+[[test]]
+name = "argon2"
+path = "tests/argon2.rs"
 
 [[test]]
 name = "coverage"

@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! How a node's stored keys are sealed under a passphrase that a person
+//! types at each start.
+//!
+//! **Nothing on a node uses this crate yet.** It is the host part of the
+//! work (C25): no node asks for a passphrase or seals a key so far. The boot
+//! stub and the key service take it up in later steps. The design has no
+//! decision record yet, so this page holds the exact format.
+//!
+//! What is sealed is one record, the genesis slot of the store, which holds
+//! the wrapping keys of all other stored keys. The boot stub asks for the
+//! passphrase and opens the slot's data key. The key service opens and
+//! writes the slot's contents. The stub hands it what it needs in one
+//! [`page`].
+//!
+//! # The keys
+//!
+//! Each has 32 octets.
+//!
+//! | Key | Made from | Used for |
+//! |---|---|---|
+//! | [`UnlockKey`] | Argon2id (RFC 9106) of the passphrase, 16 octets of salt and the [`cost`] | The next one |
+//! | [`WrappingKey`], one for each envelope | HKDF-SHA-256 of the unlock key, with the envelope's step | `wrapped_key` |
+//! | [`DataKey`] | Random octets | The next two |
+//! | Body key | HKDF-SHA-256 of the data key | `body` |
+//! | Mark key | HKDF-SHA-256 of the data key | `mark` |
+//!
+//! HKDF (RFC 5869) is Extract without a salt, then Expand to 32 octets. The
+//! `info` is one of these labels, in ASCII, with one zero octet at its end:
+//!
+//! | Derived | `info` |
+//! |---|---|
+//! | Wrapping key | `aspis-seal/1 wrapping key`, 0, then the 16 octets of the step |
+//! | Body key | `aspis-seal/1 body key`, 0 |
+//! | Mark key | `aspis-seal/1 mark key`, 0 |
+//!
+//! No label holds a zero octet before its end, so none is the start of
+//! another. A second wrap of the unlock key, such as one under a recovery
+//! key, or a key for the whole disk would take a new label and change
+//! nothing here. Neither exists.
+//!
+//! # The envelope
+//!
+//! Both layers are ChaCha20-Poly1305 (RFC 8439), with the tag after the
+//! ciphertext.
+//!
+//! | Field | Key and nonce | Associated data |
+//! |---|---|---|
+//! | `wrapped_key`, 48 octets | The wrapping key, `key_nonce` | `aspis-seal/1 wrapped key`, 0, then format (2 octets), method (1), memory in KiB (4), passes (4), salt (16) and step (16), big-endian |
+//! | `body`, 16 to 7,900 octets | The body key, `nonce` | `aspis-seal/1 body`, 0, then the record |
+//!
+//! `mark`, 32 octets, says that the identity must be renewed. It is
+//! HMAC-SHA-256 (RFC 2104) under the mark key, over the record. It needs no
+//! nonce, so it can be set when no random numbers can be had. That somebody
+//! takes it away can't be noticed: what is left is the older record.
+//!
+//! The format is 1 and the method, a passphrase, is 1.
+//!
+//! **What the caller must hand in as the record.** This crate knows no
+//! encoding of the whole record. It takes octets, and it is the caller's
+//! duty that they bind every other field:
+//!
+//! - for [`seal_body`] and [`open_body`], the encoded record with `body`
+//!   empty and without `mark`, so the whole [`Head`] and `nonce` are in it;
+//! - for [`mark`] and [`check_mark`], the encoded record as it is stored,
+//!   with its `body`, but without `mark`.
+//!
+//! A `nonce` must never be used twice under one data key. The caller draws
+//! 12 random octets for each write.
+//!
+//! # A new data key at each start
+//!
+//! The stub makes the next envelope's wrapping key too, from the unlock key
+//! it has in hand and a new step. The key service's first write of a boot
+//! goes into that envelope, under a new data key ([`Next::wrap`]). So a data
+//! key that leaks once doesn't open what is stored after the next start.
+//!
+//! # What a hostile record can ask for
+//!
+//! [`Head::judge`] checks format, method and cost, in that order, and gives
+//! the only form of a cost that memory can be reserved for. A cost outside
+//! 64 MiB to 1 GiB and 1 to 10 passes never gets that far.
+//!
+//! # Secrets
+//!
+//! Key types and the typed [`Phrase`] clear themselves on drop, compare in
+//! constant time, and print `..`. They live on the heap, so moving one leaves
+//! no copy on the stack. The unlock key gives its octets to nobody.
+//!
+//! # The feature `testing`
+//!
+//! It adds a cost of 256 KiB and one pass, which protects nothing, so that
+//! tests are fast. `cargo xtask lint` refuses a product manifest that turns
+//! it on.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+// The unit tests run on the host, with std.
+#[cfg(test)]
+extern crate std;
+
+pub mod cost;
+pub mod envelope;
+mod error;
+pub mod keys;
+pub mod page;
+pub mod phrase;
+pub mod prompt;
+
+pub use cost::SealCost;
+pub use envelope::{Head, Judged, Next, check_mark, mark, open_body, seal_body};
+pub use error::Error;
+pub use keys::{DataKey, Nonce, Salt, Step, UnlockKey, WrappingKey};
+pub use phrase::Phrase;

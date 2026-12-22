@@ -51,6 +51,13 @@ kcap.workspace = true
 # The IDL compiler's fixtures' bindings, which the `[kernel]` fixtures'
 # generated glue implements (`fixture`).
 idl-fixtures.workspace = true
+# Argon2id, whose used stack `argon2_stack` searches. That needs `unsafe`,
+# which aspis-crypto forbids. The library itself is there for the control,
+# which shows what it leaves without aspis-crypto's wrapper, and blake2 to
+# know what to look for.
+aspis-crypto = { workspace = true, features = ["argon2"] }
+argon2 = { workspace = true, features = ["zeroize"] }
+blake2 = { workspace = true, features = ["zeroize"] }
 
 [lints]
 workspace = true
@@ -142,3 +149,7 @@ path = "tests/window.rs"
 [[test]]
 name = "copier"
 path = "tests/copier.rs"
+
+[[test]]
+name = "argon2_stack"
+path = "tests/argon2_stack.rs"

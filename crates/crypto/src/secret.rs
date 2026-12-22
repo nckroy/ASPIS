@@ -57,15 +57,15 @@ impl fmt::Debug for SharedSecret {
 }
 
 /// `N` secret octets, for the crate's own key types: HKDF's pseudorandom
-/// keys, the seeds the key types keep, such as ML-KEM-768's d ‖ z, and
-/// the 64-octet secret of the hybrid key exchange.
+/// keys, the seeds the key types keep, such as ML-KEM-768's d ‖ z, the
+/// 64-octet secret of the hybrid key exchange, and the key Argon2id gives.
 ///
 /// It has the same guarantees as [`SharedSecret`]. The types that hold one
 /// give it their own name in `Debug`.
-#[cfg(any(feature = "sha2", feature = "ml-kem"))]
+#[cfg(any(feature = "sha2", feature = "ml-kem", feature = "argon2"))]
 pub(crate) struct Secret<const N: usize>([u8; N]);
 
-#[cfg(any(feature = "sha2", feature = "ml-kem"))]
+#[cfg(any(feature = "sha2", feature = "ml-kem", feature = "argon2"))]
 impl<const N: usize> Secret<N> {
     /// Copies `bytes` in.
     pub(crate) fn new(bytes: &[u8; N]) -> Self {
@@ -84,19 +84,25 @@ impl<const N: usize> Secret<N> {
     pub(crate) fn as_bytes(&self) -> &[u8; N] {
         &self.0
     }
+
+    /// The octets, for a function that writes its output in place.
+    #[cfg(feature = "argon2")]
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8; N] {
+        &mut self.0
+    }
 }
 
-#[cfg(any(feature = "sha2", feature = "ml-kem"))]
+#[cfg(any(feature = "sha2", feature = "ml-kem", feature = "argon2"))]
 impl<const N: usize> Drop for Secret<N> {
     fn drop(&mut self) {
         self.0.zeroize();
     }
 }
 
-#[cfg(any(feature = "sha2", feature = "ml-kem"))]
+#[cfg(any(feature = "sha2", feature = "ml-kem", feature = "argon2"))]
 impl<const N: usize> ZeroizeOnDrop for Secret<N> {}
 
-#[cfg(any(feature = "sha2", feature = "ml-kem"))]
+#[cfg(any(feature = "sha2", feature = "ml-kem", feature = "argon2"))]
 impl<const N: usize> ConstantTimeEq for Secret<N> {
     fn ct_eq(&self, other: &Self) -> Choice {
         self.0[..].ct_eq(&other.0[..])
@@ -106,7 +112,7 @@ impl<const N: usize> ConstantTimeEq for Secret<N> {
 /// Implements the secret-type traits for a newtype over [`Secret`]:
 /// `ZeroizeOnDrop` (the field clears itself), `ConstantTimeEq`, `PartialEq`
 /// and `Eq` through it, and a `Debug` that prints only the type's name.
-#[cfg(any(feature = "sha2", feature = "hybrid"))]
+#[cfg(any(feature = "sha2", feature = "hybrid", feature = "argon2"))]
 macro_rules! secret_newtype {
     ($name:ident) => {
         impl zeroize::ZeroizeOnDrop for $name {}
@@ -133,5 +139,5 @@ macro_rules! secret_newtype {
     };
 }
 
-#[cfg(any(feature = "sha2", feature = "hybrid"))]
+#[cfg(any(feature = "sha2", feature = "hybrid", feature = "argon2"))]
 pub(crate) use secret_newtype;

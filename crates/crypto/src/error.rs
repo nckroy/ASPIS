@@ -49,6 +49,8 @@ pub enum Error {
     /// A DRBG that has served all the requests one seeding allows (NIST SP
     /// 800-90A, Table 2).
     ReseedRequired,
+    /// Argon2id's memory can't be had, or is smaller than its cost takes.
+    OutOfMemory,
 }
 
 impl fmt::Display for Error {
@@ -67,6 +69,7 @@ impl fmt::Display for Error {
             Self::KeyGeneration => "key generation failed",
             Self::KeyMismatch => "private key doesn't match its public key",
             Self::ReseedRequired => "generator needs reseeding",
+            Self::OutOfMemory => "not enough memory",
         })
     }
 }

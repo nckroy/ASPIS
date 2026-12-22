@@ -8,7 +8,7 @@
 //! and it is the only ASPIS crate that uses them, apart from SHA-512 in
 //! the boot stub and initfs and SHA-256 in xtask (rule 2). It is `no_std`
 //! and forbids `unsafe`. It allocates only with its `alloc` feature, which
-//! `composite`, a default family, turns on.
+//! `composite` and `argon2`, default families, turn on.
 //!
 //! Each family is a cargo feature, so a user builds only what it takes:
 //!
@@ -41,7 +41,9 @@
 //!   needs `ml-dsa` and `sha2`, and holds RSA-3072, which is crate-private
 //!   because only the composite uses it (ADR 0069, rule 2). It also needs
 //!   `alloc`, since rsa can't be built without it, so a program that signs
-//!   or verifies a composite needs a heap.
+//!   or verifies a composite needs a heap;
+//! - `argon2`: Argon2id ([`argon2`], RFC 9106), which turns a passphrase
+//!   into a key. It needs `alloc`, for the memory that a guess must cost.
 //!
 //! Every family is a default feature but `quic`, and AES-128 is reachable
 //! only through `quic`. A crate that doesn't name it can't reach AES-128
@@ -69,7 +71,8 @@
 //!   The clearing covers this crate's types and its own copies, not the
 //!   libraries' internal stack temporaries (such as ML-DSA's per-signature
 //!   randomness or HMAC's padded key): a server that holds long-term keys
-//!   relies on its process isolation for those. Nor does it cover rsa's
+//!   relies on its process isolation for those. [`argon2`] is the
+//!   exception, and overwrites the stack it used. Nor does it cover rsa's
 //!   heap memory: rsa leaves key material in blocks it has freed, and even
 //!   a dropped key leaves a copy of one prime there. Every process that
 //!   holds an RSA private key therefore clears memory as it frees it, with
@@ -94,6 +97,8 @@ mod secret;
 #[cfg(feature = "aead")]
 pub mod aead;
 pub mod algorithm;
+#[cfg(feature = "argon2")]
+pub mod argon2;
 #[cfg(feature = "composite")]
 pub mod composite;
 #[cfg(feature = "sha2")]
@@ -130,7 +135,8 @@ pub(crate) mod x25519;
         feature = "ed25519",
         feature = "ml-dsa",
         feature = "ml-kem",
-        feature = "sha2"
+        feature = "sha2",
+        feature = "argon2"
     )
 ))]
 mod kat;

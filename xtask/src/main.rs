@@ -111,6 +111,7 @@ mod symbolize;
 mod tlc;
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, exit},
@@ -994,7 +995,7 @@ fn names_tests() {
 
 /// aspis-crypto's host tests beyond the default run (ADR 0069, rule 7):
 /// without `alloc`, which changes how the lattice key state is stored and
-/// which `composite`, a default family, turns on; with every feature; and
+/// which `composite` and `argon2`, default families, turn on; with every feature; and
 /// with the software backends forced, which the known answers otherwise
 /// never reach on a host that has the CPU features. The last two add the
 /// opt-in `quic` feature, so AES-128-GCM's and QUIC's vectors run too; the
@@ -1148,6 +1149,8 @@ fn test(host_only: bool) {
                 "aspis-store",
                 "-p",
                 "aspis-storage",
+                "-p",
+                "aspis-seal",
                 "-p",
                 "aspis-gpt",
                 "-p",
@@ -1798,6 +1801,7 @@ const CRYPTO_FAMILIES: &[&str] = &[
     "ml-dsa",
     "composite",
     "hybrid",
+    "argon2",
 ];
 
 /// aspis-crypto's opt-in families, which no default includes: `quic`, the
@@ -1806,13 +1810,13 @@ const CRYPTO_FAMILIES: &[&str] = &[
 const CRYPTO_OPT_IN: &[&str] = &["quic"];
 
 /// The default families that build without `alloc`, as cargo's `--features`
-/// takes them: all but `composite`, whose RSA half needs a heap (ADR 0069,
-/// rule 2).
+/// takes them: all but `composite`, whose RSA half needs a heap, and
+/// `argon2`, whose memory is on one (ADR 0069, rule 2).
 fn crypto_families_without_alloc() -> String {
     CRYPTO_FAMILIES
         .iter()
         .copied()
-        .filter(|f| *f != "composite")
+        .filter(|f| !["composite", "argon2"].contains(f))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1978,6 +1982,61 @@ fn turns_on_store_testing(manifest: &str) -> bool {
         names_testing |= line.contains("\"testing\"");
     }
     names_store && names_testing
+}
+
+/// Whether the manifest `path` may turn on aspis-seal's `testing` feature.
+fn may_test_seal(path: &str) -> bool {
+    path == "crates/seal/Cargo.toml" || path.starts_with("fuzz/")
+}
+
+/// Fails if a manifest that [`may_test_seal`] doesn't allow turns on
+/// aspis-seal's `testing` feature: its cost for a guess of a passphrase stops
+/// nobody.
+fn check_seal_testing_users() {
+    for path in manifests_naming("aspis-seal", "testing") {
+        if !may_test_seal(&path) {
+            fail(format!(
+                "{path} may turn on aspis-seal's `testing` feature; only crates/seal and fuzz/ may"
+            ));
+        }
+    }
+}
+
+/// The repository's manifests that may turn on `package`'s feature
+/// `feature`, as [`names_feature`] finds them.
+fn manifests_naming(package: &str, feature: &str) -> BTreeSet<String> {
+    let mut manifests = grammars::tracked(&["*Cargo.toml"]);
+    manifests.retain(|path| {
+        Path::new(path)
+            .file_name()
+            .is_some_and(|n| n == "Cargo.toml")
+            && names_feature(
+                &fs::read_to_string(root().join(path))
+                    .unwrap_or_else(|e| fail(format!("{path}: {e}"))),
+                package,
+                feature,
+            )
+    });
+    manifests
+}
+
+/// Whether the manifest `text` may turn on `package`'s feature `feature`.
+///
+/// It reads the manifest as text, so it errs on the side of saying so: it
+/// does if the manifest forwards `<package>/<feature>` (or
+/// `<package>?/<feature>`), or if it names the package at all and has the
+/// feature's name as a string outside a comment. A manifest that is found
+/// only because another crate has a feature of that name goes on the
+/// allowed list.
+fn names_feature(text: &str, package: &str, feature: &str) -> bool {
+    let holds = |what: &str| {
+        text.lines()
+            .map(|l| l.split_once('#').map_or(l, |(code, _)| code))
+            .any(|l| l.contains(what))
+    };
+    holds(&format!("{package}/{feature}"))
+        || holds(&format!("{package}?/{feature}"))
+        || (holds(package) && holds(&format!("\"{feature}\"")))
 }
 
 /// Fails if aspis-crypto's tree, with every feature, for the target
@@ -2166,6 +2225,8 @@ fn lint() {
         "-p",
         "aspis-storage",
         "-p",
+        "aspis-seal",
+        "-p",
         "aspis-gpt",
         "-p",
         "xtask",
@@ -2208,6 +2269,7 @@ fn lint() {
     check_crypto_families();
     check_crypto_quic_users();
     check_store_testing_users();
+    check_seal_testing_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
             cargo()
@@ -2244,6 +2306,14 @@ fn lint() {
             ])
             .args(["--", "-D", "warnings"]),
     );
+    // aspis-seal as a program links it, without its `testing` feature, which
+    // its own tests turn on in the run above (C25).
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-seal", "--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // The crates the catalog and generated bindings run are no_std (ADR
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
     // klog, the kernel's: build them for a target without std, so a
@@ -2271,7 +2341,8 @@ fn lint() {
     // sweep (C83), aspis-manager, what object managers share,
     // aspis-names, the name service's logic (C23), aspis-entropy, the
     // entropy service's logic, with the seed hook that test builds turn on
-    // (C21), and aspis-display, a display driver's (C24).
+    // (C21), aspis-display, a display driver's (C24), and aspis-seal, how a
+    // node's keys are sealed, without its `testing` feature (C25).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2292,6 +2363,7 @@ fn lint() {
             .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args(["-p", "aspis-entropy", "-p", "aspis-display"])
+            .args(["-p", "aspis-seal"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
@@ -2314,7 +2386,7 @@ fn lint() {
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-crypto without `alloc`, on its own: its default families turn
-    // it on, through `composite`.
+    // it on, through `composite` and `argon2`.
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2780,6 +2852,34 @@ mod tests {
         assert_eq!(entries(&without), want);
         assert_eq!(want.len(), 3);
         assert!(drop_root_server(&without).is_err());
+    }
+
+    #[test]
+    fn a_manifest_that_turns_on_a_feature_is_found() {
+        let names = |text| names_feature(text, "aspis-seal", "testing");
+        assert!(names(
+            "aspis-seal = { workspace = true, features = [\"testing\"] }"
+        ));
+        assert!(names("tests = [\"aspis-seal/testing\"]"));
+        assert!(names("tests = [\"aspis-seal?/testing\"]"));
+        assert!(names(
+            "[dependencies.aspis-seal]\npath = \"x\"\nfeatures = [\"testing\"]"
+        ));
+        assert!(!names("aspis-seal.workspace = true # never \"testing\""));
+        assert!(!names(
+            "aspis-call = { path = \"x\", features = [\"testing\"] }"
+        ));
+
+        assert!(may_test_seal("crates/seal/Cargo.toml") && may_test_seal("fuzz/gate/Cargo.toml"));
+        for refused in [
+            "boot/stub/Cargo.toml",
+            "crates/keys/Cargo.toml",
+            "Cargo.toml",
+        ] {
+            assert!(!may_test_seal(refused), "{refused}");
+        }
+        // The check sees the crate's own manifest, so it isn't blind.
+        assert!(manifests_naming("aspis-seal", "testing").contains("crates/seal/Cargo.toml"));
     }
 
     /// A PE image of the sections `(name, raw data)`, with no optional

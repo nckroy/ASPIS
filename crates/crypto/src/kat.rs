@@ -1009,3 +1009,58 @@ mod rsa {
         assert_eq!(format!("{:?}", pinned()), "RsaSigningKey(..)");
     }
 }
+
+/// Known answers for Argon2id with what the public API doesn't take: RFC
+/// 9106's vector has four lanes, a secret and associated data, and the
+/// reference program's published tag a salt of 8 octets (ADR 0069, rule 7).
+/// Those for the public API are in `tests/argon2.rs`.
+#[cfg(feature = "argon2")]
+mod argon2 {
+    use super::common::{Value, array, field, vectors};
+    use crate::argon2::{Cost, Extra, Memory, derive_with};
+
+    fn number(t: &Value, key: &str) -> u32 {
+        t.get(key).as_u64().try_into().unwrap()
+    }
+
+    fn cost(t: &Value) -> Cost {
+        Cost::new(number(t, "memoryKiB"), number(t, "passes")).unwrap()
+    }
+
+    #[test]
+    fn rfc9106_5_3() {
+        let v = vectors(include_str!("../tests/data/rfc9106.json"));
+        let t = &v.get("tests").as_array()[0];
+        let extra = Extra {
+            lanes: number(t, "lanes"),
+            secret: &field(t, "secret"),
+            data: &field(t, "associatedData"),
+        };
+        assert_eq!((extra.lanes, extra.data.len()), (4, 12));
+        let mut memory = Memory::new(cost(t)).unwrap();
+        let key = derive_with(
+            &field(t, "password"),
+            &field(t, "salt"),
+            cost(t),
+            &extra,
+            &mut memory,
+        );
+        assert_eq!(key.unwrap().as_bytes(), &array::<32>(t, "tag"));
+    }
+
+    #[test]
+    fn the_reference_programs_tag() {
+        let v = vectors(include_str!("../tests/data/argon2id-openssl.json"));
+        let t = &v.get("tests").as_array()[0];
+        assert_eq!(field(t, "passphrase"), b"password");
+        assert_eq!(field(t, "salt"), b"somesalt");
+        let none = Extra {
+            lanes: 1,
+            secret: &[],
+            data: &[],
+        };
+        let mut memory = Memory::new(cost(t)).unwrap();
+        let key = derive_with(b"password", b"somesalt", cost(t), &none, &mut memory);
+        assert_eq!(key.unwrap().as_bytes(), &array::<32>(t, "tag"));
+    }
+}

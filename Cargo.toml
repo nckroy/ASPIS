@@ -47,6 +47,7 @@ members = [
     "crates/store",
     "crates/gpt",
     "crates/storage",
+    "crates/seal",
     "crates/idl-rt",
     "crates/call",
     "crates/session",
@@ -190,6 +191,10 @@ aes-gcm = { version = "0.11.1", default-features = false }
 # header protection (RFC 9001, section 5.4).
 aes = { version = "0.9.4", default-features = false }
 chacha20 = { version = "0.10.2", default-features = false }
+# Argon2id (RFC 9106), and the BLAKE2b beneath it, which aspis-crypto names
+# only to turn on its `zeroize` feature: argon2's own doesn't.
+argon2 = { version = "0.6.0", default-features = false }
+blake2 = { version = "0.11.0", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false }
 # aspis-crypto uses curve25519-dalek directly only for Ed25519's canonical
@@ -218,6 +223,14 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(aspis_test_build)", "cfg(a
 panic = "abort"
 codegen-units = 1
 opt-level = 1
+
+# Argon2id at its real cost takes several times longer at level 1. No image
+# is built with this profile, so only the host tests see it.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

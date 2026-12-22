@@ -48,7 +48,8 @@ macro_rules! vector_file {
     };
 }
 
-/// Every vector file of `crates/crypto/tests/data/`.
+/// Every vector file of `crates/crypto/tests/data/`. No seed is made from
+/// Argon2id's two, since no target derives with it.
 pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("rfc4231.json"),
     vector_file!("rfc5869.json"),
@@ -56,7 +57,9 @@ pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("rfc8032.json"),
     vector_file!("rfc8439.json"),
     vector_file!("rfc9001.json"),
+    vector_file!("rfc9106.json"),
     vector_file!("rfc10073.json"),
+    vector_file!("argon2id-openssl.json"),
     vector_file!("acvp/ml-kem-768-keygen.json"),
     vector_file!("acvp/ml-kem-768-encapdecap.json"),
     vector_file!("acvp/ml-dsa-65-keygen.json"),

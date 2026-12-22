@@ -64,6 +64,11 @@ pub const ORACLE_CRATES: &[&str] = &[
     "libcrux-traits",
 ];
 
+/// The second Argon2id, which `tests/argon2.rs` compares aspis-crypto's with
+/// (ADR 0069, rule 8), and what it brings besides crates that the product's
+/// tools use too.
+pub const ARGON2_ORACLE_CRATES: &[&str] = &["rust-argon2", "blake2b_simd", "constant_time_eq"];
+
 /// A tool's pinned version from `fuzz/Cargo.toml`'s
 /// `[workspace.metadata.aspis]` table, such as `cargo-fuzz = "0.13.2"`.
 pub fn pin<'a>(manifest: &'a str, tool: &str) -> Option<&'a str> {
@@ -94,11 +99,12 @@ pub fn version_of<'a>(output: &'a str, tool: &str) -> Option<&'a str> {
 }
 
 /// The engine crates ([`ENGINE_CRATES`]) and oracle crates
-/// ([`ORACLE_CRATES`]) a `Cargo.lock` names.
+/// ([`ORACLE_CRATES`], [`ARGON2_ORACLE_CRATES`]) a `Cargo.lock` names.
 pub fn engine_crates_in(lock: &str) -> Vec<&'static str> {
     ENGINE_CRATES
         .iter()
         .chain(ORACLE_CRATES)
+        .chain(ARGON2_ORACLE_CRATES)
         .copied()
         .filter(|c| {
             lock.lines()
@@ -1047,6 +1053,9 @@ mod tests {
         // The differential oracle's crates count as the engine's do.
         let lock = "[[package]]\nname = \"sha2\"\n\n[[package]]\nname = \"libcrux-sha2\"\n";
         assert_eq!(engine_crates_in(lock), ["libcrux-sha2"]);
+        // RustCrypto's own, which ships, doesn't.
+        let lock = "[[package]]\nname = \"argon2\"\n\n[[package]]\nname = \"rust-argon2\"\n";
+        assert_eq!(engine_crates_in(lock), ["rust-argon2"]);
     }
 
     #[test]
