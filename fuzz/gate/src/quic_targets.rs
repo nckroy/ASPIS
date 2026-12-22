@@ -21,7 +21,8 @@
 //! something that this node's application does.
 //!
 //! **What is checked,** besides panics, overflow, debug assertions and the
-//! memory bound: no datagram is empty or longer than the path allows, each
+//! memory bound: no datagram is empty or longer than the path allows, no
+//! answer to a stranger is over three times what it sent, each
 //! step ends within [`TURNS`] turns, and once the peer is silent the
 //! connection is over and forgotten within [`QUIET_TURNS`] timers. So
 //! nothing a peer sends leaves state behind for ever.
@@ -747,7 +748,12 @@ impl World {
         {
             None => {}
             Some(DatagramEvent::Response(transmit)) => {
-                assert!((1..=MTU).contains(&transmit.size));
+                // A stateless reset is an octet shorter than what came, or
+                // more, however long that was. And nothing here helps an
+                // attacker who writes somebody else's address on a packet
+                // (RFC 9000, section 8).
+                let most = MTU.max(datagram.len() - 1).min(3 * datagram.len());
+                assert!((1..=most).contains(&transmit.size), "{}", transmit.size);
                 self.kind("stateless-response");
             }
             Some(DatagramEvent::ConnectionEvent(handle, event)) => {
@@ -1044,6 +1050,10 @@ pub fn datagram_seeds() -> Vec<(String, Vec<u8>)> {
         (
             "raw-short-unknown",
             input(0, &[], &[(DATAGRAM, &[&[0x41], &[9; 80][..]].concat())]),
+        ),
+        (
+            "raw-short-unknown-and-long",
+            input(0, &[], &[(DATAGRAM, &[0x41; 3000])]),
         ),
         // Handshakes.
         (
