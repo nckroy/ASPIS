@@ -16,11 +16,11 @@
 //! rule 3): not the engine, and not libcrux, `crypto-differential`'s
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
-//! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and
-//! `aspis-gpt`, C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`
-//! and C27's `aspis-tree`, from their paths. It is `std` and host-only; the
-//! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
-//! and so does this crate.
+//! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
+//! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
+//! `aspis-tree` and C25's `aspis-keys`, from their paths. It is `std` and
+//! host-only; the parsers it tests stay `no_std` and `#![forbid(unsafe_code)]`
+//! (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
 
@@ -77,6 +77,8 @@ pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
 pub mod kargs_targets;
+pub mod key_model;
+pub mod key_targets;
 pub mod late_alarm;
 pub mod loader_targets;
 pub mod names_target;
@@ -1687,6 +1689,42 @@ pub const AUTHZEN_ANSWER: Target = Target {
     dict: dict::authzen_answer,
 };
 
+/// The key service's slot and rows (C25; [`key_targets`]). Its grammar is
+/// the generated one of `aspis.keys.record/1`, so `grammar` is None, as for
+/// `tree-record`.
+pub const KEY_RECORD: Target = Target {
+    name: "key-record",
+    chunk: "C25",
+    adr: "0021, rule 5; 0077, rule 4; 0068, rules 4 and 5",
+    paths: &["crates/keys"],
+    // The reference matcher, what the interface's binding is made of, the
+    // realm's name, and the keys of the seeds.
+    extra_paths: &[
+        "crates/abnf",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/keys/record",
+        "grammars/core.abnf",
+        "crates/object-id",
+        "crates/crypto",
+        "crates/x509/src/name.rs",
+        "crates/x509/tests/data/keys.json",
+        "Cargo.toml",
+    ],
+    max_len: key_targets::RECORD_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: key_targets::record,
+    kinds: key_targets::RECORD_KINDS,
+    kinds_of: key_targets::record_kinds,
+    seeds: key_targets::record_seeds,
+    dict: dict::key_record,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1712,8 +1750,9 @@ pub const AUTHZEN_ANSWER: Target = Target {
 /// C18's `call-reader` ([`call_reader_target`]), apart from its others for
 /// the reason above. M4's rows follow: C28's five `x509-` rows
 /// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
-/// [`tree_targets`]), and C31's reader of authorization answers
-/// ([`authzen_targets`]), which is last. The order matters: the nightly deals
+/// [`tree_targets`]), C31's reader of authorization answers
+/// ([`authzen_targets`]), and the key service's `key-record` (C25;
+/// [`key_targets`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1778,12 +1817,13 @@ pub const TARGETS: &[Target] = &[
     TREE_ROOT,
     TREE_RECORD,
     AUTHZEN_ANSWER,
+    KEY_RECORD,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 59
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 60
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

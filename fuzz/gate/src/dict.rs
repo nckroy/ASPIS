@@ -504,6 +504,23 @@ pub fn tree_record() -> Vec<Vec<u8>> {
     d
 }
 
+/// `key-record`: integers, the lengths and the tags of both records, the
+/// class of a key's ID, and the contents of the golden slot's short fields.
+pub fn key_record() -> Vec<Vec<u8>> {
+    let mut d = literals(&["realm.test", "none.invalid", "ASPIS-TEST-SERIAL-20"]);
+    d.extend(be_integers());
+    for len in [416u32, 432, 2_350, 20, 16, 249, 999_999_999, 1_000_000_000] {
+        d.push(len.to_be_bytes().to_vec());
+    }
+    d.extend([10u16, 12, 13, 14, 15, 16].map(|tag| tag.to_be_bytes().to_vec()));
+    d.push(vec![1, 0, 0x0f]);
+    let slot = crate::key_targets::golden("slot-full");
+    // The authority, the first wrapping key with its row, and a former
+    // authority.
+    d.extend([5..21, 2_799..2_832, 3_080..3_096].map(|at| slot[at].to_vec()));
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

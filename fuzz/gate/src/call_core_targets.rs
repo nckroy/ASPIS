@@ -186,6 +186,10 @@ tables![
     aspis_interfaces::aspis::pdp::v1,
     aspis_interfaces::aspis::time::v1,
     aspis_interfaces::aspis::time::control::v1,
+    // C25's, last, so that an input's octet 0 keeps its table.
+    aspis_interfaces::aspis::keys::v1,
+    aspis_interfaces::aspis::keys::manage::v1,
+    aspis_interfaces::aspis::store::genesis::v1,
 ];
 
 /// A channel whose every call an error reply answers.

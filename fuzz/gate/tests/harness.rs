@@ -480,8 +480,9 @@ fn a_change_selects_its_targets() {
     // call-header.abnf, names-resolve, whose oracle matches against
     // namespace.abnf, x509-certificate, whose oracle matches against
     // identity-uri.abnf, the tree- targets, whose oracles match against
-    // authorization-tree.abnf and the records' generated grammar, and
-    // authzen-answer, whose one-way check matches against authzen.abnf.
+    // authorization-tree.abnf and the records' generated grammar,
+    // authzen-answer, whose one-way check matches against authzen.abnf, and
+    // key-record, whose oracle matches against its records'.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -510,7 +511,8 @@ fn a_change_selects_its_targets() {
             "tree-proof",
             "tree-root",
             "tree-record",
-            "authzen-answer"
+            "authzen-answer",
+            "key-record"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -549,22 +551,22 @@ fn a_change_selects_its_targets() {
     idl_rt.extend(call);
     idl_rt.extend([DEVICE, "boot-manifest", "call-reader"]);
     // C27's records are read through a generated binding, of their own
-    // interface, and hold object IDs.
+    // interface, and hold object IDs. So are C25's, and so do they.
     let tree = ["tree-proof", "tree-root", "tree-record"];
-    idl_rt.push("tree-record");
+    let records = ["tree-record", "key-record"];
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
-    idl_rt.push("authzen-answer");
+    idl_rt.extend(["tree-record", "authzen-answer", "key-record"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
     idl.push(DEVICE);
-    idl.push("tree-record");
+    idl.extend(records);
     assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
-    interfaces.push("tree-record");
+    interfaces.extend(records);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -574,6 +576,14 @@ fn a_change_selects_its_targets() {
     assert_eq!(
         names(&["interfaces/aspis/tree/record/v1.idl"]),
         and(&and(&idl3, judged), &["tree-record"])
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/keys/record/v1.idl"]),
+        and(&and(&idl3, judged), &["key-record"])
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/keys/manage/v1.idl"]),
+        and(&idl3, judged)
     );
     assert_eq!(
         names(&["interfaces/aspis/bind/v1.idl"]),
@@ -606,7 +616,8 @@ fn a_change_selects_its_targets() {
     // hashes each canonical form with aspis-crypto's SHA3-256; so do its
     // vectors, which the crypto targets' seeds are made from. C28's five
     // are certificates, whose keys and signatures it reads. The tree-
-    // targets hash with it, and verify a composite signature.
+    // targets hash with it, and verify a composite signature. key-record
+    // opens keys.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -620,10 +631,11 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
+    let last = and(&tree, &["key-record"]);
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
-    let crypto = and(&and(&stored, &x509), &tree);
+    let crypto = and(&and(&stored, &x509), &last);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
     assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
@@ -639,11 +651,18 @@ fn a_change_selects_its_targets() {
     // aspis-x509's decoder; a crate's own manifest isn't the root one.
     assert_eq!(
         names(&["Cargo.toml"]),
-        and(&and(&and(&own, &["initfs-parse"]), &x509), &tree)
+        and(&and(&and(&own, &["initfs-parse"]), &x509), &last)
     );
     // C28's crate, its goldens among it.
     assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
     assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509);
+    // C25's crate, and what it takes from C28's: a realm's name, and the
+    // test keys.
+    assert_eq!(names(&["crates/keys/src/slot.rs"]), ["key-record"]);
+    for file in ["src/name.rs", "tests/data/keys.json"] {
+        let file = format!("crates/x509/{file}");
+        assert_eq!(names(&[&file]), and(&x509, &["key-record"]), "{file}");
+    }
     // C17b's loader parsers: each crate selects its row, and initfs's
     // grammar and vectors select initfs-parse beside the ABNF targets
     // that read every grammar.
@@ -713,7 +732,7 @@ fn a_change_selects_its_targets() {
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
-    core.push("authzen-answer");
+    core.extend(["authzen-answer", "key-record"]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -755,8 +774,8 @@ fn a_change_selects_its_targets() {
     );
     // And the kernel rows, whose interfaces' numbers are its table's,
     // C18's targets that read a binding's names and numbers, C28's, whose
-    // identities hold an ID, and the tree- targets, whose keys are made of
-    // them.
+    // identities hold an ID, the tree- targets, whose keys are made of
+    // them, and key-record, whose keys have one each.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -765,7 +784,7 @@ fn a_change_selects_its_targets() {
     id.extend(store);
     id.extend(x509);
     id.extend(tree);
-    id.push("authzen-answer");
+    id.extend(["authzen-answer", "key-record"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -950,9 +969,10 @@ fn nightly_shards() {
     // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
-    // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each. At 65
-    // targets a shard would hold 9 (466 s), and a ninth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
+    // to 60, 8 or 7 each. At 65 targets a shard would hold 9 (466 s), and a
+    // ninth comes (docs/design/call-language.md, "Seams for later",
+    // `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1068,6 +1088,7 @@ fn coverage_is_counted_on_the_parsers() {
     for name in TARGETS.iter().filter(|t| t.chunk == "C27").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/tree/src"], "{name}");
     }
+    assert_eq!(dirs("key-record"), ["crates/keys/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS
