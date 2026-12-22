@@ -2,13 +2,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The device drivers' targets (C20b; ADR 0068, rules 1, 4 and 5; ADR 0075,
-//! rule 5; docs/design/call-language.md, "Trust-boundary parsers").
+//! rules 5, 6 and 8; docs/design/call-language.md, "Trust-boundary parsers").
 //!
 //! - **`pci-config`** runs [`aspis_pci::fuzz::run`]: the PCIe driver's scan
 //!   of a hostile bus, the places of its BARs, and its `open` and stop on
 //!   each function, with every rule of theirs as an assertion. That
 //!   function's own text describes the input and the properties. There is no
 //!   grammar: the format is the hardware's.
+//! - **`virtio-device`** runs [`aspis_virtio::fuzz::run`]: a driver of a
+//!   virtio device, by a script, while the device writes what it likes to its
+//!   registers and to the memory that they share. The same holds for its
+//!   text, its assertions and its missing grammar.
+
+use aspis_virtio::{
+    Broken, Fault as VirtioFault, Refused,
+    fuzz::{Event, INPUT, flags, op},
+};
 
 use aspis_pci::{
     BARS, Fault, fuzz,
@@ -174,6 +183,222 @@ pub fn pci_config_seeds() -> Vec<(String, Vec<u8>)> {
         lost.extend([wait, 0, 0x14 / 4, 0, 0, 0, 0, 0]);
     }
     seeds.push(("bar-lost", lost));
+    seeds
+        .into_iter()
+        .map(|(name, octets)| (name.to_string(), octets))
+        .collect()
+}
+
+kinds! {
+    /// The kinds `virtio-device` reaches: what a script met before its
+    /// honest end.
+    pub const VIRTIO_KINDS = [];
+    fn event_kind(e: Event) {
+        Event::Started => "started",
+        Event::Completed => "completed",
+        Event::Short => "short",
+        Event::Quiet => "quiet",
+        Event::Configured => "configured",
+        Event::Fault(VirtioFault::Space) => "space",
+        Event::Fault(VirtioFault::List) => "list",
+        Event::Fault(VirtioFault::Missing(_)) => "missing",
+        Event::Fault(VirtioFault::Region(_)) => "region",
+        Event::Fault(VirtioFault::Reset) => "reset",
+        Event::Fault(VirtioFault::Master) => "master",
+        Event::Fault(VirtioFault::Features(_)) => "features",
+        Event::Fault(VirtioFault::FeaturesRefused) => "features-refused",
+        Event::Fault(VirtioFault::NeedsReset) => "needs-reset",
+        Event::Fault(VirtioFault::Queue(_)) => "queue",
+        Event::Fault(VirtioFault::Notify(_)) => "notify",
+        Event::Fault(VirtioFault::Vector(_)) => "vector",
+        Event::Fault(VirtioFault::Configuration) => "configuration",
+        Event::Fault(VirtioFault::Generation) => "generation",
+        Event::Fault(VirtioFault::Memory) => "memory",
+        Event::Fault(VirtioFault::Stage) => "stage",
+        Event::Refused(Refused::Detached) => "refused-detached",
+        Event::Refused(Refused::Broken) => "refused-broken",
+        Event::Refused(Refused::Full) => "refused-full",
+        Event::Refused(Refused::Segments) => "refused-segments",
+        Event::Refused(Refused::Order) => "refused-order",
+        Event::Refused(Refused::Length) => "refused-length",
+        Event::Refused(Refused::Place) => "refused-place",
+        Event::Broken(Broken::Index) => "broken-index",
+        Event::Broken(Broken::Id) => "broken-id",
+        Event::Broken(Broken::Length) => "broken-length",
+    }
+}
+
+/// The longest input that `virtio-device` reads in full.
+pub const VIRTIO_INPUT: usize = INPUT;
+
+/// The `virtio-device` target's entry.
+pub fn virtio_device(data: &[u8]) {
+    aspis_virtio::fuzz::run(data);
+}
+
+/// The kinds an input reaches.
+pub fn virtio_device_kinds(data: &[u8]) -> Vec<&'static str> {
+    let out = aspis_virtio::fuzz::run(data);
+    out.events().map(event_kind).collect()
+}
+
+/// The octets of an input before its steps, for a device with these
+/// [`flags`] and an honest one's rest.
+fn device(flags: u8) -> Vec<u8> {
+    let mut head = vec![0; aspis_virtio::fuzz::HEAD];
+    head[0] = flags;
+    head
+}
+
+/// A device of which one word of the configuration space differs.
+fn space(word: usize, by: u32) -> Vec<u8> {
+    let mut head = device(0);
+    head[16] = 1;
+    head.push((word / 4) as u8);
+    head.extend(by.to_le_bytes());
+    head
+}
+
+/// A change: what, after how many accesses, a place and a value.
+type Change = (u8, u8, u16, u32);
+
+/// A step: what, with which arguments, and the changes that come with it.
+fn act(what: u8, a: u8, b: u8, changes: &[Change]) -> Vec<u8> {
+    let mut step = vec![what, a, b, changes.len() as u8];
+    assert!(changes.len() < 16);
+    for &(what, wait, place, value) in changes {
+        step.extend([what, wait]);
+        step.extend(place.to_le_bytes());
+        step.extend(value.to_le_bytes());
+    }
+    step
+}
+
+/// The generated seeds: an honest device's life, and one for each way that
+/// one goes wrong.
+pub fn virtio_device_seeds() -> Vec<(String, Vec<u8>)> {
+    // Three segments, the first of them readable.
+    const THREE: u8 = 0x12;
+    let submit = |second: u8| act(op::SUBMIT | second, THREE, 40, &[]);
+    let serve = |second: u8| act(op::SERVE | second, 0, 255, &[]);
+    let poll = |second: u8| act(op::POLL | second, 0, 0, &[]);
+    let notify = act(op::NOTIFY, 0, 0, &[]);
+    let start = |errs: u8, changes: &[Change]| act(op::START, errs, 0, changes);
+    let read = |at: u8, width: u8| act(op::CONFIGURATION, at, width, &[]);
+    let join = |head: Vec<u8>, steps: &[Vec<u8>]| [head, steps.concat()].concat();
+    let honest = |steps: &[Vec<u8>]| join(device(0), steps);
+    // One request is out, and the device does this before the next poll.
+    let tricks = |changes: &[Change]| {
+        let trick = act(op::NOTHING, 0, 0, changes);
+        honest(&[
+            submit(0),
+            trick,
+            poll(0),
+            submit(0),
+            poll(0),
+            notify.clone(),
+        ])
+    };
+    let with = |at: usize, octets: &[u8]| {
+        let mut head = device(0);
+        head[at..at + octets.len()].copy_from_slice(octets);
+        join(head, &[submit(0), notify.clone(), poll(0)])
+    };
+    let life = [submit(0), notify.clone(), serve(0), poll(0)].concat();
+    let second = [submit(op::SECOND), serve(op::SECOND), poll(op::SECOND)].concat();
+    let wrong: Vec<_> = (0..8).map(|how| act(op::WRONG, how, 0, &[])).collect();
+    // Something is written after every access of a start, a request and a
+    // poll: ones to the memory, and a 1 to one register after the other.
+    let mut changing = device(0);
+    for i in 0..24u16 {
+        let register = [0x14, 0x15, 0x18, 0x1a, 0x1c, 0x1e][usize::from(i % 6)];
+        let changes = [
+            (2, 1, 0x800 + 4 * i, 0xffff_ffff),
+            (5 | 1 << 3, 2, register, 1),
+        ];
+        changing.extend(act(
+            [op::SUBMIT, op::POLL, op::START][usize::from(i % 3)],
+            THREE & 0x10,
+            9,
+            &changes,
+        ));
+    }
+    // The whole queue is out, and comes back out of order.
+    let mut full = vec![act(op::SUBMIT, 4, 63, &[]); 13];
+    full.extend((0..13).map(|i| act(op::SERVE, 5 * i, 255, &[])));
+    full.push(poll(0));
+
+    let seeds = vec![
+        ("empty", Vec::new()),
+        (
+            "honest",
+            honest(&[life.clone(), second.clone(), read(8, 3)]),
+        ),
+        (
+            "serves-when-told",
+            join(device(flags::SERVES), std::slice::from_ref(&life)),
+        ),
+        ("the-indexes-pass-the-size", honest(&vec![life.clone(); 70])),
+        ("full", honest(&full)),
+        (
+            "short",
+            honest(&[submit(0), act(op::SERVE, 0, 7, &[]), poll(0)]),
+        ),
+        (
+            "no-notify",
+            join(device(flags::NO_NOTIFY), &vec![life.clone(); 3]),
+        ),
+        ("wrong-requests", honest(&wrong)),
+        ("changing", changing),
+        (
+            "starts-again",
+            honest(&[submit(0), start(0, &[]), life.clone()]),
+        ),
+        ("no-space", device(flags::NO_SPACE)),
+        ("capability-loop", space(0x40, 0x1000)),
+        ("no-common-structure", space(0x40, 1 << 24)),
+        ("structure-past-its-bar", space(0x48, 0xffff_f000)),
+        ("never-leaves-reset", with(1, &[255])),
+        ("slow-reset", with(1, &[200])),
+        ("clock-stands", {
+            let mut head = device(flags::CLOCK_STANDS);
+            head[1] = 255;
+            head
+        }),
+        ("no-bus-mastering", honest(&[start(op::NO_MASTER, &[])])),
+        ("not-version-1", with(4, &(1u64 << 32).to_le_bytes())),
+        ("needs-more", honest(&[start(op::NEEDS_MORE, &[])])),
+        ("drops-features-ok", device(flags::DROPS_FEATURES_OK)),
+        ("needs-reset", honest(&[start(0, &[(5, 2, 0x14, 0x4f)])])),
+        ("queue-of-2", with(2, &(256u16 ^ 2).to_le_bytes())),
+        ("queue-of-4", with(2, &(256u16 ^ 4).to_le_bytes())),
+        ("notification-past-its-structure", with(12, &[0xff, 0xff])),
+        ("no-vectors", device(flags::NO_VECTORS)),
+        (
+            "configuration-past-its-end",
+            honest(&[read(60, 0), read(57, 2)]),
+        ),
+        (
+            "generation-moves",
+            join(device(flags::GENERATION_MOVES), &[read(0, 2)]),
+        ),
+        ("rings-out-of-place", honest(&[start(op::WRONG_PAGE, &[])])),
+        // One request is out, so an index of 1 is the most.
+        ("index-too-far", tricks(&[(3, 0, 0, 2)])),
+        ("index-back", tricks(&[(3, 0, 0, 0xffff)])),
+        ("id-not-out", tricks(&[(4, 0, 0, 1)])),
+        ("id-too-large", tricks(&[(4, 0, 0, 99)])),
+        // More than the 33 and 57 octets that it may write.
+        ("length-too-large", tricks(&[(4, 0, 0, 0xffff << 8)])),
+        (
+            "id-twice",
+            honest(&[
+                submit(0),
+                submit(0),
+                act(op::POLL, 0, 0, &[(4, 0, 0, 0), (4, 0, 0, 0)]),
+            ]),
+        ),
+    ];
     seeds
         .into_iter()
         .map(|(name, octets)| (name.to_string(), octets))

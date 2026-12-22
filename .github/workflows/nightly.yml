@@ -50,10 +50,10 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # six shards: `--shard i/6` runs every sixth target from the i-th, 8 or
-  # 7 of the 44 in each (C17a's 13 kernel interface rows took the table
+  # 7 of the 45 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three
-  # rows from 40, and the shards to 6; C20b's from 43).
+  # rows from 40, and the shards to 6; C20b's two from 43).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -362,16 +362,17 @@ jobs:
       # aspis-boot's simulated boots (C19) 11 seconds at 20 times there,
       # with 3 more for the model of its cells, which doesn't scale, and
       # aspis-devices' changed device trees and aspis-pci's hostile buses
-      # (C20b) 4 seconds each at 20 times there; so the step has its own
-      # timeout, within the 10 minutes the job keeps beside TLC's.
+      # (C20b) 4 seconds each at 20 times there, and aspis-virtio's hostile
+      # devices (C20b) 15 seconds; so the step has its own timeout, within
+      # the 10 minutes the job keeps beside TLC's.
       # aspis-store's crashes, damage and errors (C22) take over 160 seconds
       # at 20 times on a developer's machine, too long for that here, so they
       # run at 5 times, which takes 75 seconds there while it is busy.
-      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session, boot, device-tree and PCI runs, 20 times the per-change count, and object-store runs, 5 times
+      - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session, boot, device-tree, PCI and virtio runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 1
         timeout-minutes: 8
         run: |
-          cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot -p aspis-devices -p aspis-pci
+          cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot -p aspis-devices -p aspis-pci -p aspis-virtio
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"

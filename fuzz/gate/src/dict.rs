@@ -843,3 +843,24 @@ pub fn pci_config() -> Vec<Vec<u8>> {
     d.extend(le_integers());
     d
 }
+
+/// `virtio-device`: a step of each kind without changes, for both queues;
+/// steps with one change; the registers' forced answers; and little-endian
+/// integers.
+pub fn virtio_device() -> Vec<Vec<u8>> {
+    let mut d = Vec::new();
+    for what in 0..16 {
+        d.push(vec![what, 0, 255, 0]);
+        d.push(vec![what, 0x12, 40, 1]);
+    }
+    for register in [0x04, 0x14, 0x15, 0x18, 0x1a, 0x1c, 0x1e] {
+        d.push(vec![5, 0, register, 0]);
+        d.push(vec![5 | 1 << 3, 1, register, 0]);
+    }
+    // An entry of the used ring, and its index a little further.
+    d.push(vec![4, 0, 0, 0, 0, 1, 0, 0]);
+    d.push(vec![3, 0, 0, 0, 1, 0, 0, 0]);
+    d.extend(le(&[0x0800, 0x0802, 0x0804, 0x0808, 0x1802, 0x4f], 2));
+    d.extend(le_integers());
+    d
+}

@@ -378,3 +378,10 @@ path = "fuzz_targets/pci-config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "virtio-device"
+path = "fuzz_targets/virtio-device.rs"
+test = false
+doc = false
+bench = false

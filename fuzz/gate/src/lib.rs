@@ -1275,6 +1275,26 @@ pub const PCI_CONFIG: Target = Target {
     dict: dict::pci_config,
 };
 
+/// The virtio drivers' transport and split queue (C20b; ADR 0075, rules 6
+/// and 8), under a script, against a hostile device ([`device_targets`]).
+pub const VIRTIO_DEVICE: Target = Target {
+    name: "virtio-device",
+    chunk: "C20b",
+    adr: "0075, rules 6 and 8; 0068, rules 1 and 5",
+    paths: &["crates/virtio"],
+    extra_paths: &[],
+    max_len: device_targets::VIRTIO_INPUT + KIB,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: device_targets::virtio_device,
+    kinds: device_targets::VIRTIO_KINDS,
+    kinds_of: device_targets::virtio_device_kinds,
+    seeds: device_targets::virtio_device_seeds,
+    dict: dict::virtio_device,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1293,7 +1313,7 @@ pub const PCI_CONFIG: Target = Target {
 /// come next ([`call_server_target`], [`call_client_target`],
 /// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, then
 /// C22's three, for the object store and the partition table
-/// ([`store_targets`], [`gpt_targets`]), and C20b's is last
+/// ([`store_targets`], [`gpt_targets`]), and C20b's two are last
 /// ([`device_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
@@ -1344,12 +1364,13 @@ pub const TARGETS: &[Target] = &[
     STORE_MOUNT,
     GPT_READ,
     PCI_CONFIG,
+    VIRTIO_DEVICE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 or 7 of the 44 targets
+/// files against it). Six since C22, which hold 8 or 7 of the 45 targets
 /// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

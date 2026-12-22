@@ -612,8 +612,9 @@ fn a_change_selects_its_targets() {
         ["startup-block"]
     );
     assert_eq!(names(&["crates/initfs/src/fuzz.rs"]), ["initfs-parse"]);
-    // C20b's PCIe driver logic.
+    // C20b's PCIe driver logic, and its virtio library.
     assert_eq!(names(&["crates/pci/src/scan.rs"]), ["pci-config"]);
+    assert_eq!(names(&["crates/virtio/src/queue.rs"]), ["virtio-device"]);
     assert_eq!(
         names(&["grammars/initfs.abnf"]),
         ["abnf-grammar", "abnf-match", "abnf-vectors", "initfs-parse"]
@@ -845,9 +846,9 @@ fn nightly_shards() {
     // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
-    // took it to 43, and the shards to 6, 8 or 7 each; and C20b's
-    // `pci-config` to 44, 8 or 7 each. At 49 targets a shard would hold 9
-    // (466 s), and a seventh comes
+    // took it to 43, and the shards to 6, 8 or 7 each; and C20b's two rows
+    // to 45, 8 or 7 each. At 49 targets a shard would hold 9 (466 s), and
+    // a seventh comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
@@ -954,6 +955,7 @@ fn coverage_is_counted_on_the_parsers() {
     }
     assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
     assert_eq!(dirs("pci-config"), ["crates/pci/src"]);
+    assert_eq!(dirs("virtio-device"), ["crates/virtio/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }

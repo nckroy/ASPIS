@@ -80,6 +80,8 @@ aspis-store = { path = "../../crates/store", features = ["testing"] }
 aspis-gpt = { path = "../../crates/gpt" }
 # C20b's PCIe driver logic, for `pci-config`.
 aspis-pci = { path = "../../crates/pci" }
+# C20b's virtio library, for `virtio-device`.
+aspis-virtio = { path = "../../crates/virtio" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
