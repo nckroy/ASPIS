@@ -10,12 +10,16 @@
 
 #![allow(
     clippy::indexing_slicing,
+    clippy::panic,
     clippy::unwrap_used,
+    clippy::expect_used,
     missing_docs,
     reason = "test code"
 )]
 
 extern crate alloc;
+
+pub mod watch;
 
 use alloc::{vec, vec::Vec};
 use core::net::Ipv6Addr;

@@ -1,0 +1,609 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A [`Stack`] that is watched: what must always hold is checked after each
+//! call, from the outside, from the frames that went in and came out.
+//!
+//! The tests of single cases, the seeded link model (`super::world`) and
+//! the fuzz target `net-stack` all drive this.
+
+extern crate alloc;
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    vec::Vec,
+};
+use core::net::Ipv6Addr;
+
+use super::{checksum, group_of};
+use crate::{
+    Address, Keep, Local, Mac, Message, Stack,
+    addresses::{ADDRESSES, DEFEND_FOR},
+    neighbors::{NEIGHBORS, ROUTERS, SOLICITATIONS},
+    receive,
+    stack::{
+        ANSWERS, AddressState, Config, ECHOES, Headers, Inbound, LINES, Line, Out, Outbound,
+        Refused, Sent, Session, TIMERS, WAITING,
+    },
+};
+
+/// xorshift64*: seeded, so a failure repeats.
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn seeded(seed: u64) -> Self {
+        // The multiplier is odd, so only one seed gives 0.
+        Self((seed.wrapping_add(1)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1 << 63)
+    }
+
+    pub fn draw(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// Below `n`, which isn't 0.
+    pub fn below(&mut self, n: u64) -> u64 {
+        (self.draw() >> 16) % n
+    }
+
+    /// True in `percent` of 100 cases.
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn octets<const N: usize>(&mut self) -> [u8; N] {
+        core::array::from_fn(|_| (self.draw() >> 56) as u8)
+    }
+
+    pub fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len() as u64) as usize]
+    }
+}
+
+/// What a stack did, in order.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Did {
+    Frame(Vec<u8>),
+    Datagram(Session, u16, Headers),
+    GivenUp(Session, u16),
+    Deliver(Session, Got),
+    Keep(Keep),
+    Log(Line),
+}
+
+/// A datagram that a client got.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Got {
+    pub remote: Ipv6Addr,
+    pub remote_port: u16,
+    pub local: Ipv6Addr,
+    pub data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Recorder(Vec<Did>);
+
+impl Out for Recorder {
+    fn frame(&mut self, frame: &[u8]) {
+        self.0.push(Did::Frame(frame.to_vec()));
+    }
+    fn datagram(&mut self, session: Session, slot: u16, headers: &Headers) {
+        self.0.push(Did::Datagram(session, slot, *headers));
+    }
+    fn given_up(&mut self, session: Session, slot: u16) {
+        self.0.push(Did::GivenUp(session, slot));
+    }
+    fn deliver(&mut self, session: Session, d: &Inbound<'_>) {
+        let got = Got {
+            remote: d.remote,
+            remote_port: d.remote_port,
+            local: d.local,
+            data: d.data.to_vec(),
+        };
+        self.0.push(Did::Deliver(session, got));
+    }
+    fn keep(&mut self, keep: &Keep) {
+        self.0.push(Did::Keep(keep.clone()));
+    }
+    fn log(&mut self, line: Line) {
+        self.0.push(Did::Log(line));
+    }
+}
+
+/// The parts of a frame that a watcher needs, read at fixed places. The
+/// packet is what follows the IPv6 header.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen<'a> {
+    pub to: Mac,
+    pub from: Mac,
+    pub source: Ipv6Addr,
+    pub destination: Ipv6Addr,
+    /// The number of ICMPv6's message, or None for UDP.
+    pub kind: Option<u8>,
+    pub packet: &'a [u8],
+}
+
+impl<'a> Seen<'a> {
+    /// Reads a frame that the stack wrote. It panics if that isn't one with
+    /// right lengths and a right checksum.
+    pub fn new(frame: &'a [u8]) -> Self {
+        let ip = |at: usize| {
+            let octets: [u8; 16] = frame[at..at + 16].try_into().unwrap();
+            Ipv6Addr::from(octets)
+        };
+        let (source, destination) = (ip(22), ip(38));
+        assert_eq!(frame[12..14], [0x86, 0xdd]);
+        assert_eq!(frame[14] >> 4, 6);
+        let length = usize::from(u16::from_be_bytes([frame[18], frame[19]]));
+        assert_eq!(frame.len(), 54 + length, "a frame's length");
+        let (mut next, mut packet) = (frame[20], &frame[54..]);
+        if next == 0 {
+            (next, packet) = (packet[0], &packet[8..]);
+        }
+        assert_eq!(
+            checksum(source, destination, next, packet),
+            0,
+            "a checksum of the stack's"
+        );
+        Self {
+            to: Mac(frame[..6].try_into().unwrap()),
+            from: Mac(frame[6..12].try_into().unwrap()),
+            source,
+            destination,
+            kind: (next == 58).then(|| packet[0]),
+            packet,
+        }
+    }
+
+    /// The target of a neighbor's message.
+    pub fn target(&self) -> Ipv6Addr {
+        let octets: [u8; 16] = self.packet[8..24].try_into().unwrap();
+        Ipv6Addr::from(octets)
+    }
+
+    /// Whether it is a probe for a duplicate.
+    pub fn is_probe(&self) -> bool {
+        self.kind == Some(135) && self.source.is_unspecified()
+    }
+}
+
+/// A check for duplicates that went out.
+#[derive(Clone, Debug)]
+struct Probe {
+    at: u64,
+    nonce: Vec<u8>,
+    /// Another node objected before the address was in use.
+    spoiled: bool,
+}
+
+/// At most `most` in any stretch of `within`.
+#[derive(Clone, Debug)]
+struct Rate {
+    what: &'static str,
+    most: usize,
+    within: u64,
+    times: VecDeque<u64>,
+}
+
+impl Rate {
+    fn new(what: &'static str, most: usize, within: u64) -> Self {
+        let times = VecDeque::new();
+        Self {
+            what,
+            most,
+            within,
+            times,
+        }
+    }
+
+    fn count(&mut self, now: u64) {
+        while self.times.front().is_some_and(|t| t + self.within <= now) {
+            self.times.pop_front();
+        }
+        self.times.push_back(now);
+        assert!(self.times.len() <= self.most, "too many {}", self.what);
+    }
+}
+
+/// A stack, and what is known of it from the outside.
+pub struct Watched {
+    pub stack: Stack,
+    /// The last call's time.
+    pub now: u64,
+    /// Counts in a second.
+    pub second: u64,
+    pub mac: Mac,
+    max_frame: usize,
+    rng: Rng,
+    /// What the last call did.
+    pub did: Vec<Did>,
+    /// Whole frames that it sent, datagrams among them, until somebody
+    /// takes them.
+    pub frames: Vec<Vec<u8>>,
+    /// Datagrams that it delivered, until somebody takes them.
+    pub got: Vec<Got>,
+    /// Every line since the start.
+    pub lines: Vec<Line>,
+    /// The data in each slot in use.
+    slots: BTreeMap<u16, (Session, Vec<u8>)>,
+    slot: u16,
+    probes: BTreeMap<Ipv6Addr, Probe>,
+    claims: BTreeMap<Ipv6Addr, u64>,
+    /// Everything that our own traffic was for.
+    called: BTreeSet<Ipv6Addr>,
+    /// Neighbors that said where they are.
+    answered: BTreeSet<Ipv6Addr>,
+    asked: Rate,
+    asked_new: Rate,
+    advertised: Rate,
+    echoed: Rate,
+    logged: Rate,
+}
+
+/// The test client's role, and the network server's.
+pub const ROLE: u32 = 1;
+/// The session that every test uses.
+pub const SESSION: Session = 7;
+
+impl Watched {
+    /// A stack with one open flow, and no link.
+    pub fn new(config: Config, keep: Option<Keep>, mac: Mac, seed: u64) -> Self {
+        let mut rng = Rng::seeded(seed);
+        let mut stack = Stack::new(config, keep, &rng.octets());
+        assert!(stack.open(Some(ROLE), SESSION).is_some());
+        let second = config.counts;
+        Self {
+            stack,
+            now: 0,
+            second,
+            mac,
+            max_frame: 1514,
+            rng,
+            did: Vec::new(),
+            frames: Vec::new(),
+            got: Vec::new(),
+            lines: Vec::new(),
+            slots: BTreeMap::new(),
+            slot: 0,
+            probes: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            called: BTreeSet::new(),
+            answered: BTreeSet::new(),
+            asked: Rate::new("solicitations", 2 * SOLICITATIONS, second),
+            asked_new: Rate::new("solicitations for new ones", SOLICITATIONS, second),
+            advertised: Rate::new("answers", ANSWERS, second),
+            echoed: Rate::new("echo replies", ECHOES, second),
+            logged: Rate::new("lines", LINES, 60 * second),
+        }
+    }
+
+    /// The link comes up at `now`, with a longest frame of 1,514 octets.
+    pub fn up(&mut self, now: u64) {
+        self.link(true, 1514, now);
+    }
+
+    pub fn link(&mut self, up: bool, max_frame: usize, now: u64) {
+        self.now = now;
+        self.max_frame = max_frame;
+        self.probes.clear();
+        self.claims.clear();
+        self.answered.clear();
+        let mut out = Recorder::default();
+        self.stack.link(up, self.mac, max_frame, now, &mut out);
+        self.after(out);
+        assert!(
+            self.stack
+                .addresses()
+                .all(|(_, s)| s == AddressState::Tentative)
+        );
+    }
+
+    /// Whether the stack uses an address.
+    pub fn uses(&self, ip: Ipv6Addr) -> bool {
+        self.used().any(|used| used == ip)
+    }
+
+    /// The addresses in use, the link-local one first.
+    pub fn used(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        let all = self.stack.addresses();
+        all.filter(|(_, s)| matches!(s, AddressState::Preferred | AddressState::Deprecated))
+            .map(|(ip, _)| ip)
+    }
+
+    /// The link-local address, once it is in use.
+    pub fn link_local(&self) -> Option<Ipv6Addr> {
+        self.used().find(|ip| ip.is_unicast_link_local())
+    }
+
+    /// The address in the 64-bit prefix of `ip`, once it is in use.
+    pub fn address_in(&self, ip: Ipv6Addr) -> Option<Ipv6Addr> {
+        self.used()
+            .find(|own| own.segments()[..4] == ip.segments()[..4])
+    }
+
+    /// One frame from the wire. A claim must be answered as RFC 4862 and
+    /// the plan say.
+    pub fn frame(&mut self, frame: &[u8], now: u64) {
+        self.now = now;
+        let mut addresses = Vec::new();
+        for (ip, state) in self.stack.addresses() {
+            if state != AddressState::Failed {
+                let tentative = state == AddressState::Tentative;
+                addresses.push(Address { ip, tentative });
+            }
+        }
+        let local = Local {
+            mac: self.mac,
+            max_frame: self.max_frame.min(1514),
+            addresses: &addresses,
+        };
+        let up = self.stack.is_up();
+        let received = receive(frame, &local).ok().filter(|_| up);
+        // The address that somebody claims, and if it was in use.
+        let mut claim = None;
+        match received.map(|r| (r.source, r.mac, r.message)) {
+            Some((source, _, Message::Solicitation(s))) if source.is_unspecified() => {
+                let ours = self.probes.get(&s.target).map(|p| p.nonce.as_slice());
+                if s.nonce.is_none() || s.nonce != ours {
+                    claim = Some((s.target, false));
+                }
+            }
+            Some((_, mac, Message::Advertisement(a))) => {
+                if !addresses.iter().any(|own| own.ip == a.target) {
+                    self.answered.insert(a.target);
+                } else if mac != self.mac || a.link.is_some_and(|l| l != self.mac) {
+                    claim = Some((a.target, true));
+                }
+            }
+            _ => {}
+        }
+        let used = claim.is_some_and(|(ip, _)| self.uses(ip));
+        if let Some((ip, _)) = claim
+            && !used
+            && let Some(probe) = self.probes.get_mut(&ip)
+        {
+            probe.spoiled = true;
+        }
+        let mut out = Recorder::default();
+        self.stack.frame(frame, now, &mut out);
+        // The defense of an address isn't counted among the answers.
+        let mut defense = None;
+        if let Some((ip, true)) = claim
+            && used
+        {
+            let lately = |at: u64| now < at + DEFEND_FOR * self.second;
+            if self.claims.remove(&ip).is_some_and(lately) {
+                assert!(!self.uses(ip), "{ip} is kept after a second claim");
+            } else {
+                assert!(self.uses(ip), "{ip} is given up after one claim");
+                self.claims.insert(ip, now);
+                let frames = out.0.iter().filter(|d| matches!(d, Did::Frame(_)));
+                assert_eq!(frames.count(), 1, "{ip} is defended once");
+                defense = Some(ip);
+            }
+        }
+        self.after_with(out, defense);
+    }
+
+    /// Sends `data`, and gives its slot. A slot that is refused is free
+    /// again.
+    pub fn send(&mut self, d: &Outbound, data: &[u8], now: u64) -> (u16, Sent) {
+        self.now = now;
+        // Fewer wait than there are slots, so this ends.
+        loop {
+            self.slot = self.slot.wrapping_add(1);
+            if !self.slots.contains_key(&self.slot) {
+                break;
+            }
+        }
+        let slot = self.slot;
+        let d = Outbound {
+            slot,
+            length: data.len() as u16,
+            ..*d
+        };
+        self.called.insert(d.remote);
+        self.slots.insert(slot, (SESSION, data.to_vec()));
+        let mut out = Recorder::default();
+        let sent = self.stack.send(SESSION, &d, now, &mut out);
+        let went = out
+            .0
+            .iter()
+            .any(|d| matches!(d, Did::Datagram(_, s, _) if s == &slot));
+        assert_eq!(went, sent == Sent::Out, "{sent:?}");
+        if let Sent::Refused(_) = sent {
+            self.slots.remove(&slot);
+        }
+        self.after(out);
+        assert_eq!(sent == Sent::Parked, self.slots.contains_key(&slot));
+        (slot, sent)
+    }
+
+    /// Sends one octet to `remote`, port 51515, as a peer that we call.
+    pub fn call(&mut self, remote: Ipv6Addr, now: u64) -> Sent {
+        self.send(&to(remote), b"x", now).1
+    }
+
+    /// Whether a slot still waits.
+    pub fn waits(&self, slot: u16) -> bool {
+        self.slots.contains_key(&slot)
+    }
+
+    /// Serves every timer that is due.
+    pub fn tick(&mut self, now: u64) {
+        self.now = now;
+        for call in 1.. {
+            // Fewer than 160 timers can be due at one time.
+            assert!(call <= 20, "the timers of one time don't end");
+            let mut out = Recorder::default();
+            let random = self.rng.octets();
+            let more = self.stack.tick(now, &random, &mut out);
+            self.after(out);
+            let next = self.stack.next();
+            assert_eq!(more, next.is_some_and(|at| at <= now), "{next:?} at {now}");
+            if !more {
+                return;
+            }
+        }
+    }
+
+    /// Goes to `until`, and serves each timer at its time.
+    pub fn run(&mut self, until: u64) {
+        for step in 0.. {
+            assert!(step < 2000, "too many timers before {until}");
+            match self.stack.next() {
+                Some(at) if at <= until => self.tick(at.max(self.now)),
+                _ => break,
+            }
+        }
+        self.now = until;
+    }
+
+    fn after(&mut self, out: Recorder) {
+        self.after_with(out, None);
+    }
+
+    /// Checks what a call did, and how it left the stack.
+    fn after_with(&mut self, out: Recorder, defense: Option<Ipv6Addr>) {
+        let sent = out.0.iter().filter(|d| matches!(d, Did::Frame(_))).count();
+        assert!(sent <= 2 * TIMERS, "{sent} frames in one call");
+        for did in out.0.iter() {
+            match did {
+                Did::Frame(frame) => {
+                    self.sent(frame, defense);
+                    self.frames.push(frame.clone());
+                }
+                Did::Datagram(session, slot, headers) => {
+                    let (of, data) = self.slots.remove(slot).expect("a slot is sent twice");
+                    assert_eq!(of, *session);
+                    let mut frame = [0; 1514];
+                    let n = headers.write(&mut frame, &data).unwrap();
+                    self.sent(&frame[..n], None);
+                    self.frames.push(frame[..n].to_vec());
+                }
+                Did::GivenUp(session, slot) => {
+                    let (of, _) = self.slots.remove(slot).expect("a slot is given up twice");
+                    assert_eq!(of, *session);
+                }
+                Did::Deliver(session, got) => {
+                    assert_eq!(*session, SESSION);
+                    assert!(self.uses(got.local));
+                    self.got.push(got.clone());
+                }
+                Did::Keep(keep) => {
+                    assert_eq!(keep, self.stack.keep());
+                    assert_eq!(Keep::read(&keep.write()).as_ref(), Some(keep));
+                }
+                Did::Log(line) => {
+                    self.logged.count(self.now);
+                    self.lines.push(*line);
+                }
+            }
+        }
+        self.did = out.0;
+        assert!(self.slots.len() <= WAITING, "too many datagrams wait");
+        self.stack.audit().unwrap();
+
+        assert!(self.stack.addresses().count() <= ADDRESSES);
+        let used: Vec<_> = self.used().collect();
+        for ip in used {
+            self.is_checked(ip);
+        }
+        let routers: Vec<_> = self.stack.routers().collect();
+        assert!(routers.len() <= ROUTERS);
+        assert!(self.stack.neighbors().count() <= NEIGHBORS);
+        for (ip, _) in self.stack.neighbors() {
+            assert!(
+                self.called.contains(&ip) || routers.contains(&ip),
+                "the wire made an entry for {ip}"
+            );
+        }
+        for ip in &routers {
+            assert!(ip.is_unicast_link_local() || self.stack.gateway() == Some(*ip));
+        }
+    }
+
+    /// An address may be used: a probe went out for it, a second passed, and
+    /// nobody objected.
+    fn is_checked(&self, ip: Ipv6Addr) {
+        let probe = self.probes.get(&ip);
+        let probe = probe.unwrap_or_else(|| panic!("{ip} is used with no check"));
+        assert!(!probe.spoiled, "{ip} is used, and somebody objected");
+        assert!(self.now >= probe.at + self.second, "{ip} is used too soon");
+    }
+
+    /// A frame went out.
+    fn sent(&mut self, frame: &[u8], defense: Option<Ipv6Addr>) {
+        let seen = Seen::new(frame);
+        assert_eq!(seen.from, self.mac);
+        assert!(seen.to != self.mac);
+        if seen.source.is_unspecified() {
+            assert!(
+                matches!(seen.kind, Some(133 | 135 | 143)),
+                "{:?} from ::",
+                seen.kind
+            );
+        } else {
+            self.is_checked(seen.source);
+            assert!(self.uses(seen.source), "from {}", seen.source);
+        }
+        match seen.kind {
+            Some(135) if seen.is_probe() => {
+                let ip = seen.target();
+                assert_eq!(seen.destination, group_of(ip));
+                assert_eq!(seen.packet[24..26], [14, 1], "a probe with no nonce");
+                let probe = Probe {
+                    at: self.now,
+                    nonce: seen.packet[26..32].to_vec(),
+                    spoiled: false,
+                };
+                self.probes.insert(ip, probe);
+            }
+            Some(135) => {
+                let ip = seen.target();
+                self.asked.count(self.now);
+                let router = self.stack.routers().any(|r| r == ip);
+                if !router && !self.answered.contains(&ip) {
+                    self.asked_new.count(self.now);
+                }
+            }
+            Some(136) => {
+                self.is_checked(seen.target());
+                if defense != Some(seen.target()) {
+                    self.advertised.count(self.now);
+                }
+            }
+            Some(129) => self.echoed.count(self.now),
+            Some(133 | 143) => {}
+            Some(kind) => panic!("it sent {kind}"),
+            None => {}
+        }
+    }
+}
+
+/// A datagram to a peer that we call, on port 51515.
+pub fn to(remote: Ipv6Addr) -> Outbound {
+    Outbound {
+        slot: 0,
+        length: 0,
+        remote,
+        remote_port: 51515,
+        local: Ipv6Addr::UNSPECIFIED,
+        ecn: 0,
+        unproved: false,
+    }
+}
+
+/// A datagram to somebody whose address nobody has checked.
+pub fn to_stranger(remote: Ipv6Addr) -> Outbound {
+    Outbound {
+        unproved: true,
+        ..to(remote)
+    }
+}
+
+/// The answer that no client expects: for matching in tests.
+pub const UNREACHABLE: Sent = Sent::Refused(Refused::Unreachable);

@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-net"
-description = "A node's IPv6 and UDP: the packet codec, UDP flows and their policy, the settings and the locator (C75)"
+description = "A node's IPv6 and UDP: the packet codec, addresses, neighbors and routes, UDP flows and their policy, the settings and the locator (C75)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,6 +25,8 @@ testing = []
 test-flows = []
 
 [dependencies]
+# SHA3-256, for the identifiers of the node's addresses (RFC 7217).
+aspis-crypto = { workspace = true, features = ["sha3"] }
 # A node's authority is a UUID. No cryptography comes with it.
 aspis-object-id.workspace = true
 
@@ -65,3 +67,19 @@ path = "tests/locator.rs"
 [[test]]
 name = "settings"
 path = "tests/settings.rs"
+
+[[test]]
+name = "keep"
+path = "tests/keep.rs"
+
+[[test]]
+name = "stack_addresses"
+path = "tests/stack_addresses.rs"
+
+[[test]]
+name = "stack_neighbors"
+path = "tests/stack_neighbors.rs"
+
+[[test]]
+name = "stack_routers"
+path = "tests/stack_routers.rs"

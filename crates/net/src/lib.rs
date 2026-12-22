@@ -13,6 +13,11 @@
 //!   first failure drops it, and [`Dropped`] says why;
 //! - [`nd`]: the options of neighbor discovery's messages;
 //! - [`send`]: the frames that a node sends;
+//! - [`stack`]: the node's end of the link, which ties the parts together:
+//!   its addresses, its neighbors, and where each datagram goes;
+//! - [`neighbors`] and [`addresses`]: the bounds of the stack's tables;
+//! - [`keep`]: the identifiers of the node's addresses, and the record that
+//!   outlives a run of the server;
 //! - [`policy`]: who may use UDP, on which port and with whom;
 //! - [`flows`]: which session has each of those ports now;
 //! - [`locator`]: the addresses to try for another node;
@@ -37,22 +42,30 @@
 )]
 
 pub mod addr;
+pub mod addresses;
 pub mod checksum;
 mod drops;
 pub mod flows;
+mod groups;
+pub mod keep;
 pub mod locator;
 pub mod nd;
+pub mod neighbors;
 mod octets;
 pub mod policy;
 mod receive;
 pub mod send;
 pub mod settings;
+pub mod stack;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod time;
 
 pub use addr::{Mac, Prefix};
 pub use drops::{Counters, Dropped};
+pub use keep::Keep;
 pub use receive::{
     Address, Advertisement, Datagram, EXTENSION_OCTETS_MAX, EXTENSIONS_MAX, Echo, Local, Message,
     Query, Received, RouterAdvertisement, Solicitation, receive,
 };
+pub use stack::Stack;

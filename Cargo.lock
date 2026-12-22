@@ -450,6 +450,7 @@ name = "aspis-net"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-crypto",
  "aspis-net",
  "aspis-object-id",
  "kargs",
