@@ -104,8 +104,7 @@ aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
 aspis-tree = { path = "../../crates/tree" }
 # C31's reader of AuthZEN answers, for `authzen-answer`, and its oracle,
 # serde_json, in fuzz/ only (ADR 0068, rule 3). The pin is fuzz/cedar's,
-# where the reason stands: later versions bring in a license that isn't on
-# ADR 0008, rule 4's list.
+# where the reason stands.
 aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.153"
 # C25's records of the key service, for `key-record`.
@@ -118,7 +117,7 @@ aspis-net = { path = "../../crates/net", features = ["testing"] }
 # module is used, for Ethernet and IPv6. `socket-udp` is there because the
 # crate doesn't compile without some socket. It is pinned exactly, since the
 # target lists where the two differ. It and `managed`, which it needs, are
-# 0BSD (../deny.toml).
+# 0BSD (ADR 0008, rule 4).
 smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv6", "socket-udp"] }
 # C29's vendored quinn-proto, for `quic-datagram`, which brings its own
 # keys: without TLS. `fuzz/quinn-oracle` tests it with aspis-quic.

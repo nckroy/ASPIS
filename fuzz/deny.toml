@@ -29,7 +29,12 @@ include-dev = true
 # in libfuzzer-sys: it runs only in CI and on developers' machines, and is
 # never linked into ASPIS code or shipped, so it is outside rule 4 (ADR
 # 0068, rule 2; "CI-only tools and ADR 0008, rule 4").
-allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "NCSA"]
+#
+# Today, 0BSD is smoltcp's and managed's (`net-frame`'s oracle, C75), Zlib
+# is foldhash's, in what builds Cedar, and Unicode-3.0 is unicode-ident's,
+# Unicode's data tables in the proc-macro stacks. None of the four is linked
+# into ASPIS or ships.
+allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "0BSD", "Zlib", "Unicode-3.0", "NCSA"]
 # The list is ADR 0008's, whether or not today's lock uses each one.
 unused-allowed-license = "allow"
 # ASPIS's own crates (the fuzz workspace's, and the product crates it uses
@@ -40,61 +45,19 @@ unused-allowed-license = "allow"
 # 0008).
 private = { ignore = true }
 
-# unicode-ident is `(MIT OR Apache-2.0) AND Unicode-3.0`: Unicode's data
-# tables, inside the proc-macro stacks that libcrux-macros brings (the
-# differential oracle's, ADR 0069, rule 8) and, on x86_64,
-# curve25519-dalek-derive (aspis-crypto's ed25519 and x25519 families,
-# through curve25519-dalek's SIMD backend). A proc macro runs only at
-# build time, in CI and on developers' machines; it is never linked into
-# a target and never shipped, so it is outside ADR 0008, rule 4, as NCSA
-# is above. The exception names the one crate, rather than allowing the
-# license for all. The project owner accepted it on 2026-11-27, with no
-# change to ADR 0008.
-[[licenses.exceptions]]
-crate = "unicode-ident"
-allow = ["Unicode-3.0"]
-
-# The next two come with Cedar, the test oracle of fuzz/cedar (ADR 0085,
-# rule 12), and only while its own build runs. Each is a build dependency:
-# it runs on the build host, in CI and on developers' machines, and is
-# never linked into a test, a target or anything that ships, so it is
-# outside ADR 0008, rule 4, as unicode-ident is above. Each exception names
-# one version of one crate, so an update that brings the license in any
-# other way fails here. Both are Claude's default, not the project owner's
-# decision, which waits for question Q2 of milestone M4's list. Dropping
-# fuzz/cedar drops them.
-
-# foldhash is under Zlib alone. cedar-policy-core's build script runs
-# lalrpop, a parser generator, which uses petgraph, hashbrown 0.15 and so
-# this. serde_json from 1.0.154 on would link foldhash 0.2 into the tests
-# themselves, so fuzz/cedar pins the version before.
-[[licenses.exceptions]]
-crate = "foldhash@=0.1.5"
-allow = ["Zlib"]
-
-# ar_archive_writer is under Apache-2.0 with the LLVM exception, which only
-# adds permissions. stacker, which cedar-policy-core uses, builds psm, whose
-# build script uses this to write an archive of its assembly.
+# ar_archive_writer comes with Cedar, the test oracle of fuzz/cedar (ADR
+# 0085, rule 12), and only while its own build runs: stacker, which
+# cedar-policy-core uses, builds psm, whose build script uses this to write
+# an archive of its assembly. Its license is Apache-2.0 with the LLVM
+# exception, which only adds permissions. A build dependency runs on the
+# build host, in CI and on developers' machines, and is never linked into a
+# test, a target or anything that ships, so it is outside ADR 0008, rule 4.
+# The exception names one version of the crate, so an update that brings the
+# license in any other way fails here. It is Claude's default: the project
+# owner hasn't been asked about it. Dropping fuzz/cedar drops it.
 [[licenses.exceptions]]
 crate = "ar_archive_writer@=0.5.5"
 allow = ["Apache-2.0 WITH LLVM-exception"]
-
-# smoltcp's `wire` module is `net-frame`'s oracle (C75), and smoltcp can't
-# be built without managed. Both are 0BSD, which asks for even less than
-# MIT, but isn't on ADR 0008's list. They are used only here, in CI and on
-# developers' machines, and never shipped (ADR 0068, rule 2);
-# `fuzz_gate::harness::NET_ORACLE_CRATES` keeps them out of the product's
-# lock file. This is Claude's default, and the project owner's answer to
-# question Q2, on such licenses, is still open. If it is no, the oracle and
-# these two exceptions go, and the table of frames in `aspis_net::testing`
-# takes its place.
-[[licenses.exceptions]]
-crate = "smoltcp"
-allow = ["0BSD"]
-
-[[licenses.exceptions]]
-crate = "managed"
-allow = ["0BSD"]
 
 [bans]
 multiple-versions = "warn"

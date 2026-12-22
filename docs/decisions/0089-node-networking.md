@@ -38,7 +38,7 @@ The other options were to wrap `smoltcp` and patch its core, or to take another 
 - **the link peer and the boots** of rule 11. Nothing here has run on ASPIS or met a real network;
 - **the network server** (C29), which uses all of this and is itself not built.
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** Three rest on questions that are still open: which networks M4 promises to work on (rules 3 and 10), what a node's addresses reveal (rules 4 and 6), and whether the 0BSD license is acceptable (rule 2).
+Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** Two rest on questions that are still open: which networks M4 promises to work on (rules 3 and 10), and what a node's addresses reveal (rules 4 and 6).
 
 ## Decision
 
@@ -137,7 +137,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 ## Consequences
 
 - **ASPIS owns the bugs of its packet code,** some of which `smoltcp` has surely fixed. The answer is its size, two fuzz targets, an independent oracle and the seeded model. Nothing in `aspis.net.udp/1` says what lies below it, so the choice can be undone. The POSIX network stack (C43) may still bring `smoltcp` for TCP. The six findings above apply there too.
-- **Two crates in the fuzz workspace are under 0BSD,** `smoltcp` and `managed`, which it needs. [0008](0008-mpl-2.0-license.md), rule 4 doesn't list that license. They only run in tests and never ship, and [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 2 puts a tool like that outside the rule. The exceptions name the two crates in `fuzz/deny.toml`, and `cargo xtask fuzz build` refuses a product lock file that names either. The project owner hasn't accepted this. If the answer is no, the oracle goes, and a table of frames takes its place.
+- **Two crates in the fuzz workspace are under 0BSD,** `smoltcp` and `managed`, which it needs. [0008](0008-mpl-2.0-license.md), rule 4 allows that license, as the project owner decided on 2026-12-22. They only run in tests and never ship: `cargo xtask fuzz build` refuses a product lock file that names either.
 - **Someone on the same link can still deny service.** They can object to every address, or pose as the router. The node logs it. The attacker gains no access that way, since a peer's certificate decides who it is.
 - **Someone on the link can still end an address in use,** when the table holds six and at least two have lost their routers. They say in the routers' names that those stop. Then a new prefix pushes the newest of these addresses out, and connections from it break. If fewer than six were there, the attacker must fill the rest from a router of their own that answers, or the made-up prefixes go first. The other choice, to keep every address in use, would let anyone fill the table once and lock a new network's prefix out. An address from a router that isn't a default router is weaker, since such a router is never asked.
 - **A made-up prefix of 64 bits can hide the real network of that name.** The node takes an address in it, and looks for that network's nodes on the link, for up to a day. That is how SLAAC works, and it harms only traffic to the networks that the attacker named, at most 8 of them.
