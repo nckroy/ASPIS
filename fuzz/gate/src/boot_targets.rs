@@ -82,6 +82,7 @@ kinds! {
         Reason::ShortBudget => "short-budget",
         Reason::BadPeriod => "bad-period",
         Reason::TooManyPages => "too-many-pages",
+        Reason::ShortHeadroom => "short-headroom",
         Reason::LimitUnderPages => "limit-under-pages",
         Reason::TooFewPages { .. } => "too-few-pages",
         Reason::InstancePieceTooSmall => "instance-piece-too-small",
@@ -279,6 +280,8 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     let pages: u64 = entries.iter().map(reserved_pages).sum();
     assert_eq!(sums.pages, pages + u64::from(m.store_headroom_pages));
     assert!(sums.pages <= MAX_PAGES);
+    // The root server keeps 1,024 pages, and lends 64 at once.
+    assert!(m.store_headroom_pages >= 1_024 + 64, "nothing to lend");
     // Each service job's piece, and its record beside it.
     let pieces = entries.iter().map(|e| 1u64 << e.jobs.service_piece_bits);
     let bank = pieces.map(|p| p + (1 << JOB_BITS)).sum::<u64>();
@@ -480,6 +483,15 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         0,
         &Manifest {
             trusted_core: Some(0),
+            ..manifest()
+        },
+    );
+
+    add(
+        "short-headroom",
+        0,
+        &Manifest {
+            store_headroom_pages: 1_024 + 63,
             ..manifest()
         },
     );

@@ -19,6 +19,7 @@
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
+use aspis_boot::check::BATCH_PAGES;
 use aspis_boot::originals::{Originals, pages};
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
 use aspis_rt::kernel::{Endpoint, Job};
@@ -31,9 +32,8 @@ use idl_rt::kernel::Slot;
 
 use crate::routes::Answer;
 
-/// The free pages below which the root job lends no more: 4 MiB. Its own
-/// threads' page tables come from them.
-pub const FLOOR_PAGES: u64 = 1024;
+pub use aspis_boot::check::FLOOR_PAGES;
+
 /// The same, while the entry that asks is starting. Then only B can be
 /// asking, as it writes the new process's pages, and a refusal would be a
 /// fault of B's, which stops the node.
@@ -236,9 +236,6 @@ pub fn root_and_lent(root: &Job, jobs: impl Fn(usize) -> Job) -> Option<u64> {
 pub fn code(e: &CallError<'_, job::errors::Error<'_>>) -> u32 {
     e.app().map_or(0, |a| a.code().into())
 }
-
-/// The pages a request gets at least, if they fit (ADR 0074, rule 10).
-const BATCH_PAGES: u64 = 64;
 
 /// Why nothing was lent.
 #[derive(Clone, Copy, Debug)]

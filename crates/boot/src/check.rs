@@ -82,6 +82,16 @@ pub const MIN_BUDGET_US: u32 = MAX_SHORTEST_US as u32;
 /// The most pages the entries' reservations, their keep memory and the
 /// store's headroom may take: 512 MiB, half of the smallest test machine.
 pub const MAX_PAGES: u64 = (512 << 20) / kmem::PAGE_SIZE;
+/// The free pages below which the root job lends no more: 4 MiB. The root
+/// server's own threads' page tables come from them, and it must never fault.
+pub const FLOOR_PAGES: u64 = 1024;
+/// The pages a memory request gets at least, if they fit (ADR 0074, rule
+/// 10).
+pub const BATCH_PAGES: u64 = 64;
+/// The least headroom of the store: the floor, and one batch to lend. With
+/// less, an entry could be refused every page past its reservation, whatever
+/// its limit says, on a machine whose memory leaves nothing over.
+pub const MIN_HEADROOM_PAGES: u64 = FLOOR_PAGES + BATCH_PAGES;
 /// The pages added to a keep object's and its page index's, for the
 /// kernel's other records in the service job.
 pub const KEEP_OTHER_PAGES: u64 = 7;
@@ -245,6 +255,8 @@ pub enum Reason {
     // Rule 7.
     /// The manifest reserves more than [`MAX_PAGES`].
     TooManyPages,
+    /// The store's headroom is under [`MIN_HEADROOM_PAGES`].
+    ShortHeadroom,
     /// `limit_pages` is under `pages`.
     LimitUnderPages,
     // Rule 8.
@@ -345,6 +357,7 @@ impl fmt::Display for Reason {
             ShortBudget => "has a budget under 1 ms",
             BadPeriod => "has a period under its budget, or over an hour",
             TooManyPages => "reserves more than 512 MiB in all",
+            ShortHeadroom => "leaves the root server less than 1088 pages to lend and to keep",
             LimitUnderPages => "has a limit under its reservation",
             TooFewPages { needed } => {
                 return write!(f, "reserves too few pages: its spawn needs {needed}");
@@ -453,6 +466,9 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     };
     if sums.pages > MAX_PAGES {
         return Err(whole(Reason::TooManyPages));
+    }
+    if sums.pages < MIN_HEADROOM_PAGES {
+        return Err(whole(Reason::ShortHeadroom));
     }
     let mut given = 0;
     for (i, e) in m.entries.iter().enumerate() {

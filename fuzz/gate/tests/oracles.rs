@@ -1313,6 +1313,7 @@ fn a_manifest_let_by_is_caught() {
         "short-budget": Reason::ShortBudget,
         "bad-period": Reason::BadPeriod,
         "too-many-pages": Reason::TooManyPages,
+        "short-headroom": Reason::ShortHeadroom,
         "bank-full": Reason::BankFull,
         "too-many-given": Reason::TooManyGiven,
         "too-many-offers": Reason::TooManyOffers,

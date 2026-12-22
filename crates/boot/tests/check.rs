@@ -561,6 +561,21 @@ fn rule_7_pages() {
     assert_eq!(refusal(&m(u32::MAX.into())), full);
 }
 
+/// The root server keeps its floor, and can lend a batch above it.
+#[test]
+fn rule_7_the_headroom_is_more_than_the_floor() {
+    let m = |pages: u64| Manifest {
+        store_headroom_pages: u32::try_from(pages).unwrap(),
+        ..manifest()
+    };
+    assert_eq!(MIN_HEADROOM_PAGES, 1_024 + 64);
+    passes(&m(MIN_HEADROOM_PAGES));
+    let short = whole(Reason::ShortHeadroom);
+    for pages in [0, 1_024, MIN_HEADROOM_PAGES - 1] {
+        assert_eq!(refusal(&m(pages)), short, "{pages}");
+    }
+}
+
 /// The keep object's page index is reserved with its pages, whatever its
 /// size. `kvm`'s own test holds the same numbers against a real index.
 #[test]
