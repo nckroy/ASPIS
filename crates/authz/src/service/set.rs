@@ -29,6 +29,7 @@ use crate::{
     limits::*,
     log::kind_of,
     octets::{array, padded},
+    rates::Load,
     rules::{Allowed, Check, Stop, changes},
     scheme::Scheme,
     set::{Caller, Set, Writer},
@@ -91,6 +92,14 @@ impl<W: World, S: Scheme> Authz<W, S> {
             .and_then(|s| s.realm)
             .ok_or(SetError::NotNow(WaitsFor::START))?;
         let writer = Writer::Client(caller.role);
+        writer.may_submit()?;
+        // A set that is refused has taken the service's time too, whatever is
+        // wrong with it. So it counts before anybody looks at it.
+        let load = Load::of(&request.changes, request.records.len());
+        let now = self.w.now();
+        if !self.rates.take(caller.client, load, now) {
+            return Err(SetError::NotNow(WaitsFor::RATE));
+        }
         let set = Set::parse(
             &request.changes,
             &request.records,
@@ -103,16 +112,10 @@ impl<W: World, S: Scheme> Authz<W, S> {
         if set.next.is_some_and(|epoch| epoch != next) {
             return Err(SetError::Moved(next));
         }
-        let cutting = Set::is_cutting(&request.changes);
-        let now = self.w.now();
-        if !self.rates.take(caller.client, cutting, now) {
-            return Err(SetError::NotNow(WaitsFor::RATE));
-        }
-        let room = if cutting { Room::CUTTING } else { Room::USUAL };
-        let done = self.make(turn, caller, &set, writer, &room, &Purpose::Next);
+        let done = self.make(turn, caller, &set, writer, &Purpose::Next);
         if matches!(done, Err(SetError::NotNow(_))) {
             let now = self.w.now();
-            self.rates.give_back(caller.client, cutting, now);
+            self.rates.give_back(caller.client, load, now);
         }
         done
     }
@@ -129,20 +132,18 @@ impl<W: World, S: Scheme> Authz<W, S> {
         }))
     }
 
-    /// Checks, writes, commits and signs a set whose form is right, within
-    /// this room.
+    /// Checks, writes, commits and signs a set whose form is right.
     pub(super) fn make(
         &mut self,
         turn: Turn,
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        room: &Room,
         purpose: &Purpose<'_>,
     ) -> Result<(u64, bool), SetError> {
         self.revert(turn).map_err(|e| self.refused(e))?;
         let sizes = self.sizes.clone();
-        let made = match self.write(turn, caller, set, writer, room, purpose) {
+        let made = match self.write(turn, caller, set, writer, purpose) {
             Ok(Some(made)) => made,
             Ok(None) => return Ok((self.state().map_or(0, State::epoch), false)),
             Err(stop) => {
@@ -151,17 +152,20 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 return Err(self.stopped(stop));
             }
         };
-        self.commit_in_time(turn, &made.files, sizes)?;
-        // The epoch exists. From here on no page is touched.
         let was = self.state().map_or(0, State::epoch);
-        if let Some(signed) = &mut self.signed
+        let done = self.commit_in_time(turn, &made.files, sizes);
+        // Nobody knows of an unfinished one whether it was stored.
+        if matches!(done, Ok(()) | Err(SetError::Unfinished))
+            && let Some(signed) = &mut self.signed
             && signed.body.epoch().get() != was
         {
             // The slots that the epoch between freed may be used again now.
             signed.whole = false;
         }
+        done?;
+        // The epoch exists. From here on no page is touched.
         self.state = Some(made.state);
-        self.today = made.date.map(|d| d.seconds());
+        self.hear(made.date);
         if matches!(purpose, Purpose::First(..) | Purpose::NewKey(_)) {
             // The realm's record may say something else now.
             self.upkeep = Upkeep::default();
@@ -219,12 +223,11 @@ impl<W: World, S: Scheme> Authz<W, S> {
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        room: &Room,
         purpose: &Purpose<'_>,
     ) -> Result<Option<Made>, Stop> {
         const NO_STATE: Stop = Stop::Refused(SetError::NotNow(WaitsFor::START));
         let old = self.state.take().ok_or(NO_STATE)?;
-        let result = self.write_after(turn, caller, set, writer, room, purpose, &old);
+        let result = self.write_after(turn, caller, set, writer, purpose, &old);
         self.state = Some(old);
         result
     }
@@ -236,7 +239,6 @@ impl<W: World, S: Scheme> Authz<W, S> {
         caller: &Caller<'_>,
         set: &Set<'_>,
         writer: Writer,
-        room: &Room,
         purpose: &Purpose<'_>,
         old: &State,
     ) -> Result<Option<Made>, Stop> {
@@ -258,10 +260,16 @@ impl<W: World, S: Scheme> Authz<W, S> {
         let Allowed {
             old: replaced,
             idle,
+            cuts,
         } = check.run()?;
         if idle && matches!(purpose, Purpose::Next) {
             return Ok(None);
         }
+        let room = match writer {
+            Writer::Client(_) => cuts.map_or(Room::USUAL, Room::cutting),
+            Writer::Service => Room::EXPIRED,
+            Writer::Ceremony => Room::ROOT,
+        };
         // 4.
         let mut state = Box::new(old.clone());
         let records: Vec<&[u8]> = set
@@ -431,7 +439,7 @@ impl Drawn {
         (what, who): (&What<'_>, &Who<'_>),
         epoch: u64,
         erased: Option<u8>,
-        room: LogRoom,
+        share: Share,
     ) -> Result<Point, Trouble> {
         let encoded = (
             encode(MINOR, |w, cx| what.encode(w, cx)),
@@ -453,7 +461,7 @@ impl Drawn {
             date: self.date,
             erased,
         };
-        disk.append(state, &entry, room)
+        disk.append(state, &entry, share)
     }
 }
 

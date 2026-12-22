@@ -30,8 +30,13 @@ pub const UNITS: u32 = 32_768;
 /// How much the file of records grows by, in units.
 pub const UNITS_GROW: u32 = 1_024;
 /// Nodes that usual sets leave free, for revocations, deletions, upkeep and
-/// a new key.
+/// a new key. Each of those leaves some free for the ones after it. One
+/// change needs at most 261 for a moment.
 pub const NODES_KEPT: u32 = 2_048;
+/// Nodes that sets of revocations and deletions leave free.
+pub const NODES_KEPT_CUTTING: u32 = 1_024;
+/// Nodes that collection leaves free, for the root.
+pub const NODES_KEPT_EXPIRED: u32 = 512;
 /// Units that they leave free: 256 KiB.
 pub const UNITS_KEPT: u32 = 1_024;
 
@@ -62,14 +67,97 @@ pub const SWEEPS: usize = 1_024;
 /// waits too: at most 261 for the one (`aspis_tree::Sweep::left`).
 const SWEEPING: usize = 260;
 
-/// How far the audit log may be filled. A limit is reached when either is.
+/// Room in the audit log, for entries and for links. It is used up when
+/// either is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LogRoom {
-    /// The octets of the entries in all segments.
+    /// The octets of entries.
     pub contents: u64,
-    /// The links that aren't folded.
+    /// Links.
     pub links: u64,
 }
+
+const KIB: u64 = 1_024;
+
+/// How far usual sets may fill the audit log. What lies past it is divided
+/// into shares, of which **nobody can use up another's.**
+pub const LOG_USUAL: LogRoom = LogRoom {
+    contents: 5_120 * KIB,
+    links: LINKS - 4_608,
+};
+
+/// Whose room in the log past [`LOG_USUAL`] an entry takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Share {
+    /// Nobody's: usual sets end there.
+    None,
+    /// That of the writers of one tree, for what takes away something that is
+    /// there: 0 grants and policies, 1 principals, 2 certificates, 3 the
+    /// catalog. So one writer's role is one share.
+    Writers(u8),
+    /// That of the sweeps. It has room for a leaf each for half of the nodes,
+    /// 71 octets, and for the entries around them that one writer can cause by
+    /// revoking one thing at a time. So nobody uses it up alone.
+    Sweeps,
+    /// That of the sets that delete what has expired.
+    Expired,
+    /// All that is left: the root's sessions, and erasure.
+    Root,
+}
+
+/// How many shares are counted: all but the root's.
+pub const SHARES: usize = 6;
+
+impl Share {
+    /// Its place among those that are counted.
+    pub(crate) const fn place(self) -> Option<usize> {
+        Some(match self {
+            Self::Writers(n) if n < 4 => n as usize,
+            Self::Sweeps => 4,
+            Self::Expired => 5,
+            _ => return None,
+        })
+    }
+
+    /// How large it is.
+    pub const fn room(self) -> LogRoom {
+        let (contents, links) = match self {
+            Self::None => (0, 0),
+            Self::Writers(_) => (192 * KIB, 512),
+            Self::Sweeps => (1_536 * KIB, 2_048),
+            Self::Expired => (256 * KIB, 256),
+            Self::Root => (512 * KIB, 256),
+        };
+        LogRoom { contents, links }
+    }
+
+    /// The share of the writers of a tree.
+    pub(crate) const fn of(tree: u8) -> Self {
+        Self::Writers(match tree {
+            2 => 1,
+            4 => 2,
+            5 => 3,
+            _ => 0,
+        })
+    }
+}
+
+// The shares are all that lies past the usual part.
+const _: () = {
+    let (a, b, c, d) = (
+        Share::Writers(0).room(),
+        Share::Sweeps.room(),
+        Share::Expired.room(),
+        Share::Root.room(),
+    );
+    let contents = 4 * a.contents + b.contents + c.contents + d.contents;
+    let links = 4 * a.links + b.links + c.links + d.links;
+    assert!(LOG_USUAL.contents + contents == CONTENTS);
+    assert!(LOG_USUAL.links + links == LINKS);
+    // An entry of either kind takes at least 90 octets beside its leaves.
+    let entries = a.contents / 90;
+    assert!(b.contents > NODES as u64 / 2 * 71 + entries * 130);
+};
 
 /// What a change may use up. **Whoever makes room gets more of it,** so that
 /// a full tree or a full log can't end a realm.
@@ -79,53 +167,47 @@ pub struct Room {
     pub nodes_kept: u32,
     /// Units of records that stay free.
     pub units_kept: u32,
-    /// The log.
-    pub log: LogRoom,
+    /// The share of the log that it may use.
+    pub log: Share,
     /// Revoked branches that may wait when it is done.
     pub sweeps: usize,
 }
 
-const KIB: u64 = 1_024;
-
 impl Room {
-    /// Usual sets.
+    /// Usual sets. **A set that revokes where nothing is counts as one,**
+    /// since it adds a marker, which stays for good, and takes nothing away.
     pub const USUAL: Self = Self {
         nodes_kept: NODES_KEPT,
         units_kept: UNITS_KEPT,
-        log: LogRoom {
-            contents: 6_144 * KIB,
-            links: LINKS - 2_048,
-        },
-        ..Self::CUTTING
-    };
-    /// Sets of nothing but revocations and deletions.
-    pub const CUTTING: Self = Self {
-        log: LogRoom {
-            contents: 6_656 * KIB,
-            links: LINKS - 1_024,
-        },
+        log: Share::None,
         sweeps: Self::ROOT.sweeps - CHANGES,
-        ..Self::ROOT
     };
-    /// The service's own sweeps and collection.
-    pub const UPKEEP: Self = Self {
-        log: LogRoom {
-            contents: 7_680 * KIB,
-            links: LINKS - 128,
-        },
-        ..Self::CUTTING
+    /// The service's own sets, which delete what has expired.
+    pub const EXPIRED: Self = Self {
+        nodes_kept: NODES_KEPT_EXPIRED,
+        units_kept: 0,
+        log: Share::Expired,
+        ..Self::USUAL
     };
-    /// The root's sessions, and erasure.
+    /// The root's sessions.
     pub const ROOT: Self = Self {
         nodes_kept: 0,
         units_kept: 0,
-        log: LogRoom {
-            contents: CONTENTS,
-            links: LINKS,
-        },
+        log: Share::Root,
         // So that a sweep of any of them never needs more than there is.
         sweeps: SWEEPS - SWEEPING,
     };
+
+    /// A set that does nothing but take away what is there, first in this
+    /// tree.
+    pub const fn cutting(tree: u8) -> Self {
+        Self {
+            nodes_kept: NODES_KEPT_CUTTING,
+            units_kept: 0,
+            log: Share::of(tree),
+            ..Self::USUAL
+        }
+    }
 }
 
 /// From where on `status` says that the log is filling: three quarters of the
@@ -133,8 +215,8 @@ impl Room {
 /// begins ([`FOLD_FROM`]) to where usual sets end, since a log that is folded
 /// in time is always near three quarters.
 pub const LOG_FILLING: LogRoom = LogRoom {
-    contents: Room::USUAL.log.contents / 4 * 3,
-    links: (FOLD_FROM + Room::USUAL.log.links) / 2,
+    contents: LOG_USUAL.contents / 4 * 3,
+    links: (FOLD_FROM + LOG_USUAL.links) / 2,
 };
 
 /// The rows of the table of segments that stay free for those that end by
@@ -252,6 +334,13 @@ pub const FOLD_FROM: u64 = LINKS / 4 * 3;
 pub const FOLD: u64 = 1_024;
 /// A day, in seconds.
 pub const DAY: i64 = 86_400;
+/// How long the node's date must have gone on evenly, in the service's own
+/// time, before anything is erased or deleted by it. A clock that is wrong for
+/// a while then does no harm.
+pub const DATE_HOLDS: u64 = 86_400 * SECOND;
+/// How far the date may be off from where it was, in seconds, and still have
+/// gone on evenly.
+pub const DATE_DRIFT: i64 = 3_600;
 
 /// One turn: what the service does for one message, or one piece of work of
 /// its own.

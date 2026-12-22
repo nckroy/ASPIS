@@ -273,7 +273,7 @@ impl Measured {
         caller: &Caller<'_>,
         set: &Asks,
     ) -> Result<(u64, bool), SetError> {
-        self.machine.sim().now += 30 * SECOND;
+        self.machine.sim().now += set.takes();
         let (changes, records) = (set.types(), set.records());
         let request = submit::Request {
             changes: Seq::from(&changes[..]),
@@ -309,8 +309,19 @@ fn the_largest_sets_fit_in_the_heap() {
             Ask::delete(path, &record)
         }))
     };
+    // More nodes than a writer's set may take, and more pages than the root's.
     let done = service.submit("64 deep deletions, refused", &CA, &gone(0..WEEKS));
+    assert_eq!(done, Err(SetError::NoSpace));
+    let signer = std::mem::replace(&mut service.machine.sim().signer, real(NEXT));
+    let from = service.machine.look().today().unwrap();
+    let key = tree_from(ROOT_CER, 2, NEXT, from - from % 86_400, 30);
+    let done = service.show(
+        "64 of them with a new key, refused",
+        |s| replace_key(s, &CEREMONY, &gone(0..WEEKS), key, EMPTY_CRL),
+        |done| done,
+    );
     assert_eq!(done, Err(SetError::Spread));
+    service.machine.sim().signer = signer;
     let set = gone(0..WEEKS / 2);
     let done = service.submit("32 deep deletions", &CA, &set);
     assert_eq!(done, Ok((service.life.epoch + 1, true)));

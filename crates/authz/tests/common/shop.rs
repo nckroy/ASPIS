@@ -189,8 +189,12 @@ impl Shop {
 
     fn new_child(&self, rng: &mut Rng, epoch: u64) -> Option<Wish> {
         let (i, above) = self.some_grant(rng)?;
-        if above.passes == 0 {
-            return None;
+        // The first level may have been told to stop sooner since.
+        let mut passes = above.passes.checked_sub(1)?;
+        if above.place.2 != 0 {
+            let Place(generation, a, ..) = above.place;
+            let first = &self.things[i].grants[&Place(generation, a, 0, 0)];
+            passes = passes.min(first.passes.checked_sub(2)?);
         }
         let mut then = self.clone();
         let children = above.children + 1;
@@ -200,7 +204,7 @@ impl Shop {
         } else {
             Place(generation, a, b, children)
         };
-        let mut grant = GrantAt::new(above.object, place, epoch, above.passes - 1);
+        let mut grant = GrantAt::new(above.object, place, epoch, passes);
         grant.expires = some_day(rng);
         let raised = GrantAt { children, ..above };
         let grants = &mut then.things[i].grants;

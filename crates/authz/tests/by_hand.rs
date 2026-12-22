@@ -149,10 +149,42 @@ fn a_lost_answer_is_read_back() {
         // The old root is still given, and nobody takes it for the newest.
         let newest = life.service.newest(&REPLICA).unwrap();
         assert!(newest.root.is_some() && !newest.current);
+        // A lower number would look like an older disk to a replica.
+        assert_eq!(newest.crl_number, 1);
         assert_eq!(life.settle(&set), done);
         life.recover();
         life.check();
         assert_eq!(life.service.status().epoch, if done { 2 } else { 1 });
+    }
+}
+
+/// A writer with a fault can't keep the service busy: a set that is refused
+/// counts, whatever is wrong with it.
+#[test]
+fn a_set_that_is_refused_counts_against_its_writers_rate() {
+    let elsewhere = Ask::put(person_path(1), person_record(2, true), None);
+    let too_late = new_person(1).next(9);
+    let covered = Ask::Revoke(vec![2, 0]);
+    let invalid = |e: &SetError| matches!(e, SetError::Invalid { .. });
+    let moved = |e: &SetError| *e == SetError::Moved(2);
+    type Is = fn(&SetError) -> bool;
+    let cases: [(Asks, Is, u32); 3] = [
+        (Asks::new([elsewhere]), invalid, 64),
+        (too_late, moved, 64),
+        (Asks::new([covered]), invalid, 256),
+    ];
+    for (set, is, burst) in cases {
+        let mut life = founded();
+        for _ in 0..burst {
+            let done = life.send(&REGISTRY, &set);
+            assert!(is(&done.unwrap_err()), "{done:?}");
+        }
+        let done = life.send(&REGISTRY, &set);
+        assert_eq!(done, Err(SetError::NotNow(WaitsFor::RATE)));
+        // Others go on, and so does this one after a while.
+        assert_eq!(life.send(&POLICY, &Asks::default()), Ok((1, false)));
+        life.machine.sim().now += 30 * SECOND;
+        assert_eq!(life.send(&REGISTRY, &new_person(1)), Ok((2, true)));
     }
 }
 

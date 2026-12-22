@@ -373,6 +373,71 @@ fn the_grant_above_may_be_passed_on_further() {
     );
 }
 
+/// A grant that may be passed on less than it could be when the one beneath
+/// it was made stops what comes later further down too.
+#[test]
+fn every_grant_above_may_be_passed_on_that_far() {
+    let below = |children| GrantAt {
+        children,
+        ..second()
+    };
+    let new = GrantAt::new(photos(), Place(1, 1, 1, 2), 4, 0);
+    let more = || {
+        let raised = below(2).put(Some(&below(1)));
+        Asks::new([raised, new.put(None)]).next(4)
+    };
+    for (passes, taken) in [(2, true), (1, false), (0, false)] {
+        let mut life = shop();
+        // A change of the grant's record in any case.
+        let less = GrantAt {
+            passes,
+            expires: Some(i64::from(u32::MAX)),
+            ..first()
+        };
+        life.make(&ALL, &set([less.put(Some(&first()))]));
+        let above = SetError::Invalid {
+            why: Why::ABOVE,
+            index: Some(1),
+        };
+        if taken {
+            life.make(&ALL, &more());
+        } else {
+            refused(&mut life, &more(), above);
+        }
+    }
+}
+
+/// A certificate authority revokes only under issuers that are there. Else it
+/// could fill the tree with markers of issuers that never were.
+#[test]
+fn a_revoked_certificates_issuer_exists() {
+    let mark = |prefix: Vec<u8>| set([Ask::Revoke(prefix)]);
+    let one = |issuer| certificate_path(issuer, 3_000, 1).octets().to_vec();
+    for of in [&|issuer| week(issuer, 3_000), &one as &dyn Fn(_) -> Vec<u8>] {
+        let mut life = shop();
+        let bad = SetError::Invalid {
+            why: Why::ISSUER,
+            index: Some(0),
+        };
+        let absent = mark(of(issuer(2)));
+        assert_eq!(life.send(&CA, &absent), Err(bad));
+        life.make(&CA, &mark(of(issuer(1))));
+        // The root may.
+        let done = life.new_key(&absent, tree(2, common::papers::NEXT), crl(2));
+        assert_eq!(
+            done,
+            Err(SetError::Invalid {
+                why: Why::OTHER_KEY,
+                index: None
+            })
+        );
+        life.machine.sim().signer = cheap(common::papers::NEXT);
+        let done = life.new_key(&absent, tree(2, common::papers::NEXT), crl(2));
+        assert_eq!(done, Ok(4));
+        life.check();
+    }
+}
+
 #[test]
 fn the_grantee_exists() {
     let grant = GrantAt {

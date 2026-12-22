@@ -106,6 +106,16 @@ pub(crate) enum Writer {
     Service,
 }
 
+impl Writer {
+    /// Whether it may write anything at all.
+    pub const fn may_submit(self) -> Result<(), SetError> {
+        match self {
+            Self::Client(role) if role.0 & WRITERS.0 == 0 => Err(SetError::NotYours),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A set whose form is right.
 #[derive(Debug)]
 pub(crate) struct Set<'a> {
@@ -143,10 +153,8 @@ impl<'a> Set<'a> {
                 index: None,
             });
         }
+        writer.may_submit()?;
         if let Writer::Client(role) = writer {
-            if role.0 & WRITERS.0 == 0 {
-                return Err(SetError::NotYours);
-            }
             for (i, change) in changes.iter().enumerate() {
                 may_write(role, &change, i, realm)?;
             }
@@ -208,11 +216,6 @@ impl<'a> Set<'a> {
             next,
             actor: actor.map(ObjectId::from_octets),
         })
-    }
-
-    /// Whether it does nothing but revoke and delete.
-    pub fn is_cutting(changes: &Seq<'_, Change<'_>>) -> bool {
-        !changes.iter().any(|c| matches!(c, Change::Put(_)))
     }
 
     /// What the set does at a path itself, or to a branch that the path is

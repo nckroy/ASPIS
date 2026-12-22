@@ -31,7 +31,7 @@ use aspis_authz::{Caller, Composite, error::ReadError, service::Phase};
 use aspis_interfaces::aspis::tree::v1::types::FileKind;
 use aspis_tree::{Hash, Item, Path, Prefix, root::SignedRoot};
 use aspis_tree_replica::{
-    Certificates, Next, Pins, Problem, Replica, Roots, Time, Tree,
+    Certificates, Next, Pins, Problem, Replica, Roots, Seen, Time, Tree,
     source::{Clock, Newest, Page, Part, Proved, Refused, Source, Trust},
 };
 use aspis_x509::EnterpriseNumber;
@@ -46,8 +46,10 @@ use common::{
         records::*,
         runs,
         shop::Shop,
+        sim::{Fate, Op},
     },
     model::root_of,
+    rest,
 };
 
 const STEPS: u64 = 200;
@@ -201,16 +203,12 @@ fn part(answer: aspis_authz::service::Answer) -> Part {
     }
 }
 
-type Seen = (u32, u64, Option<[u8; 32]>);
-
 fn roots(service: &Service, seen: Seen, seed: u64) -> Roots<Service> {
     let pins = Pins {
         realm: realm(),
         domain: DOMAIN,
         root_certificate: ROOT_CER,
-        generation: seen.0,
-        crl_number: seen.1,
-        accepted: seen.2,
+        seen,
     };
     Roots::new(
         service.clone(),
@@ -323,7 +321,7 @@ fn live(seed: u64, counts: &Counts) {
     let service = Service::new(life, &REPLICA, Rng::new(rng.next()));
     let mut papers = lives::Roots::new(real);
     let mut shop = Shop::default();
-    let mut watched = Watched::new(&service, (1, 0, None), rng.next());
+    let mut watched = Watched::new(&service, Seen::default(), rng.next());
     let call = *rng.pick(&[0, 1_000, 5_000, 20_000]).unwrap();
     let weather = Weather { call, page: 20 };
     let own = Rng::new(rng.next());
@@ -376,7 +374,7 @@ fn live(seed: u64, counts: &Counts) {
 
         if service.at().life.service.phase() == Phase::Restored {
             add(&counts.restored, 1);
-            let mut new = Watched::new(&service, (1, 0, None), rng.next());
+            let mut new = Watched::new(&service, Seen::default(), rng.next());
             new.step(&service, 4, counts);
             assert!(new.replica.roots().newest().is_none());
         }
@@ -402,7 +400,7 @@ fn live(seed: u64, counts: &Counts) {
         life.recover();
         life.check();
     }
-    let pins = Watched::new(&service, (1, 0, None), rng.next());
+    let pins = Watched::new(&service, Seen::default(), rng.next());
     for mut watched in [watched, pins] {
         watched.replica.changed();
         let mut bound = Bound::new(5_000, 60);
@@ -484,7 +482,7 @@ fn a_restored_disk_confirms_nothing() {
     let life = Life::<Composite>::founded(1, real(TREE));
     let service = Service::new(life, &REPLICA, Rng::new(1));
     let counts = Counts::default();
-    let mut runs = Watched::new(&service, (1, 0, None), 1);
+    let mut runs = Watched::new(&service, Seen::default(), 1);
     runs.step(&service, 100, &counts);
     let last = runs.replica.roots().confirmed().unwrap();
     assert!(runs.replica.decide_on(service.now()).is_ok());
@@ -493,7 +491,7 @@ fn a_restored_disk_confirms_nothing() {
     lives::moves(&mut service.at().life, &mut papers, &Met::default());
     service.at().life.idle();
     assert_eq!(service.at().life.service.phase(), Phase::Restored);
-    let mut starts = Watched::new(&service, (1, 0, None), 2);
+    let mut starts = Watched::new(&service, Seen::default(), 2);
     let mut bound = Bound::new(200, 60);
     while service.now() < last.after(BOUND + 60 * SECOND) {
         bound.step();
@@ -528,7 +526,7 @@ fn a_restored_disk_confirms_nothing() {
 fn the_network_servers_role_is_enough() {
     let life = Life::<Composite>::founded(1, real(TREE));
     let service = Service::new(life, &NETWORK, Rng::new(1));
-    let mut asker = Certificates::new(roots(&service, (1, 0, None), 1), 1);
+    let mut asker = Certificates::new(roots(&service, Seen::default(), 1), 1);
     let node = aspis_x509::Certificate::decode(include_bytes!("../../x509/tests/data/node.cer"));
     let rpc = aspis_x509::Certificate::decode(include_bytes!("../../x509/tests/data/rpc-ca.cer"));
     let (node, rpc) = (node.unwrap(), rpc.unwrap());
@@ -549,4 +547,29 @@ fn the_network_servers_role_is_enough() {
     assert_eq!(status.stands_until, before.after(BOUND));
     // The tree has none of them yet.
     assert!(path.resolve(status.statuses).is_err());
+}
+
+/// While the service reads back a commit whose answer was lost, it says that
+/// something may wait, and not that its disk is an older one.
+#[test]
+fn a_lost_commit_is_waited_for() {
+    let life = Life::<Composite>::founded(1, real(TREE));
+    let set = Asks::new([Ask::put(person_path(1), person_record(1, true), None)]);
+    life.machine.sim().reset(|_, op| match op {
+        Op::Commit => Fate::Silent { done: true },
+        _ => Fate::Well(MS),
+    });
+    let service = Service::new(life, &REPLICA, Rng::new(1));
+    let mut roots = roots(&service, Seen::default(), 1);
+    assert_eq!(rest(&mut roots, service.now()), None);
+    let done = service.at().life.send(&REGISTRY, &set);
+    assert_eq!(done, Err(aspis_authz::SetError::Unfinished));
+    roots.changed();
+    assert_eq!(rest(&mut roots, service.now()), Some(Problem::Waiting));
+    assert_eq!(roots.newest().unwrap().body().epoch().get(), 1);
+    assert!(service.at().life.settle(&set));
+    service.at().life.recover();
+    roots.changed();
+    assert_eq!(rest(&mut roots, service.now()), None);
+    assert_eq!(roots.newest().unwrap().body().epoch().get(), 2);
 }

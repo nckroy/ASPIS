@@ -243,6 +243,8 @@ pub struct Sim {
     pub signer: Signer,
     /// The date at the clock's 0, if the node has one.
     pub date: Option<i64>,
+    /// How many seconds the date that the service hears is wrong by.
+    pub wrong: i64,
 
     pub fates: Fates,
     /// The calls since the last reset, and the ones that the service made.
@@ -285,6 +287,7 @@ impl Sim {
             },
             signer,
             date: Some(1_800_000_000),
+            wrong: 0,
             fates: Box::new(|_, _| Fate::Well(SECOND / 1000)),
             ops: 0,
             trace: Vec::new(),
@@ -466,7 +469,7 @@ impl Sim {
         }
     }
 
-    /// The date now, in seconds, if the node has one.
+    /// The true date now, in seconds, if the node has one.
     pub fn today(&self) -> Option<i64> {
         self.date.map(|date| date + (self.now / SECOND) as i64)
     }
@@ -576,7 +579,7 @@ impl Calendar for Machine {
         let ends = (SMALL_LIMIT, (), (), ());
         let date = self.sim().call(Op::Date, until, ends, |sim| {
             let seconds = (sim.now / SECOND) as i64;
-            Date::new(sim.date? + seconds, (sim.now % SECOND) as u32)
+            Date::new(sim.date? + seconds + sim.wrong, (sim.now % SECOND) as u32)
         });
         date.ok()?
     }

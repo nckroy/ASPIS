@@ -137,7 +137,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             files: files.collect(),
         };
         let purpose = Purpose::First(realm, &accepted);
-        self.make(turn, caller, &set, writer, &Room::ROOT, &purpose)
+        self.make(turn, caller, &set, writer, &purpose)
             .map(|(epoch, _)| epoch)
     }
 
@@ -196,7 +196,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             }
             let accepted = Accepted { proven, files };
             let purpose = Purpose::NewKey(&accepted);
-            s.make(turn, caller, &set, writer, &Room::ROOT, &purpose)
+            s.make(turn, caller, &set, writer, &purpose)
                 .map(|(epoch, _)| epoch)
         })
     }
@@ -233,7 +233,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 files: Vec::from([(LIST, crl)]),
             };
             let purpose = Purpose::NewCrl(&accepted);
-            s.make(turn, caller, &set, writer, &Room::ROOT, &purpose)
+            s.make(turn, caller, &set, writer, &purpose)
                 .map(|(epoch, _)| epoch)
         })
     }

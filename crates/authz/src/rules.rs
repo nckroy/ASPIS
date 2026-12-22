@@ -165,6 +165,10 @@ pub(crate) struct Allowed {
     /// Whether the set changes nothing: no change, or revocations of what is
     /// revoked already.
     pub idle: bool,
+    /// Whether it does nothing but take away what is there, and the tree of
+    /// its first change. A revocation of a place where nothing is only adds a
+    /// marker, which stays for good.
+    pub cuts: Option<u8>,
 }
 
 /// The check of one set.
@@ -206,7 +210,7 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
 
     /// Whether the set may be made. It writes nothing.
     pub fn run(mut self) -> Result<Allowed, Stop> {
-        let mut idle = true;
+        let (mut idle, mut cuts) = (true, true);
         for (i, change) in self.set.changes.iter().enumerate() {
             self.disk.look()?;
             let found = self.before(change.place().first())?;
@@ -218,13 +222,18 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                     self.old.push(None);
                     continue;
                 }
-                (Asked::Revoke { .. }, _) => None,
+                (Asked::Revoke { prefix, .. }, found) => {
+                    self.has_an_issuer(i)?;
+                    cuts &= !matches!(found, Found::Absent) || self.is_there(prefix)?;
+                    None
+                }
                 (_, Found::Revoked { .. }) => return Err(SetError::Covered(index).into()),
                 (Asked::Put { was, .. }, found) => {
                     let old = present(found);
                     if old.map(|r| r.hash) != *was {
                         return Err(SetError::Conflict(index).into());
                     }
+                    cuts = false;
                     old
                 }
                 (Asked::Delete { was, .. }, found) => {
@@ -250,10 +259,37 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                 }
             }
         }
+        let first = self.set.changes.first().map(Asked::place);
         Ok(Allowed {
             old: self.old,
             idle,
+            cuts: first.filter(|_| cuts).map(|place| place.first().tree()),
         })
+    }
+
+    /// A certificate authority revokes nothing of an issuer whose head isn't
+    /// there, as it writes no certificate of one. Else it could fill the tree
+    /// with the markers of issuers that never were.
+    fn has_an_issuer(&mut self, i: usize) -> Result<(), Stop> {
+        let (Writer::Client(_), Some(Asked::Revoke { unit, .. })) =
+            (self.writer, self.set.changes.get(i))
+        else {
+            return Ok(());
+        };
+        let (Unit::Week(part, _) | Unit::Record(Key::Certificate { issuer: part, .. })) = unit
+        else {
+            return Ok(());
+        };
+        match self.before(&Key::IssuerHead(*part).path())? {
+            Found::Present(_) => Ok(()),
+            _ => Err(invalid(Why::ISSUER, i).into()),
+        }
+    }
+
+    /// Whether anything is in a branch before the set.
+    fn is_there(&mut self, prefix: &Prefix) -> Result<bool, Trouble> {
+        let mut cursor = Cursor::new(self.top, *prefix, None);
+        Ok(cursor.next(self.disk).map_err(trouble)?.is_some())
     }
 
     // ---- The tree before and after ---------------------------------------
@@ -552,18 +588,20 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
             let of_grant = || grant(octets).map(|g| g.highest_child.into());
             head(octets).map(|h| h.highest).or_else(of_grant)
         };
-        // Every grant above it is live, and the one above may be passed on by
-        // more steps than this one.
+        // Every grant above it is live, and may be passed on this far, however
+        // much further those between once could be.
         let mut next = above(levels);
-        let mut fewest = Some(new.may_pass_on);
+        let mut fewest = new.may_pass_on;
         while let Some(levels) = next {
             let octets = self.record_after(&at(levels))?;
             let Some(g) = octets.as_deref().and_then(grant) else {
                 return Ok(Err(Why::ABOVE));
             };
-            if fewest.take().is_some_and(|fewest| g.may_pass_on <= fewest) {
+            if g.may_pass_on <= fewest {
                 return Ok(Err(Why::ABOVE));
             }
+            // At most the largest that it was compared with.
+            fewest += 1;
             if g.object != new.object {
                 return Ok(Err(Why::HEAD));
             }

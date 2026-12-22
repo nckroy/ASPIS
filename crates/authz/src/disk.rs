@@ -326,28 +326,25 @@ impl<W: World> Disk<'_, W> {
         }
     }
 
-    /// Writes an entry and its link, and says so in the state. The log may be
-    /// filled up to `room`.
+    /// Writes an entry and its link, and says so in the state. Past the usual
+    /// part of the log it takes the room of this share.
     pub fn append(
         &mut self,
         state: &mut State,
         new: &NewEntry<'_>,
-        room: LogRoom,
+        share: Share,
     ) -> Result<Point, Trouble> {
         const LEN: Trouble = Trouble::Damaged("an entry's length");
-        let (newest, folded) = state
-            .realm
-            .map_or((Point::NONE, Point::NONE), |r| (r.newest, r.folded));
+        let newest = state.realm.map_or(Point::NONE, |r| r.newest);
         let number = newest.number.checked_add(1).ok_or(Trouble::LogFull)?;
-        if number - folded.number > room.links {
-            return Err(Trouble::LogFull);
-        }
         let len = HEAD + new.what.len() + new.who.len();
         let len = u32::try_from(len).map_err(|_| LEN)?;
-        if state.contents() + u64::from(len) > room.contents {
-            return Err(Trouble::LogFull);
-        }
+        state.take_room(share, len).ok_or(Trouble::LogFull)?;
+        // The clock was set back, or was ahead before. The next entry with a
+        // date that isn't older says enough of this one's age.
+        let latest = state.latest_date();
         let date = new.date.map(|d| d.seconds());
+        let date = date.filter(|date| latest.is_none_or(|latest| *date >= latest));
         let (row, at, id) = self.room_in_segment(state, len, date, new)?;
         let head = Head {
             kind: new.kind,

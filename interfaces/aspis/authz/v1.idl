@@ -60,8 +60,8 @@ interface authz {
         policy = 1,
         /// Writes and reads tree 2 (principals and groups).
         registry = 2,
-        /// Writes certificates in tree 4, under an issuer whose head is there
-        /// and isn't the root's. Reads tree 4.
+        /// Writes and revokes certificates in tree 4, under an issuer whose
+        /// head is there and isn't the root's. Reads tree 4.
         ca = 4,
         /// Writes and reads tree 5, the catalog's. Its keys aren't defined
         /// before C51, so every record there is refused until then.
@@ -138,7 +138,9 @@ interface authz {
         storage = 6,
         /// The entropy service didn't answer.
         entropy = 7,
-        /// This client has sent sets too fast.
+        /// This client has sent too many sets, or too many octets of new
+        /// records. A set that is refused counts too, unless the answer is
+        /// `not_now`.
         rate = 8,
         /// Too many revoked branches are still to be cleared away.
         sweeps = 9,
@@ -192,7 +194,8 @@ interface authz {
         /// Something is still beneath the grant. It must be revoked, not
         /// deleted.
         beneath = 16,
-        /// The certificate's issuer has no head, or it is another's.
+        /// The issuer of a certificate, or of what a certificate authority
+        /// revokes, has no head, or it is another's.
         issuer = 17,
         /// The certificate isn't one that the root gave to this realm's tree
         /// key, or its dates don't hold now.
@@ -290,8 +293,12 @@ interface authz {
     [refused]
     error moved = 5 { epoch: u64 };
 
-    /// The tree or the disk is full. Revocations and deletions still have
-    /// some room of their own.
+    /// The tree or the disk is full. A set that does nothing but delete, and
+    /// revoke what is there, still has some room, and fewer changes may pass
+    /// where many don't. `replace_key` has the most.
+    ///
+    /// **A revocation of a place where nothing is counts as a `put` here,**
+    /// since its marker stays for good.
     [refused]
     error no_space = 6;
 
@@ -301,8 +308,9 @@ interface authz {
     error spread = 7;
 
     /// The audit log is full, and nothing in it is old enough to erase.
-    /// Revocations and deletions have room of their own, and `replace_key`
-    /// has more. It may bring a realm's record with a shorter
+    /// Deletions and revocations of what is there have room of their own, a
+    /// share for each role that writes, which no other role can use up. So has
+    /// `replace_key`, which may bring a realm's record with a shorter
     /// `keep_log_days`.
     [refused]
     error log_full = 8;
@@ -320,8 +328,9 @@ interface authz {
     [refused, retry(later)]
     error not_now = 11 { waits_for: waits_for };
 
-    /// The set is stored as this epoch, and isn't signed yet. It will be. No
-    /// reader sees it before. Wait on `changed`, and don't send it again.
+    /// The set is stored as this epoch, and isn't signed yet. It will be.
+    /// Neither `newest` nor `prove` of [aspis.tree/1] shows it before. `list`,
+    /// `record` and `changes` do. Wait on `changed`, and don't send it again.
     error unsigned = 12 { epoch: u64 };
 
     /// Whether the set was stored isn't known yet. Wait on `changed`, and

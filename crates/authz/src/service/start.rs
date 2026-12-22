@@ -586,6 +586,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             octets,
             verified,
             top: realm.top,
+            crl_number: realm.crl_number,
             whole: true,
         });
         self.retry = Retry::NONE;

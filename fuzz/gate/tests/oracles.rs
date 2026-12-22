@@ -2398,13 +2398,17 @@ fn authz_state_checks_catch_a_wrong_reader() {
     };
     common::on_big_stack(|| {
         // Headers.
-        let whole = |name| -> [u8; 792] { golden(name).try_into().unwrap() };
+        let whole = |name| -> [u8; 840] { golden(name).try_into().unwrap() };
         let lost = StateError::Damaged("");
-        for (name, kind) in [("header-none", "no-realm"), ("header-realm", "realm")] {
+        for (name, kind, wrong) in [
+            ("header-none", "no-realm", "restored"),
+            ("header-realm", "realm", "restored"),
+            ("header-restored", "restored", "realm"),
+        ] {
             let good = whole(name);
             assert_eq!(Header::decode(&good).unwrap().encode(), good);
             assert!(!panics(|| check_header(&good, Ok((kind, good)))));
-            assert!(panics(|| check_header(&good, Ok(("restored", good)))));
+            assert!(panics(|| check_header(&good, Ok((wrong, good)))));
             assert!(panics(|| check_header(&good, Err(lost))));
             assert!(panics(|| check_header(&good, Err(StateError::Format(1)))));
             let mut other = good;

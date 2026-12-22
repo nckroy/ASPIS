@@ -79,3 +79,7 @@ path = "tests/limits.rs"
 [[test]]
 name = "real"
 path = "tests/real.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"

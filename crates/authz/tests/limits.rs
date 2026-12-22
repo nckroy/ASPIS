@@ -87,10 +87,17 @@ fn the_largest_sets_on_a_nearly_full_tree() {
             Ask::delete(path, &record)
         }))
     };
+    // A writer's have too few nodes, and the root's too few pages.
     let done = life.send(&CA, &gone(0..WEEKS));
+    assert_eq!(done, Err(SetError::NoSpace));
+    let signer = std::mem::replace(&mut life.machine.sim().signer, cheap(NEXT));
+    let from = life.machine.look().today().unwrap();
+    let certificate = tree_from(ROOT_CER, 2, NEXT, from - from % 86_400, 30);
+    let done = life.new_key(&gone(0..WEEKS), certificate, EMPTY_CRL);
     assert_eq!(done, Err(SetError::Spread));
+    life.machine.sim().signer = signer;
     life.check();
-    // In halves it passes, as the error says.
+    // In halves they pass, as the errors say.
     for half in [0..WEEKS / 2, WEEKS / 2..WEEKS] {
         show("32 deep deletions", &pages_of(&mut life, &CA, &gone(half)));
         life.check();
@@ -141,7 +148,7 @@ fn sixteen(n: u32) -> (Asks, Asks) {
 
 /// Sends a set after so many days, and lets the service do its work.
 fn after(life: &mut Life<Cheap>, days: u64, set: &Asks) -> Result<(), SetError> {
-    life.machine.sim().now += days * 86_400 * SECOND + 30 * SECOND;
+    life.machine.sim().now += days * 86_400 * SECOND + set.takes();
     let done = life.send(&POLICY, set);
     life.idle();
     done.map(|(_, changed)| assert!(changed))
@@ -206,13 +213,13 @@ fn the_log_ends_with_its_room_and_goes_on() {
     let contents = |life: &Life<Cheap>| life.service.state().unwrap().contents();
     assert_eq!(end, SetError::LogFull);
     assert!(warned);
-    let most = Room::USUAL.log.contents;
+    let most = LOG_USUAL.contents;
     assert!(contents(&life) > most - 131_072 && contents(&life) <= most);
     life.check();
     for n in 0..n {
         assert_eq!(after(&mut life, 0, &sixteen(n).1), Ok(()));
     }
-    assert!(contents(&life) <= Room::CUTTING.log.contents);
+    assert!(contents(&life) <= most + Share::Writers(0).room().contents);
     life.restart(true);
     life.recover();
     life.check();
