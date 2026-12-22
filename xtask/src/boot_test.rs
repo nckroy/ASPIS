@@ -278,7 +278,7 @@ const NEVER: &[&str] = &[
     // The pages of an entry that has ended.
     "'s end gave back",
     " pages are to lend, of ",
-    "the pages can't be counted",
+    "'s end a job still has ",
     "the memory server has only ",
     "still has a process",
     "the teardown of the entry",

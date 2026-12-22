@@ -39,7 +39,9 @@ use idl_rt::kernel::Slot;
 use crate::cores::Cores;
 use crate::entry::Starts;
 use crate::lending;
-use crate::memory::{self, Memory, NotLent, code, free_pages, root_and_lent, set_job_endpoint};
+use crate::memory::{
+    self, Memory, NotLent, code, free_pages, held_below, root_and_lent, set_job_endpoint,
+};
 #[cfg(aspis_test_build)]
 use crate::slots::move_into;
 use crate::slots::{Place, Rows, copy, delete, revoke};
@@ -408,11 +410,22 @@ fn came_back(on: &Starts<'_>, run: Run) {
     // The kernel's own checkers cover it in more ways, so only a test build
     // takes the time.
     if cfg!(aspis_test_build) {
-        let all = root_and_lent(&on.root, |n| instance(&on.slots.rows, n));
-        let (Some(all), Some(before)) = (all, on.pool) else {
-            log!(ERROR, "after {name}'s end the pages can't be counted");
-            return;
+        // Nothing else has a job below the entry's own.
+        match held_below(&service(&on.slots.rows, run.entry)) {
+            Some(0) => {}
+            n => log!(ERROR, "after {name}'s end a job still has {n:?} pages"),
+        }
+        let all = match root_and_lent(&on.root, |n| instance(&on.slots.rows, n)) {
+            Ok(n) => n,
+            Err((sum, all)) => {
+                log!(
+                    ERROR,
+                    "after {name}'s end {sum} pages are to lend, of {all}: some job has the others"
+                );
+                return;
+            }
         };
+        let before = on.pool.unwrap_or(0);
         // The memory server gives the store whole originals, and nothing
         // ever takes one back.
         let grown = all.checked_sub(before);

@@ -239,7 +239,13 @@ pub fn run(start: &mut Start<'_>) -> ! {
         original,
     };
     // After the engine's own first use of the root job's pages.
-    starts.pool = root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n));
+    starts.pool = match root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n)) {
+        Ok(n) => Some(n),
+        Err((sum, all)) => {
+            log!(ERROR, "at the start {sum} pages are to lend, of {all}");
+            None
+        }
+    };
     boot(&mut starts, scale)
 }
 

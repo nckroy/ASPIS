@@ -32,7 +32,7 @@ use aspis_memory::handover::{self, Kept};
 use aspis_memory::pieces::ORIGINALS;
 use aspis_memory::settings::Wanted;
 use aspis_rt::interfaces::cnode::v1::{self as cnode, types::Rights};
-use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
+use aspis_rt::interfaces::job::v1::{self as job, plain::JobDetails, types::Unit};
 use aspis_rt::kernel::{CNode, Job, Memory as Object};
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::start::Start;
@@ -247,27 +247,48 @@ pub fn used_pages(of: &Job) -> u64 {
     }
 }
 
-/// The pages that are the root job's, or lent to one of `jobs`: the same
-/// count for as long as the root server runs, but for the originals that the
-/// memory server gives the store, since each job that ends gives back what it
-/// borrowed. A piece isn't counted: its pages are the memory server's, and
-/// were never the store's. None if the count changes each time it is made:
-/// the memory server lends and takes back meanwhile.
-pub fn root_and_lent(root: &Job, jobs: impl Fn(usize) -> Job) -> Option<u64> {
-    let own = || free_pages(root) + used_pages(root);
+/// The root job's own reservation, if what it has and what it lent to `jobs`
+/// add up to that, as they must while these are all the jobs that borrow
+/// (`kjob`'s fourth invariant). It stays the same for as long as the root
+/// server runs, but for the originals that the memory server gives the store,
+/// since each job that ends gives back what it borrowed. A piece isn't
+/// counted: its pages are the memory server's, and were never the store's.
+///
+/// Otherwise the sum, and what it should have been. The memory server lends
+/// and takes back meanwhile, so it is made again up to [`COUNTS`] times.
+pub fn root_and_lent(root: &Job, jobs: impl Fn(usize) -> Job) -> Result<u64, (u64, u64)> {
     let lent = |n| {
         job::Calls::info(&jobs(n))
             .map_or(0, |i| i.borrowed.saturating_sub(i.details.piece_borrowed))
     };
-    (0..COUNTS).find_map(|_| {
-        let before = own();
-        let lent: u64 = (0..ENTRIES).map(lent).sum();
-        (own() == before).then_some(before + lent)
-    })
+    let mut last = (0, 0);
+    for _ in 0..COUNTS {
+        let Ok(is) = job::Calls::info(root) else {
+            continue;
+        };
+        let sum = held(&is.details) + (0..ENTRIES).map(lent).sum::<u64>();
+        if sum == is.reserved {
+            return Ok(sum);
+        }
+        last = (sum, is.reserved);
+    }
+    Err(last)
 }
 
 /// How often [`root_and_lent`] counts at the most.
 const COUNTS: usize = 50;
+
+/// The pages that a job itself holds.
+fn held(is: &JobDetails) -> u64 {
+    is.free + is.frames + is.slab + is.tables + is.piece_reserved + is.piece_borrowed
+}
+
+/// The pages that jobs below this one hold, whether the root server knows
+/// them or not.
+pub fn held_below(of: &Job) -> Option<u64> {
+    let is = job::Calls::info(of).ok()?.details;
+    Some(is.subtree.saturating_sub(held(&is)))
+}
 
 /// The number of a job call's error, or 0.
 pub fn code(e: &CallError<'_, job::errors::Error<'_>>) -> u32 {
