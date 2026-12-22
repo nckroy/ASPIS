@@ -59,6 +59,7 @@ members = [
     "crates/session",
     "crates/manager",
     "crates/names",
+    "crates/time",
     "crates/idl",
     "crates/interfaces",
     "crates/idl-fixtures",

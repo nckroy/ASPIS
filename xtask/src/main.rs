@@ -1412,6 +1412,8 @@ fn host_tests() {
                 "-p",
                 "aspis-authzen",
                 "-p",
+                "aspis-time",
+                "-p",
                 "xtask",
             ]),
     );
@@ -2764,6 +2766,8 @@ fn lint() {
         "-p",
         "aspis-authzen",
         "-p",
+        "aspis-time",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -2928,8 +2932,9 @@ fn lint() {
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
     // library, without its `testing` feature (C28), aspis-tree, the
     // authorization tree, which the authorization service and every node's
-    // replica run (C27), and aspis-authzen, with which every manager asks the
-    // policy decision point (C31).
+    // replica run (C27), aspis-authzen, with which every manager asks the
+    // policy decision point (C31), and aspis-time, the clock's logic and the
+    // time service's client (C34a).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2955,6 +2960,7 @@ fn lint() {
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree"])
             .args(["-p", "aspis-authzen"])
+            .args(["-p", "aspis-time"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
