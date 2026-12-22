@@ -96,8 +96,12 @@ impl CaCertificate {
         Ok(found)
     }
 
-    /// Everything [`Self::from_certificate`] checks but the signature.
-    fn read(certificate: &Certificate, anchor: &TrustAnchor) -> Result<Self, ProfileError> {
+    /// Everything [`Self::from_certificate`] checks but the signature, for a
+    /// caller that checks the signature later.
+    pub(crate) fn read(
+        certificate: &Certificate,
+        anchor: &TrustAnchor,
+    ) -> Result<Self, ProfileError> {
         let name = CaName::parse(certificate.subject()).map_err(|_| ProfileError::Subject)?;
         let policies = certificate.extensions().certificate_policies.as_ref();
         let policy = match policies.map(|e| e.value().as_slice()) {

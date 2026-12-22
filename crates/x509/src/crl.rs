@@ -24,7 +24,9 @@ use crate::shape::Limits;
 use crate::signed::{Signed, check_algorithm};
 use crate::strict::strict;
 use crate::write::{self, context_constructed, sequence};
-use crate::{DecodeError, KeyId, Name, ProfileError, SerialNumber, UnixTime, Validity, WriteError};
+use crate::{
+    CaName, DecodeError, KeyId, Name, ProfileError, SerialNumber, UnixTime, Validity, WriteError,
+};
 
 /// The most certificates a CRL may revoke.
 pub const MAX_REVOCATIONS: usize = 1_024;
@@ -280,6 +282,11 @@ impl VerifiedCrl {
     /// The identifier of the key of the root that issued it.
     pub fn issuer_key(&self) -> KeyId {
         self.0.issuer_key
+    }
+
+    /// Whether the root with this name and key issued it.
+    pub(crate) fn is_from(&self, name: &CaName, key: KeyId) -> bool {
+        self.0.issuer == name.to_name() && self.0.issuer_key == key
     }
 
     /// The revoked certificates, by ascending serial number.

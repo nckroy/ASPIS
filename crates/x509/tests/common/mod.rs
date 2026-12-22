@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 #[path = "../../../crypto/tests/common/mod.rs"]
 pub mod vectors;
 
+pub mod columns;
 pub mod pki;
 
 /// RFC 10073's test of our algorithm, from aspis-crypto's copy.
@@ -125,15 +126,29 @@ impl Parts {
     }
 
     pub fn build(&self) -> Vec<u8> {
-        let list = tlv(0x30, &[&self.extensions.concat()]);
-        self.build_with(&tlv(0xa3, &[&list]))
+        self.build_with(&self.extension_field())
+    }
+
+    /// The octets a signature covers.
+    pub fn tbs(&self) -> Vec<u8> {
+        self.content(&self.extension_field())
+    }
+
+    fn extension_field(&self) -> Vec<u8> {
+        tlv(0xa3, &[&tlv(0x30, &[&self.extensions.concat()])])
     }
 
     /// The certificate with `extensions` as the whole last field.
     pub fn build_with(&self, extensions: &[u8]) -> Vec<u8> {
+        let tbs = self.content(extensions);
+        tlv(0x30, &[&tbs, &self.algorithm, &self.signature])
+    }
+
+    /// The signed part, with `extensions` as the whole last field.
+    fn content(&self, extensions: &[u8]) -> Vec<u8> {
         let validity = tlv(0x30, &[&self.not_before, &self.not_after]);
         let key_info = tlv(0x30, &[&self.key_algorithm, &self.key]);
-        let tbs = tlv(
+        tlv(
             0x30,
             &[
                 &self.version,
@@ -146,7 +161,6 @@ impl Parts {
                 &self.unique_ids,
                 extensions,
             ],
-        );
-        tlv(0x30, &[&tbs, &self.algorithm, &self.signature])
+        )
     }
 }

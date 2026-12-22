@@ -75,3 +75,11 @@ path = "tests/crl.rs"
 [[test]]
 name = "bundle"
 path = "tests/bundle.rs"
+
+[[test]]
+name = "path"
+path = "tests/path.rs"
+
+[[test]]
+name = "genesis"
+path = "tests/genesis.rs"

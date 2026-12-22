@@ -291,6 +291,17 @@ pub(crate) fn requested(
     Ok(list)
 }
 
+/// The most DNS names of an HTTPS server's certificate.
+pub const MAX_HOSTS: usize = 16;
+
+/// Whether `hosts` may be the names of an HTTPS server of `realm`: 1 to
+/// [`MAX_HOSTS`], each once, in the realm's domain and with no wildcard.
+pub(crate) fn are_hosts_of(realm: &RealmDomain, hosts: &[&str]) -> bool {
+    let repeated = |i: usize, host| hosts.iter().take(i).any(|before| before == host);
+    (1..=MAX_HOSTS).contains(&hosts.len())
+        && (hosts.iter().enumerate()).all(|(i, host)| realm.covers(host) && !repeated(i, host))
+}
+
 /// What every certificate that isn't a CA's starts with.
 fn end_entity() -> Vec<Expected> {
     alloc::vec![

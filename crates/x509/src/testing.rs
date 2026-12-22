@@ -8,9 +8,14 @@
 //! 5612 reserves for documentation. Whether ASPIS registers a number of its
 //! own is an open question for the project owner (ADR 0083, rule 9).
 
+use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
-use crate::{EnterpriseNumber, RealmPolicy};
+use crate::path::{self, NeedsCrl, NeedsTree, Purpose};
+use crate::{
+    Certificate, EnterpriseNumber, PathError, ProfileError, RealmDomain, RealmPolicy, TrustAnchor,
+    UnixTime,
+};
 
 /// The test realm's domain, under a name reserved for tests (RFC 6761).
 pub const REALM: &str = "realm.test";
@@ -29,4 +34,31 @@ pub fn realm_id() -> ObjectId {
 /// The test realm's policies.
 pub fn realm_policy() -> Option<RealmPolicy> {
     RealmPolicy::derive(EnterpriseNumber::example(), &realm_id()).ok()
+}
+
+/// [`path::validate`], with `check` in place of [`Certificate::verify`]: it
+/// says whether a key signed a certificate. A test counts the calls, or
+/// needs no signature.
+pub fn validate_with(
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    leaf: &Certificate,
+    candidates: &[&[u8]],
+    anchor: &TrustAnchor,
+    peer_realm: &RealmDomain,
+    purpose: Purpose<'_>,
+    now: UnixTime,
+) -> Result<NeedsTree, PathError> {
+    path::validate_with(check, leaf, candidates, anchor, peer_realm, purpose, now)
+}
+
+/// [`path::validate_tree_signer`], with `check` in place of
+/// [`Certificate::verify`].
+pub fn validate_tree_signer_with(
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    certificate: &Certificate,
+    anchor: &TrustAnchor,
+    number: EnterpriseNumber,
+    now: UnixTime,
+) -> Result<NeedsCrl, PathError> {
+    path::validate_tree_signer_with(check, certificate, anchor, number, now)
 }
