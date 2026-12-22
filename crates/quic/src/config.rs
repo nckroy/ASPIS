@@ -46,6 +46,10 @@ pub const STREAM_WINDOW: u32 = 64 * 1024;
 pub const CONNECTION_WINDOW: u32 = 128 * 1024;
 /// The octets that this node keeps for each peer until they have arrived.
 pub const SEND_WINDOW: u64 = 128 * 1024;
+/// The packets that may wait until the peer says that they have come. Each is
+/// remembered, however short it is. 128 KiB are at most 110 whole ones, so
+/// this holds back only very many short ones.
+pub const UNACKNOWLEDGED_PACKETS: usize = 128;
 /// A connection on which nothing comes for this long is over. The peer's
 /// may be shorter, and then holds.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -139,6 +143,7 @@ pub fn transport() -> TransportConfig {
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         .receive_window(VarInt::from_u32(CONNECTION_WINDOW))
         .send_window(SEND_WINDOW)
+        .max_unacked_packets(UNACKNOWLEDGED_PACKETS)
         .max_idle_timeout(Some(idle))
         .keep_alive_interval(None)
         .initial_mtu(FIRST_DATAGRAM)

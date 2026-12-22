@@ -36,11 +36,11 @@ type Net = World<Real>;
 const A: usize = 0;
 const KIB: usize = 1024;
 
-/// What a connection keeps of what it is to send, at most, with half of its
-/// packets lost: the most of `quic_heap`'s "all that may come, and sending"
+/// What a connection keeps of what it is to send, at most, when nothing of it
+/// is acknowledged: the most of `quic_heap`'s "and nothing is acknowledged"
 /// less that of "all that may come". The engine sends nothing yet but its
 /// hello (step 4 of C29).
-const SENDING: usize = (419 - 277) * KIB;
+const SENDING: usize = (459 - 260) * KIB;
 
 /// What a handshake can be made to keep besides, of CRYPTO data behind a
 /// gap: as much as `crypto_buffer_size` allows, with quinn's 8 KiB of waste
@@ -76,13 +76,14 @@ fn meter(world: &mut Net) -> Arc<Mutex<Count>> {
 }
 
 /// A peer that fills packets with padding, and waits for no
-/// acknowledgment.
+/// acknowledgment. It has no limit on what it remembers itself.
 fn hostile() -> TransportConfig {
     let mut transport = transport();
     let mut reno = NewRenoConfig::default();
     reno.initial_window(10 << 20);
     transport.congestion_controller_factory(Arc::new(reno));
     transport.pad_to_mtu(true).mtu_discovery_config(None);
+    transport.max_unacked_packets(usize::MAX);
     transport
 }
 

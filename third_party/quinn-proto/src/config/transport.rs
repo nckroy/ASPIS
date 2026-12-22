@@ -40,6 +40,7 @@ pub struct TransportConfig {
     pub(crate) min_mtu: u16,
     pub(crate) mtu_discovery_config: Option<MtuDiscoveryConfig>,
     pub(crate) pad_to_mtu: bool,
+    pub(crate) max_unacked_packets: usize,
     pub(crate) ack_frequency_config: Option<AckFrequencyConfig>,
 
     pub(crate) persistent_congestion_threshold: u32,
@@ -237,6 +238,18 @@ impl TransportConfig {
         self
     }
 
+    /// Maximum number of ACK-eliciting packets, in each packet number space, that may wait for the
+    /// peer's acknowledgment. Defaults to `usize::MAX`
+    ///
+    /// The congestion window counts bytes, but each packet has to be remembered, and a small one
+    /// costs many times its size. At this number nothing more is sent but probes, as when the
+    /// window is full. Probes stay few: the time to the next one doubles until the peer
+    /// acknowledges something, and if that is an old packet, its age is the new RTT sample.
+    pub fn max_unacked_packets(&mut self, value: usize) -> &mut Self {
+        self.max_unacked_packets = value;
+        self
+    }
+
     /// Specifies the ACK frequency config (see [`AckFrequencyConfig`] for details)
     ///
     /// The provided configuration will be ignored if the peer does not support the acknowledgement
@@ -386,6 +399,7 @@ impl Default for TransportConfig {
             min_mtu: INITIAL_MTU,
             mtu_discovery_config: Some(MtuDiscoveryConfig::default()),
             pad_to_mtu: false,
+            max_unacked_packets: usize::MAX,
             ack_frequency_config: None,
 
             persistent_congestion_threshold: 3,
@@ -423,6 +437,7 @@ impl fmt::Debug for TransportConfig {
             min_mtu,
             mtu_discovery_config,
             pad_to_mtu,
+            max_unacked_packets,
             ack_frequency_config,
             persistent_congestion_threshold,
             keep_alive_interval,
@@ -452,6 +467,7 @@ impl fmt::Debug for TransportConfig {
             .field("min_mtu", min_mtu)
             .field("mtu_discovery_config", mtu_discovery_config)
             .field("pad_to_mtu", pad_to_mtu)
+            .field("max_unacked_packets", max_unacked_packets)
             .field("ack_frequency_config", ack_frequency_config)
             .field(
                 "persistent_congestion_threshold",

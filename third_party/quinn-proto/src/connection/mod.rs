@@ -77,7 +77,9 @@ use spaces::Retransmits;
 use spaces::{PacketNumberFilter, PacketSpace, SendableFrames, SentPacket, ThinRetransmits};
 
 mod stats;
-pub use stats::{ConnectionStats, FrameStats, PathStats, ReassemblyStats, UdpStats};
+pub use stats::{
+    ConnectionStats, FrameStats, PathStats, ReassemblyStats, UdpStats, UnacknowledgedStats,
+};
 
 mod streams;
 #[cfg(fuzzing)]
@@ -618,7 +620,11 @@ impl Connection {
                     debug_assert!(untracked_bytes <= segment_size as u64);
 
                     let bytes_to_send = segment_size as u64 + untracked_bytes;
-                    if self.path.in_flight.bytes + bytes_to_send >= self.path.congestion.window() {
+                    // The window counts octets, and small packets cost more to remember
+                    if self.path.in_flight.bytes + bytes_to_send >= self.path.congestion.window()
+                        || self.spaces[space_id].unacked_ack_eliciting()
+                            >= self.config.max_unacked_packets
+                    {
                         space_idx += 1;
                         congestion_blocked = true;
                         // We continue instead of breaking here in order to avoid
@@ -1312,6 +1318,9 @@ impl Connection {
         self.streams.record_kept(&mut stats.reassembly);
         for space in &self.spaces {
             space.crypto_keeper.record(&mut stats.reassembly);
+            let ack_eliciting = space.unacked_ack_eliciting();
+            stats.unacknowledged.ack_eliciting += ack_eliciting;
+            stats.unacknowledged.others += space.sent_packets.len() - ack_eliciting;
         }
 
         stats
@@ -2298,7 +2307,7 @@ impl Connection {
         space.crypto_stream.clear();
         space.time_of_last_ack_eliciting_packet = None;
         space.loss_time = None;
-        let sent_packets = mem::take(&mut space.sent_packets);
+        let sent_packets = space.take_all();
         for packet in sent_packets.into_values() {
             self.remove_in_flight(&packet);
         }
@@ -2627,7 +2636,7 @@ impl Connection {
                     });
 
                 // Retransmit all 0-RTT data
-                let zero_rtt = mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
+                let zero_rtt = self.spaces[SpaceId::Data].take_all();
                 for info in zero_rtt.into_values() {
                     self.remove_in_flight(&info);
                     self.spaces[SpaceId::Data].pending |= info.retransmits;
@@ -2781,7 +2790,7 @@ impl Connection {
                     self.spaces[SpaceId::Data].pending = Retransmits::default();
 
                     // Discard 0-RTT packets
-                    let sent_packets = mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
+                    let sent_packets = self.spaces[SpaceId::Data].take_all();
                     for packet in sent_packets.into_values() {
                         self.remove_in_flight(&packet);
                     }
