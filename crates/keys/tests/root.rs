@@ -505,6 +505,64 @@ fn nothing_is_left_after_any_end() {
     }
 }
 
+/// A resume while the entropy service is silent. Whether the machine is a
+/// copy isn't known then, and nothing signs, but the root key is gone at the
+/// first look, and so is the spare, which could become one.
+#[test]
+fn a_resume_that_the_entropy_service_is_silent_about() {
+    type Look = fn(&mut Service);
+    let looks: [(&str, Look); 4] = [
+        ("its own work", |keys| {
+            keys.work();
+        }),
+        ("a signature", |keys| {
+            let entropy = Err(RootError::NotNow(WaitsFor::Entropy));
+            assert_eq!(keys.sign_with_root(US, &DIGEST), entropy);
+        }),
+        ("the recovery key", |keys| {
+            let entropy = RootError::NotNow(WaitsFor::Entropy);
+            assert_eq!(keys.root_recovery(US).unwrap_err(), entropy);
+        }),
+        ("the end", |keys| assert_eq!(keys.end_root(US), Ok(()))),
+    ];
+    for (n, (how, look)) in looks.into_iter().enumerate() {
+        let (world, mut keys, ..) = with_root(90 + n as u64);
+        settle(&mut keys);
+        assert!(keys.status().spare);
+        let stored = keys.list().len();
+        world.sim().entropy_answers = false;
+        world.sim().resume();
+        look(&mut keys);
+        for _ in 0..3 {
+            let status = keys.status();
+            assert!(!status.root_key && !status.spare, "{how}");
+            assert_eq!(keys.root_client(), None, "{how}");
+            assert_eq!(open_keys(), stored, "{how}");
+            assert_eq!(keys.end_root(US), Ok(()), "{how}");
+            world.sim().now += 10 * SECOND;
+            keys.work();
+            assert_eq!(keys.status().waits_for, Some(WaitsFor::Entropy));
+        }
+        // Once it answers, the stored keys sign again.
+        world.sim().entropy_answers = true;
+        settle(&mut keys);
+        assert_gone(&world, &mut keys, how);
+        drop(keys);
+
+        // A machine that turns out to be a copy is still found out.
+        let (world, mut keys, ..) = with_root(95 + n as u64);
+        world.sim().entropy_answers = false;
+        world.sim().become_a_copy();
+        world.sim().look();
+        look(&mut keys);
+        assert!(!keys.status().root_key, "{how}");
+        world.sim().entropy_answers = true;
+        keys.work();
+        assert_eq!(keys.phase(), Phase::Stopping, "{how}");
+        assert_gone(&world, &mut keys, how);
+    }
+}
+
 /// 3 hours, by the clock that no person sets: in each root call, and in the
 /// service's own work.
 #[test]

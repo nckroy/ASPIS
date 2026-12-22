@@ -595,7 +595,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// Looks whether the restore eventcount moved, and handles that. True if
     /// the machine was resumed since the last look, so that octets drawn
     /// before now may have been drawn by another copy too. The keys that
-    /// aren't stored are dropped then, the root key too.
+    /// aren't stored are dropped then, the root key too, **whether the
+    /// entropy service answers or not.**
     fn watch(&mut self) -> Result<bool, Trouble> {
         let Some(handled) = self.restores else {
             return Ok(false);
@@ -604,6 +605,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if count == handled {
             return Ok(false);
         }
+        // Before anybody is asked: the entropy service may not answer for a
+        // long time, and what must not outlast a resume must not wait for it.
+        // Each try does it again, which changes nothing more.
+        self.resumed();
         let until = self.world.now().after(ENTROPY_LIMIT);
         let machine = self
             .world
@@ -621,7 +626,6 @@ impl<W: World, S: Scheme> Keys<W, S> {
             }
             return Err(Trouble::Stopped);
         }
-        self.resumed();
         Ok(true)
     }
 
