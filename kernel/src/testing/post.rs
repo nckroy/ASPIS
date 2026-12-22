@@ -21,7 +21,8 @@
 //!   target, at dispatch, of a kind one of its methods serves, with the
 //!   rights that method's interface declares (`kabi::NEEDS`). The calls
 //!   with no target, such as `thread/yield`, are the exception: x0 is no
-//!   address of a capability there.
+//!   address of a capability there. Two kinds share `aspis.kernel.device`
+//!   (C20a), so its calls are held to the kind each takes as well.
 //! - **An advance adds one.** After `eventcount/advance` returned ok, the
 //!   count is one more than before (ADR 0053), for the next holder of the
 //!   lock can't have run yet.
@@ -38,8 +39,8 @@ use crate::ipc::eventcount;
 use crate::sched::object::{Tcb, Wait, flag};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kabi::call::{
-    ADDRESS_SPACE_WORD_WAIT, ADDRESS_SPACE_WORD_WAKE, CNODE_COPY, CNODE_MINT, EVENTCOUNT_ADVANCE,
-    THREAD_YIELD,
+    ADDRESS_SPACE_WORD_WAIT, ADDRESS_SPACE_WORD_WAKE, CNODE_COPY, CNODE_MINT, DEVICE_INFO,
+    DEVICE_MAKE_DEVICE, DEVICE_NARROW, DEVICE_SETUP, EVENTCOUNT_ADVANCE, THREAD_YIELD,
 };
 use kcap::SlotRef;
 use kcap::cap::Cap;
@@ -170,6 +171,13 @@ impl Before {
         let allowed = kabi::METHODS
             .iter()
             .filter(|m| m.implementation == call && m.interface == interface)
+            .filter(|_| match self.number {
+                DEVICE_SETUP | DEVICE_MAKE_DEVICE | DEVICE_NARROW => {
+                    matches!(self.target, Cap::DeviceControl { .. })
+                }
+                DEVICE_INFO => true,
+                _ => !matches!(self.target, Cap::DeviceControl { .. }),
+            })
             .any(|m| {
                 serves = true;
                 let needs = Rights::from_bits(kabi::needs(interface, m.name));
@@ -243,7 +251,7 @@ mod tests {
     use crate::ipc::testkit::{copy_with, ec_obj, endpoint_obj, idle_thread, scratch};
     use crate::mm::BootCell;
     use crate::testing::catch;
-    use kabi::call::{CNODE_DELETE, EVENTCOUNT_READ};
+    use kabi::call::{CNODE_DELETE, DEVICE_FAULTS, EVENTCOUNT_READ};
     use kcap::slot;
     use kmem::untyped::ObjectType;
 
@@ -340,6 +348,8 @@ mod tests {
         let (e, _) = endpoint_obj(&mut sc);
         let (es, ec) = ec_obj(&mut sc);
         let ro = copy_with(&mut sc, es, Rights::READ);
+        let control = sc.take();
+        cap::copy(cap::boot::root_slot(cap::boot::DEVICE_CONTROL), control).unwrap();
         let on = |s: SlotRef| [sc.addr_of(s), 0, 0, 0, 0, 0, 0, 0];
         let one = || eventcount::set_count(ec, eventcount::count(ec) + 1);
         made(t, EVENTCOUNT_READ, on(ro), || {});
@@ -364,6 +374,13 @@ mod tests {
             one();
         });
         finds("eventcount/advance");
+        // Device control and a device share an interface (C20a), not calls.
+        for n in [DEVICE_NARROW, DEVICE_INFO] {
+            made(t, n, on(control), || {});
+            check();
+        }
+        made(t, DEVICE_FAULTS, on(control), || {});
+        finds("which no method of it serves");
         // So is one that destroyed its own thread, whatever is in x0.
         made(t, CNODE_DELETE, on(e), || t.set(flag::DEAD, true));
         t.with(|b| b.ctx.x[0] = kipc::msg::Status::MissingRight.word(false));

@@ -36,7 +36,7 @@ use kcap::preempt::{Budget, Pending, Preempted};
 use kipc::msg::Status;
 
 /// The empty slot `addr` names at depth 64 in `t`'s capability space.
-fn dest(t: Tcb, addr: u64) -> Result<SlotRef, Status> {
+pub(crate) fn dest(t: Tcb, addr: u64) -> Result<SlotRef, Status> {
     locate(t, addr).map(|l| l.slot)
 }
 

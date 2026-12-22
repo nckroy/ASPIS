@@ -39,7 +39,7 @@ fn every_tag_has_its_interfaces_kind() {
         (Kind::Null, NONE),
         (Kind::Untyped, iface::UNTYPED),
         (Kind::CNode, iface::CNODE),
-        // No interface until C20.
+        // No interface.
         (Kind::Frame, NONE),
         (Kind::AddressSpace, iface::ADDRESS_SPACE),
         (Kind::Endpoint, iface::ENDPOINT),
@@ -58,13 +58,15 @@ fn every_tag_has_its_interfaces_kind() {
         (Kind::IrqControl, iface::INTERRUPT_CONTROL),
         (Kind::IrqHandler, iface::INTERRUPT_HANDLER),
         (Kind::ItsDevice, iface::ITS_DEVICE),
+        (Kind::DeviceControl, iface::DEVICE),
+        (Kind::Device, iface::DEVICE),
     ];
     for (kind, p) in want {
         assert_eq!(public(u64::from(kind.code())), p, "{kind:?}");
     }
-    // The zombie's tag, the ITS table's, the one kept for C24, the unused
-    // ones and anything past a byte are no kind.
-    for code in [6, 19, 22, 24, 31, 255, 256, u64::MAX] {
+    // The zombie's tag, the ITS table's, the SMMU table's, the one kept for
+    // C24, the unused ones and anything past a byte are no kind.
+    for code in [6, 19, 22, 26, 27, 31, 255, 256, u64::MAX] {
         assert_eq!(public(code), NONE, "{code}");
     }
     // Every private code kabi lists has a public kind, but for null and

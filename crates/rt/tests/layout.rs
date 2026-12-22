@@ -139,6 +139,8 @@ fn in_and_out_are_words_in_order() {
         abi::address_space_v1::word_wait::In => [address, size, expected, deadline];
         abi::sched_control_v1::configure::In => [context, budget, period, extra_refills, badge, flags];
         abi::clock_v1::now::In => [];
+        abi::device_v1::map::In => [memory, io_address, offset, pages, access];
+        abi::device_v1::faults::Out => [count, address, reason, write];
     }
 }
 
@@ -160,6 +162,7 @@ fn the_abi_modules_carry_the_idl() {
     const { assert!(abi::log_ring_v1::write::BUFFER_IN) };
     const { assert!(!abi::log_ring_v1::write::BUFFER_OUT) };
     assert_eq!(abi::its_device_v1::INTERFACE, 0x010f);
+    assert_eq!(abi::device_v1::INTERFACE, 0x0115);
 }
 
 /// A table written by kil-format reads back through the runtime's reader.

@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Devices that do direct memory access (DMA), and the authority to make
+//! them (ADR 0075, rules 2 to 4; kernel specification K85 to K88).
+//!
+//! Two kinds of capability have this interface, as rule 3 gives it. *Device
+//! control* covers a range of PCIe requester IDs, sets the SMMUv3 up, and
+//! makes devices: `setup`, `make_device` and `narrow` take it. A *device*
+//! is one requester's I/O address space: `map`, `unmap`, `resolve` and
+//! `faults` take it. `aspis.kernel.cnode`'s `identify` reports `device` for
+//! both, and `info`, which takes either, tells them apart. A method called
+//! on the other kind is refused `wrong_kind`. Neither kind carries rights.
+//!
+//! A requester ID is a PCIe segment in bits 16 to 31, a bus in bits 8 to
+//! 15, a device in bits 3 to 7 and a function in bits 0 to 2.
+//!
+//! **Where an IOMMU translates,** a device reaches only the memory mapped
+//! for it, at the I/O addresses its driver chose, and nothing before the
+//! first `map`. **Where none does,** the device uses bus addresses, which
+//! `map` and `resolve` return, and the kernel can't stop it from reaching
+//! any memory at all, during a mapping or after one ends. Its driver must
+//! stop the device's DMA before it unmaps or gives the memory back. `info`
+//! says which case a device is.
+
+[id(aspis.kernel.device), object_id(reserved(0x0115)), version(1.0), kernel]
+interface device {
+    /// The memory object is destroyed, or its destruction has begun.
+    [refused]
+    error object_destroyed = 3;
+
+    /// No capability at an address the call names, or the lookup failed.
+    [refused]
+    error invalid_capability = 4;
+
+    /// A capability of the wrong kind for the call: device control where the
+    /// call takes a device, or a device where it takes device control, among
+    /// others. A zombie, a deletion that a preemption point stopped, is of no
+    /// kind but delete's and revoke's.
+    [refused]
+    error wrong_kind = 5;
+
+    /// A memory capability without the read right, or without the write
+    /// right for a device that is to write, or one to an immutable object
+    /// for a device that is to write.
+    [refused]
+    error missing_right = 6;
+
+    /// An argument out of range, or a state the call can't act on. Only
+    /// `setup` gives `need_bits`, for a piece too small.
+    [refused]
+    error invalid_argument = 7 { need_bits: u8? };
+
+    /// The object, a destination slot, the requester's stream, or a part of
+    /// the I/O address range, is in use.
+    [refused, retry(later)]
+    error busy = 8;
+
+    /// The untyped memory given is device memory, not RAM.
+    [refused]
+    error not_ram = 13;
+
+    /// The IOMMU in front of the requester isn't set up, isn't one the
+    /// kernel drives, or has failed; the device tree doesn't say how the
+    /// requester reaches memory; or a device with no IOMMU can't reach the
+    /// memory given.
+    [refused]
+    error unavailable = 14;
+
+    /// The untyped memory given has no room left for the device's object, or
+    /// the memory object's job has no free memory for a page of it (ADR 0058,
+    /// rule 6).
+    [refused, retry(later)]
+    error no_memory = 17;
+
+    /// The job of the untyped memory given, or an ancestor, is ending or has
+    /// ended.
+    [refused]
+    error job_dying = 19;
+
+    /// The device has 63 mappings already, or its object has no page left
+    /// for a translation table. A device made with more memory holds more
+    /// tables.
+    [refused]
+    error at_limit = 20;
+
+    /// What a device may do with the memory mapped for it. Read is always
+    /// needed, so a device that writes needs both: the table format has no
+    /// write-only entry.
+    flags access: u8 {
+        read = 1,
+        write = 2,
+    }
+
+    /// Why a device's access was refused: the SMMUv3's event numbers (Arm
+    /// IHI 0070 H.a, 7.3). Open: 0xe0 to 0xef are an implementation's own.
+    enum fault_reason: u8 {
+        /// No fault since the last read.
+        none = 0,
+        /// A transaction of a type the IOMMU doesn't support.
+        unsupported = 0x01,
+        /// A stream past the stream table.
+        bad_stream = 0x02,
+        /// Reading the stream table failed.
+        stream_fetch = 0x03,
+        /// The stream has no valid entry.
+        bad_stream_entry = 0x04,
+        /// A request for a translation, which no device may make.
+        translation_request = 0x05,
+        /// The stream is disabled.
+        stream_disabled = 0x06,
+        /// A request that says its address is already translated, which no
+        /// device may make.
+        already_translated = 0x07,
+        /// A request with a process address space ID.
+        bad_substream = 0x08,
+        /// Reading the context descriptor failed.
+        context_fetch = 0x09,
+        /// The context descriptor isn't valid.
+        bad_context = 0x0a,
+        /// Reading a translation table failed.
+        table_walk = 0x0b,
+        /// Nothing is mapped at the address.
+        translation = 0x10,
+        /// A table gives an address too large.
+        address_size = 0x11,
+        /// An entry's access flag is clear.
+        access_flag = 0x12,
+        /// A write to memory mapped for reading only.
+        permission = 0x13,
+        /// Two translations of one address were cached.
+        tlb_conflict = 0x20,
+        /// Two configurations of one stream were cached.
+        configuration_conflict = 0x21,
+        /// A hint that the device will use some pages soon.
+        page_request = 0x24,
+    }
+
+    /// Sets the SMMUv3 up, from device control, with its shared tables made
+    /// from `memory`: untyped RAM of the root job's (K85). A piece too small
+    /// is invalid_argument, with the size in bits the tables need. Once it
+    /// is set up the call is `busy`; `unavailable` where the machine has no
+    /// SMMU the kernel drives, or it has failed. Every device still reaches
+    /// nothing. A long operation.
+    @1 setup(memory: slot<aspis.kernel.untyped/1>) error(invalid_capability, wrong_kind, invalid_argument, busy, unavailable);
+
+    /// Makes the device of the requester `requester`, from device control
+    /// whose range holds it, into the empty slot at `destination`, at depth
+    /// 64. Its object, of 2^`bits` octets, comes from `memory`, untyped RAM,
+    /// and the device is a child of that capability, not of device control:
+    /// revoking `memory` ends the device, and revoking device control
+    /// doesn't. `bits` is 13 to 21, and at least 15 where an IOMMU
+    /// translates, whose tables come from the object. A requester that no
+    /// host bridge serves is invalid_argument; one whose stream has a device
+    /// already is `busy`. Untyped memory of a dying job is refused
+    /// `job_dying`. A long operation.
+    @2 make_device(requester: u32, memory: slot<aspis.kernel.untyped/1>, bits: u8, [sensitive] destination: u64) error(invalid_capability, wrong_kind, invalid_argument, busy, not_ram, unavailable, no_memory, job_dying);
+
+    /// Makes device control over the requesters `first` to `last` alone,
+    /// which must lie in this capability's range, into the empty slot at
+    /// `destination`, at depth 64. It is a child of this capability.
+    @3 narrow(first: u32, last: u32, [sensitive] destination: u64) error(invalid_capability, wrong_kind, invalid_argument, busy);
+
+    /// Whether the capability is device control, the first and last
+    /// requesters it covers, and whether an IOMMU translates for it. A
+    /// device covers one requester. `translated` is false for device
+    /// control, whose requesters may differ.
+    [readonly]
+    @4 info() -> (control: bool, first: u32, last: u32, translated: bool) error(invalid_capability, wrong_kind);
+
+    /// Maps `pages` pages of `memory` from page `offset` at the I/O address
+    /// `io_address`, a page's, at least 2^20 and below 2^48, for the device
+    /// to use as `access` says, which is read, or read and write. `memory`
+    /// must be an anonymous object, and no clone. Each page is made resident
+    /// and the object's own, at its job's cost, and stays so until the
+    /// mapping ends: with `unmap`, with the revocation or deletion of the
+    /// capability in `memory`, with the revocation of the device capability,
+    /// or with the device. The mapping is a child of the capability in
+    /// `memory`. A range that meets another mapping's is `busy`.
+    ///
+    /// Returns the address the device must use, and how many octets from
+    /// there it may use the same way. Behind an IOMMU they are `io_address`
+    /// and the whole length. Without one they are a bus address, and the
+    /// length of the first run of contiguous memory, looked for over at most
+    /// 256 pages: ask `resolve` for what follows. A refused or failed map
+    /// leaves no mapping, but the pages it made resident stay. A long
+    /// operation.
+    @5 map(memory: slot<aspis.kernel.memory/1, read>, io_address: u64, offset: u64, pages: u64, access: access) -> (device_address: u64, contiguous: u64) error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, unavailable, no_memory, at_limit);
+
+    /// Ends the mapping that starts at `io_address`; invalid_argument where
+    /// none does. Behind an IOMMU, once the call returns ok the device can't
+    /// reach the memory, and every write it made there has landed. Without
+    /// one the kernel can't stop it: the driver must stop its device first.
+    /// A long operation.
+    @6 unmap(io_address: u64) error(invalid_capability, wrong_kind, invalid_argument);
+
+    /// The address the device must use for `io_address`, any address in a
+    /// mapping, and how many octets from there it may use the same way, as
+    /// `map` returns them. invalid_argument where no mapping holds it.
+    [readonly]
+    @7 resolve(io_address: u64) -> (device_address: u64, contiguous: u64) error(invalid_capability, wrong_kind, invalid_argument, unavailable);
+
+    /// The device's faults since the last call, which it clears: how many,
+    /// and the last one's I/O address, reason and direction. `address` is 0
+    /// and `write` false where the IOMMU doesn't say. Always none for a
+    /// device with no IOMMU, whose bad accesses no one sees. The kernel logs
+    /// the first fault after each call, and no more until the next, so a
+    /// driver that polls keeps the log useful (K88).
+    @8 faults() -> (count: u64, address: u64, reason: fault_reason, write: bool) error(invalid_capability, wrong_kind);
+}

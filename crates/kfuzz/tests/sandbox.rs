@@ -64,6 +64,8 @@ fn the_shares_fit_a_core() {
 /// global calls need.
 #[test]
 fn the_pool_holds_nothing_global() {
+    // `Seed::Device` is a device, never device control, which the kind
+    // can't tell apart: `programs/fuzz-root/src/world.rs` makes it.
     use aspis_kfuzz::table::kind;
     for s in Seed::ALL {
         assert!(

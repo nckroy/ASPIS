@@ -39,6 +39,9 @@
 pub mod device;
 #[cfg(aspis_test_build)]
 mod device_tests;
+pub mod syscall;
+#[cfg(aspis_test_build)]
+mod syscall_tests;
 #[cfg(aspis_test_build)]
 mod tests;
 
@@ -165,6 +168,7 @@ fn with<R>(f: impl FnOnce(&mut Smmu) -> R) -> R {
 }
 
 /// The SMMU's state.
+#[cfg(aspis_test_build)]
 pub fn state() -> SmmuState {
     with(|s| s.state)
 }
@@ -590,7 +594,7 @@ impl Smmu {
     }
 }
 
-/// `smmu_setup`: sets the SMMU up with the shared tables made from the
+/// `setup`: sets the SMMU up with the shared tables made from the
 /// untyped capability in `ut` (module docs; K85), from the device-control
 /// capability in `control`. Under `budget`: only the first retype, which may
 /// reset the piece, can stop at a preemption point, before any table is

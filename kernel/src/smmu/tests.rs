@@ -306,6 +306,7 @@ fn step_refusals(sc: &mut Scratch, c: SlotRef, t: &Tables, f: Mmio) -> SlotRef {
     let dev = free_piece(true, 12);
     assert_eq!(run(c, dev), refused(Status::InvalidArgument, 0));
     assert_eq!(run(c, small), refused(Status::InvalidArgument, need));
+    syscall_tests::setup_refused(sc, small, need);
     // No device is made for a stream until the SMMU is set up.
     let r = device::make_device(c, 8, small, 15, empty, &mut cap::budget());
     assert_eq!(r, Ok(Err(Status::Unavailable)));

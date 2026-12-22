@@ -3,7 +3,7 @@
 
 //! How a program calls a global method: with exactly one thing wrong.
 //!
-//! Eight methods change the whole machine, or can't be undone before the
+//! Eleven methods change the whole machine, or can't be undone before the
 //! next boot ([`Class::Global`](crate::rows::Class)). The supervisor makes
 //! the few legal calls itself. A program's octets can ask for these methods
 //! too, so that their refusals are fuzzed, but the call must be refused, or
@@ -83,8 +83,8 @@ pub enum Break {
 /// how. Empty for any other method.
 pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
     use Break::*;
-    /// Not interrupt control, untyped memory, device memory, a job or an
-    /// address space.
+    /// Not interrupt or device control, untyped memory, device memory, a job
+    /// or an address space.
     const WRONG: Break = Names(Own::Eventcount);
     const FULL: Break = Names(Own::Eventcount);
     match (m.interface, m.name) {
@@ -152,6 +152,30 @@ pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
             ("destination", FULL),
         ],
         (INTERRUPT_CONTROL, "its_setup") => &[("target", WRONG), ("memory", WRONG)],
+        (DEVICE, "setup") => &[
+            ("target", WRONG),
+            ("memory", WRONG),
+            // Too small for the stream table.
+            ("memory", Names(Own::Ram)),
+        ],
+        (DEVICE, "make_device") => &[
+            ("target", WRONG),
+            ("requester", Reserved(!0xffff_ffff)),
+            ("memory", WRONG),
+            // Smaller than a device's least, and larger than its most.
+            ("bits", Outside(0, 12)),
+            ("bits", Outside(22, u64::MAX)),
+            ("destination", FULL),
+        ],
+        (DEVICE, "narrow") => &[
+            ("target", WRONG),
+            ("first", Reserved(!0xffff_ffff)),
+            ("last", Reserved(!0xffff_ffff)),
+            // Past the good `last`, requester 8.
+            ("first", Outside(9, 0xffff_ffff)),
+            ("last", Outside(0, 7)),
+            ("destination", FULL),
+        ],
         _ => &[],
     }
 }

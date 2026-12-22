@@ -62,22 +62,22 @@ const GOLDEN_INDEX: u64 = 28;
 const GOLDEN: &str = "\
 2 executors, 2 victims (bad-calls, bad-calls), victim seed 0xf5ce2c810cdfe857
 r0 x2 endpoint/send(on endpoint-fault, msg_info 0x10035b, deadline never) buffer typed 0xc08e936ba849aa10
-r1 supervisor interrupt_control/get(on good, intid 0x47e, mode good, destination good) must be refused
-r2 x2 job/set_share(on job-child, child victim-1, core 0, budget 600, period 0x2710)
-r3 supervisor job/give_root(on own-eventcount, piece good) must be refused
-r4 x1 memory/decommit(on memory-paged, offset 14, pages 6)
-r5 supervisor job/lend_memory(on good, target job-memory, unit pages, amount 54, destination 0)
-r6 x1 eventcount/wait(on eventcount-waited, target 0, deadline past)
-r7 x2 job/list_children(on job, cursor 0, children 0) buffer typed 0x434795f7c4f1286b
-r8 x2 job_memory/answer(on job-memory, sequence 0x4000000000000004, answer refused)
-r9 x2 thread/set_watchpoint(on 10, number pool, address 0x30c38cd, size 1023, access 0x1000000000000)
-r10 x2 untyped/retype(on untyped-other, type address_space, size_bits 0, root pool, node_index 0, node_depth 0, offset r10.0, count 4)
-r11 x1 untyped/retype(on untyped, type eventcount, size_bits 0, root pool, node_index 0, node_depth 0, offset 823, count 1)
-r12 x2 endpoint/nb_send(on 0x800000000000, msg_info job-memory) buffer noise 0x162702537be01e24
-r13 x2 thread/configure_space(on thread-spare, cnode cnode-full, space r10.3)
-r14 x2 thread/unset_breakpoint(on victim-1, kind watchpoint, number 0)
+r1 supervisor interrupt_control/msi_alloc(on own-eventcount, requester good, count good, table good, destination good) must be refused
+r2 x2 job/list_children(on job-child, cursor 0, children run 4.0) buffer one-wrong 0xaabe7b394b6544a3
+r3 x2 thread/unset_breakpoint(on victim-0, kind breakpoint, number 4)
+r4 x1 pager_object/query(on pager, offset 6, pages 5, flags 0)
+r5 x1 address_space/word_wake(address own+0x0, count 0)
+r6 x2 eventcount/wait(on eventcount-read, target 0, deadline past)
+r7 x2 address_space/unmap(on space-spare, address paged+0xe000, pages 6)
+r8 x2 thread/read_registers(on victim-1)
+r9 x1 thread/unset_breakpoint(on victim-1, kind breakpoint, number 5)
+r10 x1 pager_object/fail(on pager, offset 11, pages 6, key_w0 31, key_w1 17, key_w2 16, key_w3 0x128a7b, key_w4 0x1000000000000)
+r11 x1 thread/resume(on victim-1)
+r12 x1 device/info(on device)
+r13 x1 wait_set/add(on wait-set, entry 5, eventcount eventcount, target 0)
+r14 supervisor device/make_device(on good, requester good, memory own-eventcount, bits good, destination good) must be refused
 ";
-const GOLDEN_HASH: u64 = 0x9a59_433b_f0b4_2ff6;
+const GOLDEN_HASH: u64 = 0xeb46_60a0_5698_55b8;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give

@@ -343,3 +343,10 @@ path = "fuzz_targets/idl-bind.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "idl-kernel-device"
+path = "fuzz_targets/idl-kernel-device.rs"
+test = false
+doc = false
+bench = false

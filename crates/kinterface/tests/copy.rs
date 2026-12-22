@@ -758,7 +758,7 @@ fn copy_table_declares_every_error_its_steps_pass_on() {
 
 #[test]
 fn a_scratch_slot_holding_a_frame_is_busy() {
-    // A frame reports no kind until C20, but its rights show it isn't
+    // A frame reports no kind, but its rights show it isn't
     // empty.
     let (mut w, _) = world();
     let ram = w.ram();

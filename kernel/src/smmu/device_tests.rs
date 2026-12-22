@@ -26,9 +26,9 @@ use kvm::dma::{self, Dev, IO_BASE, MapArgs};
 use kvm::{Obj, PhysWords, object};
 
 /// The size of the tests' devices: a level-0 table and five more pages.
-const BITS: u8 = 15;
+pub const BITS: u8 = 15;
 /// Requesters of QEMU's root complex: bus 0, a device each.
-const RID: u32 = 0x18 << 3;
+pub const RID: u32 = 0x18 << 3;
 const RID2: u32 = 0x19 << 3;
 /// The access words.
 const READ: u64 = 1;
@@ -126,6 +126,8 @@ pub fn steps(f: Mmio) {
     refusals(&mut sc);
     sc.finish();
     for step in [
+        super::syscall_tests::devices,
+        super::syscall_tests::long_calls,
         mint_end_and_mint_again,
         aliases,
         mappings,

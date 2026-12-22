@@ -10,7 +10,7 @@ edition 2026;
 //! pagers and device memory. A new object belongs to the job whose untyped
 //! memory it is made from. Untyped capabilities carry no rights.
 
-[id(aspis.kernel.untyped), object_id(reserved(0x0108)), version(1.0), kernel]
+[id(aspis.kernel.untyped), object_id(reserved(0x0108)), version(1.1), kernel]
 interface untyped {
     /// No capability at an address the call names, or the lookup failed.
     [refused]
@@ -83,6 +83,10 @@ interface untyped {
         boot_framebuffer = 0x0111,
         device_memory = 0x0112,
         job_memory = 0x0113,
+        /// A device, or device control: both kinds have the one interface,
+        /// whose `info` tells them apart (ADR 0075, rule 3).
+        [since(1.1)]
+        device = 0x0115,
     }
 
     /// Flags of a pager-backed object.

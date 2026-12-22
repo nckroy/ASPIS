@@ -397,7 +397,7 @@ pub fn copy_table<K: Kernel>(k: &mut K, r: &Request<'_>) -> Outcome {
         return stop(copied, invalid, 0);
     }
     match k.identify(r.scratch) {
-        // A frame has no public kind until C20, but carries rights.
+        // A frame has no public kind, but carries rights.
         Ok((kind::NONE, 0)) => {}
         Ok(_) => {
             return stop(copied, Error::own(code::BUSY).word(), r.scratch.index);

@@ -165,6 +165,7 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-kdebug",
+ "aspis-ksmmu",
  "idl",
  "idl-fixtures",
  "idl-rt",

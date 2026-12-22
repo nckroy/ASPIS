@@ -33,12 +33,12 @@ pub fn child_self() -> SelfRecord {
 
 /// The root server's SELF, from the shared table the kernel checks its own
 /// against: radix 7, guard size 50, the bridge in root slot 34 naming the
-/// root CNode, first free slot 35.
+/// root CNode, first free slot 36.
 pub fn root_self() -> SelfRecord {
     let s = root_server::self_record();
     assert_eq!(
         (s.root_cnode, s.radix, s.guard_size, s.first_free),
-        ((34 << 7) | 1, 7, 50, 35 << 7)
+        ((34 << 7) | 1, 7, 50, 36 << 7)
     );
     s
 }
@@ -181,7 +181,7 @@ fn largest(minor: Option<u16>, after: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     .0
 }
 
-/// The root server's block: the kernel's 13 CAPS names, each through the
+/// The root server's block: the kernel's 14 CAPS names, each through the
 /// bridge, `(34 << 7) | r` (`aspis_startup_block::root_server`); 2048
 /// pieces; first free `35 << 7`; the prefix numbered 0, 48 ranges and the
 /// feature word, still 0 as the kernel first writes it.
@@ -387,7 +387,7 @@ pub const GOLDEN: [Golden; 15] = [
     ),
     (
         "root-server",
-        "The root server's shape: the kernel's 13 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 35 << 7; the prefix numbered 0, 48 ranges and the feature word.",
+        "The root server's shape: the kernel's 14 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 36 << 7; the prefix numbered 0, 48 ranges and the feature word.",
         root_server,
     ),
     (

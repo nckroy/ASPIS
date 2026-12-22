@@ -74,6 +74,7 @@ fn kinds_by_interface() {
     assert_eq!(kind_of(0x0100), Some(Kind::Endpoint));
     assert_eq!(kind_of(0x010a), Some(Kind::Object("aspis.kernel.memory")));
     assert_eq!(kind_of(0x0114), Some(Kind::Object("aspis.kernel.clock")));
+    assert_eq!(kind_of(0x0115), Some(Kind::Object("aspis.kernel.device")));
     // A number that names no kernel interface.
     assert_eq!(kind_of(0x0042), None);
     assert_eq!(kind_of(0xffff), None);

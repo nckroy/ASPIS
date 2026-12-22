@@ -957,7 +957,7 @@ fn job_memory(sc: &mut Scratch) -> SlotRef {
 crate::kernel_test!(identify_reports_every_kind, {
     // K75: `cnode/identify` reports a capability's kind, as its interface's
     // ADR 0070 number, and its rights, never a badge or an ID; an empty
-    // slot is `none`, and so are a frame, until C20 gives frames a number,
+    // slot is `none`, and so are a frame, which has no interface,
     // and a zombie.
     let mut sc = Scratch::with_device(20);
     crate::sched::testkit::make_room();
@@ -987,6 +987,7 @@ crate::kernel_test!(identify_reports_every_kind, {
         (cboot::root_slot(cboot::LIBRARY), iface::MEMORY),
         (job_memory(&mut sc), iface::JOB_MEMORY),
         (sc.make(ObjectType::Frame4K), 0),
+        (cboot::root_slot(cboot::DEVICE_CONTROL), iface::DEVICE),
     ];
     for (k, &(s, _)) in made.iter().enumerate() {
         cap::copy(s, at.offset(k as u64)).unwrap();

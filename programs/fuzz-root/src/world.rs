@@ -38,14 +38,14 @@ use aspis_kfuzz::reports::EXECUTOR;
 use aspis_kfuzz::table::METHODS;
 use aspis_kfuzz::{sandbox, victim};
 use aspis_rt::interfaces::{
-    address_space::v1 as space, cnode::v1 as cnode, device_memory::v1 as device_memory,
-    endpoint::v1 as endpoint, interrupt_control::v1 as interrupt_control,
-    interrupt_handler::v1 as interrupt_handler, job::v1 as job, memory::v1 as memory,
-    pager_object::v1 as pager_object, sched_control::v1 as sched_control, thread::v1 as thread,
-    untyped::v1 as untyped,
+    address_space::v1 as space, cnode::v1 as cnode, device::v1 as device,
+    device_memory::v1 as device_memory, endpoint::v1 as endpoint,
+    interrupt_control::v1 as interrupt_control, interrupt_handler::v1 as interrupt_handler,
+    job::v1 as job, memory::v1 as memory, pager_object::v1 as pager_object,
+    sched_control::v1 as sched_control, thread::v1 as thread, untyped::v1 as untyped,
 };
 use aspis_rt::kernel::{
-    AddressSpace, CNode, DeviceMemory, InterruptControl, InterruptHandler, Job, Memory,
+    AddressSpace, CNode, Device, DeviceMemory, InterruptControl, InterruptHandler, Job, Memory,
     PagerObject, Thread, Untyped,
 };
 use aspis_rt::slots::{CSlot, Slots};
@@ -100,6 +100,10 @@ pub const POOL_SPI: u32 = 248;
 /// The requester ID of the pool's MSI: segment 0, bus 0, device 2,
 /// function 0, which QEMU's host bridge serves.
 const MSI_REQUESTER: u32 = 2 << 3;
+/// The requester ID of the pool's device: segment 0, bus 0, device 31,
+/// function 0, which QEMU's host bridge serves and no hardware is behind, so
+/// nothing reads or writes what a program maps for it.
+const DMA_REQUESTER: u32 = 31 << 3;
 /// How long a fetch of the pager's pages may wait, in milliseconds, before
 /// the toucher's page-deadline fault: the supervisor leaves some requests
 /// unanswered.
@@ -921,6 +925,7 @@ impl World {
         let b = lab.bank;
         for p in [
             b.msi,
+            b.dma,
             b.data,
             b.arena,
             b.victim_threads,
@@ -1062,6 +1067,7 @@ impl Pool<'_, '_> {
                 self.copy(seed, h);
             }
         }
+        self.device();
         Filled {
             child,
             pager,
@@ -1126,6 +1132,30 @@ impl Pool<'_, '_> {
         note(&mut lab.tally, ("interrupt_control", "get"), &r);
         must("make the SPI's handler", r);
         Some(s.address)
+    }
+
+    /// The pool's device: two global calls every program makes, device
+    /// control narrowed to [`DMA_REQUESTER`] and the device from it. Its
+    /// object is from the bank, so it is gone before the next program's.
+    fn device(&mut self) {
+        let lab = &mut *self.lab;
+        let (control, made) = (slot(&mut lab.slots), slot(&mut lab.slots));
+        let all = Device::from(Slot(lab.device_control));
+        let r = device::Calls::narrow(&all, DMA_REQUESTER, DMA_REQUESTER, control.address);
+        note(&mut lab.tally, ("device", "narrow"), &r);
+        must("narrow device control", r);
+        let one = Device::from(Slot(control.address));
+        let memory = Slot(lab.bank.dma.slot);
+        let r = device::Calls::make_device(
+            &one,
+            DMA_REQUESTER,
+            memory,
+            lab.bank.dma.bits,
+            made.address,
+        );
+        note(&mut lab.tally, ("device", "make_device"), &r);
+        must("make the pool's device", r);
+        self.copy(Seed::Device, made.address);
     }
 
     /// One MSI vector's handler, on every core: through the ITS, its

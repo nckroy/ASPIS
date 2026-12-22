@@ -433,6 +433,13 @@ pub fn resolve(dev: &Cap, io: u64) -> Result<Reach, Status> {
     dma::resolve(&KStore, d, io, &|pa, len| bus.address(pa, len))
 }
 
+/// The requester ID the device `dev` was made for, and whether the SMMU
+/// translates for it.
+pub fn identity(dev: &Cap) -> Result<(u32, bool), Status> {
+    let h = header(device(dev)?);
+    Ok((h.requester, h.stream.is_some()))
+}
+
 /// `faults`: the device's faults since the last call (K88).
 pub fn faults(dev: &Cap) -> Result<Faults, Status> {
     let d = device(dev)?;

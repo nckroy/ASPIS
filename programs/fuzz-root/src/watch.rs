@@ -533,6 +533,7 @@ impl Env for Hostile<'_, '_> {
             ("target", kind::JOB) => self.lab.job.address(),
             ("target", kind::JOB_MEMORY) => self.lab.root_memory,
             ("target", kind::INTERRUPT_CONTROL) => self.lab.interrupt_control,
+            ("target", kind::DEVICE) => self.lab.device_control,
             ("space", _) => self.lab.space.address(),
             ("piece", _) => self.own(Own::Ram),
             ("size_bits", _) => 12,
@@ -540,6 +541,10 @@ impl Env for Hostile<'_, '_> {
             // A shared interrupt, and one vector for core 0.
             ("intid", _) => 1019,
             ("count", _) => 1 << 32 | 1,
+            // Requester 8 (`aspis_kfuzz::hostile`), and a device's size.
+            ("first" | "last" | "requester", kind::DEVICE) => 8,
+            ("bits", kind::DEVICE) => 15,
+            ("memory", kind::DEVICE) => self.lab.bank.dma.slot,
             _ => 0,
         }
     }

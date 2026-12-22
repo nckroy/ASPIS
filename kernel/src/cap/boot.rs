@@ -33,7 +33,8 @@
 //! is the scratch slot through which the root job's store takes its boot
 //! piece ([`give_store_piece`]), empty again once it has. From C20a slots 34
 //! to 36 hold the SMMUv3's shared tables, once the root server sets it up
-//! (`crate::smmu`).
+//! (`crate::smmu`), and slot 37 device control's original
+//! ([`place_device_control`]).
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -58,7 +59,8 @@
 //! | 32 | The root server's image object (C17b), with read and write: a copy of its original |
 //! | 33 | The root server's start area (C17b), with read and write: a copy of its original |
 //! | 34 | The bridge (C17b): a copy of the root CNode's capability with no guard, so the address `34 << 7 \| r`, at depth 64, names root slot `r` itself, CNodes included |
-//! | 35 to 127 | Free: the tests use them now, and later the root server |
+//! | 35 | Device control over every PCIe requester ID (C20a): a copy of its original |
+//! | 36 to 127 | Free: the tests use them now, and later the root server |
 //!
 //! Root slots 3 and 32 to 34 are empty when the initial image has no root
 //! server (K80).
@@ -79,7 +81,7 @@
 //! it.
 //!
 //! C19: the root server receives the root CNode's capability, and the
-//! layout of root slots 2 to 15 and 32 to 34. Its startup block names them
+//! layout of root slots 2 to 15 and 32 to 35. Its startup block names them
 //! (`crate::root`).
 
 use super::DirectSlots;
@@ -108,7 +110,7 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 35;
+pub const FIRST_FREE: u64 = 36;
 /// The root server's address space (C17b).
 pub const ROOT_SPACE: u64 = 3;
 /// The root server's image object (C17b).
@@ -118,6 +120,8 @@ pub const ROOT_START: u64 = 33;
 /// The bridge: the root CNode's capability with no guard (C17b; module
 /// docs).
 pub const ROOT_BRIDGE: u64 = 34;
+/// Device control (C20a; ADR 0075, rule 3).
+pub const DEVICE_CONTROL: u64 = 35;
 /// The originals of the root server's address space, image object and
 /// start area (C17b).
 pub const ORIGINAL_ROOT_SPACE: u64 = 29;
@@ -133,6 +137,8 @@ pub const ORIGINAL_SCRATCH: u64 = 32;
 pub const ORIGINAL_SMMU_TABLES: u64 = 34;
 /// How many there are.
 pub const SMMU_TABLES: u64 = 3;
+/// Device control's original (C20a), over every requester ID.
+pub const ORIGINAL_DEVICE_CONTROL: u64 = 37;
 /// The root slot of the first thread (C12).
 pub const FIRST_THREAD: u64 = 2;
 /// The root slot of the scheduling-control CNode (C12).
@@ -178,7 +184,8 @@ const _: () = assert!(
         && ROOT_SPACE < SCHED_CONTROL
         && ROOT_IMAGE + 1 == ROOT_START
         && ROOT_START + 1 == ROOT_BRIDGE
-        && ROOT_BRIDGE + 1 == FIRST_FREE
+        && ROOT_BRIDGE + 1 == DEVICE_CONTROL
+        && DEVICE_CONTROL + 1 == FIRST_FREE
         && FIRST_FREE < SLOTS
 );
 const _: () = assert!(
@@ -188,8 +195,11 @@ const _: () = assert!(
         && ORIGINAL_ROOT_START + 1 == ORIGINAL_SCRATCH
         && ORIGINAL_SCRATCH < SLOTS
 );
-const _: () =
-    assert!(ORIGINAL_SCRATCH < ORIGINAL_SMMU_TABLES && ORIGINAL_SMMU_TABLES + SMMU_TABLES <= SLOTS);
+const _: () = assert!(
+    ORIGINAL_SCRATCH < ORIGINAL_SMMU_TABLES
+        && ORIGINAL_SMMU_TABLES + SMMU_TABLES == ORIGINAL_DEVICE_CONTROL
+        && ORIGINAL_DEVICE_CONTROL < SLOTS
+);
 const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
 const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
 const _: () =
@@ -362,6 +372,27 @@ pub fn place_scheduling(p: crate::sched::boot::Pages) {
 /// derivation tree (C13b; module docs).
 pub fn place_interrupt_control() {
     mdb::insert_root(&mut DirectSlots, root_slot(IRQ_CONTROL), Cap::IrqControl);
+}
+
+/// Places device control over every requester ID (C20a; ADR 0075, rule 3):
+/// its original a root of the derivation tree in the originals page, slot
+/// 37, and a copy in root slot 35. It names no memory, and copies and
+/// narrower ones are children, so a revocation through the root CNode takes
+/// back what was given and never the original. It is there on a machine with
+/// no SMMU too, where a device uses bus addresses.
+pub fn place_device_control() {
+    let c = Cap::DeviceControl {
+        first: 0,
+        last: u32::MAX,
+    };
+    mdb::insert_root(&mut DirectSlots, original(ORIGINAL_DEVICE_CONTROL), c);
+    if let Err(e) = ops::copy(
+        &mut DirectSlots,
+        original(ORIGINAL_DEVICE_CONTROL),
+        root_slot(DEVICE_CONTROL),
+    ) {
+        panic!("can't copy device control into root slot {DEVICE_CONTROL}: {e:?}");
+    }
 }
 
 /// Places the boot memory objects' capabilities (C15; `crate::vm::boot`):

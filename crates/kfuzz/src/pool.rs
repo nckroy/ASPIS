@@ -210,6 +210,9 @@ seeds! {
     /// The log ring with the read right only, and no badge, so that a mint
     /// can set one.
     LogRingRead, "log-ring-read", LOG_RING, READ;
+    /// A device no hardware is behind, for its mappings: device control,
+    /// which has the same interface, stays the supervisor's.
+    Device, "device", DEVICE, ALL;
 }
 
 /// The radix of [`Seed::CnodeFull`] and [`Seed::CnodeEmpty`].

@@ -160,6 +160,23 @@ const PAGE: u64 = 4096;
 /// An offset in an object, in pages, and a length.
 const OFFSET: (&str, Role) = ("offset", Range(0, 15));
 const PAGES: (&str, Role) = ("pages", Range(1, 8));
+/// Page addresses a device may use, few enough that one program's calls meet
+/// there, in three translation tables, and the two just out of range.
+const IO_ADDRESS: (&str, Role) = (
+    "io_address",
+    OneOf(&[
+        1 << 20,
+        (1 << 20) + PAGE,
+        (1 << 20) + 4 * PAGE,
+        (1 << 21) - PAGE,
+        1 << 30,
+        (1 << 48) - PAGE,
+        (1 << 20) - PAGE,
+        1 << 48,
+    ]),
+);
+/// A PCIe requester on segment 0.
+const REQUESTER: Role = Range(0, 0xffff);
 /// A CNode call's depth, for the pool.
 const DEPTH: Role = OneOf(&[crate::pool::RADIX as u64]);
 const DEST: (&str, Role) = ("destination", Dest);
@@ -729,6 +746,34 @@ pub static ROWS: &[Row] = &[
     row(CLOCK, "to_counts", Free, 1, &[("nanoseconds", Any)]),
     row(CLOCK, "to_nanos", Free, 1, &[("counts", Any)]),
     row(CLOCK, "deadline_after", Free, 1, &[("nanoseconds", Any)]),
+    // Device control's three calls, for the supervisor, then the pool's
+    // device's, which no real device is behind (`Seed::Device`).
+    row(DEVICE, "setup", Global, 0, &[]),
+    row(
+        DEVICE,
+        "make_device",
+        Global,
+        0,
+        &[("requester", REQUESTER), ("bits", Range(13, 21)), DEST],
+    ),
+    row(
+        DEVICE,
+        "narrow",
+        Global,
+        0,
+        &[("first", REQUESTER), ("last", REQUESTER), DEST],
+    ),
+    row(DEVICE, "info", Free, 2, &[]),
+    row(
+        DEVICE,
+        "map",
+        Pool,
+        3,
+        &[IO_ADDRESS, OFFSET, ("pages", Range(1, 4))],
+    ),
+    row(DEVICE, "unmap", Pool, 2, &[IO_ADDRESS]),
+    row(DEVICE, "resolve", Free, 1, &[IO_ADDRESS]),
+    row(DEVICE, "faults", Free, 1, &[]),
 ];
 
 /// Whether the supervisor makes this method's calls itself when a program

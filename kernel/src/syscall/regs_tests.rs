@@ -156,6 +156,14 @@ const ROWS: &[(u16, u16, [Src; 8])] = &[
     (iface::LOG_RING, abi::log_ring_v1::read::INDEX, [T, W(1), W(2), W(0), Z, Z, Z, Z]),
     (iface::LOG_RING, abi::log_ring_v1::wait::INDEX, [T, W(0), Z, Z, Z, Z, Z, W(1)]),
     (iface::LOG_RING, abi::log_ring_v1::write::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::setup::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::make_device::INDEX, [T, W(0), W(1), W(2), W(3), Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::narrow::INDEX, [T, W(0), W(1), W(2), Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::info::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::map::INDEX, [T, W(0), W(1), W(2), W(3), W(4), Z, Z]),
+    (iface::DEVICE, abi::device_v1::unmap::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::resolve::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
+    (iface::DEVICE, abi::device_v1::faults::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
 ];
 
 /// Request word `i`'s sentinel.

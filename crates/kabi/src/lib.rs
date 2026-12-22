@@ -23,8 +23,8 @@
 //!
 //! | Numbers | Meaning |
 //! |---|---|
-//! | [`REAL_FIRST`]–[`REAL_LAST`] | Real numbers, blocks 0x00 to 0x13 |
-//! | [`SPARE_FIRST`]–[`SPARE_LAST`] | Spare: block 0x14 is `aspis.kernel.clock`'s (0x0114), which makes no call, and blocks 0x15 to 0x1f match ADR 0070's spare interface numbers 0x0115 to 0x011f; today an unknown-system-call fault |
+//! | [`REAL_FIRST`]–[`REAL_LAST`] | Real numbers, blocks 0x00 to 0x15; block 0x14 is `aspis.kernel.clock`'s (0x0114), which makes no call |
+//! | [`SPARE_FIRST`]–[`SPARE_LAST`] | Spare: blocks 0x16 to 0x1f match ADR 0070's interface numbers 0x0116, held, and 0x0117 to 0x011f, spare; today an unknown-system-call fault |
 //! | [`FAULT_FROM`] and up | Always an unknown-system-call fault |
 //! | [`TEST_UART_READ`] | The root server's UART read, in test builds only; spare, so a fault, in production |
 //! | [`TRAP`] | The test trap, in test builds only |
@@ -57,12 +57,14 @@
 
 /// The first real call number.
 pub const REAL_FIRST: u16 = 0x0001;
-/// The last real call number: block 0x13, `aspis.kernel.job_memory`'s.
-pub const REAL_LAST: u16 = 0x13ff;
-/// The first spare number, block 0x14. Its interface, `aspis.kernel.clock`
-/// (0x0114), makes no call, since the library runs it at EL0; blocks 0x15
-/// to 0x1f match ADR 0070's spare interface numbers 0x0115 to 0x011f.
-pub const SPARE_FIRST: u16 = 0x1400;
+/// The last real call number: block 0x15, `aspis.kernel.device`'s. Block
+/// 0x14 before it holds none: its interface, `aspis.kernel.clock` (0x0114),
+/// makes no call, since the library runs it at EL0.
+pub const REAL_LAST: u16 = 0x15ff;
+/// The first spare number, block 0x16. Blocks 0x16 to 0x1f match ADR 0070's
+/// interface numbers 0x0116, held for `aspis.kernel.power`, and 0x0117 to
+/// 0x011f, spare.
+pub const SPARE_FIRST: u16 = 0x1600;
 /// The last spare number.
 pub const SPARE_LAST: u16 = 0x1fff;
 /// The UART read's immediate, `svc #0x1f01`, in test builds only (C19a;
@@ -138,11 +140,12 @@ pub mod iface {
     pub const DEVICE_MEMORY: u16 = 0x0112;
     pub const JOB_MEMORY: u16 = 0x0113;
     pub const CLOCK: u16 = 0x0114;
+    pub const DEVICE: u16 = 0x0115;
 
     /// Every `[kernel]` interface, with its name after `aspis.kernel.`, in
     /// number order. The ITS device's has no methods: it exists so a slot
     /// can be typed as one and identify can name its kind.
-    pub const ALL: [(u16, &str); 21] = [
+    pub const ALL: [(u16, &str); 22] = [
         (ENDPOINT, "endpoint"),
         (REPLY, "reply"),
         (WAIT_SET, "wait_set"),
@@ -164,6 +167,7 @@ pub mod iface {
         (DEVICE_MEMORY, "device_memory"),
         (JOB_MEMORY, "job_memory"),
         (CLOCK, "clock"),
+        (DEVICE, "device"),
     ];
 }
 
@@ -406,10 +410,30 @@ pub mod call {
     // Block 0x11, aspis.kernel.boot_framebuffer, has none until C24.
     // Block 0x12, aspis.kernel.device_memory, and block 0x13,
     // aspis.kernel.job_memory, have none: their methods are memory's and
-    // job's calls.
+    // job's calls. Block 0x14, aspis.kernel.clock, has none: the library
+    // runs it.
+
+    // Block 0x15: aspis.kernel.device (ADR 0075; C20a). The first three take
+    // device control, info either kind, and the rest a device.
+    /// setup: the SMMUv3's; long.
+    pub const DEVICE_SETUP: u16 = 0x1501;
+    /// make_device; long.
+    pub const DEVICE_MAKE_DEVICE: u16 = 0x1502;
+    /// narrow.
+    pub const DEVICE_NARROW: u16 = 0x1503;
+    /// info.
+    pub const DEVICE_INFO: u16 = 0x1504;
+    /// map; long.
+    pub const DEVICE_MAP: u16 = 0x1505;
+    /// unmap; long.
+    pub const DEVICE_UNMAP: u16 = 0x1506;
+    /// resolve.
+    pub const DEVICE_RESOLVE: u16 = 0x1507;
+    /// faults.
+    pub const DEVICE_FAULTS: u16 = 0x1508;
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 97] = [
+    pub const ALL: [u16; 105] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -507,6 +531,14 @@ pub mod call {
         LOG_RING_READ,
         LOG_RING_WAIT,
         LOG_RING_WRITE,
+        DEVICE_SETUP,
+        DEVICE_MAKE_DEVICE,
+        DEVICE_NARROW,
+        DEVICE_INFO,
+        DEVICE_MAP,
+        DEVICE_UNMAP,
+        DEVICE_RESOLVE,
+        DEVICE_FAULTS,
     ];
 }
 
@@ -743,6 +775,14 @@ pub const METHODS: &[Method] = &[
     m(CLOCK, 3, "to_counts", Library),
     m(CLOCK, 4, "to_nanos", Library),
     m(CLOCK, 5, "deadline_after", Library),
+    m(DEVICE, 1, "setup", Call(DEVICE_SETUP)),
+    m(DEVICE, 2, "make_device", Call(DEVICE_MAKE_DEVICE)),
+    m(DEVICE, 3, "narrow", Call(DEVICE_NARROW)),
+    m(DEVICE, 4, "info", Call(DEVICE_INFO)),
+    m(DEVICE, 5, "map", Call(DEVICE_MAP)),
+    m(DEVICE, 6, "unmap", Call(DEVICE_UNMAP)),
+    m(DEVICE, 7, "resolve", Call(DEVICE_RESOLVE)),
+    m(DEVICE, 8, "faults", Call(DEVICE_FAULTS)),
 ];
 
 /// The method `method` of major `major` of the interface numbered
@@ -814,7 +854,7 @@ pub mod rights {
 /// 2): its interface's number, the method's name, and the rights. A
 /// method not listed needs none: it is `[static]`, or its kind carries no
 /// rights, as CNodes, untyped memory, scheduling objects, interrupt
-/// objects and job memory don't, or it needs none of a kind that has them
+/// objects, job memory, devices and device control don't, or it needs none of a kind that has them
 /// (a reply, a pager object, a memory object's `info`).
 ///
 /// `cargo xtask idl` checks each `[kernel]` method's `[requires(...)]`
@@ -906,17 +946,17 @@ pub fn needs(interface: u16, name: &str) -> u8 {
 }
 
 /// The kind codes: the kernel's capability tags (module docs; kernel
-/// specification K75). Tag 6, a zombie, and tag 22, an ITS table, are
-/// never reported: identify reports a zombie as [`kind::NULL`], and no
-/// lookup reaches an ITS table. Tag 19 is kept for the boot framebuffer's
-/// object (C24).
+/// specification K75). Tag 6, a zombie, tag 22, an ITS table, and tag 26, an
+/// SMMU table, are never reported: identify reports a zombie as
+/// [`kind::NULL`], and no lookup reaches the hardware's tables. Tag 19 is
+/// kept for the boot framebuffer's object (C24).
 pub mod kind {
     /// An empty slot, or a zombie.
     pub const NULL: u8 = 0;
     pub const UNTYPED: u8 = 1;
     pub const CNODE: u8 = 2;
-    /// A frame. It has no interface until C20, so the library reports its
-    /// public kind as 0, and retype can't make one through the ABI.
+    /// A frame. It has no interface (ADR 0070, rule 5), so the library
+    /// reports its public kind as 0, and retype can't make one through the ABI.
     pub const FRAME: u8 = 3;
     pub const ADDRESS_SPACE: u8 = 4;
     pub const ENDPOINT: u8 = 5;
@@ -935,9 +975,12 @@ pub mod kind {
     pub const IRQ_CONTROL: u8 = 20;
     pub const IRQ_HANDLER: u8 = 21;
     pub const ITS_DEVICE: u8 = 23;
+    /// Device control and a device, two kinds of one interface.
+    pub const DEVICE_CONTROL: u8 = 24;
+    pub const DEVICE: u8 = 25;
 
     /// Every code identify may report, in number order.
-    pub const ALL: [u8; 21] = [
+    pub const ALL: [u8; 23] = [
         NULL,
         UNTYPED,
         CNODE,
@@ -959,5 +1002,7 @@ pub mod kind {
         IRQ_CONTROL,
         IRQ_HANDLER,
         ITS_DEVICE,
+        DEVICE_CONTROL,
+        DEVICE,
     ];
 }

@@ -130,6 +130,12 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.kernel.clock", "interfaces/aspis/kernel/clock", 1, []),
     repo_interface!("aspis.kernel.cnode", "interfaces/aspis/kernel/cnode", 1, []),
     repo_interface!(
+        "aspis.kernel.device",
+        "interfaces/aspis/kernel/device",
+        1,
+        []
+    ),
+    repo_interface!(
         "aspis.kernel.device_memory",
         "interfaces/aspis/kernel/device_memory",
         1,

@@ -21,7 +21,7 @@
 //!   kernel interface's decoders get a campaign of their own
 //!   ("Trust-boundary parsers"). An interface has a row exactly when its
 //!   generated `fuzz::WORD_ARMS` isn't empty, which isn't the same as
-//!   carrying a value in the IPC buffer: 5 of the 13 rows' interfaces
+//!   carrying a value in the IPC buffer: 5 of the 14 rows' interfaces
 //!   pass only words in registers ([`KERNEL_WORD_ARMS`]).
 //!
 //! The catalog runs the front end on publishers' files, and every node
@@ -1403,6 +1403,7 @@ kernel_word_arms!(
     boot_framebuffer,
     clock,
     cnode,
+    device,
     device_memory,
     endpoint,
     eventcount,
@@ -1454,14 +1455,15 @@ macro_rules! kernel_rows {
     };
 }
 
-// The 13 `[kernel]` interfaces with word codec arms. For 5, the arms
+// The 14 `[kernel]` interfaces with word codec arms. For 5, the arms
 // include a generated buffer decoder that `aspis-rt` runs on what the
 // kernel wrote: `address_space`, `job`, `job_memory` and `thread`
 // through `take_buffer`, and `log_ring`'s stream items. A struct's or
 // enum's `Words` decoder also reads a register result, through
 // `from_word`: `boot_framebuffer`'s one arm, `state`, reaches `aspis-rt`
 // only that way. Other arms decode types `aspis-rt` only encodes, such as
-// `memory`'s and `device_memory`'s `map_rights` and `untyped`'s `kind`,
+// `memory`'s and `device_memory`'s `map_rights`, `device`'s `access` and
+// `untyped`'s `kind`,
 // or reads through its own code, such as `endpoint`'s and
 // `reply`'s deliveries (`ipc::take_delivery`); the rows hold the
 // generated codec to its contract all the same. The other 8 interfaces
@@ -1484,6 +1486,7 @@ kernel_rows!(
     boot_framebuffer,
     device_memory,
     job_memory,
+    device,
 );
 
 // ---- idl-generated -----------------------------------------------------

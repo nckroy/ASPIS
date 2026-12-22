@@ -16,7 +16,7 @@ use kabi::iface;
 use kabi::kind as k;
 
 /// The public kind of an empty slot, a zombie, or a capability of a kind
-/// with no interface yet, such as a frame (until C20).
+/// with no interface, such as a frame.
 pub const NONE: u16 = 0;
 
 /// The public kind of private kind code `private`, as identify reports
@@ -45,7 +45,10 @@ pub const fn public(private: u64) -> u16 {
         k::IRQ_CONTROL => iface::INTERRUPT_CONTROL,
         k::IRQ_HANDLER => iface::INTERRUPT_HANDLER,
         k::ITS_DEVICE => iface::ITS_DEVICE,
-        // Null, a frame (no interface until C20), and anything else.
+        // Two kinds, one interface: its `info` tells them apart (ADR 0075,
+        // rule 3).
+        k::DEVICE_CONTROL | k::DEVICE => iface::DEVICE,
+        // Null, a frame, and anything else.
         _ => NONE,
     }
 }
@@ -54,8 +57,8 @@ pub const fn public(private: u64) -> u16 {
 /// `public`: only the kinds a retype through a capability makes (seL4's
 /// object types that ASPIS has). Any other value is `None`, which the
 /// library refuses as `invalid_argument` before making the call. Memory
-/// objects, pagers, device memory, jobs and the interrupt objects come
-/// from their own calls.
+/// objects, pagers, device memory, jobs, devices and the interrupt objects
+/// come from their own calls.
 pub const fn private(public: u16) -> Option<u8> {
     Some(match public {
         iface::UNTYPED => k::UNTYPED,

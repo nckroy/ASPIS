@@ -15,7 +15,7 @@ use super::Declared;
 
 /// Each system call's declared statuses (module docs; [`Declared`]).
 #[rustfmt::skip]
-pub const DECLARED: [Declared; 105] = [
+pub const DECLARED: [Declared; 113] = [
     // endpoint/send
     Declared { call: 0x0001, interface: 0x0100, errors: 0x000000e0, waits: true },
     // endpoint/nb_send
@@ -226,4 +226,20 @@ pub const DECLARED: [Declared; 105] = [
     Declared { call: 0x1002, interface: 0x0110, errors: 0x00000070, waits: true },
     // log_ring/write
     Declared { call: 0x1003, interface: 0x0110, errors: 0x000001f0, waits: false },
+    // device/setup
+    Declared { call: 0x1501, interface: 0x0115, errors: 0x000041b0, waits: false },
+    // device/make_device
+    Declared { call: 0x1502, interface: 0x0115, errors: 0x000a61b0, waits: false },
+    // device/narrow
+    Declared { call: 0x1503, interface: 0x0115, errors: 0x000001b0, waits: false },
+    // device/info
+    Declared { call: 0x1504, interface: 0x0115, errors: 0x00000030, waits: false },
+    // device/map
+    Declared { call: 0x1505, interface: 0x0115, errors: 0x001241f8, waits: false },
+    // device/unmap
+    Declared { call: 0x1506, interface: 0x0115, errors: 0x000000b0, waits: false },
+    // device/resolve
+    Declared { call: 0x1507, interface: 0x0115, errors: 0x000040b0, waits: false },
+    // device/faults
+    Declared { call: 0x1508, interface: 0x0115, errors: 0x00000030, waits: false },
 ];

@@ -51,6 +51,9 @@ impl Env for Supervisor {
             ("get", "mode") => 0x100,
             ("msi_alloc", "requester") => 8,
             ("msi_alloc", "count") => 1 << 32 | 1,
+            ("make_device", "requester") => 8,
+            ("make_device", "bits") => 15,
+            ("narrow", "first" | "last") => 8,
             _ => panic!("{}: {name}: a new operand?", m.name),
         }
     }
@@ -85,7 +88,16 @@ fn numbers_refused(m: &Method, w: &[u64; 7]) -> bool {
             .is_reserved(a.intid),
         },
         "msi_alloc" => kirq::abi::decode_msi_alloc(w[0], w[1]).is_err(),
-        "give_device" | "give_root" | "its_setup" => false,
+        // `kernel/src/smmu/syscall.rs`: a requester of 32 bits, a size of 8.
+        "make_device" => {
+            u32::try_from(w[0]).is_err()
+                || !u8::try_from(w[2]).is_ok_and(|b| kvm::dma::bits_fit(b, false))
+        }
+        "narrow" => {
+            let (first, last) = (u32::try_from(w[0]), u32::try_from(w[1]));
+            !matches!((first, last), (Ok(f), Ok(l)) if f <= l)
+        }
+        "give_device" | "give_root" | "its_setup" | "setup" => false,
         n => panic!("{n} is a new global method"),
     }
 }
@@ -97,12 +109,14 @@ fn slot_refused(m: &Method, i: usize, o: Own) -> bool {
         // It must be empty, and no slot of these is.
         _ if name == "destination" => true,
         Type::Slot { kind, .. } if o.kind() != kind => true,
-        // RAM where a device's memory goes, and a job that isn't the root.
+        // RAM where a device's memory goes, a job that isn't the root, and
+        // a page for the SMMU's tables.
         Type::Slot { kind, .. } => matches!(
             (m.name, name, kind),
             ("make_device_memory", "target", kind::UNTYPED)
                 | ("give_device", "device", kind::UNTYPED)
                 | ("give_root", "target", kind::JOB)
+                | ("setup", "memory", kind::UNTYPED)
         ),
         _ => false,
     }
@@ -182,7 +196,7 @@ fn a_hostile_global_call_always_has_something_wrong() {
         }
         assert!(reached.iter().all(|n| *n > 100), "{reached:?}");
     }
-    assert_eq!(checked, 8 * 200 * 64);
+    assert_eq!(checked, 11 * 200 * 64);
 }
 
 /// The generator's are too.

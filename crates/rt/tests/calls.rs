@@ -18,8 +18,8 @@ mod common;
 use aspis_kil_format::word::{DELIVERED, Error, rpc};
 use aspis_rt::interfaces::{
     address_space::v1 as address_space, boot_framebuffer::v1 as boot_framebuffer,
-    clock::v1 as clock, cnode::v1 as cnode, device_memory::v1 as device_memory,
-    endpoint::v1 as endpoint, eventcount::v1 as eventcount,
+    clock::v1 as clock, cnode::v1 as cnode, device::v1 as device,
+    device_memory::v1 as device_memory, endpoint::v1 as endpoint, eventcount::v1 as eventcount,
     interrupt_control::v1 as interrupt_control, interrupt_handler::v1 as interrupt_handler,
     job::v1 as job, job_memory::v1 as job_memory, log_ring::v1 as log_ring, memory::v1 as memory,
     pager_object::v1 as pager_object, reply::v1 as reply, sched_context::v1 as sched_context,
@@ -678,6 +678,34 @@ fn jobs() {
 }
 
 #[test]
+fn devices() {
+    let _p = TestPage::install();
+    let seen = scripted();
+    let d = Device::from(Slot(T));
+    use device::Calls as _;
+    sweep!(seen, device_v1::setup, T, [1], d.setup(Slot(1)));
+    sweep!(
+        seen,
+        device_v1::make_device,
+        T,
+        [1, 2, 3, 4],
+        d.make_device(1, Slot(2), 3, 4)
+    );
+    sweep!(seen, device_v1::narrow, T, [1, 2, 3], d.narrow(1, 2, 3));
+    sweep!(seen, device_v1::info, T, [], d.info());
+    sweep!(
+        seen,
+        device_v1::map,
+        T,
+        [1, 2, 3, 4, 3],
+        d.map(Slot(1), 2, 3, 4, device::types::Access(3))
+    );
+    sweep!(seen, device_v1::unmap, T, [1], d.unmap(1));
+    sweep!(seen, device_v1::resolve, T, [1], d.resolve(1));
+    sweep!(seen, device_v1::faults, T, [], d.faults());
+}
+
+#[test]
 fn interrupts_log_framebuffer_and_clock() {
     let _p = TestPage::install();
     let seen = scripted();
@@ -765,6 +793,19 @@ fn results_and_detail_words() {
             word: Error::own(7).word(),
             output: vec![if s.input[0] == 1 { 9 } else { 0 }],
         },
+        (0x0115, 1) => Answer {
+            word: Error::own(7).word(),
+            output: vec![23],
+        },
+        (0x0115, 4) => Answer {
+            word: 0,
+            output: vec![1, 8, 15, 0],
+        },
+        // A reason the interface doesn't name stays readable.
+        (0x0115, 8) => Answer {
+            word: 0,
+            output: vec![2, 0x5000, if s.target == T { 0x13 } else { 0xe1 }, 1],
+        },
         (0x0107, 7) => Answer {
             word: 0,
             output: vec![if s.input[0] == 1 { 0x5678 } else { 1 << 40 }, 3],
@@ -787,6 +828,21 @@ fn results_and_detail_words() {
             other => panic!("{other:?}"),
         }
     }
+    let d = Device::from(Slot(T));
+    let e = device::Calls::setup(&d, Slot(1)).expect_err("need_bits");
+    assert!(
+        matches!(e.app(), Some(device::errors::Error::InvalidArgument(d)) if d.need_bits == Some(23))
+    );
+    let i = device::Calls::info(&d).expect("ok");
+    assert_eq!(
+        (i.control, i.first, i.last, i.translated),
+        (true, 8, 15, false)
+    );
+    let f = device::Calls::faults(&d).expect("ok");
+    assert_eq!((f.count, f.address, f.write), (2, 0x5000, true));
+    assert_eq!(f.reason, device::types::FaultReason::PERMISSION);
+    let f = device::Calls::faults(&Device::from(Slot(T + 1))).expect("ok");
+    assert_eq!(f.reason, device::types::FaultReason(0xe1));
     let c = CNode::from(Slot(T));
     let id = cnode::Calls::identify(&c, 1, 2).expect("ok");
     assert_eq!(id.kind, cnode::types::Kind(0x5678));

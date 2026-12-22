@@ -60,9 +60,8 @@ mod root_tests;
 mod sched;
 mod settings;
 mod smp;
-// C20a's SMMUv3: off, with every stream aborting, from the boot. No system
-// call reaches the rest yet; only the in-QEMU tests do.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+// C20a's SMMUv3: off, with every stream aborting, from the boot until the
+// root server sets it up; and its devices.
 mod smmu;
 // C17a's system-call dispatch table.
 mod syscall;

@@ -7,7 +7,7 @@
 //! And every buffer-borne value fits the message area from
 //! `kipc::msg::buffer::BUFFER_WORDS` to the user-data word (K28).
 
-use aspis_interfaces::aspis::kernel::{address_space, cnode, job, log_ring, thread};
+use aspis_interfaces::aspis::kernel::{address_space, cnode, device, job, log_ring, thread};
 use idl_rt::kernel::{Text, WORD, encode};
 use kipc::msg::buffer;
 
@@ -54,6 +54,46 @@ fn mapping_descriptions_are_kvms() {
     );
     assert_eq!(got.as_slice()[1].fetch_timeout, u64::MAX);
     const { assert!(MAX_LISTED * size_of::<Description>() <= ROOM) };
+}
+
+/// device/faults' reason and device/map's access: the SMMU's event numbers,
+/// each one the kernel names and no other, and kvm's access word (K88).
+#[test]
+fn a_faults_reason_is_the_smmus_event() {
+    use aspis_ksmmu::event::Kind as E;
+    use device::v1::types::{Access, FaultReason as R};
+    let named = [
+        (R::UNSUPPORTED, E::UnsupportedTransaction),
+        (R::BAD_STREAM, E::BadStreamId),
+        (R::STREAM_FETCH, E::StreamEntryFetch),
+        (R::BAD_STREAM_ENTRY, E::BadStreamEntry),
+        (R::TRANSLATION_REQUEST, E::TranslationRequest),
+        (R::STREAM_DISABLED, E::StreamDisabled),
+        (R::ALREADY_TRANSLATED, E::AlreadyTranslated),
+        (R::BAD_SUBSTREAM, E::BadSubstreamId),
+        (R::CONTEXT_FETCH, E::ContextFetch),
+        (R::BAD_CONTEXT, E::BadContext),
+        (R::TABLE_WALK, E::WalkAbort),
+        (R::TRANSLATION, E::Translation),
+        (R::ADDRESS_SIZE, E::AddressSize),
+        (R::ACCESS_FLAG, E::AccessFlag),
+        (R::PERMISSION, E::Permission),
+        (R::TLB_CONFLICT, E::TlbConflict),
+        (R::CONFIGURATION_CONFLICT, E::ConfigurationConflict),
+        (R::PAGE_REQUEST, E::PageRequest),
+    ];
+    for (r, e) in named {
+        assert_eq!(E::from_number(r.0), e);
+    }
+    for n in 0..=u8::MAX {
+        let known = named.iter().any(|(r, _)| r.0 == n);
+        assert_eq!(matches!(E::from_number(n), E::Other(_)), !known, "{n:#x}");
+    }
+    assert_eq!(R::NONE, R(0));
+    for word in 0..=8u8 {
+        let good = word == Access::READ.0 || word == Access::READ.0 | Access::WRITE.0;
+        assert_eq!(kvm::args::dma_access(word.into()).is_ok(), good, "{word}");
+    }
 }
 
 /// job/info: the 14 account words, then each core's budget and period

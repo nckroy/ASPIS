@@ -310,6 +310,19 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
     {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");
     }
+    // C20a's device control, over every requester: a copy of its original,
+    // the first of its children, since the tests before may have made more.
+    let all = Cap::DeviceControl {
+        first: 0,
+        last: u32::MAX,
+    };
+    let original = boot::original(boot::ORIGINAL_DEVICE_CONTROL);
+    assert_eq!(cap(original), all);
+    assert_eq!(cap(boot::root_slot(boot::DEVICE_CONTROL)), all);
+    assert_eq!(
+        mdb::first_child(&DirectSlots, original),
+        Some(boot::root_slot(boot::DEVICE_CONTROL))
+    );
     // C15's boot memory objects: each a copy of its original.
     for i in 0..boot::BOOT_MEMORY_OBJECTS as u64 {
         let c = cap(boot::root_slot(boot::BOOT_MEMORY + i));

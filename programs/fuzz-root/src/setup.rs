@@ -5,7 +5,7 @@
 //! and the worker's executable, made once before the first program.
 //!
 //! Its capability space is `programs/test-root`'s, whose module docs
-//! explain the addresses, with a second CNode of 128 slots in root slot 36.
+//! explain the addresses, with a second CNode of 128 slots in root slot 37.
 //! The spawn engine has the first CNode. The second holds the [`Bank`] and
 //! what the supervisor keeps of one program's world.
 
@@ -16,13 +16,13 @@ use aspis_kfuzz::hostile::Own;
 use aspis_kfuzz::plan::{self, MAX_PLAN};
 use aspis_kfuzz::table::MethodId;
 use aspis_rt::interfaces::{
-    address_space::v1 as address_space, cnode::v1 as cnode,
+    address_space::v1 as address_space, cnode::v1 as cnode, device::v1 as device,
     interrupt_control::v1 as interrupt_control, job::v1 as job, job_memory::v1 as job_memory,
     memory::v1 as memory, untyped::v1 as untyped,
 };
 use aspis_rt::kernel::{
-    AddressSpace, CNode, Endpoint, InterruptControl, Job, JobMemory, Memory, SchedControl, Thread,
-    Untyped,
+    AddressSpace, CNode, Device, Endpoint, InterruptControl, Job, JobMemory, Memory, SchedControl,
+    Thread, Untyped,
 };
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::start::Start;
@@ -66,12 +66,18 @@ const STORE_BITS: u8 = 25;
 const USED_BITS: u8 = 20;
 /// The ITS's tables: QEMU's need 2^20 octets (`kernel/src/irq/its_tests.rs`).
 const ITS_BITS: u8 = 20;
-/// How many times, 10 ms apart, `its_setup` is tried while it is busy.
-const ITS_TRIES: u32 = 100;
-/// An ITS device's table, of one program's MSI.
+/// The SMMU's shared tables: QEMU's need 2^23 octets (kernel specification,
+/// K85).
+const SMMU_BITS: u8 = 23;
+/// How many times, 10 ms apart, `its_setup` and `device/setup` are tried
+/// while they are busy.
+const BUSY_TRIES: u32 = 100;
+/// The pool's device: enough behind an SMMU for seven tables (`kvm::dma`).
+pub const DEVICE_BITS: u8 = 15;
 /// The size of the piece the victims' data is made from: its object
 /// record and page index, whose pages come from its job's free pages.
 const DATA_BITS: u8 = 14;
+/// An ITS device's table, of one program's MSI.
 pub const MSI_TABLE_BITS: u8 = 19;
 
 /// The pages the supervisor supplies a page request from: its own, resident
@@ -126,6 +132,8 @@ pub struct Bank {
     pub arena: Piece,
     /// An ITS device's table, for the pool's MSI handler.
     pub msi: Piece,
+    /// The pool's device's object, with its translation tables.
+    pub dma: Piece,
     /// The victims' data, a memory object of the victims' job's, or of a
     /// starved job's (`crate::world`).
     pub data: Piece,
@@ -147,6 +155,8 @@ pub struct Lab<'a> {
     pub endpoint: Endpoint,
     pub log_ring: u64,
     pub interrupt_control: u64,
+    /// Device control over every requester.
+    pub device_control: u64,
     /// Each core's scheduling control, and the slot it is in.
     pub control: &'a [SchedControl],
     pub worker: Executable,
@@ -382,6 +392,7 @@ pub fn lab<'a>(
         victim_threads: piece(15),
         arena: piece(20),
         msi: piece(MSI_TABLE_BITS),
+        dma: piece(DEVICE_BITS),
         data: piece(DATA_BITS),
     };
     // The ITS, once a boot: a GICv2 machine has none, and refuses.
@@ -389,7 +400,7 @@ pub fn lab<'a>(
     // "Busy" until every core has started or been given up on (K38).
     let tables = piece(ITS_BITS);
     let mut its = interrupt_control::Calls::its_setup(&irq, Slot(tables.slot));
-    for _ in 0..ITS_TRIES {
+    for _ in 0..BUSY_TRIES {
         let busy = its
             .as_ref()
             .is_err_and(|e| matches!(e.app(), Some(interrupt_control::errors::Error::Busy(_))));
@@ -401,8 +412,25 @@ pub fn lab<'a>(
     }
     note(&mut tally, ("interrupt_control", "its_setup"), &its);
     let msi = if its.is_ok() { Msi::Its } else { Msi::Other };
+    // The SMMU, the same way: a machine without one refuses, and its devices
+    // use bus addresses.
+    let device_control = boot_cap(start, "device_control");
+    let tables = piece(SMMU_BITS);
+    let devices = Device::from(Slot(device_control));
+    let mut smmu = device::Calls::setup(&devices, Slot(tables.slot));
+    for _ in 0..BUSY_TRIES {
+        let busy = smmu
+            .as_ref()
+            .is_err_and(|e| matches!(e.app(), Some(device::errors::Error::Busy(_))));
+        if !busy {
+            break;
+        }
+        crate::sleep_ms(10);
+        smmu = device::Calls::setup(&devices, Slot(tables.slot));
+    }
+    note(&mut tally, ("device", "setup"), &smmu);
     // The largest device piece, which the global calls retype from.
-    let device = untyped
+    let device_piece = untyped
         .iter()
         .filter(|(_, p)| p.device && p.bits >= 12)
         .max_by_key(|(_, p)| p.bits)
@@ -545,6 +573,7 @@ pub fn lab<'a>(
         endpoint,
         log_ring: boot_cap(start, "log_ring"),
         interrupt_control: boot_cap(start, "irq_control"),
+        device_control,
         control,
         worker,
         bank,
@@ -554,7 +583,7 @@ pub fn lab<'a>(
         tally,
         faults: [0; FAULT_KINDS.len()],
         msi,
-        device,
+        device: device_piece,
         source: core::ptr::addr_of!(SOURCE) as u64,
         root_memory: root_memory.address,
     };

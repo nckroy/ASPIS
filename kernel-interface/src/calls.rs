@@ -793,6 +793,50 @@ stub! {
     { invalid_argument_need_bits = x1 },
 }
 
+// aspis.kernel.device (C20a). Only setup returns `need_bits`, in x1, on
+// `invalid_argument` (K85); the others leave it 0, absent.
+stub! {
+    kil_device_v1_setup, DEVICE_SETUP, device_v1::setup, Plain, mirror(false, false),
+    { x1 = memory },
+    { invalid_argument_need_bits = x1 },
+}
+stub! {
+    kil_device_v1_make_device, DEVICE_MAKE_DEVICE,
+    device_v1::make_device, Plain, mirror(false, false),
+    { x1 = requester, x2 = memory, x3 = bits, x4 = destination },
+    {},
+}
+stub! {
+    kil_device_v1_narrow, DEVICE_NARROW, device_v1::narrow, Plain, mirror(false, false),
+    { x1 = first, x2 = last, x3 = destination },
+    {},
+}
+stub! {
+    kil_device_v1_info, DEVICE_INFO, device_v1::info, Plain, mirror(false, false),
+    {},
+    { control = x1, first = x2, last = x3, translated = x4 },
+}
+stub! {
+    kil_device_v1_map, DEVICE_MAP, device_v1::map, Plain, mirror(false, false),
+    { x1 = memory, x2 = io_address, x3 = offset, x4 = pages, x5 = access },
+    { device_address = x1, contiguous = x2 },
+}
+stub! {
+    kil_device_v1_unmap, DEVICE_UNMAP, device_v1::unmap, Plain, mirror(false, false),
+    { x1 = io_address },
+    {},
+}
+stub! {
+    kil_device_v1_resolve, DEVICE_RESOLVE, device_v1::resolve, Plain, mirror(false, false),
+    { x1 = io_address },
+    { device_address = x1, contiguous = x2 },
+}
+stub! {
+    kil_device_v1_faults, DEVICE_FAULTS, device_v1::faults, Plain, mirror(false, false),
+    {},
+    { count = x1, address = x2, reason = x3, write = x4 },
+}
+
 // aspis.kernel.interrupt_handler
 stub! {
     kil_interrupt_handler_v1_ack, INTERRUPT_HANDLER_ACK,

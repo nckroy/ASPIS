@@ -623,6 +623,7 @@ pub fn seal() {
     let mut space = crate::cap::boot::BootSpace::new(root, originals, cnodes);
     crate::cap::boot::place_scheduling(sched);
     crate::cap::boot::place_interrupt_control();
+    crate::cap::boot::place_device_control();
     crate::vm::boot::place(vm);
     crate::log_ring::place(log_ring);
     let t = untyped::build(

@@ -89,6 +89,8 @@ pub type DeviceMemory = Object<{ wk::KERNEL_DEVICE_MEMORY }>;
 pub type JobMemory = Object<{ wk::KERNEL_JOB_MEMORY }>;
 /// The clock names no object: its methods are all `[static]`.
 pub type Clock = Object<{ wk::KERNEL_CLOCK }>;
+/// A device, or device control: `info` says which (ADR 0075, rule 3).
+pub type Device = Object<{ wk::KERNEL_DEVICE }>;
 
 /// An error the runtime makes with no call to the library, or about what
 /// a call returned.

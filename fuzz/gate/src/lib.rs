@@ -838,6 +838,8 @@ kernel_row!(
     device_memory
 );
 kernel_row!(IDL_KERNEL_JOB_MEMORY, "idl-kernel-job-memory", job_memory);
+// C20a's, last in [`TARGETS`].
+kernel_row!(IDL_KERNEL_DEVICE, "idl-kernel-device", device);
 
 /// The ELF load policy (C17b; K79): `aspis_elf::plan` on any file, the
 /// placement of accepted plans, and the `object` crate's low-level reader
@@ -1178,15 +1180,15 @@ pub const IDL_BIND: Target = Target {
 /// for why eight entries are three targets), and C09's is
 /// `object-id-text`, appended last so no earlier row changes shard. Each
 /// `[kernel]` interface with word codec arms has a row of its own from
-/// C17a, the 13 `idl-kernel-` rows ([`kernel_row`]), appended after C09's
+/// C17a, the first 13 `idl-kernel-` rows ([`kernel_row`]), appended after C09's
 /// for the same reason. The 8 `[kernel]` interfaces whose generated
 /// `fuzz::WORD_ARMS` is empty have none
 /// ([`idl_targets::KERNEL_WORD_ARMS`]). C17b's loader parsers, the ELF
 /// load policy, the startup block and `crates/initfs`, are the three rows
 /// after them ([`loader_targets`]), C18's framing codecs are the three
 /// `call-` rows after those ([`call_targets`]), and its runtime's five rows
-/// are last ([`call_server_target`], [`call_client_target`],
-/// [`call_core_targets`]). The order matters: the nightly deals
+/// come next ([`call_server_target`], [`call_client_target`],
+/// [`call_core_targets`]). C20a's `idl-kernel-device` is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1231,13 +1233,14 @@ pub const TARGETS: &[Target] = &[
     CALL_ENVELOPE,
     CALL_TEXT,
     IDL_BIND,
+    IDL_KERNEL_DEVICE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Five keep each shard at 8 or 7 of the 39 targets, so
-/// each gets 525 s or the full 600 s inside its shard's 4,200 s budget; a
+/// files against it). Five keep each shard at 8 of the 40 targets, so
+/// each gets 525 s inside its shard's 4,200 s budget; a
 /// shard past 8 targets fails `nightly_shards`, and a sixth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 5;

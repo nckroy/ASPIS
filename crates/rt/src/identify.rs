@@ -7,7 +7,7 @@
 //!
 //! `cnode/identify` reports a capability's kind as the ADR 0070 number of
 //! its kind's interface, 0 for an empty slot, a zombie, or a kind with no
-//! interface yet (a frame, until C20), and its rights; never its badge.
+//! interface (a frame), and its rights; never its badge.
 //! [`identify`] turns that into idl-rt's [`Identity`]: an endpoint is a
 //! session capability, and every other kind a kernel object named by its
 //! interface. Identify can't say whether a memory object is immutable, so

@@ -22,7 +22,8 @@
 //! pager_object/fail's last key word, cnode/mint's data and
 //! untyped/retype's count. It decodes them as the C13b to C16 decoders do
 //! (`crate::ipc::syscall`, `crate::vm::syscall`, `crate::vm::word`,
-//! `crate::irq::syscall`, `crate::job::syscall`), C70's a debugger makes
+//! `crate::irq::syscall`, `crate::job::syscall`,
+//! `crate::smmu::syscall`), C70's a debugger makes
 //! (`crate::vm::debug`, and the thread's in [`thread`]), and the CNode
 //! invocations here ([`cnode`]). The status comes back in x0 (`kipc::msg::Status`, with
 //! its delivered bit), the results in x1 onward. The registers each call
@@ -78,6 +79,7 @@ use crate::job::syscall as job;
 use crate::sched::entry::restart;
 use crate::sched::object::{Ended, Tcb};
 use crate::sched::run::{self, Stop};
+use crate::smmu::syscall as device;
 use crate::vm::syscall as vm;
 use kabi::call::*;
 use kcap::preempt::{Budget, Pending, Preempted};
@@ -410,6 +412,21 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         LOG_RING_READ => log::read(t, &x),
         LOG_RING_WAIT => log::wait(t, &x),
         LOG_RING_WRITE => log::write(t, &x),
+        // aspis.kernel.device (ADR 0075, rules 2 and 3; C20a).
+        DEVICE_SETUP => long(t, device::setup(t, x[0], x[1], &mut budget())),
+        DEVICE_MAKE_DEVICE => long(
+            t,
+            device::make_device(t, x[0], [x[1], x[2], x[3], x[4]], &mut budget()),
+        ),
+        DEVICE_NARROW => device::narrow(t, x[0], x[1], x[2], x[3]),
+        DEVICE_INFO => device::info(t, x[0]),
+        DEVICE_MAP => long(
+            t,
+            device::map(t, x[0], [x[1], x[2], x[3], x[4], x[5]], &mut budget()),
+        ),
+        DEVICE_UNMAP => long(t, device::unmap(t, x[0], x[1], &mut budget())),
+        DEVICE_RESOLVE => device::resolve(t, x[0], x[1]),
+        DEVICE_FAULTS => device::faults(t, x[0]),
         _ => {
             #[cfg(aspis_test_build)]
             crate::testing::status::forget(t);

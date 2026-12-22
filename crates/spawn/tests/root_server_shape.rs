@@ -68,7 +68,7 @@ fn root_self() -> SelfRecord {
     let s = aspis_startup_block::root_server::self_record();
     assert_eq!(
         (s.root_cnode, s.main_thread, s.address_space, s.first_free),
-        (bridged(1), MAIN_THREAD << 7, 3 << 7, 35 << 7)
+        (bridged(1), MAIN_THREAD << 7, 3 << 7, 36 << 7)
     );
     s
 }
@@ -197,7 +197,7 @@ fn spawn(sp: &mut Spawner<'_>, len: u64) -> Result<Process, SpawnError> {
 
 /// The root slots from SELF's first free one that hold a capability.
 fn held(w: &World) -> Vec<u64> {
-    (35..128)
+    (36..128)
         .filter(|&r| w.at_loc(common::Loc::Spawner(r)).is_some())
         .collect()
 }
@@ -242,7 +242,7 @@ fn spawns_with_the_root_servers_slots() {
     {
         let w = world.borrow();
         assert_names(&w);
-        // The spawner's slots are root slots from 35, named through the
+        // The spawner's slots are root slots from 36, named through the
         // bridge.
         assert!(p.thread().address() >> 7 == common::BRIDGE);
         let thread_obj = w.at(p.thread().address()).expect("the thread").obj;
@@ -358,7 +358,7 @@ fn makes_a_thread_with_the_root_servers_slots() {
     let made = unsafe { b.make(&mut pool, &mut slots, 0x40_1000, &[7]) }.expect("made");
     assert_eq!(
         (made.thread.address(), made.sc.address()),
-        (bridged(35), bridged(36))
+        (bridged(36), bridged(37))
     );
     made.bind_and_resume().expect("resumed");
     let w = world.borrow();
@@ -406,7 +406,7 @@ fn a_thread_failing_at_any_call_leaves_nothing() {
         assert_eq!(held(&w), Vec::<u64>::new(), "call {i}");
         assert_eq!(w.maps_in(w.own_space).len(), 0, "call {i}");
         drop(w);
-        assert_eq!(slots.alloc().unwrap().address, bridged(35), "given back");
+        assert_eq!(slots.alloc().unwrap().address, bridged(36), "given back");
         i += 1;
     }
 }

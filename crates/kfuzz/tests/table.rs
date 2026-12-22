@@ -111,6 +111,9 @@ fn the_classes_fit_the_kernel() {
             "interrupt_control/its_setup",
             "device_memory/map",
             "job_memory/give_root",
+            "device/setup",
+            "device/make_device",
+            "device/narrow",
         ]
     );
 }
@@ -199,6 +202,7 @@ fn a_result_its_type_cannot_hold_is_found() {
     assert_eq!(identify.misfit(&[0x0104, 0xf]), None);
     assert_eq!(identify.misfit(&[0x0114, 0xf]), Some("kind"));
     assert_eq!(identify.misfit(&[0x0104, 0x10]), Some("rights"));
+    assert_eq!(identify.misfit(&[0x0115, 0]), None);
     // At most 16 threads a listing.
     let list = m("job", "list_threads");
     assert_eq!(list.misfit(&[16, 0, 0]), None);
