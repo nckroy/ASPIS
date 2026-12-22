@@ -246,3 +246,23 @@ fn the_number_of_the_run() {
         assert_eq!(run(bad), None, "{bad:?}");
     }
 }
+
+#[test]
+fn the_deadline_scale_is_a_whole_number_from_1() {
+    use aspis_boot::env::{DEADLINE_SCALE, deadline_scale};
+    let scale = |v: &str| deadline_scale(format!("a {DEADLINE_SCALE}{v} b").as_bytes());
+    assert_eq!(deadline_scale(b"root.x=2"), Some(1), "none given");
+    assert_eq!(scale("=1"), Some(1));
+    assert_eq!(scale("=20"), Some(20));
+    assert_eq!(scale("=4294967295"), Some(u32::MAX));
+    for bad in ["", "=0", "=+3", "=-1", "=1.5", "=3x", "=4294967296"] {
+        assert_eq!(scale(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        scale("=2 root.deadline-scale=3"),
+        Some(3),
+        "the last counts"
+    );
+    // An error of the line's own grammar ends it, and the kernel says so.
+    assert_eq!(scale("="), Some(1));
+}

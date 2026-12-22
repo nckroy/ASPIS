@@ -49,6 +49,10 @@ name = "env"
 path = "tests/env.rs"
 
 [[test]]
+name = "originals"
+path = "tests/originals.rs"
+
+[[test]]
 name = "badge"
 path = "tests/badge.rs"
 

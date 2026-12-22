@@ -247,6 +247,24 @@ pub fn root_key(key: &str) -> Option<RootKey<'_>> {
     })
 }
 
+/// The root server's argument that multiplies every deadline of the boot,
+/// for a slow machine: a whole number from 1.
+pub const DEADLINE_SCALE: &str = "root.deadline-scale";
+
+/// [`DEADLINE_SCALE`]'s value in the kernel arguments `line`, 1 if it isn't
+/// there. None for one that is no such number.
+pub fn deadline_scale(line: &[u8]) -> Option<u32> {
+    match kargs::lookup(line, DEADLINE_SCALE).value {
+        None => Some(1),
+        Some(v) => {
+            let v = v?.raw();
+            // `parse` would take a sign.
+            let digits = v.bytes().all(|b| b.is_ascii_digit());
+            v.parse().ok().filter(|&n| digits && n >= 1)
+        }
+    }
+}
+
 /// The octets of an argument's value, without its quotes and escapes. An
 /// argument with no value gives none.
 fn value_octets<'a>(v: Option<Value<'a>>) -> impl Iterator<Item = u8> + Clone + use<'a> {
