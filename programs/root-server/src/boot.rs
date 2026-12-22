@@ -199,6 +199,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
         processes: [const { None }; ENTRIES],
         kept: [const { Cell::new(None) }; ENTRIES],
         pool: None,
+        #[cfg(aspis_test_build)]
+        original: Cell::new(jobs::take_original(&m, &mut memory)),
     };
     // After the engine's own first use of the root job's pages.
     starts.pool = root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n));

@@ -30,6 +30,27 @@ pub fn missing(seen: &str, require: &[String], order: &[(String, String)]) -> Op
     )
 }
 
+/// Why what `seen` says of each of `steady` changed, if it did. Every line
+/// that has one of these texts must go on in the same way after it, up to
+/// the text `until`, and there must be two such lines at least.
+pub fn changed(seen: &str, steady: &[&str], until: &str) -> Option<String> {
+    steady.iter().find_map(|&of| {
+        let mut says = seen.lines().filter_map(|l| {
+            let (_, rest) = l.split_once(of)?;
+            Some(rest.split(until).next().unwrap_or(rest).trim_end())
+        });
+        let first = says.next();
+        let mut later = says.peekable();
+        match (first, later.peek()) {
+            (Some(first), Some(_)) => {
+                let other = later.find(|l| *l != first)?;
+                Some(format!("\"{of}{first}\", and later \"{other}\""))
+            }
+            _ => Some(format!("not two of \"{of}\"")),
+        }
+    })
+}
+
 /// "When this appears, send that", one after the other.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Script {
@@ -132,6 +153,21 @@ mod tests {
             Some("\"one\" before \"two\"".into())
         );
         assert!(check(&[], &[("one", "one")]).is_some(), "not after itself");
+    }
+
+    #[test]
+    fn what_must_stay_the_same() {
+        let seen = "x: jobs of a: 5 free; its run's: 3\r\nx: jobs of b: 7\r\n\
+                    x: jobs of a: 5 free; its run's: 4\r\nx: jobs of b: 8\r\n";
+        let changed = |of: &[&str]| changed(seen, of, "; its run's");
+        assert_eq!(changed(&["jobs of a: "]), None);
+        assert_eq!(
+            changed(&["jobs of a: ", "jobs of b: "]),
+            Some("\"jobs of b: 7\", and later \"8\"".into())
+        );
+        // One line, or none, shows nothing.
+        assert!(super::changed("jobs of a: 5\n", &["jobs of a: "], ";").is_some());
+        assert!(changed(&["jobs of c: "]).is_some());
     }
 
     #[test]

@@ -20,7 +20,11 @@
 use core::cell::Cell;
 
 use aspis_boot::badge::{Message, Run};
+#[cfg(aspis_test_build)]
+use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_boot::check::{instance_limit, reserved_pages, service_limit, share_on};
+#[cfg(aspis_test_build)]
+use aspis_boot::env;
 use aspis_boot::manifest::consts::MAX_SERVES;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::Outcome;
@@ -37,6 +41,8 @@ use crate::entry::Starts;
 use crate::memory::{
     self, FLOOR_PAGES, Memory, NotLent, code, free_pages, root_and_lent, set_job_endpoint,
 };
+#[cfg(aspis_test_build)]
+use crate::slots::move_into;
 use crate::slots::{Place, Rows, copy, delete, revoke};
 
 /// Makes the service job of every entry of `m`, with its reservation, its
@@ -226,6 +232,11 @@ pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
     if first && let Err(n) = make_lasting(e, run.entry, rows) {
         return failed(name, "its lasting memory", n);
     }
+    #[cfg(aspis_test_build)]
+    if first && let Err(n) = keep_original(on, e, run.entry) {
+        revoke(&rows.slot(run.entry, Place::ServicePiece));
+        return failed(name, "the original for its keep node", n);
+    }
     if let Some(kept) = on.kept.get(run.entry).filter(|_| first) {
         kept.set(Some(free_pages(&service(rows, run.entry))));
     }
@@ -238,6 +249,31 @@ pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
         return failed(name, what, n);
     }
     Outcome::Done
+}
+
+/// An original of the pool's, if an entry of `m` gets one in its keep node
+/// ([`keep_original`]). Else the pool stays whole.
+#[cfg(aspis_test_build)]
+pub fn take_original(m: &Manifest<'_>, memory: &mut Memory<'_>) -> Option<u64> {
+    let mut all = m.entries.iter();
+    let wants = |e: Entry<'_>| env::get(&e.environment, KEEP_ORIGINAL).is_some();
+    all.any(wants).then(|| memory.take_one()).flatten()
+}
+
+/// Moves an original of the pool's into the keep node of an entry whose
+/// environment has [`KEEP_ORIGINAL`], at the slot that it says: what C83
+/// does with all of them for the memory server (ADR 0074, rule 2). The boot
+/// test looks whether it outlives a run.
+#[cfg(aspis_test_build)]
+fn keep_original(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32> {
+    let Some(slot) = env::get(&e.environment, KEEP_ORIGINAL) else {
+        return Ok(());
+    };
+    let slot = core::str::from_utf8(slot).ok();
+    let slot = slot.and_then(|s| s.parse().ok()).ok_or(0u32)?;
+    let original = on.original.take().ok_or(0u32)?;
+    let node = on.slots.rows.slot(place, Place::KeepNode);
+    move_into(original, &node, slot, e.jobs.keep_slots_bits)
 }
 
 /// The job itself. An error says which part, and the kernel's number.

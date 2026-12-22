@@ -158,6 +158,22 @@ pub fn copy(from: u64, to: &CSlot, rights: Rights, badge: u64) -> Result<(), u32
     .map_err(|e| e.app().map_or(0, |a| a.code().into()))
 }
 
+/// Moves the capability at `from`, an address at depth 64, into the empty
+/// slot `index` of the CNode at `node`, of 2^`radix` slots and no guard. An
+/// untyped original stays one: only a copy is a child. The error's number if
+/// the kernel refuses.
+#[cfg(aspis_test_build)]
+pub fn move_into(from: u64, node: &CSlot, index: u64, radix: u8) -> Result<(), u32> {
+    let source = SlotName {
+        cnode: node.root,
+        index: from,
+        depth: 64,
+    };
+    let node = CNode::from(Slot(node.address));
+    cnode::Calls::r#move(&node, index, radix, source)
+        .map_err(|e| e.app().map_or(0, |a| a.code().into()))
+}
+
 /// Empties a slot, which may be empty already. The kernel can't refuse to
 /// delete from a slot of the root server's own, so a failure is only logged.
 pub fn delete(slot: &CSlot) {

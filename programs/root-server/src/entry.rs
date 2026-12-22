@@ -82,6 +82,9 @@ pub struct Starts<'b> {
     pub kept: [Cell<Option<u64>>; ENTRIES],
     /// The pages that are the root job's or lent, before any entry started.
     pub pool: Option<u64>,
+    /// An untyped original for the keep node of the boot test's entry.
+    #[cfg(aspis_test_build)]
+    pub original: Cell<Option<u64>>,
 }
 
 /// `Done`, or a failure that has no number.

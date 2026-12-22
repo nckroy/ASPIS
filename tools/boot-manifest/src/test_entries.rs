@@ -12,6 +12,7 @@
 //!   boot must still reach the last one.
 //! - [`Table::Hold`]: a critical entry that is never ready, which holds it.
 
+use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
@@ -122,6 +123,7 @@ fn main() -> Vec<(&'static str, Entry)> {
                 .serves("offer", 127)
                 .keep_slots(5)
                 .keep_pages(4)
+                .env(KEEP_ORIGINAL, "1")
         }),
         entry("client-a", 1).with(|e| {
             e.grant("store", "store", "store", Some(ROLE_OF_A), {

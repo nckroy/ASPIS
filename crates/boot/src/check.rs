@@ -104,6 +104,10 @@ pub const TABLE_BITS: core::ops::RangeInclusive<u8> = 8..=12;
 /// besides its own.
 pub const KEEP: &str = "keep";
 pub const KEEP_MEMORY: &str = "keep_memory";
+/// The variable of the boot test's by which an entry gets an original of the
+/// pool's in its keep node, at the slot that it says. A production root
+/// server doesn't know it.
+pub const KEEP_ORIGINAL: &str = "KEEP_ORIGINAL";
 
 /// Which numbers of online cores a manifest is checked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

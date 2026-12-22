@@ -101,6 +101,9 @@ struct Run {
     /// When the first text of a pair appears, the second is sent, a pair
     /// after the other (`lines::Script`).
     script: &'static [(&'static str, &'static str)],
+    /// Texts of the monitor's answers to `jobs`. What such a line says must
+    /// be the same each time it comes, but for what a run's own job uses.
+    steady: &'static [&'static str],
     end: End,
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
@@ -136,6 +139,7 @@ const EMPTY: Run = Run {
     order: &[],
     reject: &[],
     script: &[],
+    steady: &[],
     end: End::Line(BOOTED),
     linger_ms: 500,
 };
@@ -296,6 +300,59 @@ const MONITOR: Run = Run {
     ..MAIN
 };
 
+/// Entries that are started again, after the boot that [`MAIN`] checks (ADR
+/// 0082, rules 3 and 4). `store` comes back in its old service job: its
+/// grants are minted again, a client that ran on is refused its old session,
+/// and binds again with the grant that it held all along. A session that
+/// `offer` offered outlives the runs of its client. What the root server
+/// moved into `offer`'s keep node, and what `offer` wrote in its keep
+/// memory, outlive `offer`'s. No page is lost on the way.
+const RESTARTS: Run = Run {
+    name: "restarts",
+    config: "max-v3",
+    require: &[
+        "client-a: the offered session counts 2",
+        "client-a: the offered session counts 3",
+        "offer: run 1: its memory saw 1, and its original is there",
+        "offer: run 2: its memory saw 2, and its original is there",
+    ],
+    order: &[
+        ("ended store run 1: stopped", "started store run 2"),
+        (
+            "started store run 2",
+            "client-a: the session with store is refused, session_ended",
+        ),
+        ("ready store run 2", "client-a: its grant binds again"),
+        ("ended client-a run 1: stopped", "started client-a run 2"),
+        ("ended client-a run 2: stopped", "started client-a run 3"),
+        ("ended offer run 1: stopped", "started offer run 2"),
+    ],
+    reject: &["hungry: past its limit", "more messages of ", "PANIC"],
+    script: &[
+        ("boot complete: ", "jobs"),
+        ("jobs of done: ", "restart store"),
+        ("client-a: its grant binds again", "jobs"),
+        ("jobs of done: ", "restart client-a"),
+        ("ready client-a run 2", "restart client-a"),
+        ("ready client-a run 3", "jobs"),
+        ("jobs of done: ", "restart offer"),
+        ("ready offer run 2", "jobs"),
+        // The offers of the new run are for the clients' next runs.
+        ("jobs of done: ", "restart client-a"),
+        ("ready client-a run 4", "reboot"),
+    ],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of store: ",
+        "jobs of offer: ",
+        "jobs of client-a: ",
+        "jobs of client-b: ",
+        "jobs of done: ",
+    ],
+    end: End::Line("No power object until C72"),
+    ..MAIN
+};
+
 /// The root server's line at the end of a boot with no entries.
 pub const BOOTED: &str = "boot complete: 0 entries";
 
@@ -367,6 +424,7 @@ const RUNS: &[Run] = &[
         ..MAIN
     },
     MONITOR,
+    RESTARTS,
     Run {
         name: "failures",
         ..FAILURES
@@ -601,7 +659,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         return Err("no \"KERNEL PANIC\"".into());
     }
     let require: Vec<String> = r.require.iter().map(|&l| l.into()).collect();
-    match lines::missing(seen, &require, &pairs(r.order)) {
+    let missing = lines::missing(seen, &require, &pairs(r.order));
+    match missing.or_else(|| lines::changed(seen, r.steady, "; its run's")) {
         Some(why) => Err(why),
         None => Ok(()),
     }

@@ -163,6 +163,14 @@ impl<'b> Memory<'b> {
         all.fold((0, 0), |(n, sum), (_, bits)| (n + 1, sum + pages(bits)))
     }
 
+    /// One original of the pool's, for the boot test's keep node
+    /// ([`crate::jobs`]). The pool doesn't have it any more.
+    #[cfg(aspis_test_build)]
+    pub fn take_one(&mut self) -> Option<u64> {
+        let (place, _) = self.originals.take_for(1)?;
+        Some(self.pieces.iter().nth(place)?.0)
+    }
+
     /// The pool: every original that is still untouched, once. The store
     /// must be full by then, since [`Memory::fill_store`] can take no more
     /// after.
