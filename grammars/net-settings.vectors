@@ -1,0 +1,156 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# Test vectors for net-settings.abnf, a node's network settings (ADR 0089,
+# proposed). crates/net's parser reads every line too. It refuses the "ok"
+# lines under "Written well, and refused" for their meaning, and takes the
+# others.
+#
+# Each vector is one line: "ok", "err" or "errc", an optional "@" and the
+# rule it tests, a tab, then the text, with \t, \\, \" and \xHH escapes.
+# "errc" matches the context-free grammar but breaks a constraint. Lines with
+# no "@rule" test net-setting. Lines starting with "#", and empty lines, are
+# ignored.
+#
+# rule: net-setting
+
+# ---- The address -----------------------------------------------------------
+ok	address=[2001:db8::7]/64
+ok	address=[2001:DB8::a]/64
+ok	address=[2001:db8:0:1:2:3:4:5]/64
+ok	address=[fd00::1]/1
+ok	address=[fd00::1]/99
+ok	address=[fd00::1]/128
+# A prefix's first address is a node's in a link of two.
+ok	address=[2001:db8::]/127
+ok	address=[2001:db8::]/128
+errc	address=[2001:db8::7]/0
+errc	address=[2001:db8::7]/129
+errc	address=[2001:db8::7]/192
+errc	address=[2001:db8::7]/255
+errc	address=[2001:db8::7]/999
+err	address=[2001:db8::7]/1000
+err	address=[2001:db8::7]/064
+err	address=[2001:db8::7]/
+err	address=[2001:db8::7]/+64
+err	address=[2001:db8::7]
+err	address=2001:db8::7/64
+err	address=2001:db8::7
+err	address=[2001:db8::7]/64\x20
+err	address=\x20[2001:db8::7]/64
+err	address=[2001:db8::7]:443/64
+err	address=[2001:db8::7]/64,[2001:db8::8]/64
+err	address=
+err	address
+err	Address=[2001:db8::7]/64
+err	addresses=[2001:db8::7]/64
+err	address-1=[2001:db8::7]/64
+err	
+err	=
+err	=[2001:db8::7]/64
+
+# ---- The gateway -----------------------------------------------------------
+ok	gateway=[fe80::1]
+ok	gateway=[2001:db8::1]
+err	gateway=[fe80::1]/64
+err	gateway=[fe80::1%eth0]
+err	gateway=[fe80::1%25eth0]
+err	gateway=fe80::1
+err	gateway=[]
+err	gateway=[fe80::1
+err	gateway=fe80::1]
+err	gateway=[[fe80::1]]
+err	gateway=192.0.2.1
+err	gateway=[192.0.2.1]
+err	gateway=router.example
+err	gateway=
+
+# ---- Peers -----------------------------------------------------------------
+ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+ok	peer-64=5c146b14-3c52-8afd-938a-375d0df1fbf6@[fe80::9]:1
+ok	peer-10=00000000-0000-8000-8000-000000000000@[2001:db8::9]:65535
+ok	peer-9=ffffffff-ffff-8fff-bfff-ffffffffffff@[2001:db8::9]:9999
+errc	peer-0=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+errc	peer-65=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+errc	peer-257=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+errc	peer-18446744073709551617=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+errc	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:0
+errc	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:65536
+errc	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:99999
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:117051
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:051515
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@2001:db8::9:51515
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@
+err	peer-1=@[2001:db8::9]:51515
+err	peer-1=[2001:db8::9]:51515
+err	peer-01=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer-+1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer-=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer-one=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+# An authority in capitals, in braces, without its hyphens, with one digit
+# too few, of version 4, and of another variant.
+err	peer-1=5C146B14-3C52-8AFD-938A-375D0DF1FBF6@[2001:db8::9]:51515
+err	peer-1={5c146b14-3c52-8afd-938a-375d0df1fbf6}@[2001:db8::9]:51515
+err	peer-1=5c146b143c528afd938a375d0df1fbf6@[2001:db8::9]:51515
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf@[2001:db8::9]:51515
+err	peer-1=5c146b14-3c52-4afd-938a-375d0df1fbf6@[2001:db8::9]:51515
+err	peer-1=5c146b14-3c52-8afd-c38a-375d0df1fbf6@[2001:db8::9]:51515
+# A whole object ID.
+err	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000@[2001:db8::9]:51515
+
+# ---- Written well, and refused ---------------------------------------------
+# A group, no address, this node itself, and an IPv4 address in IPv6's form.
+ok	address=[ff0e::1]/64
+ok	address=[::]/64
+ok	address=[::1]/128
+ok	address=[::ffff:192.0.2.1]/96
+ok	gateway=[ff02::2]
+ok	gateway=[::]
+ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[::1]:51515
+ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[::ffff:192.0.2.1]:51515
+# Link-local.
+ok	address=[fe80::7]/64
+ok	address=[febf::7]/64
+# A prefix, and not an address in it.
+ok	address=[2001:db8::]/64
+ok	address=[2001:db8:0:1:400::]/70
+ok	address=[2001:db8::4]/126
+
+# ---- Addresses, as text ----------------------------------------------------
+ok@ipv6-address	2001:db8:0:0:0:0:0:1
+ok@ipv6-address	2001:0db8:0000:0000:0000:0000:0000:0001
+ok@ipv6-address	::
+ok@ipv6-address	::1
+ok@ipv6-address	1::
+ok@ipv6-address	1::2:3:4:5:6:7
+ok@ipv6-address	1:2:3:4:5:6:7::
+ok@ipv6-address	::2:3:4:5:6:7:8
+ok@ipv6-address	1:2:3::6:7:8
+ok@ipv6-address	aB:Cd::eF
+ok@ipv6-address	64:ff9b::192.0.2.33
+ok@ipv6-address	1:2:3:4:5:6:192.0.2.255
+ok@ipv6-address	::0.0.0.0
+err@ipv6-address	1:2:3:4:5:6:7
+err@ipv6-address	1:2:3:4:5:6:7:8:9
+err@ipv6-address	1:2:3:4::5:6:7:8
+err@ipv6-address	1:2:3:4:5:6:7:8::
+err@ipv6-address	1::2::3
+err@ipv6-address	:::
+err@ipv6-address	:
+err@ipv6-address	:1
+err@ipv6-address	1:
+err@ipv6-address	1:2:3:4:5:6:7:
+err@ipv6-address	12345::
+err@ipv6-address	g::
+err@ipv6-address	1::192.0.2
+err@ipv6-address	1::192.0.2.256
+err@ipv6-address	1::192.0.2.01
+err@ipv6-address	192.0.2.1::
+err@ipv6-address	1:2:3:4:5:6:7:192.0.2.1
+err@ipv6-address	::1\x20
+err@ipv6-address	0x1::

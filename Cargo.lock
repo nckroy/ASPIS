@@ -449,8 +449,10 @@ dependencies = [
 name = "aspis-net"
 version = "0.1.0"
 dependencies = [
+ "abnf",
  "aspis-net",
  "aspis-object-id",
+ "kargs",
 ]
 
 [[package]]

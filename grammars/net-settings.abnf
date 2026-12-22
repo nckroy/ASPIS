@@ -1,0 +1,65 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: core, object-id
+;
+; A node's network settings (ADR 0089, proposed): variables of a server's
+; environment, each a name, "=" and a value. The server that owns the
+; network card reads `address` and `gateway`, and the network server reads
+; `peer-1` to `peer-64`. An operator sets one with a kernel argument, such as
+; root.ip-server.address=[2001:db8::7]/64, so no value holds a space, a quote
+; or a backslash (kernel-args.abnf).
+;
+; crates/net parses them, and refuses three kinds of address that are
+; written well:
+; - one that no node has: a group, "::", "::1" or an IPv4 address in IPv6's
+;   form;
+; - an `address` that is link-local, since every node makes its own;
+; - an `address` that is its prefix's first, in a prefix of up to 126 bits.
+;   That one means any router (RFC 4291, section 2.6.1), and is most often a
+;   prefix that somebody wrote for an address.
+; Test vectors: net-settings.vectors.
+
+net-setting     = address-setting / gateway-setting / peer-setting
+
+; The node's fixed address, and how many of its bits are the network's.
+address-setting = %s"address=" ip-literal "/" prefix-length
+prefix-length   = "0" / %x31-39 *2DIGIT       ; no leading zeros
+                  ; constraint: in 1..128
+
+; The router to try first.
+gateway-setting = %s"gateway=" ip-literal
+
+; Where another node may be: its authority, its address and its UDP port. A
+; node with several addresses has a variable for each.
+peer-setting    = %s"peer-" peer-number "=" node-authority "@" ip-literal
+                  ":" port
+peer-number     = "0" / %x31-39 *DIGIT        ; no leading zeros
+                  ; constraint: in 1..64
+port            = "0" / %x31-39 *4DIGIT       ; no leading zeros
+                  ; constraint: in 1..65535
+
+; An authority as in an object ID's text form, and a node's is a UUID of
+; version 8 (ADR 0070, rule 8).
+node-authority  = 8hex "-" 4hex "-" "8" 3hex "-" uuid-variant 3hex "-" 12hex
+uuid-variant    = %x38-39 / %x61-62           ; 8, 9, a or b
+
+; ---- Addresses: RFC 3986, section 3.2.2, copied but for the names -------
+; A zone, such as "%eth0", isn't allowed: a node has one card.
+ip-literal      = "[" ipv6-address "]"
+ipv6-address    =                             6( h16 ":" ) ls32
+                /                        "::" 5( h16 ":" ) ls32
+                / [               h16 ]  "::" 4( h16 ":" ) ls32
+                / [ *1( h16 ":" ) h16 ]  "::" 3( h16 ":" ) ls32
+                / [ *2( h16 ":" ) h16 ]  "::" 2( h16 ":" ) ls32
+                / [ *3( h16 ":" ) h16 ]  "::"    h16 ":"   ls32
+                / [ *4( h16 ":" ) h16 ]  "::"              ls32
+                / [ *5( h16 ":" ) h16 ]  "::"              h16
+                / [ *6( h16 ":" ) h16 ]  "::"
+ls32            = ( h16 ":" h16 ) / ipv4-address  ; the last 32 bits
+h16             = 1*4HEXDIG                   ; 16 bits
+ipv4-address    = dec-octet "." dec-octet "." dec-octet "." dec-octet
+dec-octet       = DIGIT                       ; 0-9
+                / %x31-39 DIGIT               ; 10-99
+                / "1" 2DIGIT                  ; 100-199
+                / "2" %x30-34 DIGIT           ; 200-249
+                / "25" %x30-35                ; 250-255
