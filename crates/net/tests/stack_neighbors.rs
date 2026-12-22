@@ -172,6 +172,34 @@ fn strangers_take_nothing_from_live_peers() {
     assert!(new >= 3 * (called - 1), "{new} tries for new calls");
 }
 
+/// A client that never says who is a stranger harms nobody that answers: only
+/// new calls have to try again.
+#[test]
+fn a_client_that_never_names_strangers() {
+    let mut w = settled(config());
+    w.frame(&announce(1, 9000, &prefix("2001:db8:1::")), w.now);
+    meet(&mut w, near(5), mac(5));
+    let start = w.now;
+    for t in 0..2400u64 {
+        let now = start + t * 50;
+        w.run(now);
+        for n in 0..4 {
+            let stranger = ip(&format!("2001:db8:1::bad:{:x}", 4 * t + n));
+            assert_ne!(w.call(stranger, now), Sent::Out);
+        }
+        assert_eq!(w.call(near(5), now), Sent::Out, "at {now}");
+        w.tick(now);
+        for target in asked(&taken(&mut w)) {
+            if target == near(1) {
+                w.frame(&router_answer(&w, target, mac(1)), now);
+            } else if target == near(5) {
+                w.frame(&answer(&w, target, mac(5)), now);
+            }
+        }
+        assert_eq!(w.stack.routers().count(), 1, "at {now}");
+    }
+}
+
 /// Strangers' datagrams never push a live peer's out, also behind one
 /// router.
 #[test]
