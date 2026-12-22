@@ -1414,8 +1414,18 @@ fn host_tests() {
                 "-p",
                 "aspis-time",
                 "-p",
+                "aspis-keys",
+                "-p",
                 "xtask",
             ]),
+    );
+    // aspis-rt's allocator, which only a program with a heap turns on (C25).
+    // The run above tests the crate without it.
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .args(["test", "--locked", "--quiet", "-p", "aspis-rt"])
+            .args(["--features", "heap"]),
     );
     // Owned values (ADR 0067, rule 10), a library feature of the
     // generated crates, and the boot manifest's tool, which uses it: in the
@@ -2768,11 +2778,27 @@ fn lint() {
         "-p",
         "aspis-time",
         "-p",
+        "aspis-keys",
+        "-p",
         "xtask",
         "--",
         "-D",
         "warnings",
     ]));
+    // aspis-rt with its allocator, on the host and as a program links it
+    // (C25).
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--all-targets", "-p", "aspis-rt"])
+            .args(["--features", "heap", "--", "-D", "warnings"]),
+    );
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-rt", "--features", "heap"])
+            .args(["--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // aspis-object-id without its `authority` feature, as the IDL runtime
     // builds it: parsing and printing IDs take no cryptography (ADR 0070,
     // rule 11).
@@ -2933,8 +2959,9 @@ fn lint() {
     // library, without its `testing` feature (C28), aspis-tree, the
     // authorization tree, which the authorization service and every node's
     // replica run (C27), aspis-authzen, with which every manager asks the
-    // policy decision point (C31), and aspis-time, the clock's logic and the
-    // time service's client (C34a).
+    // policy decision point (C31), aspis-time, the clock's logic and the time
+    // service's client (C34a), and aspis-keys, the key service's records
+    // (C25).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2958,7 +2985,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-unlock"])
-            .args(["-p", "aspis-x509", "-p", "aspis-tree"])
+            .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-authzen"])
             .args(["-p", "aspis-time"])
             .args([
