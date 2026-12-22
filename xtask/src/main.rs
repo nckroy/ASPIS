@@ -1060,6 +1060,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-memory",
                 "-p",
+                "aspis-pager",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -1892,6 +1894,8 @@ fn lint() {
         "-p",
         "aspis-memory",
         "-p",
+        "aspis-pager",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -2005,7 +2009,8 @@ fn lint() {
     // the object store the storage server runs, and aspis-gpt, which it
     // finds its partition with (C22), aspis-devices, aspis-pci and
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
-    // drivers' (C20b), and aspis-memory, the memory server's policy (C83).
+    // drivers' (C20b), aspis-memory, the memory server's policy, and
+    // aspis-pager, the pagers' sweep (C83).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2022,7 +2027,7 @@ fn lint() {
             .args(["-p", "aspis-store", "-p", "aspis-gpt"])
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio"])
-            .args(["-p", "aspis-memory"])
+            .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",

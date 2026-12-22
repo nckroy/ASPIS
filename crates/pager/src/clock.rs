@@ -1,0 +1,238 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The second-chance sweep, also called the CLOCK algorithm.
+//!
+//! A job's objects lie one after another, as if they were one, and a hand
+//! goes round over them. Where it points, the kernel says which pages were
+//! accessed since the hand was there last, and clears that. Those stay, for
+//! one more turn. The others are evicted.
+//!
+//! **The hand moves only when the memory server asks**, since a page whose
+//! accessed bit was cleared costs a fault when it is touched next. It looks
+//! at up to [`CHUNK`] pages at a time, which is what one Query takes, and
+//! always goes past all of them. So a page that it spared has a whole turn to
+//! be used again, even if the hand stopped for having found enough.
+//!
+//! **It stops** once it has evicted what was asked, at the deadline, or
+//! after [`TURNS`] turns. After one turn every accessed bit is clear, so a
+//! third could only find what became clean or was let go meanwhile.
+//!
+//! **Clean pages first.** In the clean phase dirty pages stay. In the dirty
+//! phase a dirty page is written back before it is evicted.
+
+/// The most pages of one Query.
+pub const CHUNK: u32 = 64;
+
+/// The most turns for one request.
+pub const TURNS: u64 = 2;
+
+/// Milliseconds, by the pager's clock.
+pub type Ms = u64;
+
+/// Which pages to evict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Only those that needn't be written back.
+    Clean,
+    /// Dirty ones too, each written back first.
+    Dirty,
+}
+
+/// What Query says of up to 64 pages, a bit for each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pages {
+    pub dirty: u64,
+    pub accessed: u64,
+    pub resident: u64,
+}
+
+/// An object that the pager backs. `first` is a page of it, and `count`
+/// never goes past its end.
+pub trait Object {
+    /// How many pages it has.
+    fn pages(&self) -> u64;
+
+    /// Which of these pages, at most [`CHUNK`], are dirty, accessed and
+    /// resident. With `clear` it clears the accessed bits. `dirty` must have
+    /// each page too that a [`write_back`](Object::write_back) failed for:
+    /// the kernel took it for clean from the moment that writing began. None
+    /// if the object is gone, or can't be looked at now.
+    fn query(&mut self, first: u64, count: u32, clear: bool) -> Option<Pages>;
+
+    /// Writes these dirty pages back, and says whether they are safe. It
+    /// makes them clean in the kernel *before* it reads them, so that a
+    /// write that comes meanwhile makes them dirty again, and is kept.
+    fn write_back(&mut self, first: u64, count: u32) -> bool;
+
+    /// Evicts those of these pages that are clean and not pinned.
+    fn evict(&mut self, first: u64, count: u32);
+}
+
+/// What to evict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub pages: u32,
+    pub phase: Phase,
+    /// By the clock that the sweep is given.
+    pub until: Ms,
+}
+
+/// One job's objects, at most `N`, and the hand (module docs).
+#[derive(Debug)]
+pub struct Clock<O, const N: usize> {
+    objects: [Option<O>; N],
+    /// The object that the hand points to, and the page there.
+    at: usize,
+    page: u64,
+}
+
+impl<O, const N: usize> Default for Clock<O, N> {
+    fn default() -> Clock<O, N> {
+        Clock::new()
+    }
+}
+
+impl<O, const N: usize> Clock<O, N> {
+    pub const fn new() -> Clock<O, N> {
+        Clock {
+            objects: [const { None }; N],
+            at: 0,
+            page: 0,
+        }
+    }
+
+    /// Adds an object, and returns its place, or gives it back if all are
+    /// taken.
+    pub fn add(&mut self, object: O) -> Result<usize, O> {
+        let free = self.objects.iter_mut().enumerate();
+        match free.into_iter().find(|(_, o)| o.is_none()) {
+            Some((at, place)) => {
+                *place = Some(object);
+                Ok(at)
+            }
+            None => Err(object),
+        }
+    }
+
+    pub fn remove(&mut self, at: usize) -> Option<O> {
+        let object = self.objects.get_mut(at)?.take()?;
+        if self.at == at {
+            self.page = 0;
+        }
+        Some(object)
+    }
+
+    pub fn get(&mut self, at: usize) -> Option<&mut O> {
+        self.objects.get_mut(at)?.as_mut()
+    }
+
+    fn next_object(&mut self) {
+        self.page = 0;
+        self.at = (self.at + 1) % N.max(1);
+    }
+}
+
+impl<O: Object, const N: usize> Clock<O, N> {
+    /// Evicts what is wanted, as far as it can (module docs), and returns
+    /// how many pages it evicted.
+    pub fn sweep(&mut self, wanted: &Wanted, mut now: impl FnMut() -> Ms) -> u32 {
+        let all = self.objects.iter().flatten().map(O::pages);
+        // The pages that it may look at still.
+        let mut left = all.fold(0, u64::saturating_add).saturating_mul(TURNS);
+        let mut evicted = 0;
+        // How many objects in a row had nothing to look at.
+        let mut nothing = 0;
+        while left > 0 && evicted < wanted.pages && nothing <= N && now() < wanted.until {
+            let page = self.page;
+            let Some(object) = self.get(self.at) else {
+                nothing += 1;
+                self.next_object();
+                continue;
+            };
+            let ahead = object.pages().saturating_sub(page).min(left);
+            let count = ahead.min(CHUNK.into()) as u32;
+            if count == 0 {
+                nothing += 1;
+                self.next_object();
+                continue;
+            }
+            let want = wanted.pages - evicted;
+            match chunk(object, page, count, want, wanted, &mut now) {
+                Some(n) => {
+                    nothing = 0;
+                    evicted += n;
+                    left -= u64::from(count);
+                    self.page += u64::from(count);
+                }
+                None => {
+                    nothing += 1;
+                    self.next_object();
+                }
+            }
+        }
+        evicted
+    }
+}
+
+/// The hand goes over these pages, and evicts at most `want`. None if the
+/// object can't be looked at.
+fn chunk<O: Object>(
+    object: &mut O,
+    first: u64,
+    count: u32,
+    want: u32,
+    wanted: &Wanted,
+    now: &mut impl FnMut() -> Ms,
+) -> Option<u32> {
+    let is = object.query(first, count, true)?;
+    let mut out = is.resident & !is.accessed;
+    if wanted.phase == Phase::Clean {
+        out &= !is.dirty;
+    }
+    out = lowest(out, want);
+    for (at, run) in runs(out & is.dirty) {
+        let safe = now() < wanted.until && object.write_back(first + u64::from(at), run);
+        if !safe {
+            out &= !mask(at, run);
+        }
+    }
+    if out == 0 {
+        return Some(0);
+    }
+    for (at, run) in runs(out) {
+        object.evict(first + u64::from(at), run);
+    }
+    // The kernel leaves pinned pages, and those written meanwhile.
+    let stay = object.query(first, count, false).map_or(0, |p| p.resident);
+    Some((out & !stay).count_ones())
+}
+
+/// The lowest `n` bits that are set.
+fn lowest(mut of: u64, n: u32) -> u64 {
+    let mut out = 0;
+    for _ in 0..n.min(CHUNK) {
+        let next = of.isolate_lowest_one();
+        out |= next;
+        of &= !next;
+    }
+    out
+}
+
+fn mask(at: u32, run: u32) -> u64 {
+    let ones = u64::MAX.checked_shr(CHUNK - run.clamp(1, CHUNK));
+    ones.and_then(|o| o.checked_shl(at)).unwrap_or(0)
+}
+
+/// Where each run of set bits begins, and how long it is.
+fn runs(mut of: u64) -> impl Iterator<Item = (u32, u32)> {
+    core::iter::from_fn(move || {
+        if of == 0 {
+            return None;
+        }
+        let at = of.trailing_zeros();
+        let run = (of >> at).trailing_ones();
+        of &= !mask(at, run);
+        Some((at, run))
+    })
+}

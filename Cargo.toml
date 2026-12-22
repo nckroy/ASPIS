@@ -35,6 +35,7 @@ members = [
     "crates/pci",
     "crates/virtio",
     "crates/memory-server",
+    "crates/pager",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
