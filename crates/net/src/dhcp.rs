@@ -4,16 +4,30 @@
 //! DHCPv6 (RFC 9915): an address and name servers from a server on the
 //! network, where its routers say that there is one.
 //!
-//! [`message`] reads a server's answers and writes what we ask. The client
-//! that uses it isn't built yet.
+//! [`message`] reads a server's answers and writes what we ask, and `client`
+//! knows what to ask, when, and what an answer changes. [`Stack`](crate::Stack)
+//! has a client, and says when it wants something.
 //!
 //! **Nobody can check who a server is.** So an answer only counts while a
 //! question of ours is open, and nothing in it can cost more than one look
 //! at each of its options.
 
+mod client;
 pub mod message;
 
+pub(crate) use client::{Client, Heard, Span, Wants};
+pub use client::{FAILED_SERVERS, MESSAGES, MESSAGES_IN, NoLease};
+
+use core::net::Ipv6Addr;
+
 use crate::drops::reasons;
+
+/// The port that a client hears answers on (section 7.2).
+pub const CLIENT_PORT: u16 = 546;
+/// The port of servers, and of relays that pass messages on to one.
+pub const SERVER_PORT: u16 = 547;
+/// Every server and relay on the link (section 7.1).
+pub const SERVERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
 
 reasons! {
     /// Why a server's message is ignored. The reader's checks run in this

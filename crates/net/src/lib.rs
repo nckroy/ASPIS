@@ -13,7 +13,8 @@
 //!   first failure drops it, and [`Dropped`] says why;
 //! - [`nd`]: the options of neighbor discovery's messages;
 //! - [`send`]: the frames that a node sends;
-//! - [`dhcp`]: DHCPv6's messages, and why one is ignored;
+//! - [`dhcp`]: the DHCPv6 client: its messages, what it asks and when, and
+//!   why a message is ignored;
 //! - [`stack`]: the node's end of the link, which ties the parts together:
 //!   its addresses, its neighbors, and where each datagram goes;
 //! - [`neighbors`] and [`addresses`]: the bounds of the stack's tables;

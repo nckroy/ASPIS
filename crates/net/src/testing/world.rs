@@ -13,7 +13,11 @@
 //! so nothing here waits, and **a run has at most [`STEPS`] steps**: one that
 //! needs more panics.
 
+mod servers;
+
 extern crate alloc;
+
+use servers::{Dhcp, SERVERS, Says, is_question};
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::net::Ipv6Addr;
@@ -102,6 +106,19 @@ enum Trick {
     Changes,
     /// Echo requests and multicast queries.
     Echoes,
+    /// A DHCPv6 server that grants addresses of no use, for no time or for
+    /// ever.
+    RogueServer,
+    /// Messages of a server that nobody asked for.
+    ServerFlood,
+    /// Answers in the honest server's name.
+    ForgedAnswers,
+    /// A server that offers an address, and then says no more.
+    SilentServer,
+    /// The same, with another name each time, and it says no.
+    ChangingServers,
+    /// Claims on leased addresses.
+    LeaseObjections,
 }
 
 /// A router that does what a router should.
@@ -196,6 +213,7 @@ pub struct World {
     answered: bool,
     /// It does [`Trick::PassingRouters`].
     passing: bool,
+    dhcp: Dhcp,
 
     /// A hash of every frame.
     pub digest: u64,
@@ -302,9 +320,13 @@ impl World {
             flooded: false,
             answered: false,
             passing: false,
+            dhcp: Dhcp::new(Says::Nothing, false, &[]),
             digest: 0xcbf2_9ce4_8422_2325,
             recovered: None,
         };
+        // What is about DHCPv6 has its own randomness, so that the rest of a
+        // seed stays what it was without it.
+        let mut choices = Rng::seeded(!seed);
         w.clients = w.rng.below(second);
         if matches!(kind, Kind::Attack | Kind::AttackAndLoss) {
             let all = [
@@ -325,6 +347,11 @@ impl World {
             ];
             for _ in 0..1 + w.rng.below(3) {
                 let trick = *w.rng.pick(&all);
+                w.tricks.push(trick);
+            }
+            // In a quarter of the seeds a server's trick comes with them.
+            if choices.chance(25) {
+                let trick = *choices.pick(&Trick::SERVERS);
                 w.tricks.push(trick);
             }
             let has = |t| w.tricks.contains(&t);
@@ -348,6 +375,14 @@ impl World {
             w.dies = Some(w.seconds(8) + w.rng.below(5 * second));
             w.attack = Some(w.rng.below(5 * second));
         }
+        // A third of the seeds have addresses from DHCPv6, a third have other
+        // settings, and router 0 never says anything of it.
+        let mut says = *choices.pick(&[Says::Nothing, Says::Managed, Says::Other]);
+        if w.tricks.iter().any(|t| t.is_a_servers()) {
+            says = Says::Managed;
+            w.routers[1].alive = true;
+        }
+        w.dhcp = Dhcp::new(says, choices.chance(30), &w.tricks);
         // The nodes start within 3 s of each other.
         let late = w.rng.below(3 * second);
         w.nodes[0].up(0);
@@ -417,9 +452,11 @@ impl World {
         while self.routers[0].last.is_none_or(|at| at < after) {
             self.step();
         }
-        if self.objected || self.posed {
+        if self.objected || self.posed || !self.dhcp.honest {
             // Its claims have ended addresses for 10 minutes, or it holds
-            // places in the name of the router that is alive.
+            // places in the name of the router that is alive, or a node has a
+            // liar's lease and no address of router 1's: for up to a week, or
+            // while it rests (ADR 0089, rule 4).
             return self.a_newcomer_is_answered(ends);
         }
         let announced = self.routers[0].last.unwrap();
@@ -502,12 +539,13 @@ impl World {
                     Line::Defended(..) => "defended",
                     Line::Failed(_) => "failed",
                     Line::RouterGone(_) => "router-gone",
-                    Line::Managed(_) => "managed",
+                    Line::Managed(..) => "managed",
                     _ => continue,
                 };
                 all.push((name, 1));
             }
         }
+        all.extend(self.dhcp_came_to());
         all
     }
 
@@ -602,6 +640,7 @@ impl World {
                 assert!(!self.nodes[1].uses(ip), "both nodes use {ip}");
             }
         }
+        self.leases_come();
         // A router that answers is never lost.
         if self.kind == Kind::Calm || (self.kind == Kind::Attack && !self.objected && !self.posed) {
             for (i, node) in self.nodes.iter().enumerate() {
@@ -646,13 +685,17 @@ impl World {
             if own && !(card < 2 && self.rng.chance(self.quality.loops)) {
                 continue;
             }
-            // Nodes listen to no group of routers.
-            let routers = to.0[..5] == [0x33, 0x33, 0, 0, 0] && to.0[5] != 1;
+            // Nodes listen to no group of routers, and to none of servers.
+            let routers =
+                to.0[..5] == [0x33, 0x33, 0, 0, 0] && to.0[5] != 1 || to == group_mac(SERVERS);
             if !(own || to == self.mac(card) || group && (card >= 2 || !routers)) {
                 continue;
             }
             let hears = match card {
                 0 | 1 => self.lets_through(card, to),
+                // Its servers read what a node wrote, and nothing that the
+                // attacker changed.
+                3 if from < 2 && is_question(&frame) => self.routers[1].alive,
                 2 | 3 => self.interests(card - 2, &frame, to),
                 _ => self.host_interests(card - 4, &frame, to),
             };
@@ -813,11 +856,16 @@ impl World {
         let router = &mut self.routers[i];
         router.last = Some(self.now);
         router.next = self.now + 10 * self.second + self.rng.below(20 * self.second);
+        let (flags, of) = match self.dhcp.says {
+            Says::Managed if i == 1 => (0x80, 0x80),
+            Says::Other if i == 1 => (0x40, 0xc0),
+            _ => (0, 0xc0),
+        };
         let options = [
             link_option(1, router.mac),
-            prefix_option(router.prefix, 64, 0xc0, 86_400, 14_400),
+            prefix_option(router.prefix, 64, of, 86_400, 14_400),
         ];
-        let packet = announcement(0, &options.concat());
+        let packet = announcement(flags, &options.concat());
         let frame = Frame::new(NODES, 255, 58, packet)
             .from(router.ip)
             .with(|f| f.from = router.mac);
@@ -828,6 +876,9 @@ impl World {
         let router = &mut self.routers[i];
         if !router.alive {
             return;
+        }
+        if i == 1 && is_question(frame) {
+            return self.servers_hear(frame);
         }
         // The attacker's frames may be anything.
         let ip = |at: usize| {
@@ -1058,6 +1109,12 @@ impl World {
                 query_frame(packet).with(|f| f.from = ATTACKER).octets()
             }
             Trick::Replays | Trick::Changes => self.junk(),
+            Trick::RogueServer
+            | Trick::ServerFlood
+            | Trick::ForgedAnswers
+            | Trick::SilentServer
+            | Trick::ChangingServers
+            | Trick::LeaseObjections => self.servers_trick(trick, node),
         }
     }
 
@@ -1116,6 +1173,7 @@ impl World {
 
     /// Answers a node's solicitation for one of its own routers or peers.
     fn attacker_answers(&mut self, frame: &[u8]) {
+        self.attacker_serves(frame);
         if frame.len() < 78 || frame[20] != 58 || frame[54] != 135 || frame[22] == 0 {
             return;
         }

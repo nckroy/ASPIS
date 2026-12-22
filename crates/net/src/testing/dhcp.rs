@@ -13,7 +13,8 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 use core::net::Ipv6Addr;
 
-use super::{FAR, GLOBAL, TENTATIVE};
+use super::{FAR, Frame, GLOBAL, TENTATIVE, udp};
+use crate::Mac;
 use crate::dhcp::{
     Ignored,
     message::{Answer, ClientId, Exchange, Grant, Group, Question, ServerId, Status},
@@ -352,6 +353,51 @@ pub struct Sent {
     pub server: Option<Vec<u8>>,
     pub address: Option<Ipv6Addr>,
     pub elapsed: u16,
+}
+
+impl Sent {
+    /// The exchange that it opened, for [`read_answer`] and [`answer`].
+    pub fn exchange(&self) -> Exchange {
+        let client = || ClientId(self.client.as_ref().unwrap()[..].try_into().unwrap());
+        let server = || ServerId::new(self.server.as_ref().unwrap()).unwrap();
+        let address = || self.address.unwrap();
+        let question = match self.kind {
+            1 => Question::Solicit { client: client() },
+            3 => Question::Request {
+                client: client(),
+                server: server(),
+                address: address(),
+            },
+            5 => Question::Renew {
+                client: client(),
+                server: server(),
+                address: address(),
+            },
+            6 => Question::Rebind {
+                client: client(),
+                address: address(),
+            },
+            9 => Question::Decline {
+                client: client(),
+                server: server(),
+                address: address(),
+            },
+            _ => Question::Information,
+        };
+        Exchange {
+            transaction: self.transaction,
+            question,
+        }
+    }
+}
+
+/// A server's message in a frame, from `ip` at the card `from`, to a node's
+/// link-local address.
+pub fn frame(ip: Ipv6Addr, from: Mac, node: (Ipv6Addr, Mac), message: &[u8]) -> Vec<u8> {
+    Frame::new(node.0, 64, 17, udp(547, 546, message))
+        .from(ip)
+        .with(|f| (f.from, f.to) = (from, node.1))
+        .octets()
 }
 
 /// Reads a message of ours, and panics unless it is just what a node may

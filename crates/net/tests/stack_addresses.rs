@@ -10,6 +10,7 @@ use core::net::Ipv6Addr;
 
 use aspis_net::{
     Keep, Mac,
+    dhcp::NoLease,
     stack::{AddressState, Line, Sent, Stack},
     testing::{
         Frame, OUR_MAC, PEER_MAC, group_of, link_option, neighbor, prefix_option, query,
@@ -525,23 +526,33 @@ fn a_thousand_prefixes_give_six_addresses() {
     assert_eq!(w.lines.len(), 10);
 }
 
-/// A network that hands out addresses with DHCPv6 is named once.
+/// A network that hands out addresses with DHCPv6, and on which no server
+/// answers, is named once, after about 15 s. One where the node can make its
+/// own address isn't.
 #[test]
 fn a_managed_network_gives_one_line() {
     let mut w = settled(config());
-    let managed = |options: &[u8]| {
-        let packet = aspis_net::testing::announcement(0x80, options);
-        Frame::new(aspis_net::testing::NODES, 255, 58, packet)
-            .from(near(1))
-            .with(|f| f.from = mac(1))
-            .octets()
+    w.frame(&flagged(1, 0x80, &prefix("2001:db8:1::")), w.now);
+    live(&mut w, 100 * SECOND, &[1], |_, _| None);
+    let managed = |w: &Watched| {
+        let named = w.lines.iter();
+        let named = named.filter(|l| matches!(l, Line::Managed(..)));
+        named.copied().collect::<Vec<_>>()
     };
-    w.frame(&managed(&prefix("2001:db8:1::")), w.now);
-    assert!(!w.lines.contains(&Line::Managed(near(1))));
-    w.frame(&managed(&[]), w.now);
-    w.frame(&managed(&[]), w.now);
-    let named = w.lines.iter().filter(|l| **l == Line::Managed(near(1)));
-    assert_eq!(named.count(), 1);
+    assert_eq!(managed(&w), []);
+
+    let mut w = settled(config());
+    w.frame(&flagged(1, 0x80, &[]), w.now);
+    w.frame(&flagged(1, 0x80, &[]), w.now);
+    let start = w.now;
+    live(&mut w, start + 13 * SECOND, &[1], |_, _| None);
+    assert_eq!(managed(&w), []);
+    live(&mut w, start + 20 * SECOND, &[1], |_, _| None);
+    let one = [Line::Managed(near(1), NoLease::Silent)];
+    assert_eq!(managed(&w), one);
+    w.frame(&flagged(1, 0x80, &[]), w.now);
+    live(&mut w, start + 1000 * SECOND, &[1], |_, _| None);
+    assert_eq!(managed(&w), one);
 }
 
 // ---- Groups --------------------------------------------------------------

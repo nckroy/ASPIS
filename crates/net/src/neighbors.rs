@@ -243,6 +243,10 @@ pub(crate) struct Router {
     /// It failed its tries, and hasn't answered since. Only a gateway stays
     /// here so.
     pub(crate) failed: bool,
+    /// The M flag of its last announcement: addresses come from DHCPv6.
+    pub(crate) managed: bool,
+    /// The O flag: other settings do. Both go with the announcement.
+    pub(crate) other: bool,
 }
 
 /// What a neighbor needs next.
@@ -451,6 +455,8 @@ impl Neighbors {
             until,
             gateway,
             failed: false,
+            managed: false,
+            other: false,
         });
         Some(at)
     }

@@ -11,10 +11,13 @@
 
 use core::net::Ipv6Addr;
 
-use crate::send::{Record, RecordKind};
+use crate::{
+    addresses::ADDRESSES,
+    send::{Record, RecordKind},
+};
 
 /// Every address has a group, and as many groups may be on their way out.
-pub(crate) const GROUPS: usize = 16;
+pub(crate) const GROUPS: usize = 2 * ADDRESSES;
 /// How often a change is reported (RFC 9777, section 9.1).
 const ROBUSTNESS: u8 = 2;
 /// The longest that a query may let us wait before we answer, in seconds:
@@ -85,7 +88,7 @@ impl Groups {
             }
             g.left = ROBUSTNESS;
         } else {
-            // One that we have left makes room: there are always 8.
+            // One that we have left makes room: half of them are.
             let free = |g: &Option<Group>| g.is_none_or(|g| g.addresses == 0);
             let at = self.all.iter().position(Option::is_none);
             let Some(at) = at.or_else(|| self.all.iter().position(free)) else {

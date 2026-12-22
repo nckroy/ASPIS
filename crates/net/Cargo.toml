@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-net"
-description = "A node's IPv6 and UDP: the packet codec, addresses, neighbors and routes, UDP flows and their policy, the settings and the locator (C75)"
+description = "A node's IPv6 and UDP: the packet codec, addresses, neighbors and routes, a DHCPv6 client, UDP flows and their policy, the settings and the locator (C75)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -59,6 +59,10 @@ path = "tests/bad_frames.rs"
 [[test]]
 name = "dhcp_messages"
 path = "tests/dhcp_messages.rs"
+
+[[test]]
+name = "dhcp"
+path = "tests/dhcp.rs"
 
 [[test]]
 name = "flows"

@@ -15,7 +15,11 @@ use alloc::{
 };
 use core::net::Ipv6Addr;
 
-use super::{checksum, group_of};
+use super::{
+    checksum,
+    dhcp::{Sent as Question, read_answer, read_sent},
+    group_mac, group_of,
+};
 use crate::{
     Address, Keep, Local, Mac, Message, Stack,
     addresses::{ADDRESSES, ANNOUNCED, DEFEND_FOR, PREFIX_LIFETIME_MAX, TWO_HOURS},
@@ -284,6 +288,16 @@ pub struct Watched {
     advertised: Rate,
     echoed: Rate,
     logged: Rate,
+    /// What it asked DHCPv6's servers, and when.
+    pub questions: Vec<(u64, Question)>,
+    /// Where the last exchange starts in them, and how many there were when the
+    /// link came up.
+    exchange: usize,
+    since_up: usize,
+    questioned: Rate,
+    /// The addresses that a server gave since the link came up, and when each
+    /// ends at the latest.
+    granted: BTreeMap<Ipv6Addr, u64>,
 }
 
 /// The test client's role, and the network server's.
@@ -334,6 +348,12 @@ impl Watched {
             advertised: Rate::new("answers", ANSWERS, second),
             echoed: Rate::new("echo replies", ECHOES, second),
             logged: Rate::new("lines", LINES, 60 * second),
+            questions: Vec::new(),
+            exchange: 0,
+            since_up: 0,
+            // The limit of ADR 0089, rule 2, written out here.
+            questioned: Rate::new("DHCPv6 messages", 20, 20 * second),
+            granted: BTreeMap::new(),
         }
     }
 
@@ -358,6 +378,8 @@ impl Watched {
             self.queried.clear();
             self.ends.clear();
             self.announced.clear();
+            self.granted.clear();
+            self.since_up = self.questions.len();
         }
         let mut out = Recorder::default();
         self.stack.link(up, self.mac, max_frame, now, &mut out);
@@ -450,6 +472,9 @@ impl Watched {
                         self.offers(p.prefix.address(), p.valid);
                     }
                 }
+            }
+            Some((_, _, Message::Datagram(d))) if d.destination_port == 546 => {
+                self.answers(d.data);
             }
             _ => {}
         }
@@ -565,6 +590,9 @@ impl Watched {
         for (ip, by) in &self.queried {
             assert!(*by > now, "no report of {ip}'s group by {by}, now {now}");
         }
+        if let Some((ip, _)) = self.stack.leased() {
+            assert!(self.granted[&ip] > now, "{ip} is kept after its lease");
+        }
     }
 
     /// Somebody announces a prefix with a valid lifetime. RFC 4862, section
@@ -593,9 +621,11 @@ impl Watched {
     /// them was full.
     fn check_ends(&mut self) {
         let all: Vec<_> = self.stack.addresses().collect();
+        let leased = self.stack.leased().map(|(ip, _)| ip);
         let all = all
             .into_iter()
             .filter(|(ip, _)| !ip.is_unicast_link_local() && Some(*ip) != self.fixed)
+            .filter(|(ip, _)| Some(*ip) != leased)
             .map(|(ip, _)| (ip, self.uses(ip)))
             .collect();
         let before = core::mem::replace(&mut self.announced, all);
@@ -614,6 +644,73 @@ impl Watched {
                 );
             }
         }
+    }
+
+    /// The question that a server's message can answer.
+    pub fn asked(&self) -> Option<&Question> {
+        self.questions.get(self.since_up..)?.last().map(|(_, q)| q)
+    }
+
+    /// A message for DHCPv6's port: keeps what it gives. The stack may have
+    /// had another answer before, so of two ends the later one counts.
+    fn answers(&mut self, octets: &[u8]) {
+        let open = self.asked().map(Question::exchange);
+        let Ok(a) = read_answer(open.as_ref(), octets) else {
+            return;
+        };
+        let gives = matches!(self.asked().map(|q| q.kind), Some(3 | 5 | 6));
+        if !gives || a.status.0 != 0 || a.group.is_none_or(|g| g.status.0 != 0) {
+            return;
+        }
+        for g in a.group.iter().flat_map(|g| g.grants.iter().flatten()) {
+            let end = self.now + u64::from(g.valid.min(7 * 86_400)) * self.second;
+            let old = self.granted.entry(g.address).or_insert(end);
+            *old = end.max(*old);
+        }
+    }
+
+    /// A question to DHCPv6's servers went out.
+    fn questions(&mut self, seen: &Seen<'_>) {
+        let group = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
+        assert_eq!((seen.destination, seen.to), (group, group_mac(group)));
+        assert_eq!(seen.packet[..4], [2, 34, 2, 35], "its ports");
+        assert_eq!(Some(seen.source), self.link_local(), "where it is from");
+        self.questioned.count(self.now);
+        let q = read_sent(&seen.packet[8..]);
+
+        let (before, exchange) = self.questions.split_at(self.exchange);
+        // Two numbers of 24 bits can be the same by chance, so the time that a
+        // message names tells an exchange's later ones from a first one.
+        if q.elapsed != 0 {
+            assert!(self.exchange >= self.since_up, "it goes on on a new link");
+            let (first, one) = exchange.first().expect("an exchange");
+            let since = u128::from(self.now - first) * 100 / u128::from(self.second);
+            let elapsed = u16::try_from(since).unwrap_or(u16::MAX);
+            let same = Question {
+                elapsed,
+                ..one.clone()
+            };
+            assert_eq!(q, same, "one number for two questions");
+            let last = exchange.last().unwrap().0;
+            assert!(self.now >= last + self.second * 9 / 10, "it asks too fast");
+            assert!(
+                !matches!(q.kind, 3 | 9) || exchange.len() < 4,
+                "it asks one server too often"
+            );
+        } else {
+            let last = [before.last(), exchange.last()];
+            let same = last.map(|l| l.is_some_and(|(_, l)| l.transaction == q.transaction));
+            assert_ne!(same, [true; 2], "three exchanges with one number");
+            self.exchange = self.questions.len();
+        }
+        // One name while the link is up, and never the card's.
+        if let Some(name) = &q.client {
+            assert!(!name.windows(6).any(|w| w == self.mac.0));
+            let up = &self.questions[self.since_up..];
+            let mut names = up.iter().filter_map(|(_, q)| q.client.as_ref());
+            assert!(names.all(|n| n == name), "two names on one network");
+        }
+        self.questions.push((self.now, q));
     }
 
     /// Goes to `until`, and serves each timer at its time.
@@ -675,6 +772,10 @@ impl Watched {
         self.stack.audit().unwrap();
 
         assert!(self.stack.addresses().count() <= ADDRESSES);
+        if let Some((ip, _)) = self.stack.leased() {
+            assert!(self.granted.contains_key(&ip), "nobody gave {ip}");
+            assert!(self.stack.addresses().any(|(own, _)| own == ip));
+        }
         let used: Vec<_> = self.used().collect();
         for ip in &used {
             self.is_checked(*ip);
@@ -762,6 +863,7 @@ impl Watched {
                 }
             }
             Some(kind) => panic!("it sent {kind}"),
+            None if seen.packet[..2] == [2, 34] => self.questions(&seen),
             None => {}
         }
     }
