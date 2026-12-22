@@ -14,16 +14,19 @@
 //!   of each pager;
 //! - [`server`]: S's rounds, which put all of these together;
 //! - [`account`]: what each job's calls may take of the server's processor
-//!   time.
+//!   time;
+//! - [`shared`]: how the server's threads ask each other;
+//! - [`handover`]: the page on which the root server tells the server its
+//!   settings and its memory.
 //!
 //! **Nothing here calls the kernel.** What a decision needs of it goes in as
 //! a value, and what is to be done comes out as one: a [`server::Action`]
 //! for the thread that decides, and a [`pieces::Task`] for the helper. So the
-//! program and the host tests drive one state machine. Nothing allocates, and nothing panics: a number
-//! that names nothing finds nothing.
+//! program and the host tests drive one state machine. Nothing allocates, and
+//! nothing panics: a number that names nothing finds nothing.
 //!
 //! **The threads.** S owns all of this but one word of each row
-//! ([`rows::Word`]). C serves what jobs' threads send, and issues each row's
+//! ([`rows::Word`]) and the accounts of calls, which are C's. C serves what jobs' threads send, and issues each row's
 //! sessions ahead of need. W, the memory helper, does what takes as long as
 //! memory is large, one task at a time.
 
@@ -37,9 +40,11 @@
 )]
 
 pub mod account;
+pub mod handover;
 pub mod lending;
 pub mod pieces;
 pub mod reclaim;
 pub mod rows;
 pub mod server;
 pub mod settings;
+pub mod shared;

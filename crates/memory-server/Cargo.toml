@@ -16,12 +16,25 @@ rust-version.workspace = true
 # `tests/common` is a module of theirs, not a test.
 autotests = false
 
+[dependencies]
+# The place that the threads leave each other questions and answers in.
+aspis-rt.workspace = true
+
+[dev-dependencies]
+# The ring of badges to release, and a kernel for host tests.
+aspis-session = { workspace = true, features = ["testing"] }
+idl-rt.workspace = true
+
 [lints]
 workspace = true
 
 [[test]]
 name = "account"
 path = "tests/account.rs"
+
+[[test]]
+name = "handover"
+path = "tests/handover.rs"
 
 [[test]]
 name = "lending"
@@ -50,3 +63,7 @@ path = "tests/settings.rs"
 [[test]]
 name = "simulation"
 path = "tests/simulation.rs"
+
+[[test]]
+name = "threads"
+path = "tests/threads.rs"

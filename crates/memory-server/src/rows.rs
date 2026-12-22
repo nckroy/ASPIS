@@ -46,11 +46,15 @@ const GENERATION_AT: u32 = 8;
 const MAX_GENERATION: u32 = u32::MAX >> GENERATION_AT;
 
 /// What must be done with an ending row before a job can have it again.
+/// Each waits for the other thread's news: S tells C of rows that end
+/// ([`crate::shared::News`]), and C wakes S.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Part {
-    /// C ended the old sessions, E released their badges, and C issued new
-    /// ones. It has also moved every endpoint that S gave it a place for.
+    /// C ended the old sessions, handed their badges to E, and issued new
+    /// ones. It has also moved every endpoint that S gave it a place for. E
+    /// may still be at the old badges: their sessions are over, so nothing
+    /// that comes on one reaches the row.
     /// C wakes S after this, since W's part waits for it.
     Sessions = 1 << 2,
     /// W deleted the job-memory capability and the pagers' endpoints.
@@ -71,13 +75,17 @@ pub enum State {
 pub struct Word(AtomicU32);
 
 impl Default for Word {
-    /// A row that nothing was in: it ends once C has issued its sessions.
     fn default() -> Word {
-        Word(AtomicU32::new(ENDING | Part::Capabilities as u32))
+        Word::new()
     }
 }
 
 impl Word {
+    /// A row that nothing was in: it ends once C has issued its sessions.
+    pub const fn new() -> Word {
+        Word(AtomicU32::new(ENDING | Part::Capabilities as u32))
+    }
+
     /// One that has got as far as this generation, for tests.
     pub fn at_generation(generation: u32) -> Word {
         let g = generation.min(MAX_GENERATION);
@@ -146,8 +154,36 @@ impl Word {
 pub struct Words([Word; ROWS]);
 
 impl Words {
+    /// Rows that nothing was in.
+    pub const fn new() -> Words {
+        Words([const { Word::new() }; ROWS])
+    }
+
+    /// Rows that have got as far as these generations, for tests.
+    pub fn at_generations(of: impl FnMut(usize) -> u32) -> Words {
+        let mut of = of;
+        Words(core::array::from_fn(|row| Word::at_generation(of(row))))
+    }
+
     pub fn get(&self, row: usize) -> Option<&Word> {
         self.0.get(row)
+    }
+
+    /// The number of a row's job, while it has one. For C, which knows a
+    /// caller's row by its session: the job may end at any moment after, and
+    /// then S doesn't find the number any more.
+    pub fn number(&self, row: usize) -> Option<Number> {
+        match self.get(row)?.read() {
+            (State::Used, generation) => Some(Number::of(row, generation)),
+            _ => None,
+        }
+    }
+
+    /// The rows whose sessions C has to renew ([`Part::Sessions`]).
+    pub fn to_renew(&self) -> impl Iterator<Item = usize> + '_ {
+        let all = self.0.iter().enumerate();
+        all.filter(|(_, w)| w.waits_for(Part::Sessions))
+            .map(|(row, _)| row)
     }
 }
 
@@ -160,7 +196,8 @@ impl Number {
         Number(row as u32 | generation << GENERATION_AT)
     }
 
-    pub(crate) fn row(self) -> usize {
+    /// Its row, whether or not that still has the job.
+    pub fn row(self) -> usize {
         (self.0 & ((1 << GENERATION_AT) - 1)) as usize
     }
 }
@@ -267,10 +304,7 @@ impl<'w> Rows<'w> {
 
     /// The number of a row's job, while it has one.
     pub fn number(&self, row: usize) -> Option<Number> {
-        match self.words.get(row)?.read() {
-            (State::Used, generation) => Some(Number::of(row, generation)),
-            _ => None,
-        }
+        self.words.number(row)
     }
 
     /// The rows that have a job.
