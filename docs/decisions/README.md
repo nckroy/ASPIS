@@ -70,7 +70,7 @@ These come from the project brief and aren't re-decided here:
 | [0032](0032-stateful-services-run-as-platform-deploys.md) | Stateful services run as platform deploys | Accepted | 2026-11-24 |
 | [0033](0033-contributions-docs-license-and-notice-years.md) | Contributions under the DCO, documents under CC BY 4.0, and year ranges in notices | Accepted | 2026-11-25 |
 | [0034](0034-noto-fonts-under-ofl.md) | Fonts: Noto, under the SIL Open Font License, with atlases at 16, 24 and 32 pixels | Accepted | 2026-11-25 |
-| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-19 |
+| [0035](0035-toolchain-image-linkage-and-esp-layout.md) | Toolchain, image linkage and the ESP layout | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0036](0036-qemu-configuration-and-test-builds.md) | QEMU configuration, the test framework and test builds | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0037](0037-initial-image-format-and-contents.md) | The initial image: an ASPIS format, carrying everything that starts before storage | Accepted | 2026-11-25, updated 2026-12-19 |
 | [0038](0038-reproducible-builds-and-provenance.md) | Reproducible builds, CycloneDX SBOMs and SLSA provenance | Accepted | 2026-11-25 |
@@ -112,7 +112,7 @@ These come from the project brief and aren't re-decided here:
 | [0074](0074-the-memory-server.md) | The memory server | Accepted | 2026-12-14, updated 2026-12-21 |
 | [0075](0075-the-device-manager-the-smmuv3-and-dma.md) | The device manager, the SMMUv3 and DMA | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0076](0076-the-entropy-service.md) | The entropy service | Accepted | 2026-12-14, updated 2026-12-21 |
-| [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-20 |
+| [0077](0077-the-object-store-and-the-storage-servers.md) | The object store and the storage servers | Accepted | 2026-12-14, updated 2026-12-22 |
 | [0078](0078-the-realm-namespace-and-path-resolution.md) | The realm namespace and path resolution | Accepted | 2026-12-14, updated 2026-12-21 |
 | [0079](0079-base-discovery-and-enumeration.md) | Base discovery and enumeration | Accepted | 2026-12-14, updated 2026-12-20 |
 | [0080](0080-the-display-driver-interface-and-the-console-handoff.md) | The display driver interface and the console handoff | Accepted | 2026-12-14, updated 2026-12-22 |

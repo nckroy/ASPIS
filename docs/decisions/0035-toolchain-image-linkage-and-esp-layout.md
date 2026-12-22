@@ -4,7 +4,7 @@
 # 0035. Toolchain, image linkage and the ESP layout
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -66,7 +66,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 
    `chainloader` and direct firmware boot still work. In those cases the stub loads the initial image from its own directory ([0041](0041-boot-abi.md), rule 6), so each slot is self-contained. How a slot is chosen, and how a failed boot falls back, are decided in D146. The Raspberry Pi 4's firmware files can share the same partition, at its root.
 
-   The disk has a GPT with two partitions: this ESP, and an ASPIS store partition, which is empty in every image. `cargo xtask` writes the disk image reproducibly, with fixed globally unique identifiers (GUIDs) ([0038](0038-reproducible-builds-and-provenance.md)). The storage server formats the empty partition on its first start after the entropy gate, with a random volume universally unique identifier (UUID) ([0077](0077-the-object-store-and-the-storage-servers.md), rule 9). Images carry no store.
+   The disk has a GPT with two partitions: this ESP, and an ASPIS store partition, which is empty in every image. `cargo xtask image` writes the disk image, `build/<flavor>/aspis.img`, reproducibly, with fixed globally unique identifiers (GUIDs) ([0038](0038-reproducible-builds-and-provenance.md)): the ESP at 1 MiB, 64 MiB long, then the store partition, 64 MiB unless `--store-size` says otherwise. The sizes are C22's defaults ([object store note](../design/object-store.md#2-the-disk)). `cargo xtask run --gpt` boots such an image. `cargo xtask test`, and `cargo xtask run` without `--gpt`, boot the ESP alone, as a disk without a partition table. The storage server formats the empty partition on its first start after the entropy gate, with a random volume universally unique identifier (UUID) ([0077](0077-the-object-store-and-the-storage-servers.md), rule 9). Images carry no store.
 
 ## Consequences
 
