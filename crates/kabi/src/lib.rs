@@ -364,7 +364,7 @@ pub mod call {
     pub const JOB_ANSWER: u16 = 0x0c11;
     /// owns (trap 97).
     pub const JOB_OWNS: u16 = 0x0c12;
-    /// give_root (trap 98).
+    /// give_root (trap 98), job_memory's too.
     pub const JOB_GIVE_ROOT: u16 = 0x0c13;
 
     // Block 0x0d: aspis.kernel.interrupt_control (ADR 0055).
@@ -723,6 +723,7 @@ pub const METHODS: &[Method] = &[
     m(JOB_MEMORY, 4, "list_pieces", Call(JOB_LIST_PIECES)),
     m(JOB_MEMORY, 5, "info", Call(JOB_INFO)),
     m(JOB_MEMORY, 6, "answer", Call(JOB_ANSWER)),
+    m(JOB_MEMORY, 7, "give_root", Call(JOB_GIVE_ROOT)),
     m(CLOCK, 1, "now", Library),
     m(CLOCK, 2, "frequency", Library),
     m(CLOCK, 3, "to_counts", Library),

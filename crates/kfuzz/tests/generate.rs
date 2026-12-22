@@ -62,14 +62,14 @@ const GOLDEN_INDEX: u64 = 28;
 const GOLDEN: &str = "\
 2 executors, 2 victims (bad-calls, bad-calls), victim seed 0xf5ce2c810cdfe857
 r0 x2 endpoint/send(on endpoint-fault, msg_info 0x10035b, deadline never) buffer typed 0xc08e936ba849aa10
-r1 supervisor job/give_root(on good, piece own-eventcount) must be refused
+r1 supervisor interrupt_control/get(on good, intid 0x47e, mode good, destination good) must be refused
 r2 x2 job/set_limit(on job-child, child job-read, limit 960)
 r3 x1 pager_object/evict(on pager, offset 6, pages 4)
 r4 x2 endpoint/nb_send(on endpoint-served, msg_info 0x4000956) buffer typed 0xa93ff77c9f55277f
 r5 x2 memory/clone(on memory-read, memory untyped, offset 3, pages 7, destination r5.0)
 r6 x2 endpoint/call(on endpoint-served, msg_info 0x6080c, deadline past) buffer typed 0x654bc2733c5929ad
 r7 x2 pager_object/fail(on pager, offset 9, pages 3, key_w0 50, key_w1 16, key_w2 0x10000, key_w3 0x176a5, key_w4 0x4000000)
-r8 supervisor interrupt_control/msi_alloc(on good, requester good, count good, table good, destination own-eventcount) must be refused
+r8 supervisor interrupt_control/its_setup(on own-eventcount, memory good) must be refused
 r9 x2 job/list_threads(on 9, cursor 1023, threads pool, spaces 10) buffer noise 0xd8df98d5b9bf3f4a
 r10 x2 clock/now()
 r11 x1 cnode/delete(on pool, index r5.0, depth 10)
@@ -77,7 +77,7 @@ r12 x1 thread/write_fp_registers(on victim-1) buffer typed 0xb88fe3223fbaafbe
 r13 x1 job_memory/answer(on job-memory, sequence 0, answer lent)
 r14 x1 address_space/list(on space-spare, cursor 0, destination r14.0)
 ";
-const GOLDEN_HASH: u64 = 0xb4b7_0ff7_959d_c494;
+const GOLDEN_HASH: u64 = 0x0c94_e5e3_6f14_671c;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give

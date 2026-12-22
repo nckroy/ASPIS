@@ -1624,3 +1624,71 @@ crate::kernel_test!(make_child_refuses_device_memory_with_not_ram, {
     assert!(cap::cap(child).is_null(), "a child was made");
     testkit::finish(sc);
 });
+
+crate::kernel_test!(give_root_through_job_memory_through_the_library, {
+    // The give-to-store call (C19a; ADR 0074, rule 3), as the memory server
+    // makes it: `job_memory/give_root` from EL0 through the library's stub.
+    // Another job's memory is an invalid argument and changes nothing. The
+    // root job's takes a used original, reset first, with every preemption
+    // point stopping it, so it is made again until it ends; and the same
+    // call again finds an empty slot.
+    use crate::cap::testkit::{free_piece, watermark};
+    use crate::job::KJobs;
+    use abi::job_memory_v1 as jm;
+    let mut sc = scratch(20);
+    let ut = free_piece(false, 20);
+    let half = sc.try_make(ut, ObjectType::Untyped(19), 2).unwrap();
+    assert!(!cap::cap(half).is_null());
+    cap::revoke(ut);
+    assert_eq!(watermark(ut), 1 << 20);
+    let Cap::Untyped { bits, .. } = cap::cap(ut) else {
+        panic!("the original is {:x?}", cap::cap(ut));
+    };
+    let ua = vm::untyped_address(ut);
+    let other = child_job(&mut sc);
+    let (om, rm) = (sc.take(), sc.take());
+    crate::job::ops::derive_memory(other, om).unwrap();
+    crate::job::ops::derive_memory(cboot::root_slot(cboot::ROOT_JOB), rm).unwrap();
+    let (oa, ra) = (sc.addr_of(om), sc.addr_of(rm));
+    let store = || {
+        let root = crate::job::root();
+        (
+            crate::vm::pool::pieces(),
+            kjob::store::given(&KJobs, root),
+            kjob::accounts::accounts(&KJobs, root).reserved,
+        )
+    };
+    let input = words(&jm::give_root::In { piece: ua });
+
+    let before = store();
+    let mut p = Proc::new(&mut sc);
+    let i = p.push(iface::JOB_MEMORY, jm::give_root::INDEX, oa, &input);
+    p.run(&mut sc);
+    assert_eq!(p.ret(i), own(Status::InvalidArgument as u16));
+    assert_eq!(store(), before);
+    assert_eq!(watermark(ut), 1 << 20, "a refused give reset the piece");
+
+    let mut p = Proc::new(&mut sc);
+    let i = p.push(iface::JOB_MEMORY, jm::give_root::INDEX, ra, &input);
+    let restarts = this_core().stats.restarts;
+    FORCE_PREEMPT.store(true, Ordering::Relaxed);
+    let u = p.spawn(&mut sc, Spec::of(Program::LibraryCalls));
+    super::testkit::wait(u.tcb);
+    FORCE_PREEMPT.store(false, Ordering::Relaxed);
+    assert!(u.tcb.has(flag::DONE), "fault {:x?}", u.tcb.state().fault);
+    assert_eq!(p.ret(i), 0);
+    assert!(this_core().stats.restarts > restarts, "no restart");
+    assert!(cap::cap(ut).is_null(), "the capability stayed");
+    let pages = 1u64 << (bits - 12);
+    assert_eq!(
+        store(),
+        (before.0 + 1, before.1 + pages, before.2 + pages),
+        "the store's pieces, its pages and the root job's reservation"
+    );
+
+    let mut p = Proc::new(&mut sc);
+    let i = p.push(iface::JOB_MEMORY, jm::give_root::INDEX, ra, &input);
+    p.run(&mut sc);
+    assert_eq!(p.ret(i), own(Status::InvalidCapability as u16));
+    testkit::finish(sc);
+});

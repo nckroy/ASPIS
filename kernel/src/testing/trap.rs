@@ -126,7 +126,7 @@
 //! | 95 | `0x0c10` | JOB_DERIVE_MEMORY | x0 the job (write), x1 destination slot | x0 status |
 //! | 96 | `0x0c11` | MEM_ANSWER | x0 the paying job's job memory (or write job), x1 the sequence number, x2 1 lent, 2 freed, 3 refused | x0 status |
 //! | 97 | `0x0c12` | JOB_OWNS | x0 a job (read), x1 an untyped capability | x0 status, x1 1 if the untyped memory is the job's or a descendant's |
-//! | 98 | `0x0c13` | JOB_GIVE_ROOT | x0 the root job (write), x1 a RAM untyped boot piece with nothing derived from it, reset first if it was used | x0 status |
+//! | 98 | `0x0c13` | JOB_GIVE_ROOT | x0 the root job (write) or its job memory, x1 a RAM untyped boot piece with nothing derived from it, reset first if it was used | x0 status |
 //!
 //! POOL_GIVE stays as JOB_GIVE_ROOT without its capability check: it
 //! names no job, and needs only the untyped capability. POOL_INFO reads

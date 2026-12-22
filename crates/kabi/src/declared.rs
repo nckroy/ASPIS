@@ -15,7 +15,7 @@ use super::Declared;
 
 /// Each system call's declared statuses (module docs; [`Declared`]).
 #[rustfmt::skip]
-pub const DECLARED: [Declared; 103] = [
+pub const DECLARED: [Declared; 104] = [
     // endpoint/send
     Declared { call: 0x0001, interface: 0x0100, errors: 0x000000e0, waits: true },
     // endpoint/nb_send
@@ -206,6 +206,8 @@ pub const DECLARED: [Declared; 103] = [
     Declared { call: 0x0c12, interface: 0x010c, errors: 0x000000f0, waits: false },
     // job/give_root
     Declared { call: 0x0c13, interface: 0x010c, errors: 0x004021f0, waits: false },
+    // job_memory/give_root
+    Declared { call: 0x0c13, interface: 0x0113, errors: 0x004021f0, waits: false },
     // interrupt_control/get
     Declared { call: 0x0d01, interface: 0x010d, errors: 0x000041b0, waits: false },
     // interrupt_control/msi_alloc

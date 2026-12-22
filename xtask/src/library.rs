@@ -880,9 +880,15 @@ mod tests {
     fn the_real_minors_are_the_idl_files() {
         // Every [kernel] interface is at 1.0 today but the thread and the
         // address space, at 1.1 since the debugger's calls (C70; ADR 0061,
-        // rule 3), and each entry the table holds has a minor.
+        // rule 3), and job memory, at 1.1 since the give-to-store call
+        // (C19a; ADR 0074, rule 3), and each entry the table holds has a
+        // minor.
         let mut want = zeros();
-        for iface in [kabi::iface::THREAD, kabi::iface::ADDRESS_SPACE] {
+        for iface in [
+            kabi::iface::THREAD,
+            kabi::iface::ADDRESS_SPACE,
+            kabi::iface::JOB_MEMORY,
+        ] {
             *want.get_mut(&(iface, 1)).expect("a [kernel] interface") = 1;
         }
         assert_eq!(minors(), want);

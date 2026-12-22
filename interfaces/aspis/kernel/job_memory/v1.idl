@@ -10,7 +10,7 @@ edition 2026;
 //! its kind allows these methods, and nothing else. Each is one call with
 //! the job interface's method of the same name.
 
-[id(aspis.kernel.job_memory), object_id(reserved(0x0113)), version(1.0), kernel]
+[id(aspis.kernel.job_memory), object_id(reserved(0x0113)), version(1.1), kernel]
 interface job_memory {
     /// No capability at an address the call names, or the lookup failed.
     [refused]
@@ -33,6 +33,10 @@ interface job_memory {
     [refused, retry(later)]
     error busy = 8;
 
+    /// The memory isn't RAM: device memory, or a page outside the direct map.
+    [since(1.1), refused]
+    error not_ram = 13;
+
     /// The job responsible has no free memory (ADR 0058, rule 6).
     [refused, retry(later)]
     error no_memory = 17;
@@ -50,6 +54,12 @@ interface job_memory {
     /// (kernel specification, "Job memory").
     [refused]
     error too_deep = 21;
+
+    /// The capability can't be copied or moved: a zombie, interrupt control,
+    /// untyped memory that has children (revoke them first, as seL4's
+    /// `RevokeFirst` says), or a binding the kernel keeps.
+    [since(1.1), refused]
+    error not_derivable = 22;
 
     /// What a lend, a carve or a take-back moves.
     enum unit: u8 {
@@ -141,4 +151,13 @@ interface job_memory {
     /// Answers the job's memory request `sequence` (kernel specification,
     /// "Memory requests and reclaim").
     @6 answer(sequence: u64, answer: answer) error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Gives this pool, the root job's job memory or its job with the write
+    /// right, a RAM boot piece: whole untyped memory the kernel made at
+    /// boot, with nothing derived from it (ADR 0074, rule 3). Its pages
+    /// become the pool's free pages, for good. A piece used before is reset
+    /// first, which is a long operation. Any other job's memory is an
+    /// invalid argument.
+    [since(1.1)]
+    @7 give_root(piece: slot<aspis.kernel.untyped/1>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_ram, not_derivable);
 }

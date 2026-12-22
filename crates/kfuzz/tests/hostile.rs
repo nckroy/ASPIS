@@ -182,7 +182,7 @@ fn a_hostile_global_call_always_has_something_wrong() {
         }
         assert!(reached.iter().all(|n| *n > 100), "{reached:?}");
     }
-    assert_eq!(checked, 7 * 200 * 64);
+    assert_eq!(checked, 8 * 200 * 64);
 }
 
 /// The generator's are too.

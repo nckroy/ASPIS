@@ -146,6 +146,7 @@ const ROWS: &[(u16, u16, [Src; 8])] = &[
     (iface::JOB_MEMORY, abi::job_memory_v1::list_pieces::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
     (iface::JOB_MEMORY, abi::job_memory_v1::info::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
     (iface::JOB_MEMORY, abi::job_memory_v1::answer::INDEX, [T, W(0), W(1), Z, Z, Z, Z, Z]),
+    (iface::JOB_MEMORY, abi::job_memory_v1::give_root::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),
     (iface::INTERRUPT_CONTROL, abi::interrupt_control_v1::get::INDEX, [T, W(0), W(1), W(2), Z, Z, Z, Z]),
     (iface::INTERRUPT_CONTROL, abi::interrupt_control_v1::msi_alloc::INDEX, [T, W(0), W(1), W(2), W(3), Z, Z, Z]),
     (iface::INTERRUPT_CONTROL, abi::interrupt_control_v1::its_setup::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),

@@ -19,11 +19,13 @@
 //!   takes back; gives device pieces; sets the memory endpoint; stops,
 //!   resumes and ends; yields thread, address-space and child-job
 //!   capabilities from a listing (K41); derives a job-memory capability;
-//!   and, on the root job, gives it boot pieces ([`Need::Write`]);
+//!   and, on the root job, gives it boot pieces ([`Need::Write`], which
+//!   job memory gives too: [`Need::Memory`]);
 //! - a job-memory capability lends (as the target, or as the pool when it
-//!   names the root job), takes back, reads accounts and lists pieces, and
-//!   answers memory requests, and nothing else, which is "wrong kind" (K53;
-//!   [`Need::Memory`], [`Need::Accounts`]).
+//!   names the root job), takes back, reads accounts and lists pieces,
+//!   answers memory requests and, when it names the root job, gives it boot
+//!   pieces, and nothing else, which is "wrong kind" (K53; [`Need::Memory`],
+//!   [`Need::Accounts`]).
 //!
 //! Every refusal comes before any change to the job named. A long
 //! operation first helps the node's deferred ends along, as every job
@@ -57,7 +59,7 @@ pub enum Need {
     /// pieces.
     Accounts,
     /// A job capability with the write right, or job memory: lend, take
-    /// back and answer.
+    /// back, answer and give the root job a boot piece.
     Memory,
     /// A job capability with the write right.
     Write,
@@ -744,8 +746,9 @@ pub fn owns(job: &Cap, ut: &Cap) -> Result<bool, Status> {
 /// JOB_GIVE_ROOT: moves the RAM untyped capability in `ut`, a boot piece
 /// with nothing derived from it, into the node's store, as the root job's
 /// free and reserved pages (kernel specification, "Job memory"). Only the
-/// root job's write capability does it. A used piece is reset first, which
-/// is long: at a preemption point it returns [`Preempted`], with the
+/// root job's write capability or its job memory does it (ADR 0074, rule
+/// 3): any other job is "invalid argument". A used piece is reset first,
+/// which is long: at a preemption point it returns [`Preempted`], with the
 /// progress in the piece's watermark, and the call is made again
 /// (`crate::vm::pool::give_piece`; C19a).
 pub fn give_root<P: Pending>(
@@ -753,7 +756,7 @@ pub fn give_root<P: Pending>(
     ut: SlotRef,
     budget: &mut Budget<P>,
 ) -> Result<Result<(), Status>, Preempted> {
-    match job_of(job, Need::Write) {
+    match job_of(job, Need::Memory) {
         Ok(j) if j == root() => crate::vm::pool::give_piece(ut, budget),
         Ok(_) => Ok(Err(Status::InvalidArgument)),
         Err(s) => Ok(Err(s)),

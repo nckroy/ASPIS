@@ -668,6 +668,13 @@ fn jobs() {
         [1, 2],
         jm.answer(1, job_memory::types::Answer(2))
     );
+    sweep!(
+        seen,
+        job_memory_v1::give_root,
+        T,
+        [1],
+        jm.give_root(Slot(1))
+    );
 }
 
 #[test]

@@ -70,7 +70,9 @@ const CI_SHARDS: usize = 3;
 /// and untyped pages, on 2026-12-01, 72, 75 and 58 s, so about 325, 340
 /// and 260 s, each local total within 88 s (specs/README.md, "Running
 /// them"). C18's reply cache adds about 10 s there,
-/// so about 45 s, to shard 3.
+/// so about 45 s, to shard 3, and C19a's gives to the store about 14 s, so
+/// about 65 s: shard 3 is then at about 88 s, an estimate from a busy
+/// machine's ratio.
 const CI_MODELS: [(&str, &str, usize); 28] = [
     // Shard 1: the costliest donation models, 212 s on CI and 48 s on the
     // M-series machine.
@@ -109,7 +111,7 @@ const CI_MODELS: [(&str, &str, usize); 28] = [
     ("Pager", "PagerLife", 3),
     ("PagerShare", "PagerShare", 3),
     // C16's accounts and ends, 20 s with its one page and one
-    // untyped page.
+    // untyped page, and 1.7 times that with C19a's gives to the store.
     ("Job", "Job", 3),
     // C16's negative test of JobTrace's raw-revoke labels, a few
     // states, under 1 s.

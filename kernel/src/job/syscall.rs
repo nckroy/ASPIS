@@ -479,9 +479,9 @@ pub fn owns(t: Tcb, a: [u64; 4]) {
     );
 }
 
-/// JOB_GIVE_ROOT (98): x0 the root job (write), x1 a RAM untyped
-/// capability, a boot piece with nothing derived from it, which it resets
-/// first if it was used.
+/// JOB_GIVE_ROOT (98): x0 the root job (write) or its job memory, x1 a RAM
+/// untyped capability, a boot piece with nothing derived from it, which it
+/// resets first if it was used.
 pub fn give_root<P: Pending>(t: Tcb, a: [u64; 4], budget: &mut Budget<P>) -> Result<(), Preempted> {
     let r = match cap_at(t, a[0]).and_then(|j| Ok((j, lookup(t, a[1])?.0))) {
         Ok((j, ut)) => ops::give_root(&j, ut, budget)?,

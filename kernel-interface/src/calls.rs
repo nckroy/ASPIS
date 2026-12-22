@@ -765,6 +765,12 @@ stub! {
     { x1 = sequence, x2 = answer },
     {},
 }
+stub! {
+    kil_job_memory_v1_give_root, JOB_GIVE_ROOT,
+    job_memory_v1::give_root, Plain, mirror(false, false),
+    { x1 = piece },
+    {},
+}
 
 // aspis.kernel.interrupt_control. Only its_setup returns `need_bits`, in
 // x1, on `invalid_argument` (K38); the others leave it 0, absent.

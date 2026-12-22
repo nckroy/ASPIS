@@ -3,7 +3,7 @@
 
 //! How a program calls a global method: with exactly one thing wrong.
 //!
-//! Seven methods change the whole machine, or can't be undone before the
+//! Eight methods change the whole machine, or can't be undone before the
 //! next boot ([`Class::Global`](crate::rows::Class)). The supervisor makes
 //! the few legal calls itself. A program's octets can ask for these methods
 //! too, so that their refusals are fuzzed, but the call must be refused, or
@@ -121,6 +121,13 @@ pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
         (JOB, "give_root") => &[
             ("target", WRONG),
             // Not the root job.
+            ("target", Names(Own::Job)),
+            ("piece", WRONG),
+        ],
+        // The same call, which a job capability can make too, so the wrong
+        // job is as wrong here as the wrong kind.
+        (JOB_MEMORY, "give_root") => &[
+            ("target", WRONG),
             ("target", Names(Own::Job)),
             ("piece", WRONG),
         ],

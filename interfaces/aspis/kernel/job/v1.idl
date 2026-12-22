@@ -8,7 +8,8 @@ edition 2026;
 //!
 //! A job-memory capability (`aspis.kernel.job_memory`) names the same
 //! record, and allows lending, taking back, listing pieces, reading the
-//! accounts and answering memory requests. Those methods are on both
+//! accounts, answering memory requests and, for the root job's, giving
+//! the store a boot piece. Those methods are on both
 //! interfaces, and one call serves both kinds. Through a job capability
 //! they need its rights: read to list pieces and read the accounts, write
 //! for the rest. A job-memory capability carries no rights. A lend's
@@ -260,7 +261,8 @@ interface job {
     @18 owns(memory: slot<aspis.kernel.untyped/1>) -> bool error(invalid_capability, wrong_kind, missing_right, invalid_argument);
 
     /// Gives the root job a RAM boot piece, untyped memory with nothing
-    /// derived from it.
+    /// derived from it. One used before is reset first, which is a long
+    /// operation.
     [requires(write)]
     @19 give_root(piece: slot<aspis.kernel.untyped/1>) error(invalid_capability, wrong_kind, missing_right, invalid_argument, busy, not_ram, not_derivable);
 

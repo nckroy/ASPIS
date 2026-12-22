@@ -8,17 +8,25 @@
 (* thread", K23; ADR 0068, rule 10): the memory accounts of a small tree   *)
 (* of jobs and the long operations that stop, resume and end them.         *)
 (*                                                                         *)
-(* The root job R holds the G pages given to it, as its reservation and    *)
-(* its free pages, the pool.  J1 and K are its children, J2 is J1's.  A    *)
-(* job's pages are counts: free pages, pages charged to its objects, and   *)
-(* pages in its object pieces, reserved ("pr") or borrowed ("pb"), each    *)
-(* piece one page here; "pbu" counts the borrowed pieces an object lies    *)
-(* in.  Pieces are made from their givers' untyped memory, as seL4 copies  *)
-(* untyped memory (ADR 0047, rule 3): "ru" counts the root job's untyped   *)
-(* pages, U of them, that no piece binds, which the root server and the    *)
-(* memory server hold.  A root child's reserved piece and every borrowed   *)
-(* piece come from ru; a reserved piece of J2 comes from one of J1's, so   *)
-(* pr is a job's net count, its reserved pieces less those it gave on.     *)
+(* The root job R holds the pages given to it, "gv" of them, G at the      *)
+(* start, as its reservation and its free pages, the pool.  GiveStore, the *)
+(* give-to-store call (WithGive; C19a; ADR 0074, rule 3), moves a page of  *)
+(* its untyped memory that no piece binds there for good: gv only grows.   *)
+(* The reset of a used page before its give changes no count, so it isn't  *)
+(* modeled: crates/kcap has it and its tests, and crates/kjob a give       *)
+(* stopped inside it.                                                      *)
+(*                                                                         *)
+(* J1 and K are R's children, J2 is J1's.  A job's pages are counts: free  *)
+(* pages, pages charged to its objects, and pages in its object pieces,    *)
+(* reserved ("pr") or borrowed ("pb"), each piece one page here; "pbu"     *)
+(* counts the borrowed pieces an object lies in.  Pieces are made from     *)
+(* their givers' untyped memory, as seL4 copies untyped memory (ADR 0047,  *)
+(* rule 3): "ru" counts the root job's untyped pages, U of them at the     *)
+(* start, that no piece binds and the store doesn't hold: the root         *)
+(* server's and the memory server's.  A root child's reserved piece and    *)
+(* every borrowed piece come from ru; a reserved piece of J2 comes from    *)
+(* one of J1's, so pr is a job's net count, its reserved pieces less those *)
+(* it gave on.                                                             *)
 (* Carving pages moves free reserved pages of the parent into the child's  *)
 (* reservation; lending pages moves pool pages, counted as borrowed,       *)
 (* within the limit of the job and every ancestor; taking back moves only  *)
@@ -52,8 +60,9 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    G,           \* the pages given to the root job
-    U,           \* the root job's untyped pages, one-page pieces' givers
+    G,           \* the pages given to the root job at the start
+    U,           \* the root job's untyped pages at the start, one-page
+                 \* pieces' givers
     Lim0,        \* each job's first limit
     LimMax,      \* the largest limit SetLimit chooses
     NT,          \* the threads: 1 and 2 of J1, 3 of J2, 4 of K
@@ -61,7 +70,8 @@ CONSTANTS
     WithStop,    \* whether stops and resumes run
     WithDebug,   \* whether a debugger suspends and resumes threads
     WithEnd,     \* whether ends run
-    WithRevoke   \* whether holders of givers revoke pieces raw
+    WithRevoke,  \* whether holders of givers revoke pieces raw
+    WithGive     \* whether the store is given more pages
 
 Jobs == {"J1", "J2", "K"}
 AllJobs == Jobs \cup {"R"}
@@ -87,6 +97,7 @@ InitState ==
       pb    |-> [j \in Jobs |-> 0],
       pbu   |-> [j \in Jobs |-> 0],
       ru    |-> U,                           \* root-job untyped, unbound
+      gv    |-> G,                           \* pages given to the store
       lim   |-> [j \in Jobs |-> Lim0],
       st    |-> [j \in Jobs |-> "live"],     \* live, dying, ended
       own   |-> [j \in Jobs |-> FALSE],      \* its own end has begun
@@ -188,6 +199,16 @@ RawRevoke(j) ==
           /\ \E k \in 0..1 :
               /\ k <= s.pbu[j] /\ s.pb[j] - 1 >= s.pbu[j] - k
               /\ s' = [UnbindBor(s, j) EXCEPT !.pbu[j] = @ - k]
+
+\* The root job's job memory, or its write capability, gives the store a
+\* page of root-job untyped memory with nothing made from it (ADR 0074,
+\* rule 3): it joins the root job's reservation and the pool, and no step
+\* takes it back out.
+GiveStore ==
+    /\ WithAccounts
+    /\ WithGive
+    /\ s.ru >= 1
+    /\ s' = [s EXCEPT !.ru = @ - 1, !.gv = @ + 1, !.free["R"] = @ + 1, !.res["R"] = @ + 1]
 
 \* A fault, or a record, takes a free page; a teardown elsewhere gives one
 \* back.  Charges stop once the job's own end begins.
@@ -343,6 +364,7 @@ KernelNext ==
         \/ SetLimit(j) \/ StartWalk(j, TRUE) \/ StartWalk(j, FALSE) \/ StartEnd(j)
         \/ OpStep(j)
     \/ \E t \in Threads : MakeThread(t) \/ Debug(t)
+    \/ GiveStore
 
 Next == KernelNext \/ \E j \in Jobs : RawRevoke(j)
 
@@ -362,6 +384,7 @@ TypeOK ==
     /\ s.pr \in [Jobs -> 0..(G + U)] /\ s.pb \in [Jobs -> 0..(G + U)]
     /\ s.pbu \in [Jobs -> 0..(G + U)]
     /\ s.ru \in 0..U
+    /\ s.gv \in G..(G + U)
     /\ s.st \in [Jobs -> {"live", "dying", "ended"}]
     /\ s.op \in [Jobs -> {"none", "stop", "resume", "end", "ending"}]
     /\ s.th \in [Threads -> {"unborn", "live", "dead"}]
@@ -370,16 +393,17 @@ TypeOK ==
 \* the root job's untyped pages that no piece binds with them.
 Conserved == Sum([j \in AllJobs |-> Holding(s, j)], AllJobs) + s.ru = G + U
 
-\* Invariant 5: the root job's untyped pages are unbound or in exactly one
-\* job's net pieces.
-UntypedConserved == s.ru + Sum(s.pr, Jobs) + Sum(s.pb, Jobs) = U
+\* Invariant 5: the root job's untyped pages are unbound, in exactly one
+\* job's net pieces, or in the store since a give.
+UntypedConserved == s.ru + Sum(s.pr, Jobs) + Sum(s.pb, Jobs) = G + U - s.gv
 
 \* Invariant 3: a job holds exactly its reservation and what it borrowed.
 HoldingMatches == \A j \in Jobs : s.st[j] # "ended" => Holding(s, j) = s.res[j] + s.bor[j]
 
-\* Invariant 4: the reservations sum to G and the root-job untyped memory
-\* bound as reserved pieces, the net reserved pieces' sum.
-ReservationsWithinRAM == Sum(s.res, AllJobs) = G + Sum(s.pr, Jobs)
+\* Invariant 4: the reservations sum to the pages given to the store and
+\* the root-job untyped memory bound as reserved pieces, the net reserved
+\* pieces' sum.
+ReservationsWithinRAM == Sum(s.res, AllJobs) = s.gv + Sum(s.pr, Jobs)
 
 \* A lent piece holds an object only while it is lent; reserved pieces are
 \* within the reservation and lent pieces within the loan (invariant 7).
@@ -426,6 +450,10 @@ OnlyManagersTakeReservations ==
 \* end that finishes a take-back.
 TakeBackSparesReservation ==
     [][\A j \in Jobs : (TakeBack(j) \/ TakeBackPiece(j) \/ FinishTakeBack(j)) => s'.res = s.res]_s
+
+\* What the store was given stays given (ADR 0074, rule 1): no step takes a
+\* page of it back to untyped memory.
+StoreOnlyGrows == [][s'.gv >= s.gv]_s
 
 \* No job operation touches a debugger's suspend: on every step, a thread's
 \* suspend changes only by the debugger's own toggle, which changes nothing

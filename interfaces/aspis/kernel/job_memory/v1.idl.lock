@@ -2,3 +2,4 @@
 # SPDX-License-Identifier: MPL-2.0
 # aspis.kernel.job_memory/1: SHA3-256 of each published minor's canonical form (ADR 0067, rule 7).
 1.0 sha3-256 48811b8cb916fad07bf4607c6d05724e1684c3227a6d23f849fece494f0622a1
+1.1 sha3-256 749acb4eb46891d0cac3c03ac26e3c139677fd355a33d3a567076702eb7c788f

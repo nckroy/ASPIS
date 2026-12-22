@@ -448,7 +448,7 @@ const SHARED_CALLS: [(u16, &[(&str, &str)]); 4] = [
 ];
 
 /// The job-memory methods that are the job's call of the same name.
-const JOB_MEMORY_CALLS: [&str; 3] = ["list_pieces", "info", "answer"];
+const JOB_MEMORY_CALLS: [&str; 4] = ["list_pieces", "info", "answer", "give_root"];
 
 /// One `[kernel]` interface file's errors, methods and `kind` enum.
 struct KernelFile {

@@ -10,16 +10,20 @@
 //! runs check kjob's invariants after every step.
 //!
 //! The universe is the trace model's constants (specs/JobTrace.cfg): the
-//! root job's store holds 64 pages; the pool's untyped memory is split
-//! into 16 one-page givers, the spec's U, which the root server and the
-//! memory server would hold; J1 and K are the root's children and J2 is
+//! root job's store holds 64 pages; 16 one-page boot originals are the
+//! givers, the spec's U, which the root server and the memory server would
+//! hold; J1 and K are the root's children and J2 is
 //! J1's, each with a limit of 8, their records made from the root server's
 //! own memory, so no count holds them; four threads, 1 and 2 of J1, 3 of
 //! J2 and 4 of K, numbered in the order a walk of J1's subtree visits
 //! them. Every piece is one page: a root child's reserved piece and every
 //! lent piece from a free root giver, J2's reserved piece from a process
-//! copy of one of J1's reserved pieces with nothing made from it. The
-//! projection's `ru` is U less the root's bound counts.
+//! copy of one of J1's reserved pieces with nothing made from it. A free
+//! root giver may also be given to the store (C19a), reset first if a piece
+//! was made from it, at most [`GIVES`] a trace, so lends and carves still
+//! find givers. The projection's `gv` is the store's own count of the pages
+//! given to it, and its `ru` U less the root's bound counts and the givers
+//! the harness gave.
 //!
 //! Each harness step is one call into kjob: a carve, a lend, a take-back
 //! (a piece's runs whole, from a job with no operation in progress, so it
@@ -50,6 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Lcg, ROOT, World};
 use kcap::SlotRef;
 use kcap::cap::{Cap, Piece};
+use kcap::preempt::{Budget, Never};
 use kcap::slot;
 use kjob::accounts::{self, accounts as acc};
 use kjob::object::{self, DYING, ENDED, OWN_END, STOPPED};
@@ -64,6 +69,9 @@ const U: u64 = 16;
 const LIM: u64 = 8;
 const NT: usize = 4;
 const NAMES: [&str; 3] = ["J1", "J2", "K"];
+
+/// The most givers a trace gives to the store.
+const GIVES: u64 = 4;
 
 /// Each thread's job, by index into the jobs.
 const TJ: [usize; NT] = [0, 0, 1, 2];
@@ -80,7 +88,8 @@ struct Harness {
     jobs: [Job; 3],
     /// Each job's pieces: the process's copy, borrowed or not.
     pieces: BTreeMap<Job, Vec<(SlotRef, bool)>>,
-    /// The root givers, U one-page untyped capabilities of the root job.
+    /// The root givers, U one-page boot originals of the root job, but
+    /// those the store took.
     givers: Vec<SlotRef>,
     /// Each piece's giver, by the process's copy.
     from: BTreeMap<SlotRef, SlotRef>,
@@ -107,7 +116,7 @@ impl Harness {
         let k = w.root_child(LIM);
         let server = SlotRef(w.0.borrow().server);
         let j2 = w.child_from(j1, server, LIM).expect("J2");
-        let givers = (0..U).map(|_| w.giver(12)).collect();
+        let givers = (0..U).map(|_| w.original(12)).collect();
         Harness {
             w,
             jobs: [j1, j2, k],
@@ -160,7 +169,7 @@ impl Harness {
         let ji = rng.below(3) as usize;
         let j = self.jobs[ji];
         let mut m = self.w.clone();
-        match rng.below(24) {
+        match rng.below(25) {
             0 => accounts::carve_pages(&mut m, j, 1).is_ok(),
             1 => accounts::lend_pages(&mut m, ROOT, j, 1).is_ok(),
             2 | 3 | 21 => {
@@ -210,6 +219,8 @@ impl Harness {
             20 => self.raw_revoke(rng),
             22 => self.take_back_overtaken(j, rng),
             23 => self.take_back_partway(j),
+            // One in four of these, so a trace's gives spread over it.
+            24 => rng.below(4) == 0 && self.give_store(rng),
             14 => {
                 if op::kind(&self.w, j) != op::NONE || self.flags(j) & (DYING | ENDED) != 0 {
                     return false;
@@ -251,6 +262,36 @@ impl Harness {
             }
             Err(_) => false,
         }
+    }
+
+    /// How many givers the store took.
+    fn stored(&self) -> u64 {
+        U - self.givers.len() as u64
+    }
+
+    /// A free root giver given to the store, as JOB_GIVE_ROOT gives a boot
+    /// original: reset first if a piece was made from it, and credited to
+    /// the root job.
+    fn give_store(&mut self, rng: &mut Lcg) -> bool {
+        if self.stored() == GIVES {
+            return false;
+        }
+        let Some(g) = self.free_root_giver(rng) else {
+            return false;
+        };
+        let used = !matches!(slot::cap(&self.w, g), Cap::Untyped { watermark: 0, .. });
+        if used {
+            let mut m = self.w.clone();
+            kcap::ops::reset(&mut m, g, &mut Budget::new(Never)).expect("a free giver resets");
+            self.see("a used giver given to the store");
+        }
+        assert_eq!(self.w.feed(g), Ok(1), "a free giver, given");
+        self.givers.retain(|&x| x != g);
+        self.see("a giver given to the store");
+        if self.jobs.iter().any(|&j| self.flags(j) & DYING != 0) {
+            self.see("a give while a job is dying");
+        }
+        true
     }
 
     /// One unit of the operation in progress on `j`.
@@ -787,7 +828,7 @@ impl Harness {
             format!("<<{}>>", v.join(", "))
         };
         format!(
-            "[free |-> {}, res |-> {}, bor |-> {}, chg |-> {}, pr |-> {}, pb |-> {}, pbu |-> {}, ru |-> {}, lim |-> {}, st |-> {}, own |-> {}, mark |-> {}, op |-> {}, todo |-> {}, th |-> {}, tflag |-> {}, dbg |-> {}]",
+            "[free |-> {}, res |-> {}, bor |-> {}, chg |-> {}, pr |-> {}, pb |-> {}, pbu |-> {}, ru |-> {}, gv |-> {}, lim |-> {}, st |-> {}, own |-> {}, mark |-> {}, op |-> {}, todo |-> {}, th |-> {}, tflag |-> {}, dbg |-> {}]",
             with_root(&|j| acc(&self.w, j).free),
             with_root(&|j| acc(&self.w, j).reserved),
             per(&|j| acc(&self.w, j).borrowed.to_string()),
@@ -797,8 +838,9 @@ impl Harness {
             per(&|j| self.pbu(j).to_string()),
             {
                 let r = acc(&self.w, ROOT);
-                U - r.bound_reserved - r.bound_borrowed
+                U - self.stored() - r.bound_reserved - r.bound_borrowed
             },
+            kjob::store::given(&self.w, ROOT),
             per(&|j| acc(&self.w, j).limit.to_string()),
             per(&|j| {
                 let f = self.flags(j);
@@ -978,6 +1020,9 @@ fn write_job_traces() {
         "take-back left removing its piece",
         "take-back finished by its job's call",
         "take-back finished by an ancestor's end",
+        "a giver given to the store",
+        "a used giver given to the store",
+        "a give while a job is dying",
     ] {
         assert!(
             seen.get(case).is_some_and(|&n| n > 0),

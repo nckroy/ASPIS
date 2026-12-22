@@ -17,10 +17,12 @@ use aspis_kfuzz::plan::{self, MAX_PLAN};
 use aspis_kfuzz::table::MethodId;
 use aspis_rt::interfaces::{
     address_space::v1 as address_space, cnode::v1 as cnode,
-    interrupt_control::v1 as interrupt_control, job::v1 as job, memory::v1 as memory,
+    interrupt_control::v1 as interrupt_control, job::v1 as job, job_memory::v1 as job_memory,
+    memory::v1 as memory, untyped::v1 as untyped,
 };
 use aspis_rt::kernel::{
-    AddressSpace, CNode, Endpoint, InterruptControl, Job, Memory, SchedControl, Thread,
+    AddressSpace, CNode, Endpoint, InterruptControl, Job, JobMemory, Memory, SchedControl, Thread,
+    Untyped,
 };
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::start::Start;
@@ -59,6 +61,9 @@ const PAGE: u64 = 4096;
 /// The root job's own store, at least: what it carves into the jobs of one
 /// program, and lends.
 const STORE_BITS: u8 = 25;
+/// The second original the store takes, at least ([`give_used`]): half of
+/// it is reset, many pages.
+const USED_BITS: u8 = 20;
 /// The ITS's tables: QEMU's need 2^20 octets (`kernel/src/irq/its_tests.rs`).
 const ITS_BITS: u8 = 20;
 /// How many times, 10 ms apart, `its_setup` is tried while it is busy.
@@ -274,6 +279,41 @@ pub fn slot(slots: &mut Slots) -> CSlot {
     }
 }
 
+/// Gives the store the RAM original at address `at`, of `2^bits` octets,
+/// through the root job's `memory`, as the memory server does, after using
+/// it: half of it made into untyped memory in the empty slot `half`, and
+/// revoked. So the kernel resets that half first (ADR 0074, rules 1 and 3).
+fn give_used(
+    tally: &mut Tally,
+    root: &CNode,
+    memory: &JobMemory,
+    (at, bits): (u64, u8),
+    half: &CSlot,
+) {
+    let o = Object::Untyped(bits - 1);
+    let r = untyped::Calls::retype(
+        &Untyped::from(Slot(at)),
+        o.kind(),
+        o.size_arg(),
+        Slot(half.root),
+        half.node_index,
+        half.node_depth,
+        half.offset,
+        1,
+    );
+    if let Err(e) = r {
+        panic!("can't use the second original: {e:?}");
+    }
+    if let Err(e) = cnode::Calls::revoke(root, at, 64) {
+        panic!("can't revoke the second original: {e:?}");
+    }
+    let given = job_memory::Calls::give_root(memory, Slot(at));
+    note(tally, ("job_memory", "give_root"), &given);
+    if let Err(e) = given {
+        panic!("the root job's store took no used piece: {e:?}");
+    }
+}
+
 /// Sets the run up (module docs), and copies the plan into `octets`.
 /// Returns its length too.
 pub fn lab<'a>(
@@ -303,9 +343,17 @@ pub fn lab<'a>(
     if let Err(e) = given {
         panic!("the root job's store took no piece: {e:?}");
     }
+    // The next one that is large enough waits for the root job's memory.
+    let used = untyped
+        .iter()
+        .filter(|(a, p)| !p.device && p.bits >= USED_BITS && *a != store)
+        .min_by_key(|(_, p)| p.bits);
+    let Some((used, used_piece)) = used else {
+        panic!("no second RAM piece of 2^{USED_BITS} octets");
+    };
     let mut pool: Pool<256> = Pool::new();
     for (address, piece) in untyped.iter() {
-        if !piece.device && address != store {
+        if !piece.device && address != store && address != used {
             pool.add(address, piece.bits, false);
         }
     }
@@ -371,6 +419,10 @@ pub fn lab<'a>(
     if let Err(e) = job::Calls::derive_memory(&job_, root_memory.address) {
         panic!("can't derive the root job's memory: {e:?}");
     }
+    let half = slot(&mut slots);
+    let root = CNode::from(Slot(self_.root_cnode));
+    let memory = JobMemory::from(Slot(root_memory.address));
+    give_used(&mut tally, &root, &memory, (used, used_piece.bits), &half);
     let broken_with = Own::ALL.map(|o| match o {
         Own::Eventcount => eventcount.address,
         Own::Ram => ram.slot,

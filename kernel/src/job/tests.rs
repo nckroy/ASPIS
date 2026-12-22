@@ -447,6 +447,10 @@ crate::kernel_test!(job_give_root_resets_a_used_original, {
     let used = watermark(ut);
     assert_eq!(used, 1 << 20, "a revoke resets nothing");
     refused(j, ut, Status::InvalidArgument);
+    // Another job's memory is no more than another job's capability.
+    let jm = sc.take();
+    assert_eq!(ops::derive_memory(j, jm), Ok(()));
+    refused(jm, ut, Status::InvalidArgument);
     let ro = sc.take();
     cap::mint(rc, ro, Rights::READ, kcap::ops::MintData::None).unwrap();
     refused(ro, ut, Status::MissingRight);
@@ -2354,8 +2358,9 @@ crate::kernel_test!(job_ipc_buffer_job_check, {
 
 crate::kernel_test!(job_memory_capability_is_narrow, {
     // K53: the memory server's job-memory capability lends, takes back,
-    // reads accounts, lists pieces and answers, and nothing else; revoking
-    // the manager's job capability revokes it.
+    // reads accounts, lists pieces, answers and, to the root job, gives the
+    // store an original (C19a), and nothing else; revoking the manager's
+    // job capability revokes it.
     let mut sc = scratch(16);
     let rc = root_cap(&mut sc);
     let j = child(&mut sc, rc, 1_000);
@@ -2370,6 +2375,12 @@ crate::kernel_test!(job_memory_capability_is_narrow, {
     assert_eq!(ops::info(&c(jm)).map(|i| i.accounts.borrowed), Ok(3));
     let mut out = [[0u64; 2]; 1];
     assert_eq!(ops::list_pieces(&c(jm), 0, &mut out), Ok((0, 0)));
+    // The pool's job memory gives, like the root job's capability: it is
+    // the piece that is refused here, untyped memory below the scratch's.
+    let below = giver(&mut sc, 12);
+    let give = |by: SlotRef| ops::give_root(&c(by), below, &mut Budget::new(Always));
+    assert_eq!(give(rm), Ok(Err(Status::InvalidArgument)));
+    assert_eq!(give(rc), Ok(Err(Status::InvalidArgument)));
     // Nothing else.
     assert_eq!(ops::set_limit(&c(jm), &c(j), 10), Err(Status::WrongKind));
     assert_eq!(ops::carve(&c(jm), &c(j), None, 1), Err(Status::WrongKind));

@@ -28,8 +28,9 @@
 //!
 //! **Each program also makes legal global calls** ([`world`]): a handler of
 //! a shared interrupt and an MSI vector's, for the pool, and in one program
-//! in eight device memory given to a job and mapped. `its_setup` and
-//! `give_root` succeed once a boot ([`setup`]).
+//! in eight device memory given to a job and mapped. `its_setup` and each
+//! `give_root`, the root job's and its job memory's, succeed once a boot
+//! ([`setup`]).
 //!
 //! **A run ends with what it reached:** every method's calls made, ok and
 //! refused, the refusals that found a capability gone or a job ending, and

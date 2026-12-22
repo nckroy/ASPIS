@@ -709,6 +709,7 @@ pub static ROWS: &[Row] = &[
         1,
         &[("sequence", Range(0, 8))],
     ),
+    row(JOB_MEMORY, "give_root", Global, 0, &[]),
     row(CLOCK, "now", Free, 1, &[]),
     row(CLOCK, "frequency", Free, 1, &[]),
     row(CLOCK, "to_counts", Free, 1, &[("nanoseconds", Any)]),
