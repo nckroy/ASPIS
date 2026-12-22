@@ -112,6 +112,39 @@ pub fn line(level: Level, text: fmt::Arguments<'_>) {
     }
 }
 
+/// How many more lines a thread logs about what one run does as often as it
+/// likes. All of the root server's lines share one rate limit, so a process
+/// without such a bound could silence the lines about the others.
+pub struct Few(u8);
+
+impl Few {
+    pub const fn new(lines: u8) -> Few {
+        Few(lines)
+    }
+
+    /// Logs a line about the run `run` of the entry `name`, if there is one
+    /// left; and after the last, that it was the last of `whose` lines.
+    pub fn line(
+        &mut self,
+        level: Level,
+        (name, run): (&str, u16),
+        whose: &str,
+        text: fmt::Arguments<'_>,
+    ) {
+        let Some(left) = self.0.checked_sub(1) else {
+            return;
+        };
+        self.0 = left;
+        line(level, text);
+        if left == 0 {
+            log!(
+                NOTICE,
+                "{name} run {run} says much: that was {whose} last line of it"
+            );
+        }
+    }
+}
+
 /// How long a panic tries to say why, at most: 20 times, 100 ms apart. In
 /// that time the ring takes 2 KiB.
 const LAST_TRIES: u32 = 20;

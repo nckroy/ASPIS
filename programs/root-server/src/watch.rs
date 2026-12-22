@@ -18,7 +18,9 @@
 //! **A memory request is answered at once**, until C83's memory server does
 //! it: K lends from the root job's free pages, down to
 //! [`FLOOR_PAGES`], or refuses, and then the
-//! thread that asked takes a memory fault.
+//! thread that asked takes a memory fault. A process may handle that fault
+//! itself, and ask again for as long as it likes. So K answers each request,
+//! and logs [`LINES`] of them.
 //!
 //! **What is torn down first** ([`teardown`], then [`end_job`]): the spawn
 //! engine has a window onto each process's startup block, and a write there
@@ -44,6 +46,7 @@ use aspis_rt::kernel::{Endpoint, Job, Reply};
 use idl_rt::kernel::Slot;
 
 use crate::entry::{Names, Starts, names};
+use crate::log::{Few, Level};
 use crate::memory::{FLOOR_PAGES, NotLent, STARTING_FLOOR_PAGES, code, lend};
 use crate::slots::{Place, Rows, copy, delete};
 use crate::threads::{HIGH, Seat, Spec};
@@ -77,6 +80,9 @@ pub const SPEC: Spec = Spec {
     share: ROOT_SHARES[2],
     entry,
 };
+
+/// The lines about one run's memory requests that K logs ([`Few`]).
+const LINES: u8 = 8;
 
 /// The entries whose processes B is making, a bit for each.
 static STARTING: AtomicU32 = AtomicU32::new(0);
@@ -132,6 +138,7 @@ extern "C" fn entry(_: u64) -> ! {
         w,
         keeper: Keeper::default(),
         more: [0; ENTRIES],
+        lines: [const { Few::new(LINES) }; ENTRIES],
         names: [""; ENTRIES],
     };
     k.run()
@@ -142,6 +149,8 @@ struct K {
     keeper: Keeper,
     /// The messages of each entry's run that came after its first fault.
     more: [u32; ENTRIES],
+    /// The lines left for each entry's run.
+    lines: [Few; ENTRIES],
     names: Names,
 }
 
@@ -185,6 +194,9 @@ impl K {
                 adoption.copied();
                 if let Some(n) = self.more.get_mut(run.entry) {
                     *n = 0;
+                }
+                if let Some(l) = self.lines.get_mut(run.entry) {
+                    *l = Few::new(LINES);
                 }
                 true
             }
@@ -258,8 +270,21 @@ impl K {
         let _ = reply::Calls::reply(&to, &reply::plain::Message::default());
     }
 
+    /// Logs a line about a memory request of the run's, if one is left.
+    fn say(&mut self, run: Run, what: core::fmt::Arguments<'_>) {
+        let name = self.name(run);
+        if let Some(l) = self.lines.get_mut(run.entry) {
+            l.line(
+                Level::NOTICE,
+                (name, run.run),
+                "the kernel's messages thread's",
+                format_args!("{name} run {}: {what}", run.run),
+            );
+        }
+    }
+
     /// Answers a memory request.
-    fn lend(&self, run: Run, data: &[u8]) {
+    fn lend(&mut self, run: Run, data: &[u8]) {
         let Some(r) = kmsg::decode_memory_request(data) else {
             log!(ERROR, "a memory request that doesn't read");
             return;
@@ -279,12 +304,7 @@ impl K {
         let answer = match lent {
             Ok(_) => Answer::LENT,
             Err(why) => {
-                log!(
-                    NOTICE,
-                    "no more pages for {} run {}: {why:?}",
-                    self.name(run),
-                    run.run
-                );
+                self.say(run, format_args!("no more pages: {why:?}"));
                 Answer::REFUSED
             }
         };
@@ -297,7 +317,8 @@ impl K {
         }
         if let Err(e) = job::Calls::answer(&Job::from(Slot(to)), r.seq.into(), answer) {
             // The request's wait may have ended meanwhile.
-            log!(NOTICE, "a memory request's answer: error {}", code(&e));
+            let e = code(&e);
+            self.say(run, format_args!("a memory request's answer: error {e}"));
         }
     }
 }

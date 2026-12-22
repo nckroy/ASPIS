@@ -11,6 +11,7 @@
 //! - [`Table::Failures`]: entries that harm the root server as they can. The
 //!   boot must still reach the last one.
 //! - [`Table::Hold`]: a critical entry that is never ready, which holds it.
+//!   Before it, one that asks for memory past its limit again and again.
 
 use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_object_id::ObjectId;
@@ -222,6 +223,14 @@ fn failures() -> Vec<(&'static str, Entry)> {
 
 fn hold() -> Vec<(&'static str, Entry)> {
     vec![
+        // It handles its own thread's faults, so no refusal ends it.
+        entry("asker", 1).with(|e| {
+            e.share(1, 2_000, 40_000)
+                .pages(512, 512)
+                .ready_within_ms(20_000)
+                .env("OBJECT", "600")
+                .env("TIMES", "300")
+        }),
         entry("never", 1).with(|e| e.critical().ready_within_ms(500)),
         // The harness refuses to see it start.
         entry("last", 0),

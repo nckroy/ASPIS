@@ -27,6 +27,7 @@ macro_rules! say {
 }
 
 mod after_gate;
+mod asker;
 mod big;
 mod client_a;
 mod client_b;
@@ -312,6 +313,7 @@ fn main(start: &mut Start<'_>) -> u64 {
     let p = &mut p;
     match behavior {
         b"after-gate" => after_gate::run(p),
+        b"asker" => asker::run(p),
         b"big" => big::run(p),
         b"client-a" => client_a::run(p),
         b"client-b" => client_b::run(p),

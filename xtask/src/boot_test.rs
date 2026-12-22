@@ -125,6 +125,14 @@ const NEVER: &[&str] = &[
     "still has a process",
     "the teardown of the entry",
     "boot-test: FAILED",
+    // What it can't do with its own slots.
+    "a slot can't be emptied",
+    "a slot can't be revoked",
+    "can't keep ",
+    // One of its threads that B still waits for after 5 s.
+    " hasn't done ",
+    // A line that the ring refused may have been one of these.
+    " lines dropped) ",
 ];
 
 /// What most rows change little of.
@@ -429,10 +437,19 @@ const RUNS: &[Run] = &[
         name: "failures",
         ..FAILURES
     },
-    // A critical entry that is never ready holds the boot, for good.
+    // A critical entry that is never ready holds the boot, for good. The
+    // entry before it was refused memory some hundred times, and the root
+    // server's log has room for the rest.
     Run {
         name: "hold",
         images: Images::Hold,
+        require: &[
+            "asker run 1: no more pages: AtLimit",
+            "asker run 1 says much: ",
+            "asker: was refused 300 times",
+            "ready asker run 1",
+            "started never run 1",
+        ],
         reject: &["started last run", "boot complete"],
         end: End::Line("late never run 1: not ready in time, holding the boot"),
         linger_ms: 5_000,
@@ -687,6 +704,20 @@ mod tests {
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
         }
+    }
+
+    /// What the root server couldn't say may have been that it failed.
+    #[test]
+    fn a_dropped_line_fails_every_run() {
+        let seen = "user:1: (2 lines dropped) started store run 1 spawn 1";
+        for r in RUNS {
+            let hit = lines::any_of(seen, &options(r).reject).map(String::from);
+            assert_eq!(hit.as_deref(), Some(" lines dropped) "), "{}", r.name);
+        }
+        assert_eq!(
+            lines::any_of("started store run 1", &options(&MAIN).reject),
+            None
+        );
     }
 
     #[test]

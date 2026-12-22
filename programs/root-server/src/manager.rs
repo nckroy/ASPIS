@@ -178,8 +178,7 @@ extern "C" fn entry(_: u64) -> ! {
     serve::run(seat, &SERVED, LIMITS, service, &cells::SERVE)
 }
 
-/// The lines about one run's calls that S logs. A process can call as often
-/// as it likes, and all of the root server's lines share one rate limit.
+/// The lines about one run's calls that S logs ([`log::Few`]).
 const LINES: u8 = 16;
 
 /// What S keeps of an entry.
@@ -190,8 +189,8 @@ struct Live {
     run: u16,
     /// The session's capability.
     session: Option<CSlot>,
-    /// The lines logged about the run.
-    lines: u8,
+    /// The lines left for the run.
+    lines: log::Few,
 }
 
 impl Live {
@@ -199,7 +198,7 @@ impl Live {
         payer: None,
         run: 0,
         session: None,
-        lines: 0,
+        lines: log::Few::new(LINES),
     };
 }
 
@@ -264,7 +263,8 @@ impl Manager {
         match core.issue(payer, issue, port) {
             Ok(s) => {
                 to.store(s.cap.address, Release);
-                (live.run, live.session, live.lines) = (run.run, Some(s.cap), 0);
+                (live.run, live.session) = (run.run, Some(s.cap));
+                live.lines = log::Few::new(LINES);
                 true
             }
             Err(e) => {
@@ -320,18 +320,10 @@ impl Manager {
         let Some(live) = self.lives.get_mut(who.entry) else {
             return;
         };
-        if live.lines >= LINES {
-            return;
-        }
-        live.lines += 1;
         let (name, run) = (who.name, who.run);
-        log::line(level, format_args!("{name} run {run} {what}"));
-        if live.lines == LINES {
-            log!(
-                NOTICE,
-                "{name} run {run} says much: that was the last line of it"
-            );
-        }
+        let what = format_args!("{name} run {run} {what}");
+        live.lines
+            .line(level, (name, run), "the manager thread's", what);
     }
 
     /// Takes the capability `at` that the run hands over as `mark`, and puts
