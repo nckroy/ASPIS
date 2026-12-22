@@ -37,6 +37,18 @@ use crate::{chain, provider, seed};
 /// chains of eight fit.
 pub const MAX_HANDSHAKE_OCTETS: usize = 64 * 1024;
 
+/// The most octets of one handshake message, but for a `Certificate` in a
+/// Handshake packet. The longest that an ASPIS node sends is its signature,
+/// of 3,701 octets. A list of very short items takes some 16 times its octets
+/// when rustls takes it apart, so a longer ClientHello could cost a node
+/// close to 1 MiB.
+pub const MAX_MESSAGE_OCTETS: usize = 4 * 1024;
+
+/// The most certificates that a peer may send: its own and eight more, which
+/// is what `aspis-x509` looks at (its `MAX_CANDIDATES`). A short one costs
+/// far more memory than its octets.
+pub const MAX_CERTIFICATES: usize = 9;
+
 /// The most runs of one handshake: the first, one for each of the two
 /// questions that a side may have, and one to spare.
 pub const MAX_RUNS: u8 = 4;
@@ -51,6 +63,7 @@ mod alert {
     pub(super) const UNEXPECTED_MESSAGE: u8 = 10;
     pub(super) const HANDSHAKE_FAILURE: u8 = 40;
     pub(super) const ACCESS_DENIED: u8 = 49;
+    pub(super) const DECODE_ERROR: u8 = 50;
     pub(super) const INTERNAL_ERROR: u8 = 80;
 }
 
@@ -231,6 +244,9 @@ struct Progress {
     record: Vec<u8>,
     /// How many of them came in Initial packets.
     initial: usize,
+    /// Where the first message begins that wasn't seen to be within the
+    /// limits.
+    checked: usize,
     /// How many came before this end asked for another ClientHello, or
     /// answered such a wish. rustls then takes nothing that is already
     /// there, so a later run must stop there too.
@@ -313,6 +329,7 @@ impl Handshake {
                 seed,
                 record: Vec::new(),
                 initial: 0,
+                checked: 0,
                 retried: 0,
                 outbox: Outbox::new(),
                 signed: None,
@@ -388,34 +405,27 @@ impl Handshake {
     }
 
     fn read_unsettled(&mut self, octets: &[u8]) -> Result<bool, Fault> {
+        if self.complete {
+            // TLS lets a server send tickets here. An ASPIS node sends none,
+            // and rustls would keep up to 64 KiB of one that never ends, for
+            // as long as the connection lasts.
+            return Err(Fault::alert(
+                alert::UNEXPECTED_MESSAGE,
+                "nobody has anything to say after the handshake",
+            ));
+        }
         let space = match self.keys_given {
             0 => Space::Initial,
-            _ if self.complete && self.side == Side::Server => {
-                return Err(Fault::alert(
-                    alert::UNEXPECTED_MESSAGE,
-                    "a client has nothing to say after the handshake",
-                ));
-            }
-            2 if self.side == Side::Client => Space::ApplicationData,
             _ => Space::Handshake,
         };
-        let expected = match space {
-            Space::Initial => self.keys_made == 0,
-            Space::Handshake => !self.complete,
-            _ => self.complete,
-        };
-        if !expected {
+        if space == Space::Initial && self.keys_made != 0 {
             return Err(Fault::alert(
                 alert::UNEXPECTED_MESSAGE,
                 "a handshake message under keys that were changed",
             ));
         }
         let Some(progress) = &mut self.progress else {
-            return if self.complete {
-                self.read_after(octets)
-            } else {
-                Err(Fault::internal("the handshake has failed"))
-            };
+            return Err(Fault::internal("the handshake has failed"));
         };
         if octets.len() > MAX_HANDSHAKE_OCTETS - progress.record.len() {
             return Err(Fault::TooLong);
@@ -428,23 +438,12 @@ impl Handshake {
             // They are read when the answer is there.
             return Ok(false);
         }
+        progress.check()?;
         let Some(mut run) = self.run.take() else {
             return Err(Fault::internal("no run"));
         };
         let result = progress.feed(&mut run, &[(space, octets)]);
         self.advance(run, result, false)
-    }
-
-    /// A message after the handshake, which only a server may send: a
-    /// ticket, which rustls reads and throws away. This is only for servers
-    /// that aren't ours.
-    fn read_after(&mut self, octets: &[u8]) -> Result<bool, Fault> {
-        let Some(run) = &mut self.run else {
-            return Err(Fault::internal("no connection"));
-        };
-        // It draws nothing, so it needs no claim: a draw would fail.
-        run.read(Space::ApplicationData, octets)?;
-        Ok(false)
     }
 
     /// The answer to a question. `true` if [`Self::status`] has something
@@ -502,6 +501,7 @@ impl Handshake {
             return Err(Fault::internal("too many runs"));
         }
         progress.runs += 1;
+        progress.check()?;
         let mut run = progress.start(self.side)?;
         let (initial, handshake) = progress.pieces();
         let (first, second) = initial
@@ -534,6 +534,7 @@ impl Handshake {
             (Ok(()), None) => {}
             // The run is dropped, and nothing of it leaves the node.
             (Err(_), Some(asked)) => {
+                drop(run);
                 progress.question = Some(progress.question_of(asked)?);
                 return Ok(true);
             }
@@ -601,6 +602,16 @@ impl Handshake {
             self.output.clear();
         }
         result
+    }
+
+    /// Changes what this handshake remembers of its output, so that its next
+    /// run differs from it: in how many pieces there were, or in what they
+    /// held.
+    #[cfg(test)]
+    pub(crate) fn misremember(&mut self, pieces: usize) {
+        let made = &mut self.progress.as_mut().unwrap().made;
+        made.pieces += pieces;
+        made.hash.update(b"x");
     }
 
     #[cfg(test)]
@@ -671,6 +682,30 @@ impl Progress {
     fn pieces(&self) -> (&[u8], &[u8]) {
         let at = self.initial.min(self.record.len());
         self.record.split_at_checked(at).unwrap_or_default()
+    }
+
+    /// Refuses what would cost too much memory if rustls took it apart. So
+    /// this comes before every [`Self::feed`]. It looks at each message once
+    /// its length is there, and at a `Certificate` when it is whole.
+    fn check(&mut self) -> Result<(), Fault> {
+        let too_much = |reason| Err(Fault::alert(alert::DECODE_ERROR, reason));
+        while let Some((_, rest)) = self.record.split_at_checked(self.checked) {
+            let Some(message) = chain::Message::first(rest) else {
+                break;
+            };
+            let certificates = message.is_certificate() && self.checked >= self.initial;
+            if !certificates && message.length > MAX_MESSAGE_OCTETS {
+                return too_much("a handshake message is too long");
+            }
+            let Some(body) = message.body else {
+                break;
+            };
+            if certificates && chain::count(body).is_none_or(|n| n > MAX_CERTIFICATES) {
+                return too_much("too many certificates, or a list that isn't one");
+            }
+            self.checked += chain::Message::HEADER + message.length;
+        }
+        Ok(())
     }
 
     /// Feeds a run, with this handshake's randomness in reach.
@@ -754,7 +789,9 @@ impl Progress {
                 }
                 Question {
                     id,
-                    ask: Ask::Verdict { chain },
+                    ask: Ask::Verdict {
+                        chain: chain.into(),
+                    },
                 }
             }
         })

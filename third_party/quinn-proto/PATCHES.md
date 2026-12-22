@@ -3,13 +3,13 @@
 
 # quinn-proto, and what ASPIS changed in it
 
-*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, and one new function. Nothing here was sent upstream.*
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, two more put in by hand, a port to `no_std`, one new function, BBR taken out, and a seed that isn't printed. Nothing here was sent upstream.*
 
 ## Where it comes from
 
 - **The published crate:** quinn-proto 0.11.19 from crates.io. The SHA-256 of `quinn-proto-0.11.19.crate` is `0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe`. Its `src/` is the same, file for file, as the tag `quinn-proto-0.11.19` of <https://github.com/quinn-rs/quinn>.
 - **The later fixes:** the branch `0.11.x` of that repository, whose head was `88901258338ff2dcf9c07c95d381b00281a14c54` on 2026-12-22. It is 57 commits past the tag, and none of them is published. Those that touch only `quinn`, `quinn-udp` or the lock file aren't listed below.
-- **License:** MIT or Apache-2.0, at the user's choice, © 2018 The quinn Developers (`LICENSE-MIT`, `LICENSE-APACHE`). ASPIS's changes to quinn's files are under the same two licenses.
+- **License:** MIT or Apache-2.0, at the user's choice, © 2018 The quinn Developers (`LICENSE-MIT`, `LICENSE-APACHE`). No file of `src/` has another notice, now that BBR is gone. ASPIS's changes to quinn's files are under the same two licenses.
 - **`Cargo.toml.orig`** is upstream's manifest, unchanged. `rustfmt.toml` is upstream's too, from the root of its repository: `cargo fmt --all` reads it, so it leaves upstream's lines as they are.
 
 ## Fixes taken from `0.11.x`
@@ -58,9 +58,17 @@ Upstream's crate needs `std`. The change is small, because `std` is replaced by 
 
 - **`src/lib.rs`** is `no_std` without a `std` feature, and links `crates/quic-std` as `std`. Upstream's `use std::...` lines stay. Files that used the prelude for `Box`, `Vec` or `String` begin with `use std::prelude::v1::*`.
 - **What asked the system for something asks the caller:** `EndpointConfig::with_sources`, `ServerConfig::with_time_source` and `ClientConfig::with_sources` are new. The old constructors, the random and hashed connection ID generators, `StdSystemTime` and `TokenMemoryCache` stay behind `cfg(feature = "std")`, which this manifest doesn't have. `Endpoint::new` panics without a seed.
-- **Hash maps are ordered maps** (`BTreeMap`), which need no random key and which a peer can't make slow. So `ConnectionId` and a few others got `Ord`.
+- **Hash maps are ordered maps** (`BTreeMap`), which need no random key and which a peer can't make slow. So `FourTuple` got `Ord`, which the other keys had.
 - **`ResetTokenTable`** holds a list of tokens for each address and compares them in constant time. An ordered map would compare them octet by octet and stop at the first that differs, which tells an attacker about the token.
 - Conversions to `std::io::Error` stay behind `std`.
+
+## What was taken out
+
+- **BBR,** a congestion controller: the folder `src/congestion/bbr`, and with it the public types `Bbr` and `BbrConfig`. ASPIS uses NewReno, and nothing here built it. One of its files, `min_max.rs`, says that it is based on code of Google's under a BSD license, whose text upstream doesn't carry.
+
+## What isn't printed
+
+- **`EndpointConfig`'s `Debug`** says whether there is a seed for the endpoint's generator, and no longer shows it. ASPIS always gives one, and it is secret: the generator makes the gaps between packet numbers, the path challenges and the tokens' keys. `Endpoint`'s `Debug` prints the configuration.
 
 ## `Connection::handshake_answer`
 

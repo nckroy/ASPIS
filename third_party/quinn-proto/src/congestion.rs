@@ -6,13 +6,9 @@ use std::any::Any;
 use std::prelude::v1::*;
 use std::sync::Arc;
 
-#[cfg(feature = "std")]
-mod bbr;
 mod cubic;
 mod new_reno;
 
-#[cfg(feature = "std")]
-pub use bbr::{Bbr, BbrConfig};
 pub use cubic::{Cubic, CubicConfig};
 pub use new_reno::{NewReno, NewRenoConfig};
 

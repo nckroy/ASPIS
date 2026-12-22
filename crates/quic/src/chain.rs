@@ -14,30 +14,73 @@ use alloc::vec::Vec;
 /// 4).
 const CERTIFICATE: u8 = 11;
 
+/// A handshake message whose length is there.
+pub(crate) struct Message<'a> {
+    kind: u8,
+    /// How long its body is, by its own word.
+    pub(crate) length: usize,
+    /// The body, once all of it is there.
+    pub(crate) body: Option<&'a [u8]>,
+}
+
+impl<'a> Message<'a> {
+    /// The octets before the body: the type and the length.
+    pub(crate) const HEADER: usize = 4;
+
+    /// The first of `messages`, once its length is there.
+    pub(crate) fn first(messages: &'a [u8]) -> Option<Self> {
+        let (&[kind, a, b, c], rest) = messages.split_first_chunk::<4>()?;
+        let length = u32::from_be_bytes([0, a, b, c]) as usize;
+        Some(Self {
+            kind,
+            length,
+            body: rest.get(..length),
+        })
+    }
+
+    pub(crate) fn is_certificate(&self) -> bool {
+        self.kind == CERTIFICATE
+    }
+}
+
 /// The certificates in the last `Certificate` message of `messages`, a run
 /// of whole handshake messages of which the last may be incomplete.
 pub(crate) fn find(mut messages: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut found = None;
-    while let Some((&kind, rest)) = messages.split_first() {
-        let Some((body, rest)) = vector::<3>(rest) else {
+    while let Some(message) = Message::first(messages) {
+        let Some(body) = message.body else {
             break;
         };
-        if kind == CERTIFICATE {
+        if message.is_certificate() {
             found = Some(body);
         }
-        messages = rest;
+        messages = messages.get(Message::HEADER + message.length..)?;
     }
-    // A request context, which is empty in a handshake, then the list.
-    let (_, body) = vector::<1>(found?)?;
-    let (mut list, _) = vector::<3>(body)?;
     let mut chain = Vec::new();
+    each(found?, |certificate| chain.push(certificate.to_vec()))?;
+    Some(chain)
+}
+
+/// How many certificates the body of a `Certificate` message has. It takes
+/// no memory. `None` if the list is malformed.
+pub(crate) fn count(body: &[u8]) -> Option<usize> {
+    let mut count = 0;
+    each(body, |_| count += 1)?;
+    Some(count)
+}
+
+/// Gives each certificate of a `Certificate` message's body to `take`.
+fn each<'a>(body: &'a [u8], mut take: impl FnMut(&'a [u8])) -> Option<()> {
+    // A request context, which is empty in a handshake, then the list.
+    let (_, body) = vector::<1>(body)?;
+    let (mut list, _) = vector::<3>(body)?;
     while !list.is_empty() {
         let (certificate, rest) = vector::<3>(list)?;
         let (_extensions, rest) = vector::<2>(rest)?;
-        chain.push(certificate.to_vec());
+        take(certificate);
         list = rest;
     }
-    Some(chain)
+    Some(())
 }
 
 /// A vector with a length of `N` octets in front, and what comes after it.
@@ -63,6 +106,14 @@ mod tests {
             15, 0, 0, 9, 1, // a message that isn't whole
         ];
         assert_eq!(find(&octets), Some(vec![vec![1, 2, 3], vec![7]]));
+        let message = Message::first(&octets[6..]).unwrap();
+        assert!(message.is_certificate());
+        assert_eq!(message.length, 20);
+        assert_eq!(count(message.body.unwrap()), Some(2));
+        // One whose end isn't there tells its length already.
+        let message = Message::first(&octets[30..]).unwrap();
+        assert_eq!((message.length, message.body), (9, None));
+        assert!(Message::first(&octets[..3]).is_none());
     }
 
     #[test]
@@ -72,5 +123,7 @@ mod tests {
         assert_eq!(find(&[11, 0, 0, 1, 0]), None);
         assert_eq!(find(&[11, 0, 0, 5, 0, 0, 0, 9, 1]), None);
         assert_eq!(find(&[11, 0, 0, 7, 0, 0, 0, 3, 0, 0, 9]), None);
+        assert_eq!(count(&[0, 0, 0, 9, 1]), None);
+        assert_eq!(count(&[0, 0, 0, 0]), Some(0));
     }
 }

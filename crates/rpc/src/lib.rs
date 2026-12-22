@@ -218,7 +218,11 @@ impl Error {
         )
     }
 
-    /// The code that resets the stream it came on ("QUIC resets").
+    /// The code that resets the stream it came on ("QUIC resets"). It is for
+    /// a request that the server's node refuses: the caller takes
+    /// [`Reset::TooLarge`] and [`Reset::Malformed`] to say that nothing ran
+    /// ([`codes::after_reset`]). A node that can't send its manager's answer
+    /// sends an error reply ([`translate::AnswerError`]).
     pub fn reset(self) -> Reset {
         match self {
             Error::TooLarge => Reset::TooLarge,
@@ -226,7 +230,9 @@ impl Error {
         }
     }
 
-    /// The system error that reports it ("The system errors"). `limit` is
+    /// The system error that reports it for a request ("The system errors"),
+    /// with the outcome refused. **For an answer, use
+    /// [`translate::AnswerError::report`]:** its method has run. `limit` is
     /// the body's limit that was used, which [`Error::TooLarge`] names.
     pub fn rpc(self, limit: u32) -> RpcError<'static> {
         let unknown_ = Unknown::default();

@@ -23,10 +23,14 @@ use aspis_rpc::{
     cap::{CapDesc, Caps},
     frame::{Frame, Front},
     message::Head,
-    translate::{Incoming, Place, answer_in, answer_out, request_in, request_out},
+    translate::{AnswerError, Incoming, Place, answer_in, answer_out, request_in, request_out},
 };
 use common::{Rng, encoded};
-use idl_rt::{cap::Rights, wire::EncodeError};
+use idl_rt::{
+    cap::Rights,
+    error::{Outcome, RpcError},
+    wire::EncodeError,
+};
 
 const SESSION: u64 = 0x5152_5354_5556_5758;
 const REPLY: Answer = Answer::Reply { stream: false };
@@ -121,10 +125,9 @@ fn from_frame(octets: &[u8]) -> (Sent, Caps) {
     let body = frame.message.body;
     let count = frame.caps.count();
     let incoming = match &frame.message.head {
-        Head::Request(h) => request_in(h, body.len(), count, deadline()),
-        Head::Answer(h) => answer_in(h, body.len(), count),
-    }
-    .unwrap();
+        Head::Request(h) => request_in(h, body.len(), count, deadline()).unwrap(),
+        Head::Answer(h) => answer_in(h, body.len(), count).unwrap(),
+    };
     let (object, at) = object(body, 4096);
     let spilled = incoming.place == Place::Spilled;
     let at = spilled.then_some(at);
@@ -405,7 +408,42 @@ fn what_cannot_leave_the_node() {
         };
         assert!(answer_out(&r, 0, Caps::NONE, BODY_LIMIT).is_ok());
         let with = answer_out(&r, 1, caps(1), BODY_LIMIT);
-        assert_eq!(with, Err(Error::Capabilities));
+        assert_eq!(with, Err(AnswerError::NotSent(Error::Capabilities)));
+    }
+}
+
+/// A method that ran is never reported as refused, and never as one that
+/// didn't reach its manager: the caller would send the call again. Here its
+/// reply is too large for the network, or for a client.
+#[test]
+fn an_answer_that_is_lost_is_not_a_refusal() {
+    let head = ResponseHead {
+        answer: REPLY,
+        info: Info::NONE,
+        method: 0x0102,
+    };
+    let reply = |length| Response {
+        head,
+        body: Body::Spilled(SpillRef { offset: 0, length }),
+    };
+    let limit = u64::from(BODY_LIMIT);
+    assert!(answer_out(&reply(limit), 1, Caps::NONE, BODY_LIMIT).is_ok());
+    let sent = answer_out(&reply(300 * 1024), 1, Caps::NONE, BODY_LIMIT).unwrap_err();
+    assert_eq!(sent, AnswerError::NotSent(Error::TooLarge));
+    let taken = answer_in(&head, MAX_MESSAGE as usize, 0).unwrap_err();
+    assert_eq!(taken, AnswerError::NotTaken(Error::TooLarge));
+
+    for e in Error::ALL {
+        let (outcome, error) = AnswerError::NotSent(e).report();
+        assert_eq!((outcome, error.outcome()), (Outcome::Failed, outcome));
+        assert!(matches!(error, RpcError::Internal(_)));
+        let (outcome, error) = AnswerError::NotTaken(e).report();
+        assert_eq!(outcome, Outcome::Indeterminate);
+        assert!(matches!(error, RpcError::Malformed(_)));
+        assert_eq!(Error::from(AnswerError::NotSent(e)), e);
+        assert_eq!(Error::from(AnswerError::NotTaken(e)), e);
+        // The same error in a request does say that nothing ran.
+        assert_eq!(e.rpc(BODY_LIMIT).outcome(), Outcome::Refused);
     }
 }
 
@@ -417,7 +455,11 @@ fn what_cannot_come_in() {
         info: Info::NONE,
         method: 0x0102,
     };
-    let place = |r: Result<Incoming<'static>, Error>| r.map(|i| i.place);
+    let place = |r: Result<Incoming<'static>, AnswerError>| match r {
+        Ok(i) => Ok(i.place),
+        Err(AnswerError::NotTaken(e)) => Err(e),
+        Err(e) => panic!("{e:?}"),
+    };
     for answer in [Answer::Error, Answer::End] {
         let at = place(answer_in(&head(answer), 952, 0));
         assert_eq!(at, Ok(Place::Inline));

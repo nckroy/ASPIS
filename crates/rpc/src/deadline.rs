@@ -8,8 +8,7 @@
 //! there and back off first. A deadline as an absolute count means nothing on
 //! another node.
 //!
-//! The numbers here are Claude's defaults. The first of them departs from
-//! rule 7, which takes the whole round trip off: an edit is proposed.
+//! [`LONGEST`] is Claude's default.
 
 use core::num::NonZeroU64;
 
@@ -24,13 +23,13 @@ pub const LONGEST: u64 = 60 * SECOND;
 
 /// What the caller's node sends of the `left` nanoseconds that a call has,
 /// over a connection whose smoothed round trip takes `round_trip`: what is
-/// left without the round trip, **which counts for at most half of it.** A
-/// round trip that was measured while a node was busy could otherwise refuse
-/// a call that would have worked.
+/// left without the round trip.
 ///
-/// None if the deadline has passed. Otherwise something is always left.
+/// None if nothing is left then: the answer couldn't be back in time. The
+/// call isn't sent, and fails with `deadline_passed`, outcome unreachable, so
+/// its caller may try again.
 pub fn to_send(left: u64, round_trip: u64) -> Option<NonZeroU64> {
-    NonZeroU64::new(left.saturating_sub(round_trip.min(left / 2)))
+    NonZeroU64::new(left.saturating_sub(round_trip))
 }
 
 /// How long the server's node runs a call that came with `remaining`

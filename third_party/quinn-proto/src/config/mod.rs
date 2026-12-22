@@ -187,7 +187,8 @@ impl fmt::Debug for EndpointConfig {
             // cid_generator_factory not debug
             .field("supported_versions", &self.supported_versions)
             .field("grease_quic_bit", &self.grease_quic_bit)
-            .field("rng_seed", &self.rng_seed)
+            // the seed itself not debug
+            .field("rng_seed", &self.rng_seed.is_some())
             .finish_non_exhaustive()
     }
 }

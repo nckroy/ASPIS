@@ -34,10 +34,11 @@ use aspis_rpc::{
     frame::{Frame, FrameHead, Front, HeadReader},
     message::{Head, MAX_EXTENSIONS},
     peer::{ExportReadReply, PeerMethod, PeerRequest},
-    translate::{Incoming, Place, answer_in, answer_out, request_in, request_out},
+    translate::{AnswerError, Incoming, Place, answer_in, answer_out, request_in, request_out},
 };
 use idl_rt::{
     cap::Rights,
+    error::Outcome,
     wire::{EncodeError, Writer},
 };
 
@@ -563,13 +564,12 @@ pub const TRANSLATE_KINDS: &[&str] = &[
     "no-spill",
 ];
 
-/// The time that A sends: at most what is left, at least half of it, and
-/// nothing only when nothing is left. B runs it for 60 s at most.
+/// The time that A sends: what is left without the round trip, or the call
+/// isn't sent. B runs it for 60 s at most.
 fn check_deadline(left: u64, round_trip: u64) -> Option<NonZeroU64> {
     let sent = deadline::to_send(left, round_trip);
-    let want = u128::from(left) - u128::from(round_trip).min(u128::from(left) / 2);
-    assert_eq!(sent.map_or(0, NonZeroU64::get), want as u64);
-    assert_eq!(sent.is_none(), left == 0);
+    let want = (i128::from(left) - i128::from(round_trip)).max(0);
+    assert_eq!(sent.map_or(0, |n| i128::from(n.get())), want);
     if let Some(sent) = sent {
         assert_eq!(deadline::to_run(sent), sent.get().min(60_000_000_000));
     }
@@ -587,6 +587,14 @@ fn place(code: u8, header: usize, body: usize, caps: u8) -> Result<Place, Error>
     }
 }
 
+/// The error of an answer that can't go on: whoever waits for it must not
+/// hear that nothing ran.
+fn answer_error(e: AnswerError) -> Error {
+    let (outcome, _) = e.report();
+    assert!(matches!(outcome, Outcome::Failed | Outcome::Indeterminate));
+    e.into()
+}
+
 /// Turns a frame into an IPC message: its octets, the body behind an inline
 /// header or the descriptor of one that spilled.
 fn arrive(f: &Frame<'_>, deadline: NonZeroU64) -> Result<(Vec<u8>, Place), Error> {
@@ -594,7 +602,7 @@ fn arrive(f: &Frame<'_>, deadline: NonZeroU64) -> Result<(Vec<u8>, Place), Error
     let caps = f.caps.count();
     let incoming: Incoming<'_> = match &f.message.head {
         Head::Request(h) => request_in(h, body.len(), caps, deadline)?,
-        Head::Answer(h) => answer_in(h, body.len(), caps)?,
+        Head::Answer(h) => answer_in(h, body.len(), caps).map_err(answer_error)?,
     };
     let at = SpillRef {
         offset: 4096,
@@ -623,7 +631,7 @@ fn leave(
 ) -> Option<Result<Vec<u8>, Error>> {
     let out = match m {
         Ipc::Request(r) => request_out(r, received, caps, session, remaining, BODY_LIMIT),
-        Ipc::Response(r) => answer_out(r, received, caps, BODY_LIMIT),
+        Ipc::Response(r) => answer_out(r, received, caps, BODY_LIMIT).map_err(answer_error),
         Ipc::Cancel(_) => return None,
     };
     Some(out.map(|out| {
@@ -841,7 +849,9 @@ pub fn translate_seeds() -> Vec<(String, Vec<u8>)> {
         out.push((name.into(), translate_input(mode, left, message)));
     };
     add("late", 0, 0, &request(0, 0, b"body"));
-    add("little-time", 0, 1, &request(0, 0, b"body"));
+    // The seeds' round trip is 20 ms.
+    add("as-late-as-the-way", 0, 20_000_000, &request(0, 0, b"body"));
+    add("little-time", 0, 20_000_001, &request(0, 0, b"body"));
     add("all-the-time", 0, u64::MAX, &request(0, 0, b"body"));
     for own in 0..=3 {
         add(

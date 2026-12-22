@@ -18,12 +18,17 @@ use crate::common::net::{Peer, lock};
 use crate::common::ours::glue::ALPN;
 use crate::provider::{self, NeverAes128};
 use crate::seed;
-use crate::{Answer, Ask, Fault, Handshake, Identity, MAX_HANDSHAKE_OCTETS, Question};
+use crate::{
+    Answer, Ask, Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_HANDSHAKE_OCTETS,
+    MAX_MESSAGE_OCTETS, Question,
+};
 
 const UNEXPECTED_MESSAGE: u8 = 10;
 const HANDSHAKE_FAILURE: u8 = 40;
 const ILLEGAL_PARAMETER: u8 = 47;
 const ACCESS_DENIED: u8 = 49;
+const DECODE_ERROR: u8 = 50;
+const INTERNAL_ERROR: u8 = 80;
 const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 fn alert<T: std::fmt::Debug>(result: Result<T, Fault>) -> u8 {
@@ -161,6 +166,21 @@ impl Pair {
         Ok(())
     }
 
+    /// A whole handshake. `before` may change an end before it gets a flight:
+    /// the client, or else the server.
+    fn run_with(&mut self, mut before: impl FnMut(&mut Self, bool)) -> Result<(), Fault> {
+        for round in 0..6 {
+            let from_client = round % 2 == 0;
+            let messages = self.take(from_client);
+            before(self, !from_client);
+            self.give(!from_client, &messages)?;
+            if self.complete() {
+                return Ok(());
+            }
+        }
+        Err(Fault::Protocol("no end".into()))
+    }
+
     /// A whole handshake. `change` sees each flight on its way: from the
     /// client or not, and the messages.
     fn run(&mut self, mut change: impl FnMut(bool, &mut [Vec<u8>; 2])) -> Result<(), Fault> {
@@ -218,7 +238,7 @@ fn a_handshake_completes_and_tells_who_is_there() {
 
     let kinds = asked.iter().map(|q| match &q.ask {
         Ask::Signature { .. } => None,
-        Ask::Verdict { chain } => Some(chain.clone()),
+        Ask::Verdict { chain } => Some(chain.to_vec()),
     });
     let [a, b] = [&pair.peers[0].chain, &pair.peers[1].chain];
     let expected = [None, Some(b.clone()), None, Some(a.clone())];
@@ -653,10 +673,12 @@ fn a_message_over_two_keys_is_refused() {
     assert!(result.is_err());
     assert!(pair.server.is_handshaking());
 
-    // And after it.
+    // And after it, from either end.
     let mut pair = Pair::new();
     pair.run(|_, _| ()).unwrap();
     assert_eq!(alert(pair.server.read(&[4, 0, 0])), UNEXPECTED_MESSAGE);
+    // The start of a ticket, which rustls would keep until its end came.
+    assert_eq!(alert(pair.client.read(&[4, 0, 0])), UNEXPECTED_MESSAGE);
 }
 
 // ---- Questions and answers ------------------------------------------------------
@@ -859,6 +881,214 @@ fn a_handshake_that_is_too_long_is_refused() {
         }
     }
     assert_eq!(result, Err(Fault::TooLong));
+}
+
+/// `Certificate` with these certificates, without extensions.
+fn certificates(chain: &[Vec<u8>]) -> Vec<u8> {
+    let length = |octets: &[u8]| (octets.len() as u32).to_be_bytes()[1..].to_vec();
+    let entry = |c: &Vec<u8>| [&length(c), &c[..], &[0, 0]].concat();
+    let list = chain.iter().map(entry).collect::<Vec<_>>().concat();
+    let body = [&[0], &length(&list)[..], &list].concat();
+    [&[11], &length(&body)[..], &body].concat()
+}
+
+/// A server that has said its part, and waits for the client's certificate.
+fn waiting() -> Pair {
+    let mut pair = Pair::new();
+    let hello = pair.take(true);
+    pair.give(false, &hello).unwrap();
+    pair.take(false);
+    pair
+}
+
+/// Many short parts take far more memory apart than on the wire. So they are
+/// refused before rustls takes them apart. `fuzz/quinn-oracle`'s `heap`
+/// measures it.
+#[test]
+fn what_would_cost_too_much_memory_is_refused() {
+    let _lock = lock();
+    let chain = |n: usize| {
+        let mut chain = Peer::pair()[0].chain[..1].to_vec();
+        chain.resize(n, vec![1]);
+        chain
+    };
+
+    // As many certificates as may come ask for a verdict. One more doesn't,
+    // however its octets come.
+    let mut pair = waiting();
+    let most = certificates(&chain(MAX_CERTIFICATES));
+    pair.server.read(&most).unwrap();
+    let last = [15, 0, 0, 5, 0xfe, 0x10, 0, 1, 7];
+    pair.server.read(&last).unwrap();
+    match pair.server.status().question.unwrap().ask {
+        Ask::Verdict { chain } => assert_eq!(chain.len(), MAX_CERTIFICATES),
+        other => panic!("{other:?}"),
+    }
+    let over = certificates(&chain(MAX_CERTIFICATES + 1));
+    for piece in [usize::MAX, 1] {
+        let mut pair = waiting();
+        let mut pieces = over.chunks(piece);
+        let result = pieces.try_for_each(|p| pair.server.read(p).map(drop));
+        assert_eq!(alert(result), DECODE_ERROR);
+        assert_eq!(pair.take(false), [vec![], vec![]]);
+    }
+
+    // The same behind messages that wait for the verdict: they are looked at
+    // before they are read.
+    let mut pair = waiting();
+    let honest = certificates(&pair.peers[0].chain);
+    pair.server.read(&[&honest[..], &last].concat()).unwrap();
+    assert_eq!(pair.server.read(&over), Ok(false));
+    assert_eq!(alert(pair.settle(false)), DECODE_ERROR);
+
+    // Any other message is refused as soon as it says that it is too long.
+    let [a, b] = (MAX_MESSAGE_OCTETS as u16 + 1).to_be_bytes();
+    for (kind, initial) in [(1, true), (11, true), (15, false), (8, false)] {
+        let mut pair = if initial { Pair::new() } else { waiting() };
+        assert_eq!(pair.server.read(&[kind, 0, a]), Ok(false));
+        assert_eq!(alert(pair.server.read(&[b])), DECODE_ERROR, "{kind}");
+    }
+    let [a, b] = (MAX_MESSAGE_OCTETS as u16).to_be_bytes();
+    assert_eq!(Pair::new().server.read(&[1, 0, a, b]), Ok(false));
+    assert!(seed::is_clear());
+}
+
+// ---- The replay's guard and its randomness ----------------------------------------
+
+/// One key must never be used for two texts. So a later run that doesn't
+/// give what an earlier one gave out ends the handshake, and says nothing.
+#[test]
+fn runs_that_differ_end_the_handshake() {
+    let _lock = lock();
+    for (pieces, reason) in [
+        (0, "two runs of one handshake differ"),
+        // More than any run gives, with what is new in it.
+        (99, "a later run gave less"),
+    ] {
+        let expected = Fault::Alert(INTERNAL_ERROR, reason.into());
+
+        // The client, whose first run gave its hello out.
+        let mut pair = Pair::new();
+        let hello = pair.take(true);
+        pair.give(false, &hello).unwrap();
+        let [server_hello, rest] = pair.take(false);
+        pair.client.read(&server_hello).unwrap();
+        pair.take(true);
+        pair.client.read(&rest).unwrap();
+        let question = pair.client.status().question.unwrap();
+        let verdict = pair.answer(true, &question);
+        // The verdict's run ends in a question, and the signature's doesn't.
+        pair.client.answer(verdict).unwrap();
+        let question = pair.client.status().question.unwrap();
+        assert!(matches!(question.ask, Ask::Signature { .. }));
+        pair.client.misremember(pieces);
+        let signature = pair.answer(true, &question);
+        assert_eq!(pair.client.answer(signature), Err(expected.clone()));
+        let given = pair.client.keys_given();
+        assert_eq!(pair.take(true), [vec![], vec![]]);
+        assert_eq!(pair.client.keys_given(), given);
+        assert!(pair.client.is_handshaking() && pair.client.next_keys().is_none());
+
+        // The server, which has given its whole flight out.
+        let mut pair = Pair::new();
+        let result = pair.run_with(|pair, to_client| {
+            if !to_client && pair.server.keys_given() == 2 {
+                pair.server.misremember(pieces);
+            }
+        });
+        assert_eq!(result, Err(expected));
+        assert_eq!(pair.take(false), [vec![], vec![]]);
+        assert!(pair.server.is_handshaking() && pair.server.peer().is_none());
+    }
+    assert!(seed::is_clear());
+}
+
+/// Each draw is another stream. If two were the same, the X25519 secret
+/// would be the start of the ML-KEM seed, and the hello's random octets, in
+/// clear, the start of both.
+#[test]
+fn no_two_draws_are_alike() {
+    let _lock = lock();
+    let seed: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let mut draws: Vec<Vec<u8>> = Vec::new();
+    let mut taken = 0;
+    // Over two claims of one run, in lengths that TLS draws.
+    for lengths in [&[32, 64, 32][..], &[8, 32, 64, 200]] {
+        let claim = seed::Claim::take(&seed, taken).unwrap();
+        for length in lengths {
+            let mut out = vec![0; *length];
+            seed::draw(&mut out).unwrap();
+            draws.push(out);
+        }
+        taken = claim.end();
+    }
+    assert_eq!(taken, 7);
+    for (i, a) in draws.iter().enumerate() {
+        for b in &draws[i + 1..] {
+            assert_ne!(a[..8], b[..8]);
+        }
+    }
+    // SHAKE256 of the label, the seed and the number, made with Python's
+    // hashlib.
+    let known = [
+        "7bf8f6099219781e16ffbb901ff19d57",
+        "30cbaf4e4e23d59fc3a184825d937f87",
+    ];
+    for (draw, known) in draws.iter().zip(known) {
+        let hex: String = draw[..16].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, known);
+    }
+    // A draw's number counts, and not only how many came before in a claim.
+    let claim = seed::Claim::take(&seed, 0x0102_0304_0506_0708).unwrap();
+    let mut out = [0; 8];
+    seed::draw(&mut out).unwrap();
+    assert_eq!(out, [0x61, 0xb9, 0x3f, 0xea, 0xfe, 0xeb, 0xa4, 0xe6]);
+    drop(claim);
+
+    // A real hello: its random octets are the start of one draw, and no
+    // secret behind its key share is.
+    let hello = flight(&mut Pair::new().client);
+    let random: [u8; 32] = hello[0][6..38].try_into().unwrap();
+    let claim = seed::Claim::take(&seeds(1)[0], 0).unwrap();
+    let mut starts = Vec::new();
+    for _ in 0..8 {
+        let mut out = [0; 64];
+        seed::draw(&mut out).unwrap();
+        starts.push(out);
+    }
+    drop(claim);
+    let same = |d: &&[u8; 64]| d[..32] == random;
+    assert_eq!(starts.iter().filter(same).count(), 1);
+    let share = |ml_kem: &[u8; 64], x25519: &[u8; 64]| {
+        let x25519 = x25519[..32].try_into().unwrap();
+        let key = aspis_crypto::hybrid::X25519MlKem768DecapsulationKey::from_seed(ml_kem, x25519);
+        key.client_share().to_bytes().to_vec()
+    };
+    let is_there = |share: Vec<u8>| hello[0].windows(share.len()).any(|w| w == share);
+    let found = starts.windows(2).filter(|w| is_there(share(&w[0], &w[1])));
+    let found: Vec<_> = found.flatten().collect();
+    assert_eq!(found.len(), 2, "the two draws of the key share");
+    assert!(!found.iter().any(|d| d[..32] == random));
+}
+
+/// quinn's generator has a secret seed, which guards its packet numbers and
+/// path challenges. A line in a log must not hold it.
+#[test]
+fn a_printed_endpoint_does_not_show_its_seeds() {
+    use crate::config::{EndpointSeeds, endpoint};
+    let seeds = EndpointSeeds {
+        generator: Zeroizing::new([0xa7; 32]),
+        connection_ids: Zeroizing::new([0xa8; 32]),
+        reset_key: Zeroizing::new([0xa9; 32]),
+    };
+    let config = Arc::new(endpoint(seeds));
+    let printed = format!("{config:?} {config:x?}");
+    let endpoint = quinn_proto::Endpoint::new(config, None, false, None);
+    let printed = format!("{printed} {endpoint:?} {endpoint:x?}");
+    assert!(printed.contains("rng_seed"));
+    for octet in ["167", "168", "169", "a7", "a8", "a9"] {
+        assert!(!printed.contains(octet), "{printed}");
+    }
 }
 
 // ---- RFC 9001, appendix A ---------------------------------------------------------
