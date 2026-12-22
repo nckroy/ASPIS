@@ -69,6 +69,11 @@ pub const ORACLE_CRATES: &[&str] = &[
 /// tools use too.
 pub const ARGON2_ORACLE_CRATES: &[&str] = &["rust-argon2", "blake2b_simd", "constant_time_eq"];
 
+/// `x509-oracle`'s second path validator (ADR 0083). It is the fuzz
+/// workspace's only too, and brings `slh-dsa` and the NIST curves, which
+/// ASPIS doesn't ship.
+pub const X509_ORACLE_CRATES: &[&str] = &["certval"];
+
 /// A tool's pinned version from `fuzz/Cargo.toml`'s
 /// `[workspace.metadata.aspis]` table, such as `cargo-fuzz = "0.13.2"`.
 pub fn pin<'a>(manifest: &'a str, tool: &str) -> Option<&'a str> {
@@ -99,12 +104,14 @@ pub fn version_of<'a>(output: &'a str, tool: &str) -> Option<&'a str> {
 }
 
 /// The engine crates ([`ENGINE_CRATES`]) and oracle crates
-/// ([`ORACLE_CRATES`], [`ARGON2_ORACLE_CRATES`]) a `Cargo.lock` names.
+/// ([`ORACLE_CRATES`], [`ARGON2_ORACLE_CRATES`], [`X509_ORACLE_CRATES`]) a
+/// `Cargo.lock` names.
 pub fn engine_crates_in(lock: &str) -> Vec<&'static str> {
     ENGINE_CRATES
         .iter()
         .chain(ORACLE_CRATES)
         .chain(ARGON2_ORACLE_CRATES)
+        .chain(X509_ORACLE_CRATES)
         .copied()
         .filter(|c| {
             lock.lines()
@@ -921,8 +928,9 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 /// A nightly shard, `i/n` with 1 ≤ i ≤ n. The nightly runs as a matrix of
 /// [`NIGHTLY_SHARDS`](crate::NIGHTLY_SHARDS) shards, seven since C21, and
-/// takes one more when a shard's share of its budget gets too short (docs/design/call-language.md, "The harness", "Seams for
-/// later", `--shard`).
+/// takes one more when a shard's share of its budget gets too short
+/// (docs/design/call-language.md, "The harness", "Seams for later",
+/// `--shard`).
 pub fn shard(spec: &str) -> Option<(usize, usize)> {
     let (i, n) = spec.split_once('/')?;
     let (i, n) = (i.parse().ok()?, n.parse().ok()?);
@@ -1056,6 +1064,8 @@ mod tests {
         // RustCrypto's own, which ships, doesn't.
         let lock = "[[package]]\nname = \"argon2\"\n\n[[package]]\nname = \"rust-argon2\"\n";
         assert_eq!(engine_crates_in(lock), ["rust-argon2"]);
+        let lock = "[[package]]\nname = \"x509-cert\"\n\n[[package]]\nname = \"certval\"\n";
+        assert_eq!(engine_crates_in(lock), ["certval"]);
     }
 
     #[test]

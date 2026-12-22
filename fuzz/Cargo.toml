@@ -30,7 +30,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = [".", "gate", "alloc"]
+members = [".", "gate", "alloc", "x509-oracle"]
 
 # As the product workspace's, with cargo-fuzz's `--cfg fuzzing`.
 [workspace.lints.rust]
@@ -417,6 +417,41 @@ bench = false
 [[bin]]
 name = "call-reader"
 path = "fuzz_targets/call-reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509-certificate"
+path = "fuzz_targets/x509-certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509-request"
+path = "fuzz_targets/x509-request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509-crl"
+path = "fuzz_targets/x509-crl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509-bundle"
+path = "fuzz_targets/x509-bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509-path"
+path = "fuzz_targets/x509-path.rs"
 test = false
 doc = false
 bench = false

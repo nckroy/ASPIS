@@ -12,115 +12,12 @@ use aspis_x509::{
     Crl, DecodeError, ProfileError, Serial, SerialNumber, TrustAnchor, UnixTime, Validity,
     WriteError,
 };
-use common::pki::{self, PKI, public, serial};
-use common::{ALGORITHM, common_name, extension, id_ce, tlv};
+use common::crls::*;
+use common::pki::{self, PKI, serial};
+use common::{common_name, extension, id_ce, tlv};
 
 type D = DecodeError;
 type E = ProfileError;
-
-/// A CRL's parts, each in DER.
-#[derive(Clone)]
-struct Parts {
-    version: Vec<u8>,
-    inner_algorithm: Vec<u8>,
-    issuer: Vec<u8>,
-    this_update: Vec<u8>,
-    next_update: Vec<u8>,
-    /// `None` leaves the list out.
-    revoked: Option<Vec<Vec<u8>>>,
-    extensions: Vec<Vec<u8>>,
-    algorithm: Vec<u8>,
-    signature: Vec<u8>,
-}
-
-const ISSUED: &[u8] = b"270101000000Z";
-
-fn utc(text: &[u8]) -> Vec<u8> {
-    tlv(0x17, &[text])
-}
-
-fn generalized(text: &[u8]) -> Vec<u8> {
-    tlv(0x18, &[text])
-}
-
-/// One revoked certificate, with these extensions.
-fn entry(serial: &[u8], extensions: &[Vec<u8>]) -> Vec<u8> {
-    let extensions = match extensions {
-        [] => Vec::new(),
-        list => tlv(0x30, &[&list.concat()]),
-    };
-    tlv(0x30, &[&tlv(2, &[serial]), &utc(ISSUED), &extensions])
-}
-
-fn reason(code: u8) -> Vec<u8> {
-    extension(&id_ce(21), false, &[0x0a, 1, code])
-}
-
-fn number(content: &[u8]) -> Vec<u8> {
-    extension(&id_ce(20), false, &tlv(2, &[content]))
-}
-
-fn issuer_key(critical: bool) -> Vec<u8> {
-    let id = &aspis_crypto::hash::sha3_256(&public("root").to_bytes())[..20];
-    let value = tlv(0x30, &[&tlv(0x80, &[id])]);
-    extension(&id_ce(35), critical, &value)
-}
-
-impl Default for Parts {
-    /// The committed `root.crl`, written by hand.
-    fn default() -> Self {
-        let der = PKI.crl.as_der();
-        let revoked = |label: &str, extensions: &[Vec<u8>]| {
-            let serial = serial(label).octets();
-            (serial, entry(&serial, extensions))
-        };
-        let mut list = [
-            revoked("cross", &[reason(9)]),
-            revoked("an old tree key", &[reason(1)]),
-            revoked("an old CA", &[]),
-        ];
-        list.sort();
-        Self {
-            version: vec![2, 1, 1],
-            inner_algorithm: ALGORITHM.to_vec(),
-            issuer: PKI.root.subject().as_der().to_vec(),
-            this_update: utc(ISSUED),
-            next_update: utc(b"280101000000Z"),
-            revoked: Some(list.into_iter().map(|(_, entry)| entry).collect()),
-            extensions: vec![issuer_key(false), number(&[1, 0x2c])],
-            algorithm: ALGORITHM.to_vec(),
-            signature: tlv(3, &[&[0], &der[der.len() - 3693..]]),
-        }
-    }
-}
-
-impl Parts {
-    fn build(&self) -> Vec<u8> {
-        let list = tlv(0x30, &[&self.extensions.concat()]);
-        self.build_with(&tlv(0xa0, &[&list]))
-    }
-
-    /// The CRL with `extensions` as the whole last field.
-    fn build_with(&self, extensions: &[u8]) -> Vec<u8> {
-        let revoked = match &self.revoked {
-            None => Vec::new(),
-            Some(list) => tlv(0x30, &[&list.concat()]),
-        };
-        let list = tlv(
-            0x30,
-            &[
-                &self.version,
-                &self.inner_algorithm,
-                &self.issuer,
-                &self.this_update,
-                &self.next_update,
-                &revoked,
-                extensions,
-            ],
-        );
-        tlv(0x30, &[&list, &self.algorithm, &self.signature])
-    }
-}
 
 /// The parts a test then changes.
 fn base() -> Parts {

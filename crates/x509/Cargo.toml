@@ -83,3 +83,7 @@ path = "tests/path.rs"
 [[test]]
 name = "genesis"
 path = "tests/genesis.rs"
+
+[[test]]
+name = "fuzz"
+path = "tests/fuzz.rs"

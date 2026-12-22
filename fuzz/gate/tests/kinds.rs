@@ -107,6 +107,32 @@ fn block_kinds_are_the_crates() {
     assert_eq!(BLOCK_KINDS, expected);
 }
 
+/// The `x509-` targets' tables hold only names aspis-x509 gives and their
+/// accepted kinds; and together they name every refusal it has, but for
+/// two that these structures can't have, so none is left without a target.
+#[test]
+fn x509_kinds_are_the_crates() {
+    use aspis_x509::fuzz::{DECODE_KINDS, NAME_KINDS, PATH_KINDS, PROFILE_KINDS};
+    use fuzz_gate::x509_targets::*;
+    let own: BTreeSet<_> = [DECODE_KINDS, NAME_KINDS, PROFILE_KINDS]
+        .concat()
+        .into_iter()
+        .collect();
+    let mut seen = BTreeSet::new();
+    for kinds in [CERTIFICATE_KINDS, REQUEST_KINDS, CRL_KINDS, BUNDLE_KINDS] {
+        for kind in kinds {
+            let accepted = ["accepted", "ca-name", "identity"].contains(kind);
+            assert!(accepted ^ own.contains(kind), "{kind}");
+            seen.insert(*kind);
+        }
+    }
+    let missing: Vec<_> = own.difference(&seen).copied().collect();
+    // A CA's name of generation 0 is no CA's name. Only a certificate has a
+    // lifetime, which `x509-path` checks.
+    assert_eq!(missing, ["name-generation", "profile-lifetime"]);
+    assert!(PATH_KINDS.contains(&"leaf-lifetime"));
+}
+
 /// The `call-` targets' tables are their accepted kinds and their
 /// refusals, by `aspis_call::Error::name`; and together the three name
 /// every refusal the crate has, so none is left without a target.

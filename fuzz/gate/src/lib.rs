@@ -17,8 +17,8 @@
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and
-//! `aspis-gpt`, C19's `aspis-boot`, and C23's `aspis-names`, from their
-//! paths. It is `std` and host-only; the
+//! `aspis-gpt`, C19's `aspis-boot`, C23's `aspis-names` and C28's
+//! `aspis-x509`, from their paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -86,6 +86,7 @@ pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
 pub mod verdict;
+pub mod x509_targets;
 
 use abnf::Limits;
 
@@ -1430,6 +1431,122 @@ pub const CALL_READER: Target = Target {
     dict: dict::call_reader,
 };
 
+/// What selects C28's targets besides `crates/x509`: the library's
+/// primitives and object IDs, and the root manifest, which pins `x509-cert`
+/// and `der`, its decoder.
+const X509_EXTRA_PATHS: &[&str] = &["crates/crypto", "crates/object-id", "Cargo.toml"];
+
+/// The certificate decoder, and the identity URI's parser (C28;
+/// [`x509_targets`]).
+pub const X509_CERTIFICATE: Target = Target {
+    name: "x509-certificate",
+    chunk: "C28",
+    adr: "0083, rules 2 to 5 and 8; 0022, rule 2; 0068, rules 4 and 5",
+    paths: &[
+        "crates/x509",
+        "grammars/identity-uri.abnf",
+        "grammars/identity-uri.vectors",
+    ],
+    // The grammar uses these two, and crates/abnf matches it.
+    extra_paths: &[
+        "crates/crypto",
+        "crates/object-id",
+        "Cargo.toml",
+        "crates/abnf",
+        "grammars/core.abnf",
+        "grammars/object-id.abnf",
+    ],
+    max_len: x509_targets::CERTIFICATE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("identity-uri", "identity-uri")),
+    run: x509_targets::certificate,
+    kinds: x509_targets::CERTIFICATE_KINDS,
+    kinds_of: x509_targets::certificate_kinds,
+    seeds: x509_targets::certificate_seeds,
+    dict: dict::x509_certificate,
+};
+
+/// The certificate signing request's decoder, and the check of a CA's (C28;
+/// [`x509_targets`]).
+pub const X509_REQUEST: Target = Target {
+    name: "x509-request",
+    chunk: "C28",
+    adr: "0083, rules 2 and 10; 0020, rule 8; 0068, rules 4 and 5",
+    paths: &["crates/x509"],
+    extra_paths: X509_EXTRA_PATHS,
+    max_len: x509_targets::CERTIFICATE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: x509_targets::request,
+    kinds: x509_targets::REQUEST_KINDS,
+    kinds_of: x509_targets::request_kinds,
+    seeds: x509_targets::request_seeds,
+    dict: dict::x509,
+};
+
+/// The revocation list's decoder, and the check of who issued it (C28;
+/// [`x509_targets`]).
+pub const X509_CRL: Target = Target {
+    name: "x509-crl",
+    chunk: "C28",
+    adr: "0083, rules 2 and 10; 0068, rules 4 and 5",
+    paths: &["crates/x509"],
+    extra_paths: X509_EXTRA_PATHS,
+    max_len: x509_targets::CRL_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: x509_targets::crl,
+    kinds: x509_targets::CRL_KINDS,
+    kinds_of: x509_targets::crl_kinds,
+    seeds: x509_targets::crl_seeds,
+    dict: dict::x509,
+};
+
+/// The bundle's decoder (C28; [`x509_targets`]).
+pub const X509_BUNDLE: Target = Target {
+    name: "x509-bundle",
+    chunk: "C28",
+    adr: "0083, rules 2 and 10; 0020, rule 9; 0068, rules 4 and 5",
+    paths: &["crates/x509"],
+    extra_paths: X509_EXTRA_PATHS,
+    max_len: x509_targets::BUNDLE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: x509_targets::bundle,
+    kinds: x509_targets::BUNDLE_KINDS,
+    kinds_of: x509_targets::bundle_kinds,
+    seeds: x509_targets::bundle_seeds,
+    dict: dict::x509,
+};
+
+/// The path validator, the tree signer's check and the genesis check, with
+/// the signature checks' answers from the input (C28; [`x509_targets`]).
+pub const X509_PATH: Target = Target {
+    name: "x509-path",
+    chunk: "C28",
+    adr: "0083, rules 1 and 5 to 9; 0020, rules 5, 7 and 10; 0068, rules 4 and 5",
+    paths: &["crates/x509"],
+    extra_paths: X509_EXTRA_PATHS,
+    max_len: x509_targets::PATH_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: x509_targets::path,
+    kinds: aspis_x509::fuzz::PATH_KINDS,
+    kinds_of: x509_targets::path_kinds,
+    seeds: x509_targets::path_seeds,
+    dict: dict::x509_path,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1451,9 +1568,10 @@ pub const CALL_READER: Target = Target {
 /// ([`store_targets`], [`gpt_targets`]), then C20b's two
 /// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), then
 /// C23's `names-resolve` and `names-stored` ([`names_target`],
-/// [`stored_target`]), then C21's `entropy-core` ([`entropy_targets`]), and
-/// C18's `call-reader` is last ([`call_reader_target`]), apart from its
-/// others for the reason above. The order matters: the nightly deals
+/// [`stored_target`]), then C21's `entropy-core` ([`entropy_targets`]), then
+/// C18's `call-reader` ([`call_reader_target`]), apart from its others for
+/// the reason above. M4's rows follow: C28's five `x509-` rows
+/// ([`x509_targets`]), which are last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1509,15 +1627,19 @@ pub const TARGETS: &[Target] = &[
     NAMES_STORED,
     ENTROPY_CORE,
     CALL_READER,
+    X509_CERTIFICATE,
+    X509_REQUEST,
+    X509_CRL,
+    X509_BUNDLE,
+    X509_PATH,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Seven since C21, which hold 7 or 8 of the 50
-/// targets each: 7 get the full 600 s inside their shard's 4,200 s budget,
-/// and shard 1's 8 get 525 s. A shard past 8 targets fails
-/// `nightly_shards`, and an eighth shard comes, at 57 targets
+/// files against it). Seven, since C21, keep each shard at 8 or 7 of the 55
+/// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
+/// budget; a shard past 8 targets fails `nightly_shards`, and an eighth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 7;
 

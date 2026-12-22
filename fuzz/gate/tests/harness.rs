@@ -477,8 +477,9 @@ fn a_change_selects_its_targets() {
     // grammars, object-id-text, whose oracle matches against
     // object-id.abnf, initfs-parse, whose one-way check matches against
     // initfs.abnf, the call- targets, whose oracles match against
-    // call-header.abnf, and names-resolve, whose oracle matches against
-    // namespace.abnf.
+    // call-header.abnf, names-resolve, whose oracle matches against
+    // namespace.abnf, and x509-certificate, whose oracle matches against
+    // identity-uri.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -502,7 +503,8 @@ fn a_change_selects_its_targets() {
             "call-envelope",
             "call-text",
             "idl-bind",
-            "names-resolve"
+            "names-resolve",
+            "x509-certificate"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -583,8 +585,16 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["tools/idlc/src/main.rs"]), idl);
     // C08's crate selects its three targets, and the front end, which
     // hashes each canonical form with aspis-crypto's SHA3-256; so do its
-    // vectors, which the crypto targets' seeds are made from.
-    let crypto = [
+    // vectors, which the crypto targets' seeds are made from. C28's five
+    // are certificates, whose keys and signatures it reads.
+    let x509 = [
+        "x509-certificate",
+        "x509-request",
+        "x509-crl",
+        "x509-bundle",
+        "x509-path",
+    ];
+    let own = [
         "idl-front-end",
         "crypto-decode",
         "crypto-aead",
@@ -592,7 +602,7 @@ fn a_change_selects_its_targets() {
     ];
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
-    let with_store = and(&crypto, &store);
+    let with_store = and(&and(&own, &store), &x509);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), with_store);
     assert_eq!(
         names(&["crates/crypto/tests/data/rfc8032.json"]),
@@ -607,11 +617,15 @@ fn a_change_selects_its_targets() {
     let boot = names(&["interfaces/aspis/boot/manifest/v1.idl"]);
     assert_eq!(boot.last(), Some(&"boot-manifest"));
     // The root manifest pins aspis-crypto's primitives, their versions and
-    // features, in `[workspace.dependencies]`, and initfs's SHA-512; a
-    // crate's own manifest isn't the root one.
-    let mut with_initfs = crypto.to_vec();
-    with_initfs.push("initfs-parse");
-    assert_eq!(names(&["Cargo.toml"]), with_initfs);
+    // features, in `[workspace.dependencies]`, initfs's SHA-512, and
+    // aspis-x509's decoder; a crate's own manifest isn't the root one.
+    assert_eq!(
+        names(&["Cargo.toml"]),
+        and(&and(&own, &["initfs-parse"]), &x509)
+    );
+    // C28's crate, its goldens among it.
+    assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
+    assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509);
     // C17b's loader parsers: each crate selects its row, and initfs's
     // grammar and vectors select initfs-parse beside the ABNF targets
     // that read every grammar.
@@ -677,7 +691,15 @@ fn a_change_selects_its_targets() {
         with(&["idl-names", "idl-front-end"])
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
-    assert_eq!(names(&["grammars/core.abnf"]), with(&idl_call));
+    let core = and(&idl_call, &["x509-certificate"]);
+    assert_eq!(names(&["grammars/core.abnf"]), with(&core));
+    // The identity URI's grammar and vectors.
+    for file in [
+        "grammars/identity-uri.abnf",
+        "grammars/identity-uri.vectors",
+    ] {
+        assert_eq!(names(&[file]), with(&["x509-certificate"]), "{file}");
+    }
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too.
     let call = and(&call, &["call-reader"]);
@@ -690,7 +712,12 @@ fn a_change_selects_its_targets() {
     // their own target, object-id-text, and the IDL targets.
     assert_eq!(
         names(&["grammars/object-id.abnf"]),
-        with(&["idl-names", "idl-front-end", "object-id-text"])
+        with(&[
+            "idl-names",
+            "idl-front-end",
+            "object-id-text",
+            "x509-certificate"
+        ])
     );
     assert_eq!(
         names(&["grammars/object-id.vectors"]),
@@ -704,6 +731,8 @@ fn a_change_selects_its_targets() {
     id.push(DEVICE);
     // The store keeps objects by their IDs.
     id.extend(store);
+    // And C28's, whose identities hold one.
+    id.extend(x509);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -879,11 +908,11 @@ fn nightly_shards() {
     // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
-    // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to 45,
-    // C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
-    // C21's to 49, and the shards to 7, 7 each; and C18's `call-reader` to
-    // 50, 8 in shard 1 and 7 in each other. At 57 targets a shard would
-    // hold 9 (466 s), and an eighth shard comes
+    // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to
+    // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
+    // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
+    // 8 or 7 each; C28's five to 55, 8 or 7 each. At 57 targets a shard
+    // would hold 9 (466 s), and an eighth comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {

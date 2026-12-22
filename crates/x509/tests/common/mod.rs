@@ -14,8 +14,13 @@ use std::sync::LazyLock;
 #[path = "../../../crypto/tests/common/mod.rs"]
 pub mod vectors;
 
+pub mod bundles;
 pub mod columns;
+pub mod crls;
+pub mod paths;
 pub mod pki;
+pub mod requests;
+pub mod seeds;
 
 /// RFC 10073's test of our algorithm, from aspis-crypto's copy.
 static RFC10073: LazyLock<vectors::Value> =

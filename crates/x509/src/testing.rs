@@ -11,6 +11,7 @@
 use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
+use crate::genesis::{self, GenesisStatement};
 use crate::path::{self, NeedsCrl, NeedsTree, Purpose};
 use crate::{
     Certificate, EnterpriseNumber, PathError, ProfileError, RealmDomain, RealmPolicy, TrustAnchor,
@@ -61,4 +62,16 @@ pub fn validate_tree_signer_with(
     now: UnixTime,
 ) -> Result<NeedsCrl, PathError> {
     path::validate_tree_signer_with(check, certificate, anchor, number, now)
+}
+
+/// [`genesis::verify_genesis`], with `check` in place of
+/// [`Certificate::verify`].
+pub fn verify_genesis_with(
+    check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    certificate: &Certificate,
+    genesis_key: &CompositeVerifyingKey,
+    realm: &RealmDomain,
+    now: UnixTime,
+) -> Result<GenesisStatement, PathError> {
+    genesis::verify_genesis_with(check, certificate, genesis_key, realm, now)
 }

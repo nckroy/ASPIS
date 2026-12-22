@@ -97,19 +97,19 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # seven shards: `--shard i/7` runs every seventh target from the i-th, 8
-  # of the 50 in the first and 7 in each other (C17a's 13 kernel interface rows took the table
-  # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
-  # C18's eight rows from 31; C20a's device row is the 40th; C22's three
-  # rows from 40, and the shards to 6; C20b's two from 43; C19's boot manifest
-  # is the 46th; C23's two from 46; C21's is the 49th, and took the shards
-  # to 7; C18's `call-reader` is the 50th).
+  # seven shards: `--shard i/7` runs every seventh target from the i-th, 8 or
+  # 7 of the 55 in each (C17a's 13 kernel interface rows took the table from
+  # 15, and the shards from 2 to 5; C17b's three loader rows from 28; C18's
+  # eight rows from 31; C20a's device row is the 40th; C22's three rows from
+  # 40, and the shards to 6; C20b's two from 43; C19's boot manifest is the
+  # 46th; C23's two from 46; C21's is the 49th, and took the shards to 7;
+  # C18's `call-reader` is the 50th; C28's five from 50).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
   # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets
   # a shard get 10 minutes each, and each one more shortens the others'
-  # share: shard 1's 8 get 525 s. Corpus loads, merges, the builds and coverage come on top. An
+  # share. Corpus loads, merges, the builds and coverage come on top. An
   # eighth shard comes when a shard's share gets too short
   # (docs/design/call-language.md, "Seams for later", `--shard`;
   # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
@@ -158,8 +158,8 @@ jobs:
       # directories beside the earlier ones'. Then only the shard's own
       # targets' directories are kept, so it replays and saves only those,
       # and a target that moves to another shard, when a row is inserted
-      # mid-table or a shard is added, takes its corpus with it. An eighth
-      # shard adds a restore step here and in ci.yml's fuzz job.
+      # mid-table or a shard is added, takes its corpus with it. Each
+      # new shard adds a restore step here and in ci.yml's fuzz job.
       - name: Fuzz corpus (shard 1)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

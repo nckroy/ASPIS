@@ -1438,6 +1438,17 @@ fn host_tests() {
             .args(["-p", "fuzz-gate", "-p", "fuzz-alloc", "--target-dir"])
             .arg(fuzz::host_target_dir()),
     );
+    // The path validator against a second one, certval (ADR 0083). It is a
+    // command of its own because certval turns on features of crates that
+    // the tests above check as ASPIS ships them, and Cargo unites the
+    // features of the packages it builds together.
+    run_cmd(
+        fuzz::cargo()
+            .args(["test", "--locked", "--quiet", "--manifest-path"])
+            .arg(fuzz::MANIFEST)
+            .args(["-p", "x509-oracle", "--target-dir"])
+            .arg(fuzz::host_target_dir()),
+    );
 }
 
 /// Both flavors' images with their checks, and everything that boots them. A

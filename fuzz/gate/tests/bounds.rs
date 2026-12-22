@@ -3,8 +3,9 @@
 
 //! The `idl-` and `crypto-` targets' limits, `abnf-generated`'s,
 //! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets',
-//! C18's framing and runtime targets' and C22's three, hold on their seeds ("The gate for each target", item 1; fuzz/README.md, "Passing the gate",
-//! step 2). This test build (opt-level 1) is faster than the fuzz
+//! C18's framing and runtime targets', C22's three and C28's, hold on their
+//! seeds ("The gate for each target", item 1; fuzz/README.md, "Passing the
+//! gate", step 2). This test build (opt-level 1) is faster than the fuzz
 //! build, which adds debug assertions, overflow checks and coverage
 //! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
 //! took about twice as long. The README sets a timeout so the slowest seed
@@ -116,6 +117,7 @@ fn targets_stay_within_their_bounds() {
                 || t.chunk == "C22"
                 || t.chunk == "C20b"
                 || t.chunk == "C23"
+                || t.chunk == "C28"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

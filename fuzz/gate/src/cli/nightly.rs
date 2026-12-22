@@ -19,9 +19,9 @@
 //! i-th: the nightly job is a matrix of `fuzz_gate::NIGHTLY_SHARDS`
 //! shards, since one job's share fell well under `--time` at 11 targets,
 //! and two shards' at C17a's 28; C22's three rows took it to 43, and the
-//! shards from 5 to 6, C20b's two to 45, C19's boot manifest to 46, C23's
-//! two to 48, and C21's to 49, and the shards to 7. C18's `call-reader` is
-//! the 50th: shard 1 has 8 targets, and the others 7.
+//! shards from 5 to 6, C20b's two to 45, C19's boot manifest to 46, C23's two
+//! to 48, C21's to 49, and the shards to 7, C18's `call-reader` to 50, C28's
+//! five to 55, 8 or 7 targets each.
 
 use std::{fs, process::Command};
 

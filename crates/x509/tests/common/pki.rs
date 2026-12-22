@@ -59,6 +59,25 @@ pub fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The octets of `tests/data/<name>`, embedded, so that `fuzz/`, which
+/// includes this file from other packages, has them too.
+pub fn golden(name: &str) -> &'static [u8] {
+    macro_rules! files {
+        ($($name:literal)*) => {
+            match name {
+                $($name => include_bytes!(concat!("../data/", $name)),)*
+                _ => panic!("{name} isn't a golden file"),
+            }
+        };
+    }
+    files! {
+        "root.cer" "partner-root.cer" "rpc-ca.cer" "https-ca.cer" "cross.cer"
+        "node.cer" "workload.cer" "server.cer" "tree.cer" "genesis.cer"
+        "rpc-ca.csr" "https-ca.csr" "node.csr" "root.crl" "root-empty.crl"
+        "rpc.p7c"
+    }
+}
+
 /// `N` octets that depend on `label` alone, and look random.
 pub fn octets<const N: usize>(label: &str) -> [u8; N] {
     let block = |i: usize| sha3_256(format!("aspis-x509 test {i} {label}").as_bytes());
@@ -67,7 +86,7 @@ pub fn octets<const N: usize>(label: &str) -> [u8; N] {
 }
 
 static LOADED: LazyLock<Vec<CompositeSigningKey>> = LazyLock::new(|| {
-    let file = vectors::vectors(&std::fs::read_to_string(data("keys.json")).unwrap());
+    let file = vectors::vectors(include_str!("../data/keys.json"));
     let keys = file.get("keys").as_array();
     assert_eq!(keys.len(), KEYS.len(), "keys.json has another list");
     keys.iter()

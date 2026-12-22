@@ -11,7 +11,7 @@ use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Uuid, authority, well_known};
 
 use crate::profile::Profile;
-use crate::{Certificate, Identity, KeyId, PathError, RealmDomain, UnixTime};
+use crate::{Certificate, Identity, KeyId, PathError, ProfileError, RealmDomain, UnixTime};
 
 /// What a genesis key has said in a certificate: that this key is its
 /// node's operational key.
@@ -57,6 +57,18 @@ pub fn verify_genesis(
     realm: &RealmDomain,
     now: UnixTime,
 ) -> Result<GenesisStatement, PathError> {
+    verify_genesis_with(Certificate::verify, certificate, genesis_key, realm, now)
+}
+
+/// [`verify_genesis`], with `check` to say whether a key signed a
+/// certificate.
+pub(crate) fn verify_genesis_with(
+    mut check: impl FnMut(&Certificate, &CompositeVerifyingKey) -> Result<(), ProfileError>,
+    certificate: &Certificate,
+    genesis_key: &CompositeVerifyingKey,
+    realm: &RealmDomain,
+    now: UnixTime,
+) -> Result<GenesisStatement, PathError> {
     let bad = PathError::Certificate;
     let genesis_octets = genesis_key.to_bytes();
     let node = authority::node(&genesis_octets);
@@ -73,7 +85,7 @@ pub fn verify_genesis(
         return Err(PathError::Dates);
     }
     let key = certificate.public_key().map_err(bad)?;
-    certificate.verify(genesis_key).map_err(bad)?;
+    check(certificate, genesis_key).map_err(bad)?;
     Ok(GenesisStatement {
         node,
         identity,

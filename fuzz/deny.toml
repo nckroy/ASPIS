@@ -21,6 +21,9 @@ targets = [
 
 [licenses]
 confidence-threshold = 0.9
+# Dev-dependencies too, which cargo-deny leaves out unless told: certval and
+# what it brings are x509-oracle's, whose only target is its test.
+include-dev = true
 # The permissive licenses ADR 0008, rule 4 allows. NCSA is libFuzzer's,
 # in libfuzzer-sys: it runs only in CI and on developers' machines, and is
 # never linked into ASPIS code or shipped, so it is outside rule 4 (ADR
@@ -30,8 +33,8 @@ allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "NCSA"]
 unused-allowed-license = "allow"
 # ASPIS's own crates (the fuzz workspace's, and the product crates it uses
 # by path: abnf, kargs, idl, idl-rt, aspis-interfaces, idl-fixtures,
-# aspis-crypto, aspis-object-id, aspis-elf, aspis-startup-block, initfs
-# and, for tests, aspis-core-dump) are unpublished, MPL-2.0 like every
+# aspis-crypto, aspis-object-id, aspis-x509, aspis-elf,
+# aspis-startup-block, initfs and, for tests, aspis-core-dump) are unpublished, MPL-2.0 like every
 # ASPIS crate (ADR 0008).
 private = { ignore = true }
 

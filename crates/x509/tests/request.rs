@@ -9,89 +9,11 @@ mod common;
 use aspis_x509::request::{CaRequestSpec, KeyRequestSpec};
 use aspis_x509::{DecodeError, ProfileError, Request, Role, WriteError};
 use common::pki::{self, PKI, name, public};
+use common::requests::*;
 use common::{ALGORITHM, common_name, extension, id_ce, rdn, tlv};
 
 type D = DecodeError;
 type E = ProfileError;
-
-/// 1.2.840.113549.1.9.14: `extensionRequest`.
-const EXTENSION_REQUEST: [u8; 11] = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 14];
-/// 1.2.840.113549.1.9.7: `challengePassword`.
-const CHALLENGE: [u8; 11] = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 7];
-
-/// A request's parts, each in DER.
-#[derive(Clone)]
-struct Parts {
-    version: Vec<u8>,
-    subject: Vec<u8>,
-    key_algorithm: Vec<u8>,
-    key: Vec<u8>,
-    /// The whole last field.
-    attributes: Vec<u8>,
-    algorithm: Vec<u8>,
-    signature: Vec<u8>,
-}
-
-impl Parts {
-    /// The parts of a request the library wrote, with these attributes.
-    fn of(request: &Request, key: &str, attributes: &[Vec<u8>]) -> Self {
-        let der = request.as_der();
-        Self {
-            version: vec![2, 1, 0],
-            subject: request.subject().as_der().to_vec(),
-            key_algorithm: ALGORITHM.to_vec(),
-            key: tlv(3, &[&[0], &public(key).to_bytes()]),
-            attributes: tlv(0xa0, &[&attributes.concat()]),
-            algorithm: ALGORITHM.to_vec(),
-            signature: tlv(3, &[&[0], &der[der.len() - 3693..]]),
-        }
-    }
-
-    fn build(&self) -> Vec<u8> {
-        let key_info = tlv(0x30, &[&self.key_algorithm, &self.key]);
-        let info = tlv(
-            0x30,
-            &[&self.version, &self.subject, &key_info, &self.attributes],
-        );
-        tlv(0x30, &[&info, &self.algorithm, &self.signature])
-    }
-}
-
-/// The request of the realm's RPC CA, with the extensions `list`.
-fn rpc(list: &[Vec<u8>]) -> Parts {
-    Parts::of(&PKI.rpc_request, "rpc-ca", &[asking(list)])
-}
-
-/// The attribute that asks for these extensions.
-fn asking(list: &[Vec<u8>]) -> Vec<u8> {
-    let list = tlv(0x30, &[&list.concat()]);
-    tlv(0x30, &[&EXTENSION_REQUEST, &tlv(0x31, &[&list])])
-}
-
-/// What an RPC CA asks for: its certificate's extensions, less the two that
-/// name the root. `tests/profile.rs` compares those with ones written by
-/// hand.
-fn rpc_extensions() -> Vec<Vec<u8>> {
-    let known = PKI.rpc_ca.extensions();
-    let ce = |last, critical, value: &[u8]| extension(&id_ce(last), critical, value);
-    vec![
-        ce(19, true, known.basic_constraints.as_ref().unwrap().as_der()),
-        ce(15, true, known.key_usage.as_ref().unwrap().as_der()),
-        ce(17, false, known.subject_alt_name.as_ref().unwrap().as_der()),
-        ce(30, true, known.name_constraints.as_ref().unwrap().as_der()),
-        ce(
-            37,
-            false,
-            known.extended_key_usage.as_ref().unwrap().as_der(),
-        ),
-        ce(
-            32,
-            false,
-            known.certificate_policies.as_ref().unwrap().as_der(),
-        ),
-        ce(14, false, known.subject_key_id.as_ref().unwrap().as_der()),
-    ]
-}
 
 /// Reads a CA's request of the test realm.
 fn read(der: &[u8]) -> Result<(), ProfileError> {

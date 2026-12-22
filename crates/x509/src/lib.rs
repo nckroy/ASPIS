@@ -58,6 +58,7 @@ mod certificate;
 pub mod crl;
 mod error;
 pub mod ext;
+pub mod fuzz;
 pub mod genesis;
 mod identity;
 mod ids;
