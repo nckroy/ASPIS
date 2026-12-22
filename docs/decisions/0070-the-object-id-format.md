@@ -149,7 +149,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0214 | reserved | interface | interface | `aspis.bind.grants` | The grant minter, through which a manager's spawner has bind grants made ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 writes it and C19 publishes it |
    | 0x0215 | reserved | interface | interface | `aspis.boot.manifest` | The boot manifest's types ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 1), an interface with no methods. C19 writes it, and it stays unpublished through M3 |
    | 0x0216–0x0217 | reserved | interface | spare | — | System interfaces |
-   | 0x0218 | reserved | interface | interface | `aspis.time` | The time service's interface for whoever needs a date (ADR 0088). C34a writes it, and it is published once C29 has used it |
+   | 0x0218 | reserved | interface | interface | `aspis.time` | The time service's interface for whoever needs a date ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). C34a writes it, and it is published once C29 has used it |
    | 0x0219 | reserved | interface | interface | `aspis.net.link` | A network driver's interface: Ethernet frames through shared slots ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C75 |
    | 0x021a–0x021d | reserved | interface | spare | — | System interfaces |
    | 0x021e | reserved | interface | interface | `aspis.pdp` | The policy decision point, asked in AuthZEN's messages ([0019](0019-authzen-decision-protocol.md), rule 2). C31 writes it and C32 publishes it |
@@ -158,8 +158,8 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0225 | reserved | interface | interface | `aspis.block` | A disk driver's interface ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C22 |
    | 0x0226 | reserved | interface | interface | `aspis.devices` | The device manager's interface for the PCIe driver ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 1). C20b writes it |
    | 0x0227 | reserved | interface | interface | `aspis.watchdog` | The watchdog driver's interface ([0082](0082-supervision-of-system-servers.md), rule 7). C20b wrote it, and C73 published it |
-   | 0x0228 | reserved | interface | interface | `aspis.time.control` | Through which a clock's driver and an administrator set the time (ADR 0088). C34a writes it, and it is published once C35 has used it |
-   | 0x0229 | reserved | interface | interface | `aspis.time.date` | The type of a date (ADR 0088), an interface with no methods. C34a writes it, and it is published with the first published interface that imports it |
+   | 0x0228 | reserved | interface | interface | `aspis.time.control` | Through which a clock's driver and an administrator set the time ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). C34a writes it, and it is published once C35 has used it |
+   | 0x0229 | reserved | interface | interface | `aspis.time.date` | The type of a date ([0088](0088-time-on-a-node-and-between-nodes.md), proposed), an interface with no methods. C34a writes it, and it is published with the first published interface that imports it |
    | 0x022a | reserved | interface | spare | — | System interfaces |
    | 0x022b | reserved | interface | interface | `aspis.directory.record` | The types of a stored directory ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 11), an interface with no methods. C23 writes it |
    | 0x022c–0x0fff | reserved | interface | spare | — | System interfaces |
@@ -176,7 +176,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x9000–0xefff | — | — | unassigned | — | |
    | 0xf000 | node | node | node object | — | The node object |
    | 0xf001 | node | directory | node object | — | The node's root directory |
-   | 0xf002 | node | general | node object | — | The time service's stored record (ADR 0088) |
+   | 0xf002 | node | general | node object | — | The time service's stored record ([0088](0088-time-on-a-node-and-between-nodes.md), proposed) |
    | 0xf003–0xffff | node | — | spare | — | Per-node well-known objects |
 
    - **The kernel interfaces.** C17a confirmed the list (D29): one interface for each kind of capability a program uses, except frames, plus `aspis.kernel.clock`, which names no object. Each is bound above. C20a added `aspis.kernel.device`, which two kinds share: a device and device control. C72 added `aspis.kernel.power`, for M3's other new kind, the power object. A frame has no interface: DMA (direct memory access) uses memory objects ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and whether the kind is kept is C63's. The chunk that confirms a held name binds it by editing this table in place.
