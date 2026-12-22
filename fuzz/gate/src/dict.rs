@@ -297,6 +297,42 @@ pub fn object_id_text() -> Vec<Vec<u8>> {
     d
 }
 
+/// `authzen-answer`: its grammar's literals and those of the grammars it
+/// uses; the members' names, whole and escaped; whole small answers; a
+/// path; and the ends of the numbers it reads.
+pub fn authzen_answer() -> Vec<Vec<u8>> {
+    let mut d = literals(&["authzen", "json"]);
+    d.extend(object_id_pieces());
+    d.extend(words(&[
+        "{\"decision\":true,",
+        "{\"decision\":false}",
+        "\"\\u0064ecision\":",
+        "\"context\":{",
+        "\"aspis\":{",
+        "\"policies\":[",
+        "\"depends\":[],",
+        "\"epoch\":\"1\"",
+        "\"step_up\":{\"max_age\":\"300\"}",
+        "\"acr_values\":\"a\"",
+        "\"reason\":\"tree_too_stale\"",
+        "\"evaluations\":[",
+        "\"results\":[",
+        "\"page\":{\"next_token\":\"\"},",
+        "{\"name\":\"aspis.file/1/read\"}",
+        "\"type\":\"aspis.principal\"",
+        "\"0f",
+        "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "18446744073709551615",
+        "18446744073709551616",
+        "\\u",
+        "\\ud83d\\ude00",
+        "\\u0000",
+        "1e999",
+        "null",
+    ]));
+    d
+}
+
 /// The `call-` targets: the call-header grammar's literals; word 0 of each
 /// message type, and the protocol methods' numbers; a trace context's
 /// first word; the spill length's limits; an envelope's `retry_after` and

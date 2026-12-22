@@ -14,6 +14,10 @@
 //! embedded only when they are I-JSON themselves ([`JsonWriter::embedded`]).
 //! `grammars/json.abnf` is the grammar of what it writes.
 //!
+//! [`is_i_json`] is the check those embedded strings pass, for a reader of
+//! JSON that comes from elsewhere, such as `aspis-authzen`'s, and
+//! [`unescape`] reads a string of a text it took.
+//!
 //! Commas are the writer's: a value written inside an object or an array
 //! takes one when it isn't the first. Keys are written with
 //! [`JsonWriter::key`], which the next value follows.
@@ -442,13 +446,7 @@ impl<'b> JsonWriter<'b> {
     /// pass checks it, in time linear in its length.
     pub fn embedded(&mut self, text: &str) {
         let t = text.as_bytes();
-        let start = skip_ws(t, 0);
-        let valid = u32::try_from(t.len()).is_ok()
-            && match value(t, start, 0) {
-                Some(end) => skip_ws(t, end) == t.len() && &t[start..end] != b"null",
-                None => false,
-            };
-        if !valid {
+        if !whole(t).is_some_and(|value| value != b"null") {
             self.string(text);
             return;
         }
@@ -502,7 +500,40 @@ impl core::fmt::Write for Digits {
     }
 }
 
-// ---- Validating embedded JSON (RFC 8259, RFC 7493) ---------------------
+// ---- Validating JSON (RFC 8259, RFC 7493) ------------------------------
+
+/// Whether `text` is one I-JSON value (RFC 7493), with or without
+/// whitespace around it, under the limits an embedded value has
+/// ([`JsonWriter::embedded`]): no object has a member name twice, compared
+/// after unescaping, or more than [`EMBED_MEMBERS`] members; nothing nests
+/// deeper than [`EMBED_DEPTH`]; and no string holds an unpaired surrogate
+/// escape or a noncharacter, escaped or not. One pass checks it, in time
+/// linear in its length, and it never panics.
+pub fn is_i_json(text: &str) -> bool {
+    whole(text.as_bytes()).is_some()
+}
+
+/// The characters of a JSON string, unescaped, from what stands between its
+/// quotes. The string is part of a text that [`is_i_json`] took. In any
+/// other text this ends at the first fault, or at a quote, so what it gives
+/// may be cut short; it never panics.
+pub fn unescape(inside: &str) -> impl Iterator<Item = char> + Clone + '_ {
+    let mut chars = Chars {
+        t: inside.as_bytes(),
+        i: 0,
+    };
+    core::iter::from_fn(move || chars.next_char().flatten().and_then(char::from_u32)).fuse()
+}
+
+/// The one value a text holds, without the whitespace around it, or None
+/// when it isn't a value [`is_i_json`] takes. The text is shorter than
+/// 4 GiB, so [`value`]'s offsets fit.
+fn whole(t: &[u8]) -> Option<&[u8]> {
+    u32::try_from(t.len()).ok()?;
+    let start = skip_ws(t, 0);
+    let end = value(t, start, 0)?;
+    (skip_ws(t, end) == t.len()).then(|| &t[start..end])
+}
 
 fn skip_ws(t: &[u8], mut i: usize) -> usize {
     while matches!(t.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
@@ -512,7 +543,7 @@ fn skip_ws(t: &[u8], mut i: usize) -> usize {
 }
 
 /// The end of the value starting at `i`, or None when it isn't a value
-/// [`JsonWriter::embedded`] embeds. Recursion follows the value's
+/// [`is_i_json`] takes. Recursion follows the value's
 /// nesting, which is bounded by [`EMBED_DEPTH`]. Each object's keys are
 /// kept as offsets, at most [`EMBED_MEMBERS`] of them, and each new key is
 /// compared with the earlier ones: a duplicate is None. The text is
@@ -620,6 +651,7 @@ fn string_end(t: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Reads a JSON string's characters, unescaped.
+#[derive(Clone)]
 struct Chars<'t> {
     t: &'t [u8],
     i: usize,

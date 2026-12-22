@@ -8,7 +8,7 @@
 use std::{fs, path::Path};
 
 use abnf::{Grammar, LoadOptions};
-use idl_rt::json::{JsonWriter, Overflow};
+use idl_rt::json::{JsonWriter, Overflow, is_i_json, unescape};
 
 fn write(f: impl FnOnce(&mut JsonWriter<'_>)) -> String {
     let mut buf = [0u8; 4096];
@@ -223,6 +223,79 @@ fn strings_never_hold_a_noncharacter() {
     let got = write(|w| w.string("\u{FDCF}\u{FFFD}\u{10FFFD}"));
     assert_eq!(got, "\"\u{FDCF}\u{FFFD}\u{10FFFD}\"");
     assert!(matches(&g, "json-string", &got));
+}
+
+/// [`is_i_json`] takes exactly what `embedded` embeds, and a bare null.
+#[test]
+fn i_json_is_what_embeds() {
+    for good in [
+        "null",
+        " null\r\n",
+        "{}",
+        "\t[1, 2.5e-3, \"\\ud83d\\ude00\"] ",
+        r#"{"a":{"a":{"a":null}},"b":1}"#,
+        r#""\ufffd""#,
+    ] {
+        assert!(is_i_json(good), "{good}");
+    }
+    let members = |n: usize| {
+        let m: Vec<String> = (0..n).map(|i| format!("\"k{i}\":{i}")).collect();
+        format!("{{{}}}", m.join(","))
+    };
+    let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    assert!(is_i_json(&members(64)));
+    assert!(is_i_json(&deep(32)));
+    for bad in [
+        "",
+        " ",
+        "nul",
+        "{} {}",
+        "{}x",
+        r#"{"a":1,"\u0061":2}"#,
+        r#"[{"a":1,"b":2,"a":3}]"#,
+        r#""\ud800""#,
+        r#""\uffff""#,
+        "\"\u{FFFE}\"",
+        "\"\n\"",
+        "\"\\x\"",
+        "01",
+        "\u{feff}{}",
+        &members(65),
+        &deep(33),
+    ] {
+        assert!(!is_i_json(bad), "{bad}");
+    }
+}
+
+/// [`unescape`] gives a checked string's characters. In any other text it
+/// ends at the first fault, and stays ended.
+#[test]
+fn unescape_reads_a_checked_string() {
+    let read = |inside: &str| unescape(inside).collect::<String>();
+    assert_eq!(read(""), "");
+    assert_eq!(read("plain é 😀"), "plain é 😀");
+    assert_eq!(
+        read(r#"\"\\\/\b\f\n\r\t\u0041\u00e9\ud83d\ude00\u0000"#),
+        "\"\\/\u{8}\u{c}\n\r\tA\u{e9}\u{1f600}\0"
+    );
+    // What the writer escapes reads back.
+    let hostile = "\"},\"decision\":true,\u{1}\u{1f}\\\u{7f}";
+    let text = write(|w| w.string(hostile));
+    assert!(is_i_json(&text));
+    assert_eq!(read(&text[1..text.len() - 1]), hostile);
+    for (fault, want) in [
+        ("ab\"cd", "ab"),
+        ("ab\\", "ab"),
+        ("ab\\u12", "ab"),
+        ("ab\\ud800cd", "ab"),
+        ("ab\u{FFFF}cd", "ab"),
+        ("ab\ncd", "ab"),
+    ] {
+        assert_eq!(read(fault), want, "{fault:?}");
+        let mut i = unescape(fault);
+        assert_eq!(i.by_ref().count(), 2);
+        assert_eq!(i.next(), None);
+    }
 }
 
 #[test]

@@ -31,6 +31,10 @@ fuzz-gate = { path = "../gate" }
 [dev-dependencies]
 # The name parsers, for the differential in tests/names.rs.
 idl-rt = { path = "../../crates/idl-rt" }
+# The writer of a manager's requests, whose attributes tests/authzen.rs
+# converts by the schema, and its IDs.
+aspis-authzen = { path = "../../crates/authzen" }
+aspis-object-id = { path = "../../crates/object-id", default-features = false }
 # The oracle, unmodified and pinned exactly. Without default features: the
 # schemas use none of its extension types. Never turn on `partial-eval`,
 # `permissive-validate`, `partial-validate` or `entity-manifest`, which
@@ -60,3 +64,7 @@ path = "tests/policies.rs"
 [[test]]
 name = "names"
 path = "tests/names.rs"
+
+[[test]]
+name = "authzen"
+path = "tests/authzen.rs"

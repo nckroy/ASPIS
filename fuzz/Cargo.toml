@@ -476,3 +476,10 @@ path = "fuzz_targets/tree-record.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "authzen-answer"
+path = "fuzz_targets/authzen-answer.rs"
+test = false
+doc = false
+bench = false

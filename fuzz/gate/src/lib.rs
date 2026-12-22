@@ -58,6 +58,7 @@ macro_rules! kinds {
 }
 
 pub mod abnf_targets;
+pub mod authzen_targets;
 pub mod boot_targets;
 pub mod call_client_target;
 pub mod call_core_targets;
@@ -1647,6 +1648,45 @@ pub const TREE_RECORD: Target = Target {
     dict: dict::tree_record,
 };
 
+/// The reader of a policy decision point's answers (C31), against a model of
+/// ADR 0085's rules over `serde_json` ([`authzen_targets`]).
+pub const AUTHZEN_ANSWER: Target = Target {
+    name: "authzen-answer",
+    chunk: "C31",
+    adr: "0085, rules 6 to 8; 0068, rules 4 and 5",
+    paths: &[
+        "crates/authzen",
+        "grammars/authzen.abnf",
+        "grammars/authzen.vectors",
+    ],
+    // The grammars its own uses, the matcher, and the two crates whose
+    // parsers it calls: the I-JSON check, action strings and object IDs.
+    extra_paths: &[
+        "crates/abnf",
+        "crates/idl-rt",
+        "crates/object-id",
+        "grammars/core.abnf",
+        "grammars/json.abnf",
+        "grammars/names.abnf",
+        "grammars/object-id.abnf",
+    ],
+    // One octet that says how to read the answer, and an answer of the
+    // longest length, and 1 KiB.
+    max_len: 1 + aspis_authzen::MAX_TEXT + KIB,
+    // The slowest seed, `long-names`, took 26 ms in the test build
+    // (`tests/bounds.rs`), and its like 36 ms in the fuzz binary.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    // Only one way: the reader takes more than the grammar does.
+    grammar: None,
+    run: authzen_targets::answer,
+    kinds: authzen_targets::ANSWER_KINDS,
+    kinds_of: authzen_targets::answer_kinds,
+    seeds: authzen_targets::answer_seeds,
+    dict: dict::authzen_answer,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1671,8 +1711,9 @@ pub const TREE_RECORD: Target = Target {
 /// [`stored_target`]), then C21's `entropy-core` ([`entropy_targets`]), then
 /// C18's `call-reader` ([`call_reader_target`]), apart from its others for
 /// the reason above. M4's rows follow: C28's five `x509-` rows
-/// ([`x509_targets`]), and the authorization tree's three `tree-` rows (C27;
-/// [`tree_targets`]), which are last. The order matters: the nightly deals
+/// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
+/// [`tree_targets`]), and C31's reader of authorization answers
+/// ([`authzen_targets`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1736,12 +1777,13 @@ pub const TARGETS: &[Target] = &[
     TREE_PROOF,
     TREE_ROOT,
     TREE_RECORD,
+    AUTHZEN_ANSWER,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 58
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 59
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

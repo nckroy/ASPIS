@@ -110,6 +110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-authzen"
+version = "0.1.0"
+dependencies = [
+ "aspis-object-id",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-boot"
 version = "0.1.0"
 dependencies = [
@@ -1090,6 +1098,8 @@ version = "0.1.0"
 name = "fuzz-cedar"
 version = "0.1.0"
 dependencies = [
+ "aspis-authzen",
+ "aspis-object-id",
  "cedar-policy",
  "fuzz-gate",
  "idl",
@@ -1103,6 +1113,7 @@ name = "fuzz-gate"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-authzen",
  "aspis-boot",
  "aspis-call",
  "aspis-core-dump",
@@ -1139,6 +1150,7 @@ dependencies = [
  "libcrux-sha3",
  "object 0.41.0",
  "rust-argon2",
+ "serde_json",
 ]
 
 [[package]]

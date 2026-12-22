@@ -1,0 +1,123 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: json, names, object-id
+;
+; ASPIS's profile of the AuthZEN Authorization API 1.0 (ADR 0019; ADR 0085,
+; rules 3 and 6 to 8): the requests that crates/authzen writes, exactly as it
+; writes them, and the answers as a policy decision point (PDP) writes them.
+; Both are compact JSON, with members in one order.
+;
+; A reader takes more than this. AuthZEN 1.0, section 10.1.1, lets a JSON
+; object's members come in any order, with whitespace, and with members that
+; the reader doesn't know. crates/authzen reads answers so, except that a
+; permit's context may hold nothing it doesn't know.
+;
+; What this grammar doesn't say: a request or an answer is at most 65,536
+; octets; an object has no name twice; an attribute nests at most 8 structs
+; and sequences; and a page token is at most 1,024 octets. An integer of an
+; attribute that is a string of digits is one json-string here.
+
+; ---- Requests --------------------------------------------------------
+; AuthZEN 1.0, sections 6.1, 7.1, 8.4.1 and 8.6.1.
+authzen-evaluate = "{" authzen-subject "," authzen-action "," authzen-resource
+                   "," authzen-context "}"
+authzen-evaluations = "{" authzen-subject "," authzen-context
+                   "," %x22 %s"evaluations" %x22 ":["
+                   authzen-question *63( "," authzen-question ) "]"
+                   "," authzen-options "}"
+authzen-question = "{" authzen-action "," authzen-resource "}"
+authzen-options  = %x22 %s"options" %x22 ":{" %x22 %s"evaluations_semantic" %x22
+                   ":" %x22 authzen-semantic %x22 "}"
+authzen-semantic = %s"execute_all" / %s"deny_on_first_deny"
+                 / %s"permit_on_first_permit"
+; The subject is what is searched for, so it has a type and no ID.
+authzen-search-subject = "{" %x22 %s"subject" %x22 ":{" authzen-principal-type "}"
+                   "," authzen-action "," authzen-resource "," authzen-context
+                   [ "," authzen-next ] "}"
+authzen-search-action = "{" authzen-subject "," authzen-resource
+                   "," authzen-context [ "," authzen-next ] "}"
+; The token that the page before gave.
+authzen-next     = %x22 %s"page" %x22 ":{" %x22 %s"token" %x22 ":" json-string "}"
+
+authzen-subject  = %x22 %s"subject" %x22 ":" authzen-principal
+authzen-principal = "{" authzen-principal-type "," authzen-id "}"
+authzen-principal-type = %x22 %s"type" %x22 ":" %x22 %s"aspis.principal" %x22
+authzen-id       = %x22 %s"id" %x22 ":" json-id
+; Only a method: never a group, and never "*".
+authzen-action   = %x22 %s"action" %x22 ":" authzen-method
+authzen-method   = "{" %x22 %s"name" %x22 ":" %x22 action-name %x22 "}"
+
+authzen-resource = %x22 %s"resource" %x22 ":{" authzen-type "," authzen-id
+                   "," %x22 %s"properties" %x22 ":" authzen-properties "}"
+authzen-type     = %x22 %s"type" %x22 ":" %x22 type-name %x22
+authzen-entity   = "{" authzen-type "," authzen-id "}"
+authzen-properties = "{" [ authzen-attributes [ "," authzen-parents ] / authzen-parents ] "}"
+; The object's direct parents. No attribute's name begins with "@".
+authzen-parents  = %x22 %s"@parents" %x22 ":["
+                   authzen-entity *63( "," authzen-entity ) "]"
+authzen-attributes = authzen-attribute *63( "," authzen-attribute )
+authzen-attribute = %x22 member-name %x22 ":" authzen-value
+; ADR 0085, rule 3's table: bool; u8 to u32 and i8 to i32; every other
+; scalar, as a string; a struct, or an entity; a sequence, or flags.
+authzen-value    = json-bool / json-uint / "-" json-uint-nz / json-string
+                 / authzen-struct / authzen-seq
+authzen-struct   = "{" [ authzen-attributes ] "}"
+authzen-seq      = "[" [ authzen-value *( "," authzen-value ) ] "]"
+
+; ADR 0085, rule 7. Nothing else is in AuthZEN's context.
+authzen-context  = %x22 %s"context" %x22 ":{" %x22 %s"aspis" %x22 ":{"
+                   [ authzen-token "," ] authzen-channel
+                   [ "," %x22 %s"min_epoch" %x22 ":" authzen-epoch-text ] "}}"
+; The verified claims of the token the session was bound with.
+authzen-token    = %x22 %s"token" %x22 ":{" %x22 %s"iss" %x22 ":" json-string
+                   "," %x22 %s"scopes" %x22 ":["
+                   [ json-string *63( "," json-string ) ] "]"
+                   "," %x22 %s"exp" %x22 ":" %x22 authzen-long %x22
+                   [ "," %x22 %s"acr" %x22 ":" json-string ]
+                   [ "," %x22 %s"auth_time" %x22 ":" %x22 authzen-long %x22 ] "}"
+authzen-channel  = %x22 %s"channel" %x22 ":" ( %x22 %s"local" %x22
+                 / %x22 %s"remote" %x22 "," %x22 %s"node" %x22 ":" json-id )
+; Cedar has no number over 2^63 - 1.
+authzen-long     = json-uint
+                   ; constraint: at most 9223372036854775807
+authzen-epoch-text = %x22 authzen-epoch %x22
+authzen-epoch    = json-uint-nz
+                   ; constraint: at most 18446744073709551615
+
+; ---- Answers ---------------------------------------------------------
+; AuthZEN 1.0, sections 5.5, 7.2 and 8.3.
+authzen-decision = authzen-permit / authzen-denial
+authzen-decisions = "{" %x22 %s"evaluations" %x22 ":["
+                   authzen-decision *63( "," authzen-decision ) "]}"
+; What a permit rests on: at least one policy.
+authzen-permit   = "{" %x22 %s"decision" %x22 ":" %s"true" "," authzen-answer
+                   authzen-policies authzen-key *127( "," authzen-key ) "]"
+                   "," authzen-depends "," authzen-epoch-member "}}}"
+; A denial may say what it rests on, and what may be done about it.
+authzen-denial   = "{" %x22 %s"decision" %x22 ":" %s"false"
+                   [ "," authzen-answer
+                   [ authzen-policies [ authzen-key *127( "," authzen-key ) ] "]"
+                   "," authzen-depends "," ]
+                   authzen-epoch-member [ "," authzen-step-up ]
+                   [ "," authzen-reason ] "}}" ] "}"
+authzen-answer   = %x22 %s"context" %x22 ":{" %x22 %s"aspis" %x22 ":{"
+authzen-policies = %x22 %s"policies" %x22 ":["
+authzen-depends  = %x22 %s"depends" %x22 ":["
+                   [ authzen-key *511( "," authzen-key ) ] "]"
+authzen-epoch-member = %x22 %s"epoch" %x22 ":" authzen-epoch-text
+; A path in the authorization tree: the tree's number, then a key.
+authzen-key      = %x22 "0" 65hex %x22
+; RFC 9470's terms. At least one of the two.
+authzen-step-up  = %x22 %s"step_up" %x22 ":{"
+                   ( authzen-acr [ "," authzen-max-age ] / authzen-max-age ) "}"
+authzen-acr      = %x22 %s"acr_values" %x22 ":" json-string
+authzen-max-age  = %x22 %s"max_age" %x22 ":" %x22 authzen-long %x22
+; Over HTTPS only: over RPC a stale tree is a system error.
+authzen-reason   = %x22 %s"reason" %x22 ":" %x22 %s"tree_too_stale" %x22
+
+authzen-subjects = "{" [ authzen-page "," ] %x22 %s"results" %x22 ":["
+                   [ authzen-principal *255( "," authzen-principal ) ] "]}"
+authzen-actions  = "{" [ authzen-page "," ] %x22 %s"results" %x22 ":["
+                   [ authzen-method *255( "," authzen-method ) ] "]}"
+; An empty token ends the search.
+authzen-page     = %x22 %s"page" %x22 ":{" %x22 %s"next_token" %x22 ":" json-string "}"

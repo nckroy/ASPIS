@@ -2184,3 +2184,41 @@ fn tree_record_checks_catch_a_wrong_reader() {
         assert_eq!(faults.len(), 15, "{faults:?}");
     });
 }
+
+/// `authzen-answer`'s model catches a reader that is wrong either way: one
+/// that refuses good answers, gives another reason, or reads a permit as a
+/// denial (`fuzz_gate::authzen_targets`).
+#[test]
+fn authzen_model_catches_a_broken_reader() {
+    use aspis_authzen::Refused;
+    use fuzz_gate::authzen_targets::{answer_seeds, frame, judge_broken};
+    let seeds = answer_seeds();
+    let seed = |name: &str| seeds.iter().find(|(n, _)| n == name).unwrap().1.clone();
+    let permit = seed("same-epoch");
+    let unknown = seed("refused-unknown");
+    let twice = seed("refused-json");
+
+    // The library's own verdicts pass.
+    judge_broken(&unknown, Some(Refused::Unknown));
+    judge_broken(&twice, Some(Refused::Json));
+    judge_broken(&frame(0, 0, r#"{"decision":false}"#), None);
+
+    let caught: [(&[u8], Option<Refused>); 7] = [
+        // A permit read as a denial, and a permit with a condition the
+        // reader missed.
+        (&permit, None),
+        (&unknown, None),
+        // A duplicate name, taken.
+        (&twice, None),
+        // Good answers refused.
+        (&permit, Some(Refused::Json)),
+        (&permit, Some(Refused::Epoch)),
+        // The wrong reason.
+        (&unknown, Some(Refused::Shape)),
+        (&twice, Some(Refused::Shape)),
+    ];
+    for (i, (input, refused)) in caught.into_iter().enumerate() {
+        let r = std::panic::catch_unwind(|| judge_broken(input, refused));
+        assert!(r.is_err(), "case {i}: {refused:?} passed the model");
+    }
+}

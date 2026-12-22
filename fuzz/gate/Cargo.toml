@@ -102,6 +102,12 @@ aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
 aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
 # C27's authorization tree (ADR 0084), for the `tree-` targets.
 aspis-tree = { path = "../../crates/tree" }
+# C31's reader of AuthZEN answers, for `authzen-answer`, and its oracle,
+# serde_json, in fuzz/ only (ADR 0068, rule 3). The pin is fuzz/cedar's,
+# where the reason stands: later versions bring in a license that isn't on
+# ADR 0008, rule 4's list.
+aspis-authzen = { path = "../../crates/authzen" }
+serde_json = "=1.0.153"
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
