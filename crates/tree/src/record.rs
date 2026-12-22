@@ -26,6 +26,7 @@
 //! fresh, or that a grantee exists. The writer checks those (C30).
 
 use alloc::{vec, vec::Vec};
+use core::ops::RangeInclusive;
 
 use aspis_interfaces::aspis::tree::record::v1::MINOR;
 pub use aspis_interfaces::aspis::tree::record::v1::types::{
@@ -47,6 +48,12 @@ use crate::{
     path::Path,
 };
 
+/// The seconds that a realm may let a node go on deciding from its copy of
+/// the tree without a confirmation.
+pub const STALENESS_S: RangeInclusive<u32> = 120..=86_400;
+/// The fewest days that a realm may keep its audit log.
+pub const KEEP_LOG_DAYS_MIN: u32 = 7;
+
 /// Why a record is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RecordError {
@@ -65,6 +72,10 @@ pub enum RecordError {
     Order,
     /// An empty name or domain.
     Name,
+    /// A realm whose `staleness_s` isn't one of [`STALENESS_S`].
+    Staleness,
+    /// A realm whose `keep_log_days` is less than [`KEEP_LOG_DAYS_MIN`].
+    KeepLog,
     /// An object head with generation 0.
     Generation,
     /// An object head whose highest first level is above 2^24 - 1.
@@ -128,7 +139,17 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
     let key = Key::parse(path).ok_or(RecordError::Place)?;
     match (&key, &entry) {
         (_, Entry::Unknown_ { .. }) => return Err(RecordError::Unknown),
-        (Key::Realm, Entry::Realm(realm)) => name(&realm.domain)?,
+        (Key::Realm, Entry::Realm(realm)) => {
+            name(&realm.domain)?;
+            need(
+                STALENESS_S.contains(&realm.staleness_s),
+                RecordError::Staleness,
+            )?;
+            need(
+                realm.keep_log_days >= KEEP_LOG_DAYS_MIN,
+                RecordError::KeepLog,
+            )?;
+        }
         (Key::Head(object), Entry::Object(head)) => {
             need(object_key(&head.object) == *object, RecordError::Place)?;
             need(head.generation != 0, RecordError::Generation)?;

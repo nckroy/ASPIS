@@ -10,14 +10,16 @@ mod common;
 
 use std::{
     collections::BTreeMap,
-    num::{NonZeroU8, NonZeroU32},
+    num::{NonZeroU8, NonZeroU32, NonZeroU64},
 };
 
 use abnf::{Context, Grammar, LoadOptions};
+use aspis_crypto::hash::sha3_256;
 use aspis_object_id::ObjectId;
 use aspis_tree::{
     Addr, Answer, Builder, Change, Hash, Item, Key, Link, Node, Path, Prefix, Proof, RecordRef,
-    Was, apply, hash,
+    Was, apply,
+    hash::{self, AuditPart},
     key::{IssuerPart, Levels, ObjectKey, expiry_week},
     prove, root,
 };
@@ -265,6 +267,13 @@ fn every_line() {
         let rule = grammar.rule(rule).unwrap();
         grammar.matches_constrained(rule, octets, &Context::default()) == Ok(true)
     };
+    // The hash of an input written out here, which the grammar takes too.
+    let by_hand = |input: &[u8]| {
+        let input = [&b"aspis.tree/1"[..], input].concat();
+        assert!(in_grammar("tree-hash-input", &input), "{input:02x?}");
+        sha3_256(&input)
+    };
+    let mut link_before = None;
     let mut trees: BTreeMap<String, Tree> = BTreeMap::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     let mut bodies = Vec::new();
@@ -312,6 +321,43 @@ fn every_line() {
                 ))
             }
             ["key-id", key] => hash::key_id(&array(key)).to_string(),
+            ["audit-part", part, salt, content] => {
+                let (salt, content) = (array(salt), octets(content));
+                let part = match part {
+                    "1" => AuditPart::What,
+                    "2" => AuditPart::Who,
+                    _ => panic!("line {n}: no part {part}"),
+                };
+                let input = [&b"\x09"[..], &[part as u8], &salt, &content].concat();
+                let ours = hash::audit_part(part, &salt, &content).to_string();
+                assert_eq!(hex(&by_hand(&input)), ours, "line {n}");
+                ours
+            }
+            ["audit-link", kind, number, previous, what, who] => {
+                let (kind, number) = (kind.parse().unwrap(), number.parse().unwrap());
+                let [previous, what, who] =
+                    [previous, what, who].map(|h| Hash::from_octets(array(h)));
+                // The lines are a chain, but for the last, whose number is
+                // the highest.
+                if NonZeroU64::MIN == number {
+                    assert_eq!(previous, hash::NO_LINK);
+                } else {
+                    assert_eq!(Some(previous), link_before, "line {n}");
+                }
+                let input = [
+                    &b"\x08"[..],
+                    &[NonZeroU8::get(kind)],
+                    &NonZeroU64::get(number).to_be_bytes(),
+                    previous.as_octets(),
+                    what.as_octets(),
+                    who.as_octets(),
+                ]
+                .concat();
+                let ours = hash::audit_link(kind, number, &previous, &what, &who);
+                assert_eq!(by_hand(&input), ours.octets(), "line {n}");
+                link_before = Some(ours);
+                ours.to_string()
+            }
             ["path", what, ref args @ ..] => {
                 let key = key(what, args);
                 assert_eq!(Key::parse(&key.path()), Some(key), "line {n}");
@@ -406,6 +452,8 @@ fn every_line() {
     // Every kind of line that the script knows.
     let kinds = [
         "answer",
+        "audit-link",
+        "audit-part",
         "body",
         "body-hash",
         "branch",

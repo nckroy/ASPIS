@@ -25,18 +25,32 @@ t-principal-state = %x22 ( %s"admitted" / %s"active" / %s"suspended" ) %x22 / t-
 t-realm-record = "{" t-realm-record--realm t-realm-record---a1 "}"
 t-realm-record--realm = %x22 %s"realm" %x22 ":" json-id
 t-realm-record--domain = %x22 %s"domain" %x22 ":" json-string
+t-realm-record--staleness-s = %x22 %s"staleness_s" %x22 ":" t-realm-record--staleness-s---value
+t-realm-record--staleness-s---value = json-uint
+    ; constraint: at most 4294967295
+t-realm-record--keep-log-days = %x22 %s"keep_log_days" %x22 ":" t-realm-record--keep-log-days---value
+t-realm-record--keep-log-days---value = json-uint
+    ; constraint: at most 4294967295
 t-realm-record---unknown = %x22 "@" t-realm-record---unknown-tag %x22 ":" json-bytes
 t-realm-record---unknown-tag = json-uint
-    ; constraint: in 3..65535
+    ; constraint: in 5..65535
 t-realm-record---unknowns = t-realm-record---unknown *( "," t-realm-record---unknown )
 t-realm-record---a1 = "," t-realm-record--domain t-realm-record---a2
-t-realm-record---a2 = *1( "," t-realm-record---unknowns )
+t-realm-record---a2 = "," t-realm-record--staleness-s t-realm-record---a3
+t-realm-record---a3 = "," t-realm-record--keep-log-days t-realm-record---a4
+t-realm-record---a4 = *1( "," t-realm-record---unknowns )
     ; constraint: ascending t-realm-record---unknown-tag
 
 ; realm_record, strict
-r-realm-record = "{" r-realm-record--realm "," r-realm-record--domain "}"
+r-realm-record = "{" r-realm-record--realm "," r-realm-record--domain "," r-realm-record--staleness-s "," r-realm-record--keep-log-days "}"
 r-realm-record--realm = %x22 %s"realm" %x22 ":" json-id
 r-realm-record--domain = %x22 %s"domain" %x22 ":" json-string
+r-realm-record--staleness-s = %x22 %s"staleness_s" %x22 ":" r-realm-record--staleness-s---value
+r-realm-record--staleness-s---value = json-uint
+    ; constraint: at most 4294967295
+r-realm-record--keep-log-days = %x22 %s"keep_log_days" %x22 ":" r-realm-record--keep-log-days---value
+r-realm-record--keep-log-days---value = json-uint
+    ; constraint: at most 4294967295
 
 ; object_head
 t-object-head = "{" t-object-head--object t-object-head---a1 "}"

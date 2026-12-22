@@ -6,7 +6,8 @@ edition 2026;
 //! the octets behind a leaf mean. It has no methods. The authorization
 //! service's own interfaces carry a record as octets.
 //!
-//! C27 writes it, and C30 publishes it when it stores the first record.
+//! C27 writes it. It stays unpublished until C35 founds the first realm that
+//! is kept.
 //!
 //! One stored record is one `entry`, of at most 65,536 octets. A leaf
 //! commits to the stored octets, so a reader keeps what it doesn't know,
@@ -62,6 +63,13 @@ interface record {
         realm: id,
         /// The realm's domain name.
         domain: string<253>,
+        /// How long a node may go on deciding from its copy of the tree
+        /// after the last answer that confirmed it, in seconds: 120 to
+        /// 86,400.
+        staleness_s: u32,
+        /// How many days the audit log keeps what changed and who asked for
+        /// it, at least 7. The hashes of the log stay longer.
+        keep_log_days: u32,
     }
 
     /// The head of an object's grants. It decides which object the key is

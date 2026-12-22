@@ -67,6 +67,22 @@ fn the_model_is_the_golden_files() {
             assert_eq!(hex(&hash), want, "{kind}");
         }
     }
+    let mut links = 0;
+    for (words, want) in targets::golden("audit-part") {
+        let salt = unhex(words[1]).try_into().unwrap();
+        let octets = targets::golden_octets(words[2]);
+        let hash = model::audit_part(words[0].parse().unwrap(), &salt, &octets);
+        assert_eq!(hex(&hash), want, "{words:?}");
+        links += 1;
+    }
+    for (words, want) in targets::golden("audit-link") {
+        let [previous, what, who] = [2, 3, 4].map(|n| unhex(words[n]).try_into().unwrap());
+        let (kind, number) = (words[0].parse().unwrap(), words[1].parse().unwrap());
+        let hash = model::audit_link(kind, number, &previous, [&what, &who]);
+        assert_eq!(hex(&hash), want, "{words:?}");
+        links += 1;
+    }
+    assert_eq!(links, 5 + 3);
     // Each kind of key.
     for (_, octets) in targets::golden("path") {
         assert!(model::kind(&path(octets)).is_some(), "{octets}");

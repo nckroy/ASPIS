@@ -45,6 +45,18 @@ fn derived(tree: u8, kind: u8, input: &[u8]) -> Digest {
     h(7, &[&[tree, kind], input])
 }
 
+/// A part of an entry of the audit log: 1 what, or 2 who (kind `09`).
+pub fn audit_part(part: u8, salt: &[u8; 16], octets: &[u8]) -> Digest {
+    h(9, &[&[part], salt, octets])
+}
+
+/// A link of the audit log, from the link before it and its parts' hashes
+/// (kind `08`).
+pub fn audit_link(kind: u8, number: u64, previous: &Digest, parts: [&Digest; 2]) -> Digest {
+    let number = number.to_be_bytes();
+    h(8, &[&[kind], &number, previous, parts[0], parts[1]])
+}
+
 /// Bit `n` of an octet string. Bit 0 is the first octet's highest.
 fn bit(octets: &[u8], n: usize) -> bool {
     octets[n / 8] & (0x80 >> (n % 8)) != 0
@@ -541,6 +553,9 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
         1 => {
             f.take(32);
             need(!f.long().is_empty(), "name");
+            // Seconds, then days (rule 9).
+            need((120..=86_400).contains(&f.u32()), "staleness");
+            need(f.u32() >= 7, "keep-log");
         }
         2 => {
             f.take(64);

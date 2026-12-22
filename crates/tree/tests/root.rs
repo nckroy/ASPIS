@@ -86,6 +86,82 @@ fn a_history_with_a_new_key() {
     assert_eq!(next, Err(RootError::Epoch));
 }
 
+/// A new key goes on from a body that nobody signed (C30a): the old key is
+/// gone, or the disk was restored.
+#[test]
+fn a_new_generation_after_an_unsigned_body() {
+    let keys = keys();
+    let old = tree_key(3, &keys[0]);
+    let first = Fields {
+        generation: 3,
+        ..Fields::first(&keys[0])
+    };
+    let first = first.verified(&keys[0]);
+    let unsigned = RootBody::next(&first, &old, contents(2, Date::new(5, 6))).unwrap();
+    let after = |last: &RootBody, generation, key: usize| {
+        RootBody::next_generation(last, &tree_key(generation, &keys[key]), contents(3, None))
+    };
+    // The same generation, by either key, and lower ones.
+    for generation in [1, 2, 3] {
+        for key in [0, 1] {
+            let got = after(&unsigned, generation, key);
+            assert_eq!(got, Err(RootError::Generation), "{generation}, {key}");
+        }
+    }
+    // The next, and one that skips some.
+    let new = after(&unsigned, 4, 1).unwrap();
+    assert!(after(&unsigned, u32::MAX, 1).is_ok());
+    assert_eq!((new.epoch().get(), new.generation().get()), (3, 4));
+    assert_eq!(new.previous(), Some(&unsigned.hash()));
+    assert_eq!(new.realm(), unsigned.realm());
+    assert_eq!(new.key_id(), tree_key(4, &keys[1]).id());
+    assert_eq!(*new.contents(), contents(3, None));
+    assert_eq!(RootBody::decode(&new.octets()), Ok(new));
+
+    let new = new.sign(&keys[1], &RANDOMNESS).unwrap();
+    let new = new.verify(&realm(), &tree_key(4, &keys[1])).unwrap();
+    // A follower that saw the last signed root takes it, and so does one
+    // that saw a fork, one that saw the lost root, and one that a restore
+    // left far ahead.
+    let ahead = Fields {
+        generation: 3,
+        epoch: 900,
+        previous: [9; 32],
+        ..Fields::first(&keys[0])
+    };
+    let lost = unsigned.sign(&keys[0], &RANDOMNESS).unwrap();
+    let lost = lost.verify(&realm(), &old).unwrap();
+    let other = Fields {
+        generation: 3,
+        tree: [77; 32],
+        ..Fields::first(&keys[0])
+    };
+    for (seen, forked) in [
+        (vec![first], false),
+        (vec![first, lost], false),
+        (vec![first, other.verified(&keys[0])], true),
+        (vec![ahead.verified(&keys[0])], false),
+    ] {
+        let mut follower = Follower::new(realm());
+        for root in &seen {
+            let _ = follower.accept(root);
+        }
+        assert_eq!(follower.is_forked(), forked);
+        assert_eq!(follower.accept(&new), Ok(Step::Newer));
+        assert_eq!(follower.last(), Some(&new));
+        // And nothing of the old generation after it.
+        assert_eq!(follower.accept(&first), Err(Refusal::OldKey));
+    }
+
+    // No epoch comes after the last, and the one before it is fine.
+    let mut last = Fields::first(&keys[0]);
+    last.epoch = u64::MAX;
+    assert_eq!(after(&last.body(), 2, 1), Err(RootError::Epoch));
+    last.epoch -= 1;
+    let end = after(&last.body(), 2, 1).unwrap();
+    assert_eq!(end.epoch().get(), u64::MAX);
+}
+
 #[test]
 fn a_key_service_signs() {
     // C25's service gets the body's octets, and gives back a signature's.

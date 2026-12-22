@@ -21,28 +21,40 @@ ok@t-principal-state	"admitted"
 ok@t-principal-state	"active"
 ok@t-principal-state	"suspended"
 ok@t-principal-state	255
-ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}
-ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}
-ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":""}
-ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"aspis"}
-ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"\xf0\x9f\x98\x80"}
-ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
-ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","@3":"AQI"}
-ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","@3":"AQI"}
-err@t-realm-record	{ "realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}
-err@t-realm-record	{"domain":"","realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
-err@t-realm-record	{ "realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}
-err@t-realm-record	{"domain":"aspis","realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
-ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}
-ok@r-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}
-ok@r-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":""}
-ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"aspis"}
-ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"\xf0\x9f\x98\x80"}
-ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
-err@r-realm-record	{ "realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}
-err@r-realm-record	{"domain":"","realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
-err@r-realm-record	{ "realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}
-err@r-realm-record	{"domain":"aspis","realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}
+ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}
+ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"","staleness_s":0,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"aspis","staleness_s":0,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"\xf0\x9f\x98\x80","staleness_s":0,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"a\\"\\\\\\n\\u0001/\xc3\xa9","staleness_s":0,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":4294967295,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":1,"keep_log_days":0}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":4294967295}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":1}
+ok@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0,"@5":"AQI"}
+ok@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1,"@5":"AQI"}
+err@t-realm-record	{ "realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}
+errc@t-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}
+err@t-realm-record	{"domain":"","realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","staleness_s":0,"keep_log_days":0}
+err@t-realm-record	{ "realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}
+errc@t-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":99999999999999999999,"keep_log_days":1}
+err@t-realm-record	{"domain":"aspis","realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","staleness_s":1,"keep_log_days":1}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}
+ok@r-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}
+ok@r-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"","staleness_s":0,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"aspis","staleness_s":0,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"\xf0\x9f\x98\x80","staleness_s":0,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"a\\"\\\\\\n\\u0001/\xc3\xa9","staleness_s":0,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":4294967295,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":1,"keep_log_days":0}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":4294967295}
+ok@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":1}
+err@r-realm-record	{ "realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}
+errc@r-realm-record	{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}
+err@r-realm-record	{"domain":"","realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","staleness_s":0,"keep_log_days":0}
+err@r-realm-record	{ "realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}
+errc@r-realm-record	{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":99999999999999999999,"keep_log_days":1}
+err@r-realm-record	{"domain":"aspis","realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","staleness_s":1,"keep_log_days":1}
 ok@t-object-head	{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}
 ok@t-object-head	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","object_type":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","generation":1,"highest_grant":1}
 ok@t-object-head	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}
@@ -339,8 +351,8 @@ err@r-certificate	{ "issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667
 err@r-certificate	{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":0,"nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
 errc@r-certificate	{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
 err@r-certificate	{"serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}
-ok@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}}
-ok@t-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}}
+ok@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
+ok@t-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}}
 ok@t-entry	{"object":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}}
 ok@t-entry	{"object":{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","object_type":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","generation":1,"highest_grant":1}}
 ok@t-entry	{"grant":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","grantee":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","template":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","epoch":"0","may_pass_on":0,"highest_child":0}}
@@ -360,10 +372,12 @@ ok@t-entry	{"issuer":{"issuer":"01122334-4556-6778-899a-abbccddeef00-11223344556
 ok@t-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","serial":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signed_part":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":0}}
 ok@t-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
 ok@t-entry	{"@11":"AQI"}
-err@t-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}}
-err@t-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}}
-ok@r-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}}
-ok@r-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}}
+err@t-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
+errc@t-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
+err@t-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}}
+errc@t-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":99999999999999999999,"keep_log_days":1}}
+ok@r-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
+ok@r-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}}
 ok@r-entry	{"object":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","object_type":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","generation":0,"highest_grant":0}}
 ok@r-entry	{"object":{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","object_type":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","generation":1,"highest_grant":1}}
 ok@r-entry	{"grant":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","grantee":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","template":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","epoch":"0","may_pass_on":0,"highest_child":0}}
@@ -383,5 +397,7 @@ ok@r-entry	{"issuer":{"issuer":"01122334-4556-6778-899a-abbccddeef00-11223344556
 ok@r-entry	{"certificate":{"issuer":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","serial":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"principal":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signed_part":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":0}}
 ok@r-entry	{"certificate":{"issuer":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","serial":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"principal":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","key":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"signed_part":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"not_before":{"seconds":"0","nanos":0},"not_after":{"seconds":"0","nanos":0},"profile":1}}
 ok@r-entry	{"@11":"AQI"}
-err@r-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":""}}
-err@r-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis"}}
+err@r-entry	{ "realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":0,"keep_log_days":0}}
+errc@r-entry	{"realm":{"realm":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","domain":"","staleness_s":99999999999999999999,"keep_log_days":0}}
+err@r-entry	{ "realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":1,"keep_log_days":1}}
+errc@r-entry	{"realm":{"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","domain":"aspis","staleness_s":99999999999999999999,"keep_log_days":1}}
