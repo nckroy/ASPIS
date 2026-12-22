@@ -58,6 +58,8 @@ macro_rules! kinds {
 }
 
 pub mod abnf_targets;
+pub mod authz_model;
+pub mod authz_targets;
 pub mod authzen_targets;
 pub mod boot_targets;
 pub mod call_client_target;
@@ -1870,6 +1872,44 @@ pub const RPC_TRANSLATE: Target = Target {
     dict: dict::rpc,
 };
 
+/// What the authorization service stores beside the tree (C30a;
+/// [`authz_targets`]). A part of a log's entry is judged by the generated
+/// grammar of `aspis.audit/1`, and a root's body by the tree's, so `grammar`
+/// is None, as for `tree-record`.
+pub const AUTHZ_STATE: Target = Target {
+    name: "authz-state",
+    chunk: "C30a",
+    adr: "0084, rules 3 and 11; 0068, rules 4 and 5",
+    paths: &["crates/authz"],
+    // The tree's hashes and roots, the reference matcher and the two
+    // grammars, and what the interface's binding is made of.
+    extra_paths: &[
+        "crates/tree",
+        "grammars/authorization-tree.abnf",
+        "crates/abnf",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/audit",
+        "interfaces/aspis/time/date",
+        "grammars/core.abnf",
+        "crates/object-id",
+        "crates/crypto",
+        "Cargo.toml",
+    ],
+    max_len: authz_targets::STATE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: authz_targets::state,
+    kinds: authz_targets::STATE_KINDS,
+    kinds_of: authz_targets::state_kinds,
+    seeds: authz_targets::state_seeds,
+    dict: dict::authz_state,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1898,8 +1938,9 @@ pub const RPC_TRANSLATE: Target = Target {
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
 /// [`key_targets`]), the network's two `net-` rows (C75; [`net_targets`]),
-/// and C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
-/// ([`rpc_targets`]), which are last. The order matters: the nightly deals
+/// C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
+/// ([`rpc_targets`]), and the authorization service's `authz-state` (C30a;
+/// [`authz_targets`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1971,12 +2012,13 @@ pub const TARGETS: &[Target] = &[
     RPC_FRAME,
     RPC_TRANSLATE,
     QUIC_HANDSHAKE,
+    AUTHZ_STATE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 66
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 67
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

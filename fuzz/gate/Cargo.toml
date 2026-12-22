@@ -109,6 +109,8 @@ aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.153"
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
+# C30a's stored forms of the authorization service, for `authz-state`.
+aspis-authz = { path = "../../crates/authz" }
 # C75's packet codec and stack, for `net-frame` and `net-stack`. `testing`
 # adds the second writer of frames, whose good and bad frames are the seeds,
 # and what the stack is watched with.
@@ -232,3 +234,7 @@ path = "tests/peers.rs"
 [[test]]
 name = "peers_heap"
 path = "tests/peers_heap.rs"
+
+[[test]]
+name = "authz_heap"
+path = "tests/authz_heap.rs"

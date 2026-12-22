@@ -542,6 +542,23 @@ pub fn key_record() -> Vec<Vec<u8>> {
     d
 }
 
+/// `authz-state`: integers, the limits that the stored forms name, and
+/// pieces of what a life of the service stored: hashes, IDs and a body.
+pub fn authz_state() -> Vec<Vec<u8>> {
+    let mut d = literals(&["ASPISAZS", "ASPISTRT"]);
+    d.extend(be_integers());
+    for n in [48u32, 1_024, 32_767, 32_768, 262_144, 524_288] {
+        d.push(n.to_be_bytes().to_vec());
+    }
+    let header = crate::authz_targets::golden("header-realm");
+    // The realm's ID, the top, the newest link, and the body's hashes.
+    d.extend([280..312, 360..400, 408..448, 610..642, 650..682].map(|at| header[at].to_vec()));
+    // Both of a body's lengths, and the first octets of each arm of *what*.
+    d.extend([193u16, 205].map(|n| n.to_be_bytes().to_vec()));
+    d.extend((1..=6).map(|arm| vec![0, arm, 0, 0]));
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

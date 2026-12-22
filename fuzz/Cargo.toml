@@ -532,3 +532,10 @@ path = "fuzz_targets/rpc-translate.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "authz-state"
+path = "fuzz_targets/authz-state.rs"
+test = false
+doc = false
+bench = false
