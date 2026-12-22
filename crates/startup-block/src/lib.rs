@@ -128,7 +128,7 @@ pub mod kind {
     /// the root CNode `u64`; 8 its radix `u8`; 9 its guard size `u8`; 10
     /// reserved, 6 octets; 16 its guard `u64`; 24 the address space; 32
     /// the main thread; 40 the main scheduling context; 48 the fault
-    /// endpoint, or 0; 56 the manager session, or 0 (until C18); 64 the
+    /// endpoint, or 0; 56 the manager session (C18), or 0; 64 the
     /// first free slot. Each a `u64` capability address.
     pub const SELF: u32 = 4;
     /// UNTYPED: the process's untyped memory, for its own threads (K64).

@@ -855,7 +855,7 @@ pub const ELF_LOAD_PLAN: Target = Target {
     paths: &["crates/elf"],
     extra_paths: &[],
     // The root server's ELF is 37 KiB stripped, and test-root's, the
-    // largest committed seed, 205 KiB; 1 MiB holds programs of that kind
+    // largest committed seed, 433 KiB; 1 MiB holds programs of that kind
     // with room, and a relocation table of 40,960 entries.
     max_len: MIB,
     // The plan, the second oracle and a placement of up to PLACE_MAX
