@@ -7,15 +7,20 @@
 //! step 2). This test build (opt-level 1) is faster than the fuzz
 //! build, which adds debug assertions, overflow checks and coverage
 //! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
-//! took about twice as long. So each time here is multiplied by
-//! [`FUZZ_BUILD`] first, or by the factor measured on the target's
-//! costliest seed where that is larger ([`fuzz_build`]). The README
-//! sets a timeout so the slowest seed takes under a quarter of it on
-//! the machine that measures; this test holds the slowest seed to half,
-//! so a CI runner up to twice as slow still passes. The peak memory
-//! stays under half the bound. It prints each target's slowest three
-//! seeds and peak, as `fuzz measure` does. `fuzz replay` runs the same
-//! seeds in the fuzz binary, under the timeout itself.
+//! took about twice as long. The README sets a timeout so the slowest seed
+//! takes under a quarter of it, in the fuzz build, on the laptop that
+//! measures. This test holds each seed to a third
+//! ([`SEED`](cost::SEED), with each target's measured factor between the
+//! two builds), so a CI runner up to three times as slow still ends within
+//! the timeout. The peak memory stays under half the bound.
+//!
+//! Times here are costs: processor time against reference work timed right
+//! beside it, in the laptop's milliseconds ([`cost`]). So the test says
+//! the same on a slow or busy machine as on the laptop. It prints each
+//! target's slowest three seeds by a first, quick figure, the costliest
+//! by the careful one, and the peak ([`costliest`](cost::costliest)).
+//! `fuzz replay` runs the same seeds in the fuzz binary, under the timeout
+//! itself.
 //!
 //! `idl-front-end`'s costliest seed is `dense-minors`
 //! (`idl_targets::dense_minors_file`): the largest file of its kind that
@@ -57,51 +62,23 @@
 //! steps the allowance doesn't count, so the time is the check that
 //! bounds them: a case that spends the whole allowance took about 21 ms
 //! here and 74 ms in the fuzz binary on a laptop, 3.5 times as long, and
-//! the test holds it to half the timeout at that factor. The old 7.6 M
-//! steps took 132 ms here, about 460 ms at that factor, just under half
-//! the timeout on a laptop and over it on a runner as slow as CI's.
+//! the test holds it to a third of the timeout at that factor. The old
+//! 7.6 M steps took 132 ms here, about 460 ms at that factor, over it.
 //!
 //! It is its own test binary, with one test, so no other test's
 //! allocations reach the peak it measures.
 
 mod common;
 
-use std::time::Instant;
-
+use common::cost;
 use fuzz_gate::{SYNTHETIC_LIMITS, TARGETS, abnf_targets, idl_targets};
-
-/// How many times longer the fuzz build takes than this test build:
-/// measured about 2 on `idl-front-end`'s `dense-minors`.
-const FUZZ_BUILD: f64 = 2.0;
-
-/// [`FUZZ_BUILD`], or the factor measured on the target's costliest seed
-/// where that is larger: on a laptop, 3.5 for `abnf-generated`'s
-/// `every-input-runs-out`, 2.8 for `abnf-vectors`' long `kernel-args`
-/// lines, 2.9 for `crypto-differential`'s composite signing (2.6 for
-/// `crypto-decode`'s composite verification), 2.6 for
-/// `initfs-parse`'s `max-entries` (64 to 66 ms here, 163 to 168 ms in
-/// the fuzz binary; `grammar-max` took 40 ms and 84 to 89 ms), and 6.2
-/// for `elf-load-plan`'s `most-relocations` (1.3 ms here, 8 ms there,
-/// its 40,960 relocations read several times over), and 5 for
-/// `store-mount`'s `max-len` (3 ms here, 15 ms there).
-fn fuzz_build(target: &str) -> f64 {
-    match target {
-        "abnf-generated" => 3.5,
-        "abnf-vectors" => 2.8,
-        "initfs-parse" => 2.6,
-        "elf-load-plan" => 6.2,
-        "store-mount" => 5.0,
-        t if t.starts_with("crypto-") => 2.9,
-        _ => FUZZ_BUILD,
-    }
-}
 
 /// A vector file of long `kernel-args` lines, whose steps are the
 /// costliest measured: 12 lines of 12,002 octets, each about 1 M steps.
 /// With 8 M steps a file, two checks of it took about 1.2 s here and
 /// over the 2 s timeout in the fuzz binary. With `VECTORS_LIMITS`' 1 M
 /// they took about 175 ms here and 0.5 s in the fuzz binary, 2.8 times as
-/// long ([`fuzz_build`]).
+/// long.
 fn kernel_args_lines() -> Vec<u8> {
     let mut f = b"# rule: kernel-args\n".to_vec();
     for _ in 0..12 {
@@ -138,36 +115,38 @@ fn targets_stay_within_their_bounds() {
             // The first run loads the embedded interfaces and grammars,
             // once a process, as libFuzzer's first input does.
             (t.run)(&seeds[0].1);
-            let mut times = Vec::new();
+            let limit = cost::limit(t, cost::SEED);
+            let names: Vec<&str> = seeds.iter().map(|(n, _)| n.as_str()).collect();
             let mut peak = 0usize;
-            for (name, bytes) in &seeds {
+            let most = cost::costliest(&names, limit, |i| {
                 fuzz_alloc::reset_peak();
                 let base = fuzz_alloc::live();
-                let start = Instant::now();
-                (t.run)(bytes);
-                let secs = start.elapsed().as_secs_f64();
+                (t.run)(&seeds[i].1);
                 peak = peak.max(fuzz_alloc::peak().saturating_sub(base));
-                times.push((secs, name.as_str()));
-            }
-            times.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let slowest: Vec<String> = times
+            });
+            let name = names[most.input];
+            let slowest: Vec<String> = most
+                .first
                 .iter()
                 .take(3)
-                .map(|(s, n)| format!("{n} {:.1} ms", s * 1e3))
+                .map(|&(s, i)| format!("{} {:.1} ms", names[i], s * 1e3))
                 .collect();
             eprintln!(
-                "{}: {} seeds; slowest {}; peak {:.1} MiB",
+                "{}: {} seeds; slowest {}; measured {}: {name} costs {:.1} of {:.1} ms; reference {:.1} ms; peak {:.1} MiB",
                 t.name,
                 seeds.len(),
                 slowest.join(", "),
+                most.careful,
+                most.secs * 1e3,
+                limit * 1e3,
+                most.reference * 1e3,
                 peak as f64 / f64::from(1u32 << 20)
             );
             assert!(
-                times[0].0 * fuzz_build(t.name) < f64::from(t.timeout_s) / 2.0,
-                "{}: {} took {:.0} ms, which in the fuzz build is over half the {} s timeout",
+                most.secs < limit,
+                "{}: {name} costs {:.0} ms of the laptop's time, which in the fuzz build is over a third of the {} s timeout",
                 t.name,
-                times[0].1,
-                times[0].0 * 1e3,
+                most.secs * 1e3,
                 t.timeout_s
             );
             assert!(
@@ -178,7 +157,7 @@ fn targets_stay_within_their_bounds() {
             );
         }
         // The steps a generated case takes from its allowance. They can't
-        // be more than it holds, so this only reports them; the time
+        // be more than it holds, so this only reports them; the cost
         // above bounds the case.
         let generated = fuzz_gate::target("abnf-generated").unwrap();
         let allowance = SYNTHETIC_LIMITS.file_steps;

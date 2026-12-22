@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the tests share: the repository's tracked files, each target's
-//! seeds, and a thread with room for the matcher's depth.
+//! seeds, a thread with room for the matcher's depth, and what a run
+//! costs ([`cost`]).
 
 #![allow(dead_code)]
+
+pub mod cost;
 
 use std::{
     path::{Path, PathBuf},

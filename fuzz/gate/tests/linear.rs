@@ -8,18 +8,18 @@
 //!   match within a linear step budget, so the matcher's work on them is
 //!   provably linear; on any other grammar the budget refuses superlinear
 //!   work (L22). Every repository vector is judged within [`FUZZ_LIMITS`].
-//! - **Scaling.** Each parser's time on 16n octets is at most 64 times its
-//!   time on n: linear work gives about 16, quadratic about 256. The
-//!   minimum of 7 timed batches keeps other load on the machine out of it.
+//! - **Scaling.** Each parser's processor time on 16n octets is at most 64
+//!   times its time on n: linear work gives about 16, quadratic about 256.
+//!   The two are timed in turn, and the median of several rounds taken, so
+//!   a slow or busy machine gives the same ratio ([`cost::growth`]).
 //! - **Depth.** Nesting 64 loads and 65 doesn't; the matcher's depth limit
 //!   ends a deep match with `Exhausted::Depth`, without overflowing the
 //!   stack.
 
 mod common;
 
-use std::time::Instant;
-
 use abnf::{Exhausted, Grammar, GrammarErrorKind, Kind, Limits, LoadOptions, constraint, vectors};
+use common::cost;
 use fuzz_gate::{
     AGREEMENT_MAX, FUZZ_LIMITS,
     repo::{self, GRAMMARS},
@@ -30,9 +30,9 @@ use fuzz_gate::{
 #[global_allocator]
 static ALLOC: fuzz_alloc::Bounded = fuzz_alloc::Bounded::unlimited();
 
-/// The allocator's peak is process-wide, and the timings feel other load,
-/// so this file's tests take turns: another test's allocations would
-/// otherwise count against the oracle test's peak.
+/// The allocator's peak is process-wide, so this file's tests take turns:
+/// another test's allocations would otherwise count against the oracle
+/// test's peak.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -135,8 +135,9 @@ fn idl_file(n: usize) -> Vec<u8> {
 /// The agreement oracles' grammars give a verdict on inputs of
 /// [`AGREEMENT_MAX`] octets, accepting and rejecting, within
 /// [`ORACLE_LIMITS`](fuzz_gate::ORACLE_LIMITS) and within half the
-/// targets' memory bound and timeout, so no input up to it is skipped
-/// (`oracle::grammar_accepts` panics on one the matcher can't judge).
+/// targets' memory bound and timeout ([`cost::LONGEST`]), so no input up to
+/// it is skipped (`oracle::grammar_accepts` panics on one the matcher
+/// can't judge).
 /// Inputs of 1 MiB, `abnf-constraint`'s longest, are judged here, beside
 /// the fuzzer, since one takes longer than the target's timeout.
 #[test]
@@ -181,6 +182,7 @@ fn the_oracles_judge_their_targets_longest_inputs() {
             .1;
         let names_max = fuzz_gate::target("idl-names").unwrap().max_len;
         let constraint = fuzz_gate::target("abnf-constraint").unwrap();
+        let watch = cost::Watch::new("the oracles");
         for (n, bounded) in [(AGREEMENT_MAX, true), (constraint.max_len, false)] {
             let mut cases: Vec<(&str, &str, Vec<u8>, bool)> = vec![
                 ("constraint", "constraint", words(n, b""), true),
@@ -222,20 +224,24 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                         },
                     )
                 };
+                watch.at(&format!("{grammar}/{rule} on {} octets", input.len()));
+                let judge = || {
+                    g.matches_constrained(g.rule(rule).unwrap(), &input, &abnf::Context::default())
+                };
                 fuzz_alloc::reset_peak();
                 let base = fuzz_alloc::live();
-                let t = Instant::now();
-                let got =
-                    g.matches_constrained(g.rule(rule).unwrap(), &input, &abnf::Context::default());
-                let secs = t.elapsed().as_secs_f64();
+                assert_eq!(
+                    judge(),
+                    Ok(want),
+                    "{grammar}/{rule} on {} octets",
+                    input.len()
+                );
                 let peak = fuzz_alloc::peak().saturating_sub(base);
                 eprintln!(
-                    "{grammar}/{rule}: {} octets, {want}: {:.0} ms, peak {:.1} MiB",
+                    "{grammar}/{rule}: {} octets, {want}: peak {:.1} MiB",
                     input.len(),
-                    secs * 1e3,
                     peak as f64 / f64::from(1u32 << 20)
                 );
-                assert_eq!(got, Ok(want), "{grammar}/{rule} on {} octets", input.len());
                 if bounded {
                     let t = fuzz_gate::TARGETS
                         .iter()
@@ -245,11 +251,15 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                         peak < (t.malloc_limit_mb as usize) << 19,
                         "{grammar}/{rule}: {peak} bytes"
                     );
-                    // Unoptimized test builds are slower than the fuzz
-                    // build, so this is a generous check.
+                    let secs = cost::cost(|| {
+                        std::hint::black_box(judge()).unwrap();
+                    });
+                    let limit = cost::limit(t, cost::LONGEST);
+                    eprintln!("    costs {:.1} of {:.1} ms", secs * 1e3, limit * 1e3);
                     assert!(
-                        secs < f64::from(t.timeout_s) / 2.0,
-                        "{grammar}/{rule}: {secs} s"
+                        secs < limit,
+                        "{grammar}/{rule}: {:.0} ms of the laptop's time",
+                        secs * 1e3
                     );
                 }
             }
@@ -319,36 +329,19 @@ fn every_wire_vector_is_judged() {
     });
 }
 
-/// The least time of 7 batches of `f`, in seconds.
-fn best_of_7(mut f: impl FnMut()) -> f64 {
-    (0..7)
-        .map(|_| {
-            let t = Instant::now();
-            f();
-            t.elapsed().as_secs_f64()
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
-/// Times `f` on `small` and on `large` (16 times as long), repeating the
-/// small one so each batch runs at least a few milliseconds, and asserts
-/// the per-call ratio is at most 64.
+/// Measures `f` on `small` and on `large` (16 times as long), and asserts
+/// that `large` takes at most 64 times as long.
 fn scales_linearly(what: &str, small: &[u8], large: &[u8], f: impl Fn(&[u8])) {
     assert!(large.len() >= 15 * small.len(), "{what}: the inputs");
-    let reps = 16;
-    let t_small = best_of_7(|| {
-        for _ in 0..reps {
-            f(std::hint::black_box(small));
-        }
-    }) / f64::from(reps);
-    let t_large = best_of_7(|| f(std::hint::black_box(large)));
-    let ratio = t_large / t_small.max(1e-9);
+    let _watch = cost::Watch::new(what);
+    let ratio = cost::growth(
+        || f(std::hint::black_box(small)),
+        || f(std::hint::black_box(large)),
+    );
     eprintln!(
-        "{what}: {} octets {:.3} ms, {} octets {:.3} ms, ratio {ratio:.1}",
+        "{what}: {} and {} octets, ratio {ratio:.1}",
         small.len(),
-        t_small * 1e3,
-        large.len(),
-        t_large * 1e3
+        large.len()
     );
     assert!(
         ratio <= 64.0,
@@ -816,10 +809,11 @@ fn stored_values_are_judged_up_to_their_length() {
 
 /// `idl-decode` judges its longest inputs within the limits its wire
 /// grammars match with ([`WIRE_LIMITS`](fuzz_gate::WIRE_LIMITS)), and
-/// within half its timeout in this build: for each rule each module
+/// within half its timeout ([`cost::LONGEST`]): for each rule each module
 /// reads, its longest seed padded to the target's longest input, a
 /// message past idl-rt's 16 KiB cap, with `a` (a text octet, which a
-/// string or an open tail takes) and with `0xff`. An input the grammar can't judge panics.
+/// string or an open tail takes) and with `0xff`. An input the grammar
+/// can't judge panics.
 #[test]
 fn idl_decode_judges_its_longest_inputs() {
     use fuzz_gate::idl_targets;
@@ -840,34 +834,36 @@ fn idl_decode_judges_its_longest_inputs() {
             }
         }
         let max = t.max_len;
-        let mut judged = 0;
-        let mut slowest = (0.0f64, String::new());
-        for (key, bytes) in &longest {
-            for pad in [b'a', 0xff] {
-                let mut input = bytes.clone();
-                input.resize(max, pad);
-                let start = Instant::now();
-                // None for a rule the reading minor lacks.
-                let j = idl_targets::decode_judged(&input);
-                let secs = start.elapsed().as_secs_f64();
-                judged += usize::from(j.is_some());
-                if secs > slowest.0 {
-                    slowest = (secs, format!("{key:?} padded with {pad:#04x}"));
-                }
-            }
-        }
+        let inputs: Vec<(String, Vec<u8>)> = longest
+            .iter()
+            .flat_map(|(key, bytes)| {
+                [b'a', 0xff].map(|pad| {
+                    let mut input = bytes.clone();
+                    input.resize(max, pad);
+                    (format!("{key:?} padded with {pad:#04x}"), input)
+                })
+            })
+            .collect();
+        let names: Vec<&str> = inputs.iter().map(|(n, _)| n.as_str()).collect();
+        // None for a rule the reading minor lacks.
+        let mut judged = vec![false; inputs.len()];
+        let limit = cost::limit(t, cost::LONGEST);
+        let most = cost::costliest(&names, limit, |i| {
+            judged[i] = idl_targets::decode_judged(&inputs[i].1).is_some();
+        });
+        let judged = judged.into_iter().filter(|&j| j).count();
+        let name = names[most.input];
         eprintln!(
-            "idl-decode: {} rules padded to {max} octets, {judged} judged; slowest {} at {:.1} ms",
+            "idl-decode: {} rules padded to {max} octets, {judged} judged; {name} costs {:.1} of {:.1} ms",
             longest.len(),
-            slowest.1,
-            slowest.0 * 1e3
+            most.secs * 1e3,
+            limit * 1e3
         );
         assert!(judged > 500, "{judged}");
         assert!(
-            slowest.0 < f64::from(t.timeout_s) / 2.0,
-            "{}: {:.0} ms",
-            slowest.1,
-            slowest.0 * 1e3
+            most.secs < limit,
+            "{name}: {:.0} ms of the laptop's time",
+            most.secs * 1e3
         );
     });
 }
