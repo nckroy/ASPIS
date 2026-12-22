@@ -525,8 +525,8 @@ pub const IDL_FRONT_END: Target = Target {
     // `dense-minors`, an 864 KiB file checked at the most minors the
     // entry visits, 19, is near the largest of its kind that checks
     // (`idl_targets::dense_minors_file`). It took 1.7 to 1.9 s in the
-    // fuzz build (0.84 s in the test build): under a fifth of 10 s, and
-    // on a CI runner twice as slow still under half (`tests/bounds.rs`).
+    // fuzz build (0.84 s in the test build): under a fifth of 10 s, and on
+    // a CI runner three times as slow under 6 s (`tests/bounds.rs`).
     timeout_s: 10,
     // libFuzzer holds a corpus of inputs up to 1 MiB, as for
     // abnf-grammar.
@@ -929,11 +929,11 @@ pub const INITFS_PARSE: Target = Target {
     // quadratic duplicate checks, the parse's and the determinism check's
     // (C17b's coverage review, which found the oracle quadratic too and
     // timing out at 4,095 entries). That is under a quarter of 1 s here,
-    // but `tests/bounds.rs`, which holds the test build's time at the
-    // measured 2.6 times to half the timeout, would pass a CI runner three
-    // times as slow with 2% to spare. So the timeout is 2 s: the fuzz
-    // binary takes under a tenth of it here, and under a quarter on such a
-    // runner. `grammar-max` took 40 ms and 84 to 89 ms. Peak memory,
+    // but half of it on a CI runner three times as slow, the slowest that
+    // `tests/bounds.rs` allows for when it holds the seeds to a third of
+    // the timeout here. So the timeout is 2 s: the fuzz binary takes under
+    // a tenth of it here, and about a quarter on such a runner.
+    // `grammar-max` took 40 ms and 84 to 89 ms. Peak memory,
     // 16 MiB, on `rebuild-max`: the rebuild's two images of 8 MiB.
     timeout_s: 2,
     rss_limit_mb: RSS_LIMIT_MB,
