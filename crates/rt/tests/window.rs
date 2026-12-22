@@ -316,3 +316,42 @@ fn memory_shared_with_a_device() {
     assert_eq!(w.into_window().unmap().unwrap().pages(), 2);
     assert!(mem.0[0x2000..].iter().all(|&b| b == 0xff));
 }
+
+/// A copy takes whole words where it can. Where it starts, how long it is,
+/// and what lies beside it make no difference.
+#[test]
+fn copies_at_every_place_and_length() {
+    let mut mem = Box::new(Pages([0; 3 * 4096]));
+    let at = mem.0.as_mut_ptr() as u64;
+    let _seen = backend(1, 0);
+    // SAFETY: `mem` is the tests' own, valid for reads and writes while the
+    // window lives, and nothing else touches it meanwhile.
+    let area = unsafe { Area::new(AddressSpace::from(Slot(0x20)), at, 1) }.unwrap();
+    let w = Rw::map_in(area, Memory::from(Slot(0x30)), 0).unwrap();
+    let whole = |w: &Rw| {
+        let mut all = [0u8; 64];
+        assert!(w.read(0, &mut all));
+        all
+    };
+    for start in 0..17 {
+        for n in 0..34 {
+            let there: [u8; 64] = core::array::from_fn(|i| i as u8 + 1);
+            for (i, &b) in there.iter().enumerate() {
+                assert!(w.write(i as u64, &[b]));
+            }
+            let mut out = vec![0; n];
+            assert!(w.read(start, &mut out));
+            let s = start as usize;
+            assert_eq!(out, there[s..s + n], "{n} from {start}");
+
+            let mut expected = there;
+            let new: Vec<u8> = (0..n).map(|i| 0x80 + i as u8).collect();
+            expected[s..s + n].copy_from_slice(&new);
+            assert!(w.write(start, &new));
+            assert_eq!(whole(&w), expected, "{n} to {start}");
+            expected[s..s + n].fill(0);
+            assert!(w.zero(start, n as u64));
+            assert_eq!(whole(&w), expected, "{n} zeros at {start}");
+        }
+    }
+}

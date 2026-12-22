@@ -20,8 +20,12 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-device is a test program: `cargo xtask boot-test` builds it");
 
+mod disk;
+mod t_block;
+mod t_block_read;
 mod t_entropy;
 mod t_no_role;
+mod t_pages;
 mod t_report;
 mod t_watchdog;
 mod virtio_rng_1;
@@ -33,8 +37,11 @@ use aspis_rt::start::Start;
 fn main(start: &mut Start<'_>) -> u64 {
     let behavior = env::get(start.environment(), "BEHAVIOR").unwrap_or(&[]);
     match behavior {
+        b"t-block" => with(start, "t-block", t_block::run),
+        b"t-block-read" => with(start, "t-block-read", t_block_read::run),
         b"t-entropy" => with(start, "t-entropy", t_entropy::run),
         b"t-no-role" => with(start, "t-no-role", t_no_role::run),
+        b"t-pages" => with(start, "t-pages", t_pages::run),
         b"t-report" => with(start, "t-report", t_report::run),
         b"t-watchdog" => with(start, "t-watchdog", t_watchdog::run),
         b"virtio-rng-1" => with(start, "virtio-rng-1", virtio_rng_1::run),

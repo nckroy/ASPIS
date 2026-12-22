@@ -6,7 +6,8 @@
 use aspis_call::limits::{Served, Tables, Timing, check};
 use aspis_driver::server::{GRANTS, LIMITS, giving};
 use aspis_interfaces::aspis::{
-    devices::v1 as devices, entropy::source::v1 as source, pci::v1 as pci, watchdog::v1 as watchdog,
+    block::v1 as block, devices::v1 as devices, entropy::source::v1 as source,
+    net::link::v1 as link, pci::v1 as pci, watchdog::v1 as watchdog,
 };
 
 #[test]
@@ -49,6 +50,21 @@ fn the_limits_of_a_server_that_gives() {
         highest_minor: pci::MINOR,
     }];
     check(&LIMITS, &Timing::at(62_500_000), &tables, &served).expect("they fit");
+    // The disk's driver and the network's give one and two.
+    for served in [
+        Served {
+            meta: &block::META,
+            highest_minor: block::MINOR,
+        },
+        Served {
+            meta: &link::META,
+            highest_minor: link::MINOR,
+        },
+    ] {
+        let name = served.meta.name;
+        check(&LIMITS, &Timing::at(62_500_000), &tables, &[served])
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
     // No server without room for capabilities serves this.
     let few = Tables::for_limits(&aspis_driver::server::LIMITS).expect("they add up");
     let refused = check(
@@ -61,5 +77,5 @@ fn the_limits_of_a_server_that_gives() {
     // A driver's whole setup: the function, two BARs and three interrupts.
     const { assert!(LIMITS.held.max >= 6) };
     let octets = size_of::<Whole<'_>>();
-    assert!(octets <= 80 << 10, "{octets} octets of tables");
+    assert!(octets <= 64 << 10, "{octets} octets of tables");
 }

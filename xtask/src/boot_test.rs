@@ -121,6 +121,9 @@ struct Run {
     /// after the other (`lines::Script`). After `qemu:` it is a command for
     /// QEMU.
     script: &'static [(&'static str, &'static str)],
+    /// What to send whenever a text appears, whatever step the script is at,
+    /// and how often at most.
+    whenever: &'static [(&'static str, &'static str, usize)],
     /// Texts that the script waits for, and in how many seconds at most each
     /// must come after the step before it.
     soon: &'static [(&'static str, u64)],
@@ -132,6 +135,8 @@ struct Run {
     end: End,
     /// More arguments for QEMU.
     qemu: &'static [&'static str],
+    /// Whether there is a second disk to write to (`qemu::Options`).
+    scratch: bool,
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
     linger_ms: u64,
@@ -174,11 +179,13 @@ const EMPTY: Run = Run {
     order: &[],
     reject: &[],
     script: &[],
+    whenever: &[],
     soon: &[],
     times: &[],
     steady: &[],
     end: End::Line(BOOTED),
     qemu: &[],
+    scratch: false,
     linger_ms: 500,
 };
 
@@ -396,6 +403,14 @@ const PRESSED: &str = "power-key: the power key was pressed";
 /// What `t-entropy` says when a new run of its driver met a new demand.
 const GAVE: &str = "t-entropy: a new session gave 512 octets";
 
+/// Has QEMU pass 32 KiB in a second to and from the scratch disk, and has it
+/// pass all again. The first long request after a pause passes at once, and
+/// the next one waits until that is paid for.
+const SLOW: &str = "qemu:block_set_io_throttle {\"id\": \"scratch/virtio-backend\", \"bps\": 32768, \
+                    \"bps_rd\": 0, \"bps_wr\": 0, \"iops\": 0, \"iops_rd\": 0, \"iops_wr\": 0}";
+const FAST: &str = "qemu:block_set_io_throttle {\"id\": \"scratch/virtio-backend\", \"bps\": 0, \
+                    \"bps_rd\": 0, \"bps_wr\": 0, \"iops\": 0, \"iops_rd\": 0, \"iops_wr\": 0}";
+
 /// The device manager and the drivers that it starts, on every device they
 /// drive (C20b; ADR 0075).
 ///
@@ -411,6 +426,13 @@ const GAVE: &str = "t-entropy: a new session gave 512 octets";
 ///   `t-entropy` 4,096 octets. Five more runs of it do so again.
 /// - `virtio-rng-1` misbehaves in one run after the other, and its next run
 ///   always works (`programs/test-device/src/virtio_rng_1.rs`).
+/// - `virtio-blk` has the boot disk, whose first sector `t-block-read` reads
+///   through a grant to read. `virtio-blk-1` has the scratch disk, and
+///   `t-block` writes, flushes and reads back 256 runs of sectors there
+///   (`programs/test-device/src/t_block.rs`). Its driver is started again
+///   between a flush and a read, and then ends in the middle of a read, which
+///   QEMU holds for some 8 s. `t-pages` takes the memory that comes free, and
+///   the read must not end up there. See [`SLOW`].
 /// - A new run of the PCIe driver, which nobody calls at that time, brings
 ///   new runs of its functions' drivers.
 /// - What the root server's jobs hold is the same after all of that: a run's
@@ -437,8 +459,9 @@ const DEVICES: Run = Run {
         "pcie: function 2.0, 1af4:1044, has role 1",
         "pcie: function 3.0, 1af4:1041, has role 4",
         "pcie: function 4.0, 1af4:1044, has role 5",
-        "pcie: ready: 5 functions, scanned in ",
-        "pcie: ready: 5 functions, scanned again in ",
+        "pcie: function 5.0, 1af4:1042, has role 3",
+        "pcie: ready: 6 functions, scanned in ",
+        "pcie: ready: 6 functions, scanned again in ",
         "t-no-role: the role 99 has no function",
         "t-entropy: 4096 octets came, and no word twice",
         "virtio-rng: ready: the device 0x0010 is behind an IOMMU",
@@ -447,6 +470,16 @@ const DEVICES: Run = Run {
         "virtio-rng-1: run 2: the device lost its memory: ",
         "virtio-rng-1: run 3: the device has room for ",
         "ended virtio-rng-1 run 3: exit status 0",
+        "t-block-read: the boot disk has ",
+        "t-block: the disk goes to who opens it, and the reader can't write",
+        "t-block: 256 runs were written, flushed and read back in ",
+        "t-block: the next run reads what was flushed",
+        "t-block: the driver ended in the middle of a read",
+        "t-block: the data is right after the driver ended in a read",
+        "entry t-block: run 1, running and ready",
+        "entry t-block-read: run 1, running and ready",
+        "entry t-pages: run ",
+        "entry virtio-blk: run 2, running and ready",
         "entry pcie: run 2, running and ready",
         "entry t-no-role: run 1, running and ready",
         "entry t-entropy: run 1, running and ready",
@@ -457,6 +490,7 @@ const DEVICES: Run = Run {
         ("ready device-manager run 1", "started watchdog run 1"),
         ("ended watchdog run 1: stopped", "started watchdog run 2"),
         ("ended power-key run 1: stopped", "started power-key run 2"),
+        ("ended virtio-blk-1 run 2: stopped", "t-pages: has "),
         (
             "ended device-manager run 1: stopped",
             "started device-manager run 2",
@@ -472,7 +506,7 @@ const DEVICES: Run = Run {
         "started watchdog run 3",
         "started power-key run 3",
         // Not ready within the 5 s, or 10 s, that they have.
-        "late virtio-rng",
+        "late virtio-",
         "late pcie",
     ],
     script: &[
@@ -484,7 +518,13 @@ const DEVICES: Run = Run {
         }),
         (PRESSED, "restart power-key"),
         ("power-key: ready: ", "qemu:system_powerdown"),
-        (PRESSED, "start t-report"),
+        // The disk's tests went on alongside. Now they have the machine for
+        // themselves, until `t-pages` has its memory.
+        (PRESSED, "help"),
+        ("ever:t-block: flushed, and the driver may end", {
+            "restart virtio-blk-1"
+        }),
+        ("t-pages: has 1024 new pages", "start t-report"),
         ("t-report: stops after the first function", {
             "restart device-manager"
         }),
@@ -500,10 +540,20 @@ const DEVICES: Run = Run {
         (GAVE, "restart virtio-rng"),
         (GAVE, "restart virtio-rng"),
         (GAVE, "restart virtio-rng"),
-        (GAVE, "restart pcie"),
-        (GAVE, "jobs"),
+        (GAVE, "help"),
+        ("ever:t-block: the data is right after", "restart pcie"),
+        (GAVE, "help"),
+        ("ever:ready virtio-blk run 2", "jobs"),
         ("jobs of t-entropy: ", "entries"),
         ("entry virtio-rng: run 7, running and ready", "reboot"),
+    ],
+    whenever: &[
+        ("t-block: needs a slow disk", SLOW, 3),
+        // The driver gives up on the read after 5 s, and that is a try lost.
+        ("t-block: sends a read that waits", "stop virtio-blk-1", 3),
+        ("t-block: sends a read that waits", "restart t-pages", 3),
+        ("t-pages: looked ", FAST, 3),
+        ("t-pages: the new pages stayed", "start virtio-blk-1", 3),
     ],
     soon: &[(PRESSED, 10), (GAVE, 10)],
     times: &[(PRESSED, 2), (GAVE, 6)],
@@ -525,6 +575,7 @@ const DEVICES: Run = Run {
         "-device",
         "virtio-rng-pci,disable-legacy=on,iommu_platform=on",
     ],
+    scratch: true,
     ..EMPTY
 };
 
@@ -857,6 +908,7 @@ fn options(r: &Run) -> qemu::Options {
         work: Some(format!("boot-test/run-{}", r.name)),
         timeout: Some(LIMIT),
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
+        scratch: r.scratch,
         ..qemu::Options::default()
     };
     let reject = |more: &str| {
@@ -893,7 +945,9 @@ fn options(r: &Run) -> qemu::Options {
 
 fn script(r: &Run) -> Script {
     let within = |&(text, s): &(&str, u64)| (text.into(), Duration::from_secs(s));
+    let rule = |&(when, send, most): &(&str, &str, usize)| (when.into(), send.into(), most);
     Script::new(pairs(r.script), Duration::from_secs(SCRIPT_STEP))
+        .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }
 

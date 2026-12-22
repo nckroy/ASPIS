@@ -116,6 +116,7 @@ fn the_boot_tests_tables_pass() {
         test_devices::PROGRAM,
         "device-manager",
         "pcie",
+        "virtio-blk",
         "virtio-rng",
         "watchdog",
         "power-key",

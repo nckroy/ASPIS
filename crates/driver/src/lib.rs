@@ -14,7 +14,11 @@
 //! - [`pci`]: a PCIe function, as its driver has it;
 //! - [`virtio`](mod@virtio): a virtio device of such a function: its
 //!   registers, the memory that it shares, and its start;
+//! - [`device`](mod@device): the same device, as the logic of its requests
+//!   sees it, which a test gives a model in place of;
 //! - [`rng`]: a virtio random number generator;
+//! - [`blk`]: a virtio disk, behind `aspis.block`, tested on the host;
+//! - [`lent`]: the memory and the eventcount that a client has for a while;
 //! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
 //!   general-purpose I/O (GPIO) controller that the power key is on, tested
 //!   on the host against models.
@@ -29,8 +33,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod blk;
+pub mod device;
 pub mod gwdt;
 pub mod irq;
+pub mod lent;
 pub mod pci;
 pub mod pl061;
 pub mod process;
@@ -39,7 +46,8 @@ pub mod rng;
 pub mod server;
 pub mod virtio;
 
-pub use process::{Calls, Process, limit, now_ms, opts, sleep_ms, stay, with};
+pub use device::{Device, Held};
+pub use process::{Calls, Log, Process, limit, now_ms, opts, sleep_ms, stay, with};
 
 use aspis_rt::window::Mmio;
 

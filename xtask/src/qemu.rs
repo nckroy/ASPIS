@@ -20,6 +20,15 @@ use std::{
 /// through the SMMUv3 (ADR 0036, rule 2).
 const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
 
+/// The serial number of the scratch disk, by which its test knows it before
+/// it writes (`programs/test-device/src/t_block.rs`). The disk is a new file
+/// of zeros in the run's directory. QEMU knows the function as
+/// [`SCRATCH_ID`], and for the commands of a script about its blocks the disk
+/// as `scratch/virtio-backend`.
+pub const SCRATCH_SERIAL: &str = "ASPIS-SCRATCH-1";
+pub const SCRATCH_ID: &str = "scratch";
+const SCRATCH_SIZE: u64 = 16 << 20;
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub flavor: Flavor,
@@ -80,6 +89,9 @@ pub struct Options {
     pub work: Option<String>,
     /// More arguments for QEMU, for one run's devices.
     pub qemu: Vec<String>,
+    /// Whether the machine has a second disk, for tests to write to: see
+    /// [`SCRATCH_SERIAL`].
+    pub scratch: bool,
     /// Whether a reset ends QEMU, with status 0, as a power-off does (C72).
     pub no_reboot: bool,
 }
@@ -113,6 +125,7 @@ impl Default for Options {
             log: None,
             work: None,
             qemu: Vec::new(),
+            scratch: false,
             no_reboot: false,
         }
     }
@@ -145,6 +158,7 @@ impl Options {
                 "--memory" => o.memory = value()?,
                 "--virtualization" => o.virtualization = true,
                 "--no-iommu" => o.iommu = false,
+                "--scratch" => o.scratch = true,
                 "--resolution" => {
                     o.resolution = Some(esp::resolution(&value()?)?);
                 }
@@ -269,12 +283,15 @@ impl Qemu {
         }
     }
 
-    /// Has QEMU do `command`, one of QMP's without arguments. Unlike
-    /// [`Qemu::ask`], it doesn't stop the guest.
+    /// Has QEMU do `command`, one of QMP's: its name, and after a space its
+    /// arguments, if it has some ([`Send::Qemu`]). Unlike [`Qemu::ask`], it
+    /// doesn't stop the guest.
     fn tell(&self, command: &str) -> Result<(), String> {
         let (mut s, mut r) = qmp_connect(&self.work.join("qmp.sock"))?;
         for c in ["qmp_capabilities", command] {
-            writeln!(s, "{{\"execute\": \"{c}\"}}").map_err(|e| e.to_string())?;
+            let (name, arguments) = c.split_once(' ').unwrap_or((c, "{}"));
+            writeln!(s, "{{\"execute\": \"{name}\", \"arguments\": {arguments}}}")
+                .map_err(|e| e.to_string())?;
             qmp_return(&mut r)?;
         }
         Ok(())
@@ -481,6 +498,22 @@ pub fn start(o: &Options) -> Qemu {
     // own property says.
     cmd.args(["-device", "sbsa-gwdt"]);
     cmd.args(&o.qemu);
+    // After the others, so that it is the second disk.
+    if o.scratch {
+        let file = work.join("scratch.img");
+        fs::File::create(&file)
+            .and_then(|f| f.set_len(SCRATCH_SIZE))
+            .unwrap_or_else(|e| fail(format!("{}: {e}", file.display())));
+        cmd.arg("-drive")
+            .arg(format!(
+                "if=none,id=scratch-file,format=raw,file={}",
+                file.display()
+            ))
+            .arg("-device")
+            .arg(format!(
+                "virtio-blk-pci,{VIRTIO},drive=scratch-file,serial={SCRATCH_SERIAL},id={SCRATCH_ID}"
+            ));
+    }
     if o.no_reboot {
         cmd.arg("-no-reboot");
     }

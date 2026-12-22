@@ -542,6 +542,17 @@ name = "aspis-virtio"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-virtio-blk"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-virtio-rng"
 version = "0.1.0"
 dependencies = [
@@ -618,6 +629,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-devices",
+ "aspis-driver",
  "aspis-elf",
  "aspis-interfaces",
  "aspis-object-id",

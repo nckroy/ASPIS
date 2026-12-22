@@ -400,11 +400,25 @@ impl Rw {
         let Some(p) = self.at(offset, out.len()) else {
             return false;
         };
-        for (i, b) in out.iter_mut().enumerate() {
+        let p = p.cast_const();
+        // Whole words first, eight times as fast, where they are aligned.
+        let words = if p.cast::<u64>().is_aligned() {
+            out.len() / 8
+        } else {
+            0
+        };
+        let (whole, rest) = out.split_at_mut(8 * words);
+        for (i, w) in whole.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             // SAFETY: the area's promise: the range is mapped readable
-            // while `self` lives, and `at` kept `offset + i` inside it.
+            // while `self` lives, and `at` kept these octets inside it.
+            // The first word is aligned, and so are those after it.
             // Volatile, since another process may write the pages.
-            *b = unsafe { p.add(i).read_volatile() };
+            let word = unsafe { p.cast::<u64>().add(i).read_volatile() };
+            *w = word.to_ne_bytes();
+        }
+        for (i, b) in rest.iter_mut().enumerate() {
+            // SAFETY: as above, for one octet.
+            *b = unsafe { p.add(8 * words + i).read_volatile() };
         }
         true
     }
@@ -415,9 +429,17 @@ impl Rw {
         let Some(p) = self.at(offset, data.len()) else {
             return false;
         };
-        for (i, b) in data.iter().enumerate() {
+        let aligned = p.cast::<u64>().is_aligned();
+        let words = if aligned { data.len() / 8 } else { 0 };
+        let (whole, rest) = data.split_at(8 * words);
+        for (i, w) in whole.as_chunks().0.iter().enumerate() {
+            let word = u64::from_ne_bytes(*w);
             // SAFETY: as for `read`, for writes.
-            unsafe { p.add(i).write_volatile(*b) };
+            unsafe { p.cast::<u64>().add(i).write_volatile(word) };
+        }
+        for (i, b) in rest.iter().enumerate() {
+            // SAFETY: as for `read`, for writes.
+            unsafe { p.add(8 * words + i).write_volatile(*b) };
         }
         true
     }
@@ -431,7 +453,16 @@ impl Rw {
         let Some(p) = self.at(offset, n) else {
             return false;
         };
-        for i in 0..n {
+        let words = if p.cast::<u64>().is_aligned() {
+            n / 8
+        } else {
+            0
+        };
+        for i in 0..words {
+            // SAFETY: as for `write`.
+            unsafe { p.cast::<u64>().add(i).write_volatile(0) };
+        }
+        for i in 8 * words..n {
             // SAFETY: as for `write`.
             unsafe { p.add(i).write_volatile(0) };
         }

@@ -33,6 +33,11 @@ idl-rt = { workspace = true, features = ["rpc"] }
 [lints]
 workspace = true
 
+# `tests/common` is a module of the virtio drivers' tests, not a test.
+[[test]]
+name = "blk"
+path = "tests/blk.rs"
+
 [[test]]
 name = "gwdt"
 path = "tests/gwdt.rs"

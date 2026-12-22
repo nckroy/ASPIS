@@ -17,7 +17,7 @@
 use aspis_boot::check::KEEP_MEMORY;
 use aspis_driver::pci::Function;
 use aspis_driver::rng::{DATA_PART, Failed, OCTETS, Rng};
-use aspis_driver::{Process, opts, say, stay};
+use aspis_driver::{Device as _, Process, opts, say, stay};
 use aspis_interfaces::aspis::pci::v1 as pci;
 use aspis_rt::interfaces::device::v1 as device;
 use aspis_rt::kernel::Device;
@@ -40,12 +40,12 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         1 => {
             table(p, &mut function);
             let mut rng = Rng::open(p, function);
-            rng.start_or_end(p);
+            rng.start_or_end();
             works(p, &mut rng);
         }
         2 => {
             let mut rng = Rng::open(p, function);
-            rng.start_or_end(p);
+            rng.start_or_end();
             works(p, &mut rng);
             lose(p, &mut rng);
             works(p, &mut rng);
@@ -56,7 +56,7 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         }
         _ => {
             let mut rng = Rng::open(p, function);
-            rng.start_or_end(p);
+            rng.start_or_end();
             works(p, &mut rng);
         }
     }
@@ -88,7 +88,7 @@ fn works(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
             say!(p, "run {}: the device gave {n} octets", p.run);
         }
         Err(e) => {
-            rng.virtio.failed(p, &e);
+            rng.virtio.failed(&e);
             panic!("no random octets: {e}");
         }
     }
@@ -153,7 +153,7 @@ fn lose(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
         f.count
     );
     rng.virtio.map(DATA_PART);
-    rng.start_or_end(p);
+    rng.start_or_end();
 }
 
 fn scatter(p: &Process<'_, '_>, function: &mut Function<'_>) {

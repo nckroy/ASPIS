@@ -20,7 +20,7 @@
 
 use aspis_driver::pci::Function;
 use aspis_driver::rng::{OCTETS, Rng};
-use aspis_driver::{Process, limit, opts, say, sleep_ms, with};
+use aspis_driver::{Device as _, Process, limit, opts, say, sleep_ms, with};
 use aspis_interfaces::aspis::entropy::source::v1 as source;
 use aspis_rt::interfaces::eventcount::v1 as eventcount;
 use aspis_rt::kernel::Eventcount;
@@ -118,7 +118,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
     let mut function = Function::bind(p, "pci");
     let requester = function.info().requester;
     let mut rng = Rng::open(p, function);
-    rng.start_or_end(p);
+    rng.start_or_end();
     let mut binder = Binder::new(p.caller, p.named("source"));
     let mut service = Service::find(p, &mut binder);
     p.ready();

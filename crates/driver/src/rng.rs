@@ -10,7 +10,7 @@ use zeroize::Zeroize;
 
 use crate::pci::Function;
 use crate::virtio::{Shape, Virtio};
-use crate::{Process, now_ms, say};
+use crate::{Device, Process, now_ms, say};
 
 /// How many octets one request asks for.
 pub const OCTETS: usize = 512;
@@ -26,6 +26,7 @@ const SHAPE: Shape<1> = Shape {
         needed: 0,
         wanted: 0,
     },
+    configuration: false,
 };
 
 /// How long the device has for an answer, in milliseconds.
@@ -82,7 +83,7 @@ impl<'c> Rng<'c> {
     /// Opens the function. [`Rng::start`] makes the device ready.
     pub fn open(p: &mut Process<'_, '_>, function: Function<'c>) -> Rng<'c> {
         Rng {
-            virtio: Virtio::open(p, function, SHAPE),
+            virtio: Virtio::open(p, function, SHAPE, None),
             number: 0,
         }
     }
@@ -95,9 +96,9 @@ impl<'c> Rng<'c> {
 
     /// Starts it, or starts it again after a failure. A device that can't be
     /// reset ends the driver.
-    pub fn start_or_end(&mut self, p: &Process<'_, '_>) {
+    pub fn start_or_end(&mut self) {
         if let Err(e) = self.start() {
-            self.virtio.failed(p, &e);
+            self.virtio.failed(&e);
             panic!("the device doesn't start: {e}");
         }
     }
@@ -123,14 +124,14 @@ impl<'c> Rng<'c> {
             Ok(n) => return n,
             Err(e) => e,
         };
-        self.virtio.failed(p, &why);
-        self.start_or_end(p);
+        self.virtio.failed(&why);
+        self.start_or_end();
         say!(p, "the device was reset");
         match self.read(out) {
             Ok(n) => n,
             Err(e) => {
                 out.zeroize();
-                self.virtio.failed(p, &e);
+                self.virtio.failed(&e);
                 panic!("the device failed again after its reset: {e}");
             }
         }

@@ -113,6 +113,36 @@ pub fn stay() -> ! {
     }
 }
 
+/// The process's log, for whoever has no [`Process`] at hand.
+#[derive(Clone, Copy, Debug)]
+pub struct Log {
+    ring: u64,
+    name: &'static str,
+}
+
+impl Log {
+    /// Logs a line. The ring takes few at once from one writer, so this
+    /// waits when it is refused, and not for good: a driver must go on
+    /// without its log.
+    pub fn say(&self, what: fmt::Arguments<'_>) {
+        let mut line = Line {
+            octets: [0; LINE],
+            len: 0,
+        };
+        // A line too long is cut.
+        let _ = write!(line, "{}: {what}", self.name);
+        let ring = LogRing::from(Slot(self.ring));
+        let text = line.octets.get(..line.len).unwrap_or(&[]);
+        let text = core::str::from_utf8(text).unwrap_or("?");
+        for _ in 0..TRIES {
+            if log_ring::Calls::write(&ring, log_ring::types::Level::INFO, text).is_ok() {
+                return;
+            }
+            sleep_ms(TRY_MS);
+        }
+    }
+}
+
 /// One line of the log.
 struct Line {
     octets: [u8; LINE],
@@ -135,28 +165,20 @@ impl fmt::Write for Line {
 }
 
 impl<'p> Process<'p, '_> {
-    /// Logs a line ([`say!`](crate::say)), through the capability `log`. The
-    /// ring takes few at once from one writer, so this waits when it is
-    /// refused, and not for good: a driver must go on without its log.
-    pub fn say(&self, what: fmt::Arguments<'_>) {
-        let mut line = Line {
-            octets: [0; LINE],
-            len: 0,
-        };
-        // A line too long is cut.
-        let _ = write!(line, "{}: {what}", self.name);
-        let Some(ring) = self.start.cap("log") else {
-            panic!("no log");
-        };
-        let ring = LogRing::from(Slot(ring));
-        let text = line.octets.get(..line.len).unwrap_or(&[]);
-        let text = core::str::from_utf8(text).unwrap_or("?");
-        for _ in 0..TRIES {
-            if log_ring::Calls::write(&ring, log_ring::types::Level::INFO, text).is_ok() {
-                return;
-            }
-            sleep_ms(TRY_MS);
+    /// The log, through the capability `log`.
+    pub fn log(&self) -> Log {
+        match self.start.cap("log") {
+            Some(ring) => Log {
+                ring,
+                name: self.name,
+            },
+            None => panic!("no log"),
         }
+    }
+
+    /// Logs a line ([`say!`](crate::say)), as [`Log::say`] does.
+    pub fn say(&self, what: fmt::Arguments<'_>) {
+        self.log().say(what);
     }
 
     /// The text of a variable of the environment, or "".
@@ -214,6 +236,7 @@ impl<'p> Process<'p, '_> {
             _ => panic!("no addresses for {pages} pages"),
         }
     }
+
     /// Maps the device's registers that CAPS names `name`: 2^`bits` octets,
     /// which is what the device manager asked for.
     pub fn registers(&mut self, name: &str, bits: u8) -> Mmio {

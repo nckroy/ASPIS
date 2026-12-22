@@ -13,6 +13,8 @@
 //! watchdog guards the shutdown too, and the others with the devices.
 
 use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
+use aspis_devices::roles::role;
+use aspis_driver::blk;
 use aspis_interfaces::aspis::{
     devices::v1 as devices, entropy::source::v1 as source, pci::v1 as pci,
 };
@@ -26,6 +28,11 @@ pub const DEVICES: &str = "devices";
 pub const PCI: &str = "pci";
 /// The executable of the driver of a virtio random number generator.
 pub const VIRTIO_RNG: &str = "virtio-rng";
+/// That of a virtio disk's, which is also the entry of the boot disk's. The
+/// device manager asks for it by that name (`aspis_devices::roles`).
+pub const VIRTIO_BLK: &str = "virtio-blk";
+/// Its endpoint, which serves `aspis.block`.
+pub const BLOCK: &str = "block";
 
 /// The priorities: each above its callers'.
 const MANAGER_AT: u8 = 170;
@@ -33,7 +40,13 @@ const PCIE_AT: u8 = 160;
 const DRIVERS_AT: u8 = 150;
 
 pub fn entries() -> Vec<Entry> {
-    vec![device_manager(), pcie(), watchdog(), power_key()]
+    vec![
+        device_manager(),
+        pcie(),
+        virtio_blk(VIRTIO_BLK, role::BLK),
+        watchdog(),
+        power_key(),
+    ]
 }
 
 /// The device manager. The boot goes on without it, and then without
@@ -98,6 +111,35 @@ pub fn function_driver(name: &str, role: u32, pages: u32) -> Entry {
             vec![allows(pci::ID, pci::META.major, None)],
         )
         .stops(StopPhase::Device)
+}
+
+/// How long a disk's driver has to get ready, and to answer the root server
+/// when that mints a grant at its endpoint.
+const DISK_WITHIN_MS: u32 = 20_000;
+/// A call's deadline, where its caller sets none (ADR 0071, rule 7).
+const CALL_MS: u64 = 30_000;
+
+// A flush that takes too long, and the reset after it, are the driver's
+// longest call. It neither makes the driver look late nor outlasts the
+// deadline of a client that waits for it, which so hears what happened.
+const _: () = assert!(blk::LONGEST_MS < DISK_WITHIN_MS as u64);
+const _: () = assert!((DISK_WITHIN_MS as u64) < CALL_MS);
+
+/// The driver of the virtio disk of this role, which serves `aspis.block`.
+/// It gets 5% of core 0.
+///
+/// A client's entry has a grant on it, with the group `read`, or `read` and
+/// `write`, and waits for it (`ready(VIRTIO_BLK)`): it comes on request. One
+/// client has the disk at a time, so one entry should have a grant. A node
+/// without its disk can't go on, so an entry that waits holds the boot, and
+/// the root server says so.
+pub fn virtio_blk(name: &str, role: u32) -> Entry {
+    function_driver(name, role, blk::PAGES as u32)
+        .executable(VIRTIO_BLK)
+        .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
+        .serves(BLOCK, DRIVERS_AT)
+        .ready_within_ms(DISK_WITHIN_MS)
+        .must_be_ready()
 }
 
 /// The driver of the random number generator of this role, a source of the

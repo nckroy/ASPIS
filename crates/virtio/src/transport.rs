@@ -363,8 +363,18 @@ impl<R: Registers> Transport<R> {
     /// most, and gives `None` where a field isn't there.
     pub fn configuration<T>(
         &mut self,
-        mut read: impl FnMut(&mut Configuration<'_, R>) -> Option<T>,
+        read: impl FnMut(&mut Configuration<'_, R>) -> Option<T>,
     ) -> Result<T, Fault> {
+        self.configuration_of(read).map(|(_, value)| value)
+    }
+
+    /// The same, with the generation that it was read in: a number that goes
+    /// on, and wraps, with each change. So it tells of a change that is
+    /// undone by the time of the next look.
+    pub fn configuration_of<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Configuration<'_, R>) -> Option<T>,
+    ) -> Result<(u8, T), Fault> {
         if !matches!(self.stage, Stage::Settled | Stage::Running) {
             return Err(Fault::Stage);
         }
@@ -376,7 +386,7 @@ impl<R: Registers> Transport<R> {
                 region,
             });
             if self.read8(field::GENERATION) == before {
-                return value.ok_or(Fault::Configuration);
+                return Ok((before, value.ok_or(Fault::Configuration)?));
             }
         }
         Err(Fault::Generation)

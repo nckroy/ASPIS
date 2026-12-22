@@ -273,6 +273,13 @@ impl Entry {
         self
     }
 
+    /// The boot waits for good when it isn't ready in time, as it does unless
+    /// an entry says otherwise.
+    pub fn must_be_ready(mut self) -> Entry {
+        self.record.on_late = types::OnLate::Hold;
+        self
+    }
+
     /// The sizes of its service piece and of each run's, as powers of two.
     pub fn pieces(mut self, service_bits: u8, instance_bits: u8) -> Entry {
         self.record.jobs.service_piece_bits = service_bits;

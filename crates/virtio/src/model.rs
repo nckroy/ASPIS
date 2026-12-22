@@ -43,6 +43,9 @@ pub const DATA: usize = QUEUES * RINGS;
 pub const ADDRESS: u64 = 0x12_3456_7000;
 /// How many queues it has. Queue `n`'s rings are in page `n`.
 pub const QUEUES: usize = 2;
+/// Where a queue's available ring, and its used ring, start in its page.
+pub const RINGS_OF_DRIVER: usize = DRIVER;
+pub const RINGS_OF_DEVICE: usize = DEVICE;
 /// The BAR with its registers, and the BAR's size, as in QEMU.
 pub const BAR: u8 = 4;
 pub const BAR_SIZE: u64 = 0x4000;

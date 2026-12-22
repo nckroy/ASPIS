@@ -11,10 +11,14 @@
 
 use aspis_devices::entries::{PCIE, WATCHDOG};
 use aspis_devices::roles::role;
-use aspis_interfaces::aspis::{devices::v1 as devices, pci::v1 as pci, watchdog::v1 as watchdog};
+use aspis_interfaces::aspis::boot::manifest::v1::types::Allowed;
+use aspis_interfaces::aspis::{
+    block::v1 as block, devices::v1 as devices, pci::v1 as pci, watchdog::v1 as watchdog,
+};
 
 use crate::entries::devices::{
-    DEVICE_MANAGER, DEVICES, PCI, VIRTIO_RNG, entries, function_driver, virtio_rng,
+    BLOCK, DEVICE_MANAGER, DEVICES, PCI, VIRTIO_BLK, VIRTIO_RNG, entries, function_driver,
+    virtio_blk, virtio_rng,
 };
 use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
 
@@ -65,6 +69,19 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
                 .serves("entropy", 150)
                 .stops(StopPhase::Device)
         }),
+        client("t-block", |e| {
+            // `reading` is a second grant on the disk, for what it refuses.
+            e.waits_for(ready("virtio-blk-1"))
+                .grant(BLOCK, "virtio-blk-1", BLOCK, None, vec![disk(None)])
+                .grant("reading", "virtio-blk-1", BLOCK, None, vec![disk(READ)])
+        }),
+        // It may only read: no test writes to the boot disk.
+        client("t-block-read", |e| {
+            e.waits_for(ready(VIRTIO_BLK))
+                .grant(BLOCK, VIRTIO_BLK, BLOCK, None, vec![disk(READ)])
+        }),
+        // The boot monitor starts it once a driver has ended in a read.
+        client("t-pages", |e| e.on_request().pages(1_200, 1_600)),
         // The driver of the second random number generator, which misbehaves.
         ("virtio-rng-1", {
             function_driver("virtio-rng-1", role::RNG_1, 2)
@@ -74,6 +91,12 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
     ]
 }
 
+/// What a grant on a disk allows: these groups of `aspis.block`, or all.
+fn disk(groups: Option<&[&str]>) -> Allowed<'static> {
+    allows(block::ID, block::META.major, groups)
+}
+const READ: Option<&[&str]> = Some(&["read"]);
+
 /// A role that the device manager gives to no function.
 const NO_ROLE: u32 = 99;
 
@@ -81,7 +104,11 @@ const NO_ROLE: u32 = 99;
 pub fn table() -> Vec<Entry> {
     let clients = clients().into_iter().map(|(_, e)| e);
     let rng = virtio_rng(VIRTIO_RNG, role::RNG, "t-entropy", "entropy");
-    entries().into_iter().chain(clients).chain([rng]).collect()
+    // The production driver, for the second disk: the one disk that a test
+    // writes to.
+    let scratch = virtio_blk("virtio-blk-1", role::BLK_1);
+    let drivers = entries().into_iter().chain([scratch]);
+    drivers.chain(clients).chain([rng]).collect()
 }
 
 fn client(name: &'static str, with: impl FnOnce(Entry) -> Entry) -> (&'static str, Entry) {

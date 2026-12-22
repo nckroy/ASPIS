@@ -55,6 +55,7 @@ members = [
     "programs/root-server",
     "programs/device-manager",
     "programs/pcie",
+    "programs/virtio-blk",
     "programs/virtio-rng",
     "programs/watchdog",
     "programs/power-key",

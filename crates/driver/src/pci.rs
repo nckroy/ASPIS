@@ -119,14 +119,19 @@ impl<'c> Function<'c> {
 
     /// The interrupt of a vector, with an eventcount of its own.
     pub fn interrupt(&mut self, p: &mut Process<'_, '_>, index: u8) -> Irq {
+        let handler = self.vector(index);
+        Irq::of(p, handler)
+    }
+
+    /// The handler of a vector's interrupt.
+    pub fn vector(&mut self, index: u8) -> CSlot {
         let unknown_ = Unknown::default();
         let request = vector::Request { index, unknown_ };
         let WithCaps { reply, mut caps } = match self.client.vector(&opts(), request) {
             Ok(r) => r,
             Err(e) => panic!("pci/vector {index}: {e:?}"),
         };
-        let handler = got(caps.take(reply.handler));
-        Irq::of(p, handler)
+        got(caps.take(reply.handler))
     }
 
     /// The 32 bits of its configuration space at `offset`, a multiple of 4.

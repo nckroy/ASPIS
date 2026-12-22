@@ -31,8 +31,14 @@ impl Irq {
 
     /// The interrupt of this handler, with an eventcount of its own.
     pub fn of(p: &mut Process<'_, '_>, handler: CSlot) -> Irq {
-        let handler = InterruptHandler::from(Slot(handler.address));
         let count = p.make(Object::Eventcount);
+        Irq::on(handler, count)
+    }
+
+    /// The interrupt of this handler, with an eventcount that it may share
+    /// with others.
+    pub fn on(handler: CSlot, count: CSlot) -> Irq {
+        let handler = InterruptHandler::from(Slot(handler.address));
         if let Err(e) = handler::Calls::set_eventcount(&handler, Slot(count.address)) {
             panic!("an interrupt takes no eventcount: {e:?}");
         }

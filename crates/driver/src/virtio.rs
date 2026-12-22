@@ -19,7 +19,7 @@ use core::cell::RefCell;
 
 use aspis_boot::check::KEEP_MEMORY;
 use aspis_rt::interfaces::device::v1 as device;
-use aspis_rt::kernel::{Device, Memory};
+use aspis_rt::kernel::{self, Memory};
 use aspis_rt::slots::CSlot;
 use aspis_rt::window::{Dma, Mmio, Rw};
 use aspis_virtio::transport::ACCESS_PLATFORM;
@@ -28,7 +28,7 @@ use idl_rt::kernel::Slot;
 
 use crate::irq::Irq;
 use crate::pci::Function;
-use crate::{Process, now_ms, say, sleep_ms};
+use crate::{Device, Held, Log, Process, now_ms, say, sleep_ms};
 
 const PAGE: usize = aspis_virtio::memory::PAGE;
 /// How many BARs a function has.
@@ -158,6 +158,9 @@ pub struct Shape<const N: usize> {
     pub rings: [usize; N],
     /// The features of the device's own kind.
     pub features: Features,
+    /// Whether the device interrupts for a changed configuration. That has
+    /// the vector after the queues'.
+    pub configuration: bool,
 }
 
 /// A virtio device with `N` queues. Queue `n` has the function's vector `n`.
@@ -166,6 +169,9 @@ pub struct Virtio<'c, const N: usize> {
     pub memory: Keep,
     pub queues: [Queue; N],
     pub irqs: [Irq; N],
+    /// The interrupt for a changed configuration, where [`Shape`] asks for
+    /// one.
+    pub configuration: Option<Irq>,
     /// The session with the PCIe driver.
     pub function: Function<'c>,
     /// The slot of the device capability, and of the memory's.
@@ -173,6 +179,7 @@ pub struct Virtio<'c, const N: usize> {
     object: CSlot,
     translated: bool,
     shape: Shape<N>,
+    log: Log,
 }
 
 /// The faults of a device's accesses since the last look.
@@ -187,11 +194,15 @@ pub struct Faults {
 
 impl<'c, const N: usize> Virtio<'c, N> {
     /// Opens the function and finds its registers and interrupts. The device
-    /// and its memory are left alone until [`Virtio::settle`].
+    /// and its memory are left alone until [`Device::settle`].
+    ///
+    /// Each interrupt has an eventcount of its own, or they all share the one
+    /// in the slot `count`, which a thread can then be bound to.
     pub fn open(
         p: &mut Process<'_, '_>,
         mut function: Function<'c>,
         shape: Shape<N>,
+        count: Option<CSlot>,
     ) -> Virtio<'c, N> {
         let opened = function.open();
         let mut bars = Bars::default();
@@ -210,7 +221,15 @@ impl<'c, const N: usize> Virtio<'c, N> {
             Ok(r) => r,
             Err(e) => panic!("no virtio device: {e}"),
         };
-        let irqs = core::array::from_fn(|n| function.interrupt(p, n as u8));
+        let mut irq = |n: usize| {
+            let handler = function.vector(n as u8);
+            match count {
+                Some(count) => Irq::on(handler, count),
+                None => Irq::of(p, handler),
+            }
+        };
+        let irqs = core::array::from_fn(&mut irq);
+        let configuration = shape.configuration.then(|| irq(N));
 
         let pages = shape.parts.iter().sum::<u64>();
         assert!(pages <= MAX_PAGES as u64, "{pages} pages for a device");
@@ -228,56 +247,19 @@ impl<'c, const N: usize> Virtio<'c, N> {
             },
             queues: shape.rings.map(Queue::new),
             irqs,
+            configuration,
             function,
             device: opened.device,
             object,
             translated: opened.translated,
             shape,
+            log: p.log(),
         }
-    }
-
-    /// Whether an IOMMU stands between the device and memory.
-    pub fn translated(&self) -> bool {
-        self.translated
     }
 
     /// The device capability.
-    pub fn device(&self) -> Device {
-        Device::from(Slot(self.device.address))
-    }
-
-    /// Resets the device, clears its memory and gives it to the device,
-    /// settles the features, and sets up the queues. The device then waits
-    /// for [`Virtio::run`].
-    ///
-    /// It serves for the first start and for each one after a fault: parts
-    /// that are mapped already stay so.
-    pub fn settle(&mut self) -> Result<(), Fault> {
-        self.transport.reset(&mut Clock)?;
-        self.memory.window.zero();
-        for part in 0..self.shape.parts.len() {
-            if self.address_of(part) == 0 {
-                self.map(part);
-            }
-        }
-        let mut features = self.shape.features;
-        // Without this feature a device goes past the IOMMU, and takes I/O
-        // addresses for the memory's own.
-        if self.translated {
-            features.needed |= ACCESS_PLATFORM;
-        }
-        let function = &mut self.function;
-        self.transport
-            .negotiate(features, || function.bus_master(true))?;
-        for (n, queue) in (0..).zip(&mut self.queues) {
-            self.transport.attach(&mut self.memory, queue, n, Some(n))?;
-        }
-        Ok(())
-    }
-
-    /// Lets the device work.
-    pub fn run(&mut self) -> Result<(), Fault> {
-        self.transport.run()
+    pub fn device(&self) -> kernel::Device {
+        kernel::Device::from(Slot(self.device.address))
     }
 
     /// A part's first page in the memory, and how many it has.
@@ -350,10 +332,72 @@ impl<'c, const N: usize> Virtio<'c, N> {
             Err(e) => panic!("can't read the device's faults: {e:?}"),
         }
     }
+}
 
-    /// Logs that the device failed, and its faults, before a reset.
-    pub fn failed(&self, p: &Process<'_, '_>, why: &dyn core::fmt::Display) {
-        let f = self.faults();
+impl<const N: usize> Device<N> for Virtio<'_, N> {
+    type Registers = Bars;
+    type Memory = Keep;
+
+    fn held(&mut self) -> Held<'_, Bars, Keep, N> {
+        Held {
+            transport: &mut self.transport,
+            memory: &mut self.memory,
+            queues: &mut self.queues,
+        }
+    }
+
+    /// Whether an IOMMU stands between the device and memory.
+    fn translated(&self) -> bool {
+        self.translated
+    }
+
+    /// It serves for the first start and for each one after a fault: parts
+    /// that are mapped already stay so.
+    fn settle(&mut self) -> Result<(), Fault> {
+        self.transport.reset(&mut Clock)?;
+        self.memory.window.zero();
+        for part in 0..self.shape.parts.len() {
+            if self.address_of(part) == 0 {
+                self.map(part);
+            }
+        }
+        let mut features = self.shape.features;
+        // Without this feature a device goes past the IOMMU, and takes I/O
+        // addresses for the memory's own.
+        if self.translated {
+            features.needed |= ACCESS_PLATFORM;
+        }
+        let function = &mut self.function;
+        self.transport
+            .negotiate(features, || function.bus_master(true))?;
+        if self.shape.configuration {
+            self.transport.configuration_vector(N as u16)?;
+        }
+        for (n, queue) in (0..).zip(&mut self.queues) {
+            self.transport.attach(&mut self.memory, queue, n, Some(n))?;
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self, ms: u64) {
+        if let Some(irq) = self.irqs.first_mut() {
+            irq.wait_for(ms);
+        }
+        self.acknowledge();
+    }
+
+    fn acknowledge(&mut self) {
+        for irq in self.irqs.iter().chain(&self.configuration) {
+            irq.done();
+        }
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        now_ms()
+    }
+
+    fn failed(&mut self, why: &dyn core::fmt::Display) {
+        let (p, f) = (self.log, self.faults());
         if f.count == 0 {
             say!(p, "the device failed: {why}");
         } else {
@@ -364,5 +408,9 @@ impl<'c, const N: usize> Virtio<'c, N> {
                 "the device failed: {why}; {count} faults, the last a {how} at {at:#x}: {reason:?}"
             );
         }
+    }
+
+    fn say(&mut self, what: core::fmt::Arguments<'_>) {
+        self.log.say(what);
     }
 }

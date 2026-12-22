@@ -64,13 +64,39 @@ pub fn counted(seen: &str, times: &[(&str, usize)]) -> Option<String> {
 pub enum Send {
     /// A line for the UART, with its end.
     Line(String),
-    /// A command for QEMU itself, over QMP (QEMU Machine Protocol), which
-    /// takes no arguments. The guest runs on meanwhile.
+    /// A command for QEMU itself, over QMP (QEMU Machine Protocol): its name,
+    /// and after a space its arguments, as a JSON object, if it has some. The
+    /// guest runs on meanwhile.
     Qemu(String),
+}
+
+impl Send {
+    /// What a step says to send: a line, whose end is added, or after
+    /// [`QEMU`] a command for QEMU.
+    fn of(what: &str) -> Send {
+        match what.strip_prefix(QEMU) {
+            Some(command) => Send::Qemu(command.into()),
+            None => Send::Line(format!("{what}\n")),
+        }
+    }
 }
 
 /// What a step begins with that sends a command to QEMU.
 pub const QEMU: &str = "qemu:";
+
+/// What a step's text begins with that may have come before the step's turn,
+/// while the script was at another.
+pub const EVER: &str = "ever:";
+
+/// "Whenever this appears, send that", so many times at most, whatever step
+/// the script is at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rule {
+    when: String,
+    send: String,
+    left: usize,
+    from: usize,
+}
 
 /// "When this appears, send that", one after the other.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,12 +113,14 @@ pub struct Script {
     since: Duration,
     /// Texts that must come sooner than that.
     soon: Vec<(String, Duration)>,
+    rules: Vec<Rule>,
 }
 
 impl Script {
-    /// Each step's text to wait for, and what to send then: a line, whose end
-    /// is added, or after [`QEMU`] a command for QEMU. Each text must come `within` that long of the one before,
-    /// so a run that waits in vain says for what, and soon.
+    /// Each step's text to wait for, and what to send then ([`Send::of`]).
+    /// Each text must come `within` that long of the one before, so a run
+    /// that waits in vain says for what, and soon. After [`EVER`], a text
+    /// counts that came at any time.
     pub fn new(steps: Vec<(String, String)>, within: Duration) -> Script {
         Script {
             steps,
@@ -107,23 +135,53 @@ impl Script {
         Script { soon, ..self }
     }
 
+    /// What to send, besides the steps, whenever a text appears, and how
+    /// often at most. The first text that has come is answered first.
+    pub fn whenever(self, rules: Vec<(String, String, usize)>) -> Script {
+        let rules = rules.into_iter().map(|(when, send, left)| Rule {
+            when,
+            send,
+            left,
+            from: 0,
+        });
+        Script {
+            rules: rules.collect(),
+            ..self
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.steps.is_empty() && self.rules.is_empty()
     }
 
     /// What to send now, if the next step's text has come. `seen` is all
     /// there is so far, and only ever grows. `at` is the time, from the
     /// start of the run.
     pub fn due(&mut self, seen: &str, at: Duration) -> Option<Send> {
+        let come = self
+            .rules
+            .iter_mut()
+            .filter(|r| r.left > 0)
+            .filter_map(|r| {
+                let found = seen.get(r.from..)?.find(r.when.as_str())?;
+                Some((r.from + found, r))
+            });
+        if let Some((found, r)) = come.min_by_key(|(found, _)| *found) {
+            r.from = found + r.when.len();
+            r.left -= 1;
+            return Some(Send::of(&r.send));
+        }
         let (when, send) = self.steps.get(self.next)?;
-        let found = seen.get(self.from..)?.find(when.as_str())?;
-        self.from += found + when.len();
+        match when.strip_prefix(EVER) {
+            Some(when) => _ = seen.find(when)?,
+            None => {
+                let found = seen.get(self.from..)?.find(when.as_str())?;
+                self.from += found + when.len();
+            }
+        }
         self.next += 1;
         self.since = at;
-        Some(match send.strip_prefix(QEMU) {
-            Some(command) => Send::Qemu(command.into()),
-            None => Send::Line(format!("{send}\n")),
-        })
+        Some(Send::of(send))
     }
 
     /// The text that the next step has waited for too long at the time `at`,
@@ -234,6 +292,34 @@ mod tests {
             s.due(seen, Duration::ZERO),
             Some(Send::Line("jobs\n".into()))
         );
+    }
+
+    /// A rule answers at any step, as often as it may, and a step may be met
+    /// by a text that came before its turn.
+    #[test]
+    fn a_rule_answers_whenever_its_text_comes() {
+        let steps = pairs(&[("one", "x"), ("ever:late", "y"), ("two", "z")]);
+        let rules = vec![
+            ("late".into(), "start a".into(), 2),
+            ("waits".into(), "qemu:slow {\"by\": 3}".into(), 1),
+        ];
+        let mut s = Script::new(steps, WITHIN).whenever(rules);
+        let mut due = |seen: &str| s.due(seen, Duration::ZERO);
+        let mut seen = String::from("it waits, and is late. ");
+        // In the order of the texts, not of the rules.
+        let slow = Some(Send::Qemu("slow {\"by\": 3}".into()));
+        assert_eq!(due(&seen), slow);
+        assert_eq!(line(due(&seen)).as_deref(), Some("start a\n"));
+        assert_eq!(due(&seen), None);
+        seen.push_str("one, it waits. ");
+        assert_eq!(line(due(&seen)).as_deref(), Some("x\n"));
+        assert_eq!(line(due(&seen)).as_deref(), Some("y\n"));
+        seen.push_str("two late late");
+        assert_eq!(line(due(&seen)).as_deref(), Some("start a\n"));
+        assert_eq!(line(due(&seen)).as_deref(), Some("z\n"));
+        assert_eq!(due(&seen), None);
+        let alone = Script::default().whenever(vec![("a".into(), "b".into(), 1)]);
+        assert!(!alone.is_empty());
     }
 
     #[test]
