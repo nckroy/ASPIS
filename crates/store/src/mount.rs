@@ -6,9 +6,10 @@
 //!
 //! **Mount** takes the newest root record that verifies and whose whole
 //! tree verifies, and the older one if it doesn't. It reads every node of
-//! the tree, which also rebuilds the space map. Then it finishes the
-//! commits that weren't yet in place, and drops what nobody committed. It
-//! ends with a checkpoint, over the root record it didn't take.
+//! the tree, which also rebuilds the space map, and the record's log with
+//! every page that the log names. Then it brings the volume to its last
+//! commit, as `recover` says. It ends with a checkpoint, over the root
+//! record it didn't take.
 //!
 //! Going back to the older record loses what the newer one had, so mount
 //! does it only for blocks that are wrong. A block that can't be read, or a
@@ -31,6 +32,7 @@ use crate::{
         pointer::{Pointer, node_checksum},
         root::{Fields, LogStart, Root},
     },
+    intent::hold_log,
     reserve::Reservation,
     space::Space,
     store::Store,
@@ -144,6 +146,14 @@ pub struct MountReport {
     pub finished: u64,
     /// Objects of which mount dropped changes that nobody committed.
     pub dropped: u64,
+    /// Transactions of the log that mount replayed.
+    pub replayed: u64,
+    /// Why the log ended, if it ended in a transaction that isn't whole. A
+    /// crash within a commit leaves one, whose caller was never told that
+    /// it is durable. So does damage to a transaction that was, and then
+    /// it and every commit after it are lost. Mount can't tell the two
+    /// apart.
+    pub cut: Option<Error>,
 }
 
 /// Mounts the volume on `device`.
@@ -155,19 +165,31 @@ pub struct MountReport {
 ///   this code doesn't know.
 /// - `Corrupt`: no root record verifies with its tree, or there is no
 ///   volume ([`probe`] says which), or the objects reserve more than the
-///   volume has.
+///   volume has, or the log says what no commit does.
 pub fn mount<D: BlockDevice>(
     device: D,
     memory: Memory<'_>,
 ) -> Result<(Store<'_, D>, MountReport), Error> {
-    let (engine, mut report, reserved) = open(device, memory)?;
+    let (engine, report, reserved) = open(device, memory)?;
+    finish(engine, report, reserved)
+}
+
+/// The rest of a mount after [`open`].
+pub(crate) fn finish<D: BlockDevice>(
+    engine: Engine<'_, D>,
+    mut report: MountReport,
+    reserved: Reservation,
+) -> Result<(Store<'_, D>, MountReport), Error> {
     if !reserved.fits(engine.tree.volume().blocks) {
         return Err(Error::Corrupt);
     }
     let mut store = Store::new(engine, reserved);
-    (report.finished, report.dropped) = store.settle(report.totals.working)?;
-    store.checkpoint()?;
-    Ok((store, report))
+    match store.recover(&mut report) {
+        Ok(()) => Ok((store, report)),
+        // What was committed had its space.
+        Err(Error::NoSpace) => Err(Error::Corrupt),
+        Err(e) => Err(e),
+    }
 }
 
 /// Mount up to the first thing it writes, with what the objects reserve.
@@ -219,26 +241,26 @@ pub(crate) fn open<D: BlockDevice>(
         }
     };
     let fields = work.root.fields();
-    if both && fell_back.is_none() {
-        let older = work.other.fields();
-        if older.volume == fields.volume {
-            hold_older(&mut device, &mut cache, &mut space, &older);
-        }
-    }
-    work.other.octets_mut().fill(0);
-
-    let head = work.root.log().address;
     let working = fields.generation + 1;
     let place = root_place(&fields);
     let tree = Tree::new(device, cache, space, fields.volume, &place, working);
+    let mut engine = Engine::new(tree, work);
+    let cut = engine.find_log()?;
+    if both && fell_back.is_none() && engine.work.other.fields().volume == fields.volume {
+        hold_older(&mut engine);
+    }
+    engine.work.other.octets_mut().fill(0);
+
     let report = MountReport {
         generation: fields.generation,
         fell_back,
         totals,
         finished: 0,
         dropped: 0,
+        replayed: 0,
+        cut,
     };
-    Ok((Engine::new(tree, work, head), report, reserved))
+    Ok((engine, report, reserved))
 }
 
 fn root_place(fields: &Fields) -> Place {
@@ -281,19 +303,15 @@ fn survey<D: BlockDevice>(
 /// Holds the blocks that only the older root record needs, so that it can
 /// still be mounted until the next checkpoint replaces it. If its tree is
 /// damaged it can't be anyway, so an error only ends this.
-fn hold_older<D: BlockDevice>(
-    device: &mut D,
-    cache: &mut Cache<'_>,
-    space: &mut Space<'_>,
-    older: &Fields,
-) {
-    if let LogStart::Here(head) = older.log {
-        space.mark_older(head);
-    }
-    let place = root_place(older);
-    let mut visitor = Older(space);
+fn hold_older<D: BlockDevice>(engine: &mut Engine<'_, D>) {
+    let older = engine.work.other.fields();
+    let tree = &mut engine.tree;
+    let place = root_place(&older);
+    let mut visitor = Older(&mut tree.space);
+    let (device, cache) = (&mut tree.device, &mut tree.cache);
     if walk(device, cache, &older.volume, &place, false, &mut visitor).is_err() {
         // The walk's last nodes are still in their frames.
         cache.clear();
     }
+    hold_log(tree, engine.work);
 }

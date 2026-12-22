@@ -7,7 +7,7 @@
 //! A checkpoint of generation g:
 //!
 //! 1. writes every dirty node, children first, and takes a block for the
-//!    head of the next log;
+//!    head of the next log, which starts empty;
 //! 2. flushes, so that all the new root record will name is durable;
 //! 3. writes the root record of g to slot g mod 2, over that of g − 2, and
 //!    flushes;
@@ -18,13 +18,18 @@
 //! in either's time is held until step 4 of the second checkpoint after.
 //!
 //! An error in any step takes the volume offline.
+//!
+//! While a mount still has transactions of the log to replay, a checkpoint
+//! keeps that log: the root record says how far it was replayed, and
+//! nothing that the rest needs is freed.
 
 use crate::{
     Block, BlockDevice, Error, IoError, Work,
     format::{
-        log::MAX_LOG_BLOCKS,
+        log::{MAX_SET, Position},
         root::{Fields, LogStart, ROOT_BLOCKS, Root, SLOTS, slot_of},
     },
+    intent::{Limits, LogBlocks, Rest},
     tree::Tree,
 };
 
@@ -32,47 +37,38 @@ use crate::{
 /// for. A checkpoint takes one, for the log's head.
 pub const MARGIN: u64 = 64;
 
-/// The blocks of the log since the last checkpoint: those written, and the
-/// one the next write goes to.
-struct LogBlocks {
-    addresses: [u64; MAX_LOG_BLOCKS as usize + 1],
-    count: usize,
-}
-
-impl LogBlocks {
-    const fn new(head: u64) -> Self {
-        let mut addresses = [0; MAX_LOG_BLOCKS as usize + 1];
-        let [first, ..] = &mut addresses;
-        *first = head;
-        Self {
-            addresses,
-            count: 1,
-        }
-    }
-
-    fn all(&self) -> impl Iterator<Item = u64> + '_ {
-        self.addresses.iter().take(self.count).copied()
-    }
-}
-
 /// A mounted volume below its objects: the tree and its checkpoints.
 pub struct Engine<'m, D> {
     pub(crate) tree: Tree<'m, D>,
     pub(crate) work: &'m mut Work,
-    log: LogBlocks,
+    pub(crate) log: LogBlocks,
+    /// Where the log goes on.
+    pub(crate) position: Position,
+    /// What a mount has still to replay.
+    pub(crate) rest: Option<Rest>,
+    pub(crate) limits: Limits,
+    /// Whether a checkpoint clears the head of its log. The root record of
+    /// a mount may be the same, to the last octet, as one that an earlier
+    /// mount of the same volume wrote and the disk lost. What that one's
+    /// log had must not follow this one.
+    pub(crate) clears_head: bool,
     /// Makes [`ensure`](Self::ensure) checkpoint more often than it must.
     #[cfg(feature = "testing")]
     pub(crate) forced: crate::testing::Forced,
 }
 
 impl<'m, D: BlockDevice> Engine<'m, D> {
-    /// The volume whose root record is `work`'s, and whose log starts at
-    /// `head`.
-    pub(crate) fn new(tree: Tree<'m, D>, work: &'m mut Work, head: u64) -> Self {
+    /// The volume whose root record is `work`'s.
+    pub(crate) fn new(tree: Tree<'m, D>, work: &'m mut Work) -> Self {
+        let position = work.root.log();
         Self {
             tree,
             work,
-            log: LogBlocks::new(head),
+            log: LogBlocks::new(position.address),
+            position,
+            rest: None,
+            limits: Limits::FORMAT,
+            clears_head: false,
             #[cfg(feature = "testing")]
             forced: crate::testing::Forced::Never,
         }
@@ -112,9 +108,20 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
     }
 
     fn write_checkpoint(&mut self) -> Result<(), Error> {
+        self.keep_rest()?;
         let tree = &mut self.tree;
         tree.flush_tree()?;
-        let head = tree.space.allocate().ok_or(Error::NoSpace)?;
+        let log = match self.rest {
+            Some(rest) => LogStart::Kept(rest.position),
+            None => {
+                let head = tree.space.allocate().ok_or(Error::NoSpace)?;
+                if self.clears_head {
+                    self.work.io.clear();
+                    tree.device.write(head, &self.work.io)?;
+                }
+                LogStart::Here(head)
+            }
+        };
         tree.device.flush()?;
 
         let place = tree.root();
@@ -122,7 +129,7 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
             generation: tree.working(),
             tree: place.pointer,
             tree_level: place.level,
-            log: LogStart::Here(head),
+            log,
             ..self.work.root.fields()
         };
         self.work
@@ -133,12 +140,15 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
         write_root(&mut tree.device, &mut self.work.io, &self.work.root)?;
         tree.device.flush()?;
 
-        for address in self.log.all() {
-            if !tree.space.release(address, false) {
-                return Err(Error::Corrupt);
+        if let LogStart::Here(head) = log {
+            for address in self.log.all() {
+                if !tree.space.release(address, false) {
+                    return Err(Error::Corrupt);
+                }
             }
+            self.log = LogBlocks::new(head);
+            self.position = self.work.root.log();
         }
-        self.log = LogBlocks::new(head);
         tree.advance();
         Ok(())
     }
@@ -148,6 +158,14 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
     /// step, which is three blocks more for each change after that.
     pub(crate) fn step_cost(&self, changes: u64) -> u64 {
         changes * (self.tree.change_cost() + 3 + 1)
+    }
+
+    /// The free blocks that a commit in the log leaves. A mount replays it
+    /// with no more than it left, since the log and what it names stay
+    /// until then. So this is what the largest step takes, twice the margin,
+    /// for the counters that are logged after it, and no less.
+    pub(crate) fn replay_room(&self) -> u64 {
+        self.step_cost(MAX_SET as u64) + 2 * MARGIN
     }
 
     /// Makes sure of `blocks` free blocks, and [`MARGIN`] more, with up to

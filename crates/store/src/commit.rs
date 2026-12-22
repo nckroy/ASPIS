@@ -9,6 +9,11 @@
 //! one, wherever its records are. Since no checkpoint falls within the
 //! step, a crash leaves every flag or none.
 //!
+//! A small commit is a transaction in the intent log, with one flush. It
+//! has every working record of its objects, as the tree has them. A commit
+//! that is larger than a transaction, or finds too little room in the log
+//! or on the volume, is a checkpoint.
+//!
 //! **Promotion** then puts the records where committed ones are, one a
 //! step, so that the working version is free for the next change. It keeps
 //! nothing in memory but the object's ID: what the tree holds says what is
@@ -29,7 +34,7 @@ use crate::{
     format::{
         key::{Key, Part},
         log::MAX_SET,
-        record::{COMMITTED, DELETED, NO_FLOOR, ObjectHeader, Value},
+        record::{DELETED, NO_FLOOR, ObjectHeader, Value},
     },
     object::past,
     reserve::Reservation,
@@ -37,13 +42,29 @@ use crate::{
 };
 
 /// The working headers that a commit flags.
-struct Set {
+pub(crate) struct Set {
     headers: [Option<(ObjectId, ObjectHeader)>; MAX_SET],
     count: usize,
 }
 
 impl Set {
-    fn all(&self) -> impl Iterator<Item = (ObjectId, ObjectHeader)> + '_ {
+    pub(crate) const NONE: Self = Self {
+        headers: [None; MAX_SET],
+        count: 0,
+    };
+
+    pub(crate) fn add(&mut self, id: ObjectId, header: ObjectHeader) -> Result<(), Error> {
+        let place = self.headers.get_mut(self.count);
+        *place.ok_or(Error::Corrupt)? = Some((id, header));
+        self.count += 1;
+        Ok(())
+    }
+
+    pub(crate) const fn len(&self) -> u64 {
+        self.count as u64
+    }
+
+    pub(crate) fn all(&self) -> impl Iterator<Item = (ObjectId, ObjectHeader)> + '_ {
         self.headers.iter().flatten().copied()
     }
 }
@@ -70,15 +91,16 @@ impl<D: BlockDevice> Store<'_, D> {
             self.finish(oldest)?;
         }
 
-        self.begin_step(set.count as u64)?;
-        for (i, (id, mut header)) in set.all().enumerate() {
-            header.flags |= COMMITTED;
-            let key = Key::new(id, Part::Header, true);
-            let tree = &mut self.engine.tree;
-            let put = tree.insert_or_replace(&key, &Value::Header(header));
-            put.map_err(|e| self.end_early(i > 0, e))?;
-        }
-        self.make_durable()?;
+        let blocks = self.engine.log_size(set.all().map(|(id, _)| id))?;
+        self.begin_step_with(set.len(), blocks.unwrap_or(0) as u64)?;
+        // The step takes some of what is free, and a mount that replays the
+        // commit needs some.
+        let engine = &self.engine;
+        let need = |b| engine.step_cost(set.len()) + b as u64 + engine.replay_room();
+        let free = engine.tree.space().free();
+        let blocks = blocks.filter(|&b| engine.log_has_room(b) && need(b) <= free);
+        self.flag(&set)?;
+        self.make_durable(&set, blocks)?;
         for (id, _) in set.all() {
             self.promoting.add(id)?;
         }
@@ -86,14 +108,15 @@ impl<D: BlockDevice> Store<'_, D> {
     }
 
     /// Makes the flags that a commit just set durable. Until then they are
-    /// only in memory, and an error takes the volume offline.
-    ///
-    /// Every commit is a checkpoint for now. A small one will be a
-    /// transaction in the intent log instead (ADR 0077, rule 2): this is
-    /// the one place that chooses, and [`commit`](Self::commit) then makes
-    /// sure of the log's blocks where it begins its step.
-    fn make_durable(&mut self) -> Result<(), Error> {
-        self.checkpoint()
+    /// only in memory, and an error takes the volume offline. `blocks` is
+    /// what they take in the log, if that is where they go.
+    fn make_durable(&mut self, set: &Set, blocks: Option<usize>) -> Result<(), Error> {
+        let Some(blocks) = blocks else {
+            return self.checkpoint();
+        };
+        let ids = set.all().map(|(id, _)| id);
+        let logged = self.engine.append_commit(ids, blocks);
+        logged.map_err(|e| self.abandon(e))
     }
 
     /// Checks the objects of a commit, and gives those that have changes.
@@ -108,16 +131,11 @@ impl<D: BlockDevice> Store<'_, D> {
             }
             rest = after;
         }
-        let mut set = Set {
-            headers: [None; MAX_SET],
-            count: 0,
-        };
+        let mut set = Set::NONE;
         for id in objects {
             let versions = self.versions(*id)?;
             if let Some(header) = versions.uncommitted() {
-                let place = set.headers.get_mut(set.count);
-                *place.ok_or(Error::Corrupt)? = Some((*id, header));
-                set.count += 1;
+                set.add(*id, header)?;
             } else if versions.live().is_none() {
                 return Err(Error::NoSuchObject);
             }
@@ -230,17 +248,11 @@ impl<D: BlockDevice> Store<'_, D> {
         let old = self.record_at(&place)?;
         let tree = &mut self.engine.tree;
         match record {
-            Record::Page(page) => {
-                tree.insert_or_replace(&place, &Value::Page(*page))?;
-            }
-            Record::Attribute { octets, len } => {
-                let octets = octets.get(..*len).ok_or(Error::Corrupt)?;
-                tree.insert_or_replace(&place, &Value::Attribute(octets))?;
-            }
             Record::Tombstone => {
                 tree.remove(&place)?;
             }
-            Record::Header => return Err(self.abandon(Error::Corrupt)),
+            Record::Header(_) => return Err(self.abandon(Error::Corrupt)),
+            _ => tree.insert_or_replace(&place, &record.value())?,
         }
         self.remove_after(key)?;
         if let Record::Page(old) = &old {

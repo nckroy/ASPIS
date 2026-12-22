@@ -39,9 +39,10 @@
 //! block. A transaction ([`Transaction`]) is one of:
 //!
 //! - a commit of 1 to 16 objects, in at most 16 blocks. Each object has an
-//!   object item and all of its working records, its header first. A block
-//!   that goes on with an object repeats the object item. IDs, and an
-//!   object's keys, strictly ascend.
+//!   object item and all of its working records, its header first, which has
+//!   the flag [`COMMITTED`]. Its pages are below its size. A block that goes
+//!   on with an object repeats the object item. IDs, and an object's keys,
+//!   strictly ascend.
 //! - one counter, in a block of its own.
 
 use aspis_crypto::hash::Sha3_256;
@@ -52,7 +53,7 @@ use super::{
     key::{Key, Part, is_authority},
     octets::{array, is_zero, part, put, u8_at, u16_at, u32_at, u64_at},
     pointer::Pointer,
-    record::Value,
+    record::{COMMITTED, Value},
 };
 use crate::BLOCK_SIZE;
 
@@ -125,6 +126,21 @@ enum Raw<'a> {
 pub struct LogRef<'a>(&'a [u8; BLOCK_SIZE]);
 
 impl<'a> LogRef<'a> {
+    /// The log block in `block`, which was checked before.
+    pub const fn new(block: &'a [u8; BLOCK_SIZE]) -> Self {
+        Self(block)
+    }
+
+    /// Whether a block that was refused says of itself that it belongs at
+    /// `position`. Then it is one that a crash tore, or one that was
+    /// damaged since, and not what was there before the log.
+    pub fn claims(block: &[u8; BLOCK_SIZE], volume: &Volume, position: &Position) -> bool {
+        let log = LogRef(block);
+        part(block, 0, 4) == MAGIC
+            && array(block, AT_UUID) == volume.uuid.octets()
+            && (log.base(), log.index()) == (position.base, position.index)
+    }
+
     /// Checks that `octets` is the log block that belongs at `position` in
     /// `volume`, and every octet of it. How it follows the block before it
     /// is [`Transaction`]'s to check.
@@ -374,6 +390,8 @@ pub struct Transaction {
     blocks: usize,
     objects: usize,
     last: Option<Key>,
+    /// The pages that the last object has.
+    pages: u64,
     ended: bool,
 }
 
@@ -384,6 +402,7 @@ impl Transaction {
             blocks: 0,
             objects: 0,
             last: None,
+            pages: 0,
             ended: false,
         }
     }
@@ -398,7 +417,7 @@ impl Transaction {
             return Err(Refusal::Transaction);
         }
         for item in block.items() {
-            let Item::Record(key, _) = item else {
+            let Item::Record(key, value) = item else {
                 continue;
             };
             if self.last.is_some_and(|last| last >= key) {
@@ -410,11 +429,59 @@ impl Transaction {
                     return Err(Refusal::Transaction);
                 }
             }
+            if let Value::Header(header) = value {
+                if header.flags & COMMITTED == 0 {
+                    return Err(Refusal::Flags);
+                }
+                self.pages = header.size.div_ceil(BLOCK_SIZE as u64);
+            }
+            if matches!(key.part(), Ok(Part::Page(n)) if n >= self.pages) {
+                return Err(Refusal::Key);
+            }
             self.last = Some(key);
         }
         self.blocks += 1;
         self.ended = block.is_last();
         Ok(self.ended)
+    }
+}
+
+/// How many blocks the records of a commit take, by the rules that
+/// [`LogWriter::record`] fills blocks with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LogSize {
+    blocks: usize,
+    used: usize,
+    object: Option<ObjectId>,
+}
+
+impl LogSize {
+    /// No record yet.
+    pub const fn new() -> Self {
+        Self {
+            blocks: 0,
+            used: 0,
+            object: None,
+        }
+    }
+
+    /// Adds the next record: one of `object`, with a value of `len` octets.
+    pub fn add(&mut self, object: ObjectId, len: usize) {
+        let len = RECORD_HEADER_LEN + len;
+        let new = self.object != Some(object);
+        let more = if new { OBJECT_LEN + len } else { len };
+        if self.blocks == 0 || self.used + more > PAYLOAD {
+            self.blocks += 1;
+            self.used = OBJECT_LEN + len;
+        } else {
+            self.used += more;
+        }
+        self.object = Some(object);
+    }
+
+    /// The blocks that the records so far take.
+    pub const fn blocks(&self) -> usize {
+        self.blocks
     }
 }
 

@@ -8,8 +8,9 @@
 //! one block each, and [`reseal`] makes the checksums of a volume right
 //! after any damage.
 
-use std::{boxed::Box, collections::BTreeSet};
+use std::{boxed::Box, collections::BTreeSet, vec::Vec};
 
+use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::Uuid;
 
 use super::Image;
@@ -18,8 +19,10 @@ use crate::{
     format::{
         Volume,
         key::Key,
-        node::{CHILD_LEN, HEADER_LEN, NodeMut, NodeRef},
+        log::{Item, LogRef, Position},
+        node::{CHILD_LEN, Content, HEADER_LEN, NodeMut, NodeRef},
         pointer::{Pointer, node_checksum},
+        record::Value,
         root::{Fields, LogStart, ROOT_LEN, Root, SLOTS, slot_of},
     },
 };
@@ -87,6 +90,64 @@ pub fn read(image: &Image, slot: usize) -> Box<Root> {
         *part = *image.block(SLOTS[slot] + i as u64);
     }
     root
+}
+
+/// The positions of the blocks of the log that a slot's root record starts,
+/// as far as they are whole by themselves.
+pub fn log(image: &Image, slot: usize) -> Vec<Position> {
+    let root = read(image, slot);
+    let volume = root.fields().volume;
+    let mut found = Vec::new();
+    let mut at = root.log();
+    while at.address < image.blocks()
+        && let Ok(log) = LogRef::check(image.block(at.address), &volume, &at)
+    {
+        found.push(at);
+        at = log.next();
+    }
+    found
+}
+
+/// The blocks of the pages that a log block names.
+pub fn pages(log: &LogRef<'_>) -> Vec<u64> {
+    let items = log.items().filter_map(|item| match item {
+        Item::Record(_, Value::Page(page)) => Some(page.address),
+        _ => None,
+    });
+    items.collect()
+}
+
+/// Every block of the tree at `address`: its nodes, for which this says
+/// true, and its pages.
+pub fn blocks(image: &Image, address: u64) -> Vec<(u64, bool)> {
+    let mut found = Vec::new();
+    let mut left = Vec::from([address]);
+    while let Some(address) = left.pop() {
+        found.push((address, true));
+        for (_, content) in NodeRef::new(image.block(address)).entries() {
+            match content {
+                Content::Child(child) => left.push(child.address),
+                Content::Record(Value::Page(page)) => found.push((page.address, false)),
+                Content::Record(_) => {}
+            }
+        }
+    }
+    found
+}
+
+/// Makes the checksums of the log's blocks at these addresses right, each
+/// from the one before it and the first from the root record of a slot.
+pub fn reseal_log(image: &mut Image, slot: usize, addresses: &[u64]) {
+    let mut chain = read(image, slot).log().chain;
+    for &address in addresses {
+        let mut block = Box::new(*image.block(address));
+        let mut h = Sha3_256::new();
+        h.update(&chain);
+        h.update(&block[..BLOCK_SIZE - 32]);
+        chain = h.finalize();
+        block[BLOCK_SIZE - 32..].copy_from_slice(&chain);
+        image.set_block(address, &block);
+    }
 }
 
 /// Makes the checksum of every node that a slot's root record leads to, and

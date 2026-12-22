@@ -11,13 +11,16 @@ use aspis_store::{
     format::{
         EditError, Refusal,
         key::{FIRST_ATTRIBUTE, Key, LAST_ATTRIBUTE, MAX_PAGES, MAX_SIZE, Part},
-        log::{Item, LogRef, LogWriter, MAX_LOG_BLOCKS, PAYLOAD, Position, Transaction},
+        log::{
+            Item, LogRef, LogSize, LogWriter, MAX_LOG_BLOCKS, MAX_TRANSACTION_BLOCKS, PAYLOAD,
+            Position, Transaction,
+        },
         node::NodeRef,
         pointer::{Pointer, node_checksum, page_checksum},
         record::{COMMITTED, MAX_ATTRIBUTE, NO_FLOOR, Value},
         root::{LogStart, MAX_COUNTERS, MAX_GENESIS, ROOT_LEN, Root, slot_of},
     },
-    testing::roundtrip,
+    testing::{Rng, roundtrip},
 };
 use common::*;
 
@@ -213,6 +216,67 @@ fn full_log_blocks() {
     w.record(&key, &Value::Attribute(&long[..room])).unwrap();
     w.finish(401, true).unwrap();
     assert_eq!(roundtrip::log(&*block, &VOLUME, &position), Ok(()));
+}
+
+/// The size of a commit is counted by the rules that blocks are filled
+/// with, whatever its records are.
+#[test]
+fn log_sizes() {
+    let mut rng = Rng::new(5);
+    let long = [0xab; MAX_ATTRIBUTE];
+    let head = Value::Header(header(0, NO_FLOOR, 0, COMMITTED));
+    let mut most = 0;
+    for _ in 0..400 {
+        let mut size = LogSize::new();
+        assert_eq!(size.blocks(), 0);
+        let (mut block, mut blocks) = (blank(), 1);
+        let mut position = root().log();
+        let mut w = LogWriter::new(&mut block, &UUID, &position, true);
+        let largest = [1, 40, 513][rng.below(3) as usize];
+        for n in 0..1 + rng.below(16) {
+            let object = object(0x10000 + n, [1; 5]);
+            for a in 0..1 + rng.below(80) as u32 {
+                let value = match a {
+                    0 => head,
+                    _ => Value::Attribute(&long[..rng.below(largest) as usize]),
+                };
+                let part = match a {
+                    0 => Part::Header,
+                    _ => Part::Attribute(0x100 + a),
+                };
+                let key = Key::new(object, part, true);
+                size.add(object, value.octets_len());
+                if w.record(&key, &value) == Err(EditError::NoRoom) {
+                    let next = position.address + 1;
+                    position = w.finish(next, false).unwrap();
+                    // The index is no part of the size.
+                    position.index = 0;
+                    blocks += 1;
+                    w = LogWriter::new(&mut block, &UUID, &position, false);
+                    w.record(&key, &value).unwrap();
+                }
+                assert_eq!(size.blocks(), blocks);
+            }
+        }
+        most = most.max(blocks);
+    }
+    assert!(most > MAX_TRANSACTION_BLOCKS, "{most}");
+}
+
+/// A block that a crash tore, or that was damaged, says whose it was.
+#[test]
+fn log_claims() {
+    let (block, position) = &logs()[1];
+    let says = |block: &[u8; 4096], at: &Position| LogRef::claims(block, &VOLUME, at);
+    let mut torn = block.clone();
+    torn[512..].fill(0);
+    assert!(says(block, position) && says(&torn, position));
+    for at in [0, 16, 47, 55] {
+        let mut other = block.clone();
+        other[at] ^= 1;
+        assert!(!says(&other, position), "{at}");
+    }
+    assert!(!says(&blank(), position));
 }
 
 /// What a log's writer refuses to write.

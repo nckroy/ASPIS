@@ -17,9 +17,9 @@ use std::{
 
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
-use super::Rng;
+use super::{Forced, Rng};
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error, Memory, Work,
+    BLOCK_SIZE, Block, BlockDevice, Error, Memory, Store, Work,
     cache::Tag,
     engine::Engine,
     format::{
@@ -119,6 +119,20 @@ pub fn mount_tree<D: BlockDevice>(
     let (mut engine, report, _) = crate::mount::open(device, memory)?;
     engine.checkpoint()?;
     Ok((engine, report))
+}
+
+/// Mounts a volume, with checkpoints before the steps of its recovery that
+/// don't need one. The mounted volume then makes none.
+pub fn mount_forced<D: BlockDevice>(
+    device: D,
+    memory: Memory<'_>,
+    forced: Forced,
+) -> Result<(Store<'_, D>, MountReport), Error> {
+    let (mut engine, report, reserved) = crate::mount::open(device, memory)?;
+    engine.forced = forced;
+    let (mut store, report) = crate::mount::finish(engine, report, reserved)?;
+    store.engine.forced = Forced::Never;
+    Ok((store, report))
 }
 
 /// A tree's records.

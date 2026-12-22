@@ -87,5 +87,13 @@ name = "commits"
 path = "tests/commits.rs"
 
 [[test]]
+name = "recovery"
+path = "tests/recovery.rs"
+
+[[test]]
+name = "system"
+path = "tests/system.rs"
+
+[[test]]
 name = "reserve"
 path = "tests/reserve.rs"

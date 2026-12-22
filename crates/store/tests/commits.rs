@@ -15,121 +15,20 @@ use aspis_store::{
         log::MAX_SET,
     },
     memory::MIN_FRAMES,
-    mount::{format, mount},
+    mount::mount,
     testing::{
-        Committed, Forced, Image, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
         objects::{check_volume, device, engine, force, unfinished},
         rig::forget_frames,
         runs,
     },
 };
-use common::object;
+use common::{
+    history::{BLOCKS, Run, Setup, empty, started, whole},
+    object,
+};
 
-const BLOCKS: u64 = 2048;
 const PAGE: u64 = BLOCK_SIZE as u64;
-
-fn empty(room: &mut Room) -> SimDisk {
-    let mut disk = SimDisk::new(BLOCKS);
-    format(&mut disk, room.work(), common::UUID).unwrap();
-    disk
-}
-
-/// Calls that ran once, and what each commit made durable.
-struct Run {
-    disk: SimDisk,
-    /// For each commit that changed something: how many events the journal
-    /// had when it began and when it returned, and the objects after it.
-    /// The first is what the volume started with.
-    commits: Vec<(usize, usize, Committed)>,
-}
-
-impl Run {
-    /// Makes `calls` on the volume that `start` committed, on a disk that
-    /// has just been mounted.
-    fn new(
-        mut disk: SimDisk,
-        room: &mut Room,
-        start: &Committed,
-        forced: Forced,
-        mut calls: impl FnMut(&Model) -> Option<Op>,
-    ) -> Self {
-        let mut model = Model::mounted(start);
-        let mut commits = vec![(0, 0, start.clone())];
-        disk.settle();
-        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
-        force(&mut store, forced);
-        while let Some(op) = calls(&model) {
-            let begun = device(&mut store).events();
-            let _ = model.apply(&mut store, &op);
-            let after = model.committed();
-            if after != commits.last().unwrap().2 {
-                assert!(matches!(op, Op::Commit(_)));
-                commits.push((begun, device(&mut store).events(), after));
-            }
-        }
-        Self { disk, commits }
-    }
-
-    /// What a mount after a crash at `point` may find.
-    fn allowed(&self, point: usize) -> Vec<Committed> {
-        let returned = self.commits.iter().rposition(|c| c.1 <= point).unwrap();
-        let under_way = self.commits.get(returned + 1).filter(|c| c.0 < point);
-        let of = |c: &(usize, usize, Committed)| c.2.clone();
-        [Some(of(&self.commits[returned])), under_way.map(of)]
-            .into_iter()
-            .flatten()
-            .collect()
-    }
-
-    /// Mounts what every crash can leave. Returns how many mounts there
-    /// were, and how many of them had the commit under way.
-    fn crash_everywhere(&self, room: &mut Room, seed: u64) -> (u64, u64) {
-        let (mut mounts, mut under_way) = (0, 0);
-        let mut crashes = self.disk.crashes();
-        loop {
-            let allowed = self.allowed(crashes.point());
-            let losses = [Loss::All, Loss::None, Loss::AllButLast, Loss::Random(seed)];
-            for loss in losses {
-                let took = whole(room, crashes.image(loss), &allowed).0;
-                mounts += 1;
-                under_way += u64::from(allowed.len() > 1 && took == allowed[1]);
-            }
-            if !crashes.advance() {
-                return (mounts, under_way);
-            }
-        }
-    }
-}
-
-/// Mounts an image, whose objects must be one of `allowed` to the last
-/// octet. Returns which, and the disk after the mount.
-fn whole(room: &mut Room, image: Image, allowed: &[Committed]) -> (Committed, SimDisk) {
-    let mut disk = SimDisk::from_image(image);
-    let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
-    assert_eq!(report.fell_back, None);
-    let took = common::holds(&mut store, allowed);
-    let found = Model::mounted(&took).check(&mut store);
-    // Mount leaves nothing half done.
-    assert_eq!((found.totals.working, store.info().promoting), (0, 0));
-    assert_eq!(found.totals.objects, took.len() as u64);
-    (took, disk)
-}
-
-/// A volume with some committed objects.
-fn started(room: &mut Room, calls: &mut Workload, count: u64) -> (SimDisk, Committed) {
-    let mut disk = empty(room);
-    let mut model = Model::default();
-    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
-    for _ in 0..count {
-        let op = calls.next(&model);
-        let _ = model.apply(&mut store, &op);
-    }
-    let all: Vec<ObjectId> = model.objects.keys().copied().collect();
-    for set in all.chunks(MAX_SET) {
-        model.apply(&mut store, &Op::Commit(set.to_vec())).unwrap();
-    }
-    (disk, model.committed())
-}
 
 #[test]
 fn a_crash_at_any_write_leaves_whole_commits() {
@@ -148,7 +47,7 @@ fn a_crash_at_any_write_leaves_whole_commits() {
             _ => Forced::OneIn(5, Rng::new(seed)),
         };
         let mut left = 90;
-        let run = Run::new(disk, &mut room, &start, forced, |model| {
+        let run = Run::new(disk, &mut room, &start, Setup::forced(forced), |model| {
             left -= 1;
             let op = (left > 0).then(|| calls.next(model));
             sets += u64::from(matches!(&op, Some(Op::Commit(set)) if set.len() > 1));
@@ -171,13 +70,13 @@ fn a_crash_in_a_mount_leaves_the_same_commits() {
         pages: 8,
         commits: 8,
     };
-    let (mut finished, mut dropped, mut again) = (0, 0, 0);
-    for seed in 0..runs(3) {
+    let (mut finished, mut dropped, mut replayed, mut again) = (0, 0, 0, 0);
+    for seed in 0..runs(5) {
         let mut calls = Workload::new(seed + 50, shape);
         let (disk, start) = started(&mut room, &mut calls, 80);
         let mut left = 100;
         // Nothing is promoted between calls, so mounts have it to do.
-        let run = Run::new(disk, &mut room, &start, Forced::Never, |model| {
+        let run = Run::new(disk, &mut room, &start, Setup::default(), |model| {
             left -= 1;
             let op = (left > 0).then(|| calls.next(model));
             op.map(|op| match op {
@@ -192,6 +91,7 @@ fn a_crash_in_a_mount_leaves_the_same_commits() {
             let (_, report) = mount(&mut disk, room.memory()).unwrap();
             finished += report.finished;
             dropped += report.dropped;
+            replayed += report.replayed;
             let (took, disk) = whole(&mut room, image, &allowed);
             let mut crashes = disk.crashes();
             loop {
@@ -211,7 +111,7 @@ fn a_crash_in_a_mount_leaves_the_same_commits() {
             }
         }
     }
-    let seen = [finished, dropped, again];
+    let seen = [finished, dropped, replayed, again];
     assert!(seen.iter().all(|&n| n > 20), "{seen:?}");
 }
 
@@ -396,9 +296,11 @@ fn the_largest_set_is_all_or_nothing() {
     ops.push(Op::Checkpoint);
     let mut ops = ops.into_iter();
     let forced = Forced::OneIn(40, Rng::new(1));
-    let run = Run::new(disk, &mut room, &start, forced, |_| ops.next());
+    let run = Run::new(disk, &mut room, &start, Setup::forced(forced), |_| {
+        ops.next()
+    });
     assert_eq!(run.commits.len(), 2);
-    assert_eq!((start.len(), run.commits[1].2.len()), (10, 11));
+    assert_eq!((start.len(), run.commits[1].objects.len()), (10, 11));
     let (mounts, under_way) = run.crash_everywhere(&mut room, 3);
     assert!(mounts > 400 && under_way > 0, "{mounts}, {under_way}");
 }
@@ -476,13 +378,13 @@ fn more_objects_than_can_wait_are_committed() {
 fn an_error_in_reading_commits_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let shape = Shape {
-        objects: 12,
+        objects: 24,
         pages: 12,
         commits: 20,
     };
     let mut calls = Workload::new(3, shape);
-    let (mut disk, start) = started(&mut room, &mut calls, 250);
-    let ids: Vec<ObjectId> = start.keys().copied().collect();
+    let (mut disk, start) = started(&mut room, &mut calls, 500);
+    let ids: Vec<ObjectId> = start.keys().copied().take(MAX_SET).collect();
     let (mut online, mut offline) = (0, 0);
     disk.settle();
     for after in 0.. {
@@ -596,7 +498,7 @@ fn an_error_in_reading_flags_no_half_set() {
     let mut model = Model::default();
     let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
     for id in long.iter().chain(&set) {
-        let values = filled(*id).take(if set.contains(id) { 4 } else { 40 });
+        let values = filled(*id).take(if set.contains(id) { 14 } else { 40 });
         for op in [Op::Create(*id, 9, 0)].into_iter().chain(values) {
             model.apply(&mut store, &op).unwrap();
         }
@@ -701,9 +603,9 @@ fn an_error_in_a_mount_loses_nothing() {
     let mut calls = Workload::new(21, shape);
     let (disk, start) = started(&mut room, &mut calls, 200);
     let mut ops = unfinished(&Model::mounted(&start), 4).into_iter();
-    let run = Run::new(disk, &mut room, &start, Forced::Never, |_| ops.next());
+    let run = Run::new(disk, &mut room, &start, Setup::default(), |_| ops.next());
     let image = run.disk.crash(run.disk.events(), Loss::None);
-    let committed = [run.commits.last().unwrap().2.clone()];
+    let committed = [run.commits.last().unwrap().objects.clone()];
     let mut mounted = SimDisk::from_image(image.clone());
     let (_, report) = mount(&mut mounted, room.memory()).unwrap();
     assert_eq!((report.finished, report.dropped), (4, 4));

@@ -252,9 +252,10 @@ fn an_error_in_a_mount_ends_it() {
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image.clone());
     let (_, report) = mount_tree(&mut disk, room.memory()).unwrap();
-    // Both root records, four blocks each, and each node. The reads after
-    // that are of the older root record's tree, which mount can do without.
-    let needed = 8 + report.totals.nodes;
+    // Both root records, four blocks each, each node, and the head of the
+    // log. The reads after that are of the older root record's tree and
+    // log, which mount can do without.
+    let needed = 8 + report.totals.nodes + 1;
     for after in 0..needed {
         let mut disk = SimDisk::from_image(image.clone());
         disk.fail_read(after, false);

@@ -13,7 +13,8 @@
 //! - [`mount`](mod@mount): probing, formatting and mounting a volume.
 //! - [`Store`]: a mounted volume and its objects, and
 //!   [`reserve`](mod@reserve): the space they reserve.
-//! - [`engine`]: checkpoints, and the space they free.
+//! - [`engine`]: checkpoints, and the space they free. The log's use is in
+//!   `intent`, and its replay in `recover`.
 //! - [`tree`]: the tree's records: reading, changing and writing them.
 //! - [`walk`]: a walk over a whole tree, and what mount checks on it.
 //! - [`cache`], [`space`] and [`memory`]: the frames that hold tree nodes,
@@ -45,12 +46,15 @@ pub mod device;
 pub mod engine;
 pub mod error;
 pub mod format;
+mod intent;
 pub mod memory;
 pub mod mount;
 mod object;
+mod recover;
 pub mod reserve;
 pub mod space;
 mod store;
+mod system;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
@@ -69,6 +73,7 @@ pub use error::Error;
 pub use memory::{Memory, Work};
 pub use object::Stat;
 pub use store::{Info, MAX_PROMOTING, Store};
+pub use system::MAX_SEQUENCE_BLOCK;
 
 /// A block's length in octets, which is a page's.
 pub const BLOCK_SIZE: usize = 4096;

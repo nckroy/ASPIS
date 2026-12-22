@@ -29,6 +29,8 @@
 //! - `object`: the calls on one object.
 //! - `commit`: commits, promotion, and what mount does with the versions
 //!   it finds.
+//! - `recover`: the rest of what mount does.
+//! - `system`: the node's own records.
 
 use aspis_object_id::{ObjectId, Uuid};
 
@@ -37,6 +39,7 @@ use crate::{
     engine::Engine,
     format::{
         key::{Key, Part},
+        log::MAX_TRANSACTION_BLOCKS,
         pointer::Pointer,
         record::{COMMITTED, DELETED, MAX_ATTRIBUTE, ObjectHeader, Value},
     },
@@ -141,8 +144,9 @@ impl Versions {
 /// A record's value, copied out of the tree.
 // There is no allocator to box the octets with, and one record at a time.
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy)]
 pub(crate) enum Record {
-    Header,
+    Header(ObjectHeader),
     Page(Pointer),
     Attribute {
         octets: [u8; MAX_ATTRIBUTE],
@@ -152,9 +156,9 @@ pub(crate) enum Record {
 }
 
 impl Record {
-    fn of(value: &Value<'_>) -> Self {
+    pub(crate) fn of(value: &Value<'_>) -> Self {
         match value {
-            Value::Header(_) => Self::Header,
+            Value::Header(h) => Self::Header(*h),
             Value::Page(p) => Self::Page(*p),
             Value::Attribute(from) => {
                 let mut octets = [0; MAX_ATTRIBUTE];
@@ -169,14 +173,18 @@ impl Record {
         }
     }
 
+    pub(crate) fn value(&self) -> Value<'_> {
+        match self {
+            Self::Header(h) => Value::Header(*h),
+            Self::Page(p) => Value::Page(*p),
+            Self::Attribute { octets, len } => Value::Attribute(octets.get(..*len).unwrap_or(&[])),
+            Self::Tombstone => Value::Tombstone,
+        }
+    }
+
     /// What the record reserves beside its object.
     pub(crate) fn reserved(&self) -> Reservation {
-        match self {
-            Self::Attribute { octets, len } => {
-                Reservation::attribute(&Value::Attribute(octets.get(..*len).unwrap_or(&[])))
-            }
-            _ => Reservation::NONE,
-        }
+        Reservation::attribute(&self.value())
     }
 }
 
@@ -193,6 +201,8 @@ pub struct Info {
     pub free: u64,
     /// The generation of the last checkpoint.
     pub generation: u64,
+    /// The blocks that the log has since then.
+    pub log: u64,
     /// Committed objects whose promotion waits for [`Store::work`].
     pub promoting: usize,
     /// Whether an error stopped the volume from taking changes.
@@ -232,6 +242,7 @@ impl<'m, D: BlockDevice> Store<'m, D> {
             available: self.reserved.available(volume.blocks),
             free: tree.space().free(),
             generation: self.engine.generation(),
+            log: self.engine.log_len(),
             promoting: self.promoting.len(),
             offline: tree.is_offline(),
         }
@@ -244,12 +255,14 @@ impl<'m, D: BlockDevice> Store<'m, D> {
     }
 
     /// Whether a checkpoint is due before the server's next periodic one,
-    /// because many blocks wait for it to become free. A change that finds
-    /// too few makes a checkpoint itself, so this only saves it the wait.
+    /// because many blocks wait for it to become free, or the log may have
+    /// too few left for the next commit. A change that finds too few of
+    /// either makes a checkpoint itself, so this only saves it the wait.
     pub fn wants_checkpoint(&self) -> bool {
         // After two checkpoints, all of the slop reserve is free.
         let tree = &self.engine.tree;
-        !tree.is_offline() && tree.space().free() < slop(tree.volume().blocks) / 2
+        let short = tree.space().free() < slop(tree.volume().blocks) / 2;
+        !tree.is_offline() && (short || !self.engine.log_has_room(MAX_TRANSACTION_BLOCKS))
     }
 
     /// Unmounts the volume as it is, without a checkpoint, and gives the
@@ -290,9 +303,15 @@ impl<'m, D: BlockDevice> Store<'m, D> {
 
     /// Makes sure of the blocks for a step of so many changes of the tree.
     pub(crate) fn begin_step(&mut self, changes: u64) -> Result<(), Error> {
+        self.begin_step_with(changes, 0)
+    }
+
+    /// The same for a step that takes so many blocks beside those of its
+    /// changes.
+    pub(crate) fn begin_step_with(&mut self, changes: u64, blocks: u64) -> Result<(), Error> {
         #[cfg(feature = "testing")]
         self.check_step();
-        let cost = self.engine.step_cost(changes);
+        let cost = self.engine.step_cost(changes) + blocks;
         self.engine.ensure(cost)?;
         #[cfg(feature = "testing")]
         {

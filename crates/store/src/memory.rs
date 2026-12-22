@@ -45,7 +45,7 @@ impl Memory<'_> {
     }
 }
 
-/// Buffers that are too large for a stack. A `Work` is 36 KiB, so
+/// Buffers that are too large for a stack. A `Work` is 40 KiB, so
 /// make it in a static: `static WORK: Work = Work::NEW`, or in memory that
 /// was mapped for it.
 ///
@@ -55,6 +55,9 @@ pub struct Work {
     /// What one block is read into or written from. It is cleared after a
     /// root record was in it.
     pub(crate) io: Block,
+    /// The block of the log that recovery reads, while the other buffer is
+    /// in use.
+    pub(crate) log: Block,
     /// The root record that the next checkpoint writes.
     pub(crate) root: Root,
     /// The other root record, while a volume is mounted.
@@ -65,6 +68,7 @@ impl Work {
     /// Buffers of zeros.
     pub const NEW: Self = Self {
         io: Block::ZERO,
+        log: Block::ZERO,
         root: Root::ZERO,
         other: Root::ZERO,
     };

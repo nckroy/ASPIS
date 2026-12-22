@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The node's own records, which are in the root record (ADR 0077, rule 4):
+//! the counter table, the persisted seed and the genesis record.
+//!
+//! **No number is issued twice** (ADR 0070, rule 7), even by a disk that
+//! loses a root record it said was durable. Three things see to that:
+//!
+//! - A new mark is in the log, and flushed, before its block is returned.
+//! - Every mount raises each mark by [`RAISE`]. If the root record that
+//!   mount takes isn't the newest there was, the newest one is lost with
+//!   its log. They had at most 65 marks that the older one's log hasn't,
+//!   each for a block of [`MAX_SEQUENCE_BLOCK`] numbers: a quarter of that.
+//! - A new row, and a mount's raise, are in both root records before
+//!   anything is issued.
+//!
+//! **The seed and the genesis record** are never in the log. Each change
+//! goes to both root records before it returns, so that no slot keeps the
+//! old one. No `Debug` prints either.
+
+use aspis_object_id::{Counter, SequenceError, Uuid};
+
+use crate::{
+    BlockDevice, Error,
+    format::{
+        EditError,
+        root::{MAX_GENESIS, SEED_LEN},
+    },
+    store::Store,
+};
+
+/// The most numbers in one sequence block.
+pub const MAX_SEQUENCE_BLOCK: u32 = 1 << 16;
+
+/// What a mount adds to each mark.
+const RAISE: u64 = 1 << 24;
+
+/// A mark is at least this after a mount: the number before the first that
+/// is ever minted.
+const FIRST_MARK: u64 = aspis_object_id::ObjectId::FIRST_MINTED - 1;
+
+impl<D: BlockDevice> Store<'_, D> {
+    /// Gives an authority a row in the counter table. It is in both root
+    /// records when this returns.
+    ///
+    /// - `Invalid`: the UUID is Nil or Max.
+    /// - `Exists`: it has a row. No row ever goes.
+    /// - `Full`: there are 64 rows
+    ///   ([`MAX_COUNTERS`](crate::format::root::MAX_COUNTERS)).
+    pub fn add_authority(&mut self, authority: &Uuid) -> Result<(), Error> {
+        self.engine.tree.check_online()?;
+        if self.mark(authority).is_some() {
+            return Err(Error::Exists);
+        }
+        let set = self.engine.work.root.set_mark(authority, 0);
+        set.map_err(|e| match e {
+            EditError::NoRoom => Error::Full,
+            EditError::Misuse => Error::Invalid,
+        })?;
+        self.checkpoint_twice()
+    }
+
+    /// Reserves the authority's next `count` numbers, and gives the first
+    /// and the last. When this returns, they are durably taken: whatever
+    /// happens, no other call gives any of them. There may be gaps between
+    /// blocks. A block is shorter than asked only at the counter's end.
+    ///
+    /// - `Invalid`: `count` is 0 or past [`MAX_SEQUENCE_BLOCK`].
+    /// - `NoAuthority`: the authority has no row.
+    /// - `Exhausted`: it has no numbers left.
+    pub fn reserve_block(&mut self, authority: &Uuid, count: u32) -> Result<(u64, u64), Error> {
+        self.engine.tree.check_online()?;
+        if count > MAX_SEQUENCE_BLOCK {
+            return Err(Error::Invalid);
+        }
+        let stored = self.mark(authority).ok_or(Error::NoAuthority)?;
+        let stored = (stored != 0).then_some(stored);
+        let pending = Counter::resume(stored).reserve(count.into());
+        let pending = pending.map_err(|e| match e {
+            SequenceError::ZeroSize => Error::Invalid,
+            SequenceError::Exhausted => Error::Exhausted,
+        })?;
+        let mark = pending.mark(stored);
+
+        self.begin_step_with(0, 1)?;
+        self.set_mark(authority, mark)?;
+        if self.engine.log_has_room(1) {
+            let logged = self.engine.append_counter(authority, mark);
+            logged.map_err(|e| self.abandon(e))?;
+        } else {
+            self.checkpoint()?;
+        }
+        pending.recorded().bounds().ok_or(Error::Corrupt)
+    }
+
+    /// The persisted seed, if there is one.
+    pub fn seed(&self) -> Option<&[u8; SEED_LEN]> {
+        self.engine.work.root.seed()
+    }
+
+    /// Replaces the persisted seed. When this returns, neither root record
+    /// has the old one.
+    pub fn replace_seed(&mut self, seed: &[u8; SEED_LEN]) -> Result<(), Error> {
+        self.engine.tree.check_online()?;
+        self.engine.work.root.set_seed(Some(seed));
+        self.checkpoint_twice()
+    }
+
+    /// The genesis record, which is empty if there is none. What it says is
+    /// the key service's.
+    pub fn genesis(&self) -> &[u8] {
+        self.engine.work.root.genesis()
+    }
+
+    /// Replaces the genesis record. When this returns, neither root record
+    /// has the old one. `Invalid` if it is longer than 8,192 octets.
+    pub fn set_genesis(&mut self, record: &[u8]) -> Result<(), Error> {
+        self.engine.tree.check_online()?;
+        if record.len() > MAX_GENESIS {
+            return Err(Error::Invalid);
+        }
+        let set = self.engine.work.root.set_genesis(record);
+        set.map_err(|_| Error::Invalid)?;
+        self.checkpoint_twice()
+    }
+
+    /// The authority's mark: the last number that may have been issued, or
+    /// 0 for none.
+    fn mark(&self, authority: &Uuid) -> Option<u64> {
+        let mut rows = self.engine.work.root.counters();
+        rows.find(|(uuid, _)| uuid == authority)
+            .map(|(_, mark)| mark)
+    }
+
+    fn set_mark(&mut self, authority: &Uuid, mark: u64) -> Result<(), Error> {
+        let set = self.engine.work.root.set_mark(authority, mark);
+        set.map_err(|_| self.abandon(Error::Corrupt))
+    }
+
+    /// Sets a mark that the log has, unless there is a higher one.
+    pub(crate) fn replay_mark(&mut self, authority: &Uuid, mark: u64) -> Result<(), Error> {
+        let stored = self.mark(authority).ok_or(Error::Corrupt)?;
+        self.set_mark(authority, mark.max(stored))
+    }
+
+    /// Raises every mark, as each mount does, for the numbers that a lost
+    /// log may have had. Returns whether there are any.
+    pub(crate) fn raise_marks(&mut self) -> Result<bool, Error> {
+        let mut row = 0;
+        loop {
+            let next = self.engine.work.root.counters().nth(row);
+            let Some((authority, mark)) = next else {
+                return Ok(row > 0);
+            };
+            let raised = mark.max(FIRST_MARK).saturating_add(RAISE);
+            self.set_mark(&authority, raised)?;
+            row += 1;
+        }
+    }
+
+    /// Makes the root record's records durable in both slots.
+    fn checkpoint_twice(&mut self) -> Result<(), Error> {
+        self.checkpoint()?;
+        self.checkpoint()
+    }
+}

@@ -19,16 +19,17 @@ use std::{
     vec::Vec,
 };
 
-use aspis_object_id::ObjectId;
+use aspis_object_id::{ObjectId, Uuid};
 
 use super::{Forced, Rng, TreeModel, audit, rig::Audit};
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error, Stat, Store,
+    BLOCK_SIZE, Block, BlockDevice, Error, MAX_SEQUENCE_BLOCK, Stat, Store,
     engine::Engine,
     format::{
         key::Part,
         record::{COMMITTED, MAX_ATTRIBUTE},
     },
+    intent::Limits,
     reserve::Reservation,
     testing::Held,
 };
@@ -75,7 +76,7 @@ impl Version {
     }
 
     /// The page as a read should give it.
-    fn page(&self, page: u64, into: &mut Block) {
+    pub fn page(&self, page: u64, into: &mut Block) {
         match self.pages.get(&page) {
             Some(&(tag, octets)) => {
                 fill(tag, into);
@@ -164,6 +165,9 @@ pub enum Op {
     Commit(Vec<ObjectId>),
     Work(u64),
     Checkpoint,
+    AddAuthority(Uuid),
+    /// Reserve so many of the authority's numbers.
+    Reserve(Uuid, u32),
 }
 
 impl Op {
@@ -184,6 +188,8 @@ impl Op {
             Self::Commit(set) => store.commit(set),
             Self::Work(budget) => store.work(*budget).map(|_| ()),
             Self::Checkpoint => store.checkpoint(),
+            Self::AddAuthority(authority) => store.add_authority(authority),
+            Self::Reserve(authority, count) => store.reserve_block(authority, *count).map(|_| ()),
         };
         done.map(|()| true)
     }
@@ -194,6 +200,9 @@ impl Op {
 pub struct Model {
     /// Every object that is there, or whose deletion nobody committed.
     pub objects: BTreeMap<ObjectId, Object>,
+    /// The authorities of the counter table, each with the last number that
+    /// was ever issued for it, or 0.
+    pub issued: BTreeMap<Uuid, u64>,
 }
 
 impl Model {
@@ -209,6 +218,7 @@ impl Model {
         });
         Self {
             objects: objects.collect(),
+            issued: BTreeMap::new(),
         }
     }
 
@@ -331,6 +341,23 @@ impl Model {
                 }
             }
             Op::Work(_) | Op::Checkpoint => {}
+            Op::AddAuthority(authority) => {
+                if self.issued.contains_key(authority) {
+                    return Err(Error::Exists);
+                }
+                self.issued.insert(*authority, 0);
+            }
+            Op::Reserve(authority, count) => {
+                if *count > MAX_SEQUENCE_BLOCK {
+                    return Err(Error::Invalid);
+                }
+                if !self.issued.contains_key(authority) {
+                    return Err(Error::NoAuthority);
+                }
+                if *count == 0 {
+                    return Err(Error::Invalid);
+                }
+            }
         }
         Ok(true)
     }
@@ -347,8 +374,20 @@ impl Model {
         store: &mut Store<'_, D>,
         op: &Op,
     ) -> Result<bool, Error> {
-        let (after, expected) = self.expect(op, store.info().blocks);
-        let result = op.call(store);
+        let (mut after, expected) = self.expect(op, store.info().blocks);
+        let result = match op {
+            Op::Reserve(authority, count) => {
+                let block = store.reserve_block(authority, *count);
+                if let Ok((first, last)) = block {
+                    let issued = after.issued.get_mut(authority).expect("a row");
+                    assert!(first > *issued, "{first} was issued: {issued}");
+                    assert_eq!(last - first + 1, u64::from(*count));
+                    *issued = last;
+                }
+                block.map(|_| true)
+            }
+            _ => op.call(store),
+        };
         if let Err(Error::Media | Error::Offline) = result {
             if !store.info().offline {
                 self.reopen(store);
@@ -469,6 +508,17 @@ pub fn force<D>(store: &mut Store<'_, D>, forced: Forced) {
     store.engine.forced = forced;
 }
 
+/// Makes a volume's log, and its transactions, at most so many blocks long,
+/// so that small commits are checkpoints too.
+pub fn limit_log<D>(store: &mut Store<'_, D>, log: u64, transaction: usize) {
+    store.engine.limits = Limits { log, transaction };
+}
+
+/// The counter table: each authority and its mark.
+pub fn marks<D>(store: &Store<'_, D>) -> BTreeMap<Uuid, u64> {
+    store.engine.work.root.counters().collect()
+}
+
 /// Calls that leave some objects with a commit to promote, as many with a
 /// change that nobody committed, and the rest as they are.
 pub fn unfinished(model: &Model, each: usize) -> Vec<Op> {
@@ -500,6 +550,8 @@ pub struct Workload {
     rng: Rng,
     shape: Shape,
     tag: u64,
+    /// One call in so many is one of the counter table, or none if 0.
+    sequences: u64,
 }
 
 impl Workload {
@@ -509,7 +561,29 @@ impl Workload {
             rng: Rng::new(seed),
             shape,
             tag: 0,
+            sequences: 0,
         }
+    }
+
+    /// With calls of the counter table, one in so many.
+    #[must_use]
+    pub fn with_sequences(mut self, one_in: u64) -> Self {
+        self.sequences = one_in;
+        self
+    }
+
+    fn sequence(&mut self, model: &Model) -> Op {
+        let any = Uuid::from_octets([1 + self.rng.below(4) as u8; 16]);
+        if model.issued.is_empty() || self.rng.one_in(8) {
+            return Op::AddAuthority(any);
+        }
+        let count = match self.rng.below(12) {
+            0 => 0,
+            1 => MAX_SEQUENCE_BLOCK + 1,
+            2 | 3 => MAX_SEQUENCE_BLOCK,
+            _ => 1 + self.rng.below(300) as u32,
+        };
+        Op::Reserve(any, count)
     }
 
     fn size(&mut self) -> u64 {
@@ -522,6 +596,9 @@ impl Workload {
 
     /// The next call on a volume whose objects are `model`'s.
     pub fn next(&mut self, model: &Model) -> Op {
+        if self.sequences > 0 && self.rng.one_in(self.sequences) {
+            return self.sequence(model);
+        }
         let ids: Vec<ObjectId> = model.objects.keys().copied().collect();
         let count = ids.len() as u64;
         let fresh = TreeModel::object(&mut self.rng);

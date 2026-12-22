@@ -510,7 +510,12 @@ fn transactions() -> BTreeSet<&'static str> {
     let hb = (key(b(), Part::Header), head);
     let na = |n| (key(a(), name(n)), Value::Tombstone);
     let nb = (key(b(), name(0)), Value::Tombstone);
+    let idle = Value::Header(header(0, NO_FLOOR, 0, 0));
+    let two = Value::Header(header(4097, NO_FLOOR, 0, 1));
+    let pa = |n| (key(a(), Part::Page(n)), Value::Page(pointer(300, 5, 1)));
 
+    let pages = [(key(a(), Part::Header), two), pa(0), pa(1), hb];
+    assert_eq!(add(&[(true, true, &pages)]), Ok(true));
     assert_eq!(add(&[(true, true, &[ha, na(0), hb])]), Ok(true));
     assert_eq!(add(&[(true, false, &[ha]), (false, true, &[hb])]), Ok(true));
     assert_eq!(
@@ -534,6 +539,24 @@ fn transactions() -> BTreeSet<&'static str> {
         (
             &[(true, false, &[ha]), (false, true, &[nb])],
             Refusal::Transaction,
+        ),
+        // One that nobody committed.
+        (
+            &[(true, true, &[(key(a(), Part::Header), idle)])],
+            Refusal::Flags,
+        ),
+        // A page past the object's end, in the header's block or not.
+        (&[(true, true, &[ha, pa(0)])], Refusal::Key),
+        (
+            &[(true, true, &[(key(a(), Part::Header), two), pa(2)])],
+            Refusal::Key,
+        ),
+        (
+            &[
+                (true, false, &[(key(a(), Part::Header), two)]),
+                (false, true, &[pa(2)]),
+            ],
+            Refusal::Key,
         ),
         // Out of order between blocks.
         (

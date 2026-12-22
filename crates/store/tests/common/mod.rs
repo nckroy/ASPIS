@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod history;
+
 use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_store::{

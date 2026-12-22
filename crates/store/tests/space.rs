@@ -74,7 +74,23 @@ fn matches_a_model() {
         let mut prev = BTreeSet::new();
         let mut hold_all = false;
         for _ in 0..6000 {
-            match rng.below(100) {
+            match rng.below(104) {
+                100 | 101 => {
+                    // What recovery still needs, however it was marked.
+                    let block = DATA_START + rng.below(blocks - DATA_START);
+                    space.keep(block);
+                    cur.remove(&block);
+                    prev.remove(&block);
+                    used.insert(block);
+                }
+                102 | 103 => {
+                    let block = DATA_START + rng.below(blocks - DATA_START);
+                    let new = space.free() > 64 && !space.is_taken(block);
+                    assert_eq!(space.mark_older(block), new);
+                    if new {
+                        prev.insert(block);
+                    }
+                }
                 0 => {
                     space.rotate();
                     prev = std::mem::take(&mut cur);

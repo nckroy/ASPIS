@@ -21,6 +21,11 @@ use crate::format::DATA_START;
 
 const BITS: u64 = u64::BITS as u64;
 
+/// The free blocks that [`Space::mark_older`] leaves. No volume that this
+/// code wrote has fewer after a step, so only a hostile one, or a log that
+/// a crash cut off, can ask for more.
+const FLOOR: u64 = 64;
+
 /// The space map of one volume.
 pub struct Space<'m> {
     alloc: &'m mut [u64],
@@ -138,9 +143,24 @@ impl<'m> Space<'m> {
     }
 
     /// Marks a block that only the older root record's tree or log uses, so
-    /// that it is held until the next checkpoint. False if it was taken.
+    /// that it is held until the next checkpoint. False if it was taken, or
+    /// if there would be too few free blocks to go on with.
     pub fn mark_older(&mut self, block: u64) -> bool {
-        self.mark(block) && set(self.prev, block)
+        self.free > FLOOR && self.mark(block) && set(self.prev, block)
+    }
+
+    /// Makes a block one that is used, whether it was marked, held or
+    /// neither. Recovery needs it for the blocks of the log that it hasn't
+    /// replayed, and for the pages that the log names: a working version
+    /// that recovery dropped may have named them too, and freed them.
+    pub fn keep(&mut self, block: u64) {
+        self.mark(block);
+        let (word, bit) = place(block);
+        for map in [&mut *self.cur, &mut *self.prev] {
+            if let Some(w) = map.get_mut(word) {
+                *w &= !bit;
+            }
+        }
     }
 
     /// Takes a free block: the next one after the last that was taken, so
