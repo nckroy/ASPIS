@@ -138,6 +138,9 @@ aspis-core-dump = { path = "../../crates/core-dump" }
 # pinned exactly, as the other oracles are. Its default feature brings in
 # threads, which one lane doesn't need.
 rust-argon2 = { version = "=3.0.0", default-features = false }
+# The realm ceremony's disk (C35), whose allocations tests/ceremony.rs
+# counts.
+aspis-ceremony = { path = "../../crates/ceremony" }
 
 [[bin]]
 name = "fuzz-gate"
@@ -211,3 +214,7 @@ path = "tests/tree.rs"
 [[test]]
 name = "quic_heap"
 path = "tests/quic_heap.rs"
+
+[[test]]
+name = "ceremony"
+path = "tests/ceremony.rs"
