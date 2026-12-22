@@ -1,0 +1,675 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! How the root server's threads tell each other things (C19).
+//!
+//! **B** runs the boot ([`crate::plan`]), **S** serves `aspis.manager`, and
+//! **K** takes the kernel's messages. S and K never wait for B, or for a
+//! server. A test build's monitor, **M**, and the thread that serves the
+//! device manager ask B for things.
+//!
+//! # News for B: a [`Row`] of cells for each entry
+//!
+//! | Cell | Written by | Holds |
+//! |---|---|---|
+//! | latched | S | the run, and what it has said: ready, announced, each offer, each condition |
+//! | last | S | the run, and its last report |
+//! | ended | K | the run's first fault, then the run |
+//! | wanted | each [`Asker`] its own | what is asked of B |
+//!
+//! There is no queue, so nothing overflows.
+//!
+//! - **Each word has one writer, and is stored whole.** The one record of
+//!   several words, a fault, is written before the run that makes it
+//!   valid, which is stored with release ordering and read with acquire
+//!   ordering.
+//! - **After it writes, a writer advances B's eventcount.** B reads the
+//!   count, then the cells, then waits for the count to pass what it read,
+//!   so no news falls between.
+//! - **Old news never counts.** Every reader names the run it asks about,
+//!   and gets nothing for another. A run's number is never used again.
+//! - **What a run has said stays said until it ends.** A later report
+//!   doesn't take a condition back, so B can't miss one while it is busy.
+//!
+//! # Work for S and K: a [`Mailbox`] each
+//!
+//! It has one place, since B is one thread and waits for the answer.
+//!
+//! # K's copies of the jobs: [`Keeper`]
+//!
+//! K stops and lends to a job through its own copy of the job's
+//! capability, which it makes and deletes itself when B asks
+//! ([`Work::Adopt`], [`Work::Drop`]). B never touches K's slot, and K does
+//! one thing at a time. So between K's check of a message's run and its
+//! call to the kernel, the slot can't come to hold another run's job.
+
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering::{Acquire, Release};
+
+use aspis_interfaces::aspis::manager::v1::types::Status;
+use idl_rt::wire::Id;
+
+use crate::badge::{Message, Run};
+use crate::check::MAX_OFFERS;
+use crate::env::MAX_RUN;
+use crate::manifest::consts::MAX_CONDITIONS;
+use crate::manifest::types::Manifest;
+use crate::{ENTRIES, PerEntry};
+
+/// The bits of a word that hold its run: the lowest.
+const RUN: u64 = 0xffff;
+const READY: u64 = 1 << 16;
+const ANNOUNCED: u64 = 1 << 17;
+/// Where the offers' bits start.
+const OFFERS: u32 = 24;
+/// Where the conditions' bits start.
+const CONDITIONS: u32 = 32;
+
+// The offers' bits end before the conditions', and those in the word.
+const _: () = assert!(OFFERS as usize + MAX_OFFERS <= CONDITIONS as usize);
+const _: () = assert!(CONDITIONS + MAX_CONDITIONS <= 64);
+const _: () = assert!(MAX_RUN as u64 <= RUN);
+
+/// The run a word is of.
+const fn run_of(word: u64) -> u16 {
+    (word & RUN) as u16
+}
+
+/// One thing a run says, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// It is ready.
+    Ready,
+    /// It handed over its grant minter.
+    Announced,
+    /// It handed over the session at this place ([`offer_place`]).
+    Offer(u8),
+}
+
+impl Mark {
+    fn bit(self) -> u64 {
+        match self {
+            Mark::Ready => READY,
+            Mark::Announced => ANNOUNCED,
+            Mark::Offer(n) if usize::from(n) < MAX_OFFERS => 1 << (OFFERS + u32::from(n)),
+            // No such place: a mark that no run ever has.
+            Mark::Offer(_) => 0,
+        }
+    }
+}
+
+/// Everything a run has said, and the run: one word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Latched(u64);
+
+impl Latched {
+    /// A run that has said nothing yet.
+    pub const fn open(run: u16) -> Latched {
+        Latched(run as u64)
+    }
+
+    pub const fn run(self) -> u16 {
+        run_of(self.0)
+    }
+
+    pub fn has(self, mark: Mark) -> bool {
+        self.0 & mark.bit() != 0
+    }
+
+    /// Whether the run has met the condition at place `n` of the manifest.
+    pub fn met(self, n: usize) -> bool {
+        n < MAX_CONDITIONS as usize && self.0 >> CONDITIONS >> n & 1 != 0
+    }
+
+    #[must_use]
+    pub fn with(self, mark: Mark) -> Latched {
+        Latched(self.0 | mark.bit())
+    }
+
+    /// The same, with the conditions of a set ([`Conditions::met`]).
+    #[must_use]
+    pub fn meeting(self, conditions: u8) -> Latched {
+        Latched(self.0 | u64::from(conditions) << CONDITIONS)
+    }
+
+    /// Whether the run has handed over all of `expected`.
+    pub fn gave(self, expected: Expected) -> bool {
+        self.0 & expected.0 == expected.0
+    }
+
+    /// Whether the entry is up: it is ready, and gave what is `expected`.
+    pub fn is_up(self, expected: Expected) -> bool {
+        self.has(Mark::Ready) && self.gave(expected)
+    }
+}
+
+/// What an entry must hand over before it is ready: its grant minter if
+/// another entry has a grant of it, and each session that a route expects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Expected(u64);
+
+impl Expected {
+    /// What the entry named `name` must hand over.
+    pub fn of(m: &Manifest<'_>, name: &str) -> Expected {
+        let mut e = Expected::default();
+        for client in m.entries.iter() {
+            if client.grants.iter().any(|g| *g.manager == *name) {
+                e.0 |= ANNOUNCED;
+            }
+        }
+        for place in 0..offers(m, name).count().min(MAX_OFFERS) {
+            e.0 |= Mark::Offer(place as u8).bit();
+        }
+        e
+    }
+}
+
+/// The offers the manifest's routes name for the entry named `by`, each
+/// number once, in the order of the routes.
+fn offers<'m>(m: &'m Manifest<'_>, by: &'m str) -> impl Iterator<Item = (u16, Id, u16)> + 'm {
+    let all = move || {
+        m.entries
+            .iter()
+            .flat_map(|e| (0..e.routes.len()).filter_map(move |r| e.routes.iter().nth(r)?.offer))
+            .filter(move |o| *o.by == *by)
+            .map(|o| (o.number, o.interface, o.major))
+    };
+    all()
+        .enumerate()
+        .filter(move |&(i, (n, _, _))| !all().take(i).any(|(earlier, _, _)| earlier == n))
+        .map(|(_, o)| o)
+}
+
+/// The place, from 0, of the offer that the entry named `by` makes with
+/// this number, interface and major. None if no route expects it.
+pub fn offer_place(
+    m: &Manifest<'_>,
+    by: &str,
+    number: u16,
+    interface: &Id,
+    major: u16,
+) -> Option<u8> {
+    let place = offers(m, by)
+        .take(MAX_OFFERS)
+        .position(|o| o == (number, *interface, major))?;
+    u8::try_from(place).ok()
+}
+
+/// The manifest's conditions, for S to compare each report with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Conditions([Option<(usize, u32)>; MAX_CONDITIONS as usize]);
+
+impl Conditions {
+    pub fn of(m: &Manifest<'_>) -> Conditions {
+        let mut all = Conditions::default();
+        for (c, place) in m.conditions.iter().zip(&mut all.0) {
+            let entry = m.entries.iter().position(|e| e.name == c.entry);
+            *place = entry.map(|e| (e, c.detail));
+        }
+        all
+    }
+
+    /// The conditions that a report of the entry at `entry` meets, as a
+    /// set. Only an entry that says it is `running` meets one: a detail of
+    /// another status is another number.
+    pub fn met(&self, entry: usize, status: Status, detail: u32) -> u8 {
+        if status != Status::RUNNING {
+            return 0;
+        }
+        let met = self.0.iter().map(|c| *c == Some((entry, detail)));
+        met.enumerate()
+            .fold(0, |set, (i, met)| set | u8::from(met) << i)
+    }
+}
+
+/// Why S refuses what a run hands over or says, before it moves a
+/// capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNow {
+    /// The run isn't the entry's current one.
+    OldRun,
+    /// It has handed over one already.
+    Again,
+    /// It says it is ready before it handed over what others wait for.
+    Early,
+}
+
+/// A run's first fault. An exit is one too: its status is in the main
+/// thread, which B reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Fault {
+    /// The method's number in `aspis.kernel.fault`.
+    pub kind: u8,
+    pub pc: u64,
+    /// The syndrome (`ESR_EL1`), or 0 for a fault that is no exception.
+    pub esr: u64,
+}
+
+/// What B can be asked to do with an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Want {
+    /// Start an entry that starts on request.
+    Start,
+    /// End its process, and leave it stopped.
+    Stop,
+    /// End its process, and start it again.
+    Restart,
+}
+
+/// Who asks. Each writes its own word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// The test build's boot monitor.
+    Monitor,
+    /// The thread that serves the device manager (C20b).
+    Devices,
+}
+
+/// The askers, in the order B looks.
+pub const ASKERS: [Asker; 2] = [Asker::Monitor, Asker::Devices];
+
+/// Where an asker's count starts in its word, above what it wants.
+const COUNT_SHIFT: u32 = 32;
+
+/// One entry's cells (module docs).
+#[derive(Debug, Default)]
+pub struct Row {
+    latched: AtomicU64,
+    last: AtomicU64,
+    fault: [AtomicU64; 3],
+    ended: AtomicU64,
+    wanted: [AtomicU64; ASKERS.len()],
+}
+
+impl Row {
+    /// Cells that say nothing.
+    pub const fn new() -> Row {
+        Row {
+            latched: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+            fault: [const { AtomicU64::new(0) }; 3],
+            ended: AtomicU64::new(0),
+            wanted: [const { AtomicU64::new(0) }; ASKERS.len()],
+        }
+    }
+}
+
+/// S's half.
+impl Row {
+    /// Opens a run: S does this before it issues the run's session, so the
+    /// run can say nothing earlier.
+    pub fn open(&self, run: u16) {
+        self.last.store(run.into(), Release);
+        self.latched.store(Latched::open(run).0, Release);
+    }
+
+    /// Whether the run may say `mark` now. S asks before it moves the
+    /// capability that comes with it, and calls [`Row::latch`] after.
+    pub fn may(&self, run: u16, mark: Mark, expected: Expected) -> Result<(), NotNow> {
+        let l = self.latched(run).ok_or(NotNow::OldRun)?;
+        match mark {
+            Mark::Ready if !l.gave(expected) => Err(NotNow::Early),
+            // Saying it again is harmless.
+            Mark::Ready => Ok(()),
+            Mark::Announced | Mark::Offer(_) if l.has(mark) => Err(NotNow::Again),
+            Mark::Announced | Mark::Offer(_) => Ok(()),
+        }
+    }
+
+    /// Records what [`Row::may`] allowed.
+    pub fn latch(&self, run: u16, mark: Mark) {
+        if let Some(l) = self.latched(run) {
+            self.latched.store(l.with(mark).0, Release);
+        }
+    }
+
+    /// Records a report. S then latches the conditions it meets, with
+    /// [`Row::meet`].
+    pub fn report(&self, run: u16, status: Status, detail: u32) {
+        if self.latched(run).is_some() {
+            let word = u64::from(detail) << 32 | u64::from(status.0) << 16 | u64::from(run);
+            self.last.store(word, Release);
+        }
+    }
+
+    /// Latches the conditions of a set ([`Conditions::met`]).
+    pub fn meet(&self, run: u16, conditions: u8) {
+        if let Some(l) = self.latched(run) {
+            self.latched.store(l.meeting(conditions).0, Release);
+        }
+    }
+}
+
+/// K's half.
+impl Row {
+    /// Records the first fault of a run ([`Handling::End`]): the fault, and
+    /// then the run.
+    pub fn end(&self, run: u16, fault: Fault) {
+        self.write_fault(fault).publish(run);
+    }
+
+    /// The first half of [`Row::end`]: no reader looks at the fault yet.
+    /// What it returns does the second half, so there is no other order.
+    pub fn write_fault(&self, f: Fault) -> Written<'_> {
+        for (cell, word) in self.fault.iter().zip([f.kind.into(), f.pc, f.esr]) {
+            cell.store(word, Release);
+        }
+        Written(self)
+    }
+}
+
+/// A fault that is in its cells, and that no reader looks at yet.
+#[derive(Debug)]
+#[must_use = "B sees the fault once it is published"]
+pub struct Written<'r>(&'r Row);
+
+impl Written<'_> {
+    /// The second half of [`Row::end`]: B may see the fault from here.
+    pub fn publish(self, run: u16) {
+        self.0.ended.store(run.into(), Release);
+    }
+}
+
+/// The askers' half.
+impl Row {
+    /// Asks B for something. An asker's later wish replaces its earlier
+    /// one, if B hasn't seen that yet.
+    pub fn ask(&self, asker: Asker, want: Want) {
+        let Some(cell) = self.wanted.get(asker as usize) else {
+            return;
+        };
+        let count = (cell.load(Acquire) >> COUNT_SHIFT) as u32;
+        // Never 0, which is nothing asked.
+        let count = count.checked_add(1).unwrap_or(1);
+        cell.store(u64::from(count) << COUNT_SHIFT | want as u64, Release);
+    }
+}
+
+/// B's half.
+impl Row {
+    /// What `run` has said.
+    pub fn latched(&self, run: u16) -> Option<Latched> {
+        Some(Latched(self.latched.load(Acquire))).filter(|l| l.run() == run && run != 0)
+    }
+
+    /// The last report of `run`: its status and detail.
+    pub fn last(&self, run: u16) -> Option<(Status, u32)> {
+        let word = self.last.load(Acquire);
+        let status = Status((word >> 16) as u8);
+        (run_of(word) == run && status.0 != 0).then_some((status, (word >> 32) as u32))
+    }
+
+    /// The first fault of `run`, if K saw one.
+    pub fn ended(&self, run: u16) -> Option<Fault> {
+        (self.has_ended(run)).then(|| self.read_fault())
+    }
+
+    /// The first half of [`Row::ended`].
+    pub fn has_ended(&self, run: u16) -> bool {
+        run != 0 && self.ended.load(Acquire) == u64::from(run)
+    }
+
+    /// The second half of [`Row::ended`]: it means something only after
+    /// [`Row::has_ended`] did, for B's current run. K writes no other fault
+    /// before B opens another run.
+    pub fn read_fault(&self) -> Fault {
+        let [kind, pc, esr] = &self.fault;
+        Fault {
+            kind: kind.load(Acquire) as u8,
+            pc: pc.load(Acquire),
+            esr: esr.load(Acquire),
+        }
+    }
+
+    /// What `asker` wants, if it asked since B last looked. `seen` is B's
+    /// own count, 0 at first.
+    pub fn wanted(&self, asker: Asker, seen: &mut u32) -> Option<Want> {
+        let word = self.wanted.get(asker as usize)?.load(Acquire);
+        let count = (word >> COUNT_SHIFT) as u32;
+        if count == *seen {
+            return None;
+        }
+        *seen = count;
+        [Want::Start, Want::Stop, Want::Restart]
+            .into_iter()
+            .find(|&w| w as u8 == word as u8)
+    }
+
+    /// Every word, for the tests to keep a state by.
+    pub fn words(&self) -> [u64; 6 + ASKERS.len()] {
+        let [a, b, c] = &self.fault;
+        let [m, d] = &self.wanted;
+        [&self.latched, &self.last, a, b, c, &self.ended, m, d].map(|w| w.load(Acquire))
+    }
+
+    /// The row with these words ([`Row::words`]).
+    pub fn of_words([latched, last, a, b, c, ended, m, d]: [u64; 6 + ASKERS.len()]) -> Row {
+        Row {
+            latched: latched.into(),
+            last: last.into(),
+            fault: [a.into(), b.into(), c.into()],
+            ended: ended.into(),
+            wanted: [m.into(), d.into()],
+        }
+    }
+}
+
+/// Every entry's cells: one static of the root server.
+#[derive(Debug)]
+pub struct Table([Row; ENTRIES]);
+
+impl Table {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Table {
+        Table([const { Row::new() }; ENTRIES])
+    }
+
+    /// The cells of the entry at `entry`.
+    pub fn row(&self, entry: usize) -> Option<&Row> {
+        self.0.get(entry)
+    }
+}
+
+/// What B asks of S or K, about one run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Work {
+    /// S: open the run, and make its manager session.
+    Issue,
+    /// S: end its sessions, and delete the minter and the offers it
+    /// handed over.
+    End,
+    /// K: copy its job's capability, and take its messages
+    /// ([`Keeper::adopt`]).
+    Adopt,
+    /// K: take none any more, and delete the copy ([`Keeper::release`]).
+    Drop,
+}
+
+/// Work for S or K (module docs). Both words start at 0, and each request
+/// counts one up. The answer holds the count of the request it answers.
+#[derive(Debug, Default)]
+pub struct Mailbox {
+    /// B's word: a count, what to do, the entry and the run.
+    request: AtomicU64,
+    /// The other thread's: the count, and whether it was done.
+    answer: AtomicU64,
+}
+
+/// A request B waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Asked(u32);
+
+impl Mailbox {
+    pub const fn new() -> Mailbox {
+        Mailbox {
+            request: AtomicU64::new(0),
+            answer: AtomicU64::new(0),
+        }
+    }
+
+    /// B: asks for `work`. Its last request must have its answer.
+    pub fn ask(&self, work: Work, run: Run) -> Asked {
+        let count = ((self.request.load(Acquire) >> 32) as u32).wrapping_add(1);
+        let what = (work as u64) << 24 | (run.entry as u64 & 0xff) << 16 | u64::from(run.run);
+        self.request.store(u64::from(count) << 32 | what, Release);
+        Asked(count)
+    }
+
+    /// B: whether what it asked for was done. None until the answer is
+    /// there.
+    pub fn answer(&self, asked: Asked) -> Option<bool> {
+        let word = self.answer.load(Acquire);
+        ((word >> 32) as u32 == asked.0).then_some(word & 1 != 0)
+    }
+
+    /// S or K: the request that waits for an answer, if any.
+    pub fn waiting(&self) -> Option<(Work, Run)> {
+        let request = self.request.load(Acquire);
+        if request >> 32 == self.answer.load(Acquire) >> 32 {
+            return None;
+        }
+        let work = [Work::Issue, Work::End, Work::Adopt, Work::Drop]
+            .into_iter()
+            .find(|&w| w as u8 == (request >> 24) as u8)?;
+        let run = Run {
+            entry: usize::from((request >> 16) as u8),
+            run: run_of(request),
+        };
+        Some((work, run))
+    }
+
+    /// S or K: answers the request that waits.
+    pub fn done(&self, ok: bool) {
+        let count = self.request.load(Acquire) >> 32;
+        self.answer.store(count << 32 | u64::from(ok), Release);
+    }
+
+    /// Both words, for the tests to keep a state by.
+    pub fn words(&self) -> [u64; 2] {
+        [&self.request, &self.answer].map(|w| w.load(Acquire))
+    }
+
+    /// The mailbox with these words ([`Mailbox::words`]).
+    pub fn of_words([request, answer]: [u64; 2]) -> Mailbox {
+        Mailbox {
+            request: request.into(),
+            answer: answer.into(),
+        }
+    }
+}
+
+/// What K knows of an entry's job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Kept {
+    /// The last run adopted, or 0.
+    run: u16,
+    /// Whether K's slot holds a copy of its job's capability.
+    held: bool,
+    /// Whether its first fault was seen.
+    ended: bool,
+}
+
+/// K's copies of the instance jobs, one slot for each entry (module docs).
+/// It is K's alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Keeper(PerEntry<Kept>);
+
+/// Leave to use K's copy of a job. While K holds it, K can't take the next
+/// request, so the slot goes on holding this run's job.
+#[derive(Debug, PartialEq, Eq)]
+pub struct JobCopy<'k> {
+    run: Run,
+    _keeper: core::marker::PhantomData<&'k mut Keeper>,
+}
+
+impl JobCopy<'_> {
+    /// The run whose job it is. Its entry is the slot.
+    pub fn run(&self) -> Run {
+        self.run
+    }
+}
+
+/// Leave to fill K's slot for an entry.
+#[derive(Debug)]
+pub struct Adoption<'k> {
+    kept: &'k mut Kept,
+    run: Run,
+}
+
+impl Adoption<'_> {
+    /// The copy is in the slot: K takes the run's messages from here. An
+    /// adoption that is dropped instead leaves the entry as it was.
+    pub fn copied(self) {
+        *self.kept = Kept {
+            run: self.run.run,
+            held: true,
+            ended: false,
+        };
+    }
+}
+
+/// What K does with a message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Handling<'k> {
+    /// A run's first fault: stop the job, write the row ([`Row::end`]),
+    /// advance B's eventcount, and reply.
+    End(JobCopy<'k>),
+    /// A fault that says nothing new, of a run that has ended or was
+    /// dropped: reply. Its job was stopped, so the reply starts nothing.
+    Reply,
+    /// A memory request of a run that goes on: lend to the job, or refuse.
+    Lend(JobCopy<'k>),
+    /// A memory request of a run that has ended: no answer, since the
+    /// job's end ends the wait. Or a badge that K never gave.
+    Nothing,
+}
+
+impl Keeper {
+    /// B asks for [`Work::Adopt`]. None if the slot is still in use, or the
+    /// run isn't a later one than the last: B asked for something wrong,
+    /// and K refuses.
+    pub fn adopt(&mut self, run: Run) -> Option<Adoption<'_>> {
+        let kept = self.0.get_mut(run.entry)?;
+        if kept.held || run.run <= kept.run {
+            return None;
+        }
+        Some(Adoption { kept, run })
+    }
+
+    /// B asks for [`Work::Drop`]. Closes the run, and says whether K has a
+    /// copy to delete: it has none if the adoption failed.
+    pub fn release(&mut self, run: Run) -> bool {
+        match self.0.get_mut(run.entry) {
+            Some(kept) if kept.held && kept.run == run.run => {
+                kept.held = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What to do with a message that came with `badge`.
+    pub fn message(&mut self, badge: u64) -> Handling<'_> {
+        let Some(message) = Message::of(badge) else {
+            return Handling::Nothing;
+        };
+        let (Message::Fault(run) | Message::Memory(run)) = message;
+        let open = self
+            .0
+            .get_mut(run.entry)
+            .filter(|k| k.held && k.run == run.run && !k.ended);
+        let copy = JobCopy {
+            run,
+            _keeper: core::marker::PhantomData,
+        };
+        match (message, open) {
+            (Message::Fault(_), Some(kept)) => {
+                kept.ended = true;
+                Handling::End(copy)
+            }
+            (Message::Fault(_), None) => Handling::Reply,
+            (Message::Memory(_), Some(_)) => Handling::Lend(copy),
+            (Message::Memory(_), None) => Handling::Nothing,
+        }
+    }
+}

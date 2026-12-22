@@ -9,7 +9,11 @@
 //! - [`check`]: the checks a manifest must pass, which `cargo xtask build`
 //!   runs on what it writes and the root server on what it reads (ADR
 //!   0073, rule 8);
-//! - [`env`](mod@env): an entry's environment, its writer and its reader.
+//! - [`env`](mod@env): an entry's environment, its writer and its reader;
+//! - [`plan`]: the boot's state machine, which says what to do next;
+//! - [`cells`]: how the root server's threads tell each other things;
+//! - [`badge`]: the badges the root server chooses;
+//! - [`command`]: the boot monitor's commands, in test builds.
 //!
 //! Nothing here calls the kernel, allocates, or panics on a manifest's
 //! content.
@@ -23,13 +27,50 @@
     clippy::panic
 )]
 
+pub mod badge;
+pub mod cells;
 pub mod check;
+pub mod command;
 pub mod env;
+pub mod plan;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 
 use idl_rt::wire::{DecodeCx, DecodeError, EncodeCx, EncodeError, Mode, Writer, decode_all};
+use manifest::consts::MAX_ENTRIES;
 use manifest::types::Manifest;
+
+/// The most entries, as a table's length.
+pub const ENTRIES: usize = MAX_ENTRIES as usize;
+
+/// One of something for each entry, by its place in the manifest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct PerEntry<T>([T; ENTRIES]);
+
+impl<T> PerEntry<T> {
+    fn get_mut(&mut self, entry: usize) -> Option<&mut T> {
+        self.0.get_mut(entry)
+    }
+}
+
+/// Every index is one of [`ENTRIES`], so nothing here can panic. The
+/// places the crate uses come from a manifest's own entries, which pass
+/// none; one that did would be taken modulo their number.
+#[allow(clippy::indexing_slicing)]
+impl<T> core::ops::Index<usize> for PerEntry<T> {
+    type Output = T;
+
+    fn index(&self, entry: usize) -> &T {
+        &self.0[entry % ENTRIES]
+    }
+}
+
+#[allow(clippy::indexing_slicing)]
+impl<T> core::ops::IndexMut<usize> for PerEntry<T> {
+    fn index_mut(&mut self, entry: usize) -> &mut T {
+        &mut self.0[entry % ENTRIES]
+    }
+}
 
 /// Decodes a manifest strictly: every octet is read, and a field this
 /// build doesn't know is refused, since the root server and the manifest

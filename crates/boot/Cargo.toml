@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-boot"
-description = "The root server's boot logic: the boot manifest's checks and the environment (ADR 0073)"
+description = "The root server's boot logic: the boot manifest's checks, the environment, and the boot's state machine, cells, badges and commands (ADR 0073)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -45,3 +45,23 @@ path = "tests/record.rs"
 [[test]]
 name = "env"
 path = "tests/env.rs"
+
+[[test]]
+name = "badge"
+path = "tests/badge.rs"
+
+[[test]]
+name = "cells"
+path = "tests/cells.rs"
+
+[[test]]
+name = "command"
+path = "tests/command.rs"
+
+[[test]]
+name = "plan"
+path = "tests/plan.rs"
+
+[[test]]
+name = "simulation"
+path = "tests/simulation.rs"

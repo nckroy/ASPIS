@@ -36,8 +36,8 @@ use kmem::untyped::{ENDPOINT_BITS, JOB_BITS, MEMORY_OBJECT_BITS, MIN_BITS, MIN_R
 use ksched::share::{Refused, Share, Used};
 use ksched::time::{MAX_PERIOD_US, MAX_SHORTEST_US};
 
+use crate::ENTRIES;
 use crate::env;
-use crate::manifest::consts::MAX_ENTRIES;
 use crate::manifest::types::{
     Class, Condition, Entry, Manifest, Name, Resource, Served, Share as EntryShare, Start, Wait,
 };
@@ -364,9 +364,6 @@ const fn whole(reason: Reason) -> Refusal {
         reason,
     }
 }
-
-/// The most entries, as a table's length.
-const ENTRIES: usize = MAX_ENTRIES as usize;
 
 /// What the other entries' checks read of an entry, so that a lookup
 /// doesn't decode every entry again.

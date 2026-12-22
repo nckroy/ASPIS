@@ -289,8 +289,8 @@ interface manifest {
     }
 
     /// A named state of an entry that others may wait for. It holds from
-    /// the first [aspis.manager/1.report] with this detail to the end of
-    /// the run that made it.
+    /// the first [aspis.manager/1.report] of `running` with this detail to
+    /// the end of the run that made it.
     [closed]
     struct condition {
         name: name,

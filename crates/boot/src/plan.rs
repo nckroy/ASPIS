@@ -1,0 +1,2028 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The boot's state machine (ADR 0073, rules 3 and 7; C19): which entry
+//! starts when, what each start and each end is made of, and what the root
+//! server logs of it.
+//!
+//! The root server's boot thread runs it. It calls nothing itself: it
+//! learns from the cells ([`crate::cells`]) and the clock, and says what to
+//! do next.
+//!
+//! ```text
+//! loop {
+//!     let count = read the thread's eventcount;
+//!     plan.read(now, &table);
+//!     match plan.next(now) {
+//!         Action::Step(step) => plan.done(now, do it),
+//!         Action::Log(line) => write line.text(&manifest),
+//!         Action::Wait { until } => wait for the eventcount to pass count,
+//!                                   or for the time `until`,
+//!     }
+//! }
+//! ```
+//!
+//! Times are in milliseconds, on any clock that doesn't go back.
+//!
+//! # Starting
+//!
+//! An entry's **turn** comes in the manifest's order. The turn passes to
+//! the next in-order entry once this one was started or given up on, so
+//! what holds an entry back is its waits. An entry that starts on request
+//! has no turn: it waits from when it is asked for.
+//!
+//! - **What an entry waits for** is its manifest's waits, and for the
+//!   manager of each of its grants and offered sessions to be ready.
+//! - **An entry is ready** once its run says so. It hands over its grant
+//!   minter and its offers first ([`Expected`]).
+//! - **A condition holds** from the report that meets it to the end of the
+//!   run that made it.
+//!
+//! One start runs at a time, and a start is done when the process runs.
+//! Its readiness is watched beside the starts of others.
+//!
+//! # When a wait has no good end
+//!
+//! | Waited for | What happens |
+//! |---|---|
+//! | A process that isn't ready in time | It is **late**: with `hold`, nothing more gets its turn until it is ready, and a line says so every [`REPEAT_MS`]. With `go_on`, a wait for it is over |
+//! | An entry that has no process in time, such as one that nobody asked for | The same, by the waiter's own clock, with the reason |
+//! | An entry that ended, or wasn't started, and stays so | A wait for it is over: the policy let the boot go on |
+//! | A condition that isn't met in time | With `hold`, the waiter goes on waiting, with a line. With `go_on`, **the waiter isn't started**: no entry starts before a condition it waits for |
+//! | A manager that a grant or an offered session needs | As for an entry, but where the wait is over without it, the client isn't started |
+//!
+//! `on_late` is the late entry's, or that of the entry that makes the
+//! condition. A request from outside ([`Want`]) isn't held up by a late
+//! entry, since it may be what the boot waits for.
+//!
+//! # Ending
+//!
+//! A process that ends, a start that fails, a manager that doesn't answer
+//! and a [`Want::Stop`] all go one way: whatever was made is undone, in
+//! one order, each part once. Then the [`Policy`] says what the end means.
+//! An end goes before every start, one that is under way included.
+//!
+//! **A manager that doesn't answer `mint`, `allow` or `session_dup` in
+//! time has failed.** The call may have run, and none of them can be asked
+//! again. So the manager is ended, and its next instance has an empty
+//! table. `end_sessions` and `session_close` can be asked again. One that
+//! isn't answered is **owed**, and is tried once more before the client's
+//! next run. After that it is let go: the client's next end asks again for
+//! the same grant, and the manager's end does it in any case.
+//!
+//! After a critical end ([`Verdict::Halt`]) nothing starts, and a start
+//! that is under way is undone.
+
+use core::fmt;
+
+use crate::badge::{Run, Writer, grant_number};
+use crate::cells::{ASKERS, Expected, Fault, Latched, Table, Want};
+use crate::env::MAX_RUN;
+use crate::manifest::consts::{MAX_CONDITIONS, MAX_GRANTS, MAX_ROUTES, MAX_WAITS};
+use crate::manifest::types::{Class, Manifest, OnLate, Resource, Start, Wait};
+use crate::{ENTRIES, PerEntry};
+
+/// How often a line says that the boot is still waiting.
+pub const REPEAT_MS: u64 = 30_000;
+/// How long `end_sessions` and `session_close` may take, before the
+/// deadline scale.
+pub const END_CALL_MS: u64 = 1_000;
+/// How long the boot thread waits for the root server's own threads before
+/// it logs a line, and again after each. It never gives up on them: a
+/// child can slow them down, so their slowness is no proof of a bug.
+pub const SLOW_ANSWER_MS: u64 = 5_000;
+
+const WAITS: usize = MAX_WAITS as usize;
+const GRANTS: usize = MAX_GRANTS as usize;
+const ROUTES: usize = MAX_ROUTES as usize;
+const CONDITIONS: usize = MAX_CONDITIONS as usize;
+
+/// One thing for the boot thread to do. It says how it went with
+/// [`Plan::done`]. **A step that fails has undone its own part.** An
+/// entry, a grant, a route and an allowed interface are each named by
+/// their place in the manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    // A start, in this order.
+    /// Check the executable's digest, and count the pages its spawn
+    /// writes. Once for each entry.
+    Check {
+        entry: usize,
+    },
+    /// Make the instance job. The first time, make what lasts too: the
+    /// served endpoints and the keep objects.
+    MakeJob {
+        run: Run,
+        first: bool,
+    },
+    /// Have K adopt the job ([`crate::cells::Work::Adopt`]).
+    Adopt(Run),
+    /// Lend the job what its spawn is short of.
+    Lend(Run),
+    /// Have S make the manager session ([`crate::cells::Work::Issue`]).
+    Issue(Run),
+    /// `mint` the grant ([`grant_number`]), and keep the capability. One
+    /// that an earlier run of the manager gave goes: it is the same.
+    Mint {
+        client: usize,
+        grant: usize,
+        manager: usize,
+        within_ms: u64,
+    },
+    /// `allow` one interface of the grant. "Already allowed" is success.
+    Allow {
+        client: usize,
+        grant: usize,
+        allow: usize,
+        manager: usize,
+        within_ms: u64,
+    },
+    /// Ask the session's server for a duplicate (`session_dup`). The slot
+    /// for it may still hold a dead one, of an ended run of the server.
+    Duplicate {
+        client: usize,
+        route: usize,
+        by: usize,
+        within_ms: u64,
+    },
+    /// Spawn the process, with its copies of what the manifest gives it.
+    /// `spawn` counts every process of this boot.
+    Spawn {
+        run: Run,
+        spawn: u64,
+    },
+    /// Delete the root server's own copy of what it gave for good.
+    DropGiven {
+        entry: usize,
+    },
+
+    // An end, in this order.
+    /// Stop the job. K has done it if it saw the end.
+    StopJob(Run),
+    /// Have K drop the job ([`crate::cells::Work::Drop`]).
+    Release(Run),
+    /// Suspend the main thread, and read its exit status
+    /// ([`Outcome::Exit`]).
+    ReadExit(Run),
+    /// Have S end the run's sessions ([`crate::cells::Work::End`]).
+    EndSessions(Run),
+    /// `session_close` on the duplicate.
+    CloseSession {
+        client: usize,
+        route: usize,
+        by: usize,
+        within_ms: u64,
+    },
+    /// `end_sessions` of the grant.
+    EndSessionsAt {
+        client: usize,
+        grant: usize,
+        manager: usize,
+        within_ms: u64,
+    },
+    /// The spawn engine's teardown. It comes before the job's end, since
+    /// the engine has windows onto the process's memory.
+    Teardown(Run),
+    EndJob(Run),
+}
+
+/// How a step went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// Of [`Step::ReadExit`]: the status, if the main thread exited.
+    Exit(Option<u64>),
+    /// Another server didn't answer in time.
+    NoAnswer,
+    /// It was refused, or failed, with this error's number.
+    Failed(u32),
+}
+
+/// What to do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Do this, then call [`Plan::done`].
+    Step(Step),
+    /// Log this.
+    Log(Line),
+    /// There is nothing to do before there is news, or it is this time.
+    Wait { until: Option<u64> },
+}
+
+/// How an entry's run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// The process exited, with this status.
+    Exit(u64),
+    Fault(Fault),
+    /// It was asked for ([`Want`]).
+    Stopped,
+    /// The entry is a manager, and didn't answer in time.
+    Unanswering,
+    /// Its process never ran.
+    NotStarted(Why),
+}
+
+/// Why an entry wasn't started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// A manager it needs isn't up.
+    Manager(usize),
+    /// A condition it waits for wasn't met in time, or stopped holding.
+    Condition(usize),
+    /// A step failed, with this error's number.
+    Step(Step, u32),
+    /// A step's call wasn't answered.
+    NoAnswer(Step),
+    /// It has had [`MAX_RUN`] runs.
+    RunsUsedUp,
+    /// Nothing starts any more.
+    NoMoreStarts,
+}
+
+/// An end, for the [`Policy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    /// The entry, and the number of its last run: 0 before the first.
+    pub run: Run,
+    pub class: Class,
+    pub critical: bool,
+    pub how: How,
+    /// Whether the run was up.
+    pub was_up: bool,
+}
+
+impl End {
+    /// Whether it ran to its end as it should: a clean exit of a `once`
+    /// entry.
+    pub fn is_success(&self) -> bool {
+        self.class == Class::Once && self.how == How::Exit(0)
+    }
+}
+
+/// What an end means for the boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The entry stays stopped, and the boot goes on.
+    GoOn,
+    /// Nothing starts any more.
+    Halt,
+    /// The entry starts again after this long.
+    Restart { after_ms: u64 },
+}
+
+/// What an entry's end means. C73's supervision replaces [`Interim`].
+pub trait Policy {
+    /// Called once for each end, when all of the run is undone. Not called
+    /// for a [`Want::Restart`] that found the entry running, or for a start
+    /// that a halt undid.
+    fn on_end(&mut self, now: u64, end: &End) -> Verdict;
+}
+
+/// The policy until C73: nothing restarts by itself, and the end of a
+/// critical entry stops the boot. Nothing can reboot the node before C72's
+/// power object, and a node that stays up and says why tells more than a
+/// panic.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Interim;
+
+impl Policy for Interim {
+    fn on_end(&mut self, _now: u64, end: &End) -> Verdict {
+        if end.critical && !end.is_success() {
+            Verdict::Halt
+        } else {
+            Verdict::GoOn
+        }
+    }
+}
+
+/// What an entry waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    /// The entry at this place, to be ready.
+    Ready(usize),
+    /// The condition at this place.
+    Condition(usize),
+}
+
+/// Why a wait is overdue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overdue {
+    /// The entry starts on request, and nobody asked.
+    NeverRequested,
+    /// The entry has no process: its start still waits, or it is ending.
+    NotRunning,
+    /// The condition wasn't met.
+    NotMet,
+}
+
+/// Why what was asked for isn't done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The entry starts in its turn, not on request.
+    NotOnRequest,
+    /// Its turn hasn't come, so there is nothing to stop or restart.
+    NotYet,
+    /// Nothing starts any more.
+    NoMoreStarts,
+}
+
+/// A line for the log. [`Line::text`] is its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// The process runs. This ties the names to the badge of the log
+    /// records it writes itself.
+    Started { run: Run, spawn: u64 },
+    /// It is ready.
+    Ready { run: Run },
+    /// It isn't ready in time.
+    Late { run: Run, hold: bool },
+    /// The boot still waits for it, after this long.
+    Holding { run: Run, for_ms: u64 },
+    /// The entry still waits, after this long.
+    Waiting {
+        entry: usize,
+        on: On,
+        why: Overdue,
+        for_ms: u64,
+    },
+    /// The entry starts though a wait for another ended without it.
+    Without { entry: usize, needs: usize },
+    /// The run is over, and all of it is undone.
+    Ended { run: Run, how: How },
+    /// The manager didn't answer in time, and is ended.
+    Unanswering { run: Run },
+    /// A step that nothing depends on didn't go well.
+    Trouble { step: Step, error: Option<u32> },
+    /// The end of this entry stopped the boot.
+    Halted { entry: usize },
+    /// What was asked for isn't done.
+    Refused {
+        entry: usize,
+        want: Want,
+        why: Refused,
+    },
+    /// Every in-order entry had its turn. This many are ready, or ran to
+    /// their end.
+    Complete { entries: usize },
+    /// This many lines had no room.
+    Lost { lines: usize },
+}
+
+impl Line {
+    /// How much it matters.
+    pub fn level(&self) -> Level {
+        match *self {
+            Line::Halted { .. } => Level::Error,
+            Line::Late { .. }
+            | Line::Holding { .. }
+            | Line::Waiting { .. }
+            | Line::Without { .. }
+            | Line::Unanswering { .. }
+            | Line::Trouble { .. }
+            | Line::Refused { .. }
+            | Line::Lost { .. } => Level::Warning,
+            Line::Ended { how, .. } if !matches!(how, How::Exit(0) | How::Stopped) => {
+                Level::Warning
+            }
+            Line::Started { .. }
+            | Line::Ready { .. }
+            | Line::Ended { .. }
+            | Line::Complete { .. } => Level::Info,
+        }
+    }
+
+    /// Its text, with the names that `m` gives.
+    pub fn text<'m>(self, m: &'m Manifest<'m>) -> Text<'m> {
+        Text { line: self, m }
+    }
+}
+
+/// The text of a [`Line`]: one line, with no line ending.
+#[derive(Clone, Copy, Debug)]
+pub struct Text<'m> {
+    line: Line,
+    m: &'m Manifest<'m>,
+}
+
+/// The name of an entry, a condition or a capability, or its place when
+/// the manifest has none there.
+struct Name<'m>(Option<crate::manifest::types::Name<'m>>, usize);
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(name) => f.write_str(name),
+            None => write!(f, "#{}", self.1),
+        }
+    }
+}
+
+impl<'m> Text<'m> {
+    fn entry(&self, i: usize) -> Name<'m> {
+        Name(self.m.entries.iter().nth(i).map(|e| e.name), i)
+    }
+
+    fn condition(&self, c: usize) -> Name<'m> {
+        Name(self.m.conditions.iter().nth(c).map(|c| c.name), c)
+    }
+
+    fn grant(&self, client: usize, g: usize) -> Name<'m> {
+        let client = self.m.entries.iter().nth(client);
+        Name(client.and_then(|e| Some(e.grants.iter().nth(g)?.name)), g)
+    }
+
+    fn route(&self, client: usize, r: usize) -> Name<'m> {
+        let client = self.m.entries.iter().nth(client);
+        Name(client.and_then(|e| Some(e.routes.iter().nth(r)?.name)), r)
+    }
+
+    /// What a step does, after its entry's name and a colon.
+    fn step(&self, f: &mut fmt::Formatter<'_>, step: Step) -> fmt::Result {
+        f.write_str(match step {
+            Step::Check { .. } => "checking its executable",
+            Step::MakeJob { .. } => "making its job",
+            Step::Adopt(_) => "adopting its job",
+            Step::Lend(_) => "lending pages to its job",
+            Step::Issue(_) => "making its manager session",
+            Step::Spawn { .. } => "spawning it",
+            Step::DropGiven { .. } => "dropping what it was given",
+            Step::StopJob(_) => "stopping its job",
+            Step::Release(_) => "releasing its job",
+            Step::ReadExit(_) => "reading its exit status",
+            Step::EndSessions(_) => "ending its sessions",
+            Step::Teardown(_) => "taking its process down",
+            Step::EndJob(_) => "ending its job",
+            Step::Mint {
+                client,
+                grant,
+                manager,
+                ..
+            } => {
+                let (g, m) = (self.grant(client, grant), self.entry(manager));
+                return write!(f, "minting its grant {g} at {m}");
+            }
+            Step::Allow {
+                client,
+                grant,
+                allow,
+                manager,
+                ..
+            } => {
+                let (g, m) = (self.grant(client, grant), self.entry(manager));
+                return write!(f, "allowing interface {allow} of its grant {g} at {m}");
+            }
+            Step::Duplicate {
+                client, route, by, ..
+            } => {
+                let (r, m) = (self.route(client, route), self.entry(by));
+                return write!(f, "duplicating its session {r} at {m}");
+            }
+            Step::CloseSession {
+                client, route, by, ..
+            } => {
+                let (r, m) = (self.route(client, route), self.entry(by));
+                return write!(f, "closing its session {r} at {m}");
+            }
+            Step::EndSessionsAt {
+                client,
+                grant,
+                manager,
+                ..
+            } => {
+                let (g, m) = (self.grant(client, grant), self.entry(manager));
+                return write!(f, "ending the sessions of its grant {g} at {m}");
+            }
+        })
+    }
+
+    fn why(&self, f: &mut fmt::Formatter<'_>, why: Why) -> fmt::Result {
+        match why {
+            Why::Manager(m) => write!(f, "it needs {}, which isn't ready", self.entry(m)),
+            Why::Condition(c) => {
+                write!(f, "the condition {} doesn't hold", self.condition(c))
+            }
+            Why::Step(step, error) => {
+                self.step(f, step)?;
+                write!(f, " failed with error {error}")
+            }
+            Why::NoAnswer(step) => {
+                self.step(f, step)?;
+                f.write_str(" wasn't answered in time")
+            }
+            Why::RunsUsedUp => write!(f, "it has had {MAX_RUN} runs"),
+            Why::NoMoreStarts => f.write_str("nothing starts any more"),
+        }
+    }
+}
+
+impl Step {
+    /// The entry whose start or end it is part of.
+    pub fn entry(&self) -> usize {
+        match *self {
+            Step::Check { entry } | Step::DropGiven { entry } => entry,
+            Step::MakeJob { run, .. }
+            | Step::Spawn { run, .. }
+            | Step::Adopt(run)
+            | Step::Lend(run)
+            | Step::Issue(run)
+            | Step::StopJob(run)
+            | Step::Release(run)
+            | Step::ReadExit(run)
+            | Step::EndSessions(run)
+            | Step::Teardown(run)
+            | Step::EndJob(run) => run.entry,
+            Step::Mint { client, .. }
+            | Step::Allow { client, .. }
+            | Step::Duplicate { client, .. }
+            | Step::CloseSession { client, .. }
+            | Step::EndSessionsAt { client, .. } => client,
+        }
+    }
+
+    /// The number that the manager knows the grant by, for the calls about
+    /// one.
+    pub fn grant_number(&self) -> Option<u32> {
+        match *self {
+            Step::Mint { client, grant, .. }
+            | Step::Allow { client, grant, .. }
+            | Step::EndSessionsAt { client, grant, .. } => grant_number(client, grant),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Text<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Line::Started { run, spawn } => {
+                let name = self.entry(run.entry);
+                write!(f, "started {name} run {} spawn {spawn}", run.run)?;
+                match Writer::Entry(run).badge() {
+                    Some(badge) => write!(f, ", which logs as user:{badge:x}"),
+                    None => Ok(()),
+                }
+            }
+            Line::Ready { run } => write!(f, "ready {} run {}", self.entry(run.entry), run.run),
+            Line::Late { run, hold } => {
+                let name = self.entry(run.entry);
+                let then = if hold { "holding the boot" } else { "going on" };
+                write!(f, "late {name} run {}: not ready in time, {then}", run.run)
+            }
+            Line::Holding { run, for_ms } => {
+                let name = self.entry(run.entry);
+                let secs = for_ms / 1_000;
+                write!(
+                    f,
+                    "holding for {name} run {}: not ready after {secs} s",
+                    run.run
+                )
+            }
+            Line::Waiting {
+                entry,
+                on,
+                why,
+                for_ms,
+            } => {
+                write!(f, "waiting to start {} for ", self.entry(entry))?;
+                match on {
+                    On::Ready(e) => write!(f, "{}", self.entry(e))?,
+                    On::Condition(c) => write!(f, "the condition {}", self.condition(c))?,
+                }
+                let why = match why {
+                    Overdue::NeverRequested => "never requested",
+                    Overdue::NotRunning => "not running",
+                    Overdue::NotMet => "not met",
+                };
+                write!(f, ": {why} after {} s", for_ms / 1_000)
+            }
+            Line::Without { entry, needs } => {
+                let (name, needs) = (self.entry(entry), self.entry(needs));
+                write!(f, "starting {name} without {needs}, which isn't ready")
+            }
+            Line::Ended { run, how } => {
+                let name = self.entry(run.entry);
+                if let How::NotStarted(why) = how {
+                    write!(f, "not started {name}: ")?;
+                    return self.why(f, why);
+                }
+                write!(f, "ended {name} run {}: ", run.run)?;
+                match how {
+                    How::Exit(status) => write!(f, "exit status {status}"),
+                    How::Fault(Fault { kind, pc, esr }) => {
+                        write!(f, "fault {kind} at {pc:#x}, syndrome {esr:#x}")
+                    }
+                    How::Unanswering => f.write_str("it didn't answer in time"),
+                    How::Stopped | How::NotStarted(_) => f.write_str("stopped"),
+                }
+            }
+            Line::Unanswering { run } => {
+                let name = self.entry(run.entry);
+                write!(
+                    f,
+                    "no answer from {name} run {} in time, ending it",
+                    run.run
+                )
+            }
+            Line::Trouble { step, error } => {
+                write!(f, "{}: ", self.entry(step.entry()))?;
+                self.step(f, step)?;
+                match error {
+                    Some(error) => write!(f, " failed with error {error}"),
+                    None => f.write_str(" wasn't answered in time"),
+                }
+            }
+            Line::Halted { entry } => {
+                let name = self.entry(entry);
+                write!(
+                    f,
+                    "boot stopped: {name} is critical, and nothing more starts"
+                )
+            }
+            Line::Refused { entry, want, why } => {
+                let want = match want {
+                    Want::Start => "start",
+                    Want::Stop => "stop",
+                    Want::Restart => "restart",
+                };
+                let why = match why {
+                    Refused::NotOnRequest => "it starts in its turn",
+                    Refused::NotYet => "it hasn't been started",
+                    Refused::NoMoreStarts => "nothing starts any more",
+                };
+                write!(f, "can't {want} {}: {why}", self.entry(entry))
+            }
+            Line::Complete { entries } => write!(f, "boot complete: {entries} entries"),
+            Line::Lost { lines } => write!(f, "{lines} lines about the boot were lost"),
+        }
+    }
+}
+
+/// How much a line matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+/// The state of an entry, for the monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Its turn hasn't come, or nobody asked for it.
+    Idle,
+    /// It waits to start.
+    Waiting,
+    Starting,
+    /// Its process runs.
+    Running,
+    Ending,
+    /// It ended, or wasn't started.
+    Stopped(How),
+}
+
+/// What there is to show of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub state: State,
+    /// The number of its last run, or 0.
+    pub run: u16,
+    /// Whether it is running and ready.
+    pub up: bool,
+    /// Whether its run wasn't ready in time.
+    pub late: bool,
+}
+
+/// What the plan keeps of an entry of the manifest.
+#[derive(Clone, Copy, Debug)]
+struct Fixed {
+    in_order: bool,
+    class: Class,
+    critical: bool,
+    go_on: bool,
+    /// Scaled.
+    ready_within: u64,
+    expected: Expected,
+    waits: [Option<On>; WAITS],
+    /// Each grant's manager, and how many interfaces it allows.
+    grants: [Option<(u8, u8)>; GRANTS],
+    /// Who offers each offered route's session.
+    offers: [Option<u8>; ROUTES],
+    /// Whether it gets something for good: the seed or the pool.
+    given: bool,
+}
+
+/// Which parts of a run there are.
+#[derive(Clone, Copy, Debug, Default)]
+struct Made {
+    job: bool,
+    adopted: bool,
+    lent: bool,
+    issued: bool,
+    spawned: bool,
+    /// The root server's own copy of what it gave for good is gone, or
+    /// there is none.
+    dropped_given: bool,
+    /// The job was stopped by B.
+    stopped: bool,
+    /// The exit status was read.
+    read: bool,
+}
+
+/// What the manager of a grant knows of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Granted {
+    /// The manager's run that minted it, or 0.
+    run: u16,
+    /// How many of its interfaces that run allowed.
+    allowed: u8,
+    /// The manager's run that refused to mint it again, or 0. It isn't
+    /// asked again until the client's next start.
+    refused: u16,
+}
+
+/// What asks a running entry to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Wanted,
+    Unanswering,
+}
+
+/// What the plan knows of an entry as it goes.
+#[derive(Clone, Copy, Debug)]
+struct Live {
+    state: State,
+    run: u16,
+    latched: Latched,
+    /// The run's first fault, once B has read it.
+    ended: Option<Fault>,
+    stop: Option<Stop>,
+    /// It is to start again when it has ended, whatever the policy says of
+    /// a non-critical end.
+    again: bool,
+    /// When the policy starts it again.
+    restart_at: Option<u64>,
+    /// How the run that is ending ended.
+    how: How,
+    /// Whether it was up.
+    was_up: bool,
+    /// When its wait, or its process, began.
+    since: u64,
+    /// When the next line about its wait is due.
+    line_at: u64,
+    /// The process wasn't ready in time, and still isn't.
+    late: bool,
+    /// Its being ready was logged.
+    said_ready: bool,
+    checked: bool,
+    /// Its lasting objects are made.
+    lasting: bool,
+    made: Made,
+    grants: [Granted; GRANTS],
+    /// The run of the server that gave each duplicate, or 0 for none.
+    duplicates: [u16; ROUTES],
+    /// The grants whose sessions are to be ended, as a set.
+    to_end: u16,
+    /// The grants and the duplicates whose end is owed, as sets.
+    owed_grants: u16,
+    owed_duplicates: u16,
+    /// The spawn number of its process, or 0.
+    spawn: u64,
+    /// How often each asker had asked when B last looked.
+    seen: [u32; ASKERS.len()],
+}
+
+impl Live {
+    const NEW: Live = Live {
+        state: State::Idle,
+        run: 0,
+        latched: Latched::open(0),
+        ended: None,
+        stop: None,
+        again: false,
+        restart_at: None,
+        how: How::Stopped,
+        was_up: false,
+        since: 0,
+        line_at: 0,
+        late: false,
+        said_ready: false,
+        checked: false,
+        lasting: false,
+        made: Made {
+            job: false,
+            adopted: false,
+            lent: false,
+            issued: false,
+            spawned: false,
+            dropped_given: false,
+            stopped: false,
+            read: false,
+        },
+        grants: [Granted {
+            run: 0,
+            allowed: 0,
+            refused: 0,
+        }; GRANTS],
+        duplicates: [0; ROUTES],
+        to_end: 0,
+        owed_grants: 0,
+        owed_duplicates: 0,
+        spawn: 0,
+        seen: [0; ASKERS.len()],
+    };
+
+    /// Whether the process runs, and nothing has asked it to end.
+    fn is_running(&self) -> bool {
+        self.state == State::Running && self.ended.is_none() && self.stop.is_none()
+    }
+}
+
+/// Where a wait stands.
+enum Standing {
+    Holds,
+    /// It is over, without what it was for.
+    Over,
+    /// Until this time, or until something else says so in the log.
+    Until(Option<u64>),
+    Overdue(Overdue),
+}
+
+/// Whether an entry can start.
+enum Ready {
+    Go,
+    Never(Why),
+    /// Not yet. What is overdue, and when to look again, if nothing
+    /// happens before.
+    NotYet {
+        overdue: Option<(On, Overdue)>,
+        until: Option<u64>,
+    },
+}
+
+/// The lines that wait to be logged.
+#[derive(Clone, Debug)]
+struct Lines {
+    ring: [Option<Line>; Lines::ROOM],
+    first: usize,
+    len: usize,
+    lost: usize,
+}
+
+impl Lines {
+    /// Enough for a line about each entry, and as many answers to askers.
+    const ROOM: usize = 2 * ENTRIES;
+
+    fn push(&mut self, line: Line) {
+        let at = (self.first + self.len) % Lines::ROOM;
+        match self.ring.get_mut(at) {
+            Some(place) if self.len < Lines::ROOM => {
+                *place = Some(line);
+                self.len += 1;
+            }
+            _ => self.lost += 1,
+        }
+    }
+
+    fn pop(&mut self) -> Option<Line> {
+        if self.len == 0 {
+            let lines = core::mem::take(&mut self.lost);
+            return (lines > 0).then_some(Line::Lost { lines });
+        }
+        let line = self.ring.get_mut(self.first)?.take();
+        self.first = (self.first + 1) % Lines::ROOM;
+        self.len -= 1;
+        line
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0 && self.lost == 0
+    }
+}
+
+/// The boot's state machine (module docs). It takes some 25 KiB, so it
+/// belongs in a static or on a large stack.
+#[derive(Clone, Debug)]
+pub struct Plan<P = Interim> {
+    policy: P,
+    fixed: PerEntry<Option<Fixed>>,
+    live: PerEntry<Live>,
+    /// Each condition's entry, and how long a wait for it may take.
+    conditions: [Option<(usize, u64)>; CONDITIONS],
+    count: usize,
+    /// The deadline of a call that can be asked again.
+    end_call: u64,
+    /// The entry whose turn it is, or an earlier one.
+    turn: usize,
+    starting: Option<usize>,
+    ending: Option<usize>,
+    /// The step that has no outcome yet.
+    doing: Option<Step>,
+    lines: Lines,
+    /// The number of the last spawn.
+    spawns: u64,
+    no_more: bool,
+    complete: bool,
+}
+
+impl<P: Policy> Plan<P> {
+    /// The plan of `m`, whose deadlines are multiplied by `scale`
+    /// (`root.deadline-scale`, from 1). `m` must have passed
+    /// [`crate::check::check`]: None if a name in it is no entry's or
+    /// condition's.
+    pub fn new(m: &Manifest<'_>, scale: u32, policy: P) -> Option<Plan<P>> {
+        let scaled = |ms: u32| u64::from(ms) * u64::from(scale.max(1));
+        let entry = |name: &str| m.entries.iter().position(|e| *e.name == *name);
+        let small = |name: &str| u8::try_from(entry(name)?).ok();
+        let mut plan = Plan {
+            policy,
+            fixed: PerEntry([None; ENTRIES]),
+            live: PerEntry([Live::NEW; ENTRIES]),
+            conditions: [None; CONDITIONS],
+            count: m.entries.len(),
+            end_call: END_CALL_MS * u64::from(scale.max(1)),
+            turn: 0,
+            starting: None,
+            ending: None,
+            doing: None,
+            lines: Lines {
+                ring: [None; Lines::ROOM],
+                first: 0,
+                len: 0,
+                lost: 0,
+            },
+            spawns: 0,
+            no_more: false,
+            complete: false,
+        };
+        if plan.count > ENTRIES || m.conditions.len() > CONDITIONS {
+            return None;
+        }
+        for (c, place) in m.conditions.iter().zip(&mut plan.conditions) {
+            *place = Some((entry(&c.entry)?, scaled(c.within_ms)));
+        }
+        for (i, e) in m.entries.iter().enumerate() {
+            let mut fixed = Fixed {
+                in_order: e.start == Start::InOrder,
+                class: e.class,
+                critical: e.critical,
+                go_on: e.on_late == OnLate::GoOn,
+                ready_within: scaled(e.ready_within_ms),
+                expected: Expected::of(m, &e.name),
+                waits: [None; WAITS],
+                grants: [None; GRANTS],
+                offers: [None; ROUTES],
+                given: false,
+            };
+            for (w, place) in e.waits.iter().zip(&mut fixed.waits) {
+                *place = Some(match w {
+                    Wait::Ready(name) => On::Ready(entry(&name)?),
+                    Wait::Condition(name) => {
+                        On::Condition(m.conditions.iter().position(|c| c.name == name)?)
+                    }
+                });
+            }
+            for (g, place) in e.grants.iter().zip(&mut fixed.grants) {
+                *place = Some((small(&g.manager)?, u8::try_from(g.allows.len()).ok()?));
+            }
+            for (r, place) in e.routes.iter().zip(&mut fixed.offers) {
+                fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
+                if let Some(o) = r.offer {
+                    *place = Some(small(&o.by)?);
+                }
+            }
+            plan.fixed[i] = Some(fixed);
+        }
+        Some(plan)
+    }
+
+    /// Takes the news from the cells. Call it before [`Plan::next`], after
+    /// reading the eventcount and before waiting for it.
+    pub fn read(&mut self, now: u64, table: &Table) {
+        for i in 0..self.count {
+            let Some(row) = table.row(i) else { return };
+            let live = &mut self.live[i];
+            // The cells of a run that has no job yet are the last run's,
+            // and this names the run.
+            if live.made.job {
+                if let Some(l) = row.latched(live.run) {
+                    live.latched = l;
+                }
+                if live.ended.is_none() && live.state != State::Ending {
+                    live.ended = row.ended(live.run);
+                }
+            }
+            for (n, asker) in ASKERS.into_iter().enumerate() {
+                let live = &mut self.live[i];
+                let want = live.seen.get_mut(n).and_then(|s| row.wanted(asker, s));
+                if let Some(want) = want {
+                    self.want(now, i, want);
+                }
+            }
+        }
+    }
+
+    /// What to do next. Until a step has its outcome ([`Plan::done`]), it
+    /// is that step.
+    pub fn next(&mut self, now: u64) -> Action {
+        loop {
+            if let Some(step) = self.doing {
+                return Action::Step(step);
+            }
+            if let Some(line) = self.lines.pop() {
+                return Action::Log(line);
+            }
+            self.doing = self.act(now);
+            if self.doing.is_none() && self.lines.is_empty() {
+                return Action::Wait {
+                    until: self.wake(now),
+                };
+            }
+        }
+    }
+
+    /// Nothing starts from here on: an orderly shutdown's first phase (ADR
+    /// 0081, rule 4). A start that is under way is undone.
+    pub fn no_more_starts(&mut self) {
+        self.no_more = true;
+        for i in 0..self.count {
+            let live = &mut self.live[i];
+            live.restart_at = None;
+            live.again = false;
+            if live.state == State::Waiting {
+                live.state = State::Stopped(How::NotStarted(Why::NoMoreStarts));
+            }
+        }
+    }
+
+    /// The entries that have a process, in the order they started, for an
+    /// orderly shutdown to stop in reverse.
+    pub fn started(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut last = 0;
+        core::iter::from_fn(move || {
+            let next = (0..self.count)
+                .filter(|&i| self.live[i].spawn > last)
+                .min_by_key(|&i| self.live[i].spawn)?;
+            last = self.live[next].spawn;
+            Some(next)
+        })
+    }
+
+    /// What there is to show of the entry at `entry`.
+    pub fn view(&self, entry: usize) -> Option<View> {
+        if entry >= self.count {
+            return None;
+        }
+        let live = &self.live[entry];
+        Some(View {
+            state: live.state,
+            run: live.run,
+            up: self.is_up(entry),
+            late: live.late,
+        })
+    }
+
+    /// How a step went ([`Action::Step`]).
+    pub fn done(&mut self, now: u64, outcome: Outcome) {
+        let Some(step) = self.doing.take() else {
+            return;
+        };
+        match step {
+            Step::Mint {
+                client,
+                grant,
+                manager,
+                ..
+            }
+            | Step::Allow {
+                client,
+                grant,
+                manager,
+                ..
+            } => self.granted(step, client, grant, manager, outcome),
+            Step::CloseSession { client, .. } | Step::EndSessionsAt { client, .. } => {
+                self.closed(step, client, outcome);
+            }
+            Step::Check { entry: i }
+            | Step::DropGiven { entry: i }
+            | Step::Duplicate { client: i, .. }
+            | Step::MakeJob {
+                run: Run { entry: i, .. },
+                ..
+            }
+            | Step::Spawn {
+                run: Run { entry: i, .. },
+                ..
+            }
+            | Step::Adopt(Run { entry: i, .. })
+            | Step::Lend(Run { entry: i, .. })
+            | Step::Issue(Run { entry: i, .. }) => self.started_part(now, step, i, outcome),
+            Step::StopJob(run)
+            | Step::Release(run)
+            | Step::ReadExit(run)
+            | Step::EndSessions(run)
+            | Step::Teardown(run)
+            | Step::EndJob(run) => self.undone(step, run.entry, outcome),
+        }
+    }
+
+    // The outcomes.
+
+    /// A step of a start, other than a grant's.
+    fn started_part(&mut self, now: u64, step: Step, i: usize, outcome: Outcome) {
+        if outcome != Outcome::Done {
+            if let Step::DropGiven { .. } = step {
+                // The process runs, and the copy is the root server's own.
+                self.live[i].made.dropped_given = true;
+                self.starting = None;
+                return self.trouble(step, outcome);
+            }
+            if let (Step::Duplicate { by, .. }, Outcome::NoAnswer) = (step, outcome) {
+                self.unanswering(by);
+            }
+            return self.fail_start(i, why(step, outcome));
+        }
+        let by_run = match step {
+            Step::Duplicate { by, .. } => self.live[by].run,
+            _ => 0,
+        };
+        let given = self.fixed(i).is_some_and(|f| f.given);
+        let live = &mut self.live[i];
+        match step {
+            Step::Check { .. } => live.checked = true,
+            Step::MakeJob { .. } => {
+                live.made.job = true;
+                live.lasting = true;
+            }
+            Step::Adopt(_) => live.made.adopted = true,
+            Step::Lend(_) => live.made.lent = true,
+            Step::Issue(_) => live.made.issued = true,
+            Step::Duplicate { route, .. } => {
+                if let Some(d) = live.duplicates.get_mut(route) {
+                    *d = by_run;
+                }
+            }
+            Step::Spawn { run, spawn } => {
+                live.made.spawned = true;
+                live.spawn = spawn;
+                live.state = State::Running;
+                live.since = now;
+                live.made.dropped_given = !given;
+                if !given {
+                    self.starting = None;
+                }
+                self.lines.push(Line::Started { run, spawn });
+            }
+            Step::DropGiven { .. } => {
+                live.made.dropped_given = true;
+                self.starting = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// `mint` or `allow`, for a client that starts, or for one that runs
+    /// while its manager has a new instance.
+    fn granted(&mut self, step: Step, i: usize, grant: usize, manager: usize, outcome: Outcome) {
+        let manager_run = self.live[manager].run;
+        let starts = self.starting == Some(i);
+        if let Some(g) = self.live[i].grants.get_mut(grant) {
+            match (step, outcome) {
+                (Step::Mint { .. }, Outcome::Done) => {
+                    *g = Granted {
+                        run: manager_run,
+                        allowed: 0,
+                        refused: 0,
+                    };
+                }
+                (_, Outcome::Done) => g.allowed = g.allowed.saturating_add(1),
+                _ => g.refused = manager_run,
+            }
+        }
+        if outcome == Outcome::Done {
+            return;
+        }
+        if outcome == Outcome::NoAnswer {
+            self.unanswering(manager);
+        }
+        if starts {
+            self.fail_start(i, why(step, outcome));
+        } else {
+            self.trouble(step, outcome);
+        }
+    }
+
+    /// `session_close` or `end_sessions`, at an end, or owed before a
+    /// start.
+    fn closed(&mut self, step: Step, i: usize, outcome: Outcome) {
+        // Owed once at the most: at the next start it is let go.
+        let owe = outcome != Outcome::Done && self.live[i].state == State::Ending;
+        let live = &mut self.live[i];
+        match step {
+            Step::CloseSession { route, .. } => {
+                set(&mut live.owed_duplicates, route, owe);
+                if !owe && let Some(d) = live.duplicates.get_mut(route) {
+                    *d = 0;
+                }
+            }
+            Step::EndSessionsAt { grant, .. } => {
+                set(&mut live.owed_grants, grant, owe);
+                set(&mut live.to_end, grant, false);
+            }
+            _ => {}
+        }
+        if outcome != Outcome::Done {
+            self.trouble(step, outcome);
+        }
+    }
+
+    /// A step of an end that stays in the root server. One that fails is
+    /// logged, and the end goes on: there is no better way to go.
+    fn undone(&mut self, step: Step, i: usize, outcome: Outcome) {
+        let live = &mut self.live[i];
+        match step {
+            Step::StopJob(_) => live.made.stopped = true,
+            Step::Release(_) => live.made.adopted = false,
+            Step::ReadExit(_) => {
+                live.made.read = true;
+                if let (How::Fault(_), Outcome::Exit(Some(status))) = (live.how, outcome) {
+                    live.how = How::Exit(status);
+                }
+            }
+            Step::EndSessions(_) => live.made.issued = false,
+            Step::Teardown(_) => {
+                live.made.spawned = false;
+                live.spawn = 0;
+            }
+            Step::EndJob(_) => live.made.job = false,
+            _ => {}
+        }
+        if !matches!(outcome, Outcome::Done | Outcome::Exit(_)) {
+            self.trouble(step, outcome);
+        }
+    }
+
+    fn trouble(&mut self, step: Step, outcome: Outcome) {
+        let error = match outcome {
+            Outcome::Failed(e) => Some(e),
+            _ => None,
+        };
+        self.lines.push(Line::Trouble { step, error });
+    }
+
+    /// The manager at `m` didn't answer in time, so it is to end.
+    fn unanswering(&mut self, m: usize) {
+        if self.live[m].is_running() {
+            self.live[m].stop = Some(Stop::Unanswering);
+            let run = self.run(m);
+            self.lines.push(Line::Unanswering { run });
+        }
+    }
+
+    /// The start under way fails, and is undone.
+    fn fail_start(&mut self, i: usize, why: Why) {
+        self.starting = None;
+        self.end(i, How::NotStarted(why));
+    }
+
+    /// Begins to undo what there is of the entry's run.
+    fn end(&mut self, i: usize, how: How) {
+        self.ending = Some(i);
+        let expected = self.fixed(i).map(|f| f.expected).unwrap_or_default();
+        let live = &mut self.live[i];
+        live.state = State::Ending;
+        live.how = how;
+        live.was_up = live.made.spawned && live.latched.is_up(expected);
+        live.late = false;
+        // A client that never ran has no sessions at its managers.
+        live.to_end = 0;
+        if live.made.spawned {
+            for (n, g) in live.grants.iter().enumerate() {
+                set(&mut live.to_end, n, g.run != 0);
+            }
+        }
+    }
+
+    /// Something is asked of B from outside ([`crate::cells::Row::ask`]).
+    fn want(&mut self, now: u64, i: usize, want: Want) {
+        let in_order = self.fixed(i).is_some_and(|f| f.in_order);
+        let no_more = self.no_more;
+        let live = &mut self.live[i];
+        let refused = match want {
+            Want::Start if in_order => Some(Refused::NotOnRequest),
+            Want::Start | Want::Restart if no_more => Some(Refused::NoMoreStarts),
+            Want::Stop | Want::Restart if in_order && live.state == State::Idle => {
+                Some(Refused::NotYet)
+            }
+            Want::Stop if live.state == State::Idle => Some(Refused::NotYet),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            let entry = i;
+            return self.lines.push(Line::Refused { entry, want, why });
+        }
+        match (want, live.state) {
+            (Want::Start | Want::Restart, State::Idle | State::Stopped(_)) => live.wait(now),
+            // It starts already.
+            (Want::Start | Want::Restart, State::Waiting) => {}
+            (Want::Restart, State::Running) => {
+                live.stop = live.stop.or(Some(Stop::Wanted));
+                live.again = true;
+            }
+            (Want::Start | Want::Restart, State::Ending) => live.again = true,
+            // One that has just ended, or is asked to, starts again.
+            (Want::Start | Want::Restart, State::Running | State::Starting) => {
+                live.again = live.ended.is_some() || live.stop.is_some();
+            }
+            (Want::Stop, State::Waiting | State::Starting | State::Running) => {
+                live.stop = live.stop.or(Some(Stop::Wanted));
+                live.again = false;
+            }
+            (Want::Stop, State::Ending | State::Stopped(_)) => {
+                live.again = false;
+                live.restart_at = None;
+            }
+            (Want::Stop, State::Idle) => {}
+        }
+    }
+
+    // What to do.
+
+    /// The next step, if there is one. Without one, there may be lines:
+    /// they are logged before anything else is decided, so that none is
+    /// old by the time it is.
+    fn act(&mut self, now: u64) -> Option<Step> {
+        while self.lines.is_empty() {
+            // A process that runs has its start finished first.
+            if let Some(i) = self.starting
+                && self.live[i].made.spawned
+            {
+                return Some(Step::DropGiven { entry: i });
+            }
+            if self.ending.is_none() {
+                self.pick_end();
+            }
+            if let Some(i) = self.ending {
+                let step = self.end_step(i);
+                if step.is_none() {
+                    self.finish_end(now, i);
+                }
+                return step;
+            }
+            if let Some(i) = self.starting {
+                if self.no_more {
+                    self.fail_start(i, Why::NoMoreStarts);
+                } else if self.live[i].stop.is_some() {
+                    self.starting = None;
+                    self.end(i, How::Stopped);
+                } else {
+                    match self.start_step(i) {
+                        Ok(step) => return Some(step),
+                        Err(why) => self.fail_start(i, why),
+                    }
+                }
+                continue;
+            }
+            self.watch(now);
+            if !self.lines.is_empty() {
+                break;
+            }
+            if let Some(step) = self.grant_again() {
+                return Some(step);
+            }
+            self.pass_turn(now);
+            if !self.pick_start(now) {
+                self.finish_boot();
+                break;
+            }
+        }
+        None
+    }
+
+    fn fixed(&self, i: usize) -> Option<&Fixed> {
+        self.fixed[i].as_ref()
+    }
+
+    fn run(&self, i: usize) -> Run {
+        Run {
+            entry: i,
+            run: self.live[i].run,
+        }
+    }
+
+    /// Whether the entry's process runs, and is ready.
+    fn is_up(&self, i: usize) -> bool {
+        let expected = self.fixed(i).map(|f| f.expected).unwrap_or_default();
+        self.live[i].is_running() && self.live[i].latched.is_up(expected)
+    }
+
+    /// Whether the run `run` of the entry can still be called.
+    fn answers(&self, i: usize, run: u16) -> bool {
+        self.live[i].is_running() && self.live[i].run == run
+    }
+
+    /// Whether the condition holds.
+    fn is_met(&self, condition: usize) -> bool {
+        let made_by = self.conditions.get(condition).copied().flatten();
+        made_by.is_some_and(|(entry, _)| {
+            self.live[entry].is_running() && self.live[entry].latched.met(condition)
+        })
+    }
+
+    /// Begins the end of a running entry that is to end.
+    fn pick_end(&mut self) {
+        for i in 0..self.count {
+            let live = &self.live[i];
+            let how = match (live.state, live.ended, live.stop) {
+                // A fault that K saw is how it ended, whatever was asked.
+                (State::Running, Some(fault), _) => How::Fault(fault),
+                (State::Running, None, Some(Stop::Unanswering)) => How::Unanswering,
+                (State::Running | State::Waiting, None, Some(_)) => How::Stopped,
+                _ => continue,
+            };
+            return self.end(i, how);
+        }
+    }
+
+    /// What is next to undo of the entry's run. Each part goes once: its
+    /// outcome takes it out of what there is.
+    fn end_step(&mut self, i: usize) -> Option<Step> {
+        let run = self.run(i);
+        let Made {
+            job,
+            adopted,
+            issued,
+            spawned,
+            stopped,
+            read,
+            ..
+        } = self.live[i].made;
+        if job && !stopped && self.live[i].ended.is_none() {
+            return Some(Step::StopJob(run));
+        }
+        if adopted {
+            return Some(Step::Release(run));
+        }
+        if spawned && !read {
+            return Some(Step::ReadExit(run));
+        }
+        if issued {
+            return Some(Step::EndSessions(run));
+        }
+        let owed = self.live[i].owed_duplicates;
+        if let Some(step) = self.close_step(i, !owed) {
+            return Some(step);
+        }
+        let to_end = self.live[i].to_end;
+        if let Some(step) = self.end_sessions_step(i, to_end) {
+            return Some(step);
+        }
+        self.live[i].to_end = 0;
+        if spawned {
+            return Some(Step::Teardown(run));
+        }
+        job.then_some(Step::EndJob(run))
+    }
+
+    /// The next duplicate of `which` to close. One whose server has ended
+    /// is gone already.
+    fn close_step(&mut self, client: usize, which: u16) -> Option<Step> {
+        for route in 0..ROUTES {
+            let by = self.fixed(client)?.offers.get(route).copied().flatten();
+            let by = by.map(usize::from);
+            let run = self.live[client].duplicates.get(route).copied()?;
+            let (Some(by), true) = (by, run != 0 && has(which, route)) else {
+                continue;
+            };
+            if self.answers(by, run) {
+                return Some(Step::CloseSession {
+                    client,
+                    route,
+                    by,
+                    within_ms: self.end_call,
+                });
+            }
+            if let Some(d) = self.live[client].duplicates.get_mut(route) {
+                *d = 0;
+            }
+        }
+        None
+    }
+
+    /// The next grant of `which` whose sessions are to be ended. A manager
+    /// that has ended has none.
+    fn end_sessions_step(&self, client: usize, which: u16) -> Option<Step> {
+        let grants = self
+            .fixed(client)?
+            .grants
+            .iter()
+            .zip(&self.live[client].grants);
+        grants.enumerate().find_map(|(grant, (g, granted))| {
+            let manager = usize::from((*g)?.0);
+            let ask = has(which, grant) && self.answers(manager, granted.run);
+            ask.then_some(Step::EndSessionsAt {
+                client,
+                grant,
+                manager,
+                within_ms: self.end_call,
+            })
+        })
+    }
+
+    /// All of the run is undone: what now?
+    fn finish_end(&mut self, now: u64, i: usize) {
+        self.ending = None;
+        let run = self.run(i);
+        let fixed = self.fixed(i).copied();
+        let live = &mut self.live[i];
+        let (how, was_up) = (live.how, live.was_up);
+        live.made = Made::default();
+        live.stop = None;
+        live.ended = None;
+        live.state = State::Stopped(how);
+        let again = core::mem::take(&mut live.again);
+        self.lines.push(Line::Ended { run, how });
+        let Some(fixed) = fixed else { return };
+
+        let end = End {
+            run,
+            class: fixed.class,
+            critical: fixed.critical,
+            how,
+            was_up,
+        };
+        let verdict = match how {
+            How::NotStarted(Why::NoMoreStarts) => Verdict::GoOn,
+            How::Stopped if again => Verdict::Restart { after_ms: 0 },
+            _ => self.policy.on_end(now, &end),
+        };
+        match verdict {
+            _ if self.no_more => {}
+            Verdict::Halt => {
+                self.lines.push(Line::Halted { entry: i });
+                self.no_more_starts();
+            }
+            _ if again => self.live[i].wait(now),
+            Verdict::Restart { .. } if how == How::NotStarted(Why::RunsUsedUp) => {}
+            Verdict::Restart { after_ms } => {
+                self.live[i].restart_at = Some(now.saturating_add(after_ms));
+            }
+            Verdict::GoOn => {}
+        }
+    }
+
+    /// The next step of the start under way.
+    fn start_step(&mut self, i: usize) -> Result<Step, Why> {
+        // What it waited for may have ended since.
+        if let Some(why) = self.lost_need(i) {
+            return Err(why);
+        }
+        let owed = self.live[i].owed_duplicates;
+        if let Some(step) = self.close_step(i, owed) {
+            return Ok(step);
+        }
+        let owed = self.live[i].owed_grants;
+        if let Some(step) = self.end_sessions_step(i, owed) {
+            return Ok(step);
+        }
+        self.live[i].owed_duplicates = 0;
+        self.live[i].owed_grants = 0;
+
+        if !self.live[i].checked {
+            return Ok(Step::Check { entry: i });
+        }
+        let live = &mut self.live[i];
+        if !live.made.job {
+            if live.run >= MAX_RUN {
+                return Err(Why::RunsUsedUp);
+            }
+            live.run += 1;
+            live.latched = Latched::open(live.run);
+            let first = !live.lasting;
+            return Ok(Step::MakeJob {
+                run: self.run(i),
+                first,
+            });
+        }
+        let made = live.made;
+        let run = self.run(i);
+        if !made.adopted {
+            return Ok(Step::Adopt(run));
+        }
+        if !made.lent {
+            return Ok(Step::Lend(run));
+        }
+        if !made.issued {
+            return Ok(Step::Issue(run));
+        }
+        if let Some(step) = self.grant_step(i) {
+            return Ok(step);
+        }
+        if let Some(step) = self.duplicate_step(i) {
+            return Ok(step);
+        }
+        self.spawns += 1;
+        Ok(Step::Spawn {
+            run,
+            spawn: self.spawns,
+        })
+    }
+
+    /// The first need of a start that no longer holds. A plain wait for an
+    /// entry to be ready did hold, and that is enough.
+    fn lost_need(&self, i: usize) -> Option<Why> {
+        let fixed = self.fixed(i)?;
+        if let Some(m) = fixed.managers().find(|&m| !self.is_up(m)) {
+            return Some(Why::Manager(m));
+        }
+        fixed.waits.iter().flatten().find_map(|w| match *w {
+            On::Condition(c) if !self.is_met(c) => Some(Why::Condition(c)),
+            _ => None,
+        })
+    }
+
+    /// The next `mint` or `allow` that a client needs of the managers that
+    /// are up.
+    fn grant_step(&self, client: usize) -> Option<Step> {
+        let fixed = self.fixed(client)?;
+        let grants = fixed.grants.iter().zip(&self.live[client].grants);
+        grants.enumerate().find_map(|(grant, (g, granted))| {
+            let (manager, allows) = (*g)?;
+            let manager = usize::from(manager);
+            let run = self.live[manager].run;
+            if !self.is_up(manager) || granted.refused == run {
+                return None;
+            }
+            let within_ms = self.fixed(manager)?.ready_within;
+            if granted.run != run {
+                Some(Step::Mint {
+                    client,
+                    grant,
+                    manager,
+                    within_ms,
+                })
+            } else if granted.allowed < allows {
+                Some(Step::Allow {
+                    client,
+                    grant,
+                    allow: granted.allowed.into(),
+                    manager,
+                    within_ms,
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    /// A manager that started again has an empty table. So what its
+    /// clients that run had of it is minted again, and the capabilities
+    /// they hold work again.
+    fn grant_again(&self) -> Option<Step> {
+        (0..self.count)
+            .filter(|&i| self.live[i].is_running())
+            .find_map(|i| self.grant_step(i))
+    }
+
+    /// The next session to have duplicated for the client's run.
+    fn duplicate_step(&self, client: usize) -> Option<Step> {
+        let offers = self.fixed(client)?.offers.iter();
+        let mut had = offers.zip(&self.live[client].duplicates).enumerate();
+        had.find_map(|(route, (by, had))| {
+            let by = usize::from(by.filter(|_| *had == 0)?);
+            Some(Step::Duplicate {
+                client,
+                route,
+                by,
+                within_ms: self.fixed(by)?.ready_within,
+            })
+        })
+    }
+
+    /// Watches the running entries that aren't ready.
+    fn watch(&mut self, now: u64) {
+        for i in 0..self.count {
+            let up = self.is_up(i);
+            let run = self.run(i);
+            let Some(fixed) = self.fixed[i] else { continue };
+            let live = &mut self.live[i];
+            if !live.is_running() {
+                continue;
+            }
+            if up {
+                if !live.said_ready {
+                    live.said_ready = true;
+                    live.late = false;
+                    self.lines.push(Line::Ready { run });
+                }
+                continue;
+            }
+            let for_ms = now.saturating_sub(live.since);
+            if !live.late && for_ms >= fixed.ready_within {
+                live.late = true;
+                live.line_at = now.saturating_add(REPEAT_MS);
+                let hold = !fixed.go_on;
+                self.lines.push(Line::Late { run, hold });
+            } else if live.late && !fixed.go_on && now >= live.line_at {
+                live.line_at = now.saturating_add(REPEAT_MS);
+                self.lines.push(Line::Holding { run, for_ms });
+            }
+        }
+    }
+
+    /// Whether a late entry holds the boot.
+    fn is_held(&self) -> bool {
+        (0..self.count).any(|i| self.holds(i))
+    }
+
+    fn holds(&self, i: usize) -> bool {
+        self.live[i].is_running() && self.live[i].late && self.fixed(i).is_some_and(|f| !f.go_on)
+    }
+
+    /// Gives the next in-order entry its turn, once the one before was
+    /// started or given up on. Entries that the policy starts again wait
+    /// from their time on.
+    fn pass_turn(&mut self, now: u64) {
+        if self.no_more {
+            return;
+        }
+        for i in 0..self.count {
+            if self.live[i].restart_at.is_some_and(|at| now >= at) {
+                self.live[i].wait(now);
+            }
+        }
+        while self.turn < self.count {
+            let in_order = self.fixed(self.turn).is_some_and(|f| f.in_order);
+            match self.live[self.turn].state {
+                State::Idle if in_order => {
+                    if !self.is_held() {
+                        self.live[self.turn].wait(now);
+                    }
+                    return;
+                }
+                State::Waiting | State::Starting if in_order => return,
+                _ => self.turn += 1,
+            }
+        }
+    }
+
+    /// Whether the entry can start now.
+    fn can_start(&self, now: u64, i: usize) -> Ready {
+        let Some(fixed) = self.fixed(i) else {
+            return Ready::Never(Why::NoMoreStarts);
+        };
+        let since = self.live[i].since;
+        let mut go = true;
+        let mut late = None;
+        let mut until: Option<u64> = None;
+        let managers = fixed.managers().map(|m| (On::Ready(m), true));
+        let waits = fixed.waits.iter().flatten().map(|w| (*w, false));
+        for (on, needed) in waits.chain(managers) {
+            let standing = match on {
+                On::Ready(e) => self.ready_standing(now, since, e),
+                On::Condition(c) => self.condition_standing(now, since, c),
+            };
+            match (standing, on) {
+                (Standing::Holds | Standing::Over, On::Ready(m)) if needed && !self.is_up(m) => {
+                    return Ready::Never(Why::Manager(m));
+                }
+                (Standing::Over, On::Condition(c)) => return Ready::Never(Why::Condition(c)),
+                (Standing::Holds | Standing::Over, _) => {}
+                (Standing::Until(at), _) => {
+                    go = false;
+                    until = earliest(until, at);
+                }
+                (Standing::Overdue(why), _) => {
+                    go = false;
+                    late = late.or(Some((on, why)));
+                }
+            }
+        }
+        if go {
+            Ready::Go
+        } else {
+            Ready::NotYet {
+                overdue: late,
+                until,
+            }
+        }
+    }
+
+    /// Where a wait since `since` for the entry `e` to be ready stands.
+    fn ready_standing(&self, now: u64, since: u64, e: usize) -> Standing {
+        if self.is_up(e) {
+            return Standing::Holds;
+        }
+        let Some(fixed) = self.fixed(e) else {
+            return Standing::Over;
+        };
+        let live = &self.live[e];
+        match live.state {
+            State::Stopped(how) if live.restart_at.is_none() => {
+                if fixed.class == Class::Once && how == How::Exit(0) {
+                    Standing::Holds
+                } else {
+                    Standing::Over
+                }
+            }
+            // `watch` has its deadline, and its lines.
+            _ if live.is_running() => {
+                if live.late && fixed.go_on {
+                    Standing::Over
+                } else {
+                    Standing::Until(None)
+                }
+            }
+            _ => {
+                let deadline = since.saturating_add(fixed.ready_within);
+                if now < deadline {
+                    Standing::Until(Some(deadline))
+                } else if fixed.go_on {
+                    Standing::Over
+                } else if live.state == State::Idle && !fixed.in_order {
+                    Standing::Overdue(Overdue::NeverRequested)
+                } else {
+                    Standing::Overdue(Overdue::NotRunning)
+                }
+            }
+        }
+    }
+
+    /// Where a wait since `since` for the condition `c` stands.
+    fn condition_standing(&self, now: u64, since: u64, c: usize) -> Standing {
+        if self.is_met(c) {
+            return Standing::Holds;
+        }
+        let Some((entry, within)) = self.conditions.get(c).copied().flatten() else {
+            return Standing::Over;
+        };
+        let deadline = since.saturating_add(within);
+        if now < deadline {
+            Standing::Until(Some(deadline))
+        } else if self.fixed(entry).is_some_and(|f| f.go_on) {
+            Standing::Over
+        } else {
+            Standing::Overdue(Overdue::NotMet)
+        }
+    }
+
+    /// Whether the entry waits, and isn't held.
+    fn may_start(&self, i: usize) -> bool {
+        self.live[i].state == State::Waiting && !(i == self.turn && self.is_held())
+    }
+
+    /// Begins the first start that can begin, or gives up on one that
+    /// can't. Otherwise logs the waits that are overdue, and returns false.
+    fn pick_start(&mut self, now: u64) -> bool {
+        for i in 0..self.count {
+            if !self.may_start(i) {
+                continue;
+            }
+            match self.can_start(now, i) {
+                Ready::Go => {
+                    let since = self.live[i].since;
+                    for on in self.fixed(i).map(|f| f.waits).iter().flatten().flatten() {
+                        if let On::Ready(needs) = *on
+                            && let Standing::Over = self.ready_standing(now, since, needs)
+                        {
+                            self.lines.push(Line::Without { entry: i, needs });
+                        }
+                    }
+                    self.live[i].begin();
+                    self.starting = Some(i);
+                    return true;
+                }
+                Ready::Never(why) => {
+                    self.end(i, How::NotStarted(why));
+                    return true;
+                }
+                Ready::NotYet {
+                    overdue: Some((on, why)),
+                    ..
+                } if now >= self.live[i].line_at => {
+                    self.live[i].line_at = now.saturating_add(REPEAT_MS);
+                    let for_ms = now.saturating_sub(self.live[i].since);
+                    self.lines.push(Line::Waiting {
+                        entry: i,
+                        on,
+                        why,
+                        for_ms,
+                    });
+                }
+                Ready::NotYet { .. } => {}
+            }
+        }
+        false
+    }
+
+    /// Says that the boot is complete, once.
+    fn finish_boot(&mut self) {
+        if self.complete || self.no_more || self.turn < self.count {
+            return;
+        }
+        let mut entries = 0;
+        for i in 0..self.count {
+            let Some(fixed) = self.fixed(i).filter(|f| f.in_order) else {
+                continue;
+            };
+            let live = &self.live[i];
+            match live.state {
+                State::Stopped(how) if live.restart_at.is_none() => {
+                    entries += usize::from(fixed.class == Class::Once && how == How::Exit(0));
+                }
+                _ if self.is_up(i) => entries += 1,
+                _ if live.is_running() && live.late && fixed.go_on => {}
+                _ => return,
+            }
+        }
+        self.complete = true;
+        self.lines.push(Line::Complete { entries });
+    }
+
+    /// When there is something to do without news.
+    fn wake(&self, now: u64) -> Option<u64> {
+        let mut at = None;
+        for i in 0..self.count {
+            let Some(fixed) = self.fixed(i) else { continue };
+            let live = &self.live[i];
+            at = earliest(at, live.restart_at);
+            if live.is_running() && !self.is_up(i) {
+                if !live.late {
+                    at = earliest(at, Some(live.since.saturating_add(fixed.ready_within)));
+                } else if !fixed.go_on {
+                    at = earliest(at, Some(live.line_at));
+                }
+            }
+            if self.may_start(i)
+                && let Ready::NotYet { overdue, until } = self.can_start(now, i)
+            {
+                at = earliest(at, until);
+                at = earliest(at, overdue.map(|_| live.line_at));
+            }
+        }
+        at
+    }
+}
+
+impl Fixed {
+    /// The managers of its grants, and the entries that offer it sessions.
+    fn managers(&self) -> impl Iterator<Item = usize> + '_ {
+        let grants = self.grants.iter().flatten().map(|&(m, _)| m);
+        let offers = self.offers.iter().flatten().copied();
+        grants.chain(offers).map(usize::from)
+    }
+}
+
+impl Live {
+    /// It waits to start, from now.
+    fn wait(&mut self, now: u64) {
+        self.state = State::Waiting;
+        self.since = now;
+        self.line_at = 0;
+        self.stop = None;
+        self.again = false;
+        self.restart_at = None;
+    }
+
+    /// Its start begins.
+    fn begin(&mut self) {
+        self.state = State::Starting;
+        self.made = Made::default();
+        self.ended = None;
+        self.late = false;
+        self.said_ready = false;
+        for g in &mut self.grants {
+            g.refused = 0;
+        }
+    }
+}
+
+/// The reason a start has for a step that didn't go well.
+fn why(step: Step, outcome: Outcome) -> Why {
+    match outcome {
+        Outcome::Failed(error) => Why::Step(step, error),
+        _ => Why::NoAnswer(step),
+    }
+}
+
+/// Whether `n` is in a set.
+fn has(set: u16, n: usize) -> bool {
+    n < 16 && set >> n & 1 != 0
+}
+
+/// Puts `n` in a set, or takes it out.
+fn set(set: &mut u16, n: usize, there: bool) {
+    if n < 16 {
+        *set = *set & !(1 << n) | u16::from(there) << n;
+    }
+}
+
+// Every grant and every route has a bit in a set.
+const _: () = assert!(GRANTS <= 16 && ROUTES <= 16);
+
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}

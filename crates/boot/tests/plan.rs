@@ -1,0 +1,1194 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The boot's state machine, one behavior at a time. `simulation.rs` runs
+//! it on random manifests with random events.
+
+mod common;
+
+use aspis_boot::badge::Run;
+use aspis_boot::cells::{Asker, Fault, Mark, Table, Want};
+use aspis_boot::check::{Cores, Flavor, Inputs, check};
+use aspis_boot::manifest::types::*;
+use aspis_boot::plan::*;
+use common::*;
+use idl_rt::view::Seq;
+
+/// More steps and lines than any test here makes without news.
+const MOST: usize = 10_000;
+
+type Answer = Box<dyn FnMut(&Step) -> Outcome>;
+
+/// A boot whose steps all go well, unless `answer` says otherwise.
+struct Boot<P: Policy = Interim> {
+    m: Manifest<'static>,
+    plan: Plan<P>,
+    table: Table,
+    now: u64,
+    steps: Vec<Step>,
+    log: Vec<String>,
+    answer: Answer,
+}
+
+/// Every step's outcome when all goes well. The process ends by a fault.
+fn well(step: &Step) -> Outcome {
+    match step {
+        Step::ReadExit(_) => Outcome::Exit(None),
+        _ => Outcome::Done,
+    }
+}
+
+impl Boot {
+    fn new(entries: Vec<Entry<'static>>) -> Boot {
+        Boot::of(manifest_of(entries), 1, Interim)
+    }
+}
+
+impl<P: Policy> Boot<P> {
+    fn of(m: Manifest<'static>, scale: u32, policy: P) -> Boot<P> {
+        let inputs = Inputs {
+            executable: &|_| true,
+            cores: Cores::Any,
+            flavor: Flavor::Test,
+            spawn: None,
+        };
+        check(&m, &inputs).expect("the manifest passes");
+        let plan = Plan::new(&m, scale, policy).expect("every name is one");
+        Boot {
+            m,
+            plan,
+            table: Table::new(),
+            now: 0,
+            steps: Vec::new(),
+            log: Vec::new(),
+            answer: Box::new(well),
+        }
+    }
+
+    /// Does what the plan says until it waits, and returns until when.
+    fn go(&mut self) -> Option<u64> {
+        for _ in 0..MOST {
+            self.plan.read(self.now, &self.table);
+            match self.plan.next(self.now) {
+                Action::Step(step) => {
+                    if let Step::Issue(run) = step {
+                        self.table.row(run.entry).unwrap().open(run.run);
+                    }
+                    self.steps.push(step);
+                    let outcome = (self.answer)(&step);
+                    self.plan.done(self.now, outcome);
+                }
+                Action::Log(line) => self.log.push(line.text(&self.m).to_string()),
+                Action::Wait { until } => return until,
+            }
+        }
+        panic!("the plan never waits: {:?}", self.log);
+    }
+
+    /// Lets `ms` pass, and stops wherever the plan wants to look again.
+    fn pass(&mut self, ms: u64) {
+        let end = self.now + ms;
+        for _ in 0..MOST {
+            match self.go() {
+                Some(at) if at <= end => {
+                    assert!(at > self.now, "a wait that is over already");
+                    self.now = at;
+                }
+                _ => {
+                    self.now = end;
+                    self.go();
+                    return;
+                }
+            }
+        }
+        panic!("time stands still");
+    }
+
+    fn at(&self, name: &str) -> usize {
+        let mut entries = self.m.entries.iter();
+        entries.position(|e| &*e.name == name).expect("an entry")
+    }
+
+    fn run_of(&self, name: &str) -> u16 {
+        self.plan.view(self.at(name)).unwrap().run
+    }
+
+    /// The entry says it is ready, after it handed over all it must.
+    fn ready(&mut self, name: &str) {
+        let row = self.table.row(self.at(name)).unwrap();
+        let run = self.run_of(name);
+        row.latch(run, Mark::Announced);
+        for n in 0..3 {
+            row.latch(run, Mark::Offer(n));
+        }
+        row.latch(run, Mark::Ready);
+        self.go();
+    }
+
+    /// The entry meets the first condition.
+    fn meet(&mut self, name: &str) {
+        let run = self.run_of(name);
+        self.table.row(self.at(name)).unwrap().meet(run, 1);
+        self.go();
+    }
+
+    fn fault(&mut self, name: &str) {
+        let run = self.run_of(name);
+        let row = self.table.row(self.at(name)).unwrap();
+        row.end(run, FAULT);
+        self.go();
+    }
+
+    /// Its main thread exits, for K as a fault like any other.
+    fn exit(&mut self, name: &str, status: u64) {
+        let mut before = std::mem::replace(&mut self.answer, Box::new(well));
+        self.answer = Box::new(move |s| match s {
+            Step::ReadExit(_) => Outcome::Exit(Some(status)),
+            _ => Outcome::Done,
+        });
+        self.fault(name);
+        std::mem::swap(&mut self.answer, &mut before);
+    }
+
+    fn ask(&mut self, name: &str, want: Want) {
+        let row = self.table.row(self.at(name)).unwrap();
+        row.ask(Asker::Monitor, want);
+        self.go();
+    }
+
+    /// The lines since the last call.
+    fn lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// The steps since the last call.
+    fn took(&mut self) -> Vec<Step> {
+        std::mem::take(&mut self.steps)
+    }
+
+    fn state(&self, name: &str) -> State {
+        self.plan.view(self.at(name)).unwrap().state
+    }
+}
+
+const FAULT: Fault = Fault {
+    kind: 2,
+    pc: 0x1000,
+    esr: 0x92,
+};
+
+/// An entry that waits for the ones named.
+fn after(name: &str, waits: &[&str]) -> Entry<'static> {
+    let mut e = entry(name);
+    e.jobs.shares = seq(vec![share(1, 1_000, 50_000)]);
+    e.thread.period_us = 50_000;
+    e.waits = seq(waits.iter().map(|w| Wait::Ready(s(w))).collect());
+    e
+}
+
+fn go_on(mut e: Entry<'static>) -> Entry<'static> {
+    e.on_late = OnLate::GoOn;
+    e
+}
+
+fn critical(mut e: Entry<'static>) -> Entry<'static> {
+    e.critical = true;
+    e
+}
+
+fn on_request(mut e: Entry<'static>) -> Entry<'static> {
+    e.start = Start::OnRequest;
+    e
+}
+
+/// A manager, and a client with a grant of it that allows two interfaces.
+fn manager_and_client() -> Vec<Entry<'static>> {
+    let mut store = after("store", &[]);
+    store.serves = seq(vec![served("main", 100)]);
+    let mut client = after("client", &["store"]);
+    client.grants = seq(vec![Grant {
+        allows: seq(vec![allowed(1, 1, None), allowed(2, 1, None)]),
+        ..grant("files", "store", "main")
+    }]);
+    vec![store, client]
+}
+
+/// The same, and the client also uses a session that the store offers.
+fn with_an_offer() -> Vec<Entry<'static>> {
+    let mut e = manager_and_client();
+    e[1].routes = seq(vec![
+        route("log", Resource::LogWrite),
+        offered("session", "store", 0, 3),
+    ]);
+    e
+}
+
+/// `run` of the entry at `entry`.
+fn r(entry: usize, run: u16) -> Run {
+    Run { entry, run }
+}
+
+#[test]
+fn an_empty_manifest_is_a_boot() {
+    let mut b = Boot::new(vec![]);
+    assert_eq!(b.go(), None);
+    assert_eq!(b.lines(), ["boot complete: 0 entries"]);
+    assert_eq!(b.go(), None);
+    assert!(b.lines().is_empty(), "it is said once");
+}
+
+#[test]
+fn entries_start_in_order_each_when_the_last_is_ready() {
+    let mut b = Boot::new(vec![
+        after("a", &[]),
+        after("b", &["a"]),
+        // It doesn't wait for the one before it.
+        after("c", &[]),
+        after("d", &["b", "c"]),
+    ]);
+    b.pass(100);
+    assert_eq!(
+        b.lines(),
+        ["started a run 1 spawn 1, which logs as user:83"]
+    );
+    b.ready("a");
+    assert_eq!(
+        b.lines(),
+        [
+            "ready a run 1",
+            "started b run 1 spawn 2, which logs as user:84",
+            "started c run 1 spawn 3, which logs as user:85",
+        ]
+    );
+    b.ready("c");
+    assert_eq!(b.lines(), ["ready c run 1"]);
+    b.ready("b");
+    assert_eq!(
+        b.lines(),
+        [
+            "ready b run 1",
+            "started d run 1 spawn 4, which logs as user:86",
+        ]
+    );
+    b.ready("d");
+    assert_eq!(b.lines(), ["ready d run 1", "boot complete: 4 entries"]);
+    assert_eq!(b.plan.started().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(b.go(), None, "nothing is left to wait for");
+}
+
+/// The steps of a start of the client of [`with_an_offer`].
+fn client_start(run: u16, spawn: u64) -> Vec<Step> {
+    let c = r(1, run);
+    vec![
+        Step::Check { entry: 1 },
+        Step::MakeJob {
+            run: c,
+            first: run == 1,
+        },
+        Step::Adopt(c),
+        Step::Lend(c),
+        Step::Issue(c),
+        Step::Mint {
+            client: 1,
+            grant: 0,
+            manager: 0,
+            within_ms: 5_000,
+        },
+        allow(0),
+        allow(1),
+        Step::Duplicate {
+            client: 1,
+            route: 1,
+            by: 0,
+            within_ms: 5_000,
+        },
+        Step::Spawn { run: c, spawn },
+    ]
+}
+
+fn allow(allow: usize) -> Step {
+    Step::Allow {
+        client: 1,
+        grant: 0,
+        allow,
+        manager: 0,
+        within_ms: 5_000,
+    }
+}
+
+const CLOSE: Step = Step::CloseSession {
+    client: 1,
+    route: 1,
+    by: 0,
+    within_ms: 1_000,
+};
+const END_SESSIONS: Step = Step::EndSessionsAt {
+    client: 1,
+    grant: 0,
+    manager: 0,
+    within_ms: 1_000,
+};
+
+#[test]
+fn a_start_and_an_end_go_step_by_step() {
+    let mut b = Boot::new(with_an_offer());
+    b.go();
+    b.took();
+    b.ready("store");
+    assert_eq!(b.took(), client_start(1, 2));
+    assert_eq!(client_start(1, 2)[5].grant_number(), Some(0x101));
+    b.ready("client");
+    b.fault("client");
+    let c = r(1, 1);
+    // K stopped the job when it saw the fault.
+    let end = [
+        Step::Release(c),
+        Step::ReadExit(c),
+        Step::EndSessions(c),
+        CLOSE,
+        END_SESSIONS,
+        Step::Teardown(c),
+        Step::EndJob(c),
+    ];
+    assert_eq!(b.took(), end);
+    assert_eq!(b.plan.started().collect::<Vec<_>>(), [0]);
+
+    // The next run: the executable was checked, and the grant is there.
+    b.ask("client", Want::Restart);
+    let again: Vec<Step> = client_start(2, 3)
+        .into_iter()
+        .filter(|s| {
+            !matches!(
+                s,
+                Step::Check { .. } | Step::Mint { .. } | Step::Allow { .. }
+            )
+        })
+        .collect();
+    assert_eq!(b.took(), again);
+    // Stopped by request, B stops the job itself.
+    b.ask("client", Want::Stop);
+    assert_eq!(
+        b.took()[..2],
+        [Step::StopJob(r(1, 2)), Step::Release(r(1, 2))]
+    );
+    assert_eq!(b.state("client"), State::Stopped(How::Stopped));
+}
+
+#[test]
+fn what_an_entry_gets_for_good_is_dropped_once_it_runs() {
+    let mut a = after("a", &[]);
+    a.routes = seq(vec![route("seed", Resource::Seed)]);
+    let mut b = Boot::new(vec![a, after("b", &[])]);
+    b.go();
+    let spawned = Step::Spawn {
+        run: r(0, 1),
+        spawn: 1,
+    };
+    let at = b.steps.iter().position(|s| *s == spawned).unwrap();
+    assert_eq!(b.steps[at + 1], Step::DropGiven { entry: 0 });
+    // Before the next start.
+    assert_eq!(b.steps[at + 2], Step::Check { entry: 1 });
+}
+
+/// What undoes the first `n` steps of the client's start.
+fn undo(n: usize) -> Vec<Step> {
+    let c = r(1, 1);
+    let mut undo = Vec::new();
+    if n > 1 {
+        undo.push(Step::StopJob(c));
+    }
+    if n > 2 {
+        undo.push(Step::Release(c));
+    }
+    if n > 4 {
+        undo.push(Step::EndSessions(c));
+    }
+    if n > 8 {
+        undo.push(CLOSE);
+    }
+    if n > 1 {
+        undo.push(Step::EndJob(c));
+    }
+    undo
+}
+
+#[test]
+fn a_start_that_fails_at_any_step_is_undone() {
+    let all = client_start(1, 2);
+    for (n, bad) in all.iter().copied().enumerate() {
+        let mut b = Boot::new(with_an_offer());
+        b.answer = Box::new(move |s| match s {
+            s if *s == bad => Outcome::Failed(9),
+            s => well(s),
+        });
+        b.go();
+        b.ready("store");
+        b.lines();
+        let all_steps = b.took();
+        let client: Vec<Step> = all_steps.into_iter().filter(|s| s.entry() == 1).collect();
+        assert_eq!(client, [&all[..=n], &undo(n)[..]].concat(), "{bad:?}");
+        let how = How::NotStarted(Why::Step(bad, 9));
+        assert_eq!(b.state("client"), State::Stopped(how));
+
+        // It starts by hand when what was wrong is over. What a manager
+        // was asked before isn't asked twice.
+        b.answer = Box::new(well);
+        b.ask("client", Want::Restart);
+        assert!(matches!(b.state("client"), State::Running));
+        let mints = b
+            .took()
+            .iter()
+            .filter(|s| matches!(s, Step::Mint { .. }))
+            .count();
+        assert_eq!(mints, usize::from(n <= 5), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_failed_start_says_why() {
+    let mut b = Boot::new(with_an_offer());
+    b.answer = Box::new(|s| match s {
+        Step::Allow { allow: 1, .. } => Outcome::Failed(3),
+        s => well(s),
+    });
+    b.go();
+    b.ready("store");
+    assert_eq!(
+        b.lines()[2..],
+        [
+            "not started client: allowing interface 1 of its grant files at store failed with \
+             error 3",
+            "boot complete: 1 entries",
+        ]
+    );
+}
+
+#[test]
+fn a_late_entry_holds_the_boot_and_can_resume_it() {
+    let mut b = Boot::new(vec![after("a", &[]), after("b", &["a"]), after("c", &[])]);
+    b.pass(4_999);
+    b.lines();
+    b.pass(1);
+    assert_eq!(
+        b.lines(),
+        ["late a run 1: not ready in time, holding the boot"]
+    );
+    b.pass(29_999);
+    assert!(b.lines().is_empty());
+    b.pass(30_001);
+    assert_eq!(
+        b.lines(),
+        [
+            "holding for a run 1: not ready after 35 s",
+            "holding for a run 1: not ready after 65 s",
+        ]
+    );
+    b.ready("a");
+    assert_eq!(b.lines().len(), 3, "a is ready, and b and c start");
+    assert_eq!(b.state("c"), State::Running);
+}
+
+#[test]
+fn a_late_entry_holds_even_what_doesnt_wait_for_it() {
+    // b waits for a condition, so its turn is there when a gets late.
+    let mut e = vec![after("a", &[]), after("gate", &[]), after("b", &[])];
+    e[2].waits = seq(vec![Wait::Condition(s("open"))]);
+    let mut b = Boot::new(e);
+    b.go();
+    b.ready("gate");
+    b.pass(5_000);
+    b.meet("gate");
+    assert_eq!(b.state("b"), State::Waiting);
+    b.ready("a");
+    assert_eq!(b.state("b"), State::Running);
+}
+
+#[test]
+fn the_boot_goes_on_without_an_entry_that_may_be_late() {
+    let mut b = Boot::new(vec![go_on(after("a", &[])), after("b", &["a"])]);
+    b.pass(5_000);
+    assert_eq!(
+        b.lines()[1..],
+        [
+            "late a run 1: not ready in time, going on",
+            "starting b without a, which isn't ready",
+            "started b run 1 spawn 2, which logs as user:84",
+        ]
+    );
+    b.ready("b");
+    assert_eq!(b.lines()[1], "boot complete: 1 entries");
+    b.pass(120_000);
+    assert!(b.lines().is_empty(), "no line repeats");
+    b.ready("a");
+    assert_eq!(b.lines(), ["ready a run 1"]);
+}
+
+#[test]
+fn the_deadline_scale_multiplies_every_deadline() {
+    let m = manifest_of(with_an_offer());
+    let mut b = Boot::of(m, 3, Interim);
+    b.pass(14_999);
+    b.lines();
+    b.pass(1);
+    assert_eq!(b.lines().len(), 1, "15 s, not 5");
+    b.ready("store");
+    b.ask("client", Want::Stop);
+    let within = |s: &Step| match *s {
+        Step::Mint { within_ms, .. }
+        | Step::Allow { within_ms, .. }
+        | Step::Duplicate { within_ms, .. } => Some((within_ms, 15_000)),
+        Step::CloseSession { within_ms, .. } | Step::EndSessionsAt { within_ms, .. } => {
+            Some((within_ms, 3_000))
+        }
+        _ => None,
+    };
+    let all: Vec<(u64, u64)> = b.took().iter().filter_map(within).collect();
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().all(|(is, should)| is == should), "{all:?}");
+}
+
+/// `gate` makes the condition `open`, and `client` waits for it alone.
+fn gate_and_client() -> Vec<Entry<'static>> {
+    let mut client = after("client", &["gate"]);
+    client.waits = seq(vec![Wait::Condition(s("open"))]);
+    vec![after("gate", &[]), client]
+}
+
+#[test]
+fn a_condition_holds_until_its_run_ends() {
+    let mut b = Boot::new(gate_and_client());
+    b.go();
+    b.ready("gate");
+    b.pass(100);
+    assert_eq!(b.state("client"), State::Waiting);
+    // Before it is met, being ready isn't enough. After it, nothing the
+    // gate says takes it back.
+    b.meet("gate");
+    assert_eq!(b.state("client"), State::Running);
+
+    // A new run has yet to meet it.
+    b.ask("gate", Want::Restart);
+    b.ask("client", Want::Restart);
+    assert_eq!((b.run_of("gate"), b.run_of("client")), (2, 1));
+    assert_eq!(b.state("client"), State::Waiting);
+    b.ready("gate");
+    assert_eq!(b.state("client"), State::Waiting);
+    b.meet("gate");
+    assert_eq!(b.state("client"), State::Running);
+}
+
+#[test]
+fn a_condition_that_is_late_holds_and_says_so() {
+    let mut b = Boot::new(gate_and_client());
+    b.go();
+    b.ready("gate");
+    b.lines();
+    b.pass(60_000);
+    assert_eq!(
+        b.lines(),
+        [
+            "waiting to start client for the condition open: not met after 30 s",
+            "waiting to start client for the condition open: not met after 60 s",
+        ]
+    );
+    b.meet("gate");
+    assert_eq!(b.state("client"), State::Running);
+}
+
+#[test]
+fn no_entry_starts_before_its_condition_even_where_the_boot_goes_on() {
+    let mut e = gate_and_client();
+    e[0].on_late = OnLate::GoOn;
+    e.push(after("last", &["client"]));
+    let mut b = Boot::new(e);
+    b.go();
+    b.ready("gate");
+    b.lines();
+    b.pass(30_000);
+    assert_eq!(
+        b.lines(),
+        [
+            "not started client: the condition open doesn't hold",
+            "starting last without client, which isn't ready",
+            "started last run 1 spawn 2, which logs as user:85",
+        ]
+    );
+}
+
+#[test]
+fn a_condition_that_ends_during_a_start_stops_it() {
+    let mut b = Boot::new(gate_and_client());
+    b.go();
+    b.ready("gate");
+    b.meet_quietly("gate");
+    // The gate faults while the client's job is made.
+    for _ in 0..MOST {
+        b.plan.read(b.now, &b.table);
+        match b.plan.next(b.now) {
+            Action::Step(s @ Step::MakeJob { .. }) => {
+                b.table.row(0).unwrap().end(1, FAULT);
+                b.plan.done(b.now, well(&s));
+                break;
+            }
+            Action::Step(s) => b.plan.done(b.now, well(&s)),
+            Action::Log(_) => {}
+            Action::Wait { .. } => panic!("the client starts"),
+        }
+    }
+    b.go();
+    let why = How::NotStarted(Why::Condition(0));
+    assert_eq!(b.state("client"), State::Stopped(why));
+    // The gate's end went first.
+    let ends = b.lines();
+    assert!(
+        ends[2].starts_with("ended gate run 1: fault 2 at 0x1000"),
+        "{ends:?}"
+    );
+    assert_eq!(
+        ends[3],
+        "not started client: the condition open doesn't hold"
+    );
+}
+
+impl<P: Policy> Boot<P> {
+    /// [`Boot::meet`], and B doesn't look yet.
+    fn meet_quietly(&mut self, name: &str) {
+        let run = self.run_of(name);
+        self.table.row(self.at(name)).unwrap().meet(run, 1);
+    }
+}
+
+#[test]
+fn an_entry_that_nobody_asks_for_is_named() {
+    let mut b = Boot::new(vec![
+        on_request(after("driver", &[])),
+        after("disk", &["driver"]),
+    ]);
+    b.pass(5_000);
+    assert_eq!(
+        b.lines(),
+        ["waiting to start disk for driver: never requested after 5 s"]
+    );
+    assert_eq!(b.state("driver"), State::Idle);
+    // Asked for late, it still starts, and the boot resumes.
+    b.pass(10_000);
+    b.ask("driver", Want::Start);
+    assert_eq!(b.state("driver"), State::Running);
+    b.ready("driver");
+    assert_eq!(b.state("disk"), State::Running);
+    b.ready("disk");
+    let lines = b.lines();
+    // The driver has no place in the boot's order.
+    assert_eq!(lines.last().unwrap(), "boot complete: 1 entries");
+    // Asked for again, nothing happens.
+    b.ask("driver", Want::Start);
+    assert!(b.lines().is_empty());
+}
+
+#[test]
+fn a_driver_that_isnt_needed_can_be_passed_over() {
+    let mut b = Boot::new(vec![
+        go_on(on_request(after("driver", &[]))),
+        after("disk", &["driver"]),
+    ]);
+    b.pass(5_000);
+    assert_eq!(
+        b.lines()[0],
+        "starting disk without driver, which isn't ready"
+    );
+    assert_eq!(b.state("disk"), State::Running);
+}
+
+#[test]
+fn a_request_waits_for_what_the_entry_needs() {
+    let mut b = Boot::new(vec![
+        after("a", &[]),
+        on_request(after("driver", &["a"])),
+        after("b", &["a"]),
+    ]);
+    b.go();
+    b.ask("driver", Want::Start);
+    assert_eq!(b.state("driver"), State::Waiting);
+    b.ready("a");
+    assert_eq!(b.state("driver"), State::Running);
+}
+
+#[test]
+fn the_boot_goes_on_past_an_entry_that_ends() {
+    let mut b = Boot::new(vec![after("crash", &[]), after("last", &["crash"])]);
+    b.go();
+    b.fault("crash");
+    assert_eq!(
+        b.lines()[1..],
+        [
+            "ended crash run 1: fault 2 at 0x1000, syndrome 0x92",
+            "starting last without crash, which isn't ready",
+            "started last run 1 spawn 2, which logs as user:84",
+        ]
+    );
+}
+
+#[test]
+fn an_end_that_k_sees_before_the_start_returns_is_kept() {
+    let mut b = Boot::new(vec![after("a", &[]), after("b", &["a"])]);
+    for _ in 0..MOST {
+        b.plan.read(b.now, &b.table);
+        let Action::Step(step) = b.plan.next(b.now) else {
+            panic!("a starts")
+        };
+        if let Step::Spawn { run, .. } = step {
+            b.table.row(0).unwrap().end(run.run, FAULT);
+            // Even B, looking before it says that the spawn is done.
+            b.plan.read(b.now, &b.table);
+            b.plan.done(b.now, Outcome::Done);
+            break;
+        }
+        b.plan.done(b.now, well(&step));
+    }
+    b.go();
+    let lines = b.lines();
+    assert!(lines[0].starts_with("started a run 1"), "{lines:?}");
+    assert!(lines[1].starts_with("ended a run 1: fault"), "{lines:?}");
+}
+
+#[test]
+fn a_task_that_ends_well_is_success() {
+    for status in [0, 1] {
+        let mut task = critical(after("task", &[]));
+        task.class = Class::Once;
+        let mut b = Boot::new(vec![task, after("b", &["task"])]);
+        b.go();
+        b.exit("task", status);
+        let lines = b.lines();
+        assert_eq!(lines[1], format!("ended task run 1: exit status {status}"));
+        if status == 0 {
+            // It isn't gone without: what b waited for is there.
+            assert!(lines[2].starts_with("started b run 1"), "{lines:?}");
+            b.ready("b");
+            assert_eq!(b.lines()[1], "boot complete: 2 entries");
+        } else {
+            assert!(lines[2].starts_with("boot stopped: task is critical"));
+            let why = How::NotStarted(Why::NoMoreStarts);
+            assert_eq!(b.state("b"), State::Stopped(why));
+        }
+    }
+}
+
+#[test]
+fn nothing_starts_after_a_critical_end() {
+    let mut b = Boot::new(vec![
+        critical(after("a", &[])),
+        on_request(after("driver", &[])),
+        after("b", &["a"]),
+    ]);
+    b.go();
+    b.fault("a");
+    assert_eq!(
+        b.lines()[2],
+        "boot stopped: a is critical, and nothing more starts"
+    );
+    b.ask("driver", Want::Start);
+    b.ask("a", Want::Restart);
+    assert_eq!(
+        b.lines(),
+        [
+            "can't start driver: nothing starts any more",
+            "can't restart a: nothing starts any more",
+        ]
+    );
+    b.pass(100_000);
+    assert!(b.lines().is_empty());
+    let spawns = b
+        .took()
+        .iter()
+        .filter(|s| matches!(s, Step::Spawn { .. }))
+        .count();
+    assert_eq!(spawns, 1);
+}
+
+#[test]
+fn a_critical_end_undoes_the_start_under_way() {
+    let mut b = Boot::new(vec![critical(after("a", &[])), after("b", &[])]);
+    // a faults while b's job is adopted.
+    for _ in 0..MOST {
+        b.plan.read(b.now, &b.table);
+        match b.plan.next(b.now) {
+            Action::Step(s) => {
+                b.plan.done(b.now, well(&s));
+                if s == Step::Adopt(r(1, 1)) {
+                    b.table.row(0).unwrap().end(1, FAULT);
+                    break;
+                }
+            }
+            Action::Log(_) => {}
+            Action::Wait { .. } => panic!("b starts"),
+        }
+    }
+    b.go();
+    let c = r(1, 1);
+    let undone = [Step::StopJob(c), Step::Release(c), Step::EndJob(c)];
+    assert!(b.took().ends_with(&undone));
+    let why = How::NotStarted(Why::NoMoreStarts);
+    assert_eq!(b.state("b"), State::Stopped(why));
+}
+
+#[test]
+fn a_critical_entry_that_cant_start_stops_the_boot() {
+    let mut b = Boot::new(vec![critical(after("a", &[])), after("b", &[])]);
+    b.answer = Box::new(|s| match s {
+        Step::Check { .. } => Outcome::Failed(1),
+        s => well(s),
+    });
+    b.go();
+    assert_eq!(
+        b.lines(),
+        [
+            "not started a: checking its executable failed with error 1",
+            "boot stopped: a is critical, and nothing more starts",
+        ]
+    );
+}
+
+#[test]
+fn a_manager_that_doesnt_answer_is_ended_and_its_client_not_started() {
+    for bad in ["mint", "allow", "duplicate"] {
+        let mut e = with_an_offer();
+        e.push(after("last", &["client"]));
+        let mut b = Boot::new(e);
+        b.answer = Box::new(move |s| match (s, bad) {
+            (Step::Mint { .. }, "mint")
+            | (Step::Allow { .. }, "allow")
+            | (Step::Duplicate { .. }, "duplicate") => Outcome::NoAnswer,
+            (s, _) => well(s),
+        });
+        b.go();
+        b.ready("store");
+        let lines = b.lines();
+        assert_eq!(lines[2], "no answer from store run 1 in time, ending it");
+        assert!(lines[3].starts_with("not started client: "), "{lines:?}");
+        assert!(lines[3].ends_with(" wasn't answered in time"), "{lines:?}");
+        assert_eq!(lines[4], "ended store run 1: it didn't answer in time");
+        assert!(lines[6].starts_with("started last"), "{lines:?}");
+        // The one that didn't answer isn't asked for anything more.
+        let calls = |s: &&Step| matches!(s, Step::CloseSession { .. } | Step::EndSessionsAt { .. });
+        assert_eq!(b.took().iter().filter(calls).count(), 0);
+
+        // Its next instance has an empty table, so the same number does.
+        b.answer = Box::new(well);
+        b.ask("store", Want::Restart);
+        b.ready("store");
+        b.ask("client", Want::Restart);
+        assert_eq!(b.state("client"), State::Running);
+        let mints = b.took();
+        assert!(mints.contains(&client_start(1, 1)[5]));
+        assert!(mints.contains(&allow(0)) && mints.contains(&allow(1)));
+    }
+}
+
+#[test]
+fn a_client_whose_manager_isnt_up_isnt_started() {
+    // The client's own wait is for something else.
+    let mut e = manager_and_client();
+    e[0].on_late = OnLate::GoOn;
+    e[1].waits = Seq::default();
+    let mut b = Boot::new(e);
+    b.pass(4_999);
+    assert_eq!(b.state("client"), State::Waiting);
+    b.pass(1);
+    let why = How::NotStarted(Why::Manager(0));
+    assert_eq!(b.state("client"), State::Stopped(why));
+    let line = "not started client: it needs store, which isn't ready";
+    assert_eq!(b.lines()[2], line);
+}
+
+#[test]
+fn a_manager_that_starts_again_gets_its_grants_again() {
+    let mut e = manager_and_client();
+    let mut other = e[1].clone();
+    other.name = s("other");
+    e.push(other);
+    let mut b = Boot::new(e);
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    b.ready("other");
+    b.ask("other", Want::Stop);
+    b.took();
+    b.ask("store", Want::Restart);
+    let mint = client_start(1, 1)[5];
+    assert!(!b.took().contains(&mint), "it isn't ready yet");
+    b.ready("store");
+    // For the client that runs. The other's next start does its own.
+    assert_eq!(b.took(), [mint, allow(0), allow(1)]);
+    assert_eq!(b.state("client"), State::Running);
+    b.ask("other", Want::Restart);
+    let mints = b.took();
+    let own = |s: &&Step| {
+        matches!(
+            s,
+            Step::Mint { client: 2, .. } | Step::Allow { client: 2, .. }
+        )
+    };
+    assert_eq!(mints.iter().filter(own).count(), 3);
+}
+
+#[test]
+fn a_grant_that_cant_be_given_again_is_said_once() {
+    let mut b = Boot::new(manager_and_client());
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    b.ask("store", Want::Restart);
+    b.answer = Box::new(|s| match s {
+        Step::Mint { .. } => Outcome::Failed(4),
+        s => well(s),
+    });
+    b.lines();
+    b.ready("store");
+    assert_eq!(
+        b.lines(),
+        [
+            "ready store run 2",
+            "client: minting its grant files at store failed with error 4",
+        ]
+    );
+    b.pass(100_000);
+    assert!(b.lines().is_empty());
+}
+
+#[test]
+fn an_unanswered_end_of_sessions_is_owed_and_tried_once_more() {
+    let mut b = Boot::new(with_an_offer());
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    let deaf = |s: &Step| match s {
+        Step::CloseSession { .. } | Step::EndSessionsAt { .. } => Outcome::NoAnswer,
+        s => well(s),
+    };
+    b.answer = Box::new(deaf);
+    b.lines();
+    b.took();
+    b.ask("client", Want::Stop);
+    assert_eq!(
+        b.lines(),
+        [
+            "client: closing its session session at store wasn't answered in time",
+            "client: ending the sessions of its grant files at store wasn't answered in time",
+            "ended client run 1: stopped",
+        ]
+    );
+    // The manager isn't taken for failed: these can be asked again.
+    assert_eq!(b.state("store"), State::Running);
+    b.took();
+
+    // Before anything of the next run, and only once.
+    b.ask("client", Want::Restart);
+    let steps = b.took();
+    assert_eq!(steps[..2], [CLOSE, END_SESSIONS]);
+    assert!(!steps[2..].contains(&CLOSE) && !steps[2..].contains(&END_SESSIONS));
+    assert_eq!(b.state("client"), State::Running);
+
+    // What a manager that has ended was owed is owed no more.
+    b.ask("client", Want::Stop);
+    b.answer = Box::new(well);
+    b.ask("store", Want::Restart);
+    b.ready("store");
+    b.took();
+    b.ask("client", Want::Restart);
+    let steps = b.took();
+    assert!(!steps.contains(&CLOSE) && !steps.contains(&END_SESSIONS));
+}
+
+#[test]
+fn a_wish_that_makes_no_sense_yet_is_refused() {
+    let mut b = Boot::new(vec![
+        after("a", &[]),
+        after("b", &["a"]),
+        after("c", &["b"]),
+        on_request(after("driver", &[])),
+    ]);
+    b.go();
+    b.lines();
+    b.ask("a", Want::Start);
+    b.ask("c", Want::Restart);
+    b.ask("c", Want::Stop);
+    b.ask("driver", Want::Stop);
+    assert_eq!(
+        b.lines(),
+        [
+            "can't start a: it starts in its turn",
+            "can't restart c: it hasn't been started",
+            "can't stop c: it hasn't been started",
+            "can't stop driver: it hasn't been started",
+        ]
+    );
+    // One that waits can be stopped, and the boot goes on past it.
+    assert_eq!(b.state("b"), State::Waiting);
+    b.ask("b", Want::Stop);
+    assert_eq!(b.state("b"), State::Stopped(How::Stopped));
+    assert_eq!(b.state("c"), State::Running);
+    b.ask("driver", Want::Restart);
+    assert_eq!(b.state("driver"), State::Running);
+}
+
+#[test]
+fn a_restart_by_hand_doesnt_ask_the_policy() {
+    let mut b = Boot::new(vec![critical(after("a", &[]))]);
+    b.go();
+    b.ready("a");
+    b.ask("a", Want::Restart);
+    assert_eq!((b.state("a"), b.run_of("a")), (State::Running, 2));
+    // A fault that came first is a critical end all the same.
+    b.table.row(0).unwrap().end(2, FAULT);
+    b.ask("a", Want::Restart);
+    assert_eq!(b.state("a"), State::Stopped(How::Fault(FAULT)));
+    // And a stop by hand is an end like any other.
+    let mut b = Boot::new(vec![critical(after("a", &[]))]);
+    b.go();
+    b.ask("a", Want::Stop);
+    assert!(b.lines().iter().any(|l| l.starts_with("boot stopped")));
+}
+
+/// Starts everything again, after a second.
+struct Again(Vec<End>);
+
+impl Policy for Again {
+    fn on_end(&mut self, _: u64, end: &End) -> Verdict {
+        self.0.push(*end);
+        Verdict::Restart { after_ms: 1_000 }
+    }
+}
+
+#[test]
+fn a_policy_can_start_an_entry_again() {
+    let m = manifest_of(vec![after("a", &[]), after("b", &["a"])]);
+    let mut b = Boot::of(m, 1, Again(vec![]));
+    b.go();
+    b.fault("a");
+    // b goes on waiting: a is to come back.
+    b.pass(999);
+    assert_eq!(b.state("b"), State::Waiting);
+    assert_eq!(b.run_of("a"), 1);
+    b.pass(1);
+    assert_eq!((b.state("a"), b.run_of("a")), (State::Running, 2));
+    b.ready("a");
+    assert_eq!(b.state("b"), State::Running);
+    b.ready("b");
+    b.fault("a");
+    // A stop calls the restart off.
+    b.ask("a", Want::Stop);
+    b.pass(10_000);
+    assert!(matches!(b.state("a"), State::Stopped(_)));
+}
+
+#[test]
+fn the_runs_of_an_entry_end_at_the_last_epoch() {
+    let mut m = manifest_of(vec![after("a", &[])]);
+    m.conditions = Seq::default();
+    let mut b = Boot::of(m, 1, Again(vec![]));
+    b.go();
+    for run in 1..4_095 {
+        assert_eq!(b.run_of("a"), run);
+        b.fault("a");
+        b.pass(1_000);
+        b.lines();
+        b.took();
+    }
+    assert_eq!((b.state("a"), b.run_of("a")), (State::Running, 4_095));
+    b.fault("a");
+    b.pass(100_000);
+    let why = How::NotStarted(Why::RunsUsedUp);
+    assert_eq!((b.state("a"), b.run_of("a")), (State::Stopped(why), 4_095));
+    assert_eq!(b.lines().last().unwrap(), "boot complete: 0 entries");
+    assert_eq!(b.go(), None);
+}
+
+#[test]
+fn a_shutdown_starts_nothing_more() {
+    let mut b = Boot::new(vec![after("a", &[]), after("b", &["a"]), after("c", &[])]);
+    b.go();
+    b.ready("a");
+    b.ask("a", Want::Restart);
+    assert_eq!(b.plan.started().collect::<Vec<_>>(), [1, 2, 0]);
+    b.plan.no_more_starts();
+    b.lines();
+    b.ask("b", Want::Stop);
+    b.ask("b", Want::Restart);
+    assert_eq!(
+        b.lines(),
+        [
+            "ended b run 1: stopped",
+            "can't restart b: nothing starts any more",
+        ]
+    );
+    assert_eq!(b.plan.started().collect::<Vec<_>>(), [2, 0]);
+}
+
+#[test]
+fn a_step_is_given_until_it_is_done() {
+    let mut b = Boot::new(vec![after("a", &[])]);
+    let step = b.plan.next(0);
+    assert_eq!(step, Action::Step(Step::Check { entry: 0 }));
+    assert_eq!(b.plan.next(7), step);
+    b.plan.done(7, Outcome::Done);
+    assert_ne!(b.plan.next(7), step);
+    // An outcome that nobody waits for changes nothing.
+    let mut empty = Boot::new(vec![]);
+    empty.plan.done(0, Outcome::Failed(1));
+    assert_eq!(empty.go(), None);
+}
+
+#[test]
+fn a_line_is_logged_before_the_next_step() {
+    // b can start the moment a is late. A step may take long, and a may be
+    // ready by the end of it: the line comes first, or it would be wrong.
+    let mut b = Boot::new(vec![go_on(after("a", &[])), after("b", &["a"])]);
+    b.go();
+    b.now = 5_000;
+    b.plan.read(b.now, &b.table);
+    let first = b.plan.next(b.now);
+    let late = Line::Late {
+        run: r(0, 1),
+        hold: false,
+    };
+    assert_eq!(first, Action::Log(late));
+    let without = Line::Without { entry: 1, needs: 0 };
+    assert_eq!(b.plan.next(b.now), Action::Log(without));
+    let step = Step::Check { entry: 1 };
+    assert_eq!(b.plan.next(b.now), Action::Step(step));
+}
+
+#[test]
+fn trouble_in_an_end_is_logged_and_the_end_goes_on() {
+    let mut b = Boot::new(vec![after("a", &[])]);
+    b.go();
+    b.lines();
+    b.took();
+    b.answer = Box::new(|_| Outcome::Failed(5));
+    b.ask("a", Want::Stop);
+    let lines = b.lines();
+    assert_eq!(lines[0], "a: stopping its job failed with error 5");
+    assert_eq!(lines[5], "a: ending its job failed with error 5");
+    assert_eq!(b.took().len(), 6, "each step once");
+}
+
+#[test]
+fn a_plan_needs_names_that_are_there() {
+    let mut e = vec![after("a", &[]), after("b", &["a"])];
+    e[1].waits = seq(vec![Wait::Ready(s("nobody"))]);
+    assert!(Plan::new(&manifest_of(e), 1, Interim).is_none());
+    // The manifest that uses every part of the record.
+    assert!(Plan::new(&manifest(), 1, Interim).is_some());
+    assert!(
+        Plan::new(&manifest(), 0, Interim).is_some(),
+        "no scale is 1"
+    );
+}
+
+#[test]
+fn a_plan_fits_the_boot_threads_stack() {
+    let size = size_of::<Plan>();
+    println!("{size} octets");
+    assert!(size <= 24 << 10, "{size} octets");
+}
