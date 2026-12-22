@@ -44,7 +44,7 @@
 //! | R26 | A server forgets an answer that arrived, and keeps one, with its capability, whose caller was torn down |
 //! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor, with two cores or more, is any of 25 that come from a pull's start to well after it |
 //! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, and nothing more but the close, on a session that it doesn't know |
-//! | R29 | A one-way request; a receive that ends at its deadline; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
+//! | R29 | A one-way request; a one-way message that goes only while somebody receives; a receive that ends at its deadline; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
 //! | R30 | The test builds' UART read (K92): the octets the kernel's test put in the receive FIFO, once, then none |
 //! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
 //! | R32 to R39 | A device's DMA and MSIs, with QEMU's virtio-rng ([`dma`]): what it may reach and what it may not. With no IOMMU, R33 and R35 to R38 don't apply, and it reports `SKIPPED \| n` for each |

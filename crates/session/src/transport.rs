@@ -6,7 +6,9 @@
 //! with the slots its capabilities arrived in.
 //!
 //! **It has no limits of its own.** The channel gives every message its
-//! deadline, the closes theirs included, and this hands it to the kernel.
+//! deadline, the closes theirs included, and this hands it to the kernel. The
+//! one exception is a session whose one-way messages don't wait
+//! ([`Session::set_at_once`](crate::Session::set_at_once)).
 //!
 //! **Long bodies** need a [`Long`]. A request's goes in its buffer, and a
 //! retry sends the same capability to the same octets again: the buffer is
@@ -39,7 +41,7 @@ use idl_rt::{
 use crate::{
     buffer::Buffer,
     ids::{PROCESS, Prefix},
-    kernel::{Caps, Kernel, internal, too_large},
+    kernel::{AT_ONCE, Caps, Kernel, internal, too_large},
     space::Space,
 };
 
@@ -77,6 +79,8 @@ pub struct Wire<'a, K: Kernel> {
     prefix: Prefix,
     timing: Timing,
     long: Option<Long<'a, K>>,
+    /// Its one-way messages go only to a server that waits.
+    at_once: bool,
     /// The last call's limit.
     limit: Option<u64>,
     /// The octets of the last answer's body in `long`'s room.
@@ -97,6 +101,7 @@ impl<'a, K: Kernel> Wire<'a, K> {
             prefix: caller.prefix,
             timing: caller.timing,
             long: None,
+            at_once: false,
             limit: None,
             copied: 0,
             answer: Bytes::default(),
@@ -109,6 +114,10 @@ impl<'a, K: Kernel> Wire<'a, K> {
     pub(crate) fn set_long(&mut self, long: Option<Long<'a, K>>) -> Option<Long<'a, K>> {
         self.copied = 0;
         core::mem::replace(&mut self.long, long)
+    }
+
+    pub(crate) fn set_at_once(&mut self, at_once: bool) {
+        self.at_once = at_once;
     }
 }
 
@@ -194,6 +203,11 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         caps: &Caps,
         deadline: Option<u64>,
     ) -> Result<(), Stopped> {
+        let deadline = if self.at_once {
+            Some(AT_ONCE)
+        } else {
+            deadline
+        };
         self.kernel.send(*on, message, caps, deadline)
     }
 

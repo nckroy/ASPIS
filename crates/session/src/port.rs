@@ -38,6 +38,9 @@
 //! server"). It refuses the dup before anything is sent, so the reply that
 //! needed it becomes the error that a failed dup gives. With no dup there is
 //! no badge to close.
+//!
+//! **Badges that end** are released here, or by another thread
+//! ([`crate::release`]). Then a new badge is refused while too many wait.
 
 use core::cell::{Cell, RefCell};
 
@@ -59,7 +62,8 @@ use idl_rt::{
 
 use crate::{
     buffer::Buffer,
-    kernel::{Kernel, internal, too_large},
+    kernel::{Kernel, internal, overloaded, too_large},
+    release::{Given, Releases, release},
     space::{Space, Three},
     transport::{Caller, Wire},
 };
@@ -96,6 +100,8 @@ pub struct ServerPort<'a, K: Kernel> {
     buffers: &'a [Buffer<'a, K>],
     /// It makes no call to another server.
     passive: bool,
+    /// Where the badges that end go, for another thread to release.
+    releases: RefCell<Option<Releases<'a>>>,
 }
 
 impl<'a, K: Kernel> ServerPort<'a, K> {
@@ -118,6 +124,7 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
             copies: Cell::default(),
             buffers,
             passive,
+            releases: RefCell::new(None),
         }
     }
 
@@ -126,8 +133,35 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
         self.copies.get()
     }
 
+    /// How many badges wait for another thread to release them
+    /// ([`Releases::waiting`]). None when the server releases its own.
+    pub fn releases_waiting(&self) -> Option<u64> {
+        self.releases.borrow().as_ref().map(Releases::waiting)
+    }
+
+    /// How many slots were lost to badges that the other thread couldn't
+    /// release ([`Releases::lost`]).
+    pub fn releases_lost(&self) -> u64 {
+        self.releases.borrow().as_ref().map_or(0, Releases::lost)
+    }
+
+    pub(crate) fn hand_releases(&self, r: Releases<'a>) {
+        self.releases.replace(Some(r));
+    }
+
+    /// Gives back the slots of the badges that another thread has released.
+    pub(crate) fn take_back(&self) {
+        if let Some(r) = &mut *self.releases.borrow_mut() {
+            r.take_back(self.space());
+        }
+    }
+
     pub(crate) fn kernel(&self) -> &K {
         &self.caller.kernel
+    }
+
+    pub(crate) fn free_slots(&self) -> u64 {
+        self.space().available()
     }
 
     fn space(&self) -> &'a Space {
@@ -184,9 +218,11 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
     }
 }
 
-/// The receive slots go back. The core emptied them.
+/// The receive slots go back. The core emptied them. The slots of the badges
+/// that another thread hasn't released yet are lost.
 impl<K: Kernel> Drop for ServerPort<'_, K> {
     fn drop(&mut self) {
+        self.take_back();
         for s in self.receive.get() {
             self.space().discard(self.kernel(), s);
         }
@@ -200,7 +236,18 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
         self.kernel().now()
     }
 
+    /// Refuses `overloaded` while as many badges as the ring is for wait to be
+    /// released.
     fn mint(&self, badge: Badge) -> Result<CSlot, LocalError> {
+        self.take_back();
+        if self
+            .releases
+            .borrow()
+            .as_ref()
+            .is_some_and(Releases::is_full)
+        {
+            return Err(overloaded());
+        }
         let k = self.kernel();
         self.space()
             .fill(k, |to| k.mint(self.endpoint, to, badge.0))
@@ -216,12 +263,19 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
 
     fn release_badge(&self, kept: CSlot) {
         let k = self.kernel();
-        // In this order, and none after one that failed: a kept copy that
-        // was deleted first would leave the client's behind.
-        if k.revoke(kept) && k.cancel_badged_sends(kept) {
-            self.space().discard(k, kept);
-        } else {
-            debug_assert!(false, "the kernel didn't release the badge in {kept:?}");
+        self.take_back();
+        let given = match &mut *self.releases.borrow_mut() {
+            Some(r) => r.give(k, kept),
+            None => Given::Full,
+        };
+        match given {
+            Given::Given => {}
+            // Neither happens: the core releases a badge once, and the ring
+            // has room for all that there are.
+            Given::Twice => debug_assert!(false, "{kept:?} is released twice"),
+            // As without a ring.
+            Given::Full if release(k, kept) => self.space().free(kept),
+            Given::Full => debug_assert!(false, "{kept:?} isn't released"),
         }
     }
 

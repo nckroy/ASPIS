@@ -114,3 +114,11 @@ path = "tests/buffer.rs"
 [[test]]
 name = "turns"
 path = "tests/turns.rs"
+
+[[test]]
+name = "release"
+path = "tests/release.rs"
+
+[[test]]
+name = "memory"
+path = "tests/memory.rs"

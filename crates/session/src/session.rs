@@ -143,6 +143,25 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         self.channel.take_nothing();
     }
 
+    /// Whether the session's one-way calls go only to a server that waits in
+    /// a receive at that moment. The session waits for none then, though the
+    /// message's own deadline, which its server reads, is later.
+    ///
+    /// `Ok` says that the server has the message. When none was waiting, the
+    /// call fails with `deadline_passed`, outcome unreachable, and nothing
+    /// was sent.
+    pub fn set_at_once(&mut self, at_once: bool) {
+        self.channel.transport().set_at_once(at_once);
+    }
+
+    /// How often the session sends a call again by itself, at most: 3 times
+    /// if this isn't called, and never more
+    /// ([`ClientChannel::set_auto_retries`]). 0 is for a caller that has its
+    /// own rule for when to try again.
+    pub fn set_auto_retries(&mut self, most: u8) {
+        self.channel.set_auto_retries(most);
+    }
+
     /// The session's capability, which stays the handle's: to share, with
     /// `CapArg::Share`.
     pub fn cap(&self) -> &CSlot {

@@ -39,6 +39,10 @@ use idl_rt::{
 
 use crate::space::Three;
 
+/// A deadline that has always passed. A send with it goes to a receiver that
+/// waits at that moment, or not at all ([`Kernel::send`]).
+pub const AT_ONCE: u64 = 1;
+
 /// The capabilities that a message carries, in list order.
 pub type Caps = Slots<CSlot>;
 
@@ -117,7 +121,10 @@ pub trait Kernel: Clone {
         receive: &Three,
         deadline: Option<u64>,
     ) -> Result<Delivered, Stopped>;
-    /// Sends one way, and waits until a receiver has the message.
+    /// Sends one way, and waits until a receiver has the message. With a
+    /// deadline that has passed, such as [`AT_ONCE`], it goes only to a
+    /// receiver that waits now, and otherwise fails with
+    /// [`Stopped::TimedOutBefore`].
     fn send(
         &self,
         on: CSlot,
@@ -241,6 +248,18 @@ pub(crate) fn internal(outcome: Outcome) -> LocalError {
         error: RpcError::Internal(detail::Internal {
             unknown_: unknown(),
         }),
+    }
+}
+
+/// The server has too much to do for this, and nothing was done.
+pub(crate) fn overloaded() -> LocalError {
+    let d = detail::Overloaded {
+        unknown_: unknown(),
+    };
+    let error = RpcError::Overloaded(d);
+    LocalError {
+        outcome: Outcome::Refused,
+        error,
     }
 }
 

@@ -46,6 +46,10 @@
 //! **A server that acts at times of its own** calls [`Server::turn_until`]
 //! with the time of the next.
 //!
+//! **Ending a session is the kernel's work**, a little for each copy that its
+//! client made. A server that must answer meanwhile has another thread do it
+//! ([`Server::hand_releases`]).
+//!
 //! It takes no faults: a message from the kernel that it leaves unanswered
 //! stops it ([`Stop::Held`]).
 //!
@@ -83,14 +87,16 @@
 
 use aspis_call::{
     MAX_INLINE,
+    accounts::Payer,
     authorize::{Authorizer, Objects},
+    badge::Badge,
     client::Stopped,
     header::{Message, ResponseHead},
     limits::{Caching, Limits, Served, Table, caching},
     loans::{Loan, MAX_LOANS},
     port::{ALL_RIGHTS, Port},
     server::{Action, Config, Core, Host, Incoming, LongRoom, Outgoing, Service},
-    session::NotStarted,
+    session::{Lookup, NotStarted},
     stream::BatchWriter,
     streams::{Pulled, Source},
 };
@@ -105,6 +111,7 @@ use crate::{
     buffer::Buffer,
     kernel::{Kernel, RecvError, ReplyError},
     port::ServerPort,
+    release::Releases,
     transport::Caller,
 };
 
@@ -184,7 +191,9 @@ pub enum NotServing {
     KeptLong,
     /// The limits keep the runtime itself fewer than [`RUNTIME_SLOTS`].
     RuntimeSlots,
-    /// The thread has fewer free slots than the limits count on.
+    /// The thread has fewer free slots than the limits count on, and than
+    /// the badges that wait to be released may hold
+    /// ([`Server::hand_releases`]).
     Slots { need: u64, have: u64 },
     /// A passive server's endpoint isn't marked calls-only, so any client
     /// could leave the server without a scheduling context for good. Whoever
@@ -198,6 +207,9 @@ pub enum NotServing {
     },
     /// A passive server was given [`Parts::long`], which it has no use for.
     LongParts,
+    /// The ring for the badges to release has no more places than the server
+    /// has badges.
+    Releases { places: usize, badges: usize },
 }
 
 /// What [`NotServing::NoRoom`] says is too short.
@@ -288,6 +300,11 @@ pub struct Server<
     longest: usize,
     /// The octets of an answer that fills the shortest buffer, or a message.
     most: usize,
+    /// The free slots that it counted on when it started, less those that it
+    /// receives in.
+    slots: u64,
+    /// Whose the last message was.
+    payer: Option<Payer>,
 }
 
 impl<
@@ -418,7 +435,40 @@ impl<
             long,
             longest,
             most,
+            slots: need.saturating_sub(receive.len() as u64),
+            payer: None,
         })
+    }
+
+    /// Has another thread release the badges that end from now on: the one
+    /// that has the other half of the ring ([`crate::release`]).
+    ///
+    /// The ring has more places than the server's `N` badges. As many as it
+    /// has more may wait before the server refuses to make a new badge, and
+    /// each keeps its slot meanwhile, so the thread has that many free slots
+    /// besides those of the limits. It is called before the server issues or
+    /// serves anything.
+    pub fn hand_releases(&mut self, mut releases: Releases<'s>) -> Result<(), NotServing> {
+        let places = releases.places();
+        let most = match places.checked_sub(N) {
+            Some(n) if n > 0 => n as u64,
+            _ => return Err(NotServing::Releases { places, badges: N }),
+        };
+        let (need, have) = (self.slots.saturating_add(most), self.port.free_slots());
+        if have < need {
+            return Err(NotServing::Slots { need, have });
+        }
+        releases.set_most(most);
+        self.port.hand_releases(releases);
+        Ok(())
+    }
+
+    /// Whose account the last turn's message was charged to, though it may
+    /// have been refused, or not even readable: a grant's holder for a bind.
+    /// None after a turn that brought no message, and for one from the
+    /// kernel or under a badge that has ended, which are nobody's.
+    pub fn last_payer(&self) -> Option<Payer> {
+        self.payer
     }
 
     /// The core, and the port that most of its operations take: to issue
@@ -455,6 +505,7 @@ impl<
         buf: &mut [u8],
         deadline: Option<u64>,
     ) -> Turn {
+        self.payer = None;
         let buf = match self.room(buf) {
             Ok(b) => b,
             Err(stop) => return Turn::Stop(stop),
@@ -551,6 +602,7 @@ impl<
     }
 
     fn received(&mut self, r: Result<Delivered, RecvError>) -> Result<Option<Delivered>, Stop> {
+        self.port.take_back();
         let held = core::mem::take(&mut self.held);
         // The kernel looks at the reply object before it waits, so a receive
         // that timed out had a free one.
@@ -584,6 +636,15 @@ impl<
         })
     }
 
+    fn payer_of(&self, badge: Badge) -> Option<Payer> {
+        let r = self.core.registry();
+        match r.lookup(badge) {
+            Lookup::Session(id) => r.session(id).map(|s| s.payer),
+            Lookup::Grant(id) => Some(r.payer_of(id)),
+            Lookup::Kernel(_) | Lookup::Ended(_) => None,
+        }
+    }
+
     /// Has the core take a message, while the thread serves its deadline.
     fn message<'b, V: Service<CSlot>>(
         &mut self,
@@ -591,6 +652,8 @@ impl<
         d: &Delivered,
         buf: &'b mut [u8],
     ) -> Action<'b, CSlot> {
+        // Before the core has it: a close ends its own session.
+        self.payer = self.payer_of(Badge(d.badge));
         let (caps, count) = self.port.begin(d);
         let octets = d.data.as_slice();
         let deadline = match Message::decode(octets) {

@@ -18,6 +18,7 @@
 //!   it is dropped.
 //! - [`bind`]: [`Binder`], which asks an object's manager for a session.
 //! - [`manager`]: [`Manager`], the process's session with whoever started it.
+//! - [`memory`]: [`Memory`], how a process asks the memory server for more.
 //! - [`stream`]: [`Pull`], a client's end of a stream.
 //! - [`port`]: [`ServerPort`], the [`Port`](aspis_call::port::Port) under a
 //!   server's core.
@@ -25,6 +26,8 @@
 //!   and [`Passive`], those of a server that runs on its callers' time.
 //! - [`guardian`]: [`Guardian`], the thread that lends a passive server a
 //!   scheduling context when a caller leaves it without one.
+//! - [`release`]: [`Ring`], through which another thread of the server's
+//!   process releases the badges that end.
 //!
 //! **What a program sets up.** It makes one [`Space`] for each thread that
 //! makes calls, from the slots that its start gave it, and a [`Caller`] with
@@ -80,7 +83,9 @@ pub mod guardian;
 pub mod ids;
 pub mod kernel;
 pub mod manager;
+pub mod memory;
 pub mod port;
+pub mod release;
 pub mod server;
 pub mod session;
 pub mod space;
@@ -94,7 +99,9 @@ pub use buffer::Buffer;
 pub use guardian::Guardian;
 pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
+pub use memory::Memory;
 pub use port::ServerPort;
+pub use release::{Releaser, Releases, Ring};
 pub use server::{LongParts, NotServing, Parts, Passive, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;

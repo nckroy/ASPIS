@@ -33,8 +33,8 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Server, ServerPort,
-    Session, Space, Stop, Turn,
+    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Releases, Server,
+    ServerPort, Session, Space, Stop, Turn,
     guardian::STARTED,
     ids::Prefix,
     port::Copies,
@@ -367,6 +367,20 @@ impl Either {
         match self {
             Either::Active(s) => s.turn_until(shop, buf, deadline),
             Either::Passive(_) => panic!("a passive server has no turns"),
+        }
+    }
+
+    pub fn last_payer(&self) -> Option<Payer> {
+        match self {
+            Either::Active(s) => s.last_payer(),
+            Either::Passive(_) => panic!("a passive server has no turns"),
+        }
+    }
+
+    pub fn hand_releases(&mut self, r: Releases<'static>) -> Result<(), NotServing> {
+        match self {
+            Either::Active(s) => s.hand_releases(r),
+            Either::Passive(_) => panic!("a passive server releases its own badges"),
         }
     }
 }

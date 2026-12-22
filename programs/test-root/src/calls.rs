@@ -61,7 +61,7 @@ use aspis_rt::{
 };
 use aspis_session::{
     Caller, Kernel, Parts, Rt, Server, Session, Space, Stop, Turn,
-    kernel::{Caps, RecvError, ReplyError, WaitError, recv_result},
+    kernel::{AT_ONCE, Caps, RecvError, ReplyError, WaitError, recv_result},
     space::Three,
 };
 use aspis_spawn::{Begin, Process, Sched, Start as Launch};
@@ -1056,8 +1056,11 @@ fn rules(c: &mut Calls<'_, '_, '_>) {
         assert!(kernel.advance(given));
     }
     let slots = [(); 3].map(|()| c.l.slot());
-    // A receive ends at its deadline, or at once when that has passed, and
-    // the reply object is free each time.
+    // Nobody receives on the endpoint, so a send that doesn't wait fails, and
+    // leaves nothing. A receive ends at its deadline, or at once when that has
+    // passed, and the reply object is free each time.
+    let sent = kernel.send(peer, b"nobody", &[None; 3], Some(AT_ONCE));
+    assert_eq!(sent, Err(Stopped::TimedOutBefore));
     for ms in [0, 20] {
         let by = after_ms(ms);
         assert!(by.is_some(), "no clock");
@@ -1074,6 +1077,7 @@ fn rules(c: &mut Calls<'_, '_, '_>) {
     let two = [Some(given), Some(given), None];
     let turns = [
         (&b"one-way"[..], [None; 3], Err(ReplyError::NoCaller)),
+        (&b"at once"[..], [None; 3], Err(ReplyError::NoCaller)),
         (&b"raw"[..], two, Ok(())),
     ];
     for (what, caps, end) in turns {

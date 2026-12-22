@@ -17,7 +17,8 @@ use aspis_rt::{
     untyped::Object,
 };
 use aspis_session::{
-    Binder, Kernel, Manager, NotBound, Rt, Session, Until, Want, manager::Configure, space::Three,
+    Binder, Kernel, Manager, NotBound, Rt, Session, Until, Want, kernel::AT_ONCE,
+    manager::Configure, space::Three,
 };
 use idl_rt::{
     cap::{CapArg, Rights},
@@ -596,6 +597,18 @@ pub fn rules(start: &mut Start<'_>, caller: &Calls<'_>) {
     let peer = named(start, "peer");
     if let Err(e) = k.send(peer, b"one-way", &[None; 3], Some(by)) {
         panic!("the raw send: {e:?}");
+    }
+
+    // One that doesn't wait goes once the parent does, in a receive. Until
+    // then nothing is sent, and it says so.
+    loop {
+        match k.send(peer, b"at once", &[None; 3], Some(AT_ONCE)) {
+            Ok(()) => break,
+            Err(Stopped::TimedOutBefore) => {}
+            Err(e) => panic!("the send at once: {e:?}"),
+        }
+        assert!(k.now() < by, "nobody waits for the send at once");
+        assert!(k.sleep_until(k.now() + 1), "a sleep that was stopped");
     }
 
     // The answer brings two capabilities. A receive slot that is full stops
