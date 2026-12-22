@@ -39,7 +39,8 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - The purposes are an RPC node, a workload, an HTTPS server and the tree-signing key (rule 7). A certificate for one purpose never passes for another.
    - It accepts one signature algorithm, and verifies at most 9 signatures. Cheap checks come first.
    - More than 8 candidates is an error. The validator never drops some and goes on.
-   - A cross-certified peer has the same shape: the other realm's CA, signed by this realm's root ([0020](0020-realm-certificate-authority.md), rule 10).
+   - The time must be inside the dates of all three certificates, the root's too.
+   - A cross-certified peer has the same shape: the other realm's CA, signed by this realm's root ([0020](0020-realm-certificate-authority.md), rule 10). Only an RPC CA is cross-certified, so an HTTPS server must be in the root's own realm.
    - **The answer is never "trusted".** It is "a valid path, now check the tree", and it doesn't give out the peer's key until the caller says what the authorization tree holds ([0020](0020-realm-certificate-authority.md), rule 7). For the tree-signing certificate the second check is the root's CRL.
    - Certificate chains of the public Web are out of scope.
 2. **Strict DER, in one crate, `aspis-x509`.** It is `no_std` with `alloc`, and forbids `unsafe`.
