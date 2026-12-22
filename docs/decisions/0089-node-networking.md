@@ -1,0 +1,152 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0089. Node networking
+
+- **Status:** Proposed
+- **Date:** 2026-12-22
+
+## Context
+
+Nodes talk over IPv6 and UDP ([0004](0004-network-transparency-and-failure.md), rule 1; [0020](0020-realm-certificate-authority.md), rule 3). No record says how a node gets an address, finds its neighbors, or turns another node's ID into an address. Nor does one say which server owns the network card. The [design backlog](../design/design-backlog.md#m4-a-founding-node-with-an-identity) asks this in D64 and in part of D66. C75 builds the answer ([build plan](../design/build-plan.md)), and the secure transport (C29) is its first user.
+
+**Terms.** ICMPv6 is the Internet Control Message Protocol for IPv6. A MAC (media access control) address is a network card's own address. ND is neighbor discovery, by which nodes on one link find each other's cards and their routers. An RA is a router advertisement, in which a router announces itself and the link's prefixes. SLAAC is stateless address autoconfiguration: a node makes its own address inside an announced prefix. DAD is duplicate address detection. DHCPv6 is the Dynamic Host Configuration Protocol for IPv6, by which a server hands out addresses. MLD is Multicast Listener Discovery, by which a node says which multicast groups it wants. The MTU is a link's maximum transmission unit. DNS is the Domain Name System.
+
+Accepted records settle these points:
+
+- Each node runs a network server that holds proxy endpoints for remote objects. An object ID's authority is the first hint of where it lives ([0004](0004-network-transparency-and-failure.md), rule 5).
+- Nothing may need randomness before the entropy gate opens ([0021](0021-entropy-before-keys.md), rule 3), and node networking does.
+- A kernel argument never grants authority ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 10).
+- A parser at a trust boundary is fuzzed, and forbids `unsafe` ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rules 1 and 2).
+
+**The packet library.** The obvious candidate is `smoltcp` 0.14.0, a `no_std` IP stack in Rust. Its source was read for this record, and nothing of it was run. It does six things that don't fit:
+
+| # | What `smoltcp` 0.14.0 does | What that means for a node |
+|---|---|---|
+| 1 | A datagram whose neighbor isn't known, or that has no route, stays at the head of its socket's queue | One dead peer delays every peer, since C29 has one socket for all nodes |
+| 2 | It drops every packet from `::` | It never answers another node's DAD, so two nodes can use one address |
+| 3 | It stores a neighbor's card from any solicitation, and from advertisements that nobody asked for | Anyone on the link can fill or poison the table |
+| 4 | It keeps one second of silence between solicitations, for all neighbors together | One unknown neighbor delays the others |
+| 5 | It accepts a packet from the wire that is addressed to `::1` | Loopback traffic must never come from outside |
+| 6 | Its SLAAC code panics on a prefix length over 128, and the fix wasn't merged | One forged packet stops the server |
+
+The other options were to wrap `smoltcp` and patch its core, or to take another stack. After patches for 1 to 5, what would be left in use is a codec for a few kinds of message. So this record has ASPIS write that part itself (rule 2).
+
+**What is built, and what isn't.** Rule 1's table and rules 2 to 5, 7, 8 and 12 to 16 are built, in the library `crates/net` (`aspis-net`), in the interface and in the settings' grammar. They are tested on the host. The rest waits for C20b's network driver and for the running system:
+
+- **the server of rule 1,** its entry in the boot manifest, its restart class (rule 9) and the page that keeps rule 4's secret;
+- **the link peer and the boots** of rule 11. Nothing here has run on ASPIS or met a real network;
+- **the network server** (C29), which uses all of this and is itself not built.
+
+Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** Three rest on questions that are still open: which networks M4 promises to work on (rules 3 and 10), what a node's addresses reveal (rules 4 and 6), and whether the 0BSD license is acceptable (rule 2).
+
+## Decision
+
+1. **A separate IP server owns the network card's session,** one on each node. It isn't the network server, so a fault in packet parsing can't reach session keys. It serves UDP through `aspis.net.udp/1` (rule 15).
+   - **A client gets one flow,** by a bind grant, and nothing without one. A flow is a local port and the remote addresses it may use.
+   - **The grant's role picks a flow from a fixed table** in the server's code, `aspis_net::policy`. A session with no role, or with one that has no row, opens nothing. The table is code because a kernel argument can replace a setting. Kernel arguments never change it.
+   - A production build has one row: role 1, the node's network server, which may talk to any unicast address. Its port, 51515, stands in for the one that C29 chooses. Two more rows, for tests, exist only with the cargo feature `test-flows`.
+   - Port 0 is never sent to or heard from.
+2. **The packet code is ASPIS's own:** a small library with no heap and no unsafe code, tested on the host. Time and randomness are arguments, so every run can be repeated. `smoltcp` is used only as an oracle in the fuzz workspace.
+   - **It understands** IPv6 over Ethernet, UDP, echo requests, ND and MLD queries. It sends UDP, echo replies, ND and version 2 MLD reports.
+   - **It checks a frame in one fixed order:** Ethernet, the IPv6 header, extension headers, the checksum, the source, then the message. The first failure drops the frame and adds one to that reason's counter. A dropped frame is never answered.
+   - **It sends no ICMPv6 errors, never fragments or reassembles, and stores a neighbor only for traffic of our own** (rule 13). So nobody can use a node to reflect traffic or to scan it. It ignores redirects and Packet Too Big.
+   - **At most 4 extension headers and 256 octets of them** are walked over: hop-by-hop and destination options only. A fragment, a routing header or anything unknown drops the packet.
+   - A packet from the wire to or from `::1`, from a multicast address, from an IPv4 address in IPv6's form or from one of our own addresses is dropped. So is a UDP packet with no checksum, or one to a multicast group. One exception: an advertisement may come from our own address, because that is how another owner of it speaks (rule 12).
+   - **An ND option that is wrong in itself is skipped,** and the rest of the message counts: a prefix of 129 bits, say. An option of length 0, one that runs past the message's end, or a 33rd option drops the message.
+   - **Limits on what it says:** 20 answers to solicitations in a second, of which 4 are only for DAD probes, 10 echo replies in a second, and 10 log lines in a minute. Counters say the rest.
+3. **A node's addresses** come from three sources, and DAD checks each before it is used (rule 12):
+   - a link-local address, always, so that two nodes with no router can talk;
+   - SLAAC, in each announced prefix of 64 bits, up to 6;
+   - one fixed address, from the settings (rule 16).
+
+   There is no DHCPv6 and there are no temporary addresses. If a router says that addresses come from DHCPv6 and announces no usable prefix, the node logs that it needs a fixed address. DHCPv6 can be added as one more source.
+4. **An address's last 64 bits follow RFC 7217:** the end of SHA3-256 over a label, a secret, the prefix, the card's number and a count of collisions. One network always gives a node the same address. Another network gives one that nobody can link to the first.
+   - **The secret** is 32 octets from the entropy service, drawn after the gate. **It is kept across a restart of the server,** with the last 8 counts of collisions and a checksum, in a page that outlives the process. If the checksum is wrong, the server draws a new one.
+   - Until C25 can store the secret, it lasts for one boot. After a reboot the node has new addresses.
+5. **A locator turns a node's authority into addresses to try.** It is a library in the network server's process, `aspis_net::locator`, and not a service.
+   - Its sources are where that node last proved itself, then configured entries. C36's registry can become a third.
+   - It gives at most 4 addresses, best first. One that failed goes last for 10 minutes. "Nothing is known" is an answer of its own, apart from "can't be reached".
+   - It holds 64 nodes with 4 addresses each. A full table gives up what proved itself longest ago, and never a configured entry.
+   - **An address is only a hint.** The certificate says who is there, never the address. `proved` may be called only after the peer's certificate was checked. That is C29's duty.
+6. **Addresses never go into the authorization tree.** Only the realm's enrolled nodes may read the registry's list of them, which C36 builds.
+7. **Packets start at 1,200 octets of UDP payload and are never fragmented.** That is QUIC's own minimum. QUIC then probes for more by itself (RFC 9000, section 14.3). Every link that IPv6 works on carries 1,232, and Ethernet 1,452. A link whose MTU is under 1,280 is refused, with a log line.
+8. **No DNS resolver in M4.** The node keeps up to 3 servers that routers announce, and shows them in the interface. No answer from DNS is ever trusted: like any address, it is a hint.
+9. **The IP server's restart class is restart** ([0082](0082-supervision-of-system-servers.md), rule 1). **It isn't critical.** A node is useful without a network, and a restart loses only datagrams. The next run has the same addresses, and checks them again before it uses them.
+10. **Reaching a node behind an address translator isn't in M4.** [D170](../design/design-backlog.md#m9-federation-and-extension) owns it. Until then, two nodes must share a link or have addresses that reach each other.
+11. **Tests.**
+    - **On the host:** each kind of message, a table of bad frames that names the counter each must raise, and cases by hand. A seeded model has two nodes, two routers and an attacker on a link that loses, delays, repeats and reorders frames. It runs 2,000 seeds for each change and 40,000 nightly.
+    - **Two fuzz targets.** `net-frame` reads one frame, with `smoltcp`'s codec as its oracle and a list of the six known differences. `net-stack` drives the whole stack and checks what the model checks. Prefix lengths over 128 are regression seeds. The settings' parser is held to its grammar's vectors, and has no fuzz target yet. It needs one before the server reads settings.
+    - **In QEMU, not built yet:** a link peer on the host's side that is a router, a neighbor and an attacker. It collides, drops and lies. One of its lies is an RA with a prefix length over 128.
+    - **The gate isn't passed yet.** Each target still owes the CPU-hour and the coverage review that [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5 asks for.
+12. **Duplicates, claims and loops.** An address waits up to 1 second at random. Then one probe goes out, with a nonce (RFC 7527), and the address is in use if nobody objects within 1 second.
+    - **A loop** is our own message, come back: a probe with our nonce, or an advertisement from our own card. It is counted and ignored.
+    - **Another node's probe** for an address that we are still checking is a collision. For an address in use it is a question. It is answered, and takes nothing away.
+    - **An advertisement from another card for an address of ours is a claim.** An address in use is defended once. A second claim within 10 seconds is a collision.
+    - **After a collision,** an address of our own making starts again with the next count, and rests for 10 minutes after the third. A fixed address has no next one, so it rests at once. The other addresses stay.
+13. **Neighbors.** The table has 64 places, 4 of them for routers.
+    - **Only our own traffic makes an entry,** and an RA that is accepted. A solicitation is answered without storing who sent it. What a neighbor says without being asked never moves traffic. At most, the neighbor is asked again.
+    - **A client says which datagrams answer a stranger,** one whose address nobody has checked: the flag `unproved`. A stranger's address may be forged, so strangers come last everywhere. At most 8 of them are looked for at once, and they take places only from each other.
+    - **There are two limits on solicitations, and neither borrows from the other:** 10 in a second for routers and for neighbors that have answered before, and 10 for the others. So strangers can't take a probe from a live peer.
+    - **A datagram that waits for a neighbor blocks nobody else.** It stays in its client's slot. At most 4 wait for one neighbor and 16 in all, 8 of them strangers'. The oldest of its kind makes room.
+    - A neighbor has 3 tries, 1 second apart. One that never answered is then unreachable for 3 seconds.
+14. **Routers and routes.**
+    - **Every router is proved.** It is asked when it is accepted, and again when it hasn't answered for 60 seconds. After 3 tries without an answer it is gone, and the node looks for others. A fixed gateway is never removed, only passed over.
+    - **What an RA may set is held to a range.** A router counts for at most 9,000 seconds, a prefix or a DNS server for a day. A hop limit under 64, or an MTU outside 1,280 to the link's own, is ignored. No RA can end an address in under two hours (RFC 4862, section 5.5.3).
+    - **A full table keeps what answers and gives up what doesn't.** A new router that finds no place is turned away, and every router that hasn't answered for 10 seconds is asked at once. A prefix gives up its place when its routers are gone, or when nobody has announced it for 30 minutes.
+    - **A datagram goes** to its destination, if that is on the link. Otherwise it goes to the fixed gateway if that answers, then to a router that has answered, then to one not tried yet. When a router fails, the next one takes over at once, with the datagrams that waited.
+    - **The source address** follows RFC 6724's rules 1, 2, 3, 5.5 and 8. A client may name its own.
+15. **The interface is `aspis.net.udp/1`,** number `0x021a` ([0070](0070-the-object-id-format.md), rule 5). It is `local`, so no other node can reach it.
+    - Datagrams lie in 64 slots of 2,048 octets that the server shares with its client, 32 for each direction. A call hands slots over, at most 16 at a time. No index lies in shared memory.
+    - The latest `open` of a flow has it, so a client that was started again can't be locked out by its last run.
+    - **No method waits.** An eventcount advances when a datagram came, a slot came free or the node's addresses changed. `send` says at once whether each datagram was taken, or why not: there is no route, for example.
+    - It stays unpublished until C29 has used it.
+16. **Settings** are configuration and never authority: `address`, `gateway` and `peer-1` to `peer-64`. Each is a variable of a server's environment, and `grammars/net-settings.abnf` gives its form. An operator can set one with a kernel argument, such as `root.ip-server.address=[2001:db8::7]/64`. One that can't be read is logged, and the node goes on without it.
+17. **ASPIS isn't a complete IPv6 node as RFC 8504 describes one.** These are the known departures. Each can be closed alone.
+
+    | What the standards ask | What ASPIS does | Why |
+    |---|---|---|
+    | Reassemble fragments (RFC 8200; RFC 8504, section 5.1: must) | Drops them | State that a stranger can fill. QUIC never fragments |
+    | Process every extension header (RFC 8504, section 5.2: must). Section 5.3 allows limits, which should be configurable | Walks two kinds, with fixed limits. Drops the rest | QUIC needs none |
+    | Send ICMPv6 errors (RFC 4443; RFC 8504, section 5.8: must) | Sends none, and passes none on | They reflect traffic and answer scans. A client gets its result from `send` |
+    | Path MTU discovery (RFC 8201: should) | Ignores Packet Too Big | Anyone can forge one. QUIC probes by itself |
+    | Redirects (RFC 8504, section 5.4: should) | Ignored | A forged one moves traffic |
+    | Router preferences and specific routes (RFC 4191; RFC 8504, section 5.9: must), and load sharing (RFC 4311: should) | Ignored | One card and few routers. Rule 14 picks one that answers |
+    | MLD version 1 when a router asks in it (RFC 9777, section 8.2.1: must) | Answers with a version 2 report | A second state machine for a protocol of 1999. A switch that knows only version 1 may miss our groups |
+    | DHCPv6 (RFC 9915; RFC 8504, section 6.5: should) | None | Rule 3 |
+    | Temporary addresses (RFC 8981; RFC 8504, section 6.4: should, with a switch) | None | A server must be found |
+    | A stub resolver for DNS (RFC 8504, section 7: should) | None | Rule 8 |
+    | A flow label on what we send (RFC 6437: recommended) | Always 0 | Not needed yet |
+    | A policy table for choosing addresses (RFC 6724, section 2.1), with known local prefixes (RFC 10076) | Only the five rules in rule 14. The rule that RFC 10076 makes a must, 5.5, is one of them | One card and few addresses. The locator orders destinations |
+    | Store who sent a solicitation (RFC 4861, section 7.2.3: should) | Not stored | Rule 13. It costs one more exchange |
+    | Take a neighbor's or a router's new card from a message that nobody asked for (RFC 4861, sections 6.3.4 and 7.2.5) | Asks at the old card first | A forged message mustn't move traffic. A real move costs seconds |
+    | Answer every solicitation, and take a router's values as announced (RFC 4861) | Rules 2 and 14 limit both | Floods and forged values |
+    | A random part in the reachable time (RFC 4861, section 6.3.4) | None | Few nodes, and simpler tests |
+    | DAD with the link's retransmission time, and 3 more probes after a loop (RFC 4862; RFC 7527, section 4.1) | Always 1 second, and none | The nonce already tells a loop from a claim |
+    | Stop after a limited number of collisions (RFC 7217, section 6: must) | 3 tries, then again after 10 minutes, for as long as the link is up | A node with nobody at its console must come back by itself |
+
+    RFC 9673 and RFC 9762 change nothing here: the first asks a host to process the hop-by-hop options header, which rule 2 does within its limits, and the second applies only to nodes that ask for prefixes with DHCPv6.
+
+## Consequences
+
+- **ASPIS owns the bugs of its packet code,** some of which `smoltcp` has surely fixed. The answer is its size, two fuzz targets, an independent oracle and the seeded model. Nothing in `aspis.net.udp/1` says what lies below it, so the choice can be undone. The POSIX network stack (C43) may still bring `smoltcp` for TCP. The six findings above apply there too.
+- **Two crates in the fuzz workspace are under 0BSD,** `smoltcp` and `managed`, which it needs. [0008](0008-mpl-2.0-license.md), rule 4 doesn't list that license. They only run in tests and never ship, and [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 2 puts a tool like that outside the rule. The exceptions name the two crates in `fuzz/deny.toml`, and `cargo xtask fuzz build` refuses a product lock file that names either. The project owner hasn't accepted this. If the answer is no, the oracle goes, and a table of frames takes its place.
+- **Someone on the same link can still deny service.** They can object to every address, or pose as the router. The node logs it. The attacker gains no access that way, since a peer's certificate decides who it is.
+- **After an attack stops, the node recovers.** Say that forged routers filled the table, and fell silent. The node is reachable through an honest router within 60 seconds of that router's next RA, or within 90 seconds if the forged ones had answered. The model holds this bound on a link that loses nothing. It doesn't hold after someone objected to the node's addresses, which rest for 10 minutes, or spoke in the honest router's name, whose forged prefixes can hold places for 30 minutes.
+- **A router that dies in use is noticed after up to about 38 seconds:** 30 while its last answer holds, 5 of delay, and 3 tries. Connections to other networks lose their datagrams until then. That is longer than an idle timeout of 30 seconds, which is common for QUIC. C29 has to choose its timeouts with this in mind, or tell the stack that a peer is silent, for which there is no call yet.
+- **On a network that uses only DHCPv6,** a node needs a fixed address, set by hand.
+- **Accepted records change with this one.** [0070](0070-the-object-id-format.md), rule 5 has the number `0x021a`. Three more change when the server is built, since they speak of it: [0004](0004-network-transparency-and-failure.md), rule 1 says that traversal comes later, [0073](0073-the-root-server-and-the-boot-manifest.md) names the IP server among M4's entries, and [0082](0082-supervision-of-system-servers.md), rule 2 gives its class. The network server needs a class of its own, from C29.
+- **Still open:** the server's threads and its share of a core; whether a node with one core can run all of M4; the port and the timeouts (C29); storing the secret (C25); the registry's list (C36); whether the POSIX network stack uses this server (C43); and address translators (D170).
+
+## References
+
+- [RFC 8200, IPv6](https://www.rfc-editor.org/info/rfc8200), with its update [RFC 9673, hop-by-hop options](https://www.rfc-editor.org/info/rfc9673)
+- [RFC 8504, IPv6 node requirements](https://www.rfc-editor.org/info/rfc8504)
+- [RFC 4861, neighbor discovery](https://www.rfc-editor.org/info/rfc4861), with its updates [RFC 7559](https://www.rfc-editor.org/info/rfc7559) and [RFC 9762](https://www.rfc-editor.org/info/rfc9762)
+- [RFC 4862, stateless address autoconfiguration](https://www.rfc-editor.org/info/rfc4862), [RFC 7527, enhanced duplicate address detection](https://www.rfc-editor.org/info/rfc7527) and [RFC 7217, opaque interface identifiers](https://www.rfc-editor.org/info/rfc7217)
+- [RFC 6724, address selection](https://www.rfc-editor.org/info/rfc6724), with its update [RFC 10076](https://www.rfc-editor.org/info/rfc10076)
+- [RFC 9777, MLD version 2](https://www.rfc-editor.org/info/rfc9777), which replaces RFC 3810
+- [RFC 4443, ICMPv6](https://www.rfc-editor.org/info/rfc4443) and [RFC 8106, DNS options in router advertisements](https://www.rfc-editor.org/info/rfc8106)
+- [RFC 9915, DHCPv6](https://www.rfc-editor.org/info/rfc9915), which replaces RFC 8415, and [RFC 8981, temporary addresses](https://www.rfc-editor.org/info/rfc8981), both not built
+- [RFC 9000, QUIC](https://www.rfc-editor.org/info/rfc9000)
+- [`smoltcp`](https://github.com/smoltcp-rs/smoltcp), and [the fix for its prefix length panic, closed without a merge](https://github.com/smoltcp-rs/smoltcp/pull/1265)

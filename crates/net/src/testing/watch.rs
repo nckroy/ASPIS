@@ -345,7 +345,7 @@ impl Watched {
     }
 
     /// One frame from the wire. A claim must be answered as RFC 4862 and
-    /// the plan say.
+    /// ADR 0089, rule 12 say.
     pub fn frame(&mut self, frame: &[u8], now: u64) {
         self.now = now;
         let mut addresses = Vec::new();
