@@ -4,7 +4,7 @@
 # 0036. QEMU configuration, the test framework and test builds
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -52,7 +52,8 @@ The project owner decided on 2026-11-25: two configurations on every change and 
    - `cortex-a72` and `max`, each with a GICv2 and a GICv3;
    - 1, 4 and 8 cores;
    - 1 GiB and 3 GiB of memory, 3 GiB being the Pi 4 firmware's default limit;
-   - one configuration with `virtualization=on`, so that the stub's path from EL2 to EL1 ([0006](0006-uefi-boot-image.md), rule 4) is tested.
+   - one configuration with `virtualization=on`, so that the stub's path from EL2 to EL1 ([0006](0006-uefi-boot-image.md), rule 4) is tested;
+   - one run on `max` with a GICv3 and no SMMUv3, the one exception to rule 2's machine, so that the kernel's path for a platform without an IOMMU (input-output memory management unit) is tested: DMA by bus addresses, and MSIs through interrupt control ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4). `cargo xtask test --no-iommu` runs the same on both configurations of rule 3, on demand.
 5. **There are two kinds of test.**
    - **Host tests.** Code that doesn't depend on the hardware lives in `no_std` crates that also build for the host, and runs under `cargo test`. This covers parsers, formats, allocators and data structures.
    - **In-QEMU tests.** A test build of the kernel, or of a server, collects its tests through a linker section, which works on stable Rust. It runs them, reports each result on the UART in a line format the harness reads, and ends QEMU through semihosting with an exit status. A host-side runner starts QEMU, applies a timeout and collects the results.
@@ -74,7 +75,7 @@ The project owner decided on 2026-11-25: two configurations on every change and 
 - **A missing device tree shows only on screen.** Until it can read ACPI, a kernel that gets no device tree has no UART. It still draws its console, which reports "device tree: no", so a headless node with this fault is silent.
 - **Semihosting works only under TCG**, so in-QEMU tests don't run under KVM or on hardware. Hardware tests (C63) report over the UART instead.
 - **A test seed never reaches a real node.** A production build can't accept one, and CI checks for test code.
-- **The nightly matrix is large**: 24 combinations, plus the EL2 run. Its cost is CI time, not developer time.
+- **The nightly matrix is large**: 24 combinations, plus the EL2 run and the run with no IOMMU. Its cost is CI time, not developer time.
 
 ## References
 

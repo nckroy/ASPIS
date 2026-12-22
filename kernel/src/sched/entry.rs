@@ -69,7 +69,7 @@
 //!   WFE.
 //! - **IRQ**: [`crate::irq::handle`], one interrupt per entry.
 //! - **FIQ** can't happen, since EL0 runs with FIQs masked: a panic.
-//! - **SError**: reported, then a panic (K77; C20 and C78 revisit an
+//! - **SError**: reported, then a panic (K77; C63 and C78 revisit an
 //!   SError from EL0).
 
 use super::fault::{self, Kind};

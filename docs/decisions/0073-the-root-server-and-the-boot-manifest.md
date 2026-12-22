@@ -143,7 +143,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 - **K16's second half is settled** for servers the manifest starts (rule 8), and so is D153's C19 part. The dynamic case moves to C49.
 - **K62 moves wholly to C49** (rule 7). This keeps K83's open problem out of the most trusted process. The cost: a driver that isn't in the image can't start before C49. Whether the process manager's spawn interface replaces the device-authority interface's "start a driver entry" method is C49's.
 - **C17b's leftovers are settled:**
-  - CAPS keeps its 13 names. C24 adds `boot_framebuffer`, C20a the device-control capability ([0075](0075-the-device-manager-the-smmuv3-and-dma.md)) and C72 the power object ([0081](0081-shutdown-reboot-and-power.md), rule 1), each naming its own slot and name.
+  - CAPS keeps its 13 names. C20a added `device_control`, in root slot 35 ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). C24 adds `boot_framebuffer`, and C72 the power object ([0081](0081-shutdown-reboot-and-power.md), rule 1), each naming its own slot and name.
   - The root server's image pages are boot objects, and are never reclaimed.
   - No untyped capability nodes are recorded for `copy_table`, since the root server never copies its own table.
   - A production image must carry a root server (rule 10). A test image's `root-server` entry is the test root program, as in C17b.
@@ -170,7 +170,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - the memory server's headroom ([0074](0074-the-memory-server.md), C83);
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
   - the shutdown holders ([0081](0081-shutdown-reboot-and-power.md), C72);
-  - how the root server receives the device-control capability (C20a), and whether the PCIe driver or the device manager mints device capabilities from a narrowed copy of it (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);
+  - whether the PCIe driver or the device manager mints device capabilities, from device control narrowed from the root server's (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);
   - priorities of callers the process manager starts (C49).
 
 ## References

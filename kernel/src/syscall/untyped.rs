@@ -18,9 +18,9 @@
 //! The types are seL4's that ASPIS has: untyped memory, a CNode, an
 //! address space, an endpoint, a thread, a scheduling context, a reply
 //! object, an eventcount and a wait set. Any other code is "invalid
-//! argument": a memory object, a pager and device memory have their
-//! makers, a job its parent's `make_child`, and a frame no interface until
-//! C20.
+//! argument": a memory object, a pager, device memory and a device have
+//! their makers, a job its parent's `make_child`, and a frame no interface
+//! (ADR 0075, rule 4).
 //!
 //! A long call: a retype that resets its piece first may stop at a
 //! preemption point, with its progress in the watermark, and is made again

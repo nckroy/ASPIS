@@ -157,7 +157,7 @@ pub fn init_cpu() {
 
 /// Unmasks SError on this core (K77). Its vectors, its stack and its
 /// per-core data are set, so an SError taken in the kernel from here on is
-/// reported, and the kernel panics; one taken from EL0 too (C20 and C78
+/// reported, and the kernel panics; one taken from EL0 too (C63 and C78
 /// revisit that one). The only windows with SErrors masked are the
 /// exception entry from EL0 before `sp` is the entry stack, and the way
 /// back from where `sp` points at the thread (`crate::exceptions`).

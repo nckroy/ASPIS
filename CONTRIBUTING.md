@@ -39,6 +39,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 | `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test` |
 | `cargo xtask run [options]` | Boots in QEMU, through GRUB by default |
 | `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic |
+| `cargo xtask test --no-iommu` | The in-QEMU tests on machines without the SMMUv3, where a device uses bus addresses. The nightly runs it on `max-v3`; run it when you change DMA or MSI code |
 | `cargo xtask lint` | `rustfmt` and `clippy` for every crate, each on the target it builds for |
 | `cargo xtask matrix` | The nightly matrix: four CPU and GIC configurations, 1, 4 and 8 cores, 1 and 3 GiB, and a boot with the firmware at EL2 |
 | `cargo xtask check-production` | Fails if a production image holds test-only code |

@@ -58,7 +58,7 @@
 //!   first jobs' reserved pieces from root-job untyped memory, holds the
 //!   root job's job-memory capability, and answers memory requests, lending
 //!   from the pool's untyped memory, until C83's memory server does.
-//! - **C20:** device pieces for driver jobs (JOB_GIVE_DEVICE).
+//! - **C20b:** device pieces for driver jobs (JOB_GIVE_DEVICE).
 //! - **C49 and C83:** the process manager and the memory server hold the
 //!   ancestors of the pieces they give, and are trusted not to revoke a
 //!   running job's reserved pieces (ADR 0058, rule 3); the memory server
