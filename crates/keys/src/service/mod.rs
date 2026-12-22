@@ -7,8 +7,8 @@
 //! The program calls [`Keys::work`] at its start, after each message, and
 //! whenever the time that it gave has come or the searching thread is done.
 //! Each call does one thing, so messages are answered in between. The other
-//! methods are the interfaces' own, `aspis.keys`'s and
-//! `aspis.keys.manage`'s.
+//! methods are the interfaces' own, `aspis.keys`'s, `aspis.keys.manage`'s and
+//! `aspis.keys.root`'s.
 //!
 //! **Nothing signs but in [`Phase::Serving`]:** not before it is known that
 //! the disk is this machine's, not while a new identity is being made,
@@ -24,6 +24,7 @@
 //! the row.
 
 mod calls;
+mod root;
 mod start;
 mod store;
 
@@ -31,8 +32,10 @@ use alloc::{boxed::Box, vec::Vec};
 
 use aspis_interfaces::aspis::keys::{manage::v1::types as manage, v1::types as keys};
 use aspis_object_id::{Block, ObjectId, Uuid};
+use aspis_x509::RealmDomain;
 
 pub use calls::{ManageError, SignError};
+pub use root::{Client, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, STAGED};
 use store::Unsettled;
 
 use crate::{
@@ -131,6 +134,8 @@ pub enum WaitsFor {
     Entropy,
     /// An answer of the storage server.
     Storage,
+    /// The end of the root key's session.
+    RootKey,
 }
 
 impl WaitsFor {
@@ -142,6 +147,7 @@ impl WaitsFor {
             WaitsFor::Reseed => keys::WaitsFor::RESEED,
             WaitsFor::Entropy => keys::WaitsFor::ENTROPY,
             WaitsFor::Storage => keys::WaitsFor::STORAGE,
+            WaitsFor::RootKey => keys::WaitsFor::ROOT_KEY,
         }
     }
 }
@@ -180,7 +186,7 @@ impl KeyState {
 }
 
 /// `status`'s answer. The slot is never sealed yet.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Status {
     /// What it is doing.
     pub phase: Phase,
@@ -211,6 +217,10 @@ pub struct Status {
     /// The authority that the node had before, if it had one and `node` is
     /// there.
     pub former: Option<Uuid>,
+    /// The realm that this identity is certified for, once that is stored.
+    pub realm: Option<RealmDomain>,
+    /// Whether a realm's root key is there.
+    pub root_key: bool,
 }
 
 /// A row of `list`'s answer.
@@ -321,6 +331,8 @@ pub struct Keys<W, S: Scheme = Composite> {
     places: [Place<S::Key>; ROWS],
     block: Option<Block>,
     spare: Option<Found>,
+    /// The realm's root key, while a client has a session with it.
+    root: Option<root::Session<S::Key>>,
     /// When the search under way began.
     asked: Option<Time>,
     /// Searches in a row that found nothing.
@@ -349,6 +361,8 @@ const NOBODY: Status = Status {
     problem: None,
     node: None,
     former: None,
+    realm: None,
+    root_key: false,
 };
 
 impl<W: World, S: Scheme> Keys<W, S> {
@@ -372,6 +386,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             places: [const { Place::Empty }; ROWS],
             block: None,
             spare: None,
+            root: None,
             asked: None,
             nothing: 0,
             due: Time(0),
@@ -426,6 +441,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
             problem: self.problem,
             node: slot.map(Slot::authority),
             former: slot.and_then(|s| s.former.first().copied()),
+            realm: slot.and_then(|s| s.realm.clone()),
+            root_key: self.has_root_key(),
         }
     }
 
@@ -530,6 +547,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     fn forget(&mut self) {
         self.places = [const { Place::Empty }; ROWS];
         self.spare = None;
+        self.root = None;
         self.world.job().cancel();
         self.asked = None;
         self.table = None;
@@ -577,7 +595,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// Looks whether the restore eventcount moved, and handles that. True if
     /// the machine was resumed since the last look, so that octets drawn
     /// before now may have been drawn by another copy too. The keys that
-    /// aren't stored yet are dropped then.
+    /// aren't stored are dropped then, the root key too.
     fn watch(&mut self) -> Result<bool, Trouble> {
         let Some(handled) = self.restores else {
             return Ok(false);

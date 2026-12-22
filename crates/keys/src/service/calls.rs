@@ -85,7 +85,7 @@ impl From<Trouble> for ManageError {
 
 impl<W: World, S: Scheme> Keys<W, S> {
     /// Fails unless keys can be used and changed.
-    fn serving(&self) -> Result<(), Trouble> {
+    pub(super) fn serving(&self) -> Result<(), Trouble> {
         match self.phase() {
             Phase::Serving => Ok(()),
             Phase::Deciding => Err(Trouble::NotNow(WaitsFor::Deciding)),
@@ -327,7 +327,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// `certify_node`: the genesis key's certificate for the operational key,
     /// in DER, for 7 days from a minute before `at`, which is in seconds since
-    /// 1970.
+    /// 1970. It opens the genesis key, so it waits while a root key is there.
     pub fn certify_node(&mut self, realm: &str, at: i64) -> Result<Vec<u8>, ManageError> {
         let certificate = self.try_certify(realm, at);
         self.tell();
@@ -336,6 +336,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     fn try_certify(&mut self, realm: &str, at: i64) -> Result<Vec<u8>, ManageError> {
         self.serving()?;
+        if self.has_root_key() {
+            return Err(ManageError::NotNow(WaitsFor::RootKey));
+        }
         let realm = RealmDomain::parse(realm).map_err(|_| ManageError::BadRealm)?;
         let at = UnixTime::new(at).map_err(|_| ManageError::BadDate)?;
         let validity = Validity::issued(at, life::NODE).map_err(|_| ManageError::BadDate)?;

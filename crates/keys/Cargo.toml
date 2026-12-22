@@ -31,6 +31,8 @@ aspis-x509 = { path = "../x509" }
 [dev-dependencies]
 # The time service's dates, which must be the certificates' (`tests/real.rs`).
 aspis-time = { path = "../time" }
+# What a server's interfaces must be like to be served (`tests/limits.rs`).
+aspis-call = { path = "../call" }
 
 [lints]
 workspace = true
@@ -62,3 +64,15 @@ path = "tests/calls.rs"
 [[test]]
 name = "real"
 path = "tests/real.rs"
+
+[[test]]
+name = "root_file"
+path = "tests/root_file.rs"
+
+[[test]]
+name = "root"
+path = "tests/root.rs"
+
+[[test]]
+name = "limits"
+path = "tests/limits.rs"

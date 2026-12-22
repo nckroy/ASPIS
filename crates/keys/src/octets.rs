@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the slot and a row share: their heads, and their encoding.
+//! What the records share: their heads, and their encoding.
 
 use aspis_crypto::composite;
 use aspis_interfaces::aspis::keys::record::v1::{MINOR, consts, types};
@@ -39,6 +39,8 @@ pub enum Unknown {
     State(u8),
     /// What a row's key is for.
     Purpose(u8),
+    /// How a saved root key is protected.
+    Protection(u8),
 }
 
 /// The first octets of a record, which every version has in the same place

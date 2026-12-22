@@ -46,7 +46,8 @@
 # of the key service at 3 times (C25), the second after crates/memory-server's,
 # crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
 # and  crates/storage's at 5 times (C22), and crates/tree's, crates/time's and
-# crates/net's at 20 times, and the third after crates/devices's, crates/pci's,
+# crates/net's at 20 times, and crates/keys' root-key sessions (C35), at 20
+# times too, and the third after crates/devices's, crates/pci's,
 # crates/virtio's, crates/driver's, crates/manager's, crates/names's and
 # crates/display's at 20 times and crates/store's at 5 times.
 
@@ -386,7 +387,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 95
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -462,7 +463,7 @@ jobs:
       # every block is encrypted. That makes 225 seconds in all, and beside
       # other work the whole step took 261, with 24 for the build. Unmeasured
       # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
-      # TLC's 65 its 15 stay within the job's 95.
+      # TLC's 65 its 15 stay within the job's 100.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 15
@@ -483,7 +484,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 202 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
-      # minutes. With TLC's 65 that stays within the job's 95.
+      # minutes. With TLC's 65 that stays within the job's 100.
       - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 14
@@ -517,6 +518,17 @@ jobs:
         run: cargo test --locked --release -p aspis-keys --test machine
         env:
           KEYS_RUNS_SCALE: "3"
+      # The root key's sessions in the key service (C35). In shard 2, since
+      # the key service's step in shard 1 is close to its limit, and that
+      # shard has no more minutes. They are short: 10,000 took 5 seconds on
+      # one thread of a developer's machine, and the build is most of this
+      # step.
+      - name: Seeded root-key sessions, 20 times the per-change count
+        if: matrix.shard == 2
+        timeout-minutes: 4
+        run: cargo test --locked --release -p aspis-keys --test root seeded_sessions
+        env:
+          KEYS_RUNS_SCALE: "20"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:

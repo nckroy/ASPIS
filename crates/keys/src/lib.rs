@@ -16,6 +16,9 @@
 //! - [`job`]: how the search for a key is asked of a second thread.
 //! - [`scheme`]: the signatures.
 //!
+//! What it holds for one session and never stores is the realm's root key
+//! (`aspis.keys.root`).
+//!
 //! What it stores:
 //!
 //! - [`slot`]: the genesis slot (ADR 0086, rule 2). It holds the node's
@@ -24,6 +27,7 @@
 //! - [`row`]: a row of the key table (ADR 0086, rule 3). Its private key is encrypted under
 //!   the row's own wrapping key, so taking that key out of the slot ends
 //!   the row's.
+//! - [`root`]: the file in which a root key is saved, outside the node.
 //! - [`purpose`]: the one thing that a key signs, and the context that every
 //!   signature by it has.
 //! - [`secret`]: the octets that clear themselves and never print
@@ -63,6 +67,7 @@ pub mod decide;
 pub mod job;
 mod octets;
 pub mod purpose;
+pub mod root;
 pub mod row;
 pub mod scheme;
 pub mod secret;
@@ -72,14 +77,15 @@ pub mod world;
 
 pub use octets::Unknown;
 pub use purpose::Purpose;
+pub use root::{AboutRoot, FileError, RootFile};
 pub use row::{About, Page, Row, RowError};
 pub use scheme::{Composite, Scheme};
-pub use secret::{PrivateKey, Record, WrappingKey};
+pub use secret::{PrivateKey, Record, RecoveryKey, WrappingKey};
 pub use service::Keys;
 pub use slot::{Signs, Slot, SlotError, WrappingKeys};
 
 /// The rows of the key table.
 pub const ROWS: usize = 8;
 
-/// The version of both records that this crate reads and writes.
+/// The version of the three records that this crate reads and writes.
 pub const FORMAT: u16 = 1;

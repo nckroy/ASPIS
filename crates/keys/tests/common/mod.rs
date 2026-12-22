@@ -12,7 +12,10 @@ use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
 use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey};
-use aspis_keys::{About, Purpose, Row, Signs, Slot, WrappingKey, row::Date};
+use aspis_keys::{
+    About, AboutRoot, PrivateKey, Purpose, RecoveryKey, RootFile, Row, Signs, Slot, WrappingKey,
+    row::Date,
+};
 use aspis_object_id::{ObjectId, Uuid, authority};
 use aspis_x509::RealmDomain;
 
@@ -214,6 +217,38 @@ pub fn node_row() -> Row {
     Row::seal(about, &key("node").open(), &wrapping_key(0), &nonce(0)).unwrap()
 }
 
+/// The recovery key of the golden root key's file. **A test key's.**
+pub const RECOVERY: [u8; 32] = {
+    let mut octets = [0xc0; 32];
+    let mut i = 0;
+    while i < 32 {
+        octets[i] += i as u8;
+        i += 1;
+    }
+    octets
+};
+
+/// The realm of the golden root key's file, and its first root.
+pub fn about_root() -> AboutRoot {
+    AboutRoot {
+        realm: id(0x3_0000, 0x0002),
+        generation: NonZeroU32::MIN,
+    }
+}
+
+/// The file of the test key `root`, under [`RECOVERY`].
+pub fn root_file() -> RootFile {
+    let root = key("root");
+    RootFile::seal(
+        about_root(),
+        &PrivateKey::copied(&root.private).unwrap(),
+        &root.public,
+        &RecoveryKey::new(&RECOVERY).unwrap(),
+        &[0xb0; 12],
+    )
+    .unwrap()
+}
+
 /// The octets of the row in a page, without its length and the zeros.
 pub fn row_octets(page: &[u8]) -> Vec<u8> {
     let len = u32::from_be_bytes(page[..4].try_into().unwrap()) as usize;
@@ -238,6 +273,7 @@ pub fn golden_records() -> Vec<(&'static str, Vec<u8>)> {
         ("slot-full", slot(full_slot(REALM))),
         ("row-operational", row(node_row())),
         ("row-tree", row(tree_row())),
+        ("root-file", root_file().octets().unwrap().octets().to_vec()),
     ]
 }
 

@@ -12,8 +12,9 @@ use std::sync::LazyLock;
 use aspis_crypto::composite::{CompositeSignature, CompositeVerifyingKey, PUBLIC_KEY_LEN};
 use aspis_crypto::hash::sha512;
 use aspis_keys::job::{Found, Job, Outcome};
+use aspis_keys::root::MAX_FILE;
 use aspis_keys::scheme::{Composite, MAX_CERTIFICATE, Scheme, Statement};
-use aspis_keys::service::{Keys, ManageError, Phase};
+use aspis_keys::service::{Client, Keys, ManageError, Phase, ROOT_PIECE, RootError};
 use aspis_keys::{PrivateKey, Purpose};
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
@@ -307,6 +308,56 @@ fn real_searches() {
                 .all(|b| a.0 != b.0 && a.1 != b.1)
         );
     }
+}
+
+/// A root key with real keys: it is made, saved, checked and erased, and what
+/// comes back from the file signs for the same public key, in the context of
+/// certificates. It is the committed test key `root`.
+#[test]
+fn a_root_key_signs_before_and_after_it_was_saved() {
+    let world = World::new(3);
+    world.sim().stock = ["genesis", "node", "root", "spare"].map(found).into();
+    let mut keys = world.start_with::<Composite>(true);
+    settle(&mut keys);
+    let us = Client(1);
+    let public = keys.make_root(us, about_root()).unwrap().to_vec();
+    assert!(public == key("root").public);
+    let public = CompositeVerifyingKey::from_bytes(&public).unwrap();
+    let message = b"a certificate";
+    let digest = sha512(message);
+    let verifies = |signature: &[u8]| {
+        let signature = CompositeSignature::from_bytes(signature).unwrap();
+        let other = public.verify(message, Purpose::Tree.context(), &signature);
+        assert!(other.is_err(), "in another context");
+        public.verify(message, b"", &signature).is_ok()
+    };
+    assert!(verifies(&keys.sign_with_root(us, &digest).unwrap()[..]));
+
+    keys.seal_root(us).unwrap();
+    let file = keys.sealed_root(us).unwrap().to_vec();
+    let recovery = *keys.root_recovery(us).unwrap();
+    println!("the file is {} octets", file.len());
+    assert!(file.len() <= MAX_FILE);
+    let fill = |keys: &mut Keys<World, Composite>| {
+        for (n, piece) in file.chunks(ROOT_PIECE).enumerate() {
+            let at = (n * ROOT_PIECE) as u16;
+            keys.fill_root(us, at, piece).unwrap();
+        }
+    };
+    let length = file.len() as u16;
+    fill(&mut keys);
+    keys.check_root(us, length, &recovery).unwrap();
+    let shown = format!("{keys:?} {keys:#?} {:?}", keys.status());
+    keys.end_root(us).unwrap();
+    let gone = keys.sign_with_root(us, &digest);
+    assert_eq!(gone, Err(RootError::NoRoot));
+
+    fill(&mut keys);
+    let opened = keys.open_root(us, length, &recovery).unwrap();
+    assert!(opened == key("root").public);
+    assert!(verifies(&keys.sign_with_root(us, &digest).unwrap()[..]));
+    keys.end_root(us).unwrap();
+    assert!(!shows(&shown, &[&key("root").private, &recovery]));
 }
 
 /// Nothing that the service says of itself, to a client, to the log or to a

@@ -519,8 +519,8 @@ pub fn tree_record() -> Vec<Vec<u8>> {
     d
 }
 
-/// `key-record`: integers, the lengths and the tags of both records, the
-/// class of a key's ID, and the contents of the golden slot's short fields.
+/// `key-record`: integers, the lengths and the tags of the records, the
+/// classes of a key's and a realm's ID, a file's first octets, and the contents of the golden slot's short fields.
 pub fn key_record() -> Vec<Vec<u8>> {
     let mut d = literals(&["realm.test", "none.invalid", "ASPIS-TEST-SERIAL-20"]);
     d.extend(be_integers());
@@ -529,6 +529,8 @@ pub fn key_record() -> Vec<Vec<u8>> {
     }
     d.extend([10u16, 12, 13, 14, 15, 16].map(|tag| tag.to_be_bytes().to_vec()));
     d.push(vec![1, 0, 0x0f]);
+    d.push(vec![1, 0, 0x02]);
+    d.push(vec![0, 1, 0, 1, 1]);
     let slot = crate::key_targets::golden("slot-full");
     // The authority, the first wrapping key with its row, and a former
     // authority.

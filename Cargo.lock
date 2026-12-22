@@ -350,6 +350,7 @@ dependencies = [
 name = "aspis-keys"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-object-id",

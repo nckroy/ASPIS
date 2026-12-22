@@ -41,6 +41,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// One call makes one change at most. Its calls to others end by their
     /// own limits.
     pub fn work(&mut self) -> Time {
+        self.expire_root();
         let looked = match self.stage {
             Stage::Mark { .. } | Stage::Over | Stage::Failed => Ok(false),
             _ => self.watch(),
@@ -279,6 +280,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// key that isn't stored yet,** and would store the same one. So a new
     /// identity and a spare are searched for again, from a seed drawn after
     /// the resume. Stored keys stay.
+    ///
+    /// The realm's root key goes too, one that was opened from a file as well:
+    /// it is stored nowhere on the node, so either copy could use it.
     pub(super) fn resumed(&mut self) {
         if let Stage::Renew { next } = &mut self.stage {
             *next = None;
@@ -289,6 +293,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             *then = Then::Renewed(Otherwise::Resumed);
         }
         self.spare = None;
+        self.root = None;
         if self.asked.take().is_some() {
             self.world.job().cancel();
             self.due = self.rest;
