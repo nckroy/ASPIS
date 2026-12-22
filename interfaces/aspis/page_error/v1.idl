@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Why a page of an object isn't there (ADR 0077, rule 8;
+//! docs/design/kernel-specification.md, K74).
+//!
+//! Every pager-backed object's session serves this interface. A thread that
+//! touches a page its pager can't supply gets a page-unavailable fault,
+//! which carries only an error's key. The keys a pager gives the kernel for
+//! that, in its Fail, are this interface's errors wherever one fits, so a
+//! key means the same whichever pager raised it. Whoever handles the fault
+//! asks here for the rest.
+//!
+//! The answer is the pager's state now, not a record of the fault: the
+//! object may have changed since. A manager whose objects a storage server
+//! backs relays the call to it.
+//!
+//! Errors of one pager alone stay in its own interfaces.
+//!
+//! C22 writes it, and publishes 1.0 once a storage server serves it.
+//!
+//! Its object ID is `reserved(0x020c)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.page_error), object_id(reserved(0x020c)), version(1.0)]
+interface page_error {
+    /// The device can't read or write pages from `offset`, for `length`
+    /// octets. Trying again may help, and may not.
+    error media_error = 1 { offset: u64, length: u64 };
+
+    /// What the device holds from `offset`, for `length` octets, isn't what
+    /// was written there.
+    error checksum_mismatch = 2 { offset: u64, length: u64 };
+
+    /// The object was deleted.
+    error object_deleted = 3;
+
+    /// The volume has stopped, and serves no page until it is mounted
+    /// again.
+    [retry(later)]
+    error volume_offline = 4;
+
+    /// The pager has no room for the pages from `offset`, for `length`
+    /// octets. A pager that reserves space when an object grows never says
+    /// so (ADR 0077, rule 6).
+    [retry(later)]
+    error no_space = 5 { offset: u64, length: u64 };
+
+    /// The object ends before the page. Its size is `size` octets.
+    error past_end = 6 { size: u64 };
+
+    /// Says whether the page that holds the octet at `offset` would be
+    /// supplied now. A reply says it would, with every page of the `length`
+    /// octets from the `offset` it gives. An error says why not.
+    [readonly, idempotent]
+    @1 page_error(offset: u64) -> (offset: u64, length: u64)
+        error(media_error, checksum_mismatch, object_deleted, volume_offline, no_space, past_end);
+}

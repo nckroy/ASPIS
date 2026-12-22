@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Blocks of sequence numbers for new object IDs (ADR 0077, rule 4; ADR
+//! 0070, rule 7; ADR 0050, rule 2).
+//!
+//! The system volume's storage server keeps one counter for each authority
+//! the node mints IDs under. A server that mints IDs takes a block of
+//! numbers here and uses each number once. The block is on the disk as
+//! taken before the caller has it, so no number is given twice, whatever
+//! crashes. Numbers that a caller never used are lost, which is allowed.
+//!
+//! The session is the authority to take numbers, so only servers that mint
+//! IDs get one, along the boot manifest's routes.
+//!
+//! Which authorities have a counter isn't this interface's: a node gets one
+//! with its identity (C25).
+//!
+//! C22 writes it, and publishes 1.0 once a storage server serves it.
+//!
+//! Its object ID is `reserved(0x0213)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.sequence), object_id(reserved(0x0213)), version(1.0), local]
+interface sequence {
+    /// Most numbers in one block.
+    const max_block: u32 = 65536;
+
+    /// The volume has no counter for this authority.
+    [refused]
+    error no_such_authority = 1;
+
+    /// `count` is 0 or more than `max_block`.
+    [refused]
+    error invalid_count = 2;
+
+    /// The authority has no number left.
+    [refused]
+    error exhausted = 3;
+
+    /// The volume has stopped, and gives no numbers until it is mounted
+    /// again. It may have stopped in this call. The numbers it would have
+    /// given are then never given, so a caller may always ask again.
+    [retry(later)]
+    error volume_offline = 4;
+
+    /// Takes the next `count` numbers of `authority`: `first` to `last`,
+    /// both included. A block is shorter than asked only where the counter
+    /// ends.
+    @1 reserve(authority: uuid, count: u32) -> (first: u64, last: u64)
+        error(no_such_authority, invalid_count, exhausted, volume_offline);
+}

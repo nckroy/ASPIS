@@ -166,6 +166,8 @@ dependencies = [
  "abnf",
  "aspis-kdebug",
  "aspis-ksmmu",
+ "aspis-object-id",
+ "aspis-store",
  "idl",
  "idl-fixtures",
  "idl-rt",

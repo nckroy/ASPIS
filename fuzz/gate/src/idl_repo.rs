@@ -250,8 +250,15 @@ pub const INTERFACES: &[RepoInterface] = &[
     ),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0]),
+    // Why a pager can't supply a page, which every pager-backed object's
+    // session serves (C22).
+    repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
     repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
+    // The storage server's `[local]` interfaces: sequence blocks, and the
+    // object store (C22).
+    repo_interface!("aspis.sequence", "interfaces/aspis/sequence", 1, [0]),
+    repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
     repo_interface!(
         "org.example.base",
         "crates/idl/tests/data/interfaces/org/example/base",

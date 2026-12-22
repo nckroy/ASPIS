@@ -128,6 +128,8 @@ aspis-crypto = { path = "crates/crypto", default-features = false }
 # `authority` feature: a user that only parses and prints IDs, such as
 # idl-rt, takes no cryptography. One that derives authorities adds it.
 aspis-object-id = { path = "crates/object-id", default-features = false }
+# The object store's format and logic (ADR 0077).
+aspis-store = { path = "crates/store" }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,
 # default features off, so none brings in std, getrandom or another source
 # of randomness. Only aspis-crypto uses them, apart from sha2, which the

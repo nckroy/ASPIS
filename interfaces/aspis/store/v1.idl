@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The object store (ADR 0077, rules 1, 3 and 6): how a manager keeps its
+//! objects on a volume.
+//!
+//! One storage server serves one volume, and is the pager of every object
+//! on it. An object is a row of octets with a size, and small attributes. A
+//! manager mints the object's ID, creates the object here, and maps the
+//! memory it gets. It narrows that memory for its own clients.
+//!
+//! **Durability.** A change is in the memory object at once, and on the
+//! disk for good only once `commit` returns. After a crash an object is as
+//! it was last committed: its octets, its size and its attributes. So a
+//! manager commits where its structures are consistent.
+//!
+//! **Space** is reserved when an object is created or grows. So a write
+//! within an object's size never fails for lack of it.
+//!
+//! **Whose objects.** A session sees the objects its manager created, and
+//! no others: any other ID is `no_such_object`.
+//!
+//! C22 writes it, and publishes 1.0 once a storage server serves it.
+//!
+//! Its object ID is `reserved(0x0212)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.store), object_id(reserved(0x0212)), version(1.0), local]
+interface store {
+    /// Most objects in one commit.
+    const max_set: u32 = 16;
+    /// The longest value of an attribute, in octets.
+    const max_attribute: u32 = 512;
+
+    /// An object with this ID exists, or its deletion isn't committed.
+    [refused]
+    error object_exists = 1;
+
+    /// The manager has no object with this ID.
+    [refused]
+    error no_such_object = 2;
+
+    /// The ID isn't one an object can have: it is of another version, or
+    /// under the reserved authority.
+    [refused]
+    error invalid_object = 3;
+
+    /// The size, or the maximum, is more than an object may have:
+    /// `largest` octets.
+    [refused]
+    error too_large = 4 { largest: u64 };
+
+    /// The volume can't reserve the space. It has room for `available`
+    /// octets more.
+    [refused]
+    error no_space = 5 { available: u64 };
+
+    /// The size is more than the object's memory was made for, `maximum`
+    /// octets. The object grows past it once it is closed and opened again
+    /// with a larger maximum.
+    [refused]
+    error over_maximum = 6 { maximum: u64 };
+
+    /// The set is empty, or names an object twice.
+    [refused]
+    error invalid_set = 7;
+
+    /// The object has no such attribute.
+    [refused]
+    error no_such_attribute = 8;
+
+    /// The attribute's number isn't a manager's to use: 0x100 to
+    /// 0x7fffffff are.
+    [refused]
+    error invalid_attribute = 9;
+
+    /// The volume had stopped before this call, and takes no change until
+    /// it is mounted again. Then every object is as it was last committed.
+    [refused, retry(later)]
+    error volume_offline = 10;
+
+    /// The device failed, or what it holds is damaged. If the call was a
+    /// change, the volume may have stopped in it. Whether a commit that
+    /// ends so is durable shows once the volume is mounted again.
+    error media_error = 11;
+
+    /// Creates an object of `size` octets, all zero, and opens it.
+    ///
+    /// - `memory` is the object's octets, as `open` gives it.
+    /// - `maximum` is the most octets the object can grow to while it is
+    ///   open. One below `size` means `size`.
+    ///
+    /// The object exists for good once a commit names it.
+    @1 create(object: id, size: u64, maximum: u64)
+        -> (memory: cap<aspis.kernel.memory/1, read, write>, errors: cap<aspis.page_error/1>)
+        error(object_exists, invalid_object, too_large, no_space, volume_offline, media_error);
+
+    /// Opens an object to read and write it.
+    ///
+    /// - `memory` is a memory object of `maximum` octets, rounded up to
+    ///   pages, or of the object's size if that is more. A page past the
+    ///   object's size can't be used until the object grows. Octets past
+    ///   the size in its last page aren't kept.
+    /// - `errors` says why a page of it can't be supplied.
+    ///
+    /// An open object has one memory object, whoever opens it again and
+    /// however. A larger maximum than it was made for is `over_maximum`.
+    @2 open(object: id, maximum: u64)
+        -> (memory: cap<aspis.kernel.memory/1, read, write>, errors: cap<aspis.page_error/1>, size: u64)
+        error(no_such_object, too_large, over_maximum, volume_offline, media_error);
+
+    /// Opens an object only to read it. If it isn't open yet, its memory is
+    /// made for its size.
+    @3 open_read_only(object: id)
+        -> (memory: cap<aspis.kernel.memory/1, read>, errors: cap<aspis.page_error/1>, size: u64)
+        error(no_such_object, volume_offline, media_error);
+
+    /// Makes an object `size` octets long. Octets it gains are zero.
+    @4 resize(object: id, size: u64)
+        error(no_such_object, too_large, no_space, over_maximum, volume_offline, media_error);
+
+    /// Makes every change of these objects durable, or none of them:
+    /// octets, sizes, attributes, creations and deletions. It returns once
+    /// the device says that they are on the disk.
+    ///
+    /// A write that runs beside the commit may be in it or not. An object
+    /// without changes may be in the set.
+    @5 commit(objects: seq<id, max_set>)
+        error(invalid_set, no_such_object, volume_offline, media_error);
+
+    /// Deletes an object. Every call but `commit` then says
+    /// `no_such_object`, and its pages can't be used any more. The deletion
+    /// is durable, and the ID free, once a commit names the object.
+    @6 delete(object: id) error(no_such_object, volume_offline, media_error);
+
+    /// Reads an attribute.
+    [readonly]
+    @7 attribute(object: id, attribute: u32) -> (value: bytes<max_attribute>)
+        error(no_such_object, no_such_attribute, invalid_attribute, volume_offline, media_error);
+
+    /// Sets an attribute, whether or not the object has it.
+    @8 set_attribute(object: id, attribute: u32, value: bytes<max_attribute>)
+        error(no_such_object, invalid_attribute, no_space, volume_offline, media_error);
+
+    /// Removes an attribute.
+    @9 remove_attribute(object: id, attribute: u32)
+        error(no_such_object, no_such_attribute, invalid_attribute, volume_offline, media_error);
+
+    /// Closes an object: its memory object goes, and every mapping of it.
+    /// Changes that nobody committed stay, and a later open shows them, but
+    /// they are lost if the volume is mounted again first. Closing an object
+    /// that isn't open does nothing.
+    @10 close(object: id) error(no_such_object, volume_offline, media_error);
+
+    /// The volume: its block's size in octets, how many blocks it has, and
+    /// how many octets more its objects can grow by, all together.
+    [readonly]
+    @11 info() -> (block_size: u32, blocks: u64, available: u64);
+}

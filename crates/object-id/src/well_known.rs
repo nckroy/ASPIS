@@ -123,8 +123,8 @@ pub const MEMORY_PAGER: u16 = 0x020a;
 /// Held for `aspis.memory.reclaim`, which pagers serve to the memory
 /// server (C83 names it).
 pub const MEMORY_RECLAIM: u16 = 0x020b;
-/// Held for `aspis.page_error`, served on every pager-backed object's
-/// session (C22 names it).
+/// `aspis.page_error`, served on every pager-backed object's session (ADR
+/// 0077, rule 8). C22 names it.
 pub const PAGE_ERROR: u16 = 0x020c;
 /// Held for `aspis.pci`, the PCIe driver's filtered session (C20b names
 /// it).
@@ -139,11 +139,11 @@ pub const DIRECTORY_INTERFACE: u16 = 0x0210;
 /// Held for `aspis.lifecycle`, through which the root server stops and
 /// supervises servers (C72 and C73 name it).
 pub const LIFECYCLE: u16 = 0x0211;
-/// Held for `aspis.store`, the storage server's object-store interface
-/// for managers (C22 names it).
+/// `aspis.store`, the storage server's object-store interface for managers
+/// (ADR 0077, rule 1). C22 names it.
 pub const STORE: u16 = 0x0212;
-/// Held for `aspis.sequence`, which hands out sequence blocks (C22 names
-/// it).
+/// `aspis.sequence`, which hands out sequence blocks (ADR 0077, rule 4).
+/// C22 names it.
 pub const SEQUENCE: u16 = 0x0213;
 /// `aspis.bind.grants`, the grant minter's interface (ADR 0072, rule 5).
 /// C18 names it.
@@ -340,14 +340,14 @@ pub const TABLE: &[Assignment] = &[
     held(MEMORY_MANAGE),
     held(MEMORY_PAGER),
     held(MEMORY_RECLAIM),
-    held(PAGE_ERROR),
+    bound(PAGE_ERROR, "aspis.page_error"),
     held(PCI),
     held(DISPLAY),
     held(COLLECTION),
     held(DIRECTORY_INTERFACE),
     held(LIFECYCLE),
-    held(STORE),
-    held(SEQUENCE),
+    bound(STORE, "aspis.store"),
+    bound(SEQUENCE, "aspis.sequence"),
     bound(BIND_GRANTS, "aspis.bind.grants"),
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
     spare(0x0216, 0x0fff),

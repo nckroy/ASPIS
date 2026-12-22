@@ -16,6 +16,14 @@ use aspis_interfaces::aspis::{
     bind::{grants::v1 as grants, v1 as bind},
     catalog::v1 as catalog,
     manager::v1 as manager,
+    page_error::v1 as page_error,
+    sequence::v1 as sequence,
+    store::v1 as store,
+};
+use aspis_object_id::{ObjectId, Uuid};
+use aspis_store::{
+    Error as StoreError,
+    testing::{disk::SimDisk, rig::Room},
 };
 use idl_fixtures::{
     aspis::kernel::pager::v1 as pager,
@@ -2748,4 +2756,691 @@ fn a_process_talks_to_its_manager() {
     // grant to send one.
     assert!(manager::META.method(4).unwrap().local);
     assert!(manager::META.session_rights.contains(Rights::GRANT));
+}
+
+// ---- The storage server's interfaces ---------------------------------------
+
+type Volume = aspis_store::Store<'static, SimDisk>;
+
+/// A storage server of one volume, over the object store itself, for one
+/// manager. It does what the interfaces' comments ask for, less the pager's
+/// work: a page is written straight into the store.
+struct Storage {
+    volume: Volume,
+    /// The memory object and the page-error session that each open object
+    /// has, with the octets its memory is made for.
+    open: BTreeMap<[u8; 32], (Cap, Cap, u64)>,
+    /// The capabilities that the next objects to be opened get.
+    ready: Vec<(Cap, Cap)>,
+    /// The object that the page-error session is of.
+    faulting: [u8; 32],
+}
+
+/// The manager's number, which its grant gives the server.
+const OWNER: u32 = 7;
+const AUTHORITY: [u8; 16] = [0x21; 16];
+
+fn object(n: u64) -> [u8; 32] {
+    let authority = Uuid::from_octets(AUTHORITY);
+    let random = aspis_object_id::Random::from_octets([5; 5]);
+    ObjectId::from_parts(authority, n, 1, aspis_object_id::Class(1), random).octets()
+}
+
+impl Storage {
+    fn new() -> Self {
+        const BLOCKS: u64 = 2048;
+        let room: &'static mut Room = Box::leak(Box::new(Room::new(BLOCKS, 64)));
+        let mut disk = SimDisk::new(BLOCKS);
+        aspis_store::mount::format(&mut disk, room.work(), Uuid::from_octets([1; 16])).unwrap();
+        let (volume, _) = aspis_store::mount::mount(disk, room.memory()).unwrap();
+        Storage {
+            volume,
+            open: BTreeMap::new(),
+            ready: Vec::new(),
+            faulting: object(1),
+        }
+    }
+
+    fn size(&mut self, id: [u8; 32]) -> Result<u64, StoreError> {
+        let stat = self.volume.stat(ObjectId::from_octets(id), OWNER)?;
+        Ok(stat.size)
+    }
+
+    /// Opens an object of this size, if it isn't.
+    fn opened(&mut self, id: [u8; 32], size: u64, maximum: u64) -> &(Cap, Cap, u64) {
+        let ready = &mut self.ready;
+        self.open.entry(id).or_insert_with(|| {
+            let (memory, errors) = ready.remove(0);
+            (memory, errors, size.max(maximum))
+        })
+    }
+}
+
+/// The interface's error for one of the store's. `Invalid` is the caller's
+/// to name.
+fn store_error<'a>(volume: &Volume, e: StoreError, invalid: store::errors::Error<'a>) -> SFail<'a> {
+    use store::errors::{Error as E, detail as d};
+    Fail::app(match e {
+        StoreError::Exists => E::ObjectExists(d::ObjectExists { unknown_: u() }),
+        StoreError::NoSuchObject => E::NoSuchObject(d::NoSuchObject { unknown_: u() }),
+        StoreError::Invalid => invalid,
+        StoreError::NoSpace => E::NoSpace(d::NoSpace {
+            available: volume.info().available * 4096,
+            unknown_: u(),
+        }),
+        StoreError::Offline => E::VolumeOffline(d::VolumeOffline { unknown_: u() }),
+        _ => E::MediaError(d::MediaError { unknown_: u() }),
+    })
+}
+
+fn too_large<'a>() -> store::errors::Error<'a> {
+    store::errors::Error::TooLarge(store::errors::detail::TooLarge {
+        largest: LARGEST,
+        unknown_: u(),
+    })
+}
+
+fn invalid_attribute<'a>() -> store::errors::Error<'a> {
+    store::errors::Error::InvalidAttribute(store::errors::detail::InvalidAttribute {
+        unknown_: u(),
+    })
+}
+
+fn no_such_attribute<'a>() -> SFail<'a> {
+    Fail::app(store::errors::Error::NoSuchAttribute(
+        store::errors::detail::NoSuchAttribute { unknown_: u() },
+    ))
+}
+
+fn over_maximum<'a>(maximum: u64) -> SFail<'a> {
+    Fail::app(store::errors::Error::OverMaximum(
+        store::errors::detail::OverMaximum {
+            maximum,
+            unknown_: u(),
+        },
+    ))
+}
+
+type SFail<'a> = Fail<'a, store::errors::Error<'a>>;
+
+const LARGEST: u64 = aspis_store::format::key::MAX_SIZE;
+
+impl store::Server for Storage {
+    type Cap = Cap;
+
+    fn create<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::create::Request<'a>,
+    ) -> Result<store::methods::create::Reply<'a, CapArg<'a, Cap>>, SFail<'a>> {
+        if req.size.max(req.maximum) > LARGEST {
+            return Err(Fail::app(too_large()));
+        }
+        let id = ObjectId::from_octets(req.object);
+        if let Err(e) = self.volume.create(id, OWNER, req.size) {
+            let invalid = store::errors::detail::InvalidObject { unknown_: u() };
+            let invalid = store::errors::Error::InvalidObject(invalid);
+            return Err(store_error(&self.volume, e, invalid));
+        }
+        let (memory, errors, _) = self.opened(req.object, req.size, req.maximum);
+        Ok(store::methods::create::Reply {
+            memory: CapArg::Share(memory),
+            errors: CapArg::Share(errors),
+            unknown_: u(),
+        })
+    }
+
+    fn open<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::open::Request<'a>,
+    ) -> Result<store::methods::open::Reply<'a, CapArg<'a, Cap>>, SFail<'a>> {
+        if req.maximum > LARGEST {
+            return Err(Fail::app(too_large()));
+        }
+        let size = match self.size(req.object) {
+            Ok(size) => size,
+            Err(e) => return Err(store_error(&self.volume, e, too_large())),
+        };
+        let (memory, errors, made_for) = self.opened(req.object, size, req.maximum);
+        if req.maximum > *made_for {
+            return Err(over_maximum(*made_for));
+        }
+        Ok(store::methods::open::Reply {
+            memory: CapArg::Share(memory),
+            errors: CapArg::Share(errors),
+            size,
+            unknown_: u(),
+        })
+    }
+
+    fn open_read_only<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::open_read_only::Request<'a>,
+    ) -> Result<store::methods::open_read_only::Reply<'a, CapArg<'a, Cap>>, SFail<'a>> {
+        let size = match self.size(req.object) {
+            Ok(size) => size,
+            Err(e) => return Err(store_error(&self.volume, e, too_large())),
+        };
+        let (memory, errors, _) = self.opened(req.object, size, 0);
+        Ok(store::methods::open_read_only::Reply {
+            memory: CapArg::Share(memory),
+            errors: CapArg::Share(errors),
+            size,
+            unknown_: u(),
+        })
+    }
+
+    fn resize<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::resize::Request<'a>,
+    ) -> Result<store::methods::resize::Reply<'a>, SFail<'a>> {
+        if let Some((_, _, maximum)) = self.open.get(&req.object)
+            && req.size > *maximum
+        {
+            return Err(over_maximum(*maximum));
+        }
+        self.size(req.object)
+            .and_then(|_| {
+                let id = ObjectId::from_octets(req.object);
+                self.volume.resize(id, req.size)
+            })
+            .map_err(|e| store_error(&self.volume, e, too_large()))?;
+        Ok(store::methods::resize::Reply { unknown_: u() })
+    }
+
+    fn commit<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::commit::Request<'a>,
+    ) -> Result<store::methods::commit::Reply<'a>, SFail<'a>> {
+        let ids: Vec<ObjectId> = req.objects.iter().map(ObjectId::from_octets).collect();
+        self.volume.commit(&ids).map_err(|e| {
+            let invalid = store::errors::detail::InvalidSet { unknown_: u() };
+            let invalid = store::errors::Error::InvalidSet(invalid);
+            store_error(&self.volume, e, invalid)
+        })?;
+        Ok(store::methods::commit::Reply { unknown_: u() })
+    }
+
+    fn delete<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::delete::Request<'a>,
+    ) -> Result<store::methods::delete::Reply<'a>, SFail<'a>> {
+        self.size(req.object)
+            .and_then(|_| self.volume.delete(ObjectId::from_octets(req.object)))
+            .map_err(|e| store_error(&self.volume, e, too_large()))?;
+        self.open.remove(&req.object);
+        Ok(store::methods::delete::Reply { unknown_: u() })
+    }
+
+    fn attribute<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::attribute::Request<'a>,
+    ) -> Result<store::methods::attribute::Reply<'a>, SFail<'a>> {
+        // The reply borrows from the server, so a real one has a buffer.
+        let buffer = Box::leak(Box::new([0; 512]));
+        let id = ObjectId::from_octets(req.object);
+        let found = self
+            .size(req.object)
+            .and_then(|_| self.volume.attribute(id, req.attribute, buffer));
+        match found {
+            Ok(Some(value)) => Ok(store::methods::attribute::Reply {
+                value: Bytes::Borrowed(value),
+                unknown_: u(),
+            }),
+            Ok(None) => Err(no_such_attribute()),
+            Err(e) => Err(store_error(&self.volume, e, invalid_attribute())),
+        }
+    }
+
+    fn set_attribute<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::set_attribute::Request<'a>,
+    ) -> Result<store::methods::set_attribute::Reply<'a>, SFail<'a>> {
+        let id = ObjectId::from_octets(req.object);
+        let value: Vec<u8> = req.value.iter().copied().collect();
+        self.size(req.object)
+            .and_then(|_| self.volume.set_attribute(id, req.attribute, &value))
+            .map_err(|e| store_error(&self.volume, e, invalid_attribute()))?;
+        Ok(store::methods::set_attribute::Reply { unknown_: u() })
+    }
+
+    fn remove_attribute<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::remove_attribute::Request<'a>,
+    ) -> Result<store::methods::remove_attribute::Reply<'a>, SFail<'a>> {
+        let id = ObjectId::from_octets(req.object);
+        let had = self
+            .size(req.object)
+            .and_then(|_| self.volume.remove_attribute(id, req.attribute))
+            .map_err(|e| store_error(&self.volume, e, invalid_attribute()))?;
+        if !had {
+            return Err(no_such_attribute());
+        }
+        Ok(store::methods::remove_attribute::Reply { unknown_: u() })
+    }
+
+    fn close<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::close::Request<'a>,
+    ) -> Result<store::methods::close::Reply<'a>, SFail<'a>> {
+        self.size(req.object)
+            .map_err(|e| store_error(&self.volume, e, too_large()))?;
+        self.open.remove(&req.object);
+        Ok(store::methods::close::Reply { unknown_: u() })
+    }
+
+    fn info<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: store::methods::info::Request<'a>,
+    ) -> Result<store::methods::info::Reply<'a>, SFail<'a>> {
+        let info = self.volume.info();
+        Ok(store::methods::info::Reply {
+            block_size: 4096,
+            blocks: info.blocks,
+            available: info.available * 4096,
+            unknown_: u(),
+        })
+    }
+}
+
+impl sequence::Server for Storage {
+    type Cap = Cap;
+
+    fn reserve<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: sequence::methods::reserve::Request<'a>,
+    ) -> Result<sequence::methods::reserve::Reply<'a>, Fail<'a, sequence::errors::Error<'a>>> {
+        use sequence::errors::{Error as E, detail as d};
+        let authority = Uuid::from_octets(req.authority);
+        match self.volume.reserve_block(&authority, req.count) {
+            Ok((first, last)) => Ok(sequence::methods::reserve::Reply {
+                first,
+                last,
+                unknown_: u(),
+            }),
+            Err(e) => Err(Fail::app(match e {
+                StoreError::NoAuthority => E::NoSuchAuthority(d::NoSuchAuthority { unknown_: u() }),
+                StoreError::Invalid => E::InvalidCount(d::InvalidCount { unknown_: u() }),
+                StoreError::Exhausted => E::Exhausted(d::Exhausted { unknown_: u() }),
+                _ => E::VolumeOffline(d::VolumeOffline { unknown_: u() }),
+            })),
+        }
+    }
+}
+
+impl page_error::Server for Storage {
+    type Cap = Cap;
+
+    fn page_error<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: page_error::methods::page_error::Request<'a>,
+    ) -> Result<page_error::methods::page_error::Reply<'a>, Fail<'a, page_error::errors::Error<'a>>>
+    {
+        use page_error::errors::{Error as E, detail as d};
+        let id = ObjectId::from_octets(self.faulting);
+        let (page, length) = (req.offset / 4096, 4096);
+        let offset = page * length;
+        let size = self.size(self.faulting).unwrap_or(0);
+        match self.volume.check_page(id, page) {
+            Ok(()) => Ok(page_error::methods::page_error::Reply {
+                offset,
+                length,
+                unknown_: u(),
+            }),
+            Err(e) => Err(Fail::app(match e {
+                StoreError::Media => E::MediaError(d::MediaError {
+                    offset,
+                    length,
+                    unknown_: u(),
+                }),
+                StoreError::Checksum => E::ChecksumMismatch(d::ChecksumMismatch {
+                    offset,
+                    length,
+                    unknown_: u(),
+                }),
+                StoreError::NoSuchObject => E::ObjectDeleted(d::ObjectDeleted { unknown_: u() }),
+                StoreError::PastEnd => E::PastEnd(d::PastEnd {
+                    size,
+                    unknown_: u(),
+                }),
+                _ => E::VolumeOffline(d::VolumeOffline { unknown_: u() }),
+            })),
+        }
+    }
+}
+
+/// The badge says which interface a session is of.
+const STORE: u64 = 1;
+const SEQUENCE: u64 = 2;
+const PAGE_ERROR: u64 = 3;
+
+impl Serve for Storage {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        match req.badge {
+            STORE => store::dispatch(self, req, resp),
+            SEQUENCE => sequence::dispatch(self, req, resp),
+            PAGE_ERROR => page_error::dispatch(self, req, resp),
+            b => panic!("{b}"),
+        }
+    }
+}
+
+/// The name of an application's error, with its outcome and whether the
+/// call may be tried again.
+macro_rules! app_error {
+    ($call:expr) => {{
+        let e = $call.unwrap_err();
+        match e.kind {
+            ErrorKind::App(k) => (k.name().unwrap(), e.outcome, e.disposition),
+            k => panic!("{k:?}"),
+        }
+    }};
+}
+
+/// A manager keeps an object through `aspis.store/1`, over the store itself
+/// (ADR 0077, rules 1, 3 and 6).
+#[test]
+fn a_manager_keeps_an_object() {
+    use store::methods as m;
+    let (refused, none) = (Outcome::Refused, Disposition::NONE);
+    let mut l = Loop::new(Storage::new(), 0);
+    l.badge = STORE;
+    for _ in 0..3 {
+        let all = Rights(Rights::READ.0 | Rights::WRITE.0);
+        let pair = (l.world.make(memory(all, false)), l.world.make(session()));
+        l.server.ready.push(pair);
+    }
+    let mut c = store::Client { channel: l };
+    let create = |n, size, maximum| m::create::Request {
+        object: object(n),
+        size,
+        maximum,
+        unknown_: u(),
+    };
+    let one = [object(1)];
+    let commit = |ids| m::commit::Request {
+        objects: Seq::Slice(ids),
+        unknown_: u(),
+    };
+    let set = |attribute, value| m::set_attribute::Request {
+        object: object(1),
+        attribute,
+        value: Bytes::Borrowed(value),
+        unknown_: u(),
+    };
+    let resize = |size| m::resize::Request {
+        object: object(1),
+        size,
+        unknown_: u(),
+    };
+    let open = |n, maximum| m::open::Request {
+        object: object(n),
+        maximum,
+        unknown_: u(),
+    };
+
+    // The memory comes with its rights, and the page-error session with
+    // the checks of its interface.
+    let mut got = c.create(&OPTS, create(1, 5000, 100_000)).unwrap();
+    assert!(got.caps.take(got.reply.memory).is_some());
+    let errors = got
+        .caps
+        .take_session(got.reply.errors, &page_error::META, 0);
+    assert!(errors.is_ok());
+    let value = [7; 512];
+    c.set_attribute(&OPTS, set(0x100, &value)).unwrap();
+    c.commit(&OPTS, commit(&one)).unwrap();
+
+    // What a manager gets wrong is refused, and nothing ran.
+    let mut wrong = object(9);
+    wrong[..16].fill(0);
+    let invalid = m::create::Request {
+        object: wrong,
+        ..create(1, 0, 0)
+    };
+    for (req, name) in [
+        (create(1, 0, 0), "object_exists"),
+        (create(2, LARGEST + 1, 0), "too_large"),
+        (create(2, 0, u64::MAX), "too_large"),
+        (create(2, 1 << 40, 0), "no_space"),
+        (invalid, "invalid_object"),
+    ] {
+        assert_eq!(app_error!(c.create(&OPTS, req)), (name, refused, none));
+    }
+    assert_eq!(
+        app_error!(c.resize(&OPTS, resize(100_001))).0,
+        "over_maximum"
+    );
+    assert_eq!(
+        app_error!(c.open(&OPTS, open(1, 200_000))).0,
+        "over_maximum"
+    );
+    assert_eq!(app_error!(c.open(&OPTS, open(3, 0))).0, "no_such_object");
+    let twice = [object(1), object(1)];
+    let one_of_two = [object(1), object(3)];
+    for set in [&[][..], &twice] {
+        assert_eq!(app_error!(c.commit(&OPTS, commit(set))).0, "invalid_set");
+    }
+    assert_eq!(
+        app_error!(c.commit(&OPTS, commit(&one_of_two))).0,
+        "no_such_object"
+    );
+    assert_eq!(
+        app_error!(c.set_attribute(&OPTS, set(1, &[]))).0,
+        "invalid_attribute"
+    );
+
+    // An open object has one memory object, whoever opens it and how. A
+    // reader's lacks the right to write.
+    c.resize(&OPTS, resize(9000)).unwrap();
+    let got = c.open(&OPTS, open(1, 0)).unwrap();
+    assert_eq!(got.reply.size, 9000);
+    let read = m::open_read_only::Request {
+        object: object(1),
+        unknown_: u(),
+    };
+    let mut got = c.open_read_only(&OPTS, read).unwrap();
+    assert_eq!(got.reply.size, 9000);
+    let reader = got.caps.take(got.reply.memory).unwrap();
+    assert_eq!(c.channel.world.ids[&reader.0].rights, Rights::READ);
+    assert_eq!(c.channel.server.ready.len(), 2);
+
+    // An attribute of the longest value comes back whole.
+    let ask = |attribute| m::attribute::Request {
+        object: object(1),
+        attribute,
+        unknown_: u(),
+    };
+    let got = c.attribute(&OPTS, ask(0x100)).unwrap();
+    assert!(got.value.iter().eq(&value));
+    let remove = || m::remove_attribute::Request {
+        object: object(1),
+        attribute: 0x100,
+        unknown_: u(),
+    };
+    c.remove_attribute(&OPTS, remove()).unwrap();
+    assert_eq!(
+        app_error!(c.remove_attribute(&OPTS, remove())).0,
+        "no_such_attribute"
+    );
+    assert_eq!(
+        app_error!(c.attribute(&OPTS, ask(0x100))).0,
+        "no_such_attribute"
+    );
+
+    // Closed, it opens again for more octets.
+    let close = m::close::Request {
+        object: object(1),
+        unknown_: u(),
+    };
+    c.close(&OPTS, close).unwrap();
+    let _ = c.open(&OPTS, open(1, 200_000)).unwrap();
+    c.resize(&OPTS, resize(200_000)).unwrap();
+    let info = || m::info::Request { unknown_: u() };
+    let before = c.info(&OPTS, info()).unwrap();
+    assert_eq!((before.block_size, before.blocks), (4096, 2048));
+
+    // A deletion counts once it is committed.
+    let delete = m::delete::Request {
+        object: object(1),
+        unknown_: u(),
+    };
+    c.delete(&OPTS, delete).unwrap();
+    assert_eq!(app_error!(c.open(&OPTS, open(1, 0))).0, "no_such_object");
+    assert_eq!(
+        app_error!(c.create(&OPTS, create(1, 0, 0))).0,
+        "object_exists"
+    );
+    c.commit(&OPTS, commit(&one)).unwrap();
+    let _ = c.create(&OPTS, create(1, 0, 0)).unwrap();
+
+    // A device that fails ends the commit with an error that says nothing
+    // of whether it ran, and the next call is refused until a mount.
+    let disk = aspis_store::testing::objects::device(&mut c.channel.server.volume);
+    disk.fail_flush(0, true);
+    assert_eq!(
+        app_error!(c.commit(&OPTS, commit(&one))),
+        ("media_error", Outcome::Failed, none)
+    );
+    assert_eq!(
+        app_error!(c.commit(&OPTS, commit(&one))),
+        ("volume_offline", refused, Disposition::LATER)
+    );
+}
+
+/// A minting server takes numbers through `aspis.sequence/1` (ADR 0077, rule
+/// 4).
+#[test]
+fn a_minting_server_takes_sequence_blocks() {
+    let mut l = Loop::new(Storage::new(), 0);
+    let authority = Uuid::from_octets(AUTHORITY);
+    l.server.volume.add_authority(&authority).unwrap();
+    l.badge = SEQUENCE;
+    let mut c = sequence::Client { channel: l };
+    let ask = |authority, count| sequence::methods::reserve::Request {
+        authority,
+        count,
+        unknown_: u(),
+    };
+    assert_eq!(sequence::consts::MAX_BLOCK, aspis_store::MAX_SEQUENCE_BLOCK);
+    let mut next = None;
+    for count in [1, 100, sequence::consts::MAX_BLOCK] {
+        let got = c.reserve(&OPTS, ask(AUTHORITY, count)).unwrap();
+        assert_eq!(got.last - got.first + 1, u64::from(count));
+        assert!(next.is_none_or(|n| n == got.first));
+        next = Some(got.last + 1);
+    }
+    for (authority, count, name) in [
+        ([0x22; 16], 1, "no_such_authority"),
+        (AUTHORITY, 0, "invalid_count"),
+        (AUTHORITY, sequence::consts::MAX_BLOCK + 1, "invalid_count"),
+    ] {
+        let e = app_error!(c.reserve(&OPTS, ask(authority, count)));
+        assert_eq!(e, (name, Outcome::Refused, Disposition::NONE));
+    }
+    let disk = aspis_store::testing::objects::device(&mut c.channel.server.volume);
+    disk.fail_flush(0, true);
+    for _ in 0..2 {
+        assert_eq!(
+            app_error!(c.reserve(&OPTS, ask(AUTHORITY, 1))),
+            ("volume_offline", Outcome::Failed, Disposition::LATER)
+        );
+    }
+}
+
+/// A fault's handler asks `aspis.page_error/1` why a page isn't there (ADR
+/// 0077, rule 8).
+#[test]
+fn a_fault_handler_asks_why_a_page_isnt_there() {
+    use page_error::errors::Error as E;
+    let mut storage = Storage::new();
+    let id = ObjectId::from_octets(object(1));
+    let v = &mut storage.volume;
+    v.create(id, OWNER, 3 * 4096 - 5).unwrap();
+    let mut page = aspis_store::Block::ZERO;
+    page.0[9] = 9;
+    v.write_page(id, 1, &page).unwrap();
+    v.commit(&[id]).unwrap();
+    // The write of the page itself, the only block that starts so.
+    let disk = aspis_store::testing::objects::device(v);
+    let starts = |b: &u64| disk.image().block(*b)[..12] == page.0[..12];
+    let at = disk.image().written().find(starts).unwrap();
+
+    let mut l = Loop::new(storage, 0);
+    l.badge = PAGE_ERROR;
+    let mut c = page_error::Client { channel: l };
+    let ask = |offset| page_error::methods::page_error::Request {
+        offset,
+        unknown_: u(),
+    };
+    for offset in [0, 4096, 8191, 3 * 4096 - 1] {
+        let got = c.page_error(&OPTS, ask(offset)).unwrap();
+        assert_eq!((got.offset, got.length), (offset / 4096 * 4096, 4096));
+    }
+    let e = c.page_error(&OPTS, ask(3 * 4096)).unwrap_err();
+    assert!(matches!(e.kind, ErrorKind::App(E::PastEnd(ref d)) if d.size == 3 * 4096 - 5));
+    aspis_store::testing::objects::device(&mut c.channel.server.volume).break_block(at);
+    let e = c.page_error(&OPTS, ask(5000)).unwrap_err();
+    // The key is what the pager's Fail gives the kernel.
+    let key = e.raw.as_ref().unwrap().key;
+    assert_eq!((key.interface, key.code), (page_error::ID, 1));
+    assert_eq!(e.outcome, Outcome::Failed);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(E::MediaError(ref d)) if (d.offset, d.length) == (4096, 4096)
+    ));
+    let v = &mut c.channel.server.volume;
+    let disk = aspis_store::testing::objects::device(v);
+    disk.mend();
+    assert!(c.page_error(&OPTS, ask(5000)).is_ok());
+    c.channel.server.volume.delete(id).unwrap();
+    let e = c.page_error(&OPTS, ask(0)).unwrap_err();
+    assert!(matches!(e.kind, ErrorKind::App(E::ObjectDeleted(_))));
+}
+
+/// No request or reply of the storage server's three interfaces spills, so
+/// the server allocates nothing for a call, on the path that write-back
+/// takes too (ADR 0077, rule 7). The stubs' sizes are the metadata's.
+#[test]
+fn nothing_the_storage_server_says_spills() {
+    for meta in [&store::META, &sequence::META, &page_error::META] {
+        for m in meta.methods {
+            assert!(!m.request.may_spill, "{}.{}", meta.name, m.name);
+            let reply = m.reply.expect("no one-way method");
+            assert!(!reply.may_spill, "{}.{}", meta.name, m.name);
+        }
+        assert_eq!(meta.session_rights, FLOOR, "{}", meta.name);
+        assert_eq!(meta.grant_since, None);
+    }
+    // The largest commit and the longest attribute, which come nearest.
+    assert_eq!(
+        store::consts::MAX_SET as usize,
+        aspis_store::format::log::MAX_SET
+    );
+    assert_eq!(
+        store::consts::MAX_ATTRIBUTE as usize,
+        aspis_store::format::record::MAX_ATTRIBUTE
+    );
+    let ids: Vec<[u8; 32]> = (0..16).map(object).collect();
+    let largest = store::methods::commit::Request {
+        objects: Seq::Slice(&ids),
+        unknown_: u(),
+    };
+    let body = raw_body(|w| largest.encode(w, &EncodeCx::ANY));
+    assert_eq!(body.len(), 520);
+    // A manager's own memory never leaves the node, and why a page isn't
+    // there does.
+    assert!(store::META.local && sequence::META.local && !page_error::META.local);
 }

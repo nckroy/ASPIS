@@ -36,6 +36,9 @@ idl-fixtures.workspace = true
 # The kernel's layouts the [kernel] interfaces' buffer codecs read.
 aspis-kdebug.workspace = true
 aspis-ksmmu.workspace = true
+# The object store, behind the storage server's interfaces in a test.
+aspis-object-id.workspace = true
+aspis-store = { workspace = true, features = ["testing"] }
 kipc.workspace = true
 kjob.workspace = true
 klog.workspace = true
