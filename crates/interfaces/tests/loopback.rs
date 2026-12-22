@@ -1376,6 +1376,7 @@ impl display::Server for Screen {
                 line: 1,
                 rows: 37,
                 columns: 100,
+                first_row: 7,
                 cursor_row: 36,
                 cursor_column: 0,
                 cell_width: 8,
@@ -1392,6 +1393,11 @@ impl display::Server for Screen {
         cx: &Ctx<'a, Cap>,
         req: display::methods::import_buffer::Request<'a>,
     ) -> Result<display::methods::import_buffer::Reply<'a>, DisplayFail<'a>> {
+        if !self.claimed {
+            return Err(Fail::app(display::errors::Error::NotClaimed(
+                display::errors::detail::NotClaimed { unknown_: u() },
+            )));
+        }
         let memory = cx.cap(req.memory).cloned().unwrap();
         self.buffers.push((memory, req.stride));
         Ok(display::methods::import_buffer::Reply {
@@ -1414,6 +1420,11 @@ impl display::Server for Screen {
         req: display::methods::present::Request<'a>,
     ) -> Result<display::methods::present::Reply<'a>, DisplayFail<'a>> {
         self.damage = req.damage.iter().collect();
+        if req.buffer == 0 || req.buffer as usize > self.buffers.len() {
+            return Err(Fail::app(display::errors::Error::BufferLost(
+                display::errors::detail::BufferLost { unknown_: u() },
+            )));
+        }
         Ok(display::methods::present::Reply {
             frame: 1,
             unknown_: u(),
@@ -1450,14 +1461,6 @@ fn a_displays_client_claims_imports_and_presents() {
     let mut c = display::Client {
         channel: Loop::new(Screen::default(), 0),
     };
-    let claim = || display::methods::claim::Request {
-        output: 0,
-        unknown_: u(),
-    };
-    let console = c.claim(&OPTS, claim()).unwrap().console.unwrap();
-    assert_eq!((console.position, console.cursor_row), (4096, 36));
-    assert_eq!(c.claim(&OPTS, claim()).unwrap().console, None);
-
     // The driver gets the memory to read, and never to write (ADR 0080,
     // rule 2).
     let rw = Rights::READ.union(Rights::WRITE);
@@ -1465,7 +1468,7 @@ fn a_displays_client_claims_imports_and_presents() {
         .channel
         .world
         .make(kernel_object("aspis.kernel.memory", rw));
-    let import = display::methods::import_buffer::Request {
+    let import = || display::methods::import_buffer::Request {
         memory: CapArg::Share(&memory),
         format: display::types::PixelFormat::BGRX8888,
         width: 800,
@@ -1473,7 +1476,24 @@ fn a_displays_client_claims_imports_and_presents() {
         stride: 3200,
         unknown_: u(),
     };
-    let buffer = c.import_buffer(&OPTS, import).unwrap().buffer;
+    // An import needs a claim.
+    let e = c.import_buffer(&OPTS, import()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(display::errors::Error::NotClaimed(_))
+    ));
+
+    let claim = || display::methods::claim::Request {
+        output: 0,
+        unknown_: u(),
+    };
+    let console = c.claim(&OPTS, claim()).unwrap().console.unwrap();
+    assert_eq!((console.position, console.cursor_row), (4096, 36));
+    assert_eq!(console.first_row, 7);
+    assert_eq!(c.claim(&OPTS, claim()).unwrap().console, None);
+
+    let buffer = c.import_buffer(&OPTS, import()).unwrap().buffer;
     let CapIn::Slot(got) = c.channel.server.buffers[0].0.clone() else {
         panic!("the driver's own");
     };
@@ -1485,14 +1505,22 @@ fn a_displays_client_claims_imports_and_presents() {
         width: 80,
         height: 16,
     }];
-    let present = display::methods::present::Request {
+    let present = |buffer| display::methods::present::Request {
         output: 0,
         buffer,
         damage: Seq::Slice(&damage),
         unknown_: u(),
     };
-    assert_eq!(c.present(&OPTS, present).unwrap().frame, 1);
+    assert_eq!(c.present(&OPTS, present(buffer)).unwrap().frame, 1);
     assert_eq!(c.channel.server.damage, damage);
+    // A frame that couldn't be read whole may be drawn in part, so it isn't
+    // a refusal.
+    let e = c.present(&OPTS, present(buffer + 1)).unwrap_err();
+    assert_ne!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(display::errors::Error::BufferLost(_))
+    ));
 
     let flip = display::methods::flip::Request {
         output: 0,

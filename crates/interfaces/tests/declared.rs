@@ -190,11 +190,16 @@ fn what_each_device_interface_declares() {
                 "error no_such_buffer!",
                 "error bad_damage!",
                 "error not_supported!",
+                "error output_gone!",
+                "error buffer_lost",
+                "error no_memory!",
                 "outputs",
-                "claim no_such_output already_claimed",
-                "import_buffer bad_buffer too_many_buffers <memory:aspis.kernel.memory(read)",
+                "claim no_such_output already_claimed output_gone",
+                "import_buffer not_claimed bad_buffer too_many_buffers no_memory \
+                 <memory:aspis.kernel.memory(read)",
                 "drop_buffer no_such_buffer",
-                "present no_such_output not_claimed no_such_buffer bad_damage",
+                "present no_such_output not_claimed no_such_buffer bad_damage output_gone \
+                 buffer_lost",
                 "points no_such_output >released:aspis.kernel.eventcount(read) \
                  >presented:aspis.kernel.eventcount(read)",
                 "set_mode no_such_output not_claimed not_supported",

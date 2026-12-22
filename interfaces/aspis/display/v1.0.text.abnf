@@ -250,6 +250,30 @@ e-not-supported---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-not-supported---unknowns = e-not-supported---unknown *( "," e-not-supported---unknown )
 
+; error "output_gone": its detail
+e-output-gone = "{" *1( e-output-gone---unknowns ) "}"
+    ; constraint: ascending e-output-gone---unknown-tag
+e-output-gone---unknown = %x22 "@" e-output-gone---unknown-tag %x22 ":" json-bytes
+e-output-gone---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-output-gone---unknowns = e-output-gone---unknown *( "," e-output-gone---unknown )
+
+; error "buffer_lost": its detail
+e-buffer-lost = "{" *1( e-buffer-lost---unknowns ) "}"
+    ; constraint: ascending e-buffer-lost---unknown-tag
+e-buffer-lost---unknown = %x22 "@" e-buffer-lost---unknown-tag %x22 ":" json-bytes
+e-buffer-lost---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-buffer-lost---unknowns = e-buffer-lost---unknown *( "," e-buffer-lost---unknown )
+
+; error "no_memory": its detail
+e-no-memory = "{" *1( e-no-memory---unknowns ) "}"
+    ; constraint: ascending e-no-memory---unknown-tag
+e-no-memory---unknown = %x22 "@" e-no-memory---unknown-tag %x22 ":" json-bytes
+e-no-memory---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-memory---unknowns = e-no-memory---unknown *( "," e-no-memory---unknown )
+
 ; pixel_format
 t-pixel-format---number = json-uint
     ; constraint: not one of 1, 2
@@ -321,6 +345,9 @@ t-console--rows---value = json-uint
 t-console--columns = %x22 %s"columns" %x22 ":" t-console--columns---value
 t-console--columns---value = json-uint
     ; constraint: at most 4294967295
+t-console--first-row = %x22 %s"first_row" %x22 ":" t-console--first-row---value
+t-console--first-row---value = json-uint
+    ; constraint: at most 4294967295
 t-console--cursor-row = %x22 %s"cursor_row" %x22 ":" t-console--cursor-row---value
 t-console--cursor-row---value = json-uint
     ; constraint: at most 4294967295
@@ -338,21 +365,22 @@ t-console--level---value = json-uint
     ; constraint: at most 255
 t-console---unknown = %x22 "@" t-console---unknown-tag %x22 ":" json-bytes
 t-console---unknown-tag = json-uint
-    ; constraint: in 10..65535
+    ; constraint: in 11..65535
 t-console---unknowns = t-console---unknown *( "," t-console---unknown )
 t-console---a1 = "," t-console--line t-console---a2
 t-console---a2 = "," t-console--rows t-console---a3
 t-console---a3 = "," t-console--columns t-console---a4
-t-console---a4 = "," t-console--cursor-row t-console---a5
-t-console---a5 = "," t-console--cursor-column t-console---a6
-t-console---a6 = "," t-console--cell-width t-console---a7
-t-console---a7 = "," t-console--cell-height t-console---a8
-t-console---a8 = "," t-console--level t-console---a9
-t-console---a9 = *1( "," t-console---unknowns )
+t-console---a4 = "," t-console--first-row t-console---a5
+t-console---a5 = "," t-console--cursor-row t-console---a6
+t-console---a6 = "," t-console--cursor-column t-console---a7
+t-console---a7 = "," t-console--cell-width t-console---a8
+t-console---a8 = "," t-console--cell-height t-console---a9
+t-console---a9 = "," t-console--level t-console---a10
+t-console---a10 = *1( "," t-console---unknowns )
     ; constraint: ascending t-console---unknown-tag
 
 ; console, strict
-r-console = "{" r-console--position "," r-console--line "," r-console--rows "," r-console--columns "," r-console--cursor-row "," r-console--cursor-column "," r-console--cell-width "," r-console--cell-height "," r-console--level "}"
+r-console = "{" r-console--position "," r-console--line "," r-console--rows "," r-console--columns "," r-console--first-row "," r-console--cursor-row "," r-console--cursor-column "," r-console--cell-width "," r-console--cell-height "," r-console--level "}"
 r-console--position = %x22 %s"position" %x22 ":" r-console--position---value
 r-console--position---value = %x22 r-console--position---value---digits %x22
 r-console--position---value---digits = json-uint
@@ -365,6 +393,9 @@ r-console--rows---value = json-uint
     ; constraint: at most 4294967295
 r-console--columns = %x22 %s"columns" %x22 ":" r-console--columns---value
 r-console--columns---value = json-uint
+    ; constraint: at most 4294967295
+r-console--first-row = %x22 %s"first_row" %x22 ":" r-console--first-row---value
+r-console--first-row---value = json-uint
     ; constraint: at most 4294967295
 r-console--cursor-row = %x22 %s"cursor_row" %x22 ":" r-console--cursor-row---value
 r-console--cursor-row---value = json-uint

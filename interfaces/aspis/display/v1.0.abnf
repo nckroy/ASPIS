@@ -205,6 +205,36 @@ e-not-supported---tail = tail-count *e-not-supported---opt
     ; constraint: exactly tail-count e-not-supported---opt elements
 e-not-supported---opt = e-not-supported---unknown
 
+; error "output_gone": its detail
+e-output-gone = e-output-gone---tail
+e-output-gone---unknown = e-output-gone---unknown-tag octets
+e-output-gone---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-output-gone---tail = tail-count *e-output-gone---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-output-gone---opt elements
+e-output-gone---opt = e-output-gone---unknown
+
+; error "buffer_lost": its detail
+e-buffer-lost = e-buffer-lost---tail
+e-buffer-lost---unknown = e-buffer-lost---unknown-tag octets
+e-buffer-lost---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-buffer-lost---tail = tail-count *e-buffer-lost---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-buffer-lost---opt elements
+e-buffer-lost---opt = e-buffer-lost---unknown
+
+; error "no_memory": its detail
+e-no-memory = e-no-memory---tail
+e-no-memory---unknown = e-no-memory---unknown-tag octets
+e-no-memory---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-memory---tail = tail-count *e-no-memory---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-memory---opt elements
+e-no-memory---opt = e-no-memory---unknown
+
 ; pixel_format
 t-pixel-format = u8
 
@@ -225,16 +255,16 @@ r-output = u32 u32 u32 t-pixel-format %x00.00.00.00
 t-rect = u32 u32 u32 u32
 
 ; console
-t-console = u64 u32 u32 u32 u32 u32 u32 u32 u8 t-console---tail
+t-console = u64 u32 u32 u32 u32 u32 u32 u32 u32 u8 t-console---tail
 t-console---unknown = t-console---unknown-tag octets
-t-console---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
-    ; constraint: at least 10
+t-console---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
+    ; constraint: at least 11
 t-console---tail = tail-count *t-console---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-console---opt elements
 t-console---opt = t-console---unknown
 
 ; console, strict
-r-console = u64 u32 u32 u32 u32 u32 u32 u32 u8 %x00.00.00.00
+r-console = u64 u32 u32 u32 u32 u32 u32 u32 u32 u8 %x00.00.00.00
 
 ; types the use lines import, read at the minor each names

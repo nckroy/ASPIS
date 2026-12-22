@@ -9,18 +9,28 @@ edition 2026;
 //! memory, and presents them with the rectangles that changed. A driver
 //! allocates no buffers for clients.
 //!
-//! **Claims.** One session at a time has an output. Its claim and its
-//! buffers end with the session.
+//! **Claims.** One session at a time has an output. The claim and its
+//! buffers belong to the session capability that made it: a duplicate of the
+//! session doesn't share them, and they end with the session. A newer
+//! session of the same grant takes the output over, and the older one's
+//! buffers end, so a client that starts again isn't locked out by its own
+//! dead session. When a claim ends, the screen keeps its last picture.
 //!
-//! **Frames.** Each output numbers what is presented on it from 1, and
-//! never goes back. Its two eventcounts (`points`) count in the same
-//! numbers: a frame's buffer is released once `released` has reached the
-//! frame's number, and `presented` counts the frames that reached the
-//! screen. From `present` until its release a buffer is busy, and the client
-//! doesn't write it (rule 3).
+//! **Frames.** Each output numbers what is presented on it from 1 in each
+//! run of the driver, and never goes back in it. A client that binds again
+//! reads the counts again. The output's two eventcounts (`points`) count in
+//! the same numbers: a frame's buffer is released once `released` has
+//! reached the frame's number, and `presented` stands at the last frame that
+//! reached the screen. From `present` until its release a buffer is busy,
+//! and the client doesn't write it (rule 3).
 //!
-//! C20b wrote this draft from the record. It is C24's from here on: C24 may
-//! change any of it, and publishes 1.0.
+//! **Written pages.** Every page of a buffer that lies under the damage must
+//! have been written once. A page that was never touched can't be read, and
+//! `present` answers `buffer_lost`.
+//!
+//! C20b wrote this draft from the record, and C24 completed it with the
+//! first driver. It isn't published: that waits for the first real client,
+//! Display SVG (C45), or the first hardware driver (C48).
 //!
 //! Its object ID is `reserved(0x020e)`, its number in ADR 0070's
 //! well-known table (rule 5).
@@ -63,14 +73,21 @@ interface display {
 
     /// The kernel's console, at the moment the kernel stopped drawing it
     /// (rule 7). With the log ring it lets the client lay out the same text.
+    /// The servers' records there, whose tags start with `user:`, were never
+    /// on the screen.
     struct console {
         /// The log ring's position of the first record on the screen.
         position: u64,
-        /// Which line of that record is the screen's first.
+        /// Which line of that record is on the first text row, from 0. It is
+        /// one past the record's last line when that row holds only the
+        /// empty line after it.
         line: u32,
         /// The size of the screen in cells.
         rows: u32,
         columns: u32,
+        /// The first text row. The rows above it hold the kernel's title and
+        /// logo, and never scroll.
+        first_row: u32,
         /// Where the cursor is, in cells from the top left.
         cursor_row: u32,
         cursor_column: u32,
@@ -86,17 +103,20 @@ interface display {
     [refused]
     error no_such_output = 1;
 
-    /// Another session has claimed the output.
+    /// A session of another grant has claimed the output.
     [refused]
     error already_claimed = 2;
 
-    /// This session hasn't claimed the output.
+    /// This session hasn't claimed the output, or a newer session of its
+    /// grant has taken it over.
     [refused]
     error not_claimed = 3;
 
     /// The buffer's shape doesn't hold: a size of 0, a stride shorter than a
-    /// row, a format the driver doesn't read, or more octets than the memory
-    /// object has.
+    /// row or not a whole number of pixels, a format the driver doesn't read,
+    /// or rows, `stride` times `height` octets, that are more than the driver
+    /// takes or than the memory object has. Or the memory isn't an anonymous
+    /// memory object: one with a pager is refused.
     [refused]
     error bad_buffer = 4;
 
@@ -108,8 +128,9 @@ interface display {
     [refused]
     error no_such_buffer = 6;
 
-    /// The buffer isn't as large as the output, or a rectangle isn't inside
-    /// it.
+    /// The buffer isn't as large as the output, a rectangle isn't inside it,
+    /// or the rectangles' areas add up to more than the output's. One bad
+    /// rectangle refuses the whole call.
     [refused]
     error bad_damage = 7;
 
@@ -118,19 +139,39 @@ interface display {
     [refused]
     error not_supported = 8;
 
+    /// The output is no longer this driver's: another driver has changed what
+    /// is scanned out, and retired the boot framebuffer first (rule 6).
+    [refused]
+    error output_gone = 9;
+
+    /// The buffer's memory couldn't be read under the damage: the client
+    /// revoked, destroyed or decommitted it, or never wrote a page of it.
+    /// Part of the damage may be on the screen, and no frame was counted. The
+    /// client drops the buffer, imports another, and presents the same damage
+    /// again.
+    error buffer_lost = 10;
+
+    /// The driver has no memory left for the buffer's mapping.
+    [refused, retry(later)]
+    error no_memory = 11;
+
     /// The driver's outputs.
     [group(read), readonly]
     @1 outputs() -> (outputs: seq<output, max_outputs>);
 
     /// Claims an output for this session alone. If the kernel drew its
     /// console there until now, it stops, and `console` is what was on the
-    /// screen. Otherwise `console` is absent.
+    /// screen. Otherwise `console` is absent, and the client paints
+    /// everything. A claim that this session has already changes nothing.
     [group(draw)]
-    @2 claim(output: u32) -> (console: console?) error(no_such_output, already_claimed);
+    @2 claim(output: u32) -> (console: console?) error(no_such_output, already_claimed, output_gone);
 
     /// Imports a buffer: `height` rows of `width` pixels, a row every
     /// `stride` octets, from the start of the client's `memory`. The driver
-    /// maps it only to read it. `buffer` names it in this session.
+    /// maps it only to read it. The session needs a claim, and the buffer
+    /// ends with it. `buffer` names it, and no other buffer gets that ID
+    /// while the driver runs. The buffer's size is compared with an output's
+    /// when it is presented there.
     [group(draw)]
     @3 import_buffer(
         memory: cap<aspis.kernel.memory/1, read>,
@@ -138,7 +179,7 @@ interface display {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> (buffer: u32) error(bad_buffer, too_many_buffers);
+    ) -> (buffer: u32) error(not_claimed, bad_buffer, too_many_buffers, no_memory);
 
     /// Ends a buffer. If it is busy, the driver keeps its memory until it is
     /// released, and takes no new frame of it.
@@ -150,7 +191,7 @@ interface display {
     /// With no rectangle, nothing changed. `frame` is the frame's number.
     [group(draw)]
     @5 present(output: u32, buffer: u32, damage: seq<rect, max_damage>) -> (frame: u64)
-        error(no_such_output, not_claimed, no_such_buffer, bad_damage);
+        error(no_such_output, not_claimed, no_such_buffer, bad_damage, output_gone, buffer_lost);
 
     /// An output's eventcounts, which only the driver advances: the last
     /// frame whose buffer it has released, and the frames that reached the

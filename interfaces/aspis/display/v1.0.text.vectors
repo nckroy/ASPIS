@@ -50,26 +50,27 @@ ok@m-claim--reply	ok {}
 ok@m-claim--reply	ok
 ok@m-claim--reply	failed aspis.display/1!no_such_output
 ok@m-claim--reply	failed aspis.display/1!already_claimed
+ok@m-claim--reply	failed aspis.display/1!output_gone
 ok@m-claim--reply	refused aspis.rpc/1!malformed
 ok@m-claim--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-claim--results	{"console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-ok@m-claim--reply	ok {"console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-ok@m-claim--results	{"console":{"position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}}
-ok@m-claim--reply	ok {"console":{"position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}}
+ok@m-claim--results	{"console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+ok@m-claim--reply	ok {"console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+ok@m-claim--results	{"console":{"position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}}
+ok@m-claim--reply	ok {"console":{"position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}}
 ok@m-claim--results	{"@2":"AQI"}
 ok@m-claim--reply	ok {"@2":"AQI"}
-ok@m-claim--results	{"console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0},"@2":"AQI"}
-ok@m-claim--reply	ok {"console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0},"@2":"AQI"}
+ok@m-claim--results	{"console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0},"@2":"AQI"}
+ok@m-claim--reply	ok {"console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0},"@2":"AQI"}
 err@m-claim--results	{ }
 err@m-claim--reply	ok { }
 err@m-claim--reply	OK {}
-err@m-claim--results	{ "console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-err@m-claim--results	{"console":{"position":0,"line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-errc@m-claim--results	{"console":{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-err@m-claim--reply	ok { "console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-err@m-claim--reply	OK {"console":{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-err@m-claim--reply	ok {"console":{"position":0,"line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
-errc@m-claim--reply	ok {"console":{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+err@m-claim--results	{ "console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+err@m-claim--results	{"console":{"position":0,"line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+errc@m-claim--results	{"console":{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+err@m-claim--reply	ok { "console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+err@m-claim--reply	OK {"console":{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+err@m-claim--reply	ok {"console":{"position":0,"line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
+errc@m-claim--reply	ok {"console":{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}}
 ok@m-import-buffer--args	{"memory":{"cap":0},"format":"bgrx8888","width":0,"height":0,"stride":0}
 ok@m-import-buffer--call	aspis.display/1/import_buffer 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"memory":{"cap":0},"format":"bgrx8888","width":0,"height":0,"stride":0}
 ok@m-import-buffer--call	aspis.display/1/import_buffer 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -106,8 +107,10 @@ err@m-import-buffer--call	aspis.display/1/import_buffer 0e8a3c1f-5b7d-8e2a-9c4f-
 ok@m-import-buffer--results	{"buffer":0}
 ok@m-import-buffer--reply	ok {"buffer":0}
 ok@m-import-buffer--reply	ok
+ok@m-import-buffer--reply	failed aspis.display/1!not_claimed
 ok@m-import-buffer--reply	failed aspis.display/1!bad_buffer
 ok@m-import-buffer--reply	failed aspis.display/1!too_many_buffers
+ok@m-import-buffer--reply	failed aspis.display/1!no_memory
 ok@m-import-buffer--reply	refused aspis.rpc/1!malformed
 ok@m-import-buffer--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-import-buffer--results	{"buffer":1}
@@ -189,6 +192,8 @@ ok@m-present--reply	failed aspis.display/1!no_such_output
 ok@m-present--reply	failed aspis.display/1!not_claimed
 ok@m-present--reply	failed aspis.display/1!no_such_buffer
 ok@m-present--reply	failed aspis.display/1!bad_damage
+ok@m-present--reply	failed aspis.display/1!output_gone
+ok@m-present--reply	failed aspis.display/1!buffer_lost
 ok@m-present--reply	refused aspis.rpc/1!malformed
 ok@m-present--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-present--results	{"frame":"1"}
@@ -384,6 +389,18 @@ ok@e-not-supported	{}
 ok@e-not-supported	{"@1":"AQI"}
 err@e-not-supported	{ }
 err@e-not-supported	{ "@1":"AQI"}
+ok@e-output-gone	{}
+ok@e-output-gone	{"@1":"AQI"}
+err@e-output-gone	{ }
+err@e-output-gone	{ "@1":"AQI"}
+ok@e-buffer-lost	{}
+ok@e-buffer-lost	{"@1":"AQI"}
+err@e-buffer-lost	{ }
+err@e-buffer-lost	{ "@1":"AQI"}
+ok@e-no-memory	{}
+ok@e-no-memory	{"@1":"AQI"}
+err@e-no-memory	{ }
+err@e-no-memory	{ "@1":"AQI"}
 ok@t-pixel-format	"bgrx8888"
 ok@t-pixel-format	"rgbx8888"
 ok@t-pixel-format	255
@@ -437,61 +454,65 @@ err@t-rect	{"y":0,"x":0,"width":0,"height":0}
 err@t-rect	{ "x":1,"y":1,"width":1,"height":1}
 errc@t-rect	{"x":99999999999999999999,"y":1,"width":1,"height":1}
 err@t-rect	{"y":1,"x":1,"width":1,"height":1}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-ok@t-console	{"position":"18446744073709551615","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"1","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":4294967295,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":1,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":4294967295,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":1,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":4294967295,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":1,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":4294967295,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":1,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":4294967295,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":1,"cell_width":0,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":4294967295,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":1,"cell_height":0,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":4294967295,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":1,"level":0}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":255}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":1}
-ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0,"@10":"AQI"}
-ok@t-console	{"position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1,"@10":"AQI"}
-err@t-console	{ "position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@t-console	{"position":0,"line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-errc@t-console	{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@t-console	{"line":0,"position":"0","rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@t-console	{ "position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-err@t-console	{"position":1,"line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-errc@t-console	{"position":"1","line":99999999999999999999,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-err@t-console	{"line":1,"position":"1","rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-ok@r-console	{"position":"18446744073709551615","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"1","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":4294967295,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":1,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":4294967295,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":1,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":4294967295,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":1,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":4294967295,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":1,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":4294967295,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":1,"cell_width":0,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":4294967295,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":1,"cell_height":0,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":4294967295,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":1,"level":0}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":255}
-ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":1}
-err@r-console	{ "position":"0","line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@r-console	{"position":0,"line":0,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-errc@r-console	{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@r-console	{"line":0,"position":"0","rows":0,"columns":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
-err@r-console	{ "position":"1","line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-err@r-console	{"position":1,"line":1,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-errc@r-console	{"position":"1","line":99999999999999999999,"rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
-err@r-console	{"line":1,"position":"1","rows":1,"columns":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+ok@t-console	{"position":"18446744073709551615","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"1","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":4294967295,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":1,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":4294967295,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":1,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":4294967295,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":1,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":4294967295,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":1,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":4294967295,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":1,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":4294967295,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":1,"cell_width":0,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":4294967295,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":1,"cell_height":0,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":4294967295,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":1,"level":0}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":255}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":1}
+ok@t-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0,"@11":"AQI"}
+ok@t-console	{"position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1,"@11":"AQI"}
+err@t-console	{ "position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@t-console	{"position":0,"line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+errc@t-console	{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@t-console	{"line":0,"position":"0","rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@t-console	{ "position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+err@t-console	{"position":1,"line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+errc@t-console	{"position":"1","line":99999999999999999999,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+err@t-console	{"line":1,"position":"1","rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+ok@r-console	{"position":"18446744073709551615","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"1","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":4294967295,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":1,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":4294967295,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":1,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":4294967295,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":1,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":4294967295,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":1,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":4294967295,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":1,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":4294967295,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":1,"cell_width":0,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":4294967295,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":1,"cell_height":0,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":4294967295,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":1,"level":0}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":255}
+ok@r-console	{"position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":1}
+err@r-console	{ "position":"0","line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@r-console	{"position":0,"line":0,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+errc@r-console	{"position":"0","line":99999999999999999999,"rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@r-console	{"line":0,"position":"0","rows":0,"columns":0,"first_row":0,"cursor_row":0,"cursor_column":0,"cell_width":0,"cell_height":0,"level":0}
+err@r-console	{ "position":"1","line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+err@r-console	{"position":1,"line":1,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+errc@r-console	{"position":"1","line":99999999999999999999,"rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
+err@r-console	{"line":1,"position":"1","rows":1,"columns":1,"first_row":1,"cursor_row":1,"cursor_column":1,"cell_width":1,"cell_height":1,"level":1}
