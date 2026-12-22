@@ -52,6 +52,7 @@ members = [
     "crates/seal",
     "crates/unlock",
     "crates/x509",
+    "crates/tree",
     "crates/idl-rt",
     "crates/call",
     "crates/session",

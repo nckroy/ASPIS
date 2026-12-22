@@ -67,6 +67,9 @@ jobs:
           # The grammars idlc generates beside each IDL file (ADR 0067,
           # rule 9), with their "; uses:" grammars from grammars/.
           "$RUNNER_TEMP/abnf/bin/python" -I tools/ci/check-grammars.py --uses grammars interfaces crates/idl/tests/data/interfaces
+          # The authorization tree's golden vectors, recomputed from ADR
+          # 0084's text (rule 13).
+          python3 -I tools/ci/check-tree-golden.py
 
       # The second checker of the differential pair, which also checks that
       # grammars/core.abnf matches the call-language note (ADR 0062, rule 8).

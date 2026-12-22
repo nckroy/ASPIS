@@ -739,6 +739,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-tree"
+version = "0.1.0"
+dependencies = [
+ "abnf",
+ "aspis-crypto",
+ "aspis-object-id",
+]
+
+[[package]]
 name = "aspis-unlock"
 version = "0.1.0"
 dependencies = [
