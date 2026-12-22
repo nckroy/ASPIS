@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# cargo-deny's checks of the product's own lock file: its licenses and
+# where its crates come from (ADR 0008, rule 4). `cargo xtask fuzz build`
+# runs them beside the fuzz workspace's (fuzz/deny.toml), since CI has
+# cargo-deny there.
+
+[graph]
+# Every feature, so an optional dependency that somebody turns on later was
+# checked before.
+all-features = true
+# What ASPIS is built for, and on. Without a list, cargo-deny counts the
+# dependencies of every target that a crate names.
+targets = [
+    "aarch64-unknown-none",
+    "aarch64-unknown-uefi",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+confidence-threshold = 0.9
+include-dev = true
+# The permissive licenses ADR 0008, rule 4 allows.
+# BSD has two forms; arrayref, under the logo tool, has the shorter one.
+allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-2-Clause", "BSD-3-Clause"]
+unused-allowed-license = "allow"
+# ASPIS's own crates are unpublished, and MPL-2.0. So is the vendored
+# quinn-proto unpublished: it is `MIT OR Apache-2.0` (its PATCHES.md).
+private = { ignore = true }
+
+# Unicode's tables, in what procedural macros are built with. They run only
+# while ASPIS is built, and are never linked into it (fuzz/deny.toml).
+[[licenses.exceptions]]
+crate = "unicode-ident"
+allow = ["Unicode-3.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

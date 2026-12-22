@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# What the vendored quinn-proto takes from `std` (C29).
+
+[package]
+name = "aspis-quic-std"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "What the vendored quinn-proto takes from std, over core and alloc"
+autotests = false
+
+[dependencies]
+bytes.workspace = true
+# For quinn's CUBIC, which needs a cube root.
+libm.workspace = true
+
+[lints]
+workspace = true

@@ -170,3 +170,20 @@ path = "crates/crypto/tests/data/acvp/*.json"
 precedence = "override"
 SPDX-FileCopyrightText = "National Institute of Standards and Technology (not subject to copyright in the United States)"
 SPDX-License-Identifier = "NIST-Software"
+
+# quinn-proto, vendored with ASPIS's patches (C29). Its files have no
+# notices of their own. ASPIS's changes to them are under the same two
+# licenses: third_party/quinn-proto/PATCHES.md, which has its own notice,
+# lists them.
+[[annotations]]
+path = [
+    "third_party/quinn-proto/src/**",
+    "third_party/quinn-proto/Cargo.toml",
+    "third_party/quinn-proto/Cargo.toml.orig",
+    "third_party/quinn-proto/rustfmt.toml",
+    "third_party/quinn-proto/LICENSE-APACHE",
+    "third_party/quinn-proto/LICENSE-MIT",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2018 The quinn Developers"
+SPDX-License-Identifier = "MIT OR Apache-2.0"

@@ -1,0 +1,44 @@
+# quinn-proto 0.11.19 from crates.io, vendored for ASPIS (C29). PATCHES.md
+# lists what was changed. This manifest is upstream's, cut to what ASPIS
+# builds: Cargo.toml.orig is upstream's own. Gone are its features, which
+# ASPIS turned all off, the dependencies that only they or a browser's
+# target took, and the dependencies of its tests.
+
+[package]
+name = "quinn-proto"
+version = "0.11.19"
+edition = "2021"
+rust-version = "1.85"
+description = "State machine for the QUIC transport protocol"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/quinn-rs/quinn"
+publish = false
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+path = "src/lib.rs"
+# Upstream's tests need its own manifest, `std` and *ring*. PATCHES.md says
+# how they were run.
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+# What quinn takes from `std`, over `core` and `alloc`, linked under that
+# name.
+aspis-quic-std = { path = "../../crates/quic-std" }
+bytes = { version = "1.12.2", default-features = false }
+rand = { version = "0.10.5", default-features = false, features = ["std_rng"] }
+slab = { version = "0.4.12", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
+tinyvec = { version = "1.13.3", default-features = false, features = ["alloc"] }
+tracing = { version = "0.1.45", default-features = false }
+
+[lints.rust]
+# Upstream's features are named in its source and not declared here, so
+# none can be turned on. `fuzzing` is upstream's own.
+unexpected_cfgs = "allow"
