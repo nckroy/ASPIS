@@ -102,7 +102,9 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **Authority and sequence** are the first 24 octets of the object's ID.
    - **A grant's generation** is 1 to 255. **Its first level** is never 0, and after a level that is 0 the next is 0 too.
    - **The issuer part** is the first 12 octets of derived(4, 0, the issuer's object ID).
-   - **The expiry week** is the certificate's notAfter, in seconds since 1970 in Coordinated Universal Time (UTC), divided by 604,800 and rounded down. It is never 0. So a peer computes a certificate's key from the certificate alone, and one marker collects a whole expired week.
+   - **The expiry week** is the certificate's notAfter, in seconds since 1970 in Coordinated Universal Time (UTC), divided by 604,800 and rounded down. It is never 0.
+   - **The serial number** is the certificate's, an INTEGER in X.509, written as an unsigned big-endian integer in exactly 16 octets, with leading zeros if it is shorter. A certificate whose serial number is negative, or needs more than 16 octets, has no key, and is refused. ASPIS's certificate authorities issue serial numbers of exactly 16 octets, which C28's record is to set.
+   - So a peer computes a certificate's key from the certificate alone, and one marker collects a whole expired week.
 5. **What may be marked.** The hashing allows any prefix of 2 to 33 octets. A writer may mark only these, whose lengths count the tree's number:
 
    | Tree | Length | What it revokes |
@@ -120,12 +122,12 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | 4 | 33 | A certificate |
 
    - A generation, a level or a week that ends the prefix is never 0. A prefix of 33 octets is a whole path of rule 4, but not an object's or an issuer's head.
-   - **The reserved authority is never marked,** nor is an object of it at length 25. Its IDs name lasting roles on every node ([0070](0070-the-object-id-format.md), rule 10), and a marker would cut them off for good. Their grants are revoked by generation.
+   - **The reserved authority is never marked,** nor is an object of it at length 25, nor generation 255 of such an object at length 26. Its IDs name lasting roles on every node ([0070](0070-the-object-id-format.md), rule 10), and each of these markers would cut one off for good. Their grants are revoked by generation, and in generation 255 one at a time.
    - Nothing in trees 5 to 15 can be marked yet. C51 adds the catalog's rows.
 6. **An object's head and its generations.**
    - **The head** holds the object's full ID, its type, its current generation, and the highest first level used in that generation. A new grant takes the next first level, so a key is never used twice.
    - **The head decides which object it is.** Two IDs with the same 24 octets can exist, if a clone minted one of them or a hostile node made one up. The second fails closed: a reader compares the full ID with the head's and with the grant's, and a mismatch grants nothing.
-   - **Revoking every grant on an object** marks its current generation and raises the head's generation, in one change. The next grant uses the new generation. If only the marker is written, new grants are refused, which fails closed. After generation 255 the object takes no more grants.
+   - **Revoking every grant on an object** marks its current generation and raises the head's generation, in one change. The next grant uses the new generation. If only the marker is written, new grants are refused, which fails closed. After generation 255 the object takes no more grants, and needs a new ID to have any. An object of the reserved authority can't get one, so its generation 255 is never marked (rule 5). A writer that revokes every grant in it marks the first-level grants one by one, and those marked still count toward rule 7's limit.
    - **Deleting an object** marks its 25 octets.
 7. **Passing a grant on.** The second level is a grant passed on from the first, and the third from the second. So a grant is passed on at most twice, and marking a grant covers what came from it. An object can have 16,777,215 grants of its own in one generation, and a grant can be passed on to 65,535 others. Wider sharing goes through groups.
 8. **A proof** shows what the tree with a given root says about one path: that a record is there, that a marker covers it, or that nothing is there. The verifier already has the root and the path, and the proof names neither.
@@ -171,13 +173,17 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - any record of a kind the reader doesn't know, a date with 10^9 nanoseconds or more, or an empty name;
     - an object head or a grant whose object's 24 octets aren't its key's, and a head with generation 0 or a highest first level above 16,777,215;
     - a grant with epoch 0, for an ID of all zeros, or whose depth and remaining passes together are more than 3;
-    - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
+    - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, a node whose ID isn't of class `node`, another kind of principal whose ID is, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
     - an external principal without an issuer, or an issuer on another kind;
-    - a node without its genesis key, one whose key doesn't derive its ID's authority ([0070](0070-the-object-id-format.md), rule 8), or a genesis key or its proof on another kind;
+    - a node without its genesis key, one whose key doesn't derive its ID, or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;
     - a certificate whose issuer, expiry week or serial number isn't its key's, or whose dates are in the wrong order.
 
-    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the issuer and the genesis key say nothing of such a kind. What one record can't show is the writer's to check (C30): that the grant above is live, that an index is fresh, and that a grantee exists.
+    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the class `node`, the issuer and the genesis key say nothing of such a kind.
+
+    **`check` doesn't show that a head or a grant is about the object that was asked for.** It compares the 24 octets that the key holds, and two IDs can share them. So a reader also compares the whole ID with the head's and the grant's (rule 6). A reader that leaves this out would give one object's grants on another. The library's `are_about` makes the comparison, and C30 and C32 use it.
+
+    What one record can't show is the writer's to check (C30): that the grant above is live, that an index is fresh, and that a grantee exists.
 11. **The signed root** is a body of 193 or 205 octets, then a composite signature of 3,693.
 
     | Offset | Length | Field |
@@ -202,8 +208,11 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - **A body's hash names a root.** Its signature's octets don't: one body can have many valid signatures.
 12. **The order of roots.**
     - **The key's generation comes first, then the epoch.** A thief of the signing key can sign roots with very high epochs. So a root under a newer generation wins whatever its epoch, and a root under an older one is refused.
-    - Within one generation, a lower epoch is refused. The same epoch with the same body is the same root, even with another signature.
-    - **Two bodies for one epoch are a fork,** and so is a next epoch whose previous hash isn't the last body's. They mean a stolen key or a broken service. A node that sees a fork takes no more roots of that generation. Its tree goes stale, and new binds fail closed ([0016](0016-authorization-sparse-merkle-tree.md), rule 7). Only a newer generation ends it.
+    - Within one generation, the same epoch with the same body is the same root, even with another signature. A lower epoch is refused, whether or not it shows a fork.
+    - **One generation is one key.** A new key takes a new generation. The service never signs with a second key under one generation, and a node treats a root that names one as a fork.
+    - **Two bodies for one epoch are a fork.** So are two epochs in a row of which the later doesn't hold the hash of the earlier one's body: there are then two bodies for the earlier epoch.
+    - **A node compares each root it is shown with the last one it took, in both directions.** A root one epoch ahead must name the last one, and the last one must name a root one epoch behind it. So a late root can show a fork too. Roots further apart don't name each other, and show nothing.
+    - A fork means a stolen key, two certificates for one generation, or a broken service. A node that sees one takes no more roots of that generation. Its tree goes stale, and new binds fail closed ([0016](0016-authorization-sparse-merkle-tree.md), rule 7). Only a newer generation ends it.
     - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again.
 13. **One library, and frozen vectors.**
     - `crates/tree` (`aspis-tree`) is the only implementation in ASPIS. It is `no_std`, takes its hash and signatures from `aspis-crypto`, reads and writes nodes through a trait, and never needs the whole tree in memory.
@@ -231,6 +240,7 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - **Proofs are short.** With a million leaves spread evenly, a proof has about 20 steps, some 700 octets. Contrived keys can make 260.
 - **Shortened hashes.** The keys of tree 3 keep 248 bits of a hash, so finding two texts with one key takes about 2^124 attempts. An issuer part keeps 96, so making one that matches a given issuer takes about 2^96, and the issuer's head, which holds the full ID, then fails closed.
 - **A proof shows what the tree says, not that the tree is right.** The signer is trusted to have followed rules 2, 5 and 10. A node with a whole replica recomputes the root and would see a broken rule. A client with one proof wouldn't.
+- **A thief of the signing key isn't always seen.** A node sees a fork only when a root of the service comes within one epoch of the last root that the node took from the thief. A thief who signs further ahead is seen when the service catches up, and one who stays two or more epochs ahead isn't seen this way at all. Meanwhile the node follows the thief's tree. A new key generation ends it either way.
 - **A node that never hears of a new key generation** still follows a thief's roots. The staleness bound doesn't catch it, since those roots look fresh. How a revoked tree certificate reaches such a node is for C30's record.
 - **It needs two accepted records edited:** [0016](0016-authorization-sparse-merkle-tree.md), rules 1, 2 and 4, and [0070](0070-the-object-id-format.md), rules 3 and 5.
 - **Still open, each with its owner:**
