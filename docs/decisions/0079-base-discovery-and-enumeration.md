@@ -106,7 +106,8 @@ Claude drafted this record from the options set out for the project owner, who a
 7. **A manager library, `aspis-manager`, implements the common parts.**
    - It is a library crate on C18's call runtime. The runtime already keeps the session table and dispatches binds through a pluggable authorizer: the bootstrap authorizer now (C18), and C39's policy enforcement point (PEP) later.
    - `aspis-manager` adds what every manager shares beyond that. It answers `aspis.base` from what the manager says of an object it presents, and implements the pages of rule 3 and the changes feed of rule 4, with its readiness eventcounts.
-   - These are two parts that don't know each other, and the library keeps no rows. A manager has its own table, index or store, and gives the feed its rows. So a manager can take either part, whatever it stores and however.
+   - These are two parts that don't know each other, and the library keeps no rows. A manager has its own table or index. For each collection it also keeps the position of the last change, and the lowest position that a reader may go on from.
+   - A manager gives the feed all rows of a collection, which costs one pass over them for each answer. With an index (rule 4) it gives only the rows that the answer can hold, and one more. Either way, the rows of one answer are in memory together.
    - C23 builds it, and the name service uses it first. Managers built before it, C83's memory server, C21's entropy service and C22's storage servers, needn't move onto it in M3: none of them lists a set of objects.
 
 ## Consequences

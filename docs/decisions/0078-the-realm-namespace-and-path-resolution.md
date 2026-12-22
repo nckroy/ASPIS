@@ -87,6 +87,7 @@ Claude drafted this record from the options set out for the project owner, who a
 6. **Every directory traversed is checked for lookup,** with one AuthZEN batch per manager crossed ([0019](0019-authzen-decision-protocol.md)). A walk starts from a directory session whose bind was checked, so it checks the directories below.
    - This gives directory permissions one meaning, for native and POSIX programs alike: a denial on a directory stops traversal past it ([0012](0012-posix-compatibility-layer.md), rule 6).
    - **Until C39,** each manager's bootstrap authorizer makes the check from the session's grant: a session whose grant includes the directory interface's `lookup` action group passes every directory that manager owns. Real per-directory checks start with C39's PDP batch.
+   - **Every method that goes down a path is checked,** whatever group it is in. A session without `lookup` stays in its own directory: with `list` it lists that one, and with `change` it renames within it. A path below it is refused before it is looked at, so the refusal tells nothing of what is there.
 7. **A directory has exactly one parent. Other objects may have several.**
    - Each object's manager keeps the IDs of its parents, as part of the object. The name service's link and unlink update them. That is how a manager gives the PDP a resource's parent ([0018](0018-cedar-policy-language.md), rule 3), with no change to that rule or to [0002](0002-capability-security-model.md), rule 3.
    - A directory's ancestors are its path, which its name service knows.
@@ -118,8 +119,8 @@ Claude drafted this record from the options set out for the project owner, who a
 The directory interface is `aspis.directory/1`, number `0x0210` ([0070](0070-the-object-id-format.md), rule 5). It builds on the enumeration interface, `aspis.collection/1` ([0079](0079-base-discovery-and-enumeration.md), rule 3). The built-in type `aspis.directory` is `0x1001`. The interface's methods are in `interfaces/aspis/directory/v1.idl`, in four action groups:
 
 - `lookup`: `walk` and `open`;
-- `list`: `open_collection`;
-- `change`: `link`, `link_symbolic`, `link_variant`, `make_directory`, `unlink` and `rename`, which replaces nothing and stays below the session's directory;
+- `list`: `open_collection`, which also needs `lookup` for a path that isn't empty (rule 6);
+- `change`: `link`, `link_symbolic`, `link_variant`, `make_directory`, `unlink` and `rename`, which replaces nothing and stays below the session's directory, and also needs `lookup` for a path of more than one name (rule 6);
 - `mount`: `mount`.
 
 It stays unpublished until its first real client, which publishes it with `aspis.collection/1`.
