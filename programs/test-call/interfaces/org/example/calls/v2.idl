@@ -21,4 +21,39 @@ interface calls {
     /// see that the server lost none.
     [readonly]
     @3 free_slots() -> (slots: u64);
+
+    /// Adds, and answers nothing.
+    [oneway]
+    @4 note(n: u64);
+
+    /// The deadline of the request, or 0 for none.
+    [readonly]
+    @5 deadline() -> (deadline: u64);
+
+    /// Calls `deadline` on another server's session of this interface, as
+    /// part of this request, and closes the session. The nested call takes
+    /// this one's deadline, or with `detached` one that is later by a count.
+    /// Returns the deadline that this server had, and the one that the other
+    /// server saw.
+    @6 relay(to: cap<session>, detached: bool) -> (mine: u64, theirs: u64);
+
+    /// The server's bell: an eventcount that every `slow` and `give`
+    /// advances.
+    @7 give() -> (bell: cap<aspis.kernel.eventcount/1, read>);
+
+    /// Tells the server's manager that it runs, waits until `gate` has a
+    /// count, whatever the caller's deadline, and returns the bell. `runs`
+    /// is as `add`'s, and this is one of the methods it counts.
+    @8 slow(gate: cap<aspis.kernel.eventcount/1, read>) -> (runs: u32, bell: cap<aspis.kernel.eventcount/1, read>);
+
+    /// The server's one stream at a time: an item's position, for each
+    /// `push`, from the one that follows `after`.
+    @9 watch(after: u64?) -> stream<tick>;
+
+    struct tick {
+        position: u64,
+    }
+
+    /// Puts an item into the stream, and returns its position.
+    @10 push() -> (position: u64);
 }

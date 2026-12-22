@@ -6,6 +6,9 @@
 //! ASPIS user program is linked (ADR 0035, rule 5; kernel specification
 //! K79).
 //!
+//! It may name the real interfaces, those of `interfaces/` at the
+//! repository's root, whose bindings are `aspis-interfaces`'.
+//!
 //! No repository check reads that interface, since it is under neither
 //! interface root. So this runs the compiler's whole check on it, and any
 //! finding fails the build. A path with a space in any component is one of
@@ -32,6 +35,7 @@ fn main() {
 /// under `interfaces/`.
 fn interfaces() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("interfaces");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interfaces");
     // The directory is scanned whole, so a new file regenerates too.
     println!("cargo:rerun-if-changed={}", root.display());
     let mut tree = Tree::default();
@@ -39,8 +43,12 @@ fn interfaces() {
         println!("cargo:rerun-if-changed={}", f.display());
         let src = fs::read(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
         let mut resolve = |r: &InterfaceRef<'_>| {
-            let dir = root.join(r.name.replace('.', "/"));
-            fs::read(dir.join(format!("v{}.idl", r.major))).ok()
+            let file = format!("{}/v{}.idl", r.name.replace('.', "/"), r.major);
+            [&root, &real].into_iter().find_map(|d| {
+                let src = fs::read(d.join(&file)).ok()?;
+                println!("cargo:rerun-if-changed={}", d.join(&file).display());
+                Some(src)
+            })
         };
         let c = idl::check(&src, &mut resolve, &Limits::default())
             .unwrap_or_else(|d| panic!("{}: {d:?}", f.display()));

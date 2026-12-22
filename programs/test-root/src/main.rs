@@ -8,7 +8,7 @@
 //! place of the production placeholder, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R23 in
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R29 in
 //! order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
@@ -39,6 +39,12 @@
 //! | R21 | A server announces its grant minter; a client binds with a grant minted there: refused outside the grant and for a major that isn't served, then two majors at once |
 //! | R22 | A session's duplicate has a badge of its own, and closing it leaves the first |
 //! | R23 | `end_sessions` while a client has a session: its capability is gone, another grant's session goes on, and the same grant binds again |
+//! | R24 | A server calls another as part of a client's request: the other sees that request's deadline, or the nested call's own when it is detached |
+//! | R25 | The program cancels a client in a call that has been delivered: the client sends the same request again and gets the kept answer, and the method ran once. A call that times out isn't sent again |
+//! | R26 | A server forgets an answer that arrived, and keeps one, with its capability, whose caller was torn down |
+//! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor are 25 at any time |
+//! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, on a session that it doesn't know |
+//! | R29 | A one-way request; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -300,7 +306,7 @@ struct Lab<'a> {
     spare: [Option<Piece>; 8],
     /// The executables, in the initial image's object.
     child: Executable,
-    /// The server and the clients of R19 to R23's calls.
+    /// The server and the clients of R19 to R29's calls.
     call: Executable,
     dirty: Executable,
     manifest: Executable,
@@ -1226,7 +1232,7 @@ fn controls(start: &Start<'_>, root: CNode) -> ([SchedControl; MAX_CORES], usize
     (all, up)
 }
 
-/// Runs R0 to R23 (module docs).
+/// Runs R0 to R29 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));

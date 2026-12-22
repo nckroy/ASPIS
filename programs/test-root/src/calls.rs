@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! R19 to R23: the call protocol between real processes (C18; ADR 0064; ADR
+//! R19 to R29: the call protocol between real processes (C18; ADR 0064; ADR
 //! 0066; ADR 0071; ADR 0072).
 //!
 //! Each step spawns `programs/test-call`, as a server, as a client, or both,
@@ -47,6 +47,7 @@ use aspis_rt::{
     exit::{self, Ending},
     interfaces::{
         address_space::v1 as space, endpoint::v1 as endpoint, sched_control::v1 as sched_control,
+        thread::v1 as thread,
     },
     ipc::Delivered,
     kernel::{Endpoint, SchedControl},
@@ -84,6 +85,17 @@ mod mode {
     pub const BIND: u8 = b'B';
     pub const DUP: u8 = b'D';
     pub const ENDED: u8 = b'E';
+    pub const TALLY: u8 = b'Y';
+    pub const NEST: u8 = b'N';
+    pub const AGAIN: u8 = b'G';
+    pub const LATE: u8 = b'H';
+    pub const WITNESS: u8 = b'W';
+    pub const GOES: u8 = b'O';
+    pub const READ: u8 = b'L';
+    pub const PUSH: u8 = b'P';
+    pub const LEFT: u8 = b'F';
+    pub const TAKE: u8 = b'T';
+    pub const RULES: u8 = b'K';
 }
 
 /// The interface that the children's server serves, `org.example.calls`: its
@@ -97,13 +109,10 @@ const CALLS: [u8; 32] = [
 /// child's call may take, 5 s, so that a child whose call failed can say so.
 const PATIENCE_MS: u64 = 7_000;
 
-/// What a child runs with: more than the other steps' children, whose work is
-/// less, and little enough that the job's share has room for a server and a
-/// client.
-const CALL_SCHED: Sched = Sched {
-    budget: 3_000,
-    ..CHILD_SCHED
-};
+/// What the call children of a step share of a core, in microseconds of each
+/// 10 ms: more than the other steps' children, whose work is less, and as
+/// much as the job's share has room for.
+const CALL_BUDGET: u64 = 6_000;
 
 /// The program's kernel: the real one, but for a receive, which gives up
 /// after [`PATIENCE_MS`] as if the thread were canceled. `aspis-session`'s own
@@ -399,6 +408,28 @@ struct Child {
     session: Option<(usize, u64)>,
 }
 
+/// What a child is, besides its mode and its capabilities.
+#[derive(Clone, Copy)]
+struct As {
+    /// Whether it has a session with its manager.
+    session: bool,
+    core: usize,
+    /// A server's.
+    epoch: u8,
+}
+
+/// One with a session, on the first core.
+const MANAGED: As = As {
+    session: true,
+    core: 0,
+    epoch: 1,
+};
+/// One without.
+const ALONE: As = As {
+    session: false,
+    ..MANAGED
+};
+
 /// What the steps share: the program as a manager, and its own calls.
 struct Calls<'l, 'p, 'a> {
     l: &'l mut Lab<'p>,
@@ -410,6 +441,10 @@ struct Calls<'l, 'p, 'a> {
     used: [bool; CHILDREN],
     /// How many children were spawned.
     spawned: u32,
+    /// The most children at once in the step, which share [`CALL_BUDGET`].
+    at_once: u64,
+    /// Whether this is the step's first run, of two.
+    first: bool,
 }
 
 /// The program's own request-ID prefix.
@@ -423,10 +458,9 @@ fn soon() -> CallOptions {
 }
 
 impl<'a> Calls<'_, '_, 'a> {
-    /// Spawns test-call in `mode`, with or without a session with its
-    /// manager, and with the capabilities `caps`.
-    fn spawn(&mut self, mode: u8, session: bool, caps: &[(&str, u64)]) -> Child {
-        let given = session.then(|| {
+    /// Spawns test-call in `mode`, with the capabilities `caps`.
+    fn spawn(&mut self, mode: u8, what: As, caps: &[(&str, u64)]) -> Child {
+        let given = what.session.then(|| {
             let Some(n) = self.used.iter().position(|u| !u) else {
                 panic!("a fourth manager session at once");
             };
@@ -444,9 +478,14 @@ impl<'a> Calls<'_, '_, 'a> {
             }
         });
         self.spawned += 1;
-        // The mode, then a prefix that no other process has.
-        let mut env = [mode, b'c', b'a', b'l', b'l', 0, 0, 0, 0];
-        env[5..].copy_from_slice(&self.spawned.to_be_bytes());
+        // The mode, then a prefix that no other process has, then the epoch.
+        let mut env = [mode, b'c', b'a', b'l', b'l', 0, 0, 0, 0, what.epoch];
+        env[5..9].copy_from_slice(&self.spawned.to_be_bytes());
+        let sc = Sched {
+            core: what.core,
+            budget: CALL_BUDGET / self.at_once,
+            ..CHILD_SCHED
+        };
 
         let l = &mut *self.l;
         let memory = l.memory(CHILD_BITS);
@@ -469,7 +508,7 @@ impl<'a> Calls<'_, '_, 'a> {
             s.start(Launch {
                 priority: CHILD_PRIORITY,
                 mcp: CHILD_PRIORITY,
-                sc: CALL_SCHED,
+                sc,
                 id: None,
             })
         })();
@@ -512,14 +551,27 @@ impl<'a> Calls<'_, '_, 'a> {
     /// Waits until one of `all` ends, which must be the first, with status 0.
     /// Returns the reply object that its fault holds.
     fn ends(&mut self, all: &[&Child]) -> CSlot {
+        let (i, reply) = self.one_ends(all);
+        assert_eq!(i, 0, "another child ended first");
+        reply
+    }
+
+    /// Waits until one of `all` ends, whichever, with status 0. Returns which
+    /// that is, and the reply object that its fault holds.
+    fn one_ends(&mut self, all: &[&Child]) -> (usize, CSlot) {
         let processes = all.iter().map(|c| &c.process);
         let (i, ended, reply) = self.l.wait_any(processes, after_ms(PATIENCE_MS));
         let Some(child) = all.get(i) else {
             panic!("a child that isn't there");
         };
         check(&child.process, &ended);
-        assert_eq!(i, 0, "another child ended first");
-        reply
+        (i, reply)
+    }
+
+    /// Hears that a child reports this number.
+    fn reports(&mut self, from: &Child, all: &[&Child], n: u32) {
+        let said = self.hears(from, all);
+        assert_eq!(said, Said::Report(Status::RUNNING, n));
     }
 
     /// Ends the sessions that a child's account pays for: its manager
@@ -554,9 +606,13 @@ impl<'a> Calls<'_, '_, 'a> {
         (self.l.state(), self.caller.space.available())
     }
 
-    /// Runs a step twice (module docs), and reports it.
-    fn step(&mut self, n: u64, f: fn(&mut Self)) {
+    /// Runs a step twice (module docs), and reports it. It has this many
+    /// children at once, at most.
+    fn step(&mut self, n: u64, at_once: u64, f: fn(&mut Self)) {
+        self.at_once = at_once;
+        self.first = true;
         f(self);
+        self.first = false;
         let before = self.state();
         f(self);
         let now = self.state();
@@ -564,9 +620,14 @@ impl<'a> Calls<'_, '_, 'a> {
         passed(n);
     }
 
-    /// Spawns the server, and takes its grant minter.
+    /// Spawns a server on an endpoint of its own, and takes its grant
+    /// minter.
     fn server(&mut self) -> (Child, Minter<'a>) {
-        let server = self.spawn(mode::SERVE, true, &[]);
+        self.server_as(mode::SERVE, MANAGED, &[])
+    }
+
+    fn server_as(&mut self, mode: u8, what: As, caps: &[(&str, u64)]) -> (Child, Minter<'a>) {
+        let server = self.spawn(mode, what, caps);
         assert_eq!(self.hears(&server, &[&server]), Said::Announced);
         let Some(minter) = self.desk.minter.take() else {
             panic!("no grant minter");
@@ -622,6 +683,20 @@ impl<'a> Calls<'_, '_, 'a> {
         }
     }
 
+    /// Mints a grant that allows all of major 2.
+    fn grant_all(&mut self, server: &Child, minter: &mut Minter<'a>, number: u32) -> CSlot {
+        self.grant((server, minter), number, &[(2, None)])
+    }
+
+    /// Ends the sessions that were bound with a grant.
+    fn end_grant(&mut self, minter: &mut Minter<'a>, number: u32) {
+        let unknown_ = unknown();
+        let req = minting::end_sessions::Request { number, unknown_ };
+        if let Err(e) = minter.end_sessions(&soon(), req) {
+            panic!("end_sessions: {e:?}");
+        }
+    }
+
     /// Deletes a grant's capability. A grant isn't a session, so nothing
     /// closes it.
     fn forget(&mut self, grant: CSlot) {
@@ -635,7 +710,7 @@ impl<'a> Calls<'_, '_, 'a> {
         let read = ["read".into()];
         let allows = [(1, Some(&read[..])), (2, None)];
         let grant = self.grant((&server, &mut minter), 1, &allows);
-        let client = self.spawn(mode, false, &[("grant", grant.address)]);
+        let client = self.spawn(mode, ALONE, &[("grant", grant.address)]);
         let reply = self.ends(&[&client, &server]);
         self.end(client, Some(reply));
         self.forget(grant);
@@ -673,12 +748,12 @@ fn check(p: &Process, ended: &Ended) {
 /// R19: `ready` comes from a child on the badge that was made for it. One
 /// that was given no session finds none.
 fn ready(c: &mut Calls<'_, '_, '_>) {
-    let child = c.spawn(mode::READY, true, &[]);
+    let child = c.spawn(mode::READY, MANAGED, &[]);
     assert_eq!(c.hears(&child, &[&child]), Said::Ready);
     let reply = c.ends(&[&child]);
     c.end(child, Some(reply));
 
-    let child = c.spawn(mode::ALONE, false, &[]);
+    let child = c.spawn(mode::ALONE, ALONE, &[]);
     let reply = c.ends(&[&child]);
     c.end(child, Some(reply));
 }
@@ -687,10 +762,9 @@ fn ready(c: &mut Calls<'_, '_, '_>) {
 /// session, between two messages. The child's next call may wait in the
 /// queue by then, or not have been made: it finds its session ended.
 fn configure(c: &mut Calls<'_, '_, '_>) {
-    let mut child = c.spawn(mode::CONFIGURE, true, &[]);
+    let mut child = c.spawn(mode::CONFIGURE, MANAGED, &[]);
     assert_eq!(c.hears(&child, &[&child]), Said::Configured);
-    let said = c.hears(&child, &[&child]);
-    assert_eq!(said, Said::Report(Status::RUNNING, 1));
+    c.reports(&child, &[&child], 1);
     c.end_session(&mut child);
     let reply = c.ends(&[&child]);
     c.end(child, Some(reply));
@@ -711,21 +785,13 @@ fn dup(c: &mut Calls<'_, '_, '_>) {
 /// second report.
 fn end_sessions(c: &mut Calls<'_, '_, '_>) {
     let (server, mut minter) = c.server();
-    let grants = [1, 2].map(|n| c.grant((&server, &mut minter), n, &[(2, None)]));
+    let grants = [1, 2].map(|n| c.grant_all(&server, &mut minter, n));
     let caps = [("grant", grants[0].address), ("other", grants[1].address)];
-    let client = c.spawn(mode::ENDED, true, &caps);
+    let client = c.spawn(mode::ENDED, MANAGED, &caps);
     let all = [&client, &server];
-    let said = c.hears(&client, &all);
-    assert_eq!(said, Said::Report(Status::RUNNING, 1));
-    let req = minting::end_sessions::Request {
-        number: 1,
-        unknown_: unknown(),
-    };
-    if let Err(e) = minter.end_sessions(&soon(), req) {
-        panic!("end_sessions: {e:?}");
-    }
-    let said = c.hears(&client, &all);
-    assert_eq!(said, Said::Report(Status::RUNNING, 2));
+    c.reports(&client, &all, 1);
+    c.end_grant(&mut minter, 1);
+    c.reports(&client, &all, 2);
     let reply = c.ends(&all);
     c.end(client, Some(reply));
     for g in grants {
@@ -735,7 +801,193 @@ fn end_sessions(c: &mut Calls<'_, '_, '_>) {
     c.end(server, None);
 }
 
-/// Runs R19 to R23. `slots` are the program's own free root slots, and
+/// R24: a client has one server call the other.
+fn nest(c: &mut Calls<'_, '_, '_>) {
+    let (relay, mut minter) = c.server();
+    let (other, mut second) = c.server();
+    let grants = [
+        c.grant_all(&relay, &mut minter, 1),
+        c.grant_all(&other, &mut second, 1),
+    ];
+    let caps = [("grant", grants[0].address), ("other", grants[1].address)];
+    let client = c.spawn(mode::NEST, ALONE, &caps);
+    let reply = c.ends(&[&client, &relay, &other]);
+    c.end(client, Some(reply));
+    for g in grants {
+        c.forget(g);
+    }
+    drop((minter, second));
+    c.end(relay, None);
+    c.end(other, None);
+}
+
+/// R25: the server says that the client's call runs, and the program cancels
+/// the client's thread, whose wait ends. The client sees to the rest. Only
+/// the first run has a call time out, since that takes 1 s and leaves nothing
+/// that the program could find.
+fn again(c: &mut Calls<'_, '_, '_>) {
+    let (server, mut minter) = c.server();
+    let grant = c.grant_all(&server, &mut minter, 1);
+    let late = c.first;
+    let mode = if late { mode::LATE } else { mode::AGAIN };
+    let client = c.spawn(mode, ALONE, &[("grant", grant.address)]);
+    let all = [&client, &server];
+    // The first of the methods that add to run.
+    c.reports(&server, &all, 1);
+    if let Err(e) = thread::Calls::cancel(&client.process.thread()) {
+        panic!("can't cancel the client's wait: {e:?}");
+    }
+    // The third, which outlasts its caller's deadline. Had the first run
+    // again, that would be the second.
+    if late {
+        c.reports(&server, &all, 3);
+    }
+    let reply = c.ends(&all);
+    c.end(client, Some(reply));
+    c.forget(grant);
+    drop(minter);
+    c.end(server, None);
+}
+
+/// R26: one client goes while the server works on its call, and the other
+/// sees what the server keeps of it.
+fn goes(c: &mut Calls<'_, '_, '_>) {
+    let gate = c.l.make(Obj::Eventcount);
+    let (server, mut minter) = c.server();
+    let grants = [1, 2].map(|n| c.grant_all(&server, &mut minter, n));
+    let caps = grants.map(|g| [("grant", g.address), ("gate", gate.address)]);
+    let witness = c.spawn(mode::WITNESS, MANAGED, &caps[0]);
+    c.reports(&witness, &[&witness, &server], 1);
+    let client = c.spawn(mode::GOES, ALONE, &caps[1]);
+    c.reports(&server, &[&client, &witness, &server], 1);
+    c.end(client, None);
+    // Nobody waits for the answer that comes now.
+    assert!(c.caller.kernel.advance(gate), "no gate");
+    c.reports(&witness, &[&witness, &server], 2);
+    c.end_grant(&mut minter, 2);
+    c.reports(&witness, &[&witness, &server], 3);
+    let reply = c.ends(&[&witness, &server]);
+    c.end(witness, Some(reply));
+    for g in grants {
+        c.forget(g);
+    }
+    drop(minter);
+    c.end(server, None);
+    c.l.remove(gate);
+}
+
+/// R27: a stream, whose reader is on another core than the server and the
+/// process that has items put in, when there is one.
+fn stream(c: &mut Calls<'_, '_, '_>) {
+    let got = c.l.make(Obj::Eventcount);
+    let (server, mut minter) = c.server();
+    let grant = c.grant_all(&server, &mut minter, 1);
+    let caps = [("grant", grant.address), ("got", got.address)];
+    let away = As {
+        core: usize::from(c.l.cores > 1),
+        ..ALONE
+    };
+    let reader = c.spawn(mode::READ, away, &caps);
+    let pusher = c.spawn(mode::PUSH, ALONE, &caps);
+    let (first, reply) = c.one_ends(&[&reader, &pusher, &server]);
+    let (ended, last) = match first {
+        0 => (reader, pusher),
+        1 => (pusher, reader),
+        _ => panic!("the server ended"),
+    };
+    c.end(ended, Some(reply));
+    let reply = c.ends(&[&last, &server]);
+    c.end(last, Some(reply));
+    c.forget(grant);
+    drop(minter);
+    c.end(server, None);
+    c.l.remove(got);
+}
+
+/// R28: the program holds the endpoint of a server that goes during a call,
+/// and starts the next server on it. The client's call goes to that one by
+/// itself: its session's capability outlives the server that minted it.
+fn left(c: &mut Calls<'_, '_, '_>) {
+    let (plain, endpoint) = (c.l.make(Obj::Endpoint), c.l.make(Obj::Endpoint));
+    let caps = [("endpoint", endpoint.address)];
+    let (server, mut minter) = c.server_as(mode::SERVE, MANAGED, &caps);
+    let grant = c.grant_all(&server, &mut minter, 1);
+    // While the server can still answer the close.
+    drop(minter);
+
+    // First a plain call, under which a process goes that only receives.
+    let raw = [("endpoint", plain.address)];
+    let taker = c.spawn(mode::TAKE, MANAGED, &raw);
+    let caps_ = [raw[0], ("grant", grant.address)];
+    let client = c.spawn(mode::LEFT, ALONE, &caps_);
+    c.reports(&taker, &[&client, &taker, &server], 1);
+    c.end(taker, None);
+
+    // The client's call runs, and won't end.
+    c.reports(&server, &[&client, &server], 1);
+    c.end(server, None);
+    let next = As {
+        epoch: MANAGED.epoch + 1,
+        ..MANAGED
+    };
+    let (server, minter) = c.server_as(mode::TALLY, next, &caps);
+    // Two messages came on the old session: the same request, once, and the
+    // close.
+    c.reports(&server, &[&client, &server], 1);
+    c.reports(&server, &[&client, &server], 2);
+    let reply = c.ends(&[&client, &server]);
+    c.end(client, Some(reply));
+    c.forget(grant);
+    // The third is the close of the program's own session.
+    drop(minter);
+    c.reports(&server, &[&server], 3);
+    c.end(server, None);
+    c.l.remove(endpoint);
+    c.l.remove(plain);
+}
+
+/// R29: a one-way request to a server, and then the program answers the
+/// client itself, by the kernel's calls alone.
+fn rules(c: &mut Calls<'_, '_, '_>) {
+    let (peer, given) = (c.l.make(Obj::Endpoint), c.l.make(Obj::Eventcount));
+    let answer = c.l.make(Obj::Reply);
+    let kernel = c.caller.kernel;
+    for _ in 0..7 {
+        assert!(kernel.advance(given));
+    }
+    let slots = [(); 3].map(|()| c.l.slot());
+    let (server, mut minter) = c.server();
+    let grant = c.grant_all(&server, &mut minter, 1);
+    let caps = [("grant", grant.address), ("peer", peer.address)];
+    let client = c.spawn(mode::RULES, ALONE, &caps);
+    // Nobody waits for the first one's answer. The reply object is as good
+    // as before.
+    let two = [Some(given), Some(given), None];
+    let turns = [
+        (&b"one-way"[..], [None; 3], Err(ReplyError::NoCaller)),
+        (&b"raw"[..], two, Ok(())),
+    ];
+    for (what, caps, end) in turns {
+        match kernel.recv(peer, answer, &slots) {
+            Ok(d) => assert_eq!(d.data.as_slice(), what),
+            Err(e) => {
+                c.ends(&[&client, &server]);
+                panic!("no message from the client: {e:?}");
+            }
+        }
+        assert_eq!(kernel.reply(answer, b"two", &caps), end);
+    }
+    let reply = c.ends(&[&client, &server]);
+    c.end(client, Some(reply));
+    c.forget(grant);
+    drop(minter);
+    c.end(server, None);
+    for s in [peer, given, answer].into_iter().chain(slots) {
+        c.l.remove(s);
+    }
+}
+
+/// Runs R19 to R29. `slots` are the program's own free root slots, and
 /// `control` has a scheduling control for each core.
 pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
     let hz = match time::frequency() {
@@ -782,12 +1034,20 @@ pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
         accounts,
         used: [false; CHILDREN],
         spawned: 0,
+        at_once: 1,
+        first: true,
     };
-    c.step(19, ready);
-    c.step(20, configure);
-    c.step(21, bind);
-    c.step(22, dup);
-    c.step(23, end_sessions);
+    c.step(19, 2, ready);
+    c.step(20, 2, configure);
+    c.step(21, 2, bind);
+    c.step(22, 2, dup);
+    c.step(23, 2, end_sessions);
+    c.step(24, 3, nest);
+    c.step(25, 2, again);
+    c.step(26, 3, goes);
+    c.step(27, 3, stream);
+    c.step(28, 3, left);
+    c.step(29, 2, rules);
     drop(c);
     l.remove(reply);
     l.remove(endpoint);

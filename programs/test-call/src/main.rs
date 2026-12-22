@@ -7,8 +7,9 @@
 //! The test root program (`programs/test-root`, `calls.rs`) spawns it, once
 //! for each process that a step needs, and is itself the manager of each. The
 //! environment block says what the process is: its first octet is a [`mode`],
-//! and the next eight are its request-ID prefix, which no other process of
-//! the tests has. C19a's startup record takes the prefix's place.
+//! the next eight are its request-ID prefix, which no other process of the
+//! tests has, and the last is a server's epoch. C19a's startup record takes
+//! the prefix's place.
 //!
 //! A client makes its calls, checks what comes of them, and exits with status
 //! 0. A failed check panics: the parent reads the message and fails with it.
@@ -27,6 +28,7 @@ compile_error!("test-call is a test program: build it with `cargo xtask build --
 
 mod client;
 mod server;
+mod stream;
 
 /// The bindings of the program's own interface. The program has no `alloc`
 /// feature, which they name.
@@ -54,6 +56,9 @@ mod mode {
     /// The server: it announces its grant minter to its manager, says that
     /// it is ready, and serves for good.
     pub const SERVE: u8 = b'S';
+    /// The same, but it also reports how many messages it has received,
+    /// after it has answered each.
+    pub const TALLY: u8 = b'Y';
     /// R19: finds its manager session in root slot 6, and calls `ready`.
     pub const READY: u8 = b'R';
     /// R19: finds that it has no manager session.
@@ -67,6 +72,27 @@ mod mode {
     pub const DUP: u8 = b'D';
     /// R23: has a session end under it, and binds again.
     pub const ENDED: u8 = b'E';
+    /// R24: has one server call another.
+    pub const NEST: u8 = b'N';
+    /// R25: is canceled in a call, and makes it again.
+    pub const AGAIN: u8 = b'G';
+    /// The same, and then has another call time out.
+    pub const LATE: u8 = b'H';
+    /// R26: looks at what the server keeps, while the parent has another
+    /// client go.
+    pub const WITNESS: u8 = b'W';
+    /// R26: makes a call that it doesn't live to see answered.
+    pub const GOES: u8 = b'O';
+    /// R27: reads a stream, and puts the items into it.
+    pub const READ: u8 = b'L';
+    pub const PUSH: u8 = b'P';
+    /// R28: has a server go during a call, twice.
+    pub const LEFT: u8 = b'F';
+    /// R28: receives one message, on the endpoint that CAPS names
+    /// `endpoint`, says so, and never answers.
+    pub const TAKE: u8 = b'T';
+    /// R29: the kernel's behavior that `aspis-session` rests on.
+    pub const RULES: u8 = b'K';
 }
 
 /// What a thread's calls are made with, on the real kernel.
@@ -106,6 +132,17 @@ fn limit() -> Until {
 /// The same, for a generated client's call.
 fn opts() -> CallOptions {
     CallOptions::new(limit().deadline())
+}
+
+/// Waits until an eventcount has reached a count, for 5 s at most, whatever
+/// deadline the thread serves.
+fn passes(caller: &Calls<'_>, eventcount: CSlot, count: u64) {
+    let Until::At(by) = limit() else {
+        panic!("a limit without a count");
+    };
+    if let Err(e) = caller.kernel.wait_count(eventcount, count, Some(by)) {
+        panic!("a wait for the count {count}: {e:?}");
+    }
 }
 
 /// The slot of the capability that CAPS names `name`.
@@ -149,6 +186,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         panic!("no request-ID prefix");
     };
     PREFIX.store(u64::from_be_bytes(*p), Ordering::Relaxed);
+    let epoch = rest.get(p.len()).copied().unwrap_or(0).into();
     let hz = match time::frequency() {
         Ok(hz) => hz,
         Err(e) => panic!("no clock: {e:?}"),
@@ -165,13 +203,24 @@ fn main(start: &mut Start<'_>) -> u64 {
     };
     let free = space.available();
     match asked {
-        mode::SERVE => server::serve(start, &caller),
+        mode::SERVE => server::serve(start, &caller, epoch, false),
+        mode::TALLY => server::serve(start, &caller, epoch, true),
         mode::READY => client::ready(start, &caller),
         mode::ALONE => client::alone(start, &caller),
         mode::CONFIGURE => return client::configure(start, &caller),
         mode::BIND => client::bind(start, &caller),
         mode::DUP => client::dup(start, &caller),
         mode::ENDED => client::ended(start, &caller),
+        mode::NEST => client::nest(start, &caller),
+        mode::AGAIN => client::again(start, &caller, false),
+        mode::LATE => client::again(start, &caller, true),
+        mode::WITNESS => client::witness(start, &caller),
+        mode::GOES => client::goes(start, &caller),
+        mode::READ => stream::read(start, &caller),
+        mode::PUSH => stream::push(start, &caller),
+        mode::LEFT => client::left(start, &caller),
+        mode::TAKE => client::take(start, &caller),
+        mode::RULES => client::rules(start, &caller),
         m => panic!("an unknown mode, {m}"),
     }
     assert_eq!(space.available(), free, "the client lost a slot");

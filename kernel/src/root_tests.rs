@@ -408,12 +408,12 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R23 passes, then [`DONE`]; on a
+/// `STEP | n` as each of its steps R0 to R29 passes, then [`DONE`]; on a
 /// panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 24;
+const STEPS: u64 = 30;
 const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 30 s of the
@@ -445,7 +445,7 @@ fn stopped() -> bool {
 
 /// The `root_server` test (C17b; `crate::testing`'s `ROOT_SERVER`, run
 /// once, after every registered test): resumes the test root program and
-/// checks that it reports each of its steps, R0 to R23, then ends.
+/// checks that it reports each of its steps, R0 to R29, then ends.
 ///
 /// Earlier tests reconfigure the first thread's scheduling context, and
 /// one revokes root slot 1, which the thread's root CNode came from: the
@@ -453,7 +453,8 @@ fn stopped() -> bool {
 /// the boot did, binds its context again, and configures it to 4 ms in
 /// 10 ms on the boot core. The children the program spawns, and the thread
 /// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
-/// at once, so the boot core's share admits them whatever the core count.
+/// at once. Those of the call steps, R19 on, share 6 ms of the 10. So the
+/// boot core's share admits them whatever the core count.
 ///
 /// The program has no fault endpoint: a fault suspends it, and the test
 /// fails naming the fault, its registers and the last step reported. So
