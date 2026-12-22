@@ -17,10 +17,10 @@ use aspis_store::{
         record::Value,
     },
     memory::MIN_FRAMES,
-    mount::{Probe, format, mount, probe},
+    mount::{Probe, format, probe},
     testing::{
-        Held, Image, Model, Room, SimDisk, audit,
-        rig::{Records, forget_frames},
+        Held, Image, Room, SimDisk, TreeModel, audit,
+        rig::{Records, forget_frames, mount_tree},
     },
 };
 
@@ -44,11 +44,11 @@ impl Call {
 }
 
 /// A volume with a tree too large for its frames, and the tree's model.
-fn volume(room: &mut Room) -> (Image, Model) {
+fn volume(room: &mut Room) -> (Image, TreeModel) {
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
-    let mut model = Model::new(11);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let mut model = TreeModel::new(11);
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     for _ in 0..2500 {
         engine.ensure(65).unwrap();
         model.step(&mut engine, 16).unwrap();
@@ -64,7 +64,7 @@ fn volume(room: &mut Room) -> (Image, Model) {
 /// may be on the disk goes to `done`.
 fn work(
     engine: &mut Engine<'_, &mut SimDisk>,
-    model: &mut Model,
+    model: &mut TreeModel,
     done: &mut BTreeMap<u64, Records>,
 ) -> Result<(), Error> {
     for _ in 0..3 {
@@ -102,7 +102,7 @@ fn an_error_in_writing_takes_the_volume_offline() {
             loop {
                 let mut disk = SimDisk::from_image(image.clone());
                 let mut model = model.clone();
-                let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+                let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
                 let mut done = BTreeMap::new();
                 done.insert(engine.generation(), model.records.clone());
                 call.fail(engine.tree().device(), after, lasts);
@@ -117,7 +117,7 @@ fn an_error_in_writing_takes_the_volume_offline() {
                 let last = engine.generation();
                 let _ = engine.into_device();
                 disk.mend();
-                let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+                let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
                 assert!((last..last + 2).contains(&report.generation));
                 assert_eq!(report.fell_back, None);
                 let found = audit(&mut engine).unwrap();
@@ -136,7 +136,7 @@ fn an_error_in_a_changes_own_writes_takes_the_volume_offline() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     let last = engine.generation();
     let before = model.records.clone();
     engine.tree().device().fail_write(0, false);
@@ -156,7 +156,7 @@ fn an_error_in_a_changes_own_writes_takes_the_volume_offline() {
     refuses_changes(&mut engine);
     model.check(&mut engine).unwrap();
     let _ = engine.into_device();
-    let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
     assert_eq!((report.generation, report.fell_back), (last, None));
     assert!(audit(&mut engine).unwrap().records == before);
 }
@@ -166,7 +166,7 @@ fn an_error_in_reading_changes_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     let mut failed = 0;
     for i in 0..3000 {
         engine.ensure(65).unwrap();
@@ -196,7 +196,7 @@ fn an_error_in_any_read_of_a_change_changes_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     let height = audit(&mut engine).unwrap().height;
     // Pages stay, since their blocks are the caller's to free.
     let others = model.records.iter();
@@ -251,31 +251,31 @@ fn an_error_in_a_mount_ends_it() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let (image, mut model) = volume(&mut room);
     let mut disk = SimDisk::from_image(image.clone());
-    let (_, report) = mount(&mut disk, room.memory()).unwrap();
+    let (_, report) = mount_tree(&mut disk, room.memory()).unwrap();
     // Both root records, four blocks each, and each node. The reads after
     // that are of the older root record's tree, which mount can do without.
     let needed = 8 + report.totals.nodes;
     for after in 0..needed {
         let mut disk = SimDisk::from_image(image.clone());
         disk.fail_read(after, false);
-        let failed = mount(&mut disk, room.memory()).map(|_| ());
+        let failed = mount_tree(&mut disk, room.memory()).map(|_| ());
         assert_eq!((failed, disk.events()), (Err(Error::Media), 0));
     }
     let (reads, _, _) = disk.calls();
     for after in needed..reads {
         let mut disk = SimDisk::from_image(image.clone());
         disk.fail_read(after, false);
-        let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+        let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
         audit(&mut engine).unwrap();
     }
     for call in [Call::Write, Call::Flush] {
         for after in 0..2 {
             let mut disk = SimDisk::from_image(image.clone());
             call.fail(&mut disk, after, true);
-            let failed = mount(&mut disk, room.memory()).map(|_| ());
+            let failed = mount_tree(&mut disk, room.memory()).map(|_| ());
             assert_eq!(failed, Err(Error::Media));
             disk.mend();
-            let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+            let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
             model.check(&mut engine).unwrap();
         }
     }
@@ -297,7 +297,7 @@ fn an_error_in_a_format_leaves_nothing_or_a_volume() {
             if probe(&mut disk, room.work()) == Ok(Probe::Empty) {
                 format(&mut disk, room.work(), common::UUID).unwrap();
             }
-            mount(&mut disk, room.memory()).unwrap();
+            mount_tree(&mut disk, room.memory()).unwrap();
             after += 1;
         }
         assert!(after >= 3);

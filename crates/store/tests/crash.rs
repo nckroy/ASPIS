@@ -13,10 +13,10 @@ use aspis_store::{
     BLOCK_SIZE, Error,
     format::root::{ROOT_BLOCKS, SLOTS, slot_of},
     memory::MIN_FRAMES,
-    mount::{MountReport, Probe, format, mount, probe},
+    mount::{MountReport, Probe, format, probe},
     testing::{
-        Held, Image, Loss, Model, Room, SimDisk, audit,
-        rig::{Records, check_pages, open},
+        Held, Image, Loss, Room, SimDisk, TreeModel, audit,
+        rig::{Records, check_pages, mount_tree, open},
         runs,
     },
 };
@@ -37,8 +37,8 @@ fn run(seed: u64, checkpoints: u64, changes: u64) -> Run {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
-    let mut model = Model::new(seed);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let mut model = TreeModel::new(seed);
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     for _ in 0..600 {
         engine.ensure(65).unwrap();
         model.step(&mut engine, 15).unwrap();
@@ -72,7 +72,7 @@ impl Run {
     /// mount took had. Gives the disk after the mount.
     fn check(&self, room: &mut Room, image: Image) -> (MountReport, SimDisk) {
         let mut disk = SimDisk::from_image(image);
-        let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+        let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
         // The mount made a checkpoint of its own.
         assert_eq!(engine.generation(), report.generation + 1);
         let (records, _) = &self.done[&report.generation];
@@ -132,7 +132,7 @@ fn a_crash_in_a_mount_leaves_a_checkpoint() {
             loop {
                 let image = crashes.image(Loss::Random(seed + point as u64));
                 let mut again = SimDisk::from_image(image);
-                let (mut engine, report) = mount(&mut again, room.memory()).unwrap();
+                let (mut engine, report) = mount_tree(&mut again, room.memory()).unwrap();
                 assert!((0..2).contains(&(report.generation - first.generation)));
                 let found = audit(&mut engine).unwrap();
                 assert!(found.records == run.done[&first.generation].0);
@@ -217,7 +217,7 @@ fn a_lost_node_falls_back_to_the_root_record_before() {
             // A lost page doesn't stop a mount, which reads none, and its
             // checksum tells when it is read.
             let mut disk = SimDisk::from_image(image.clone());
-            let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+            let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
             if report.fell_back.is_none() {
                 assert_eq!(report.generation, generation);
                 let records = &run.done[&generation].0;
@@ -239,7 +239,7 @@ fn a_lost_node_falls_back_to_the_root_record_before() {
             loop {
                 for loss in [Loss::All, Loss::None, Loss::Random(lost as u64)] {
                     let mut again = SimDisk::from_image(crashes.image(loss));
-                    let (mut engine, report) = mount(&mut again, room.memory()).unwrap();
+                    let (mut engine, report) = mount_tree(&mut again, room.memory()).unwrap();
                     assert!((generation - 1..=generation).contains(&report.generation));
                     let found = audit(&mut engine).unwrap();
                     assert!(found.records == run.done[&(generation - 1)].0);
@@ -297,9 +297,9 @@ fn a_crash_in_format_leaves_nothing_or_a_volume() {
                     Probe::Formatted => seen[1] += 1,
                     Probe::Foreign => panic!("{} {loss:?}", crashes.point()),
                 }
-                let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+                let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
                 assert_eq!((report.totals.nodes, report.fell_back), (1, None));
-                let mut model = Model::new(seed);
+                let mut model = TreeModel::new(seed);
                 for _ in 0..3 {
                     model.step(&mut engine, 16).unwrap();
                 }

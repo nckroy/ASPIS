@@ -9,7 +9,7 @@
 use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_store::{
-    BLOCK_SIZE,
+    BLOCK_SIZE, BlockDevice, Store,
     format::{
         Volume,
         key::{Key, Part},
@@ -19,6 +19,7 @@ use aspis_store::{
         record::{COMMITTED, DELETED, NO_FLOOR, ObjectHeader, Value},
         root::{Fields, LogStart, ROOT_LEN, Root, SEED_LEN},
     },
+    testing::Committed,
 };
 
 pub type Octets = Box<[u8; BLOCK_SIZE]>;
@@ -234,4 +235,30 @@ pub fn reseal_log(octets: &mut [u8; BLOCK_SIZE], position: &Position) {
     h.update(&position.chain);
     h.update(&octets[..4064]);
     octets[4064..].copy_from_slice(&h.finalize());
+}
+
+/// Which of these a volume's objects are, by their commits and sizes. The
+/// caller compares the rest.
+pub fn holds<D: BlockDevice>(store: &mut Store<'_, D>, states: &[Committed]) -> Committed {
+    let found = summary(store);
+    let of = |state: &Committed| -> Vec<(ObjectId, u64, u64)> {
+        let objects = state.iter();
+        objects
+            .map(|(id, (_, v))| (*id, v.commits, v.size))
+            .collect()
+    };
+    let state = states.iter().find(|s| of(s) == found);
+    state.expect("not what was committed").clone()
+}
+
+/// Every object's ID, commits and size.
+fn summary<D: BlockDevice>(store: &mut Store<'_, D>) -> Vec<(ObjectId, u64, u64)> {
+    let mut found = Vec::new();
+    while let Some((id, stat)) = store
+        .next_object(found.last().map(|f: &(_, _, _)| f.0))
+        .unwrap()
+    {
+        found.push((id, stat.commits, stat.size));
+    }
+    found
 }

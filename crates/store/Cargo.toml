@@ -77,3 +77,15 @@ path = "tests/hostile.rs"
 [[test]]
 name = "faults"
 path = "tests/faults.rs"
+
+[[test]]
+name = "objects"
+path = "tests/objects.rs"
+
+[[test]]
+name = "commits"
+path = "tests/commits.rs"
+
+[[test]]
+name = "reserve"
+path = "tests/reserve.rs"

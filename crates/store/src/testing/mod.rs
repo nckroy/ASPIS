@@ -9,15 +9,19 @@
 //! - [`roundtrip`]: that an accepted block encodes again to its octets.
 //! - [`rig`]: memory for a volume, a reference model of a tree with seeded
 //!   changes to both, and an audit of a mounted volume.
+//! - [`objects`]: a reference model of a volume's objects, seeded calls on
+//!   both, and a check of a mounted volume.
 //! - [`plant`]: volumes that no honest writer makes, with right checksums.
 
 pub mod disk;
+pub mod objects;
 pub mod plant;
 pub mod rig;
 pub mod roundtrip;
 
 pub use disk::{Image, Loss, SimDisk};
-pub use rig::{Audit, Held, Model, Room, audit};
+pub use objects::{Committed, Model, Op, Shape, Workload};
+pub use rig::{Audit, Held, Room, TreeModel, audit};
 
 /// A small seeded generator (SplitMix64), the same on every host.
 #[derive(Clone, Debug)]
@@ -53,6 +57,28 @@ impl Rng {
         for chunk in out.chunks_mut(8) {
             let octets = self.draw().to_be_bytes();
             chunk.copy_from_slice(&octets[..chunk.len()]);
+        }
+    }
+}
+
+/// Whether a volume makes a checkpoint before a step that needs none, so
+/// that a crash can find the volume between any two steps.
+#[derive(Clone, Debug)]
+pub enum Forced {
+    /// Only when there are too few free blocks.
+    Never,
+    /// Before every step.
+    Always,
+    /// Before one in so many steps, by this generator.
+    OneIn(u64, Rng),
+}
+
+impl Forced {
+    pub(crate) fn now(&mut self) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::OneIn(n, rng) => rng.one_in(*n),
         }
     }
 }

@@ -11,6 +11,8 @@
 //! - [`device`]: the block device the store runs on, as a trait. The
 //!   storage server implements it over its block driver's interface.
 //! - [`mount`](mod@mount): probing, formatting and mounting a volume.
+//! - [`Store`]: a mounted volume and its objects, and
+//!   [`reserve`](mod@reserve): the space they reserve.
 //! - [`engine`]: checkpoints, and the space they free.
 //! - [`tree`]: the tree's records: reading, changing and writing them.
 //! - [`walk`]: a walk over a whole tree, and what mount checks on it.
@@ -38,13 +40,17 @@
 extern crate std;
 
 pub mod cache;
+mod commit;
 pub mod device;
 pub mod engine;
 pub mod error;
 pub mod format;
 pub mod memory;
 pub mod mount;
+mod object;
+pub mod reserve;
 pub mod space;
+mod store;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
@@ -61,6 +67,8 @@ use core::fmt;
 pub use device::{BlockDevice, IoError};
 pub use error::Error;
 pub use memory::{Memory, Work};
+pub use object::Stat;
+pub use store::{Info, MAX_PROMOTING, Store};
 
 /// A block's length in octets, which is a page's.
 pub const BLOCK_SIZE: usize = 4096;

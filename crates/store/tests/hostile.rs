@@ -8,10 +8,10 @@ mod common;
 
 use aspis_object_id::Uuid;
 use aspis_store::{
-    BLOCK_SIZE, Error,
+    BLOCK_SIZE, Block, Error,
     format::{
         Volume,
-        key::{Key, Part},
+        key::{Key, MAX_SIZE, Part},
         node::{CHILD_LEN, HEADER_LEN, NodeMut, NodeRef},
         pointer::Pointer,
         record::{COMMITTED, DELETED, NO_FLOOR, Value},
@@ -19,7 +19,14 @@ use aspis_store::{
     },
     memory::MIN_FRAMES,
     mount::{format, mount},
-    testing::{Image, Model, Rng, Room, SimDisk, audit, plant, runs},
+    reserve::Reservation,
+    testing::{
+        Image, Model, Op, Rng, Room, Shape, SimDisk, TreeModel, Workload, audit,
+        objects::{check_volume, unfinished},
+        plant,
+        rig::mount_tree,
+        runs,
+    },
 };
 
 const BLOCKS: u64 = 2048;
@@ -414,6 +421,203 @@ fn records_of_no_object() {
     }
 }
 
+/// Objects that reserve more than the volume has: no honest writer made
+/// them, and nothing could keep a promise to them.
+#[test]
+fn objects_larger_than_the_volume() {
+    let volume = |sizes: &[u64], flags: u32| {
+        planted(|image| {
+            let fill = |node: &mut NodeMut<'_>| {
+                for (i, size) in sizes.iter().enumerate() {
+                    let id = common::object(1 + i as u64, [1; 5]);
+                    let key = Key::new(id, Part::Header, flags != 0);
+                    let header = common::header(*size, NO_FLOOR, 1, flags);
+                    node.put_record(&key, &Value::Header(header)).unwrap();
+                }
+            };
+            let p = plant::node(image, &common::UUID, (0, 200, 5), fill, |_| {});
+            (p, 0)
+        })
+    };
+    let page = BLOCK_SIZE as u64;
+    for flags in [0, COMMITTED, COMMITTED | DELETED] {
+        let most = Reservation::object(0).available(BLOCKS);
+        assert_eq!(mounted(volume(&[most * page], flags)), Ok(()));
+        refused(volume(&[(most + 1) * page], flags));
+        refused(volume(&[most * page / 2, most * page], flags));
+        refused(volume(&[MAX_SIZE], flags));
+        refused(volume(&[MAX_SIZE; 30], flags));
+    }
+}
+
+/// What a mount makes of working versions that no honest writer left.
+#[test]
+fn working_versions_of_a_hostile_volume() {
+    let id = common::b();
+    let page = |n, working, address| {
+        let pointer = Value::Page(common::pointer(address, 5, 1));
+        (Key::new(id, Part::Page(n), working), pointer)
+    };
+    let header = |working, pages: u64, floor, commits, flags| {
+        let size = pages * BLOCK_SIZE as u64;
+        let header = Value::Header(common::header(size, floor, commits, flags));
+        (Key::new(id, Part::Header, working), header)
+    };
+    let gone = |working| {
+        let key = Key::new(id, Part::Attribute(0x100), working);
+        (key, Value::Tombstone)
+    };
+    let promoted = |records: &[(Key, Value<'_>)]| {
+        let image = planted(|image| {
+            let fill = |node: &mut NodeMut<'_>| {
+                for (key, value) in records {
+                    node.put_record(key, value).unwrap();
+                }
+            };
+            let p = plant::node(image, &common::UUID, (0, 200, 5), fill, |_| {});
+            (p, 0)
+        });
+        let mut room = Room::new(BLOCKS, MIN_FRAMES);
+        let mut disk = SimDisk::from_image(image);
+        let (mut store, _) = mount(&mut disk, room.memory())?;
+        let found = check_volume(&mut store);
+        let stat = store.stat(id, 9).ok();
+        Ok((stat.map(|s| s.commits), found.records.len()))
+    };
+    // A count of commits at its end stays there.
+    let last = [header(true, 1, NO_FLOOR, u64::MAX, COMMITTED)];
+    assert_eq!(promoted(&last), Ok((Some(u64::MAX), 1)));
+    // The removal of an attribute that isn't there.
+    let nothing = [header(true, 1, NO_FLOOR, 0, COMMITTED), gone(true)];
+    assert_eq!(promoted(&nothing), Ok((Some(1), 1)));
+    // A floor past every page, and one below some that are there.
+    let far = [header(false, 2, NO_FLOOR, 1, 0), page(1, false, 300)];
+    for (floor, records) in [(1 << 36, 2), (2, 2), (1, 1), (0, 1)] {
+        let mut all = far.to_vec();
+        all.push(header(true, 2, floor, 1, COMMITTED));
+        assert_eq!(promoted(&all), Ok((Some(2), records)));
+    }
+    // A deletion with pages past every size.
+    let deleted = [
+        page(9, false, 300),
+        header(true, 0, 0, 1, COMMITTED | DELETED),
+        page(70, true, 301),
+    ];
+    // One past the end of a working version is refused, deleted or not.
+    assert_eq!(promoted(&deleted), Err(Error::Corrupt));
+    assert_eq!(promoted(&deleted[..2]), Ok((None, 0)));
+    // The same of what nobody committed.
+    let new = [header(true, 3, 1, 0, 0), page(2, true, 300), gone(true)];
+    assert_eq!(promoted(&new), Ok((None, 0)));
+    let new = [header(true, 3, 1, 0, DELETED), page(2, true, 300)];
+    assert_eq!(promoted(&new), Ok((None, 0)));
+}
+
+/// Any damage to a real volume of objects, some with working versions, with
+/// every checksum made right again: whatever a mount takes, every object
+/// can be read, changed, committed and deleted, or says why not.
+#[test]
+fn any_damage_to_objects_with_right_checksums() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::new(BLOCKS);
+    format(&mut disk, room.work(), common::UUID).unwrap();
+    let shape = Shape {
+        objects: 25,
+        pages: 20,
+        commits: 12,
+    };
+    let (mut model, mut calls) = (Model::default(), Workload::new(6, shape));
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    for _ in 0..1200 {
+        let op = match calls.next(&model) {
+            Op::Work(_) => Op::Checkpoint,
+            op => op,
+        };
+        let _ = model.apply(&mut store, &op);
+    }
+    for op in unfinished(&model, 6) {
+        model.apply(&mut store, &op).unwrap();
+    }
+    let found = check_volume(&mut store);
+    let working = found.totals.working;
+    let promoting = store.info().promoting;
+    assert!(working >= 12 && promoting >= 6, "{working}, {promoting}");
+    let slot = (store.info().generation & 1) as usize;
+    let whole = disk.image().clone();
+    // The live tree's: damage to any other changes nothing.
+    let leaves: Vec<u64> = found
+        .blocks
+        .iter()
+        .copied()
+        .filter(|&b| NodeRef::check(whole.block(b)).is_ok_and(|n| n.is_leaf() && n.count() > 0))
+        .collect();
+
+    let (mut taken, mut refused, mut wrong) = (0, 0, 0);
+    for seed in 0..runs(1500) {
+        let mut rng = Rng::new(seed);
+        let mut image = whole.clone();
+        image.set_block((1 - slot as u64) * 64, &[0; BLOCK_SIZE]);
+        let leaf = leaves[rng.below(leaves.len() as u64) as usize];
+        let mut block = *image.block(leaf);
+        let records: Vec<(usize, usize)> = {
+            // Where each record's value is.
+            let mut at = HEADER_LEN;
+            let node = NodeRef::new(&block);
+            let lens = (0..node.count()).map(|i| NodeRef::record_len(&node.record(i).unwrap().1));
+            lens.map(|len| {
+                at += len;
+                (at - len, len)
+            })
+            .collect()
+        };
+        for _ in 0..1 + rng.below(2) {
+            let (start, len) = records[rng.below(records.len() as u64) as usize];
+            let part = if rng.one_in(2) { 32..44 } else { 48..len };
+            let at = start + part.start + rng.below(part.len().max(1) as u64) as usize;
+            let new = [rng.draw() as u8, rng.below(4) as u8, block[at] ^ 1];
+            block[at.min(BLOCK_SIZE - 1)] = new[rng.below(3) as usize];
+        }
+        image.set_block(leaf, &block);
+        plant::reseal(&mut image, slot);
+        let mut disk = SimDisk::from_image(image);
+        let Ok((mut store, _)) = mount(&mut disk, room.memory()) else {
+            refused += 1;
+            continue;
+        };
+        taken += 1;
+        check_volume(&mut store);
+        let (mut after, mut block) = (None, Box::new(Block::ZERO));
+        while let Some((id, stat)) = store.next_object(after).unwrap() {
+            after = Some(id);
+            for page in 0..(stat.size / BLOCK_SIZE as u64).min(30) {
+                let read = store.read_page(id, page, &mut block);
+                assert!(matches!(read, Ok(()) | Err(Error::Checksum)));
+                wrong += u64::from(read.is_err());
+            }
+            if stat.size > 0 {
+                store.write_page(id, 0, &block).unwrap();
+            }
+            // Growing may have to read a damaged page.
+            let grown = store.resize(id, stat.size.saturating_add(5));
+            let grown = grown.err();
+            let known = [Error::Checksum, Error::NoSpace, Error::Invalid];
+            assert!(grown.is_none_or(|e| known.contains(&e)), "{grown:?}");
+            store.resize(id, stat.size / 2).unwrap();
+            store.commit(&[id]).unwrap();
+            if rng.one_in(2) {
+                store.delete(id).unwrap();
+                store.commit(&[id]).unwrap();
+            }
+        }
+        while store.work(1000).unwrap() {}
+        check_volume(&mut store);
+    }
+    assert!(
+        taken > 200 && refused > 200 && wrong > 60,
+        "{taken} taken, {refused} refused, {wrong} wrong pages"
+    );
+}
+
 /// Any damage to a real volume, with every checksum made right again: a
 /// mount that takes it leaves a volume that works.
 #[test]
@@ -421,8 +625,8 @@ fn any_damage_with_right_checksums() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
-    let mut model = Model::new(4);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let mut model = TreeModel::new(4);
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     for _ in 0..1200 {
         engine.ensure(65).unwrap();
         model.step(&mut engine, 15).unwrap();
@@ -472,7 +676,7 @@ fn any_damage_with_right_checksums() {
         plant::reseal(&mut image, slot);
         let mut disk = SimDisk::from_image(image);
         let mut ok = false;
-        if let Ok((mut engine, _)) = mount(&mut disk, room.memory()) {
+        if let Ok((mut engine, _)) = mount_tree(&mut disk, room.memory()) {
             audit(&mut engine).unwrap();
             for i in 0..20 {
                 let key = Key::new(common::b(), Part::Attribute(0x100 + i), true);
@@ -523,7 +727,7 @@ fn another_volumes_older_record_is_left_alone() {
     plant::root(&mut image, other, 8, (p, 0), 501, |_| {});
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::from_image(image);
-    let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
     assert_eq!(report.generation, 9);
     assert!(!engine.tree().space().is_taken(500));
     audit(&mut engine).unwrap();

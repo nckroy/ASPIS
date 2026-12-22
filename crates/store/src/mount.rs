@@ -6,8 +6,9 @@
 //!
 //! **Mount** takes the newest root record that verifies and whose whole
 //! tree verifies, and the older one if it doesn't. It reads every node of
-//! the tree, which also rebuilds the space map. It ends with a checkpoint,
-//! over the root record it didn't take.
+//! the tree, which also rebuilds the space map. Then it finishes the
+//! commits that weren't yet in place, and drops what nobody committed. It
+//! ends with a checkpoint, over the root record it didn't take.
 //!
 //! Going back to the older record loses what the newer one had, so mount
 //! does it only for blocks that are wrong. A block that can't be read, or a
@@ -30,7 +31,9 @@ use crate::{
         pointer::{Pointer, node_checksum},
         root::{Fields, LogStart, Root},
     },
+    reserve::Reservation,
     space::Space,
+    store::Store,
     tree::Tree,
     walk::{Census, Older, Totals, walk},
 };
@@ -137,6 +140,10 @@ pub struct MountReport {
     pub fell_back: Option<Error>,
     /// What the tree held.
     pub totals: Totals,
+    /// Objects whose last commit mount finished putting in place.
+    pub finished: u64,
+    /// Objects of which mount dropped changes that nobody committed.
+    pub dropped: u64,
 }
 
 /// Mounts the volume on `device`.
@@ -147,21 +154,27 @@ pub struct MountReport {
 /// - `Unsupported`: a root record is of a version, or has a feature, that
 ///   this code doesn't know.
 /// - `Corrupt`: no root record verifies with its tree, or there is no
-///   volume ([`probe`] says which).
+///   volume ([`probe`] says which), or the objects reserve more than the
+///   volume has.
 pub fn mount<D: BlockDevice>(
     device: D,
     memory: Memory<'_>,
-) -> Result<(Engine<'_, D>, MountReport), Error> {
-    let (mut engine, report) = open(device, memory)?;
-    engine.checkpoint()?;
-    Ok((engine, report))
+) -> Result<(Store<'_, D>, MountReport), Error> {
+    let (engine, mut report, reserved) = open(device, memory)?;
+    if !reserved.fits(engine.tree.volume().blocks) {
+        return Err(Error::Corrupt);
+    }
+    let mut store = Store::new(engine, reserved);
+    (report.finished, report.dropped) = store.settle(report.totals.working)?;
+    store.checkpoint()?;
+    Ok((store, report))
 }
 
-/// Mount up to its checkpoint: it writes nothing.
+/// Mount up to the first thing it writes, with what the objects reserve.
 pub(crate) fn open<D: BlockDevice>(
     mut device: D,
     memory: Memory<'_>,
-) -> Result<(Engine<'_, D>, MountReport), Error> {
+) -> Result<(Engine<'_, D>, MountReport, Reservation), Error> {
     memory.check()?;
     let Memory {
         frames,
@@ -193,9 +206,9 @@ pub(crate) fn open<D: BlockDevice>(
     }
 
     let mut fell_back = None;
-    let totals = loop {
+    let (totals, reserved) = loop {
         match survey(&mut device, &mut cache, &mut space, &work.root) {
-            Ok(totals) => break totals,
+            Ok(found) => break found,
             // Neither says that the tree is wrong.
             Err(e @ (Error::Media | Error::Invalid)) => return Err(e),
             Err(e) if both && fell_back.is_none() => {
@@ -222,8 +235,10 @@ pub(crate) fn open<D: BlockDevice>(
         generation: fields.generation,
         fell_back,
         totals,
+        finished: 0,
+        dropped: 0,
     };
-    Ok((Engine::new(tree, work, head), report))
+    Ok((Engine::new(tree, work, head), report, reserved))
 }
 
 fn root_place(fields: &Fields) -> Place {
@@ -243,7 +258,7 @@ fn survey<D: BlockDevice>(
     cache: &mut Cache<'_>,
     space: &mut Space<'_>,
     root: &Root,
-) -> Result<Totals, Error> {
+) -> Result<(Totals, Reservation), Error> {
     let fields = root.fields();
     let volume = fields.volume;
     if volume.blocks > device.blocks() || fields.generation >= END_OF_GENERATIONS {

@@ -22,6 +22,7 @@ use crate::{
         node::{Content, MAX_LEVEL, NodeRef, Place},
         record::{COMMITTED, DELETED, ObjectHeader, Value},
     },
+    reserve::Reservation,
     space::Space,
     tree::child_place,
 };
@@ -112,17 +113,8 @@ pub struct Totals {
     pub objects: u64,
     /// Pages that have a block, a committed and a working one each.
     pub pages: u64,
-}
-
-impl Totals {
-    /// The most nodes that a tree has whose records take so many octets in
-    /// its leaves. Every node but the root has at least
-    /// [`MIN_FILL`](crate::format::node::MIN_FILL) octets, 1,008, and an
-    /// entry in a parent takes 92. So the leaves are at most a 1,008th of
-    /// the octets, and all nodes at most a 916th, and one for the root.
-    pub const fn node_bound(octets: u64) -> u64 {
-        octets.div_ceil(896) + 16
-    }
+    /// Objects with a working version, committed or not.
+    pub working: u64,
 }
 
 /// What the records of one object must agree on.
@@ -176,6 +168,12 @@ impl Object {
         }
     }
 
+    /// What the object reserves without its attributes.
+    fn reserved(&self) -> Reservation {
+        let pages = |h: Option<ObjectHeader>| h.map_or(0, |h| h.size.div_ceil(BLOCK_SIZE as u64));
+        Reservation::object(pages(self.committed).max(pages(self.working)))
+    }
+
     /// Checks the object once all of its records were seen.
     ///
     /// An object whose working version is flagged as committed is being
@@ -206,6 +204,7 @@ pub struct Census<'a, 'm> {
     space: &'a mut Space<'m>,
     object: Option<Object>,
     totals: Totals,
+    reserved: Reservation,
 }
 
 impl<'a, 'm> Census<'a, 'm> {
@@ -215,7 +214,19 @@ impl<'a, 'm> Census<'a, 'm> {
             space,
             object: None,
             totals: Totals::default(),
+            reserved: Reservation::NONE,
         }
+    }
+
+    /// Ends the object whose last record was seen.
+    fn close(&mut self) -> Result<(), Refusal> {
+        if let Some(object) = self.object.take() {
+            object.check()?;
+            self.totals.objects += 1;
+            self.totals.working += u64::from(object.working.is_some());
+            self.reserved = self.reserved.plus(object.reserved());
+        }
+        Ok(())
     }
 
     fn mark(&mut self, address: u64) -> Result<(), Refusal> {
@@ -226,12 +237,11 @@ impl<'a, 'm> Census<'a, 'm> {
         }
     }
 
-    /// Checks the last object, after the walk, and gives what was seen.
-    pub fn finish(self) -> Result<Totals, Refusal> {
-        if let Some(object) = self.object {
-            object.check()?;
-        }
-        Ok(self.totals)
+    /// Checks the last object, after the walk, and gives what was seen and
+    /// what it reserves.
+    pub fn finish(mut self) -> Result<(Totals, Reservation), Refusal> {
+        self.close()?;
+        Ok((self.totals, self.reserved))
     }
 }
 
@@ -255,18 +265,12 @@ impl Visitor for Census<'_, '_> {
                 self.mark(p.address)?;
                 self.totals.pages += 1;
             }
-            match &mut self.object {
-                Some(object) if object.id == key.object => object.add(&key, &value),
-                other => {
-                    if let Some(object) = other {
-                        object.check()?;
-                    }
-                    let mut object = Object::new(key.object);
-                    object.add(&key, &value);
-                    *other = Some(object);
-                    self.totals.objects += 1;
-                }
+            self.reserved = self.reserved.plus(Reservation::attribute(&value));
+            if self.object.is_none_or(|o| o.id != key.object) {
+                self.close()?;
             }
+            let object = self.object.get_or_insert(Object::new(key.object));
+            object.add(&key, &value);
         }
         Ok(())
     }

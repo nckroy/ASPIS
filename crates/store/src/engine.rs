@@ -57,9 +57,12 @@ impl LogBlocks {
 
 /// A mounted volume below its objects: the tree and its checkpoints.
 pub struct Engine<'m, D> {
-    tree: Tree<'m, D>,
-    work: &'m mut Work,
+    pub(crate) tree: Tree<'m, D>,
+    pub(crate) work: &'m mut Work,
     log: LogBlocks,
+    /// Makes [`ensure`](Self::ensure) checkpoint more often than it must.
+    #[cfg(feature = "testing")]
+    pub(crate) forced: crate::testing::Forced,
 }
 
 impl<'m, D: BlockDevice> Engine<'m, D> {
@@ -70,6 +73,8 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
             tree,
             work,
             log: LogBlocks::new(head),
+            #[cfg(feature = "testing")]
+            forced: crate::testing::Forced::Never,
         }
     }
 
@@ -138,6 +143,13 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
         Ok(())
     }
 
+    /// The most blocks that a step of so many changes of the tree takes,
+    /// and one more a change, for a page. The tree may get a level within a
+    /// step, which is three blocks more for each change after that.
+    pub(crate) fn step_cost(&self, changes: u64) -> u64 {
+        changes * (self.tree.change_cost() + 3 + 1)
+    }
+
     /// Makes sure of `blocks` free blocks, and [`MARGIN`] more, with up to
     /// two checkpoints: after two, nothing is held that was freed before.
     ///
@@ -148,6 +160,10 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
     /// checkpoint makes durable whatever was done so far.
     pub fn ensure(&mut self, blocks: u64) -> Result<(), Error> {
         self.tree.check_online()?;
+        #[cfg(feature = "testing")]
+        if self.forced.now() {
+            self.checkpoint()?;
+        }
         let need = blocks.saturating_add(MARGIN);
         for _ in 0..2 {
             if self.tree.space.free() >= need {

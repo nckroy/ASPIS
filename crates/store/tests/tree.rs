@@ -16,8 +16,12 @@ use aspis_store::{
         record::{NO_FLOOR, Value},
     },
     memory::MIN_FRAMES,
-    mount::{Probe, format, mount, probe},
-    testing::{Model, Rng, Room, SimDisk, audit, rig::check_pages, runs},
+    mount::{Probe, format, probe},
+    testing::{
+        Rng, Room, SimDisk, TreeModel, audit,
+        rig::{check_pages, mount_tree},
+        runs,
+    },
 };
 
 const BLOCKS: u64 = 4096;
@@ -32,11 +36,11 @@ fn formatted(room: &mut Room, blocks: u64) -> SimDisk {
 fn grow_and_shrink(seed: u64, frames: usize) -> u64 {
     let mut room = Room::new(BLOCKS, frames);
     let mut disk = formatted(&mut room, BLOCKS);
-    let mut model = Model::new(seed);
+    let mut model = TreeModel::new(seed);
     let mut highest = 0;
     for batch in 0..48 {
         // Mounts in between show that what is on the disk is the tree.
-        let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+        let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
         assert_eq!(report.fell_back, None);
         assert_eq!(report.totals.octets == 0, model.records.is_empty());
         let growth = match batch {
@@ -85,8 +89,8 @@ fn matches_a_map_with_more_frames() {
 fn a_tree_empties() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = formatted(&mut room, BLOCKS);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
-    let object = Model::object(&mut Rng::new(1));
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
+    let object = TreeModel::object(&mut Rng::new(1));
     let key = |i: u32| Key::new(object, Part::Attribute(0x100 + i), true);
     let value = [7; 300];
     for i in 0..1500 {
@@ -126,8 +130,8 @@ fn a_tree_empties() {
 fn replacing_grows_and_shrinks() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = formatted(&mut room, BLOCKS);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
-    let object = Model::object(&mut Rng::new(2));
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
+    let object = TreeModel::object(&mut Rng::new(2));
     let mut rng = Rng::new(3);
     let octets = [9; 512];
     for round in 0..8 {
@@ -153,8 +157,8 @@ fn replacing_grows_and_shrinks() {
 fn a_change_that_makes_no_record_is_refused() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = formatted(&mut room, BLOCKS);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
-    let object = Model::object(&mut Rng::new(1));
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
+    let object = TreeModel::object(&mut Rng::new(1));
     let attribute = Key::new(object, Part::Attribute(0x100), false);
     let tree = engine.tree();
     for (key, value) in [
@@ -172,8 +176,8 @@ fn a_change_that_makes_no_record_is_refused() {
 fn a_full_volume_refuses_a_change_and_keeps_what_it_has() {
     let mut room = Room::new(2048, MIN_FRAMES);
     let mut disk = formatted(&mut room, 2048);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
-    let object = Model::object(&mut Rng::new(1));
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
+    let object = TreeModel::object(&mut Rng::new(1));
     let key = |i: u32| Key::new(object, Part::Attribute(0x100 + i), false);
     let header = common::header(0, NO_FLOOR, 1, 0);
     let of_header = Key::new(object, Part::Header, false);
@@ -198,7 +202,7 @@ fn a_full_volume_refuses_a_change_and_keeps_what_it_has() {
     assert_eq!(engine.ensure(1), Err(Error::NoSpace));
     assert!(engine.tree().is_offline());
     let _ = engine.into_device();
-    let (mut engine, report) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, report) = mount_tree(&mut disk, room.memory()).unwrap();
     assert_eq!(report.fell_back, None);
     assert_eq!(audit(&mut engine).unwrap().records.len(), 1 + put as usize);
 }
@@ -207,8 +211,8 @@ fn a_full_volume_refuses_a_change_and_keeps_what_it_has() {
 fn ensure_takes_two_checkpoints_at_most() {
     let mut room = Room::new(2048, MIN_FRAMES);
     let mut disk = formatted(&mut room, 2048);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
-    let mut model = Model::new(5);
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
+    let mut model = TreeModel::new(5);
     for _ in 0..200 {
         model.step(&mut engine, 14).unwrap();
     }
@@ -241,7 +245,7 @@ fn only_an_empty_device_is_formatted() {
     assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Empty));
     assert_eq!(disk.events(), 0);
     assert_eq!(
-        mount(&mut disk, room.memory()).map(|_| ()),
+        mount_tree(&mut disk, room.memory()).map(|_| ()),
         Err(Error::Corrupt)
     );
     format(&mut disk, room.work(), common::UUID).unwrap();
@@ -270,7 +274,7 @@ fn too_little_memory_is_refused() {
     let mut few = Room::new(2048, MIN_FRAMES - 1);
     let mut short = Room::new(2048 - 64, MIN_FRAMES);
     for room in [&mut few, &mut short] {
-        let refused = mount(&mut disk, room.memory()).map(|_| ());
+        let refused = mount_tree(&mut disk, room.memory()).map(|_| ());
         assert_eq!(refused, Err(Error::Invalid));
     }
     assert_eq!(disk.events(), events);
@@ -307,7 +311,7 @@ fn a_volume_may_be_smaller_than_its_device() {
         image.set_block(block, disk.image().block(block));
     }
     let mut disk = SimDisk::from_image(image);
-    let (mut engine, _) = mount(&mut disk, room.memory()).unwrap();
+    let (mut engine, _) = mount_tree(&mut disk, room.memory()).unwrap();
     assert_eq!(engine.tree().volume().blocks, 2048);
     audit(&mut engine).unwrap();
 }

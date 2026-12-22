@@ -3,7 +3,7 @@
 
 //! A volume's tree beside a reference model of it.
 //!
-//! [`Room`] is the memory a volume is mounted in. [`Model`] is what the
+//! [`Room`] is the memory a volume is mounted in. [`TreeModel`] is what the
 //! tree should hold, in a `BTreeMap`, and makes seeded changes to both.
 //! [`audit`] walks a mounted volume, checks it against its space map, and
 //! gives what it holds.
@@ -29,6 +29,8 @@ use crate::{
         pointer::{Pointer, page_checksum},
         record::{MAX_ATTRIBUTE, NO_FLOOR, ObjectHeader, Value},
     },
+    mount::MountReport,
+    reserve::Reservation,
     walk::{Totals, Visitor, walk},
 };
 
@@ -105,7 +107,18 @@ impl Held {
 /// Mounts a volume up to the checkpoint that ends a mount, and so writes
 /// nothing: what the space map holds for the older root record shows.
 pub fn open<D: BlockDevice>(device: D, memory: Memory<'_>) -> Result<Engine<'_, D>, Error> {
-    crate::mount::open(device, memory).map(|(engine, _)| engine)
+    crate::mount::open(device, memory).map(|(engine, _, _)| engine)
+}
+
+/// Mounts a volume as a tree of records, whatever they reserve, and leaves
+/// every object's versions as they are.
+pub fn mount_tree<D: BlockDevice>(
+    device: D,
+    memory: Memory<'_>,
+) -> Result<(Engine<'_, D>, MountReport), Error> {
+    let (mut engine, report, _) = crate::mount::open(device, memory)?;
+    engine.checkpoint()?;
+    Ok((engine, report))
 }
 
 /// A tree's records.
@@ -116,7 +129,7 @@ pub type Records = BTreeMap<Key, Held>;
 pub struct Audit {
     /// Every record.
     pub records: Records,
-    /// The tree's size. `objects` and `pages` are counted here too.
+    /// The tree's size. Every number of it is counted here too.
     pub totals: Totals,
     /// The tree's levels.
     pub height: u64,
@@ -188,6 +201,8 @@ pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error>
     } = auditor;
     let objects: BTreeSet<_> = records.keys().map(|k| k.object).collect();
     totals.objects = objects.len() as u64;
+    let working = |k: &&Key| k.is_working() && k.part() == Ok(Part::Header);
+    totals.working = records.keys().filter(working).count() as u64;
 
     let space = tree.space();
     let mut free = 0;
@@ -207,7 +222,7 @@ pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error>
     assert!(used.is_disjoint(&log));
     assert_eq!(space.free(), free);
     assert!(
-        totals.nodes <= Totals::node_bound(totals.octets),
+        totals.nodes <= Reservation::nodes(totals.octets),
         "{totals:?} is past the metadata bound"
     );
     Ok(Audit {
@@ -218,9 +233,9 @@ pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error>
     })
 }
 
-/// The size of every object of a [`Model`], in pages.
+/// The size of every object of a [`TreeModel`], in pages.
 const PAGES: u64 = 24;
-/// The attributes that each object of a [`Model`] may have.
+/// The attributes that each object of a [`TreeModel`] may have.
 const ATTRIBUTES: u64 = 40;
 
 /// The records a tree should have, and seeded changes to both.
@@ -228,14 +243,14 @@ const ATTRIBUTES: u64 = 40;
 /// Every change keeps what mount checks of an object's records: the header
 /// comes first and goes last. An error leaves the model as the tree is.
 #[derive(Clone)]
-pub struct Model {
+pub struct TreeModel {
     /// What the tree should hold.
     pub records: Records,
     rng: Rng,
     objects: Vec<ObjectId>,
 }
 
-impl Model {
+impl TreeModel {
     /// An empty model, whose changes follow from `seed`.
     pub fn new(seed: u64) -> Self {
         Self {
