@@ -57,6 +57,10 @@ name = "bad_frames"
 path = "tests/bad_frames.rs"
 
 [[test]]
+name = "dhcp_messages"
+path = "tests/dhcp_messages.rs"
+
+[[test]]
 name = "flows"
 path = "tests/flows.rs"
 

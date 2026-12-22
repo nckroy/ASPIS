@@ -3,18 +3,21 @@
 
 //! Why a frame is dropped, and how often.
 
-/// Declares [`Dropped`] with its list and names, so that they can't drift
-/// apart.
-macro_rules! drops {
-    ($($(#[$m:meta])* $variant:ident => $name:literal,)+) => {
-        /// Why a frame from the wire is dropped. The checks run in this
-        /// order, and the first that fails gives the reason.
+/// Declares an enum of reasons with its list and names, so that they can't
+/// drift apart, and the type that counts them.
+macro_rules! reasons {
+    (
+        $(#[$em:meta])* pub enum $Reason:ident;
+        $(#[$cm:meta])* pub struct $Counters:ident;
+        $($(#[$m:meta])* $variant:ident => $name:literal,)+
+    ) => {
+        $(#[$em])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-        pub enum Dropped {
+        pub enum $Reason {
             $($(#[$m])* $variant,)+
         }
 
-        impl Dropped {
+        impl $Reason {
             /// Every reason, in order.
             pub const ALL: &[Self] = &[$(Self::$variant,)+];
 
@@ -28,10 +31,53 @@ macro_rules! drops {
                 }
             }
         }
+
+        $(#[$cm])*
+        #[derive(Clone, PartialEq, Eq, Debug)]
+        pub struct $Counters([u32; $Reason::ALL.len()]);
+
+        impl $Counters {
+            /// All zero.
+            pub const fn new() -> Self {
+                Self([0; $Reason::ALL.len()])
+            }
+
+            /// Counts one more.
+            pub fn add(&mut self, why: $Reason) {
+                // A reason's number is its place in the list.
+                if let Some(n) = self.0.get_mut(why as usize) {
+                    *n = n.saturating_add(1);
+                }
+            }
+
+            /// The count for one reason.
+            pub fn get(&self, why: $Reason) -> u32 {
+                self.0.get(why as usize).copied().unwrap_or(0)
+            }
+
+            /// Each reason and its count.
+            pub fn iter(&self) -> impl Iterator<Item = ($Reason, u32)> + '_ {
+                $Reason::ALL.iter().copied().zip(self.0.iter().copied())
+            }
+        }
+
+        impl Default for $Counters {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
     };
 }
+pub(crate) use reasons;
 
-drops! {
+reasons! {
+    /// Why a frame from the wire is dropped. The checks run in this order,
+    /// and the first that fails gives the reason.
+    pub enum Dropped;
+    /// How many frames were dropped, for each reason. A count stops at its
+    /// highest value.
+    pub struct Counters;
+
     // ---- Ethernet ----
     /// Shorter than an Ethernet header.
     FrameShort => "frame-short",
@@ -153,40 +199,4 @@ drops! {
     QueryLength => "query-length",
     /// A query for an address that is no group.
     QueryGroup => "query-group",
-}
-
-/// How many frames were dropped, for each reason. A count stops at its
-/// highest value.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Counters([u32; Dropped::ALL.len()]);
-
-impl Counters {
-    /// All zero.
-    pub const fn new() -> Self {
-        Self([0; Dropped::ALL.len()])
-    }
-
-    /// Counts one more.
-    pub fn add(&mut self, why: Dropped) {
-        // A reason's number is its place in the list.
-        if let Some(n) = self.0.get_mut(why as usize) {
-            *n = n.saturating_add(1);
-        }
-    }
-
-    /// The count for one reason.
-    pub fn get(&self, why: Dropped) -> u32 {
-        self.0.get(why as usize).copied().unwrap_or(0)
-    }
-
-    /// Each reason and its count.
-    pub fn iter(&self) -> impl Iterator<Item = (Dropped, u32)> + '_ {
-        Dropped::ALL.iter().copied().zip(self.0.iter().copied())
-    }
-}
-
-impl Default for Counters {
-    fn default() -> Self {
-        Self::new()
-    }
 }

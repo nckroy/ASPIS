@@ -13,11 +13,13 @@
 //!   first failure drops it, and [`Dropped`] says why;
 //! - [`nd`]: the options of neighbor discovery's messages;
 //! - [`send`]: the frames that a node sends;
+//! - [`dhcp`]: DHCPv6's messages, and why one is ignored;
 //! - [`stack`]: the node's end of the link, which ties the parts together:
 //!   its addresses, its neighbors, and where each datagram goes;
 //! - [`neighbors`] and [`addresses`]: the bounds of the stack's tables;
-//! - [`keep`]: the identifiers of the node's addresses, and the record that
-//!   outlives a run of the server;
+//! - [`keep`]: the identifiers of the node's addresses, the name that it
+//!   gives itself to a DHCPv6 server, and the record that outlives a run of
+//!   the server;
 //! - [`policy`]: who may use UDP, on which port and with whom;
 //! - [`flows`]: which session has each of those ports now;
 //! - [`locator`]: the addresses to try for another node;
@@ -44,6 +46,7 @@
 pub mod addr;
 pub mod addresses;
 pub mod checksum;
+pub mod dhcp;
 mod drops;
 pub mod flows;
 mod groups;
