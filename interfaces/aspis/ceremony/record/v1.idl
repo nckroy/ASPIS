@@ -230,12 +230,18 @@ interface record {
         yes: bool,
     }
 
-    // Question 7: may the root key's file on this disk be replaced?
+    // Question 7: may the root key that is saved on this disk be replaced?
+    // It is asked if its file or its recovery key is there. One without the
+    // other can be the only copy too.
 
     [closed]
     struct file_facts {
-        /// The SHA3-256 of the area's 8 sectors.
-        hash: array<u8, 32>,
+        /// The SHA3-256 of the 8 sectors of the root key's file, absent if
+        /// they are zeros.
+        file: array<u8, 32>?,
+        /// The SHA3-256 of the recovery key's sector, absent if it is zeros.
+        /// Nobody learns the key from it, which is 32 random octets.
+        recovery_key: array<u8, 32>?,
     }
 
     [closed]

@@ -117,8 +117,11 @@ t-leftovers-answer--facts---len = len32
     ; constraint: at most 512
 
 ; file_facts
-t-file-facts = t-file-facts--hash
-t-file-facts--hash = 32u8
+t-file-facts = t-file-facts--file t-file-facts--recovery-key
+t-file-facts--file = %x00 / %x01 t-file-facts--file---value
+t-file-facts--file---value = 32u8
+t-file-facts--recovery-key = %x00 / %x01 t-file-facts--recovery-key---value
+t-file-facts--recovery-key---value = 32u8
 
 ; file_answer
 t-file-answer = t-file-answer--facts bool

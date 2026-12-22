@@ -6,7 +6,7 @@
 mod common;
 
 use aspis_ceremony::{
-    disk::Body,
+    disk::{Area, Body, Disk, RecoveryKey, SECTOR, digest, write},
     ids::{IDS, Ids},
     questions::{
         Before, Fate, KeyState, Look, Number, Outcome, Outside, Plan, Purpose, Question, Row,
@@ -17,7 +17,7 @@ use aspis_ceremony::{
 use aspis_object_id::{Class, Counter, ObjectId, Uuid, authority};
 use aspis_time::Date;
 use aspis_x509::RealmDomain;
-use common::{ids, key, node};
+use common::{MemDisk, ids, key, node};
 use idl_rt::view::{Bytes, Str};
 
 /// 2027-01-01, midnight.
@@ -66,6 +66,7 @@ fn look(rows: &[Row]) -> Look<'_> {
         trusted: false,
         rows,
         root_file: None,
+        recovery_key: None,
     }
 }
 
@@ -254,7 +255,7 @@ fn a_new_node_is_asked_five_questions() {
         assert_eq!(founding.administrator, "Test Administrator");
         assert_eq!(founding.number, types::PolicyNumber::Documentation);
         assert_eq!(founding.leftovers, []);
-        assert!(!founding.replaces_file);
+        assert!(!founding.replaces_saved);
         assert_eq!(founding.before, None);
         // The answers reach the disk and come back.
         let body = Body::of_answers(answers).unwrap();
@@ -285,7 +286,7 @@ fn every_question_can_come() {
     answered(&look, &Person::new(), |_, asked| assert_eq!(asked, EVERY));
     let found = founding(&look, &Person::new());
     assert_eq!(found.leftovers, rows[1..]);
-    assert!(found.replaces_file);
+    assert!(found.replaces_saved);
     assert_eq!(found.before, Some(Before::Never));
     let person = Person {
         was: true,
@@ -326,6 +327,273 @@ fn a_realm_that_is_there_gets_a_new_list_and_nothing_else() {
     }
 }
 
+/// Somebody moved a realm's root key elsewhere, and its recovery key is still
+/// here. A new one would write over it, and then nobody opens the first.
+#[test]
+fn a_recovery_key_alone_is_asked_about() {
+    let mut disk = MemDisk::new();
+    let rows = [own()];
+    let seen = |disk: &mut MemDisk| Look {
+        root_file: digest(disk, Area::RootFile).unwrap(),
+        recovery_key: digest(disk, Area::RecoveryKey).unwrap(),
+        ..look(&rows)
+    };
+    // A TEST key.
+    let kept = RecoveryKey::copied(&[0x3c; 32]).unwrap();
+    let kept = Body::of_recovery_key(&kept).unwrap();
+    write(&mut disk, Area::RootFile, &Body::of_file(b"a file")).unwrap();
+    write(&mut disk, Area::RecoveryKey, &kept).unwrap();
+    let both = seen(&mut disk);
+    let file = Area::RootFile;
+    let zeros = vec![0; file.sectors() as usize * SECTOR];
+    disk.write(file.first(), &zeros).unwrap();
+    let alone = seen(&mut disk);
+    assert!(alone.root_file.is_none() && alone.recovery_key.is_some());
+
+    let person = Person::new();
+    let no = Person {
+        yes: false,
+        ..Person::new()
+    };
+    for look in [&both, &alone] {
+        assert!(numbers(&open(look, None)).contains(&Number::RootFile));
+        assert_eq!(why(look, &no, Number::RootFile), Why::Wrong(Wrong::No));
+        assert!(founding(look, &person).replaces_saved);
+    }
+    // A yes for both isn't one for what is there now.
+    answered(&both, &person, |answers, _| {
+        let questions = open(&alone, Some(answers));
+        assert_eq!(numbers(&questions), [Number::RootFile]);
+        assert_eq!(questions[0].why, Why::OtherFacts);
+    });
+    let sector = [0; SECTOR];
+    disk.write(Area::RecoveryKey.first(), &sector).unwrap();
+    let empty = seen(&mut disk);
+    assert!(!numbers(&open(&empty, None)).contains(&Number::RootFile));
+    assert!(!founding(&empty, &person).replaces_saved);
+}
+
+// ---- What a person reads -------------------------------------------------
+
+/// The text of question `number` for what was found.
+fn text(look: &Look<'_>, number: Number) -> String {
+    let questions = open(look, None);
+    let question = questions.iter().find(|q| q.number == number);
+    let text = question.expect("it is asked").to_string();
+    println!("{text}\n");
+    let title = format!("Question {}: {}\n", number as u8, number.title());
+    assert!(text.starts_with(&title), "{text}");
+    assert!(text.ends_with("\n  It has no answer yet."), "{text}");
+    let is_plain = |c: char| c == '\n' || !c.is_control();
+    assert!(text.chars().all(is_plain) && !text.contains("\n\n"));
+    text
+}
+
+#[track_caller]
+fn says(text: &str, all: &[&str]) {
+    // Where a line ends doesn't matter.
+    let text: Vec<_> = text.split_whitespace().collect();
+    let text = text.join(" ");
+    for part in all {
+        assert!(text.contains(part), "{part:?} isn't in {text:?}");
+    }
+}
+
+/// Each question says what was found, what a wrong answer costs, and what the
+/// default is or that there is none.
+#[test]
+fn every_question_is_in_plain_words() {
+    let rows = [
+        own(),
+        row(2, KeyState::LIVE, Some(Purpose::TREE)),
+        row(3, KeyState::LOCKED, Some(Purpose::RPC_CA)),
+        row(4, KeyState::DAMAGED, Some(Purpose::HTTPS_CA)),
+        row(5, KeyState::DAMAGED, None),
+    ];
+    let former = other_node();
+    let look = Look {
+        former: Some(former),
+        standing: Standing::NotKnown,
+        bound: Some(RealmDomain::parse(REALM).unwrap()),
+        root_file: Some([0xa7; 32]),
+        recovery_key: Some([0x0b; 32]),
+        ..look(&rows)
+    };
+    let (us, them) = (format!("This node: {}", node()), former.to_string());
+    let (file, key) = ("a7".repeat(32), "0b".repeat(32));
+    let id = ids().rpc_ca.to_string();
+    let none = "There is no default";
+    let wants: [(Number, &[&str]); 8] = [
+        (
+            Number::Session,
+            &[
+                &us,
+                "there may have been one",
+                "\"found\"",
+                "for good",
+                none,
+            ],
+        ),
+        (
+            Number::Name,
+            &[
+                &us,
+                "never be changed",
+                "takes no other: realm.test",
+                "the same name again",
+                "must be given up",
+                none,
+            ],
+        ),
+        (
+            Number::Time,
+            &[
+                &us,
+                "Nobody has vouched",
+                "in UTC",
+                "at most an hour apart",
+                "a wrong date stays",
+                "The default is to add 0 seconds",
+                "\"go_back\" is normally no",
+            ],
+        ),
+        (
+            Number::Administrator,
+            &[
+                &us,
+                "The realm: realm.test",
+                "only written to the log",
+                none,
+            ],
+        ),
+        (
+            Number::PolicyNumber,
+            &[
+                "The realm: realm.test",
+                "\"documentation\"",
+                "a test realm for good",
+                none,
+            ],
+        ),
+        (
+            Number::Leftovers,
+            &[
+                &us,
+                "Nobody can bring them back",
+                "- Row 2: it can sign. The key that signs a realm's authorization tree: ",
+                "- Row 3: it is locked, as a former identity's. The key of a realm's certificate \
+                 authority for calls between nodes: ",
+                "- Row 4: it is damaged, so what it says of itself may be wrong. The key of a \
+                 realm's certificate authority for HTTPS: ",
+                "- Row 5: it is damaged, so what it says of itself may be wrong. It doesn't say \
+                 what it is for, or which key it is.",
+                &id,
+                "whose authorization tree was lost",
+                "Only yes",
+                none,
+            ],
+        ),
+        (
+            Number::RootFile,
+            &[
+                &format!("The encrypted root key: there, with the SHA3-256 {file}"),
+                &format!("Its recovery key: there, with the SHA3-256 {key}"),
+                "the only copy",
+                "nobody can make another one",
+                "Only yes",
+                none,
+            ],
+        ),
+        (
+            Number::Before,
+            &[
+                &us,
+                &them,
+                "If no is wrong",
+                "for good, unread",
+                "49 MiB",
+                "keys that are left over may be that realm's",
+                none,
+            ],
+        ),
+    ];
+    assert_eq!(wants.each_ref().map(|(number, _)| *number), EVERY);
+    for (number, want) in wants {
+        says(&text(&look, number), want);
+    }
+}
+
+/// The text follows what was found.
+#[test]
+fn a_question_says_what_was_found() {
+    let rows = [own()];
+    let new = look(&rows);
+    says(
+        &text(&new, Number::Session),
+        &["it is certain that there was none", "\"found\""],
+    );
+    says(&text(&new, Number::Name), &["isn't bound to a name yet"]);
+    let trusted = Look {
+        trusted: true,
+        standing: Standing::Realm(ids().realm),
+        ..new.clone()
+    };
+    let realm = ids().realm.to_string();
+    let session = text(&trusted, Number::Session);
+    says(&session, &[&realm, "\"crl\"", "No second realm"]);
+    assert!(!session.contains("found\""));
+    says(
+        &text(&trusted, Number::Time),
+        &["vouched for the node's clock already", "closer together"],
+    );
+    let before = Look {
+        standing: Standing::NotKnown,
+        root_file: None,
+        recovery_key: Some([1; 32]),
+        ..new
+    };
+    says(&text(&before, Number::Before), &["No authority is known"]);
+    let file = "The encrypted root key: not there";
+    says(&text(&before, Number::RootFile), &[file]);
+    // One whose facts nobody wrote.
+    let odd = Question {
+        number: Number::Name,
+        facts: vec![1, 2, 3],
+        why: Why::OtherFacts,
+    };
+    let want = ["can't be read. Don't answer it", "other facts"];
+    says(&odd.to_string(), &want);
+}
+
+/// A person learns what is wrong with an answer, and why nothing is asked.
+#[test]
+fn what_is_wrong_is_in_plain_words() {
+    let bad = RealmDomain::parse("").unwrap_err();
+    let all = [
+        Wrong::Session,
+        Wrong::Domain(bad),
+        Wrong::Again,
+        Wrong::Bound,
+        Wrong::Window,
+        Wrong::Offset,
+        Wrong::Administrator,
+        Wrong::No,
+        Wrong::Authority,
+    ];
+    let texts = all.map(|wrong| wrong.to_string());
+    for (i, text) in texts.iter().enumerate() {
+        println!("{text}");
+        assert!(text.len() > 20 && !text.contains('\n'));
+        assert!(texts.iter().skip(i + 1).all(|other| other != text));
+        let why = Why::Wrong(all[i]).to_string();
+        assert!(why.contains(text.as_str()) && why.contains("can't be taken"));
+    }
+    assert!(texts[1].ends_with(&bad.to_string()));
+    let stop = Stop::NoRoom(vec![0, 1, 5]).to_string();
+    says(&stop, &["these rows: 0, 1, 5.", "nothing was changed"]);
+    says(&Stop::Table.to_string(), &["nothing was changed"]);
+}
+
 // ---- Which answers count -------------------------------------------------
 
 /// One changed fact, and the questions whose answers no longer count.
@@ -360,6 +628,8 @@ fn an_answer_counts_only_for_its_own_facts() {
     };
     let mut file = full.clone();
     file.root_file = Some([8; 32]);
+    let mut key = full.clone();
+    key.recovery_key = Some([7; 32]);
     let mut former = full.clone();
     former.former = None;
     let mut trusted = full.clone();
@@ -370,7 +640,7 @@ fn an_answer_counts_only_for_its_own_facts() {
     another.node = other_node();
     another.former = None;
     use Number::*;
-    let cases: [(&str, Look<'_>, &[Number]); 10] = [
+    let cases: [(&str, Look<'_>, &[Number]); 11] = [
         (
             "another node",
             another,
@@ -380,6 +650,7 @@ fn an_answer_counts_only_for_its_own_facts() {
         ("a trusted clock", trusted, &[Time]),
         ("a bound name", bound(REALM), &[Name]),
         ("another file", file, &[RootFile]),
+        ("a recovery key beside it", key, &[RootFile]),
         ("no former authority", former, &[Before]),
         ("a locked key", with_rows(&locked), &[Leftovers]),
         ("another row", with_rows(&moved), &[Leftovers]),
