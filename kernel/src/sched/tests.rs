@@ -368,6 +368,9 @@ crate::kernel_test!(equal_priorities_take_turns, {
     // charge of more than the time that passed. The test logs how many steps
     // it threw away. A yield that keeps the turn fails at its first step with
     // no such stall.
+    //
+    // The refill a yield uses up comes back one period after the turn began,
+    // or later where it merges into the last refill (ADR 0051, rule 1).
     let mut sc = scratch();
     let mut spec = Spec::of(Program::YieldReport);
     spec.budget_us = 80_000;
@@ -427,10 +430,20 @@ crate::kernel_test!(equal_priorities_take_turns, {
             report::all().all(|r| r.thread == front),
             "the first in the queue didn't run"
         );
-        // The rest of its head refill went, and only that.
+        // The rest of its head refill went, and only that, and it comes back
+        // at the end of the last refill.
+        let dispatch = this_core().dispatch - used;
         context(t).refills(|r| {
             assert!(r.check(), "the refills are malformed");
             assert_eq!(r.head(), second, "a yield didn't use up its head refill");
+            let last = r.get(r.count() - 1);
+            let back = last.time + last.amount - head.amount;
+            assert!(
+                back >= dispatch + r.st.period,
+                "what a yield used up comes back {} counts after its turn began, in a period of {}",
+                back.wrapping_sub(dispatch),
+                r.st.period
+            );
         });
         // It could go on, so it is queued, behind the other.
         assert!(t.tcb.has(flag::QUEUED), "a yield lost its thread");
