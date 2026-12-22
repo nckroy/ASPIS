@@ -20,8 +20,10 @@
 //!   `label` of 1 to [`MAX_NAME`] octets and unique, at most
 //!   [`MAX_PIECES`] pieces, each in range; SELF's first free slot is a
 //!   slot of the root; 1 to [`MAX_RANGES`] ranges, each whole pages, RAM
-//!   before device memory, ascending and disjoint within each; the prefix
-//!   and the feature word 8-aligned in the block, for one-word loads and
+//!   before device memory, ascending and disjoint within each; 1 to
+//!   [`MAX_PREFIXES`] namespace prefixes, each clean by a second reading,
+//!   ascending, and with a capability of CAPS; the request-ID prefix and
+//!   the feature word 8-aligned in the block, for one-word loads and
 //!   stores.
 //!
 //! It allocates nothing.
@@ -30,8 +32,8 @@
 #![allow(clippy::indexing_slicing, clippy::expect_used, clippy::panic)]
 
 use crate::{
-    Block, Error, MAX_CAPS, MAX_NAME, MAX_PIECE_BITS, MAX_PIECES, MAX_RANGES, MIN_PIECE_BITS, PAGE,
-    RANGE_LIMIT, Writer, is_name,
+    Block, Error, MAX_CAPS, MAX_NAME, MAX_PIECE_BITS, MAX_PIECES, MAX_PREFIX, MAX_PREFIXES,
+    MAX_RANGES, MIN_PIECE_BITS, PAGE, RANGE_LIMIT, Writer, is_name,
 };
 
 /// Decodes `data` and, if it is accepted, checks it (module docs).
@@ -98,6 +100,22 @@ pub fn decode(data: &[u8]) -> Result<(), Error> {
             }
         }
     }
+    if let Some(n) = b.namespace {
+        assert!((1..=MAX_PREFIXES).contains(&n.len()));
+        for p in n.iter() {
+            assert!(p.path.len() <= MAX_PREFIX && clean(p.path), "not clean");
+        }
+        assert!(n.iter().is_sorted_by(|x, y| x.path < y.path), "the order");
+        // Each prefix has its capability, by a second way to it.
+        let c = b.caps.expect("a prefix names one of CAPS");
+        assert_eq!(b.prefixes().count(), n.len());
+        for (p, address) in b.prefixes() {
+            let at = c.iter().position(|x| x.address == address);
+            assert!(at.is_some_and(|at| at <= p.cap.into()));
+        }
+    } else {
+        assert_eq!(b.prefixes().count(), 0);
+    }
     // Where the words lie, against the record itself.
     let words = [
         (b.request_prefix_offset(), b.request_prefix),
@@ -117,4 +135,24 @@ pub fn decode(data: &[u8]) -> Result<(), Error> {
     assert!(s.is_slot(s.first_free), "the first free slot isn't a slot");
     assert!(s.index(s.first_free).is_some_and(|i| i < s.slots()));
     Ok(())
+}
+
+/// Whether a path is in its one clean form, octet by octet: a second reading
+/// of what [`is_clean_path`](crate::namespace::is_clean_path) says.
+fn clean(path: &[u8]) -> bool {
+    let root = path.iter().take_while(|c| **c == b'/').count();
+    let mut name = 0; // the octets of the name so far
+    let mut dots = 0; // how many of them are dots
+    for (i, c) in path.iter().enumerate().skip(root) {
+        match c {
+            0 => return false,
+            b'/' if name == 0 || (dots == name && dots <= 2) => return false,
+            b'/' => (name, dots) = (0, 0),
+            c => (name, dots) = (name + 1, dots + usize::from(*c == b'.')),
+        }
+        if i + 1 == path.len() && (name == 0 || (dots == name && dots <= 2)) {
+            return false;
+        }
+    }
+    matches!(root, 1 | 2)
 }

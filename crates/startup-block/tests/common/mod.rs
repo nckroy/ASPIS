@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use aspis_startup_block::layout::{self, StartArea};
 use aspis_startup_block::{
-    Cap, Environment, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, SelfRecord, Writer,
-    Written, feature, root_server, spawn_prefix,
+    Cap, Environment, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, Prefix, SelfRecord,
+    Systype, Writer, Written, feature, root_server, spawn_prefix,
 };
 
 /// A child's SELF (section 3.7's slots): radix 8, guard size 56.
@@ -115,10 +115,31 @@ pub fn long_name(i: usize) -> String {
 }
 
 /// The largest spawned block: 64 capabilities with 32-octet names, a
-/// memory endpoint, 48 pieces, an environment, a request-ID prefix and the
-/// feature word.
+/// memory endpoint, 48 pieces, an environment, a request-ID prefix, the
+/// feature word and 8 prefixes of 48 octets.
 pub fn maximum() -> Vec<u8> {
+    let paths: Vec<String> = (0..8).map(long_prefix).collect();
     largest(None, |w| {
+        w.request_prefix(spawn_prefix(1)).unwrap();
+        w.cpu_features(feature::RNG).unwrap();
+        let prefixes = paths.iter().enumerate().map(|(i, p)| Prefix {
+            path: p.as_bytes(),
+            // The last capability is one of them.
+            cap: 63 - i as u8,
+            grant: i % 2 == 0,
+        });
+        w.namespace(Some(Systype::Posix), prefixes).unwrap();
+    })
+}
+
+/// A prefix of 48 octets, distinct for each `i` below 10, in order.
+pub fn long_prefix(i: usize) -> String {
+    format!("/{i}/{}", "p".repeat(48 - 3))
+}
+
+/// 1.1's largest spawned block, as C19a wrote it.
+pub fn maximum_1_1() -> Vec<u8> {
+    largest(Some(1), |w| {
         w.request_prefix(spawn_prefix(1)).unwrap();
         w.cpu_features(feature::RNG).unwrap();
     })
@@ -130,20 +151,28 @@ pub fn maximum_1_0() -> Vec<u8> {
     largest(Some(0), |_| {})
 }
 
-/// The type NAMESPACE is to have in minor 1.2 (C23), and its largest
-/// payload, 56 octets for each of 8 entries after an 8-octet head: today
-/// an unknown record.
-pub const NAMESPACE: u32 = 13;
-pub const NAMESPACE_LEN: usize = 456;
-
-/// [`maximum`] with a record as large as NAMESPACE will be: it still fits
-/// a page.
-pub fn maximum_reserved() -> Vec<u8> {
-    largest(None, |w| {
-        w.request_prefix(spawn_prefix(u32::MAX)).unwrap();
-        w.cpu_features(feature::RNG).unwrap();
-        w.record(NAMESPACE, &[0x4e; NAMESPACE_LEN]).unwrap();
-    })
+/// A small block with a namespace: `/` through a bind grant, `/tmp` through
+/// a session, and the network root, whose value of `SYSTYPE` is `native`.
+pub fn namespace() -> Vec<u8> {
+    let cap = |address, name| Cap { address, name };
+    let caps = [cap(16, b"log"), cap(17, b"names"), cap(18, b"scratch")];
+    let prefix = |path, cap, grant| Prefix { path, cap, grant };
+    write(
+        None,
+        &child_self(),
+        &Id::absent(7),
+        |w| w.caps(caps).unwrap(),
+        |_| {},
+        |w| {
+            let prefixes = [
+                prefix(b"/", 1, true),
+                prefix(b"//", 1, true),
+                prefix(b"/tmp", 2, false),
+            ];
+            w.namespace(Some(Systype::Native), prefixes).unwrap();
+        },
+    )
+    .0
 }
 
 /// The largest spawned block of 1.0's records at `minor`, then `after`'s.
@@ -368,11 +397,11 @@ pub fn tls() -> Vec<u8> {
 pub type Golden = (&'static str, &'static str, fn() -> Vec<u8>);
 
 /// Every golden block.
-pub const GOLDEN: [Golden; 15] = [
+pub const GOLDEN: [Golden; 16] = [
     ("minimum", "The required records only, no ID yet.", minimum),
     (
         "maximum",
-        "A spawned process's largest block: 64 capabilities with 32-octet names, a memory endpoint, 48 untyped pieces, an environment, a request-ID prefix and the feature word.",
+        "A spawned process's largest block: 64 capabilities with 32-octet names, a memory endpoint, 48 untyped pieces, an environment, a request-ID prefix, the feature word and 8 namespace prefixes of 48 octets.",
         maximum,
     ),
     (
@@ -381,9 +410,9 @@ pub const GOLDEN: [Golden; 15] = [
         maximum_1_0,
     ),
     (
-        "maximum-reserved",
-        "The largest spawned block, and an unknown record of 456 octets, type 13: as much as NAMESPACE is to take.",
-        maximum_reserved,
+        "maximum-1-1",
+        "Minor 1's largest spawned block, as C19a wrote it: minor 0's records, a request-ID prefix and the feature word.",
+        maximum_1_1,
     ),
     (
         "root-server",
@@ -410,6 +439,11 @@ pub const GOLDEN: [Golden; 15] = [
         "cpu-features",
         "The feature word: FEAT_RNG, and bit 63, which this minor doesn't define and a reader keeps.",
         cpu_features,
+    ),
+    (
+        "namespace",
+        "A namespace: / and // through a bind grant, /tmp through a session, and SYSTYPE native.",
+        namespace,
     ),
     (
         "unknown-record",

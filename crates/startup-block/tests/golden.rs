@@ -11,8 +11,8 @@ mod common;
 use std::fs;
 
 use aspis_startup_block::{
-    Block, CAP_ENTRY_LEN, Error, ID_EVENTCOUNT, ID_OCTETS, ID_PRESENT, Id, MAX_CAPS, MAX_RANGES,
-    MINOR, PAGE, Writer, feature, fuzz, kind, spawn_prefix,
+    Block, CAP_ENTRY_LEN, Error, ID_EVENTCOUNT, ID_OCTETS, ID_PRESENT, Id, MAX_CAPS, MAX_PREFIXES,
+    MAX_RANGES, MINOR, PAGE, Prefix, Systype, Writer, feature, fuzz, kind, spawn_prefix,
 };
 use common::*;
 
@@ -51,7 +51,7 @@ fn every_accepted_golden_round_trips() {
 fn the_minimum_decodes_to_its_values() {
     let data = read_golden("minimum");
     let b = Block::decode(&data).unwrap();
-    assert_eq!((b.minor, MINOR), (1, 1));
+    assert_eq!((b.minor, MINOR), (2, 2));
     assert_eq!(b.library, library());
     assert_eq!(b.self_, child_self());
     assert_eq!(b.main_thread, main_thread());
@@ -60,6 +60,7 @@ fn the_minimum_decodes_to_its_values() {
     assert!(b.caps.is_none() && b.untyped.is_none() && b.environment.is_none());
     assert!(b.memory_endpoint.is_none());
     assert!(b.request_prefix.is_none() && b.ranges.is_none() && b.cpu_features.is_none());
+    assert!(b.namespace.is_none() && b.prefixes().next().is_none());
     assert_eq!(
         (b.request_prefix_offset(), b.cpu_features_offset()),
         (None, None)
@@ -87,10 +88,12 @@ fn the_tls_template_decodes_to_its_values() {
 
 #[test]
 fn the_worst_cases_fit_a_page() {
-    // A spawned process: 1.0's 3,512 octets, and 16 each for the prefix
-    // and the feature word.
+    // A spawned process: 1.0's 3,512 octets, 16 each for the request-ID
+    // prefix and the feature word, and NAMESPACE's 464.
     let max = read_golden("maximum");
-    assert_eq!(max.len(), 3512 + 16 + 16);
+    assert_eq!(max.len(), 3512 + 16 + 16 + 464);
+    assert_eq!(max.len(), 4008);
+    assert!(max.len() <= PAGE);
     let b = Block::decode(&max).unwrap();
     let caps = b.caps.unwrap();
     assert_eq!(caps.len(), MAX_CAPS);
@@ -110,14 +113,15 @@ fn the_worst_cases_fit_a_page() {
     assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\x01"));
     assert_eq!(b.cpu_features, Some(feature::RNG));
     assert!(b.ranges.is_none(), "only the root server has ranges");
-
-    // With as much again as NAMESPACE is to take (C23): 4,008 octets.
-    let reserved = read_golden("maximum-reserved");
-    assert_eq!(reserved.len(), 4008);
-    assert!(reserved.len() <= PAGE);
-    let b = Block::decode(&reserved).unwrap();
-    assert_eq!(b.unknown().next().unwrap().0, NAMESPACE);
-    assert_eq!(b.unknown().next().unwrap().1.len(), NAMESPACE_LEN);
+    let n = b.namespace.unwrap();
+    assert_eq!(n.len(), MAX_PREFIXES);
+    assert_eq!(n.systype, Some(Systype::Posix));
+    for (i, (p, address)) in b.prefixes().enumerate() {
+        assert_eq!(p.path, long_prefix(i).as_bytes());
+        assert_eq!(p.path.len(), 48);
+        assert_eq!((p.cap, p.grant), (63 - i as u8, i % 2 == 0));
+        assert_eq!(address, 16 + 63 - i as u64);
+    }
 
     // The root server: 1.0's 3,120 octets, the same two records and 784
     // for 48 ranges.
@@ -151,6 +155,7 @@ fn the_worst_cases_fit_a_page() {
     assert_eq!(b.cap("root_job"), Some((34 << 7) | 7));
     assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\0"));
     assert_eq!(b.cpu_features, Some(0));
+    assert!(b.namespace.is_none(), "the kernel gives it none");
     let r = b.ranges.unwrap();
     assert_eq!(r.len(), MAX_RANGES);
     assert!(r.iter().eq(some_ranges(48)));
@@ -180,17 +185,108 @@ fn a_1_0_block_decodes_as_before() {
 
     // 1.1's largest block is the same records and two more: the octets
     // between the header and them are 1.0's.
-    let new = read_golden("maximum");
+    let new = read_golden("maximum-1-1");
     assert_eq!(new[32..3512], old[32..]);
 
-    // Every other golden block that has no new record, at minor 0.
+    // Every other golden block that has no new record, at minors 0 and 1.
     for name in ["minimum", "id-present", "tls", "unknown-record"] {
         let mut b = read_golden(name);
-        assert_eq!(b[10], 1);
-        b[10] = 0;
-        assert_eq!(Block::decode(&b).unwrap().minor, 0, "{name}");
+        assert_eq!(b[10], 2);
+        for minor in [0, 1] {
+            b[10] = minor;
+            assert_eq!(Block::decode(&b).unwrap().minor, minor.into(), "{name}");
+            assert_eq!(fuzz::decode(&b), Ok(()), "{name}");
+        }
+    }
+}
+
+/// 1.1 blocks still decode, with no namespace, and re-encode to their own
+/// octets, the minor included (C23).
+#[test]
+fn a_1_1_block_decodes_as_before() {
+    let old = read_golden("maximum-1-1");
+    assert_eq!(old.len(), 3544);
+    let b = Block::decode(&old).unwrap();
+    assert_eq!(b.minor, 1);
+    assert_eq!(b.request_prefix, Some(spawn_prefix(1)));
+    assert_eq!(b.cpu_features, Some(feature::RNG));
+    assert!(b.namespace.is_none());
+    let mut out = [0u8; PAGE];
+    let w = b.encode(&mut out).unwrap();
+    assert_eq!(&out[..w.len], &old[..]);
+
+    // 1.2's largest block is the same records and NAMESPACE.
+    let new = read_golden("maximum");
+    assert_eq!(new[32..3544], old[32..]);
+    assert_eq!(record_payload(&new, kind::NAMESPACE), 3544 + 8);
+
+    // Each record of 1.1 alone, at minor 1.
+    for name in ["request-id-prefix", "ranges", "cpu-features", "root-server"] {
+        let mut b = read_golden(name);
+        b[10] = 1;
         assert_eq!(fuzz::decode(&b), Ok(()), "{name}");
     }
+}
+
+/// 1.2's record: its octets and its values.
+#[test]
+fn the_namespace_record() {
+    let data = read_golden("namespace");
+    let b = Block::decode(&data).unwrap();
+    let n = b.namespace.unwrap();
+    assert_eq!((n.len(), n.systype), (3, Some(Systype::Native)));
+    let prefix = |path, cap, grant| Prefix { path, cap, grant };
+    let want = [
+        (prefix(b"/", 1, true), 17),
+        (prefix(b"//", 1, true), 17),
+        (prefix(b"/tmp", 2, false), 18),
+    ];
+    assert!(b.prefixes().eq(want));
+
+    let p = &data[record_payload(&data, kind::NAMESPACE)..];
+    assert_eq!(p.len(), 8 + 3 * 56, "the block's last octets");
+    assert_eq!(p[..8], [3, 0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(p[8..18], [1, 1, 1, 0, 0, 0, 0, 0, b'/', 0]);
+    assert_eq!(p[64..75], [1, 1, 2, 0, 0, 0, 0, 0, b'/', b'/', 0]);
+    assert_eq!(p[120..133], *b"\x02\0\x04\0\0\0\0\0/tmp\0");
+    for (systype, text) in [(Systype::Native, "native"), (Systype::Posix, "posix")] {
+        assert_eq!(systype.text(), text);
+    }
+}
+
+/// What a clean path is, and a prefix: the one rule for the record, the boot
+/// manifest and the resolver.
+#[test]
+fn clean_paths() {
+    use aspis_startup_block::namespace::{is_clean_path, is_prefix};
+    for path in [
+        "/",
+        "//",
+        "/a",
+        "//a",
+        "/a/b",
+        "//realm/x",
+        "/...",
+        "/.a",
+        "/a.",
+        "/a../b",
+    ] {
+        assert!(is_clean_path(path.as_bytes()), "{path}");
+        assert!(is_prefix(path.as_bytes()), "{path}");
+    }
+    for path in [
+        "", "a", "a/b", "///", "///a", "////", "/a/", "//a/", "/a//b", "/.", "/..", "//.", "//..",
+        "/a/.", "/a/..", "/./a", "/../a", "/a/./b", "/a/../b", "/a\0", "/\0/b", "\0",
+    ] {
+        assert!(!is_clean_path(path.as_bytes()), "{path:?}");
+        assert!(!is_prefix(path.as_bytes()), "{path:?}");
+    }
+    // A name's octets are any others.
+    assert!(is_clean_path(b"/\xff \n/\x01"));
+    // A prefix has 48 octets at most, and a path any number.
+    let long = |n: usize| format!("/{}", "x".repeat(n - 1)).into_bytes();
+    assert!(is_prefix(&long(48)));
+    assert!(!is_prefix(&long(49)) && is_clean_path(&long(49)) && is_clean_path(&long(600)));
 }
 
 /// 1.1's records, one block each: their octets, their values and where

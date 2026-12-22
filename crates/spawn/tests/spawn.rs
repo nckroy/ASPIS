@@ -26,14 +26,14 @@ use aspis_rt::slots::Slots;
 use aspis_rt::untyped::Piece;
 use aspis_rt::window::Area;
 use aspis_spawn::{
-    Begin, Config, Executable, IdError, IdPlaces, IdStores, Library, Process, Sched, SpawnError,
-    Spawner, Start, pages, slot, store_id,
+    Begin, Config, Executable, IdError, IdPlaces, IdStores, Library, Prefix, Process, Sched,
+    SpawnError, Spawner, Start, pages, slot, store_id,
 };
 use aspis_startup_block::layout::{
     BLOCK, DEFAULT_STACK, ENVIRONMENT_BASE, IPC_BUFFER, LIBRARY_BASE, PROGRAM_BASE, STACK_GUARD,
     START_TOP, TCB_IPC_BUFFER, TP_END,
 };
-use aspis_startup_block::{Block, ID_OCTETS, ID_PRESENT, SelfRecord, spawn_prefix};
+use aspis_startup_block::{Block, ID_OCTETS, ID_PRESENT, SelfRecord, Systype, spawn_prefix};
 use common::{
     ALL, Cap, G, IMMUTABLE, Loc, Obj, Pages, R, Shared, TestPage, W, World, install, kind,
 };
@@ -538,8 +538,10 @@ fn spawns_the_canonical_program() {
     assert_eq!(b.image.base, PROGRAM_BASE);
     assert_eq!(b.library.base, LIBRARY_BASE);
     // 1.1's records (C19a): the caller's prefix, the spawner's feature
-    // word, and no ranges, which only the root server gets (K91).
-    assert_eq!(b.minor, 1);
+    // word, and no ranges, which only the root server gets (K91). And no
+    // namespace, since the caller gave none (1.2).
+    assert_eq!(b.minor, 2);
+    assert!(b.namespace.is_none());
     assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\x01"));
     assert_eq!(b.cpu_features, Some(FEATURES));
     assert!(b.ranges.is_none());
@@ -1007,6 +1009,99 @@ fn add_refuses_whole_calls() {
         let cnode = w.cap(t.cnode.unwrap()).unwrap().obj;
         assert!(w.child(cnode, 79).is_some());
     }
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
+/// The namespace a caller gives, in any order, is the block's, in the order
+/// of the prefixes' octets, with each capability where the child has it
+/// (ADR 0078, rule 10).
+#[test]
+fn the_namespace_reaches_the_block() {
+    let prefix = |path, cap, grant| Prefix { path, cap, grant };
+    let long = [b"/".as_slice(), &[b'x'; 48]].concat();
+    let paths: Vec<Vec<u8>> = (0..9).map(|i| format!("/{i}").into_bytes()).collect();
+    let nine: Vec<Prefix> = paths.iter().map(|p| prefix(p, "log", false)).collect();
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let mut s = sp.begin(begin(true)).expect("begun");
+    let root = prefix(&b"/"[..], "names", true);
+    assert_eq!(
+        s.namespace(None, &[root]),
+        Err(SpawnError::NoSuchCapability),
+        "a prefix's capability is given first"
+    );
+    s.add(&[("log", LOG), ("names", SVC)]).expect("added");
+    let tmp = prefix(b"/tmp", "log", false);
+    let network = prefix(b"//", "names", true);
+    s.namespace(Some(Systype::Posix), &[tmp, network, root])
+        .expect("a namespace");
+
+    // Each refusal leaves that one.
+    for path in [&b""[..], b"tmp", b"/tmp/", b"/a/../b", b"///", &long] {
+        let bad = [root, prefix(path, "log", false)];
+        assert_eq!(s.namespace(None, &bad), Err(SpawnError::BadPrefix));
+    }
+    for (bad, want) in [
+        (
+            [root, prefix(b"/", "log", false)],
+            SpawnError::DuplicatePrefix,
+        ),
+        (
+            [root, prefix(b"/a", "lo", false)],
+            SpawnError::NoSuchCapability,
+        ),
+        (
+            [root, prefix(b"/a", "", false)],
+            SpawnError::NoSuchCapability,
+        ),
+    ] {
+        assert_eq!(s.namespace(None, &bad), Err(want));
+    }
+    assert_eq!(s.namespace(None, &nine), Err(SpawnError::TooManyPrefixes));
+
+    // A capability named later changes no place.
+    s.add(&[("aaa", SVC)]).expect("added");
+    let p = s.start(start()).expect("spawned");
+    let block_of = |w: &mut World, p: &Process| {
+        let space = w.at(p.address_space().address()).unwrap().obj;
+        let block = map_at(w, space, BLOCK);
+        w.data(block.object)[..4096].to_vec()
+    };
+    let page = block_of(&mut env.w(), &p);
+    let b = Block::decode(&page).expect("the block");
+    assert_eq!(b.namespace.unwrap().systype, Some(Systype::Posix));
+    let got: Vec<(&[u8], bool, u64)> = b.prefixes().map(|(p, a)| (p.path, p.grant, a)).collect();
+    let (log, names) = (slot::FIRST_CAP, slot::FIRST_CAP + 1);
+    assert_eq!(b.cap("names"), Some(names));
+    assert_eq!(
+        got,
+        [
+            (&b"/"[..], true, names),
+            (b"//", true, names),
+            (b"/tmp", false, log)
+        ]
+    );
+    sp.teardown(p).expect("torn down");
+
+    // Eight fit, and an empty table takes the namespace back.
+    let mut s = sp.begin(begin(true)).expect("begun");
+    s.add(&[("log", LOG)]).expect("added");
+    s.namespace(None, &nine[..8]).expect("eight");
+    let p = s.start(start()).expect("spawned");
+    let page = block_of(&mut env.w(), &p);
+    let b = Block::decode(&page).expect("the block");
+    let n = b.namespace.unwrap();
+    assert_eq!((n.len(), n.systype), (8, None));
+    sp.teardown(p).expect("torn down");
+    let mut s = sp.begin(begin(true)).expect("begun");
+    s.add(&[("log", LOG)]).expect("added");
+    s.namespace(None, &nine[..8]).expect("eight");
+    s.namespace(Some(Systype::Native), &[]).expect("none");
+    let p = s.start(start()).expect("spawned");
+    let page = block_of(&mut env.w(), &p);
+    assert!(Block::decode(&page).unwrap().namespace.is_none());
     sp.teardown(p).expect("torn down");
     assert_clean(&env.w(), 0);
 }

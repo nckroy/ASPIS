@@ -12,7 +12,8 @@
 //! the process's own CNode, address space, thread and scheduling context,
 //! its untyped memory, its environment, its ID, its stack and thread
 //! pointer, where its image was loaded, the prefix of its request IDs, the
-//! processor's features and, for the root server, where its memory lies.
+//! processor's features, its namespace and, for the root server, where its
+//! memory lies.
 //!
 //! **The layout** (K65), little-endian, one page at most ([`PAGE`]). Laid
 //! out like the boot information (ADR 0041, rule 2): a 32-octet header,
@@ -27,7 +28,7 @@
 //! |---:|---:|---|
 //! | 0 | 8 | magic `ASPISSB\0` |
 //! | 8 | 2 | major, 1 |
-//! | 10 | 2 | minor, 1 |
+//! | 10 | 2 | minor, 2 |
 //! | 12 | 2 | header length, 32 |
 //! | 14 | 2 | flags, 0 |
 //! | 16 | 4 | total length, header and records, at most 4096 |
@@ -39,7 +40,8 @@
 //!
 //! **Minors.** 1.0 (C17b) has types 1 to 9. 1.1 (C19a) adds
 //! REQUEST_ID_PREFIX, RANGES and CPU_FEATURES, types 10 to 12, each
-//! optional: a 1.0 block decodes as before, with none of them.
+//! optional: a 1.0 block decodes as before, with none of them. 1.2 (C23)
+//! adds NAMESPACE, type 13, optional too ([`namespace`]).
 //!
 //! **Capability addresses.** Every capability address in the block is a
 //! 64-bit address at depth 64, as the `[kernel]` interfaces take them,
@@ -83,9 +85,11 @@
 
 pub mod fuzz;
 pub mod layout;
+pub mod namespace;
 pub mod root_server;
 mod writer;
 
+pub use namespace::{MAX_PREFIX, MAX_PREFIXES, Namespace, PREFIX_ENTRY_LEN, Prefix, Systype};
 pub use writer::{Writer, Written};
 
 use core::fmt;
@@ -96,7 +100,7 @@ pub const MAGIC: [u8; 8] = *b"ASPISSB\0";
 pub const MAJOR: u16 = 1;
 /// The minor version this crate writes. A reader accepts any minor of its
 /// major.
-pub const MINOR: u16 = 1;
+pub const MINOR: u16 = 2;
 /// The header's length.
 pub const HEADER_LEN: usize = 32;
 /// A record's header: its type and its length.
@@ -180,8 +184,22 @@ pub mod kind {
     /// [`feature`](crate::feature)'s bits. A reader keeps bits it doesn't
     /// know, and takes a missing record as 0.
     pub const CPU_FEATURES: u32 = 12;
+    /// NAMESPACE, from 1.2: the path prefixes the process can name objects
+    /// under, and the capability each leads to (ADR 0078, rule 10). Payload:
+    /// 0 count `u32`, 1 to [`MAX_PREFIXES`](crate::MAX_PREFIXES); 4 the
+    /// value of `SYSTYPE`, `u8`: 0 none, 1 `native`, 2 `posix`; 5 reserved,
+    /// 3 octets; then `count` entries of 56 octets: 0 the capability's place
+    /// in CAPS, `u8`, from 0; 1 flags, `u8`: bit 0 set when the capability
+    /// is a bind grant, and clear when it is a session; 2 the prefix's
+    /// length, `u8`, 1 to 48; 3 reserved, 5 octets; 8 the prefix, 48 octets,
+    /// zero past its length. Prefixes are clean absolute paths
+    /// ([`is_prefix`](crate::namespace::is_prefix)), ascending in the order
+    /// of their octets, so none repeats. Absent when the process has no
+    /// namespace: then it can't name a path. An application that asks for
+    /// more prefixes gets its table in a memory object that CAPS names.
+    pub const NAMESPACE: u32 = 13;
     /// The highest type this crate knows.
-    pub const LAST: u32 = CPU_FEATURES;
+    pub const LAST: u32 = NAMESPACE;
 }
 
 /// CPU_FEATURES's bits. Bits 1 to 63 are 0 in this minor.
@@ -307,6 +325,17 @@ pub enum Error {
     /// No ranges, or one that isn't whole pages, is empty, ends past
     /// [`RANGE_LIMIT`], or is out of order.
     BadRanges,
+    /// More than [`MAX_PREFIXES`] prefixes.
+    TooManyPrefixes,
+    /// NAMESPACE has no prefix, or an unknown `SYSTYPE`.
+    BadNamespace,
+    /// A prefix that isn't a clean absolute path of 1 to [`MAX_PREFIX`]
+    /// octets ([`namespace::is_prefix`]).
+    BadPrefix,
+    /// A prefix that repeats, or comes before the one before it.
+    PrefixOrder,
+    /// A prefix's capability isn't in CAPS.
+    BadPrefixCap,
     /// The writer: the block would pass a page.
     TooLarge,
     /// The writer: records written out of type order, a known type
@@ -316,7 +345,7 @@ pub enum Error {
 
 impl Error {
     /// Every kind, for the fuzz gate's table.
-    pub const ALL: [Error; 31] = [
+    pub const ALL: [Error; 36] = [
         Error::Truncated,
         Error::BadMagic,
         Error::BadMajor,
@@ -346,6 +375,11 @@ impl Error {
         Error::BadRange,
         Error::TooManyRanges,
         Error::BadRanges,
+        Error::TooManyPrefixes,
+        Error::BadNamespace,
+        Error::BadPrefix,
+        Error::PrefixOrder,
+        Error::BadPrefixCap,
         Error::TooLarge,
         Error::WriteOrder,
     ];
@@ -382,6 +416,11 @@ impl Error {
             Error::BadRange => "bad-range",
             Error::TooManyRanges => "too-many-ranges",
             Error::BadRanges => "bad-ranges",
+            Error::TooManyPrefixes => "too-many-prefixes",
+            Error::BadNamespace => "bad-namespace",
+            Error::BadPrefix => "bad-prefix",
+            Error::PrefixOrder => "prefix-order",
+            Error::BadPrefixCap => "bad-prefix-cap",
             Error::TooLarge => "too-large",
             Error::WriteOrder => "write-order",
         }
@@ -975,6 +1014,8 @@ pub struct Block<'a> {
     pub ranges: Option<Ranges<'a>>,
     /// The feature word, as read ([`feature`]), or None in a 1.0 block.
     pub cpu_features: Option<u64>,
+    /// The process's namespace, or None: it can't name a path.
+    pub namespace: Option<Namespace<'a>>,
     /// The ID record's payload offset from the block's start.
     id_offset: usize,
     /// The prefix's and the feature word's, when there.
@@ -1069,6 +1110,7 @@ impl<'a> Block<'a> {
         let mut ranges: Option<Ranges<'a>> = None;
         let mut cpu_features = None;
         let mut cpu_features_offset = None;
+        let mut namespace = None;
         let mut unknown_at: Option<usize> = None;
         let mut unknown_count = 0u32;
         let mut records = 0u32;
@@ -1211,6 +1253,10 @@ impl<'a> Block<'a> {
                     cpu_features = Some(word(p, 0));
                     cpu_features_offset = Some(payload_at);
                 }
+                // CAPS comes before it, since types ascend.
+                kind::NAMESPACE => {
+                    namespace = Some(namespace::decode(p, caps.map_or(0, |c| c.len()))?);
+                }
                 t if t & CRITICAL != 0 => return Err(Error::UnknownCritical),
                 _ => {
                     // Unknown and not critical: skipped, and kept as read.
@@ -1251,6 +1297,7 @@ impl<'a> Block<'a> {
             request_prefix,
             ranges,
             cpu_features,
+            namespace,
             id_offset,
             request_prefix_offset,
             cpu_features_offset,
@@ -1293,6 +1340,15 @@ impl<'a> Block<'a> {
     /// The capability named `name` in CAPS, if there is one.
     pub fn cap(&self, name: &str) -> Option<u64> {
         self.caps.and_then(|c| c.get(name))
+    }
+
+    /// The namespace's prefixes, in order, each with its capability's
+    /// address; none without a NAMESPACE.
+    pub fn prefixes(&self) -> impl Iterator<Item = (Prefix<'a>, u64)> + use<'a> {
+        let caps = self.caps;
+        let all = self.namespace.into_iter().flat_map(|n| n.iter());
+        // The decoder checked that every place is one of CAPS.
+        all.filter_map(move |p| Some((p, caps?.iter().nth(p.cap.into())?.address)))
     }
 
     /// Writes the block back with [`Writer`], minor and unknown records
@@ -1345,6 +1401,9 @@ impl<'a> Block<'a> {
         }
         if let Some(f) = self.cpu_features {
             w.cpu_features(f)?;
+        }
+        if let Some(n) = self.namespace {
+            w.namespace(n.systype, n.iter())?;
         }
         Ok(())
     }

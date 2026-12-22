@@ -10,7 +10,9 @@ use crate::{
     LIBRARY_LEN, Library, MAGIC, MAIN_THREAD_LEN, MAJOR, MAX_CAPS, MAX_NAME, MAX_PIECES,
     MAX_RANGES, MEMORY_ENDPOINT_LEN, MINOR, MainThread, MemoryRange, PAGE, PREFIX_LEN, Piece,
     RANGE_ENTRY_LEN, RANGES_HEAD_LEN, RECORD_HEADER_LEN, SELF_LEN, SelfRecord, UNTYPED_HEAD_LEN,
-    check_untyped_range, is_name, kind, pad8,
+    check_untyped_range, is_name, kind,
+    namespace::{MAX_PREFIXES, NAMESPACE_HEAD_LEN, PREFIX_ENTRY_LEN, Prefix, Systype},
+    pad8,
 };
 
 /// What [`Writer::finish`] wrote.
@@ -42,6 +44,8 @@ pub struct Writer<'a> {
     /// The last record's type, 0 before the first.
     last: u32,
     count: u32,
+    /// How many capabilities CAPS has: a prefix names one by its place.
+    caps: usize,
     id_offset: Option<usize>,
     request_prefix_offset: Option<usize>,
     cpu_features_offset: Option<usize>,
@@ -81,6 +85,7 @@ impl<'a> Writer<'a> {
             pos: HEADER_LEN,
             last: 0,
             count: 0,
+            caps: 0,
             id_offset: None,
             request_prefix_offset: None,
             cpu_features_offset: None,
@@ -180,6 +185,7 @@ impl<'a> Writer<'a> {
             }
         };
         put(self.buf, at, &(n as u32).to_le_bytes());
+        self.caps = n;
         Ok(())
     }
 
@@ -365,6 +371,57 @@ impl<'a> Writer<'a> {
         put(self.buf, at, &features.to_le_bytes());
         self.cpu_features_offset = Some(at);
         Ok(at)
+    }
+
+    /// NAMESPACE: the value of `SYSTYPE`, if there is one, and each prefix,
+    /// ascending in the order of their octets. Refuses none at all, more
+    /// than [`MAX_PREFIXES`], and a prefix the decoder would refuse: CAPS
+    /// goes before it, with the capabilities that the prefixes name by their
+    /// places.
+    pub fn namespace<'n>(
+        &mut self,
+        systype: Option<Systype>,
+        prefixes: impl IntoIterator<Item = Prefix<'n>>,
+    ) -> Result<(), Error> {
+        if kind::NAMESPACE <= self.last {
+            return Err(Error::WriteOrder);
+        }
+        // The entries first, then the record's header, once the count is
+        // known, as CAPS is written.
+        let entries_at = self.pos + RECORD_HEADER_LEN + NAMESPACE_HEAD_LEN;
+        let mut n = 0usize;
+        let mut before = None;
+        let result = (|| {
+            for p in prefixes {
+                if n == MAX_PREFIXES {
+                    return Err(Error::TooManyPrefixes);
+                }
+                p.check(before, self.caps)?;
+                before = Some(p.path);
+                let e = entries_at + n * PREFIX_ENTRY_LEN;
+                if e + PREFIX_ENTRY_LEN > PAGE {
+                    return Err(Error::TooLarge);
+                }
+                put(self.buf, e, &p.head());
+                put(self.buf, e + 8, p.path);
+                n += 1;
+            }
+            if n == 0 {
+                return Err(Error::BadNamespace);
+            }
+            self.begin(kind::NAMESPACE, NAMESPACE_HEAD_LEN + n * PREFIX_ENTRY_LEN)
+        })();
+        match result {
+            Ok(at) => {
+                put(self.buf, at, &(n as u32).to_le_bytes());
+                put(self.buf, at + 4, &[Systype::octet(systype)]);
+                Ok(())
+            }
+            Err(e) => {
+                self.clear(self.pos);
+                Err(e)
+            }
+        }
     }
 
     /// A record of a type this crate doesn't know: a later minor's, kept

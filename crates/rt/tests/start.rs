@@ -11,8 +11,8 @@ use aspis_rt::slots::Slots;
 use aspis_rt::start::{Effects, FREE, Failure, Start, prepare, startup};
 use aspis_rt::untyped::{Pool, physical};
 use aspis_startup_block::{
-    Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, SelfRecord,
-    Writer, layout, spawn_prefix,
+    Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, Prefix,
+    SelfRecord, Systype, Writer, layout, spawn_prefix,
 };
 
 /// A 1.0 block: none of 1.1's records.
@@ -391,6 +391,37 @@ fn the_records_of_1_1() {
         assert_eq!(physical(start, 3), Some(want[3].0));
         assert_eq!(physical(start, 7), None);
     });
+}
+
+/// 1.2's record reaches the runtime: each prefix with its capability's
+/// address, and SYSTYPE (ADR 0078, rule 10).
+#[test]
+fn the_namespace() {
+    let prefix = |path, grant| Prefix {
+        path,
+        cap: 0,
+        grant,
+    };
+    let two = [prefix(&b"/"[..], true), prefix(b"/tmp", false)];
+    for systype in [None, Some(Systype::Posix)] {
+        let b = block_with(&root_self(), [].into_iter(), |w| {
+            w.namespace(systype, two).unwrap();
+        });
+        let copy = copy_of(&b);
+        let ipc = Block::decode(&copy).unwrap().main_thread.ipc_buffer;
+        let mut pool = Box::new(Pool::new());
+        let start = startup(&copy, &mut Fake::new(ipc), &mut pool).ok().unwrap();
+        assert_eq!(start.systype(), systype);
+        let log = start.cap("log_ring").unwrap();
+        assert!(start.prefixes().eq(two.map(|p| (p, log))));
+    }
+    // A block without one, as the root server's is.
+    let copy = copy_of(&block(&root_self()));
+    let ipc = Block::decode(&copy).unwrap().main_thread.ipc_buffer;
+    let mut pool = Box::new(Pool::new());
+    let start = startup(&copy, &mut Fake::new(ipc), &mut pool).ok().unwrap();
+    assert_eq!(start.prefixes().count(), 0);
+    assert_eq!(start.systype(), None);
 }
 
 /// The free range, once, and never with something of the block's in it.

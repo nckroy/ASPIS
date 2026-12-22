@@ -737,9 +737,10 @@ pub fn elf_load_plan() -> Vec<Vec<u8>> {
 
 /// `startup-block`: the magic, the record types and the critical bit as
 /// little-endian `u32`s, the minimum block's header, the bounds, the
-/// request-ID prefix's tag, and little-endian integers (K65).
+/// request-ID prefix's tag, a namespace's entry and parts of paths, and
+/// little-endian integers (K65).
 pub fn startup_block() -> Vec<Vec<u8>> {
-    use aspis_startup_block::{MAX_RANGES, RANGE_LIMIT, SPAWN_TAG, kind};
+    use aspis_startup_block::{MAX_RANGES, PREFIX_ENTRY_LEN, RANGE_LIMIT, SPAWN_TAG, kind};
     let mut d = vec![aspis_startup_block::MAGIC.to_vec()];
     let types = [
         kind::LIBRARY,
@@ -754,12 +755,19 @@ pub fn startup_block() -> Vec<Vec<u8>> {
         kind::REQUEST_ID_PREFIX,
         kind::RANGES,
         kind::CPU_FEATURES,
+        kind::NAMESPACE,
         kind::LAST + 1,
         0x8000_0000,
     ];
     d.extend(le(&types.map(u64::from), 4));
     d.extend(le(&[4096, 32, 64, 2048, MAX_RANGES as u64], 4));
     d.push(SPAWN_TAG.to_vec());
+    // A whole namespace entry, and the parts of a path.
+    let mut entry = vec![0u8; PREFIX_ENTRY_LEN];
+    entry[2] = 2;
+    entry[8..10].copy_from_slice(b"/a");
+    d.push(entry);
+    d.extend(words(&["/", "//", "/.", "/.."]));
     d.extend(le(&[RANGE_LIMIT], 8));
     d.extend(le_integers());
     d

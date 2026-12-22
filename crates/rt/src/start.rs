@@ -44,7 +44,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use aspis_startup_block::{Block, MAX_PIECES, layout};
+use aspis_startup_block::{Block, MAX_PIECES, Prefix, Systype, layout};
 
 use crate::cspace::{self, RecordError};
 use crate::kernel::{AddressSpace, Endpoint};
@@ -148,6 +148,23 @@ impl<'a> Start<'a> {
     /// copies it into every process.
     pub fn cpu_features(&self) -> u64 {
         self.block.cpu_features.unwrap_or(0)
+    }
+
+    /// The process's namespace (ADR 0078, rule 10): each path prefix, with
+    /// the address of the capability it leads to, a session of the directory
+    /// there or a bind grant to get one with ([`Prefix::grant`]). They come
+    /// in the order of their octets, at most
+    /// [`MAX_PREFIXES`](aspis_startup_block::MAX_PREFIXES). None at all when
+    /// the creator gave no namespace: then the process can't name a path.
+    /// `aspis-names`' client resolves paths with them.
+    pub fn prefixes(&self) -> impl Iterator<Item = (Prefix<'a>, u64)> + use<'a> {
+        self.block.prefixes()
+    }
+
+    /// The value of `SYSTYPE` in variant links (ADR 0078, rule 9), if the
+    /// creator set one.
+    pub fn systype(&self) -> Option<Systype> {
+        self.block.namespace?.systype
     }
 }
 

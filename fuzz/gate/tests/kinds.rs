@@ -101,6 +101,7 @@ fn block_kinds_are_the_crates() {
         "request-id-prefix",
         "ranges",
         "cpu-features",
+        "namespace",
     ];
     let expected = [&extras[..], &names].concat();
     assert_eq!(BLOCK_KINDS, expected);

@@ -479,9 +479,10 @@ pub fn elf_load_plan_seeds() -> Vec<(String, Vec<u8>)> {
 kinds! {
     /// The kinds `startup-block` reaches: each decoder error; an accepted
     /// block, and whether it has an unknown record, a higher minor, an ID,
-    /// a request-ID prefix, ranges or the feature word; and the writer's two refusals, `write-order` and `too-large`,
-    /// which every accepted block reaches.
-    pub const BLOCK_KINDS = ["accepted", "unknown-record", "higher-minor", "id-present", "request-id-prefix", "ranges", "cpu-features"];
+    /// a request-ID prefix, ranges, the feature word or a namespace; and
+    /// the writer's two refusals, `write-order` and `too-large`, which
+    /// every accepted block reaches.
+    pub const BLOCK_KINDS = ["accepted", "unknown-record", "higher-minor", "id-present", "request-id-prefix", "ranges", "cpu-features", "namespace"];
     /// The kind of a refusal. Public for `tests/kinds.rs`, which holds
     /// each name to [`aspis_startup_block::Error::name`].
     pub fn block_kind(e: aspis_startup_block::Error) {
@@ -514,6 +515,11 @@ kinds! {
         aspis_startup_block::Error::BadRange => "bad-range",
         aspis_startup_block::Error::TooManyRanges => "too-many-ranges",
         aspis_startup_block::Error::BadRanges => "bad-ranges",
+        aspis_startup_block::Error::TooManyPrefixes => "too-many-prefixes",
+        aspis_startup_block::Error::BadNamespace => "bad-namespace",
+        aspis_startup_block::Error::BadPrefix => "bad-prefix",
+        aspis_startup_block::Error::PrefixOrder => "prefix-order",
+        aspis_startup_block::Error::BadPrefixCap => "bad-prefix-cap",
         aspis_startup_block::Error::TooLarge => "too-large",
         aspis_startup_block::Error::WriteOrder => "write-order",
     }
@@ -549,6 +555,9 @@ fn run_block(data: &[u8]) -> Vec<&'static str> {
     }
     if b.cpu_features.is_some() {
         kinds.push("cpu-features");
+    }
+    if b.namespace.is_some() {
+        kinds.push("namespace");
     }
 
     // The writer's refusals the decoder can't reach, after the block's
@@ -606,17 +615,18 @@ macro_rules! golden {
 }
 
 /// The golden blocks' names and texts.
-pub const GOLDEN: [(&str, &str); 15] = golden!(
+pub const GOLDEN: [(&str, &str); 16] = golden!(
     "minimum",
     "maximum",
     "maximum-1-0",
-    "maximum-reserved",
+    "maximum-1-1",
     "root-server",
     "id-absent",
     "id-present",
     "request-id-prefix",
     "ranges",
     "cpu-features",
+    "namespace",
     "unknown-record",
     "unknown-critical",
     "higher-minor",
@@ -650,10 +660,12 @@ fn get64(b: &[u8], at: usize) -> u64 {
 }
 
 /// `startup-block`'s generated seeds: the golden blocks, and the minimum,
-/// maximum, root server's, TLS and RANGES blocks changed to reach each decoder
-/// error.
+/// maximum, root server's, TLS, RANGES and NAMESPACE blocks changed to reach
+/// each decoder error.
 pub fn startup_block_seeds() -> Vec<(String, Vec<u8>)> {
-    use aspis_startup_block::kind::{CAPS, ID, IMAGE, LIBRARY, MAIN_THREAD, RANGES, SELF, UNTYPED};
+    use aspis_startup_block::kind::{
+        CAPS, ID, IMAGE, LIBRARY, MAIN_THREAD, NAMESPACE, RANGES, SELF, UNTYPED,
+    };
     let golden = |name: &str| from_hex(GOLDEN.iter().find(|(n, _)| *n == name).unwrap().1);
     let mut out: Vec<(String, Vec<u8>)> = GOLDEN
         .iter()
@@ -735,6 +747,21 @@ pub fn startup_block_seeds() -> Vec<(String, Vec<u8>)> {
     add("ranges-ram-after-device", &ranged, &|b| {
         put64(b, ranges + 8, 1)
     });
+
+    // `/`, `//` and `/tmp`.
+    let named = golden("namespace");
+    let ns = record(&named, NAMESPACE);
+    let entry = |i: usize| ns + 8 + i * 56;
+    add("too-many-prefixes", &named, &|b| b[ns] = 9);
+    add("bad-namespace", &named, &|b| b[ns + 4] = 3);
+    add("bad-prefix", &named, &|b| b[entry(2) + 11] = b'/');
+    add("prefix-order", &named, &|b| {
+        let last = b[entry(2)..entry(2) + 56].to_vec();
+        b[entry(1)..entry(1) + 56].copy_from_slice(&last);
+    });
+    add("bad-prefix-cap", &named, &|b| b[entry(0)] = 3);
+    add("prefix-flags", &named, &|b| b[entry(0) + 1] = 2);
+    add("prefix-padding", &named, &|b| b[entry(0) + 55] = 1);
     out
 }
 

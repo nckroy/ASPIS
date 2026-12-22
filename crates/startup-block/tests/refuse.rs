@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use aspis_startup_block::{
     Block, Cap, Environment, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece,
-    RANGE_LIMIT, SelfRecord, Writer, fuzz, kind,
+    Prefix, RANGE_LIMIT, SelfRecord, Systype, Writer, fuzz, kind,
 };
 use common::*;
 
@@ -601,6 +601,155 @@ fn every_kind_is_reached() {
     see(w.ranges(some_ranges(49)).unwrap_err(), Error::TooManyRanges);
     w.ranges(some_ranges(48)).unwrap();
 
+    // NAMESPACE (1.2). The golden block has `/` and `//`, both of capability
+    // 1, and `/tmp`, of capability 2, the last.
+    let named = namespace();
+    let at = record_payload(&named, kind::NAMESPACE);
+    let entry = |i: usize| at + 8 + 56 * i;
+    let bad = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = named.clone();
+        f(&mut b);
+        let e = Block::decode(&b).unwrap_err();
+        assert_eq!(fuzz::decode(&b), Err(e));
+        e
+    };
+    // An entry's prefix, zero past its length.
+    let path = |b: &mut Vec<u8>, i: usize, path: &[u8]| {
+        b[entry(i) + 2] = path.len() as u8;
+        b[entry(i) + 8..entry(i) + 56].fill(0);
+        b[entry(i) + 8..][..path.len()].copy_from_slice(path);
+    };
+    see(bad(&|b| put32(b, at, 9)), Error::TooManyPrefixes);
+    see(bad(&|b| put32(b, at, u32::MAX)), Error::TooManyPrefixes);
+    see(bad(&|b| put32(b, at, 2)), Error::BadRecordLength);
+    see(bad(&|b| put32(b, at, 4)), Error::BadRecordLength);
+    for i in 5..8 {
+        see(bad(&|b| b[at + i] = 1), Error::NonzeroReserved);
+    }
+    see(bad(&|b| b[at + 4] = 3), Error::BadNamespace);
+    see(bad(&|b| b[at + 4] = 0xff), Error::BadNamespace);
+    // None at all: the record cut to its head.
+    see(
+        bad(&|b| {
+            b.truncate(at + 8);
+            put32(b, at, 0);
+            put32(b, at - 4, 16);
+            let n = b.len() as u32;
+            put32(b, 16, n);
+        }),
+        Error::BadNamespace,
+    );
+    for i in 0..3 {
+        for flag in 1..8 {
+            see(
+                bad(&|b| b[entry(i) + 1] |= 1 << flag),
+                Error::NonzeroReserved,
+            );
+        }
+        for r in 3..8 {
+            see(bad(&|b| b[entry(i) + r] = 1), Error::NonzeroReserved);
+        }
+        see(bad(&|b| b[entry(i) + 2] = 49), Error::BadPrefix);
+        see(bad(&|b| b[entry(i) + 2] = 0xff), Error::BadPrefix);
+        see(bad(&|b| b[entry(i) + 55] = b'x'), Error::NonzeroPadding);
+        see(bad(&|b| path(b, i, b"")), Error::BadPrefix);
+        see(bad(&|b| path(b, i, b"tmp")), Error::BadPrefix);
+        see(bad(&|b| path(b, i, b"/tmp/")), Error::BadPrefix);
+        see(bad(&|b| path(b, i, b"/a/../tmp")), Error::BadPrefix);
+        see(bad(&|b| path(b, i, b"///")), Error::BadPrefix);
+        // A length past the name takes in its zeros.
+        see(bad(&|b| b[entry(i) + 2] += 1), Error::BadPrefix);
+        see(bad(&|b| b[entry(i)] = 3), Error::BadPrefixCap);
+        see(bad(&|b| b[entry(i)] = 0xff), Error::BadPrefixCap);
+    }
+    see(bad(&|b| path(b, 1, b"/")), Error::PrefixOrder);
+    see(bad(&|b| path(b, 2, b"/")), Error::PrefixOrder);
+    see(bad(&|b| path(b, 1, b"/tmp")), Error::PrefixOrder);
+    see(bad(&|b| path(b, 1, b"/tmp/a")), Error::PrefixOrder);
+    // No CAPS, so no capability to name.
+    let start = SELF_AT;
+    see(
+        bad(&|b| {
+            let len = u32::from_le_bytes(b[start + 4..start + 8].try_into().unwrap());
+            b.drain(start..start + len as usize);
+            let n = b.len() as u32;
+            put32(b, 16, n);
+            b[20] -= 1;
+        }),
+        Error::BadPrefixCap,
+    );
+
+    // The writer: the decoder's checks, then the room.
+    let prefix = |path, cap| Prefix {
+        path,
+        cap,
+        grant: false,
+    };
+    let caps = [Cap {
+        address: 16,
+        name: b"names",
+    }];
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    w.library(library()).unwrap();
+    // Before CAPS, there is nothing to name.
+    see(
+        w.namespace(None, [prefix(b"/", 0)]).unwrap_err(),
+        Error::BadPrefixCap,
+    );
+    w.caps(caps).unwrap();
+    w.self_record(&child_self()).unwrap();
+    w.id(&Id::absent(0)).unwrap();
+    w.main_thread(&m).unwrap();
+    w.image(&image()).unwrap();
+    see(w.namespace(None, []).unwrap_err(), Error::BadNamespace);
+    for path in [&b""[..], b"tmp", b"/tmp/", b"/..", b"/a\0", &[b'/'; 49]] {
+        let e = w.namespace(None, [prefix(path, 0)]).unwrap_err();
+        see(e, Error::BadPrefix);
+    }
+    let e = w.namespace(None, [prefix(b"/", 1)]).unwrap_err();
+    see(e, Error::BadPrefixCap);
+    for two in [[&b"/tmp"[..], b"/"], [b"/", b"/"]] {
+        let e = w.namespace(None, two.map(|p| prefix(p, 0))).unwrap_err();
+        see(e, Error::PrefixOrder);
+    }
+    let paths: Vec<String> = (0..9).map(long_prefix).collect();
+    let nine = paths.iter().map(|p| prefix(p.as_bytes(), 0));
+    let e = w.namespace(None, nine.clone()).unwrap_err();
+    see(e, Error::TooManyPrefixes);
+    w.namespace(Some(Systype::Native), nine.clone().take(8))
+        .unwrap();
+    see(
+        w.namespace(None, nine.clone().take(1)).unwrap_err(),
+        Error::WriteOrder,
+    );
+    see(
+        w.record(kind::NAMESPACE, &[]).unwrap_err(),
+        Error::WriteOrder,
+    );
+    // The most capabilities, and an eighth prefix that has no room: no order
+    // of records leaves less, so the pieces take what a spawner's never do.
+    let names: Vec<String> = (0..64).map(long_name).collect();
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    w.caps(names.iter().map(|n| Cap {
+        address: 16,
+        name: n.as_bytes(),
+    }))
+    .unwrap();
+    let pieces = |n| {
+        (0..n).map(|_| Piece {
+            bits: 12,
+            device: false,
+        })
+    };
+    // 3,088 octets are taken; 536 more leave 440, which seven prefixes'
+    // 408 fit and eight's 464 don't.
+    w.untyped(80, pieces(536 - 24)).unwrap();
+    let e = w.namespace(None, nine.clone().take(8)).unwrap_err();
+    see(e, Error::TooLarge);
+    w.namespace(None, nine.take(7)).unwrap();
+
     let missing: Vec<&str> = Error::ALL
         .iter()
         .filter(|e| !seen.contains(e))
@@ -615,17 +764,19 @@ fn kinds_have_distinct_names() {
     assert_eq!(names.len(), Error::ALL.len());
 }
 
-/// A CAPS, UNTYPED or RANGES payload too short for its reserved field is a length
-/// error, not a reserved one: the minimum block with a record inserted
+/// A CAPS, UNTYPED, RANGES or NAMESPACE payload too short for its reserved
+/// field is a length error, not a reserved one: the minimum block with a record inserted
 /// raw, its count 0 and nothing after it.
 #[test]
 fn a_head_too_short_for_its_reserved_field_is_a_length_error() {
     // (where, kind, payload length): CAPS after LIBRARY, UNTYPED after
-    // SELF, RANGES after IMAGE.
+    // SELF, RANGES and NAMESPACE after IMAGE.
     for (at, ty, len) in [
         (SELF_AT, kind::CAPS, 4usize),
         (136, kind::UNTYPED, 12),
         (312, kind::RANGES, 4),
+        (312, kind::NAMESPACE, 4),
+        (312, kind::NAMESPACE, 7),
     ] {
         let mut b = minimum();
         let padded = (8 + len).next_multiple_of(8);
@@ -739,4 +890,49 @@ fn a_range_may_end_at_the_limit_and_not_past_it() {
         .unwrap();
     assert_eq!((last.end(), last.device), (RANGE_LIMIT, true));
     assert_eq!(with(2 * page_u64), Err(Error::BadRanges));
+}
+
+#[test]
+fn a_refused_namespace_leaves_nothing_behind() {
+    // As for RANGES: each refusal comes once entries are in the page.
+    let paths: Vec<String> = (0..9).map(long_prefix).collect();
+    let prefix = |i: usize, cap| Prefix {
+        path: paths[i].as_bytes(),
+        cap,
+        grant: true,
+    };
+    let cases = [
+        (
+            (0..9).map(|i| prefix(i, 0)).collect(),
+            Error::TooManyPrefixes,
+        ),
+        (vec![prefix(0, 0), prefix(1, 1)], Error::BadPrefixCap),
+        (vec![prefix(1, 0), prefix(0, 0)], Error::PrefixOrder),
+    ];
+    for (prefixes, want) in cases {
+        let block = |refused: bool| {
+            let mut page = [0u8; PAGE];
+            let mut w = Writer::new(&mut page);
+            w.library(library()).unwrap();
+            w.caps([Cap {
+                address: 16,
+                name: b"names",
+            }])
+            .unwrap();
+            w.self_record(&child_self()).unwrap();
+            w.id(&Id::absent(0)).unwrap();
+            w.main_thread(&main_thread()).unwrap();
+            w.image(&image()).unwrap();
+            if refused {
+                let r = w.namespace(Some(Systype::Posix), prefixes.iter().copied());
+                assert_eq!(r, Err(want));
+            }
+            w.finish().unwrap();
+            page
+        };
+        // The whole page, past the block's end too.
+        let page = block(true);
+        assert!(Block::decode(&page).unwrap().namespace.is_none());
+        assert_eq!(page, block(false), "{want:?}");
+    }
 }

@@ -7,8 +7,8 @@
 //! Native spawn is a builder session (decision 28): [`Spawner::begin`]
 //! opens one with the executable, the memory and the caller's thread;
 //! [`Session::add`] names initial capabilities; [`Session::environment`]
-//! gives the environment block; [`Session::start`] runs the loading steps
-//! and starts the process. This crate is that engine, as a Rust interface:
+//! gives the environment block, [`Session::namespace`] the namespace;
+//! [`Session::start`] runs the loading steps and starts the process. This crate is that engine, as a Rust interface:
 //! the root server (C19) and the process manager (C49) serve the session
 //! over IPC on top of it.
 //!
@@ -25,6 +25,7 @@
 //! })?;
 //! s.add(&[("log", log), ("svc", svc)])?; // each named at depth 64
 //! s.environment(bytes)?;
+//! s.namespace(None, &[Prefix { path: b"/", cap: "svc", grant: true }])?;
 //! let p = s.start(Start {
 //!     priority, mcp, sc: Sched { core, budget, period }, id: None,
 //!     request_prefix: spawn_prefix(n), // n: this spawner's nth process, from 1 (K91)
@@ -103,9 +104,10 @@
 //!    code, read-only and executable (ADR 0059, rule 3; K60);
 //! 7. the environment, read-only, and the startup block, written through
 //!    a window and mapped read-only (K65), with the request-ID prefix the
-//!    caller chose ([`Start::request_prefix`]; K91) and the spawner's own
-//!    feature word ([`Config::cpu_features`]), and never RANGES: no spawned
-//!    process learns a physical address (K91). The engine keeps its window
+//!    caller chose ([`Start::request_prefix`]; K91), the spawner's own
+//!    feature word ([`Config::cpu_features`]) and the namespace the caller
+//!    gave ([`Session::namespace`]), and never RANGES: no spawned process
+//!    learns a physical address (K91). The engine keeps its window
 //!    onto the block for the process's life, for [`Process::write_id`]
 //!    (K67);
 //! 8. the capabilities, in the child's CNode (below);
@@ -251,8 +253,8 @@ use aspis_startup_block::layout::{
     StartArea, TCB_IPC_BUFFER,
 };
 use aspis_startup_block::{
-    Cap, Environment, ID_LEN, ID_OCTETS, ID_PRESENT, Id, Image, MAX_CAPS, MainThread, PREFIX_LEN,
-    SelfRecord, Writer, is_name,
+    Cap, Environment, ID_LEN, ID_OCTETS, ID_PRESENT, Id, Image, MAX_CAPS, MAX_PREFIXES, MainThread,
+    PREFIX_LEN, SelfRecord, Systype, Writer, is_name, namespace,
 };
 use idl_rt::error::{CallError, ErrorKind};
 use idl_rt::kernel::Slot;
@@ -434,6 +436,17 @@ pub enum SpawnError {
     BadName,
     /// A name repeats.
     DuplicateName,
+    /// More than 8 namespace prefixes. A larger table goes in a memory
+    /// object of the caller's, given as a named capability (ADR 0078, rule
+    /// 10).
+    TooManyPrefixes,
+    /// A prefix isn't a clean absolute path of 1 to 48 octets
+    /// ([`aspis_startup_block::namespace::is_prefix`]).
+    BadPrefix,
+    /// A prefix repeats.
+    DuplicatePrefix,
+    /// A prefix names a capability that [`Session::add`] wasn't given.
+    NoSuchCapability,
     /// The startup block wouldn't fit a page.
     BlockTooLarge,
     /// The startup block's writer refused a record, which the engine's own
@@ -461,6 +474,28 @@ pub enum SpawnError {
     /// Any other kernel call's failure, in the loading step named.
     Kernel { step: Step, error: KernelError },
 }
+
+/// One prefix of a process's namespace, as its spawner gives it
+/// ([`Session::namespace`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefix<'b, 'c> {
+    /// The path: absolute, clean, 48 octets at most
+    /// ([`aspis_startup_block::namespace::is_prefix`]).
+    pub path: &'b [u8],
+    /// The name of the capability it leads to, one that [`Session::add`] was
+    /// given.
+    pub cap: &'c str,
+    /// Whether the capability is a bind grant, and not a session of the
+    /// directory at the prefix.
+    pub grant: bool,
+}
+
+/// What fills a namespace's unused places.
+const NO_PREFIX: namespace::Prefix<'static> = namespace::Prefix {
+    path: &[],
+    cap: 0,
+    grant: false,
+};
 
 /// The [`SpawnError::Kernel`] of `e`, in `step`.
 fn at<E: Into<KernelError>>(step: Step) -> impl FnOnce(E) -> SpawnError {
@@ -651,6 +686,9 @@ impl<'a> Spawner<'a> {
             caps: [(&[], 0); MAX_CAPS],
             ncaps: 0,
             environment: &[],
+            systype: None,
+            prefixes: [NO_PREFIX; MAX_PREFIXES],
+            nprefixes: 0,
             block: None,
         };
         // From here, dropping the session undoes what it did.
@@ -977,6 +1015,11 @@ pub struct Session<'s, 'a, 'b> {
     caps: [(&'b [u8], u64); MAX_CAPS],
     ncaps: usize,
     environment: &'b [u8],
+    /// The namespace, as the block has it: in the order of the paths'
+    /// octets, each with its capability's place in `caps`.
+    systype: Option<Systype>,
+    prefixes: [namespace::Prefix<'b>; MAX_PREFIXES],
+    nprefixes: usize,
     /// The window onto the startup block, kept for the process's life.
     block: Option<Rw>,
 }
@@ -1127,6 +1170,46 @@ impl<'b> Session<'_, '_, 'b> {
             }
         }
         self.environment = bytes;
+        Ok(())
+    }
+
+    /// Gives the process's namespace (ADR 0078, rule 10): the value of
+    /// `SYSTYPE` in variant links, if it has one, and up to 8 prefixes, in
+    /// any order. Each names a capability that [`Session::add`] was given
+    /// before, so a later `add` changes nothing here. No prefix gives no
+    /// namespace, whatever `systype` is. A later call replaces it, and a
+    /// refusal leaves the one before.
+    pub fn namespace(
+        &mut self,
+        systype: Option<Systype>,
+        prefixes: &[Prefix<'b, '_>],
+    ) -> Result<(), SpawnError> {
+        let mut all = [NO_PREFIX; MAX_PREFIXES];
+        let caps = self.caps.get(..self.ncaps).unwrap_or(&[]);
+        for (i, p) in prefixes.iter().enumerate() {
+            if !namespace::is_prefix(p.path) {
+                return Err(SpawnError::BadPrefix);
+            }
+            let before = prefixes.get(..i).unwrap_or(&[]);
+            if before.iter().any(|o| o.path == p.path) {
+                return Err(SpawnError::DuplicatePrefix);
+            }
+            let cap = caps
+                .iter()
+                .position(|(name, _)| *name == p.cap.as_bytes())
+                .and_then(|at| u8::try_from(at).ok())
+                .ok_or(SpawnError::NoSuchCapability)?;
+            *all.get_mut(i).ok_or(SpawnError::TooManyPrefixes)? = namespace::Prefix {
+                path: p.path,
+                cap,
+                grant: p.grant,
+            };
+        }
+        let n = prefixes.len();
+        if let Some(all) = all.get_mut(..n) {
+            all.sort_unstable_by_key(|p| p.path);
+        }
+        (self.systype, self.prefixes, self.nprefixes) = (systype, all, n);
         Ok(())
     }
 
@@ -1780,6 +1863,10 @@ impl<'b> Session<'_, '_, 'b> {
         .map_err(werr)?;
         let prefix = w.request_prefix(st.request_prefix).map_err(werr)?;
         w.cpu_features(self.spawner.cpu_features).map_err(werr)?;
+        if self.nprefixes > 0 {
+            let prefixes = self.prefixes.iter().take(self.nprefixes).copied();
+            w.namespace(self.systype, prefixes).map_err(werr)?;
+        }
         let written = w.finish().map_err(werr)?;
 
         let page = self
