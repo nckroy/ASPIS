@@ -75,6 +75,8 @@ pub struct Options {
     /// from the images and the machine: so two runs at once of one
     /// configuration don't share an ESP image or a QMP socket.
     pub work: Option<String>,
+    /// Whether a reset ends QEMU, with status 0, as a power-off does (C72).
+    pub no_reboot: bool,
 }
 
 impl Default for Options {
@@ -104,6 +106,7 @@ impl Default for Options {
             gdb: None,
             log: None,
             work: None,
+            no_reboot: false,
         }
     }
 }
@@ -454,6 +457,9 @@ pub fn start(o: &Options) -> Qemu {
     .current_dir(&work);
     if o.flavor == Flavor::Test {
         cmd.args(["-semihosting-config", "enable=on,target=native"]);
+    }
+    if o.no_reboot {
+        cmd.arg("-no-reboot");
     }
     // Extra QEMU arguments for debugging, such as `-d int -D <file>`.
     if let Ok(extra) = std::env::var("ASPIS_QEMU_EXTRA") {

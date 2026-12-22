@@ -72,6 +72,13 @@ enum End {
     /// The node stops with a panic, status 101. Its reason is one of the
     /// run's `require`.
     Panic,
+    /// The kernel turns the machine off, with this reason (C72; [`ended`]).
+    Off(u32),
+    /// The kernel resets it, which ends QEMU too.
+    Reset(u32),
+    /// The firmware's call returned, and the kernel halted: a test build's
+    /// status 103.
+    Halted,
 }
 
 /// When a run is made.
@@ -469,10 +476,38 @@ const RUNS: &[Run] = &[
         linger_ms: 5_000,
         ..EMPTY
     },
+    // The kernel's take-down alone, with no root server (C72; ADR 0081,
+    // rules 1 and 2; `kernel/src/power.rs`).
+    Run {
+        name: "kernel-off",
+        args: "test.power=off",
+        end: End::Off(TEST_POWER),
+        ..EMPTY
+    },
+    Run {
+        name: "kernel-reset",
+        config: "max-v3",
+        args: "test.power=reset",
+        end: End::Reset(TEST_POWER),
+        ..EMPTY
+    },
+    Run {
+        name: "kernel-returns",
+        smp: 1,
+        args: "test.power=returns",
+        require: &["power: off, reason 3186"],
+        end: End::Halted,
+        ..EMPTY
+    },
 ];
+
+/// The reason that `test.power` gives.
+const TEST_POWER: u32 = 0xc72;
 
 /// The most seconds a run may take.
 const LIMIT: u64 = 180;
+/// The most a run of the kernel's take-down alone may take, the whole boot.
+const KERNEL_LIMIT: u64 = 60;
 
 /// The most seconds between two texts that a run's script waits for. The
 /// first waits for a whole boot.
@@ -660,6 +695,13 @@ fn options(r: &Run) -> qemu::Options {
             script: script(r),
             ..o
         },
+        // QEMU ends by itself, or the limit ends it.
+        End::Off(_) | End::Reset(_) | End::Halted => qemu::Options {
+            reject: reject("boot complete"),
+            timeout: Some(KERNEL_LIMIT),
+            no_reboot: matches!(r.end, End::Reset(_)),
+            ..o
+        },
     }
 }
 
@@ -680,8 +722,9 @@ fn boot(r: &Run) -> Result<(), String> {
 /// Whether a run that ended with `status` and showed `seen` passed.
 fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let want = match r.end {
-        End::Line(_) => 0,
+        End::Line(_) | End::Off(_) | End::Reset(_) => 0,
         End::Panic => 101,
+        End::Halted => 103,
     };
     if status != want {
         return Err(format!("status {status}, not {want}"));
@@ -689,11 +732,35 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     if matches!(r.end, End::Panic) && !seen.contains("KERNEL PANIC") {
         return Err("no \"KERNEL PANIC\"".into());
     }
+    match r.end {
+        End::Line(_) | End::Panic => {}
+        End::Off(n) => ended(seen, &format!("power: off, reason {n}"))?,
+        End::Reset(n) => ended(seen, &format!("power: reset, reason {n}"))?,
+        End::Halted => ended(seen, "power: the firmware returned -1, halted")?,
+    }
     let require: Vec<String> = r.require.iter().map(|&l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
     match missing.or_else(|| lines::changed(seen, r.steady, "; its run's")) {
         Some(why) => Err(why),
         None => Ok(()),
+    }
+}
+
+/// Whether the kernel took the machine down as it should: its last line is
+/// `last`, no panic came before it, and no core missed the stop. The status
+/// alone doesn't say so, since a crash of QEMU's guest can end with 0 too.
+fn ended(seen: &str, last: &str) -> Result<(), String> {
+    for bad in ["KERNEL PANIC", "other cores stopped in 100 ms"] {
+        if seen.contains(bad) {
+            return Err(format!("\"{bad}\""));
+        }
+    }
+    match seen.lines().map(str::trim_end).rfind(|l| !l.is_empty()) {
+        Some(l) if l.ends_with(last) => Ok(()),
+        l => Err(format!(
+            "the last line is \"{}\", not \"{last}\"",
+            l.unwrap_or_default()
+        )),
     }
 }
 
@@ -764,6 +831,71 @@ mod tests {
         assert_eq!(judge(&ordered, 0, "first\nsecond\n"), Ok(()));
         assert!(judge(&ordered, 0, "second\nfirst\n").is_err());
         assert!(judge(&ordered, 0, "first\n").is_err());
+    }
+
+    /// What `kernel-off` and `kernel-returns` showed last, with the lines
+    /// before them (recorded; C72).
+    const OFF: &str = "debug: 6 breakpoints and 4 watchpoints per thread\n\
+         smp: 4 of 4 cores online\n\
+         power: off, reason 3186\n";
+    const RETURNED: &str = "debug: 6 breakpoints and 4 watchpoints per thread\n\
+         smp: 1 of 1 cores online\n\
+         power: off, reason 3186\n\
+         power: the firmware returned -1, halted\n";
+
+    #[test]
+    fn a_power_off_is_told_from_a_crash() {
+        let row = |name: &str| RUNS.iter().find(|r| r.name == name).unwrap();
+        let (off, reset) = (row("kernel-off"), row("kernel-reset"));
+        let reset_text = OFF.replace("power: off", "power: reset");
+        assert_eq!(judge(off, 0, OFF), Ok(()));
+        assert_eq!(judge(reset, 0, &reset_text), Ok(()));
+        // Each is only itself.
+        assert!(judge(off, 0, &reset_text).is_err());
+        assert!(judge(reset, 0, OFF).is_err());
+
+        // A crash: the firmware reset or QEMU ended with 0, but the kernel
+        // never said that it would.
+        let crash = &OFF[..OFF.rfind("power: ").unwrap()];
+        assert!(judge(off, 0, crash).is_err());
+        let line = crash.trim_end().rsplit_once('\n').unwrap().0;
+        assert!(judge(off, 0, line).is_err());
+        assert!(judge(off, 0, "").is_err());
+        // A hang, a panic's status, and semihosting's 103.
+        for status in [124, 101, 103, 1] {
+            assert!(judge(off, status, OFF).is_err(), "{status}");
+        }
+        // Another reason, one that only starts the same, and a line after.
+        assert!(judge(off, 0, &OFF.replace("3186", "2")).is_err());
+        assert!(judge(off, 0, &OFF.replace("3186", "31860")).is_err());
+        assert!(judge(off, 0, &format!("{OFF}one more\n")).is_err());
+        // A panic before it, and a core that missed the stop.
+        assert!(judge(off, 0, &format!("KERNEL PANIC: a fault\n{OFF}")).is_err());
+        let missed = "power: only 2 of 3 other cores stopped in 100 ms\n";
+        assert!(judge(off, 0, &format!("{missed}{OFF}")).is_err());
+    }
+
+    #[test]
+    fn a_firmware_that_returns_is_told_from_a_power_off() {
+        let r = RUNS.iter().find(|r| r.name == "kernel-returns").unwrap();
+        assert_eq!(judge(r, 103, RETURNED), Ok(()));
+        assert!(judge(r, 0, RETURNED).is_err());
+        assert!(judge(r, 103, OFF).is_err());
+        // Halted, without having said why.
+        assert!(judge(r, 103, "power: the firmware returned -1, halted\n").is_err());
+        assert!(judge(r, 103, &format!("KERNEL PANIC: a fault\n{RETURNED}")).is_err());
+    }
+
+    #[test]
+    fn only_a_reset_needs_no_reboot() {
+        for r in RUNS {
+            let o = options(r);
+            assert_eq!(o.no_reboot, matches!(r.end, End::Reset(_)), "{}", r.name);
+            if matches!(r.end, End::Off(_) | End::Reset(_) | End::Halted) {
+                assert_eq!((o.timeout, o.expect), (Some(60), None), "{}", r.name);
+                assert_eq!(r.when, When::Change);
+            }
+        }
     }
 
     #[test]
