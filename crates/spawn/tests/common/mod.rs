@@ -440,6 +440,12 @@ impl World {
         id
     }
 
+    /// Puts a badge on the endpoint capability in spawner slot `at`.
+    pub fn badge(&mut self, at: u64, badge: u64) {
+        let id = self.at_loc(Loc::Spawner(at)).expect("a capability");
+        self.caps[id].as_mut().expect("live").badge = badge;
+    }
+
     /// Marks every object made so far as the setup's.
     pub fn seal(&mut self) {
         self.fixed = self.objects.len();

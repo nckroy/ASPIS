@@ -43,8 +43,9 @@
 use aspis_startup_block::{Block, MAX_PIECES};
 
 use crate::cspace::{self, RecordError};
+use crate::kernel::Endpoint;
 use crate::library::InstallError;
-use crate::slots::Slots;
+use crate::slots::{CSlot, Slots};
 use crate::untyped::Pool;
 
 /// The startup block's page.
@@ -70,6 +71,28 @@ impl<'a> Start<'a> {
     /// The named capability `name`, from CAPS.
     pub fn cap(&self, name: &str) -> Option<u64> {
         self.block.cap(name)
+    }
+
+    /// The process's session with its manager (ADR 0072, rule 5), from
+    /// SELF. None when its creator gave it none. `aspis-session`'s `Manager`
+    /// calls it.
+    pub fn manager_session(&self) -> Option<Endpoint> {
+        let address = self.block.self_.manager_session;
+        (address != 0).then(|| Endpoint::from(idl_rt::kernel::Slot(address)))
+    }
+
+    /// The root slot that an address of the startup block's names, with
+    /// every name a call needs for it. None for an address that isn't a root
+    /// slot's own, nor one through the root server's bridge
+    /// ([`crate::slots`]).
+    pub fn slot(&self, address: u64) -> Option<CSlot> {
+        let s = &self.block.self_;
+        let all = Slots::from_self(s)?;
+        if s.is_slot(address) {
+            return all.slot(s.index(address)?);
+        }
+        let index = address & s.slots().wrapping_sub(1);
+        all.slot(index).filter(|c| c.address == address)
     }
 }
 

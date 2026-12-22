@@ -7,7 +7,8 @@
 
 use aspis_rt::cspace;
 use aspis_rt::library::InstallError;
-use aspis_rt::start::{Effects, Failure, prepare, startup};
+use aspis_rt::slots::Slots;
+use aspis_rt::start::{Effects, Failure, Start, prepare, startup};
 use aspis_rt::untyped::Pool;
 use aspis_startup_block::{
     Block, Cap, Error, Id, Image, Library, MainThread, PAGE, Piece, SelfRecord, Writer, layout,
@@ -78,6 +79,55 @@ fn prepares_the_root_servers_start() {
         first,
         [(16 << 7, 12), ((16 << 7) + 1, 13), ((16 << 7) + 2, 14)]
     );
+}
+
+/// The manager session is SELF's, and none is None. The startup block's
+/// addresses become slots, in either root's shape.
+#[test]
+fn an_address_of_the_block_names_its_slot() {
+    let child = SelfRecord {
+        root_cnode: 1,
+        radix: 8,
+        guard_size: 56,
+        address_space: 2,
+        main_thread: 3,
+        main_sc: 4,
+        fault_endpoint: 5,
+        manager_session: 6,
+        first_free: 128,
+        ..SelfRecord::default()
+    };
+    // Not through `prepare`, which records a root for the whole process.
+    let with = |s: SelfRecord, f: &dyn Fn(&Start<'_>)| {
+        let copy = copy_of(&block(&s));
+        let block = Block::decode(&copy).unwrap();
+        let slots = Slots::from_self(&block.self_).unwrap();
+        let untyped = &mut Box::new(Pool::new());
+        f(&Start {
+            block,
+            slots,
+            untyped,
+        });
+    };
+    with(child, &|start| {
+        let e = start.manager_session().expect("a session");
+        let at = start.slot(e.address()).unwrap();
+        assert_eq!((at.root, at.address, at.index, at.depth), (1, 6, 6, 64));
+        // It is the slot whatever became of the free ones.
+        assert_eq!(start.slots.slot(6), Some(at));
+        // The log ring's address in the block is past this root.
+        assert_eq!(start.slot(start.cap("log_ring").unwrap()), None);
+        assert_eq!(start.slot(256), None);
+    });
+    with(root_self(), &|start| {
+        assert!(start.manager_session().is_none());
+        // Root slot 6's own address, and the bridge's.
+        let own = start.slot(start.cap("log_ring").unwrap()).unwrap();
+        assert_eq!((own.address, own.index, own.depth), ((34 << 7) | 6, 6, 57));
+        assert_eq!(start.slot(own.address), Some(own));
+        // A slot of a CNode in root slot 6 is none of the root's.
+        assert_eq!(start.slot((6 << 7) | 1), None);
+    });
 }
 
 #[test]

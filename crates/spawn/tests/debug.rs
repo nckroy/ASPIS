@@ -226,6 +226,7 @@ fn begin(memory: u64, own_job: Option<u64>) -> Begin {
         },
         caller_thread: Thread::from(Slot(CALLER)),
         memory_endpoint: None,
+        manager_session: None,
         give_untyped: false,
         own_job: own_job.map(|j| Job::from(Slot(j))),
     }

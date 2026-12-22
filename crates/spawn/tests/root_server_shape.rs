@@ -48,6 +48,7 @@ const CALLER: u64 = 13;
 const FAULT: u64 = 14;
 const LIBRARY: u64 = 15;
 const MEMORY_ENDPOINT: u64 = 17;
+const MANAGER: u64 = 18;
 const LOG: u64 = 20;
 const SVC: u64 = 21;
 /// SELF's main thread, whose maximum controlled priority the builder's
@@ -114,6 +115,8 @@ fn world(file: &[u8]) -> (Shared, usize) {
     w.fixed(22, Obj::SchedControl, kind::SCHED_CONTROL, 0);
     w.fixed(23, Obj::SchedControl, kind::SCHED_CONTROL, 0);
     w.fixed(MEMORY_ENDPOINT, Obj::Endpoint, kind::ENDPOINT, ALL);
+    w.fixed(MANAGER, Obj::Endpoint, kind::ENDPOINT, W | G);
+    w.badge(MANAGER, 0x5e55);
     w.fixed(LOG, Obj::Endpoint, kind::ENDPOINT, W | G);
     w.fixed(SVC, Obj::Endpoint, kind::ENDPOINT, ALL);
     w.fixed(PIECE, Obj::Untyped { bits: 16 }, kind::UNTYPED, ALL);
@@ -161,6 +164,7 @@ fn begin(len: u64) -> Begin {
         },
         caller_thread: Thread::from(Slot(bridged(CALLER))),
         memory_endpoint: Some(Endpoint::from(Slot(bridged(MEMORY_ENDPOINT)))),
+        manager_session: Some(Endpoint::from(Slot(bridged(MANAGER)))),
         give_untyped: true,
         own_job: None,
     }
@@ -250,6 +254,10 @@ fn spawns_with_the_root_servers_slots() {
         let fault = w.child(cn.obj, 5).expect("the fault endpoint");
         assert_eq!(fault.badge, p.badge());
         assert_eq!(fault.obj, w.at(bridged(FAULT)).unwrap().obj);
+        // Slot 6 its session with the root server.
+        let manager = w.child(cn.obj, 6).expect("the manager session");
+        assert_eq!((manager.badge, manager.rights), (0x5e55, W | G));
+        assert_eq!(manager.obj, w.at(bridged(MANAGER)).unwrap().obj);
         assert_eq!(
             w.child(cn.obj, 16).unwrap().obj,
             w.at(bridged(LOG)).unwrap().obj

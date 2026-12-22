@@ -296,6 +296,7 @@ impl Lab<'_> {
             memory,
             caller_thread: self.me,
             memory_endpoint: None,
+            manager_session: None,
             give_untyped: false,
             own_job: Some(job_),
         };

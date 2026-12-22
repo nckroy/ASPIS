@@ -19,6 +19,7 @@
 //!     memory: Piece { slot, bits }, // fresh untyped memory of that job
 //!     caller_thread,            // the caller's thread, no rights needed (K63)
 //!     memory_endpoint: None,
+//!     manager_session: Some(session), // or None: a process that has none
 //!     give_untyped: true,       // K64; false leaves the rest unused
 //!     own_job: None,            // or Some(child job), to debug or dump it
 //! })?;
@@ -123,10 +124,10 @@
 //! everything made from it, and deletes the one capability it made from
 //! elsewhere, the badged fault endpoint. Dropping a session does the same.
 //!
-//! **Naming capabilities.** [`Session::add`]'s addresses and
-//! [`Begin::memory_endpoint`] are copied at step 8 by a CNode operation,
-//! which names its source at exactly 64 bits from the spawner's root. So
-//! each must be an address that names its slot at depth 64: any slot of
+//! **Naming capabilities.** [`Session::add`]'s addresses,
+//! [`Begin::memory_endpoint`] and [`Begin::manager_session`] are copied at
+//! step 8 by a CNode operation, which names its source at exactly 64 bits
+//! from the spawner's root. So each must be an address that names its slot at depth 64: any slot of
 //! a spawned process's root or of a CNode that resolves the last bits,
 //! but not a root-server root slot `r << 7`, which resolves after 57; the
 //! root server names one through the bridge, `(34 << 7) | r`, as its
@@ -154,7 +155,7 @@
 //! | 3 | the main thread, no rights (K63) |
 //! | 4 | a copy of the main scheduling context, bound (K64) |
 //! | 5 | the badged fault endpoint, write and grant |
-//! | 6 | kept for the manager session (C18) |
+//! | 6 | the manager session, when given, with its badge and rights |
 //! | 7 | the ID eventcount, read (K67) |
 //! | 8 | the job's memory endpoint, when given |
 //! | 16 to 79 | the named capabilities, in `add` order |
@@ -266,7 +267,7 @@ pub mod slot {
     pub const MAIN_THREAD: u64 = 3;
     pub const MAIN_SC: u64 = 4;
     pub const FAULT_ENDPOINT: u64 = 5;
-    /// Kept for the manager session (C18).
+    /// The manager session's, when the spawner gives one (ADR 0072, rule 5).
     pub const SESSION: u64 = 6;
     pub const ID_EVENTCOUNT: u64 = 7;
     pub const MEMORY_ENDPOINT: u64 = 8;
@@ -725,6 +726,12 @@ pub struct Begin {
     /// address that names its slot at depth 64 (crate docs, "Naming
     /// capabilities").
     pub memory_endpoint: Option<Endpoint>,
+    /// The process's session with its manager (ADR 0072, rule 5), at an
+    /// address that names its slot at depth 64 (crate docs, "Naming
+    /// capabilities"): a badged capability to the manager's endpoint. The
+    /// process gets a copy with the same badge and rights, so a revoke of
+    /// this one ends the process's too. None gives the process no session.
+    pub manager_session: Option<Endpoint>,
     /// Whether the memory past the skeleton is given to the process as
     /// untyped pieces (K64), or left unused. Unused memory stays in the
     /// spawner's full-size child until teardown: the caller can't make
@@ -1509,6 +1516,9 @@ impl<'b> Session<'_, '_, 'b> {
                 rights::ALL,
             )?;
         }
+        if let Some(m) = self.b.manager_session {
+            copy(slot::SESSION, by_address(root, m.address()), rights::ALL)?;
+        }
         for (k, (_, address)) in (slot::FIRST_CAP..).zip(self.caps.iter().take(self.ncaps)) {
             copy(k, by_address(root, *address), rights::ALL)?;
         }
@@ -1718,7 +1728,7 @@ impl<'b> Session<'_, '_, 'b> {
             main_thread: slot::MAIN_THREAD,
             main_sc: slot::MAIN_SC,
             fault_endpoint: slot::FAULT_ENDPOINT,
-            manager_session: 0,
+            manager_session: self.b.manager_session.map_or(0, |_| slot::SESSION),
             first_free: slot::FIRST_FREE,
         })
         .map_err(werr)?;

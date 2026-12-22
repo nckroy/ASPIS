@@ -45,6 +45,9 @@ const CALLER: u64 = 13;
 const FAULT: u64 = 14;
 const LIBRARY: u64 = 15;
 const MEMORY_ENDPOINT: u64 = 17;
+/// The process's session with its manager, and its badge.
+const MANAGER: u64 = 19;
+const MANAGER_BADGE: u64 = 0x5e55;
 const LOG: u64 = 20;
 const SVC: u64 = 21;
 
@@ -128,6 +131,8 @@ impl Env {
         w.fixed(16, Obj::SchedControl, kind::SCHED_CONTROL, 0);
         w.fixed(18, Obj::SchedControl, kind::SCHED_CONTROL, 0);
         w.fixed(MEMORY_ENDPOINT, Obj::Endpoint, kind::ENDPOINT, ALL);
+        w.fixed(MANAGER, Obj::Endpoint, kind::ENDPOINT, W | G);
+        w.badge(MANAGER, MANAGER_BADGE);
         w.fixed(LOG, Obj::Endpoint, kind::ENDPOINT, W | G);
         w.fixed(SVC, Obj::Endpoint, kind::ENDPOINT, ALL);
         w.owned.insert(MEMORY);
@@ -195,6 +200,7 @@ fn begin(give_untyped: bool) -> Begin {
         },
         caller_thread: Thread::from(idl_rt::kernel::Slot(CALLER)),
         memory_endpoint: Some(Endpoint::from(idl_rt::kernel::Slot(MEMORY_ENDPOINT))),
+        manager_session: Some(Endpoint::from(idl_rt::kernel::Slot(MANAGER))),
         give_untyped,
         own_job: None,
     }
@@ -403,7 +409,15 @@ fn spawns_the_canonical_program() {
         (c(5).kind, c(5).obj, c(5).rights, c(5).badge),
         (kind::ENDPOINT, fault_obj, W | G, p.badge())
     );
-    assert!(w.child(cnode, 6).is_none());
+    // The manager's session: its badge and its rights, as given (ADR 0072,
+    // rule 5). It derives from the spawner's, whose revoke takes it.
+    let manager = w.at(MANAGER).unwrap().clone();
+    assert_eq!(
+        (c(6).kind, c(6).obj, c(6).rights, c(6).badge),
+        (kind::ENDPOINT, manager.obj, W | G, MANAGER_BADGE)
+    );
+    assert_eq!((manager.rights, manager.badge), (W | G, MANAGER_BADGE));
+    assert_eq!(c(6).parent, w.at_id(MANAGER));
     assert_eq!((c(7).kind, c(7).rights), (kind::EVENTCOUNT, R));
     assert_eq!(c(8).obj, w.at(MEMORY_ENDPOINT).unwrap().obj);
     assert_eq!(c(16).obj, w.at(LOG).unwrap().obj);
@@ -489,6 +503,7 @@ fn spawns_the_canonical_program() {
     assert_eq!(b.cap("log"), Some(16));
     assert_eq!(b.cap("svc"), Some(17));
     assert_eq!(b.memory_endpoint, Some(slot::MEMORY_ENDPOINT));
+    assert_eq!(b.self_.manager_session, slot::SESSION);
     assert_eq!(b.self_.root_cnode, 1);
     assert_eq!((b.self_.radix, b.self_.guard_size), (8, 56));
     assert_eq!(b.self_.first_free, 128);
@@ -601,6 +616,34 @@ fn writes_the_id_once() {
     st.id = Some(id);
     let mut p = spawn(&mut sp, begin(false), st).expect("spawned");
     assert_eq!(p.write_id(id), Err(IdError::Present));
+    sp.teardown(p).expect("torn down");
+}
+
+/// A process whose spawner gives it no manager session, and none of the
+/// job's memory endpoint, finds the slots empty and SELF saying so.
+#[test]
+fn a_process_may_have_no_manager_session() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let mut b = begin(true);
+    (b.manager_session, b.memory_endpoint) = (None, None);
+    let p = spawn(&mut sp, b, start()).expect("spawned");
+    {
+        let mut w = env.w();
+        let Obj::Thread(t) = &w.objects[w.at(p.thread().address()).unwrap().obj] else {
+            panic!("a thread")
+        };
+        let cnode = w.cap(t.cnode.unwrap()).unwrap().obj;
+        let space = w.cap(t.space.unwrap()).unwrap().obj;
+        assert!(w.child(cnode, slot::SESSION).is_none());
+        assert!(w.child(cnode, slot::MEMORY_ENDPOINT).is_none());
+        let at = map_at(&w, space, BLOCK).object;
+        let page = w.data(at);
+        let block = Block::decode(&page).expect("a valid block");
+        assert_eq!(block.self_.manager_session, 0);
+        assert_eq!(block.memory_endpoint, None);
+    }
     sp.teardown(p).expect("torn down");
 }
 
