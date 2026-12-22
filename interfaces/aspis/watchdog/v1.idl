@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A hardware watchdog, which resets a node that hangs (ADR 0082, rule 7).
+//!
+//! An armed watchdog has two stages. When it wasn't petted for its timeout,
+//! it warns. When it isn't petted for the same time again, it resets the
+//! node. A pet, or `arm`, starts the first stage anew.
+//!
+//! The watchdog runs on when its driver ends, and the driver's next run
+//! adopts it as it is. So a driver's end never stops the watch.
+//!
+//! C20b writes it, and publishes 1.0 once C73's root server has used it.
+//!
+//! Its object ID is `reserved(0x0227)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.watchdog), object_id(reserved(0x0227)), version(1.0), local, groups(read, control)]
+interface watchdog {
+    /// The timeout is 0, or longer than the hardware can count.
+    [refused]
+    error out_of_range = 1;
+
+    /// The watchdog isn't armed.
+    [refused]
+    error not_armed = 2;
+
+    /// Arms the watchdog, or changes the timeout of an armed one, and starts
+    /// its first stage. `actual_ms` is the timeout the hardware counts, in
+    /// milliseconds: the one asked for, or the next longer that it can.
+    [group(control)]
+    @1 arm(timeout_ms: u32) -> (actual_ms: u32) error(out_of_range);
+
+    /// Says that the node is well: starts the first stage anew.
+    [group(control)]
+    @2 pet() error(not_armed);
+
+    /// Stops the watchdog. One that isn't armed stays so.
+    [group(control)]
+    @3 disarm();
+
+    /// Whether the watchdog is armed, and whether its first stage has run
+    /// out since it was last petted or armed.
+    [group(read), readonly]
+    @4 state() -> (armed: bool, warned: bool);
+}

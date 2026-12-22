@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The root server's interface for the device manager (ADR 0073, rule 6; ADR
+//! 0075, rule 1): how a driver's manifest entry is started with its
+//! device's resources.
+//!
+//! The device manager holds no capability to any device. It names what a
+//! driver is to have in plain numbers, and the root server makes the
+//! capabilities and gives them to the driver at each of its starts. So a
+//! driver can start again without the device manager.
+//!
+//! Only the device manager holds a session of it, which the root server
+//! gives it at its start.
+//!
+//! C20b writes it, and publishes 1.0 once its device manager has used it.
+//!
+//! Its object ID is `reserved(0x0208)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.device_authority), object_id(reserved(0x0208)), version(1.0), local, groups(start)]
+interface device_authority {
+    /// The longest name of a manifest entry, in octets.
+    const max_name: u32 = 32;
+    /// Most regions, and most interrupts, of one entry.
+    const max_resources: u32 = 4;
+    /// The bounds of a region's `bits`: 4 KiB and 64 MiB.
+    const min_region_bits: u32 = 12;
+    const max_region_bits: u32 = 26;
+
+    /// A device's registers: 2 to the power of `bits` octets, at the
+    /// physical address `base`, which is a multiple of that size.
+    [closed]
+    struct region {
+        base: u64,
+        bits: u8,
+    }
+
+    /// A device's interrupt, a shared peripheral interrupt (SPI) by its
+    /// number at the interrupt controller. `edge` says that it is triggered
+    /// by an edge, not by a level.
+    [closed]
+    struct interrupt {
+        intid: u32,
+        edge: bool,
+    }
+
+    /// The PCIe requester IDs from `first` to `last`, both included.
+    [closed]
+    struct requesters {
+        first: u32,
+        last: u32,
+    }
+
+    /// The manifest has no such entry, or the entry doesn't start on
+    /// request.
+    [refused]
+    error no_such_entry = 1;
+
+    /// A region is no device memory, isn't aligned to its size, has a size
+    /// out of bounds, or overlaps another entry's.
+    [refused]
+    error bad_region = 2;
+
+    /// An interrupt isn't an SPI, or is another entry's.
+    [refused]
+    error bad_interrupt = 3;
+
+    /// The entry was asked for before in this boot, with other resources.
+    [refused]
+    error different = 4;
+
+    /// The range of requesters is empty; or there is one and the manifest
+    /// gives the entry no device control, or the reverse.
+    [refused]
+    error bad_requesters = 5;
+
+    /// Asks for an entry to run, with these resources. The answer means that
+    /// the wish is recorded, not that the entry runs.
+    ///
+    /// - `memory` and `interrupts` reach the entry in this order, under the
+    ///   names `mmio0` and `irq0`, and so on.
+    /// - `requesters` narrows the device control that the manifest gives the
+    ///   entry, and is there exactly when the manifest gives it one.
+    /// - `again` asks for a new run: an entry that runs is ended and
+    ///   started. Without it, one that runs is left alone. Either way, one
+    ///   that doesn't run is started.
+    ///
+    /// The same request may be made any number of times: a device manager
+    /// that starts again asks for the same. `again` may differ.
+    [group(start)]
+    @1 start(
+        entry: string<max_name>,
+        memory: seq<region, max_resources>,
+        interrupts: seq<interrupt, max_resources>,
+        requesters: requesters?,
+        again: bool,
+    ) error(no_such_entry, bad_region, bad_interrupt, different, bad_requesters);
+}

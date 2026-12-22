@@ -14,11 +14,19 @@ use std::collections::BTreeMap;
 
 use aspis_interfaces::aspis::{
     bind::{grants::v1 as grants, v1 as bind},
+    block::v1 as block,
     catalog::v1 as catalog,
+    device_authority::v1 as device_authority,
+    devices::v1 as devices,
+    display::v1 as display,
+    entropy::source::v1 as source,
     manager::v1 as manager,
+    net::link::v1 as link,
     page_error::v1 as page_error,
+    pci::v1 as pci,
     sequence::v1 as sequence,
     store::v1 as store,
+    watchdog::v1 as watchdog,
 };
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_store::{
@@ -807,6 +815,434 @@ fn kernel_objects_are_attenuated_and_checked() {
         }
     }
     assert_eq!(c.channel.server.calls, 1);
+}
+
+// ---- The interfaces of devices (C20b) ----------------------------------------------
+
+/// A kernel object with these rights.
+fn kernel_object(name: &'static str, rights: Rights) -> Identity<'static> {
+    Identity {
+        kind: Kind::Object(name),
+        rights,
+        immutable: false,
+    }
+}
+
+/// A disk whose every write is lost: what the storage server (C22) calls.
+#[derive(Default)]
+struct Disk {
+    buffer: Option<Cap>,
+    dirty: bool,
+}
+
+impl Serve for Disk {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        block::dispatch(self, req, resp)
+    }
+}
+
+type BlockFail<'a> = Fail<'a, block::errors::Error<'a>>;
+
+impl block::Server for Disk {
+    type Cap = Cap;
+
+    fn info<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: block::methods::info::Request<'a>,
+    ) -> Result<block::methods::info::Reply<'a>, BlockFail<'a>> {
+        Ok(block::methods::info::Reply {
+            sectors: 1 << 40,
+            max_sectors: 512,
+            read_only: false,
+            serial: Some(Bytes::from(&b"scratch"[..])),
+            unknown_: u(),
+        })
+    }
+
+    fn open<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: block::methods::open::Request<'a>,
+    ) -> Result<block::methods::open::Reply<'a, CapArg<'a, Cap>>, BlockFail<'a>> {
+        self.dirty = false;
+        Ok(block::methods::open::Reply {
+            buffer: CapArg::Share(self.buffer.as_ref().unwrap()),
+            size: 256 << 10,
+            unknown_: u(),
+        })
+    }
+
+    fn read<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: block::methods::read::Request<'a>,
+    ) -> Result<block::methods::read::Reply<'a>, BlockFail<'a>> {
+        if !req.offset.is_multiple_of(block::consts::SECTOR_SIZE) {
+            return Err(Fail::app(block::errors::Error::OutOfRange(
+                block::errors::detail::OutOfRange { unknown_: u() },
+            )));
+        }
+        Ok(block::methods::read::Reply { unknown_: u() })
+    }
+
+    fn write<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: block::methods::write::Request<'a>,
+    ) -> Result<block::methods::write::Reply<'a>, BlockFail<'a>> {
+        self.dirty = true;
+        Ok(block::methods::write::Reply { unknown_: u() })
+    }
+
+    fn flush<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: block::methods::flush::Request<'a>,
+    ) -> Result<block::methods::flush::Reply<'a>, BlockFail<'a>> {
+        if std::mem::take(&mut self.dirty) {
+            return Err(Fail::app(block::errors::Error::DeviceFailed(
+                block::errors::detail::DeviceFailed {
+                    all: true,
+                    unknown_: u(),
+                },
+            )));
+        }
+        Ok(block::methods::flush::Reply { unknown_: u() })
+    }
+}
+
+#[test]
+fn a_disks_client_gets_a_buffer_and_learns_what_is_in_doubt() {
+    let mut c = block::Client {
+        channel: Loop::new(Disk::default(), 0),
+    };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let more = rw.union(Rights::GRANT);
+    let buffer = c
+        .channel
+        .world
+        .make(kernel_object("aspis.kernel.memory", more));
+    c.channel.server.buffer = Some(buffer);
+    let info = c
+        .info(&OPTS, block::methods::info::Request { unknown_: u() })
+        .unwrap();
+    assert_eq!((info.sectors, info.max_sectors), (1 << 40, 512));
+    assert_eq!(info.serial.unwrap(), Bytes::from(&b"scratch"[..]));
+
+    let channel::WithCaps { reply, mut caps } = c
+        .open(&OPTS, block::methods::open::Request { unknown_: u() })
+        .unwrap();
+    assert_eq!(reply.size, 256 << 10);
+    let got = caps.take(reply.buffer).unwrap();
+    assert_eq!(c.channel.world.ids[&got.0].rights, rw);
+
+    let read = |offset| block::methods::read::Request {
+        sector: 1,
+        sectors: 8,
+        offset,
+        unknown_: u(),
+    };
+    c.read(&OPTS, read(512)).unwrap();
+    let e = c.read(&OPTS, read(100)).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    let write = block::methods::write::Request {
+        sector: 1,
+        sectors: 8,
+        offset: 0,
+        unknown_: u(),
+    };
+    c.write(&OPTS, write).unwrap();
+    let flush = || block::methods::flush::Request { unknown_: u() };
+    let e = c.flush(&OPTS, flush()).unwrap_err();
+    // It doesn't say that nothing ran.
+    assert_ne!(e.outcome, Outcome::Refused);
+    match e.kind {
+        ErrorKind::App(block::errors::Error::DeviceFailed(d)) => assert!(d.all),
+        k => panic!("{k:?}"),
+    }
+    c.flush(&OPTS, flush()).unwrap();
+}
+
+/// The entropy service (C21), as a source sees it.
+#[derive(Default)]
+struct Pool {
+    wanted: Option<Cap>,
+    got: Vec<u8>,
+}
+
+impl Serve for Pool {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        source::dispatch(self, req, resp)
+    }
+}
+
+type SourceFail<'a> = Fail<'a, source::errors::Error<'a>>;
+
+impl source::Server for Pool {
+    type Cap = Cap;
+
+    fn submit<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: source::methods::submit::Request<'a>,
+    ) -> Result<source::methods::submit::Reply<'a>, SourceFail<'a>> {
+        if !self.got.is_empty() {
+            return Err(Fail::app(source::errors::Error::NotWanted(
+                source::errors::detail::NotWanted { unknown_: u() },
+            )));
+        }
+        self.got = req.samples.to_vec();
+        Ok(source::methods::submit::Reply { unknown_: u() })
+    }
+
+    fn demand<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: source::methods::demand::Request<'a>,
+    ) -> Result<source::methods::demand::Reply<'a, CapArg<'a, Cap>>, SourceFail<'a>> {
+        Ok(source::methods::demand::Reply {
+            wanted: CapArg::Share(self.wanted.as_ref().unwrap()),
+            unknown_: u(),
+        })
+    }
+}
+
+#[test]
+fn a_source_waits_for_demand_and_submits() {
+    let mut c = source::Client {
+        channel: Loop::new(Pool::default(), 0),
+    };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let wanted = c
+        .channel
+        .world
+        .make(kernel_object("aspis.kernel.eventcount", rw));
+    c.channel.server.wanted = Some(wanted);
+    let channel::WithCaps { reply, mut caps } = c
+        .demand(&OPTS, source::methods::demand::Request { unknown_: u() })
+        .unwrap();
+    // A source can wait on the eventcount, and can't advance it.
+    let got = caps.take(reply.wanted).unwrap();
+    assert_eq!(c.channel.world.ids[&got.0].rights, Rights::READ);
+
+    let samples = [0x5a; source::consts::MAX_SAMPLES as usize];
+    let submit = || source::methods::submit::Request {
+        samples: Bytes::from(&samples[..]),
+        unknown_: u(),
+    };
+    c.submit(&OPTS, submit()).unwrap();
+    assert_eq!(c.channel.server.got, samples);
+    let e = c.submit(&OPTS, submit()).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+}
+
+/// A display driver on the firmware's framebuffer (C24).
+#[derive(Default)]
+struct Screen {
+    claimed: bool,
+    buffers: Vec<(CapIn<Cap>, u32)>,
+    damage: Vec<display::types::Rect>,
+}
+
+impl Serve for Screen {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        display::dispatch(self, req, resp)
+    }
+}
+
+type DisplayFail<'a> = Fail<'a, display::errors::Error<'a>>;
+
+fn not_supported<'a>() -> DisplayFail<'a> {
+    Fail::app(display::errors::Error::NotSupported(
+        display::errors::detail::NotSupported { unknown_: u() },
+    ))
+}
+
+impl display::Server for Screen {
+    type Cap = Cap;
+
+    fn outputs<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::outputs::Request<'a>,
+    ) -> Result<display::methods::outputs::Reply<'a>, DisplayFail<'a>> {
+        Ok(display::methods::outputs::Reply {
+            outputs: Seq::Slice(&[]),
+            unknown_: u(),
+        })
+    }
+
+    fn claim<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::claim::Request<'a>,
+    ) -> Result<display::methods::claim::Reply<'a>, DisplayFail<'a>> {
+        let first = !std::mem::replace(&mut self.claimed, true);
+        Ok(display::methods::claim::Reply {
+            console: first.then(|| display::types::Console {
+                position: 4096,
+                line: 1,
+                rows: 37,
+                columns: 100,
+                cursor_row: 36,
+                cursor_column: 0,
+                cell_width: 8,
+                cell_height: 16,
+                level: 4,
+                unknown_: u(),
+            }),
+            unknown_: u(),
+        })
+    }
+
+    fn import_buffer<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, Cap>,
+        req: display::methods::import_buffer::Request<'a>,
+    ) -> Result<display::methods::import_buffer::Reply<'a>, DisplayFail<'a>> {
+        let memory = cx.cap(req.memory).cloned().unwrap();
+        self.buffers.push((memory, req.stride));
+        Ok(display::methods::import_buffer::Reply {
+            buffer: self.buffers.len() as u32,
+            unknown_: u(),
+        })
+    }
+
+    fn drop_buffer<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::drop_buffer::Request<'a>,
+    ) -> Result<display::methods::drop_buffer::Reply<'a>, DisplayFail<'a>> {
+        Err(not_supported())
+    }
+
+    fn present<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: display::methods::present::Request<'a>,
+    ) -> Result<display::methods::present::Reply<'a>, DisplayFail<'a>> {
+        self.damage = req.damage.iter().collect();
+        Ok(display::methods::present::Reply {
+            frame: 1,
+            unknown_: u(),
+        })
+    }
+
+    fn points<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::points::Request<'a>,
+    ) -> Result<display::methods::points::Reply<'a, CapArg<'a, Cap>>, DisplayFail<'a>> {
+        Err(not_supported())
+    }
+
+    fn set_mode<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::set_mode::Request<'a>,
+    ) -> Result<display::methods::set_mode::Reply<'a>, DisplayFail<'a>> {
+        Err(not_supported())
+    }
+
+    fn flip<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: display::methods::flip::Request<'a>,
+    ) -> Result<display::methods::flip::Reply<'a>, DisplayFail<'a>> {
+        Err(not_supported())
+    }
+}
+
+#[test]
+fn a_displays_client_claims_imports_and_presents() {
+    let mut c = display::Client {
+        channel: Loop::new(Screen::default(), 0),
+    };
+    let claim = || display::methods::claim::Request {
+        output: 0,
+        unknown_: u(),
+    };
+    let console = c.claim(&OPTS, claim()).unwrap().console.unwrap();
+    assert_eq!((console.position, console.cursor_row), (4096, 36));
+    assert_eq!(c.claim(&OPTS, claim()).unwrap().console, None);
+
+    // The driver gets the memory to read, and never to write (ADR 0080,
+    // rule 2).
+    let rw = Rights::READ.union(Rights::WRITE);
+    let memory = c
+        .channel
+        .world
+        .make(kernel_object("aspis.kernel.memory", rw));
+    let import = display::methods::import_buffer::Request {
+        memory: CapArg::Share(&memory),
+        format: display::types::PixelFormat::BGRX8888,
+        width: 800,
+        height: 600,
+        stride: 3200,
+        unknown_: u(),
+    };
+    let buffer = c.import_buffer(&OPTS, import).unwrap().buffer;
+    let CapIn::Slot(got) = c.channel.server.buffers[0].0.clone() else {
+        panic!("the driver's own");
+    };
+    assert_eq!(c.channel.world.ids[&got.0].rights, Rights::READ);
+
+    let damage = [display::types::Rect {
+        x: 8,
+        y: 16,
+        width: 80,
+        height: 16,
+    }];
+    let present = display::methods::present::Request {
+        output: 0,
+        buffer,
+        damage: Seq::Slice(&damage),
+        unknown_: u(),
+    };
+    assert_eq!(c.present(&OPTS, present).unwrap().frame, 1);
+    assert_eq!(c.channel.server.damage, damage);
+
+    let flip = display::methods::flip::Request {
+        output: 0,
+        buffer,
+        unknown_: u(),
+    };
+    let e = c.flip(&OPTS, flip).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(display::errors::Error::NotSupported(_))
+    ));
+}
+
+/// A client that may only read has a group for it, on a disk and on a PCIe
+/// function; and every method of these interfaces is in a group.
+#[test]
+fn device_interfaces_have_a_reading_group() {
+    let group = |m: &InterfaceMeta, g: &str| -> Vec<&str> {
+        m.group(g, m.minor).unwrap().map(|x| x.name).collect()
+    };
+    assert_eq!(group(&block::META, "read"), ["info", "open", "read"]);
+    assert_eq!(group(&pci::META, "read"), ["info", "read_config"]);
+    for m in [
+        &block::META,
+        &device_authority::META,
+        &devices::META,
+        &display::META,
+        &link::META,
+        &pci::META,
+        &source::META,
+        &watchdog::META,
+    ] {
+        assert!(m.local, "{}", m.name);
+        for x in m.methods {
+            assert!(!x.groups.is_empty(), "{} {}", m.name, x.name);
+            // A server that takes no spilled body serves them.
+            let spills = x.request.may_spill || x.reply.is_some_and(|r| r.may_spill);
+            assert!(!spills, "{} {}", m.name, x.name);
+        }
+    }
 }
 
 // ---- The kinds fixture ------------------------------------------------------------

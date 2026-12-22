@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A network link: Ethernet frames, passed through slots that the client
+//! shares with the link's driver (ADR 0075, rule 6).
+//!
+//! **One client at a time.** The session that opened the link last has it.
+//! A later `open` takes it over, and every session before it then gets
+//! `not_open`.
+//!
+//! **Slots.** Slot n is the `slot_size` octets at n times `slot_size` of the
+//! memory that `open` gives. The first `receive_slots` hold frames that
+//! came, and the `send_slots` after them frames to send. After an `open` the
+//! receive slots are the driver's and the send slots the client's. A slot
+//! changes hands with `receive`, `send` and `sent`, and only the side that
+//! has it writes it. The memory is an object of the driver's current run.
+//! The driver copies between it and memory of its own, so the device never
+//! touches a slot.
+//!
+//! **No method waits.** `open`'s `events` advances when a frame came or was
+//! sent, and may advance for less. A client reads its count, calls, and then
+//! waits past that count, so it misses nothing.
+//!
+//! **Frames may be lost**, as on any network: when every receive slot is
+//! full, and when the driver has to reset the device. After a reset it gives
+//! every send slot back.
+//!
+//! **A client copies a frame out of its slot before it parses it.** The
+//! driver is another process, and its device may have taken it over.
+//!
+//! C20b writes it, and publishes 1.0 once the network server (C75) has used
+//! it.
+//!
+//! Its object ID is `reserved(0x0219)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.net.link), object_id(reserved(0x0219)), version(1.0), local, groups(receive, send)]
+interface link {
+    /// A slot's size in octets.
+    const slot_size: u32 = 2048;
+    /// Most slots that one call names.
+    const max_batch: u32 = 32;
+    /// The shortest frame: an Ethernet header alone, in octets.
+    const min_frame: u32 = 14;
+
+    /// The slot isn't one of its kind, isn't the client's now, or is named
+    /// twice. Nothing of the call was done.
+    [refused]
+    error bad_slot = 1;
+
+    /// A frame is shorter than `min_frame` or longer than `info`'s
+    /// `max_frame`. Nothing of the call was done.
+    [refused]
+    error bad_length = 2;
+
+    /// This session hasn't opened the link, or a later `open` took it over.
+    [refused]
+    error not_open = 3;
+
+    /// A frame, from its destination address to the end of its payload,
+    /// with no frame check sequence.
+    [closed]
+    struct frame {
+        slot: u16,
+        /// Its length in octets.
+        length: u16,
+    }
+
+    /// The link: its Ethernet address, the longest frame in octets, header
+    /// included, and whether it is up now.
+    [group(receive, send), readonly]
+    @1 info() -> (address: array<u8, 6>, max_frame: u16, link_up: bool);
+
+    /// Takes the link over: resets the device, ends what an earlier `open`
+    /// gave, and gives the slots, all zero, and the eventcount to wait on.
+    [group(receive, send)]
+    @2 open() -> (
+        frames: cap<aspis.kernel.memory/1, read, write>,
+        events: cap<aspis.kernel.eventcount/1, read>,
+        receive_slots: u16,
+        send_slots: u16,
+    );
+
+    /// Gives receive slots back to the driver, and takes the frames that
+    /// came, oldest first. Their slots are then the client's. With no frame
+    /// there, `frames` is empty.
+    [group(receive)]
+    @3 receive(give_back: seq<u16, max_batch>) -> (frames: seq<frame, max_batch>)
+        error(bad_slot, not_open);
+
+    /// Sends frames, in order. The driver takes the first `taken` of them,
+    /// and their slots are its own until `sent` gives them back. The rest
+    /// stay the client's, to be sent again later.
+    [group(send)]
+    @4 send(frames: seq<frame, max_batch>) -> (taken: u16)
+        error(bad_slot, bad_length, not_open);
+
+    /// Gives back the send slots whose frames the device is done with. That
+    /// a frame was sent doesn't mean that it arrived.
+    [group(send)]
+    @5 sent() -> (free: seq<u16, max_batch>) error(not_open);
+}

@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! One PCIe (Peripheral Component Interconnect Express) function, as its
+//! driver sees it (ADR 0075, rule 5).
+//!
+//! The PCIe driver serves it, and keeps configuration space to itself. Which
+//! function a session is of comes from the role of the grant it was bound
+//! on. The device manager gave the function that role.
+//!
+//! **Nothing here writes configuration space.** Such a write could reach the
+//! base address registers (BARs), the bus-master bit or the MSI-X
+//! capability, and through virtio's window in configuration space any
+//! register at all. Bus mastering has a method instead, so the PCIe driver
+//! decides. No M3 driver needs another write.
+//!
+//! **One driver at a time.** The session that opened the function last has
+//! it. A later `open` takes it over: it resets the function, and ends the
+//! registers, the interrupts and the memory mappings that an earlier one
+//! had. A driver that then touches a register faults.
+//!
+//! **To be added before it is used:** `open` is to give the function's
+//! device capability as well, its first result:
+//! `device: cap<aspis.kernel.device/1>`. A driver maps memory for its device
+//! through it (ADR 0075, rule 4). ADR 0070 still holds that kernel
+//! interface's number for C20a, so this file can't name it yet.
+//!
+//! C20b writes it, and publishes 1.0 once its drivers have used it.
+//!
+//! Its object ID is `reserved(0x020d)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.pci), object_id(reserved(0x020d)), version(1.0), local, groups(read, drive)]
+interface pci {
+    /// The grant's role has no function now.
+    [refused]
+    error no_function = 1;
+
+    /// This session hasn't opened the function, or a later `open` took it
+    /// over.
+    [refused]
+    error not_open = 2;
+
+    /// The function has no memory BAR of that number, or the BAR holds the
+    /// MSI-X table or its pending bits, which the PCIe driver keeps.
+    [refused]
+    error no_bar = 3;
+
+    /// The function has no vector of that number.
+    [refused]
+    error no_vector = 4;
+
+    /// The function didn't come back from its reset, or couldn't be set up.
+    /// It is off. Another `open` tries again.
+    error function_failed = 5;
+
+    /// The place is past configuration space, or `size` isn't 1, 2 or 4, or
+    /// `offset` isn't a multiple of it.
+    [refused]
+    error bad_offset = 6;
+
+    /// The function, as its configuration space described it when the PCIe
+    /// driver found it.
+    ///
+    /// - `requester` is its requester ID: a segment in bits 16 to 31, a bus
+    ///   in bits 8 to 15, a device in bits 3 to 7 and a function in bits 0
+    ///   to 2.
+    /// - `class` is its class code: base class, subclass and programming
+    ///   interface, in bits 16 to 23, 8 to 15 and 0 to 7.
+    /// - `vectors` is how many interrupts its driver can have.
+    [group(read), readonly]
+    @1 info() -> (
+        requester: u32,
+        vendor: u16,
+        device: u16,
+        subsystem_vendor: u16,
+        subsystem: u16,
+        class: u32,
+        revision: u8,
+        vectors: u8,
+    ) error(no_function);
+
+    /// Takes the function over, reset, with bus mastering off.
+    ///
+    /// `translated` says whether an IOMMU (input/output memory management
+    /// unit) stands between the device and memory. Where none does, a driver
+    /// must stop its device before it gives memory back.
+    [group(drive)]
+    @2 open() -> (translated: bool) error(no_function, function_failed);
+
+    /// The registers behind a BAR, and the BAR's size in octets. `index` is
+    /// 0 to 5. A BAR of 64 bits has the lower of its two numbers.
+    [group(drive)]
+    @3 bar(index: u8)
+        -> (registers: cap<aspis.kernel.device_memory/1, read, write>, size: u64)
+        error(not_open, no_bar);
+
+    /// The handler of one of the function's interrupts, from 0.
+    [group(drive)]
+    @4 vector(index: u8) -> (handler: cap<aspis.kernel.interrupt_handler/1>)
+        error(not_open, no_vector);
+
+    /// Reads `size` octets of the function's configuration space at
+    /// `offset`, as one little-endian value. It needs no `open`.
+    [group(read), readonly]
+    @5 read_config(offset: u16, size: u8) -> (value: u32) error(no_function, bad_offset);
+
+    /// Lets the device reach memory by itself, or stops it. A driver resets
+    /// its device before it turns this on.
+    [group(drive)]
+    @6 bus_master(on: bool) error(not_open);
+}

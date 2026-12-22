@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A block device: a disk's sectors, read and written through a buffer
+//! that the client shares with the disk's driver (ADR 0075, rule 6).
+//!
+//! **One client at a time.** The session that opened the disk last has it.
+//! A later `open` takes it over, and every session before it then gets
+//! `not_open`. So a client that starts again needs nothing from its last
+//! run. For the same reason, only one manifest entry has a grant on a disk.
+//!
+//! **The buffer** is an object of the driver's current run. The driver
+//! copies between it and memory of its own, so the disk never writes to
+//! memory that a client holds. When the driver's run ends the buffer goes,
+//! and a client that then touches its mapping of it faults. So a client
+//! copies out of the buffer only after a `read` that answered ok.
+//!
+//! **Order.** The driver does one request at a time, in the order they
+//! come. A call returns once the disk has completed it. A write is durable
+//! only once a later `flush` has answered ok.
+//!
+//! **Which writes are in doubt.** A disk that stops answering is reset, and
+//! a write it held in its cache may then be lost. The driver keeps count of
+//! this for the session that opened the disk:
+//!
+//! - A `write` or `flush` that needed a reset, and a `flush` that the disk
+//!   refused, answer `device_failed` with `all` true: every write since the
+//!   last `flush` that answered ok is in doubt, this one too.
+//! - A `write` that the disk refused, with no reset, answers `device_failed`
+//!   with `all` false: only what its own sectors hold is unknown. Earlier
+//!   writes still wait for a `flush`, which says nothing about these
+//!   sectors: they are unknown until a write of them succeeds.
+//! - A `read` never reports a write's error. If a read made the driver reset
+//!   the disk while writes were not yet flushed, the next `write` or `flush`
+//!   answers `device_failed` with `all` true, and doesn't reach the disk.
+//!   After a read that fails with no such write, nothing is in doubt.
+//! - An answer with `all` true comes once for the writes it is about. Later
+//!   calls start afresh.
+//!
+//! **What a client must conclude by itself.** A new run of the driver, and a
+//! later `open`, start with a clean count, so no answer can cover these
+//! cases. After `not_open`, after its session is gone, or after a call whose
+//! outcome isn't known, every write since the last `flush` that answered ok
+//! is in doubt. So is every such write when the client opens the disk again.
+//! A client that must not lose a write keeps a flag of its own: set by each
+//! `write`, and cleared by each `flush` that answered ok.
+//!
+//! C20b writes it, and publishes 1.0 once the storage server has used it.
+//!
+//! Its object ID is `reserved(0x0225)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.block), object_id(reserved(0x0225)), version(1.0), local, groups(read, write)]
+interface block {
+    /// A sector's size in octets, on every disk.
+    const sector_size: u32 = 512;
+
+    /// The request goes past the disk's end or past the buffer's, asks for
+    /// no sector or for more than `info`'s `max_sectors`, or has an `offset`
+    /// that isn't a multiple of 512.
+    [refused]
+    error out_of_range = 1;
+
+    /// The disk can't be written.
+    [refused]
+    error read_only = 2;
+
+    /// This session hasn't opened the disk, or a later `open` took it over.
+    /// If it had, every write since its last `flush` that answered ok is in
+    /// doubt.
+    [refused]
+    error not_open = 3;
+
+    /// The disk refused the request, or didn't answer in time and was reset.
+    /// For a write or a flush, `all` says what is in doubt: every write
+    /// since the last `flush` that answered ok, or only this one's sectors.
+    /// For a read it is false.
+    error device_failed = 4 { all: bool };
+
+    /// The disk.
+    ///
+    /// - `sectors` is how many it has. That never changes while a session
+    ///   lasts.
+    /// - `max_sectors` is the most that one request may ask for.
+    /// - `serial` is its serial number, as the disk gives it. It is absent
+    ///   when the disk gives none or an empty one, so that no two disks
+    ///   without one look the same.
+    [group(read), readonly]
+    @1 info() -> (sectors: u64, max_sectors: u32, read_only: bool, serial: bytes<20>?);
+
+    /// Takes the disk over: resets it, ends what an earlier `open` gave, and
+    /// gives a buffer of `size` octets, all zero.
+    [group(read)]
+    @2 open() -> (buffer: cap<aspis.kernel.memory/1, read, write>, size: u32);
+
+    /// Reads `sectors` sectors from `sector` into the buffer, from the octet
+    /// at `offset`. After an error, that part of the buffer holds anything.
+    [group(read)]
+    @3 read(sector: u64, sectors: u32, offset: u32)
+        error(out_of_range, not_open, device_failed);
+
+    /// Writes `sectors` sectors from `sector`, with the buffer's octets from
+    /// `offset`. The driver has copied them before it answers. A crash
+    /// before the next `flush` may keep the write, lose it, or keep some of
+    /// its sectors.
+    [group(write)]
+    @4 write(sector: u64, sectors: u32, offset: u32)
+        error(out_of_range, read_only, not_open, device_failed);
+
+    /// Makes every earlier write durable.
+    [group(write)]
+    @5 flush() error(not_open, device_failed);
+}

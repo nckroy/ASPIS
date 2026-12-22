@@ -18,9 +18,14 @@
 //! 0077): the object store (`aspis.store`) and sequence blocks
 //! (`aspis.sequence`), both `[local]`, and `aspis.page_error`, which says
 //! why a pager can't supply a page; `aspis.boot.manifest`, the types of the
-//! boot manifest and no methods (ADR 0073, C19); `aspis.catalog`, the design
-//! note's example, which C51 replaces; the `[local]` interfaces of messages
-//! the kernel sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! boot manifest and no methods (ADR 0073, C19); the `[local]` interfaces of
+//! devices and their drivers, which C20b writes (ADR 0075): `aspis.block`,
+//! `aspis.net.link`, `aspis.pci`, `aspis.devices`,
+//! `aspis.device_authority` and `aspis.watchdog`, with its drafts of
+//! `aspis.entropy.source` for C21 and `aspis.display` for C24;
+//! `aspis.catalog`, the design note's example, which C51 replaces; the
+//! `[local]` interfaces of messages the kernel sends
+//! (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

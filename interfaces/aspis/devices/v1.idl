@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The device manager's interface for the PCIe (Peripheral Component
+//! Interconnect Express) driver (ADR 0075, rules 1 and 5): what the driver
+//! finds on its bus, and which role each function has.
+//!
+//! The driver asks for its bridge, reports each function, and says when it
+//! has reported all. The device manager then has the root server start a
+//! driver for each role it gave out. If the device manager ends in between,
+//! the driver binds again and repeats the whole report.
+//!
+//! C20b writes it, and publishes 1.0 once its PCIe driver has used it.
+//!
+//! Its object ID is `reserved(0x0226)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.devices), object_id(reserved(0x0226)), version(1.0), local, groups(report)]
+interface devices {
+    /// Most functions in one report.
+    const max_functions: u32 = 64;
+
+    /// The report has `max_functions` functions already.
+    [refused]
+    error too_many = 1;
+
+    /// The device tree has no host bridge that the device manager knows.
+    [refused]
+    error no_bridge = 2;
+
+    /// A function, as its configuration space describes it: what
+    /// [aspis.pci/1.info] gives, in the same terms.
+    struct function {
+        requester: u32,
+        vendor: u16,
+        device: u16,
+        subsystem_vendor: u16,
+        subsystem: u16,
+        class: u32,
+        revision: u8,
+    }
+
+    /// Starts a report, and gives the host bridge it is about. Functions
+    /// reported before are forgotten.
+    ///
+    /// - `first_requester` is the requester ID of device 0, function 0 of
+    ///   the bus `bus`, whose configuration space the driver holds.
+    /// - The window is where BARs (base address registers) go: `window_size`
+    ///   octets, at `window_cpu` for the processor and at `window_bus` on
+    ///   the bus.
+    [group(report)]
+    @1 bridge() -> (
+        first_requester: u32,
+        bus: u8,
+        window_cpu: u64,
+        window_bus: u64,
+        window_size: u64,
+    ) error(no_bridge);
+
+    /// Reports a function, and gives the role its driver's grant has. It is
+    /// absent when no driver is to serve the function. The same function
+    /// always gets the same role.
+    [group(report)]
+    @2 function(function: function) -> (role: u32?) error(too_many);
+
+    /// Says that every function was reported. It answers once the root
+    /// server was asked for the driver of each role given out.
+    ///
+    /// `first` says that this run of the PCIe driver hasn't finished a
+    /// report before. The functions were then reset, so each driver gets a
+    /// new run. Otherwise one that runs is left alone.
+    [group(report)]
+    @3 scanned(first: bool);
+}

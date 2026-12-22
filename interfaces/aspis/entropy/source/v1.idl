@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The entropy service's interface for its sources (ADR 0076, rules 3 to 5):
+//! how a driver of a random number generator hands in what the device gave.
+//!
+//! A source reads `demand`'s eventcount, submits samples once for each
+//! advance, and waits for the next. So devices are only asked when the
+//! service wants entropy.
+//!
+//! What kind of source a session is comes from the role of the grant it was
+//! bound on, never from the source: no source can claim credit (rule 3). The
+//! service tests what it gets, and never waits.
+//!
+//! C20b wrote this draft for its virtio-rng driver. It is C21's from here
+//! on: C21 may change any of it, and publishes 1.0.
+//!
+//! Its object ID is `reserved(0x0207)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.entropy.source), object_id(reserved(0x0207)), version(1.0), local, groups(supply)]
+interface source {
+    /// Most octets in one submission.
+    const max_samples: u32 = 512;
+
+    /// The service asked for nothing since the source's last submission.
+    /// The samples were dropped.
+    [refused]
+    error not_wanted = 1;
+
+    /// Hands in samples, exactly as the device gave them. The source then
+    /// overwrites its own copy.
+    [group(supply)]
+    @1 submit([sensitive] samples: bytes<max_samples>) error(not_wanted);
+
+    /// The eventcount that the service advances when it wants entropy.
+    [group(supply), readonly]
+    @2 demand() -> (wanted: cap<aspis.kernel.eventcount/1, read>);
+}

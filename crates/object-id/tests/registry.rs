@@ -124,26 +124,41 @@ fn rows_are_consistent() {
     assert_eq!(well_known::lookup(0x0116).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0117).usage, Use::Spare);
     assert_eq!(well_known::lookup(0x011f).last, 0x011f);
-    // The M3 records hold 0x0004 and 0x0207 to 0x0211, and the name
-    // service's node-service number, 0x8004. Of those they held, C18 binds
-    // 0x0003 and 0x0206, and C22 0x020c, 0x0212 and 0x0213. C18 binds
-    // 0x0214 too, and C19 0x0215.
+    // The M3 records hold 0x0004, 0x0209 to 0x020b and 0x020f to 0x0211, and
+    // the name service's node-service number, 0x8004. Of those they held,
+    // C18 binds 0x0003 and 0x0206, C20b 0x0207, 0x0208, 0x020d and 0x020e,
+    // and C22 0x020c, 0x0212 and 0x0213. C18 binds 0x0214 too, C19 0x0215,
+    // and C20b four spare ones.
     assert_eq!(well_known::name_of(0x0003), Some("aspis.bind"));
     assert_eq!(well_known::name_of(0x0206), Some("aspis.manager"));
     assert_eq!(well_known::name_of(0x0214), Some("aspis.bind.grants"));
-    assert_eq!(well_known::name_of(0x020c), Some("aspis.page_error"));
-    assert_eq!(well_known::name_of(0x0212), Some("aspis.store"));
-    assert_eq!(well_known::name_of(0x0213), Some("aspis.sequence"));
-    for n in [0x0004]
+    for (n, name) in [
+        (0x0207, "aspis.entropy.source"),
+        (0x0208, "aspis.device_authority"),
+        (0x020c, "aspis.page_error"),
+        (0x020d, "aspis.pci"),
+        (0x020e, "aspis.display"),
+        (0x0212, "aspis.store"),
+        (0x0213, "aspis.sequence"),
+        (0x0219, "aspis.net.link"),
+        (0x0225, "aspis.block"),
+        (0x0226, "aspis.devices"),
+        (0x0227, "aspis.watchdog"),
+    ] {
+        assert_eq!(well_known::name_of(n), Some(name), "{n:#06x}");
+    }
+    let held = [0x0004]
         .into_iter()
-        .chain(0x0207..=0x020b)
-        .chain(0x020d..=0x0211)
-    {
+        .chain(0x0209..=0x020b)
+        .chain(0x020f..=0x0211);
+    for n in held {
         assert_eq!(well_known::lookup(n).usage, Use::Held, "{n:#06x}");
     }
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0215), Some("aspis.boot.manifest"));
-    assert_eq!(well_known::lookup(0x0216).usage, Use::Spare);
+    for n in [0x0216, 0x0218, 0x021a, 0x0224, 0x0228] {
+        assert_eq!(well_known::lookup(n).usage, Use::Spare, "{n:#06x}");
+    }
     assert_eq!(well_known::lookup(0x8004).usage, Use::NodeService);
     assert_eq!(well_known::lookup(0x8005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));

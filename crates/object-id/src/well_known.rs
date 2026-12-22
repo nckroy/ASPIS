@@ -108,11 +108,11 @@ pub const ROOT_INTERFACE: u16 = 0x0205;
 /// `aspis.manager`, the session every process holds to its manager (ADR
 /// 0072, rule 5). C18 names it.
 pub const MANAGER: u16 = 0x0206;
-/// Held for `aspis.entropy.source`, the entropy service's interface for
-/// sources (C21 names it).
+/// `aspis.entropy.source`, the entropy service's interface for sources
+/// (ADR 0076, rule 5). C20b names it, and C21 publishes it.
 pub const ENTROPY_SOURCE: u16 = 0x0207;
-/// Held for `aspis.device_authority`, the root server's interface for
-/// the device manager (C19 and C20b name it).
+/// `aspis.device_authority`, the root server's interface for the device
+/// manager (ADR 0073, rule 6). C20b names it.
 pub const DEVICE_AUTHORITY: u16 = 0x0208;
 /// Held for `aspis.memory.manage`, through which managers register jobs
 /// with the memory server (C83 names it).
@@ -126,10 +126,11 @@ pub const MEMORY_RECLAIM: u16 = 0x020b;
 /// `aspis.page_error`, served on every pager-backed object's session (ADR
 /// 0077, rule 8). C22 names it.
 pub const PAGE_ERROR: u16 = 0x020c;
-/// Held for `aspis.pci`, the PCIe driver's filtered session (C20b names
-/// it).
+/// `aspis.pci`, the PCIe driver's filtered session for each function's
+/// driver (ADR 0075, rule 5). C20b names it.
 pub const PCI: u16 = 0x020d;
-/// Held for `aspis.display`, the display driver interface (C24 names it).
+/// `aspis.display`, the display driver interface (ADR 0080, rule 1). C20b
+/// names it, and C24 publishes it.
 pub const DISPLAY: u16 = 0x020e;
 /// Held for `aspis.collection` (C23 names it).
 pub const COLLECTION: u16 = 0x020f;
@@ -151,6 +152,18 @@ pub const BIND_GRANTS: u16 = 0x0214;
 /// `aspis.boot.manifest`, the boot manifest's types (ADR 0073, rule 1).
 /// C19 names it.
 pub const BOOT_MANIFEST: u16 = 0x0215;
+/// `aspis.net.link`, a network driver's interface (ADR 0075, rule 6). C20b
+/// names it.
+pub const NET_LINK: u16 = 0x0219;
+/// `aspis.block`, a disk driver's interface (ADR 0075, rule 6). C20b names
+/// it.
+pub const BLOCK: u16 = 0x0225;
+/// `aspis.devices`, the device manager's interface for the PCIe driver
+/// (ADR 0075, rule 1). C20b names it.
+pub const DEVICES: u16 = 0x0226;
+/// `aspis.watchdog`, the watchdog driver's interface (ADR 0082, rule 7).
+/// C20b names it.
+pub const WATCHDOG: u16 = 0x0227;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -335,14 +348,14 @@ pub const TABLE: &[Assignment] = &[
     held(KEY_INTERFACE),
     held(ROOT_INTERFACE),
     bound(MANAGER, "aspis.manager"),
-    held(ENTROPY_SOURCE),
-    held(DEVICE_AUTHORITY),
+    bound(ENTROPY_SOURCE, "aspis.entropy.source"),
+    bound(DEVICE_AUTHORITY, "aspis.device_authority"),
     held(MEMORY_MANAGE),
     held(MEMORY_PAGER),
     held(MEMORY_RECLAIM),
     bound(PAGE_ERROR, "aspis.page_error"),
-    held(PCI),
-    held(DISPLAY),
+    bound(PCI, "aspis.pci"),
+    bound(DISPLAY, "aspis.display"),
     held(COLLECTION),
     held(DIRECTORY_INTERFACE),
     held(LIFECYCLE),
@@ -350,7 +363,13 @@ pub const TABLE: &[Assignment] = &[
     bound(SEQUENCE, "aspis.sequence"),
     bound(BIND_GRANTS, "aspis.bind.grants"),
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
-    spare(0x0216, 0x0fff),
+    spare(0x0216, 0x0218),
+    bound(NET_LINK, "aspis.net.link"),
+    spare(0x021a, 0x0224),
+    bound(BLOCK, "aspis.block"),
+    bound(DEVICES, "aspis.devices"),
+    bound(WATCHDOG, "aspis.watchdog"),
+    spare(0x0228, 0x0fff),
     row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),

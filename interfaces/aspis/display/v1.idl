@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The display driver interface (ADR 0080, rules 1 to 7): how Display SVG
+//! puts its frames on a screen.
+//!
+//! A client lists the outputs, claims one, imports buffers of its own
+//! memory, and presents them with the rectangles that changed. A driver
+//! allocates no buffers for clients.
+//!
+//! **Claims.** One session at a time has an output. Its claim and its
+//! buffers end with the session.
+//!
+//! **Frames.** Each output numbers what is presented on it from 1, and
+//! never goes back. Its two eventcounts (`points`) count in the same
+//! numbers: a frame's buffer is released once `released` has reached the
+//! frame's number, and `presented` counts the frames that reached the
+//! screen. From `present` until its release a buffer is busy, and the client
+//! doesn't write it (rule 3).
+//!
+//! C20b wrote this draft from the record. It is C24's from here on: C24 may
+//! change any of it, and publishes 1.0.
+//!
+//! Its object ID is `reserved(0x020e)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.display), object_id(reserved(0x020e)), version(1.0), local, groups(read, draw, mode)]
+interface display {
+    /// Most outputs of one driver.
+    const max_outputs: u32 = 8;
+    /// Most rectangles of damage in one frame. A client with more joins
+    /// some.
+    const max_damage: u32 = 16;
+
+    /// How a pixel's four octets lie in memory, lowest address first.
+    enum pixel_format: u8 {
+        /// Blue, green, red, and one that isn't shown.
+        bgrx8888 = 1,
+        /// Red, green, blue, and one that isn't shown.
+        rgbx8888 = 2,
+    }
+
+    /// One output: a screen, or the place for one.
+    struct output {
+        /// Its number, which the other methods take.
+        number: u32,
+        /// Its size in pixels, in its mode now.
+        width: u32,
+        height: u32,
+        /// The format it scans out. A buffer in it costs the least to show.
+        format: pixel_format,
+    }
+
+    /// A rectangle of pixels, from the top left corner.
+    [closed]
+    struct rect {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    }
+
+    /// The kernel's console, at the moment the kernel stopped drawing it
+    /// (rule 7). With the log ring it lets the client lay out the same text.
+    struct console {
+        /// The log ring's position of the first record on the screen.
+        position: u64,
+        /// Which line of that record is the screen's first.
+        line: u32,
+        /// The size of the screen in cells.
+        rows: u32,
+        columns: u32,
+        /// Where the cursor is, in cells from the top left.
+        cursor_row: u32,
+        cursor_column: u32,
+        /// The size of a cell in pixels.
+        cell_width: u32,
+        cell_height: u32,
+        /// The level filter: the console shows records of this level and of
+        /// more serious ones.
+        level: u8,
+    }
+
+    /// The driver has no output of that number.
+    [refused]
+    error no_such_output = 1;
+
+    /// Another session has claimed the output.
+    [refused]
+    error already_claimed = 2;
+
+    /// This session hasn't claimed the output.
+    [refused]
+    error not_claimed = 3;
+
+    /// The buffer's shape doesn't hold: a size of 0, a stride shorter than a
+    /// row, a format the driver doesn't read, or more octets than the memory
+    /// object has.
+    [refused]
+    error bad_buffer = 4;
+
+    /// The session has imported as many buffers as it may.
+    [refused]
+    error too_many_buffers = 5 { maximum: u32 };
+
+    /// The session has no buffer of that ID.
+    [refused]
+    error no_such_buffer = 6;
+
+    /// The buffer isn't as large as the output, or a rectangle isn't inside
+    /// it.
+    [refused]
+    error bad_damage = 7;
+
+    /// The driver can't do this. One that uses the firmware's framebuffer
+    /// can neither set a mode nor flip (rule 4).
+    [refused]
+    error not_supported = 8;
+
+    /// The driver's outputs.
+    [group(read), readonly]
+    @1 outputs() -> (outputs: seq<output, max_outputs>);
+
+    /// Claims an output for this session alone. If the kernel drew its
+    /// console there until now, it stops, and `console` is what was on the
+    /// screen. Otherwise `console` is absent.
+    [group(draw)]
+    @2 claim(output: u32) -> (console: console?) error(no_such_output, already_claimed);
+
+    /// Imports a buffer: `height` rows of `width` pixels, a row every
+    /// `stride` octets, from the start of the client's `memory`. The driver
+    /// maps it only to read it. `buffer` names it in this session.
+    [group(draw)]
+    @3 import_buffer(
+        memory: cap<aspis.kernel.memory/1, read>,
+        format: pixel_format,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> (buffer: u32) error(bad_buffer, too_many_buffers);
+
+    /// Ends a buffer. If it is busy, the driver keeps its memory until it is
+    /// released, and takes no new frame of it.
+    [group(draw)]
+    @4 drop_buffer(buffer: u32) error(no_such_buffer);
+
+    /// Shows a buffer on a claimed output. `damage` is what changed since
+    /// the last frame, and the rest of the buffer must be as it was then.
+    /// With no rectangle, nothing changed. `frame` is the frame's number.
+    [group(draw)]
+    @5 present(output: u32, buffer: u32, damage: seq<rect, max_damage>) -> (frame: u64)
+        error(no_such_output, not_claimed, no_such_buffer, bad_damage);
+
+    /// An output's eventcounts, which only the driver advances: the last
+    /// frame whose buffer it has released, and the frames that reached the
+    /// screen.
+    [group(draw), readonly]
+    @6 points(output: u32) -> (
+        released: cap<aspis.kernel.eventcount/1, read>,
+        presented: cap<aspis.kernel.eventcount/1, read>,
+    ) error(no_such_output);
+
+    /// Sets a claimed output's size, and its refresh rate in thousandths of
+    /// a hertz where the client has a wish.
+    [group(mode)]
+    @7 set_mode(output: u32, width: u32, height: u32, refresh_millihertz: u32?)
+        error(no_such_output, not_claimed, not_supported);
+
+    /// Shows a whole buffer on a claimed output by scanning it out, with no
+    /// copy. It stays busy until another frame has taken its place.
+    [group(draw)]
+    @8 flip(output: u32, buffer: u32) -> (frame: u64)
+        error(no_such_output, not_claimed, no_such_buffer, bad_buffer, not_supported);
+}

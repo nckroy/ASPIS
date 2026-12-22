@@ -106,6 +106,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     // `[local]` interface (C18).
     repo_interface!("aspis.bind", "interfaces/aspis/bind", 1, [0]),
     repo_interface!("aspis.bind.grants", "interfaces/aspis/bind/grants", 1, [0]),
+    // A disk driver's `[local]` interface (C20b).
+    repo_interface!("aspis.block", "interfaces/aspis/block", 1, [0]),
     // The boot manifest, types alone (C19).
     repo_interface!(
         "aspis.boot.manifest",
@@ -114,6 +116,23 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
+    // The `[local]` interfaces of the root server for the device manager,
+    // of the device manager for the PCIe driver, and of display drivers
+    // and entropy sources (C20b; C24 and C21 complete the last two).
+    repo_interface!(
+        "aspis.device_authority",
+        "interfaces/aspis/device_authority",
+        1,
+        [0]
+    ),
+    repo_interface!("aspis.devices", "interfaces/aspis/devices", 1, [0]),
+    repo_interface!("aspis.display", "interfaces/aspis/display", 1, [0]),
+    repo_interface!(
+        "aspis.entropy.source",
+        "interfaces/aspis/entropy/source",
+        1,
+        [0]
+    ),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(
         "aspis.kernel.address_space",
@@ -250,15 +269,21 @@ pub const INTERFACES: &[RepoInterface] = &[
     ),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0]),
+    // The `[local]` interfaces of network drivers and of the PCIe driver
+    // (C20b).
+    repo_interface!("aspis.net.link", "interfaces/aspis/net/link", 1, [0]),
     // Why a pager can't supply a page, which every pager-backed object's
     // session serves (C22).
     repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),
+    repo_interface!("aspis.pci", "interfaces/aspis/pci", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
     repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
     // The storage server's `[local]` interfaces: sequence blocks, and the
     // object store (C22).
     repo_interface!("aspis.sequence", "interfaces/aspis/sequence", 1, [0]),
     repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
+    // The watchdog driver's `[local]` interface (C20b).
+    repo_interface!("aspis.watchdog", "interfaces/aspis/watchdog", 1, [0]),
     repo_interface!(
         "org.example.base",
         "crates/idl/tests/data/interfaces/org/example/base",
