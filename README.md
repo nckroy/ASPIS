@@ -75,7 +75,7 @@ Ten design notes came before the decisions. Each led to the records beside it:
 |---|---|
 | [POSIX compatibility on ASPIS](docs/design/posix-compatibility.md) | [0012](docs/decisions/0012-posix-compatibility-layer.md) |
 | [Security tokens and identity on ASPIS](docs/design/security-tokens.md) | [0015](docs/decisions/0015-jwt-tokens-and-oidc-identity.md) |
-| [Authorization tree](docs/design/authorization-tree.md) | [0016](docs/decisions/0016-authorization-sparse-merkle-tree.md) |
+| [Authorization tree](docs/design/authorization-tree.md) | [0016](docs/decisions/0016-authorization-sparse-merkle-tree.md), [0084](docs/decisions/0084-the-authorization-trees-format.md) (proposed) |
 | [Joining OpenID Federation topologies](docs/design/openid-federation.md) | [0017](docs/decisions/0017-openid-federation-membership.md) |
 | [Policy and decisions: Cedar and AuthZEN](docs/design/policy-and-decisions.md) | [0018](docs/decisions/0018-cedar-policy-language.md), [0019](docs/decisions/0019-authzen-decision-protocol.md) |
 | [The realm as its own certificate authority](docs/design/realm-certificate-authority.md) | [0020](docs/decisions/0020-realm-certificate-authority.md) |
