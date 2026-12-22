@@ -72,7 +72,8 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
         }),
         client("t-block", |e| {
             // `reading` is a second grant on the disk, for what it refuses.
-            e.waits_for(ready("virtio-blk-1"))
+            e.thread(busy())
+                .waits_for(ready("virtio-blk-1"))
                 .grant(BLOCK, "virtio-blk-1", BLOCK, None, vec![disk(None)])
                 .grant("reading", "virtio-blk-1", BLOCK, None, vec![disk(READ)])
         }),
@@ -93,7 +94,9 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
             )
         }),
         // The boot monitor starts it once a driver has ended in a read.
-        client("t-pages", |e| e.on_request().pages(1_200, 1_600)),
+        client("t-pages", |e| {
+            e.thread(busy()).on_request().pages(1_200, 1_600)
+        }),
         // The driver of the second random number generator, which misbehaves.
         ("virtio-rng-1", {
             function_driver("virtio-rng-1", role::RNG_1, 2)
@@ -121,6 +124,11 @@ pub fn table() -> Vec<Entry> {
     let scratch = virtio_blk("virtio-blk-1", role::BLK_1);
     let drivers = entries().into_iter().chain([scratch]);
     drivers.chain(clients).chain([rng]).collect()
+}
+
+/// The thread of a client on which the whole boot test waits.
+fn busy() -> Thread {
+    Thread::on(1).budget_us(1_000, 20_000)
 }
 
 fn client(name: &'static str, with: impl FnOnce(Entry) -> Entry) -> (&'static str, Entry) {
