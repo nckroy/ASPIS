@@ -120,7 +120,7 @@ macro_rules! tables {
         /// The errors a stub may read: `aspis.rpc`'s own binding, then
         /// every generated module of an interface with messages. A
         /// `[kernel]` interface has none (`tests/targets.rs` checks the
-        /// list).
+        /// list). An input picks a row by its number, so new rows go last.
         pub const TABLES: &[Table] = &[$(Table {
             module: &$($at)::+::MODULE,
             id: $($at)::+::ID,
@@ -146,13 +146,8 @@ tables![
     idl_rt::rpc::v1,
     aspis_interfaces::aspis::bind::v1,
     aspis_interfaces::aspis::bind::grants::v1,
-    aspis_interfaces::aspis::block::v1,
     aspis_interfaces::aspis::boot::manifest::v1,
     aspis_interfaces::aspis::catalog::v1,
-    aspis_interfaces::aspis::device_authority::v1,
-    aspis_interfaces::aspis::devices::v1,
-    aspis_interfaces::aspis::display::v1,
-    aspis_interfaces::aspis::entropy::source::v1,
     aspis_interfaces::aspis::kernel::fault::v1,
     aspis_interfaces::aspis::kernel::memory_request::v1,
     aspis_interfaces::aspis::kernel::pager::v1,
@@ -160,15 +155,20 @@ tables![
     aspis_interfaces::aspis::page_error::v1,
     aspis_interfaces::aspis::sequence::v1,
     aspis_interfaces::aspis::store::v1,
-    aspis_interfaces::aspis::net::link::v1,
-    aspis_interfaces::aspis::pci::v1,
-    aspis_interfaces::aspis::watchdog::v1,
     idl_fixtures::org::example::base::v1,
     idl_fixtures::org::example::base::v1_0,
     idl_fixtures::org::example::binder::v1,
     idl_fixtures::org::example::kinds::v1,
     idl_fixtures::org::example::kinds::v1_0,
     idl_fixtures::org::example::kinds::v1_1,
+    aspis_interfaces::aspis::block::v1,
+    aspis_interfaces::aspis::device_authority::v1,
+    aspis_interfaces::aspis::devices::v1,
+    aspis_interfaces::aspis::display::v1,
+    aspis_interfaces::aspis::entropy::source::v1,
+    aspis_interfaces::aspis::net::link::v1,
+    aspis_interfaces::aspis::pci::v1,
+    aspis_interfaces::aspis::watchdog::v1,
 ];
 
 /// A channel whose every call an error reply answers.
