@@ -85,6 +85,7 @@ aspis-virtio = { path = "../../crates/virtio" }
 # C19's boot manifest, for `boot-manifest`: its checks, and the plan and the
 # environment that rely on them.
 aspis-boot = { path = "../../crates/boot" }
+kmem = { path = "../../crates/kmem" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

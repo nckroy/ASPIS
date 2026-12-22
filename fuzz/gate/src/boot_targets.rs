@@ -36,6 +36,7 @@ use aspis_boot::manifest::types::{Entry, Manifest, Resource, Start, Wait};
 use aspis_boot::plan::{Interim, Plan};
 use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
 use idl_rt::view::Seq;
+use kmem::untyped::JOB_BITS;
 
 /// The longest input: octet 0, and a record of 16 KiB. The boot test's
 /// largest is under 4 KiB.
@@ -278,8 +279,10 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     let pages: u64 = entries.iter().map(reserved_pages).sum();
     assert_eq!(sums.pages, pages + u64::from(m.store_headroom_pages));
     assert!(sums.pages <= MAX_PAGES);
+    // Each service job's piece, and its record beside it.
     let pieces = entries.iter().map(|e| 1u64 << e.jobs.service_piece_bits);
-    assert!(pieces.sum::<u64>() <= sums.bank && sums.bank <= 1 << BANK_BITS);
+    let bank = pieces.map(|p| p + (1 << JOB_BITS)).sum::<u64>();
+    assert!(bank == sums.bank && bank <= 1 << BANK_BITS, "the bank");
 
     // No core is promised more than all of its time.
     let part = |(budget, period): (u64, u64)| budget as f64 / period as f64;

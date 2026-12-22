@@ -1273,13 +1273,18 @@ fn the_second_table_reader_catches_a_wrong_one() {
 /// checks that each let one reason by, and one that counts pages wrong.
 #[test]
 fn a_manifest_let_by_is_caught() {
-    use aspis_boot::check::{BANK_BITS, Inputs, Reason, Refusal, Sums, check, reserved_pages};
+    use aspis_boot::check::{Inputs, Reason, Refusal, Sums, check, reserved_pages};
     use aspis_boot::manifest::types::Manifest;
     use fuzz_gate::boot_targets::{Checker, boot_manifest_seeds, run};
+    use kmem::untyped::JOB_BITS;
     fn let_by(m: &Manifest<'_>, i: &Inputs<'_>, by: fn(Reason) -> bool) -> Result<Sums, Refusal> {
         check(m, i).or_else(|r| match by(r.reason) {
             true => Ok(Sums {
-                bank: 1 << BANK_BITS,
+                bank: m
+                    .entries
+                    .iter()
+                    .map(|e| (1u64 << e.jobs.service_piece_bits) + (1 << JOB_BITS))
+                    .sum(),
                 pages: u64::from(m.store_headroom_pages)
                     + m.entries.iter().map(|e| reserved_pages(&e)).sum::<u64>(),
             }),
