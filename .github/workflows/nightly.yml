@@ -49,7 +49,8 @@
 # crates/net's at 20 times, and crates/keys' root-key sessions (C35), at 20
 # times too, and the third after crates/devices's, crates/pci's,
 # crates/virtio's, crates/driver's, crates/manager's, crates/names's and
-# crates/display's at 20 times and crates/store's at 5 times.
+# crates/display's at 20 times and crates/store's at 5 times, and crates/rpc's
+# runs of two network servers at 20 times (C29).
 
 name: Nightly
 
@@ -529,6 +530,17 @@ jobs:
         run: cargo test --locked --release -p aspis-keys --test root seeded_sessions
         env:
           KEYS_RUNS_SCALE: "20"
+      # The connections of two network servers that dial at once (C29). Its
+      # crates turn on aspis-crypto's `quic`, so the command is their own.
+      # 40,000 runs with a stand-in for TLS and 480 with real TLS took 51 to 89
+      # seconds on eight threads of a developer's busy machine. Unmeasured on
+      # CI, and estimated at 6 minutes with the build.
+      - name: Seeded runs of two network servers, 20 times the per-change count
+        if: matrix.shard == 3
+        timeout-minutes: 10
+        run: cargo test --locked --release -p aspis-rpc --test peers_random
+        env:
+          KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:
