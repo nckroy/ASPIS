@@ -5,17 +5,25 @@
 //! crate's own loop and a small service, [`Shop`], that has a method of
 //! every kind the runtime treats apart. It counts how often each request
 //! ran. Clients are processes of their own ([`Client`]).
+//!
+//! A wide one ([`Desk::wide`]) has methods with long messages too, and what
+//! it needs for them.
 
 // Each test binary uses a part of it.
 #![allow(dead_code)]
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 use aspis_call::{
     accounts::Payer,
     authorize::{Bootstrap, Objects},
     grants::Groups,
     limits::{Bound, Limits, Served, Table, Timing},
+    loans::Loan,
     server::{Host, Issue, Service},
     session::Object,
     stream::{BatchWriter, StreamOpen},
@@ -23,14 +31,16 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Caller, Kernel, NotServing, Parts, Server, Session, Space, Stop, Turn,
+    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Server, Session, Space, Stop, Turn,
     ids::Prefix,
+    port::Copies,
     testing::{EVENTCOUNT, MEMORY, Node, Op, Thread},
 };
 use idl_rt::{
     cap::{CapArg, CapIn, CapRef, CapSink, Rights},
     channel::{
-        self, CallOptions, Channel, Errors, Fail, Request, Responder, Sent, accept, fail, reply,
+        self, CallOptions, Channel, Errors, Fail, Refusal, Request, Responder, Sent, accept, fail,
+        reply,
     },
     error::{AppError, CallError, Disposition, ErrorKey, Outcome},
     meta::{BodyMeta, CapType, InterfaceMeta, MethodInfo, MethodMeta, StreamKind, StreamMeta},
@@ -55,6 +65,20 @@ pub mod method {
     pub const WATCH: u16 = 7;
     /// As `GIVE`, and read-only, so its answer isn't kept.
     pub const LEND: u16 = 8;
+
+    // Those of a wide desk. Their bodies are octets and nothing else.
+
+    /// Takes a long body, and its answer is kept: the number of the run, and
+    /// the body's sum.
+    pub const PUT: u16 = 9;
+    /// Read-only. Answers what it took, each octet mixed with [`MIX`](super::MIX).
+    pub const VIEW: u16 = 10;
+    /// Read-only. Answers as many octets as its number says.
+    pub const SHOW: u16 = 11;
+    /// One-way, and takes a long body.
+    pub const POUR: u16 = 12;
+    /// Opens a stream whose items fit no message.
+    pub const SCAN: u16 = 13;
 }
 pub use method::*;
 
@@ -154,6 +178,62 @@ pub const COUNTER: InterfaceMeta = InterfaceMeta {
 };
 static META: InterfaceMeta = COUNTER;
 
+/// The longest body, either way.
+pub const LONG_MAX: usize = 10_000;
+pub const MIX: u8 = 0x5A;
+/// The octets of a long stream's item.
+pub const ITEM: usize = 1_000;
+const LONG: BodyMeta = BodyMeta {
+    max: LONG_MAX as u64,
+    caps: 0,
+    may_spill: true,
+};
+
+/// The same interface, with long messages.
+static WIDE: InterfaceMeta = InterfaceMeta {
+    methods: &[
+        COUNTER.methods[0],
+        COUNTER.methods[1],
+        COUNTER.methods[2],
+        COUNTER.methods[3],
+        COUNTER.methods[4],
+        COUNTER.methods[5],
+        COUNTER.methods[6],
+        COUNTER.methods[7],
+        MethodMeta {
+            request: LONG,
+            ..meta(PUT, "put")
+        },
+        MethodMeta {
+            readonly: true,
+            request: LONG,
+            reply: Some(LONG),
+            ..meta(VIEW, "view")
+        },
+        MethodMeta {
+            readonly: true,
+            reply: Some(LONG),
+            ..meta(SHOW, "show")
+        },
+        MethodMeta {
+            oneway: true,
+            request: LONG,
+            reply: None,
+            ..meta(POUR, "pour")
+        },
+        MethodMeta {
+            readonly: true,
+            stream: Some(StreamMeta {
+                kind: StreamKind::Lossless,
+                item_max: ITEM as u64,
+                entry_max: ITEM as u64 + 13,
+            }),
+            ..meta(SCAN, "scan")
+        },
+    ],
+    ..COUNTER
+};
+
 static KERNEL: InterfaceMeta = InterfaceMeta {
     name: "org.example.kernel",
     id: [0xFA; 32],
@@ -174,6 +254,20 @@ pub static SERVED: [Served; 1] = [Served {
     meta: &META,
     highest_minor: 0,
 }];
+
+pub static SERVED_WIDE: [Served; 1] = [Served {
+    meta: &WIDE,
+    highest_minor: 0,
+}];
+
+/// The pages of a buffer: more than the longest body needs.
+pub const PAGES: usize = 3;
+/// One buffer for each of the four accounts, and three to share.
+pub const SHARES: Table = Table {
+    total: 7,
+    floor: 1,
+    max: 3,
+};
 
 /// Few of everything, for three clients whose sessions no bind makes.
 pub const LIMITS: Limits = Limits {
@@ -321,6 +415,8 @@ impl Objects for Itself {
 pub struct Feed {
     pub eventcount: CSlot,
     pub last: u64,
+    /// Its items are long.
+    pub wide: bool,
 }
 
 pub struct Shop {
@@ -356,6 +452,30 @@ pub struct Shop {
     pub rings: Option<CSlot>,
     /// The kernel's messages, by value and method.
     pub told: Vec<(u64, u16)>,
+    /// The bodies that the long methods took.
+    pub bodies: Vec<Vec<u8>>,
+}
+
+/// An item of a long stream.
+pub fn item(position: u64) -> Vec<u8> {
+    let mut v = position.to_be_bytes().to_vec();
+    v.resize(ITEM, position as u8 | 0x80);
+    v
+}
+
+/// A body of this length, unlike that of another `seed`, with no octet 0.
+pub fn octets(seed: u32, len: usize) -> Vec<u8> {
+    let at = |i: usize| (i as u32).wrapping_mul(31).wrapping_add(seed * 57) as u8;
+    (0..len).map(|i| at(i) | 1).collect()
+}
+
+pub fn sum(body: &[u8]) -> u32 {
+    let mix = |s: u32, b: &u8| s.rotate_left(5) ^ u32::from(*b);
+    body.iter().fold(body.len() as u32, mix)
+}
+
+pub fn mixed(body: &[u8]) -> Vec<u8> {
+    body.iter().map(|b| b ^ MIX).collect()
 }
 
 impl Shop {
@@ -380,11 +500,83 @@ impl Shop {
         }
         self.nested_ends.push(got);
     }
+
+    /// A request runs from here on.
+    fn runs(&mut self, m: &MethodMeta, req: &Request<'_, CSlot>) {
+        let runs = self.runs.entry((req.badge, req.request_id)).or_default();
+        *runs += 1;
+        assert!(*runs == 1 || m.readonly, "a request ran twice");
+        self.total += 1;
+        self.came
+            .push((req.caps.to_vec(), self.k.served_deadline()));
+        self.k.node().pass(self.takes);
+    }
+
+    fn opens(&mut self, host: &mut dyn Host<CSlot>, wide: bool) -> Option<StreamOpen> {
+        let eventcount = self.space.alloc().unwrap();
+        self.k.eventcount(eventcount);
+        let Ok(stream) = host.open_stream(self.cookie + 1, eventcount) else {
+            self.space.discard(&self.k, eventcount);
+            return None;
+        };
+        self.cookie += 1;
+        let feed = Feed {
+            eventcount,
+            last: 0,
+            wide,
+        };
+        self.feeds.insert(self.cookie, feed);
+        Some(StreamOpen { stream, start: 0 })
+    }
+
+    /// The methods with long messages.
+    fn long(
+        &mut self,
+        host: &mut dyn Host<CSlot>,
+        m: &'static MethodMeta,
+        req: &Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        let all = |r: &mut Reader<'_>, _: &mut DecodeCx| r.take(req.body.len()).map(|_| ());
+        if let Err(refusal) = accept(req, resp, &info(m), false, all) {
+            return resp.refuse(&refusal);
+        }
+        let number = req.body.try_into().map(u32::from_be_bytes);
+        if m.number == SHOW && number.is_err() {
+            return resp.refuse(&Refusal::Malformed);
+        }
+        self.runs(m, req);
+        self.bodies.push(req.body.to_vec());
+        let mut out = Vec::new();
+        match m.number {
+            PUT => {
+                out.extend(self.total.to_be_bytes());
+                out.extend(sum(req.body).to_be_bytes());
+            }
+            VIEW => out = mixed(req.body),
+            SHOW => out = octets(self.total, number.unwrap_or(0) as usize),
+            SCAN => match self.opens(host, true) {
+                Some(o) => {
+                    out.extend(o.stream.to_be_bytes());
+                    out.extend(o.start.to_be_bytes());
+                }
+                None => return fail(resp, Fail::app(Own::Failed)),
+            },
+            _ => return,
+        }
+        let out = &out;
+        reply(
+            resp,
+            &|w: &mut Writer<'_>, _: &EncodeCx, _: &mut dyn CapSink<'_, CapArg<'_, CSlot>>| {
+                w.put(out)
+            },
+        );
+    }
 }
 
 impl Source for Shop {
     fn pull(&mut self, cookie: u64, after: u64, out: &mut BatchWriter<'_>) -> Pulled {
-        let last = self.feeds[&cookie].last;
+        let Feed { last, wide, .. } = self.feeds[&cookie];
         if after >= last
             && let Some(over) = &self.over
         {
@@ -392,7 +584,9 @@ impl Source for Shop {
         }
         let from = if self.repeats { 1 } else { after + 1 };
         for p in from..=last {
-            if out.item(p, &mut |w| w.u64(p)).is_err() {
+            let long = if wide { item(p) } else { Vec::new() };
+            let put = &mut |w: &mut Writer<'_>| if wide { w.put(&long) } else { w.u64(p) };
+            if out.item(p, put).is_err() {
                 break;
             }
         }
@@ -428,7 +622,10 @@ impl Service<CSlot> for Shop {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        let m = META.method(req.method).expect("the core looked it up");
+        let m = WIDE.method(req.method).expect("the core looked it up");
+        if m.number >= PUT {
+            return self.long(host, m, &req, resp);
+        }
         let decode = |r: &mut Reader<'_>, cx: &mut DecodeCx| {
             let (how, n) = (r.u8()?, r.u32()?);
             read_caps(r, cx).map(|_| (how, n))
@@ -440,14 +637,7 @@ impl Service<CSlot> for Shop {
         if end == how::REFUSE {
             return fail(resp, Fail::app(Own::Refused));
         }
-        // It runs from here on.
-        let runs = self.runs.entry((req.badge, req.request_id)).or_default();
-        *runs += 1;
-        assert!(*runs == 1 || m.readonly, "a request ran twice");
-        self.total += 1;
-        self.came
-            .push((req.caps.to_vec(), self.k.served_deadline()));
-        self.k.node().pass(self.takes);
+        self.runs(m, &req);
         if let Some(ec) = self.rings {
             assert!(self.k.advance(ec));
         }
@@ -487,22 +677,10 @@ impl Service<CSlot> for Shop {
                 Ok(c) => gives.push((Is::Own, CapArg::Move(c))),
                 Err(_) => return fail(resp, Fail::app(Own::Failed)),
             },
-            WATCH => {
-                let eventcount = self.space.alloc().unwrap();
-                self.k.eventcount(eventcount);
-                match host.open_stream(self.cookie + 1, eventcount) {
-                    Ok(stream) => {
-                        self.cookie += 1;
-                        let last = 0;
-                        self.feeds.insert(self.cookie, Feed { eventcount, last });
-                        opened = Some(StreamOpen { stream, start: 0 });
-                    }
-                    Err(_) => {
-                        self.space.discard(&self.k, eventcount);
-                        return fail(resp, Fail::app(Own::Failed));
-                    }
-                }
-            }
+            WATCH => match self.opens(host, false) {
+                Some(o) => opened = Some(o),
+                None => return fail(resp, Fail::app(Own::Failed)),
+            },
             _ => {}
         }
         if m.oneway {
@@ -561,6 +739,8 @@ pub struct Process {
     pub space: &'static Space,
     fixed: Vec<u64>,
     all: u64,
+    /// The windows of its buffers.
+    windows: Cell<usize>,
 }
 
 impl Process {
@@ -573,7 +753,28 @@ impl Process {
             k,
             space,
             fixed: Vec::new(),
+            windows: Cell::new(0),
         }
+    }
+
+    /// A buffer in an object of its own, whose capability is in such a slot.
+    pub fn buffer(&mut self, index: u64) -> Buffer<'static, Thread> {
+        let at = self.fix(index);
+        self.k.memory(at, PAGES);
+        self.window(at)
+    }
+
+    /// The same, in an object that is there.
+    pub fn window(&self, at: CSlot) -> Buffer<'static, Thread> {
+        let w = self.k.map(at, 0, PAGES as u64, true).unwrap();
+        self.windows.set(self.windows.get() + 1);
+        Buffer::new(&self.k, self.space, at, w).unwrap()
+    }
+
+    /// Whatever it has now is there for good.
+    fn settle(&mut self) {
+        self.fixed = self.k.full();
+        self.all = self.space.available();
     }
 
     /// One of the slots where a spawner puts what it gives.
@@ -586,10 +787,18 @@ impl Process {
     /// Nothing is left but what the test put there. `inside` slots are
     /// allocated, and empty.
     pub fn check(&self, inside: u64) {
+        self.check_unmapped(inside, 0);
+    }
+
+    /// The same, after so many unmaps that failed. A revoke may have ended
+    /// their mappings since.
+    pub fn check_unmapped(&self, inside: u64, failed: usize) {
         let mut fixed = self.fixed.clone();
         fixed.sort_unstable();
         assert_eq!(self.k.full(), fixed);
         assert_eq!(self.space.available() + inside, self.all, "a slot is lost");
+        let left = self.k.mappings() - self.windows.get();
+        assert!(left <= failed, "{left} mappings are left");
     }
 
     /// The same, but for this many capabilities in slots of their own, which
@@ -613,30 +822,62 @@ pub struct Desk {
     pub seen: Rc<RefCell<Vec<Turn>>>,
 }
 
-pub fn parts(endpoint: CSlot, reply: CSlot) -> Parts {
+pub fn parts(endpoint: CSlot, reply: CSlot) -> Parts<'static, 'static, Thread> {
     Parts {
         endpoint,
         reply,
         limits: LIMITS,
         epoch: 0,
         served: &SERVED,
+        long: None,
     }
 }
 
-pub fn start(p: Parts, process: &Process) -> Result<Small, NotServing> {
+pub fn start(p: Parts<'static, '_, Thread>, process: &Process) -> Result<Small, NotServing> {
     let caller = caller(&process.k, process.space, || Some(*b"server01"));
     Small::start(p, &caller, Bootstrap)
 }
 
+/// What long messages need, in slots from 30 on. A server that serves is its
+/// node's as long as it lasts, so all of it is there for good.
+pub fn long_parts(process: &mut Process, shares: Table) -> LongParts<'static, 'static, Thread> {
+    let all = 0..u64::from(shares.total);
+    let buffers: Vec<_> = all.map(|i| process.buffer(30 + i)).collect();
+    // What an earlier server may have left. This one starts with all free.
+    let loans = vec![Loan::Lost; buffers.len()];
+    process.settle();
+    LongParts {
+        copier: process.k.copier(PAGES as u64 + 1),
+        room: Vec::leak(vec![0; LONG_MAX]),
+        buffers: Vec::leak(buffers),
+        loans: Vec::leak(loans),
+        shares,
+    }
+}
+
 impl Desk {
     pub fn new(node: &Node, how: Loop) -> Desk {
+        Desk::make(node, how, None)
+    }
+
+    /// One with long messages, and as many buffers as this says.
+    pub fn wide(node: &Node, how: Loop, shares: Table) -> Desk {
+        Desk::make(node, how, Some(shares))
+    }
+
+    fn make(node: &Node, how: Loop, wide: Option<Table>) -> Desk {
         let mut process = Process::new(node);
         let [endpoint, reply, memory] = [1, 2, 3].map(|i| process.fix(i));
         let k = process.k.clone();
         k.endpoint(endpoint);
         k.reply_object(reply);
         k.object(memory, MEMORY, Rights::READ.union(Rights::WRITE), true);
-        let mut server = start(parts(endpoint, reply), &process).unwrap();
+        let mut p = parts(endpoint, reply);
+        if let Some(shares) = wide {
+            p.served = &SERVED_WIDE;
+            p.long = Some(long_parts(&mut process, shares));
+        }
+        let mut server = start(p, &process).unwrap();
         let accounts = (0..3).map(|_| server.split().0.open_account().unwrap());
         let accounts = accounts.collect();
         let shop = Shop {
@@ -659,6 +900,7 @@ impl Desk {
             nested_ends: Vec::new(),
             rings: None,
             told: Vec::new(),
+            bodies: Vec::new(),
         };
         let d = Desk {
             node: node.clone(),
@@ -678,7 +920,8 @@ impl Desk {
     /// The server serves from now on, in this way.
     pub fn serve(&self, how: Loop) {
         let (server, shop, seen) = (self.server.clone(), self.shop.clone(), self.seen.clone());
-        let mut buf = [0; 960];
+        // More than the longest answer needs, and than a buffer has.
+        let mut buf = vec![0; PAGES * 4_096 + 2_000];
         self.node.serve(&self.k, self.endpoint, move || {
             let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
             loop {
@@ -739,6 +982,11 @@ impl Desk {
         ec
     }
 
+    /// What came of the copies of long requests.
+    pub fn copies(&self) -> Copies {
+        self.server.borrow_mut().split().1.copies()
+    }
+
     /// How many streams are open.
     pub fn streams(&self) -> usize {
         self.server.borrow_mut().split().0.streams().len()
@@ -770,6 +1018,9 @@ impl Desk {
             Op::Revoke(_) => Some("revoke"),
             Op::CancelSends(_) => Some("cancel_sends"),
             Op::Call(_) => Some("call"),
+            Op::Map { .. } => Some("map"),
+            Op::ReadMemory(_) => Some("read"),
+            Op::Unmap => Some("unmap"),
             _ => None,
         };
         self.k.take_ops().into_iter().filter_map(of).collect()
@@ -817,8 +1068,28 @@ impl Client {
     }
 
     pub fn open(&self, cap: CSlot) -> Session<'static, Thread> {
+        self.open_with(cap)
+    }
+
+    pub fn open_with<const BUF: usize>(&self, cap: CSlot) -> Session<'static, Thread, BUF> {
         let caller = caller(&self.k, self.process.space, self.prefix);
         Session::new(&caller, cap, 0)
+    }
+
+    /// What long messages need, with a buffer in the slot with this index.
+    pub fn long(&mut self, index: u64) -> Long<'static, Thread> {
+        Long {
+            copier: self.k.copier(PAGES as u64 + 1),
+            answer: Vec::leak(vec![0; LONG_MAX]),
+            out: Some(self.process.buffer(index)),
+        }
+    }
+
+    /// A session for messages of every length.
+    pub fn wide(&mut self, desk: &Desk, account: usize, index: u64) -> Wide {
+        let mut s = self.open_with(self.cap(desk, account));
+        assert!(s.set_long(Some(self.long(index))).is_none());
+        s
     }
 
     pub fn badge(&self, cap: CSlot) -> u64 {
@@ -837,6 +1108,8 @@ impl Client {
         self.process.check(0);
     }
 }
+
+pub type Wide = Session<'static, Thread, LONG_MAX>;
 
 // ---- The client's stub ------------------------------------------------------
 
@@ -900,7 +1173,7 @@ pub fn call<'c, C: Channel<Cap = CSlot>>(
     ask: Ask,
     args: &'c Args<'c>,
 ) -> Result<Gave, Failed> {
-    let m = META.method(method).unwrap();
+    let m = WIDE.method(method).unwrap();
     let encode =
         |w: &mut Writer<'_>, _: &EncodeCx, caps: &mut dyn CapSink<'c, CapArg<'c, CSlot>>| {
             w.u8(ask.how)?;
@@ -946,6 +1219,47 @@ pub fn call<'c, C: Channel<Cap = CSlot>>(
             Ok(Gave { run, caps, stream })
         }
     }
+}
+
+/// Calls a method of long messages, or sends the one-way one, as `idlc`'s
+/// stubs do. Returns the answer's octets.
+pub fn long<C: Channel<Cap = CSlot>>(
+    chan: &mut C,
+    method: u16,
+    opts: &CallOptions,
+    body: &[u8],
+) -> Result<Vec<u8>, Failed> {
+    let m = WIDE.method(method).unwrap();
+    let encode =
+        |w: &mut Writer<'_>, _: &EncodeCx, _: &mut dyn CapSink<'_, CapArg<'_, CSlot>>| w.put(body);
+    if m.oneway {
+        let r = channel::send::<_, Own>(chan, &info(m), opts, &encode);
+        return r.map(|()| Vec::new()).map_err(|e| Failed::of(&e));
+    }
+    let errors = Errors {
+        interface: &COUNTER.id,
+        major: 1,
+        decode: own_error,
+    };
+    let decode = |r: &mut Reader<'_>, _: &mut DecodeCx| {
+        let mut all = Vec::new();
+        while !r.is_empty() {
+            all.push(r.u8()?);
+        }
+        Ok(all)
+    };
+    let scan = |r: &mut Reader<'_>, cx: &mut DecodeCx| decode(r, cx).map(|_| ());
+    match channel::call_with_caps(chan, &info(m), opts, &encode, scan, decode, &errors) {
+        Err(e) => Err(Failed::of(&e)),
+        Ok(got) => Ok(got.reply),
+    }
+}
+
+/// Opens a stream of long items, and gives its ID.
+pub fn scan<C: Channel<Cap = CSlot>>(chan: &mut C, opts: &CallOptions) -> Result<u32, Failed> {
+    let got = long(chan, SCAN, opts, &[])?;
+    assert_eq!(got.len(), 12);
+    Ok(u32::from_be_bytes(got[..4].try_into().unwrap()))
 }
 
 /// A request's body, for one written by hand.

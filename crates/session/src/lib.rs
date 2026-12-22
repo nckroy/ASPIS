@@ -13,7 +13,7 @@
 //!   brings capabilities in.
 //! - [`ids`]: the process's one source of request IDs.
 //! - [`transport`]: [`Wire`], the [`Transport`](aspis_call::client::Transport)
-//!   under a client's channel.
+//!   under a client's channel, and [`Long`], what it needs for long messages.
 //! - [`session`]: [`Session`], a client's handle, which closes itself when
 //!   it is dropped.
 //! - [`bind`]: [`Binder`], which asks an object's manager for a session.
@@ -27,6 +27,28 @@
 //! makes calls, from the slots that its start gave it, and a [`Caller`] with
 //! that space. A session is made from a `Caller` and a capability,
 //! and a server from a `Caller`, an endpoint and a reply object.
+//!
+//! **Long messages.** A body that doesn't fit in a message goes in a memory
+//! object of its sender's, and its receiver copies it out (ADR 0064, rule
+//! 11; docs/design/call-language.md, "Spilling"). A program that has some
+//! gives a session a [`Long`], or a server its [`LongParts`]: a copier, the
+//! room to copy to, and [`Buffer`]s for what it sends. The memory is the
+//! program's, all of it there before the first message. Without any, a body
+//! stays within its message, and one that can't is an error.
+//!
+//! | What | Slots | Memory |
+//! |---|---|---|
+//! | A [`Buffer`] | 2 | its pages, all there from the start |
+//! | A copier | none | addresses for the longest body and a page more |
+//! | A copy of a buffer, while it is sent | 1 | none |
+//!
+//! So 16 grants with two buffers each and 8 that they share take 80 slots,
+//! beside the 128 of the default limits. That is more than a small
+//! capability table holds. For 4 grants with 4 shared ones it is 24.
+//!
+//! The room, a server's answer buffer and a session's `BUF` octets are
+//! wherever the program puts them. On the stack, they count against its 256
+//! KiB, of which a server with the default tables takes most already.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code. Its
 //! host tests run it on a kernel of their own (the `testing` module), since
@@ -68,8 +90,8 @@ pub use buffer::Buffer;
 pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
 pub use port::ServerPort;
-pub use server::{NotServing, Parts, Server, Stop, Turn};
+pub use server::{LongParts, NotServing, Parts, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;
 pub use stream::Pull;
-pub use transport::{Caller, Wire};
+pub use transport::{Caller, Long, Wire};

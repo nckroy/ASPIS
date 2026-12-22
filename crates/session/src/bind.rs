@@ -12,6 +12,7 @@
 //! that would wait for ever has to write that. The deadline of the request
 //! that the thread serves bounds it all the same.
 
+use aspis_call::MAX_INLINE;
 use aspis_interfaces::aspis::bind::v1::{self as bind, methods};
 use aspis_rt::slots::CSlot;
 use idl_rt::{
@@ -99,6 +100,17 @@ impl<'a, K: Kernel> Binder<'a, K> {
     /// The session's capability and those of the answer to a call are the
     /// thread's slots, so the bind fails without a free one.
     pub fn bind(&mut self, want: &Want<'_>, until: Until) -> Result<Session<'a, K>, NotBound<'_>> {
+        self.bind_with::<MAX_INLINE>(want, until)
+    }
+
+    /// The same, for a session whose requests may have `BUF` octets, header
+    /// included. Those too long for a message need
+    /// [`Session::set_long`] too.
+    pub fn bind_with<const BUF: usize>(
+        &mut self,
+        want: &Want<'_>,
+        until: Until,
+    ) -> Result<Session<'a, K, BUF>, NotBound<'_>> {
         let req = methods::bind::Request {
             object: want.object,
             interface: want.interface.id,

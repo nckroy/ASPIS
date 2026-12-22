@@ -10,6 +10,12 @@ mod desk;
 #[path = "common/plain.rs"]
 mod plain;
 
+use aspis_call::{
+    extension::Extensions,
+    header::{Info, RequestHead, RequestId},
+    spill::SpillRef,
+    testing::net::Got,
+};
 use aspis_interfaces::aspis::bind::{
     grants::v1::{self as grants, methods as minting},
     v1::methods::bind,
@@ -121,6 +127,57 @@ fn a_bind_gives_a_session_and_leaves_the_grant() {
     let mut b = Binder::new(&caller, grant);
     drop(b.bind(&want, Until::Never).unwrap());
     drop(b);
+    client.check();
+}
+
+/// A session for requests longer than a message. The bind itself is never
+/// long: one that spilled is refused before its memory is looked at.
+#[test]
+fn a_bind_says_how_long_requests_may_be() {
+    let node = aspis_session::testing::Node::new();
+    let desk = Desk::wide(&node, Loop::Turn, desk::SHARES);
+    let mut client = Client::new(&node, 0);
+    let grant = grant(&desk, &mut client, None);
+    let caller = desk::caller(&client.k, client.process.space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let body = desk::octets(1, desk::LONG_MAX);
+    // The short one has no room for the body, whatever memory it has.
+    let mut short = b.bind(&want, Until::Never).unwrap();
+    short.set_long(Some(client.long(30)));
+    let e = desk::long(&mut short, desk::VIEW, &NOW, &body).unwrap_err();
+    e.is("too_large", Outcome::Refused);
+    let mut wide = b
+        .bind_with::<{ desk::LONG_MAX }>(&want, Until::Never)
+        .unwrap();
+    wide.set_long(short.set_long(None));
+    let got = desk::long(&mut wide, desk::VIEW, &NOW, &body).unwrap();
+    assert_eq!(got, desk::mixed(&body));
+
+    let id = RequestId([7; 16]);
+    let head = RequestHead {
+        info: Info::NONE,
+        method: BIND,
+        deadline: 0,
+        id,
+        extensions: Extensions::NONE,
+    };
+    let at = SpillRef {
+        offset: 0,
+        length: 100,
+    };
+    let mut buf = [0; 64];
+    let mut w = Writer::new(&mut buf);
+    head.encode(&mut w, Some(&at)).unwrap();
+    let n = w.len();
+    let k = &client.k;
+    let receive = [101, 102, 103].map(|i| k.slot(i));
+    let caps = [Some(client.memory), None, None];
+    let got = k.call(grant, &buf[..n], &caps, &receive, None).unwrap();
+    let got = Got::read(got.data.as_slice(), Vec::new(), None);
+    assert_eq!(got.no(), ("malformed", Outcome::Refused));
+    assert_eq!(desk.copies().refused, 0);
+    drop((short, wide, b));
     client.check();
 }
 

@@ -8,9 +8,16 @@
 //! **It has no limits of its own.** The channel gives every message its
 //! deadline, the closes theirs included, and this hands it to the kernel.
 //!
-//! **Bodies stay in the message.** A body too long for one is refused with
-//! `too_large`, and an answer whose body isn't in the message is unusable,
-//! until C18 adds long messages.
+//! **Long bodies** need a [`Long`]. A request's goes in its buffer, and a
+//! retry sends the same capability to the same octets again: the buffer is
+//! taken back only for the next long body. An answer's is copied out of the
+//! server's memory within the time that the call had, into the program's
+//! room, and only that copy is read. When it can't be copied, the answer is
+//! unusable. The method has run by then, so the outcome is indeterminate.
+//! Whatever came, the memory object leaves its slot at once.
+//!
+//! Without a `Long`, a body too long for a message is refused with
+//! `too_large`, unsent, and a long answer is unusable.
 
 use aspis_call::{
     MAX_INLINE,
@@ -28,6 +35,7 @@ use idl_rt::{
 };
 
 use crate::{
+    buffer::Buffer,
     ids::{PROCESS, Prefix},
     kernel::{Caps, Kernel, internal, too_large},
     space::Space,
@@ -44,12 +52,31 @@ pub struct Caller<'a, K> {
     pub timing: Timing,
 }
 
+/// What a session's long messages need ([`Session::set_long`](
+/// crate::Session::set_long)). It is one session's: an answer stays in its
+/// room until the session's next call.
+#[derive(Debug)]
+pub struct Long<'a, K: Kernel> {
+    pub copier: K::Copier,
+    /// Where a long answer is copied to, so its length is that of the longest
+    /// one that can be read.
+    pub answer: &'a mut [u8],
+    /// For long requests. With none they are refused `too_large`, unsent.
+    pub out: Option<Buffer<'a, K>>,
+}
+
 /// A channel's transport over kernel IPC.
 #[derive(Debug)]
-pub struct Wire<'a, K> {
+pub struct Wire<'a, K: Kernel> {
     kernel: K,
     space: &'a Space,
     prefix: Prefix,
+    timing: Timing,
+    long: Option<Long<'a, K>>,
+    /// The last call's limit.
+    limit: Option<u64>,
+    /// The octets of the last answer's body in `long`'s room.
+    copied: usize,
     /// The last answer's octets.
     answer: Bytes<MAX_INLINE>,
     /// Its capabilities that nobody took, by their place in its list. A reply
@@ -64,9 +91,20 @@ impl<'a, K: Kernel> Wire<'a, K> {
             kernel: caller.kernel.clone(),
             space: caller.space,
             prefix: caller.prefix,
+            timing: caller.timing,
+            long: None,
+            limit: None,
+            copied: 0,
             answer: Bytes::default(),
             arrived: [None; MAX_CAPS as usize],
         }
+    }
+
+    /// Gives it what long messages need, or none, and returns what it had.
+    /// The last answer's long body is gone then.
+    pub(crate) fn set_long(&mut self, long: Option<Long<'a, K>>) -> Option<Long<'a, K>> {
+        self.copied = 0;
+        core::mem::replace(&mut self.long, long)
     }
 }
 
@@ -99,6 +137,7 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         // The channel has emptied these. Any left would be lost below.
         self.delete_received();
         self.answer = Bytes::default();
+        self.limit = deadline;
         // A call made without three empty slots could lose what its answer
         // brings, after the server had forgotten the answer.
         let Some(slots) = self.space.arrivals() else {
@@ -162,12 +201,37 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.answer.as_slice()
     }
 
-    fn map_spilled(&mut self, _: u8, _: &SpillRef) -> bool {
-        false
+    /// It has as long as the call had, or [`Timing::fetch`] when that had no
+    /// limit.
+    fn map_spilled(&mut self, index: u8, at: &SpillRef) -> bool {
+        let k = &self.kernel;
+        let fetch = self.timing.fetch(at.length);
+        let until = self.limit.unwrap_or(k.now().saturating_add(fetch));
+        let from = (self.arrived.get_mut(usize::from(index))).and_then(Option::take);
+        let len = usize::try_from(at.length).unwrap_or(usize::MAX);
+        let copied = match (&mut self.long, from) {
+            (Some(l), Some(from)) => l.answer.get_mut(..len).is_some_and(|out| {
+                let mut go_on = || k.now() < until;
+                k.copy_out(&mut l.copier, from, at.offset, out, &mut go_on)
+                    .is_ok()
+            }),
+            _ => false,
+        };
+        if let Some(c) = from {
+            self.space.discard(k, c);
+        }
+        if copied {
+            self.copied = len;
+        } else {
+            // Nobody can use what else came.
+            self.delete_received();
+        }
+        copied
     }
 
     fn spilled(&self) -> &[u8] {
-        &[]
+        let room = self.long.as_ref().map(|l| &*l.answer);
+        room.and_then(|r| r.get(..self.copied)).unwrap_or(&[])
     }
 
     fn identify(&mut self, index: u8) -> Option<Identity<'static>> {
@@ -181,6 +245,7 @@ impl<K: Kernel> Transport for Wire<'_, K> {
     }
 
     fn delete_received(&mut self) {
+        self.copied = 0;
         for s in self.arrived.iter_mut().filter_map(Option::take) {
             self.space.discard(&self.kernel, s);
         }
@@ -193,8 +258,9 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.space.fill(k, |to| k.copy(*cap, to, rights))
     }
 
-    fn spill(&mut self, _: &[u8]) -> Result<CSlot, LocalError> {
-        Err(too_large())
+    fn spill(&mut self, body: &[u8]) -> Result<CSlot, LocalError> {
+        let out = self.long.as_ref().and_then(|l| l.out.as_ref());
+        out.ok_or_else(too_large)?.put(body)
     }
 
     fn delete(&mut self, cap: CSlot) {

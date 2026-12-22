@@ -9,7 +9,7 @@
 //! values, and holds no policy. Tests have a kernel of their own behind it
 //! (the `testing` module).
 
-use core::marker::PhantomData;
+use core::{fmt::Debug, marker::PhantomData};
 
 use aspis_call::{
     MAX_INLINE,
@@ -87,9 +87,9 @@ pub trait Kernel: Clone {
     /// The mark that the thread serves a request ([`Kernel::serve`]).
     type Serving;
     /// What copies octets out of memory that somebody else controls.
-    type Copier;
+    type Copier: Debug;
     /// A mapping of the process's own memory, through which it writes.
-    type Window;
+    type Window: Debug;
 
     /// The node's virtual count.
     fn now(&self) -> u64;
@@ -194,6 +194,9 @@ pub trait Kernel: Clone {
         out: &mut [u8],
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<(), CopyError>;
+    /// The most octets that a copier copies at once, wherever they start. 0
+    /// once it has lost its area.
+    fn longest(&self, copier: &Self::Copier) -> u64;
     /// Writes octets through a window, from octet `offset` of it. False when
     /// they don't lie inside, and then it wrote nothing. It is no kernel
     /// call: a page that isn't there yet is the job's to give, and a mapping
@@ -244,7 +247,8 @@ pub(crate) fn malformed(outcome: Outcome) -> LocalError {
     LocalError { outcome, error }
 }
 
-/// What a body too long for a message gets, until C18 adds long messages.
+/// What a body too long for a message gets, when there is no memory to put
+/// it in.
 pub(crate) fn too_large() -> LocalError {
     longer_than(MAX_INLINE as u64)
 }
@@ -597,6 +601,10 @@ impl Kernel for Rt {
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<(), CopyError> {
         copier.copy(Memory::from(Slot(from.address)), offset, out, go_on)
+    }
+
+    fn longest(&self, copier: &window::Copier) -> u64 {
+        copier.longest()
     }
 
     fn write(&self, window: &window::Rw, offset: u64, data: &[u8]) -> bool {

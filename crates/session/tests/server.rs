@@ -16,20 +16,23 @@ use aspis_call::{
     badge::{Badge, MAX_EPOCH},
     client::Stopped,
     header::{Cancel, Info, Message, RequestId},
-    limits::{Limits, Served, StartError},
+    limits::{Limits, Served, StartError, Table},
+    loans::Loan,
     port::{ALL_RIGHTS, Port},
     session::NotStarted,
     testing::net::request,
 };
-use aspis_rt::slots::CSlot;
+use aspis_rt::slots::{CSlot, Slots};
 use aspis_session::{
-    Caller, Kernel, NotServing, Parts, Server, Stop, Turn,
-    server::RUNTIME_SLOTS,
+    Buffer, Caller, Kernel, LongParts, NotServing, Parts, Server, Space, Stop, Turn,
+    server::{LongNeeds, RUNTIME_SLOTS},
     testing::{Fault, MEMORY, Node, Op, Thread},
 };
+use aspis_startup_block::SelfRecord;
 use desk::{
     Ask, COUNTER, Client, Desk, EVENT, FAULT, GIVE, Gave, Is, LEND, LIMITS, Loop, NOTE, OPEN, PEEK,
-    Process, RUN, Small, T, TAKE, WATCH, ask, body, call, how, is_eventcount, meta, parts, start,
+    Process, RUN, SHARES, Small, T, TAKE, WATCH, ask, body, call, how, is_eventcount, long_parts,
+    meta, parts, start,
 };
 use idl_rt::{
     cap::{CapArg, CapIn, Rights},
@@ -103,20 +106,22 @@ impl Start {
         }
     }
 
-    fn parts(&self) -> Parts {
+    fn parts(&self) -> Parts<'static, 'static, Thread> {
         parts(self.endpoint, self.reply)
     }
 
     /// It doesn't start, took nothing, and left no slot behind.
-    fn refused(&self, p: Parts) -> NotServing {
+    fn refused(&self, p: Parts<'static, '_, Thread>) -> NotServing {
         let before = self.process.k.full();
+        let free = self.process.space.available();
+        self.process.k.take_ops();
         let Err(e) = start(p, &self.process) else {
             panic!("it started");
         };
         let ops = self.process.k.take_ops();
         assert!(ops.iter().all(|op| matches!(op, Op::Identify(_))));
         assert_eq!(self.process.k.full(), before);
-        assert_eq!(self.process.space.available(), 128);
+        assert_eq!(self.process.space.available(), free);
         e
     }
 }
@@ -263,15 +268,150 @@ const SERVED_ONE: Served = Served {
     highest_minor: 0,
 };
 
-/// Long messages come later, so a method that may need one is found before
-/// a client finds it.
+/// What long messages need, of these sizes.
+fn room(process: &mut Process, octets: usize, copier: u64, shares: Table) -> Long {
+    let mut l = long_parts(process, shares);
+    l.room = Vec::leak(vec![0; octets]);
+    l.copier = process.k.copier(copier);
+    l
+}
+type Long = LongParts<'static, 'static, Thread>;
+
+const fn table(total: u16, floor: u8, max: u8) -> Table {
+    Table { total, floor, max }
+}
+
+/// A method with messages longer than the server has room for is found
+/// before a client finds it.
 #[test]
-fn it_doesnt_start_with_a_method_that_may_spill() {
-    let s = Start::new();
-    let with = |served: &'static [Served]| Parts {
-        served,
+fn it_doesnt_start_with_a_method_that_has_no_room() {
+    const NONE: Table = table(0, 0, 0);
+    const LONG_REQUEST: MethodMeta = MethodMeta {
+        request: LONG,
+        ..meta(4, "long")
+    };
+    let request = served!(LONG_REQUEST, 1);
+    // Newer than the minor that the server speaks, so no session has it.
+    let later = served!(
+        MethodMeta {
+            since: 1,
+            ..LONG_REQUEST
+        },
+        0
+    );
+    let reply = served!(
+        MethodMeta {
+            readonly: true,
+            reply: Some(LONG),
+            ..meta(5, "long")
+        },
+        1
+    );
+    let over = served!(
+        MethodMeta {
+            readonly: true,
+            reply: Some(BodyMeta {
+                max: 12_289,
+                ..LONG
+            }),
+            ..meta(5, "long")
+        },
+        1
+    );
+    // A response header, a batch's count and the entry fill a message.
+    let fits = served!(stream(960 - 8 - 4), 1);
+    let item = served!(stream(960 - 8 - 4 + 1), 1);
+    // The count and the entry fill a buffer.
+    let fills = served!(stream(3 * 4_096 - 4), 1);
+    let past = served!(stream(3 * 4_096 - 4 + 1), 1);
+    let requests = LongNeeds::Request(5_000);
+    let answers = |n| LongNeeds::Answer(n);
+    type Case = (
+        &'static [Served],
+        Option<(usize, u64, Table)>,
+        Option<(u16, LongNeeds)>,
+    );
+    let all: [Case; 17] = [
+        // With nothing for long messages.
+        (request, None, Some((4, requests))),
+        (reply, None, Some((5, answers(5_000)))),
+        (item, None, Some((7, answers(953)))),
+        (fits, None, None),
+        (later, None, None),
+        // The room and the copier, each just long enough and just not.
+        (request, Some((5_000, 3, NONE)), None),
+        (request, Some((4_999, 3, NONE)), Some((4, requests))),
+        (request, Some((5_000, 2, NONE)), Some((4, requests))),
+        (request, Some((0, 3, NONE)), Some((4, requests))),
+        (later, Some((0, 1, NONE)), None),
+        // Buffers of 12,288 octets.
+        (reply, Some((0, 1, table(4, 1, 1))), None),
+        (reply, Some((0, 1, NONE)), Some((5, answers(5_000)))),
+        (
+            over,
+            Some((0, 1, table(4, 1, 1))),
+            Some((5, answers(12_289))),
+        ),
+        (item, Some((0, 1, table(4, 1, 1))), None),
+        (item, Some((0, 1, NONE)), Some((7, answers(953)))),
+        (fills, Some((0, 1, table(4, 1, 1))), None),
+        (
+            past,
+            Some((0, 1, table(4, 1, 1))),
+            Some((7, answers(12_289))),
+        ),
+    ];
+    for (i, (served, long, refused)) in all.into_iter().enumerate() {
+        println!("case {i}");
+        let mut s = Start::new();
+        let long = long.map(|(octets, copier, t)| room(&mut s.process, octets, copier, t));
+        let p = Parts {
+            served,
+            long,
+            ..s.parts()
+        };
+        match refused {
+            Some((method, needs)) => {
+                let e = NotServing::NoRoom {
+                    interface: "org.example.desk",
+                    major: 3,
+                    method,
+                    needs,
+                };
+                assert_eq!(s.refused(p), e);
+            }
+            None => assert!(start(p, &s.process).is_ok()),
+        }
+        s.process.check(0);
+    }
+}
+
+/// The shortest of the buffers counts.
+#[test]
+fn every_buffer_holds_the_longest_answer() {
+    let mut s = Start::new();
+    let mut l = long_parts(&mut s.process, table(4, 1, 1));
+    let short = s.process.fix(60);
+    s.process.k.memory(short, 1);
+    let w = s.process.k.map(short, 0, 1, true).unwrap();
+    let b = Buffer::new(&s.process.k, s.process.space, short, w).unwrap();
+    let long = s.process.buffer(61);
+    l.buffers = Vec::leak(vec![long, b]);
+    let p = Parts {
+        served: &desk::SERVED_WIDE,
+        long: Some(l),
         ..s.parts()
     };
+    let needs = LongNeeds::Answer(10_000);
+    let e = s.refused(p);
+    assert!(matches!(e, NotServing::NoRoom { method: desk::VIEW, needs: n, .. } if n == needs));
+}
+
+/// Shares that don't fit the buffers, or that keep none for a client.
+#[test]
+fn it_starts_only_with_shares_that_fit() {
+    // The limits have four clients' accounts.
+    let wide: &'static [Served] = &desk::SERVED_WIDE;
     let request = served!(
         MethodMeta {
             request: LONG,
@@ -279,37 +419,188 @@ fn it_doesnt_start_with_a_method_that_may_spill() {
         },
         1
     );
-    let reply = served!(
+    for (served, shares, buffers, loans, starts) in [
+        (wide, table(4, 1, 1), 4, 4, true),
+        (wide, table(4, 0, 1), 4, 4, false),
+        (wide, table(4, 2, 1), 4, 4, false),
+        (wide, table(7, 2, 2), 7, 7, false),
+        (wide, table(8, 2, 2), 8, 8, true),
+        (wide, table(4, 1, 1), 5, 4, false),
+        (wide, table(4, 1, 1), 5, 5, false),
+        (wide, table(4, 1, 1), 4, 3, false),
+        (wide, table(4, 1, 1), 4, 5, false),
+        (wide, table(255, 1, 1), 255, 255, true),
+        (wide, table(256, 1, 1), 256, 256, false),
+        // No answer needs a buffer, so none has to be kept.
+        (request, table(0, 0, 0), 0, 0, true),
+        (request, table(1, 0, 1), 1, 1, true),
+        (request, table(1, 0, 1), 0, 0, false),
+    ] {
+        println!("{shares:?}, {buffers} buffers, {loans} loans");
+        let mut s = Start::new();
+        let mut l = long_parts(&mut s.process, table(0, 0, 0));
+        // All in one object: what a server starts with is only counted.
+        let at = s.process.fix(60);
+        s.process.k.memory(at, desk::PAGES);
+        let k = s.process.k.clone();
+        let shown = Space::new(&mut Slots::from_self(&more()).unwrap());
+        let shown: &'static Space = Box::leak(Box::new(shown));
+        let buffer = |_| {
+            let w = k.map(at, 0, desk::PAGES as u64, true).unwrap();
+            Buffer::new(&k, shown, at, w).unwrap()
+        };
+        l.buffers = Vec::leak((0..buffers).map(buffer).collect());
+        l.loans = Vec::leak(vec![Loan::Lost; loans]);
+        l.shares = shares;
+        let p = Parts {
+            served,
+            long: Some(l),
+            ..s.parts()
+        };
+        if starts {
+            assert!(start(p, &s.process).is_ok());
+        } else {
+            assert_eq!(s.refused(p), NotServing::Shares);
+        }
+    }
+}
+
+/// A root CNode of 1,024 slots, for more buffers than another has room for.
+/// The fake's addresses don't depend on it.
+fn more() -> SelfRecord {
+    SelfRecord {
+        root_cnode: 1,
+        radix: 10,
+        guard_size: 54,
+        first_free: 256,
+        ..SelfRecord::default()
+    }
+}
+
+/// A long answer that is kept for a retry needs memory of its own, which no
+/// server has.
+#[test]
+fn it_doesnt_start_with_long_answers_that_are_kept() {
+    let kept = served!(
         MethodMeta {
             reply: Some(LONG),
             ..meta(5, "long")
         },
         1
     );
-    // A response header, a batch's count and the entry fill a message.
-    let item = served!(stream(960 - 8 - 4 + 1), 1);
-    for (served, method) in [(request, 4), (reply, 5), (item, 7)] {
-        let e = NotServing::MaySpill {
-            interface: "org.example.desk",
-            major: 3,
-            method,
-        };
-        assert_eq!(s.refused(with(served)), e);
-    }
-    let fits = served!(stream(960 - 8 - 4), 1);
-    // Newer than the minor that the server speaks, so no session has it.
-    let later = served!(
-        MethodMeta {
-            since: 1,
-            request: LONG,
-            ..meta(4, "long")
+    let mut s = Start::new();
+    let with = |s: &mut Start, spilled_per_account| Parts {
+        served: kept,
+        limits: Limits {
+            spilled_per_account,
+            ..LIMITS
         },
-        0
-    );
-    for served in [fits, later] {
-        assert!(start(with(served), &s.process).is_ok());
+        long: Some(long_parts(&mut s.process, table(4, 1, 1))),
+        ..s.parts()
+    };
+    let p = with(&mut s, 5_000);
+    assert_eq!(s.refused(p), NotServing::KeptLong);
+    // The core's own check, for limits that keep none.
+    let mut s = Start::new();
+    let p = with(&mut s, 0);
+    let e = StartError::ReplyNeverFits {
+        interface: "org.example.desk",
+        method: 5,
+    };
+    assert_eq!(s.refused(p), NotServing::Core(NotStarted::Limits(e)));
+    // With no memory for long messages at all, and with no such method.
+    let s = Start::new();
+    let limits = Limits {
+        spilled_per_account: 1,
+        ..LIMITS
+    };
+    for served in [kept, &desk::SERVED[..]] {
+        let p = Parts {
+            served,
+            limits,
+            ..s.parts()
+        };
+        assert_eq!(s.refused(p), NotServing::KeptLong);
     }
-    s.process.check(0);
+}
+
+/// The buffers have their slots before the free ones are counted.
+#[test]
+fn the_buffers_slots_are_taken_before_the_count() {
+    let mut s = Start::new();
+    let l = long_parts(&mut s.process, SHARES);
+    assert_eq!(s.process.space.available(), 128 - 7);
+    let limits = Limits {
+        slots: 16 + 113,
+        ..LIMITS
+    };
+    let p = Parts {
+        limits,
+        served: &desk::SERVED_WIDE,
+        long: Some(l),
+        ..s.parts()
+    };
+    let e = NotServing::Slots {
+        need: 122,
+        have: 121,
+    };
+    assert_eq!(s.refused(p), e);
+}
+
+/// The memory for the answer must hold the longest that goes in a buffer.
+#[test]
+fn an_answers_memory_is_long_enough_or_nothing_is_received() {
+    for (wide, needs) in [(false, 960), (true, 8 + desk::LONG_MAX)] {
+        let node = Node::new();
+        let desk = match wide {
+            true => Desk::wide(&node, Loop::Turn, SHARES),
+            false => Desk::new(&node, Loop::Turn),
+        };
+        let mut client = Client::new(&node, 0);
+        let mut s = client.wide(&desk, 0, 30);
+        desk.did();
+        for run in [false, true] {
+            for room in [0, needs - 1, needs] {
+                let (server, shop) = (desk.server.clone(), desk.shop.clone());
+                let stops = Rc::new(RefCell::new(Vec::new()));
+                let seen = stops.clone();
+                node.serve(&desk.k, desk.endpoint, move || {
+                    let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
+                    let mut buf = vec![0; room];
+                    seen.borrow_mut().push(match run {
+                        true => Turn::Stop(server.run(&mut *shop, &mut buf)),
+                        false => server.turn(&mut *shop, &mut buf),
+                    });
+                });
+                desk.did();
+                let got = call(&mut s, PEEK, &at(node.now() + 100), ask(0), &[]);
+                if room == needs {
+                    got.unwrap();
+                    assert!(!stops.borrow().contains(&Turn::Stop(Stop::NoRoom)));
+                    continue;
+                }
+                // Whoever calls waits on: nothing of theirs was taken.
+                got.unwrap_err().is("deadline_passed", Outcome::Unreachable);
+                assert!(!stops.borrow().is_empty());
+                assert!(
+                    stops
+                        .borrow()
+                        .iter()
+                        .all(|t| *t == Turn::Stop(Stop::NoRoom))
+                );
+                assert_eq!(desk.did(), [""; 0]);
+            }
+        }
+        desk.serve(Loop::Turn);
+        if wide {
+            let n = desk::LONG_MAX as u32;
+            let got = desk::long(&mut s, desk::SHOW, &NOW, &n.to_be_bytes()).unwrap();
+            assert_eq!(got.len(), desk::LONG_MAX);
+        }
+        drop(s);
+        desk.check();
+        client.check();
+    }
 }
 
 // ---- Which kernel calls each message takes ----------------------------------

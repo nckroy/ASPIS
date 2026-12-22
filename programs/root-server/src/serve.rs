@@ -69,6 +69,7 @@ pub fn run<V: Desked>(
         // Its clients' sessions end with the node, as it does.
         epoch: 0,
         served,
+        long: None,
     };
     let mut server = match Tables::start(parts, &caller, Bootstrap) {
         Ok(s) => s,

@@ -17,6 +17,13 @@
 //! eventcount that can't be advanced is ignored: a client's wait for one
 //! always has a deadline.
 //!
+//! **Long bodies.** A request's is copied out of the client's memory with
+//! the program's copier, and [`ServerPort::copies`] counts what came of the
+//! copies. An answer's goes in one of the program's [`Buffer`]s, which the
+//! core picks and lends. A copier that lost its addresses copies nothing any
+//! more, and a buffer that the kernel didn't take back is never written
+//! again. The core then refuses what needs one, and the server goes on.
+//!
 //! **Other servers.** A reply that shares a session of another server's
 //! needs a new badge, and one that isn't sent after all, or that nobody
 //! received, closes it again, unless the reply is kept for a retry.
@@ -27,7 +34,7 @@
 //! deadline. A badge that is made too late to be told of stays until its
 //! session ends.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use aspis_call::{
     MAX_INLINE,
@@ -37,19 +44,32 @@ use aspis_call::{
     port::{Port, Unread},
     spill::SpillRef,
 };
-use aspis_rt::{ipc::Delivered, slots::CSlot};
+use aspis_rt::{ipc::Delivered, slots::CSlot, window::CopyError};
 use idl_rt::{
     cap::{CapIn, Rights},
     channel::{CapOps, Deadline},
-    error::LocalError,
+    error::{LocalError, Outcome},
     meta::Identity,
 };
 
 use crate::{
-    kernel::{Kernel, too_large},
+    buffer::Buffer,
+    kernel::{Kernel, internal, too_large},
     space::{Space, Three},
     transport::{Caller, Wire},
 };
+
+/// What came of the copies of long requests' bodies, since the server
+/// started. Each stops at its largest number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Copies {
+    /// The body was copied whole.
+    pub whole: u32,
+    /// Nothing of it was read.
+    pub refused: u32,
+    /// It failed, or its time was over, after a part had been read.
+    pub cut: u32,
+}
 
 /// A server's port (module docs).
 #[derive(Debug)]
@@ -64,10 +84,21 @@ pub struct ServerPort<'a, K: Kernel> {
     /// What is left of the message's time for dups, and for closes.
     dups: Cell<u64>,
     closes: Cell<u64>,
+    /// What copies the long requests. None: the server takes none.
+    copier: RefCell<Option<K::Copier>>,
+    copies: Cell<Copies>,
+    /// For the long answers.
+    buffers: &'a [Buffer<'a, K>],
 }
 
 impl<'a, K: Kernel> ServerPort<'a, K> {
-    pub(crate) fn new(caller: &Caller<'a, K>, endpoint: CSlot, receive: Three) -> Self {
+    pub(crate) fn new(
+        caller: &Caller<'a, K>,
+        endpoint: CSlot,
+        receive: Three,
+        copier: Option<K::Copier>,
+        buffers: &'a [Buffer<'a, K>],
+    ) -> Self {
         ServerPort {
             caller: caller.clone(),
             endpoint,
@@ -75,7 +106,15 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
             filled: Cell::new(0),
             dups: Cell::new(caller.timing.close),
             closes: Cell::new(caller.timing.close),
+            copier: RefCell::new(copier),
+            copies: Cell::default(),
+            buffers,
         }
+    }
+
+    /// What came of the copies of long requests so far.
+    pub fn copies(&self) -> Copies {
+        self.copies.get()
     }
 
     pub(crate) fn kernel(&self) -> &K {
@@ -191,20 +230,45 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
         self.kernel().identify(*cap)
     }
 
-    /// Until C18 adds long messages, this and the next three refuse. A
-    /// server that has a method which may need one doesn't start.
-    fn fetch(&self, _: &CSlot, _: &SpillRef, _: &mut [u8], _: u64) -> Result<(), Unread> {
-        Err(Unread::Ours)
+    fn fetch(&self, cap: &CSlot, at: &SpillRef, out: &mut [u8], until: u64) -> Result<(), Unread> {
+        let k = self.kernel();
+        // Once for each piece, before it is read.
+        let mut asked = 0_u32;
+        let mut go_on = || {
+            asked = asked.saturating_add(1);
+            k.now() < until
+        };
+        let r = match &mut *self.copier.borrow_mut() {
+            Some(c) => k.copy_out(c, *cap, at.offset, out, &mut go_on),
+            None => Err(CopyError::Ours),
+        };
+        let mut n = self.copies.get();
+        let count = match r {
+            Ok(()) => &mut n.whole,
+            Err(_) if asked > 1 => &mut n.cut,
+            Err(_) => &mut n.refused,
+        };
+        *count = count.saturating_add(1);
+        self.copies.set(n);
+        r.map_err(|e| match e {
+            CopyError::Theirs => Unread::Theirs,
+            CopyError::Ours => Unread::Ours,
+            CopyError::Stopped => Unread::Late,
+        })
     }
 
-    fn ready(&self, _: u8) -> bool {
-        false
+    fn ready(&self, i: u8) -> bool {
+        let b = self.buffers.get(usize::from(i));
+        b.is_some_and(Buffer::take_back)
     }
 
-    fn lend(&self, _: u8, _: &[u8]) -> Result<CSlot, LocalError> {
-        Err(too_large())
+    fn lend(&self, i: u8, body: &[u8]) -> Result<CSlot, LocalError> {
+        let b = self.buffers.get(usize::from(i));
+        b.ok_or_else(|| internal(Outcome::Refused))?.put(body)
     }
 
+    /// A server that keeps long answers doesn't start
+    /// ([`NotServing::KeptLong`](crate::server::NotServing::KeptLong)).
     fn spill(&self, _: &[u8]) -> Result<CSlot, LocalError> {
         Err(too_large())
     }

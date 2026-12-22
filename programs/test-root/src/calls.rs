@@ -231,6 +231,9 @@ impl Kernel for Patient {
     ) -> Result<(), CopyError> {
         self.0.copy_out(copier, from, offset, out, go_on)
     }
+    fn longest(&self, copier: &Self::Copier) -> u64 {
+        self.0.longest(copier)
+    }
     fn write(&self, window: &Self::Window, offset: u64, data: &[u8]) -> bool {
         self.0.write(window, offset, data)
     }
@@ -1049,6 +1052,7 @@ pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
         limits: LIMITS,
         epoch: 1,
         served: &SERVED,
+        long: None,
     };
     let mut server: Small<'_> = match Server::start(parts, &caller, Bootstrap) {
         Ok(s) => s,

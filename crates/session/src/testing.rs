@@ -511,6 +511,20 @@ impl Node {
         self.0.borrow().now
     }
 
+    /// Empties the objects' memory and forgets the log, for a test that makes
+    /// many nodes. A server that serves is its node's, and has the node, so
+    /// neither ever goes.
+    pub fn end(&self) {
+        let mut s = self.0.borrow_mut();
+        s.log = Vec::new();
+        s.messages = Vec::new();
+        for o in &mut s.objects {
+            if let Object::Memory(m) = o {
+                m.pages = Vec::new();
+            }
+        }
+    }
+
     /// Lets time pass.
     pub fn pass(&self, counts: u64) {
         let now = self.now();
@@ -644,6 +658,12 @@ impl Node {
                 return;
             }
         }
+    }
+}
+
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} pages from {}", self.pages, self.first)
     }
 }
 
@@ -1682,6 +1702,10 @@ impl Kernel for Thread {
             out.fill(0);
         }
         r
+    }
+
+    fn longest(&self, copier: &Copier) -> u64 {
+        copier.longest()
     }
 
     fn write(&self, window: &Window, offset: u64, data: &[u8]) -> bool {

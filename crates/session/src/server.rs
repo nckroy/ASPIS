@@ -30,16 +30,25 @@
 //! request that came. A call that it makes needs one of its own, or a server
 //! that never answers holds this one up for good.
 //!
-//! **Bodies stay in the message**, until C18 adds long messages. A server
-//! doesn't start with a method that may need more
-//! ([`NotServing::MaySpill`]). It takes no faults either: a message from the
-//! kernel that it leaves unanswered stops it ([`Stop::Held`]).
+//! **Long messages** need [`Parts::long`]. The server copies a long request
+//! before it reads anything of it, and lends a long answer in one of its
+//! buffers, which it takes back later. The core refuses `overloaded` what has
+//! no buffer, before the method runs (`aspis_call::loans`). So with a floor
+//! of 2, a client that uses two sessions at once never waits for one. A
+//! server doesn't start with a method that needs more than it has
+//! ([`NotServing::NoRoom`]), nor with limits that let it keep a long answer
+//! for a retry, which would need memory of its own
+//! ([`NotServing::KeptLong`]).
+//!
+//! It takes no faults: a message from the kernel that it leaves unanswered
+//! stops it ([`Stop::Held`]).
 
 use aspis_call::{
     MAX_INLINE,
     authorize::{Authorizer, Objects},
     header::{Message, ResponseHead},
-    limits::{Limits, Served},
+    limits::{Caching, Limits, Served, Table, caching},
+    loans::{Loan, MAX_LOANS},
     port::{ALL_RIGHTS, Port},
     server::{Action, Config, Core, Host, Incoming, LongRoom, Outgoing, Service},
     session::NotStarted,
@@ -54,6 +63,7 @@ use idl_rt::{
 };
 
 use crate::{
+    buffer::Buffer,
     kernel::{Kernel, RecvError, ReplyError},
     port::ServerPort,
     transport::Caller,
@@ -71,8 +81,8 @@ const REPLY: &str = "aspis.kernel.reply";
 const BATCH_HEAD: u64 = 4;
 
 /// What a server is made of.
-#[derive(Debug, Clone, Copy)]
-pub struct Parts {
+#[derive(Debug)]
+pub struct Parts<'l, 'b, K: Kernel> {
     /// The endpoint, unbadged and with every right. Nothing tells the
     /// server when it has a badge, until it can't make a session.
     pub endpoint: CSlot,
@@ -82,6 +92,28 @@ pub struct Parts {
     /// Unlike that of any earlier run on the same endpoint.
     pub epoch: u16,
     pub served: &'static [Served],
+    /// For messages longer than the kernel's.
+    pub long: Option<LongParts<'l, 'b, K>>,
+}
+
+/// What a server's long messages need. The program's memory, all but the
+/// copier, which goes with the server. A kind of message that no method has
+/// needs nothing: `room` may be empty, or `buffers` and `loans`.
+#[derive(Debug)]
+pub struct LongParts<'l, 'b, K: Kernel> {
+    pub copier: K::Copier,
+    /// Where a long request's body is copied to. As long as the longest that
+    /// a method takes.
+    pub room: &'l mut [u8],
+    /// Each as long as the longest body that a method answers or a stream
+    /// gives. They have their slots already.
+    pub buffers: &'l mut [Buffer<'b, K>],
+    /// One for each buffer. The server starts with all of them free.
+    pub loans: &'l mut [Loan],
+    /// How many buffers there are, how many each client's account keeps, and
+    /// the most that one may have. A floor of 2, with some for all to share,
+    /// is a good start.
+    pub shares: Table,
 }
 
 /// Why a server didn't start. Nothing was received, and it holds nothing.
@@ -96,17 +128,34 @@ pub enum NotServing {
     EndpointRights(Rights),
     /// The reply object's slot holds no reply object.
     Reply,
-    /// A message of this method, one way or the other, may need a memory
-    /// object.
-    MaySpill {
+    /// This method has messages longer than the server has room for.
+    NoRoom {
         interface: &'static str,
         major: u16,
         method: u16,
+        needs: LongNeeds,
     },
+    /// The buffers' [`shares`](LongParts::shares) don't fit: their total isn't
+    /// the number of buffers and of loans, or is over 255 or under what is
+    /// kept for the clients, or the floor is over the maximum, or it is 0 and
+    /// an answer may need a buffer.
+    Shares,
+    /// The limits let an account keep long answers, and the server has no
+    /// memory to keep one in.
+    KeptLong,
     /// The limits keep the runtime itself fewer than [`RUNTIME_SLOTS`].
     RuntimeSlots,
     /// The thread has fewer free slots than the limits count on.
     Slots { need: u64, have: u64 },
+}
+
+/// What [`NotServing::NoRoom`] says is too short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongNeeds {
+    /// The room, or the copier, for a request of this many octets.
+    Request(u64),
+    /// A buffer, for an answer or a stream's batch of this many.
+    Answer(u64),
 }
 
 /// What a turn did.
@@ -120,7 +169,8 @@ pub enum Turn {
     Stop(Stop),
 }
 
-/// Why a server stopped. Nobody waits for its answer, but for `Held`.
+/// Why a server stopped. Nobody waits for its answer, but for `Held` and
+/// `NoRoom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     /// The thread was canceled. It may go on.
@@ -133,6 +183,9 @@ pub enum Stop {
     /// be received. The thread that it is about waits until the reply object
     /// goes, with the server's process if not before.
     Held,
+    /// The memory for the answer is too short for the server's longest
+    /// ([`Server::turn`]). Nothing was received, and it may go on with more.
+    NoRoom,
     /// The kernel refused what it never refuses a server that started: a
     /// bug. The reply object was deleted, so that nobody waits on it.
     Broken,
@@ -147,7 +200,8 @@ pub enum Stop {
 /// compiler may keep a second copy on the stack for a moment. A main thread
 /// has 256 KiB of stack, unless its program asks for more. So a server with
 /// the default tables asks for a larger stack, or takes smaller tables: 35
-/// to 42 KB for one with a few clients.
+/// to 42 KB for one with a few clients. The room for long messages is the
+/// program's, and counts too if it is on the stack.
 ///
 /// Dropping one gives its receive slots back. The sessions stay, with the
 /// slots that they keep: a program that goes on ends them first.
@@ -168,6 +222,12 @@ pub struct Server<
     reply: CSlot,
     /// The last message was left unanswered, so the reply object may hold it.
     held: bool,
+    /// The room for long requests, and who has the port's buffers.
+    long: LongRoom<'s>,
+    /// The octets of the longest answer, its header included.
+    longest: usize,
+    /// The octets of an answer that fills the shortest buffer, or a message.
+    most: usize,
 }
 
 impl<
@@ -185,7 +245,11 @@ impl<
     /// Checks what the server is made of, and starts it. `caller` is what
     /// the thread's calls are made with: the server makes some of its own,
     /// for the sessions of other servers that its replies share.
-    pub fn start(p: Parts, caller: &Caller<'s, K>, authorizer: U) -> Result<Self, NotServing> {
+    pub fn start(
+        p: Parts<'s, '_, K>,
+        caller: &Caller<'s, K>,
+        authorizer: U,
+    ) -> Result<Self, NotServing> {
         let k = &caller.kernel;
         match k.identify(p.endpoint) {
             Some(Identity {
@@ -206,16 +270,8 @@ impl<
             }) => rights,
             _ => return Err(NotServing::Reply),
         };
-        for s in p.served {
-            if let Some(m) = s.meta.methods_at(s.highest_minor).find(|m| may_spill(m)) {
-                return Err(NotServing::MaySpill {
-                    interface: s.meta.name,
-                    major: s.meta.major,
-                    method: m.number,
-                });
-            }
-        }
         let l = &p.limits;
+        let (longest, most) = check_long(k, &p)?;
         if l.runtime_slots < RUNTIME_SLOTS {
             return Err(NotServing::RuntimeSlots);
         }
@@ -238,11 +294,27 @@ impl<
         let core = Core::start(&config, authorizer).map_err(NotServing::Core)?;
         let receive = caller.space.arrivals();
         let receive = receive.ok_or(NotServing::Slots { need, have })?;
+        let (copier, buffers, long): (_, &[Buffer<'_, K>], _) = match p.long {
+            Some(l) => {
+                // An earlier server's loans are over: its clients are.
+                l.loans.fill(Loan::Free);
+                let room = LongRoom {
+                    room: l.room,
+                    loans: l.loans,
+                    shares: l.shares,
+                };
+                (Some(l.copier), l.buffers, room)
+            }
+            None => (None, &[], LongRoom::none()),
+        };
         Ok(Server {
             core,
-            port: ServerPort::new(caller, p.endpoint, receive),
+            port: ServerPort::new(caller, p.endpoint, receive, copier, buffers),
             reply: p.reply,
             held: false,
+            long,
+            longest,
+            most,
         })
     }
 
@@ -258,9 +330,17 @@ impl<
         (&mut self.core, &self.port)
     }
 
-    /// Receives one message or one advance, and answers it in full. `buf`
-    /// holds the answer, and has room for [`MAX_INLINE`] octets.
+    /// Receives one message or one advance, and answers it in full.
+    ///
+    /// `buf` holds the answer. It has room for [`MAX_INLINE`] octets, and for
+    /// the longest answer that goes in a buffer, with its header. With less
+    /// it receives nothing ([`Stop::NoRoom`]). A stream's batch may fill what
+    /// is left of it, up to the length of a buffer.
     pub fn turn<V: Service<CSlot>>(&mut self, svc: &mut V, buf: &mut [u8]) -> Turn {
+        let buf = match self.room(buf) {
+            Ok(b) => b,
+            Err(stop) => return Turn::Stop(stop),
+        };
         let d = match self.recv() {
             Ok(d) => d,
             Err(stop) => return Turn::Stop(stop),
@@ -290,6 +370,7 @@ impl<
         svc: &mut V,
         buf: &mut [u8],
     ) -> Result<core::convert::Infallible, Stop> {
+        let buf = self.room(buf)?;
         let mut d = self.recv()?;
         loop {
             if d.advance {
@@ -318,6 +399,16 @@ impl<
                 Action::Nothing | Action::Hold { .. } => self.recv()?,
             };
         }
+    }
+
+    /// As much of the answer's memory as the core may fill: no batch is then
+    /// too long for a buffer.
+    fn room<'b>(&self, buf: &'b mut [u8]) -> Result<&'b mut [u8], Stop> {
+        if buf.len() < self.longest {
+            return Err(Stop::NoRoom);
+        }
+        let n = buf.len().min(self.most);
+        buf.get_mut(..n).ok_or(Stop::NoRoom)
     }
 
     fn recv(&mut self) -> Result<Delivered, Stop> {
@@ -356,7 +447,6 @@ impl<
         d: &Delivered,
         buf: &'b mut [u8],
     ) -> Action<'b, CSlot> {
-        debug_assert!(buf.len() >= MAX_INLINE, "no room for an answer");
         let (caps, count) = self.port.begin(d);
         let octets = d.data.as_slice();
         let deadline = match Message::decode(octets) {
@@ -367,7 +457,11 @@ impl<
             badge: d.badge,
             octets,
             caps: caps.get(..count).unwrap_or(&[]),
-            long: LongRoom::none(),
+            long: LongRoom {
+                room: self.long.room,
+                loans: self.long.loans,
+                shares: self.long.shares,
+            },
         };
         let kernel = self.port.kernel();
         let serving = kernel.serve(deadline);
@@ -469,11 +563,66 @@ impl<V: Service<CSlot>, K: Kernel> Service<CSlot> for Apart<'_, '_, V, K> {
     }
 }
 
-/// Whether a message of the method's may need a memory object: its request,
-/// its reply, or a stream item too long for a batch of one.
-fn may_spill(m: &MethodMeta) -> bool {
-    let room = (MAX_INLINE - ResponseHead::OCTETS) as u64 - BATCH_HEAD;
-    m.request.may_spill
-        || m.reply.is_some_and(|r| r.may_spill)
-        || m.stream.is_some_and(|s| s.entry_max > room)
+/// Checks that a server has room for its long messages. Returns the octets
+/// of its longest answer and those of the longest it may write, both with the
+/// header, and both a message's at least.
+fn check_long<K: Kernel>(k: &K, p: &Parts<'_, '_, K>) -> Result<(usize, usize), NotServing> {
+    if p.limits.spilled_per_account != 0 {
+        return Err(NotServing::KeptLong);
+    }
+    let long = p.long.as_ref();
+    let room = long.map_or(0, |l| k.longest(&l.copier).min(l.room.len() as u64));
+    let shortest = long.and_then(|l| l.buffers.iter().map(Buffer::len).min());
+    let shortest = shortest.unwrap_or(0);
+    let mut longest = 0;
+    for s in p.served {
+        for m in s.meta.methods_at(s.highest_minor) {
+            let no_room = |needs| NotServing::NoRoom {
+                interface: s.meta.name,
+                major: s.meta.major,
+                method: m.number,
+                needs,
+            };
+            if m.request.may_spill && m.request.max > room {
+                return Err(no_room(LongNeeds::Request(m.request.max)));
+            }
+            let n = lent_most(m);
+            if n > shortest {
+                return Err(no_room(LongNeeds::Answer(n)));
+            }
+            longest = longest.max(n);
+        }
+    }
+    if let Some(l) = long {
+        let (n, t) = (l.buffers.len(), &l.shares);
+        // The server's own account keeps none.
+        let kept = (u32::from(p.limits.accounts()) - 1) * u32::from(t.floor);
+        if n > MAX_LOANS
+            || usize::from(t.total) != n
+            || l.loans.len() != n
+            || u32::from(t.total) < kept
+            || t.floor > t.max
+            || (t.floor == 0 && longest > 0)
+        {
+            return Err(NotServing::Shares);
+        }
+    }
+    let whole = |body: u64| {
+        let body = usize::try_from(body).unwrap_or(usize::MAX);
+        MAX_INLINE.max(ResponseHead::OCTETS.saturating_add(body))
+    };
+    Ok((whole(longest), whole(shortest)))
+}
+
+/// The octets of the longest body that a method lends: its reply's, or a
+/// stream's batch of one entry. 0 when none needs a buffer. A long reply that
+/// is kept for a retry isn't lent, and the core refuses to start with one.
+fn lent_most(m: &MethodMeta) -> u64 {
+    let inline = (MAX_INLINE - ResponseHead::OCTETS) as u64;
+    let reply = m
+        .reply
+        .filter(|r| r.may_spill && caching(m) == Caching::Nothing);
+    let batch = m.stream.map(|s| s.entry_max.saturating_add(BATCH_HEAD));
+    let batch = batch.filter(|n| *n > inline);
+    reply.map_or(0, |r| r.max).max(batch.unwrap_or(0))
 }

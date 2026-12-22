@@ -363,6 +363,7 @@ pub fn serve(start: &mut Start<'_>, caller: &Calls<'_>, epoch: u16, tally: bool)
         limits: LIMITS,
         epoch,
         served: &SERVED,
+        long: None,
     };
     let mut server: Small<'_> = match Server::start(parts, caller, Bootstrap) {
         Ok(s) => s,

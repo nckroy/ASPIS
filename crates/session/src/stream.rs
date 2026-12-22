@@ -18,11 +18,14 @@
 //!   may be called again. It then pulls first, so a caller with short limits
 //!   keeps a quiet stream open, as a wait does.
 //! - A pull fails: its error is the caller's, and the stream stays as it is.
+//!   So it is with `overloaded`, which the server says when every buffer for a
+//!   long item is lent: the same `next` later finds the same items.
 //! - The count can't be read, or the wait fails, or the server doesn't know
 //!   the stream when it is asked for the eventcount: the server may have
 //!   ended the stream. So it pulls once more, and learns of the end from that
-//!   if there is one. If that fails too, or the next read or wait does before
-//!   an entry has come, it closes the stream.
+//!   if there is one. If that fails too, but for the limit, a cancel or
+//!   `overloaded`, or the next read or wait does before an entry has come, it
+//!   closes the stream.
 //! - The server breaks the stream's rules: it closes the stream.
 //!
 //! Dropping a `Pull` closes its stream, unless that has ended.
@@ -185,12 +188,15 @@ impl<'s, 'a, K: Kernel, const BUF: usize> Pull<'s, 'a, K, BUF> {
         k.wait_count(ec, target, Some(end)).map(|_| ())
     }
 
-    /// Whether a pull failed because the limit passed or the thread was
-    /// canceled, which says nothing of the stream. An error that comes as the
-    /// limit passes counts as that.
+    /// Whether a pull failed because the limit passed, the thread was
+    /// canceled or the server has no room just now, which says nothing of the
+    /// stream. An error that comes as the limit passes counts as that.
     fn held_up(&self, e: &LocalError, limit: Option<u64>) -> bool {
-        matches!(e.error, RpcError::DeadlinePassed(_) | RpcError::Canceled(_))
-            || limit.is_some_and(|l| self.session.kernel().now() >= l)
+        let passes = matches!(
+            e.error,
+            RpcError::DeadlinePassed(_) | RpcError::Canceled(_) | RpcError::Overloaded(_)
+        );
+        passes || limit.is_some_and(|l| self.session.kernel().now() >= l)
     }
 
     /// The count can't be read, or not be waited for. The first time, a pull
