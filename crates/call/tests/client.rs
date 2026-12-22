@@ -399,6 +399,24 @@ fn retry_later_is_waited_for() {
     assert_eq!(p.shipped().len(), 1);
 }
 
+/// A program with a rule of its own for when to ask again has the channel do
+/// it less often, or never, and never more often.
+#[test]
+fn a_channel_asks_again_as_often_as_it_may() {
+    for (most, sends) in [(0, 1), (1, 2), (3, 4), (4, 4), (u8::MAX, 4)] {
+        for fault in [Fault::Exit, error(Outcome::Refused, &overloaded(), Some(0))] {
+            let mut p = Pair::new();
+            p.chan.set_auto_retries(most);
+            p.faults(vec![fault; 4]);
+            let e = p.ask(method::RUN, how::REPLY).unwrap_err();
+            assert_eq!(p.shipped().len(), sends, "at most {most}");
+            // The program may still do it.
+            p.line().faults.clear();
+            assert_eq!(p.retry(method::RUN, e.sent.unwrap()).unwrap().told.run, 1);
+        }
+    }
+}
+
 /// The server's own cache, full and then not, through both ends.
 #[test]
 fn a_full_server_is_waited_for() {

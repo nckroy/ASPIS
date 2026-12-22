@@ -47,7 +47,10 @@ use crate::{
     MAX_INLINE,
     extension::Extensions,
     header::{self, Answer, Cancel, Info, Message, RequestHead, RequestId, ResponseHead},
-    ids::{LastSend, Retry, auto_retry, close_deadline, close_share, kernel_deadline, resolve},
+    ids::{
+        LastSend, MAX_AUTO_RETRIES, Retry, auto_retry, close_deadline, close_share,
+        kernel_deadline, resolve,
+    },
     limits::Timing,
     protocol::{ProtocolMethod, ProtocolReply, ProtocolRequest},
     spill::SpillRef,
@@ -264,6 +267,8 @@ pub struct ClientChannel<T: Transport, const BUF: usize> {
     went: bool,
     /// Nothing that comes with an answer is looked at.
     takes_nothing: bool,
+    /// How often it sends a call again by itself, at most.
+    auto_retries: u8,
 }
 
 fn u() -> Unknown<'static> {
@@ -344,6 +349,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             close_by: 0,
             went: false,
             takes_nothing: false,
+            auto_retries: MAX_AUTO_RETRIES,
         }
     }
 
@@ -359,6 +365,13 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     pub fn transport(&mut self) -> &mut T {
         &mut self.transport
+    }
+
+    /// How often a call is sent again without the program, at most
+    /// ([`auto_retry`]). It starts at [`MAX_AUTO_RETRIES`], and is never
+    /// more. The closes have a rule of their own.
+    pub fn set_auto_retries(&mut self, most: u8) {
+        self.auto_retries = most.min(MAX_AUTO_RETRIES);
     }
 
     pub fn session(&self) -> &T::Cap {
@@ -718,6 +731,9 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 }
             };
             let limit = until(true).unwrap_or(u64::MAX);
+            if again >= self.auto_retries {
+                return end;
+            }
             match auto_retry(r.method, again, &last, self.transport.now(), limit) {
                 Retry::No => return end,
                 Retry::Now => {}

@@ -59,9 +59,13 @@ pub trait Port {
     /// 2. cancels the sends still queued on the endpoint under the badge;
     /// 3. deletes the kept copy, and frees its slot.
     ///
-    /// All three are done when it returns: it makes a call that was
-    /// preempted again. It frees no slot but the kept copy's: the slot of
-    /// another copy that the server holds is empty then, and still its
+    /// It makes a call that was preempted again. All three may still be to
+    /// come when it returns, on another thread's time: the runtime has
+    /// forgotten the badge, so a message that comes under it is refused
+    /// `session_ended`, and it never releases the badge again.
+    ///
+    /// It frees no slot but the kept copy's: the slot of another copy that
+    /// the server holds is empty once the first is done, and still its
     /// holder's to free, with [`delete`](Port::delete).
     fn release_badge(&self, kept: Self::Cap);
 
