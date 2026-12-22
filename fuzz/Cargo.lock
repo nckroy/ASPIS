@@ -115,6 +115,13 @@ name = "aspis-elf"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-entropy"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+]
+
+[[package]]
 name = "aspis-fuzz"
 version = "0.1.0"
 dependencies = [
@@ -568,6 +575,7 @@ dependencies = [
  "aspis-core-dump",
  "aspis-crypto",
  "aspis-elf",
+ "aspis-entropy",
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-names",

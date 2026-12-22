@@ -889,6 +889,30 @@ pub fn pci_config() -> Vec<Vec<u8>> {
     d
 }
 
+/// `entropy-core`: a step of each kind, once and 16 times; a submission of
+/// each shape by each source; and the lengths at the limits.
+pub fn entropy_core() -> Vec<Vec<u8>> {
+    let mut d = Vec::new();
+    for what in 0..8 {
+        d.push(vec![what, 32, 0, 0]);
+        d.push(vec![what | 0xf0, 0, 0, 0]);
+    }
+    for how in 0..6 {
+        for source in 0..6 {
+            d.push(vec![0, source, how << 4, 0]);
+            d.push(vec![0x20, source | 1 << 3, how << 4 | 3, 0xff]);
+        }
+    }
+    // 60 seconds and 5, and requests of 512 and 513 octets.
+    d.push(vec![1, 0x60, 0xea, 0]);
+    d.push(vec![1, 0x88, 0x13, 0]);
+    for what in [2, 3] {
+        d.push(vec![what, 0, 2, 0]);
+        d.push(vec![what, 1, 2, 0]);
+    }
+    d
+}
+
 /// `virtio-device`: a step of each kind without changes, for both queues;
 /// steps with one change; the registers' forced answers; and little-endian
 /// integers.

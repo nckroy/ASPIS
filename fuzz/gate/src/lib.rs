@@ -68,6 +68,7 @@ pub mod crypto_repo;
 pub mod crypto_targets;
 pub mod device_targets;
 pub mod dict;
+pub mod entropy_targets;
 pub mod generate;
 pub mod gpt_targets;
 pub mod harness;
@@ -1381,6 +1382,26 @@ pub const NAMES_STORED: Target = Target {
     dict: dict::names_stored,
 };
 
+/// The entropy service's logic (C21; ADR 0076, rules 2 to 11), by a script,
+/// against a model that keeps every octet ([`entropy_targets`]).
+pub const ENTROPY_CORE: Target = Target {
+    name: "entropy-core",
+    chunk: "C21",
+    adr: "0076, rules 2 to 11; 0068, rules 1 and 5",
+    paths: &["crates/entropy"],
+    extra_paths: &[],
+    max_len: entropy_targets::ENTROPY_INPUT + KIB,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: entropy_targets::entropy_core,
+    kinds: entropy_targets::ENTROPY_KINDS,
+    kinds_of: entropy_targets::entropy_core_kinds,
+    seeds: entropy_targets::entropy_core_seeds,
+    dict: dict::entropy_core,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1400,9 +1421,10 @@ pub const NAMES_STORED: Target = Target {
 /// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, then
 /// C22's three, for the object store and the partition table
 /// ([`store_targets`], [`gpt_targets`]), then C20b's two
-/// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), and
-/// C23's `names-resolve` and `names-stored` are last ([`names_target`],
-/// [`stored_target`]). The order matters: the nightly deals
+/// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), then
+/// C23's `names-resolve` and `names-stored` ([`names_target`],
+/// [`stored_target`]), and C21's `entropy-core` is last
+/// ([`entropy_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1456,16 +1478,17 @@ pub const TARGETS: &[Target] = &[
     BOOT_MANIFEST,
     NAMES_RESOLVE,
     NAMES_STORED,
+    ENTROPY_CORE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 of the 48 targets
-/// each, so each gets 525 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
+/// files against it). Seven since C21, which hold 7 of the 49 targets
+/// each, so each gets the full 600 s inside its shard's 4,200 s
+/// budget; a shard past 8 targets fails `nightly_shards`, and an eighth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 6;
+pub const NIGHTLY_SHARDS: usize = 7;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

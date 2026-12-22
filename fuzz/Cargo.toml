@@ -406,3 +406,10 @@ path = "fuzz_targets/names-stored.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "entropy-core"
+path = "fuzz_targets/entropy-core.rs"
+test = false
+doc = false
+bench = false
