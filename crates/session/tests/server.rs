@@ -747,7 +747,9 @@ fn a_program_that_stops_has_answered() {
                 let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
                 let t = server.turn(&mut *shop, &mut buf);
                 seen.borrow_mut().push(t);
-                if matches!(t, Turn::Advance(_)) {
+                // Whatever else a turn says ends it too, so that a server
+                // that is wrong fails here and doesn't loop.
+                if t != Turn::Message {
                     return n.stop(&k, on);
                 }
             }
@@ -962,6 +964,53 @@ fn a_messages_calls_to_other_servers_share_their_time() {
     drop(s);
     desk.check();
     client.check();
+}
+
+/// However many badges are closed, it takes a second at most, and the next
+/// message has the whole second again.
+#[test]
+fn closes_share_a_second_that_each_message_renews() {
+    let (node, desk, other, client, _) = two(Loop::Run);
+    let mut s = client.session(&desk, 0);
+    let mine = desk.process.k.slot(4);
+    let mut server = desk.server.borrow_mut();
+    let port = server.split().1;
+    let made = [(); 3].map(|()| port.dup(&mine).unwrap());
+    calls(&desk);
+    // The other answers one, and takes most of the time for it.
+    let (theirs, shop) = (other.server.clone(), other.shop.clone());
+    let (n, k, on) = (node.clone(), other.k.clone(), other.endpoint);
+    node.serve(&other.k, other.endpoint, move || {
+        n.pass(600);
+        let t = theirs
+            .borrow_mut()
+            .turn(&mut *shop.borrow_mut(), &mut [0; 960]);
+        assert_eq!(t, Turn::Message);
+        n.stop(&k, on);
+    });
+    let from = node.now();
+    made.into_iter().for_each(|c| port.close(c));
+    drop(server);
+    // The second had 400 left, and the third isn't even sent.
+    let close = (CLOSE, Some(from + 1_000));
+    assert_eq!(calls(&desk), [close; 2]);
+    assert_eq!(node.now(), from + 1_000);
+
+    // In the next message a dup fails, so the one before it is closed.
+    other.serve(Loop::Run);
+    desk.k.fault([None, Some(Fault::CancelBefore)]);
+    let from = node.now();
+    call(&mut s, GIVE, &NOW, ask(6), &[]).unwrap_err();
+    let end = Some(from + 1_000);
+    assert_eq!(calls(&desk), [(DUP, end), (DUP, end), (CLOSE, end)]);
+    drop(s);
+    desk.check();
+    client.check();
+    // The two badges that weren't closed, and the one that the desk shares,
+    // are of one session.
+    other.process.check_but(3, 3 + 3);
+    assert_eq!(other.end(2), 1);
+    other.check();
 }
 
 /// A dup that isn't sent after all is closed.

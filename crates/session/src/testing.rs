@@ -240,6 +240,11 @@ struct ThreadState {
     canceled: bool,
 }
 
+/// The most operations that a turn makes, with the turns that run within it.
+/// Far more than any test needs: a server that loops fails its test here, and
+/// doesn't fill the memory with its log.
+const TURN_OPS: usize = 10_000;
+
 type Turn = Box<dyn FnMut()>;
 type Event = Box<dyn FnOnce()>;
 
@@ -254,6 +259,8 @@ struct State {
     turns: BTreeMap<usize, Turn>,
     /// The endpoints whose servers run a turn, which isn't in `turns` then.
     running: BTreeSet<usize>,
+    /// Operations since the outermost turn began.
+    turn_ops: usize,
     events: Vec<(u64, Event)>,
     log: Vec<(usize, Op)>,
     lost: usize,
@@ -513,6 +520,9 @@ impl Node {
             let Some(mut turn) = s.turns.remove(&endpoint) else {
                 return;
             };
+            if s.running.is_empty() {
+                s.turn_ops = 0;
+            }
             s.running.insert(endpoint);
             drop(s);
             turn();
@@ -704,6 +714,10 @@ impl Thread {
     fn op(&self, op: Op) -> Option<Fault> {
         let mut s = self.node.0.borrow_mut();
         let message = matches!(op, Op::Call(_) | Op::Send(_));
+        if !s.running.is_empty() && !std::thread::panicking() {
+            s.turn_ops += 1;
+            assert!(s.turn_ops <= TURN_OPS, "a server's turn doesn't end");
+        }
         s.log.push((self.id, op));
         let t = &mut s.threads[self.id];
         let n = t.ops;

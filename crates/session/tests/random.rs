@@ -119,7 +119,7 @@ impl World {
             let accounts = &server.split().0.registry().accounts;
             let held = accounts.held(self.desk.accounts[p.account], Kind::Badge);
             drop(server);
-            if held < LIMITS.badges.max.into() {
+            if held < LIMITS.badges.max {
                 p.mine.push(p.client.session(&self.desk, p.account));
             }
             return;
