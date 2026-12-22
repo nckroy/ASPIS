@@ -2176,8 +2176,8 @@ struct Grant {
 }
 
 /// A manager that serves `aspis.catalog` 1.1 on one object, with the checks
-/// the two interfaces' comments ask for. The runtime's are C18's next pull
-/// request's.
+/// the two interfaces' comments ask for. The runtime's own are
+/// `aspis-call`'s.
 #[derive(Default)]
 struct Manager {
     grants: BTreeMap<u32, Grant>,

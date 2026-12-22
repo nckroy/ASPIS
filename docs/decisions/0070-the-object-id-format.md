@@ -4,7 +4,7 @@
 # 0070. The object ID format
 
 - **Status:** Accepted
-- **Date:** 2026-11-29, updated 2026-12-20
+- **Date:** 2026-11-29, updated 2026-12-21
 
 ## Context
 
@@ -162,7 +162,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **The kernel interfaces.** C17a confirmed the list (D29): one interface for each kind of capability a program uses, except frames, plus `aspis.kernel.clock`, which names no object. Each is bound above. M3's new kinds, the device and power objects, hold numbers until C20a and C72 bind them. A frame has no interface: DMA (direct memory access) uses memory objects ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and whether the kind is kept is C63's. The chunk that confirms a held name binds it by editing this table in place.
    - **A role takes a node-service number only if some client must name it by ID**: it binds by ID, from another node, or through the catalog, rather than through a capability its spawner routed. So the device manager, the drivers, `bootfb`, each volume's storage server and the root server take none ([0073](0073-the-root-server-and-the-boot-manifest.md); [0075](0075-the-device-manager-the-smmuv3-and-dma.md); [0077](0077-the-object-store-and-the-storage-servers.md)).
    - **`reserved(n)`** in the IDL is the reserved authority, sequence n, version 1, class `interface` and random 0. n must be an interface number, `0x0001`–`0x0fff`. An interface in `interfaces/` takes a bound or held number. A spare number is added to this table first.
-   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0100`–`0x0110`, `0x0112`–`0x0114`, `0x0120`–`0x0122`, and the example `aspis.catalog`'s `0x0201`). `0x0111`, `aspis.kernel.boot_framebuffer`, is bound but unpublished until C24 builds its object. So are C18's three: `0x0003`, `aspis.bind`, until a real bind has used it, and `0x0206`, `aspis.manager`, and `0x0214`, `aspis.bind.grants`, until C19 serves them.
+   - **Numbers already used are kept:** those in published locks (`0x0001`, `0x0003`, `0x0100`–`0x0110`, `0x0112`–`0x0114`, `0x0120`–`0x0122`, and the example `aspis.catalog`'s `0x0201`). `0x0111`, `aspis.kernel.boot_framebuffer`, is bound but unpublished until C24 builds its object. So are two of C18's: `0x0206`, `aspis.manager`, and `0x0214`, `aspis.bind.grants`, until C19 serves them. C18 published its third, `0x0003`, `aspis.bind`, once a real bind had used it.
 6. **The random field.** Every minted ID takes 40 bits of CSPRNG output from the entropy service ([0021](0021-entropy-before-keys.md), rule 1). Every reserved ID, and every node-authority ID below 2^16, has the random field 0. A value derived from the other fields would add no uniqueness. A per-node random salt would make well-known IDs impossible to compute from the node's UUID, and an undetected clone copies the salt anyway.
 7. **Sequence blocks.** Minted numbers start at 2^16. Under an authority other than the reserved one and a node's, every number below 2^16 is unused.
    - The holder of an authority's counter records the last number of a block durably before it issues any number from it. After a crash it resumes after the recorded number. Gaps are allowed, reuse never, and the counter never wraps ([0001](0001-object-identifiers.md), rule 4).

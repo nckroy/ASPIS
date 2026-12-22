@@ -48,7 +48,7 @@ Claude drafted this record from the options set out for the project owner, who a
 ## Decision
 
 1. **A bind is a call of `aspis.bind/1`.**
-   - `aspis.bind` is an IDL interface under the reserved authority, at `0x0003` ([0070](0070-the-object-id-format.md), rule 5), with one method, `bind`. C18 publishes `interfaces/aspis/bind/v1.idl`. So the bind gets generated grammars, vectors and the compatibility check like any interface, and its request, a trust-boundary parser, is fuzzed ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
+   - `aspis.bind` is an IDL interface under the reserved authority, at `0x0003` ([0070](0070-the-object-id-format.md), rule 5), with one method, `bind`. Its file is `interfaces/aspis/bind/v1.idl`, whose 1.0 C18 published. So the bind gets generated grammars, vectors and the compatibility check like any interface, and its request, a trust-boundary parser, is fuzzed ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
    - A client calls it on a **bind capability**: a badged capability to the manager's endpoint, whose badge the manager records as one that may bind, never as a session.
    - The request carries:
      - the object's ID, which may be left out when the bind capability names one object, and must match it when given. A manager that presents no object by ID, as the drivers and each volume's storage server don't ([0070](0070-the-object-id-format.md), rule 5), serves one object, itself, and a bind names it by leaving the field out;
@@ -134,7 +134,7 @@ sequenceDiagram
 - **Name lookups return IDs only until C39.** The name service holds no other manager's bind capability, so before a PDP clients bind with the grants their manifest entries gave them ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 5).
 - **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). How the root server hands the grant table to the new instance is C73's.
 - **Root slot 6 and SELF's field are named.** The kernel specification's startup block names `aspis.manager/1` in both. The kernel changes nothing: the session is a capability like any other.
-- **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. C18 publishes the first once a real bind has used it. C19, whose root server serves the manager session and calls the minter, publishes the other two, so both can still change until then.
+- **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. The first is published at 1.0: a client process has bound through a grant that a server process minted, on the kernel (the in-QEMU test's step R21). C19, whose root server serves the manager session and calls the minter, publishes the other two, so both can still change until then.
 - **The process manager takes over `aspis.manager/1`** for the processes it starts (C49).
 
 ## References
