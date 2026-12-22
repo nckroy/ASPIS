@@ -25,7 +25,8 @@
 
 use aspis_call::{
     MAX_INLINE,
-    client::{ClientChannel, Pull},
+    client::{ClientChannel, Pull, Transport},
+    header::ResponseHead,
     limits::Timing,
 };
 use aspis_rt::slots::CSlot;
@@ -130,9 +131,24 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
     }
 
     /// The count at which every call but a close stops from now on, whatever
-    /// its own deadline ([`Wire::not_after`]).
-    pub fn not_after(&mut self, count: Option<u64>) {
-        self.channel.transport().not_after(count);
+    /// its own deadline ([`Wire::not_after`]). Returns what it was.
+    pub fn not_after(&mut self, count: Option<u64>) -> Option<u64> {
+        self.channel.transport().not_after(count)
+    }
+
+    pub(crate) fn kernel(&self) -> &K {
+        &self.owned.kernel
+    }
+
+    pub(crate) fn timing(&self) -> Timing {
+        self.timing
+    }
+
+    /// The body of the last answer, which no answer spills until C18 adds
+    /// long messages.
+    pub(crate) fn last_body(&mut self) -> &[u8] {
+        let octets = self.channel.transport().answer();
+        octets.get(ResponseHead::OCTETS..).unwrap_or(&[])
     }
 
     /// Pulls a stream's next entries, at most `max_items` of them.

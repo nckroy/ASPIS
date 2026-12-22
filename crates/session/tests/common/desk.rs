@@ -326,6 +326,10 @@ pub struct Shop {
     /// served meanwhile.
     pub came: Vec<(Vec<CapIn<CSlot>>, Option<u64>)>,
     pub feeds: BTreeMap<u64, Feed>,
+    /// What a pull that has given every item says instead of nothing.
+    pub over: Option<Pulled>,
+    /// It gives the first item over and over, which breaks a stream's rules.
+    pub repeats: bool,
     cookie: u64,
     memory: CSlot,
     /// A session of another server's.
@@ -371,7 +375,14 @@ impl Shop {
 
 impl Source for Shop {
     fn pull(&mut self, cookie: u64, after: u64, out: &mut BatchWriter<'_>) -> Pulled {
-        for p in after + 1..=self.feeds[&cookie].last {
+        let last = self.feeds[&cookie].last;
+        if after >= last
+            && let Some(over) = &self.over
+        {
+            return over.clone();
+        }
+        let from = if self.repeats { 1 } else { after + 1 };
+        for p in from..=last {
             if out.item(p, &mut |w| w.u64(p)).is_err() {
                 break;
             }
@@ -515,7 +526,7 @@ fn session(label: &str) -> Issue<'_> {
     }
 }
 
-fn caller(k: &Thread, space: &'static Space, prefix: Prefix) -> Caller<'static, Thread> {
+pub fn caller(k: &Thread, space: &'static Space, prefix: Prefix) -> Caller<'static, Thread> {
     Caller {
         kernel: k.clone(),
         space,
@@ -622,6 +633,8 @@ impl Desk {
             total: 0,
             came: Vec::new(),
             feeds: BTreeMap::new(),
+            over: None,
+            repeats: false,
             cookie: 0,
             memory,
             elsewhere: None,
@@ -710,6 +723,11 @@ impl Desk {
         self.k.eventcount(ec);
         self.node.bind(&self.k, self.endpoint, ec);
         ec
+    }
+
+    /// How many streams are open.
+    pub fn streams(&self) -> usize {
+        self.server.borrow_mut().split().0.streams().len()
     }
 
     /// How many answers and one-way requests the server remembers.

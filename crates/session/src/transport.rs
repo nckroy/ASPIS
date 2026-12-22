@@ -93,9 +93,9 @@ impl<'a, K: Kernel> Wire<'a, K> {
     }
 
     /// The count at which every call but a close stops from now on, whatever
-    /// its own deadline. None: only that.
-    pub fn not_after(&mut self, count: Option<u64>) {
-        self.not_after = count;
+    /// its own deadline. None: only that. Returns what it was.
+    pub fn not_after(&mut self, count: Option<u64>) -> Option<u64> {
+        core::mem::replace(&mut self.not_after, count)
     }
 
     /// The kernel's deadline for a message. An error when that has passed: a
@@ -124,8 +124,10 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.kernel.now()
     }
 
+    /// The channel waits before it sends a call again. One that would come too
+    /// late isn't worth the wait.
     fn wait_until(&mut self, count: u64) -> bool {
-        self.kernel.sleep_until(count)
+        self.not_after.is_none_or(|l| count < l) && self.kernel.sleep_until(count)
     }
 
     fn request_id(&mut self) -> Option<RequestId> {

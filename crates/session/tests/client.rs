@@ -19,12 +19,13 @@ use aspis_session::{
 };
 use common::{
     CLOSE, DUP, END, Failed, GIVE, Gave, Mode, NOTE, OBJECT, READ, READY, RUN, TAKE, World, call,
-    leave, methods,
+    error, leave, methods, u,
 };
 use idl_rt::{
     cap::CapArg,
     channel::{CallOptions, CapOps, CapsOut, Channel, Deadline, Sent},
-    error::Outcome,
+    error::{Outcome, RpcError},
+    rpc::v1::errors::detail,
     wire::Writer,
 };
 
@@ -271,6 +272,28 @@ fn a_call_stops_at_the_count_it_may_not_pass() {
     assert_eq!(d[1..], [Some(1_600), Some(1_900), Some(2_600)]);
     drop(s);
     assert_eq!(w.open(), 0);
+    w.done();
+}
+
+/// A server that asks for the call again later is not waited for past it.
+#[test]
+fn a_call_isnt_sent_again_past_the_count_it_may_not_pass() {
+    let busy = RpcError::Overloaded(detail::Overloaded { unknown_: u() });
+    let octets = error(READY, Outcome::Refused, &busy, Some(400_000_000));
+    let w = World::new();
+    let mut s = w.session();
+    w.mode(Mode::Say(octets));
+    s.not_after(Some(1_300));
+    let e = s.stream_ready(3).unwrap_err();
+    assert_eq!(e.error.name(), Some("overloaded"));
+    assert_eq!((w.sent().len(), w.node.now()), (1, 1_000));
+    // With the time for it, it is.
+    s.not_after(Some(9_000));
+    s.stream_ready(3).unwrap_err();
+    assert!(w.sent().len() > 1);
+    assert!(w.node.now() >= 1_400);
+    w.mode(Mode::Answer);
+    drop(s);
     w.done();
 }
 

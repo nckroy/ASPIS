@@ -25,7 +25,8 @@
 //!
 //! **Failures** are scripted for each thread: for its next call or send
 //! ([`Thread::fault`]), or for any operation by its number
-//! ([`Thread::fault_at`]).
+//! ([`Thread::fault_at`]) or by what it is ([`Thread::before`]), which can
+//! also have something else happen just before it.
 //!
 //! What it holds to the kernel's rules: rights, badges, the derivation tree,
 //! what a transfer does with receive slots, when a reply finds no caller, and
@@ -235,6 +236,7 @@ struct ThreadState {
     ops: usize,
     faults: Vec<(usize, Fault)>,
     next: VecDeque<Option<Fault>>,
+    hooks: Vec<Hook>,
     /// It waits for something other than a message.
     waits: bool,
     canceled: bool,
@@ -244,9 +246,14 @@ struct ThreadState {
 /// Far more than any test needs: a server that loops fails its test here, and
 /// doesn't fill the memory with its log.
 const TURN_OPS: usize = 10_000;
+/// The same for all that a node's threads do: a client that loops makes the
+/// server run a turn each time.
+const NODE_OPS: usize = 100_000;
 
 type Turn = Box<dyn FnMut()>;
 type Event = Box<dyn FnOnce()>;
+/// Which operation it comes before, and what it does.
+type Hook = (fn(&Op) -> bool, Box<dyn FnOnce() -> Option<Fault>>);
 
 #[derive(Default)]
 struct State {
@@ -261,6 +268,7 @@ struct State {
     running: BTreeSet<usize>,
     /// Operations since the outermost turn began.
     turn_ops: usize,
+    ops: usize,
     events: Vec<(u64, Event)>,
     log: Vec<(usize, Op)>,
     lost: usize,
@@ -687,6 +695,13 @@ impl Thread {
         self.state(|t| t.faults.push((t.ops + n, fault)));
     }
 
+    /// Runs `f` once, just before the thread's next operation that `which`
+    /// picks. That one then goes wrong as `f` says. Of several for one
+    /// operation, only the first runs.
+    pub fn before(&self, which: fn(&Op) -> bool, f: impl FnOnce() -> Option<Fault> + 'static) {
+        self.state(|t| t.hooks.push((which, Box::new(f))));
+    }
+
     /// Cancels what the thread waits for, if it waits.
     pub fn cancel(&self) {
         let mut s = self.node.0.borrow_mut();
@@ -712,11 +727,20 @@ impl Thread {
 
     /// Records an operation, and says what goes wrong with it.
     fn op(&self, op: Op) -> Option<Fault> {
+        let hook = self.state(|t| {
+            let i = t.hooks.iter().position(|h| (h.0)(&op))?;
+            Some(t.hooks.remove(i).1)
+        });
+        let hooked = hook.and_then(|f| f());
         let mut s = self.node.0.borrow_mut();
         let message = matches!(op, Op::Call(_) | Op::Send(_));
         if !s.running.is_empty() && !std::thread::panicking() {
             s.turn_ops += 1;
             assert!(s.turn_ops <= TURN_OPS, "a server's turn doesn't end");
+        }
+        if !std::thread::panicking() {
+            s.ops += 1;
+            assert!(s.ops <= NODE_OPS, "the test doesn't end");
         }
         s.log.push((self.id, op));
         let t = &mut s.threads[self.id];
@@ -724,6 +748,9 @@ impl Thread {
         t.ops += 1;
         if let Some(i) = t.faults.iter().position(|f| f.0 == n) {
             return Some(t.faults.remove(i).1);
+        }
+        if hooked.is_some() {
+            return hooked;
         }
         if message {
             t.next.pop_front().flatten()

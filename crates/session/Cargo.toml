@@ -35,6 +35,8 @@ aspis-startup-block = { workspace = true, optional = true }
 aspis-session = { workspace = true, features = ["testing"] }
 # IdSource at any count, which the process's counter is checked against.
 aspis-call = { workspace = true, features = ["testing"] }
+# The startup block that a program's start decodes.
+aspis-startup-block.workspace = true
 # The kernel's statuses as the library returns them, for the result table.
 aspis-kil-format.workspace = true
 kabi.workspace = true
@@ -70,6 +72,18 @@ path = "tests/client.rs"
 [[test]]
 name = "session"
 path = "tests/session.rs"
+
+[[test]]
+name = "bind"
+path = "tests/bind.rs"
+
+[[test]]
+name = "manager"
+path = "tests/manager.rs"
+
+[[test]]
+name = "stream"
+path = "tests/stream.rs"
 
 [[test]]
 name = "server"

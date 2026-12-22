@@ -14,6 +14,9 @@
 //!   under a client's channel.
 //! - [`session`]: [`Session`], a client's handle, which closes itself when
 //!   it is dropped.
+//! - [`bind`]: [`Binder`], which asks an object's manager for a session.
+//! - [`manager`]: [`Manager`], the process's session with whoever started it.
+//! - [`stream`]: [`Pull`], a client's end of a stream.
 //! - [`port`]: [`ServerPort`], the [`Port`](aspis_call::port::Port) under a
 //!   server's core.
 //! - [`server`]: [`Server`], an active server's checks at start and its loop.
@@ -44,19 +47,25 @@
 #[cfg(feature = "testing")]
 extern crate std;
 
+pub mod bind;
 pub mod ids;
 pub mod kernel;
+pub mod manager;
 pub mod port;
 pub mod server;
 pub mod session;
 pub mod space;
+pub mod stream;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod transport;
 
+pub use bind::{Binder, NotBound, Want};
 pub use kernel::{Kernel, Rt};
+pub use manager::Manager;
 pub use port::ServerPort;
 pub use server::{NotServing, Parts, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;
+pub use stream::Pull;
 pub use transport::{Caller, Wire};

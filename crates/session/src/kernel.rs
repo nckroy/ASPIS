@@ -185,6 +185,33 @@ pub(crate) fn internal(outcome: Outcome) -> LocalError {
     }
 }
 
+/// The limit of a wait passed.
+pub(crate) fn deadline_passed(outcome: Outcome) -> LocalError {
+    let d = detail::DeadlinePassed {
+        unknown_: unknown(),
+    };
+    let error = RpcError::DeadlinePassed(d);
+    LocalError { outcome, error }
+}
+
+/// The thread was canceled while it waited.
+pub(crate) fn canceled(outcome: Outcome) -> LocalError {
+    let d = detail::Canceled {
+        unknown_: unknown(),
+    };
+    let error = RpcError::Canceled(d);
+    LocalError { outcome, error }
+}
+
+/// What came can't be read, or breaks a rule.
+pub(crate) fn malformed(outcome: Outcome) -> LocalError {
+    let d = detail::Malformed {
+        unknown_: unknown(),
+    };
+    let error = RpcError::Malformed(d);
+    LocalError { outcome, error }
+}
+
 /// What a body too long for a message gets, until C18 adds long messages.
 pub(crate) fn too_large() -> LocalError {
     LocalError {
@@ -335,12 +362,7 @@ fn message(octets: &[u8], caps: &Caps) -> Option<(Bytes<960>, Bounded<u64, 3>)> 
 }
 
 fn endpoint_message(octets: &[u8], caps: &Caps) -> Result<endpoint::plain::Message, Stopped> {
-    let too_long = LocalError {
-        outcome: Outcome::Refused,
-        error: RpcError::Malformed(detail::Malformed {
-            unknown_: unknown(),
-        }),
-    };
+    let too_long = malformed(Outcome::Refused);
     let (data, caps) = message(octets, caps).ok_or(Stopped::Other(too_long))?;
     Ok(endpoint::plain::Message {
         label: 0,
