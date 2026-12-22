@@ -23,7 +23,7 @@
 //! to 48, C21's to 49, and the shards to 7, C18's `call-reader` to 50, C28's
 //! five to 55, C27's three to 58, and the shards to eight, C31's one to 59,
 //! C25's one to 60, C75's two to 62, C29's four to 66, and the shards to
-//! nine, C30a's one to 67, 8 or 7 targets each.
+//! nine, C30a's one to 67, C75's `net-dhcp` to 68, 8 or 7 targets each.
 
 use std::{fs, process::Command};
 

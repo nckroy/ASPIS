@@ -1775,6 +1775,27 @@ pub const NET_STACK: Target = Target {
     dict: dict::net_frame,
 };
 
+/// A message from a DHCPv6 server, against a second reader (C75;
+/// [`net_targets`]).
+pub const NET_DHCP: Target = Target {
+    name: "net-dhcp",
+    chunk: "C75",
+    adr: "0089, rules 2 and 11; 0068, rules 4 and 5",
+    paths: &["crates/net"],
+    // Not aspis-crypto: the exchange's names are fixed, and no hash is made.
+    extra_paths: &[],
+    max_len: net_targets::DHCP_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: net_targets::dhcp,
+    kinds: &net_targets::DHCP_KINDS,
+    kinds_of: net_targets::dhcp_kinds,
+    seeds: net_targets::dhcp_seeds,
+    dict: dict::net_dhcp,
+};
+
 /// What a peer's datagrams do to an endpoint and a connection of the
 /// vendored quinn-proto, under keys that the target knows (C29;
 /// [`quic_targets`]). QUIC has no ABNF here: RFC 9000's own notation
@@ -1939,7 +1960,7 @@ pub const AUTHZ_STATE: Target = Target {
 /// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
-/// [`key_targets`]), the network's two `net-` rows (C75; [`net_targets`]),
+/// [`key_targets`]), the network's three `net-` rows (C75; [`net_targets`]),
 /// C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
 /// ([`rpc_targets`]), and the authorization service's `authz-state` (C30a;
 /// [`authz_targets`]), which is last. The order matters: the nightly deals
@@ -2010,6 +2031,7 @@ pub const TARGETS: &[Target] = &[
     KEY_RECORD,
     NET_FRAME,
     NET_STACK,
+    NET_DHCP,
     QUIC_DATAGRAM,
     RPC_FRAME,
     RPC_TRANSLATE,
@@ -2020,7 +2042,7 @@ pub const TARGETS: &[Target] = &[
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 67
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 68
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
