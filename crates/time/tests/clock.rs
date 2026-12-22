@@ -55,8 +55,18 @@ fn trusting(floor: i64) -> Clock {
 }
 
 /// A clock that a person set at `START` to a day after the build date, with
-/// a hardware clock beside it that says the same.
+/// a hardware clock beside it that says the same, and says it again.
 fn set() -> Clock {
+    let mut clock = unproven();
+    clock
+        .reading(CLOCK, &exact(after_build(DAY), START), START)
+        .unwrap();
+    assert!(clock.record().trust.is_some());
+    clock
+}
+
+/// The same before the hardware clock said it again.
+fn unproven() -> Clock {
     let (mut clock, _) = ready();
     clock
         .reading(CLOCK, &exact(after_build(DAY), START), START)
@@ -162,6 +172,16 @@ fn an_untrusted_clock_is_only_shown() {
     // "Yes, that's right" passes on what was shown.
     let got = clock.confirm(shown.time.unwrap(), shown.at, false, START + 20 * S);
     assert_eq!(got, Ok(1));
+    // It is stored once a later reading agrees.
+    assert_eq!(clock.record().trust, None);
+    assert!(clock.clock(START + 20 * S).trusted);
+    let again = Reading {
+        earliest: after_build(DAY + 20 * S),
+        before: START + 20 * S,
+        after: START + 20 * S,
+        ..reading
+    };
+    clock.reading(CLOCK, &again, START + 20 * S).unwrap();
     let trust = clock.record().trust.unwrap();
     // Half of 1.2 s and the person's second, and 20 s of drift for each.
     assert_eq!((trust.offset_ms, trust.error_ms), (0, 1_605));
@@ -559,6 +579,10 @@ fn a_clock_is_trusted_if_it_was_read_lately() {
             State::HOLDOVER
         };
         assert_eq!(clock.state(now), state, "{age}");
+        assert_eq!(clock.record().trust, None, "nothing has proven it");
+        let again = exact(after_build(DAY + ahead + age), now);
+        clock.reading(CLOCK, &again, now).unwrap();
+        assert_eq!(clock.record().trust.is_some(), trusted, "{age}");
         if let Some(trust) = clock.record().trust {
             // The nearest millisecond, and an error of a second, what the
             // rounding took, and 35 s of drift.
@@ -577,6 +601,131 @@ fn a_clock_is_trusted_if_it_was_read_lately() {
 }
 
 #[test]
+fn a_later_reading_proves_the_offset_or_ends_it() {
+    // Taken at the moment of the confirmation or after it, and in line with
+    // the one before.
+    for (before, off, proven, trusted) in [
+        (START, 0, true, true),
+        (START + 10 * S, 0, true, true),
+        // Taken before, and handed in after.
+        (START - 1, 0, false, true),
+        // 1 s of the drift, and no more: the readings have no width.
+        (START + 10_000 * S, S, true, true),
+        (START + 10_000 * S, S + 1, false, false),
+        (START + 10 * S, S, false, false),
+        (START + 10 * S, 30 * S, false, false),
+        (START + 10 * S, 300 * DAY, false, false),
+        (START - 1, 30 * S, false, false),
+    ] {
+        let what = format!("{before}, {off} ahead");
+        let mut clock = unproven();
+        let time = date(
+            i128::from(BUILD + 86_400) * i128::from(S) + i128::from(before) - i128::from(START)
+                + i128::from(off),
+        );
+        clock
+            .reading(CLOCK, &exact(time, before), before.max(START))
+            .unwrap();
+        let now = before.max(START);
+        assert_eq!(clock.record().trust.is_some(), proven, "{what}");
+        assert_eq!(clock.clock(now).trusted, trusted, "{what}");
+        assert_eq!(clock.now(now).is_ok(), trusted, "{what}");
+        let want = (!trusted).then_some(Problem::JUMPED);
+        assert_eq!(problem(&clock), want, "{what}");
+        if trusted {
+            continue;
+        }
+        // Neither time nor honest readings bring the date back. A person
+        // does.
+        assert_eq!(clock.state(now), State::UNSYNCHRONIZED);
+        assert_eq!(clock.next_change(now), None);
+        let at = now + 10 * S;
+        clock.reading(CLOCK, &exact(honest(at), at), at).unwrap();
+        assert_eq!(clock.state(at), State::UNSYNCHRONIZED);
+        assert!(!clock.raise_floor(at));
+        clock.confirm(honest(at), at, false, at).unwrap();
+        assert_eq!(clock.state(at), State::SYNCHRONIZED);
+        assert_eq!(problem(&clock), None);
+    }
+}
+
+#[test]
+fn an_answer_from_before_a_tear_is_refused() {
+    let day = |at: u64| after_build(DAY + at - START);
+    // The clock is untrusted, trusted, or trusted and jumped.
+    for clock in [ready().0, set(), unproven()] {
+        let mut clock = clock;
+        for at in [START, START + 10 * S] {
+            clock.reading(CLOCK, &exact(day(at), at), at).unwrap();
+        }
+        // An hour is missing from the count between 10 and 20 s.
+        let tear = START + 20 * S;
+        let read = exact(day(tear + HOUR), tear);
+        clock.reading(CLOCK, &read, tear).unwrap();
+        let now = tear + S;
+        for (at, good) in [
+            (START, false),
+            (START + 10 * S, false),
+            (tear - 1, false),
+            (tear, true),
+            (now, true),
+        ] {
+            let mut clock = clock.clone();
+            let before = clock.status(now);
+            let got = clock.confirm(day(at + HOUR), at, true, now);
+            if good {
+                assert_eq!(got, Ok(clock.confirmed()), "{at}");
+                continue;
+            }
+            assert_eq!(got, Err(Refused::ClockMoved), "{at}");
+            assert_eq!(clock.status(now), before, "nothing changed");
+        }
+    }
+    // Small steps in one direction add up: half a second each.
+    let (mut clock, _) = ready();
+    let mut tore = None;
+    for n in 0..20 {
+        let at = START + n * 10 * S;
+        let read = Reading {
+            width: S,
+            ..exact(day(at + n * S / 2), at)
+        };
+        clock.reading(CLOCK, &read, at).unwrap();
+        if tore.is_none() && clock.clone().confirm(day(at), START, false, at).is_err() {
+            tore = Some(n);
+        }
+    }
+    assert_eq!(tore, Some(3));
+}
+
+#[test]
+fn the_window_comes_before_the_floor() {
+    // The floor is a second below the time, and the window a minute.
+    let at = START + 10 * S;
+    for (back, want) in [
+        (2 * S, None),
+        (3 * S, Some(Problem::BEFORE_FLOOR)),
+        (59 * S, Some(Problem::BEFORE_FLOOR)),
+        (62 * S, Some(Problem::JUMPED)),
+        (HOUR, Some(Problem::JUMPED)),
+        (DAY, Some(Problem::JUMPED)),
+    ] {
+        let mut clock = set();
+        clock.reading(CLOCK, &exact(honest(at), at), at).unwrap();
+        assert!(clock.raise_floor(at));
+        let off = date(honest(at).as_nanos() - i128::from(back));
+        clock.reading(CLOCK, &exact(off, at), at).unwrap();
+        assert_eq!(problem(&clock), want, "{back}");
+        assert_eq!(clock.now(at).is_err(), want == Some(Problem::JUMPED));
+    }
+    // 1970, which is what a clock without a battery says.
+    let mut clock = set();
+    clock.reading(CLOCK, &exact(Date::MIN, at), at).unwrap();
+    assert_eq!(problem(&clock), Some(Problem::JUMPED));
+    assert_eq!(clock.now(at), Err(State::UNSYNCHRONIZED));
+}
+
+#[test]
 fn the_worst_honest_offset_fits_in_its_limit() {
     let (mut clock, _) = ready();
     // The widest and slowest reading, 35 s old, and an answer that took an
@@ -587,13 +736,19 @@ fn the_worst_honest_offset_fits_in_its_limit() {
         before: 2 * HOUR,
         after: 2 * HOUR + 500 * MS,
     };
-    clock.reading(CLOCK, &read, read.after).unwrap();
     let now = read.after + 35 * S;
+    // The clock was there when the question was asked.
+    let first = Reading {
+        earliest: after_build(DAY - HOUR + 34 * S),
+        before: now - HOUR - S,
+        after: now - HOUR - 500 * MS,
+        ..read
+    };
+    clock.reading(CLOCK, &first, first.after).unwrap();
+    clock.reading(CLOCK, &read, read.after).unwrap();
     clock
         .confirm(after_build(DAY - HOUR), now - HOUR, false, now)
         .unwrap();
-    let error = u64::from(clock.record().trust.unwrap().error_ms) * MS;
-    assert!((2_100 * MS..=LARGEST_OFFSET_ERROR).contains(&error));
     // The same reading again, 10 s old.
     let read = Reading {
         earliest: after_build(DAY + 30 * S),
@@ -606,9 +761,22 @@ fn the_worst_honest_offset_fits_in_its_limit() {
     next.reading(CLOCK, &read, now).unwrap();
     assert_eq!(next.state(now), State::SYNCHRONIZED);
     assert!(next.now(now).unwrap().uncertainty <= LARGEST_READING);
+    // It was taken before the confirmation, so the one after it proves the
+    // offset.
+    assert_eq!(next.record().trust, None);
+    let later = Reading {
+        earliest: after_build(DAY + 40 * S),
+        before: read.before + 10 * S,
+        after: read.after + 10 * S,
+        ..read
+    };
+    next.reading(CLOCK, &later, later.after).unwrap();
+    let record = next.record();
+    let error = u64::from(record.trust.unwrap().error_ms) * MS;
+    assert!((2_100 * MS..=LARGEST_OFFSET_ERROR).contains(&error));
     // As the first of a run it is alone.
     let (mut next, _) = ready();
-    next.take_in(&clock.record(), now);
+    next.take_in(&record, now);
     next.reading(CLOCK, &read, now).unwrap();
     let most = next.now(now).unwrap().uncertainty;
     assert!((2_800 * MS..=LARGEST_READING).contains(&most), "{most}");

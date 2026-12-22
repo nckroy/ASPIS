@@ -21,12 +21,12 @@ m-submit--rep---opt = m-submit--rep---unknown
 m-clock--req = %x00.00.00.00
 
 ; method 2 "clock": the reply
-m-clock--rep = u64 bool t-store-state u64 u64 m-clock--rep---tail
+m-clock--rep = u64 bool t-store-state u64 u64 bool m-clock--rep---tail
 m-clock--rep--time = %x00.01 %x00.00.00.0C u1--t-date
 m-clock--rep--problem = %x00.04 %x00.00.00.01 t-problem
 m-clock--rep---unknown = m-clock--rep---unknown-tag octets
-m-clock--rep---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
+m-clock--rep---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
+    ; constraint: at least 9
 m-clock--rep---tail = tail-count *m-clock--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-clock--rep---opt elements
@@ -104,6 +104,16 @@ e-loading---tail = tail-count *e-loading---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-loading---opt elements
 e-loading---opt = e-loading---unknown
+
+; error "clock_moved": its detail
+e-clock-moved = e-clock-moved---tail
+e-clock-moved---unknown = e-clock-moved---unknown-tag octets
+e-clock-moved---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-clock-moved---tail = tail-count *e-clock-moved---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-clock-moved---opt elements
+e-clock-moved---opt = e-clock-moved---unknown
 
 ; problem
 t-problem = u8

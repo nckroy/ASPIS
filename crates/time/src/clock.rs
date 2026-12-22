@@ -15,13 +15,30 @@
 //! the hardware clock beside it. The clock's uncertainty is measured
 //! against that, not against true UTC.
 //!
+//! **The hardware clock isn't trusted for good at once.** Its offset rests on
+//! the reading beside the confirmation, and the machine may have stood still
+//! since, or the driver may have lied once. So the trust is *unproven* until
+//! a reading that was taken later agrees, and [`Clock::record`] leaves it
+//! out until then. If that reading disagrees, the trust is dropped, and
+//! there is no date until a person is asked again.
+//!
+//! **The count stands still when the machine does.** Nothing can say so but
+//! the hardware clock. The clock's *line* is what all its readings, trusted
+//! or not, have allowed since they last agreed. A reading that misses the
+//! line *tears* it, and begins a new one. An answer that speaks of a moment
+//! before the line began is refused, since nothing says that the count has
+//! kept up since then.
+//! **Until the next reading, and without a hardware clock for good, such a
+//! time isn't in the uncertainty.**
+//!
 //! **A hardware clock can't lead the date away.** The clock's *anchor* is
 //! the time that the last confirmation gave, or the first reading of this
 //! run. A reading must lie wholly in the *window*: [`WINDOW`] on each side
 //! of the anchor's line, and [`PPM`] of the time since. Neither a rate nor a
 //! number of readings is limited, since none of them moves the window. A
 //! reading outside it says that the clock jumped, and then there is no date
-//! until a person confirms one, or the clock is back where it was.
+//! until a person confirms one, or the clock is back where it was. One
+//! inside the window and below the floor is passed over.
 //!
 //! **The floor** is a date that no answer is below. It rises to the earliest
 //! that it can be with every record that is written, and only a confirmation
@@ -218,6 +235,11 @@ pub enum Refused {
     Loading,
     /// The moment is in the future, or over [`LONGEST_ANSWER`] ago.
     BadMoment,
+    /// The hardware clock doesn't say that the count has kept up since the
+    /// moment. They have moved apart: the machine stood still, or the clock
+    /// was set. Or its first reading came later. The person is to be asked
+    /// again.
+    ClockMoved,
     /// The time is before the service was built, on this date.
     BeforeBuild(Date),
     /// The time is before the floor.
@@ -254,6 +276,8 @@ pub struct Shown {
     pub store: StoreState,
     pub confirmed: u64,
     pub durable: u64,
+    /// Whether the record on the disk trusts the hardware clock.
+    pub trust_stored: bool,
 }
 
 /// What became of a stored record.
@@ -277,6 +301,9 @@ pub struct Clock {
     /// In whole seconds, as it is stored.
     floor: i128,
     trust: Option<Trust>,
+    /// While no reading from after the confirmation has agreed with the
+    /// trust: when that was.
+    unproven: Option<u64>,
     estimate: Option<Span>,
     /// There is one whenever there is an estimate.
     anchor: Option<Anchor>,
@@ -286,6 +313,10 @@ pub struct Clock {
     last_good: Option<u64>,
     /// The last reading, as it came.
     candidate: Option<Span>,
+    /// What all readings since the last tear allow, as they came.
+    line: Option<Span>,
+    /// When it began: at the first reading of this run, or after a tear.
+    began: Option<u64>,
     problem: Option<Problem>,
     confirmed: u64,
     /// The latest that it could be when the last confirmation was given.
@@ -293,6 +324,7 @@ pub struct Clock {
     /// The last confirmation whose record is on the disk.
     pub(crate) durable: u64,
     pub(crate) store: StoreState,
+    pub(crate) trust_stored: bool,
 }
 
 impl Clock {
@@ -304,16 +336,20 @@ impl Clock {
             build,
             floor: build,
             trust: None,
+            unproven: None,
             estimate: None,
             anchor: None,
             jumped_reach: None,
             last_good: None,
             candidate: None,
+            line: None,
+            began: None,
             problem: None,
             confirmed: 0,
             said: 0,
             durable: 0,
             store: StoreState::LOADING,
+            trust_stored: false,
         }
     }
 
@@ -345,6 +381,9 @@ impl Clock {
     }
 
     /// The date, if it may be relied on. If not, the state that says why.
+    ///
+    /// The uncertainty doesn't cover time in which the machine stood still,
+    /// until a reading has shown it (module docs).
     pub fn now(&self, now: u64) -> Result<Answer, State> {
         let state = self.state(now);
         match self.guess(now) {
@@ -384,6 +423,7 @@ impl Clock {
             store: self.store,
             confirmed: self.confirmed,
             durable: self.durable,
+            trust_stored: self.trust_stored,
         }
     }
 
@@ -446,9 +486,15 @@ impl Clock {
             ..read.forward(reading.after)
         };
         self.candidate = Some(candidate);
+        let tore = self.follow(candidate);
         if let Some(trust) = self.trust {
             let span = candidate.moved(trust.offset(), trust.error()).forward(now);
-            match self.judge(span, now) {
+            let judged = if tore && self.unproven.is_some() {
+                Err(Problem::JUMPED)
+            } else {
+                self.judge(span, now)
+            };
+            match judged {
                 Ok(taken) => {
                     self.estimate = Some(Span {
                         earliest: taken.earliest.max(self.floor),
@@ -457,6 +503,17 @@ impl Clock {
                     self.last_good = Some(now);
                     self.problem = None;
                     self.jumped_reach = None;
+                    if self.unproven.is_some_and(|at| reading.before >= at) {
+                        self.unproven = None;
+                    }
+                }
+                // An honest clock never gets here. Either the offset is
+                // wrong, or the time that was given is, and nobody can tell
+                // which.
+                Err(_) if self.unproven.is_some() => {
+                    self.drop_trust();
+                    self.jumped_reach = self.anchor.map(|a| a.reach(now));
+                    self.problem = Some(Problem::JUMPED);
                 }
                 Err(problem) => self.problem = Some(problem),
             }
@@ -464,13 +521,41 @@ impl Clock {
         Ok(())
     }
 
+    /// Holds a raw reading against the line, and says whether it tore. A
+    /// clock and a count that each keep to their drift never tear it, and
+    /// small steps in one direction do as soon as they add up.
+    fn follow(&mut self, read: Span) -> bool {
+        let line = self.line.unwrap_or(read);
+        let at = line.at.max(read.at);
+        self.began = self.began.or(Some(at));
+        let (line, read) = (line.forward(at), read.forward(at));
+        let both = Span {
+            earliest: line.earliest.max(read.earliest),
+            latest: line.latest.min(read.latest),
+            at,
+        };
+        let tore = both.earliest > both.latest;
+        if tore {
+            self.began = Some(at);
+        }
+        self.line = Some(if tore { read } else { both });
+        tore
+    }
+
+    fn drop_trust(&mut self) {
+        self.trust = None;
+        self.unproven = None;
+        self.last_good = None;
+    }
+
     /// What a trusted clock's reading makes of the estimate, or why it is
     /// refused.
     fn judge(&mut self, span: Span, now: u64) -> Result<Span, Problem> {
-        if span.latest < self.floor {
-            return Err(Problem::BEFORE_FLOOR);
-        }
+        let low = span.latest < self.floor;
         let (Some(estimate), Some(anchor)) = (self.estimate(now), self.anchor) else {
+            if low {
+                return Err(Problem::BEFORE_FLOOR);
+            }
             // The first of this run. A clock that is years ahead would take
             // the floor with it.
             if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
@@ -487,6 +572,9 @@ impl Clock {
             self.jumped_reach = Some(reach);
             return Err(Problem::JUMPED);
         }
+        if low {
+            return Err(Problem::BEFORE_FLOOR);
+        }
         let both = Span {
             earliest: span.earliest.max(estimate.earliest),
             latest: span.latest.min(estimate.latest),
@@ -502,8 +590,14 @@ impl Clock {
     }
 
     /// An administrator vouches that it was `time` at the moment `at`, and
-    /// for the hardware clock if it was read lately. Answers with the
-    /// confirmation's number, from 1 in each run.
+    /// for the hardware clock if it was read lately. If it wasn't, no clock
+    /// is trusted from now on. Answers with the confirmation's number, from 1
+    /// in each run.
+    ///
+    /// If a reading has shown since `at` that the machine stood still, the
+    /// time is no longer right, and is refused. So is one from before the
+    /// first reading. Without a reading since `at` nobody can know, and the
+    /// next one shows it.
     ///
     /// With `go_back`, the time may be below the floor, which it lowers.
     ///
@@ -523,6 +617,9 @@ impl Clock {
         }
         if now.checked_sub(at).is_none_or(|age| age > LONGEST_ANSWER) {
             return Err(Refused::BadMoment);
+        }
+        if self.began.is_some_and(|began| began > at) {
+            return Err(Refused::ClockMoved);
         }
         // Everything below compares times of the same moment.
         let span = Span {
@@ -553,6 +650,7 @@ impl Clock {
                 span.uncertainty().saturating_add(c.uncertainty()),
             )
         });
+        self.unproven = beside.map(|_| now);
         self.last_good = beside.map(|c| c.at);
         self.estimate = Some(span);
         self.anchor = Some(Anchor {
@@ -582,7 +680,9 @@ impl Clock {
         let floor = i128::from(record.floor).saturating_mul(SECOND.into());
         self.floor = self.floor.max(floor);
         if self.confirmed == 0 {
+            // It was proven before it was stored.
             self.trust = record.trust;
+            self.unproven = None;
             return Taken::Whole;
         }
         // With the floor in it already. Only a clock that went astray since
@@ -593,11 +693,10 @@ impl Clock {
                 Taken::Floor
             }
             _ => {
-                self.trust = None;
+                self.drop_trust();
                 self.estimate = None;
                 self.anchor = None;
                 self.jumped_reach = None;
-                self.last_good = None;
                 self.problem = Some(Problem::BEFORE_FLOOR);
                 Taken::Overruled
             }
@@ -614,12 +713,12 @@ impl Clock {
         sure
     }
 
-    /// What to store.
+    /// What to store: the trust only once it is proven.
     pub fn record(&self) -> Record {
         Record {
             // It is a date's whole seconds.
             floor: date(self.floor).seconds(),
-            trust: self.trust,
+            trust: self.trust.filter(|_| self.unproven.is_none()),
         }
     }
 

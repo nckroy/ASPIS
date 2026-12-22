@@ -66,3 +66,7 @@ path = "tests/keeper.rs"
 [[test]]
 name = "keeper_random"
 path = "tests/keeper_random.rs"
+
+[[test]]
+name = "pauses"
+path = "tests/pauses.rs"
