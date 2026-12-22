@@ -478,8 +478,9 @@ fn a_change_selects_its_targets() {
     // object-id.abnf, initfs-parse, whose one-way check matches against
     // initfs.abnf, the call- targets, whose oracles match against
     // call-header.abnf, names-resolve, whose oracle matches against
-    // namespace.abnf, and x509-certificate, whose oracle matches against
-    // identity-uri.abnf.
+    // namespace.abnf, x509-certificate, whose oracle matches
+    // against identity-uri.abnf, and the tree- targets, whose oracles match
+    // against authorization-tree.abnf and the records' generated grammar.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -504,7 +505,10 @@ fn a_change_selects_its_targets() {
             "call-text",
             "idl-bind",
             "names-resolve",
-            "x509-certificate"
+            "x509-certificate",
+            "tree-proof",
+            "tree-root",
+            "tree-record"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -542,20 +546,30 @@ fn a_change_selects_its_targets() {
     let mut idl_rt = with_kernel(&idl4);
     idl_rt.extend(call);
     idl_rt.extend([DEVICE, "boot-manifest", "call-reader"]);
+    // C27's records are read through a generated binding, of their own
+    // interface, and hold object IDs.
+    let tree = ["tree-proof", "tree-root", "tree-record"];
+    idl_rt.push("tree-record");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
     idl.push(DEVICE);
+    idl.push("tree-record");
     assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
+    interfaces.push("tree-record");
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
         and(&["idl-decode", "idl-generated"], judged)
     );
     assert_eq!(names(&["interfaces/aspis/rpc/v1.idl"]), and(&idl3, judged));
+    assert_eq!(
+        names(&["interfaces/aspis/tree/record/v1.idl"]),
+        and(&and(&idl3, judged), &["tree-record"])
+    );
     assert_eq!(
         names(&["interfaces/aspis/bind/v1.idl"]),
         and(&idl3, runtime)
@@ -586,7 +600,8 @@ fn a_change_selects_its_targets() {
     // C08's crate selects its three targets, and the front end, which
     // hashes each canonical form with aspis-crypto's SHA3-256; so do its
     // vectors, which the crypto targets' seeds are made from. C28's five
-    // are certificates, whose keys and signatures it reads.
+    // are certificates, whose keys and signatures it reads. The tree-
+    // targets hash with it, and verify a composite signature.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -602,13 +617,11 @@ fn a_change_selects_its_targets() {
     ];
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
-    let with_store = and(&and(&own, &store), &x509);
-    assert_eq!(names(&["crates/crypto/src/hash.rs"]), with_store);
-    assert_eq!(
-        names(&["crates/crypto/tests/data/rfc8032.json"]),
-        with_store
-    );
-    assert_eq!(names(&["crates/crypto/Cargo.toml"]), with_store);
+    let stored = and(&own, &store);
+    let crypto = and(&and(&stored, &x509), &tree);
+    assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
+    assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
+    assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
     // C22's crates.
     assert_eq!(names(&["crates/store/src/mount.rs"]), store);
     assert_eq!(names(&["crates/gpt/src/read.rs"]), ["gpt-read"]);
@@ -621,7 +634,7 @@ fn a_change_selects_its_targets() {
     // aspis-x509's decoder; a crate's own manifest isn't the root one.
     assert_eq!(
         names(&["Cargo.toml"]),
-        and(&and(&own, &["initfs-parse"]), &x509)
+        and(&and(&and(&own, &["initfs-parse"]), &x509), &tree)
     );
     // C28's crate, its goldens among it.
     assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
@@ -691,7 +704,7 @@ fn a_change_selects_its_targets() {
         with(&["idl-names", "idl-front-end"])
     );
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
-    let core = and(&idl_call, &["x509-certificate"]);
+    let core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -699,6 +712,13 @@ fn a_change_selects_its_targets() {
         "grammars/identity-uri.vectors",
     ] {
         assert_eq!(names(&[file]), with(&["x509-certificate"]), "{file}");
+    }
+    // C27's crate, and its grammar and vectors. The records have their own.
+    assert_eq!(names(&["crates/tree/src/proof.rs"]), tree);
+    assert_eq!(names(&["crates/tree/tests/data/golden.txt"]), tree);
+    for file in ["authorization-tree.abnf", "authorization-tree.vectors"] {
+        let file = format!("grammars/{file}");
+        assert_eq!(names(&[&file]), with(&tree[..2]), "{file}");
     }
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too.
@@ -723,16 +743,18 @@ fn a_change_selects_its_targets() {
         names(&["grammars/object-id.vectors"]),
         with(&["object-id-text"])
     );
-    // And the kernel rows, whose interfaces' numbers are its table's, and
-    // C18's targets that read a binding's names and numbers.
+    // And the kernel rows, whose interfaces' numbers are its table's,
+    // C18's targets that read a binding's names and numbers, C28's, whose
+    // identities hold an ID, and the tree- targets, whose keys are made of
+    // them.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
     id.push(DEVICE);
     // The store keeps objects by their IDs.
     id.extend(store);
-    // And C28's, whose identities hold one.
     id.extend(x509);
+    id.extend(tree);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -911,9 +933,10 @@ fn nightly_shards() {
     // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to
     // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
-    // 8 or 7 each; C28's five to 55, 8 or 7 each. At 57 targets a shard
-    // would hold 9 (466 s), and an eighth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
+    // the shards to 8, 8 or 7 each. At 65 targets a shard would hold 9 (466
+    // s), and a ninth comes (docs/design/call-language.md, "Seams for
+    // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1025,6 +1048,9 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("entropy-core"), ["crates/entropy/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
+    }
+    for name in TARGETS.iter().filter(|t| t.chunk == "C27").map(|t| t.name) {
+        assert_eq!(dirs(name), ["crates/tree/src"], "{name}");
     }
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.

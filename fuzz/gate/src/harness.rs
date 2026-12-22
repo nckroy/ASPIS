@@ -927,7 +927,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// A nightly shard, `i/n` with 1 ≤ i ≤ n. The nightly runs as a matrix of
-/// [`NIGHTLY_SHARDS`](crate::NIGHTLY_SHARDS) shards, seven since C21, and
+/// [`NIGHTLY_SHARDS`](crate::NIGHTLY_SHARDS) shards, eight since C27, and
 /// takes one more when a shard's share of its budget gets too short
 /// (docs/design/call-language.md, "The harness", "Seams for later",
 /// `--shard`).

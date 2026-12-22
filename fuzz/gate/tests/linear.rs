@@ -561,6 +561,12 @@ fn parsers_scale_linearly() {
         let most = (stream::READER_MAX as u64 - 19) / 9;
         let (small, large) = (long(most / 16), long(most));
         scales_linearly("call-reader, a batch", &small, &large, stream::reader);
+        // C27's records: as many later fields as fit, at a sixteenth of the
+        // limit and at the limit.
+        use fuzz_gate::tree_targets::{later_fields, record, record_kinds};
+        let (small, large) = (later_fields(4_096), later_fields(65_536));
+        assert_eq!(record_kinds(&large), ["later-field", "realm"]);
+        scales_linearly("tree-record, later fields", &small, &large, record);
     });
 }
 

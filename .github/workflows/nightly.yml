@@ -34,7 +34,7 @@
 # and on 8 cores, two boots of 19 to 26 s each. Two jobs share all of it.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
-# corpus, in seven shards, and the ABNF differential on 20,000 generated
+# corpus, in eight shards, and the ABNF differential on 20,000 generated
 # cases; the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
 # self-test, then four seeds of 10 minutes each, which must reach every
 # method and fault kind together; and TLC with the nightly constants (C12,
@@ -97,20 +97,21 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # seven shards: `--shard i/7` runs every seventh target from the i-th, 8 or
-  # 7 of the 55 in each (C17a's 13 kernel interface rows took the table from
-  # 15, and the shards from 2 to 5; C17b's three loader rows from 28; C18's
-  # eight rows from 31; C20a's device row is the 40th; C22's three rows from
-  # 40, and the shards to 6; C20b's two from 43; C19's boot manifest is the
-  # 46th; C23's two from 46; C21's is the 49th, and took the shards to 7;
-  # C18's `call-reader` is the 50th; C28's five from 50).
+  # eight shards: `--shard i/8` runs every eighth target from the i-th, 8 or 7
+  # of the 58 in each (C17a's 13 kernel interface rows took the table from 15,
+  # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
+  # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
+  # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
+  # C23's two from 46; C21's is the 49th, and took the shards to 7; C18's
+  # `call-reader` is the 50th; C28's five from 50; C27's three from 55, and
+  # the shards to 8).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
   # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets
   # a shard get 10 minutes each, and each one more shortens the others'
-  # share. Corpus loads, merges, the builds and coverage come on top. An
-  # eighth shard comes when a shard's share gets too short
+  # share. Corpus loads, merges, the builds and coverage come on top. A
+  # ninth shard comes when a shard's share gets too short
   # (docs/design/call-language.md, "Seams for later", `--shard`;
   # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
   # `fuzz_gate::NIGHTLY_SHARDS`, and `workflows_have_every_nightly_shard`
@@ -129,14 +130,14 @@ jobs:
   # The in-QEMU kernel-call fuzzer is a job of its own, `kernel-calls`,
   # below.
   fuzz:
-    name: Fuzz targets (shard ${{ matrix.shard }}/7)
+    name: Fuzz targets (shard ${{ matrix.shard }}/8)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'fuzz' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -202,11 +203,17 @@ jobs:
           path: build/fuzz/corpus
           key: fuzz-corpus-v2-s7-none
           restore-keys: fuzz-corpus-v2-s7-
+      - name: Fuzz corpus (shard 8)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s8-none
+          restore-keys: fuzz-corpus-v2-s8-
       - name: Keep the shard's own corpora
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          keep="$(cargo xtask fuzz list --shard "$SHARD/7" --names)"
+          keep="$(cargo xtask fuzz list --shard "$SHARD/8" --names)"
           mkdir -p build/fuzz/corpus
           for d in build/fuzz/corpus/*/; do
             [ -d "$d" ] || continue
@@ -225,7 +232,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends time; }
-          cargo xtask fuzz nightly --shard "$SHARD/7" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
+          cargo xtask fuzz nightly --shard "$SHARD/8" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
       - name: Save the fuzz corpus
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

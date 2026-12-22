@@ -405,6 +405,69 @@ pub fn idl_bind() -> Vec<Vec<u8>> {
     d
 }
 
+/// The object identifier in every signed root, the domain of the tree's
+/// hashes, and the values that its fields turn on: the numbers of the
+/// trees, a branch's bits, and a marker's lengths.
+fn tree() -> Vec<Vec<u8>> {
+    let mut d = literals(&["authorization-tree"]);
+    d.extend(be_integers());
+    d.extend((0..=16).map(|tree| vec![tree]));
+    for bits in [3u16, 4, 260, 261, 263, 264] {
+        d.push(bits.to_be_bytes().to_vec());
+    }
+    d
+}
+
+/// `tree-proof`: the tree's grammar and numbers; the paths and hashes of
+/// the golden file's smaller trees; and the lengths a marker may have
+/// (ADR 0084, rule 5).
+pub fn tree_proof() -> Vec<Vec<u8>> {
+    use crate::tree_targets::{FIXED, golden_words};
+    let mut d = tree();
+    d.extend([13, 17, 25, 26, 29, 31, 33].map(|len| vec![len]));
+    d.extend(golden_words("proof", 1));
+    d.extend(FIXED.iter().map(|t| t.model.root().to_vec()));
+    d
+}
+
+/// `tree-root`: the tree's grammar and numbers, and the realms, key IDs and
+/// hashes of the known roots.
+pub fn tree_root() -> Vec<Vec<u8>> {
+    use crate::{tree_model::body_hash, tree_targets::bodies};
+    let mut d = tree();
+    d.push(crate::tree_model::ALGORITHM.to_vec());
+    for (_, _, body) in bodies() {
+        d.extend([body.realm, body.key_id, body_hash(&body.octets())].map(|x| x.to_vec()));
+    }
+    d
+}
+
+/// `tree-record`: the generated grammar's literals, integers, each arm's
+/// number, the classes, kinds and dates that rule 10 turns on, and the
+/// reserved authority.
+pub fn tree_record() -> Vec<Vec<u8>> {
+    let mut d: Vec<_> = crate::tree_targets::RECORD_GRAMMAR
+        .literals()
+        .map(<[u8]>::to_vec)
+        .collect();
+    d.extend(be_integers());
+    d.extend((0..=11).map(|arm| vec![0, arm]));
+    d.extend([1, 3, 4, 5, 0x0d].map(|class| vec![0, class]));
+    for n in [
+        255u32,
+        0xff_ffff,
+        0x100_0000,
+        999_999_999,
+        1_000_000_000,
+        2_350,
+    ] {
+        d.push(n.to_be_bytes().to_vec());
+    }
+    d.push(604_800u64.to_be_bytes().to_vec());
+    d.push(vec![0xff; 16]);
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

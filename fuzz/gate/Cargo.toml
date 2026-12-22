@@ -25,8 +25,8 @@ kargs = { path = "../../crates/kargs" }
 idl = { path = "../../crates/idl" }
 idl-rt = { path = "../../crates/idl-rt" }
 # C09's object ID library (ADR 0070), for `object-id-text` and the IDL
-# targets' dictionaries. aspis-x509 below turns on the authority
-# derivation, which neither uses.
+# targets' dictionaries. aspis-x509 and aspis-tree below turn on the
+# authority derivation, which neither uses.
 aspis-object-id = { path = "../../crates/object-id", default-features = false }
 aspis-interfaces = { path = "../../crates/interfaces" }
 idl-fixtures = { path = "../../crates/idl-fixtures" }
@@ -100,6 +100,8 @@ aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
 # targets of C09 don't use. Its own differential against certval is in
 # ../x509-oracle, never here.
 aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
+# C27's authorization tree (ADR 0084), for the `tree-` targets.
+aspis-tree = { path = "../../crates/tree" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
@@ -177,3 +179,7 @@ path = "tests/coverage.rs"
 [[test]]
 name = "core_dump"
 path = "tests/core_dump.rs"
+
+[[test]]
+name = "tree"
+path = "tests/tree.rs"

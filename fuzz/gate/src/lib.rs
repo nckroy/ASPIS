@@ -17,8 +17,8 @@
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and
-//! `aspis-gpt`, C19's `aspis-boot`, C23's `aspis-names` and C28's
-//! `aspis-x509`, from their paths. It is `std` and host-only; the
+//! `aspis-gpt`, C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`
+//! and C27's `aspis-tree`, from their paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -85,6 +85,8 @@ pub mod repo;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
+pub mod tree_model;
+pub mod tree_targets;
 pub mod verdict;
 pub mod x509_targets;
 
@@ -1547,6 +1549,104 @@ pub const X509_PATH: Target = Target {
     dict: dict::x509_path,
 };
 
+/// The authorization tree's format (C27), which each of its targets reads.
+const TREE_PATHS: &[&str] = &[
+    "crates/tree",
+    "grammars/authorization-tree.abnf",
+    "grammars/authorization-tree.vectors",
+];
+
+/// What `aspis-tree` builds on besides: the core grammar that the tree's
+/// uses, the object ID library, `aspis-crypto`'s SHA3-256 and composite
+/// signature, and the root manifest, which pins its primitives.
+const TREE_EXTRA_PATHS: &[&str] = &[
+    "grammars/core.abnf",
+    "crates/object-id",
+    "crates/crypto",
+    "Cargo.toml",
+];
+
+/// A proof of what a fixed tree says about a path, and a stored node
+/// (C27; [`tree_targets`]).
+pub const TREE_PROOF: Target = Target {
+    name: "tree-proof",
+    chunk: "C27",
+    adr: "0084, rules 3 to 5 and 8; 0068, rules 4 and 5",
+    paths: TREE_PATHS,
+    extra_paths: TREE_EXTRA_PATHS,
+    max_len: tree_targets::PROOF_MAX,
+    // The longest proof, of 260 steps, checked, and made twice: 5 ms in
+    // the fuzz build. The first input builds the trees too, in 15 ms.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("authorization-tree", "tree-proof")),
+    run: tree_targets::proof,
+    kinds: tree_targets::PROOF_KINDS,
+    kinds_of: tree_targets::proof_kinds,
+    seeds: tree_targets::proof_seeds,
+    dict: dict::tree_proof,
+};
+
+/// A signed root, its body, and the order of roots (C27;
+/// [`tree_targets`]).
+pub const TREE_ROOT: Target = Target {
+    name: "tree-root",
+    chunk: "C27",
+    adr: "0084, rules 11 and 12; 0068, rules 4 and 5",
+    paths: TREE_PATHS,
+    extra_paths: TREE_EXTRA_PATHS,
+    max_len: tree_targets::ROOT_MAX,
+    // One composite signature verified: 2 ms in the fuzz build. The first
+    // input verifies the 12 known roots too, in 22 ms.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("authorization-tree", "signed-root")),
+    run: tree_targets::root,
+    kinds: tree_targets::ROOT_KINDS,
+    kinds_of: tree_targets::root_kinds,
+    seeds: tree_targets::root_seeds,
+    dict: dict::tree_root,
+};
+
+/// A stored record, and the path it is checked at (C27;
+/// [`tree_targets`]). Its grammar is the generated one of
+/// `aspis.tree.record/1`, so `grammar` is None, as for `idl-decode`.
+pub const TREE_RECORD: Target = Target {
+    name: "tree-record",
+    chunk: "C27",
+    adr: "0084, rules 9 and 10; 0068, rules 4 and 5",
+    paths: &["crates/tree"],
+    // The reference matcher, and what the interface's binding is made of.
+    extra_paths: &[
+        "crates/abnf",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/tree",
+        "grammars/core.abnf",
+        "crates/object-id",
+        "crates/crypto",
+        "Cargo.toml",
+    ],
+    max_len: tree_targets::RECORD_INPUT_MAX,
+    // The grammar judges each record that isn't over the limit. The
+    // slowest seed, the longest template, took 232 ms in the fuzz build
+    // on a laptop, and one filled up to 65,536 octets with later fields
+    // 265 ms: under a seventh of 2 s, for a CI runner 3 times as slow.
+    timeout_s: 2,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: tree_targets::record,
+    kinds: tree_targets::RECORD_KINDS,
+    kinds_of: tree_targets::record_kinds,
+    seeds: tree_targets::record_seeds,
+    dict: dict::tree_record,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1571,7 +1671,8 @@ pub const X509_PATH: Target = Target {
 /// [`stored_target`]), then C21's `entropy-core` ([`entropy_targets`]), then
 /// C18's `call-reader` ([`call_reader_target`]), apart from its others for
 /// the reason above. M4's rows follow: C28's five `x509-` rows
-/// ([`x509_targets`]), which are last. The order matters: the nightly deals
+/// ([`x509_targets`]), and the authorization tree's three `tree-` rows (C27;
+/// [`tree_targets`]), which are last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1632,16 +1733,19 @@ pub const TARGETS: &[Target] = &[
     X509_CRL,
     X509_BUNDLE,
     X509_PATH,
+    TREE_PROOF,
+    TREE_ROOT,
+    TREE_RECORD,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Seven, since C21, keep each shard at 8 or 7 of the 55
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 58
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and an eighth comes
+/// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 7;
+pub const NIGHTLY_SHARDS: usize = 8;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

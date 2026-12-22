@@ -243,6 +243,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-tree"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-virtio"
 version = "0.1.0"
 
@@ -808,6 +818,7 @@ dependencies = [
  "aspis-pci",
  "aspis-startup-block",
  "aspis-store",
+ "aspis-tree",
  "aspis-virtio",
  "aspis-x509",
  "fuzz-alloc",
