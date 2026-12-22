@@ -467,7 +467,7 @@ All but the last two are the format's or the library's.
 - **Deliberate breaks.** The code was broken on purpose in about a hundred ways, once, by hand-run scripts that aren't in the repository. Tests were added for most of the breaks that none caught. One is known to be uncaught still: a block that leaks after a failed insert, on a path that no test reaches.
 - **Fuzzing.** `store-format`, `store-mount` and `gpt-read` ([The harness](call-language.md#the-harness)) have had smoke runs only. Their CPU-hours and coverage reviews ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5) are owed.
 
-The nightly runs the seeded tests at 5 times the per-change count, not at the other crates' 20: that takes 160 seconds on an Apple M5 Max, too long for the nightly's step on CI's (continuous integration's) runners.
+The nightly runs the seeded tests at 5 times the per-change count, not at the other crates' 20: that takes over 160 seconds on an Apple M5 Max, too long for the nightly's step on CI's (continuous integration's) runners.
 
 ## 9. Choices C22 made
 
