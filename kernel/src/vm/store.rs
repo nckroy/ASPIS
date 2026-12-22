@@ -172,6 +172,10 @@ impl kvm::store::VmStore for KStore {
         arch::isb();
     }
 
+    fn dma_invalidate(&mut self, asid: u16, addresses: &[u64]) {
+        crate::smmu::device::invalidate(asid, addresses);
+    }
+
     fn sync_icache(&mut self, pa: u64) {
         crate::mm::space::sync_icache_page(pa);
     }

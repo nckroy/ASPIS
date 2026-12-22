@@ -263,8 +263,8 @@ pub struct ObjRec {
     pub job: Job,
     pub index: Root,
     pub resident: u64,
-    /// Pins: IPC-buffer registrations, summed over its pages, so a page two
-    /// threads register counts twice.
+    /// Pins: IPC-buffer registrations and DMA mappings (C20a), summed over
+    /// its pages, so a page two threads register counts twice.
     pub pinned: u64,
     /// A pager-backed object's default fetch timeout, in counts; a
     /// contiguous object's base physical address; 0 otherwise.

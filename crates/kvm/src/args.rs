@@ -102,6 +102,28 @@ pub const fn map_rights(word: u64) -> Result<MapRights, Status> {
     })
 }
 
+/// A DMA mapping's access word (C20a; ADR 0075, rule 2): 1 for a device
+/// that reads, 3 for one that writes too. Returns whether it writes. A
+/// device that only writes needs both: the table format has no write-only
+/// entry.
+pub const fn dma_access(word: u64) -> Result<bool, Status> {
+    match word {
+        1 => Ok(false),
+        3 => Ok(true),
+        _ => Err(Status::InvalidArgument),
+    }
+}
+
+/// A range of I/O addresses a driver may map (C20a; K86): `count` pages
+/// from `io`, page-aligned, at least one, from [`crate::dma::IO_BASE`] to
+/// 2^48. Returns its end.
+pub const fn io_range(io: u64, count: u64) -> Result<u64, Status> {
+    if io < crate::dma::IO_BASE {
+        return Err(Status::InvalidArgument);
+    }
+    address_range(io, count)
+}
+
 /// A mapping's fetch timeout: a duration in counts of the virtual count,
 /// at most 2^62, or the default of the pager-backed object its pages come
 /// from (K52; ADR 0056, rule 4).

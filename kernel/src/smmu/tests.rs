@@ -9,7 +9,8 @@
 //! with steps, whose piece of untyped memory comes from `free_piece` and is
 //! never returned, as the ITS's. It leaves the SMMU translating, every
 //! stream aborting, as the root server's setup will. It runs once every core
-//! is up, so after the tests that check that every piece is free. Injected
+//! is up, so after the tests that check that every piece is free. The
+//! devices' tests (`super::device_tests`) follow in the same test. Injected
 //! failures (`smmu::FAIL_AT`) fail a wait after the SMMU has done its work,
 //! since QEMU runs a whole batch inside the write of `CMDQ_PROD`; a command
 //! the architecture doesn't have shows a real one.
@@ -277,6 +278,7 @@ crate::kernel_smp_test!(smmu_sequence, {
     step_command_error(&mut sc, c, f);
     assert_on(&tables, &caps, f);
     sc.finish();
+    device_tests::steps(f);
 });
 
 /// Refusals, which change nothing: the wrong kinds, device memory, and a
@@ -304,6 +306,9 @@ fn step_refusals(sc: &mut Scratch, c: SlotRef, t: &Tables, f: Mmio) -> SlotRef {
     let dev = free_piece(true, 12);
     assert_eq!(run(c, dev), refused(Status::InvalidArgument, 0));
     assert_eq!(run(c, small), refused(Status::InvalidArgument, need));
+    // No device is made for a stream until the SMMU is set up.
+    let r = device::make_device(c, 8, small, 15, empty, &mut cap::budget());
+    assert_eq!(r, Ok(Err(Status::Unavailable)));
     assert_eq!(watermark(small), 0);
     // The SMMU's piece, dirtied: the first retype must zero it, since a
     // stream table that isn't zero lets devices through.

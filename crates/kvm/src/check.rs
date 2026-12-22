@@ -48,6 +48,14 @@
 //! record on either list is pending in the index, or decided with waiters
 //! left.
 //!
+//! For a device object ([`device`]; C20a): a mapping's slot holds a DMA
+//! binding exactly while its record is filling, live or ending; the records
+//! lie in the drivers' I/O addresses and don't overlap; each page a record
+//! counts is its object's own and pinned; and behind an SMMU, each is mapped
+//! in the device's tables, to the page's frame, never executable and
+//! writable only as the record says, with no other entry in the tables. So
+//! no device reaches a frame that isn't pinned, or that no mapping gives it.
+//!
 //! For the word-wait table ([`words`]): each bucket is a red-black tree in
 //! key order, whose waiters name it and wait on objects that hash to it
 //! (K34).
@@ -96,6 +104,17 @@ pub enum Broken {
     /// An address space's library word names no executable mapping of the
     /// library's code segment (C17a).
     Library { space: u64 },
+    /// A device object, and what of it isn't as [`crate::dma`] keeps it
+    /// (C20a).
+    Device { dev: u64, what: &'static str },
+}
+
+/// Checks the device object `d` (module docs).
+pub fn device<S: VmStore>(s: &S, d: crate::dma::Dev) -> Result<(), Broken> {
+    match crate::dma::broken(s, d) {
+        Some(what) => Err(Broken::Device { dev: d.0, what }),
+        None => Ok(()),
+    }
 }
 
 /// Checks every bucket of the word-wait table (module docs). Returns how

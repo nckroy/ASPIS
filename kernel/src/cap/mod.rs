@@ -278,6 +278,9 @@ impl Hooks for KernelHooks {
             // An interrupt handler's interrupt is masked before its slots
             // are cleared (C13b).
             Cap::IrqHandler { .. } => crate::irq::handler::zombify(cap),
+            // A device stops reaching memory before any of its mappings
+            // ends (C20a).
+            Cap::Device { ptr, .. } => crate::smmu::device::stop(*ptr),
             // A thread stops for good before its zombie clears its slots:
             // the units of the waits that ends (K23).
             _ => crate::sched::zombify(cap),
@@ -333,7 +336,9 @@ impl Hooks for KernelHooks {
         // (`kvm::mapping::unbind_step`), a memory object's pager endpoint
         // drops its unreceived requests (`kvm::pager::unbind_step`), and a
         // read-through clone's copy of its root's capability cuts the
-        // read-through (`kvm::reader::unbind_step`; K78).
+        // read-through (`kvm::reader::unbind_step`; K78). A device's copy of
+        // memory it reaches takes it out of the device's reach, and unpins
+        // it (`kvm::dma::unbind_step`; C20a).
         if let Some(u) = kvm::hooks::unbind_step(&mut KStore, slot, cap) {
             return u;
         }
@@ -344,11 +349,11 @@ impl Hooks for KernelHooks {
                 crate::ipc::unbind_entry(slot, cap);
                 1
             }
-            // A memory object's pager endpoint and a read-through clone's
-            // copy of its root's capability unbind in steps, through
-            // `kvm::hooks::unbind_step` above (C15; K78), so they never come
-            // here.
-            Some(Binding::PagerEndpoint | Binding::ReadThrough) => {
+            // A memory object's pager endpoint, a read-through clone's copy
+            // of its root's capability and a device's DMA mapping unbind in
+            // steps, through `kvm::hooks::unbind_step` above (C15; K78;
+            // C20a), so they never come here.
+            Some(Binding::PagerEndpoint | Binding::ReadThrough | Binding::Dma) => {
                 panic!("unbind of {cap:x?} at {:#x} past kvm", slot.0)
             }
             // A job's memory endpoint (C16): its request, received or not,
@@ -356,11 +361,6 @@ impl Hooks for KernelHooks {
             Some(Binding::MemoryEndpoint) => {
                 crate::job::unbind_memory_endpoint(slot);
                 1
-            }
-            // A device's DMA mapping (C20a): nothing maps one yet, and what
-            // will unmaps it from its stream here.
-            Some(Binding::Dma) => {
-                panic!("unbind of {cap:x?} at {:#x}, a DMA mapping", slot.0)
             }
             // A thread's binding (C12, C14, C15's IPC buffer): its role says
             // what to undo.
@@ -569,10 +569,16 @@ pub fn delete_with<P: Pending>(slot: SlotRef, budget: &mut Budget<P>) -> Result<
     r
 }
 
-/// Deletes every descendant of the capability in `slot`. On [`Preempted`],
-/// call again with the same slot to go on.
+/// Deletes every descendant of the capability in `slot`. Revoking a device
+/// then ends every mapping of it too, as ADR 0075, rule 2 asks (C20a). On
+/// [`Preempted`], call again with the same slot to go on.
 pub fn revoke_with<P: Pending>(slot: SlotRef, budget: &mut Budget<P>) -> Result<(), Preempted> {
-    let r = delete::revoke(&mut DirectSlots, &mut KernelHooks, slot, budget);
+    let mut r = delete::revoke(&mut DirectSlots, &mut KernelHooks, slot, budget);
+    if r.is_ok()
+        && let Cap::Device { ptr, .. } = cap(slot)
+    {
+        r = kvm::dma::end_mappings(&mut KStore, kvm::dma::Dev(ptr), budget);
+    }
     // Mapping records whose copies went (C15).
     crate::vm::reap();
     r

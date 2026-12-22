@@ -111,6 +111,10 @@ name = "destroy"
 path = "tests/destroy.rs"
 
 [[test]]
+name = "dma"
+path = "tests/dma.rs"
+
+[[test]]
 name = "wordwait"
 path = "tests/wordwait.rs"
 

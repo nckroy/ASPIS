@@ -15,9 +15,13 @@
 //! longer allow, a frame or right gone or the access flag cleared, is a
 //! missing invalidation, and so is a frame given back while one reaches
 //! it ([`Sys::check`], [`Sys::check_tlb`]).
+//!
+//! Its devices (C20a; [`dma`]) have a TLB of their own, which only
+//! `dma_invalidate` and a stream's stop clear.
 
 #![allow(dead_code)]
 
+pub mod dma;
 pub mod pager_actions;
 pub mod world;
 
@@ -643,6 +647,11 @@ pub struct Log {
     /// (kernel specification, "Zombies that drain first").
     pub hook_depth: u32,
     pub max_hook_depth: u32,
+    /// The device objects not finished yet, and what their translations
+    /// cache: by ASID and I/O page, the frame and whether it may be
+    /// written (C20a; [`dma`]).
+    pub devices: Vec<kvm::dma::Dev>,
+    pub dma_tlb: BTreeMap<(u16, u64), (u64, bool)>,
 }
 
 /// The model, shared: every handle `kvm` asks for is a copy of it.
@@ -1003,6 +1012,7 @@ impl JobMem for Sys {
             reach.is_empty(),
             "page {pa:#x} goes back to {job:?} while the TLB reaches it: {reach:x?}"
         );
+        self.no_device_reaches(pa);
         self.host(|h| h.give_page(job, usage, pa))
     }
 
@@ -1144,8 +1154,23 @@ impl Hooks for Sys {
         done
     }
 
+    fn zombify(&mut self, cap: &Cap) -> u32 {
+        if let Cap::Device { ptr, .. } = *cap {
+            self.stop_device(kvm::dma::Dev(ptr));
+        }
+        1
+    }
+
     fn finish(&mut self, cap: &Cap) -> u32 {
         self.log(|l| l.finished.push(*cap));
+        if let Cap::Zombie {
+            kind: kcap::cap::ZombieKind::Device { .. },
+            ptr,
+            ..
+        } = *cap
+        {
+            self.finish_device(kvm::dma::Dev(ptr));
+        }
         1
     }
 }
@@ -1184,6 +1209,10 @@ impl VmStore for Sys {
             l.tlb
                 .retain(|&(sp, base), c| sp != space || va < base || va >= base + c.size);
         });
+    }
+
+    fn dma_invalidate(&mut self, asid: u16, addresses: &[u64]) {
+        self.invalidate_device(asid, addresses);
     }
 
     fn sync_icache(&mut self, pa: u64) {

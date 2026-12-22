@@ -21,7 +21,7 @@
 //! the boot goes on as in production ([`boot`]; C19).
 
 pub mod audit;
-mod audit_tests;
+pub mod audit_tests;
 pub mod boot;
 pub mod catch;
 pub mod driver;

@@ -69,6 +69,15 @@ pub trait VmStore: Records {
     /// if it has one, `DSB ISH`, `ISB` (ADR 0052, rule 4).
     fn invalidate(&mut self, space: u64, va: u64);
 
+    /// The entries for the pages at `addresses`, at most
+    /// [`crate::dma::UNBIND_PAGES`], were cleared in the tables of the device
+    /// whose ASID is `asid`, whose stream still translates (C20a; ADR 0075,
+    /// rule 2): `DSB`, a `CMD_TLBI_NH_VA` for each, `CMD_SYNC`, and a wait
+    /// for the SMMU to finish it. It returns only once no access of the
+    /// device can use those entries and the accesses that did have landed,
+    /// since the pages are unpinned next.
+    fn dma_invalidate(&mut self, asid: u16, addresses: &[u64]);
+
     /// The RAM page at `pa` is about to be mapped executable: its
     /// instructions are made coherent with the data stores that wrote it,
     /// through the direct map.

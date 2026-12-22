@@ -18,8 +18,8 @@
 //! before it heads a list of the derivation tree; the audit walks the list,
 //! and each object it meets with slots of its own adds them to the slots to
 //! read: CNodes, threads, wait sets, address spaces with their mapping
-//! records, memory objects, jobs with their piece records, and interrupt
-//! handlers. At the end, as many slots have been read full as the walks
+//! records, memory objects, jobs with their piece records, interrupt
+//! handlers and devices. At the end, as many slots have been read full as the walks
 //! have reached, so no list is cut, joined to another or closed on itself.
 //!
 //! **What is checked** ([`audit`]), each by the name a failure gives:
@@ -44,6 +44,10 @@
 //! - `donation`, `refills`, `endpoints`, `eventcounts`, `spaces`,
 //!   `memory objects`, `shares`, `word waits`, `jobs`: the crates'
 //!   checkers, over every object there is;
+//! - `devices`, `pins`: each device object's records, tables and pins
+//!   agree, its stream's entry names it while it runs and not once it has
+//!   stopped, and each memory object's pins are its registered IPC buffers
+//!   and the pages devices reach (C20a);
 //! - `scheduler`: each core's run queue, release tree and deadline tree
 //!   agree with the threads' and contexts' states, no thread that may run is
 //!   forgotten, no core idled with work, and no batch did more than its
@@ -98,6 +102,7 @@ use kirq::MAX_CORES;
 use kjob::tree::Which;
 use kmem::PAGE_SIZE;
 use ksched::donation as d;
+use kvm::dma::Dev;
 use kvm::index::Entry;
 use kvm::{Obj, Share};
 
@@ -209,6 +214,7 @@ struct Found {
     sets: List<Ws, 512>,
     spaces: List<u64, 1024>,
     objects: List<Obj, 4096>,
+    devices: List<Dev, 256>,
     jobs: List<kjob::Job, 1024>,
     frames: List<u64, 65536>,
     shares: [(u64, u64); 4096],
@@ -247,6 +253,7 @@ static FOUND: BootCell<Found> = BootCell::new(Found {
     sets: List::new(Ws(0)),
     spaces: List::new(0),
     objects: List::new(Obj(0)),
+    devices: List::new(Dev(0)),
     jobs: List::new(kjob::Job(0)),
     frames: List::new(0),
     shares: [(0, 0); 4096],
@@ -360,6 +367,7 @@ fn timed(full: bool) {
     f.sched();
     f.ipc();
     f.memory(full);
+    f.devices(full);
     f.jobs();
     if full {
         crate::mm::tests::check_kernel_mappings();
@@ -395,6 +403,7 @@ impl Found {
         self.sets.len = 0;
         self.spaces.len = 0;
         self.objects.len = 0;
+        self.devices.len = 0;
         self.jobs.len = 0;
         self.frames.len = 0;
         self.full = 0;
@@ -657,7 +666,10 @@ impl Found {
                 Home::Job
             }
             ZombieKind::IrqHandler => Home::Handler,
-            ZombieKind::Device { .. } => Home::Device,
+            ZombieKind::Device { .. } => {
+                self.devices.push(Dev(ptr));
+                Home::Device
+            }
             ZombieKind::Endpoint => {
                 self.endpoints.push(Ep(ptr));
                 return;
@@ -844,6 +856,49 @@ impl Found {
             format_args!("their waiters and wait sets"),
             kipc::eventcount::check(&mut KStore, self.eventcounts.all(), self.sets.all(), t),
         );
+    }
+
+    /// The devices and their streams, and the pins of the objects they
+    /// reach.
+    fn devices(&self, full: bool) {
+        let mut live = 0;
+        for &d in self.devices.all() {
+            let what = format_args!("{:#x}", d.0);
+            checked("devices", what, kvm::check::device(&Vm, d));
+            checked("devices", what, crate::smmu::device::check_stream(d));
+            live += usize::from(
+                kvm::dma::header(&Vm, d).is_some_and(|h| h.stream.is_some() && !h.stopped),
+            );
+        }
+        if full {
+            let streams = crate::smmu::device::live_streams();
+            if streams != live {
+                broken(
+                    "devices",
+                    format_args!("{live} translated devices run, and {streams} streams translate"),
+                );
+            }
+        }
+        for &o in self.objects.all() {
+            let Some(r) = kvm::object::read(&Vm, o) else {
+                continue;
+            };
+            let dma: u64 = self
+                .devices
+                .all()
+                .iter()
+                .map(|&d| kvm::dma::pins_on(&Vm, d, o))
+                .sum();
+            if r.pinned != r.buffers.count + dma {
+                broken(
+                    "pins",
+                    format_args!(
+                        "{:#x} has {} pins, with {} IPC buffers and {dma} pages devices reach",
+                        o.0, r.pinned, r.buffers.count
+                    ),
+                );
+            }
+        }
     }
 
     /// The memory objects, the address spaces, and the frames they hold.

@@ -15,6 +15,9 @@
 //!   steps, cutting the read-through: the mark, the walk of its mappings,
 //!   then leaving the root's readers ([`crate::reader::unbind_step`];
 //!   K78).
+//! - A device's copy of a memory object it reaches by DMA unbinds in steps:
+//!   entries cleared, invalidated, then the pages unpinned
+//!   ([`crate::dma::unbind_step`]; C20a).
 //! - A thread's copy of its IPC buffer's memory object unpins the page and
 //!   leaves its object's registrations ([`crate::buffer::detach`]): the
 //!   hooks call it from their thread-binding case, which also unregisters
@@ -30,12 +33,12 @@ use kcap::cap::{Binding, Cap, ZombieKind};
 use kcap::delete::Unbound;
 
 use crate::store::VmStore;
-use crate::{Obj, mapping, object, pager, reader, space};
+use crate::{Obj, dma, mapping, object, pager, reader, space};
 
 /// One step of unbinding `cap` from `slot`, if it is a mapping record's
 /// copy of a memory object or a device memory object, a memory object's
-/// copy of its pager's endpoint, or a read-through clone's copy of its
-/// root's capability. `None` for every other binding.
+/// copy of its pager's endpoint, a read-through clone's copy of its root's
+/// capability, or a device's copy of a memory object. `None` for every other binding.
 pub fn unbind_step<S: VmStore>(s: &mut S, slot: SlotRef, cap: &Cap) -> Option<Unbound> {
     match (cap, cap.binding()) {
         (Cap::MemoryObject { .. } | Cap::DeviceMemory { .. }, Some(Binding::Mapping)) => {
@@ -45,6 +48,7 @@ pub fn unbind_step<S: VmStore>(s: &mut S, slot: SlotRef, cap: &Cap) -> Option<Un
         (Cap::MemoryObject { .. }, Some(Binding::ReadThrough)) => {
             Some(reader::unbind_step(s, slot, cap))
         }
+        (Cap::MemoryObject { .. }, Some(Binding::Dma)) => Some(dma::unbind_step(s, slot)),
         _ => None,
     }
 }

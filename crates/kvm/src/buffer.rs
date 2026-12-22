@@ -168,7 +168,10 @@ fn contiguous<M: PhysWords>(mem: &M, o: Obj) -> bool {
     object::flags(mem, o).is_some_and(|f| f.kind == Kind::Contiguous)
 }
 
-fn add_pinned<M: PhysWords>(mem: &mut M, o: Obj, up: bool) {
+/// Counts a pin of a page of the object `o` up or down in its record, with
+/// the pin in its index ([`index::pin`]): a registration's here, and a DMA
+/// mapping's in [`crate::dma`].
+pub(crate) fn add_pinned<M: PhysWords>(mem: &mut M, o: Obj, up: bool) {
     if let Some(mut r) = object::read(mem, o) {
         r.pinned = if up {
             r.pinned + 1

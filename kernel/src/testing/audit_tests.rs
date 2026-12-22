@@ -5,7 +5,8 @@
 //! makes a few objects, breaks one record of theirs by hand, as a kernel
 //! bug would leave it, expects the audit to fail with that check's name,
 //! and puts the record back. The runner's own audit after the test then
-//! shows that nothing else was left broken.
+//! shows that nothing else was left broken. `crate::smmu::device_tests` does
+//! the same for devices, which need an SMMU that is set up.
 
 use super::audit::{audit, full};
 use super::catch;
@@ -36,7 +37,7 @@ use kvm::index::Entry;
 use kvm::{Obj, PhysWords};
 
 /// Expects `run` to fail the check `check`, saying `what`.
-fn finds_with(run: fn(), check: &str, what: &str) {
+pub fn finds_with(run: fn(), check: &str, what: &str) {
     let m = catch::panics(run);
     let m = m.as_str();
     let named = m
@@ -46,7 +47,7 @@ fn finds_with(run: fn(), check: &str, what: &str) {
     assert!(named, "\"{m}\" doesn't name {check}: {what}");
 }
 
-fn finds(check: &str, what: &str) {
+pub fn finds(check: &str, what: &str) {
     finds_with(audit, check, what);
 }
 
@@ -61,7 +62,7 @@ fn with_slot(s: SlotRef, f: impl FnOnce(&mut slot::Slot), check: impl FnOnce()) 
 }
 
 /// Changes a word of a record while `check` runs.
-fn with_word(pa: u64, v: u64, check: impl FnOnce()) {
+pub fn with_word(pa: u64, v: u64, check: impl FnOnce()) {
     let was = KStore.read(pa);
     assert_ne!(was, v, "the word at {pa:#x} is {v:#x} already");
     KStore.write(pa, v);

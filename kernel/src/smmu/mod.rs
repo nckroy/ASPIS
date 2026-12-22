@@ -28,13 +28,17 @@
 //! **Waits** (K87) are bounded. During a setup no stream has ever
 //! translated, so nothing the kernel hands out depends on the SMMU: a wait
 //! that fails is logged, the SMMU is turned off with every stream aborting,
-//! and it stays off until the node stops.
+//! and it stays off until the node stops. After the setup, a wait that fails
+//! stops the kernel ([`device`]).
 //!
 //! The state is a static the kernel lock guards. Every entry point takes it
 //! once ([`with`]): a nested use is a kernel bug, and panics. The SMMU's and
 //! the ITS's state are never held at once: a caller computes what it needs
 //! from one, lets it go, and then uses the other.
 
+pub mod device;
+#[cfg(aspis_test_build)]
+mod device_tests;
 #[cfg(aspis_test_build)]
 mod tests;
 
@@ -122,6 +126,11 @@ pub struct Smmu {
     bridges: [RootComplex; MAX_BRIDGES],
     kept: usize,
     total: usize,
+    /// The faults of streams that have no device, whether a loss of events
+    /// was logged, and the errors in `GERROR` that were ([`device`]).
+    strays: u64,
+    lost_logged: bool,
+    errors_logged: u32,
 }
 
 static SMMU: BootCell<Smmu> = BootCell::new(Smmu {
@@ -135,6 +144,9 @@ static SMMU: BootCell<Smmu> = BootCell::new(Smmu {
     bridges: [const { RootComplex::BROKEN }; MAX_BRIDGES],
     kept: 0,
     total: 0,
+    strays: 0,
+    lost_logged: false,
+    errors_logged: 0,
 });
 /// Set while a [`with`] holds the state: a nested use panics.
 static IN_USE: AtomicBool = AtomicBool::new(false);
@@ -442,7 +454,13 @@ impl Smmu {
             // GERROR first: `wait_step` says why.
             let (gerror, gerrorn) = (f.read32(regs::GERROR), f.read32(regs::GERRORN));
             match wait_step(f.read32(regs::CMDQ_CONS), at, gerror, gerrorn) {
-                WaitStep::Done => return Ok(()),
+                WaitStep::Done => {
+                    // What the kernel does to the memory next comes after
+                    // the SMMU's answer, and so after the writes the answer
+                    // says have landed.
+                    mm::arch::dsb_ish();
+                    return Ok(());
+                }
                 WaitStep::Failed(why) => return Err(Fault::Stopped(why)),
                 WaitStep::Again => core::hint::spin_loop(),
             }

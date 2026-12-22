@@ -62,6 +62,7 @@
 //! - [`destroy`]: tearing a memory object down, and killing its snapshot
 //!   clones (K46).
 //! - [`buffer`]: IPC buffers on memory objects (K29).
+//! - [`dma`]: device objects and their DMA mappings (C20a; K86).
 //! - [`hooks`]: what `kcap`'s deletion does to C15's kinds and bindings.
 //! - [`list`]: the unordered lists records keep.
 //! - [`wordwait`]: waits on words in user memory, keyed by memory object
@@ -85,6 +86,7 @@ pub mod check;
 pub mod clone;
 pub mod debug;
 pub mod destroy;
+pub mod dma;
 pub mod fault;
 pub mod hooks;
 pub mod index;
