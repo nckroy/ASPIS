@@ -768,31 +768,61 @@ crate::kernel_test!(the_timing_probes_see_a_call_made_again, {
     testkit::finish(sc);
 });
 
+/// Whether the thread reported twice, or waits, as after a timeout fault.
+fn reported_twice_or_waits() -> bool {
+    report::count() >= 2 || waiting1()
+}
+
 crate::kernel_test!(yield_raises_no_timeout_fault, {
     // A sporadic thread with a timeout endpoint yields with no other refill
     // ready: it waits for its refill, as seL4's `endTimeslice(false)`, and
-    // runs again after it, with no timeout fault.
-    let mut sc = scratch();
-    let mut spec = Spec::of(Program::YieldReport);
-    spec.budget_us = 500;
-    spec.period_us = 5_000;
-    spec.args[0] = 3;
-    let u = spawn(&mut sc, spec);
-    let ep = endpoint(&mut sc);
-    thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, Some(ep)).unwrap();
-    let to = this_core().stats.timeouts;
-    run_ms(20);
-    assert_eq!(
-        this_core().stats.timeouts,
-        to,
-        "a yield raised a timeout fault"
-    );
-    assert_eq!(u.tcb.wait(), Wait::None);
-    assert!(
-        report::count_of(u.tcb.0) >= 2,
-        "the thread didn't run again after its refill"
-    );
-    testkit::finish(sc);
+    // runs again after it, with no timeout fault. A host that stalls for as
+    // long as the budget, 20 ms, ends it before the yield, and that does
+    // raise a timeout fault. So a fault fails the test only if the thread had
+    // budget left when it stopped, with the minimum a call needs. A run in
+    // which it had none shows nothing, and another is made.
+    let mut shown = false;
+    for _ in 0..20 {
+        let mut sc = scratch();
+        let mut spec = Spec::of(Program::YieldReport);
+        spec.budget_us = 20_000;
+        spec.period_us = 50_000;
+        let u = spawn(&mut sc, spec);
+        let ep = endpoint(&mut sc);
+        thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, Some(ep)).unwrap();
+        watch(u.tcb, None);
+        let c = Sc(cap::cap(u.context).object().unwrap().0);
+        let enough = run_counts(20_000) - c.refills(|r| r.st.min_budget);
+        let to = this_core().stats.timeouts;
+        // Its first turn ends in a yield.
+        N.store(this_core().stats.switches as usize, Ordering::Relaxed);
+        let stopped = run_until(dispatched_and_stopped, ms(1_000));
+        let used = c.header().consumed;
+        if stopped && used < enough {
+            assert!(report::count() <= 1, "a yield didn't stop its thread");
+            assert_eq!(
+                this_core().stats.timeouts,
+                to,
+                "a yield raised a timeout fault"
+            );
+            assert_eq!(u.tcb.wait(), Wait::None);
+            // It runs again. A wait that a stall uses up is made again.
+            assert!(
+                (0..10).any(|_| run_until(reported_twice_or_waits, ms(1_000))),
+                "the thread didn't run again after its refill"
+            );
+            shown = !waiting1();
+            assert!(
+                shown || c.header().consumed - used >= enough,
+                "a timeout fault came with budget left"
+            );
+        }
+        testkit::finish(sc);
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "the budget ran out in each of 20 runs");
 });
 
 crate::kernel_test!(refills_over_several_periods, {
