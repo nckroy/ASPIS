@@ -11,8 +11,8 @@ mod common;
 use std::collections::BTreeMap;
 
 use abnf::{Context, Grammar, LoadOptions, vectors};
-use aspis_tree::{Key, Path};
-use common::{Rng, read};
+use aspis_tree::{Key, Path, Proof, ProofError};
+use common::{Rng, model, read};
 
 fn load() -> Grammar {
     let mut resolve = |n: &str| Some(read(&format!("grammars/{n}.abnf")));
@@ -32,34 +32,92 @@ fn load_vectors() -> Vec<vectors::Vector> {
         .vectors
 }
 
-/// Whether the decoder of `rule` takes `b`. None for the rules that no
-/// decoder here reads.
-fn ours(rule: &str, b: &[u8]) -> Option<bool> {
+/// What the decoder of `rule` says about `b`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Taken,
+    Refused,
+    /// For a reason that the grammar can't give: a bit set after a
+    /// prefix's end.
+    Padding,
+}
+
+/// None for the rules that no decoder here reads.
+fn ours(rule: &str, b: &[u8]) -> Option<Verdict> {
     let path = || Path::from_octets(b.try_into().ok()?);
-    Some(match rule {
+    let taken = match rule {
         "tree-path" => path().is_some(),
         "tree-key-path" => path().is_some_and(|p| Key::parse(&p).is_some()),
+        "tree-proof" => match Proof::decode(b) {
+            Ok(proof) => {
+                assert_eq!(proof.encode(), b);
+                true
+            }
+            Err(ProofError::Padding) => return Some(Verdict::Padding),
+            Err(_) => false,
+        },
         _ => return None,
+    };
+    Some(if taken {
+        Verdict::Taken
+    } else {
+        Verdict::Refused
     })
+}
+
+/// Whether a proof that the grammar takes ends in a prefix with a bit set
+/// after its end, worked out from the layout alone.
+fn padded(proof: &[u8]) -> bool {
+    let steps = usize::from(u16::from_be_bytes([proof[1], proof[2]]));
+    let end = &proof[3 + 34 * steps..];
+    let (bits, place) = match end[0] {
+        4 => (8 * usize::from(end[1]), &end[2..35]),
+        5 => (
+            usize::from(u16::from_be_bytes([end[1], end[2]])),
+            &end[3..36],
+        ),
+        _ => return false,
+    };
+    model::bits(place)[bits..].contains('1')
 }
 
 #[test]
 fn decoders_agree_with_the_vectors() {
     let mut checked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refused = Vec::new();
     for v in load_vectors() {
         let Some(got) = ours(&v.rule, &v.octets) else {
             continue;
         };
         *checked.entry(v.rule.clone()).or_default() += 1;
+        if v.tag == vectors::Tag::Ok && got == Verdict::Padding {
+            assert!(padded(&v.octets));
+            refused.push(v.line);
+            continue;
+        }
         assert_eq!(
-            got,
+            got == Verdict::Taken,
             v.tag == vectors::Tag::Ok,
             "line {}: {}",
             v.line,
             v.rule
         );
     }
-    assert_eq!(checked.len(), 2, "{checked:?}");
+    // The vectors under "Refused by the decoder", and no others.
+    let text = String::from_utf8(read("grammars/authorization-tree.vectors")).unwrap();
+    let mut listed = Vec::new();
+    let mut under = false;
+    for (n, line) in (1..).zip(text.lines()) {
+        if line.starts_with("# Refused by the decoder") {
+            under = true;
+        } else if line.is_empty() {
+            under = false;
+        } else if under && !line.starts_with('#') {
+            listed.push(n);
+        }
+    }
+    assert_eq!((refused.len(), &refused), (4, &listed));
+    assert_eq!(checked.len(), 3, "{checked:?}");
     assert!(checked.values().all(|&n| n >= 7), "{checked:?}");
 }
 
@@ -77,7 +135,17 @@ fn decoders_agree_on_near_misses() {
         let rule = g.rule(&v.rule).unwrap();
         let mut check = |b: &[u8]| {
             let want = g.matches_constrained(rule, b, &Context::default()).unwrap();
-            assert_eq!(ours(&v.rule, b), Some(want), "{}: {b:02x?}", v.rule);
+            let expected = match want {
+                true if v.rule == "tree-proof" && padded(b) => Verdict::Padding,
+                true => Verdict::Taken,
+                false => Verdict::Refused,
+            };
+            // What both refuse may also have a bit set after a prefix.
+            let got = match ours(&v.rule, b).unwrap() {
+                Verdict::Padding if !want => Verdict::Refused,
+                got => got,
+            };
+            assert_eq!(got, expected, "{}: {b:02x?}", v.rule);
             *(if want { &mut accepted } else { &mut rejected }) += 1;
         };
         for n in 0..v.octets.len() {
@@ -124,8 +192,11 @@ fn long_inputs() {
     let deepest = proof(4..264);
     assert_eq!(deepest.len(), 8_876, "ADR 0084, rule 8");
     assert!(matches("tree-proof", &deepest));
-    assert!(!matches("tree-proof", &proof(3..264)));
-    assert!(!matches("tree-proof", &proof(4..265)));
+    assert_eq!(ours("tree-proof", &deepest), Some(Verdict::Taken));
+    for long in [proof(3..264), proof(4..265)] {
+        assert!(!matches("tree-proof", &long));
+        assert_eq!(ours("tree-proof", &long), Some(Verdict::Refused));
+    }
     // A whole signed root.
     let body = load_vectors()
         .into_iter()

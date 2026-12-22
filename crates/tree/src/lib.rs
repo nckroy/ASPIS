@@ -15,7 +15,20 @@
 //!   and 5);
 //! - [`hash`]: the hashes that aren't a node's (rule 3);
 //! - [`node`]: a node of the tree, its hash, and the 128 octets it is
-//!   stored in.
+//!   stored in;
+//! - [`store`]: the traits through which nodes are read and written, and
+//!   the rules for a store;
+//! - [`apply()`] changes a tree by a batch, and [`Builder`] makes one from
+//!   sorted items;
+//! - [`get`], [`Cursor`] and [`Sweep`] read a tree: one path, a range, and
+//!   what a revocation dropped;
+//! - [`proof`]: what a root says about one path, for a verifier that has
+//!   no tree (rule 8).
+//!
+//! No operation holds the whole tree. Each reads the nodes along the paths
+//! it needs, checks each against the hash that led to it, and keeps a
+//! stack of at most 261 entries, since a path has at most 260 branches.
+//! Nothing recurses.
 //!
 //! This crate is the only implementation of the format in ASPIS (rule
 //! 13). It is `no_std`, forbids `unsafe`, and never panics on its input.
@@ -37,16 +50,28 @@
     missing_docs
 )]
 
+extern crate alloc;
+
+mod apply;
+mod build;
 pub mod hash;
 pub mod key;
 pub mod node;
 mod octets;
 pub mod path;
+pub mod proof;
+mod read;
+pub mod store;
 
+pub use apply::{Change, Error, Was, apply};
+pub use build::Builder;
 pub use hash::Hash;
 pub use key::Key;
 pub use node::{Addr, Link, Node, NodeError, RecordRef};
 pub use path::{Path, Prefix};
+pub use proof::{Answer, Proof, ProofError, prove};
+pub use read::{Cursor, Found, Item, Sweep, Swept, get, root};
+pub use store::{Nodes, ReadError, ReadNodes};
 
 /// The most octets a stored record may have (ADR 0084, rule 9).
 pub const RECORD_MAX: usize = 65_536;

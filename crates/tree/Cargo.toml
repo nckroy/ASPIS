@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-tree"
-description = "The authorization tree: its paths, keys and hashing, and the form its nodes are stored in (ADR 0016, ADR 0084)"
+description = "The authorization tree: its paths, keys and hashing, batches of changes, reads and proofs (ADR 0016, ADR 0084)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -47,3 +47,15 @@ path = "tests/golden.rs"
 [[test]]
 name = "grammar"
 path = "tests/grammar.rs"
+
+[[test]]
+name = "apply"
+path = "tests/apply.rs"
+
+[[test]]
+name = "read"
+path = "tests/read.rs"
+
+[[test]]
+name = "proof"
+path = "tests/proof.rs"

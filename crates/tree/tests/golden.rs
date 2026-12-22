@@ -16,13 +16,16 @@ use std::{
 use abnf::{Context, Grammar, LoadOptions};
 use aspis_object_id::ObjectId;
 use aspis_tree::{
-    Addr, Hash, Key, Link, Node, Path, Prefix, RecordRef, hash,
+    Addr, Answer, Builder, Change, Hash, Item, Key, Link, Node, Path, Prefix, Proof, RecordRef,
+    Was, apply, hash,
     key::{IssuerPart, Levels, ObjectKey, expiry_week},
+    prove, root,
 };
 use common::{
     hex,
-    model::{Answer, Item, Model, derived, record_hash},
+    model::{self, Model, derived, record_hash},
     read,
+    store::Store,
 };
 
 /// Octets as the file writes them.
@@ -109,33 +112,36 @@ fn key(what: &str, args: &[&str]) -> Key {
     }
 }
 
-/// The root of sorted nodes with the library's hashes, by the definition.
-fn root(items: &[(Path, Node)]) -> Hash {
-    let [(first, _), .., (last, _)] = items else {
-        return items
-            .first()
-            .map_or_else(hash::empty, |(_, n)| n.hash().unwrap());
-    };
-    let bits = first.common(last);
-    let right = items.partition_point(|(p, _)| !p.bit(bits));
-    let side = |items| Link {
-        hash: root(items),
-        at: Addr(0),
-    };
-    Node::Branch {
-        prefix: Prefix::new(first, bits).unwrap(),
-        left: side(&items[..right]),
-        right: side(&items[right..]),
-    }
-    .hash()
-    .unwrap()
-}
-
-/// A tree of the file, for the model and with the library's nodes.
+/// A tree of the file, for the model and in the library's store.
 #[derive(Default)]
 struct Tree {
     model: Model,
-    nodes: BTreeMap<Path, Node>,
+    items: BTreeMap<Prefix, Item>,
+}
+
+impl Tree {
+    /// The library's tree, loaded in path order and then written one item
+    /// at a time from the last to the first. Both are the same.
+    fn built(&self) -> (Store, Option<Link>) {
+        let mut loaded = Store::default();
+        let mut builder = Builder::new();
+        for item in self.items.values() {
+            builder.push(&mut loaded, item).unwrap();
+        }
+        let top = builder.finish(&mut loaded).unwrap();
+        let (mut written, mut other) = (Store::default(), None);
+        for item in self.items.values().rev() {
+            let was = Was::Absent;
+            let (epoch, change) = match *item {
+                Item::Leaf { path, record } => (1, Change::Put { path, record, was }),
+                Item::Marker { prefix, epoch } => (epoch, Change::Revoke { prefix }),
+            };
+            other = apply(&mut written, other, epoch, &[change]).unwrap();
+            written.commit();
+        }
+        assert_eq!(root(other), root(top));
+        (loaded, top)
+    }
 }
 
 #[test]
@@ -159,6 +165,7 @@ fn every_line() {
     let mut trees: BTreeMap<String, Tree> = BTreeMap::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     let mut bodies = Vec::new();
+    let mut shown = None;
     for (n, line) in (1..).zip(text.lines()) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -210,36 +217,56 @@ fn every_line() {
             }
             ["item", tree, what, place, value] => {
                 let tree = trees.entry(tree.into()).or_default();
-                let (item, node) = if what == "leaf" {
+                let (plain, node) = if what == "leaf" {
                     let record = hash::record(&octets(value));
-                    (Item::Leaf(record.octets()), leaf(place, record))
+                    (model::Item::Leaf(record.octets()), leaf(place, record))
                 } else {
                     assert_eq!(what, "marker");
-                    (Item::Marker(value.parse().unwrap()), marker(place, value))
+                    let epoch = value.parse().unwrap();
+                    (model::Item::Marker(epoch), marker(place, value))
                 };
-                tree.model.add(&octets(place), item);
-                let mut at = octets(place);
-                at.resize(Path::LEN, 0);
-                let at = Path::from_octets(at.try_into().unwrap()).unwrap();
-                tree.nodes.insert(at, node);
+                tree.model.add(&octets(place), plain);
+                let item = match node {
+                    Node::Leaf { path, record } => Item::Leaf { path, record },
+                    Node::Marker { prefix, epoch } => Item::Marker { prefix, epoch },
+                    Node::Branch { .. } => unreachable!(),
+                };
+                tree.items.insert(item.place(), item);
                 String::new()
             }
             ["root", tree] => {
                 let tree = trees.entry(tree.into()).or_default();
                 assert_eq!(hex(&tree.model.root()), result, "the model, line {n}");
-                let nodes: Vec<_> = tree.nodes.iter().map(|(p, n)| (*p, *n)).collect();
-                root(&nodes).to_string()
+                root(tree.built().1).to_string()
             }
-            ["proof", tree, _] => {
-                assert!(trees.contains_key(tree));
+            ["proof", tree, path] => {
                 assert!(in_grammar("tree-proof", &octets(result)), "line {n}");
-                result.to_string()
+                let (mut store, top) = trees[tree].built();
+                let path = Path::from_octets(array(path)).unwrap();
+                let proof = prove(&mut store, top, &path).unwrap();
+                assert_eq!(Proof::decode(&proof).unwrap().encode(), proof);
+                shown = Some((
+                    path,
+                    Proof::decode(&proof).unwrap().check(&root(top), &path),
+                ));
+                hex(&proof)
             }
-            ["answer", tree, path] => match trees[tree].model.answer(&array(path)) {
-                Answer::Present(record) => format!("present {}", hex(&record)),
-                Answer::Revoked(epoch) => format!("revoked {epoch}"),
-                Answer::Absent => "absent".to_string(),
-            },
+            ["answer", tree, path] => {
+                // The line before has the proof of the same path.
+                let (proved, shown) = shown.take().unwrap();
+                assert_eq!(proved.octets(), array(path), "line {n}");
+                let shown = match shown.unwrap() {
+                    Answer::Present(record) => format!("present {record}"),
+                    Answer::Revoked { epoch, .. } => format!("revoked {epoch}"),
+                    Answer::Absent => "absent".to_string(),
+                };
+                assert_eq!(shown, result, "the proof, line {n}");
+                match trees[tree].model.answer(&array(path)) {
+                    model::Answer::Present(record) => format!("present {}", hex(&record)),
+                    model::Answer::Revoked(epoch) => format!("revoked {epoch}"),
+                    model::Answer::Absent => "absent".to_string(),
+                }
+            }
             ["body", ..] => {
                 assert!(in_grammar("root-body", &octets(result)), "line {n}");
                 bodies.push(result);
@@ -283,12 +310,12 @@ fn the_records_own_values() {
     let one = Path::new(1, key).unwrap();
     let mut model = Model::default();
     let mut listed = vec![hash::empty().octets(), hash::record(b"abc").octets()];
-    model.add(one.as_octets(), Item::Leaf(record_hash(b"abc")));
+    model.add(one.as_octets(), model::Item::Leaf(record_hash(b"abc")));
     listed.push(model.root());
     let mut two = [0xaa; 33];
     two[0] = 2;
-    model.add(&two, Item::Leaf(record_hash(b"")));
-    model.add(&[1, 0x80], Item::Marker(7));
+    model.add(&two, model::Item::Leaf(record_hash(b"")));
+    model.add(&[1, 0x80], model::Item::Marker(7));
     listed.push(model.root());
     for value in listed {
         assert!(record.contains(&hex(&value)), "{}", hex(&value));
