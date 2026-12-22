@@ -10,7 +10,7 @@ use crate::FxHashSet;
 use rand::{Rng, RngExt};
 use tracing::trace;
 
-use super::assembler::Assembler;
+use super::assembler::{self, Assembler, Keeper};
 use crate::{
     Dir, Duration, Instant, SocketAddr, StreamId, TransportError, VarInt, cid_queue::CidQueue,
     connection::StreamsState, crypto::Keys, frame, packet::SpaceId, range_set::ArrayRangeSet,
@@ -53,6 +53,8 @@ pub(super) struct PacketSpace {
 
     /// Incoming cryptographic handshake stream
     pub(super) crypto_stream: Assembler,
+    /// What keeps `crypto_stream` within its limits
+    pub(super) crypto_keeper: Keeper,
     /// Current offset of outgoing cryptographic handshake stream
     pub(super) crypto_offset: u64,
 
@@ -90,6 +92,7 @@ impl PacketSpace {
             ecn_feedback: frame::EcnCounts::ZERO,
 
             crypto_stream: Assembler::new(),
+            crypto_keeper: Keeper::default(),
             crypto_offset: 0,
 
             time_of_last_ack_eliciting_packet: None,
@@ -99,6 +102,14 @@ impl PacketSpace {
             immediate_ack_pending: false,
             sent_with_keys: 0,
         }
+    }
+
+    /// Keep the handshake's stream within its limits, after a packet of this size
+    pub(super) fn keep_crypto(&mut self, packet_size: usize) -> Result<(), TransportError> {
+        let stream = &mut self.crypto_stream;
+        self.crypto_keeper
+            .keep(assembler::CRYPTO, packet_size, |f| f(stream))
+            .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in crypto stream buffer"))
     }
 
     /// Queue data for a tail loss probe (or anti-amplification deadlock prevention) packet

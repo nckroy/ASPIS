@@ -1,11 +1,13 @@
+use std::prelude::v1::*;
 use std::{
     cmp::{Ordering, max},
     collections::{BinaryHeap, binary_heap::PeekMut},
     mem,
 };
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 
+use super::stats::ReassemblyStats;
 use crate::range_set::RangeSet;
 
 /// Helper to assemble unordered stream frames into an ordered stream
@@ -17,6 +19,8 @@ pub(super) struct Assembler {
     buffered: usize,
     /// Estimated number of allocated bytes, will never be less than `buffered`.
     allocated: usize,
+    /// The part of `allocated` that raw buffers are charged with
+    raw: usize,
     /// Number of bytes read by the application. When only ordered reads have been used, this is the
     /// length of the contiguous prefix of the stream which has been consumed by the application,
     /// aka the stream offset.
@@ -29,12 +33,17 @@ impl Assembler {
         Self::default()
     }
 
-    /// Reset to the initial state
+    /// Reset to the initial state, and give the list's memory back
     pub(super) fn reinit(&mut self) {
-        let old_data = mem::take(&mut self.data);
         *self = Self::default();
-        self.data = old_data;
-        self.data.clear();
+    }
+
+    /// Give memory back that the list has no more use for
+    pub(super) fn trim(&mut self) {
+        let wanted = 2 * self.data.len();
+        if self.data.capacity() > wanted + 8 {
+            self.data.shrink_to(wanted);
+        }
     }
 
     pub(super) fn ensure_ordering(&mut self, ordered: bool) -> Result<(), IllegalOrderedRead> {
@@ -44,7 +53,7 @@ impl Assembler {
             // Enter unordered mode
             if !self.data.is_empty() {
                 // Get rid of possible duplicates
-                self.defragment(self.bytes_read);
+                self.defragment(self.bytes_read, MAX_CHUNKS);
             }
             let mut recvd = RangeSet::new();
             recvd.insert(0..self.bytes_read);
@@ -69,6 +78,7 @@ impl Assembler {
                     // Next chunk is useless as the read index is beyond its end
                     self.buffered -= chunk.bytes.len();
                     self.allocated -= chunk.allocation_size;
+                    self.raw -= chunk.raw_size();
                     PeekMut::pop(chunk);
                     continue;
                 }
@@ -92,71 +102,65 @@ impl Assembler {
                 self.bytes_read += chunk.bytes.len() as u64;
                 self.buffered -= chunk.bytes.len();
                 self.allocated -= chunk.allocation_size;
+                self.raw -= chunk.raw_size();
                 let chunk = PeekMut::pop(chunk);
                 Chunk::new(chunk.offset, chunk.bytes)
             });
         }
     }
 
-    /// Copy fragmented chunk data to new chunks backed by a single buffer
+    /// Copy fragmented chunk data to new chunks, each with an allocation of its own
     ///
     /// This makes sure we're not unnecessarily holding on to many larger allocations.
     /// We merge contiguous chunks in the process of doing so. Bytes before `start`
-    /// are treated as already delivered and discarded.
-    fn defragment(&mut self, start: u64) {
-        // Chunks smaller than min_chunk_size are merged regardless of fragmentation
-        let min_chunk_size = max(self.buffered.div_ceil(MAX_CHUNKS), MIN_RETAINED_CHUNK_SIZE);
-        let new = BinaryHeap::with_capacity(self.data.len());
-        let old = mem::replace(&mut self.data, new);
-        let mut buffers = old.into_sorted_vec();
+    /// are treated as already delivered and discarded. A chunk stays as it is when it uses its
+    /// allocation well and is large, or has no neighbor to be merged with, so that it isn't
+    /// copied again each time. Returns how many bytes were copied.
+    fn defragment(&mut self, start: u64, max_chunks: usize) -> u64 {
+        let mut chunks = mem::take(&mut self.data).into_sorted_vec();
         self.buffered = 0;
-        let mut fragmented_buffered = 0;
         let mut offset = start;
-        for chunk in buffers.iter_mut().rev() {
-            chunk.try_mark_defragment(offset);
-            let size = chunk.bytes.len();
-            offset = chunk.offset + size as u64;
-            self.buffered += size;
-            if !chunk.defragmented || size < min_chunk_size {
-                fragmented_buffered += size;
-            }
+        for chunk in chunks.iter_mut().rev() {
+            chunk.discard_before(offset);
+            offset = chunk.offset + chunk.bytes.len() as u64;
+            self.buffered += chunk.bytes.len();
         }
-        self.allocated = self.buffered;
-        let mut buffer = BytesMut::with_capacity(fragmented_buffered);
-        let mut offset = 0;
-        for chunk in buffers.into_iter().rev() {
-            // bytes might be empty after try_mark_defragment
+        // Chunks smaller than min_chunk_size are merged regardless of fragmentation
+        let min_chunk_size = max(self.buffered.div_ceil(max_chunks), MIN_RETAINED_CHUNK_SIZE);
+        let mut data = Vec::new();
+        let mut run: Vec<Buffer> = Vec::new();
+        let mut copied = 0;
+        for mut chunk in chunks.into_iter().rev() {
+            // bytes might be empty after discard_before
             if chunk.bytes.is_empty() {
                 continue;
             }
-            if chunk.defragmented && chunk.bytes.len() >= min_chunk_size {
-                self.data.push(chunk);
-                continue;
+            chunk.raw = false;
+            // Overlap is resolved by discard_before
+            if run.last().is_some_and(|last| last.end() != chunk.offset) {
+                copied += merge(&mut run, &mut data);
             }
-            // Overlap is resolved by try_mark_defragment
-            if chunk.offset != offset + (buffer.len() as u64) {
-                if !buffer.is_empty() {
-                    self.data
-                        .push(Buffer::new_defragmented(offset, buffer.split().freeze()));
-                }
-                offset = chunk.offset;
+            if chunk.is_well_used() && chunk.bytes.len() >= min_chunk_size {
+                copied += merge(&mut run, &mut data);
+                data.push(chunk);
+            } else {
+                run.push(chunk);
             }
-            buffer.extend_from_slice(&chunk.bytes);
         }
-        if !buffer.is_empty() {
-            self.data
-                .push(Buffer::new_defragmented(offset, buffer.split().freeze()));
-        }
+        copied += merge(&mut run, &mut data);
+        self.allocated = data.iter().map(|chunk| chunk.allocation_size).sum();
+        self.raw = 0;
+        self.data = BinaryHeap::from(data);
+        self.trim();
+        copied
     }
 
-    // Note: If a packet contains many frames from the same stream, the estimated over-allocation
-    // will be much higher because we are counting the same allocation multiple times.
-    pub(super) fn insert(
-        &mut self,
-        mut offset: u64,
-        mut bytes: Bytes,
-        allocation_size: usize,
-    ) -> Result<(), TooManyChunks> {
+    /// Take a frame's data
+    ///
+    /// `allocation_size` is the size of the whole allocation that `bytes` is a part of. If a
+    /// packet contains many frames, it is charged for each of them. [`Keeper`] makes up for that,
+    /// and is what keeps the list within its limits: it has to be asked after each packet.
+    pub(super) fn push(&mut self, mut offset: u64, mut bytes: Bytes, allocation_size: usize) {
         debug_assert!(
             bytes.len() <= allocation_size,
             "allocation_size less than bytes.len(): {:?} < {:?}",
@@ -168,14 +172,11 @@ impl Assembler {
             // Discard duplicate data
             for duplicate in recvd.replace(offset..offset + bytes.len() as u64) {
                 if duplicate.start > offset {
-                    let buffer = Buffer::new(
-                        offset,
-                        bytes.split_to((duplicate.start - offset) as usize),
-                        allocation_size,
-                    );
-                    self.buffered += buffer.bytes.len();
-                    self.allocated += buffer.allocation_size;
-                    self.data.push(buffer);
+                    let fresh = bytes.split_to((duplicate.start - offset) as usize);
+                    self.buffered += fresh.len();
+                    self.allocated += allocation_size;
+                    self.raw += allocation_size;
+                    self.data.push(Buffer::new(offset, fresh, allocation_size));
                     offset = duplicate.start;
                 }
                 bytes.advance((duplicate.end - offset) as usize);
@@ -183,7 +184,7 @@ impl Assembler {
             }
         } else if offset < self.bytes_read {
             if (offset + bytes.len() as u64) <= self.bytes_read {
-                return Ok(());
+                return;
             } else {
                 let diff = self.bytes_read - offset;
                 offset += diff;
@@ -193,35 +194,23 @@ impl Assembler {
 
         // No early return when empty: the dedup loop above may already have pushed chunks.
         if !bytes.is_empty() {
-            let buffer = Buffer::new(offset, bytes, allocation_size);
-            self.buffered += buffer.bytes.len();
-            self.allocated += buffer.allocation_size;
-            self.data.push(buffer);
+            self.buffered += bytes.len();
+            self.allocated += allocation_size;
+            self.raw += allocation_size;
+            self.data.push(Buffer::new(offset, bytes, allocation_size));
         }
-        // `self.buffered` also counts duplicate bytes, therefore we use
-        // `self.end - self.bytes_read` as an upper bound of buffered unique
-        // bytes. This will cause a defragmentation if the amount of duplicate
-        // bytes exceedes a proportion of the receive window size.
-        let buffered = self.buffered.min((self.end - self.bytes_read) as usize);
-        let over_allocation = self.allocated - buffered;
-        // Rationale: on the one hand, we want to defragment rarely, ideally never
-        // in non-pathological scenarios. However, a pathological or malicious
-        // peer could send us one-byte frames, and since we use reference-counted
-        // buffers in order to prevent copying, this could result in keeping a lot
-        // of memory allocated. This limits over-allocation in proportion to the
-        // buffered data. The constants are chosen somewhat arbitrarily and try to
-        // balance between defragmentation overhead and over-allocation.
-        let threshold = 32768.max(buffered * 3 / 2);
-        // Small gapped frames hold over-allocation below the threshold, so bound the count too.
-        if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
-            self.defragment(0);
-            // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
-            if self.data.len() > MAX_CHUNKS {
-                return Err(TooManyChunks);
-            }
-        }
+    }
 
-        Ok(())
+    /// Take a frame's data and keep this assembler within the limits, as if it were the only one
+    #[cfg(test)]
+    pub(super) fn insert(
+        &mut self,
+        offset: u64,
+        bytes: Bytes,
+        allocation_size: usize,
+    ) -> Result<(), TooManyChunks> {
+        self.push(offset, bytes, allocation_size);
+        Keeper::default().keep(STREAMS, usize::MAX, |f| f(self))
     }
 
     /// Number of bytes consumed by the application
@@ -231,9 +220,159 @@ impl Assembler {
 
     /// Discard all buffered data
     pub(super) fn clear(&mut self) {
-        self.data.clear();
+        self.data = BinaryHeap::new();
         self.buffered = 0;
         self.allocated = 0;
+        self.raw = 0;
+    }
+}
+
+/// Copy a run of contiguous chunks into one, unless it is one that uses its allocation well
+fn merge(run: &mut Vec<Buffer>, into: &mut Vec<Buffer>) -> u64 {
+    match run.as_slice() {
+        [] => return 0,
+        [only] if only.is_well_used() => {
+            into.append(run);
+            return 0;
+        }
+        _ => {}
+    }
+    let offset = run[0].offset;
+    let len = run.iter().map(|chunk| chunk.bytes.len()).sum();
+    // Exactly as large as it has to be, so nothing is left over and no chunk keeps another's
+    // allocation
+    let mut bytes = Vec::with_capacity(len);
+    for chunk in run.drain(..) {
+        bytes.extend_from_slice(&chunk.bytes);
+    }
+    into.push(Buffer {
+        offset,
+        bytes: bytes.into(),
+        allocation_size: len,
+        raw: false,
+    });
+    len as u64
+}
+
+/// What some assemblers may hold between them
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    /// How many chunks, after they were compacted. Twice as many make it compact them
+    chunks: usize,
+    /// How many allocated bytes that hold nothing of use, or a quarter of what is buffered if
+    /// that is more
+    waste: usize,
+}
+
+/// For all receive streams of a connection
+pub(super) const STREAMS: Limits = Limits {
+    chunks: MAX_CHUNKS,
+    waste: 32 * 1024,
+};
+
+/// For the handshake's stream of one packet space
+pub(super) const CRYPTO: Limits = Limits {
+    chunks: 64,
+    waste: 8 * 1024,
+};
+
+/// What some assemblers hold between them
+#[derive(Debug, Default, Clone, Copy)]
+struct Held {
+    chunks: usize,
+    /// Without duplicates
+    useful: usize,
+    allocated: usize,
+    raw: usize,
+}
+
+impl Held {
+    fn add(&mut self, x: &Assembler) {
+        self.chunks += x.data.len();
+        // `x.buffered` also counts duplicate bytes, therefore we use `x.end - x.bytes_read` as an
+        // upper bound of buffered unique bytes. This will cause a defragmentation if the amount
+        // of duplicate bytes exceeds the limit.
+        self.useful += x.buffered.min(x.end.saturating_sub(x.bytes_read) as usize);
+        self.allocated += x.allocated;
+        self.raw += x.raw;
+    }
+
+    /// Allocated bytes that hold nothing of use, if raw chunks share `loose` bytes
+    fn waste(&self, loose: usize) -> usize {
+        (self.allocated - self.raw + self.raw.min(loose)).saturating_sub(self.useful)
+    }
+}
+
+/// Keeps some assemblers within limits that hold for all of them together
+///
+/// One peer sends to all of them, so a limit for each would be multiplied by their number.
+#[derive(Debug, Default)]
+pub(super) struct Keeper {
+    /// Size of the packets that raw chunks may be part of, each counted once
+    loose: usize,
+    /// Number of chunks at the last look
+    chunks: usize,
+    /// Wasted bytes at the last look
+    waste: usize,
+    /// How often the chunks were compacted
+    compactions: u64,
+    /// How many bytes that has copied
+    copied: u64,
+}
+
+impl Keeper {
+    /// Look after a packet of `packet_size` bytes whose data was pushed, and compact if needed
+    ///
+    /// `each` calls what it is given for each of the assemblers. Once for each packet is enough,
+    /// since a packet has few frames, and is what keeps compacting rare: with a look at each
+    /// frame, a packet of many small ones would compact again and again.
+    pub(super) fn keep(
+        &mut self,
+        limits: Limits,
+        packet_size: usize,
+        mut each: impl FnMut(&mut dyn FnMut(&mut Assembler)),
+    ) -> Result<(), TooManyChunks> {
+        let mut held = Held::default();
+        each(&mut |x| held.add(x));
+        self.loose = match held.raw {
+            0 => 0,
+            _ => self.loose.saturating_add(packet_size),
+        };
+        self.chunks = held.chunks;
+        self.waste = held.waste(self.loose);
+        // A pathological or malicious peer could send us one-byte frames, and since we use
+        // reference-counted buffers in order to prevent copying, this could result in keeping a
+        // lot of memory allocated. After compacting, a fifth of what is buffered may still be
+        // waste, so the limit is never below a quarter.
+        let threshold = limits.waste.max(held.useful / 4);
+        // Small gapped frames hold little that is wasted, so bound the count too.
+        if self.waste <= threshold && self.chunks <= 2 * limits.chunks {
+            return Ok(());
+        }
+        let mut held = Held::default();
+        let mut copied = 0;
+        each(&mut |x| {
+            copied += x.defragment(0, limits.chunks);
+            held.add(x);
+        });
+        self.loose = 0;
+        self.chunks = held.chunks;
+        self.waste = held.waste(0);
+        self.compactions += 1;
+        self.copied += copied;
+        // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
+        if self.chunks > limits.chunks {
+            return Err(TooManyChunks);
+        }
+        Ok(())
+    }
+
+    /// Add what this knows to `stats`
+    pub(super) fn record(&self, stats: &mut ReassemblyStats) {
+        stats.chunks += self.chunks;
+        stats.waste += self.waste;
+        stats.compactions += self.compactions;
+        stats.copied += self.copied;
     }
 }
 
@@ -256,53 +395,50 @@ impl Chunk {
 struct Buffer {
     offset: u64,
     bytes: Bytes,
-    /// Size of the allocation behind `bytes`, if `defragmented == false`.
-    /// Otherwise this will be set to `bytes.len()` by `try_mark_defragment`.
-    /// Will never be less than `bytes.len()`.
+    /// Size of the allocation behind `bytes`. Will never be less than `bytes.len()`.
     allocation_size: usize,
-    defragmented: bool,
+    /// Whether the allocation is a packet's that has come since the last defragmentation, so that
+    /// other buffers may be parts of it too
+    raw: bool,
 }
 
 impl Buffer {
-    /// Constructs a new fragmented Buffer
+    /// Constructs a new raw Buffer
     fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> Self {
         Self {
             offset,
             bytes,
             allocation_size,
-            defragmented: false,
+            raw: true,
         }
     }
 
-    /// Constructs a new defragmented Buffer
-    fn new_defragmented(offset: u64, bytes: Bytes) -> Self {
-        let allocation_size = bytes.len();
-        Self {
-            offset,
-            bytes,
-            allocation_size,
-            defragmented: true,
+    /// What counts for raw buffers alone
+    fn raw_size(&self) -> usize {
+        match self.raw {
+            true => self.allocation_size,
+            false => 0,
         }
     }
 
-    /// Discards data before `offset` and flags `self` as defragmented if it has good utilization
-    fn try_mark_defragment(&mut self, offset: u64) {
+    fn end(&self) -> u64 {
+        self.offset + self.bytes.len() as u64
+    }
+
+    /// Whether so much of the allocation is in use that a copy isn't worth it
+    fn is_well_used(&self) -> bool {
+        self.bytes.len() * 6 / 5 >= self.allocation_size
+    }
+
+    /// Discards data before `offset`
+    fn discard_before(&mut self, offset: u64) {
         let duplicate = offset.saturating_sub(self.offset) as usize;
         self.offset = self.offset.max(offset);
         if duplicate >= self.bytes.len() {
             // All bytes are duplicate
             self.bytes = Bytes::new();
-            self.defragmented = true;
-            self.allocation_size = 0;
-            return;
-        }
-        self.bytes.advance(duplicate);
-        // Make sure that fragmented buffers with high utilization become defragmented and
-        // defragmented buffers remain defragmented
-        self.defragmented = self.defragmented || self.bytes.len() * 6 / 5 >= self.allocation_size;
-        if self.defragmented {
-            // Make sure that defragmented buffers do not contribute to over-allocation
-            self.allocation_size = self.bytes.len();
+        } else {
+            self.bytes.advance(duplicate);
         }
     }
 }
@@ -355,22 +491,23 @@ pub struct IllegalOrderedRead;
 #[derive(Debug)]
 pub(crate) struct TooManyChunks;
 
-/// Bound on the number of distinct spans kept for a stream
+/// Bound on the number of distinct spans kept for all receive streams of a connection
 ///
 /// Independent of how much memory those spans over-allocate. A frame is rejected only
 /// if compaction cannot get the count back down to this.
-const MAX_CHUNKS: usize = 1024;
+const MAX_CHUNKS: usize = 512;
 
 /// Minimum size of a defragmented chunk that is retained without coalescing.
 ///
-/// Chunks below this size will be copied on every compaction. 128 bytes balances
-/// being cheap to copy while reducing the overhead of many small buffer nodes.
-const MIN_RETAINED_CHUNK_SIZE: usize = 128;
+/// Smaller ones are merged with their neighbors. So a window of 128 KiB without a gap is at most
+/// 257 chunks, and half of [`MAX_CHUNKS`] is left for gaps.
+const MIN_RETAINED_CHUNK_SIZE: usize = 1024;
 
-/// Chunk count past which `insert` compacts before deciding whether to reject
+/// Chunk count past which [`Keeper`] compacts before deciding whether to reject
 ///
 /// Above `MAX_CHUNKS` so a flood of mergeable frames cannot force a defragmentation
-/// per frame.
+/// per packet.
+#[cfg(test)]
 const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
 
 #[cfg(test)]
@@ -420,7 +557,7 @@ mod test {
         let mut x = Assembler::new();
         x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
         x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -439,7 +576,7 @@ mod test {
         let mut x = Assembler::new();
         x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
         x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -458,7 +595,7 @@ mod test {
         let mut x = Assembler::new();
         x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
         x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -478,7 +615,7 @@ mod test {
         let mut x = Assembler::new();
         x.insert(0, Bytes::from_static(b"123"), 4).unwrap();
         x.insert(1, Bytes::from_static(b"234"), 4).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1234");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -501,7 +638,7 @@ mod test {
         x.insert(2, Bytes::from_static(b"3"), 1).unwrap();
         x.insert(4, Bytes::from_static(b"5"), 1).unwrap();
         x.insert(0, Bytes::from_static(b"123456"), 6).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123456");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -522,7 +659,7 @@ mod test {
         x.insert(3, Bytes::from_static(b"def"), 4).unwrap();
         x.insert(9, Bytes::from_static(b"jkl"), 4).unwrap();
         x.insert(12, Bytes::from_static(b"mno"), 4).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_eq!(
             next_unordered(&mut x),
             Chunk::new(0, Bytes::from_static(b"abcdef"))
@@ -537,7 +674,7 @@ mod test {
     fn defrag_with_missing_prefix() {
         let mut x = Assembler::new();
         x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_eq!(
             next_unordered(&mut x),
             Chunk::new(3, Bytes::from_static(b"def"))
@@ -551,7 +688,7 @@ mod test {
         x.insert(0, Bytes::from_static(b"abc"), 4).unwrap();
         x.insert(7, Bytes::from_static(b"hij"), 4).unwrap();
         x.insert(11, Bytes::from_static(b"lmn"), 4).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"abcdef");
         x.insert(5, Bytes::from_static(b"fghijklmn"), 9).unwrap();
         assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"ghijklmn");
@@ -725,7 +862,7 @@ mod test {
         // Add 1 extra chunk, defragment must coalesce the previous
         // chunks to stay within MAX_CHUNKS
         x.insert(offset, Bytes::from_static(b"x"), 1).unwrap();
-        x.defragment(0);
+        x.defragment(0, MAX_CHUNKS);
         assert!(x.data.len() <= MAX_CHUNKS);
     }
 

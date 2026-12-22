@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aspis_quic::config;
-use aspis_quic::quinn_proto::{self, ConnectError, Endpoint, Side};
+use aspis_quic::quinn_proto::{self, ConnectError, Dir, Endpoint, Side};
 use aspis_quic::session::initial_keys;
 use aspis_quic::{Answer, Identity};
 use common::net::{AT_ONCE, CLIENT, LATENCY, Log, Net, Peer, Plan, Reply, SERVER, lock};
@@ -62,6 +62,57 @@ fn a_round_trip_with_retry() {
     let mut net = net(CLIENT, retry);
     net.round_trip().unwrap();
     assert!(log(&net.server).retried);
+}
+
+/// Forty streams with a short piece each in every packet, more than half a
+/// window under way, one datagram of two lost, and nobody who reads: the
+/// most gaps that a peer makes who means well. A connection with over 512 of
+/// them is ended.
+#[test]
+fn a_peer_that_means_well_makes_few_gaps() {
+    const ROUNDS: usize = 32;
+    let _lock = lock();
+    let quiet = Plan {
+        payload: 0,
+        ..CLIENT
+    };
+    let mut net = net(quiet, SERVER);
+    net.connect();
+    net.run_until(Net::both_connected).unwrap();
+    net.drop_every = Some(2);
+    let (_, client) = net.client.connection.as_mut().unwrap();
+    let mut streams = Vec::new();
+    for dir in [Dir::Bi, Dir::Uni] {
+        streams.extend(std::iter::from_fn(|| client.streams().open(dir)));
+    }
+    assert_eq!(streams.len(), 40);
+    let most = Cell::new(0);
+    for round in 0..=ROUNDS {
+        let (_, client) = net.client.connection.as_mut().unwrap();
+        for id in streams.iter().filter(|_| round < ROUNDS) {
+            assert_eq!(client.send_stream(*id).write(&[7; 100]), Ok(100));
+        }
+        // And in the end until everything has come.
+        let wait = if round < ROUNDS { 1 } else { 10_000 };
+        let end = net.now + Duration::from_millis(wait);
+        net.run_until(|net| {
+            let (_, server) = net.server.connection.as_ref().unwrap();
+            most.set(most.get().max(server.stats().reassembly.chunks));
+            net.now >= end
+        })
+        .unwrap();
+    }
+    let (_, server) = net.server.connection.as_ref().unwrap();
+    let stats = server.stats();
+    let kept = stats.reassembly;
+    println!("at most {} pieces, and then {kept:?}", most.get());
+    assert!(log(&net.client).lost.is_none() && log(&net.server).lost.is_none());
+    // Everything came, with what was sent twice, and nothing was in vain.
+    assert!(stats.udp_rx.bytes > 40 * 100 * ROUNDS as u64);
+    // Pieces that follow each other count here too, since nothing had to be
+    // compacted. 277 were measured.
+    assert!(most.get() < 512, "{}", most.get());
+    assert_eq!(kept.compactions, 0);
 }
 
 #[test]

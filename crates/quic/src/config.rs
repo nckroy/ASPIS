@@ -10,16 +10,19 @@
 //! and its tokens' keys: that isn't `aspis-crypto`'s, and nothing of it is a
 //! key but a token's.
 //!
-//! The limits of a connection, such as its windows, are the caller's to add
-//! to [`transport`].
+//! **Every limit of a connection is a constant of this module.** A peer can
+//! make a node keep what these allow, so the network server's heap is set
+//! from what they cost (`fuzz/gate`'s `quic_heap`, `fuzz/quinn-oracle`'s
+//! `heap`). None is stored or sent as a promise, so each may change in any
+//! release.
 
 use alloc::{boxed::Box, sync::Arc};
 
 use quinn_proto::congestion::NewRenoConfig;
 use quinn_proto::time::Duration;
 use quinn_proto::{
-    ClientConfig, ConnectionId, ConnectionIdGenerator, EndpointConfig, NoneTokenStore,
-    ServerConfig, TimeSource, TransportConfig,
+    ClientConfig, ConnectionId, ConnectionIdGenerator, EndpointConfig, IdleTimeout,
+    MtuDiscoveryConfig, NoneTokenStore, ServerConfig, TimeSource, TransportConfig, VarInt,
 };
 use zeroize::Zeroizing;
 
@@ -32,6 +35,34 @@ const CID_LEN: usize = 8;
 /// The length of the first one a client uses for a server that it doesn't
 /// know yet.
 const FIRST_CID_LEN: usize = 20;
+
+/// The streams that a peer may have open at once, in both directions.
+pub const STREAMS_BOTH_WAYS: u32 = 32;
+/// The streams that a peer may have open at once, from it to this node.
+pub const STREAMS_ONE_WAY: u32 = 8;
+/// The octets that a peer may send on one stream before they are read.
+pub const STREAM_WINDOW: u32 = 64 * 1024;
+/// The octets that a peer may send on all streams before they are read.
+pub const CONNECTION_WINDOW: u32 = 128 * 1024;
+/// The octets that this node keeps for each peer until they have arrived.
+pub const SEND_WINDOW: u64 = 128 * 1024;
+/// A connection on which nothing comes for this long is over. The peer's
+/// may be shorter, and then holds.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a connection that has to stay is kept alive. quinn has one
+/// setting for a connection's whole life, so it is off there, and the caller
+/// sends a PING when it wants one.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// The longest datagram that every path takes (RFC 9000, section 14).
+pub const FIRST_DATAGRAM: u16 = 1200;
+/// The longest datagram that is probed for, and that a peer may send: what
+/// an Ethernet frame holds after IPv6 and UDP.
+pub const LONGEST_DATAGRAM: u16 = 1452;
+/// First packets that wait until the caller has decided on them. It decides
+/// at once, so there is one.
+pub const WAITING_FIRST_PACKETS: usize = 1;
+/// The octets of a client's further packets that are kept in the meantime.
+pub const WAITING_OCTETS: u64 = 0;
 
 /// The randomness of one endpoint.
 pub struct EndpointSeeds {
@@ -51,7 +82,7 @@ pub fn endpoint(seeds: EndpointSeeds) -> EndpointConfig {
         connection_ids,
         reset_key,
     } = seeds;
-    EndpointConfig::with_sources(
+    let mut config = EndpointConfig::with_sources(
         Arc::new(EndpointKey::new(reset_key)),
         move || {
             Box::new(ConnectionIds {
@@ -60,7 +91,10 @@ pub fn endpoint(seeds: EndpointSeeds) -> EndpointConfig {
             })
         },
         Some(*generator),
-    )
+    );
+    // It is refused below 1,200, which the constant isn't.
+    let _ = config.max_udp_payload_size(LONGEST_DATAGRAM);
+    config
 }
 
 /// Connection IDs that nobody can tell from random ones, so they give away
@@ -90,14 +124,28 @@ impl ConnectionIdGenerator for ConnectionIds {
     }
 }
 
-/// What every connection has: NewReno, the simplest congestion control;
-/// room for a whole handshake; and no datagram frames.
+/// What every connection has: NewReno, the simplest congestion control; the
+/// limits above; room for a whole handshake; and no datagram frames.
 pub fn transport() -> TransportConfig {
+    let mut probing = MtuDiscoveryConfig::default();
+    probing.upper_bound(LONGEST_DATAGRAM);
+    let idle = IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT.as_millis() as u32));
     let mut transport = TransportConfig::default();
     transport
         .congestion_controller_factory(Arc::new(NewRenoConfig::default()))
         .crypto_buffer_size(MAX_HANDSHAKE_OCTETS)
-        .datagram_receive_buffer_size(None);
+        .max_concurrent_bidi_streams(VarInt::from_u32(STREAMS_BOTH_WAYS))
+        .max_concurrent_uni_streams(VarInt::from_u32(STREAMS_ONE_WAY))
+        .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
+        .receive_window(VarInt::from_u32(CONNECTION_WINDOW))
+        .send_window(SEND_WINDOW)
+        .max_idle_timeout(Some(idle))
+        .keep_alive_interval(None)
+        .initial_mtu(FIRST_DATAGRAM)
+        .min_mtu(FIRST_DATAGRAM)
+        .mtu_discovery_config(Some(probing))
+        .datagram_receive_buffer_size(None)
+        .datagram_send_buffer_size(0);
     transport
 }
 
@@ -156,6 +204,11 @@ fn server(
     transport: Arc<TransportConfig>,
 ) -> ServerConfig {
     let mut config = ServerConfig::with_time_source(Arc::new(tls), token_key, clock);
-    config.transport_config(transport);
+    config
+        .transport_config(transport)
+        .migration(true)
+        .max_incoming(WAITING_FIRST_PACKETS)
+        .incoming_buffer_size(WAITING_OCTETS)
+        .incoming_buffer_size_total(WAITING_OCTETS);
     config
 }

@@ -1213,6 +1213,7 @@ dependencies = [
  "aspis-net",
  "aspis-object-id",
  "aspis-pci",
+ "aspis-quic",
  "aspis-rpc",
  "aspis-startup-block",
  "aspis-store",

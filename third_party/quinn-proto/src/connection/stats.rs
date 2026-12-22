@@ -159,6 +159,20 @@ pub struct PathStats {
     pub current_mtu: u16,
 }
 
+/// What came out of order, or wasn't read yet
+#[derive(Debug, Default, Copy, Clone)]
+#[non_exhaustive]
+pub struct ReassemblyStats {
+    /// Number of separate chunks that were kept, for all streams, after the last packet
+    pub chunks: usize,
+    /// Number of bytes that were allocated for them and hold nothing of use, after the last packet
+    pub waste: usize,
+    /// The number of times the chunks were compacted
+    pub compactions: u64,
+    /// The amount of bytes that compacting has copied
+    pub copied: u64,
+}
+
 /// Connection statistics
 #[derive(Debug, Default, Copy, Clone)]
 #[non_exhaustive]
@@ -173,4 +187,6 @@ pub struct ConnectionStats {
     pub frame_rx: FrameStats,
     /// Statistics related to the current transmission path
     pub path: PathStats,
+    /// Statistics about received data that is kept
+    pub reassembly: ReassemblyStats,
 }

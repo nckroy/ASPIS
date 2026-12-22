@@ -33,9 +33,12 @@ use crate::ask::{Answer, Ask, Asked, Outbox, Question, chain_id, signature_id};
 use crate::verify::{Approved, Asks, Signed, Verifier};
 use crate::{chain, provider, seed};
 
-/// The most octets that a peer may send in one handshake. Two certificate
-/// chains of eight fit.
-pub const MAX_HANDSHAKE_OCTETS: usize = 64 * 1024;
+/// The most octets that a peer may send in one handshake. A node of the
+/// realm sends two certificates of at most 10 KiB each, 3.7 KiB of
+/// signature, and under 2 KiB of everything else. A stranger can make a node
+/// keep this much, and about ten times as much memory while it is read,
+/// before anyone has looked at a certificate.
+pub const MAX_HANDSHAKE_OCTETS: usize = 32 * 1024;
 
 /// The most octets of one handshake message, but for a `Certificate` in a
 /// Handshake packet. The longest that an ASPIS node sends is its signature,
