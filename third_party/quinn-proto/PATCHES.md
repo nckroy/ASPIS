@@ -76,7 +76,11 @@ ASPIS gets the signature and the verdict on a certificate from other servers, la
 
 ## The tests
 
-quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources, with upstream's manifest and its `std` feature, on 2026-12-22: see the commit that added this file. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+
+## Its `unsafe`, read on 2026-12-22
+
+One function and four uses of it: `VarInt::from_u64_unchecked`, which makes a QUIC integer without looking whether it is under 2^62 (`src/varint.rs`). The uses are a stream's ID (`src/lib.rs`), two offsets in a stream (`src/connection/send_buffer.rs`) and one in a handshake (`src/connection/mod.rs`), which quinn counts itself. The type is a plain `u64`, so a number that is too large ends in a panic when it is written, never in undefined behavior.
 
 ## To update it
 
