@@ -289,7 +289,9 @@ fn units_say_what_they_revoke() {
 }
 
 /// The reserved authority's IDs name lasting roles, so neither it nor one
-/// of its objects is ever marked. Their grants are, by generation.
+/// of its objects is ever marked, nor an object's last generation, after
+/// which it could have no more grants. Their other grants are marked by
+/// generation, and the last generation's one at a time.
 #[test]
 fn the_reserved_authority_is_never_marked() {
     let object = ObjectKey::of(&well_known::catalog());
@@ -304,6 +306,22 @@ fn the_reserved_authority_is_never_marked() {
     let one = generation(1);
     assert_eq!(unit(key.path(), 26), Some(Unit::Generation(object, one)));
     assert!(unit(key.path(), 29).is_some());
+    let of = |object, last| Key::Grant {
+        object,
+        generation: generation(last),
+        levels: Levels::new(1, 2, 3).unwrap(),
+    };
+    let one = generation(254);
+    let marked = unit(of(object, 254).path(), 26);
+    assert_eq!(marked, Some(Unit::Generation(object, one)));
+    assert_eq!(unit(of(object, 255).path(), 26), None);
+    for octets in [29, 31, 33] {
+        assert!(unit(of(object, 255).path(), octets).is_some(), "{octets}");
+    }
+    // Another object's last generation ends it, and it gets a new ID.
+    let other = self::object();
+    let last = Unit::Generation(other, generation(255));
+    assert_eq!(unit(of(other, 255).path(), 26), Some(last));
     let principal = Key::Principal(well_known::catalog()).path();
     assert_eq!(unit(principal, 17), None);
 }

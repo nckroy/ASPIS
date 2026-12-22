@@ -309,7 +309,8 @@ fn may_mark(len: u8, prefix: &PathOctets) -> bool {
     match (prefix[0], len) {
         (1 | 2, 17) => !reserved,
         (1, 25) => !reserved,
-        (1, 26) => prefix[25] != 0,
+        // A reserved object's last generation isn't marked either.
+        (1, 26) => prefix[25] != 0 && !(reserved && prefix[25] == 255),
         (1, 29) => kind(prefix) == Some(Kind::Grant(1)),
         (1, 31) => kind(prefix) == Some(Kind::Grant(2)),
         (1, 33) => kind(prefix) == Some(Kind::Grant(3)),
@@ -435,6 +436,19 @@ fn is_group(id: &[u8]) -> bool {
     id[25..27] == [0x00, 0x0d]
 }
 
+/// The class `node` in an ID (ADR 0070, rule 3).
+fn is_node(id: &[u8]) -> bool {
+    id[25..27] == [0x00, 0x01]
+}
+
+/// The ID of the node object of a node with this genesis key: its number is
+/// 0xf000, its version 1, its class `node` and its random field 0 (ADR
+/// 0070, rules 5 and 6).
+fn node_id(key: &[u8]) -> Vec<u8> {
+    let rest = [0, 0, 0, 0, 0, 0, 0xf0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
+    [node_authority(key), rest].concat()
+}
+
 /// The authority of a node with this genesis key (ADR 0070, rule 8).
 fn node_authority(key: &[u8]) -> [u8; 16] {
     let mut frame = Vec::new();
@@ -553,8 +567,13 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
         4 | 5 => {
             let id = f.take(32);
             need(id[..16] != RESERVED, "reserved");
-            need(is_group(id) == (arm == 5), "class");
             let what = if arm == 4 { f.u16() >> 8 } else { 0 };
+            // Person, service, node and external.
+            let known = (1..=4).contains(&what);
+            need(
+                is_group(id) == (arm == 5) && (!known || is_node(id) == (what == 3)),
+                "class",
+            );
             if arm == 5 {
                 need(!f.long().is_empty(), "name");
             }
@@ -564,8 +583,7 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                     && groups.iter().all(|g| is_group(g) && *g != id),
                 "groups",
             );
-            // Person, service, node and external.
-            if arm == 4 && (1..=4).contains(&what) {
+            if known {
                 let tail = f.tail();
                 let field = |tag| tail.iter().find(|(t, _)| *t == tag).map(|(_, v)| *v);
                 need(field(5).is_some() == (what == 4), "issuer");
@@ -573,7 +591,7 @@ pub fn record_faults(path: &PathOctets, record: &[u8]) -> Vec<&'static str> {
                     // The key has a length of its own.
                     field(6).is_some_and(|k| {
                         let key = Fields(k).long();
-                        key.len() == 2350 && node_authority(key) == id[..16]
+                        key.len() == 2350 && node_id(key) == id
                     })
                 } else {
                     field(6).is_none() && field(7).is_none()
@@ -732,14 +750,16 @@ impl Follower {
                     Order::Newer
                 } else if self.forked {
                     Order::Forked
-                } else if root.epoch < last.epoch {
-                    Order::Older
                 } else if hash == last_hash {
                     Order::Same
-                } else if root.epoch == last.epoch
-                    || root.epoch - last.epoch == 1 && root.previous != last_hash
+                } else if root.key_id != last.key_id
+                    || root.epoch == last.epoch
+                    || root.epoch.checked_sub(last.epoch) == Some(1) && root.previous != last_hash
+                    || last.epoch.checked_sub(root.epoch) == Some(1) && last.previous != hash
                 {
                     Order::Fork
+                } else if root.epoch < last.epoch {
+                    Order::Older
                 } else {
                     Order::Newer
                 }

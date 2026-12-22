@@ -252,6 +252,47 @@ fn seeds_reach_every_part() {
     ] {
         assert_eq!(kinds(name), [want], "{name}");
     }
+    // How the last root but one of a history is taken, and the one before.
+    for (name, at, want) in [
+        ("shown-fork-from-behind", 2, "shown-older"),
+        ("shown-fork-from-behind", 3, "shown-fork"),
+        ("shown-fork-from-behind", 5, "newer"),
+        ("shown-late", 2, "shown-older"),
+        ("shown-late", 4, "shown-fork"),
+        ("shown-other-key", 1, "shown-fork"),
+        ("shown-other-key-late", 1, "shown-fork"),
+    ] {
+        assert_eq!(kinds(name)[at], want, "{name}, {at}");
+    }
+    // A node's ID, and what a reserved object's markers may be.
+    let named = |seeds: Vec<(String, Vec<u8>)>, name: &str| {
+        let found = seeds.into_iter().find(|(n, _)| n == name);
+        found.unwrap_or_else(|| panic!("no seed {name}")).1
+    };
+    common::on_big_stack(move || {
+        for (name, want) in [
+            ("node-as-person", "class"),
+            ("node-as-service", "class"),
+            ("node-as-external", "class"),
+            ("node-as-later-kind", "principal"),
+            ("node-other-authority", "genesis-key"),
+            ("node-other-number", "genesis-key"),
+            ("node-other-random", "genesis-key"),
+        ] {
+            let input = named(targets::record_seeds(), name);
+            assert_eq!(targets::record_kinds(&input), [want], "{name}");
+        }
+        for (name, want) in [
+            ("node-marker-reserved-1-25", "marker-unset"),
+            ("node-marker-reserved-1-26", "marker-unset"),
+            ("node-marker-reserved-1-26-254", "marker-set"),
+            ("node-marker-reserved-1-29", "marker-set"),
+        ] {
+            let input = named(targets::proof_seeds(), name);
+            let kinds = targets::proof_kinds(&input);
+            assert!(kinds.contains(&want), "{name}: {kinds:?}");
+        }
+    });
     let known = KNOWN.iter().find(|k| k.name == "first").unwrap();
     let at = known.body.octets().len();
     let formed = |name: &str| {

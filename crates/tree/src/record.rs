@@ -16,6 +16,12 @@
 //! doesn't know. The reader treats such a principal or certificate as not
 //! active.
 //!
+//! **A record that passes [`check`] may be another object's.** A key holds
+//! 24 of an object ID's 32 octets, and two IDs can share them. So a reader
+//! that looks for grants on an object also asks [`are_about`], which
+//! compares the whole ID (rule 6). Without it, one object's grants would
+//! open the other.
+//!
 //! One record can't show that the grant above it is live, that an index is
 //! fresh, or that a grantee exists. The writer checks those (C30).
 
@@ -26,7 +32,10 @@ pub use aspis_interfaces::aspis::tree::record::v1::types::{
     Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
     PrincipalRecord, PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template,
 };
-use aspis_object_id::{Class, ObjectId, authority, well_known::RESERVED_AUTHORITY};
+use aspis_object_id::{
+    Class, ObjectId, authority,
+    well_known::{self, RESERVED_AUTHORITY},
+};
 use idl_rt::{
     view::Seq,
     wire::{DecodeCx, EncodeCx, Id, Mode, Writer, decode_all},
@@ -68,7 +77,9 @@ pub enum RecordError {
     Passes,
     /// A principal or group with an ID of the reserved authority.
     Reserved,
-    /// A principal whose ID is a group's, or a group whose ID isn't.
+    /// A principal whose ID is a group's, or a group whose ID isn't; or a
+    /// node whose ID isn't of class `node`, or another known kind of
+    /// principal whose ID is.
     Class,
     /// A list of groups that isn't strictly ascending, names an ID that
     /// isn't a group's, or names the group it is in.
@@ -77,7 +88,7 @@ pub enum RecordError {
     /// kind.
     Issuer,
     /// A node without its genesis key, or with one that doesn't derive its
-    /// ID's authority; or a genesis key or proof on another kind.
+    /// ID; or a genesis key or proof on another kind.
     GenesisKey,
 }
 
@@ -109,7 +120,9 @@ pub fn encode(entry: &Entry<'_>) -> Result<Vec<u8>, RecordError> {
 }
 
 /// Reads a record's octets, and refuses them unless they mean something
-/// and belong at `path` (rule 10).
+/// and belong at `path` (rule 10). An object's head or grant can still be
+/// another object's, whose ID has the same first 24 octets: see
+/// [`are_about`].
 pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError> {
     let entry = decode(octets)?;
     let key = Key::parse(path).ok_or(RecordError::Place)?;
@@ -190,9 +203,18 @@ pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError
     Ok(entry)
 }
 
-/// A principal's own rules. The issuer's and the genesis key's bind the
-/// kinds that this version knows. What a later kind may have is that
-/// version's to say, and until then nobody of it is active.
+/// Whether an object's head and a grant are both about `object`, by its
+/// whole ID (rule 6). If not, the grant gives nothing on it. [`check`] can't
+/// ask this, since a path holds only 24 octets of the ID.
+#[must_use]
+pub fn are_about(object: &ObjectId, head: &ObjectHead<'_>, grant: &Grant<'_>) -> bool {
+    let id = object.octets();
+    head.object == id && grant.object == id
+}
+
+/// A principal's own rules. The class `node`'s, the issuer's and the genesis
+/// key's bind the kinds that this version knows. What a later kind may have
+/// is that version's to say, and until then nobody of it is active.
 fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordError> {
     need(record.principal == id.octets(), RecordError::Place)?;
     need(id.class() != Class::GROUP, RecordError::Class)?;
@@ -209,6 +231,11 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
     if !known {
         return Ok(());
     }
+    // Or a node's ID could be a person's, and its key left out.
+    need(
+        (id.class() == Class::NODE) == (kind == PrincipalKind::NODE),
+        RecordError::Class,
+    )?;
     need(
         record.issuer.is_some() == (kind == PrincipalKind::EXTERNAL),
         RecordError::Issuer,
@@ -217,7 +244,7 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
         let key = record.genesis_key.as_deref().unwrap_or_default();
         let key = key.try_into().map_err(|_| RecordError::GenesisKey)?;
         need(
-            authority::node(key) == id.authority(),
+            well_known::node_object(authority::node(key)) == Some(*id),
             RecordError::GenesisKey,
         )
     } else {

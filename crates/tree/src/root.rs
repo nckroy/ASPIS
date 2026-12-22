@@ -429,11 +429,11 @@ pub enum Refusal {
     Realm,
     /// An older key generation signed it.
     OldKey,
-    /// Its epoch is lower than the last root's.
+    /// Its epoch is lower than the last root's, and it shows no fork.
     Older,
-    /// It and the last root can't both be in one history. So the key was
-    /// stolen or the service is broken, and the follower takes no more
-    /// roots of this generation.
+    /// It and the last root can't both be in one history, or two keys
+    /// signed them under one generation. So the key was stolen or a service
+    /// is broken, and the follower takes no more roots of this generation.
     Fork,
     /// An earlier root of this generation showed a fork.
     Forked,
@@ -499,13 +499,14 @@ impl Follower {
             // The last generation's epochs and forks no longer matter.
             Some(last) if root.body.generation > last.body.generation => Step::Newer,
             Some(_) if self.forked => return Err(Refusal::Forked),
-            Some(last) if root.body.epoch < last.body.epoch => return Err(Refusal::Older),
             Some(last) if root.hash == last.hash => return Ok(Step::Same),
-            Some(last) if follows(last, root) => Step::Newer,
-            Some(_) => {
+            // An older root can show a fork too, so this comes first.
+            Some(last) if !agree(last, root) => {
                 self.forked = true;
                 return Err(Refusal::Fork);
             }
+            Some(last) if root.body.epoch < last.body.epoch => return Err(Refusal::Older),
+            Some(_) => Step::Newer,
         };
         self.last = Some(*root);
         self.forked = false;
@@ -513,14 +514,20 @@ impl Follower {
     }
 }
 
-/// Whether `root`, another root of the same generation and no lower epoch,
-/// can be in one history with `last`. A root of the same epoch can't. The
-/// next one must name `last`. A later one names a root that this node
-/// hasn't seen, so it can't tell.
-fn follows(last: &VerifiedRoot, root: &VerifiedRoot) -> bool {
-    match root.body.epoch.get() - last.body.epoch.get() {
-        0 => false,
-        1 => root.body.previous == last.hash,
-        _ => true,
-    }
+/// Whether two different roots of one generation can be in one history. One
+/// key signs a generation. Two roots of one epoch can't be, and of two
+/// epochs in a row, the second must name the first. Of two that are further
+/// apart, neither names the other, so nothing can be told.
+fn agree(a: &VerifiedRoot, b: &VerifiedRoot) -> bool {
+    let (first, second) = if a.body.epoch < b.body.epoch {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    first.body.key_id == second.body.key_id
+        && match second.body.epoch.get() - first.body.epoch.get() {
+            0 => false,
+            1 => second.body.previous == first.hash,
+            _ => true,
+        }
 }

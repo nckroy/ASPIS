@@ -95,6 +95,26 @@ fn a_cursor_goes_on_in_a_newer_tree() {
     assert_eq!(world.list(under, Some(stop)), [marker, leaves[2]]);
     // Once the marker has been seen, its last path is where it stopped.
     assert_eq!(world.list(under, Some(prefix.last())), leaves[2..]);
+
+    // A marker that ends where the last item did covers nothing that is
+    // left, so going on doesn't tell of it. A new list does.
+    let paths = [[2; 32], [0xff; 32]].map(|key| Path::new(2, key).unwrap());
+    let changes = paths.map(|path| aspis_tree::Change::Put {
+        path,
+        record: record(&mut rng),
+        was: aspis_tree::Was::Absent,
+    });
+    world.apply(3, &changes).unwrap();
+    let under = Prefix::new(&paths[0], 8).unwrap();
+    assert_eq!(world.list(under, None).len(), 2);
+    let prefix = Prefix::new(&paths[1], 8 * 17).unwrap();
+    assert_eq!(prefix.last(), paths[1]);
+    world
+        .apply(4, &[aspis_tree::Change::Revoke { prefix }])
+        .unwrap();
+    assert_eq!(world.list(under, Some(paths[1])), []);
+    let marker = Item::Marker { prefix, epoch: 4 };
+    assert_eq!(world.list(under, None)[1..], [marker]);
 }
 
 /// A cursor and a sweep stand still when the store fails, and go on.

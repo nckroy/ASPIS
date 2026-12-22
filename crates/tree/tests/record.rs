@@ -15,7 +15,7 @@ use aspis_tree::{
     record::{
         Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
         PrincipalRecord, PrincipalState, RealmRecord, RecordError, SchemaFragment, StaticPolicy,
-        Template, check, decode, encode,
+        Template, are_about, check, decode, encode,
     },
 };
 use common::{id, read};
@@ -274,8 +274,8 @@ fn realms_and_heads() {
     assert_eq!(head_with(|h| h.highest_grant = 0xff_ffff), Ok(()));
     let above = head_with(|h| h.highest_grant = 0x100_0000);
     assert_eq!(above, Err(RecordError::Level));
-    // Another object with the same 24 octets. The reader compares the whole
-    // ID with the one it asked for (rule 6), so it is kept here.
+    // Another object with the same 24 octets. `are_about` compares the whole
+    // ID with the one that was asked for (rule 6), so it is kept here.
     assert_eq!(head_with(|h| h.object[31] ^= 1), Ok(()));
     assert_eq!(head_with(|h| h.object[23] ^= 1), Err(RecordError::Place));
 }
@@ -319,6 +319,42 @@ fn grants() {
         let seconds = -1;
         let got = grant_with(path, &|g| g.expires = Some(Date { seconds, nanos }));
         assert_eq!(got, want);
+    }
+}
+
+/// Two objects can share the 24 octets that a key holds, so both records
+/// pass `check` at the paths of either. Neither's grant is the other's.
+#[test]
+fn a_twin_grants_nothing() {
+    let object = object();
+    let mut octets = object.octets();
+    octets[31] ^= 1;
+    let twin = ObjectId::from_octets(octets);
+    let of = |id: ObjectId| {
+        let head = ObjectHead {
+            object: id.octets(),
+            ..head()
+        };
+        let grant = Grant {
+            object: id.octets(),
+            ..grant()
+        };
+        let path = Key::Head(ObjectKey::of(&object)).path();
+        assert_eq!(at(path, Entry::Object(head.clone())), Ok(()));
+        let path = grant_path(1, 0, 0);
+        assert_eq!(at(path, Entry::Grant(grant.clone())), Ok(()));
+        (head, grant)
+    };
+    let (records, twins) = (of(object), of(twin));
+    assert!(are_about(&object, &records.0, &records.1));
+    assert!(are_about(&twin, &twins.0, &twins.1));
+    for (asked, head, grant) in [
+        (&twin, &records.0, &records.1),
+        (&object, &twins.0, &records.1),
+        (&object, &records.0, &twins.1),
+        (&object, &twins.0, &twins.1),
+    ] {
+        assert!(!are_about(asked, head, grant));
     }
 }
 
@@ -424,10 +460,31 @@ fn a_node_is_its_genesis_key() {
     assert_eq!(with(Some(&OTHER)), refused);
     assert_eq!(with(Some(&GENESIS[1..])), refused);
     assert_eq!(with(Some(&LONG)), refused);
-    // The key binds the authority, whatever the rest of the ID is.
-    let mut moved = node_record();
-    moved.principal[0] ^= 1;
-    assert_eq!(principal_at(moved), refused);
+    // The key gives the whole ID: the node object's.
+    for octet in [0, 15, 23, 24, 31] {
+        let mut moved = node_record();
+        moved.principal[octet] ^= 1;
+        assert_eq!(principal_at(moved), refused, "octet {octet}");
+    }
+    // Its class and its kind go together, so no other kind can hold a
+    // node's ID and leave out the key.
+    let classed = PrincipalRecord {
+        principal: person().octets(),
+        ..node_record()
+    };
+    assert_eq!(principal_at(classed), Err(RecordError::Class));
+    for kind in [
+        PrincipalKind::PERSON,
+        PrincipalKind::SERVICE,
+        PrincipalKind::EXTERNAL,
+    ] {
+        let external = kind == PrincipalKind::EXTERNAL;
+        let hidden = PrincipalRecord {
+            issuer: external.then(|| issuer().octets()),
+            ..principal(node(), kind)
+        };
+        assert_eq!(principal_at(hidden), Err(RecordError::Class), "{kind:?}");
+    }
     let proved = PrincipalRecord {
         genesis_proof: Some(hash_of(&[1; 32])),
         ..node_record()
