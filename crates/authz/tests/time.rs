@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! No turn passes `LONGEST_TURN_MS` of the model's clock, whichever call or
+//! page is slow or never comes. `Sim::end_turn` asks that of every turn of
+//! every test, and `Sim::enter` that no page is touched after a commit. The
+//! tests here look for the worst.
+
+mod common;
+
+use aspis_authz::{Authz, SetError, error::WaitsFor, limits::*, service::Phase, world::SECOND};
+use common::{model::*, records::*, sim::*};
+
+const MS: u64 = SECOND / 1000;
+
+fn founded() -> Life<Cheap> {
+    Life::founded(1, cheap(0))
+}
+
+fn some_set() -> Asks {
+    let object = object(1);
+    let grant = GrantAt::new(object, Place(1, 1, 0, 0), 2, 0);
+    let head = Head::new(object, 1, 1);
+    Asks::new([
+        head.put(None),
+        grant.put(None),
+        Ask::put(person_path(1), person_record(1, true), None),
+    ])
+    .next(2)
+}
+
+/// How long a call may take at most.
+fn limit(op: Op) -> u64 {
+    match op {
+        Op::Read(_) | Op::Write(_) => PAGE_LIMIT - 1,
+        Op::Entropy | Op::Date => SMALL_LIMIT,
+        Op::Node | Op::PublicKey | Op::Sign => KEY_LIMIT,
+        _ => STORAGE_LIMIT,
+    }
+}
+
+/// Runs `act` on a life from `make` again and again, with each of its calls
+/// slow in turn, and all that follow it as slow as they may be. Gives the
+/// longest turn.
+fn slow_at_each<T>(
+    make: impl Fn() -> Life<Cheap>,
+    act: impl Fn(&mut Authz<Machine, Cheap>) -> T,
+) -> u64 {
+    let mut life = make();
+    life.machine.sim().all_well();
+    life.turn(&act).well();
+    let calls = life.machine.look().trace.len();
+    assert!(calls > 0);
+    let mut longest = 0;
+    for n in 0..calls {
+        for slow in [1_000 * MS, 4_900 * MS, 14_000 * MS, 14_990 * MS, u64::MAX] {
+            for after in [MS, u64::MAX] {
+                let mut life = make();
+                life.machine.sim().longest = 0;
+                life.machine.sim().reset(move |i, op| {
+                    let page = matches!(op, Op::Read(_) | Op::Write(_));
+                    match i {
+                        _ if i == n && slow == u64::MAX && !page => Fate::Silent { done: true },
+                        // It never comes.
+                        _ if i == n && slow == u64::MAX => Fate::Refused,
+                        _ if i == n => Fate::Well(slow.min(limit(op))),
+                        _ if i > n && !page => Fate::Well(after.min(limit(op) - 1)),
+                        _ => Fate::Well(MS),
+                    }
+                });
+                life.turn(&act);
+                longest = longest.max(life.machine.look().longest);
+            }
+        }
+    }
+    longest
+}
+
+#[test]
+fn no_turn_is_too_long_whichever_call_is_slow() {
+    let set = some_set();
+    let submit = slow_at_each(founded, |s| set.submit(s, &ALL).is_ok());
+    let found = slow_at_each(
+        || {
+            let mut life = Life::new(1, cheap(0));
+            life.turn(|s| s.store_no_realm()).well().unwrap();
+            life
+        },
+        |s| {
+            let key = Life::<Cheap>::new(2, cheap(0)).key();
+            genesis().begin(s, &key).is_ok()
+        },
+    );
+    let first = slow_at_each(|| Life::new(1, cheap(0)), |s| s.store_no_realm().is_ok());
+    let list = slow_at_each(founded, |s| s.list(&REPLICA, 1, &[], None).is_ok());
+    let path = person_path(0).octets();
+    let prove = slow_at_each(founded, |s| s.prove(&REPLICA, path).is_ok());
+    println!(
+        "longest turns in ms: submit {}, the first set {}, no realm {}, list {}, prove {}",
+        submit / MS,
+        found / MS,
+        first / MS,
+        list / MS,
+        prove / MS
+    );
+    // The model's checks of signatures take no time, so what is kept for one
+    // must be left. The rest is nearly used up, or the search missed the
+    // worst. A reader's turn is the first part of one, with a page that never
+    // comes.
+    let most = LONGEST_TURN_MS * MS - VERIFY;
+    assert!(submit > most - SECOND && submit <= most, "{submit}");
+    assert!(list <= FIRST_PART + PAGE_LIMIT && prove <= FIRST_PART + PAGE_LIMIT);
+}
+
+/// The pieces of a start and of the other work of its own.
+#[test]
+fn no_piece_of_a_start_is_too_long() {
+    let restarted = || {
+        let mut life = founded();
+        life.restart(true);
+        life
+    };
+    let mut life = restarted();
+    life.recover();
+    let calls = life.machine.look().trace.len();
+    for n in 0..calls {
+        for never in [false, true] {
+            let mut life = restarted();
+            life.machine.sim().reset(move |i, op| match op {
+                Op::Read(_) | Op::Write(_) if i == n && never => Fate::Refused,
+                _ if i == n && never => Fate::Silent { done: false },
+                Op::Read(_) | Op::Write(_) => Fate::Well(MS),
+                _ => Fate::Well(limit(op)),
+            });
+            life.idle();
+            assert_eq!(life.service.phase(), Phase::Serving);
+            life.check();
+        }
+    }
+}
+
+/// A disk that needs a second for each page: the set is refused in time, and
+/// goes through on a faster one.
+#[test]
+fn a_slow_disk_refuses_a_set_in_time() {
+    let mut life = founded();
+    life.machine.sim().reset(|_, _| Fate::Well(SECOND));
+    let set = some_set();
+    let done = life.send(&ALL, &set);
+    assert_eq!(done, Err(SetError::NotNow(WaitsFor::TIME)));
+    let took = life.machine.look().longest;
+    assert!(
+        (FIRST_PART..=FIRST_PART + 2 * SECOND).contains(&took),
+        "{took}"
+    );
+    assert!(!life.machine.look().trace.contains(&Op::Commit));
+    life.check();
+    life.machine.sim().all_well();
+    assert_eq!(life.send(&ALL, &set), Ok((2, true)));
+    life.check();
+}
+
+/// The first part ends just before the commit: nothing is committed.
+#[test]
+fn no_commit_begins_late() {
+    let mut life = founded();
+    life.machine.sim().all_well();
+    let set = some_set();
+    life.send(&ALL, &set).unwrap();
+    let calls = life.machine.look().trace.clone();
+    let commit = calls.iter().position(|op| *op == Op::Commit).unwrap();
+    for (last, taken) in [(15_100, false), (14_000, true)] {
+        let mut life = founded();
+        life.machine.sim().reset(move |i, _| match i + 1 == commit {
+            true => Fate::Well(last * MS),
+            false => Fate::Well(MS),
+        });
+        let done = life.send(&ALL, &set);
+        assert_eq!(done.is_ok(), taken, "{done:?}");
+        let sim = life.machine.look();
+        assert_eq!(sim.trace.contains(&Op::Commit), taken);
+    }
+}
+
+/// After a slow commit there is no time left to sign.
+#[test]
+fn a_late_set_is_unsigned() {
+    let mut life = founded();
+    let mut late = false;
+    life.machine.sim().reset(move |_, op| match op {
+        Op::Commit => Fate::Well(29 * SECOND),
+        Op::Write(_) if !std::mem::replace(&mut late, true) => Fate::Well(10 * SECOND),
+        _ => Fate::Well(MS),
+    });
+    let set = some_set();
+    let done = life.turn(|s| set.submit(s, &ALL)).well();
+    assert_eq!(done, Err(SetError::Unsigned(2)));
+    assert!(!life.machine.look().trace.contains(&Op::Sign));
+    assert!(life.settle(&set));
+    life.recover();
+    life.check();
+}

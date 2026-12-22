@@ -53,6 +53,7 @@ members = [
     "crates/unlock",
     "crates/x509",
     "crates/tree",
+    "crates/authz",
     "crates/keys",
     "crates/ceremony",
     "crates/net",

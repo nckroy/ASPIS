@@ -1,0 +1,801 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the service refuses (record 0091, not written yet; ADR 0084, rules 4
+//! to 7, 9 and 10). **Each set breaks one rule alone:** beside it is the same
+//! set without that fault, which is taken.
+
+mod common;
+
+use aspis_authz::{
+    Caller, SetError,
+    error::{WaitsFor, Why},
+    world::SECOND,
+};
+use aspis_interfaces::aspis::authz::v1::types::Role;
+use aspis_object_id::{Class, ObjectId};
+use aspis_tree::{Key, Path};
+use common::{model::*, records::*, sim::Cheap};
+
+/// The epoch in which [`shop`]'s grants were made. A test's own set makes the
+/// next.
+const MADE: u64 = 2;
+const NEXT: u64 = 3;
+
+fn photos() -> ObjectId {
+    object(1)
+}
+
+fn head() -> Head {
+    Head::new(photos(), 1, 2)
+}
+
+fn first() -> GrantAt {
+    GrantAt {
+        children: 1,
+        ..GrantAt::new(photos(), Place(1, 1, 0, 0), MADE, 2)
+    }
+}
+
+fn second() -> GrantAt {
+    GrantAt {
+        children: 1,
+        ..GrantAt::new(photos(), Place(1, 1, 1, 0), MADE, 1)
+    }
+}
+
+fn third() -> GrantAt {
+    GrantAt::new(photos(), Place(1, 1, 1, 1), MADE, 0)
+}
+
+fn other() -> GrantAt {
+    GrantAt::new(photos(), Place(1, 2, 0, 0), MADE, 1)
+}
+
+/// A realm with an object that has four grants, three of them in a chain.
+fn shop() -> Life<Cheap> {
+    let mut life = Life::founded(1, cheap(0));
+    let set = Asks::new([
+        head().put(None),
+        first().put(None),
+        second().put(None),
+        third().put(None),
+        other().put(None),
+    ]);
+    life.make(&ALL, &set.next(MADE));
+    life
+}
+
+/// A new grant of the first level, the third.
+fn third_first() -> GrantAt {
+    GrantAt::new(photos(), Place(1, 3, 0, 0), NEXT, 0)
+}
+
+fn raised(to: u32) -> Ask {
+    Head::new(photos(), 1, to).put(Some(&head()))
+}
+
+fn refused(life: &mut Life<Cheap>, set: &Asks, want: SetError) {
+    life.machine.sim().now += 30 * SECOND;
+    assert_eq!(life.send(&ALL, set), Err(want), "{set:?}");
+    life.check();
+}
+
+/// The first set is refused for this reason, at this path, and the second is
+/// taken.
+#[track_caller]
+fn only(bad: Asks, why: Why, at: Path, good: Asks) {
+    let mut life = shop();
+    let index = bad.changes.iter().position(|c| match c {
+        Ask::Put { path, .. } | Ask::Delete { path, .. } => *path == at.octets(),
+        Ask::Revoke(prefix) => at.octets().starts_with(prefix),
+    });
+    let index = Some(index.unwrap() as u16);
+    refused(&mut life, &bad.next(NEXT), SetError::Invalid { why, index });
+    life.make(&ALL, &good.next(NEXT));
+    life.check();
+}
+
+fn set(changes: impl IntoIterator<Item = Ask>) -> Asks {
+    Asks::new(changes)
+}
+
+// ---- Heads ---------------------------------------------------------------
+
+#[test]
+fn a_head_is_never_deleted() {
+    let gone = Ask::delete(head().path(), &head().octets());
+    let revoked = Ask::Revoke(generation(&photos(), 1));
+    only(
+        set([gone]),
+        Why::HEAD_DELETED,
+        head().path(),
+        set([revoked]),
+    );
+}
+
+#[test]
+fn an_objects_id_and_type_never_change() {
+    let mut twin = photos().octets();
+    twin[31] ^= 1;
+    let twin = Head {
+        object: ObjectId::from_octets(twin),
+        ..head()
+    };
+    let retyped = Head {
+        object_type: id(0x40_0001, Class::TYPE),
+        ..head()
+    };
+    let good = || set([head().put(Some(&head()))]);
+    for bad in [twin, retyped] {
+        let bad = set([bad.put(Some(&head()))]);
+        only(bad, Why::FIXED, head().path(), good());
+    }
+}
+
+#[test]
+fn a_new_head_starts_at_generation_1() {
+    let at = |generation| Head::new(object(2), generation, 0);
+    only(
+        set([at(2).put(None)]),
+        Why::GENERATION,
+        at(1).path(),
+        set([at(1).put(None)]),
+    );
+}
+
+#[test]
+fn a_generation_goes_up_by_one_once_the_old_one_is_revoked() {
+    let to = |generation| Head::new(photos(), generation, 0).put(Some(&head()));
+    let mark = || Ask::Revoke(generation(&photos(), 1));
+    let path = head().path();
+    // Not without a marker, nor for a part of it, nor by two.
+    let part = Ask::Revoke(first().place.branch(&photos()));
+    only(set([to(2)]), Why::GENERATION, path, set([to(2), mark()]));
+    only(
+        set([to(2), part]),
+        Why::GENERATION,
+        path,
+        set([to(2), mark()]),
+    );
+    only(
+        set([to(3), mark()]),
+        Why::GENERATION,
+        path,
+        set([to(2), mark()]),
+    );
+    // Never down, and a marker from before will do.
+    let mut life = shop();
+    life.make(&ALL, &set([mark()]));
+    life.make(&ALL, &set([to(2)]));
+    let new = Head::new(photos(), 2, 0);
+    let index = Some(0);
+    let down = set([head().put(Some(&new))]);
+    let why = Why::GENERATION;
+    refused(&mut life, &down, SetError::Invalid { why, index });
+}
+
+#[test]
+fn the_highest_grant_never_goes_down_within_a_generation() {
+    only(
+        set([raised(1)]),
+        Why::INDEX,
+        head().path(),
+        set([raised(2)]),
+    );
+}
+
+#[test]
+fn a_new_generation_counts_from_0() {
+    let mark = || Ask::Revoke(generation(&photos(), 1));
+    let to = |highest| Head::new(photos(), 2, highest).put(Some(&head()));
+    let new = |n| GrantAt::new(photos(), Place(2, n, 0, 0), NEXT, 0).put(None);
+    only(
+        set([mark(), to(3), new(3)]),
+        Why::INDEX,
+        head().path(),
+        set([mark(), to(1), new(1)]),
+    );
+}
+
+// ---- New grants ----------------------------------------------------------
+
+#[test]
+fn no_index_is_skipped() {
+    let fourth = GrantAt {
+        place: Place(1, 4, 0, 0),
+        ..third_first()
+    };
+    only(
+        set([raised(4), fourth.put(None)]),
+        Why::INDEX,
+        head().path(),
+        set([raised(4), third_first().put(None), fourth.put(None)]),
+    );
+    // Nor is one counted that isn't there.
+    only(
+        set([raised(4), third_first().put(None)]),
+        Why::INDEX,
+        head().path(),
+        set([raised(3), third_first().put(None)]),
+    );
+}
+
+#[test]
+fn no_index_is_used_twice() {
+    let mut life = shop();
+    life.make(&ALL, &set([Ask::delete(other().path(), &other().octets())]));
+    // Its place is free, but its number was used.
+    let again = GrantAt {
+        epoch: 4,
+        ..other()
+    };
+    let bad = set([head().put(Some(&head())), again.put(None)]).next(4);
+    let (why, index) = (Why::INDEX, Some(1));
+    refused(&mut life, &bad, SetError::Invalid { why, index });
+}
+
+#[test]
+fn the_head_is_raised_in_the_same_set() {
+    only(
+        set([third_first().put(None)]),
+        Why::INDEX,
+        third_first().path(),
+        set([raised(3), third_first().put(None)]),
+    );
+}
+
+#[test]
+fn the_grant_above_counts_its_children() {
+    let new = |n| GrantAt::new(photos(), Place(1, 1, n, 0), NEXT, 0);
+    let above = |children| {
+        GrantAt {
+            children,
+            ..first()
+        }
+        .put(Some(&first()))
+    };
+    let good = || set([above(2), new(2).put(None)]);
+    // Not raised, a gap, and one that isn't there.
+    only(set([new(2).put(None)]), Why::INDEX, new(2).path(), good());
+    only(
+        set([above(3), new(3).put(None)]),
+        Why::INDEX,
+        first().path(),
+        good(),
+    );
+    only(
+        set([above(3), new(2).put(None)]),
+        Why::INDEX,
+        first().path(),
+        good(),
+    );
+    // The same at the third level.
+    let new = GrantAt::new(photos(), Place(1, 1, 1, 2), NEXT, 0);
+    let above = GrantAt {
+        children: 2,
+        ..second()
+    };
+    only(
+        set([new.put(None)]),
+        Why::INDEX,
+        new.path(),
+        set([above.put(Some(&second())), new.put(None)]),
+    );
+}
+
+#[test]
+fn a_grant_needs_its_objects_head() {
+    let grant = GrantAt::new(object(2), Place(1, 1, 0, 0), NEXT, 0);
+    let head = Head::new(object(2), 1, 1);
+    only(
+        set([grant.put(None)]),
+        Why::HEAD,
+        grant.path(),
+        set([head.put(None), grant.put(None)]),
+    );
+}
+
+#[test]
+fn a_grant_is_for_the_whole_id_of_the_heads_object() {
+    // An ID whose first 24 octets are the same has the same place.
+    let mut twin = photos().octets();
+    twin[31] ^= 1;
+    let twin = GrantAt {
+        object: ObjectId::from_octets(twin),
+        ..third_first()
+    };
+    assert_eq!(twin.path(), third_first().path());
+    only(
+        set([raised(3), twin.put(None)]),
+        Why::HEAD,
+        twin.path(),
+        set([raised(3), third_first().put(None)]),
+    );
+}
+
+#[test]
+fn a_grant_is_of_the_heads_generation() {
+    let grant = GrantAt {
+        place: Place(2, 3, 0, 0),
+        ..third_first()
+    };
+    // The head counts neither, so its own rule would find it too: this one
+    // leaves the head as it is.
+    only(
+        set([grant.put(None)]),
+        Why::GENERATION,
+        grant.path(),
+        set([raised(3), third_first().put(None)]),
+    );
+}
+
+#[test]
+fn every_grant_above_is_live() {
+    let new = GrantAt::new(photos(), Place(1, 3, 1, 0), NEXT, 0);
+    let above = GrantAt {
+        children: 1,
+        ..GrantAt::new(photos(), Place(1, 3, 0, 0), NEXT, 1)
+    };
+    only(
+        set([new.put(None)]),
+        Why::ABOVE,
+        new.path(),
+        set([raised(3), above.put(None), new.put(None)]),
+    );
+}
+
+#[test]
+fn the_grant_above_may_be_passed_on_further() {
+    let new = |passes| GrantAt::new(photos(), Place(1, 2, 1, 0), NEXT, passes);
+    let above = GrantAt {
+        children: 1,
+        ..other()
+    };
+    let above = || above.put(Some(&other()));
+    only(
+        set([above(), new(1).put(None)]),
+        Why::ABOVE,
+        new(1).path(),
+        set([above(), new(0).put(None)]),
+    );
+    // Nor if the same set takes that away.
+    let less = GrantAt {
+        children: 1,
+        passes: 0,
+        ..other()
+    };
+    only(
+        set([less.put(Some(&other())), new(0).put(None)]),
+        Why::ABOVE,
+        new(0).path(),
+        set([above(), new(0).put(None)]),
+    );
+}
+
+#[test]
+fn the_grantee_exists() {
+    let grant = GrantAt {
+        grantee: person(5),
+        ..third_first()
+    };
+    let person = Ask::put(person_path(5), person_record(5, true), None);
+    only(
+        set([raised(3), grant.put(None)]),
+        Why::GRANTEE,
+        grant.path(),
+        set([raised(3), grant.put(None), person]),
+    );
+    // Nor one that the same set deletes.
+    let gone = Ask::delete(person_path(0), &person_record(0, true));
+    only(
+        set([raised(3), third_first().put(None), gone]),
+        Why::GRANTEE,
+        third_first().path(),
+        set([raised(3), third_first().put(None)]),
+    );
+}
+
+#[test]
+fn the_template_exists() {
+    let hash = aspis_tree::hash::record(&template(5)).octets();
+    let grant = GrantAt {
+        template: hash,
+        ..third_first()
+    };
+    let there = || Ask::put(template_path(5), template(5), None);
+    only(
+        set([raised(3), grant.put(None)]),
+        Why::TEMPLATE,
+        grant.path(),
+        set([raised(3), grant.put(None), there()]),
+    );
+    // A change in place needs one as well.
+    let changed = GrantAt {
+        template: hash,
+        ..other()
+    };
+    only(
+        set([changed.put(Some(&other()))]),
+        Why::TEMPLATE,
+        other().path(),
+        set([changed.put(Some(&other())), there()]),
+    );
+}
+
+#[test]
+fn a_new_grant_names_its_epoch() {
+    let good = || set([raised(3), third_first().put(None)]);
+    for epoch in [NEXT - 1, NEXT + 1] {
+        let grant = GrantAt {
+            epoch,
+            ..third_first()
+        };
+        only(
+            set([raised(3), grant.put(None)]),
+            Why::EPOCH,
+            grant.path(),
+            good(),
+        );
+    }
+    // And the call names it too.
+    let mut life = shop();
+    let (why, index) = (Why::EPOCH, Some(1));
+    refused(&mut life, &good(), SetError::Invalid { why, index });
+    // Another set came between.
+    let person = Ask::put(person_path(1), person_record(1, true), None);
+    life.make(&ALL, &set([person]));
+    refused(&mut life, &good().next(NEXT), SetError::Moved(NEXT + 1));
+}
+
+// ---- Grants that are there -----------------------------------------------
+
+#[test]
+fn some_of_a_grant_never_changes() {
+    let person = || Ask::put(person_path(1), person_record(1, true), None);
+    let good = || set([other().put(Some(&other())), person()]);
+    let changed: [fn(&mut GrantAt); 3] = [
+        |g| g.grantee = self::person(1),
+        |g| g.issuer = self::person(1),
+        |g| g.epoch = NEXT,
+    ];
+    for change in changed {
+        let mut grant = other();
+        change(&mut grant);
+        let bad = set([grant.put(Some(&other())), person()]);
+        only(bad, Why::FIXED, other().path(), good());
+    }
+}
+
+#[test]
+fn a_grants_template_and_expiry_may_change() {
+    let mut life = shop();
+    let grant = GrantAt {
+        template: aspis_tree::hash::record(&template(1)).octets(),
+        expires: Some(5),
+        ..first()
+    };
+    let there = Ask::put(template_path(1), template(1), None);
+    life.make(&ALL, &set([grant.put(Some(&first())), there]));
+    life.check();
+}
+
+#[test]
+fn may_pass_on_only_goes_down() {
+    let to = |passes| GrantAt { passes, ..second() }.put(Some(&second()));
+    let down = |passes| GrantAt { passes, ..other() };
+    let mut life = shop();
+    life.make(&ALL, &set([to(0)]));
+    life.make(&ALL, &set([down(0).put(Some(&other()))]));
+    let up = set([other().put(Some(&down(0)))]);
+    let (why, index) = (Why::PASSES, Some(0));
+    refused(&mut life, &up, SetError::Invalid { why, index });
+    life.make(&ALL, &set([down(0).put(Some(&down(0)))]));
+}
+
+#[test]
+fn the_highest_child_never_goes_down() {
+    let to = |children| {
+        GrantAt {
+            children,
+            ..first()
+        }
+        .put(Some(&first()))
+    };
+    only(set([to(0)]), Why::INDEX, first().path(), set([to(1)]));
+}
+
+#[test]
+fn a_grant_with_something_beneath_it_isnt_deleted() {
+    let gone = |g: GrantAt| Ask::delete(g.path(), &g.octets());
+    only(
+        set([gone(second())]),
+        Why::BENEATH,
+        second().path(),
+        set([gone(second()), gone(third())]),
+    );
+    // A marker is something, whether it was there or comes with the set.
+    let mark = || Ask::Revoke(third().place.branch(&photos()));
+    only(
+        set([gone(second()), mark()]),
+        Why::BENEATH,
+        second().path(),
+        set([gone(third())]),
+    );
+    let mut life = shop();
+    life.make(&ALL, &set([mark()]));
+    let (why, index) = (Why::BENEATH, Some(0));
+    let bad = set([gone(second())]);
+    refused(&mut life, &bad, SetError::Invalid { why, index });
+    life.make(&ALL, &set([Ask::Revoke(second().place.branch(&photos()))]));
+    life.check();
+}
+
+// ---- Certificates, and the realm's record --------------------------------
+
+#[test]
+fn a_certificate_has_its_issuers_head() {
+    let of = |issuer| {
+        let record = certificate(issuer, 3_000, 1);
+        Ask::put(certificate_path(issuer, 3_000, 1), record, None)
+    };
+    only(
+        set([of(issuer(2))]),
+        Why::ISSUER,
+        certificate_path(issuer(2), 3_000, 1),
+        set([of(issuer(1))]),
+    );
+}
+
+#[test]
+fn the_realms_record_isnt_changed_by_submit() {
+    let path = Key::Realm.path();
+    let record = realm_record(realm(), 365);
+    let shorter = realm_record(realm(), 7);
+    let mut life = shop();
+    let person = Ask::put(person_path(1), person_record(1, true), None);
+    for bad in [
+        Ask::put(path, shorter, Some(record.clone())),
+        Ask::delete(path, &record),
+        Ask::Revoke(path.octets().to_vec()),
+    ] {
+        let (why, index) = (Why::REALM_RECORD, Some(0));
+        let bad = set([bad, person.clone()]);
+        refused(&mut life, &bad, SetError::Invalid { why, index });
+    }
+    life.make(&ALL, &set([person]));
+}
+
+#[test]
+fn the_first_set_has_the_realms_own_record() {
+    let mut life = Life::<Cheap>::new(1, cheap(0));
+    life.turn(|s| s.store_no_realm()).well().unwrap();
+    let key = life.key();
+    let of = |realm| Ask::put(Key::Realm.path(), realm_record(realm, 365), None);
+    let person = || Ask::put(person_path(0), person_record(0, true), None);
+    for (bad, why, index) in [
+        (set([person()]), Why::REALM_RECORD, None),
+        (set([of(id(1, Class::REALM))]), Why::OTHER_REALM, Some(0)),
+    ] {
+        let done = life.turn(|s| bad.begin(s, &key)).well();
+        assert_eq!(done, Err(SetError::Invalid { why, index }));
+    }
+    let good = set([of(realm()), person()]);
+    assert_eq!(life.turn(|s| good.begin(s, &key)).well(), Ok(1));
+    life.stored(&good);
+    life.check();
+    let again = life.turn(|s| good.begin(s, &key)).well();
+    assert_eq!(again, Err(SetError::Sealed));
+}
+
+// ---- Form ----------------------------------------------------------------
+
+#[test]
+fn a_set_is_in_order_and_names_each_place_once() {
+    let person = |n| Ask::put(person_path(n), person_record(n, true), None);
+    let good = set([person(1), person(2)]);
+    let mut life = shop();
+    let mut turned = good.clone();
+    turned.changes.reverse();
+    let twice = Asks {
+        changes: vec![person(1), person(1)],
+        ..Asks::default()
+    };
+    let mark = Ask::Revoke(first().place.branch(&photos()));
+    let inside = Asks {
+        changes: vec![mark, Ask::delete(second().path(), &second().octets())],
+        ..Asks::default()
+    };
+    for bad in [turned, twice, inside] {
+        let (why, index) = (Why::ORDER, Some(1));
+        refused(&mut life, &bad, SetError::Invalid { why, index });
+    }
+    life.make(&ALL, &good);
+}
+
+#[test]
+fn records_use_up_the_octets() {
+    use aspis_interfaces::aspis::authz::v1::methods::submit::Request;
+    use idl_rt::view::{Bytes, Seq, Unknown};
+    let mut life = shop();
+    let good = set([Ask::put(person_path(1), person_record(1, true), None)]);
+    let changes = good.types();
+    let records = good.records();
+    let long = [&records[..], &[0]].concat();
+    for (records, index) in [(&records[1..], Some(0)), (&long[..], None)] {
+        let request = Request {
+            changes: Seq::from(&changes[..]),
+            records: Bytes::from(records),
+            next: None,
+            actor: None,
+            unknown_: Unknown::default(),
+        };
+        let done = life.turn(|s| s.submit(&ALL, &request)).well();
+        let why = Why::LENGTH;
+        assert_eq!(done, Err(SetError::Invalid { why, index }));
+    }
+    life.make(&ALL, &good);
+}
+
+#[test]
+fn places_and_records_are_ones_that_mean_something() {
+    let mut life = shop();
+    // A grant without a level.
+    let mut nowhere = first().path().octets();
+    nowhere[26..].fill(0);
+    let nowhere = Path::from_octets(nowhere).unwrap();
+    let nowhere = Ask::put(nowhere, first().octets(), None);
+    let misplaced = Ask::put(person_path(2), person_record(1, true), None);
+    let nothing = Ask::put(person_path(1), vec![1, 2, 3], None);
+    for (bad, why) in [
+        (misplaced, Why::RECORD),
+        (nothing, Why::RECORD),
+        (nowhere, Why::PLACE),
+        (Ask::Revoke(vec![2]), Why::PLACE),
+        (
+            Ask::Revoke(head().path().octets()[..20].to_vec()),
+            Why::PLACE,
+        ),
+        (Ask::Revoke(vec![2; 34]), Why::PLACE),
+    ] {
+        let index = Some(0);
+        let set = Asks {
+            changes: vec![bad],
+            ..Asks::default()
+        };
+        refused(&mut life, &set, SetError::Invalid { why, index });
+    }
+}
+
+// ---- Whose it is ---------------------------------------------------------
+
+#[test]
+fn each_writer_has_its_own_trees() {
+    let mut life = shop();
+    let person = || Ask::put(person_path(1), person_record(1, true), None);
+    let policy = || Ask::put(policy_path("a"), common::records::policy("a", 1), None);
+    let of = |issuer| {
+        let record = certificate(issuer, 3_000, 1);
+        Ask::put(certificate_path(issuer, 3_000, 1), record, None)
+    };
+    let mark = |octets: Vec<u8>| set([Ask::Revoke(octets)]);
+    let head = Ask::put(issuer_path(issuer(3)), issuer_head(issuer(3)), None);
+    let none = Caller {
+        role: Role(0),
+        ..ALL
+    };
+    let catalog = Caller {
+        role: Role::CATALOG,
+        ..ALL
+    };
+    for (caller, bad) in [
+        (POLICY, set([person()])),
+        (POLICY, set([of(issuer(1))])),
+        (REGISTRY, set([policy()])),
+        (REGISTRY, set([raised(2)])),
+        (CA, set([person()])),
+        (CA, set([head])),
+        // None of the root's, whose head is there.
+        (CA, set([of(realm())])),
+        (CA, mark(week(realm(), 3_000))),
+        // An issuer goes by a certificate's week, or by one certificate.
+        (CA, mark(issuer_path(issuer(1)).octets()[..13].to_vec())),
+        (CEREMONY, set([person()])),
+        (REPLICA, set([person()])),
+        (NETWORK, set([person()])),
+        (none, set([person()])),
+        (catalog, set([person()])),
+        // A set of two trees needs both bits.
+        (REGISTRY, set([policy(), person()])),
+        // Nobody learns whether a set has another fault.
+        (REGISTRY, set([Ask::put(policy_path("b"), vec![1], None)])),
+        // Not even a set of nothing.
+        (REPLICA, set([])),
+    ] {
+        let done = life.send(&caller, &bad);
+        assert_eq!(done, Err(SetError::NotYours), "{} {bad:?}", caller.label);
+    }
+    life.make(&POLICY, &set([policy()]));
+    life.make(&REGISTRY, &set([person()]));
+    life.make(&CA, &set([of(issuer(1))]));
+    life.make(&CA, &mark(week(issuer(1), 3_000)));
+    life.check();
+    // The catalog's keys aren't defined yet.
+    let bad = set([Ask::put(Path::new(5, [1; 32]).unwrap(), vec![1], None)]);
+    let (why, index) = (Why::PLACE, Some(0));
+    let done = life.send(&catalog, &bad);
+    assert_eq!(done, Err(SetError::Invalid { why, index }));
+}
+
+// ---- Was -----------------------------------------------------------------
+
+#[test]
+fn a_change_says_what_was_there() {
+    let mut life = shop();
+    let person = |was| Ask::put(person_path(0), person_record(0, false), was);
+    let conflict = SetError::Conflict(0);
+    refused(&mut life, &set([person(None)]), conflict);
+    refused(&mut life, &set([person(Some(vec![1]))]), conflict);
+    let none = Ask::put(person_path(1), person_record(1, true), Some(vec![1]));
+    refused(&mut life, &set([none]), conflict);
+    let gone = Ask::delete(person_path(1), &[1]);
+    refused(&mut life, &set([gone]), conflict);
+    life.make(&ALL, &set([person(Some(person_record(0, true)))]));
+    // Nothing comes back into a revoked branch.
+    life.make(&ALL, &set([Ask::Revoke(first().place.branch(&photos()))]));
+    let back = set([second().put(None)]);
+    refused(&mut life, &back, SetError::Covered(0));
+    let gone = Ask::delete(second().path(), &second().octets());
+    refused(&mut life, &set([gone]), SetError::Covered(0));
+}
+
+#[test]
+fn what_is_revoked_already_changes_nothing() {
+    let mut life = shop();
+    let wide = || Ask::Revoke(first().place.branch(&photos()));
+    let inner = || Ask::Revoke(second().place.branch(&photos()));
+    life.make(&ALL, &set([inner()]));
+    life.make(&ALL, &set([wide()]));
+    let links = life.service.log_info().unwrap();
+    for again in [set([wide()]), set([inner()]), set([])] {
+        let done = life.send(&ALL, &again);
+        assert_eq!(done, Ok((life.epoch, false)));
+    }
+    assert_eq!(life.service.log_info(), Ok(links));
+    // Beside something else, it does no harm.
+    let person = Ask::put(person_path(1), person_record(1, true), None);
+    life.make(&ALL, &set([inner(), person]));
+    life.check();
+}
+
+// ---- How often -----------------------------------------------------------
+
+#[test]
+fn a_writer_has_64_sets_and_then_one_every_30_seconds() {
+    let mut life = Life::<Cheap>::founded(1, cheap(0));
+    let person = |n| set([Ask::put(person_path(n), person_record(n, true), None)]);
+    let rate = Err(SetError::NotNow(WaitsFor::RATE));
+    for n in 1..=64 {
+        assert!(life.send(&REGISTRY, &person(n)).is_ok());
+    }
+    assert_eq!(life.send(&REGISTRY, &person(65)), rate);
+    // Another client has its own count, and so do deletions.
+    assert!(life.send(&ALL, &person(65)).is_ok());
+    let gone = set([Ask::delete(person_path(65), &person_record(65, true))]);
+    assert!(life.send(&REGISTRY, &gone).is_ok());
+    life.machine.sim().now += 30 * SECOND;
+    assert!(life.send(&REGISTRY, &person(65)).is_ok());
+    assert_eq!(life.send(&REGISTRY, &person(66)), rate);
+    // 256 of them, and then one every 5 seconds.
+    let again = set([]);
+    for _ in 1..256 {
+        assert!(life.send(&REGISTRY, &again).is_ok());
+    }
+    // The clock went on by less than 30 seconds in all this, which gave some
+    // back.
+    let given = (0..20).find(|_| life.send(&REGISTRY, &again) == rate);
+    assert!(given.is_some());
+    life.machine.sim().now += 5 * SECOND;
+    assert!(life.send(&REGISTRY, &again).is_ok());
+    life.check();
+}

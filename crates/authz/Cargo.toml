@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-authz"
+description = "The authorization service's logic: its state on the disk, change sets, epochs, their signatures and the audit log (ADR 0016, ADR 0084)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/rules 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The tree, its records and its signed roots (ADR 0084).
+aspis-tree = { path = "../tree" }
+# SHA3-256 for the state's own hashes, and the composite signature.
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+# The requests, and the audit log's types.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# IDs, and the state object's under the node's authority.
+aspis-object-id = { workspace = true, features = ["authority"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "format"
+path = "tests/format.rs"
+
+[[test]]
+name = "rules"
+path = "tests/rules.rs"
+
+[[test]]
+name = "by_hand"
+path = "tests/by_hand.rs"
+
+[[test]]
+name = "time"
+path = "tests/time.rs"
+
+[[test]]
+name = "read"
+path = "tests/read.rs"
+
+[[test]]
+name = "life"
+path = "tests/life.rs"
+
+[[test]]
+name = "limits"
+path = "tests/limits.rs"
+
+[[test]]
+name = "real"
+path = "tests/real.rs"

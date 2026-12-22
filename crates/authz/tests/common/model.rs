@@ -1,0 +1,305 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The service on a machine of the model, and one life of it.
+
+use std::{
+    num::NonZeroU32,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::LazyLock,
+};
+
+use aspis_authz::{
+    Authz, Caller, Scheme, SetError,
+    service::{Next, Phase},
+    world::*,
+};
+use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN};
+use aspis_interfaces::aspis::tree::v1::{MINOR, types::Item};
+use aspis_tree::{
+    Path, Prefix,
+    root::{RootBody, TreeKey},
+};
+use idl_rt::wire::{DecodeCx, Mode, Reader};
+
+use super::{
+    Bound,
+    check::{self, Plain, Seen},
+    records::*,
+    sim::*,
+};
+
+/// The keys of aspis-x509's tests (`crates/x509/tests/data/README.md`).
+static KEYS: LazyLock<Vec<CompositeSigningKey>> = LazyLock::new(|| {
+    let text = include_str!("../../../x509/tests/data/keys.json");
+    let field = |name: &str| -> Vec<Vec<u8>> {
+        let start = format!("\"{name}\": \"");
+        let all = text.split(&start).skip(1);
+        all.map(|rest| hex(rest.split('"').next().unwrap()))
+            .collect()
+    };
+    let open = |(private, public): (Vec<u8>, Vec<u8>)| {
+        let private: [u8; PRIVATE_KEY_LEN] = private.try_into().unwrap();
+        let public = CompositeVerifyingKey::from_bytes(&public).unwrap();
+        CompositeSigningKey::from_bytes(&private, &public).unwrap()
+    };
+    let keys: Vec<_> = field("private")
+        .into_iter()
+        .zip(field("public"))
+        .map(open)
+        .collect();
+    assert_eq!(keys.len(), 14);
+    keys
+});
+
+fn hex(s: &str) -> Vec<u8> {
+    let octet = |i| u8::from_str_radix(&s[i..i + 2], 16).unwrap();
+    (0..s.len()).step_by(2).map(octet).collect()
+}
+
+/// The `n`th test key, with a stand-in's signatures.
+pub fn cheap(n: usize) -> Signer {
+    Signer::Cheap(Box::new(KEYS[n].verifying_key().clone()))
+}
+
+/// The `n`th test key, with real ones.
+pub fn real(n: usize) -> Signer {
+    Signer::Real(&KEYS[n])
+}
+
+/// How a call to the service ended.
+#[derive(Debug)]
+pub enum Done<T> {
+    Well(T),
+    /// The program ended in the middle, and another one has started.
+    Crashed,
+}
+
+impl<T> Done<T> {
+    #[track_caller]
+    pub fn well(self) -> T {
+        match self {
+            Self::Well(done) => done,
+            Self::Crashed => panic!("the program ended"),
+        }
+    }
+}
+
+/// A service on its machine, and what must be on the disk.
+pub struct Life<S: Scheme> {
+    pub machine: Machine,
+    pub service: Authz<Machine, S>,
+    pub plain: Plain,
+    pub seen: Seen,
+    /// The newest epoch that the disk has.
+    pub epoch: u64,
+    pub starts: u32,
+}
+
+impl<S: Scheme> Life<S> {
+    /// A service on a new disk, which has looked at it and found nothing.
+    pub fn new(seed: u64, signer: Signer) -> Self {
+        let machine = Machine::new(seed, signer);
+        let mut life = Self {
+            service: Authz::new(machine.clone()),
+            machine,
+            plain: Plain::default(),
+            seen: Seen::default(),
+            epoch: 0,
+            starts: 0,
+        };
+        life.idle();
+        assert_eq!(life.service.phase(), Phase::Unknown);
+        life
+    }
+
+    /// One that has a realm, at epoch 1.
+    pub fn founded(seed: u64, signer: Signer) -> Self {
+        let mut life = Self::new(seed, signer);
+        life.found();
+        life
+    }
+
+    pub fn found(&mut self) {
+        self.turn(|s| s.store_no_realm()).well().unwrap();
+        let key = self.key();
+        let set = genesis();
+        let done = self.turn(|s| set.begin(s, &key)).well();
+        assert_eq!(done, Ok(1));
+        self.stored(&set);
+        assert_eq!(self.service.phase(), Phase::Serving);
+    }
+
+    /// The key service's key, of generation 1.
+    pub fn key(&self) -> TreeKey {
+        let key = self.machine.look().signer.public().clone();
+        TreeKey::new(NonZeroU32::MIN, key)
+    }
+
+    /// One turn. A crash in it starts the next program.
+    pub fn turn<T>(&mut self, act: impl FnOnce(&mut Authz<Machine, S>) -> T) -> Done<T> {
+        self.machine.sim().begin_turn();
+        let done = catch_unwind(AssertUnwindSafe(|| act(&mut self.service)));
+        self.machine.sim().end_turn();
+        match done {
+            Ok(done) => Done::Well(done),
+            Err(payload) => match payload.downcast::<Crash>() {
+                Ok(crash) => {
+                    self.restart(crash.power);
+                    Done::Crashed
+                }
+                Err(payload) => resume_unwind(payload),
+            },
+        }
+    }
+
+    /// The program or the machine ends, and starts again.
+    pub fn restart(&mut self, power: bool) {
+        self.machine.sim().crash(power);
+        self.service = Authz::new(self.machine.clone());
+        self.starts += 1;
+    }
+
+    /// The set was stored as the next epoch.
+    pub fn stored(&mut self, set: &Asks) {
+        self.epoch += 1;
+        self.plain.apply(set, self.epoch);
+    }
+
+    /// Whatever became of a set, the disk says it. Gives whether it was
+    /// stored.
+    pub fn settle(&mut self, set: &Asks) -> bool {
+        let state = self.machine.look().durable_state();
+        let epoch = state.map_or(0, |s| s.epoch());
+        assert!(epoch == self.epoch || epoch == self.epoch + 1);
+        let stored = epoch != self.epoch;
+        if stored {
+            self.stored(set);
+        }
+        stored
+    }
+
+    /// Lets the service do its own work until it has none, over as much time
+    /// as it wants.
+    pub fn idle(&mut self) {
+        let mut bound = Bound::new(20_000, 60);
+        loop {
+            bound.step();
+            match self.turn(|s| s.background()) {
+                Done::Crashed | Done::Well(Next::Now) => {}
+                Done::Well(Next::At(Time(at))) => {
+                    let mut sim = self.machine.sim();
+                    assert!(at > sim.now, "a wait for what is past");
+                    sim.now = at;
+                }
+                Done::Well(Next::Idle) => return,
+            }
+        }
+    }
+
+    /// Everything goes well from now on, and the service serves.
+    pub fn recover(&mut self) {
+        self.machine.sim().all_well();
+        self.idle();
+        assert_eq!(self.service.phase(), Phase::Serving);
+    }
+
+    /// The disk is right, and so is what the service has in memory.
+    #[track_caller]
+    pub fn check(&mut self) {
+        let sim = self.machine.look();
+        check::disk(&sim, &self.plain, &mut self.seen);
+        let durable = sim.durable_state().unwrap();
+        assert_eq!(durable.epoch(), self.epoch);
+        if matches!(self.service.phase(), Phase::Serving | Phase::Unsigned) {
+            assert_eq!(self.service.state(), Some(&durable), "in memory");
+        }
+        if let Ok(newest) = self.service.newest(&REPLICA)
+            && let Some(root) = newest.root
+        {
+            let body = &root[..root.len() - aspis_crypto::composite::SIGNATURE_LEN];
+            let epoch = RootBody::decode(body).unwrap().epoch().get();
+            assert_eq!(sim.bodies[&epoch], body, "another root than the disk's");
+            assert_eq!(newest.current, epoch == self.epoch);
+        }
+    }
+
+    /// Sends a set when all goes well.
+    pub fn send(&mut self, caller: &Caller<'_>, set: &Asks) -> Result<(u64, bool), SetError> {
+        let done = self.turn(|s| set.submit(s, caller)).well();
+        if let Ok((epoch, true)) = done {
+            self.stored(set);
+            assert_eq!(epoch, self.epoch);
+        }
+        done
+    }
+
+    /// Sends a set that must be taken.
+    #[track_caller]
+    pub fn make(&mut self, caller: &Caller<'_>, set: &Asks) {
+        // Sets come no faster than anybody may send them.
+        self.machine.sim().now += 30 * SECOND;
+        let done = self.send(caller, set);
+        assert_eq!(done, Ok((self.epoch, true)));
+    }
+
+    /// The newest tree as a replica gets it, page by page.
+    pub fn listed(&mut self) -> Plain {
+        let mut got = Plain::default();
+        let mut after = None;
+        let mut bound = Bound::new(20_000, 60);
+        loop {
+            bound.step();
+            let epoch = self.epoch;
+            let page = self.turn(|s| s.list(&REPLICA, epoch, &[], after)).well();
+            let (items, more) = page.unwrap();
+            let mut rest = Reader::new(&items);
+            while !rest.is_empty() {
+                let mut cx = DecodeCx::new(MINOR, Mode::Strict, 0);
+                match Item::decode(&mut rest, &mut cx).unwrap() {
+                    Item::Leaf(leaf) => {
+                        let path: Vec<u8> = leaf.path.0.iter().collect();
+                        let path: [u8; 33] = path.try_into().unwrap();
+                        let record = match leaf.record {
+                            Some(record) => record.to_vec(),
+                            None => self.whole_record(path, leaf.length),
+                        };
+                        assert_eq!(record.len(), leaf.length as usize);
+                        after = Some(path);
+                        got.records.insert(Path::from_octets(path).unwrap(), record);
+                    }
+                    Item::Marker(marker) => {
+                        let mut path = [0; 33];
+                        path[..marker.prefix.len()].copy_from_slice(&marker.prefix);
+                        let bits = marker.prefix.len() as u16 * 8;
+                        let prefix = Prefix::from_octets(bits, path).unwrap();
+                        after = Some(path);
+                        got.markers.insert(prefix, marker.epoch);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            if !more {
+                return got;
+            }
+        }
+    }
+
+    /// A record in as many parts as it takes.
+    fn whole_record(&mut self, path: [u8; 33], length: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut bound = Bound::new(20, 10);
+        while out.len() < length as usize {
+            bound.step();
+            let (epoch, from) = (self.epoch, out.len() as u32);
+            let part = self.turn(|s| s.record(&REPLICA, epoch, path, from));
+            out.extend(part.well().unwrap().part);
+        }
+        out
+    }
+
+    /// What the next epoch is.
+    pub fn next(&self) -> u64 {
+        self.epoch + 1
+    }
+}
