@@ -128,7 +128,7 @@ If all four pass, the manager issues a capability or session tagged with the det
 
 Revocation replaces the subtree at a prefix with a marker node:
 
-- Its hash commits to the prefix and the epoch of revocation. The prefix is a whole number of octets, 2 to 33, so a whole tree can't be marked ([0084](../decisions/0084-the-authorization-trees-format.md), rule 2). Only the units in that record's rule 5 may be marked, and never the reserved authority.
+- Its hash commits to the prefix and the epoch of revocation. The prefix is a whole number of octets, 2 to 33, so a whole tree can't be marked ([0084](../decisions/0084-the-authorization-trees-format.md), rule 2). Only the units in that record's rule 5 may be marked. The reserved authority never is, nor is an object of it for good, nor such an object's last generation.
 - Revoking again what is revoked changes nothing: the first epoch stands. Revoking a wider branch puts one marker in place of those under it.
 - A proof for any key under the prefix ends at the marker, which keeps revocation proofs short.
 - The marker drops the subtree's contents from the tree's commitment; the realm's audit log keeps the record.
@@ -139,7 +139,7 @@ Revocation replaces the subtree at a prefix with a marker node:
 - **Signed roots.** The realm's authorization service, part of the realm registry, applies changes in batches. Each batch produces a root numbered with a 64-bit unsigned epoch and signed with the realm's tree-signing key ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md); [0020](../decisions/0020-realm-certificate-authority.md), rule 1), playing the role of Certificate Transparency's signed tree head.
   - The signed part is a body of 193 or 205 octets: the realm, the signing key's generation and ID, the epoch, the hash of the previous root's body, the tree's root, the audit log's hash and, if known, the date ([0084](../decisions/0084-the-authorization-trees-format.md), rule 11).
   - A newer generation of the signing key comes first, then the epoch. So a thief of an old key can't outrun its replacement by signing high epochs (rule 12).
-  - Two bodies for one epoch are a fork. A node that sees one takes no more roots of that key generation, and its tree goes stale.
+  - Two bodies for one epoch are a fork, and so is a second key under one generation. A node compares each root with the last one it took, also a root that comes one epoch late. If it sees a fork, it takes no more roots of that key generation, and its tree goes stale.
 - **Distribution.** Nodes subscribe to new roots and fetch the branches that changed, over ASPIS RPC.
 - **Staleness.** Each node tracks the age of its newest root. A root's date is optional, so a revocation never waits for a clock. Past a policy bound, its managers refuse new binds they can't confirm (fail closed). Existing sessions end no later than their tokens.
 - **Scaling.** If one writer isn't enough, subtrees can be sharded by prefix and their roots combined.
@@ -164,7 +164,7 @@ Revocation replaces the subtree at a prefix with a marker node:
 - **The audit log**, and the hash of it that each root holds (C30).
 - **Root distribution.** The batch interval, the distribution protocol and the staleness bound.
 - **Authorization service availability.** How the service is replicated, and whether it needs consensus or sharding.
-- **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree. A node sees a fork only when it is shown both sides of it.
+- **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree. A node sees a fork only when it is shown both sides of it, within one epoch of each other. A thief who stays two epochs ahead of the service isn't seen ([0084](../decisions/0084-the-authorization-trees-format.md), Consequences).
 - **Garbage collection** of expired grants and expired certificate records. The certificate tree groups certificates by the week they expire in, so one marker can collect a week.
 - **Read access.** Who may read which branches of the tree.
 

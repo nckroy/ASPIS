@@ -136,7 +136,7 @@ Dotted arrows are cross-certificates.
 Every certificate:
 
 - uses `id-MLDSA65-RSA3072-PSS-SHA512`;
-- has a serial number with at least 64 random bits, within RFC 5280's 20 octets.
+- has a serial number of exactly 16 octets, 126 bits of them random and the top two `01`, so that it is positive and always the same length. Proposed: [0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 4 sets it, and [0084](../decisions/0084-the-authorization-trees-format.md), rule 4 gives a serial number of more than 16 octets no key in the authorization tree. RFC 5280 allows up to 20.
 
 Some extensions depend on the certificate:
 
