@@ -12,9 +12,10 @@ use core::{cmp::Reverse, net::Ipv6Addr};
 
 use crate::{Prefix, neighbors::ROUTERS};
 
-/// The node's addresses: the link-local one, the fixed one, and
-/// [`ANNOUNCED`] in prefixes that routers announced.
-pub const ADDRESSES: usize = 2 + ANNOUNCED;
+/// The node's addresses: the link-local one, the fixed one,
+/// [`ANNOUNCED`] in prefixes that routers announced, and one from a DHCPv6
+/// server.
+pub const ADDRESSES: usize = 3 + ANNOUNCED;
 /// Most addresses in announced prefixes.
 pub const ANNOUNCED: usize = 6;
 /// Most announced prefixes that are on the link.
@@ -26,6 +27,14 @@ pub const DNS_SERVERS: usize = 3;
 pub(crate) const LINK_LOCAL: usize = 0;
 /// The place of the fixed address.
 pub(crate) const FIXED: usize = 1;
+/// The first place of an address in an announced prefix. There are
+/// [`ANNOUNCED`] of them.
+pub(crate) const FIRST_ANNOUNCED: usize = FIXED + 1;
+/// The place of the leased address, from a DHCPv6 server.
+pub(crate) const LEASED: usize = ADDRESSES - 1;
+
+// The announced ones end where the leased one is.
+const _: () = assert!(FIRST_ANNOUNCED + ANNOUNCED == LEASED);
 
 /// Collisions before an address is given up for a while.
 pub(crate) const COLLISIONS: u8 = 3;
@@ -242,11 +251,12 @@ pub(crate) struct Own {
     pub(crate) defended: Option<u64>,
     /// Its solicited-node group was reported.
     pub(crate) joined: bool,
-    /// None for an address that no router gave.
+    /// None for an address that nobody gave: the link-local and the fixed one.
     pub(crate) lifetime: Option<Lifetime>,
 }
 
-/// What a router said of an address in its prefix.
+/// What a router said of an address in its prefix, or a DHCPv6 server of the
+/// one that it gave. That one has no router.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lifetime {
     pub(crate) preferred: u64,
@@ -282,6 +292,13 @@ impl Own {
 
     pub(crate) fn is_failed(&self) -> bool {
         matches!(self.step, Step::Failed { .. })
+    }
+
+    /// Whether a DHCPv6 server gave it. It says nothing about what is on the
+    /// link, so its prefix has 128 bits (RFC 9915, section 18.2.10.1: must).
+    /// The announced ones have 64.
+    pub(crate) fn is_leased(&self) -> bool {
+        self.lifetime.is_some() && self.prefix.length() == 128
     }
 
     pub(crate) fn is_deprecated(&self) -> bool {

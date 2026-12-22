@@ -30,15 +30,16 @@ use crate::{
     addr::{ALL_NODES, ALL_ROUTERS, REPORT_ROUTERS, is_node, solicited_node},
     addresses::{
         ADDRESSES, ANNOUNCED, AddressNeed, COLLISIONS, DEFEND_FOR, DNS_SERVERS, Dns, FAILED_FOR,
-        FIXED, LINK_LOCAL, Lifetime, OnLink, Origin, Own, PREFIX_LIFETIME_MAX, PREFIXES,
-        ROUTER_LIFETIME_MAX, SILENT_FOR, Step, TWO_HOURS, place,
+        FIRST_ANNOUNCED, FIXED, LEASED, LINK_LOCAL, Lifetime, OnLink, Origin, Own,
+        PREFIX_LIFETIME_MAX, PREFIXES, ROUTER_LIFETIME_MAX, SILENT_FOR, Step, TWO_HOURS, place,
     },
+    dhcp::{self, Client, Heard, IgnoredCounters, NoLease, Span, Wants, message},
     flows::{Flows, Opened},
     groups::{Groups, When},
-    keep::Keep,
+    keep::{Keep, Network},
     nd::{NdOption, PrefixInfo},
     neighbors::{DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, REACHABLE, RETRANSMIT, Times},
-    policy::{PRODUCTION, Row},
+    policy::{PRODUCTION, ROWS, Row},
     receive,
     send::{Outgoing, Path, write},
     time::{Clock, Limit, Random},
@@ -55,6 +56,17 @@ pub const WAITING: usize = 16;
 // adds a second one must first give each session its own share (ADR 0089,
 // rule 13).
 const _: () = assert!(PRODUCTION.len() == 1);
+
+// The stack hears DHCPv6's answers itself, so no flow has its ports.
+const fn has_no_dhcp_port(rows: &[Row]) -> bool {
+    match rows {
+        [] => true,
+        [Row { port, .. }, rest @ ..] => {
+            !matches!(*port, dhcp::CLIENT_PORT | dhcp::SERVER_PORT) && has_no_dhcp_port(rest)
+        }
+    }
+}
+const _: () = assert!(has_no_dhcp_port(&ROWS));
 
 /// Most of them that wait for one neighbor. A fifth takes the place of the
 /// first.
@@ -90,6 +102,11 @@ const CHECK: u64 = 1000;
 const FIRST_SEARCHES: u32 = 3;
 const SEARCH_EVERY: u64 = 4;
 const SEARCH_EVERY_MOST: u64 = 3600;
+/// For how long the first question to a DHCPv6 server waits for the network
+/// that the last run gave itself a name for, in seconds. A router that was
+/// asked announces itself within half a second, but at most every 3 s (RFC
+/// 4861, section 10).
+const NAME_WITHIN: u64 = 4;
 /// The end of a router asks for others, at most once in so many seconds.
 const SEARCH_AGAIN: u64 = 10;
 
@@ -252,9 +269,14 @@ pub enum Line {
     RouterGone(Ipv6Addr),
     /// A router was turned away, since the table is full.
     RouterRefused(Ipv6Addr),
-    /// This network hands out addresses with DHCPv6, which ASPIS doesn't
-    /// have. The operator must set a fixed one.
-    Managed(Ipv6Addr),
+    /// This router says that addresses come from DHCPv6, and we get none, for
+    /// this reason. If that stays so, the operator must set a fixed one.
+    Managed(Ipv6Addr, NoLease),
+    /// A DHCPv6 server gave us an address, or lets us keep that of another:
+    /// the address, and where the server's message came from.
+    Leased(Ipv6Addr, Ipv6Addr),
+    /// The address from a DHCPv6 server has ended, or was taken back.
+    LeaseOver(Ipv6Addr),
 }
 
 /// Counts of what is ignored or turned away. A count stops at its highest
@@ -263,6 +285,8 @@ pub enum Line {
 pub struct Counts {
     /// Frames that were dropped, by reason.
     pub dropped: Counters,
+    /// Messages for DHCPv6's port that were ignored, by reason.
+    pub dhcp: IgnoredCounters,
     /// Datagrams for a port or from an address that no session has.
     pub nobody: u32,
     /// Our own frames that came back.
@@ -337,6 +361,8 @@ enum Timer {
     Report,
     /// Answer a query about groups.
     Answer,
+    /// DHCPv6: ask, or let go what a server said.
+    Dhcp,
 }
 
 /// The node's end of one link. It takes under 32 KiB, so it belongs in a
@@ -369,8 +395,7 @@ pub struct Stack {
     searches: u32,
     searched: Option<u64>,
     search_every: u64,
-    /// The line about DHCPv6 was written since the link came up.
-    managed: bool,
+    dhcp: Client,
     flows: Flows<Session>,
     answers: Limit<ANSWERS>,
     echoes: Limit<ECHOES>,
@@ -381,10 +406,14 @@ pub struct Stack {
     buffer: [u8; ETHER + MTU_MAX],
 }
 
-/// Whether the node has an address in an announced prefix.
+/// Whether the node has an address in an announced prefix: one that it made
+/// for it, or a leased one in a prefix of one link.
 fn has_own(own: &[Option<Own>], prefix: &Prefix) -> bool {
     let mut own = own.iter().flatten();
-    own.any(|o| o.lifetime.is_some() && o.prefix == *prefix)
+    own.any(|o| match o.is_leased() {
+        true => prefix.length() >= 64 && prefix.contains(&o.ip),
+        false => o.lifetime.is_some() && o.prefix == *prefix,
+    })
 }
 
 impl Stack {
@@ -415,7 +444,7 @@ impl Stack {
             searches: 0,
             searched: None,
             search_every: SEARCH_EVERY,
-            managed: false,
+            dhcp: Client::new(),
             flows: Flows::new(),
             answers: Limit::new(),
             echoes: Limit::new(),
@@ -472,9 +501,17 @@ impl Stack {
         })
     }
 
-    /// The DNS servers that routers announced.
+    /// The DNS servers, at most [`DNS_SERVERS`]: those from DHCPv6 first, as
+    /// RFC 8106, section 5.3.1 has it, and then those that routers announced.
+    /// The last place is a router's if one named any, so that no DHCPv6 server
+    /// can push every honest one out.
     pub fn dns_servers(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
-        self.dns.iter().flatten().map(|d| d.ip)
+        let names = self.dhcp.names();
+        let routers = self.dns.iter().flatten().map(|d| d.ip);
+        let routers = routers.filter(move |ip| !names.contains(&Some(*ip)));
+        let kept = usize::from(routers.clone().next().is_some());
+        let first = names.into_iter().flatten().take(DNS_SERVERS - kept);
+        first.chain(routers).take(DNS_SERVERS)
     }
 
     /// The routers, the fixed gateway among them.
@@ -554,7 +591,7 @@ impl Stack {
         self.searches = 0;
         self.searched = None;
         self.search_every = SEARCH_EVERY;
-        self.managed = false;
+        self.dhcp.link(now);
         self.times = Self::times(self.clock);
         self.times_from = None;
         self.hop_limit = 64;
@@ -641,6 +678,12 @@ impl Stack {
                 self.groups.asked(q.group, most, now, second);
             }
             Message::Echo(e) => self.echo(&e, source, received.destination, mac, now, out),
+            Message::Datagram(d)
+                if d.destination_port == dhcp::CLIENT_PORT
+                    && received.destination.is_unicast_link_local() =>
+            {
+                self.dhcp_hears(d.data, source, now, out);
+            }
             Message::Datagram(d) => {
                 let to = self
                     .flows
@@ -772,6 +815,19 @@ impl Stack {
 
     /// The address at that place is another node's.
     fn collision(&mut self, at: usize, by: Mac, now: u64, out: &mut dyn Out) {
+        if at == LEASED {
+            // Its server is told, and gives another one. There is no next
+            // identifier of ours in it.
+            if let Some(ip) = self.own(at).map(|o| o.ip) {
+                self.remove_address(at, now);
+                self.dhcp.collided(now, self.clock);
+                self.log(Line::Collision(ip, by), now, out);
+            }
+            return;
+        }
+        if at == LINK_LOCAL {
+            self.dhcp.link_local_lost(now);
+        }
         self.leave(at, now);
         let long = self.clock.seconds(FAILED_FOR);
         let failed = Step::Failed {
@@ -824,9 +880,12 @@ impl Stack {
     /// that isn't ours already.
     fn free_address(&self, prefix: &Prefix, count: u32) -> (Ipv6Addr, u32) {
         let mut found = self.keep.address(prefix, count);
-        // Only a fixed address can be one of these, so once is enough.
-        if self.own.iter().flatten().any(|o| o.ip == found.0) {
-            found = self.keep.address(prefix, found.1.wrapping_add(1));
+        // Only a fixed address and a leased one can be one of these, so the
+        // third is free.
+        for _ in 0..2 {
+            if self.own.iter().flatten().any(|o| o.ip == found.0) {
+                found = self.keep.address(prefix, found.1.wrapping_add(1));
+            }
         }
         found
     }
@@ -930,6 +989,7 @@ impl Stack {
             };
             if let Some(router) = self.neighbors.router_mut(at) {
                 router.until = Some(until);
+                (router.managed, router.other) = (r.managed, r.other);
             }
             self.search = When::Never;
             Some(at)
@@ -951,7 +1011,6 @@ impl Stack {
             self.times_from = router;
         }
 
-        let mut usable = false;
         for option in r.options {
             match option {
                 NdOption::Mtu(mtu) => self.announced_mtu(mtu),
@@ -960,7 +1019,7 @@ impl Stack {
                         self.announced_on_link(&p, router, now);
                     }
                     if p.autonomous {
-                        usable |= self.announced_address(&p, router, now);
+                        self.announced_address(&p, router, now);
                     }
                 }
                 NdOption::Dns(d) => {
@@ -978,10 +1037,6 @@ impl Stack {
                 .is_some_and(|r| r.neighbor.has_answered())
         {
             self.origins().for_each(|o| o.proved(i));
-        }
-        if r.managed && !usable && !self.managed {
-            self.managed = true;
-            self.log(Line::Managed(source), now, out);
         }
         // A router whose card we have now takes what waited for it.
         self.release(&source, now, out);
@@ -1049,15 +1104,14 @@ impl Stack {
     }
 
     /// The node may have an address in a prefix (RFC 4862, section 5.5.3).
-    /// Gives whether it has one now.
-    fn announced_address(&mut self, p: &PrefixInfo, router: Option<usize>, now: u64) -> bool {
+    fn announced_address(&mut self, p: &PrefixInfo, router: Option<usize>, now: u64) {
         let ip = p.prefix.address();
         // Any address of the prefix stands for all: is it a kind that nodes
         // have?
         let nodes = is_node(&Ipv6Addr::from_bits(ip.to_bits() | 1 << 63));
         if p.prefix.length() != 64 || ip.is_unicast_link_local() || !nodes || p.preferred > p.valid
         {
-            return false;
+            return;
         }
         let preferred = self.announced_until(p.preferred, now);
         let valid = self.announced_until(p.valid, now);
@@ -1081,17 +1135,17 @@ impl Stack {
                 life.deprecated = deprecated;
                 self.generation += 1;
             }
-            return true;
+            return;
         }
         if p.valid == 0 {
-            return false;
+            return;
         }
         let silent = self.clock.seconds(SILENT_FOR);
-        let first = ADDRESSES - ANNOUNCED;
-        let table = self.own.get(first..).unwrap_or_default();
+        // The place after them is the leased address's.
+        let first = FIRST_ANNOUNCED;
+        let table = self.own.get(first..first + ANNOUNCED).unwrap_or_default();
         let Some(at) = place(table, Own::is_used, now, silent) else {
-            self.prefix_refused(now);
-            return false;
+            return self.prefix_refused(now);
         };
         let lifetime = Lifetime {
             preferred,
@@ -1101,7 +1155,6 @@ impl Stack {
         };
         self.remove_address(first + at, now);
         self.add_address(first + at, p.prefix, Some(lifetime), now);
-        true
     }
 
     fn announced_dns(&mut self, ip: Ipv6Addr, lifetime: u32, router: Option<usize>, now: u64) {
@@ -1177,9 +1230,13 @@ impl Stack {
         on_link.chain(dns).chain(own)
     }
 
-    /// What the router at that place announced has one router less.
+    /// What the router at that place announced has one router less, and its
+    /// flags count no longer.
     fn origin_lost(&mut self, at: usize) {
         self.origins().for_each(|o| o.lost(at));
+        if let Some(r) = self.neighbors.router_mut(at) {
+            (r.managed, r.other) = (false, false);
+        }
         if self.times_from == Some(at) {
             self.times = Self::times(self.clock);
             self.times_from = None;
@@ -1412,9 +1469,12 @@ impl Stack {
 
     /// The address to send from (RFC 6724, section 5, with rule 5.5, which
     /// RFC 10076 makes a must): one whose scope fits, one that isn't
-    /// deprecated, one in a prefix that the router on the way announced,
-    /// then the one that shares the most bits with `to`. `wanted` is the
-    /// client's choice, or `::`.
+    /// deprecated, one in a prefix that the router on the way announced, one
+    /// that no DHCPv6 server gave, then the one that shares the most bits with
+    /// `to`. `wanted` is the client's choice, or `::`.
+    ///
+    /// **Nobody can check a DHCPv6 server,** so a leased address never comes
+    /// before a fixed one, and its bits are never compared with another's.
     fn source(&self, to: &Ipv6Addr, router: Option<usize>, wanted: Ipv6Addr) -> Option<Ipv6Addr> {
         let near = to.is_unicast_link_local();
         let used = self.own.iter().flatten().filter(|o| {
@@ -1427,8 +1487,13 @@ impl Stack {
         let gateway = router
             .and_then(|at| self.neighbors.router(at))
             .is_some_and(|r| r.gateway);
+        let fixed = self.own(FIXED).is_some_and(Own::is_used);
         let best = used.min_by_key(|o| {
             let announced = |at: usize| match &o.lifetime {
+                Some(_) if o.is_leased() => {
+                    let mut near = self.on_link.iter().flatten();
+                    !fixed && near.any(|x| x.prefix.contains(&o.ip) && x.origin.is_from(at))
+                }
                 Some(life) => life.origin.is_from(at),
                 // The operator set the fixed address and the gateway
                 // together. Another router may announce its prefix too.
@@ -1442,6 +1507,9 @@ impl Stack {
                 near && !o.ip.is_unicast_link_local(),
                 o.is_deprecated(),
                 !router.is_some_and(announced),
+                // The project owner's open question on DHCPv6 may change this
+                // place, and [`Stack::looks_for_a_lease`].
+                o.is_leased(),
                 core::cmp::Reverse(shared.min(o.prefix.length().into())),
             )
         });
@@ -1480,6 +1548,7 @@ impl Stack {
             (self.search.due(), Timer::Search),
             (self.groups.change.due(), Timer::Report),
             (self.groups.answer.due(), Timer::Answer),
+            (self.dhcp_due(), Timer::Dhcp),
         ];
         let rest = rest.into_iter().filter_map(|(at, t)| Some((at?, t)));
         neighbor
@@ -1515,7 +1584,12 @@ impl Stack {
             Timer::Neighbor(Need::Failed(at)) => self.neighbor_failed(at, now, out),
             Timer::Neighbor(Need::Again(at)) => self.neighbors.again(at, now, &self.times),
             Timer::Router(at) => self.router_ends(at, now, out),
+            Timer::Address(LEASED, AddressNeed::Expire) => {
+                self.dhcp.expired(now, self.clock);
+                self.lease_over(now, out);
+            }
             Timer::Address(at, AddressNeed::Expire) => self.remove_address(at, now),
+            Timer::Dhcp => self.dhcp_step(now, random, out),
             Timer::Address(at, AddressNeed::Deprecate) => {
                 if let Some(life) = self.own_mut(at).and_then(|o| o.lifetime.as_mut()) {
                     life.deprecated = true;
@@ -1651,6 +1725,9 @@ impl Stack {
                 if at == LINK_LOCAL {
                     self.groups.again(now);
                 }
+                if at == LEASED {
+                    self.dhcp.in_use(now);
+                }
             }
             Step::Failed { .. } => {
                 own.collisions = 0;
@@ -1665,6 +1742,210 @@ impl Stack {
                 }
             }
             Step::Used { .. } => {}
+        }
+    }
+
+    // ---- DHCPv6 --------------------------------------------------------
+
+    /// **When the node looks for an address from a DHCPv6 server:** while a
+    /// router says that the network has one (its M flag), and the node has no
+    /// address of its own making in a prefix of that router. Each router is
+    /// looked at alone, so that a prefix which another one made up can't stop
+    /// the search. RFC 7844, section 4 asks for this order: it tells the
+    /// network less.
+    ///
+    /// The project owner's open question on DHCPv6 may change this function,
+    /// and one place in [`Stack::source`]. Nothing else knows the rule.
+    fn looks_for_a_lease(&self) -> bool {
+        let makes_own = |at: usize| {
+            let mut own = self.own.iter().flatten();
+            own.any(|o| {
+                let from = o.lifetime.as_ref().is_some_and(|l| l.origin.is_from(at));
+                from && !o.is_leased() && !o.is_failed() && !o.is_deprecated()
+            })
+        };
+        let mut routers = self.neighbors.routers();
+        routers.any(|(at, r)| r.managed && !makes_own(at))
+    }
+
+    /// An address if [`Stack::looks_for_a_lease`]. Otherwise name servers, if
+    /// a router says that DHCPv6 has settings and none has named a server
+    /// itself. The M flag says that too (RFC 4861, section 4.2).
+    fn wants(&self) -> Wants {
+        let mut routers = self.neighbors.routers();
+        if !routers.any(|(_, r)| r.managed || r.other) {
+            Wants::Nothing
+        } else if self.looks_for_a_lease() {
+            Wants::Lease
+        } else if self.dns.iter().all(Option::is_none) {
+            Wants::Settings
+        } else {
+            Wants::Nothing
+        }
+    }
+
+    /// When DHCPv6 has something to do. Every question goes out from the
+    /// link-local address, so nothing is asked while that isn't in use.
+    fn dhcp_due(&self) -> Option<u64> {
+        let ends = self.dhcp.names_end();
+        let wants = self.wants();
+        let asks = || {
+            self.own(LINK_LOCAL).filter(|o| o.is_used())?;
+            let at = self.dhcp.due(wants, self.clock)?;
+            if !self.dhcp.needs_name(wants) {
+                return Some(at);
+            }
+            match self.networks() {
+                (_, true) => Some(at),
+                (None, _) => None,
+                (Some(_), _) if self.keep.network().is_none() => Some(at),
+                // It may be another network. Or its router is slower.
+                (Some(_), _) => Some(at.saturating_add(self.clock.seconds(NAME_WITHIN))),
+            }
+        };
+        ends.into_iter().chain(asks()).min()
+    }
+
+    /// The networks that a name for DHCPv6 can be made for, of the routers
+    /// that say that it has addresses: the lowest prefix on the link that one
+    /// of them announced, else the lowest card. And whether the one that the
+    /// last name was made for is among them all.
+    fn networks(&self) -> (Option<Network>, bool) {
+        let kept = self.keep.network();
+        let (mut prefix, mut card, mut known) = (None, None, false);
+        for (at, r) in self.neighbors.routers().filter(|(_, r)| r.managed) {
+            let on_link = self.on_link.iter().flatten();
+            let mut any = false;
+            for x in on_link.filter(|x| x.origin.is_from(at)) {
+                any = true;
+                known |= kept == Some(Network::of_prefix(&x.prefix));
+                let bits = x.prefix.address().to_bits();
+                if prefix.is_none_or(|(least, _)| bits < least) {
+                    prefix = Some((bits, x.prefix));
+                }
+            }
+            if let Some(mac) = r.neighbor.mac {
+                known |= kept == Some(Network::Router(mac));
+                if !any && card.is_none_or(|least| mac < least) {
+                    card = Some(mac);
+                }
+            }
+        }
+        let prefix = prefix.map(|(_, prefix)| Network::of_prefix(&prefix));
+        (prefix.or(card.map(Network::Router)), known)
+    }
+
+    /// Names the node to this network's servers, before the first question.
+    fn names_itself(&mut self, out: &mut dyn Out) {
+        let (new, known) = self.networks();
+        let network = self.keep.network().filter(|_| known).or(new);
+        let Some(network) = network else { return };
+        if !known {
+            self.keep.set_network(network);
+            out.keep(&self.keep);
+        }
+        self.dhcp.set_name(self.keep.client_id(network));
+    }
+
+    fn dhcp_step(&mut self, now: u64, random: &mut Random<'_>, out: &mut dyn Out) {
+        if self.dhcp.names_end().is_some_and(|at| at <= now) {
+            self.dhcp.drop_names();
+            self.generation += 1;
+            return;
+        }
+        let own = self.own(LINK_LOCAL).filter(|o| o.is_used());
+        let Some(source) = own.map(|o| o.ip) else {
+            return;
+        };
+        let wants = self.wants();
+        if self.dhcp.needs_name(wants) {
+            self.names_itself(out);
+        }
+        let asked = self.dhcp.step(wants, now, self.clock, random);
+        self.dhcp_tells(now, out);
+        let Some((exchange, elapsed)) = asked else {
+            return;
+        };
+        let mut data = [0; message::SENT_MAX];
+        let written = message::write(&mut data, &exchange, elapsed);
+        let Some(data) = written.and_then(|n| data.get(..n)) else {
+            return;
+        };
+        let group = dhcp::SERVERS;
+        let message = Outgoing::Datagram {
+            source_port: dhcp::CLIENT_PORT,
+            destination_port: dhcp::SERVER_PORT,
+            ecn: 0,
+            data,
+            // The group is the link's own, so no router passes it on.
+            hop_limit: 1,
+        };
+        self.transmit(Mac::of_group(&group), source, group, &message, out);
+    }
+
+    /// Says why the node has no address, when it is time for that.
+    fn dhcp_tells(&mut self, now: u64, out: &mut dyn Out) {
+        let Some(why) = self.dhcp.tell() else { return };
+        let router = self.neighbors.routers().find(|(_, r)| r.managed);
+        if let Some(ip) = router.map(|(_, r)| r.neighbor.ip) {
+            self.log(Line::Managed(ip, why), now, out);
+        }
+    }
+
+    /// A message for DHCPv6's port came to the link-local address.
+    fn dhcp_hears(&mut self, data: &[u8], from: Ipv6Addr, now: u64, out: &mut dyn Out) {
+        let wants = self.wants();
+        let names = self.dhcp.names();
+        let own = &self.own;
+        let free = |ip: &Ipv6Addr| !own.iter().flatten().any(|o| o.ip == *ip);
+        let heard = self.dhcp.hears(wants, from, data, now, self.clock, free);
+        match heard {
+            Err(why) => self.counts.dhcp.add(why),
+            Ok(Heard::Noted) => {}
+            Ok(Heard::Granted(ip, span)) => {
+                self.remove_address(LEASED, now);
+                let life = Self::leased_for(&span, now);
+                if let (Some(place), Some(prefix)) =
+                    (self.own.get_mut(LEASED), Prefix::new(ip, 128))
+                {
+                    *place = Some(Own::new(ip, prefix, 0, Some(life), now));
+                }
+                self.generation += 1;
+                self.log(Line::Leased(ip, from), now, out);
+            }
+            Ok(Heard::Extended(span, another)) => {
+                let life = Self::leased_for(&span, now);
+                if let Some(own) = self.own_mut(LEASED) {
+                    let changed = own.is_deprecated() != life.deprecated;
+                    let ip = own.ip;
+                    own.lifetime = Some(life);
+                    self.generation += u64::from(changed);
+                    if another {
+                        self.log(Line::Leased(ip, from), now, out);
+                    }
+                }
+            }
+            Ok(Heard::Ended) => self.lease_over(now, out),
+        }
+        self.generation += u64::from(names != self.dhcp.names());
+        self.dhcp_tells(now, out);
+    }
+
+    /// No router announced it.
+    fn leased_for(span: &Span, now: u64) -> Lifetime {
+        Lifetime {
+            preferred: span.preferred,
+            deprecated: span.preferred <= now,
+            valid: span.valid,
+            origin: Origin::new(None, now),
+        }
+    }
+
+    /// The client has let the leased address go.
+    fn lease_over(&mut self, now: u64, out: &mut dyn Out) {
+        if let Some(ip) = self.own(LEASED).map(|o| o.ip) {
+            self.remove_address(LEASED, now);
+            self.log(Line::LeaseOver(ip), now, out);
         }
     }
 
@@ -1758,6 +2039,13 @@ impl Stack {
         self.config.gateway
     }
 
+    /// The address that a DHCPv6 server gave, whether it is in use yet or not,
+    /// and where the server's message came from. For tests.
+    #[cfg(feature = "testing")]
+    pub fn leased(&self) -> Option<(Ipv6Addr, Ipv6Addr)> {
+        self.dhcp.address().zip(self.dhcp.server())
+    }
+
     /// Whether every table keeps to its bounds, and nothing waits for
     /// nobody. For tests: [`Err`] says what is wrong.
     #[cfg(feature = "testing")]
@@ -1779,8 +2067,15 @@ impl Stack {
                 Some(_) => {}
             }
         }
+        self.dhcp.audit()?;
+        if self.own(LEASED).map(|o| o.ip) != self.dhcp.address() {
+            return Err("the leased address isn't the client's");
+        }
         for (i, o) in self.own.iter().enumerate() {
             let Some(o) = o else { continue };
+            if (i == LEASED) != o.is_leased() {
+                return Err("a leased address in another's place");
+            }
             if self.own.iter().flatten().filter(|x| x.ip == o.ip).count() > 1 {
                 return Err("one address twice");
             }

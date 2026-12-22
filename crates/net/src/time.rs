@@ -27,6 +27,12 @@ impl Clock {
         let counts = (u128::from(self.0) * u128::from(n)).div_ceil(1000);
         u64::try_from(counts).unwrap_or(u64::MAX)
     }
+
+    /// So many counts in hundredths of a second, rounded down.
+    pub(crate) fn hundredths(self, counts: u64) -> u64 {
+        let hundredths = u128::from(counts) * 100 / u128::from(self.0);
+        u64::try_from(hundredths).unwrap_or(u64::MAX)
+    }
 }
 
 /// At most `N` of something in any stretch of time of one length: it keeps

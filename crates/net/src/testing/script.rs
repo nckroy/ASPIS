@@ -12,21 +12,28 @@
 //!
 //! The stack draws its addresses, so an input can't name them. In a frame,
 //! [`OURS`], [`GLOBAL`] and [`TENTATIVE`] stand for the stack's first three
-//! addresses, with their groups.
+//! addresses, with their groups. Nor can it name the number that a DHCPv6
+//! server must repeat, so the step for a server's message fills that in.
 
 extern crate alloc;
 
-use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 use core::net::Ipv6Addr;
 
 use super::{
     FAR, Frame, GLOBAL, NODES, OUR_MAC, OURS, PEER, PEER_MAC, TENTATIVE, announcement, bad_frames,
-    claim_frame, good_frames, group_mac, group_of, link_option, neighbor, prefix_option, query,
-    query_frame, repair, udp,
+    claim_frame,
+    dhcp::{
+        self, SERVER, SERVER_2, Sent as Question, address, answers, group, message, name_servers,
+        number, option, status,
+    },
+    good_frames, group_mac, group_of, link_option, neighbor, prefix_option, query, query_frame,
+    repair, udp,
     watch::{Did, Seen, Watched, to},
 };
 use crate::{
     Mac, Prefix,
+    dhcp::{Ignored, SERVERS},
     stack::{Config, Line, Outbound, Refused, Sent},
 };
 
@@ -72,6 +79,18 @@ pub const KINDS: &[&str] = &[
     "router-gone",
     "router-refused",
     "managed",
+    "leased",
+    "lease-over",
+    "solicit",
+    "request",
+    "renew",
+    "rebind",
+    "decline",
+    "information",
+    "named",
+    "refused",
+    "not-usable",
+    "ignored",
 ];
 
 struct Reader<'a>(&'a [u8]);
@@ -167,6 +186,18 @@ impl Run {
         if self.w.given_up > 0 {
             self.met.insert("given-up");
         }
+        for (why, n) in self.w.stack.counts().dhcp.iter() {
+            if n > 0 {
+                self.met.insert(match why {
+                    Ignored::Refused => "refused",
+                    Ignored::NothingUsable => "not-usable",
+                    _ => "ignored",
+                });
+            }
+        }
+        if self.w.stack.dns_servers().next().is_some() {
+            self.met.insert("named");
+        }
         self.w.got.clear();
         for line in self.w.lines.drain(..) {
             self.met.insert(match line {
@@ -181,7 +212,9 @@ impl Run {
                 Line::Router(_) => "router",
                 Line::RouterGone(_) => "router-gone",
                 Line::RouterRefused(_) => "router-refused",
-                Line::Managed(_) => "managed",
+                Line::Managed(..) => "managed",
+                Line::Leased(..) => "leased",
+                Line::LeaseOver(_) => "lease-over",
             });
         }
         for frame in self.w.frames.drain(..) {
@@ -196,6 +229,14 @@ impl Run {
                 Some(136) => "advertisement",
                 Some(129) => "echo-reply",
                 Some(143) => "report",
+                None if seen.destination == SERVERS => match frame[62] {
+                    1 => "solicit",
+                    3 => "request",
+                    5 => "renew",
+                    6 => "rebind",
+                    9 => "decline",
+                    _ => "information",
+                },
                 _ => "sent",
             };
             self.met.insert(kind);
@@ -235,6 +276,87 @@ impl Run {
                 Refused::Unreachable => "unreachable",
             },
         });
+    }
+
+    /// A DHCPv6 server answers the last question, whatever that was. The
+    /// number is the question's, which an input can't know.
+    fn server_says(&mut self, how: u8, [what, times, more]: [u8; 3]) {
+        let none = || Question {
+            kind: 11,
+            transaction: [1, 2, 3],
+            client: None,
+            server: None,
+            address: None,
+            elapsed: 0,
+        };
+        let q = self.w.asked().cloned().unwrap_or_else(none);
+        let lease = |n: u8| Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0x1ea5, 0, 0, n.into());
+        let ip = match what % 8 {
+            n @ 0..5 => lease(n),
+            5 => self.own(what / 8),
+            6 => NODES,
+            _ => q.address.unwrap_or(lease(0)),
+        };
+        let (t1, t2) = nth(
+            &[
+                (0, 0),
+                (30, 60),
+                (u32::MAX, u32::MAX),
+                (0, 40),
+                (60, 30),
+                (1, 1),
+            ],
+            times,
+        );
+        let (preferred, valid) = nth(
+            &[
+                (90, 120),
+                (60, 60),
+                (0, 0),
+                (u32::MAX, u32::MAX),
+                (0, 90),
+                (9, 8),
+                (1, 59),
+            ],
+            times / 6,
+        );
+        let mut inside = Vec::new();
+        if more & 0x80 != 0 {
+            inside.push(address(q.address.unwrap_or(lease(1)), 0, 0, &[]));
+        }
+        inside.push(address(ip, preferred, valid, &[]));
+        if more & 12 != 0 {
+            inside.push(status(u16::from(more >> 2 & 3), ""));
+        }
+        let id = match (how & 1, &q.server) {
+            (0, Some(asked)) => asked.clone(),
+            (0, None) => SERVER.to_vec(),
+            _ => SERVER_2.to_vec(),
+        };
+        let mut options = vec![option(2, &id), group(0, t1, t2, &inside)];
+        options.extend(q.client.as_ref().map(|c| option(1, c)));
+        if more & 3 != 0 {
+            options.push(status(u16::from(more & 3), "no"));
+        }
+        if more & 0x10 != 0 {
+            options.push(name_servers(&[lease(0x53), ip, lease(what)]));
+        }
+        if more & 0x20 != 0 {
+            options.push(option(7, &[255]));
+        }
+        if more & 0x40 != 0 {
+            let n = nth(&[60, 0, 600, u32::MAX, 86_400], what);
+            options.extend([32, 82, 83].map(|code| number(code, n)));
+        }
+        // A question of settings has no group in its answer.
+        if q.client.is_none() && how & 4 == 0 {
+            options.remove(1);
+        }
+        let answers = answers(&q.exchange().question);
+        let kind = if how & 2 != 0 { 9 - answers } else { answers };
+        let node = (self.w.link_local().unwrap_or(OURS), OUR_MAC);
+        let octets = message(kind, q.transaction, &options);
+        self.frame(&dhcp::frame(PEER, PEER_MAC, node, &octets));
     }
 
     fn step(&mut self, input: &mut Reader<'_>) {
@@ -314,16 +436,23 @@ impl Run {
                 let mac = card(r.wrapping_add(2));
                 let valid = nth(&[86_400, 0, 1, 600, 7200, u32::MAX], times);
                 let preferred = nth(&[valid, 0, 60], times / 6);
+                // M and O, and a prefix that is on the link and not for
+                // addresses of our own making.
+                let bit = |bit, flag| if how & bit != 0 { flag } else { 0 };
+                let of = 0xc0 & !bit(16, 0x40);
                 let option = [
                     link_option(1, mac),
-                    prefix_option(prefix(p), 64, 0xc0, valid, preferred),
+                    prefix_option(prefix(p), 64, of, valid, preferred),
                 ];
-                let mut packet =
-                    announcement(if how & 4 != 0 { 0x80 } else { 0 }, &option.concat());
+                let mut packet = announcement(bit(4, 0x80) | bit(8, 0x40), &option.concat());
                 let lifetime: u16 = nth(&[1800, 0, 5, u16::MAX], how);
                 packet[6..8].copy_from_slice(&lifetime.to_be_bytes());
                 let frame = Frame::new(NODES, 255, 58, packet).from(router(r));
                 self.frame(&frame.with(|f| f.from = mac).octets());
+            }
+            CHANGE if how >= SERVER_SAYS => {
+                let rest = [input.octet(), input.octet(), input.octet()];
+                self.server_says(how - SERVER_SAYS, rest);
             }
             CHANGE => {
                 let now = self.w.now;
@@ -368,6 +497,8 @@ const ANSWER: u8 = 4;
 const ANNOUNCE: u8 = 5;
 const CHANGE: u8 = 6;
 const STRANGER: u8 = 7;
+/// From here on, [`CHANGE`]'s `how` is a message of a DHCPv6 server.
+const SERVER_SAYS: u8 = 24;
 
 /// Runs an input, and says what it brought about. It panics when something
 /// is wrong.
@@ -525,6 +656,70 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let s = Script::new(0).settled().add(CLOCK, 2, &[61]);
     let s = s.add(ANNOUNCE, 4, &[1, 1, 1]);
     add("managed", s.timers(4));
+
+    // DHCPv6: M, and a prefix that isn't for addresses of our own making.
+    let managed = |how| {
+        let s = Script::new(how).checked().checked();
+        s.add(ANNOUNCE, 4 | 16, &[0, 0, 0]).send(0)
+    };
+    // Time goes on in small steps, since each timer needs one, and the router
+    // answers when it is asked.
+    let on = |s: Script, ms: u16| s.ms(ms).add(ANSWER, 8, &[2]);
+    let says = |s: Script, how, rest: &[u8]| s.add(CHANGE, SERVER_SAYS + how, rest);
+    // T1 of 30 s, T2 of 60 s and 120 s in all, with name servers.
+    let gives = |s: Script, what| says(s, 0, &[what, 1, 0x10]);
+    let served = |s: Script, n: u8| many(s, n, &|s, _| gives(on(s, 200), 0));
+    let leased = |how| served(managed(how), 22);
+    for how in [0, 4, 8] {
+        let s = leased(how).send(0).send(1);
+        let s = served(many(s, 14, &|s, _| on(s, 2000)), 4);
+        // Another address in its place.
+        let s = many(s, 14, &|s, _| on(s, 2000));
+        let s = says(on(s, 1000), 0, &[1, 1, 0x80]);
+        add(
+            &format!("leased-{how}"),
+            many(s, 10, &|s, _| on(s, 250)).send(0),
+        );
+    }
+    add(
+        "no-server",
+        many(managed(0), 60, &|s, _| on(s, 400)).send(0),
+    );
+    add("lease-ends", many(leased(0), 60, &|s, _| on(s, 2500)));
+    // A server that forgot us, one that takes the address back, and a claim.
+    let late = |s: Script| many(s, 32, &|s, _| on(s, 1000));
+    let s = says(late(leased(0)), 0, &[0, 1, 12]);
+    add("lease-forgotten", served(s, 10));
+    let s = says(late(leased(0)), 0, &[0, 13, 0]);
+    add("lease-taken-back", many(s, 20, &|s, _| on(s, 1000)));
+    // Its probe comes again with another number in it, as from another node.
+    let s = many(managed(0), 24, &|s, _| {
+        gives(s.ms(200).add(AGAIN, 16, &[0, 82, 0x55]), 0)
+    });
+    add("lease-claimed", many(s, 20, &|s, _| on(s, 500)));
+    // Every answer to each of the questions.
+    for (i, start) in [managed(0), served(managed(0), 9), late(leased(0))]
+        .into_iter()
+        .enumerate()
+    {
+        let s = many(start, 36, &|s, n| {
+            says(on(s, 700), n % 8, &[n, n / 2, n.rotate_left(3)])
+        });
+        add(&format!("answers-{i}"), s.timers(8));
+    }
+    let settings = |s: Script| s.add(ANNOUNCE, 8, &[0, 0, 1]);
+    let s = settings(Script::new(0).checked().checked()).send(0);
+    let s = many(s, 8, &|s, _| says(on(s, 200), 0, &[1, 0, 0x50]));
+    let s = settings(s.add(CLOCK, 2, &[250])).add(CLOCK, 2, &[250]);
+    add("settings", settings(s).add(CLOCK, 2, &[120]).timers(8));
+    // A prefix of our own in the middle of a search, and no router.
+    let s = on(on(on(managed(0), 400), 400), 400);
+    let s = served(s.add(ANNOUNCE, 4, &[0, 0, 0]), 10);
+    let s = s.add(ANNOUNCE, 1, &[0, 0, 0]).timers(4);
+    add(
+        "managed-and-gone",
+        s.add(ANNOUNCE, 20, &[1, 1, 0]).timers(8),
+    );
 
     let claim = |s: Script, _: u8| s.ms(1500).raw(&claim_frame(OURS).octets());
     add("claims", many(Script::new(0), 12, &claim));

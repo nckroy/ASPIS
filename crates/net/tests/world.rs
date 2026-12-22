@@ -103,16 +103,30 @@ fn calm() {
             "router-gone",
             "parked",
             "filtered",
+            "leases",
+            "second-servers-leases",
+            "renewals",
+            "settings",
         ],
     );
 }
 
 #[test]
 fn healing() {
-    run(Kind::Healing, &["collision", "router-gone", "given-up"]);
+    run(
+        Kind::Healing,
+        &[
+            "collision",
+            "router-gone",
+            "given-up",
+            "leases",
+            "second-servers-leases",
+            "settings",
+        ],
+    );
 }
 
-const ATTACKED: [&str; 17] = [
+const ATTACKED: [&str; 32] = [
     "recoveries",
     "deaths-noticed",
     "newcomers",
@@ -130,6 +144,21 @@ const ATTACKED: [&str; 17] = [
     "failed",
     "router-gone",
     "managed",
+    "leases",
+    "second-servers-leases",
+    "renewals",
+    "declines",
+    "rests",
+    "dropped-answers",
+    "refused-offers",
+    "rogue-leases",
+    "settings",
+    "rogue-answers",
+    "offers-with-no-grant",
+    "changing-names",
+    "forged-answers",
+    "flood",
+    "lease-objections",
 ];
 
 #[test]

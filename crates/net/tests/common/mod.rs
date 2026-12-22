@@ -11,7 +11,9 @@ use aspis_net::{
     addr::Prefix,
     stack::{Config, Sent},
     testing::{
-        Frame, NODES, OUR_MAC, announcement, group_of, icmp, link_option, neighbor, prefix_option,
+        Frame, NODES, OUR_MAC, announcement,
+        dhcp::Sent as Question,
+        group_of, icmp, link_option, neighbor, prefix_option,
         watch::{Seen, Watched},
     },
 };
@@ -140,6 +142,63 @@ pub fn echo(remote: Ipv6Addr, local: Ipv6Addr, from: Mac, data: &[u8]) -> Vec<u8
         .from(remote)
         .with(|f| f.from = from)
         .octets()
+}
+
+/// Router `n`'s announcement with flags: 0x80 says that addresses come from
+/// DHCPv6 (M), and 0x40 that other settings do (O).
+pub fn flagged(n: u8, flags: u8, options: &[u8]) -> Vec<u8> {
+    let all = [link_option(1, mac(n)), options.to_vec()].concat();
+    Frame::new(NODES, 255, 58, announcement(flags, &all))
+        .from(near(n))
+        .with(|f| f.from = mac(n))
+        .octets()
+}
+
+/// A prefix of 64 bits that is on the link, and not for addresses of the
+/// node's own making.
+pub fn on_link(text: &str) -> Vec<u8> {
+    prefix_option(ip(text), 64, 0x80, 86_400, 14_400)
+}
+
+/// Goes on to `until`. The routers `alive` answer when they are asked, and
+/// `server` answers each question to a DHCPv6 server at most once. Gives what
+/// the node sent. It panics after 2,000 rounds.
+pub fn live(
+    w: &mut Watched,
+    until: u64,
+    alive: &[u8],
+    mut server: impl FnMut(&Watched, &Question) -> Option<Vec<u8>>,
+) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    let mut heard = w.questions.len();
+    for _ in 0..2000 {
+        let frames = taken(w);
+        for target in asked(&frames) {
+            for n in alive.iter().filter(|n| near(**n) == target) {
+                let now = w.now;
+                w.frame(&router_answer(w, target, mac(*n)), now);
+            }
+        }
+        all.extend(frames);
+        if let Some((_, question)) = w.questions.get(heard).cloned() {
+            heard += 1;
+            if let Some(frame) = server(w, &question) {
+                w.frame(&frame, w.now);
+            }
+            continue;
+        }
+        if !w.frames.is_empty() {
+            continue;
+        }
+        match w.stack.next() {
+            Some(at) if at <= until => w.tick(at.max(w.now)),
+            _ => {
+                w.now = until;
+                return all;
+            }
+        }
+    }
+    panic!("no end before {until}");
 }
 
 /// The frames that it sent since the last call of this.
