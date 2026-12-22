@@ -160,7 +160,8 @@ Revocation replaces the subtree at a prefix with a marker node:
 [0084](../decisions/0084-the-authorization-trees-format.md) answers the questions this note first had about the key layout, the depth and fan-out, the object's authority as a raw prefix, and the records. It is Proposed, so they are settled only when it is accepted ([design backlog](design-backlog.md), D61 and D62). Still open:
 
 - **The catalog's keys** in tree 5 (C51).
-- **The tree certificate**, which names the signing key and its generation, and how a node comes to trust it, or learns that it was revoked (C28, C30).
+- **The tree certificate**, which names the signing key and its generation. The root certifies the key, and the root's certificate revocation list (CRL) revokes it ([0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 7, proposed). Still open: how the certificate and the CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30).
+- **The principal in some certificates' records:** the tree-signing key's (C30, C35) and an HTTPS server's (C36, C52).
 - **The audit log**, and the hash of it that each root holds (C30).
 - **Root distribution.** The batch interval, the distribution protocol and the staleness bound.
 - **Authorization service availability.** How the service is replicated, and whether it needs consensus or sharding.

@@ -103,7 +103,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **A grant's generation** is 1 to 255. **Its first level** is never 0, and after a level that is 0 the next is 0 too.
    - **The issuer part** is the first 12 octets of derived(4, 0, the issuer's object ID).
    - **The expiry week** is the certificate's notAfter, in seconds since 1970 in Coordinated Universal Time (UTC), divided by 604,800 and rounded down. It is never 0.
-   - **The serial number** is the certificate's, an INTEGER in X.509, written as an unsigned big-endian integer in exactly 16 octets, with leading zeros if it is shorter. A certificate whose serial number is negative, or needs more than 16 octets, has no key, and is refused. ASPIS's certificate authorities issue serial numbers of exactly 16 octets, which C28's record is to set.
+   - **The serial number** is the certificate's, an INTEGER in X.509, written as an unsigned big-endian integer in exactly 16 octets, with leading zeros if it is shorter. A certificate whose serial number is negative, or needs more than 16 octets, has no key, and is refused. ASPIS's certificate authorities issue serial numbers of exactly 16 octets ([0083](0083-the-certificate-profile-and-its-library.md), rule 4, proposed).
    - So a peer that knows the issuer's object ID (rule 9 says how) computes a certificate's key from the certificate, and one marker collects a whole expired week.
 5. **What may be marked.** The hashing allows any prefix of 2 to 33 octets. A writer may mark only these, whose lengths count the tree's number:
 
@@ -170,6 +170,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **A node's record holds the whole genesis key,** as [0029](0029-founding-node-self-signed-certificate.md), Consequences ask.
    - Full certificates stay with the certificate authority. The record holds what a peer checks in a handshake.
    - **The root's certificates are listed like any other.** Each certificate authority is an object ([0020](0020-realm-certificate-authority.md), rule 6). So the certificates that the root issues for CAs, cross-certificates included, are records under the root's own object ID. The principal in such a record is the object ID of the CA that the certificate is for: in a cross-certificate's, the other realm's CA. `check` (rule 10) says nothing of the principal's class.
+   - **The tree-signing key's certificate is recorded too,** under the root's object ID, since a CA records every certificate it issues ([0020](0020-realm-certificate-authority.md), rule 7). But the tree doesn't decide whether that certificate is in force: the root's certificate revocation list (CRL) does ([0083](0083-the-certificate-profile-and-its-library.md), rule 7). That key isn't a CA, and whom its record names as the principal is still open (Consequences).
    - **A peer finds a leaf's issuer through the CA's record.** A certificate names its issuer by name and key, not by object ID. So a node keeps its root's object ID with its trust anchor, looks up the CA's certificate under it ([0083](0083-the-certificate-profile-and-its-library.md), rule 1), and takes the ID of the leaf's issuer from the record it finds.
 10. **A record must belong at its path.** `check` refuses a record whose meaning is wrong, whatever its encoding:
     - any record of a kind the reader doesn't know, a date with 10^9 nanoseconds or more, or an empty name;
@@ -205,7 +206,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
     - **The first epoch is 1.** Its previous hash is 32 zeros.
     - **The signature covers the whole body,** with the context string `aspis.tree.root/1`. A new algorithm or a new field takes a new format number.
-    - **The generation** is that of the tree certificate, which names the signing key. How a node comes to trust that certificate is for the records of C28 and C30.
+    - **The generation** is that of the tree certificate, which names the signing key. The root certifies that key, and the root's CRL revokes it ([0083](0083-the-certificate-profile-and-its-library.md), rule 7, proposed). What a node keeps of the two, and what an expired CRL means to it, is for C30's record.
     - **The date is optional,** so a revocation never waits for a clock. It says how old a root is, and never orders two roots.
     - **A body's hash names a root.** Its signature's octets don't: one body can have many valid signatures.
 12. **The order of roots.**
@@ -247,7 +248,8 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - **It needs two accepted records edited:** [0016](0016-authorization-sparse-merkle-tree.md), rules 1, 2 and 4, and [0070](0070-the-object-id-format.md), rules 3 and 5.
 - **Still open, each with its owner:**
   - the audit log and its hash, how roots reach nodes, and collecting old records (C30);
-  - the tree certificate, and how a node trusts it (C28, C30);
+  - how the tree certificate and the root's CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30). How the root certifies and revokes the key is [0083](0083-the-certificate-profile-and-its-library.md), rule 7's;
+  - whom a certificate's record names as the principal when the certificate is the tree-signing key's (C30, C35) or an HTTPS server's (C36, C52), since neither certificate holds an object ID;
   - how a node gets its root's object ID with its trust anchor (C35, C36), and how a realm learns the object ID of a CA that it cross-certifies, which the CA's request doesn't hold (C62);
   - the catalog's keys (C51);
   - how a decision picks grants, and the rules for passing one on (C32, C33).
