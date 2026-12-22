@@ -288,6 +288,8 @@ pub struct Clock {
     candidate: Option<Span>,
     problem: Option<Problem>,
     confirmed: u64,
+    /// The latest that it could be when the last confirmation was given.
+    said: i128,
     /// The last confirmation whose record is on the disk.
     pub(crate) durable: u64,
     pub(crate) store: StoreState,
@@ -309,6 +311,7 @@ impl Clock {
             candidate: None,
             problem: None,
             confirmed: 0,
+            said: 0,
             durable: 0,
             store: StoreState::LOADING,
         }
@@ -559,6 +562,7 @@ impl Clock {
         // At least the old floor, but with `go_back`: `least` is a whole
         // second.
         self.floor = whole_seconds(span.earliest);
+        self.said = span.latest;
         self.problem = None;
         self.jumped_reach = None;
         self.confirmed = self.confirmed.saturating_add(1);
@@ -566,6 +570,14 @@ impl Clock {
     }
 
     /// Takes in the record of an earlier run, whenever it is found.
+    ///
+    /// After a confirmation, it does what that would have done with the
+    /// record there. **So the floor is held against the time as it was
+    /// confirmed, and not against the estimate of now.** The record is older
+    /// than this run, so an honest floor is no later than that time. The
+    /// estimate may have grown by minutes since. A floor somewhere in it
+    /// would cut off its lower part, and leave a date that is sure of itself
+    /// and ahead of the trusted clock.
     pub fn take_in(&mut self, record: &Record, now: u64) -> Taken {
         let floor = i128::from(record.floor).saturating_mul(SECOND.into());
         self.floor = self.floor.max(floor);
@@ -573,10 +585,10 @@ impl Clock {
             self.trust = record.trust;
             return Taken::Whole;
         }
-        // With the floor in it already: an estimate that is below it
-        // altogether has its ends the wrong way round.
+        // With the floor in it already. Only a clock that went astray since
+        // the confirmation has led it below the floor altogether.
         match self.estimate(now) {
-            Some(span) if span.earliest <= span.latest => {
+            Some(span) if floor <= self.said && span.earliest <= span.latest => {
                 self.estimate = Some(span);
                 Taken::Floor
             }

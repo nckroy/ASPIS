@@ -685,43 +685,51 @@ fn a_record_after_a_confirmation_brings_its_floor() {
 }
 
 #[test]
-fn a_late_floor_after_a_long_holdover() {
-    // Five days without a reading: 1 s and 43.2 s of drift on each side.
-    let at = START + 5 * DAY;
-    let time = BUILD + 6 * 86_400;
+fn a_late_floor_is_held_against_the_time_that_was_confirmed() {
+    // The confirmation said a second more or less than a day after the
+    // build date. The record comes later, up to 40 days: by then the
+    // estimate is minutes wide.
+    let said = BUILD + 86_400 + 1;
     let trust = None;
-    // How far the floor is from the time that the trusted clock says, what
-    // becomes of it, and how long that clock's readings are below it. Their
-    // latest end is a second later than they say.
-    for (floor, taken, waits) in [
-        (-45, Taken::Floor, 0),
-        (-44, Taken::Floor, 0),
-        (0, Taken::Floor, 0),
-        (1, Taken::Floor, 0),
-        (2, Taken::Floor, 1),
-        (44, Taken::Floor, 43),
-        (45, Taken::Overruled, 0),
-    ] {
-        let mut clock = set();
-        let record = Record {
-            floor: time + floor,
-            trust,
-        };
-        assert_eq!(clock.take_in(&record, at), taken, "{floor}");
-        if taken == Taken::Overruled {
-            assert_eq!(clock.now(at), Err(State::UNSET));
-            continue;
-        }
-        assert_eq!(clock.state(at), State::HOLDOVER);
-        for later in 0..=waits + 5 {
-            let at = at + later * S;
+    for later in [0, S, MINUTE, 5 * DAY, 40 * DAY] {
+        let at = START + later;
+        let ago = (later / S) as i64;
+        let wide = clock_width(&set(), at) / 2;
+        for (floor, taken) in [
+            (BUILD, Taken::Floor),
+            (said - 1, Taken::Floor),
+            (said, Taken::Floor),
+            // Later than anything the person said, and still inside what
+            // the estimate has grown to.
+            (said + 1, Taken::Overruled),
+            (said + ago - wide, Taken::Overruled),
+            (said + ago, Taken::Overruled),
+            (said + ago + wide, Taken::Overruled),
+        ] {
+            if floor <= said && taken == Taken::Overruled {
+                continue;
+            }
+            let mut clock = set();
+            let before = clock.status(at).guess.unwrap();
+            assert_eq!(clock.take_in(&Record { floor, trust }, at), taken);
+            if taken == Taken::Overruled {
+                assert_eq!(clock.now(at), Err(State::UNSET), "{floor}, {later}");
+                assert_eq!(problem(&clock), Some(Problem::BEFORE_FLOOR));
+                continue;
+            }
+            // After a few seconds it is below the estimate, and narrows
+            // nothing.
+            let after = clock.status(at).guess.unwrap();
+            assert_eq!(after == before, later > S || floor < said - 1);
+            // The clock's next honest reading is taken at once.
             clock.reading(CLOCK, &exact(honest(at), at), at).unwrap();
-            let want = (later < waits).then_some(Problem::BEFORE_FLOOR);
-            assert_eq!(problem(&clock), want, "{floor}, {later} s later");
-            // Meanwhile there is a date, at the floor or above it.
-            assert!(clock.now(at).unwrap().time.seconds() >= time + floor);
+            assert_eq!(problem(&clock), None, "{floor}, {later}");
+            assert_eq!(clock.state(at), State::SYNCHRONIZED);
         }
-        // It healed by itself.
-        assert_eq!(clock.state(at + (waits + 5) * S), State::SYNCHRONIZED);
     }
+}
+
+/// The width of the estimate, in seconds.
+fn clock_width(clock: &Clock, at: u64) -> i64 {
+    (2 * clock.status(at).guess.unwrap().uncertainty / S) as i64
 }
