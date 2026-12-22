@@ -177,7 +177,8 @@ fn rows_are_consistent() {
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
     // C34a the time service's three, C25 the key service's, with the genesis
-    // slot, and C75 a node's UDP.
+    // slot, C75 a node's UDP, and C35 the record of the realm ceremony.
+    assert_eq!(well_known::name_of(0x022e), Some("aspis.ceremony.record"));
     assert_eq!(well_known::name_of(0x0204), Some("aspis.keys"));
     assert_eq!(well_known::name_of(0x0216), Some("aspis.keys.manage"));
     assert_eq!(well_known::name_of(0x0217), Some("aspis.store.genesis"));
@@ -188,7 +189,12 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [(0x021b, 0x021d), (0x021f, 0x0223), (0x022c, 0x0fff)] {
+    for (first, last) in [
+        (0x021b, 0x021d),
+        (0x021f, 0x0223),
+        (0x022c, 0x022d),
+        (0x022f, 0x0fff),
+    ] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }

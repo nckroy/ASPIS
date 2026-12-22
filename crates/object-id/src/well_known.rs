@@ -196,6 +196,9 @@ pub const TIME_CONTROL: u16 = 0x0228;
 pub const TIME_DATE: u16 = 0x0229;
 /// `aspis.keys.record`, what the key service stores. C25 names it.
 pub const KEYS_RECORD: u16 = 0x022a;
+/// `aspis.ceremony.record`, what the realm ceremony reads and writes on its
+/// disk (ADR 0029). C35 names it.
+pub const CEREMONY_RECORD: u16 = 0x022e;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -419,7 +422,9 @@ pub const TABLE: &[Assignment] = &[
     bound(TIME_DATE, "aspis.time.date"),
     bound(KEYS_RECORD, "aspis.keys.record"),
     bound(DIRECTORY_RECORD, "aspis.directory.record"),
-    spare(0x022c, 0x0fff),
+    spare(0x022c, 0x022d),
+    bound(CEREMONY_RECORD, "aspis.ceremony.record"),
+    spare(0x022f, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(0x1002, 0x1fff),
