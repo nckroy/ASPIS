@@ -45,9 +45,10 @@
 # seeded host tests at 20 times their per-change runs, the second after
 # crates/memory-server's, crates/pager's (C83), crates/entropy's and
 # crates/random's (C21) at 20 times and crates/storage's at 5 times (C22), and
-# the third after crates/devices's, crates/pci's, crates/virtio's,
-# crates/driver's, crates/manager's, crates/names's and crates/display's at 20
-# times and crates/store's at 5 times.
+# crates/tree's at 20 times, and the third after crates/devices's,
+# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
+# crates/names's and crates/display's at 20 times and crates/store's at 5
+# times.
 
 name: Nightly
 
