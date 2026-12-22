@@ -30,9 +30,12 @@ use aspis_call::{
     },
 };
 use aspis_interfaces::aspis::{
+    audit::v1 as audit,
+    authz::v1 as authz,
     bind::v1::{self as bind, methods::bind as bound},
     catalog::v1 as catalog,
     time::{control::v1 as time_control, v1 as time},
+    tree::v1 as tree,
 };
 use aspis_object_id::ObjectId;
 use idl::{ast::MemberKind, conformance::Judged, schema::Schema, schema::Top, value};
@@ -193,6 +196,10 @@ tables![
     aspis_interfaces::aspis::store::genesis::v1,
     aspis_interfaces::aspis::net::udp::v1,
     aspis_interfaces::aspis::keys::root::v1,
+    // And C30a's after them.
+    aspis_interfaces::aspis::authz::v1,
+    aspis_interfaces::aspis::tree::v1,
+    aspis_interfaces::aspis::audit::v1,
 ];
 
 /// A channel whose every call an error reply answers.
@@ -657,7 +664,8 @@ macro_rules! methods {
     ($($at:ident { $($m:ident [$($hide:literal),*]),+ $(,)? })+) => {
         /// The methods whose texts are written: every method of
         /// `aspis.bind`, `aspis.catalog`, the two fixtures that have one of
-        /// every shape, and the time service's two (C34a).
+        /// every shape, the time service's two (C34a), and the authorization
+        /// service's three (C30a).
         pub const METHODS: &[Method] = &[$($(Method {
             module: &$at::MODULE,
             name: stringify!($m),
@@ -691,6 +699,15 @@ methods! {
     }
     time { now [], status [], wait_points [] }
     time_control { submit [], clock [], confirm [] }
+    authz {
+        status [], wait_points [], submit [], found [], replace_key [],
+        set_crl [], settle [],
+    }
+    tree {
+        newest [], wait_points [], changes [], list [], record [], prove [],
+        trust [], file [],
+    }
+    audit { info [], links [], entry [] }
 }
 
 /// The kinds of `call-text`.

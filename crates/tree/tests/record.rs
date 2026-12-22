@@ -729,3 +729,26 @@ fn sizes() {
     };
     assert_eq!(encode(&Entry::Policy(long)), Err(RecordError::Malformed));
 }
+
+/// The bounds of `aspis.tree`'s answers are this crate's (C30a): a signed
+/// root's, a proof's, and one that takes a node's record with its key, its
+/// proof and 19 groups.
+#[test]
+fn the_readers_interface_takes_them() {
+    use aspis_interfaces::aspis::tree::v1::consts as tree;
+    #[cfg(feature = "root")]
+    assert_eq!(tree::MAX_ROOT as usize, aspis_tree::root::MAX_LEN);
+    assert_eq!(tree::MAX_PROOF as usize, aspis_tree::proof::MAX_LEN);
+    let with = |n: u64| {
+        let groups: Vec<_> = (0..n).map(|n| group(2 + n).octets()).collect();
+        let record = PrincipalRecord {
+            groups: Seq::Slice(&groups),
+            genesis_proof: Some(hash_of(&[9; 32])),
+            ..node_record()
+        };
+        encode(&Entry::Principal(record)).unwrap().len()
+    };
+    let most = tree::MAX_PROVED as usize;
+    assert!(with(19) <= most, "{}", with(19));
+    assert!(with(20) > most, "{}", with(20));
+}

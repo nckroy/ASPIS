@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The realm's audit log, for its readers (ADR 0016, rule 3): what changed
+//! in the authorization tree, when, and who asked for it.
+//!
+//! The authorization service keeps the log, and nobody else writes it. Each
+//! change of the tree is stored in one commit with its entry.
+//!
+//! **An entry has a link and two parts.** *What* is the changes, which
+//! replicas get too ([aspis.tree/1.changes]). *Who* is who asked and when,
+//! which only a reader of this interface gets. The parts are erased when
+//! they are older than the realm's record says (`keep_log_days` of
+//! [aspis.tree.record/1.realm_record]), and the link stays.
+//!
+//! **The links are a chain** (ADR 0084, rule 3). Entries are numbered from 1,
+//! and ‖ joins octets:
+//!
+//! - link n = H(`08` ‖ kind (1) ‖ n (8) ‖ link n - 1 (32) ‖ hash of *what*
+//!   (32) ‖ hash of *who* (32)). Before the first link are 32 zeros.
+//! - hash of a part = H(`09` ‖ part (1) ‖ salt (16) ‖ the part's octets).
+//!
+//! The signed root holds the newest link (rule 11), so it commits to the
+//! whole log. A part's salt is random, and is erased with the part. So
+//! nobody can find out from a hash that stays what was there, by trying
+//! names and dates.
+//!
+//! **When room for links runs out, the oldest are folded:** those of erased
+//! entries go, and `info` has the number and the hash of the last one that
+//! went. The chain holds from there on.
+//!
+//! C30a writes and serves it. It stays unpublished until C32 and C35 have
+//! used it. C58 can keep a log of its own in the same form.
+//!
+//! Its object ID is `reserved(0x021d)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.authz/1.0.{change, role};
+use aspis.time.date/1.0.{date};
+use aspis.tree/1.0.{hash, path, prefix};
+
+[id(aspis.audit), object_id(reserved(0x021d)), version(1.0), local, groups(read)]
+interface audit {
+    /// Most changes in a set.
+    const max_changes: u32 = 64;
+    /// Most octets of records in a set.
+    const max_records: u32 = 131072;
+    /// Most items that one entry says were removed.
+    const max_removed: u32 = 256;
+    /// Most links in a page.
+    const max_links: u32 = 64;
+    /// The longest part of a content that one call gives, in octets.
+    const max_part: u32 = 8192;
+
+    /// What an entry is about. The number is the arm's in
+    /// [aspis.audit/1.what], and it goes into the link.
+    enum kind: u8 {
+        change_set = 1,
+        removed = 2,
+        new_key = 3,
+        new_crl = 4,
+        erased = 5,
+    }
+
+    /// The parts of an entry. The number goes into the part's hash.
+    enum part: u8 {
+        /// One [aspis.audit/1.what].
+        what = 1,
+        /// One [aspis.audit/1.who].
+        who = 2,
+    }
+
+    /// A set of changes, which made an epoch. The genesis is one.
+    struct change_set {
+        epoch: u64,
+        changes: seq<change, max_changes>,
+        /// The records of the `put`s, one after another.
+        records: bytes<max_records>,
+    }
+
+    /// A record that was cleared away beneath a revoked branch.
+    [closed]
+    struct removed_leaf {
+        path: path,
+        /// The record's hash.
+        hash: hash,
+    }
+
+    /// A narrower marker that a wider one replaced.
+    [closed]
+    struct removed_marker {
+        prefix: prefix,
+        /// The epoch in which it was made.
+        epoch: u64,
+    }
+
+    /// A thing that a revocation cleared away.
+    union removed_item {
+        @1 leaf: removed_leaf,
+        @2 marker: removed_marker,
+    }
+
+    /// What was beneath a branch that was revoked. It comes soon after the
+    /// revocation and in several entries if there was much, since a
+    /// revocation doesn't wait for it. It makes no epoch.
+    struct removed {
+        items: seq<removed_item, max_removed>,
+    }
+
+    /// A new key that signs the roots, with changes of the tree, which made
+    /// an epoch.
+    struct new_key {
+        epoch: u64,
+        generation: u32,
+        /// The key's ID (ADR 0084, rule 3, kind `06`).
+        key: hash,
+        crl_number: u64,
+        changes: seq<change, max_changes>,
+        records: bytes<max_records>,
+    }
+
+    /// A new certificate revocation list (CRL), which made an epoch and
+    /// changed nothing in the tree.
+    struct new_crl {
+        epoch: u64,
+        crl_number: u64,
+        /// SHA3-256 of the list's octets.
+        crl: hash,
+    }
+
+    /// A link by its number. Number 0 stands before the first, and its hash
+    /// is zeros.
+    [closed]
+    struct point {
+        number: u64,
+        hash: hash,
+    }
+
+    /// Entries whose parts were erased. It makes no epoch.
+    struct erased {
+        first: u64,
+        last: u64,
+        /// The last link that was folded, if this folded any.
+        folded: point?,
+    }
+
+    /// What happened. The arm's number is the link's `kind`.
+    union what {
+        @1 change_set: change_set,
+        @2 removed: removed,
+        @3 new_key: new_key,
+        @4 new_crl: new_crl,
+        @5 erased: erased,
+    }
+
+    /// Who asked, and when. For what the service does of itself, the label is
+    /// empty and the role 0.
+    struct who {
+        /// The client's label, from its bind grant.
+        label: string<64>,
+        role: role,
+        /// On whose behalf, as the client said. The service doesn't check
+        /// it.
+        actor: id?,
+        /// Absent if the node didn't know the time.
+        at: date?,
+    }
+
+    /// A link, with what it was made from.
+    [closed]
+    struct link {
+        kind: kind,
+        /// The hash of *what*.
+        what: hash,
+        /// The hash of *who*.
+        who: hash,
+        /// The link itself.
+        link: hash,
+    }
+
+    /// The service can't read the log at the moment, or there is no realm.
+    [refused, retry(later)]
+    error not_now = 1;
+
+    /// It was erased, or its link was folded.
+    [refused]
+    error gone = 2;
+
+    /// The log has no entry of that number yet, or the part has no octet
+    /// `from`.
+    [refused]
+    error no_entry = 3;
+
+    /// Where the log begins and ends.
+    [group(read), readonly]
+    @1 info() -> (
+        /// The newest link, which the newest root commits to, signed or not,
+        /// unless the service made the entry of itself. The next root then
+        /// does.
+        newest: point,
+        /// The last link that was folded. The links after it are here.
+        folded: point,
+        /// The oldest entry whose parts are here, or the number after
+        /// `newest` if none is.
+        oldest: u64,
+        /// How many octets the parts take.
+        octets: u64,
+    ) error(not_now);
+
+    /// The links from number `from` on, up to `max_links`. There are none if
+    /// `from` is after the newest.
+    [group(read), readonly]
+    @2 links(from: u64) -> (links: seq<link, max_links>) error(not_now, gone);
+
+    /// A part of an entry, from octet `from` on, with its salt and its whole
+    /// length.
+    [group(read), readonly]
+    @3 entry(number: u64, part: part, from: u32)
+        -> (salt: array<u8, 16>, octets: bytes<max_part>, length: u32)
+        error(not_now, gone, no_entry);
+}

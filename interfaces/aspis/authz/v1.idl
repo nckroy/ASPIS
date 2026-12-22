@@ -1,0 +1,426 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The authorization service, for whoever changes the realm's authorization
+//! tree (ADR 0016, ADR 0084). It is the only writer of the tree. It checks a
+//! set of changes, stores it with its entry in the audit log in one commit,
+//! has the new root signed, checks the signature, and then answers. Readers
+//! speak [aspis.tree/1].
+//!
+//! C30a writes and serves it. It stays unpublished until C32 and C35 have
+//! used it.
+//!
+//! **Who may do what is the bind grant's role,** read as [aspis.authz/1.role].
+//!
+//! **One set is one epoch.** It holds as a whole or not at all.
+//!
+//! **After a lost answer,** as when the service started again, read before
+//! sending anything again. A set that is repeated all the same does no harm:
+//!
+//! - a `put` or a `delete` gets `conflict`, since `was` no longer holds;
+//! - a set with a new grant gets `moved`, since `next` has passed;
+//! - a set of revocations is answered with `changed` false.
+//!
+//! **Two errors say that something may have been done.**
+//!
+//! - `unsigned`: the set is stored for good, and it will be signed. Don't
+//!   send it again. Wait on `changed`.
+//! - `unfinished`: the service doesn't know yet whether the set was stored.
+//!   Wait on `changed`, then read.
+//!
+//! Its object ID is `reserved(0x021c)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.tree/1.0.{file_kind, hash, path, prefix};
+
+[id(aspis.authz), object_id(reserved(0x021c)), version(1.0), local]
+interface authz {
+    /// Most changes in a set.
+    const max_changes: u32 = 64;
+    /// Most octets of records in a set.
+    const max_records: u32 = 131072;
+    /// Most octets of records in the genesis, and with a new key.
+    const max_genesis_records: u32 = 65536;
+    /// Most files of the genesis.
+    const max_files: u32 = 8;
+    /// Most octets of the genesis' files together.
+    const max_file_octets: u32 = 98304;
+    /// The longest certificate, in octets.
+    const max_certificate: u32 = 10240;
+    /// The longest certificate revocation list (CRL), in octets.
+    const max_crl: u32 = 65536;
+
+    /// What a client is to the service: the `role` of its bind grant
+    /// ([aspis.bind.grants/1.mint]). A client may have several bits. The
+    /// trees are ADR 0084, rule 1's. A revocation needs the bit of its tree,
+    /// so a set that crosses trees needs a bit for each.
+    flags role: u32 {
+        /// Writes trees 1 (grants) and 3 (policies), and reads 1 to 3.
+        policy = 1,
+        /// Writes and reads tree 2 (principals and groups).
+        registry = 2,
+        /// Writes certificates in tree 4, under an issuer whose head is there
+        /// and isn't the root's. Reads tree 4.
+        ca = 4,
+        /// Writes and reads tree 5, the catalog's. Its keys aren't defined
+        /// before C51, so every record there is refused until then.
+        catalog = 8,
+        /// The realm ceremony, which has the root's key: `found`,
+        /// `replace_key`, `set_crl` and `settle`, and nothing by `submit`.
+        /// Reads every tree, after a restore too.
+        ceremony = 16,
+        /// Writes nothing. Reads every tree, and `changes`.
+        replica = 32,
+        /// Writes nothing. Reads single paths of trees 2 and 4, by
+        /// [aspis.tree/1.prove] and [aspis.tree/1.record].
+        network = 64,
+    }
+
+    /// What the service is doing. It takes sets in `serving` alone.
+    enum phase: u8 {
+        /// It hasn't read its state yet, or it reads back whether its last
+        /// commit was stored.
+        starting = 1,
+        /// There is no realm, and it is certain that there was none. **It is
+        /// never said for any other reason:** the ceremony destroys left-over
+        /// keys on this word.
+        no_realm = 2,
+        serving = 3,
+        /// The newest epoch is stored and waits for its signature. No new
+        /// set is taken until it has it.
+        unsigned = 4,
+        /// The disk is a restored or a copied one, which holds a realm. The
+        /// tree may give back access that was revoked since. Nothing is
+        /// signed, no root is served, and no set is taken until the ceremony
+        /// brings a new key with `replace_key`. This is a default, and the
+        /// project owner hasn't decided it.
+        restored = 5,
+        /// There is no state, and there may have been a realm. A person ends
+        /// it with `settle`.
+        unknown = 6,
+        /// The state is damaged, or of a format that this version doesn't
+        /// know. It is never written over.
+        damaged = 7,
+    }
+
+    /// What a person should look at.
+    flags attention: u32 {
+        /// The root's or the tree's certificate, or the CRL, ends within 60
+        /// days.
+        ends_soon = 1,
+        /// One of them has ended. Nothing that runs stops for that.
+        expired = 2,
+        /// The node has no clock that may be relied on, so nobody has
+        /// compared their dates with one.
+        undated = 4,
+        /// Three quarters of the audit log are used.
+        log_filling = 8,
+        /// Three quarters of the room for the tree are used.
+        tree_filling = 16,
+    }
+
+    /// What a call that is refused for now waits for.
+    enum waits_for: u8 {
+        /// The service hasn't read its state yet.
+        start = 1,
+        /// There is no realm.
+        realm = 2,
+        /// The disk was restored: `replace_key` comes first.
+        new_key = 3,
+        /// The phase is `unknown` or `damaged`, and a person has to act.
+        person = 4,
+        /// The epoch before this one has no signature yet.
+        signature = 5,
+        /// The storage server didn't answer, or refused.
+        storage = 6,
+        /// The entropy service didn't answer.
+        entropy = 7,
+        /// This client has sent sets too fast.
+        rate = 8,
+        /// Too many revoked branches are still to be cleared away.
+        sweeps = 9,
+        /// The set took too long to check. Another try may go faster, since
+        /// some of the work is kept.
+        time = 10,
+    }
+
+    /// What is wrong with a set, a file or a call.
+    enum why: u8 {
+        /// The changes aren't in ascending order of their paths and
+        /// prefixes, or two name one place.
+        order = 1,
+        /// The lengths of the records, or of the files, don't add up to the
+        /// octets.
+        length = 2,
+        /// No record may be at that path, or that prefix may not be marked
+        /// (ADR 0084, rules 4 and 5).
+        place = 3,
+        /// The record means nothing, or belongs at another path (rule 10).
+        record = 4,
+        /// The realm's own record, which only `found` and `replace_key` may
+        /// change.
+        realm_record = 5,
+        /// An object's or an issuer's head is never deleted, only revoked.
+        head_deleted = 6,
+        /// Something that never changes was changed: an object's ID or type;
+        /// a grant's object, grantee, issuer or epoch.
+        fixed = 7,
+        /// An object's generation goes up by one, once the old one is
+        /// revoked. A new head starts at 1. A grant is made in the head's.
+        generation = 8,
+        /// The indexes of new grants go on from the highest that was used,
+        /// without a gap, and the head, or the grant above, says so in the
+        /// same set. That number never goes down.
+        index = 9,
+        /// The object has no head, or it is another object's.
+        head = 10,
+        /// The grant above isn't live, or may not be passed on this far.
+        above = 11,
+        /// `may_pass_on` only goes down.
+        passes = 12,
+        /// There is no such principal or group.
+        grantee = 13,
+        /// There is no such template.
+        template = 14,
+        /// The grant's epoch isn't `next`, or `next` is absent.
+        epoch = 15,
+        /// Something is still beneath the grant. It must be revoked, not
+        /// deleted.
+        beneath = 16,
+        /// The certificate's issuer has no head, or it is another's.
+        issuer = 17,
+        /// The certificate isn't one that the root gave to this realm's tree
+        /// key, or its dates don't hold now.
+        certificate = 18,
+        /// The list isn't the root's, or its dates don't hold now, or it
+        /// revokes the key.
+        crl = 19,
+        /// The key's generation, or the list's number, isn't higher than the
+        /// one before.
+        not_newer = 20,
+        /// The certified key isn't the one that the key service holds.
+        other_key = 21,
+        /// The realm's record, the certificates and the call name different
+        /// realms.
+        other_realm = 22,
+        /// This build has no enterprise number, so it can check no
+        /// certificate, and founds no realm.
+        no_number = 23,
+        /// A file is missing, is there twice, or is of an unknown kind.
+        files = 24,
+        /// The call names another node.
+        other_node = 25,
+        /// The phase isn't `unknown`, so there is nothing to settle.
+        settled = 26,
+    }
+
+    /// Puts a record at a path.
+    [closed]
+    struct put {
+        path: path,
+        /// The record's length. The records themselves follow one another
+        /// in `records`, in the order of the changes, and use it up.
+        length: u32,
+        /// The hash of the record that is there now, or absent if nothing
+        /// is.
+        was: hash?,
+    }
+
+    /// Takes a record away.
+    [closed]
+    struct delete {
+        path: path,
+        /// The hash of the record that is there now.
+        was: hash,
+    }
+
+    /// Revokes everything at and beneath a prefix, for good. Repeating it
+    /// changes nothing.
+    [closed]
+    struct revoke {
+        prefix: prefix,
+    }
+
+    /// One change of a set. The service refuses an arm that it doesn't know.
+    union change {
+        @1 put: put,
+        @2 delete: delete,
+        @3 revoke: revoke,
+    }
+
+    /// A file of the genesis. The files' octets follow one another in the
+    /// order of these, and use `octets` up.
+    [closed]
+    struct file {
+        kind: file_kind,
+        length: u32,
+    }
+
+    /// The session's role doesn't allow this.
+    [refused]
+    error not_yours = 1;
+
+    /// Something is wrong. `index` is the change's place in `changes`, from
+    /// 0, or for `found` and [aspis.authz/1.why.files] the file's, and is
+    /// absent if it isn't about one of them.
+    [refused]
+    error invalid = 2 { why: why, index: u16? };
+
+    /// The record at a change's path isn't the one that `was` names. Read it
+    /// again.
+    [refused]
+    error conflict = 3 { index: u16 };
+
+    /// A change's path lies in a revoked branch, for good.
+    [refused]
+    error covered = 4 { index: u16 };
+
+    /// The next epoch isn't `next`, but `epoch`: another set came first. The
+    /// caller reads what changed, writes `epoch` into its new grants, and
+    /// sends the set again.
+    [refused]
+    error moved = 5 { epoch: u64 };
+
+    /// The tree or the disk is full. Revocations and deletions still have
+    /// some room of their own.
+    [refused]
+    error no_space = 6;
+
+    /// The set would change too many places on the disk at once. Send fewer
+    /// changes in each. One change always fits.
+    [refused]
+    error spread = 7;
+
+    /// The audit log is full, and nothing in it is old enough to erase.
+    /// Revocations and deletions have room of their own, and `replace_key`
+    /// has more. It may bring a realm's record with a shorter
+    /// `keep_log_days`.
+    [refused]
+    error log_full = 8;
+
+    /// There is a realm already.
+    [refused]
+    error sealed = 9;
+
+    /// The disk has no state under the authority that `settle` names.
+    /// Nothing was changed.
+    [refused]
+    error no_state = 10;
+
+    /// Not at the moment. Nothing was changed.
+    [refused, retry(later)]
+    error not_now = 11 { waits_for: waits_for };
+
+    /// The set is stored as this epoch, and isn't signed yet. It will be. No
+    /// reader sees it before. Wait on `changed`, and don't send it again.
+    error unsigned = 12 { epoch: u64 };
+
+    /// Whether the set was stored isn't known yet. Wait on `changed`, and
+    /// then read.
+    error unfinished = 13;
+
+    /// What the service is doing. It always answers.
+    [readonly]
+    @1 status() -> (
+        phase: phase,
+        attention: attention,
+        /// The realm. These are absent, or 0, while there is none or it
+        /// isn't known.
+        realm: id?,
+        /// The newest epoch that is stored.
+        epoch: u64,
+        /// The newest that is signed, and that readers get.
+        signed_epoch: u64,
+        /// The generation of the key that signs the roots.
+        generation: u32,
+        /// The number of the newest CRL.
+        crl_number: u64,
+    );
+
+    /// An eventcount that advances whenever `status` would say something
+    /// else. To miss no change, read its count first, then ask, then wait
+    /// for a higher count.
+    [readonly]
+    @2 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>) error(not_yours);
+
+    /// Changes the tree, by one set of changes in ascending order of their
+    /// paths and prefixes. A prefix is compared as if zeros followed it.
+    ///
+    /// - **`next` is the epoch that the caller expects to make.** If another
+    ///   would come next, the set is refused with `moved`. It is required
+    ///   with a new grant, whose record names the epoch it is issued in (ADR
+    ///   0084, rule 9). The service can't correct a record, since the tree
+    ///   commits to its octets.
+    /// - `actor` is on whose behalf the caller asks, as far as it knows. It
+    ///   goes into the audit log as the caller's claim, unchecked.
+    /// - **`changed` is false if there was nothing to do:** no change, or
+    ///   revocations of what is revoked already. Then there is no new epoch,
+    ///   and `epoch` is the newest.
+    @3 submit(
+        changes: seq<change, max_changes>,
+        records: bytes<max_records>,
+        next: u64?,
+        actor: id?,
+    ) -> (epoch: u64, changed: bool)
+        error(
+            not_yours, invalid, conflict, covered, moved, no_space, spread, log_full, not_now,
+            unsigned, unfinished
+        );
+
+    /// Founds the realm: epoch 1, with its records and its public files. It
+    /// works in `no_realm` alone. Each kind of file comes once at most, and
+    /// the root's and the tree's certificates and the CRL always. After
+    /// `unfinished`, wait on `changed` and ask `status`: `no_realm` says that
+    /// nothing was stored.
+    @4 found(
+        realm: id,
+        changes: seq<change, max_changes>,
+        records: bytes<max_genesis_records>,
+        files: seq<file, max_files>,
+        octets: bytes<max_file_octets>,
+        actor: id?,
+    ) -> (epoch: u64)
+        error(
+            not_yours, invalid, no_space, spread, sealed, not_now, unsigned, unfinished
+        );
+
+    /// Goes on with a new key that signs the roots, whose certificate has a
+    /// higher generation. It is the only way on after a restore. The old key
+    /// isn't needed. `changes` may touch any tree, and holds the
+    /// revocations that must be made again. The CRL's number is no lower
+    /// than the one before.
+    @5 replace_key(
+        certificate: bytes<max_certificate>,
+        crl: bytes<max_crl>,
+        changes: seq<change, max_changes>,
+        records: bytes<max_genesis_records>,
+        next: u64?,
+        actor: id?,
+    ) -> (epoch: u64)
+        error(
+            not_yours, invalid, conflict, covered, moved, no_space, spread, log_full, not_now,
+            unsigned, unfinished
+        );
+
+    /// Stores a newer CRL of the root's, with a higher number.
+    @6 set_crl(crl: bytes<max_crl>) -> (epoch: u64)
+        error(not_yours, invalid, no_space, log_full, not_now, unsigned, unfinished);
+
+    /// Ends `unknown`, by a person's word. `node` is this node's authority,
+    /// so that an answer meant for another machine does nothing. `was` is the
+    /// authority that the disk had before.
+    ///
+    /// - If state is found under `was`, the service takes it over. If it
+    ///   holds a realm, the phase is then `restored`. If none is found, the
+    ///   answer is `no_state`.
+    /// - **Without `was`, the person says that there never was a realm on
+    ///   this disk,** and the phase becomes `no_realm`. If that is wrong, the
+    ///   old tree stays on the disk for good, unread, and nobody can get back
+    ///   the room that is reserved for it: up to 49 MiB. The question that is
+    ///   put to the person has to say so.
+    ///
+    /// After a lost answer, ask `status`.
+    @7 settle(node: uuid, was: uuid?)
+        error(not_yours, invalid, no_state, not_now, unfinished);
+}
