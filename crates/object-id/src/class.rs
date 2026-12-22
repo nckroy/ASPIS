@@ -46,6 +46,10 @@ impl Class {
     /// node. Its ID names the role, never the process that fills it (ADR
     /// 0070, rule 3).
     pub const NODE_SERVICE: Class = Class(0x000c);
+    /// A group of principals (ADR 0018, rule 3; ADR 0084, rule 9). It has a
+    /// class of its own because a group never logs in: no token's subject
+    /// is one.
+    pub const GROUP: Class = Class(0x000d);
     /// An app (ADR 0026, rule 2).
     pub const APP: Class = Class(0x0100);
     /// A deploy (ADR 0026, rule 2).
@@ -98,6 +102,7 @@ pub const REGISTRY: &[(Class, &str)] = &[
     (Class::THREAD, "thread"),
     (Class::ENDPOINT, "endpoint"),
     (Class::NODE_SERVICE, "node_service"),
+    (Class::GROUP, "group"),
     (Class::APP, "app"),
     (Class::DEPLOY, "deploy"),
     (Class::BUILD, "build"),
