@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
-//! A date (ADR 0088): one type, which every interface that carries or
-//! stores a date imports. It has no methods.
+//! A date (ADR 0088): one type, for every interface that carries or stores
+//! a date to import. It has no methods.
 //!
 //! It is a file of its own because a published interface may import only
 //! published ones, and files hold dates before the time service's methods
