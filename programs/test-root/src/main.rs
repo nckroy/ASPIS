@@ -8,7 +8,7 @@
 //! place of the root server, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R31 in
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 in
 //! order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
@@ -47,6 +47,7 @@
 //! | R29 | A one-way request; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
 //! | R30 | The test builds' UART read (K92): the octets the kernel's test put in the receive FIFO, once, then none |
 //! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
+//! | R32 to R39 | A device's DMA and MSIs, with QEMU's virtio-rng ([`dma`]): what it may reach and what it may not. With no IOMMU, R33 and R35 to R38 don't apply, and it reports `SKIPPED \| n` for each |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -74,6 +75,7 @@ compile_error!("test-root is a test program: build it with `cargo xtask build --
 
 mod calls;
 mod debugging;
+mod dma;
 mod dump;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -1347,7 +1349,7 @@ fn untyped_at(start: &Start<'_>, k: usize) -> Option<u64> {
     aspis_rt::untyped::physical(start, k)
 }
 
-/// Runs R0 to R31 (module docs).
+/// Runs R0 to R39 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));
@@ -1458,6 +1460,8 @@ fn main(start: &mut Start<'_>) -> u64 {
 
     prefixes(start, &mut l);
     passed(31);
+
+    dma::run(start, &mut l);
 
     testing::report(DONE);
     testing::end()

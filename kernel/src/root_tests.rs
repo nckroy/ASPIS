@@ -600,12 +600,14 @@ crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps passes, R0 to R31, then [`DONE`]; on a
-/// panic, `u64::MAX` and then its message, up to 32 little-endian words
+/// `STEP | n` as each of its steps R0 to R39 passes, or `SKIPPED | n` for
+/// one that doesn't apply with no IOMMU, then [`DONE`]; on a panic,
+/// `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 32;
+const STEPS: u64 = 40;
+const SKIPPED: u64 = 0x5300;
 
 /// What the test puts in the UART's receive FIFO for R30 to read:
 /// `programs/test-root` holds the same octets.
@@ -755,8 +757,19 @@ pub fn root_server() {
             f.kind, f.esr, f.pc, f.addr, x[0], x[1]
         );
     }
-    // Every step, in order, then the end.
-    let expected = (0..STEPS).map(|k| STEP | k).chain([DONE]);
+    // Every step, in order, then the end. The steps that show what an IOMMU
+    // keeps a device from don't apply on a machine without one, and only
+    // there (`programs/test-root/src/dma.rs`).
+    let isolated = !crate::smmu::is_untranslated(kirq::msi::Rid::from_word(0));
+    if !isolated {
+        crate::uart::write("  (no IOMMU: R33 and R35 to R38, isolation, don't apply)\n");
+    }
+    let expected = (0..STEPS)
+        .map(|k| match k {
+            33 | 35..=38 if !isolated => SKIPPED | k,
+            _ => STEP | k,
+        })
+        .chain([DONE]);
     assert!(
         values.iter().copied().eq(expected),
         "the root server reported {values:x?}"

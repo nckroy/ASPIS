@@ -205,11 +205,13 @@ interface device {
     @7 resolve(io_address: u64) -> (device_address: u64, contiguous: u64) error(invalid_capability, wrong_kind, invalid_argument, unavailable);
 
     /// The device's faults since the last call, which it clears: how many,
-    /// and the last one's I/O address, reason and direction. `address` is 0
-    /// and `write` false where the IOMMU doesn't say. Always none for a
-    /// device with no IOMMU, whose bad accesses no one sees. The kernel logs
-    /// the first fault after each call, and no more until the next, so a
-    /// driver that polls keeps the log useful (K88).
+    /// and the last one's I/O address, reason and direction. An IOMMU can
+    /// lose faults that come faster than the kernel reads them, so there may
+    /// have been more. `address` is 0 and `write` false where the IOMMU
+    /// doesn't say. Always none for a device with no IOMMU, whose bad
+    /// accesses no one sees. The kernel logs the first fault after each
+    /// call, and no more until the next, so a driver that polls keeps the
+    /// log useful (K88).
     @8 faults() -> (count: u64, address: u64, reason: fault_reason, write: bool) error(invalid_capability, wrong_kind);
 
     /// Allocates `count` MSI-X vectors for the device: exactly as many as it

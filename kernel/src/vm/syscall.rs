@@ -128,6 +128,24 @@ pub fn pool_info(t: Tcb) {
     results(t, Status::Ok, [pool::free_pages(), c.frames, c.slab_pages]);
 }
 
+/// PHYSICAL, for tests only: the physical address of page `page` of the
+/// untyped memory or the memory object at `a` (`crate::testing::trap`).
+#[cfg(aspis_test_build)]
+pub fn physical(t: Tcb, a: u64, page: u64) {
+    let r = lookup(t, a).and_then(|(_, c)| match c {
+        Cap::Untyped { base, bits, .. } if page < 1 << (bits - 12) => {
+            Ok(base + page * kmem::PAGE_SIZE)
+        }
+        Cap::MemoryObject { ptr, .. } => object::read(&KStore, Obj(ptr))
+            .and_then(|r| object::resident_frame(&KStore, &r, page))
+            .ok_or(Status::InvalidArgument),
+        Cap::Untyped { .. } => Err(Status::InvalidArgument),
+        _ => Err(Status::WrongKind),
+    });
+    let status = r.err().unwrap_or(Status::Ok);
+    results(t, status, [r.unwrap_or(0), 0, 0]);
+}
+
 /// MO_CREATE: an anonymous memory object of `pages` pages, made from the
 /// RAM untyped capability at `ut`, into the empty slot at `dst` (ADR 0057,
 /// rule 1). Its frames come from the job of the untyped memory.

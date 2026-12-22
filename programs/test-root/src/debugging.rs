@@ -107,7 +107,7 @@ macro_rules! failed_with {
 }
 
 /// Sleeps `ms` milliseconds: a word wait on a word that never changes.
-fn sleep_ms(ms: u64) {
+pub fn sleep_ms(ms: u64) {
     static NEVER: u64 = 0;
     let _ = <AddressSpace as space::Calls>::word_wait(
         core::ptr::addr_of!(NEVER) as u64,
