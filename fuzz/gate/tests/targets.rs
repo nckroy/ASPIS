@@ -201,10 +201,16 @@ fn registry_versions(lock: &str) -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// Versions of crates the product lock also has that only the fuzz lock
-/// may hold, each with the crate that needs it there: a version a fuzz-only
-/// crate needs, which no `cargo update --precise` can bring to the
-/// product's.
+/// may hold, each with the crate that needs it there. No `cargo update
+/// --precise` can bring them to the product's, which semver counts as
+/// incompatible. Only the oracles bring them, Cedar for `fuzz/cedar`'s
+/// tests and certval for `x509-oracle`'s, so no product crate is ever
+/// fuzzed with one.
 const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
+    // cedar-policy-formatter's `pretty`.
+    ("arrayvec", "0.5.2"),
+    // The build script of `psm`, through cedar-policy-core's `stacker`.
+    ("object", "0.39.1"),
     // slh-dsa 0.2.0-rc.5, which certval's `pqc` feature brings, asks for
     // sha3 0.11. Only `x509-oracle` builds it.
     ("sha3", "0.11.0"),
@@ -214,24 +220,36 @@ const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
 /// third-party crates both locks name must be the ones the product ships
 /// (ADR 0068, rule 3): every version of a shared crate in `Cargo.lock`
 /// is in `fuzz/Cargo.lock`, and the fuzz lock has no other version of it
-/// unless [`FUZZ_ONLY_VERSIONS`] allows it. A bump in the product lock
-/// alone leaves the fuzz lock valid, so this fails until `fuzz/Cargo.lock`
-/// follows.
+/// unless [`FUZZ_ONLY_VERSIONS`] allows it. A crate of which the fuzz lock
+/// has only such versions is shared in name alone: no product crate built
+/// here uses it, or its product version would be in the lock too. A bump
+/// in the product lock alone leaves the fuzz lock valid, so this fails
+/// until `fuzz/Cargo.lock` follows.
 #[test]
 fn shared_registry_crates_keep_one_version_set() {
     let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
     let product = registry_versions(&read("Cargo.lock"));
     let fuzz = registry_versions(&read("fuzz/Cargo.lock"));
+    let fuzz_only = |n: &str, v: &str| FUZZ_ONLY_VERSIONS.contains(&(n, v));
     let mut wrong = Vec::new();
+    // An exception that nothing needs any more is taken out.
+    for (n, v) in FUZZ_ONLY_VERSIONS {
+        if !fuzz.get(*n).is_some_and(|theirs| theirs.contains(*v)) {
+            wrong.push(format!("{n} {v}: an exception, not in fuzz/Cargo.lock"));
+        }
+    }
     for (name, versions) in &product {
         let Some(theirs) = fuzz.get(name) else {
             continue;
         };
+        if theirs.iter().all(|v| fuzz_only(name, v)) {
+            continue;
+        }
         for v in versions.difference(theirs) {
             wrong.push(format!("{name} {v}: in Cargo.lock, not in fuzz/Cargo.lock"));
         }
         for v in theirs.difference(versions) {
-            if !FUZZ_ONLY_VERSIONS.contains(&(name.as_str(), v.as_str())) {
+            if !fuzz_only(name, v) {
                 wrong.push(format!("{name} {v}: in fuzz/Cargo.lock only"));
             }
         }
@@ -241,20 +259,20 @@ fn shared_registry_crates_keep_one_version_set() {
     assert!(product.contains_key("sha2") && fuzz.contains_key("sha2"));
 }
 
-/// [`harness::ORACLE_CRATES`] is every libcrux crate in the fuzz lock, so
-/// the product-lock check catches any of them.
+/// [`harness::ORACLE_CRATES`] is every Cedar and libcrux crate in the fuzz
+/// lock, so the product-lock check catches any of them.
 #[test]
-fn oracle_crates_are_every_libcrux_crate() {
+fn oracle_crates_are_every_cedar_and_libcrux_crate() {
     let lock = std::fs::read_to_string(root().join("fuzz/Cargo.lock")).unwrap();
-    let libcrux: BTreeSet<String> = registry_versions(&lock)
+    let oracles: BTreeSet<String> = registry_versions(&lock)
         .into_keys()
-        .filter(|n| n.starts_with("libcrux"))
+        .filter(|n| n.starts_with("libcrux") || n.starts_with("cedar"))
         .collect();
     let listed: BTreeSet<String> = harness::ORACLE_CRATES
         .iter()
         .map(|c| c.to_string())
         .collect();
-    assert_eq!(listed, libcrux);
+    assert_eq!(listed, oracles);
 }
 
 /// `crypto_repo::VECTOR_FILES` is every tracked JSON file of

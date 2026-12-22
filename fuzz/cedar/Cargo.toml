@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# Cedar as a test oracle (ADR 0085, rule 12), a crate of its own so that
+# Cedar isn't built into every fuzz target. It runs on the build host only.
+# Nothing here ships, and the product workspace's lock file never names
+# Cedar (ADR 0068, rule 3).
+
+[package]
+name = "fuzz-cedar"
+description = "Cedar 4.16.0 as the oracle of the Cedar schemas that the IDL compiler writes (ADR 0085)"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+authors = ["Nicole Roy"]
+publish = false
+rust-version = "1.100"
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/names 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The back end under test, and both interface roots' files, embedded.
+idl = { path = "../../crates/idl" }
+fuzz-gate = { path = "../gate" }
+
+[dev-dependencies]
+# The name parsers, for the differential in tests/names.rs.
+idl-rt = { path = "../../crates/idl-rt" }
+# The oracle, unmodified and pinned exactly. Without default features: the
+# schemas use none of its extension types. Never turn on `partial-eval`,
+# `permissive-validate`, `partial-validate` or `entity-manifest`, which
+# 4.16.0 deprecates.
+cedar-policy = { version = "=4.16.0", default-features = false }
+# Both are Cedar's own dependencies too, and these pins hold Cedar to them,
+# for their licenses: `serde_json` 1.0.154 and later bring `foldhash` (Zlib
+# alone) into what Cedar links, and `unicode-normalization` 0.1.26 and later
+# are under Unicode-3.0 as well. Neither license is on ADR 0008, rule 4's
+# list, and whether shipped code may have them is open. The tests use
+# `serde_json`. Nothing uses the other directly.
+serde_json = "=1.0.153"
+unicode-normalization = "=0.1.25"
+
+[[test]]
+name = "schemas"
+path = "tests/schemas.rs"
+
+[[test]]
+name = "mapping"
+path = "tests/mapping.rs"
+
+[[test]]
+name = "policies"
+path = "tests/policies.rs"
+
+[[test]]
+name = "names"
+path = "tests/names.rs"
