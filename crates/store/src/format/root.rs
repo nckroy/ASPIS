@@ -187,11 +187,12 @@ impl Root {
             return Err(Refusal::Magic);
         }
         // The checksum's algorithm and place are the major version's.
-        if u16_at(o, AT_MAJOR) != MAJOR
-            || u8_at(o, AT_BLOCK_SHIFT) != BLOCK_SHIFT
-            || u8_at(o, AT_ALGORITHM) != SHA3_256
-        {
-            return Err(Refusal::Unsupported);
+        if !self.is_ours() {
+            return Err(if self.was_ours() {
+                Refusal::Checksum
+            } else {
+                Refusal::Unsupported
+            });
         }
         if array(o, AT_CHECKSUM) != self.compute() {
             return Err(Refusal::Checksum);
@@ -233,6 +234,29 @@ impl Root {
             return Err(Refusal::Reserved);
         }
         Ok(())
+    }
+
+    /// Whether the record says that it is of this version of the format.
+    fn is_ours(&self) -> bool {
+        let o = &self.0;
+        u16_at(o, AT_MAJOR) == MAJOR
+            && u8_at(o, AT_BLOCK_SHIFT) == BLOCK_SHIFT
+            && u8_at(o, AT_ALGORITHM) == SHA3_256
+    }
+
+    /// Whether the record was of this version, and only the octets that say
+    /// so are damaged: its checksum is right with them put back. A later
+    /// version's checksum is over other octets there, if it is even at the
+    /// same place.
+    fn was_ours(&self) -> bool {
+        let shift = AT_BLOCK_SHIFT;
+        let mut h = Sha3_256::new();
+        h.update(part(&self.0, 0, AT_MAJOR));
+        h.update(&MAJOR.to_be_bytes());
+        h.update(part(&self.0, AT_MAJOR + 2, shift));
+        h.update(&[BLOCK_SHIFT, SHA3_256]);
+        h.update(part(&self.0, shift + 2, AT_CHECKSUM));
+        h.finalize() == self.checksum()
     }
 
     fn check_counters(&self) -> Result<(), Refusal> {

@@ -65,8 +65,8 @@ Building the store on the host (C22, December 2026) settled what this record had
    - It is keyed by the 32-octet object ID, then the attribute, then the offset.
    - The layout of every block is in the [object store note](../design/object-store.md#3-the-format).
    - A change writes new blocks, never over blocks that either root record's tree or log uses. So a freed block is used again only after two more checkpoints (C22's default).
-   - A checkpoint makes the tree durable by writing one of two alternating root records. At mount, the storage server takes the newest root record that verifies with its whole tree. It goes back to the older one only if a block of the newer one's tree is wrong. If a block can't be read, or a root record is of a version or has a feature it doesn't know, it doesn't mount, and writes nothing (C22's default).
-   - Synchronous commits append to a logical intent log, which is replayed at mount. A commit that is too large for the log, or finds too little room, is a checkpoint instead.
+   - A checkpoint makes the tree durable by writing one of two alternating root records. At mount, the storage server takes the newest root record that verifies with its whole tree. It goes back to the older one only if a block of the newer one's tree is wrong. If a block can't be read, or a root record is of a version or has a feature it doesn't know, it doesn't mount, and writes nothing. A root record that is only damaged, in the octets that name its version too, isn't taken for one of another version (both C22's defaults).
+   - Synchronous commits append to a logical intent log, which is replayed at mount. A commit is a checkpoint instead if it is too large for the log, finds too little room in it, or would leave the volume too little space for a mount to replay the log.
    - The map of free blocks isn't on the disk. Mount walks the whole tree, without the pages, and rebuilds it (C22's default).
 3. **Objects are byte objects with attributes, and clients choose when they are durable.**
    - Keyed-record objects can come in a later format minor, if C23's directories need them.

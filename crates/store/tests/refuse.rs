@@ -663,9 +663,13 @@ fn every_bit() {
     }
     let mut changed = Box::new(Root::ZERO);
     *changed.octets_mut() = *root.octets();
-    for bit in (0..ROOT_LEN * 8).step_by(step) {
+    // Damage to what says the version isn't taken for another version.
+    let head = 0..32 * 8;
+    for bit in head.chain((32 * 8..ROOT_LEN * 8).step_by(step)) {
         changed.octets_mut()[bit / 8] ^= 1 << (bit % 8);
-        assert!(changed.check(1).is_err());
+        let magic = bit / 8 < 8;
+        let want = [Refusal::Checksum, Refusal::Magic][usize::from(magic)];
+        assert_eq!(changed.check(1), Err(want), "bit {bit}");
         changed.octets_mut()[bit / 8] ^= 1 << (bit % 8);
     }
     assert_eq!(changed.check(1), Ok(()));

@@ -36,7 +36,7 @@ use crate::{
     intent::Entry,
     mount::MountReport,
     reserve::Reservation,
-    store::{Record, Store, Versions},
+    store::{Record, Store, Versions, pages_of},
 };
 
 impl<D: BlockDevice> Store<'_, D> {
@@ -99,7 +99,8 @@ impl<D: BlockDevice> Store<'_, D> {
     /// uncommitted.
     fn replay_header(&mut self, id: ObjectId, header: ObjectHeader) -> Result<(), Error> {
         let versions = self.versions(id)?;
-        if versions.working.is_some() {
+        let pages = versions.committed.map_or(0, |c| pages_of(c.size));
+        if versions.working.is_some() || !header.ends(pages) {
             return Err(Error::Corrupt);
         }
         let header = ObjectHeader {

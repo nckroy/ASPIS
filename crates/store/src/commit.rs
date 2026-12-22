@@ -95,8 +95,9 @@ impl<D: BlockDevice> Store<'_, D> {
         self.begin_step_with(set.len(), blocks.unwrap_or(0) as u64)?;
         // The step takes some of what is free, and a mount that replays the
         // commit needs some.
+        let most = self.most_nodes();
         let engine = &self.engine;
-        let need = |b| engine.step_cost(set.len()) + b as u64 + engine.replay_room();
+        let need = |b| engine.step_cost(set.len()) + b as u64 + engine.replay_room(most);
         let free = engine.tree.space().free();
         let blocks = blocks.filter(|&b| engine.log_has_room(b) && need(b) <= free);
         self.flag(&set)?;
@@ -147,7 +148,9 @@ impl<D: BlockDevice> Store<'_, D> {
     /// `budget` steps of one record each. Returns whether some are left.
     ///
     /// The server calls it when it has nothing else to do. Without it,
-    /// commits and changes that need the promotion do it themselves.
+    /// commits and changes that need the promotion do it themselves. That
+    /// takes as long as the commit was large, so before one the server
+    /// calls [`work_on`](Self::work_on).
     ///
     /// After an error in reading, the object it was at comes last in the
     /// next call.
@@ -167,6 +170,24 @@ impl<D: BlockDevice> Store<'_, D> {
             }
         }
         Ok(self.promoting.first().is_some())
+    }
+
+    /// Promotes one object for at most `budget` steps of one record each.
+    /// Returns whether some of its promotion is left. For any object that
+    /// has none, there or not, that is false.
+    ///
+    /// A change of an object finishes its promotion first, however long
+    /// that takes. So the server calls this before it makes one, as often as
+    /// it takes, and serves faults between the calls.
+    pub fn work_on(&mut self, id: ObjectId, budget: u64) -> Result<bool, Error> {
+        self.engine.tree.check_online()?;
+        for _ in 0..budget {
+            if self.promote(id)? {
+                self.promoting.remove(id);
+                return Ok(false);
+            }
+        }
+        Ok(self.versions(id)?.promoting().is_some())
     }
 
     /// Promotes an object to the end.

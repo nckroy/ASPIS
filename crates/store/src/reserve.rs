@@ -104,11 +104,16 @@ impl Reservation {
         octets.div_ceil(NODE_OCTETS).saturating_add(FIXED)
     }
 
+    /// The most tree nodes that the records of all of this take.
+    pub const fn most_nodes(&self) -> u64 {
+        let records = self.pages.saturating_mul(PAGE_OCTETS);
+        Self::nodes(records.saturating_add(self.octets))
+    }
+
     /// The most blocks that all of this takes.
     pub const fn blocks(&self) -> u64 {
-        let records = self.pages.saturating_mul(PAGE_OCTETS);
-        let nodes = Self::nodes(records.saturating_add(self.octets));
-        self.pages.saturating_mul(PAGE_BLOCKS).saturating_add(nodes)
+        let pages = self.pages.saturating_mul(PAGE_BLOCKS);
+        pages.saturating_add(self.most_nodes())
     }
 
     /// Whether all of this fits a volume of `blocks`, beside its slop

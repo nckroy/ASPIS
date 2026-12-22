@@ -483,6 +483,7 @@ fn working_versions_of_a_hostile_volume() {
         let (mut store, _) = mount(&mut disk, room.memory())?;
         let found = check_volume(&mut store);
         let stat = store.stat(id, 9).ok();
+        mounts_again(&mut room, disk);
         Ok((stat.map(|s| s.commits), found.records.len()))
     };
     // A count of commits at its end stays there.
@@ -498,6 +499,31 @@ fn working_versions_of_a_hostile_volume() {
         all.push(header(true, 2, floor, 1, COMMITTED));
         assert_eq!(promoted(&all), Ok((Some(2), records)));
     }
+    // A shrink whose floor is missing, or past the new end: a promotion
+    // would leave the committed pages there. That takes no page to be
+    // there: only the sizes count in a log.
+    let long = [header(false, 10, NO_FLOOR, 1, 0), page(9, false, 300)];
+    for flags in [0, COMMITTED] {
+        for floor in [NO_FLOOR, 2, 9, 10] {
+            let mut all = long.to_vec();
+            all.push(header(true, 1, floor, 1, flags));
+            assert_eq!(promoted(&all), Err(Error::Corrupt), "{floor}, {flags}");
+        }
+        for floor in [0, 1] {
+            let mut all = long.to_vec();
+            all.push(header(true, 1, floor, 1, flags));
+            let (commits, records) = [(1, 2), (2, 1)][flags as usize];
+            let want = Ok((Some(commits), records));
+            assert_eq!(promoted(&all), want, "{floor}, {flags}");
+        }
+    }
+    // Once the pages are gone, so is the floor, before the header is.
+    let gone_already = [
+        header(false, 10, NO_FLOOR, 1, 0),
+        page(0, false, 300),
+        header(true, 1, NO_FLOOR, 1, COMMITTED),
+    ];
+    assert_eq!(promoted(&gone_already), Ok((Some(2), 2)));
     // A deletion with pages past every size.
     let deleted = [
         page(9, false, 300),
@@ -512,6 +538,20 @@ fn working_versions_of_a_hostile_volume() {
     assert_eq!(promoted(&new), Ok((None, 0)));
     let new = [header(true, 3, 1, 0, DELETED), page(2, true, 300)];
     assert_eq!(promoted(&new), Ok((None, 0)));
+}
+
+/// Mounts a volume that a mount took, as that left it and after two more
+/// checkpoints, when neither root record is the damaged one's.
+fn mounts_again(room: &mut Room, disk: SimDisk) {
+    let mut disk = disk;
+    for _ in 0..2 {
+        disk.settle();
+        let (mut store, report) = mount(&mut disk, room.memory()).expect("another mount");
+        assert_eq!((report.fell_back, report.finished), (None, 0));
+        check_volume(&mut store);
+        store.checkpoint().unwrap();
+        store.checkpoint().unwrap();
+    }
 }
 
 /// Reads, changes, commits and deletes the objects of a volume that a mount
@@ -614,12 +654,17 @@ fn any_damage_to_objects_with_right_checksums() {
         image.set_block(leaf, &block);
         plant::reseal(&mut image, slot);
         let mut disk = SimDisk::from_image(image);
-        let Ok((mut store, _)) = mount(&mut disk, room.memory()) else {
+        let Ok((store, _)) = mount(&mut disk, room.memory()) else {
             refused += 1;
             continue;
         };
         taken += 1;
+        // As the mount left it: the calls below may promote what is wrong.
+        let after = store.into_device().image().clone();
+        mounts_again(&mut room, SimDisk::from_image(after));
+        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
         wrong += every_object_works(&mut store, &mut rng);
+        mounts_again(&mut room, disk);
     }
     assert!(
         taken > 200 && refused > 200 && wrong > 60,
@@ -649,7 +694,11 @@ fn logged(
     let mut disk = SimDisk::from_image(image);
     let (mut store, report) = mount(&mut disk, room.memory())?;
     check_volume(&mut store);
+    let after = store.into_device().image().clone();
+    mounts_again(&mut room, SimDisk::from_image(after));
+    let (mut store, _) = mount(&mut disk, room.memory())?;
     every_object_works(&mut store, &mut Rng::new(1));
+    mounts_again(&mut room, disk);
     Ok(report)
 }
 
@@ -759,6 +808,21 @@ fn logs_that_no_commit_wrote() {
     });
     assert_eq!(of(honest), Ok((1, None)));
 
+    // A shrink without a floor, or with one past the new end, whether the
+    // pages that it would leave are there or not.
+    for floor in [NO_FLOOR, 2] {
+        let short = common::header(BLOCK_SIZE as u64, floor, 1, COMMITTED);
+        let bad = logged(&tree, |image, head| {
+            transaction(image, &head, 1001, &[(commit.0, Value::Header(short))]);
+        });
+        assert_eq!(of(bad), Err(Error::Corrupt), "{floor}");
+    }
+    let short = common::header(BLOCK_SIZE as u64, 1, 1, COMMITTED);
+    let honest = logged(&tree, |image, head| {
+        transaction(image, &head, 1001, &[(commit.0, Value::Header(short))]);
+    });
+    assert_eq!(of(honest), Ok((1, None)));
+
     // An object larger than the volume.
     let large = logged(&tree, |image, head| {
         transaction(image, &head, 1001, &[header(1 << 30, COMMITTED)]);
@@ -860,13 +924,17 @@ fn any_damage_to_a_log_with_right_checksums() {
         }
         plant::reseal_log(&mut image, slot, &log);
         let mut disk = SimDisk::from_image(image);
-        let Ok((mut store, report)) = mount(&mut disk, room.memory()) else {
+        let Ok((store, report)) = mount(&mut disk, room.memory()) else {
             refused += 1;
             continue;
         };
         taken += 1;
         cut += u64::from(report.cut.is_some());
+        let after = store.into_device().image().clone();
+        mounts_again(&mut room, SimDisk::from_image(after));
+        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
         wrong += every_object_works(&mut store, &mut rng);
+        mounts_again(&mut room, disk);
     }
     let seen = (taken, cut, refused, wrong);
     assert!(taken > 700 && cut > 400 && refused > 3, "{seen:?}");

@@ -28,7 +28,8 @@
 //!     tests, before the calls and after them;
 //!   - every object can then be read, changed and committed, and a page
 //!     that can't be read is one whose checksum is wrong;
-//!   - each later mount, after a crash too, takes the volume;
+//!   - each later mount, after a crash too, takes the volume, and its
+//!     newest root record;
 //!   - the last mount gives what was committed before it, object by object.
 
 use std::sync::OnceLock;
@@ -40,9 +41,9 @@ use aspis_store::{
         Refusal, Volume,
         key::{Key, Part},
         log::{LogRef, Position, Transaction},
-        node::{Content, NodeRef, Place, verify},
+        node::{Content, HEADER_LEN, NodeRef, Place, verify},
         pointer::{Pointer, node_checksum},
-        record::Value,
+        record::{COMMITTED, ObjectHeader, Value},
         root::{ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
@@ -1028,6 +1029,8 @@ pub fn check_mount(data: &[u8], meddle: fn(&mut SimDisk)) -> Vec<&'static str> {
     let mut crashes = script.seed;
     loop {
         let (mut store, report) = mount(&mut disk, room.memory()).expect("a mount again");
+        // What the store wrote last is whole, whatever it was made of.
+        assert_eq!(report.fell_back, None, "a tree the store wrote");
         report_kinds(&report, &mut kinds);
         check_volume(&mut store);
         device(&mut store).settle();
@@ -1188,6 +1191,32 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
         3,
         reseal | LOSE_OLDER,
         &[(wide, inner3, 64 + 44, bases()[3].places[inner3 as usize])],
+    );
+    // A committed shrink without a floor: the header of a version that is to
+    // be promoted, whose size becomes 0.
+    let (at, promoting) = {
+        let base = &bases()[2];
+        let headers = base.places.iter().enumerate().skip(8);
+        let mut headers = headers.filter_map(|(n, block)| {
+            let node = node_at(base, *block).ok().filter(NodeRef::is_leaf)?;
+            let mut at = HEADER_LEN;
+            for i in 0..node.count() {
+                let (_, value) = node.record(i)?;
+                let len = NodeRef::record_len(&value);
+                if matches!(value, Value::Header(h) if h.flags & COMMITTED != 0) {
+                    return Some((at + len - ObjectHeader::LEN, n));
+                }
+                at += len;
+            }
+            None
+        });
+        headers.next().expect("a version to promote")
+    };
+    add(
+        "shrink-without-a-floor",
+        2,
+        reseal,
+        &[(wide, promoting as u8, at as u16, 0)],
     );
     add("log-cut", 1, 0, &[(flip, log1, 100, 1)]);
     add("log-item", 1, reseal, &[(octet, log1, 64, 4)]);

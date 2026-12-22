@@ -157,15 +157,28 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
     /// and one more a change, for a page. The tree may get a level within a
     /// step, which is three blocks more for each change after that.
     pub(crate) fn step_cost(&self, changes: u64) -> u64 {
-        changes * (self.tree.change_cost() + 3 + 1)
+        Self::cost_of(changes, self.tree.change_cost())
     }
 
-    /// The free blocks that a commit in the log leaves. A mount replays it
-    /// with no more than it left, since the log and what it names stay
-    /// until then. So this is what the largest step takes, twice the margin,
-    /// for the counters that are logged after it, and no less.
-    pub(crate) fn replay_room(&self) -> u64 {
-        self.step_cost(MAX_SET as u64) + 2 * MARGIN
+    const fn cost_of(changes: u64, change: u64) -> u64 {
+        changes * (change + 3 + 1)
+    }
+
+    /// The free blocks that a commit in the log leaves, so that a mount can
+    /// replay the log. `most` is the most nodes that the tree can have had
+    /// at any time since the last checkpoint.
+    ///
+    /// A mount starts from the tree of that checkpoint, and makes the tree
+    /// of each commit in turn. All that time it keeps the log and every page
+    /// that the log names, and so does this volume. The rest is the tree's.
+    /// This volume may have given nodes back that the mount needs again, and
+    /// the mount's tree may have more nodes for the same records. So this
+    /// leaves the difference to `most`. It also leaves what the largest step
+    /// takes in the highest tree of so many nodes, and twice the margin: one
+    /// for the step, and one for the counters that are logged later.
+    pub(crate) fn replay_room(&self, most: u64) -> u64 {
+        let step = Self::cost_of(MAX_SET as u64, Tree::<D>::most_cost(most));
+        most.saturating_sub(self.tree.nodes()) + step + 2 * MARGIN
     }
 
     /// Makes sure of `blocks` free blocks, and [`MARGIN`] more, with up to

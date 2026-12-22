@@ -193,6 +193,7 @@ pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error>
     let log: BTreeSet<u64> = engine.log_blocks().collect();
     let tree = engine.tree();
     let (volume, root, height) = (*tree.volume(), tree.root(), tree.height());
+    let nodes = tree.nodes();
     let mut auditor = Auditor {
         volume: &volume,
         used: BTreeSet::new(),
@@ -235,6 +236,8 @@ pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error>
     assert!((0..DATA_START).all(|b| space.is_taken(b)));
     assert!(used.is_disjoint(&log));
     assert_eq!(space.free(), free);
+    assert_eq!(nodes, totals.nodes);
+    assert!(height <= crate::tree::most_height(nodes), "{height} levels");
     assert!(
         totals.nodes <= Reservation::nodes(totals.octets),
         "{totals:?} is past the metadata bound"

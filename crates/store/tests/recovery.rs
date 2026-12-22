@@ -20,7 +20,7 @@ use aspis_store::{
         root::{ROOT_BLOCKS, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::mount,
+    mount::{Probe, mount, probe},
     testing::{
         Committed, Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
         objects::{check_volume, device, engine, limit_log},
@@ -671,15 +671,19 @@ fn a_log_of_another_root_record_doesnt_follow_this_one() {
 
 // Case 9: a full volume.
 
-/// A volume full of attributes and pages. An attribute goes from every leaf
-/// of the tree, in small commits, and then the pages are written again and
-/// again, until the log names nearly all that was free. Every leaf changes
-/// when the first commits are promoted, and there are fewer free blocks
-/// than leaves. So a mount has to make checkpoints to replay the log, and
-/// may crash there.
+/// A volume full of attributes and pages, whose leaves are nearly as empty
+/// as leaves get, since half of the attributes that made them are gone. One
+/// more goes from every leaf, in small commits, and then the pages are
+/// written again and again, until the log names all that it may. Every leaf
+/// changes when the first commits are replayed, and again when they are
+/// promoted, and there are fewer free blocks than that takes. So a mount
+/// has to make checkpoints to replay the log, and may crash there.
 #[test]
 fn a_full_volume_is_replayed_with_checkpoints() {
-    const EACH: u32 = 65;
+    const EACH: u32 = 140;
+    // Leaves are split in halves of four, and two are left in each.
+    let kept = |a: &u32| a % 4 < 2;
+    let taken = |a: &u32| a % 4 == 1;
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = empty(&mut room);
     let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
@@ -690,6 +694,11 @@ fn a_full_volume_is_replayed_with_checkpoints() {
         for a in 0..EACH {
             let value = [a as u8; 512];
             store.set_attribute(*id, 0x100 + a, &value).unwrap();
+        }
+        // Put in place first, so that they leave holes.
+        store.commit(&[*id]).unwrap();
+        for a in (0..EACH).filter(|a| !kept(a)) {
+            assert_eq!(store.remove_attribute(*id, 0x100 + a), Ok(true));
         }
         store.commit(&[*id]).unwrap();
     }
@@ -711,7 +720,7 @@ fn a_full_volume_is_replayed_with_checkpoints() {
     // The largest set there is takes the most room to replay.
     for set in ids.chunks(MAX_SET) {
         for id in set {
-            for a in (0..EACH).step_by(3) {
+            for a in (0..EACH).filter(taken) {
                 assert_eq!(store.remove_attribute(*id, 0x100 + a), Ok(true));
             }
         }
@@ -726,7 +735,7 @@ fn a_full_volume_is_replayed_with_checkpoints() {
         block.0[..8].copy_from_slice(&write.to_be_bytes());
         store.write_page(paged, n, &block).unwrap();
         wrote[n as usize] = write;
-        if write % 20 != 0 {
+        if write % 5 != 0 {
             continue;
         }
         store.commit(&[paged]).unwrap();
@@ -745,7 +754,8 @@ fn a_full_volume_is_replayed_with_checkpoints() {
             for a in 0..EACH {
                 let value = store.attribute(*id, 0x100 + a, &mut buffer);
                 let expected = [a as u8; 512];
-                assert_eq!(value, Ok((a % 3 != 0).then_some(&expected[..])));
+                let there = kept(&a) && !taken(&a);
+                assert_eq!(value, Ok(there.then_some(&expected[..])));
             }
         }
         for (n, write) in wrote.iter().enumerate() {
@@ -759,13 +769,141 @@ fn a_full_volume_is_replayed_with_checkpoints() {
     assert!(report.replayed > 30 && report.cut.is_none(), "{report:?}");
     let made = store.info().generation - report.generation;
     let nodes = right(&mut store);
-    assert!(made > 2, "{made} checkpoints, {nodes} nodes, {free} free");
+    let seen = format!("{made} checkpoints, {report:?}, {nodes} nodes, {free} free");
+    assert!(made > 2, "{seen}");
     for point in (0..disk.events()).step_by(11).chain([disk.events()]) {
         let image = disk.crash(point, Loss::Random(point as u64));
         let mut disk = SimDisk::from_image(image);
         let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
         right(&mut store);
     }
+}
+
+/// Objects whose records make the tree larger, and at times higher, come
+/// and go within one log, and then a page after the other is written until
+/// the log ends. The tree is small again by then, but a mount has to build
+/// each tree there was, while it keeps every block of the log and every
+/// page that the log names. It can, after each commit that the log took,
+/// and after a crash within that mount.
+#[test]
+fn a_volume_that_grew_and_shrank_within_a_log_is_replayed() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let paged = object(99, [1; 5]);
+    // The pages; how many sets of 16 objects, and whether all are there at
+    // once; and the attributes that each object has, and their length. A
+    // record without octets takes three times as many in the tree as in the
+    // log, so these make the tree largest.
+    let cases = [
+        (300, 2, false, 60, 16),
+        (300, 3, false, 60, 16),
+        (300, 3, false, 120, 0),
+        (300, 1, false, 150, 0),
+        (300, 1, false, 225, 0),
+        (300, 3, false, 7, 512),
+        (200, 2, true, 225, 0),
+        (150, 3, true, 150, 0),
+        (150, 6, true, 75, 0),
+    ];
+    let mut shrunk = 0;
+    for case in cases {
+        let (pages, sets, at_once, attributes, len) = case;
+        let mut disk = empty(&mut room);
+        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+        let mut block = Box::new(Block::ZERO);
+        store.create(paged, 9, pages * PAGE).unwrap();
+        for n in 0..pages {
+            store.write_page(paged, n, &block).unwrap();
+        }
+        store.commit(&[paged]).unwrap();
+        while store.work(1000).unwrap() {}
+        store.checkpoint().unwrap();
+        store.checkpoint().unwrap();
+        let generation = store.info().generation;
+
+        let mut images = Vec::new();
+        let mut wrote = vec![0_u64; pages as usize];
+        let ids = |set: u64| (1..=MAX_SET as u64).map(move |n| object(100 * set + n, [2; 5]));
+        let gone = |store: &mut Store<'_, &mut SimDisk>, set: u64| {
+            let ids: Vec<ObjectId> = ids(set).collect();
+            for id in &ids {
+                store.delete(*id).unwrap();
+            }
+            store.commit(&ids).unwrap();
+            while store.work(1000).unwrap() {}
+        };
+        for set in 0..sets {
+            let ids: Vec<ObjectId> = ids(set).collect();
+            for id in &ids {
+                store.create(*id, 9, 0).unwrap();
+                for a in 0..attributes {
+                    let value = &[7; 512][..len];
+                    store.set_attribute(*id, 0x100 + a, value).unwrap();
+                }
+            }
+            store.commit(&ids).unwrap();
+            while store.work(1000).unwrap() {}
+            if !at_once {
+                gone(&mut store, set);
+            }
+        }
+        for set in (0..sets).filter(|_| at_once) {
+            gone(&mut store, set);
+        }
+        assert_eq!(store.info().generation, generation, "{case:?}: all logged");
+        images.push((device(&mut store).image().clone(), wrote.clone()));
+        // Many pages a commit at first, and then few, so that the last ones
+        // leave as little space as a commit in the log may, before the log
+        // is full.
+        let mut left = 0;
+        for write in 1..4000 {
+            let n = write % pages;
+            block.0[..8].copy_from_slice(&write.to_be_bytes());
+            store.write_page(paged, n, &block).unwrap();
+            wrote[n as usize] = write;
+            if left > 0 {
+                left -= 1;
+                continue;
+            }
+            left = store.info().free.saturating_sub(470).clamp(4, 120);
+            store.commit(&[paged]).unwrap();
+            if store.info().generation != generation {
+                break;
+            }
+            images.push((device(&mut store).image().clone(), wrote.clone()));
+        }
+        assert_ne!(store.info().generation, generation, "the log never ended");
+        shrunk += images.len();
+
+        let mut right = |store: &mut Store<'_, &mut SimDisk>, wrote: &[u64]| {
+            assert_eq!(check_volume(store).totals.objects, 1);
+            for (n, write) in wrote.iter().enumerate() {
+                store.read_page(paged, n as u64, &mut block).unwrap();
+                assert_eq!(block.0[..8], write.to_be_bytes());
+            }
+        };
+        let last = images.len() - 1;
+        for (i, (image, wrote)) in images.into_iter().enumerate() {
+            // The last ones have the least space.
+            if i % 4 > 0 && i + 6 < last {
+                continue;
+            }
+            let mut disk = SimDisk::from_image(image);
+            let mounted = mount(&mut disk, room.memory());
+            let (mut store, report) = mounted.unwrap_or_else(|e| panic!("{case:?}, {i}: {e}"));
+            assert!(report.replayed > 0 && report.cut.is_none(), "{report:?}");
+            right(&mut store, &wrote);
+            if i < last {
+                continue;
+            }
+            for point in (0..disk.events()).step_by(83) {
+                let image = disk.crash(point, Loss::Random(point as u64));
+                let mut disk = SimDisk::from_image(image);
+                let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+                right(&mut store, &wrote);
+            }
+        }
+    }
+    assert!(shrunk > 20, "{shrunk} commits");
 }
 
 /// A volume with nothing left to reserve, whose objects are written again
@@ -1162,6 +1300,34 @@ fn damage_to_any_kind_of_block_is_detected() {
     for kind in kinds {
         let counts = seen.get(&kind).copied().unwrap_or_default();
         assert!(counts.iter().all(|&n| n >= 2), "{seen:?}");
+    }
+}
+
+/// A bit that flips in either root record leaves the other. That goes for
+/// the octets that say what version the record is of too: damage there
+/// isn't taken for a later version, which would stop every mount.
+#[test]
+fn damage_to_one_root_record_leaves_the_other() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    store.checkpoint().unwrap();
+    let newest = store.info().generation;
+    let image = disk.image().clone();
+    for slot in [0, 1] {
+        // The head, octet by octet, and some of each block.
+        let rest = (64..ROOT_BLOCKS * PAGE).step_by(1021);
+        for at in (0..64).chain(rest) {
+            let mut damaged = image.clone();
+            let block = SLOTS[slot] + at / PAGE;
+            damaged.flip(block, (at % PAGE) as usize, 1 << (at % 8));
+            let mut disk = SimDisk::from_image(damaged);
+            assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Formatted));
+            let mounted = mount(&mut disk, room.memory());
+            let (_, report) = mounted.unwrap_or_else(|e| panic!("slot {slot}, {at}: {e}"));
+            let lost = u64::from(newest as usize % 2 == slot);
+            assert_eq!(report.generation, newest - lost, "slot {slot}, {at}");
+        }
     }
 }
 

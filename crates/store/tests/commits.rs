@@ -9,13 +9,13 @@ mod common;
 
 use aspis_object_id::ObjectId;
 use aspis_store::{
-    BLOCK_SIZE, Error, MAX_PROMOTING, Store,
+    BLOCK_SIZE, Block, Error, MAX_PROMOTING, Store,
     format::{
         key::{Key, Part},
         log::MAX_SET,
     },
     memory::MIN_FRAMES,
-    mount::mount,
+    mount::{format, mount},
     testing::{
         Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
         objects::{check_volume, device, engine, force, unfinished},
@@ -651,4 +651,90 @@ fn memory_of_another_size_mounts_the_same_volume() {
     let mut disk = SimDisk::from_image(image);
     let (mut store, _): (Store<'_, _>, _) = mount(&mut disk, large.memory()).unwrap();
     Model::mounted(&start).check(&mut store);
+}
+
+/// What a call makes the disk do.
+fn cost<T>(
+    store: &mut Store<'_, &mut SimDisk>,
+    call: impl FnOnce(&mut Store<'_, &mut SimDisk>) -> T,
+) -> (u64, T) {
+    let total = |store: &mut Store<'_, &mut SimDisk>| {
+        let (reads, writes, flushes) = device(store).calls();
+        reads + writes + flushes
+    };
+    let before = total(store);
+    let result = call(store);
+    (total(store) - before, result)
+}
+
+/// The storage server's thread is a pager too, so no call may take long
+/// when a fault waits. A large commit is promoted, and a long shrink and a
+/// revert are made, in pieces that each take only so many calls of the
+/// disk. A page can be read between any two, and the page write that
+/// follows is short. The tree has more nodes than there are frames.
+#[test]
+fn long_changes_can_be_made_in_short_pieces() {
+    const LARGE: u64 = 4 * BLOCKS;
+    const PAGES: u64 = 2000;
+    const PIECE: u64 = 4;
+    // A cache full of changes, written once, and what the piece reads.
+    const MOST: u64 = MIN_FRAMES as u64;
+    let mut room = Room::new(LARGE, MIN_FRAMES);
+    let mut disk = SimDisk::new(LARGE);
+    format(&mut disk, room.work(), common::UUID).unwrap();
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    let mut model = Model::default();
+    let id = object(1, [1; 5]);
+    let create = Op::Create(id, 9, PAGES * PAGE);
+    model.apply(&mut store, &create).unwrap();
+    let write_all = |store: &mut Store<'_, &mut SimDisk>, model: &mut Model, tag| {
+        for n in 0..PAGES {
+            let op = Op::Write(id, n, tag + n);
+            model.apply(store, &op).unwrap();
+        }
+    };
+    let write = Op::Write(id, 3, 1);
+
+    // All at once, as a change does it if nobody did before.
+    write_all(&mut store, &mut model, 10_000);
+    model.apply(&mut store, &Op::Commit(vec![id])).unwrap();
+    let (whole, _) = cost(&mut store, |s| model.apply(s, &write).unwrap());
+
+    write_all(&mut store, &mut model, 20_000);
+    model.apply(&mut store, &Op::Commit(vec![id])).unwrap();
+    let (mut most, mut pieces) = (0, 0);
+    let mut block = Box::new(Block::ZERO);
+    assert_eq!(store.work_on(id, 0), Ok(true));
+    loop {
+        let (calls, left) = cost(&mut store, |s| s.work_on(id, PIECE));
+        most = most.max(calls);
+        pieces += 1;
+        store.read_page(id, pieces % PAGES, &mut block).unwrap();
+        if !left.unwrap() {
+            break;
+        }
+    }
+    assert_eq!(pieces, PAGES / PIECE + 1);
+    assert_eq!(store.info().promoting, 0);
+    assert_eq!(store.work_on(id, PIECE), Ok(false));
+    assert_eq!(store.work_on(object(2, [2; 5]), PIECE), Ok(false));
+    let (calls, _) = cost(&mut store, |s| model.apply(s, &write).unwrap());
+    most = most.max(calls);
+    model.check(&mut store);
+
+    // A shrink of pages that nobody committed, and then a revert.
+    write_all(&mut store, &mut model, 30_000);
+    for left in (0..PAGES / PIECE).rev() {
+        let op = Op::Resize(id, left * PIECE * PAGE);
+        let (calls, _) = cost(&mut store, |s| model.apply(s, &op).unwrap());
+        most = most.max(calls);
+    }
+    let revert = Op::Revert(id);
+    let (calls, _) = cost(&mut store, |s| model.apply(s, &revert).unwrap());
+    most = most.max(calls);
+    model.check(&mut store);
+    assert!(
+        most <= MOST && whole > 3 * MOST,
+        "{most} calls, {whole} in one"
+    );
 }

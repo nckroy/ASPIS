@@ -243,7 +243,8 @@ pub(crate) fn open<D: BlockDevice>(
     let fields = work.root.fields();
     let working = fields.generation + 1;
     let place = root_place(&fields);
-    let tree = Tree::new(device, cache, space, fields.volume, &place, working);
+    let root = (&place, totals.nodes);
+    let tree = Tree::new(device, cache, space, fields.volume, root, working);
     let mut engine = Engine::new(tree, work);
     let cut = engine.find_log()?;
     if both && fell_back.is_none() && engine.work.other.fields().volume == fields.volume {

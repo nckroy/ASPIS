@@ -25,6 +25,19 @@
 //! What can wait, [`work`](Store::work) does in pieces, so the storage
 //! server's one thread can serve faults between them.
 //!
+//! **Long calls.** These take a step for each record they go through, and
+//! nothing else is done meanwhile. A server that has faults to serve makes
+//! them short first:
+//!
+//! - A change of an object whose last commit isn't promoted finishes that:
+//!   [`work_on`](Store::work_on) does it in pieces.
+//! - A shrink drops the uncommitted pages past the new end: several smaller
+//!   shrinks, one after the other, come to the same.
+//! - A revert drops every working record: a shrink to nothing, in pieces,
+//!   takes the pages first.
+//! - A commit when 32 objects wait, and a creation, growth or attribute
+//!   that finds no room, finish other objects: [`work`](Store::work) does.
+//!
 //! - Here: the volume, and what the other two share.
 //! - `object`: the calls on one object.
 //! - `commit`: commits, promotion, and what mount does with the versions
@@ -215,6 +228,9 @@ pub struct Store<'m, D> {
     /// What every object reserves, all together.
     pub(crate) reserved: Reservation,
     pub(crate) promoting: Promoting,
+    /// The most nodes that the tree can have had since a checkpoint, by what
+    /// was reserved, and that checkpoint's generation.
+    most_nodes: (u64, u64),
     /// The free blocks when the last step began, the most it could take,
     /// and its generation.
     #[cfg(feature = "testing")]
@@ -227,6 +243,7 @@ impl<'m, D: BlockDevice> Store<'m, D> {
             engine,
             reserved,
             promoting: Promoting::NONE,
+            most_nodes: (0, 0),
             #[cfg(feature = "testing")]
             step: (0, 0, 0),
         }
@@ -422,8 +439,27 @@ impl<'m, D: BlockDevice> Store<'m, D> {
         }
     }
 
+    /// The most nodes that the tree can have had at any time since the last
+    /// checkpoint, or had then: what was reserved covers every record.
+    ///
+    /// It is called before each change of what is reserved, and by a
+    /// commit, so it sees all that was. A checkpoint comes before a change
+    /// of the tree, never between it and this, so it sees what was reserved
+    /// at each checkpoint too.
+    pub(crate) fn most_nodes(&mut self) -> u64 {
+        let generation = self.engine.generation();
+        let now = self.reserved.most_nodes();
+        let most = match self.most_nodes {
+            (most, of) if of == generation => most.max(now),
+            _ => now,
+        };
+        self.most_nodes = (most, generation);
+        most
+    }
+
     /// Reserves `new` in place of `old`, once the tree has it so.
     pub(crate) fn recharge(&mut self, old: Reservation, new: Reservation) -> Result<(), Error> {
+        self.most_nodes();
         match self.reserved.replace(old, new) {
             Some(after) => {
                 self.reserved = after;

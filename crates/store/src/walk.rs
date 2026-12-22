@@ -188,6 +188,11 @@ impl Object {
         if promoting.is_some_and(|h| h.flags & DELETED != 0) {
             return Ok(());
         }
+        // Promotion would leave pages past the object's end. The committed
+        // header may be longer: its pages go first.
+        if self.working.is_some_and(|h| !h.ends(self.committed_end)) {
+            return Err(Refusal::Key);
+        }
         if self.has_committed && self.committed.is_none() && promoting.is_none() {
             return Err(Refusal::Key);
         }

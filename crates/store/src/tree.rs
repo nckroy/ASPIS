@@ -97,6 +97,8 @@ pub struct Tree<'m, D> {
     volume: Volume,
     root: Pointer,
     level: u8,
+    /// How many nodes the tree has.
+    nodes: u64,
     /// The generation of the next root record: the birth of every block
     /// written now.
     working: u64,
@@ -104,13 +106,14 @@ pub struct Tree<'m, D> {
 }
 
 impl<'m, D: BlockDevice> Tree<'m, D> {
-    /// The tree that `root` names, whose blocks `space` has marked.
+    /// The tree of so many nodes that `root` names, whose blocks `space` has
+    /// marked.
     pub(crate) fn new(
         device: D,
         cache: Cache<'m>,
         space: Space<'m>,
         volume: Volume,
-        root: &Place,
+        (root, nodes): (&Place, u64),
         working: u64,
     ) -> Self {
         Self {
@@ -120,6 +123,7 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
             volume,
             root: root.pointer,
             level: root.level,
+            nodes,
             working,
             offline: false,
         }
@@ -138,6 +142,11 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
     /// How many levels the tree has.
     pub fn height(&self) -> u64 {
         u64::from(self.level) + 1
+    }
+
+    /// How many nodes the tree has, changed or not.
+    pub fn nodes(&self) -> u64 {
+        self.nodes
     }
 
     /// The birth of every block written now: the generation of the next
@@ -196,7 +205,17 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
     /// search after it: it dirties at most two nodes a level and a new
     /// root, and a search needs a frame a level.
     pub fn change_cost(&self) -> u64 {
-        3 * self.height() + 2
+        Self::cost_at(self.height())
+    }
+
+    /// The same for a tree of so many levels.
+    const fn cost_at(height: u64) -> u64 {
+        3 * height + 2
+    }
+
+    /// The most that one change takes in any tree of so many nodes.
+    pub(crate) fn most_cost(nodes: u64) -> u64 {
+        Self::cost_at(most_height(nodes))
     }
 
     /// The way to the leaf that `key` belongs in. Its nodes stay in their
@@ -419,6 +438,7 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
     fn discard(&mut self, frame: usize) -> Result<(), EditError> {
         let address = self.cache.node(frame).address();
         self.cache.forget(frame);
+        self.nodes = self.nodes.saturating_sub(1);
         self.release(address, true)
     }
 
@@ -454,6 +474,7 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
         let octets = self.cache.octets_mut(frame)?;
         NodeMut::init(octets, &self.volume.uuid, level, address, self.working);
         self.cache.set_dirty(frame, true);
+        self.nodes += 1;
         Ok(frame)
     }
 
@@ -625,6 +646,20 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
         }
         Err(EditError::Misuse)
     }
+}
+
+/// The most levels that a tree of so many nodes has. A root that isn't a
+/// leaf has two children, and every other such node as many as fill it to
+/// [`MIN_FILL`].
+pub(crate) fn most_height(nodes: u64) -> u64 {
+    const CHILDREN: u64 = MIN_FILL.div_ceil(CHILD_LEN) as u64;
+    let (mut height, mut level, mut fewest) = (1, 2, 3);
+    while fewest <= nodes && height < LEVELS as u64 {
+        height += 1;
+        level *= CHILDREN;
+        fewest += level;
+    }
+    height
 }
 
 /// The octets that `key`'s record takes in a leaf.

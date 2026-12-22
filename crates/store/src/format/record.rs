@@ -21,7 +21,11 @@
 //! | 28–31 | flags, u32: 1 [`COMMITTED`], 2 [`DELETED`] |
 //! | 32–63 | zero |
 //!
-//! A committed header has no floor and no flags.
+//! A committed header has no floor and no flags. A working header whose size
+//! has fewer pages than the committed one's has a floor, which is at most
+//! its own number of pages.
+
+use crate::BLOCK_SIZE;
 
 use super::{
     Refusal,
@@ -88,6 +92,14 @@ impl ObjectHeader {
             manager: u32_at(octets, 24),
             flags: u32_at(octets, 28),
         })
+    }
+
+    /// Whether this version, once it is the committed one, has no page past
+    /// its end, if the one before it has `committed` pages. If that has
+    /// more than this, the floor has to take them.
+    pub fn ends(&self, committed: u64) -> bool {
+        let pages = self.size.div_ceil(BLOCK_SIZE as u64);
+        committed <= pages || self.floor <= pages
     }
 
     /// Checks what a committed or a working header can be.

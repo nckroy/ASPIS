@@ -178,7 +178,7 @@ An object's header:
 | 28–31 | Flags, u32: 1 committed, 2 deleted |
 | 32–63 | Zero |
 
-A committed header has no floor and no flags. In a working header, "committed" says that this version is durable and is on its way to the committed one's place, and "deleted" that this version of the object is that it is gone.
+A committed header has no floor and no flags. A working header whose size has fewer pages than the committed one's has a floor, which is at most its own number of pages. Without one, the pages past the new end would stay, so a mount refuses such a volume. Once those pages are gone, promotion removes the floor before the header. In a working header, "committed" says that this version is durable and is on its way to the committed one's place, and "deleted" that this version of the object is that it is gone.
 
 A page without a record is all zeros. So a new object takes no blocks for its pages until they are written, although it reserves them.
 
@@ -221,7 +221,7 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 | 10040–16351 | Zero |
 | 16352–16383 | SHA3-256 of octets 0 to 16,351 |
 
-**Versions.** Another major version, block size or checksum algorithm is refused as unsupported, and so is an unknown incompatible feature. An unknown read-only-compatible feature is refused too, since the store has no read-only mode. A later minor version and unknown compatible features are kept. The octets that are zero today are still checked then, so a feature that gives one of them a meaning needs an incompatible or a read-only-compatible bit.
+**Versions.** Another major version, block size or checksum algorithm is refused as unsupported, and so is an unknown incompatible feature. The octets that name the first three are checked before the checksum, whose place and kind they decide, so a record could seem to be of a later version when it is only damaged there. If its checksum is right once they are put back to version 1's values, the record is a damaged one of version 1, and the other slot serves. An unknown read-only-compatible feature is refused too, since the store has no read-only mode. A later minor version and unknown compatible features are kept. The octets that are zero today are still checked then, so a feature that gives one of them a meaning needs an incompatible or a read-only-compatible bit. A compatible feature has another limit: this version changes the volume and keeps the bit. So whatever such a feature stores must say which generation it was written for, or a later version would trust it when it is stale.
 
 **The log's place.** A log starts at its root record: the base is the record's generation, the index 0 and the chain zero. Only recovery writes a record that keeps an earlier record's log. It has that log's base, how far the log was replayed, and the chain there.
 
@@ -310,14 +310,26 @@ The cost is that a full volume holds about 44% of its size in object data, and o
 1. Check the whole set. If one object is missing, or is named twice, nothing changes.
 2. Make sure of the space for all of it.
 3. Set the committed flag in each working header, all in one step. The flags are only in memory yet.
-4. Make them durable. A small commit goes to the log: its blocks, with every working record of its objects, and then one flush, which also covers the pages written before it. A commit is a checkpoint instead if it takes more than 16 blocks, if the log has too little room left, or if the volume would be left with too little free space for a mount to replay it.
+4. Make them durable. A small commit goes to the log: its blocks, with every working record of its objects, and then one flush, which also covers the pages written before it. A commit is a checkpoint instead if it takes more than 16 blocks, if the log has too little room left, or if the volume would be left with too little free space for a mount to replay it ([Room for a replay](#room-for-a-replay)).
 5. Return. The commit is durable.
 
 A crash leaves all of the flags or none. An error once the first flag is set takes the volume offline, since nobody knows then what is durable. The next mount shows it.
 
+### Room for a replay
+
+A mount that replays the log builds the tree of each commit in turn, and until it is done it keeps every block of the log and every page that the log names. A volume with too little space for that could never be mounted again, so a commit goes to the log only if it leaves enough.
+
+What the last commit left free isn't enough by itself. Records that came and went within one log made the tree larger for a while. The running volume got those nodes back at once, and a mount needs them again. The mount's tree may also have more nodes than the running one had for the same records. So the store keeps the most octets of records that were reserved at any time since the last checkpoint, and from them the most nodes that a tree of those records can have. A commit in the log leaves free:
+
+- the difference between that number and the nodes that the tree has now;
+- what the largest step of a replay takes, in the highest tree of so many nodes;
+- 128 blocks more: 64 for the step, and 64 for the counters that may be logged later.
+
+This is a bound for the worst case, so on a nearly full volume some commits are checkpoints that would have fitted the log. Even on a volume with nothing left to reserve, a new log has room for commits.
+
 ### Promotion
 
-After a commit, the working records still have to take the committed ones' places. That can wait: the flag alone says which version counts. `work` does it, one record a step, whenever the server has nothing better to do. A change of an object finishes its promotion first. At most 32 objects wait, and a commit that needs more finishes the oldest.
+After a commit, the working records still have to take the committed ones' places. That can wait: the flag alone says which version counts. `work` does it, one record a step, whenever the server has nothing better to do. A change of an object finishes its promotion first, which takes long after a large commit; `work_on` does it in pieces. At most 32 objects wait, and a commit that needs more finishes the oldest.
 
 Of a deleted object, every record goes, the headers last. Of any other, the committed pages from the floor on go first, and then the floor. Then each working record takes its place: it is removed and the committed one put, in one step, since a checkpoint between the two would name the page twice or lose it. The header comes last. Promotion keeps nothing in memory but the object's ID, so it goes on from wherever a crash left it.
 
@@ -334,7 +346,7 @@ A crash before the end of step 3 leaves the record of g − 1, and one after it 
 
 ### Mount and recovery
 
-1. Read both slots. If either can't be read, is of another version or has a feature this code doesn't know, stop.
+1. Read both slots. If either can't be read, is of another version or has a feature this code doesn't know, stop. A slot that is only damaged, in the octets of its version too, leaves the other.
 2. Walk the whole tree of the newest record that verifies. Check each node against its parent and each block's address against the map, and rebuild the space map and the reservation. If a block of the tree is **wrong**, try the older record. If a block **can't be read**, stop: another try may do better, and going back would lose the newest commits.
 3. Follow the log. A transaction counts if all of its blocks follow the chain and every page it names matches its checksum. One flush covers the log and the pages, so a crash can leave a log block without its page. The log ends at the first transaction that doesn't count.
 4. Mark what only the older root record needs as held, as long as 64 blocks stay free. An older record of another volume is ignored.
@@ -390,7 +402,17 @@ The library makes no kernel call. The server that runs it has these duties:
 2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, the checksum would be of octets that were never on the disk.
 3. **Only resident pages through the window.** It is the pager of those very objects. If it touched a page that isn't resident, it would wait for itself.
 4. **Cleaning before a commit.** It cleans the objects' dirty pages, which write-protects them, and writes them with `write_page`, and then calls `commit` ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
-5. **`work` between requests.** It calls `work` with a small budget when no page request waits, so that promotion never holds a fault up for long.
+5. **Short calls while faults may wait.** The thread that calls the store is the pager too, so no page is supplied during a call. It calls `work` with a small budget when no page request waits. These calls take a step for each record they go through, so the server makes them short first, and serves page requests between the pieces:
+
+   | Call | What takes long | What to call first |
+   |---|---|---|
+   | `write_page`, `resize`, `delete`, `set_attribute`, `remove_attribute` | The object's last commit isn't promoted yet | `work_on` for that object with a small budget, until it says that nothing is left |
+   | `resize` to a smaller size | Each uncommitted page past the new end | Several smaller shrinks, one after the other |
+   | `revert` | Each uncommitted page and attribute | Shrinks to nothing, in pieces |
+   | `commit` | 32 objects wait, and the oldest are finished | `work` |
+   | `create`, `resize` to a larger size, `set_attribute` | There is no room, and every waiting object is finished | `work`, until nothing is left |
+
+   Between the pieces of a shrink, calls see the size reached so far, so the server answers for the pages past the end it is going to. If a piece fails and the volume is still online, the object keeps the size of the last piece. Any call may still take one or two checkpoints. A mount takes as long as it takes, before anything is served.
 6. **Checkpoints.** It calls `checkpoint` every 5 seconds if anything changed, and sooner when `wants_checkpoint` says that one is due: the log has too few blocks left for the largest commit, or fewer blocks are free than half of the slop reserve. A call that can't wait for that takes a checkpoint itself.
 7. **Evicting past a shrink.** When an object shrinks or is deleted, it evicts or decommits the pages past the new end. The kernel would otherwise go on showing them.
 8. **Failing what isn't there.** It answers a page request that `read_page` refuses with a Fail, whose key is one of `aspis.page_error/1`'s.
@@ -406,7 +428,7 @@ The IDL files are the reference. All three interfaces are at version 1.0 and unp
 
 - **`aspis.store/1`** (`0x0212`) is for managers. A kernel memory object has a fixed size, so `create` and `open` take a `maximum`: the object grows in place up to it, and needs a new `open` to grow past it. An open object has one memory object, whoever opens it again. `delete` is a change like any other: it is durable, and the ID free, once `commit` names the object. There is no call that drops uncommitted changes.
 - **`aspis.sequence/1`** (`0x0213`) hands out blocks of up to 65,536 sequence numbers.
-- **`aspis.page_error/1`** (`0x020c`) says why a page isn't there. Beside the five common codes of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 8, it has `past_end`: the memory object may be longer than the object.
+- **`aspis.page_error/1`** (`0x020c`) says why a page isn't there. It has the six common codes of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 8. One of them is `past_end`, since the memory object may be longer than the object.
 
 **Whose objects.** Each object records the number of the manager that created it. Any other manager that names it gets `no_such_object`, since an ID isn't a permission ([0001](../decisions/0001-object-identifiers.md), rule 8). The number comes from the session's bind grant.
 
@@ -438,9 +460,10 @@ All but the last two are the format's or the library's.
 
 - **Golden octets.** A separate encoder, written in Python from the format's tables, made the golden blocks that the Rust codecs are compared with.
 - **Crashes.** A simulated disk keeps a journal of one run's writes and flushes. For every point in it, the tests build what a crash there may leave, with unflushed writes dropped, torn by sector and reordered. They mount it, and compare each object with a reference model. Crashes within a recovery are tested the same way, twice over, and so is a disk that loses a flushed root record.
-- **Damage.** Every kind of block is swapped, made stale or has bits flipped. Hostile volumes have right checksums and wrong contents: cycles, shared children, wrong levels, orders and counts, and logs that loop.
+- **Damage.** Every kind of block is swapped, made stale or has bits flipped. Hostile volumes have right checksums and wrong contents: cycles, shared children, wrong levels, orders and counts, logs that loop, and shrinks without a floor. A volume that a mount took is mounted again, once neither root record is the damaged one's.
 - **Errors.** Reads, writes and flushes fail at every call.
-- **Full volumes.** Every page of a full volume is rewritten and committed over and over.
+- **Full volumes.** Every page of a full volume is rewritten and committed over and over. The tree also grows and shrinks within one log before the pages fill it. The volume is mounted after the commits that left the least space.
+- **Long calls.** The calls of the disk are counted while a commit of 2,000 pages is promoted, and a shrink of as many is made, in pieces.
 - **Deliberate breaks.** The code was broken on purpose in about a hundred ways, once, by hand-run scripts that aren't in the repository. Tests were added for most of the breaks that none caught. One is known to be uncaught still: a block that leaks after a failed insert, on a path that no test reaches.
 - **Fuzzing.** `store-format`, `store-mount` and `gpt-read` ([The harness](call-language.md#the-harness)) have had smoke runs only. Their CPU-hours and coverage reviews ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5) are owed.
 
@@ -454,7 +477,7 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 |---|---|---|
 | What does a crash leave of uncommitted changes? | Nothing: an object comes back as of its last commit | An object flag and a feature flag for objects that don't want it |
 | How much space does a page reserve? | Two blocks, and its tree nodes at worst | A class of objects that reserve one |
-| Where is the space map? | In memory only. A mount reads all metadata, about 36 MB for a full 1 GiB volume by estimate | A compatible feature. Large SD (Secure Digital) cards will want it |
+| Where is the space map? | In memory only. A mount reads all metadata, about 36 MB for a full 1 GiB volume by estimate | A read-only-compatible feature, which this version refuses: the root record needs a pointer to the map, and a version that doesn't know the map would let it go stale. Large SD (Secure Digital) cards will want it |
 | When is a freed block used again? | After two more checkpoints | A constant |
 | How large is the slop reserve? | 1/32, at least 2 MiB | A constant. A larger one could refuse growth on a volume that is already full |
 | When are checkpoints taken? | Every 5 seconds, or sooner when the log or free space is short | A constant in the server |
@@ -465,10 +488,11 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 | How does an object grow in a memory object of fixed size? | Up to the `maximum` it was opened with. A fault past the object's size Fails with `past_end` | None while the interface is unpublished |
 | Does the format have ABNF? | No. [0013](../decisions/0013-abnf-for-protocols-and-calls.md) covers calls and text formats. The tables and golden images are normative | Writing a grammar |
 | What if both trees are damaged? | The mount refuses and says why. The store never formats a partition that isn't empty | A repair tool. Metadata blocks describe themselves, so a scan can find them |
-| When does a mount go back to the older root record? | Only for a block that is wrong, never for one that can't be read or for an unknown version | A rule in one place |
+| When does a mount go back to the older root record? | Only for a block that is wrong, never for one that can't be read or for an unknown version. A record that is damaged only in the octets of its version counts as wrong | A rule in one place |
 | What if a log block can't be read? | The mount stops. Taking it for the log's end would silently drop commits that returned. So a card with one unreadable log block doesn't mount until there is a repair tool | A rule in one place |
 | What if the device fails in a change? | The volume goes offline until the next mount, and so it does when a change of many steps ends halfway | Finer handling, with a flag in the working header |
-| What if a commit doesn't fit the log? | It is a checkpoint. So is one that would leave too little space to replay it | None |
+| What if a commit doesn't fit the log? | It is a checkpoint. So is one that would leave too little space to replay it, by a bound for the worst case | None |
+| How does the server keep long calls from holding faults up? | It makes them in pieces: `work_on` for one object's promotion, and smaller shrinks. A change that comes first still finishes the promotion itself | A typed "busy" error in place of finishing, before the server calls it |
 | How is a transaction replayed? | In steps, since a full volume has no room for it in one | None |
 | How large may the volume be beside its device? | `format` takes the whole partition. A volume smaller than its partition mounts, and one that is larger is corrupt | A tool that grows a volume |
 | What do octets past an object's size read as? | Zeros. On the disk they are cleared when the object grows, so octets that were cut off may stay on the disk until then, or until the block is used again | A few lines |
