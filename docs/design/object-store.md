@@ -501,7 +501,7 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 
 ## 10. Still open
 
-- **For the second part of C22:** the interface to the block driver, with C20b; who creates, sizes and registers the cache job, with C19 ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7); the sweep that orders evictions, with C83; the exchange of the seed with the entropy service, with C21; whether an offline volume, which can still be read, goes on supplying pages; and publishing the three interfaces.
+- **For the second part of C22:** the interface to the block driver, with C20b; who creates and sizes the cache job, in the root server that C19 built, and who registers it, with C83 ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7); the sweep that orders evictions, with C83; the exchange of the seed with the entropy service, with C21; whether an offline volume, which can still be read, goes on supplying pages; and publishing the three interfaces.
 - **Tests that wait for the server:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews.

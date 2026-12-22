@@ -4,7 +4,7 @@
 # 0072. The bind interface and bootstrap binding
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -88,13 +88,15 @@ Claude drafted this record from the options set out for the project owner, who a
 5. **Every spawned process holds a session to its manager, `aspis.manager/1`.**
    - Root slot 6 of a spawned process holds a session of `aspis.manager/1`, a `[local]` interface at `0x0206` ([0070](0070-the-object-id-format.md), rule 5). The startup block's SELF record names it.
    - Whoever manages the process serves it: the root server in M3, and the process manager from C49 ([0060](0060-processes-native-spawn-and-elf.md), rules 1 and 2).
-   - It has four methods:
+   - It has four methods at 1.0:
      - `ready()`, which an ordered start waits for ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 3);
      - `announce(grant_minter)`, by which a manager hands its spawner the badged capability that mints its bind grants;
-     - `report(status, detail)`, by which a process reports its state: running, degraded or failed, with a number of its own for the log;
-     - `configure(context, core, budget, period, extra_refills, badge)`, by which a process has its manager configure a scheduling context it made. The arguments are those of `aspis.kernel.sched_control`'s `configure`, with the core. The kernel refuses what would take the context's job past its share of that core, whoever asks ([0058](0058-jobs-and-budgets.md), rule 8).
+     - `report(status, detail, waiting_for)`, by which a process reports its state: running, degraded, failed or waiting, with a number of its own for the log, and, when it waits, what for;
+     - `configure(context, core, budget, period, extra_refills, badge)`, by which a process has its manager configure a scheduling context it made. The arguments are those of `aspis.kernel.sched_control`'s `configure`, with the core, which counts the cores online from 0. The kernel refuses what would take the context's job past its share of that core, whoever asks ([0058](0058-jobs-and-budgets.md), rule 8).
+   - **Minor 1.1 adds a fifth, `offer(number, interface, major, session)`.** By it a server hands its spawner a session of an interface that it serves, for a client that reaches it without a bind (rule 4), such as `aspis.memory.manage/1`. The number, the interface and the major must be what a route of the manifest expects. The root server keeps the session and gives each run of a client a duplicate, so a client can restart ([0066](0066-capability-parameters-and-server-streams.md), rule 5). 1.1 isn't published: C83 publishes it as its first user.
+   - **`announce` and each `offer` come before `ready`.** A `ready` that comes before what the manifest expects of the process is refused with `method_not_granted`, as a second `announce` or `offer` is. So once an entry is ready, its clients can have their grants at once.
    - **The grant minter speaks `aspis.bind.grants/1`**, a `[local]` interface at `0x0214` ([0070](0070-the-object-id-format.md), rule 5), which every manager serves. It has three methods:
-     - `mint(number, object, role, label)` makes a grant for one client, which allows nothing yet. A grant may name one object. It may carry a role, a number whose meaning is the manager's, from which the entropy service reads a source's kind ([0076](0076-the-entropy-service.md), rule 3). A label carries no authority (rule 1), and a role does.
+     - `mint(number, object, role, label, remote)` makes a grant for one client, which allows nothing yet. A grant may name one object. It may carry a role, a number whose meaning is the manager's, from which the entropy service reads a source's kind ([0076](0076-the-entropy-service.md), rule 3). A label carries no authority (rule 1), and a role does. `remote` says that the client is a network server, whose sessions may be used from another node (rule 6). A manager that can't take such sessions refuses it, as every one does until C29.
      - `allow(number, allowed)` lets a grant bind one more interface, with its major and its action groups, or all of them. A grant allows up to four, so one grant covers all that its client uses of the manager. Its caller allows each before it hands the grant to the client.
      - `end_sessions(number)` ends every session bound through a grant, and keeps the grant.
      - The caller picks a grant's number, and the grant's badge follows from the number alone. So a grant minted again with its number, and allowed the same interfaces, after the manager restarts, makes the capability its client holds work again ([0082](0082-supervision-of-system-servers.md), rule 4). A number in use is refused, so two clients never share a grant.
@@ -105,7 +107,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - Like bootstrap authority, it is never read from a field a client writes. A client that could say it was local would reach `[local]` methods, and defeat [0066](0066-capability-parameters-and-server-streams.md), rule 4.
    - `0x0004` is held for the interface of RPC session 0, the peer network server's own interface ([0070](0070-the-object-id-format.md), rule 5; [The RPC request](../design/call-language.md#the-rpc-request)). C29 defines its methods, and how a network server gets the bind capabilities that mark the sessions bound through them as remote (with D66).
 
-The sequence below shows rules 4 and 5 together in M3, for one manager and one client. The order of `announce` and `ready` within a manager's start is C19's.
+The sequence below shows rules 4 and 5 together in M3, for one manager and one client.
 
 ```mermaid
 sequenceDiagram
@@ -114,6 +116,9 @@ sequenceDiagram
     participant C as Client
     R->>M: spawn, with its aspis.manager/1 session in slot 6
     M->>R: announce(grant_minter)
+    opt A route expects a session
+        M->>R: offer(number, interface, major, session)
+    end
     M->>R: ready()
     R->>M: mint a grant for C, as the manifest allows
     M-->>R: a badged bind capability, the grant
@@ -130,11 +135,11 @@ sequenceDiagram
   - the methods of RPC session 0, and how forwarder bind capabilities reach the network server (C29, with D66).
 - **One bind path from M3 to M9.** Early servers negotiate versions, get `version_unsupported` and grow by minors exactly as later clients do. C39 adds credentials, not a second path.
 - **Each manager keeps a new kind of badge.** Every manager has a grant-minting step and a table of grant badges beside its sessions. C18's runtime, under the manager library ([0079](0079-base-discovery-and-enumeration.md), rule 7), dispatches binds through its bootstrap authorizer, which checks the grant, until C39's policy enforcement point takes over.
-- **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defines that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
+- **The manifest is the whole of early authority.** No policy revokes a bootstrap grant, so reviewing the boot manifest's grant table is how early authority is reviewed. C19 defined that table. Its rows are the minter's arguments (rule 5): a grant's number, object, role and label, and the interfaces it allows, each with its major and action groups.
 - **Name lookups return IDs only until C39.** The name service holds no other manager's bind capability, so before a PDP clients bind with the grants their manifest entries gave them ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 5).
-- **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). How the root server hands the grant table to the new instance is C73's.
+- **A restarted manager has lost its sessions and its grants.** Old session badges answer `session_ended`, and clients bind again on their grants. The root server re-issues the manager's grants to the new instance from the manifest ([0082](0082-supervision-of-system-servers.md), rule 4). Clients keep the grant capabilities they hold, since the manager's endpoint outlives the instance ([0082](0082-supervision-of-system-servers.md), rule 3). The root server mints them again, each with its number, once the new instance is ready (C19).
 - **Root slot 6 and SELF's field are named.** The kernel specification's startup block names `aspis.manager/1` in both. The kernel changes nothing: the session is a capability like any other.
-- **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. The first is published at 1.0: a client process has bound through a grant that a server process minted, on the kernel (the in-QEMU test's step R21). C19, whose root server serves the manager session and calls the minter, publishes the other two, so both can still change until then.
+- **What C18 wrote:** the three interface files, `interfaces/aspis/bind/v1.idl`, `interfaces/aspis/bind/grants/v1.idl` and `interfaces/aspis/manager/v1.idl`, with their bounds. The first is published at 1.0: a client process has bound through a grant that a server process minted, on the kernel (the in-QEMU test's step R21). C19, whose root server serves the manager session and calls the minter, published the other two at 1.0. The manager's 1.1, with `offer` (rule 5), can still change until C83 publishes it.
 - **The process manager takes over `aspis.manager/1`** for the processes it starts (C49).
 
 ## References

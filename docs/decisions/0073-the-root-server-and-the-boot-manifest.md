@@ -84,11 +84,17 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
    An entry carries the reserved role ID exactly when its role is one that [0070](0070-the-object-id-format.md), rule 5 lists as a node service.
 
-   Some entries need more than one job. A restartable server has a service job and an instance job ([0082](0082-supervision-of-system-servers.md), rule 3), and a storage server keeps a cache job for the objects it backs ([0077](0077-the-object-store-and-the-storage-servers.md), rule 7). Only a manager can register a job with the memory server ([0074](0074-the-memory-server.md), rule 6). Which jobs an entry names, how each is sized, and who creates each one and registers it through `aspis.memory.manage/1` are open, for C19 with C73 and C22.
+   **Every entry has two jobs,** a service job and an instance job ([0082](0082-supervision-of-system-servers.md), rule 3), which the root server makes (C19). The entry gives the pages the instance job reserves, the limit it may borrow up to, its share of each core, and the size of each job's piece of untyped memory. The root server makes every service job, with its reservation, before it starts the first entry, so no early entry can borrow what a later one was promised.
+
+   A storage server also keeps a cache job for the objects it backs ([0077](0077-the-object-store-and-the-storage-servers.md), rule 7). Only a manager can register a job with the memory server ([0074](0074-the-memory-server.md), rule 6). Who creates the cache job, and who registers each job through `aspis.memory.manage/1`, are open, for C22 and C83.
 
    A server that the root server may debug or dump runs in a job made for it alone ([0060](0060-processes-native-spawn-and-elf.md), rule 7; [0061](0061-debugging.md), rule 4). For a restartable server, the instance job is that job.
 3. **Entries start in manifest order.** Each starts when the entry before it reports ready, through `aspis.manager/1`'s `ready` ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), or when a named condition holds, such as "gate open". Each wait has a boot deadline.
-   - Driver entries start when the device manager asks for them (rule 7), not by their place in the list. How they fit the order is open, for C19 with C20b. For example, steps 4 and 7 of rule 4 could be waits, until those drivers have reported ready, that hold back the next entry that isn't a driver.
+   - **A named condition** is one entry's report of `running` with a certain detail, through `aspis.manager/1`'s `report`. Once met, it holds until that run of the entry ends. "Gate open" is such a report by the entropy service. An entry that runs once and ends can't make a condition.
+   - **No entry starts before a condition it waits for.** If the entry that makes the condition has ended for good, the waiting entry isn't started, and a log line says why.
+   - **An entry waits for the managers of its grants and of its offered sessions** ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), whether or not the manifest lists the wait. If one of them never comes up, the entry isn't started.
+   - **Deadlines** are 5 seconds for an entry and 30 seconds for a condition, unless the manifest says otherwise. The kernel argument `root.deadline-scale` multiplies them, for a slow machine. Each entry says what a missed deadline means: `hold` keeps waiting, with a warning, and starts nothing more until the entry is ready; `go_on` starts the next entry.
+   - **Driver entries** start when the device manager asks for them (rule 7), not by their place in the list. The manifest marks them "on request", and the next entry that isn't a driver lists them among its waits, so steps 4 and 7 of rule 4 are waits. C20b, which builds the asking, confirms this.
 4. **The M3 boot order:**
    1. the entropy service;
    2. the memory server;
@@ -116,7 +122,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
    Until the memory server runs, the root server also answers memory requests on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4).
 7. **The root server spawns only manifest entries.** This holds until the process manager runs. Drivers are manifest entries, which the device manager asks it to start. The child-job request and the badged handle are C49's ([kernel specification K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job)).
-8. **Priorities are checked twice.** `cargo xtask` at build time, and the root server again at boot, check that each server's priority is at least that of every caller its routes allow. The manifest's routes are the call graph. Servers that the process manager starts later are C49's.
+8. **Priorities are checked twice.** `cargo xtask` at build time, and the root server again at boot, check that each server's priority is at least that of every caller its routes allow. Both run the same code, `aspis-boot`'s, with the manifest's other checks. The manifest's routes are the call graph. Servers that the process manager starts later are C49's.
 9. **Early processes are named late.**
    - Processes started before the node authority exists stay unnamed, and are reached by capability.
    - Once the ID allocator has a durably recorded block, they are named through the startup block's ID record ([kernel specification K67](../design/kernel-specification.md#k67-a-process-named-after-it-starts); [0050](0050-ids-for-kernel-objects.md), rule 6).
@@ -126,7 +132,8 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
     - `root.<entry>.<key>=v` becomes `key=v` in that entry's environment, and `root.<key>` is the root server's own.
 11. **A boot monitor, in test builds only.**
     - The root server of a test build has a boot monitor. It reads the kernel's UART through a kernel call that exists in test builds only ([kernel specification K92](../design/kernel-specification.md#k92-the-test-build-uart-read)).
-    - It has a fixed handful of commands: list the entries and their states, show job accounts, tail the log ring, stop or restart an entry, inject a fault, and reboot.
+    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), and `reboot`, which answers that there is no power object until C72 builds it.
+    - It is a thread of the lowest priority, and uses no capability of an entry. What a command asks for, the thread that runs the boot does.
     - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
     - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
 12. **Servers log through the kernel log ring until C74.**
@@ -159,15 +166,17 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - the startup block's minor 1.1 with the RANGES record;
   - the panic on a root-server thread fault ([0082](0082-supervision-of-system-servers.md), rule 6).
 
-  C19 builds the root server and the manifest, and needs C09, C17b, C18 and C19a.
+  C19 built the root server, `programs/root-server`, and the manifest, and needed C09, C17b, C18 and C19a.
+  - The manifest's record is `aspis.boot.manifest/1` (`interfaces/aspis/boot/manifest/v1.idl`), which stays unpublished through M3, since an image and its root server are built together. `tools/boot-manifest` holds the typed table, one file for each chunk's servers. The production table is empty until those chunks fill it.
+  - The root server has three threads. One runs the boot, one serves `aspis.manager/1`, and one takes the kernel's faults and memory requests. The last two wait for nobody, so a server that is slow, or that the boot thread is calling, can't stop them. A test build's monitor is a fourth.
+  - `aspis.root/1` and `aspis.device_authority/1` (rule 6) come with their first methods, in C72 and C20b.
 - **In M4** the manifest gains the key service, the network driver and the network server after the name service (C25, C75).
 - **Still open, each with its owner:**
-  - the manifest's exact IDL, its readiness conditions and its boot deadlines (C19);
-  - how driver entries, which start at the device manager's request, fit the manifest order (rule 3; C19 with C20b);
-  - which jobs an entry names, how each is sized, and who creates and registers each (rule 2; C19 with C73 and C22);
-  - what happens to the entropy service's job, started before the memory server, once the memory server runs ([0074](0074-the-memory-server.md), Consequences; C19 and C83);
-  - the monitor's commands and word syntax (C19);
-  - the memory server's headroom ([0074](0074-the-memory-server.md), C83);
+  - whether driver entries fit the manifest order as rule 3 has them (C20b);
+  - who creates the cache job (rule 2; C22), and who registers each job (C83);
+  - how the memory server takes over the job of an entry started before it, such as the entropy service ([0074](0074-the-memory-server.md), Consequences; C83);
+  - the environment's lasting format ([design backlog, D107](../design/design-backlog.md#m7-workloads-and-discovery)). Until then it is `NAME=value` with a zero octet after each, one page at most, and names that start with `ASPIS_` are the root server's;
+  - the headroom's measured value ([0074](0074-the-memory-server.md), C83);
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
   - the shutdown holders ([0081](0081-shutdown-reboot-and-power.md), C72);
   - whether the PCIe driver or the device manager mints device capabilities, from device control narrowed from the root server's (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);

@@ -4,7 +4,7 @@
 # 0074. The memory server
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -110,15 +110,15 @@ Claude drafted this record from the project owner's decisions.
 - **Forged memory requests are gone** (rule 5), at the cost of a second endpoint copy per job.
 - **A full memory server refuses new jobs** (rule 6). The root server and the process manager must handle `full`, and the memory server's reservation must be sized for the jobs a node runs.
 - **Runtimes can act on pressure** (rule 4), but only on one node-wide signal with no amount. Per-job eventcounts, like cgroup v2's `memory.high` events, could come later for garbage-collected runtimes. No chunk owns that yet.
-- **Until C83 is built, the root server holds the pool** and plays the memory server's part ([0058](0058-jobs-and-budgets.md), rule 4). How much of rules 2 and 4 to 10 C19's root server does in the meantime is C19's choice.
+- **Until C83 is built, the root server holds the pool** and plays the memory server's part ([0058](0058-jobs-and-budgets.md), rule 4). C19's root server does little of it. It gives the store what the manifest's entries reserve plus a headroom of 16 MiB. A thread of its own answers each memory request at once: it lends 64 pages, or what is asked if that is more, up to the job's limit, and refuses when the root job would keep fewer than 1,024 free pages (4 MiB), which its own page faults need. It reclaims nothing, and serves none of the four memory interfaces. The other RAM originals stay whole, for C83 to move.
 - **Still open, each with its owner:**
   - the IDL of `aspis.memory/1`, `aspis.memory.manage/1`, `aspis.memory.pager/1` and `aspis.memory.reclaim/1` (C83);
   - the pager library's sweep: its name, and how far a hand may scan for the pages asked (C83, with C22, whose storage server is the first pager);
   - how a runtime gets its job's pager registration capability (C83);
-  - the tuning values of rules 2 and 10 (C19 and C83);
+  - the tuning values of rules 2 and 10 (C83). The boot manifest holds each one, set to a placeholder: a headroom of 16 MiB, a low watermark of 1,024 pages, and for rule 10, 1 second for reclaim, 100 milliseconds after the pressure eventcount, 5 seconds for a pager and 64 pages at once;
   - classes for memory objects and jobs (C22 and C49);
   - restarting the memory server instead of rebooting (C73);
-  - what happens to an entry started before the memory server, such as the entropy service ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 4), once the memory server runs. Its startup block's MEMORY_ENDPOINT and its job's memory endpoint name the root server, and the runtime's badge reaches a process only in its startup block (rule 5). Whether the root server keeps answering that job, or registers it and re-points it, is C19's and C83's.
+  - what happens to an entry started before the memory server, such as the entropy service ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 4), once the memory server runs. Its job's memory endpoint names the root server, and its startup block has no MEMORY_ENDPOINT, since nothing serves `aspis.memory/1` yet and the runtime's badge reaches a process only there (rule 5). So such an entry can borrow for its page faults, but can't call `aspis.memory/1` (C19). Whether the root server keeps answering that job, or registers it and re-points it, is C83's.
 
 ## References
 
