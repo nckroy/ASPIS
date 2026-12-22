@@ -318,7 +318,7 @@ fn loads_refused() {
 #[test]
 fn a_store_that_fails() {
     let mut failures = 0;
-    for seed in 0..runs() / 10 {
+    for seed in 0..runs() / 3 {
         let mut rng = Rng::seeded(seed ^ 0x6661_696c);
         let old = some_world(&mut rng);
         let batch = good_changes(&mut rng, &old, seed % 2 == 0, 9);
@@ -347,7 +347,7 @@ fn a_store_that_fails() {
             world.apply(9, &batch).unwrap();
         }
     }
-    assert!(failures > 500, "{failures}");
+    assert!(failures > 1_000, "{failures}");
 }
 
 fn proof_of(world: &mut World, path: &Path) -> Vec<u8> {
