@@ -8,7 +8,11 @@
 //! ([`Work::End`]). An entry has one account for its sessions, opened once
 //! and kept across its runs, so S knows who asks by the account.
 //!
-//! Step 5 of C19 adds `announce` and `configure`.
+//! **What a run hands over goes into its entry's row** ([`Place::Minter`]).
+//! S takes one of each kind, and refuses every other before it moves the
+//! capability, which the runtime then deletes. It never gives one out: B
+//! calls on it where it is, and S deletes it when B says that the run has
+//! ended. So S deletes nothing that B may be calling on.
 
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
@@ -30,24 +34,39 @@ use aspis_call::stream::BatchWriter;
 use aspis_call::streams::{Pulled, Source};
 use aspis_interfaces::aspis::manager::v1::{
     self as manager,
-    errors::Error,
+    errors::{Error, detail},
     methods,
     types::{Status, WaitingFor},
 };
 use aspis_rt::handoff::Handoff;
+use aspis_rt::interfaces::sched_control::v1::{self as sched_control, errors::Error as Refusal};
 use aspis_rt::slots::CSlot;
+use aspis_session::{Kernel, Rt};
+use idl_rt::cap::{CapIn, CapRef};
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
 use idl_rt::error::RpcError;
-use idl_rt::rpc::v1::errors::detail;
+use idl_rt::kernel::Slot;
+use idl_rt::rpc::v1::errors::detail::MethodNotGranted;
 use idl_rt::view::Unknown;
 
 use crate::cells;
+use crate::cores::Controls;
 use crate::entry::{Names, names, text};
+use crate::log::{self, Level};
 use crate::serve::{self, Desked, Tables};
+use crate::slots::{Place, Rows, delete};
 use crate::threads::{HIGH, Seat, Spec};
 
 /// What S starts with.
-pub static SEAT: Handoff<Seat> = Handoff::new();
+pub struct Start {
+    pub seat: Seat,
+    pub rows: Rows,
+    /// The scheduling control of each core online.
+    pub controls: Controls,
+}
+
+/// Where B leaves it.
+pub static START: Handoff<Start> = Handoff::new();
 
 /// S.
 pub const SPEC: Spec = Spec {
@@ -134,13 +153,23 @@ pub fn session(entry: usize) -> Option<u64> {
 }
 
 extern "C" fn entry(_: u64) -> ! {
-    let Some(seat) = SEAT.take() else {
+    let (Some(start), Some(kernel)) = (START.take(), Rt::new()) else {
         panic!("the manager thread starts with nothing");
     };
+    let Start {
+        seat,
+        rows,
+        controls,
+    } = start;
     let service = Manager {
+        kernel,
+        rows,
+        controls,
         known: None,
         lives: [const { Live::NEW }; ENTRIES],
         asks: None,
+        #[cfg(aspis_test_build)]
+        slots: None,
     };
     serve::run(seat, &SERVED, LIMITS, service, &cells::SERVE)
 }
@@ -204,21 +233,33 @@ impl fmt::Display for Said<'_> {
 
 /// The service.
 struct Manager {
+    kernel: Rt,
+    rows: Rows,
+    controls: Controls,
     known: Option<Known>,
     lives: [Live; ENTRIES],
     /// Whose request is being answered.
     asks: Option<usize>,
+    /// S's free slots, and those of the sessions that it made: the same
+    /// number for good.
+    #[cfg(aspis_test_build)]
+    slots: Option<u64>,
 }
 
-/// Who asks: the entry, its run, its name, its cells, and whether to log
-/// what comes of it.
+/// The slots that S has for each session: the server's copy of it, and the
+/// one that B names.
+#[cfg(aspis_test_build)]
+const PER_SESSION: u64 = 2;
+
+/// Who asks: the entry, its run, its name, its cells, and what it must hand
+/// over before it is ready.
+#[derive(Clone, Copy)]
 struct Who {
     entry: usize,
     run: u16,
     name: &'static str,
     row: &'static Row,
-    log: bool,
-    known: Known,
+    expected: Expected,
 }
 
 impl Manager {
@@ -279,30 +320,78 @@ impl Manager {
         if let Some(s) = session {
             port.delete(s);
         }
+        // The run can hand over nothing more.
+        delete(&self.rows.slot(run.entry, Place::Minter));
     }
 
-    /// Who asks, and one line less that may be logged about it.
-    fn who(&mut self) -> Option<Who> {
-        let entry = self.asks?;
-        let live = self.lives.get_mut(entry)?;
-        let log = live.lines < LINES;
-        live.lines = live.lines.saturating_add(1);
-        let (run, known) = (live.run, self.known?);
-        let name = known.names.get(entry).copied()?;
+    /// Who asks.
+    fn who<'a>(&self) -> Result<Who, Fail<'a, Error<'a>>> {
+        let who = || {
+            let entry = self.asks?;
+            let known = self.known.as_ref()?;
+            Some(Who {
+                entry,
+                run: self.lives.get(entry)?.run,
+                name: known.names.get(entry)?,
+                row: cells::TABLE.row(entry)?,
+                expected: *known.expected.get(entry)?,
+            })
+        };
+        who().ok_or_else(refused)
+    }
+
+    /// Logs a line about a call of the run's, unless it had its [`LINES`].
+    fn say(&mut self, who: &Who, level: Level, what: fmt::Arguments<'_>) {
+        let Some(live) = self.lives.get_mut(who.entry) else {
+            return;
+        };
+        if live.lines >= LINES {
+            return;
+        }
+        live.lines += 1;
+        let (name, run) = (who.name, who.run);
+        log::line(level, format_args!("{name} run {run} {what}"));
         if live.lines == LINES {
             log!(
                 NOTICE,
-                "{name} run {run} says much: this is the last line of it"
+                "{name} run {run} says much: that was the last line of it"
             );
         }
-        Some(Who {
-            entry,
-            run,
-            name,
-            row: cells::TABLE.row(entry)?,
-            log,
-            known,
-        })
+    }
+
+    /// Takes the capability `at` that the run hands over as `mark`, and puts
+    /// it in the entry's slot `to`. Refuses it before it is moved, if the
+    /// run can't hand it over now.
+    fn keep<'a>(
+        &mut self,
+        cx: &Ctx<'a, CSlot>,
+        at: CapRef,
+        (mark, to): (Mark, CSlot),
+        what: fmt::Arguments<'_>,
+    ) -> Result<(), Fail<'a, Error<'a>>> {
+        let kernel = self.kernel;
+        let who = self.who()?;
+        let mut refuse = |why: &dyn fmt::Debug| {
+            self.say(
+                &who,
+                Level::WARNING,
+                format_args!("hands over {what}: refused, {why:?}"),
+            );
+            Err(refused())
+        };
+        if let Err(why) = who.row.may(who.run, mark, who.expected) {
+            return refuse(&why);
+        }
+        // A session of S's own came back to it, and isn't one of these.
+        let Some(CapIn::Slot(from)) = cx.cap(at) else {
+            return refuse(&"it is the root server's own");
+        };
+        if let Err(e) = kernel.move_to(*from, to) {
+            return refuse(&e);
+        }
+        who.row.latch(who.run, mark);
+        cells::news();
+        Ok(())
     }
 }
 
@@ -316,6 +405,27 @@ impl Desked for Manager {
             }
             // K's.
             Work::Adopt | Work::Drop => false,
+        }
+    }
+
+    /// Nothing that the ended run sent S may still take a slot of it.
+    #[cfg(aspis_test_build)]
+    fn count(&mut self, work: Work, run: Run, free: u64) {
+        let sessions = self.lives.iter().filter(|l| l.session.is_some()).count();
+        let now = free + PER_SESSION * sessions as u64;
+        let had = *self.slots.get_or_insert(now);
+        let name = self.known.as_ref().and_then(|k| k.names.get(run.entry));
+        match name {
+            _ if now != had => log!(
+                ERROR,
+                "the manager thread has now {now} slots, after {work:?} of {run:?}, and had {had}"
+            ),
+            Some(name) if work == Work::End && run.run != 0 => log!(
+                INFO,
+                "the manager thread has its {had} slots after {name} run {}",
+                run.run
+            ),
+            _ => {}
         }
     }
 }
@@ -355,14 +465,21 @@ impl Service<CSlot> for Manager {
     }
 }
 
-/// The refusal of a call that comes at the wrong time, and of a method that
-/// isn't built yet. `aspis.manager` declares no error of its own for it, and
-/// no system error says "not now".
+/// The refusal of a call that comes at the wrong time. `aspis.manager`
+/// declares no error of its own for it, and no system error says "not now".
 fn refused<'a>() -> Fail<'a, Error<'a>> {
     let unknown_ = Unknown::default();
-    Fail::rpc(RpcError::MethodNotGranted(detail::MethodNotGranted {
-        unknown_,
-    }))
+    Fail::rpc(RpcError::MethodNotGranted(MethodNotGranted { unknown_ }))
+}
+
+/// What a refusal of the kernel's to configure a context is to its owner.
+fn not_configured<'a>(why: Option<&Refusal<'_>>) -> Error<'a> {
+    let unknown_ = Unknown::default();
+    match why {
+        Some(Refusal::AtLimit(_)) => Error::OverShare(detail::OverShare { unknown_ }),
+        Some(Refusal::Busy(_)) => Error::Busy(detail::Busy { unknown_ }),
+        _ => Error::InvalidArgument(detail::InvalidArgument { unknown_ }),
+    }
 }
 
 impl manager::Server for Manager {
@@ -373,17 +490,13 @@ impl manager::Server for Manager {
         _: &Ctx<'a, CSlot>,
         _: methods::ready::Request<'a>,
     ) -> Result<methods::ready::Reply<'a>, Fail<'a, Error<'a>>> {
-        let who = self.who().ok_or_else(refused)?;
-        let expected = who.known.expected.get(who.entry).copied();
-        let expected = expected.unwrap_or_default();
-        if let Err(why) = who.row.may(who.run, Mark::Ready, expected) {
-            if who.log {
-                let (name, run) = (who.name, who.run);
-                log!(
-                    WARNING,
-                    "{name} run {run} says it is ready: refused, {why:?}"
-                );
-            }
+        let who = self.who()?;
+        if let Err(why) = who.row.may(who.run, Mark::Ready, who.expected) {
+            self.say(
+                &who,
+                Level::WARNING,
+                format_args!("says it is ready: refused, {why:?}"),
+            );
             return Err(refused());
         }
         who.row.latch(who.run, Mark::Ready);
@@ -394,10 +507,14 @@ impl manager::Server for Manager {
 
     fn announce<'a>(
         &'a mut self,
-        _: &Ctx<'a, CSlot>,
-        _: methods::announce::Request<'a>,
+        cx: &Ctx<'a, CSlot>,
+        req: methods::announce::Request<'a>,
     ) -> Result<methods::announce::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(refused())
+        let to = self.rows.slot(self.who()?.entry, Place::Minter);
+        let what = format_args!("its grant minter");
+        self.keep(cx, req.grant_minter, (Mark::Announced, to), what)?;
+        let unknown_ = Unknown::default();
+        Ok(methods::announce::Reply { unknown_ })
     }
 
     fn report<'a>(
@@ -405,20 +522,18 @@ impl manager::Server for Manager {
         _: &Ctx<'a, CSlot>,
         req: methods::report::Request<'a>,
     ) -> Result<methods::report::Reply<'a>, Fail<'a, Error<'a>>> {
-        let who = self.who().ok_or_else(refused)?;
+        let who = self.who()?;
         let report = Report {
             status: req.status,
             detail: req.detail,
             waiting_for: req.waiting_for,
         };
-        let conditions = &who.known.conditions;
+        self.say(&who, Level::INFO, format_args!("reports {}", Said(&report)));
+        let known = self.known.as_ref().ok_or_else(refused)?;
+        let conditions = &known.conditions;
         let met = conditions.met(who.entry, report.status, report.detail);
-        if who.log {
-            let (name, run) = (who.name, who.run);
-            log!(INFO, "{name} run {run} reports {}", Said(&report));
-        }
         // Before B can act on it, so the line comes before what follows.
-        for (n, name) in who.known.condition_names.iter().enumerate() {
+        for (n, name) in known.condition_names.iter().enumerate() {
             let held = who.row.latched(who.run).is_some_and(|l| l.met(n));
             if met >> n & 1 != 0 && !held {
                 log!(INFO, "the condition {name} holds");
@@ -433,9 +548,45 @@ impl manager::Server for Manager {
 
     fn configure<'a>(
         &'a mut self,
-        _: &Ctx<'a, CSlot>,
-        _: methods::configure::Request<'a>,
+        cx: &Ctx<'a, CSlot>,
+        req: methods::configure::Request<'a>,
     ) -> Result<methods::configure::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(refused())
+        let who = self.who()?;
+        // The context stays where it arrived, and the runtime deletes it.
+        let Some(CapIn::Slot(context)) = cx.cap(req.context) else {
+            return Err(refused());
+        };
+        let done = match self.controls.list().get(usize::from(req.core)) {
+            Some(control) => sched_control::Calls::configure(
+                control,
+                Slot(context.address),
+                req.budget,
+                req.period,
+                req.extra_refills,
+                req.badge,
+                0,
+            )
+            .map_err(|e| not_configured(e.app())),
+            None => Err(not_configured(None)),
+        };
+        if let Err(why) = done {
+            let methods::configure::Request {
+                core,
+                budget,
+                period,
+                ..
+            } = req;
+            self.say(
+                &who,
+                Level::WARNING,
+                format_args!(
+                    "asks for {budget} us in {period} us on core {core}: refused, {}",
+                    why.name().unwrap_or("?")
+                ),
+            );
+            return Err(Fail::app(why));
+        }
+        let unknown_ = Unknown::default();
+        Ok(methods::configure::Reply { unknown_ })
     }
 }

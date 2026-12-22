@@ -149,6 +149,14 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         *self.channel.session()
     }
 
+    /// Closes the badge now, and says whether it is closed: its server
+    /// answered, or the session is over. For a session that is
+    /// [`borrowed`](Session::borrowed), when the badge's owner is done with
+    /// it. The capability stays the owner's to delete.
+    pub fn close_now(&mut self) -> bool {
+        self.channel.session_close()
+    }
+
     pub(crate) fn kernel(&self) -> &K {
         &self.owned.kernel
     }

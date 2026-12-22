@@ -66,6 +66,9 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
             }
         }
         // Step 5.
-        Resource::BootInformation | Resource::Offered => Answer::NotYet,
+        Resource::BootInformation => Answer::NotYet,
+        // Another entry's, and not the boot's: `grants` has each run's
+        // duplicate.
+        Resource::Offered => Answer::NotYet,
     }
 }

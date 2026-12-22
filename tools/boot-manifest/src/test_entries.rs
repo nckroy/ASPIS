@@ -18,19 +18,9 @@ use idl_rt::wire::Id;
 use crate::table::{Entry, Resource, Thread, allows, condition};
 
 /// The entries that are left out of every image, since the root server can't
-/// do what they need before step 5 of C19: grants, offered sessions and
-/// `configure`. What [`Table::Main`]'s `done` expects of them is left out
+/// take an offered session yet. What [`Table::Main`]'s `done` expects of them is left out
 /// with them. Step 5 empties the list.
-pub const OFF: &[&str] = &[
-    "store",
-    "offer",
-    "client-a",
-    "client-b",
-    "threads",
-    "flood",
-    "deaf",
-    "deaf-client",
-];
+pub const OFF: &[&str] = &["offer", "flood"];
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -131,7 +121,7 @@ fn main() -> Vec<(&'static str, Entry)> {
     let store = |groups: &[&str]| vec![allows(id(STORE_ID), 1, Some(groups))];
     let expected: Vec<String> = DONE
         .iter()
-        .filter(|(who, _)| is_on(who))
+        .filter(|&&(who, what)| is_on(who) && (is_on("offer") || (who, what) != ("client-a", 2)))
         .map(|(who, what)| format!("{who}:{what}"))
         .collect();
     vec![
@@ -146,11 +136,15 @@ fn main() -> Vec<(&'static str, Entry)> {
                 .keep_pages(4)
         }),
         entry("client-a", 1).with(|e| {
-            e.grant("store", "store", "store", Some(ROLE_OF_A), {
-                store(&["read", "write"])
-            })
-            .offered("counter", "offer", 1, id(COUNTER_ID), 1)
-            .env("ROLE", ROLE_OF_A.to_string())
+            let e = e
+                .grant("store", "store", "store", Some(ROLE_OF_A), {
+                    store(&["read", "write"])
+                })
+                .env("ROLE", ROLE_OF_A.to_string());
+            match is_on("offer") {
+                true => e.offered("counter", "offer", 1, id(COUNTER_ID), 1),
+                false => e,
+            }
         }),
         entry("client-b", 2).with(|e| e.grant("store", "store", "store", None, store(&["write"]))),
         entry("gate", 2).with(|e| e.condition("gate-open", 1)),

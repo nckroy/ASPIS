@@ -37,7 +37,7 @@ use aspis_spawn::{Config, Library, Spawner};
 use bootinfo::BootInfo;
 use idl_rt::kernel::Slot;
 
-use crate::cores::Cores;
+use crate::cores::{Controls, Cores};
 use crate::entry::Starts;
 use crate::memory::{Memory, root_and_lent};
 use crate::slots::Slots;
@@ -112,7 +112,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
     };
     let mut maker = Maker::new(self_, cores.boot(), area);
     let root = Job::from(Slot(given(start, "root_job").0));
-    let kernel = start_threads(&mut maker, &mut slots, &mut memory, root);
+    let controls = cores.controls();
+    let kernel = start_threads(&mut maker, &mut slots, &mut memory, root, controls);
 
     // 4.
     let arguments = arguments(start, &mut maker);
@@ -193,7 +194,13 @@ pub fn run(start: &mut Start<'_>) -> ! {
 
 /// Makes B's bell and the other threads, and hears from each once. Returns
 /// the address of K's endpoint.
-fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>, root: Job) -> u64 {
+fn start_threads(
+    maker: &mut Maker,
+    slots: &mut Slots,
+    memory: &mut Memory<'_>,
+    root: Job,
+    controls: Controls,
+) -> u64 {
     let from = &mut memory.own;
     let (Some(s), Some(k)) = (slots.serve.take(), slots.kernel.take()) else {
         panic!("the threads' slots are gone");
@@ -201,8 +208,13 @@ fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>, 
     let seat = maker.seat(k, from);
     let kernel = seat.endpoint.address;
     let rows = slots.rows.clone();
-    let put = manager::SEAT.put(maker.seat(s, from)).is_ok()
-        && watch::WATCH.put(Watch { seat, rows, root }).is_ok();
+    let serve = manager::Start {
+        seat: maker.seat(s, from),
+        rows: rows.clone(),
+        controls,
+    };
+    let put =
+        manager::START.put(serve).is_ok() && watch::WATCH.put(Watch { seat, rows, root }).is_ok();
     if !put {
         panic!("a thread was started twice");
     }

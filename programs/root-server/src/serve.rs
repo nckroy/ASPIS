@@ -36,6 +36,12 @@ pub type Tables<'s> = Server<'s, Rt, Bootstrap, 0, 34, 68, 0, 128, 0>;
 pub trait Desked: Service<CSlot> {
     /// Does what B asks: [`Work::Issue`] or [`Work::End`]. Whether it could.
     fn work(&mut self, server: &mut Tables<'_>, work: Work, run: Run) -> bool;
+
+    /// Looks at the slots that the thread has free, after a piece of work.
+    #[cfg(aspis_test_build)]
+    fn count(&mut self, work: Work, run: Run, free: u64) {
+        let _ = (work, run, free);
+    }
 }
 
 /// Serves for good. `limits` count the slots that `seat` still has, and
@@ -80,7 +86,12 @@ pub fn run<V: Desked>(
         match server.turn(&mut service, &mut buf) {
             Turn::Message => {}
             // The bell of its desk.
-            Turn::Advance(_) => desk.work(|work, run| service.work(&mut server, work, run)),
+            Turn::Advance(_) => desk.work(|work, run| {
+                let done = service.work(&mut server, work, run);
+                #[cfg(aspis_test_build)]
+                service.count(work, run, space.available());
+                done
+            }),
             Turn::Stop(why) => panic!("a serving thread stopped: {why:?}"),
         }
     }

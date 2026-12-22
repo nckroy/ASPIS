@@ -1096,7 +1096,9 @@ fn a_server_that_hangs_costs_the_others_nothing() {
                     let o = CallOptions::default();
                     call(chan, method::PEEK, &o, ask(how::REPLY, 0), &[]).unwrap();
                 }
-                1 => chan.session_close(),
+                1 => {
+                    chan.session_close();
+                }
                 _ => {
                     let line = Line::new(&desk.net, &Ids::new(9));
                     drop(std::mem::replace(chan, Chan::new(line, own, 1, T)));

@@ -9,13 +9,17 @@ use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_call::session::Label;
+use aspis_interfaces::aspis::manager::v1::errors::Error;
 use aspis_rt::slots::CSlot;
+use aspis_rt::untyped::Object;
+use idl_rt::cap::CapArg;
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
+use idl_rt::error::CallError;
 use idl_rt::view::Unknown;
 
 use crate::interfaces::org::example::{counter::v1 as counter, store::v1 as store};
 use crate::server::{self, Itself, Known};
-use crate::{Process, sleep_ms};
+use crate::{Process, limit, sleep_ms};
 
 static SERVED: [Served; 2] = [
     Served {
@@ -156,10 +160,25 @@ impl Service<CSlot> for Store<'_> {
     }
 }
 
+/// Checks that the root server refused what comes at the wrong time.
+fn refused(what: &str, r: Result<(), CallError<'_, Error<'_>>>) {
+    let name = match &r {
+        Ok(()) => None,
+        Err(e) => e.rpc().and_then(|e| e.name()),
+    };
+    assert_eq!(name, Some("method_not_granted"), "{what}: {r:?}");
+}
+
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let known = Known::default();
     let mut server = server::start(p, "store", &SERVED, &known);
+    // Others hold grants on it, so it can't be ready before this.
+    refused("ready", p.manager().ready(limit()));
     server::announce(p, &mut server);
+    // One in a run, whatever the second is.
+    let second = p.make(Object::Endpoint);
+    let mut manager = p.manager();
+    refused("announce", manager.announce(CapArg::Move(second), limit()));
     p.ready();
     // The first message is the root server's `mint`, for `client-a`.
     sleep_ms(2_000);

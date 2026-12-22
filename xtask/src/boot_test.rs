@@ -114,6 +114,8 @@ const NEVER: &[&str] = &[
     // server, which stops the node.
     "pages, more than the",
     "the count of pages was short",
+    // A slot that something sent to the root server took and kept.
+    "the manager thread has now ",
     // The pages of an entry that has ended.
     "'s end gave back",
     " pages are to lend, of ",
@@ -148,6 +150,13 @@ const MAIN: Run = Run {
         "ended hungry run 1: fault 5 at",
         "late late run 1: not ready in time, going on",
         "ended crash run 1: fault 2 at",
+        // Before it handed over its minter, and again after.
+        "store run 1 says it is ready: refused, Early",
+        "store run 1 hands over its grant minter: refused, Again",
+        "ready client-a run 1",
+        "ready client-b run 1",
+        "threads run 1 asks for 20000 us in 40000 us on core 0: refused, over_share",
+        "threads: a second thread ran",
         "boot-test: passed",
     ],
     order: &[
@@ -182,6 +191,8 @@ const FAILURES: Run = Run {
         "panics panicked: ",
         "on purpose, as panics",
         "ended panics run 1: exit status 101",
+        "ended deaf run 1: it didn't answer in time",
+        "not started deaf-client: minting its grant deaf at deaf wasn't answered in time",
         "crowd: has 20 threads",
         "lender: got all of its 1000 pages",
         "last: boot-test: passed",
@@ -193,6 +204,7 @@ const FAILURES: Run = Run {
         // `lender` ran before and after the crowd's faults.
         ("started lender run 1", "ended crowd run 1: fault 2 at"),
         ("ended crowd run 1: fault 2 at", "lender: got all"),
+        ("no answer from deaf run 1 in time", "started last run 1"),
     ],
     reject: &[
         "greedy: was refused nothing",
@@ -201,6 +213,7 @@ const FAILURES: Run = Run {
         "ended big",
         "ended lender",
         "crowd: goes on",
+        "started deaf-client run",
         // As in `main`, but for `crowd`.
         "more messages of greedy",
         "more messages of panics",

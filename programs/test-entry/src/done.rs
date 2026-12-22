@@ -24,7 +24,13 @@ pub fn run(p: &Process<'_, '_>) -> ! {
 
 fn check(p: &Process<'_, '_>, expected: &str) {
     let mut b = Binder::new(p.caller, p.named("store"));
-    let channel = match b.bind(&Want::all(&store::META, "done"), limit()) {
+    // The grant has `read` alone, so all of the interface is too much.
+    let groups = ["read".into()];
+    let want = Want {
+        groups: Some(&groups),
+        ..Want::all(&store::META, "done")
+    };
+    let channel = match b.bind(&want, limit()) {
         Ok(s) => s,
         Err(e) => panic!("bind: {e:?}"),
     };

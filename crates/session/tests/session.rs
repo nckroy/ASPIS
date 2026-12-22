@@ -82,6 +82,27 @@ fn a_close_that_fails_leaves_no_capability() {
     }
 }
 
+/// The owner of a badge that a handle only borrowed has it closed when it is
+/// done with it, learns whether it is, and may ask again.
+#[test]
+fn a_borrowed_session_is_closed_when_its_owner_says_so() {
+    let w = World::new();
+    let cap = w.session().into_cap();
+    let mut s: Session<'_, Thread> = Session::borrowed(&w.caller(), cap, 0);
+    for f in [Fault::TimeOutBefore, Fault::CancelBefore] {
+        w.client.fault([f]);
+        assert!(!s.close_now());
+        assert_eq!(w.open(), 1);
+    }
+    assert!(s.close_now());
+    assert_eq!(w.open(), 0);
+    drop(s);
+    assert_eq!(methods(&w.sent()), [CLOSE; 3]);
+    let caller = w.caller();
+    caller.space.discard(&caller.kernel, cap);
+    w.done();
+}
+
 /// A badge made for a call that was refused is closed before the session's
 /// capability goes.
 #[test]

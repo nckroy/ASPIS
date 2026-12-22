@@ -106,6 +106,9 @@ pub struct Desk {
     who: &'static str,
     mailbox: Mailbox,
     bell: Bell,
+    /// The longest B has waited here, in microseconds.
+    #[cfg(aspis_test_build)]
+    longest: AtomicU64,
 }
 
 /// S's desk.
@@ -127,6 +130,8 @@ impl Desk {
             who,
             mailbox: Mailbox::new(),
             bell: Bell::new(),
+            #[cfg(aspis_test_build)]
+            longest: AtomicU64::new(0),
         }
     }
 
@@ -152,10 +157,14 @@ impl Desk {
     pub fn ask(&self, work: Work, run: Run) -> bool {
         let asked = self.mailbox.ask(work, run);
         self.bell.ring();
+        #[cfg(aspis_test_build)]
+        let began = crate::boot::now();
         let mut waited = 0;
         loop {
             let seen = seen();
             if let Some(ok) = self.mailbox.answer(asked) {
+                #[cfg(aspis_test_build)]
+                self.took(work, run, began);
                 return ok;
             }
             let until = crate::boot::after_ms(SLOW_ANSWER_MS);
@@ -164,6 +173,25 @@ impl Desk {
                 waited += SLOW_ANSWER_MS / 1_000;
                 log!(WARNING, "{} hasn't done {work:?} for {waited} s", self.who);
             }
+        }
+    }
+}
+
+#[cfg(aspis_test_build)]
+impl Desk {
+    /// B: says how long an answer took, if none took longer before. It
+    /// shows what the entries can do to the thread.
+    fn took(&self, work: Work, run: Run, began: u64) {
+        let took = crate::boot::now().saturating_sub(began);
+        let us = aspis_rt::time::to_nanos(took).unwrap_or(0) / 1_000;
+        if us > self.longest.load(Acquire) {
+            self.longest.store(us, Release);
+            log!(
+                INFO,
+                "{} took {us} us for {work:?} of the entry {}, the longest yet",
+                self.who,
+                run.entry
+            );
         }
     }
 }

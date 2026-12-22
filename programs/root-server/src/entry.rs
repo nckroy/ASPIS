@@ -16,7 +16,7 @@ use core::cell::Cell;
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::Work;
 use aspis_boot::check::{KEEP, KEEP_MEMORY};
-use aspis_boot::manifest::types::{Entry, Manifest};
+use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::plan::{Outcome, Step};
 use aspis_boot::{ENTRIES, env};
 use aspis_rt::exit::{Ending, PANIC, START_FAILED, ending};
@@ -41,9 +41,9 @@ use crate::routes::{self, Answer};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
 use crate::{cells, devices, entropy, grants, jobs, manager, watch};
 
-/// What a step gets that a later step of C19, or a later chunk, builds. The
-/// plan logs the number as an error's.
-pub const NOT_YET: Outcome = Outcome::Failed(u32::MAX);
+/// What a step gets that a later chunk builds. The plan logs the number as
+/// an error's.
+const NOT_YET: Outcome = Outcome::Failed(u32::MAX);
 
 /// What B starts entries with.
 pub struct Starts<'b> {
@@ -123,6 +123,12 @@ impl<'b> Starts<'b> {
         }
     }
 
+    /// The session that another entry offered for a route: S's own. None
+    /// until step 5 of C19 has `offer`.
+    pub fn offered(&self, _: usize, _: usize) -> Option<CSlot> {
+        None
+    }
+
     /// Does one step.
     pub fn step(&mut self, step: Step) -> Outcome {
         match step {
@@ -152,14 +158,25 @@ impl<'b> Starts<'b> {
                 }
             }
             Step::Issue(run) => done(cells::SERVE.ask(Work::Issue, run)),
-            Step::Mint { client, grant, .. } => grants::mint(client, grant),
+            Step::Mint {
+                client,
+                grant,
+                manager,
+                within_ms,
+            } => grants::mint(self, client, grant, manager, within_ms),
             Step::Allow {
                 client,
                 grant,
                 allow,
+                manager,
+                within_ms,
+            } => grants::allow(self, (client, grant, allow), manager, within_ms),
+            Step::Duplicate {
+                client,
+                route,
+                within_ms,
                 ..
-            } => grants::allow(client, grant, allow),
-            Step::Duplicate { client, route, .. } => grants::duplicate(client, route),
+            } => grants::duplicate(self, client, route, within_ms),
             Step::Spawn { run, spawn } => self.start(run, spawn),
             // C21 and C83: the seed and the pool, once they were given.
             Step::DropGiven { .. } => Outcome::Done,
@@ -168,8 +185,18 @@ impl<'b> Starts<'b> {
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
             Step::ReadExit(run) => self.read_exit(run),
             Step::EndSessions(run) => done(cells::end_sessions(run)),
-            Step::CloseSession { client, route, .. } => grants::close(client, route),
-            Step::EndSessionsAt { client, grant, .. } => grants::end_sessions(client, grant),
+            Step::CloseSession {
+                client,
+                route,
+                within_ms,
+                ..
+            } => grants::close(self, client, route, within_ms),
+            Step::EndSessionsAt {
+                client,
+                grant,
+                manager,
+                within_ms,
+            } => grants::end_sessions(self, client, grant, manager, within_ms),
             Step::Teardown(run) => watch::teardown(self, run),
             Step::EndJob(run) => {
                 let ended = then(watch::end_job(self, run), || jobs::cache_end(run));
@@ -187,6 +214,10 @@ impl<'b> Starts<'b> {
         let name = &*e.name;
         for route in e.routes.iter() {
             let (what, resource) = (&*route.name, route.resource);
+            // Each run gets a duplicate of its own, just before its spawn.
+            if resource == Resource::Offered {
+                continue;
+            }
             // Every run is routed the same.
             let run = Run {
                 entry: place,
@@ -297,9 +328,8 @@ impl<'b> Starts<'b> {
         outcome
     }
 
-    /// Names what the process gets: its endpoints, its keep objects, and a
-    /// copy for each route. Step 5 adds the grants and the offered
-    /// sessions.
+    /// Names what the process gets: its endpoints, its keep objects, its
+    /// grants, and a copy for each route.
     fn name_all(
         &self,
         e: &Entry<'static>,
@@ -316,7 +346,20 @@ impl<'b> Starts<'b> {
         if e.jobs.keep_pages > 0 {
             to.name(KEEP_MEMORY, rows.slot(run.entry, Place::KeepObject).address)?;
         }
+        let held = |what, name| {
+            let slot = self.slots.grants.get(what);
+            slot.map(|s| s.address).ok_or((name, 0))
+        };
+        for (n, grant) in e.grants.iter().enumerate() {
+            let name = text(grant.name);
+            to.name(name, held(grants::grant(run.entry, n), name)?)?;
+        }
         for (route, kept) in e.routes.iter().zip(0..) {
+            if route.resource == Resource::Offered {
+                let name = text(route.name);
+                to.name(name, held(grants::behind(run.entry, kept), name)?)?;
+                continue;
+            }
             let answer = routes::find(self, &route, run);
             let Answer::Given {
                 address,

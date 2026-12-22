@@ -397,11 +397,12 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
     }
 
     /// Closes the channel's own session, or the one badge of it that the
-    /// channel has. Whoever owns the badge calls it, once, at the end. It
-    /// closes everything else that the channel still has to close too, and
-    /// leaves the channel's drop nothing to do.
-    pub fn session_close(&mut self) {
-        self.close_all(true);
+    /// channel has, and says whether it is closed: the server answered, or
+    /// the session was over. Whoever owns the badge calls it at the end, and
+    /// again if it isn't. It closes everything else that the channel still
+    /// has to close too, and leaves the channel's drop nothing to do.
+    pub fn session_close(&mut self) -> bool {
+        self.close_all(true)
     }
 
     /// The last answer's body, wherever it came: empty when there is none,
@@ -442,8 +443,9 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     /// The last operation. It closes all that is to be closed, each once,
     /// and what fails is given up: first the streams, which need the session,
-    /// then the channel's own session if `own`, then the other badges.
-    fn close_all(&mut self, own: bool) {
+    /// then the channel's own session if `own`, then the other badges. Says
+    /// whether the channel's own session is closed.
+    fn close_all(&mut self, own: bool) -> bool {
         self.close_by = close_deadline(self.transport.now(), &self.timing);
         let mut round = Round::NONE;
         for o in &mut self.closes {
@@ -463,7 +465,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         }
         self.empty_answer(&mut round);
         self.release_held(&mut round);
-        self.make(round, 0, true);
+        self.make(round, 0, true)
     }
 
     /// Takes the badges that the last answer brought and nobody took out of
@@ -491,12 +493,17 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     /// Makes these closes, in equal shares of what is left of the
     /// operation's time. `after` others are still to come in it. What fails
-    /// is kept for the next operation, unless this is the `last`.
-    fn make(&mut self, round: Round<T::Cap>, after: usize, last: bool) {
+    /// is kept for the next operation, unless this is the `last`. Says whether
+    /// the channel's own session was among them and is closed.
+    fn make(&mut self, round: Round<T::Cap>, after: usize, last: bool) -> bool {
         let mut left = round.len + after;
+        let mut own = false;
         for o in round.all.into_iter().flatten() {
             let tried = match self.try_close(&o.close, left) {
-                Tried::Closed => None,
+                Tried::Closed => {
+                    own |= matches!(o.close, Close::Own);
+                    None
+                }
                 Tried::Unsent => Some(o.tried),
                 Tried::Failed => (!o.tried).then_some(true),
             };
@@ -506,6 +513,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 _ => self.forget(o.close),
             }
         }
+        own
     }
 
     /// Keeps a close for the next operation. When there is no room, one that

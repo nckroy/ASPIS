@@ -35,6 +35,8 @@ use aspis_session::Space;
 use aspis_startup_block::SelfRecord;
 use idl_rt::kernel::Slot;
 
+use crate::grants::Held;
+
 /// The CNodes B makes.
 pub const NODES: u64 = 12;
 /// Each one's slots, as a power of two: the most that the root leaves
@@ -67,7 +69,6 @@ const _: () = assert!(KERNEL_SLOTS + MONITOR_SLOTS + DEVICES_SLOTS + SHUTDOWN_SL
 /// A place in an entry's row. The comment says whose it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
-#[allow(dead_code)] // Step 5 fills S's places.
 pub enum Place {
     /// B: the untyped memory that the service job's piece was made from.
     ServiceGiver = 0,
@@ -87,7 +88,7 @@ pub enum Place {
     /// B: the keep node, and the keep memory object.
     KeepNode = 9,
     KeepObject = 10,
-    /// S: the grant minter the entry announced.
+    /// S: the grant minter the entry announced. B calls on it here.
     Minter = 11,
     /// S: the sessions it offered: this one and the next two.
     Offers = 12,
@@ -171,9 +172,8 @@ pub fn revoke(slot: &CSlot) {
 /// Every slot, for B to share out.
 pub struct Slots {
     pub rows: Rows,
-    /// One for each grant and offered session of the manifest.
-    #[allow(dead_code)] // Step 5.
-    pub grants: Free,
+    /// B: one for each grant and offered session of the manifest.
+    pub grants: Held,
     /// The spawn engine's, by an entry's place over 8. B swaps the right one
     /// in before each start and each teardown.
     pub spawns: [Free; SPAWN_NODES],
@@ -208,7 +208,7 @@ impl Slots {
             }
         };
         let rows = Rows(core::array::from_fn(|_| node()));
-        let grants = node();
+        let grants = Held::over(node());
         let spawns = core::array::from_fn(|_| node());
         let mut own = node();
         let serve = node();
