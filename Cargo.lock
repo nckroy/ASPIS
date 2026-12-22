@@ -332,6 +332,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-store"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-object-id",
+ "aspis-store",
+]
+
+[[package]]
 name = "aspis-stub"
 version = "0.1.0"
 dependencies = [

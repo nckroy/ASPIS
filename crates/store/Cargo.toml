@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-store"
+description = "The ASPIS object store: its on-disk format and its logic, over a block device trait (ADR 0077)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/node 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# What tests and fuzz-gate share: the simulated disk and the round-trip
+# checks. No product crate turns it on. It needs std.
+testing = []
+
+[dependencies]
+# SHA3-256, the checksum of every block (ADR 0077, rule 5).
+aspis-crypto = { workspace = true, features = ["sha3"] }
+# The object IDs the tree is keyed by, and the authorities of the counter
+# table. Without `authority`: the store derives none.
+aspis-object-id.workspace = true
+
+[dev-dependencies]
+# Itself, with what its tests share.
+aspis-store = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "roundtrip"
+path = "tests/roundtrip.rs"
+
+[[test]]
+name = "refuse"
+path = "tests/refuse.rs"
+
+[[test]]
+name = "node"
+path = "tests/node.rs"
+
+[[test]]
+name = "robust"
+path = "tests/robust.rs"
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"

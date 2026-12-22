@@ -36,6 +36,7 @@ members = [
     "crates/abnf",
     "crates/crypto",
     "crates/object-id",
+    "crates/store",
     "crates/idl-rt",
     "crates/call",
     "crates/session",

@@ -1028,6 +1028,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-object-id",
                 "-p",
+                "aspis-store",
+                "-p",
                 "xtask",
             ]),
     );
@@ -1848,6 +1850,8 @@ fn lint() {
         "-p",
         "aspis-object-id",
         "-p",
+        "aspis-store",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -1925,7 +1929,8 @@ fn lint() {
     // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
     // and workers run (C71), aspis-boot, the root server's boot logic
-    // (C19), and aspis-ksmmu, the kernel's SMMUv3 logic (C20a).
+    // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), and
+    // aspis-store, the object store the storage server runs (C22).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1939,6 +1944,7 @@ fn lint() {
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
             .args(["-p", "aspis-session"])
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
+            .args(["-p", "aspis-store"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",
