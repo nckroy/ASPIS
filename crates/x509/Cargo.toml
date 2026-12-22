@@ -16,9 +16,16 @@ rust-version.workspace = true
 autotests = false
 
 [features]
-# For this crate's tests and the fuzz gate only: the enterprise number for
-# documentation and a test realm. No product crate turns it on.
-testing = []
+# The enterprise number for documentation, `EnterpriseNumber::example`, and
+# nothing else (C35). ASPIS has no number of its own yet, so the test build
+# of a program that makes or checks a realm's certificates needs it. xtask
+# has the list of who may turn it on, and `cargo xtask check-production`
+# finds the number in an image.
+example-number = []
+# For this crate's tests and the fuzz gate only: the number, a test realm,
+# and path validators that take any signature check. No product crate turns
+# it on, and no test build of a program does.
+testing = ["example-number"]
 
 [dependencies]
 # Types and decoding only (ADR 0083, rule 2). Never turn on x509-cert's
