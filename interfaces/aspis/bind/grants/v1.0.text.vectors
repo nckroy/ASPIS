@@ -6,50 +6,57 @@
 # Each vector is one line: a tag, "@" and the rule, a tab, then the
 # octets, with \t, \\ and \xHH escapes. "errc" vectors match the
 # context-free grammar and break a constraint (ADR 0062, rule 8).
-ok@m-mint--args	{"number":0,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":""}
+ok@m-mint--args	{"number":0,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"","remote":false}
 ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
-ok@m-mint--args	{"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-ok@m-mint--args	{"number":4294967295,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":4294967295,"label":""}
-ok@m-mint--args	{"number":1,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"label":""}
-ok@m-mint--args	{"number":0,"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","label":""}
-ok@m-mint--args	{"number":0,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","label":""}
-ok@m-mint--args	{"number":0,"role":0,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":0,"label":""}
-ok@m-mint--args	{"number":0,"role":4294967295,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":4294967295,"label":""}
-ok@m-mint--args	{"number":0,"role":1,"label":""}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":1,"label":""}
-ok@m-mint--args	{"number":0,"label":"aspis"}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"aspis"}
-ok@m-mint--args	{"number":0,"label":"\xf0\x9f\x98\x80"}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"\xf0\x9f\x98\x80"}
-ok@m-mint--args	{"number":0,"label":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
-ok@m-mint--args	{"number":0,"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
-ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
-err@m-mint--args	{ "number":0,"label":""}
-errc@m-mint--args	{"number":99999999999999999999,"label":""}
-err@m-mint--args	{"label":"","number":0}
-err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":0,"label":""}
-errc@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"label":""}
-err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"label":"","number":0}
-err@m-mint--args	{ "number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-errc@m-mint--args	{"number":99999999999999999999,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-err@m-mint--args	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","number":1,"role":1,"label":"aspis"}
-err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-errc@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis"}
-err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","number":1,"role":1,"label":"aspis"}
+ok@m-mint--args	{"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+ok@m-mint--args	{"number":4294967295,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":4294967295,"label":"","remote":false}
+ok@m-mint--args	{"number":1,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"label":"","remote":false}
+ok@m-mint--args	{"number":0,"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","label":"","remote":false}
+ok@m-mint--args	{"number":0,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","label":"","remote":false}
+ok@m-mint--args	{"number":0,"role":0,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":0,"label":"","remote":false}
+ok@m-mint--args	{"number":0,"role":4294967295,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":4294967295,"label":"","remote":false}
+ok@m-mint--args	{"number":0,"role":1,"label":"","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"role":1,"label":"","remote":false}
+ok@m-mint--args	{"number":0,"label":"aspis","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"aspis","remote":false}
+ok@m-mint--args	{"number":0,"label":"\xf0\x9f\x98\x80","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"\xf0\x9f\x98\x80","remote":false}
+ok@m-mint--args	{"number":0,"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"a\\"\\\\\\n\\u0001/\xc3\xa9","remote":false}
+ok@m-mint--args	{"number":0,"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","remote":false}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","remote":false}
+ok@m-mint--args	{"number":0,"label":"","remote":true}
+ok@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"","remote":true}
+err@m-mint--args	{ "number":0,"label":"","remote":false}
+err@m-mint--args	{"number":0,"label":"","remote":FALSE}
+errc@m-mint--args	{"number":99999999999999999999,"label":"","remote":false}
+err@m-mint--args	{"label":"","number":0,"remote":false}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":0,"label":"","remote":false}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":0,"label":"","remote":FALSE}
+errc@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"label":"","remote":false}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"label":"","number":0,"remote":false}
+err@m-mint--args	{ "number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+err@m-mint--args	{"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":True}
+errc@m-mint--args	{"number":99999999999999999999,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+err@m-mint--args	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","number":1,"role":1,"label":"aspis","remote":true}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":1,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":True}
+errc@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"number":99999999999999999999,"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","role":1,"label":"aspis","remote":true}
+err@m-mint--call	aspis.bind.grants/1/mint 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","number":1,"role":1,"label":"aspis","remote":true}
 ok@m-mint--results	{"grant":{"cap":0}}
 ok@m-mint--reply	ok {"grant":{"cap":0}}
 ok@m-mint--reply	ok
 ok@m-mint--reply	failed aspis.bind.grants/1!number_in_use
 ok@m-mint--reply	failed aspis.bind.grants/1!too_many_grants
+ok@m-mint--reply	failed aspis.bind.grants/1!remote_unsupported
 ok@m-mint--reply	refused aspis.rpc/1!malformed
 ok@m-mint--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-mint--results	{"grant":{"cap":0},"@2":"AQI"}
@@ -161,6 +168,10 @@ ok@e-too-many-interfaces	{"maximum":1,"@2":"AQI"}
 err@e-too-many-interfaces	{ "maximum":0}
 errc@e-too-many-interfaces	{"maximum":99999999999999999999}
 err@e-too-many-interfaces	{ "maximum":1}
+ok@e-remote-unsupported	{}
+ok@e-remote-unsupported	{"@1":"AQI"}
+err@e-remote-unsupported	{ }
+err@e-remote-unsupported	{ "@1":"AQI"}
 ok@t-allowed	{"interface":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","major":0}
 ok@t-allowed	{"interface":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","major":1,"groups":["aspis"]}
 ok@t-allowed	{"interface":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","major":0}

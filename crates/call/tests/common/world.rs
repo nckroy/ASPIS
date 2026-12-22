@@ -322,7 +322,7 @@ impl World {
 
     /// Mints a grant, and gives it to its client.
     pub fn mint(&mut self, number: u32, object: Option<[u8; 32]>) -> Result<Cap, No> {
-        self.mint_as(number, object, Some(7))
+        self.mint_full(number, object, Some(7), false)
     }
 
     /// The same, for a client of this role.
@@ -332,12 +332,33 @@ impl World {
         object: Option<[u8; 32]>,
         role: Option<u32>,
     ) -> Result<Cap, No> {
+        self.mint_full(number, object, role, false)
+    }
+
+    /// The same, for a client that may be a network server.
+    pub fn mint_for(
+        &mut self,
+        number: u32,
+        object: Option<[u8; 32]>,
+        remote: bool,
+    ) -> Result<Cap, No> {
+        self.mint_full(number, object, Some(7), remote)
+    }
+
+    fn mint_full(
+        &mut self,
+        number: u32,
+        object: Option<[u8; 32]>,
+        role: Option<u32>,
+        remote: bool,
+    ) -> Result<Cap, No> {
         let mut m = Minter::new(&mut self.reg, &self.port, &mut self.rest);
         let req = grants::methods::mint::Request {
             number,
             object,
             role,
             label: "client".into(),
+            remote,
             unknown_: u(),
         };
         let got = m.mint(&ctx(Badge(0)), req).map(|r| match r.grant {

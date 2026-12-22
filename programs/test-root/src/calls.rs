@@ -676,6 +676,7 @@ impl<'a> Calls<'_, '_, 'a> {
             object: None,
             role: None,
             label: "test-call".into(),
+            remote: false,
             unknown_: unknown(),
         };
         let grant = match minter.mint(&soon(), req) {

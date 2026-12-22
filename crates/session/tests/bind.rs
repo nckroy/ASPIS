@@ -66,6 +66,7 @@ fn grant(desk: &Desk, client: &mut Client, groups: Option<&[Str<'_>]>) -> CSlot 
         object: None,
         role: None,
         label: "client".into(),
+        remote: false,
         unknown_: u(),
     };
     let mut got = to.mint(&NOW, req).unwrap();

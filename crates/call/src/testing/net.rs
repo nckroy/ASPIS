@@ -760,6 +760,7 @@ impl Desk {
             object,
             role: None,
             label: "client".into(),
+            remote: false,
             unknown_: u(),
         };
         let mut got = self.minter.mint(&opts, req).unwrap();

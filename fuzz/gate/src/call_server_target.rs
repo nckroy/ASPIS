@@ -139,6 +139,7 @@ pub const SERVER_KINDS: &[&str] = &[
     "no_such_group",
     "too_many_grants",
     "already_allowed",
+    "remote_unsupported",
     "no_such_interface",
     "minted",
     "allowed",
@@ -922,6 +923,7 @@ impl World<'_> {
                 4 => "too_many_grants",
                 5 => "already_allowed",
                 // The sixth needs more interfaces than the counter's two.
+                7 => "remote_unsupported",
                 c => panic!("the minter's error {c}"),
             },
             (None, 1) => "minted",
@@ -1583,18 +1585,20 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
             .raw(9, &[], &whole(1, &[0; 6]))
     });
     // The minter's own methods, on its badge: 5.
-    let mint = |number: u32| {
+    let mint_for = |number: u32, remote: bool| {
         encoded(|w| {
             let req = minter::mint::Request {
                 number,
                 object: None,
                 role: None,
                 label: "more".into(),
+                remote,
                 unknown_: Unknown::default(),
             };
             req.encode(w, &EncodeCx::ANY)
         })
     };
+    let mint = |number| mint_for(number, false);
     let allow = |number: u32, interface: [u8; 32], major: u16, group: Option<&str>| {
         let names: Vec<Str<'_>> = group.into_iter().map(Str::from).collect();
         encoded(|w| {
@@ -1634,6 +1638,7 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         let s = ask(s, 6, 3, &allow(0, counter, 9, None));
         let s = ask(s, 7, 3, &allow(0, [9; 32], 1, None));
         let s = ask(s, 8, 3, &allow(0, counter, 1, Some("none")));
+        let s = ask(s, 9, 1, &mint_for(7, true));
         // The model still holds.
         s.shaped(7, 0, 0, 0, 5)
     });

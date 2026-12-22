@@ -776,6 +776,7 @@ fn every_session_has_room_in_its_tables() {
             object: None,
             role: None,
             label: "".into(),
+            remote: false,
             unknown_: Unknown::default(),
         };
         grants::Server::mint(&mut m, &ctx(Badge(0)), req).unwrap();
@@ -957,6 +958,7 @@ fn a_session_that_cant_be_made_leaves_nothing() {
             object: None,
             role: None,
             label: "".into(),
+            remote: false,
             unknown_: Unknown::default(),
         };
         assert!(grants::Server::mint(&mut m, &ctx(Badge(0)), req).is_err());
@@ -1286,6 +1288,22 @@ fn the_minter_refuses_in_the_loopbacks_order() {
     // The refusals changed nothing.
     let first = *w.reg.grant(id).unwrap().allows().next().unwrap();
     assert_eq!(first.groups, Groups::Some(1));
+}
+
+/// No server takes sessions that are used from another node before C29. The
+/// refusal makes nothing, and the number stays free.
+#[test]
+fn a_remote_grant_is_refused() {
+    let mut w = World::new(0);
+    w.mint(1, None).unwrap();
+    // A number in use is said first.
+    assert_eq!(w.mint_for(1, None, true), Err(no("number_in_use")));
+    let slots = w.port.slots();
+    let refused = Err(no("remote_unsupported"));
+    assert_eq!(w.mint_for(2, Some(OBJECT), true), refused);
+    assert_eq!(w.port.slots(), slots);
+    assert_eq!(w.reg.grant_of(2), None);
+    w.mint(2, Some(OBJECT)).unwrap();
 }
 
 #[test]

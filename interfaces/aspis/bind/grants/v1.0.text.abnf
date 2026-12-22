@@ -14,8 +14,9 @@ m-mint--args--role = %x22 %s"role" %x22 ":" m-mint--args--role---value
 m-mint--args--role---value = json-uint
     ; constraint: at most 4294967295
 m-mint--args--label = %x22 %s"label" %x22 ":" json-string
+m-mint--args--remote = %x22 %s"remote" %x22 ":" json-bool
 m-mint--args---a1 = [ "," m-mint--args--object ] m-mint--args---a2
-m-mint--args---a2 = [ "," m-mint--args--role ] "," m-mint--args--label
+m-mint--args---a2 = [ "," m-mint--args--role ] "," m-mint--args--label "," m-mint--args--remote
 m-mint--call = %s"aspis.bind.grants/1/mint" SP object-id-text [ SP m-mint--args ]
 
 ; method 1 "mint": the reply
@@ -117,6 +118,14 @@ e-too-many-interfaces---unknown-tag = json-uint
 e-too-many-interfaces---unknowns = e-too-many-interfaces---unknown *( "," e-too-many-interfaces---unknown )
 e-too-many-interfaces---a1 = *1( "," e-too-many-interfaces---unknowns )
     ; constraint: ascending e-too-many-interfaces---unknown-tag
+
+; error "remote_unsupported": its detail
+e-remote-unsupported = "{" *1( e-remote-unsupported---unknowns ) "}"
+    ; constraint: ascending e-remote-unsupported---unknown-tag
+e-remote-unsupported---unknown = %x22 "@" e-remote-unsupported---unknown-tag %x22 ":" json-bytes
+e-remote-unsupported---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-remote-unsupported---unknowns = e-remote-unsupported---unknown *( "," e-remote-unsupported---unknown )
 
 ; allowed
 t-allowed = "{" t-allowed--interface t-allowed---a1 "}"

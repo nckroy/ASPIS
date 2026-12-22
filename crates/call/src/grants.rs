@@ -171,7 +171,7 @@ impl<'m, P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: us
     }
 }
 
-/// One of the interface's errors, none of which but two has a detail.
+/// One of the interface's errors, of which two have a detail.
 macro_rules! refuse {
     ($e:ident $(, $f:ident: $v:expr)?) => {
         Err(Fail::app(Error::$e(detail::$e {
@@ -193,6 +193,11 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
     ) -> Result<mint::Reply<'a, CapArg<'a, P::Cap>>, Fail<'a, Error<'a>>> {
         if self.registry.grant_of(req.number).is_some() {
             return refuse!(NumberInUse);
+        }
+        // C29 adds what a session used from another node needs. Until then
+        // no server of this runtime takes one.
+        if req.remote {
+            return refuse!(RemoteUnsupported);
         }
         let Some(id) = self.registry.free_grant() else {
             return refuse!(TooManyGrants, maximum: self.registry.grant_rows().into());

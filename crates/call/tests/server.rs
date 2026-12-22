@@ -1145,6 +1145,7 @@ fn a_capability_no_bind_made_refuses_a_newer_field() {
         object: None,
         role: None,
         label: "client".into(),
+        remote: false,
         unknown_: u(),
     };
     let mint = encoded(|w| mint.encode(w, &EncodeCx::ANY)).unwrap();
@@ -1251,6 +1252,7 @@ fn a_newer_field_that_spills_is_malformed_where_grant_is_newer() {
         object: None,
         role: None,
         label: "client".into(),
+        remote: false,
         unknown_: u(),
     };
     let mint = encoded(|w| mint.encode(w, &EncodeCx::ANY)).unwrap();

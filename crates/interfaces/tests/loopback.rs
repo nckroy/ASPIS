@@ -2881,6 +2881,7 @@ fn mint_req<'a>(number: u32, object: Option<[u8; 32]>) -> grants::methods::mint:
         object,
         role: Some(7),
         label: "client".into(),
+        remote: false,
         unknown_: u(),
     }
 }

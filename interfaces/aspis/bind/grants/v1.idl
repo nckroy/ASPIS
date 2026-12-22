@@ -60,6 +60,10 @@ interface grants {
     [refused]
     error too_many_interfaces = 6 { maximum: u32 };
 
+    /// The manager can't serve sessions that are used from another node.
+    [refused]
+    error remote_unsupported = 7;
+
     /// Makes a bind grant: a bind capability for one client. It allows
     /// nothing until `allow` adds an interface, and then only what `allow`
     /// added. So the caller allows each interface before it hands the grant
@@ -75,12 +79,19 @@ interface grants {
     ///   meaning is the manager's. The entropy service reads a source's kind
     ///   from it (ADR 0076, rule 3). It carries authority.
     /// - `label` names the client in logs, and carries none.
+    /// - `remote` says that the client is a network server, and that the
+    ///   sessions bound through the grant may be used from another node. So
+    ///   the manager learns of it from its spawner, and from no message of
+    ///   the client's (ADR 0072, rule 6). A manager that can't take such
+    ///   sessions refuses the grant.
     @1 mint(
         number: u32,
         object: id?,
         role: u32?,
         label: string<max_label>,
-    ) -> (grant: cap<aspis.bind/1>) error(number_in_use, too_many_grants);
+        remote: bool,
+    ) -> (grant: cap<aspis.bind/1>)
+        error(number_in_use, too_many_grants, remote_unsupported);
 
     /// Ends every session bound through the grant, and their streams, as
     /// the caller does when the client's process ends. The grant itself
