@@ -5,8 +5,9 @@
 
 It recomputes every result in crates/tree/tests/data/golden.txt, and the
 fixed values that the record itself lists. It is written from the record's
-text alone and shares no code with aspis-tree, so the two check each
-other. A tree's root comes from rule 3's recursive definition over the
+text alone, and its three stored records from their declarations in
+interfaces/aspis/tree/record/v1.idl and the wire encoding of ADR 0064. It
+shares no code with aspis-tree, so the two check each other. A tree's root comes from rule 3's recursive definition over the
 whole contents, which is slow and plain on purpose.
 
 Each line of the file is a kind, its inputs, "=" and its result. An "item"
@@ -30,6 +31,16 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
                                       a root's body (rule 11); DATE is "-",
                                       or seconds and nanoseconds as S.N
   body-hash OCTETS                    the hash of a root's body
+  entry head OBJECT TYPE GENERATION HIGHEST
+  entry grant OBJECT GRANTEE TEMPLATE ISSUER EPOCH PASSES CHILD DATE
+  entry node ID STATE GROUPS KEY PROOF
+                                      a stored record (rule 9); GROUPS is
+                                      "-", or IDs with commas between them
+  signed-root PUBLIC-KEY REALM GENERATION EPOCH PREVIOUS ROOT AUDIT DATE
+              SIGNATURE               a whole signed root (rule 11), on one
+                                      line. This script has no signature
+                                      algorithm: aspis-tree's tests verify
+                                      the signature, and make it again
 
 Usage: check-tree-golden.py [--write]
 
@@ -293,6 +304,12 @@ def verify(root: bytes, path: bytes, proof: bytes) -> str:
 # ---- Rule 11: the signed root's body --------------------------------------
 
 
+def date_of(text: str) -> bytes:
+    seconds, nanos = text.split(".")
+    need(int(nanos) < 10**9, "nanoseconds are below 10^9")
+    return int(seconds).to_bytes(8, "big", signed=True) + uint(int(nanos), 4)
+
+
 def root_body(args: list[str]) -> bytes:
     realm, key_id, previous, tree, audit = (octets(args[i]) for i in (0, 2, 4, 5, 6))
     generation, epoch = int(args[1]), int(args[3])
@@ -301,13 +318,63 @@ def root_body(args: list[str]) -> bytes:
     need(epoch != 1 or previous == bytes(32), "the first epoch has no previous root")
     date = b"\x00"
     if args[7] != "-":
-        seconds, nanos = args[7].split(".")
-        need(int(nanos) < 10**9, "nanoseconds are below 10^9")
-        date = b"\x01" + int(seconds).to_bytes(8, "big", signed=True) + uint(int(nanos), 4)
+        date = b"\x01" + date_of(args[7])
     body = b"ASPISTRT" + uint(1, 2) + ALGORITHM + realm + uint(generation, 4) + key_id
     body += uint(epoch, 8) + previous + tree + audit + date
     need(len(body) == (193 if len(date) == 1 else 205), "a body's length")
     return body
+
+
+def key_id(key: bytes) -> bytes:
+    need(len(key) == 2350, "a public key is 2,350 octets")
+    return h(0x06, ALGORITHM, key)
+
+
+def signed_root(args: list[str]) -> bytes:
+    signature = octets(args[8])
+    need(len(signature) == 3693, "a signature is 3,693 octets")
+    # The body names the key by its ID.
+    named = [args[1], args[2], key_id(octets(args[0])).hex(), *args[3:8]]
+    return root_body(named) + signature
+
+
+# ---- Rule 9: three stored records -----------------------------------------
+
+
+def tail(fields: list[tuple[int, bytes | None]]) -> bytes:
+    """A struct's optional fields: their number, then the tag, the length and
+    the value of each that is there. A tag is the field's place, from 1."""
+    there = [(tag, value) for tag, value in fields if value is not None]
+    out = uint(len(there), 4)
+    for tag, value in there:
+        out += uint(tag, 2) + uint(len(value), 4) + value
+    return out
+
+
+def object_id(text: str) -> bytes:
+    need(len(octets(text)) == 32, "an object ID or a hash is 32 octets")
+    return octets(text)
+
+
+def entry(what: str, args: list[str]) -> bytes:
+    if what == "head":
+        arm = 2
+        body = object_id(args[0]) + object_id(args[1])
+        body += uint(int(args[2]), 1) + uint(int(args[3]), 4) + tail([])
+    elif what == "grant":
+        arm = 3
+        body = b"".join(object_id(a) for a in args[:4])
+        body += uint(int(args[4]), 8) + uint(int(args[5]), 1) + uint(int(args[6]), 2)
+        body += tail([(8, None if args[7] == "-" else date_of(args[7]))])
+    else:
+        need(what == "node", "no such record")
+        arm, kind = 4, 3
+        groups = [] if args[2] == "-" else [object_id(g) for g in args[2].split(",")]
+        body = object_id(args[0]) + uint(kind, 1) + uint(int(args[1]), 1)
+        body += uint(len(groups), 4) + b"".join(groups)
+        key = octets(args[3])
+        body += tail([(5, None), (6, uint(len(key), 4) + key), (7, object_id(args[4]))])
+    return uint(arm, 2) + uint(len(body), 4) + body
 
 
 # ---- The file -------------------------------------------------------------
@@ -331,12 +398,15 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
     count = {
         "record": 1, "leaf": 2, "branch": 4, "marker": 2, "derived": 3, "key-id": 1,
         "item": 4, "root": 1, "proof": 2, "answer": 2, "body": 8, "body-hash": 1,
+        "signed-root": 9,
     }  # fmt: skip
     keys = {
         "realm": 1, "head": 2, "grant": 6, "principal": 2, "template": 2,
         "policy": 2, "schema": 3, "issuer": 2, "certificate": 4,
     }  # fmt: skip
-    expect = keys.get(args[0] if args else "") if kind == "path" else count.get(kind)
+    entries = {"head": 5, "grant": 9, "node": 6}
+    table = {"path": keys, "entry": entries}.get(kind)
+    expect = table.get(args[0] if args else "") if table else count.get(kind)
     need(expect == len(args), "an unknown kind, or the wrong number of inputs")
     match kind:
         case "record":
@@ -353,9 +423,7 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
         case "derived":
             return derived(int(args[0]), int(args[1]), octets(args[2])).hex()
         case "key-id":
-            key = octets(args[0])
-            need(len(key) == 2350, "a public key is 2,350 octets")
-            return h(0x06, ALGORITHM, key).hex()
+            return key_id(octets(args[0])).hex()
         case "path":
             return check_path(path_of(args[0], args[1:])).hex()
         case "item":
@@ -376,6 +444,10 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
             return proof.hex() if kind == "proof" else answer
         case "body":
             return root_body(args).hex()
+        case "entry":
+            return entry(args[0], args[1:]).hex()
+        case "signed-root":
+            return signed_root(args).hex()
         case _:
             return h(0x05, octets(args[0])).hex()
 

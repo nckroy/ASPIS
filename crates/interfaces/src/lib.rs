@@ -14,28 +14,27 @@
 //! Which interfaces are here: `aspis.bind`, through which a client gets a
 //! session, and the `[local]` interfaces of the grant minter
 //! (`aspis.bind.grants`) and the manager session (`aspis.manager`), which
-//! C18 writes (ADR 0072); the storage server's, which C22 writes (ADR
-//! 0077): the object store (`aspis.store`) and sequence blocks
-//! (`aspis.sequence`), both `[local]`, and `aspis.page_error`, which says
-//! why a pager can't supply a page; the memory server's four `[local]`
-//! interfaces, which C83 writes (ADR 0074): `aspis.memory` and, under it,
-//! `manage`, `pager` and `reclaim`; `aspis.boot.manifest`, the types of the
-//! boot manifest and no methods (ADR 0073, C19); the `[local]` interfaces of
-//! devices and their drivers, which C20b writes (ADR 0075): `aspis.block`,
-//! `aspis.net.link`, `aspis.pci`, `aspis.devices`,
-//! `aspis.device_authority`, `aspis.watchdog` and `aspis.display`, which
-//! C24 completed; the entropy service's, both `[local]` (ADR
-//! 0076, C21): `aspis.entropy` for its clients and `aspis.entropy.source`
-//! for its sources;
-//! C72's two `[local]` interfaces for a shutdown (ADR 0081), `aspis.root`,
-//! through which it is asked for and the power key is reported, and
-//! `aspis.lifecycle`, through which the root server stops its servers and
+//! C18 writes (ADR 0072); the storage server's, which C22 writes (ADR 0077):
+//! the object store (`aspis.store`) and sequence blocks (`aspis.sequence`),
+//! both `[local]`, and `aspis.page_error`, which says why a pager can't supply
+//! a page; the memory server's four `[local]` interfaces, which C83 writes
+//! (ADR 0074): `aspis.memory` and, under it, `manage`, `pager` and `reclaim`;
+//! `aspis.boot.manifest`, the types of the boot manifest and no methods (ADR
+//! 0073, C19); the `[local]` interfaces of devices and their drivers, which
+//! C20b writes (ADR 0075): `aspis.block`, `aspis.net.link`, `aspis.pci`,
+//! `aspis.devices`, `aspis.device_authority`, `aspis.watchdog` and
+//! `aspis.display`, which C24 completed; the entropy service's, both `[local]`
+//! (ADR 0076, C21): `aspis.entropy` for its clients and `aspis.entropy.source`
+//! for its sources; C72's two `[local]` interfaces for a shutdown (ADR 0081),
+//! `aspis.root`, through which it is asked for and the power key is reported,
+//! and `aspis.lifecycle`, through which the root server stops its servers and
 //! asks whether they still answer (C73); what the name service serves, which
 //! C23 writes: base discovery (`aspis.base`) and collections
 //! (`aspis.collection`; ADR 0079) and directories (`aspis.directory`; ADR
 //! 0078), with `aspis.directory.record`, the types of a stored directory;
-//! `aspis.catalog`, the design note's example, which C51 replaces; the
-//! `[local]` interfaces of messages the kernel sends
+//! `aspis.catalog`, the design note's example, which C51 replaces;
+//! `aspis.tree.record`, the records of the authorization tree (ADR 0084),
+//! which has no methods; the `[local]` interfaces of messages the kernel sends
 //! (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a

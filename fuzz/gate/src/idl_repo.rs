@@ -323,6 +323,9 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
     // The watchdog driver's `[local]` interface (C20b).
     repo_interface!("aspis.watchdog", "interfaces/aspis/watchdog", 1, [0]),
+    // The authorization tree's records, which nobody sends as a call's body
+    // (C27).
+    repo_interface!("aspis.tree.record", "interfaces/aspis/tree/record", 1, [0]),
     repo_interface!(
         "org.example.base",
         "crates/idl/tests/data/interfaces/org/example/base",

@@ -173,11 +173,11 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - a grant with epoch 0, for an ID of all zeros, or whose depth and remaining passes together are more than 3;
     - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
     - an external principal without an issuer, or an issuer on another kind;
-    - a node without its genesis key, one whose key doesn't derive its ID's authority ([0070](0070-the-object-id-format.md), rule 8), or a genesis key on another kind;
+    - a node without its genesis key, one whose key doesn't derive its ID's authority ([0070](0070-the-object-id-format.md), rule 8), or a genesis key or its proof on another kind;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;
     - a certificate whose issuer, expiry week or serial number isn't its key's, or whose dates are in the wrong order.
 
-    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. What one record can't show is the writer's to check (C30): that the grant above is live, that an index is fresh, and that a grantee exists.
+    A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the issuer and the genesis key say nothing of such a kind. What one record can't show is the writer's to check (C30): that the grant above is live, that an index is fresh, and that a grantee exists.
 11. **The signed root** is a body of 193 or 205 octets, then a composite signature of 3,693.
 
     | Offset | Length | Field |

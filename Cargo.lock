@@ -744,7 +744,10 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+ "aspis-interfaces",
  "aspis-object-id",
+ "idl",
+ "idl-rt",
 ]
 
 [[package]]

@@ -15,15 +15,28 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+default = ["record", "root"]
+# The records behind the leaves (rules 9 and 10). A reader of proofs alone
+# needs neither this nor the IDL's bindings.
+record = ["dep:aspis-interfaces", "dep:idl-rt"]
+# Signed roots (rules 11 and 12), which need the composite signature.
+root = ["aspis-crypto/composite"]
+
 [dependencies]
 # SHA3-256 (ADR 0084, rule 3).
 aspis-crypto = { workspace = true, features = ["sha3"] }
 # Object IDs, and the signature algorithm's identifier.
 aspis-object-id = { workspace = true, features = ["authority"] }
+# The records' bindings, and the runtime that decodes them.
+aspis-interfaces = { workspace = true, optional = true }
+idl-rt = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The reference matcher, for grammars/authorization-tree.abnf.
 abnf.workspace = true
+# The records' layout, whose largest entry must fit a record.
+idl.workspace = true
 
 [lints]
 workspace = true
@@ -59,3 +72,13 @@ path = "tests/read.rs"
 [[test]]
 name = "proof"
 path = "tests/proof.rs"
+
+[[test]]
+name = "record"
+path = "tests/record.rs"
+required-features = ["record"]
+
+[[test]]
+name = "root"
+path = "tests/root.rs"
+required-features = ["root"]
