@@ -177,7 +177,9 @@ fn rows_are_consistent() {
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
     // C34a the time service's three, C25 the key service's, with the genesis
-    // slot, C75 a node's UDP, and C35 the record of the realm ceremony.
+    // slot, C75 a node's UDP, and C35 the root key's session and the record
+    // of the realm ceremony.
+    assert_eq!(well_known::name_of(0x022d), Some("aspis.keys.root"));
     assert_eq!(well_known::name_of(0x022e), Some("aspis.ceremony.record"));
     assert_eq!(well_known::name_of(0x0204), Some("aspis.keys"));
     assert_eq!(well_known::name_of(0x0216), Some("aspis.keys.manage"));
@@ -192,7 +194,7 @@ fn rows_are_consistent() {
     for (first, last) in [
         (0x021b, 0x021d),
         (0x021f, 0x0223),
-        (0x022c, 0x022d),
+        (0x022c, 0x022c),
         (0x022f, 0x0fff),
     ] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
