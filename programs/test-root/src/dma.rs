@@ -559,12 +559,22 @@ impl Rng {
         mut faulted: impl FnMut() -> bool,
     ) {
         self.ask(buffer);
+        let mut seen = false;
+        let done = wait_until(WAIT_MS, || {
+            seen = faulted();
+            seen || self.broken() || self.used()
+        });
         assert!(
-            wait_until(WAIT_MS, || faulted() || self.broken() || self.used()),
+            done,
             "{what}: no sign that the device tried: status {:#x}",
             self.status()
         );
         sleep_ms(SETTLE_MS);
+        // The device may have faulted and finished after the last look for a
+        // fault, and before the look at the device.
+        if !seen {
+            faulted();
+        }
         assert!(page.is(v), "{what}: the device wrote");
     }
 }
