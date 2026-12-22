@@ -50,8 +50,9 @@ The [authorization tree design note](../design/authorization-tree.md) covers thi
    - When a client binds ([0014](0014-versioned-object-apis.md)), the node's decision point checks grants against the node's replica ([0019](0019-authzen-decision-protocol.md), rules 1 and 3).
    - A client may also attach a proof and a signed root to its token.
 6. **Revocation reaches live sessions.**
-   - Managers tag each session and capability with the policies that determined its authorization decision, and with everything else in the tree that the decision relied on: the principal, its groups, and the grants above a grant that was passed on ([0019](0019-authzen-decision-protocol.md), rule 8).
+   - Managers tag each session and capability with the policies that determined its authorization decision, and with everything else in the tree that the decision relied on: every record the decision point read for it, such as the principal, its groups, any other principal or group that the object's attributes or the context name, and the grants above a grant that was passed on ([0019](0019-authzen-decision-protocol.md), rule 8).
    - When a new root revokes a branch that holds any of them, managers end the sessions and revoke the kernel capabilities tagged with them. When a new root changes one of them in any other way, managers ask for a new decision, and end the sessions it no longer allows. So taking a principal out of a group ends what the group gave it.
+   - A decision made from an older root than the newest one its manager has applied makes no session: the manager asks again. Otherwise a revocation that arrives while the request is on its way would miss the session ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed).
 7. **Partitions fail closed.** If a node's newest signed root is older than a policy bound, its managers refuse any new bind they can't confirm. Existing sessions last no longer than their tokens.
 8. **One tree per realm.** Each realm keeps its own trees. A grant from another realm is checked against that realm's signed roots, which are trusted through OpenID Federation ([0015](0015-jwt-tokens-and-oidc-identity.md)).
 
