@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What the key service stores: the node's genesis identity, in the storage
+//! server's genesis slot (ADR 0077, rule 4), and the rows of the key table,
+//! which hold every other key. It has types and no methods, and nobody
+//! serves it.
+//!
+//! C25 writes it. It stays unpublished until C36 has used it. The crate
+//! `aspis-keys` reads and writes the records, and checks what a field may
+//! hold beyond its type.
+//!
+//! **The format's version comes first** in both records, in the same two
+//! octets for good. A reader refuses a version, a sealing method, an
+//! algorithm, a state or a purpose that it doesn't know, and never writes
+//! over such a record. Version 1 is read at minor 0. A later minor that adds
+//! a field raises the version, since a reader that skipped the field would
+//! lose it with its next write.
+//!
+//! **The slot** is one [aspis.keys.record/1.genesis_record], of at most 8,192 octets.
+//!
+//! **The key table** is one stored object. Row `n` is its page `n`, of 4,096
+//! octets: the length of a [aspis.keys.record/1.row] as a big-endian `u32`,
+//! the row, and zeros to the page's end. A page of zeros is an empty row.
+//!
+//! **Each row has a wrapping key of its own, in the slot.** The private key
+//! in a row is encrypted under that key alone. So whoever takes a row's
+//! wrapping key out of the slot has ended the key, whatever is left of the
+//! row on the disk. A row without a wrapping key is a destroyed one. What
+//! this can't reach is an earlier copy of the slot: in an image of the whole
+//! disk, or on a drive that keeps blocks which were written over.
+//!
+//! Its object ID is `reserved(0x022a)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.keys.record), object_id(reserved(0x022a)), version(1.0), local]
+interface record {
+    /// The rows of the key table.
+    const max_rows: u32 = 8;
+    /// Most former authorities kept.
+    const max_former: u32 = 16;
+    /// A private key's length in octets: ML-DSA-65's seed, then RSA's two
+    /// primes (ADR 0069, rule 4).
+    const private_key_len: u32 = 416;
+    /// The same, encrypted, with its tag of 16 octets.
+    const wrapped_key_len: u32 = 432;
+    /// A public key's length in octets.
+    const public_key_len: u32 = 2350;
+    /// The longest domain name of a realm, in octets (ADR 0083).
+    const max_realm: u32 = 249;
+
+    /// How the slot's secrets are protected on the disk.
+    enum sealing: u8 {
+        /// They aren't. Whoever has the disk has the node's keys.
+        none = 0,
+    }
+
+    /// What kind of key it is.
+    enum algorithm: u16 {
+        /// `id-MLDSA65-RSA3072-PSS-SHA512` of RFC 10073, OID
+        /// 1.3.6.1.5.5.7.6.41, the only one of version 1.
+        mldsa65_rsa3072_pss_sha512 = 1,
+    }
+
+    /// The one thing a key is for. It fixes the context that every signature
+    /// by the key is made with, so that none is good for anything else.
+    enum purpose: u8 {
+        /// The node's operational key, which the genesis key certifies (ADR
+        /// 0029). Empty context.
+        operational = 1,
+        /// The realm's certificate authority (CA) for remote procedure calls
+        /// (ADR 0020). Empty context.
+        rpc_ca = 2,
+        /// The realm's CA for HTTPS. Empty context.
+        https_ca = 3,
+        /// The authorization tree's roots (ADR 0084, rule 11). Its context is
+        /// `aspis.tree.root/1`.
+        tree = 4,
+    }
+
+    /// What a row's key may still do, as far as it is stored. Whether a key
+    /// is locked follows from the incarnations, so that locking writes
+    /// nothing.
+    enum row_state: u8 {
+        live = 1,
+    }
+
+    /// A date in Coordinated Universal Time (UTC).
+    [closed]
+    struct date {
+        /// Seconds since 1970.
+        seconds: i64,
+        /// Nanoseconds, below 10^9.
+        nanos: u32,
+    }
+
+    /// A row's wrapping key, for ChaCha20-Poly1305.
+    [closed]
+    struct wrapping_key {
+        /// The row's number, below `max_rows`.
+        row: u8,
+        /// 32 octets from the entropy service. A new key takes new ones, and
+        /// never a former key's.
+        [sensitive] key: array<u8, 32>,
+    }
+
+    /// The node's genesis identity, and what goes with it.
+    struct genesis_record {
+        /// The format's version: 1.
+        format: u16,
+        sealing: sealing,
+        /// The genesis key's.
+        algorithm: algorithm,
+        /// The node's authority, which the public key gives (ADR 0070, rule
+        /// 8).
+        authority: uuid,
+        [sensitive] private_key: bytes<private_key_len>,
+        public_key: bytes<public_key_len>,
+        /// One for each row that holds a key, by strictly ascending row.
+        wrapping_keys: seq<wrapping_key, max_rows>,
+        /// How many authorities this volume has had, this one too.
+        [nonzero] incarnation: u32,
+        /// How many times this machine started with this slot.
+        boots: u64,
+        /// The next start makes a new identity, whatever else it sees: the
+        /// disk was found on another machine.
+        must_renew: bool,
+        /// The authorities before this one, the newest first.
+        former: seq<uuid, max_former>,
+        /// The disk's serial, if it had one.
+        disk_serial: bytes<20>?,
+        /// The virtual machine's generation, if the hypervisor gave one: 16
+        /// octets.
+        vm_generation: bytes<16>?,
+        /// The key table, once there is one.
+        key_table: id?,
+        /// The realm that this identity was first certified for.
+        realm: string<max_realm>?,
+    }
+
+    /// A key, in the key table. Everything but `wrapped` is the associated
+    /// data of its encryption: the row's own octets with `wrapped` empty. So
+    /// no field can be changed, nor a key given another ID or purpose.
+    struct row {
+        /// The format's version: 1.
+        format: u16,
+        state: row_state,
+        algorithm: algorithm,
+        purpose: purpose,
+        /// The slot's incarnation when the row was written. A key of an older
+        /// one belongs to an identity that the node no longer has.
+        [nonzero] incarnation: u32,
+        key: id,
+        public_key: bytes<public_key_len>,
+        /// Fresh random octets for each write.
+        nonce: array<u8, 12>,
+        /// The private key under ChaCha20-Poly1305 (RFC 8439) and the row's
+        /// wrapping key, then the tag.
+        [sensitive] wrapped: bytes<wrapped_key_len>,
+        /// When the key was made, if the node knew the time.
+        created: date?,
+    }
+}

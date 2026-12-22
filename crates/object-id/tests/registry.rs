@@ -37,6 +37,10 @@ fn classes_are_unique_sorted_and_in_their_ranges() {
     // A group isn't a principal (ADR 0084, rule 9).
     assert_eq!(Class::GROUP, Class(0x000d));
     assert_eq!(Class::from_name("group"), Some(Class::GROUP));
+    // 0x000e is kept for a trust registration (C36).
+    assert_eq!(Class(0x000e).name(), None);
+    assert_eq!(Class::KEY, Class(0x000f));
+    assert_eq!(Class::from_name("key"), Some(Class::KEY));
     assert_eq!(Class(0).name(), None);
     assert_eq!(Class(0x0200).name(), None);
     assert_eq!(Class::from_name("nothing"), None);
@@ -172,19 +176,18 @@ fn rows_are_consistent() {
     assert_eq!(well_known::number_of("aspis.directory"), Some(0x0210));
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
-    // and C34a the time service's three.
+    // C34a the time service's three, and C25 the key service's, with the
+    // genesis slot.
+    assert_eq!(well_known::name_of(0x0204), Some("aspis.keys"));
+    assert_eq!(well_known::name_of(0x0216), Some("aspis.keys.manage"));
+    assert_eq!(well_known::name_of(0x0217), Some("aspis.store.genesis"));
+    assert_eq!(well_known::name_of(0x022a), Some("aspis.keys.record"));
     assert_eq!(well_known::name_of(0x0218), Some("aspis.time"));
     assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [
-        (0x0216, 0x0217),
-        (0x021a, 0x021d),
-        (0x021f, 0x0223),
-        (0x022a, 0x022a),
-        (0x022c, 0x0fff),
-    ] {
+    for (first, last) in [(0x021a, 0x021d), (0x021f, 0x0223), (0x022c, 0x0fff)] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }

@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The genesis slot of the node's volume (ADR 0077, rule 4), which the
+//! storage server serves to the key service alone. The slot holds one record
+//! of at most 8,192 octets, a [aspis.keys.record/1.genesis_record], which the storage
+//! server never reads.
+//!
+//! The record goes through in pieces that fit a message, since the storage
+//! server has no buffers for long ones. **It holds private keys.** So both
+//! sides clear a piece as soon as they have copied it, and the storage server
+//! clears its staging area after `replace` and `renew`, and when a session
+//! begins or ends.
+//!
+//! There are two ways to change the slot, so that no authority's counter ever
+//! goes back: `replace` touches no counter, and `renew` begins a new one,
+//! never one that is there.
+//!
+//! C25 writes it. It stays unpublished until C36 has used it.
+//!
+//! Its object ID is `reserved(0x0217)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.store.genesis), object_id(reserved(0x0217)), version(1.0), local]
+interface genesis {
+    /// The longest record, in octets.
+    const max_record: u32 = 8192;
+    /// The longest piece, in octets.
+    const max_piece: u32 = 768;
+
+    /// The piece doesn't begin where the last one ended, nor repeat it, nor
+    /// start over at 0. Or it is empty.
+    [refused]
+    error out_of_order = 1 { filled: u16 };
+
+    /// The position is past the record's end, or the record would be too
+    /// long.
+    [refused]
+    error out_of_range = 2;
+
+    /// The staging area holds `filled` octets, and not the length given.
+    [refused]
+    error incomplete = 3 { filled: u16 };
+
+    /// The authority has a counter already.
+    [refused]
+    error has_row = 4;
+
+    /// The volume has counters for as many authorities as it can.
+    [refused]
+    error full = 5;
+
+    /// The value can't be a node's authority (ADR 0070, rule 8).
+    [refused]
+    error no_authority = 6;
+
+    /// The disk's driver doesn't answer, so nobody knows whether the disk has
+    /// a serial. It never says that there is none.
+    [retry(later)]
+    error unknown_serial = 7;
+
+    /// Whether the volume has a counter of any authority, and the disk's
+    /// serial if it has one.
+    [readonly]
+    @1 facts() -> (counters: bool, serial: bytes<20>?) error(unknown_serial);
+
+    /// A piece of the record from `at`, as long as fits, and the record's
+    /// length, which is 0 for an empty slot.
+    [readonly]
+    @2 read(at: u16) -> ([sensitive] part: bytes<max_piece>, length: u16) error(out_of_range);
+
+    /// Puts a piece into the staging area. One at 0 starts over, and any
+    /// other begins where the last one ended, or repeats it. Nothing on the
+    /// disk changes.
+    [idempotent]
+    @3 put(at: u16, [sensitive] part: bytes<max_piece>) error(out_of_order, out_of_range);
+
+    /// Makes the staging area's record, of `length` octets, the slot's. Both
+    /// copies on the disk are overwritten before it returns.
+    @4 replace(length: u16) error(incomplete);
+
+    /// The same, and begins the counter of `authority` in the same change:
+    /// after a crash there are both or neither. It checks everything before
+    /// it changes anything.
+    @5 renew(length: u16, authority: uuid) error(incomplete, has_row, full, no_authority);
+}

@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The key service's management: what it is doing, and making, destroying
+//! and confirming keys. What a session may do is its action groups:
+//!
+//! - `watch`, for whoever needs a key or the node's authority, so that it can
+//!   wait for them;
+//! - `make`, to create and destroy keys;
+//! - `confirm`, for a person who unlocks the realm's keys after a restore;
+//! - `certify`, to have the genesis key vouch for the operational one.
+//!
+//! No group brings another.
+//!
+//! C25 writes it. It stays unpublished until C36 has used it.
+//!
+//! Its object ID is `reserved(0x0216)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.keys/1.0.{key_state, waits_for};
+use aspis.keys.record/1.0.{algorithm, date, purpose, sealing};
+
+[id(aspis.keys.manage), object_id(reserved(0x0216)), version(1.0), local, groups(watch, make, confirm, certify)]
+interface manage {
+    /// The rows of the key table.
+    const max_rows: u32 = 8;
+    /// The longest domain name of a realm, in octets.
+    const max_realm: u32 = 249;
+
+    /// What the service is doing. It signs, and makes, destroys, confirms and
+    /// certifies, in `serving` alone.
+    enum phase: u8 {
+        /// It finds out whether the disk is still this machine's.
+        deciding = 1,
+        /// It makes a new identity for the node.
+        renewing = 2,
+        serving = 3,
+        /// It noticed that this machine is a copy, and asked for a reboot.
+        stopping = 4,
+        /// It can't go on in this boot.
+        failed = 5,
+    }
+
+    /// Why it is `stopping` or `failed`.
+    enum problem: u8 {
+        /// The machine was restored or copied while it ran.
+        new_machine = 1,
+        /// The stored identity is damaged. It is never written over.
+        damaged = 2,
+        /// It is of a format that this version doesn't know. It is never
+        /// written over.
+        unknown_format = 3,
+        /// Eight searches in a row found no key.
+        no_key_found = 4,
+        /// The disk has no room for another authority.
+        authorities_full = 5,
+    }
+
+    /// The signs by which this node can notice that its disk was copied. With
+    /// neither, it can't.
+    flags signs: u8 {
+        /// The disk has a serial number.
+        disk_serial = 1,
+        /// The hypervisor says which generation of the machine this is.
+        vm_generation = 2,
+    }
+
+    /// A row of the key table that isn't empty.
+    struct row {
+        /// Its number.
+        row: u8,
+        state: key_state,
+        /// These are absent if the row can't be read.
+        key: id?,
+        purpose: purpose?,
+        algorithm: algorithm?,
+        /// When the key was made, if the node knew the time.
+        created: date?,
+    }
+
+    /// Not at the moment.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// The service has stopped for this boot ([aspis.keys.manage/1.status]
+    /// says why).
+    [refused]
+    error stopped = 2;
+
+    /// The purpose has a key already.
+    [refused]
+    error exists = 3 { key: id };
+
+    /// No key is ready to be used. The eventcount advances when one is.
+    [refused, retry(later)]
+    error no_spare = 4;
+
+    /// The key table is full.
+    [refused]
+    error no_room = 5;
+
+    /// There is no such key.
+    [refused]
+    error no_such_key = 6;
+
+    /// The key can't be opened, so nobody can confirm it.
+    [refused]
+    error damaged = 7;
+
+    /// The storage server can't write. Keys that are open still sign.
+    [refused, retry(later)]
+    error storage_offline = 8;
+
+    /// This identity is certified for another realm already.
+    [refused]
+    error other_realm = 9;
+
+    /// The realm isn't a domain name that a certificate can hold (ADR 0083).
+    [refused]
+    error bad_realm = 10;
+
+    /// What the service is doing. It always answers.
+    [group(watch), readonly]
+    @1 status() -> (
+        phase: phase,
+        sealing: sealing,
+        detects: signs,
+        /// Whether a key is ready for the next `create`.
+        spare: bool,
+        /// How many keys wait for somebody to confirm them.
+        locked: u8,
+        /// How many authorities the volume has had, or 0 before it is known.
+        incarnation: u32,
+        waits_for: waits_for?,
+        problem: problem?,
+        /// The node's authority, once it is stored.
+        node: uuid?,
+    );
+
+    /// The eventcount that advances whenever `status` or `list` would say
+    /// something else.
+    [group(watch), readonly]
+    @2 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+
+    /// The keys. It always answers.
+    [group(watch), readonly]
+    @3 list() -> (rows: seq<row, max_rows>);
+
+    /// Makes the key for a purpose, and returns its ID once it is stored. It
+    /// never waits for one to be found.
+    [group(make)]
+    @4 create(purpose: purpose) -> (key: id)
+        error(not_now, stopped, exists, no_spare, no_room, storage_offline);
+
+    /// Ends a key. It never signs again, and the key that its private key is
+    /// encrypted under is overwritten in both of the slot's copies on the
+    /// disk. That doesn't reach an earlier image of the disk, nor the blocks
+    /// that some drives, such as flash ones, keep after they were written
+    /// over.
+    [group(make)]
+    @5 destroy(key: id) error(not_now, stopped, no_such_key, storage_offline);
+
+    /// Unlocks a key of a former identity, which then belongs to this one. A
+    /// live key stays as it is.
+    [group(confirm)]
+    @6 confirm(key: id) error(not_now, stopped, no_such_key, damaged, storage_offline);
+
+    /// A certificate by which the genesis key vouches for the operational
+    /// key, for 7 days from a minute before `at` (ADR 0029). The first call
+    /// ties this identity to `realm`. A repeat makes another certificate, so
+    /// the answer isn't kept for one.
+    [group(certify), idempotent]
+    @7 certify_node(realm: string<max_realm>, at: date) -> (certificate: bytes<7168>)
+        error(not_now, stopped, storage_offline, other_realm, bad_realm);
+}
