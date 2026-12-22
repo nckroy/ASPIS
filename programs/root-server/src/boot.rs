@@ -38,6 +38,7 @@ use bootinfo::BootInfo;
 use idl_rt::kernel::Slot;
 
 use crate::cores::{Controls, Cores};
+use crate::devices::Devices;
 use crate::entry::Starts;
 use crate::memory::{Memory, root_and_lent};
 #[cfg(aspis_test_build)]
@@ -148,7 +149,14 @@ pub fn run(start: &mut Start<'_>) -> ! {
     slots
         .own
         .with(|own| devices::setup_its(control, its, &mut memory.own, own));
-    devices::setup_smmu(memory.smmu);
+    let (smmu, devices) = (memory.smmu, start.cap("device_control"));
+    slots
+        .own
+        .with(|own| devices::setup_smmu(devices, smmu, &mut memory.own, own));
+    let Some(halves) = slots.halves.take() else {
+        panic!("the slots of the device memory are gone");
+    };
+    let devices = Devices::take(start, control, halves);
 
     // 7.
     jobs::make_service_jobs(&m, &root, &mut memory, &slots.rows, &cores);
@@ -162,8 +170,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
         jobs::half_of(&memory) >> 10,
     );
 
-    // 8. S and K learn the entries before the first one starts.
+    // 8. The threads learn the entries before the first one starts.
     manager::know(&m);
+    devices::know(&m);
     watch::know(&m);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
@@ -195,6 +204,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         spawner,
         kernel,
         log_ring: given(start, "log_ring").0,
+        devices,
         pages: [None; ENTRIES],
         processes: [const { None }; ENTRIES],
         kept: [const { Cell::new(None) }; ENTRIES],
@@ -253,7 +263,7 @@ fn start_threads(
     // Both serve before anything depends on them. Ending a run that never
     // was changes nothing.
     let nobody = Run { entry: 0, run: 0 };
-    if !cells::end_sessions(nobody) || !cells::KERNEL.ask(Work::Drop, nobody) {
+    if !cells::end_sessions(None, nobody) || !cells::KERNEL.ask(Work::Drop, nobody) {
         panic!("the root server's threads don't answer");
     }
     kernel

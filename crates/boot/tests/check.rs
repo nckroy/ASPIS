@@ -413,11 +413,11 @@ fn on(m: &Manifest<'_>, cores: Cores, flavor: Flavor) -> Result<Sums, Refusal> {
     )
 }
 
-/// The root server takes 31% of core 0, or 33% with the monitor, and
+/// The root server takes 32% of core 0, or 34% with the monitor, and
 /// nothing of another core.
 #[test]
 fn rule_5_the_root_servers_share() {
-    for (flavor, left) in [(Flavor::Production, 69_000), (Flavor::Test, 67_000)] {
+    for (flavor, left) in [(Flavor::Production, 68_000), (Flavor::Test, 66_000)] {
         for cores in (1..=8).map(Cores::Online).chain([ALL]) {
             on(&one(0, left), cores, flavor).expect("fits");
             let full = on(&one(0, left + 1), cores, flavor).expect_err("full");

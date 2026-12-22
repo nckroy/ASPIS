@@ -12,11 +12,12 @@
 //! | **B**, the first | [`boot`] | Runs the boot's plan: starts entries, waits, ends them | Serves anybody |
 //! | **S** | [`manager`], [`serve`] | Serves `aspis.manager` | Calls a server, or waits for B |
 //! | **K** | [`watch`] | Takes the kernel's messages: faults, memory requests | Calls a server, or waits for B |
+//! | **D** | [`devices`], [`serve`] | Serves `aspis.device_authority` to the device manager | Makes a capability, or waits for B |
 //! | **M**, in test builds | `monitor` | Answers commands typed on the serial line | Uses a capability of an entry |
 //!
 //! B calls servers that it started, and such a server may at that moment be
-//! calling S, or waiting for memory that only K lends. S and K wait for
-//! nobody, so no cycle can form. How they talk is in [`cells`].
+//! calling S, or waiting for memory that only K lends. S, K and D wait
+//! for nobody, so no cycle can form. How they talk is in [`cells`].
 //!
 //! # What it must never do
 //!
@@ -39,7 +40,7 @@
 //! | [`cells`], [`threads`], [`slots`], [`cores`], [`log`] | how threads talk, how they are made, the capability slots, the cores online, the log | |
 //! | [`entry`](mod@entry), [`jobs`], [`grants`], [`routes`] | the steps of a start and an end | C22: the cache job, in [`jobs`] |
 //! | [`memory`] | the bank, the store, the pool, lending | C83 |
-//! | [`devices`] | the interrupt controller's tables, the device manager's thread | C20b, C20a |
+//! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
 //! | [`entropy`] | the seed, request-ID prefixes | C21 |
 //! | [`display`] | the framebuffers | C24 |
 //! | [`shutdown`] | the machine's power | C72 |

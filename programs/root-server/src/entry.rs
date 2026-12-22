@@ -74,6 +74,8 @@ pub struct Starts<'b> {
     pub kernel: u64,
     /// The boot's capability of the log ring.
     pub log_ring: u64,
+    /// What the drivers' capabilities are made from.
+    pub devices: devices::Devices,
     /// The pages that each entry's spawn writes, once its executable was
     /// checked.
     pub pages: [Option<Pages>; ENTRIES],
@@ -146,18 +148,16 @@ impl<'b> Starts<'b> {
         match step {
             Step::Check { entry } => self.check(entry),
             Step::MakeJob { run, first } => {
-                devices::starting(run);
                 let e = self.entry(run.entry);
-                let made = then(jobs::start(self, &e, run, first), || {
-                    let cache = jobs::cache_start(run);
-                    if cache != Outcome::Done {
-                        jobs::undo_start(self, run, first);
-                    }
-                    cache
-                });
+                let job = jobs::start(self, &e, run, first);
+                if job != Outcome::Done {
+                    return job;
+                }
+                let made = then(devices::give(self, &e, run), || jobs::cache_start(run));
                 // A step that fails undoes its own part.
                 if made != Outcome::Done {
-                    devices::ended(run);
+                    jobs::undo_start(self, run, first);
+                    devices::ended(self, run);
                 }
                 made
             }
@@ -169,7 +169,7 @@ impl<'b> Starts<'b> {
                     None => Outcome::Failed(0),
                 }
             }
-            Step::Issue(run) => done(cells::SERVE.ask(Work::Issue, run)),
+            Step::Issue(run) => done(cells::issue_sessions(&self.entry(run.entry), run)),
             Step::Mint {
                 client,
                 grant,
@@ -202,7 +202,7 @@ impl<'b> Starts<'b> {
             Step::StopJob(run) => jobs::stop(self, run),
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
             Step::ReadExit(run) => self.read_exit(run),
-            Step::EndSessions(run) => done(cells::end_sessions(run)),
+            Step::EndSessions(run) => done(cells::end_sessions(Some(&self.entry(run.entry)), run)),
             Step::CloseSession {
                 client,
                 route,
@@ -220,7 +220,7 @@ impl<'b> Starts<'b> {
                 let ended = watch::end_job(self, run);
                 // The plan takes the job for gone whatever comes of this.
                 let cache = jobs::cache_end(run);
-                devices::ended(run);
+                devices::ended(self, run);
                 then(ended, || cache)
             }
             #[cfg(aspis_test_build)]
@@ -239,8 +239,11 @@ impl<'b> Starts<'b> {
         let name = &*e.name;
         for route in e.routes.iter() {
             let (what, resource) = (&*route.name, route.resource);
-            // Each run gets a duplicate of its own, just before its spawn.
-            if resource == Resource::Offered {
+            // Each run gets one of its own, just before its spawn.
+            if matches!(
+                resource,
+                Resource::Offered | Resource::DeviceControl | Resource::DeviceAuthority
+            ) {
                 continue;
             }
             // Every run is routed the same.
@@ -370,6 +373,9 @@ impl<'b> Starts<'b> {
         }
         if e.jobs.keep_pages > 0 {
             to.name(KEEP_MEMORY, rows.slot(run.entry, Place::KeepObject).address)?;
+        }
+        for (name, address) in self.devices.named(run.entry) {
+            to.name(name, address)?;
         }
         let held = |what, name| {
             let slot = self.slots.grants.get(what);

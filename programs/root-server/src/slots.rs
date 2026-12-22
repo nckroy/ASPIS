@@ -15,10 +15,10 @@
 //! | 1 | B's other slots |
 //! | 1 | S's |
 //! | 1 | split between the threads that need few: K 16, the monitor 16, the device manager's 48, the power's 48 |
+//! | 2 | the halves of the boot's device memory ([`crate::devices`]) |
 //!
-//! With the root itself they are 13 of the 16 CNodes that the runtime can
-//! keep a record of. The device manager's thread has two of the other three
-//! (C20b).
+//! With the root itself they are 15 of the 16 CNodes that the runtime can
+//! keep a record of.
 //!
 //! **Each slot has one owner.** An allocator is given to one thread. A row
 //! has no allocator, since B, S and K share it, and each uses its own places
@@ -26,6 +26,7 @@
 
 use aspis_boot::ENTRIES;
 use aspis_boot::check::MAX_OFFERS;
+use aspis_boot::devices::MAX_HALVES;
 use aspis_boot::manifest::consts::MAX_SERVES;
 use aspis_rt::interfaces::cnode::v1::{self as cnode, plain::SlotName, types::Rights};
 use aspis_rt::kernel::CNode;
@@ -38,7 +39,7 @@ use idl_rt::kernel::Slot;
 use crate::grants::Held;
 
 /// The CNodes B makes.
-pub const NODES: u64 = 12;
+pub const NODES: u64 = 14;
 /// Each one's slots, as a power of two: the most that the root leaves
 /// address bits for.
 const RADIX: u8 = 7;
@@ -54,13 +55,13 @@ const _: () = assert!(ROW_NODES * ROWS_IN_NODE == ENTRIES);
 pub const SPAWNS_IN_NODE: usize = 8;
 const SPAWN_NODES: usize = ENTRIES / SPAWNS_IN_NODE;
 
-const _: () = assert!(ROW_NODES + 1 + SPAWN_NODES + 3 == NODES as usize);
+const _: () = assert!(ROW_NODES + 1 + SPAWN_NODES + 3 + 2 == NODES as usize);
+const _: () = assert!(2 << RADIX == MAX_HALVES);
 
 /// What the split CNode gives each thread (the crate's docs name them).
 pub const KERNEL_SLOTS: u64 = 16;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub const MONITOR_SLOTS: u64 = 16;
-/// C20b's.
 pub const DEVICES_SLOTS: u64 = 48;
 /// C72's.
 pub const SHUTDOWN_SLOTS: u64 = 48;
@@ -208,6 +209,8 @@ pub struct Slots {
     pub monitor: Option<Free>,
     pub devices: Option<Free>,
     pub shutdown: Option<Free>,
+    /// B: for the halves of the boot's device memory.
+    pub halves: Option<[Free; 2]>,
 }
 
 impl Slots {
@@ -241,6 +244,7 @@ impl Slots {
         let devices = kernel.split_off(DEVICES_SLOTS);
         let monitor = kernel.split_off(MONITOR_SLOTS);
         debug_assert_eq!(kernel.remaining(), KERNEL_SLOTS);
+        let halves = Some([node(), node()]);
         Slots {
             rows,
             grants,
@@ -251,6 +255,7 @@ impl Slots {
             monitor,
             devices,
             shutdown,
+            halves,
         }
     }
 }

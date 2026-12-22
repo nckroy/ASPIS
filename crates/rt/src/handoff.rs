@@ -11,9 +11,12 @@
 //!
 //! It is a place for one value, not a lock and not a queue. Neither side
 //! ever waits.
+//!
+//! [`InPlace`] is for a value that is too large for a stack: it stays in
+//! its static, and one thread gets it, for good.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Nothing is there.
 const EMPTY: u8 = 0;
@@ -82,5 +85,39 @@ impl<T> Handoff<T> {
         let value = unsafe { (*self.value.get()).take() };
         self.state.store(EMPTY, Ordering::Release);
         value
+    }
+}
+
+/// A value that one thread gets, once and for good, and that is never moved
+/// (module docs).
+#[derive(Debug)]
+pub struct InPlace<T> {
+    given: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: `take` gives the one reference to the value there ever is, to the
+// thread that found `given` false, and nothing else touches it. So the value
+// goes to one thread, which `T: Send` allows.
+unsafe impl<T: Send> Sync for InPlace<T> {}
+
+impl<T> InPlace<T> {
+    pub const fn new(value: T) -> InPlace<T> {
+        InPlace {
+            given: AtomicBool::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    /// The value. None from the second call on.
+    // The flag makes sure that no second reference is ever made.
+    #[allow(clippy::mut_from_ref)]
+    pub fn take(&'static self) -> Option<&'static mut T> {
+        if self.given.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        // SAFETY: the flag lets one call past, ever, so this is the only
+        // reference to the value. It lives as long as the static.
+        Some(unsafe { &mut *self.value.get() })
     }
 }

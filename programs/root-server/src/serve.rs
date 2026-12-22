@@ -5,10 +5,10 @@
 //! interface the root server serves.
 //!
 //! Each interface has its own endpoint (ADR 0073, rule 6), and so its own
-//! thread: `aspis.manager`'s is S ([`crate::manager`]), and later the device
-//! manager's (C20b) and the power's (C72). So a request to shut down never
-//! waits behind a child's requests. Such a thread serves, does the work on
-//! its desk, and **waits for nobody**.
+//! thread: `aspis.manager`'s is S ([`crate::manager`]), the device manager's
+//! is D ([`crate::devices`]), and later the power's (C72). So a request to
+//! shut down never waits behind a child's requests. Such a thread serves,
+//! does the work on its desk, and **waits for nobody**.
 
 use aspis_boot::badge::Run;
 use aspis_boot::cells::Work;

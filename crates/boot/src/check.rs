@@ -83,9 +83,10 @@ pub const ROOT_SHARES: [(u32, u32); 3] = [
 ];
 /// What a test build's boot monitor takes besides: 2%.
 pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
-/// What the thread that serves `aspis.device_authority` takes of core 0,
-/// once there is one (C20b).
-pub const DEVICES_SHARE: Option<(u32, u32)> = None;
+/// What the thread that serves `aspis.device_authority` takes of core 0
+/// (C20b): 1%. A device manager asks for some eight drivers in a boot, and
+/// each request takes the thread well under a millisecond.
+pub const DEVICES_SHARE: Option<(u32, u32)> = Some((1_000, 100_000));
 /// What the thread that shuts the node down takes of core 0 (C72): 1%. It
 /// waits until the end. In a shutdown it changes shares with the boot
 /// thread.

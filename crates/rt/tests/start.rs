@@ -9,7 +9,7 @@ use aspis_rt::cspace;
 use aspis_rt::library::InstallError;
 use aspis_rt::slots::Slots;
 use aspis_rt::start::{Effects, FREE, Failure, Start, prepare, startup};
-use aspis_rt::untyped::{Pool, physical};
+use aspis_rt::untyped::{Pool, physical, placed};
 use aspis_startup_block::{
     Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, Prefix,
     SelfRecord, Systype, Writer, layout, spawn_prefix,
@@ -370,6 +370,15 @@ fn the_records_of_1_1() {
         assert_eq!(physical(start, want.len()), None);
         assert_eq!(physical(start, usize::MAX), None);
     });
+    // All of them in one walk say the same, whatever UNTYPED says.
+    let walks = |start: &Start<'_>| {
+        let one_by_one = start.block.untyped.unwrap();
+        let one_by_one = one_by_one.iter().enumerate();
+        let one_by_one = one_by_one.filter_map(|(k, (at, p))| Some((at, p, physical(start, k)?)));
+        assert!(placed(start).eq(one_by_one));
+    };
+    start_of(pieces(7), &walks);
+    start_of(pieces(4), &walks);
     // The boot capability space was full: UNTYPED stops first.
     start_of(pieces(4), &|start| {
         assert_eq!(physical(start, 3), Some(want[3].0));
@@ -385,6 +394,7 @@ fn the_records_of_1_1() {
     wrong[1].bits = 22;
     wrong[2].device = true;
     start_of(wrong, &|start| {
+        walks(start);
         assert_eq!(physical(start, 0), Some(want[0].0));
         assert_eq!(physical(start, 1), None);
         assert_eq!(physical(start, 2), None);
@@ -449,4 +459,17 @@ fn the_free_range_is_given_once() {
         (FREE.start, FREE.end)
     );
     assert_eq!(with(layout::LIBRARY_BASE), None, "given already");
+}
+
+/// Nothing before the start recorded one, and then the octets where they
+/// are.
+#[test]
+fn the_environment_is_lent_where_it_is() {
+    use aspis_rt::start::{environment, install_environment};
+    assert_eq!(environment(), b"");
+    let octets: &'static [u8] = b"RUN=1\0";
+    // SAFETY: a static, which never changes.
+    unsafe { install_environment(octets.as_ptr() as usize, octets.len()) };
+    assert_eq!(environment(), octets);
+    assert_eq!(environment().as_ptr(), octets.as_ptr());
 }

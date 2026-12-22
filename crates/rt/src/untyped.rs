@@ -76,6 +76,48 @@ pub fn physical(start: &Start<'_>, k: usize) -> Option<u64> {
     (bits == piece.bits && device == piece.device).then_some(base)
 }
 
+/// Every piece of UNTYPED with its physical address, for the root server:
+/// its capability's address, what it is, and where it starts. One that
+/// [`physical`] gives no address for is left out. It walks the pieces once,
+/// so whoever wants more than one address uses this.
+pub fn placed<'s>(
+    start: &'s Start<'_>,
+) -> impl Iterator<Item = (u64, aspis_startup_block::Piece, u64)> + 's {
+    let ranges = start.block.ranges.iter().flat_map(|r| r.iter());
+    let bases = ranges.flat_map(|r| {
+        let all = kmem::untyped::split(r.base, r.end(), r.device);
+        all.map(move |(base, bits)| (base, bits, r.device))
+    });
+    let pieces = start.block.untyped.iter().flat_map(|u| u.iter());
+    pieces
+        .zip(bases)
+        .filter_map(|((address, piece), (base, bits, device))| {
+            let same = bits == piece.bits && device == piece.device;
+            same.then_some((address, piece, base))
+        })
+}
+
+/// Makes `count` objects of `ty` from the untyped memory at `from` into
+/// consecutive slots from `dest`: for memory that is in no [`Pool`], as
+/// device memory never is.
+pub fn retype(
+    from: u64,
+    ty: Object,
+    count: u64,
+    dest: &CSlot,
+) -> Result<(), CallError<'static, untyped::errors::Error<'static>>> {
+    untyped::Calls::retype(
+        &Untyped::from(Slot(from)),
+        ty.kind(),
+        ty.size_arg(),
+        Slot(dest.root),
+        dest.node_index,
+        dest.node_depth,
+        dest.offset,
+        count,
+    )
+}
+
 /// What a retype makes, with the size argument retype takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -334,18 +376,7 @@ impl<const N: usize> Pool<N> {
     /// Makes `count` objects of `ty` into consecutive slots from `dest`.
     /// Returns the index of the piece it used.
     pub fn retype(&mut self, ty: Object, count: u64, dest: &CSlot) -> Result<usize, AllocError> {
-        self.with_piece(ty.bits(), count, |u| {
-            untyped::Calls::retype(
-                &u,
-                ty.kind(),
-                ty.size_arg(),
-                Slot(dest.root),
-                dest.node_index,
-                dest.node_depth,
-                dest.offset,
-                count,
-            )
-        })
+        self.with_piece(ty.bits(), count, |u| retype(u.address(), ty, count, dest))
     }
 
     /// Makes an anonymous memory object of `pages` pages into `dest`: its

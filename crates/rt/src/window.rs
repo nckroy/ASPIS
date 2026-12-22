@@ -30,6 +30,9 @@
 //!   volatile accesses: another process, or the kernel, may use the same
 //!   pages, so no reference into them is ever made.
 //!
+//! A driver has two more ([`Mmio`] and [`Dma`]), for a device's registers
+//! and for the memory it shares with the device.
+//!
 //! **Areas.** A window lies in an [`Area`]: a range of the process's own
 //! address space that its holder alone maps and unmaps. Making one is the
 //! single promise ([`Area::new`] is `unsafe`); windows are then made inside
@@ -56,11 +59,16 @@
 //! nothing: the caller passes memory of its own at the window's address,
 //! and the backend sees the calls.
 
+mod device;
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use aspis_interfaces::aspis::kernel::{address_space::v1 as space, memory::v1 as memory};
 use idl_rt::error::{CallError, ErrorKind, Outcome};
 
 use crate::kernel::{AddressSpace, Memory};
-use core::sync::atomic::{AtomicU64, Ordering};
+
+pub use device::{DeviceError, Dma, Mmio};
 
 /// A page.
 const PAGE: u64 = 4096;

@@ -6,9 +6,9 @@
 mod common;
 
 use aspis_kil_format::word::Error;
-use aspis_rt::abi::{address_space_v1, memory_v1};
-use aspis_rt::kernel::{AddressSpace, Memory};
-use aspis_rt::window::{Area, IMMUTABLE, Ro, Rw, WindowError};
+use aspis_rt::abi::{address_space_v1, device_memory_v1, memory_v1};
+use aspis_rt::kernel::{AddressSpace, DeviceMemory, Memory};
+use aspis_rt::window::{Area, Dma, IMMUTABLE, Mmio, Ro, Rw, WindowError};
 use common::{Answer, recorder};
 use idl_rt::kernel::Slot;
 
@@ -220,4 +220,99 @@ fn areas_split_join_and_come_back() {
     assert_eq!(two.join(rest).unwrap().pages(), 3);
     assert!(seen.borrow().len() >= 6);
     mem.0[0] = 1;
+}
+
+/// Whether `f` panics.
+fn panics(f: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+}
+
+#[test]
+fn a_devices_registers() {
+    let mut mem = Box::new(Pages([0; 3 * 4096]));
+    let at = mem.0.as_mut_ptr() as u64;
+    let space = AddressSpace::from(Slot(0x20));
+    let seen = recorder(|_| Answer::default());
+    // SAFETY: `mem` is the tests' own, valid for reads and writes while the
+    // window lives, and nothing else touches it meanwhile.
+    let area = unsafe { Area::new(space, at, 2) }.unwrap();
+    let m = Mmio::map_in(area, DeviceMemory::from(Slot(0x40)), 5).unwrap();
+    let map = seen.borrow().last().unwrap().clone();
+    assert_eq!(
+        (map.interface, map.method, map.target),
+        (
+            device_memory_v1::INTERFACE,
+            device_memory_v1::map::INDEX,
+            0x40
+        )
+    );
+    // space, address, offset, pages, rights (read and write), timeout.
+    assert_eq!(map.input, vec![0x20, at, 5, 2, 3, 0]);
+    assert_eq!((m.address(), m.len()), (at, 2 * 4096));
+
+    m.write32(0xffc, 0x0403_0201);
+    m.write16(0x1000, 0x0605);
+    m.write8(0x1002, 7);
+    assert_eq!(
+        (0xffc..0x1003).map(|n| m.read8(n)).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7]
+    );
+    assert_eq!(
+        (m.read16(0xffe), m.read32(0x1000)),
+        (0x0403, 0x0007_0605),
+        "little-endian"
+    );
+    m.write32(0x1ffc, 9);
+    assert_eq!(m.read8(0x1ffc), 9, "the last word");
+    // Out of place: past the end, over it, and at no multiple.
+    assert!(panics(|| m.write8(0x2000, 1)));
+    assert!(panics(|| _ = m.read32(0x2000)));
+    assert!(panics(|| _ = m.read32(0xffe)));
+    assert!(panics(|| m.write16(1, 1)));
+    assert!(panics(|| _ = m.read32(u64::MAX - 3)));
+    assert_eq!(m.unmap().unwrap().pages(), 2);
+    assert_eq!(mem.0[0xffc..0x1003], [1, 2, 3, 4, 5, 6, 7]);
+    assert!(mem.0[0x2000..].iter().all(|&b| b == 0));
+
+    // A refusal gives the area back.
+    recorder(|_| Answer {
+        word: Error::own(7).word(),
+        output: vec![],
+    });
+    // SAFETY: as above.
+    let area = unsafe { Area::new(space, at, 1) }.unwrap();
+    let (area, _) = Mmio::map_in(area, DeviceMemory::from(Slot(0x40)), 0).unwrap_err();
+    assert_eq!(area.base(), at);
+}
+
+#[test]
+fn memory_shared_with_a_device() {
+    let mut mem = Box::new(Pages([0xff; 3 * 4096]));
+    let at = mem.0.as_mut_ptr() as u64;
+    let _seen = backend(2, 0);
+    // SAFETY: `mem` is the tests' own, valid for reads and writes while the
+    // window lives, and nothing else touches it meanwhile.
+    let area = unsafe { Area::new(AddressSpace::from(Slot(0x20)), at, 2) }.unwrap();
+    let w = Dma::from(Rw::map_in(area, Memory::from(Slot(0x30)), 0).unwrap());
+    assert_eq!(w.len(), 2 * 4096);
+    w.zero();
+    w.write64(8, 0x0807_0605_0403_0201);
+    w.publish();
+    w.write16(16, 0x0a09);
+    w.full();
+    w.write8(18, 11);
+    w.acquire();
+    let mut out = [0; 12];
+    w.copy_out(7, &mut out);
+    assert_eq!(out, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    w.copy_in(0x1ffd, &[1, 2, 3]);
+    assert_eq!(w.read32(0x1ffc), 0x0302_0100);
+    assert_eq!((w.read8(9), w.read16(10)), (2, 0x0403));
+    assert_eq!(w.read64(8), 0x0807_0605_0403_0201);
+    assert!(panics(|| w.write64(0x1ffc, 0)));
+    assert!(panics(|| _ = w.read64(4)));
+    assert!(panics(|| w.copy_in(0x1ffe, &[1, 2, 3])));
+    assert!(panics(|| w.copy_out(0x2000, &mut [0])));
+    assert_eq!(w.into_window().unmap().unwrap().pages(), 2);
+    assert!(mem.0[0x2000..].iter().all(|&b| b == 0xff));
 }

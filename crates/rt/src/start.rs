@@ -42,7 +42,7 @@
 //! its start and `main` need faults on its stack's guard (kernel
 //! specification K65, "The default layout").
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aspis_startup_block::{Block, MAX_PIECES, Prefix, Systype, layout};
 
@@ -141,6 +141,12 @@ impl<'a> Start<'a> {
         unsafe { Area::new(space, FREE.start, pages) }
     }
 
+    /// The environment, which the creator mapped for the process's life:
+    /// empty if it gave none.
+    pub fn environment(&self) -> &'static [u8] {
+        environment()
+    }
+
     /// The processor features every core has
     /// (`aspis_startup_block::feature`): 0 when the block doesn't say, as a
     /// 1.0 block doesn't. The word never changes once the process runs, so
@@ -166,6 +172,35 @@ impl<'a> Start<'a> {
     pub fn systype(&self) -> Option<Systype> {
         self.block.namespace?.systype
     }
+}
+
+/// Where the environment is: its address, and its length, which is written
+/// last. 0 octets until [`install_environment`].
+static ENVIRONMENT: (AtomicUsize, AtomicUsize) = (AtomicUsize::new(0), AtomicUsize::new(0));
+
+/// Records where the environment is, for [`environment`]. [`run`] does it.
+///
+/// # Safety
+///
+/// `length` octets at `address` are readable and never change, for the
+/// process's life, as K65 has it of the creator's mapping.
+pub unsafe fn install_environment(address: usize, length: usize) {
+    ENVIRONMENT.0.store(address, Ordering::Relaxed);
+    ENVIRONMENT.1.store(length, Ordering::Release);
+}
+
+/// The process's environment. Empty before the start recorded it, and in a
+/// process without one.
+pub fn environment() -> &'static [u8] {
+    let length = ENVIRONMENT.1.load(Ordering::Acquire);
+    if length == 0 {
+        return &[];
+    }
+    let p = core::ptr::with_exposed_provenance::<u8>(ENVIRONMENT.0.load(Ordering::Relaxed));
+    // SAFETY: `install_environment`'s caller's promise: these octets are
+    // readable and never change, for the process's life. The address was
+    // written before the length, which was seen.
+    unsafe { core::slice::from_raw_parts(p, length) }
 }
 
 /// Why the start failed, before `main`.
@@ -280,7 +315,9 @@ pub fn startup<'a>(
 /// the request-ID prefix ever written again (K67). MAIN_THREAD's thread pointer and IPC buffer are
 /// mapped read-write for the main thread, as the creator's start area
 /// maps them, and LIBRARY's range holds the kernel interface library,
-/// mapped as the library's `install` requires. The thread is the
+/// mapped as the library's `install` requires. ENVIRONMENT's range, if
+/// there is one, is mapped readable for the process's life, and nobody
+/// writes its memory again. The thread is the
 /// process's main thread, at its start, and `run` is called once.
 #[cfg(target_os = "none")]
 pub unsafe fn run(block: *const u8, main: fn(&mut Start<'_>) -> u64) -> ! {
@@ -370,6 +407,12 @@ pub unsafe fn run(block: *const u8, main: fn(&mut Start<'_>) -> u64) -> ! {
         Ok(s) => s,
         Err(f) => start_failed(f.code()),
     };
+    if let Some(e) = start.block.environment {
+        // SAFETY: the caller's promise that this is the block its creator
+        // made: ENVIRONMENT names a mapping for the process's life, which
+        // is read-only and whose memory nobody writes again (K65).
+        unsafe { install_environment(e.address as usize, e.length as usize) };
+    }
 
     // 4. The program.
     exit(main(&mut start))

@@ -17,6 +17,8 @@ use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::badge::Run;
 use aspis_boot::cells::{Mailbox, Table, Work};
+use aspis_boot::devices::routed;
+use aspis_boot::manifest::types::{Entry, Resource};
 use aspis_boot::plan::SLOW_ANSWER_MS;
 use aspis_rt::interfaces::eventcount::v1 as eventcount;
 use aspis_rt::kernel::Eventcount;
@@ -115,14 +117,32 @@ pub struct Desk {
 pub static SERVE: Desk = Desk::new("the manager thread");
 /// K's.
 pub static KERNEL: Desk = Desk::new("the kernel's messages thread");
-/// That of the thread that serves the device manager. C20b starts one.
+/// That of the thread that serves the device manager.
 pub static DEVICES: Desk = Desk::new("the device manager's thread");
 /// That of the thread that serves the machine's power. C72 starts one.
 pub static SHUTDOWN: Desk = Desk::new("the shutdown thread");
 
-/// The threads that serve sessions, in the order B asks them to end a
-/// run's: S first, so the run can hand over nothing more.
-static SERVING: [&Desk; 3] = [&SERVE, &DEVICES, &SHUTDOWN];
+/// The threads that serve sessions, each with the resource whose route gives
+/// a process a session with it. Every process has one with S. They are in
+/// the order in which B asks them to end a run's: S first, so the run can
+/// hand over nothing more.
+static SERVING: [(&Desk, Option<Resource>); 3] = [
+    (&SERVE, None),
+    (&DEVICES, Some(Resource::DeviceAuthority)),
+    (&SHUTDOWN, Some(Resource::RootInterface)),
+];
+
+/// The desks of the threads that a process with these routes has a session
+/// with. B asks no other: each has a small share of the core, and B would
+/// wait for it at every start and end.
+fn serving<'e>(e: Option<&'e Entry<'_>>) -> impl Iterator<Item = &'static Desk> + 'e {
+    let has = move |r| match r {
+        None => true,
+        Some(r) => e.is_some_and(|e| routed(e, r)),
+    };
+    let all = SERVING.iter().filter(move |(_, r)| has(*r));
+    all.map(|(desk, _)| *desk).filter(|d| d.bell.hangs())
+}
 
 impl Desk {
     const fn new(who: &'static str) -> Desk {
@@ -196,11 +216,22 @@ impl Desk {
     }
 }
 
-/// B: has every serving thread that runs end a run's sessions. False if one
-/// of them couldn't.
-pub fn end_sessions(run: Run) -> bool {
+/// B: has each serving thread that a run of this entry has a session with
+/// make it. False if one of them couldn't: then the run has none.
+pub fn issue_sessions(e: &Entry<'_>, run: Run) -> bool {
+    let all = serving(Some(e)).all(|desk| desk.ask(Work::Issue, run));
+    // Nothing comes of ending one that never was.
+    if !all {
+        let _ = end_sessions(Some(e), run);
+    }
+    all
+}
+
+/// B: has the same threads end the run's sessions. False if one of them
+/// couldn't. Without an entry it is S alone.
+pub fn end_sessions(e: Option<&Entry<'_>>, run: Run) -> bool {
     let mut all = true;
-    for desk in SERVING.iter().filter(|d| d.bell.hangs()) {
+    for desk in serving(e) {
         all &= desk.ask(Work::End, run);
     }
     all

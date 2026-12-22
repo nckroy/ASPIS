@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! [`Handoff`]: each value goes from one thread to one other, once.
+//! [`Handoff`]: each value goes from one thread to one other, once; and
+//! [`InPlace`], which one thread gets.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aspis_rt::handoff::Handoff;
+use aspis_rt::handoff::{Handoff, InPlace};
 
 #[test]
 fn a_value_goes_once() {
@@ -70,4 +71,25 @@ fn no_value_is_lost_or_doubled() {
     let mut taken = taken;
     taken.sort_unstable();
     assert_eq!(taken, (0..2 * EACH).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_value_in_its_place_goes_to_one_thread() {
+    static PLACE: InPlace<[u64; 512]> = InPlace::new([7; 512]);
+    let takers: Vec<_> = (0..8)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let mine = PLACE.take()?;
+                assert_eq!(*mine, [7; 512]);
+                mine[n] = 0;
+                Some(mine.iter().sum::<u64>())
+            })
+        })
+        .collect();
+    let got: Vec<u64> = takers
+        .into_iter()
+        .filter_map(|t| t.join().unwrap())
+        .collect();
+    assert_eq!(got, [7 * 511]);
+    assert!(PLACE.take().is_none());
 }

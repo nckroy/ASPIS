@@ -85,7 +85,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
     match route.resource {
         Resource::Seed => entropy::seed(&on.boot),
         Resource::DeviceTree => devices::device_tree(&on.boot),
-        Resource::DeviceControl => devices::control(),
+        Resource::DeviceControl => devices::control(on, run),
         Resource::DeviceAuthority => devices::authority(),
         Resource::Framebuffer => display::framebuffer(&on.boot),
         Resource::BootFramebuffer => display::boot_framebuffer(),

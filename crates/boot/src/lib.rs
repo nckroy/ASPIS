@@ -14,6 +14,7 @@
 //! - [`cells`]: how the root server's threads tell each other things;
 //! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
+//! - [`devices`]: what a driver's entry gets of the hardware;
 //! - [`shutdown`]: the order of an orderly shutdown;
 //! - [`originals`]: which of the node's memory goes where;
 //! - [`command`]: the boot monitor's input and commands, in test builds.
@@ -34,6 +35,7 @@ pub mod badge;
 pub mod cells;
 pub mod check;
 pub mod command;
+pub mod devices;
 pub mod env;
 pub mod originals;
 pub mod plan;
