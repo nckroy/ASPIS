@@ -190,7 +190,7 @@ fn what_each_device_interface_declares() {
                 "error no_such_buffer!",
                 "error bad_damage!",
                 "error not_supported!",
-                "error output_gone!",
+                "error output_gone",
                 "error buffer_lost",
                 "error no_memory!",
                 "outputs",

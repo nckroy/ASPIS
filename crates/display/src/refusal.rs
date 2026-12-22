@@ -19,9 +19,10 @@ pub enum Refusal {
     NoSuchBuffer,
     BadDamage,
     NotSupported,
+    /// Part of a frame's damage may have been written, and a claim that the
+    /// session had may be gone.
     OutputGone,
-    /// The only one after which something may have changed: part of the
-    /// damage may be on the screen.
+    /// Part of the damage may be on the screen.
     BufferLost,
     NoMemory,
 }

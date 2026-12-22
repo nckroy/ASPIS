@@ -14,7 +14,8 @@ edition 2026;
 //! session doesn't share them, and they end with the session. A newer
 //! session of the same grant takes the output over, and the older one's
 //! buffers end, so a client that starts again isn't locked out by its own
-//! dead session. When a claim ends, the screen keeps its last picture.
+//! dead session. The older session can't take it back while the newer one has
+//! it. When a claim ends, the screen keeps its last picture.
 //!
 //! **Frames.** Each output numbers what is presented on it from 1 in each
 //! run of the driver, and never goes back in it. A client that binds again
@@ -103,7 +104,8 @@ interface display {
     [refused]
     error no_such_output = 1;
 
-    /// A session of another grant has claimed the output.
+    /// A session of another grant has claimed the output, or a newer session
+    /// of the same grant has.
     [refused]
     error already_claimed = 2;
 
@@ -139,9 +141,11 @@ interface display {
     [refused]
     error not_supported = 8;
 
-    /// The output is no longer this driver's: another driver has changed what
-    /// is scanned out, and retired the boot framebuffer first (rule 6).
-    [refused]
+    /// The output is no longer this driver's: another driver changes what is
+    /// scanned out, and has retired the boot framebuffer first (rule 6). It
+    /// may do so while a frame is copied. Then part of the damage may have
+    /// been written, and no frame was counted. A claim that is answered so
+    /// leaves the session with no claim and no buffers.
     error output_gone = 9;
 
     /// The buffer's memory couldn't be read under the damage: the client

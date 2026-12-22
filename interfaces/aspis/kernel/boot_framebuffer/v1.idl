@@ -102,6 +102,11 @@ interface boot_framebuffer {
     /// Moves to retired, from any state, before a display driver changes the
     /// scan-out. No panic is drawn from then on. When the state is retired
     /// already, it does nothing.
+    ///
+    /// It stops only the kernel. Whoever has the framebuffer's memory mapped
+    /// can still write there, and sees the retire only when it next asks for
+    /// the state. So a driver that goes on using the same memory has that
+    /// mapping taken away first.
     [requires(write)]
     @2 retire() error(invalid_capability, wrong_kind, missing_right);
 

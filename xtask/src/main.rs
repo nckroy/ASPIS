@@ -1290,13 +1290,17 @@ fn test(host_only: bool) {
     // (`test.panic=fault`), so the report is the exception path's: the
     // exception's `elr` and `lr`, and a walk from the interrupted frame.
     // The plain `panic!` path's walk is checked in the kernel
-    // (`debug::symbols`'s test).
+    // (`debug::symbols`'s test). Nothing has claimed the screen, as in a
+    // production image so far, and the picture must show the report below
+    // the title (ADR 0042, rule 7).
     let opts = qemu::Options {
         flavor: Flavor::Test,
         config: "a72-v2".into(),
         args: "test.panic=fault".into(),
-        expect: Some("end of the recent system calls".into()),
+        // The report's last line, after the drawing.
+        expect: Some("panic: on the screen".into()),
         require: vec![
+            "end of the recent system calls".into(),
             "stopped 3 of 3 other cores".into(),
             format!("kernel build {build_id}"),
             "  elr +0x".into(),
@@ -1304,6 +1308,10 @@ fn test(host_only: bool) {
             " kernel_main+0x".into(),
         ],
         screenshot: Some(build_dir().join("screen-panic.png")),
+        picture: Some(qemu::Picture {
+            path: build_dir().join("screen-panic.ppm"),
+            check: report_below_the_title,
+        }),
         ..qemu::Options::default()
     };
     eprintln!("xtask: forced panic");
@@ -1348,9 +1356,40 @@ fn test(host_only: bool) {
 
 /// The background of a panic report: `kernel/src/console.rs`'s `PANIC_BG`.
 const PANIC_BACKGROUND: [u8; 3] = [0x7a, 0x1c, 0x1c];
+/// The title bar's color: `kernel/src/console.rs`'s `ACCENT`.
+const TITLE_BACKGROUND: [u8; 3] = [0x3b, 0x6e, 0xa8];
+/// The console's background: `kernel/src/console.rs`'s `BACKGROUND`.
+const CONSOLE_BACKGROUND: [u8; 3] = [0x14, 0x18, 0x1f];
 /// What the test kernel fills a screen with that something else has taken
 /// over: `kernel/src/framebuffer.rs`'s `TEST_COLOR`.
 const TEST_COLOR: [u8; 3] = [0x20, 0xd0, 0x60];
+
+/// A panic on the kernel's own console leaves the title, and puts its report
+/// on all that is below: nothing of the log's text is left there.
+fn report_below_the_title(p: &ppm::Ppm) -> Result<(), String> {
+    if let Some(c) = p.row(0).iter().find(|c| **c != TITLE_BACKGROUND) {
+        return Err(format!(
+            "the first row of pixels has {c:02x?}, not only the title's background"
+        ));
+    }
+    let of_report = |y: &usize| p.row(*y).iter().all(|c| *c == PANIC_BACKGROUND);
+    let top = (0..p.height)
+        .find(of_report)
+        .ok_or("no row of pixels is the report's background")?;
+    if !of_report(&(p.height - 1)) {
+        return Err("the last row of pixels isn't the report's background".into());
+    }
+    let mut below = (top..p.height).flat_map(|y| p.row(y));
+    if below.clone().any(|c| *c == CONSOLE_BACKGROUND) {
+        return Err(format!(
+            "the log's text is still there, below row {top}, where the report starts"
+        ));
+    }
+    if below.all(|c| *c == PANIC_BACKGROUND) {
+        return Err("nothing is written below the title".into());
+    }
+    Ok(())
+}
 
 /// A panic after a claim takes the whole screen: its first and last rows of
 /// pixels are the report's background, and none of what was there is left.
@@ -2337,6 +2376,55 @@ fn lint() {
 mod tests {
     use super::*;
     use aspis_elf::writer::{Writer, layout};
+
+    /// A picture of rows of one color each, and one pixel of another.
+    fn picture(rows: &[[u8; 3]], (x, y, c): (usize, usize, [u8; 3])) -> ppm::Ppm {
+        let mut file = format!("P6\n4 {}\n255\n", rows.len()).into_bytes();
+        let pixels = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| (0..4).flat_map(move |j| if (j, i) == (x, y) { c } else { *row }));
+        file.extend(pixels);
+        ppm::Ppm::parse(&file).unwrap()
+    }
+
+    #[test]
+    fn a_panics_picture_is_judged_by_its_state() {
+        const T: [u8; 3] = TITLE_BACKGROUND;
+        const L: [u8; 3] = CONSOLE_BACKGROUND;
+        const P: [u8; 3] = PANIC_BACKGROUND;
+        const C: [u8; 3] = TEST_COLOR;
+        let ink = [0xd8, 0xde, 0xe9];
+        // While the kernel draws: the title, the logo, and the report below.
+        let kernel = |rows: &[[u8; 3]], pixel| report_below_the_title(&picture(rows, pixel));
+        assert_eq!(kernel(&[T, L, P, P, P], (1, 3, ink)), Ok(()));
+        for (rows, pixel) in [
+            // Nothing drawn, or no text.
+            ([T, L, L, L, L], (1, 3, ink)),
+            ([T, L, P, P, P], (0, 1, ink)),
+            // The report over the title, or not down to the last row.
+            ([P, P, P, P, P], (1, 3, ink)),
+            ([T, L, P, P, L], (1, 3, ink)),
+            // The log's text still there.
+            ([T, L, P, L, P], (1, 3, ink)),
+            ([T, L, P, P, P], (1, 3, L)),
+        ] {
+            assert!(kernel(&rows, pixel).is_err(), "{rows:02x?} {pixel:02x?}");
+        }
+        // After a claim, and after a retire.
+        let claimed = |rows: &[[u8; 3]], pixel| whole_screen_report(&picture(rows, pixel));
+        assert_eq!(claimed(&[P, P, P], (1, 1, ink)), Ok(()));
+        for (rows, pixel) in [
+            ([P, P, P], (1, 1, P)),
+            ([P, P, P], (1, 1, C)),
+            ([T, P, P], (1, 1, ink)),
+            ([P, P, C], (1, 1, ink)),
+        ] {
+            assert!(claimed(&rows, pixel).is_err(), "{rows:02x?} {pixel:02x?}");
+        }
+        assert_eq!(untouched_screen(&picture(&[C, C], (0, 0, C))), Ok(()));
+        assert!(untouched_screen(&picture(&[C, C], (3, 1, P))).is_err());
+    }
 
     #[test]
     fn a_kept_core_is_reassembled_from_its_lines() {

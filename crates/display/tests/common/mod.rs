@@ -42,6 +42,24 @@ pub struct Faults {
     pub read: Option<u32>,
     pub map: Option<NotMapped2>,
     pub unmap: bool,
+    /// Another driver retires the framebuffer during the read after this
+    /// many more.
+    pub retire: Option<u32>,
+}
+
+/// Whether a count of `Faults` has run out: then it is over.
+fn due(left: &mut Option<u32>) -> bool {
+    match left {
+        Some(0) => {
+            *left = None;
+            true
+        }
+        Some(n) => {
+            *n -= 1;
+            false
+        }
+        None => false,
+    }
 }
 
 /// `NotMapped`, for a test to compare.
@@ -67,6 +85,8 @@ pub struct Fake {
     pub reads: u64,
     /// Whether a read has failed since the last look.
     pub unreadable: bool,
+    /// The octets written after the framebuffer was retired.
+    pub late: usize,
 }
 
 impl Fake {
@@ -81,6 +101,7 @@ impl Fake {
             faults: Faults::default(),
             reads: 0,
             unreadable: false,
+            late: 0,
         }
     }
 
@@ -152,17 +173,10 @@ impl Port for Fake {
         assert!(!self.stuck[place]);
         let end = offset + out.len() as u64;
         assert!(end <= pages * PAGE, "a read past the mapping");
-        let failed = match &mut self.faults.read {
-            Some(0) => {
-                self.faults.read = None;
-                true
-            }
-            Some(n) => {
-                *n -= 1;
-                false
-            }
-            None => false,
-        };
+        if due(&mut self.faults.retire) {
+            self.state = State::Retired;
+        }
+        let failed = due(&mut self.faults.read);
         let m = &self.memories[memory];
         if failed || m.gone {
             self.unreadable = true;
@@ -174,11 +188,15 @@ impl Port for Fake {
 
     fn write(&mut self, offset: u64, octets: &[u8]) {
         let at = offset as usize;
+        if self.state == State::Retired {
+            self.late += octets.len();
+        }
         self.screen[at..at + octets.len()].copy_from_slice(octets);
     }
 
     fn presented(&mut self, frame: u64) {
         assert_eq!(frame, self.count + 1, "a frame out of turn");
+        assert_ne!(self.state, State::Retired, "a frame nobody sees");
         self.count = frame;
     }
 }

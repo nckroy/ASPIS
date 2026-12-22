@@ -12,7 +12,9 @@
 //!   exactly its buffers; without an owner there is none;
 //! - every mapping is a buffer's, or one that couldn't be taken away;
 //! - the screen shows what the frames that succeeded give. Under the damage
-//!   of a frame that was lost, a pixel is the old one or the new one;
+//!   of a frame that was lost, a pixel is the old one or the new one. So it is
+//!   when the framebuffer is retired during the copy, and then at most one
+//!   row was written after the retire;
 //! - both counts stand at the last frame;
 //! - one frame read no more than its bound.
 //!
@@ -86,8 +88,10 @@ struct Buffer {
 
 struct Client {
     grant: u8,
-    /// Its session's badge, and whether the session lives.
+    /// Its session's badge, which another session may have had, its number,
+    /// and whether it lives.
     badge: u64,
+    session: u64,
     lives: bool,
     /// The IDs that it ever got, its earlier runs' too.
     ids: Vec<u32>,
@@ -100,6 +104,10 @@ struct Totals {
     lost: u64,
     imports: u64,
     takeovers: u64,
+    /// Claims of a session older than the owner's.
+    late_claims: u64,
+    /// Frames during whose copy the framebuffer was retired.
+    cut: u64,
     refused: u64,
     stuck: u64,
     ended: u64,
@@ -111,7 +119,7 @@ struct World {
     out: Output<u8>,
     port: Fake,
     clients: Vec<Client>,
-    next_badge: u64,
+    next_session: u64,
     // The model.
     owner: Option<usize>,
     buffers: Vec<Buffer>,
@@ -135,9 +143,10 @@ impl World {
             let m = port.memory(1 + rng.below(2) as usize, i + 1);
             port.memories[m].anonymous = !rng.one_in(12);
         }
-        let client = |grant, badge| Client {
+        let client = |grant, session| Client {
             grant,
-            badge,
+            badge: session,
+            session,
             lives: true,
             ids: Vec::new(),
         };
@@ -148,7 +157,7 @@ impl World {
             screen: port.screen.clone(),
             port,
             clients: vec![client(1, 1), client(1, 2), client(2, 3)],
-            next_badge: 4,
+            next_session: 4,
             owner: None,
             buffers: Vec::new(),
             last_id: 0,
@@ -159,6 +168,7 @@ impl World {
     fn by(&self, c: usize) -> Owner<u8> {
         Owner {
             badge: self.clients[c].badge,
+            session: self.clients[c].session,
             grant: self.clients[c].grant,
         }
     }
@@ -178,7 +188,7 @@ impl World {
     fn meddle(&mut self) {
         let r = &mut self.rng;
         let f = &mut self.port.faults;
-        match r.below(9) {
+        match r.below(10) {
             0 => f.read = Some(r.below(12) as u32),
             1 => f.map = Some([NotMapped2::NoMemory, NotMapped2::Memory][r.below(2) as usize]),
             2 => f.unmap = r.one_in(2),
@@ -187,6 +197,7 @@ impl World {
                 self.port.memories[m].gone = r.one_in(3);
             }
             4 if r.one_in(30) => self.port.state = State::Retired,
+            5 if r.one_in(10) => f.retire = Some(r.below(12) as u32),
             // The client draws its next picture.
             _ => {
                 let m = r.below(5) as usize;
@@ -212,6 +223,9 @@ impl World {
         let want = if output != 0 {
             Err(Refusal::NoSuchOutput)
         } else if other.is_some_and(|o| self.clients[o].grant != self.clients[c].grant) {
+            Err(Refusal::AlreadyClaimed)
+        } else if other.is_some_and(|o| self.clients[o].session > self.clients[c].session) {
+            t.late_claims += 1;
             Err(Refusal::AlreadyClaimed)
         } else {
             if other.is_some() {
@@ -350,7 +364,8 @@ impl World {
         let id = self.an_id(c);
         let damage = self.damage();
         let badge = self.clients[c].badge;
-        (self.port.reads, self.port.unreadable) = (0, false);
+        let before = self.port.state;
+        (self.port.reads, self.port.unreadable, self.port.late) = (0, false, 0);
         let got = (self.out).present(&mut self.port, badge, output, id, damage.iter().cloned());
 
         let f = self.frame;
@@ -369,12 +384,14 @@ impl World {
             Err(Refusal::NotClaimed)
         } else if held.is_none() {
             Err(Refusal::NoSuchBuffer)
-        } else if self.port.state == State::Retired {
+        } else if before == State::Retired {
             Err(Refusal::OutputGone)
         } else if held.is_some_and(|b| (b.size.0, b.size.1) != (f.width, f.height)) || !drawn {
             Err(Refusal::BadDamage)
         } else if self.port.unreadable {
             Err(Refusal::BufferLost)
+        } else if self.port.state == State::Retired {
+            Err(Refusal::OutputGone)
         } else {
             Ok(self.frames + 1)
         };
@@ -382,7 +399,10 @@ impl World {
 
         let bound = u64::from(f.height) * u64::from((4 * f.width).div_ceil(512) + 16);
         assert!(self.port.reads <= bound, "{} reads", self.port.reads);
-        let (Some(b), Ok(_) | Err(Refusal::BufferLost)) = (held, want) else {
+        assert!(self.port.late <= 4 * f.width as usize, "past one row");
+        let cut = before != self.port.state;
+        let copied = want.is_ok() || self.port.unreadable || cut;
+        let Some(b) = held.filter(|_| copied) else {
             assert_eq!(self.port.reads, 0, "a refused frame was read");
             t.refused += 1;
             return;
@@ -407,6 +427,8 @@ impl World {
         if want.is_ok() {
             self.frames += 1;
             t.frames += 1;
+        } else if cut {
+            t.cut += 1;
         } else {
             t.lost += 1;
         }
@@ -461,9 +483,16 @@ impl World {
                 _ => self.present(c, t),
             },
             _ => {
-                self.clients[c].badge = self.next_badge;
-                self.clients[c].lives = true;
-                self.next_badge += 1;
+                // Any badge that no other client has, its last one too.
+                let free = |b: &u64| self.clients.iter().all(|o| o.badge != *b);
+                let free: Vec<_> = (1..=6)
+                    .filter(|b| *b == self.clients[c].badge || free(b))
+                    .collect();
+                let badge = free[self.rng.below(free.len() as u64) as usize];
+                let client = &mut self.clients[c];
+                (client.badge, client.session) = (badge, self.next_session);
+                client.lives = true;
+                self.next_session += 1;
             }
         }
         self.settle();
@@ -522,4 +551,5 @@ fn three_clients_of_two_grants_share_an_output() {
     // The runs reach what they are for.
     assert!(t.frames > runs() && t.imports > runs() && t.refused > runs());
     assert!(t.lost > 100 && t.takeovers > 100 && t.stuck > 100 && t.ended > 100);
+    assert!(t.late_claims > 100 && t.cut > 100);
 }

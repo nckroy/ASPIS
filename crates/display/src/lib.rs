@@ -19,7 +19,11 @@
 //! **A claim belongs to a session.** It ends with the session
 //! ([`Output::settle`]), and a newer session of the same grant takes it
 //! over, so that a client that starts again isn't locked out by its own dead
-//! session. No buffer outlives its claim.
+//! session. An older one can't take it back. No buffer outlives its claim.
+//!
+//! **Another driver may retire the framebuffer at any moment**, a copy
+//! included. [`Output::present`] asks before each row, so at most one row is
+//! written after the retire, and once more before it counts the frame.
 //!
 //! **Work is bounded.** One [`Output::present`] draws at most one screen's
 //! worth of pixels, in pieces of [`PIECE`] octets.
@@ -125,6 +129,10 @@ pub trait Port {
 pub struct Owner<G> {
     /// The session's badge.
     pub badge: u64,
+    /// The session's number. The driver counts its sessions as they begin, so
+    /// a newer one's is larger. The badge gives no order: a badge is used
+    /// again.
+    pub session: u64,
     /// What stands for its grant.
     pub grant: G,
 }
@@ -258,7 +266,10 @@ impl<G: Copy + Eq> Output<G> {
         match self.owner {
             Some(o) if o.badge == by.badge => {}
             Some(o) if o.grant != by.grant => return Err(Refusal::AlreadyClaimed),
-            // A session of the same grant, whose older one is done with.
+            // An older session, which has lost the output to this owner or
+            // comes too late, doesn't take it from a newer one.
+            Some(o) if o.session >= by.session => return Err(Refusal::AlreadyClaimed),
+            // A newer session of the grant: the older one is done with.
             Some(_) => self.end_claim(port),
             None => {}
         }
@@ -335,7 +346,8 @@ impl<G: Copy + Eq> Output<G> {
     }
 
     /// `present`: copies the damage to the screen, and returns the frame's
-    /// number.
+    /// number. A retire during the copy ends it at the next row, and the
+    /// frame doesn't count.
     pub fn present<P: Port>(
         &mut self,
         port: &mut P,
@@ -367,9 +379,16 @@ impl<G: Copy + Eq> Output<G> {
         }
         for r in rects.iter().flatten().filter(|r| r.width > 0) {
             for y in r.y..r.y.saturating_add(r.height) {
+                if port.is_retired() {
+                    return Err(Refusal::OutputGone);
+                }
                 copy_row(port, &shape, place, &buffer, (r.x, y, r.width))
                     .map_err(|Unreadable| Refusal::BufferLost)?;
             }
+        }
+        // Retired by now, the last row may not have reached the screen.
+        if port.is_retired() {
+            return Err(Refusal::OutputGone);
         }
         self.frame = self.frame.saturating_add(1);
         port.presented(self.frame);
@@ -477,7 +496,11 @@ mod tests {
         let bgrx = PixelFormat::BGRX8888;
         let mut out = Output::new(Shape::new((1, 1, 1), bgrx, 0, 4));
         out.next_id = Some(u32::MAX - 1);
-        let by = Owner { badge: 1, grant: 1 };
+        let by = Owner {
+            badge: 1,
+            session: 1,
+            grant: 1,
+        };
         assert_eq!(out.claim(&mut Fine, by, OUTPUT), Ok(None));
         let mut import = || {
             let id = out.import(&mut Fine, 1, (), bgrx, (1, 1, 4))?;

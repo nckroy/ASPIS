@@ -436,14 +436,23 @@ crate::kernel_test!(info_is_the_boot_informations, {
     fb_.format = pixel_format::RGBX8888;
     assert_eq!(info_of(&fb_), known(P::RGBX8888));
     fb_.format = pixel_format::BITMASK;
-    for (r, g, b, want) in [
-        (0xff_0000, 0xff00, 0xff, P::BGRX8888),
-        (0xff, 0xff00, 0xff_0000, P::RGBX8888),
-        (0xff00_0000, 0xff_0000, 0xff00, P::OTHER),
-        (0xf800, 0x7e0, 0x1f, P::OTHER),
+    // With no reserved bits, a pixel of the same colors has three octets, and
+    // one of 16 bits has two: the console doesn't draw on either.
+    for (r, g, b, reserved, want, drawn) in [
+        (0xff_0000, 0xff00, 0xff, 0xff00_0000, P::BGRX8888, true),
+        (0xff, 0xff00, 0xff_0000, 0xff00_0000, P::RGBX8888, true),
+        (0xff_0000, 0xff00, 0xff, 0, P::OTHER, false),
+        (0xff, 0xff00, 0xff_0000, 0, P::OTHER, false),
+        (0xff00_0000, 0xff_0000, 0xff00, 0xff, P::OTHER, true),
+        (0xf800, 0x7e0, 0x1f, 0, P::OTHER, false),
     ] {
         (fb_.red_mask, fb_.green_mask, fb_.blue_mask) = (r, g, b);
-        assert_eq!(info_of(&fb_), known(want), "{r:#x} {g:#x} {b:#x}");
+        fb_.reserved_mask = reserved;
+        let masks = [r, g, b, reserved];
+        assert_eq!(info_of(&fb_), known(want), "{masks:#x?}");
+        let shifts = [r, g, b].map(u32::trailing_zeros);
+        let console = crate::console::shifts_of(&fb_);
+        assert_eq!(console, drawn.then_some(shifts), "{masks:#x?}");
     }
     if !here() {
         assert!(cap::cap(cboot::root_slot(cboot::BOOT_FRAMEBUFFER)).is_null());

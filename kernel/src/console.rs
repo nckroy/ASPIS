@@ -117,16 +117,7 @@ impl Console {
             }
         }
         let atlas = chosen?;
-        let shift = match fb.format {
-            pixel_format::BGRX8888 => [16, 8, 0],
-            pixel_format::RGBX8888 => [0, 8, 16],
-            pixel_format::BITMASK => [
-                fb.red_mask.trailing_zeros(),
-                fb.green_mask.trailing_zeros(),
-                fb.blue_mask.trailing_zeros(),
-            ],
-            _ => return None,
-        };
+        let shift = shifts_of(&fb)?;
         let (cols, rows) = grid_of(&fb, &atlas);
         // A title row and at least one text row, or no console.
         if rows < 3 {
@@ -387,6 +378,23 @@ impl Console {
 fn blend(from: Rgb, to: Rgb, t: u8) -> Rgb {
     let mix = |a: u8, b: u8| ((a as u32 * (255 - t as u32) + b as u32 * t as u32) / 255) as u8;
     Rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+}
+
+/// Where red, green and blue lie in a pixel of four octets. None for a
+/// format that the console doesn't know, and for masks whose highest bit
+/// isn't in the fourth octet: UEFI gives no pixel size, and such a pixel is
+/// smaller.
+pub fn shifts_of(fb: &Framebuffer) -> Option<[u32; 3]> {
+    let colors = [fb.red_mask, fb.green_mask, fb.blue_mask];
+    match fb.format {
+        pixel_format::BGRX8888 => Some([16, 8, 0]),
+        pixel_format::RGBX8888 => Some([0, 8, 16]),
+        pixel_format::BITMASK => {
+            let all = colors.iter().fold(fb.reserved_mask, |a, m| a | m);
+            (all >= 1 << 24).then(|| colors.map(u32::trailing_zeros))
+        }
+        _ => None,
+    }
 }
 
 /// A framebuffer's size in characters of `atlas`.

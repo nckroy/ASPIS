@@ -123,13 +123,15 @@ mod format {
 
 /// The interface's `pixel_format` of a framebuffer: how a pixel's octets
 /// lie in memory. A firmware may describe one of the two known formats by
-/// its masks.
+/// its masks. The reserved bits are part of that: UEFI gives no pixel size,
+/// and with none reserved the same colors are a pixel of three octets.
 fn format_of(fb: &Framebuffer) -> u64 {
-    match (fb.format, fb.red_mask, fb.green_mask, fb.blue_mask) {
-        (pixel_format::BGRX8888, ..) => format::BGRX8888,
-        (pixel_format::RGBX8888, ..) => format::RGBX8888,
-        (pixel_format::BITMASK, 0xff_0000, 0xff00, 0xff) => format::BGRX8888,
-        (pixel_format::BITMASK, 0xff, 0xff00, 0xff_0000) => format::RGBX8888,
+    let masks = [fb.red_mask, fb.green_mask, fb.blue_mask, fb.reserved_mask];
+    match (fb.format, masks) {
+        (pixel_format::BGRX8888, _) => format::BGRX8888,
+        (pixel_format::RGBX8888, _) => format::RGBX8888,
+        (pixel_format::BITMASK, [0xff_0000, 0xff00, 0xff, 0xff00_0000]) => format::BGRX8888,
+        (pixel_format::BITMASK, [0xff, 0xff00, 0xff_0000, 0xff00_0000]) => format::RGBX8888,
         _ => format::OTHER,
     }
 }

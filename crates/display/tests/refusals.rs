@@ -24,10 +24,23 @@ const FRAME: Frame = Frame {
 const SIZE: (u32, u32, u32) = (200, 6, 800);
 const BGRX: PixelFormat = PixelFormat::BGRX8888;
 
-const A: Owner<u8> = Owner { badge: 1, grant: 1 };
-/// Another session of the same grant.
-const A2: Owner<u8> = Owner { badge: 2, grant: 1 };
-const B: Owner<u8> = Owner { badge: 3, grant: 2 };
+const A: Owner<u8> = Owner {
+    badge: 9,
+    session: 1,
+    grant: 1,
+};
+/// A newer session of the same grant. Its badge is a smaller number, since a
+/// badge says nothing about which is newer.
+const A2: Owner<u8> = Owner {
+    badge: 2,
+    session: 2,
+    grant: 1,
+};
+const B: Owner<u8> = Owner {
+    badge: 3,
+    session: 3,
+    grant: 2,
+};
 
 struct World {
     out: Output<u8>,
@@ -97,9 +110,10 @@ fn each_refusal_is_its_error_of_the_interface() {
     for (r, code, name) in all {
         let e = Error::from(r);
         assert_eq!((e.code(), e.name()), (code, Some(name)));
-        // Only a lost buffer may leave part of a frame on the screen.
+        // Only a lost buffer and a lost output may leave part of a frame.
         let refused = e.outcome() == Outcome::Refused;
-        assert_eq!(refused, r != Refusal::BufferLost, "{r:?}");
+        let partly = matches!(r, Refusal::BufferLost | Refusal::OutputGone);
+        assert_eq!(refused, !partly, "{r:?}");
     }
 }
 
@@ -144,11 +158,18 @@ fn already_claimed_and_who_may_take_over() {
     assert_eq!((w.out.buffers().count(), w.port.mapped), (0, [None; 4]));
     w.refused(Refusal::NotClaimed, |w| w.present(A, b, &[]));
     w.refused(Refusal::NoSuchBuffer, |w| w.present(A2, b, &[]));
+    // The older one, which still lives, can't take it back.
+    let b = w.import(A2, m).unwrap();
+    w.refused(Refusal::AlreadyClaimed, |w| w.claim(A));
+    assert_eq!(w.present(A2, b, &[]), Ok(1));
     // A session that lives keeps its claim, and one that has ended doesn't.
     w.out.settle(&mut w.port, |badge| badge == A2.badge);
     assert_eq!(w.out.owner(), Some(A2));
     w.out.settle(&mut w.port, |_| false);
     assert_eq!(w.out.owner(), None);
+    // Once nobody has it, any session may claim, an older one too.
+    assert_eq!(w.claim(A), Ok(None));
+    w.out.settle(&mut w.port, |_| false);
     assert_eq!(w.claim(B), Ok(None));
 }
 
@@ -355,6 +376,38 @@ fn output_gone() {
     w.refused(Refusal::AlreadyClaimed, |w| w.claim(B));
     assert_eq!(w.claim(A), Err(Refusal::OutputGone));
     assert_eq!((w.out.owner(), w.port.mapped), (None, [None; 4]));
+}
+
+/// Another driver retires the framebuffer while a frame is copied: the copy
+/// stops at the next row, and the frame doesn't count.
+#[test]
+fn output_gone_during_a_copy() {
+    // A row is two reads. The retire comes in the first row, in the middle,
+    // and at the last read, after which nothing is left to copy.
+    for (read, rows) in [(0, 1), (1, 1), (4, 3), (7, 4), (11, 6)] {
+        let mut w = World::new();
+        w.claim(A).unwrap();
+        let m = w.port.memory(2, 1);
+        let b = w.import(A, m).unwrap();
+        w.port.faults.retire = Some(read);
+        let got = w.present(A, b, &[rect(0, 0, 200, 6)]);
+        assert_eq!(got, Err(Refusal::OutputGone), "read {read}");
+        assert_eq!((w.out.frame(), w.port.count), (0, 0));
+        assert_eq!(w.port.reads, 2 * rows, "read {read}");
+        assert!(w.port.late <= 800, "more than a row after the retire");
+        for y in 0..FRAME.height {
+            let want = if u64::from(y) < rows {
+                [1; 4]
+            } else {
+                [0xee; 4]
+            };
+            assert_eq!(w.port.screen[FRAME.at(199, y)], want, "row {y}");
+        }
+        // It stays so, and a claim ends what the session had.
+        w.refused(Refusal::OutputGone, |w| w.present(A, b, &[]));
+        assert_eq!(w.claim(A), Err(Refusal::OutputGone));
+        assert_eq!(w.port.mapped, [None; 4]);
+    }
 }
 
 #[test]
