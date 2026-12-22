@@ -40,14 +40,14 @@ Claude drafted this record from the project owner's answers to M3's design quest
 
 ## Decision
 
-1. **Display drivers serve `aspis.display/1`.** Its number is `0x020e`, in [0070](0070-the-object-id-format.md)'s well-known table (rule 5). C20b bound it with a first draft of the interface, which C24 completes and publishes.
+1. **Display drivers serve `aspis.display/1`.** Its number is `0x020e`, in [0070](0070-the-object-id-format.md)'s well-known table (rule 5). C20b bound it with a first draft of the interface, and C24 completed the draft. It stays unpublished until its first real client or hardware driver has used it (C45 or C48).
    - It lists outputs from 1.0, so several displays need no new major.
    - A client claims an output exclusively. Display SVG is one instance per display ([0010](0010-svg-core-primitive.md), rule 6), so one client per output is enough.
    - A driver allocates no buffers for clients. Driver-owned buffers don't exist in `aspis.display/1`.
 2. **A client renders into its own memory, and imports it.**
    - `import_buffer(memory, format, width, height, stride)` takes a capability to the client's own memory object with the read right, which lets the driver map it readable but not writable ([0049](0049-capability-spaces-rights-and-revocation.md), rule 2; [kernel specification, rights by object type](../design/kernel-specification.md#rights-by-object-type)). The driver maps it read-only and returns a buffer ID (identifier).
    - The client presents a buffer ID with damage rectangles.
-   - `present` is refused with a typed error before the client has claimed the output.
+   - `import_buffer` and `present` are refused with a typed error before the client has claimed the output.
 3. **A presented buffer is busy until the driver releases it.** The client doesn't write a busy buffer.
    - Each output has a release eventcount ([0053](0053-eventcounts.md)), which names the last frame whose buffer the driver has released.
    - Each output also has a frames-presented eventcount, which counts the frames that reached the screen.
@@ -63,7 +63,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
    - `retire` is allowed from Kernel as well as from Claimed. The kernel stops drawing at either move.
    - A second `retire` succeeds and does nothing.
    - The interface's `adopt()` becomes `claim()`, and its state `adopted` becomes `claimed`. "Adopt" keeps its meaning in 0009, rule 4 (`bootfb` takes the framebuffer) and 0011, rule 5 (dm takes the console surface).
-7. **`claim` returns the console's state** at the moment the kernel stops drawing: the ring position of the first record on screen and the line within it, the cursor, the cell size, the rows and columns, and the level filter. The kernel stops at that call, so the values are exact. With the log ring ([0042](0042-log-ring-and-panic-path.md), rule 5), they let Display SVG lay out the same text the kernel drew. It leaves out servers' records, whose tags start with `user:`, since the kernel never draws those (0042, rule 4). `bootfb` passes them on in its answer to the claim of its output.
+7. **`claim` returns the console's state** at the moment the kernel stops drawing: the ring position of the first record on screen and the line within it, the cursor, the cell size, the rows and columns, the first row that holds text (the title and the logo are above it), the level filter, and whether this call stopped the drawing. The kernel stops at that call, so the values are exact. With the log ring ([0042](0042-log-ring-and-panic-path.md), rule 5), they let Display SVG lay out the same text the kernel drew. It leaves out servers' records, whose tags start with `user:`, since the kernel never draws those (0042, rule 4). `bootfb` passes them on in its answer to the claim of its output. A later claim changes nothing and returns the same state, with that last value false, and `bootfb` then answers its client with no console. After a retire, a claim is refused.
 8. **Input, seats and several displays' policy are decided for M6**, in a new backlog entry, [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to). It starts from input drivers that publish server streams ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8) of HID (Human Interface Device) usages and pointer events.
 
 The boot framebuffer's states, and the calls that move it:
@@ -112,21 +112,24 @@ sequenceDiagram
 - **D55's display half is settled.** The display driver interface, the holder of the boot framebuffer's object, the names of its states and what the claim returns are decided here. Input, seats and several displays' policy move to D163, under M6, before C45 and C46.
 - **The conflict over "adopt" is closed.** 0042's state is Claimed, and "adopt" keeps one meaning in each of 0009 and 0011. The build plan's M3 "Done when" says that `bootfb` holds the boot framebuffer, and Display SVG moves it to Claimed in M6.
 - **In M3 nothing claims the display in a production image.** The kernel keeps drawing until C45's Display SVG claims it. C24's tests claim, present, check that the kernel stopped drawing, retire, and check that a forced panic skips a retired framebuffer.
-- **A client pays for its own buffers.** A buffer's pages come from the client's job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 2). The driver pays only for the mappings, whose records come from its own address space's job ([0048](0048-kernel-memory-and-address-spaces.md), rule 1). So a driver needs a bound on how many buffers a client may import. Its value is C24's.
+- **A client pays for its own buffers.** A buffer's pages come from the client's job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 2). The driver pays only for the mappings, whose records come from its own address space's job ([0048](0048-kernel-memory-and-address-spaces.md), rule 1). So a driver needs a bound on how many buffers a client may import. `bootfb`'s is 4.
 - **One shape serves `bootfb` and hardware.** C48 imports client buffers for scan-out through the SMMUv3, so it needs C20a's device capability. Which memory objects a hardware driver accepts for scan-out, given that DMA mappings take anonymous memory that is no clone ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), is C48's.
 - **`bootfb` costs a copy.** Every present copies its damage by CPU into non-cacheable memory, which is enough for a console. Nothing in M3 times a copy against the scan-out, so a large update may tear.
 - **Import is local.** A capability to a mutable memory object can't cross nodes ([0066](0066-capability-parameters-and-server-streams.md), rule 4), so `import_buffer` is a local method. A remote client draws through a surface on Display SVG ([0010](0010-svg-core-primitive.md), rule 8), never through the driver.
 - **Releases come in frame order.** An eventcount only goes up, so the release eventcount can name only the last frame released. A buffer presented as frame n is free once the count reaches n.
 - **A restart doesn't give the console back.** `bootfb` and the drivers restart under supervision ([0082](0082-supervision-of-system-servers.md), rule 2). A restart ends its claims and imports, so clients claim and import again. The kernel object's state doesn't go back, so the kernel never resumes drawing after a claim.
-- **Open for C24.** These details are not decided:
-  - what `bootfb` does when a client revokes or destroys an imported buffer's memory while `bootfb` copies from it: revoking the client's capability unmaps `bootfb`'s mapping, since the mapping derives from it ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4), so the copy would fault;
-  - whether import refuses pager-backed memory, whose page fetches a copy would wait on, up to the mapping's fetch timeout ([0056](0056-faults-and-page-fetch-deadlines.md), rule 4);
-  - whether presenting a buffer that is still busy is refused;
-  - the pixel formats an output offers, the bounds on buffers and damage rectangles, and the typed errors' names;
-  - how the client receives the two eventcounts' capabilities;
-  - the layout of the console's state in the kernel interface and in `aspis.display/1`;
-  - what a second `claim()` of the kernel object does, after `bootfb` or its client restarts, when the console's state no longer describes the screen;
-  - what `bootfb` serves on a node with no linear framebuffer, where the console uses the UART alone ([0009](0009-text-as-graphics-console.md), rule 2).
+- **Settled in C24's part 1** (December 2026). This record left some details to C24. These are built and tested, in the kernel or in a driver's logic on the host (`crates/display`). They are Claude's defaults:
+  - **A second `claim()`** of the kernel object changes nothing (rule 7). So `bootfb` and its client can each restart without knowing what an earlier run did.
+  - **The console's state** has the same fields in `aspis.kernel.boot_framebuffer` and in `aspis.display/1`, but for the last: `aspis.display/1` leaves the whole state out when the call didn't stop the drawing.
+  - **Whose claim it is.** A claim and its buffers belong to the session that made it, and end with it. A newer session of the same grant takes the output over, and the older one's buffers end. A session of another grant is refused.
+  - **Pager-backed memory** is refused at import. Only an anonymous memory object is taken.
+  - **A busy buffer** can't be presented to a driver that copies, since it releases each buffer before it answers.
+  - **Formats and bounds.** An output offers one format, the framebuffer's own. A buffer has at most 128 MiB and is as large as the output, a frame has at most 16 damage rectangles, and their areas add up to at most the output's. The errors' names are in the interface's file.
+  - **The eventcounts** come from a method, `points`, as read-only capabilities.
+  - **A buffer's memory that goes away during the copy** makes `present` answer `buffer_lost`. Part of the damage may be on the screen, and no frame is counted. The same goes for a page that was never written.
+- **Chosen for `bootfb`, and still to be built** (the rest of C24; Claude's defaults too):
+  - `bootfb` reads a client's buffer through a kernel call that returns an error where a plain load would fault, so revoking or destroying the memory can't stop it. The mapping derives from the client's capability ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4), so a revocation takes it away. The read never waits for a page.
+  - On a node with no linear framebuffer, or one in a format it doesn't know, `bootfb` runs and lists no output, so the boot's order and clients' grants are the same on every machine.
 - **Open for C48.** On QEMU the boot framebuffer is `ramfb`, and virtio-gpu is a second display, not a new scan-out of the same memory. Whether C48 retires `ramfb` anyway is C48's.
 - **C24 renames the interface.** `aspis.kernel.boot_framebuffer` is unpublished, so `adopt()` and `adopted` become `claim()` and `claimed` at no cost, before C24 publishes it at 1.0.
 
