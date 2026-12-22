@@ -79,6 +79,10 @@ pub enum Fault {
     Stops {
         made: bool,
     },
+    /// The same of a commit, but the store goes on. Any other call fails.
+    Unknown {
+        made: bool,
+    },
 }
 
 /// When a [`Memory`] fails, and what it was asked for. A test keeps one
@@ -224,7 +228,7 @@ impl Memory {
         match fault {
             None => Ok(()),
             Some(Fault::NoSpace) => Err(NotDone::NoSpace),
-            Some(Fault::Fails | Fault::Damaged) => Err(NotDone::Failed),
+            Some(Fault::Fails | Fault::Damaged | Fault::Unknown { .. }) => Err(NotDone::Failed),
             Some(Fault::Stops { .. }) => {
                 self.stopped = true;
                 Err(NotDone::Failed)
@@ -236,7 +240,7 @@ impl Memory {
         match self.faults.call() {
             None => Ok(()),
             Some(Fault::Damaged) => Err(Unread::Damaged),
-            Some(Fault::Fails | Fault::NoSpace) => Err(Unread::Failed),
+            Some(Fault::Fails | Fault::NoSpace | Fault::Unknown { .. }) => Err(Unread::Failed),
             Some(Fault::Stops { .. }) => {
                 self.stopped = true;
                 Err(Unread::Failed)
@@ -321,14 +325,15 @@ impl Backing for Memory {
         if self.stopped {
             return Outcome::Not(NotDone::Stopped);
         }
-        let made = match self.faults.call() {
-            None => true,
+        let (made, known) = match self.faults.call() {
+            None => (true, true),
             Some(Fault::NoSpace) => return Outcome::Not(NotDone::NoSpace),
             Some(Fault::Fails | Fault::Damaged) => return Outcome::Not(NotDone::Failed),
             Some(Fault::Stops { made }) => {
                 self.stopped = true;
-                made
+                (made, false)
             }
+            Some(Fault::Unknown { made }) => (made, false),
         };
         if made {
             for id in ids {
@@ -339,10 +344,9 @@ impl Backing for Memory {
                 }
             }
         }
-        if self.stopped {
-            Outcome::Unknown
-        } else {
-            Outcome::Done
+        match known {
+            true => Outcome::Done,
+            false => Outcome::Unknown,
         }
     }
 }
@@ -807,11 +811,13 @@ impl Script {
         let [what, place, name, with] = *c;
         m.faults.end();
         if what & 0x10 != 0 {
-            let fault = match with >> 4 & 3 {
-                0 => Fault::Fails,
+            let fault = match with >> 4 & 7 {
                 1 => Fault::NoSpace,
                 2 => Fault::Stops { made: false },
-                _ => Fault::Stops { made: true },
+                3 => Fault::Stops { made: true },
+                4 => Fault::Unknown { made: false },
+                5 => Fault::Unknown { made: true },
+                _ => Fault::Fails,
             };
             m.faults.after(u64::from(with & 0xf), fault);
         }

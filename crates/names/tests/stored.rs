@@ -219,12 +219,19 @@ fn a_change_that_fails_is_no_change() {
 }
 
 /// When neither the change nor taking it back works, a later commit might
-/// take half of it along. So the directory fails too.
+/// take half of it along. So the directory fails too, and the client is told
+/// so, whatever had kept the change from being made.
 #[test]
 fn what_cannot_be_reverted_fails() {
+    for fault in [Fault::Fails, Fault::NoSpace] {
+        cannot_be_reverted(fault);
+    }
+}
+
+fn cannot_be_reverted(fault: Fault) {
     let (mut m, mut t) = sample();
     let [d, e] = ends(&t);
-    m.faults.from(1, Fault::Fails);
+    m.faults.from(1, fault);
     let r = t.with(&mut m).link(d, b"new", &object(9));
     assert_eq!(r, Err(Refused::StorageFailed));
     m.faults.end();
@@ -243,6 +250,57 @@ fn what_cannot_be_reverted_fails() {
     let d = at(&u, "d");
     assert!(u.walk(d, b"new").is_err());
     assert!(u.walk(d, b"e/new").is_ok());
+}
+
+/// When nobody knows whether a commit was made, the disk may have its
+/// positions. The store may go on all the same, and no later change gets one
+/// of them: a reader who had seen it would never be told of that change.
+#[test]
+fn a_position_that_may_be_stored_isnt_given_again() {
+    for (name, _, change) in KINDS {
+        for made in [false, true] {
+            let what = format!("{name}, {made}");
+            // How many positions this change takes, and which is the last.
+            let (mut m, mut t) = sample();
+            let of = ends(&t);
+            change(&mut t.with(&mut m), of).unwrap();
+            let positions = |t: &Tree| {
+                let all = dump(t).into_values().filter_map(Result::ok);
+                all.map(|d| d.last).max().unwrap()
+            };
+            let last = positions(&t);
+
+            let (mut m, mut t) = sample();
+            let calls = {
+                let (mut m, mut t) = sample();
+                let from = m.faults.calls.get();
+                change(&mut t.with(&mut m), of).unwrap();
+                m.faults.calls.get() - from
+            };
+            assert!(positions(&t) < last, "{what}");
+            m.faults.after(calls - 1, Fault::Unknown { made });
+            let r = change(&mut t.with(&mut m), of);
+            assert_eq!(r, Err(Refused::StorageFailed), "{what}");
+            let broken = t.unusable().count();
+            assert!(broken > 0, "{what}");
+            // `/other` is in none of its directories but the root, which a
+            // moved directory goes to. The network root takes no change.
+            let other = [ROOT, of[0], of[1]];
+            let other = other.into_iter().find(|d| t.check(*d).is_ok()).unwrap();
+            t.with(&mut m).link(other, b"other", &object(9)).unwrap();
+            let next = t.feed(other).unwrap().1.last();
+            assert_eq!(next, last + 1, "{what}");
+            // The next start has all of the change or none, and the later
+            // one, and goes on above both.
+            let u = read_again::<512, 64, 64, 256>(&m, COUNT);
+            assert_eq!(u.unusable().count(), 0, "{what}");
+            assert_eq!(positions(&u), next, "{what}");
+            let (_, whole) = sample();
+            let of_change = |d: &Tree| dump(d).values().flatten().any(|d| d.last == last);
+            assert!(!of_change(&whole));
+            assert_eq!(of_change(&u), made, "{what}");
+        }
+    }
 }
 
 /// A new directory gets an ID of its own, or isn't made.
@@ -759,6 +817,110 @@ fn positions_go_on() {
         let n = u.feed(DirId::NETWORK).unwrap().1;
         assert_eq!(n.last(), count.max(highest));
     }
+}
+
+/// `/evil` and `/good`, each with the entry `x`, where `/evil` has this last
+/// position, which nobody honest wrote.
+fn far(highest: u64) -> (Memory, Box<Tree>) {
+    let mut m = Memory::new();
+    let dirs = [("evil", 1), ("good", 2)];
+    let rows = dirs.map(|(n, i)| entry(n, 10 + i, Target::Directory(directory(i))));
+    m.set(directory(0), written(None, 12, 1, &rows));
+    let x = [entry("x", 20, Target::Object(ID))];
+    for (i, last) in [(1, highest), (2, 20)] {
+        m.set(directory(i), written(Some(directory(0)), last, 1, &x));
+    }
+    let t = started(&mut m);
+    assert_eq!(t.unusable().count(), 0, "{highest:#x}");
+    (m, t)
+}
+
+/// A position far ahead uses up its own directory's, and no other's: what is
+/// acknowledged can be read again, and the rest of the tree goes on.
+#[test]
+fn a_position_far_ahead_is_one_directorys() {
+    const END: u64 = 1 << 63;
+    for highest in [END - 1, END - 2, END - 3, END / 2, END / 2 - 1, END / 2 - 2] {
+        let what = format!("{highest:#x}");
+        let (mut m, mut t) = far(highest);
+        // Several starts, each with changes everywhere.
+        for i in 0..3 {
+            let [evil, good] = ["evil", "good"].map(|p| at(&t, p));
+            let name = |s: &str| format!("{s}{i}").into_bytes();
+            let mut c = t.with(&mut m);
+            c.link(good, &name("y"), &ID).unwrap();
+            c.link(ROOT, &name("y"), &ID).unwrap();
+            c.make_directory(ROOT, &name("d")).unwrap();
+            c.rename(ROOT, &name("y"), &[b"good/", &name("z")[..]].concat())
+                .unwrap();
+            c.unlink(good, &name("y"), false).unwrap();
+            same(&t, &m);
+            // `/evil` takes changes as long as it has positions.
+            let last = t.feed(evil).unwrap().1.last();
+            let before = dump(&t);
+            let r = t.with(&mut m).link(evil, &name("e"), &ID);
+            if last < END - 1 {
+                r.unwrap();
+                assert!(t.feed(evil).unwrap().1.last() > last);
+            } else {
+                assert_eq!(r, Err(Refused::Full), "{what}");
+                assert_eq!(dump(&t), before);
+            }
+            same(&t, &m);
+            t = started(&mut m);
+            assert_eq!(t.unusable().count(), 0, "{what}, start {i}");
+            assert_eq!(dump(&t), dump(&read_again::<512, 64, 64, 256>(&m, COUNT)));
+        }
+    }
+}
+
+/// What moves out of such a directory, or into it, takes no position along.
+#[test]
+fn a_position_far_ahead_doesnt_spread() {
+    const END: u64 = 1 << 63;
+    let last = |t: &Tree, p: &str| t.feed(at(t, p)).unwrap().1.last();
+    let (mut m, mut t) = far(END - 3);
+    t.with(&mut m).rename(ROOT, b"evil/x", b"good/z").unwrap();
+    assert_eq!((last(&t, "evil"), last(&t, "good")), (END - 2, COUNT + 1));
+    t.with(&mut m).rename(ROOT, b"good/z", b"evil/x").unwrap();
+    assert_eq!((last(&t, "evil"), last(&t, "good")), (END - 1, COUNT + 4));
+    same(&t, &m);
+    // It has none left for either way, nor for a removal in it.
+    let before = dump(&t);
+    let evil = at(&t, "evil");
+    let mut c = t.with(&mut m);
+    for r in [
+        c.rename(ROOT, b"evil/x", b"good/z"),
+        c.rename(ROOT, b"good/x", b"evil/z"),
+        c.rename(ROOT, b"evil/x", b"evil/z"),
+        c.unlink(evil, b"x", false),
+        c.make_directory(evil, b"z"),
+    ] {
+        assert_eq!(r, Err(Refused::Full));
+    }
+    assert_eq!(dump(&t), before);
+    // Itself, it moves, and what is below it stays.
+    t.with(&mut m).rename(ROOT, b"evil", b"good/evil").unwrap();
+    assert_eq!(last(&t, "good/evil"), END - 1);
+    assert_eq!(last(&t, "good"), COUNT + 5);
+    same(&t, &m);
+    // A rename within one takes two, in their order.
+    let (mut m, mut t) = far(END - 3);
+    t.with(&mut m).rename(ROOT, b"evil/x", b"evil/z").unwrap();
+    let evil = at(&t, "evil");
+    let rows = t.feed(evil).unwrap().0;
+    let mut rows: Vec<_> = rows.map(|r| (r.position, r.key.to_vec(), r.gone)).collect();
+    rows.sort();
+    let want = [
+        (END - 2, b"z".to_vec(), false),
+        (END - 1, b"x".to_vec(), true),
+    ];
+    assert_eq!(rows, want);
+    same(&t, &m);
+    let (mut m, mut t) = far(END - 2);
+    let r = t.with(&mut m).rename(ROOT, b"evil/x", b"evil/z");
+    assert_eq!(r, Err(Refused::Full), "one is too few");
+    same(&t, &m);
 }
 
 /// A tombstone whose row another directory's entry took is still on

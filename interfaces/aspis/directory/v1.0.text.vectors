@@ -348,6 +348,7 @@ ok@m-unlink--reply	failed aspis.directory/1!no_such_entry
 ok@m-unlink--reply	failed aspis.directory/1!not_a_directory
 ok@m-unlink--reply	failed aspis.directory/1!is_a_directory
 ok@m-unlink--reply	failed aspis.directory/1!not_empty
+ok@m-unlink--reply	failed aspis.directory/1!directory_full
 ok@m-unlink--reply	failed aspis.directory/1!damaged
 ok@m-unlink--reply	failed aspis.directory/1!storage_failed
 ok@m-unlink--reply	failed aspis.directory/1!not_supported

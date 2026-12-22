@@ -42,9 +42,13 @@ pub(crate) const fn pages(slots: usize) -> u32 {
     1 + slots.div_ceil(IN_PAGE) as u32
 }
 
-/// No position is stored that isn't below this. So a record that nobody
-/// honest wrote can't leave the tree without positions.
-const POSITIONS: u64 = 1 << 63;
+/// Every position is below this, given or stored. A change that would need
+/// another is refused, so nothing is written that can't be read.
+pub(crate) const POSITIONS: u64 = 1 << 63;
+/// A stored position of this or more says nothing of other directories'. So a
+/// record that nobody honest wrote can't leave the tree without positions:
+/// there are 2^62 above it for all others.
+pub(crate) const FAR: u64 = 1 << 62;
 
 /// Why a page, or how many there are, can't be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

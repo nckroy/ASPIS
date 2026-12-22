@@ -40,7 +40,7 @@ use aspis_object_id::{Class, ObjectId, Uuid};
 
 use super::{Change, Dir, DirId, Entry, Key, Put, Refused, State, Target, Text, Tree};
 use crate::stored::{
-    Backing, Bad, Header, IN_PAGE, Names, NotDone, Outcome, PAGE, Record, SLOT, Unread,
+    Backing, Bad, FAR, Header, IN_PAGE, Names, NotDone, Outcome, PAGE, Record, SLOT, Unread,
     is_own_well_known, pages,
 };
 
@@ -186,15 +186,18 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         match outcome {
             Outcome::Done => Ok(()),
             Outcome::Not(why) => {
+                let mut e = refused(why);
                 for (id, dir) in ids.iter().zip(set.iter().flatten()) {
                     // What a later commit might take along may not stay.
                     let left = why != NotDone::Stopped
                         && b.revert(id).is_err_and(|e| e != NotDone::Stopped);
-                    if left {
-                        self.fail(*dir);
+                    // The client then has to know of the directory, and not
+                    // of what came first.
+                    if left && self.fail(*dir) {
+                        e = Refused::StorageFailed;
                     }
                 }
-                Err(refused(why))
+                Err(e)
             }
             Outcome::Unknown => {
                 for dir in set.into_iter().flatten() {
@@ -211,14 +214,14 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         }
     }
 
-    /// Nobody knows what is stored of a directory. One that is only about to
-    /// be made isn't there.
-    fn fail(&mut self, dir: DirId) {
-        if self.there(dir).is_ok()
-            && let Some(k) = self.kept.get_mut(dir.row())
-        {
+    /// Nobody knows what is stored of a directory. False for one that is only
+    /// about to be made: it isn't there.
+    fn fail(&mut self, dir: DirId) -> bool {
+        let there = self.there(dir).is_ok();
+        if there && let Some(k) = self.kept.get_mut(dir.row()) {
             k.how = Keeping::Failed;
         }
+        there
     }
 
     /// Writes the pages of a change, and commits nothing.
@@ -385,7 +388,10 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
     /// empty, and volatile as ever.
     ///
     /// - `count` is as for [`start`](Tree::start). Every position to come is
-    ///   above it, and above those of every directory that was read.
+    ///   above it, and above those of every directory that was read, but for
+    ///   one of 2^62 or more. No honest record has one, unless another's led
+    ///   it there. It counts for its own directory alone, so that no record
+    ///   takes the positions of the others.
     /// - `node` is the node's authority now. None of its own well-known IDs
     ///   may be stored (KT-11).
     ///
@@ -415,7 +421,8 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 continue;
             }
             match self.load(b, dir) {
-                Ok(h) => highest = highest.max(h),
+                Ok(h) if h < FAR => highest = highest.max(h),
+                Ok(_) => {}
                 Err(how) => self.forget(dir, how),
             }
         }

@@ -387,6 +387,90 @@ fn a_commit_that_nobody_can_speak_for() {
     }
 }
 
+/// When a change can't be taken back either, its directory is broken. The
+/// client learns that, whatever had failed first, and those who watch are
+/// woken to find their streams at an end.
+#[test]
+fn a_change_that_cannot_be_taken_back() {
+    for fault in [Fault::Fails, Fault::NoSpace] {
+        let (p, faults, _c, mut root) = sample();
+        let mut a = root.open("a").unwrap();
+        let mut on_a = root.collection("a").unwrap();
+        let (stream, mut from) = on_a.watch(None).unwrap();
+        let count = p.bells();
+        let before = count();
+        faults.from(2, fault);
+        assert_eq!(a.link(&"y", ID), err("storage_failed"), "{fault:?}");
+        faults.end();
+        assert_eq!(count(), before + 1, "{fault:?}");
+        assert_eq!(a.walk("x"), err("storage_failed"), "{fault:?}");
+        let r = on_a.pull(stream, &mut from);
+        assert_eq!(r, Err(EndReason::CLOSED), "{fault:?}");
+        // The others go on.
+        root.open("b").unwrap().link(&"y", ID).unwrap();
+    }
+}
+
+/// Each method's errors, as its interface declares them.
+fn declared(method: &str) -> Vec<String> {
+    let idl = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../interfaces/aspis/directory/v1.idl"
+    );
+    let idl = std::fs::read_to_string(idl).unwrap();
+    let (_, of) = idl.split_once(&format!(" {method}(")).expect("a method");
+    let (_, of) = of.split_once("error(").unwrap();
+    let (list, _) = of.split_once(")").unwrap();
+    list.split(',').map(|e| e.trim().to_owned()).collect()
+}
+
+/// Whatever a store does, each method answers with an error that it
+/// declares. A removal needs room too.
+#[test]
+fn every_answer_is_declared() {
+    type Change = fn(&mut Dir) -> Result<(), String>;
+    let changes: [(&str, Change); 7] = [
+        ("link", |d| d.link(&"new", ID)),
+        ("link_symbolic", |d| d.link_symbolic(&"new", &"x")),
+        ("link_variant", |d| d.link_variant(&"new", &"x")),
+        ("make_directory", |d| d.make_directory(&"new")),
+        ("unlink", |d| d.unlink(&"o", false)),
+        ("unlink", |d| d.unlink(&"e", true)),
+        ("rename", |d| d.rename(&"o", &"a/o")),
+    ];
+    let mut full = 0;
+    for (method, change) in changes {
+        let declared = declared(method);
+        assert!(declared.contains(&"storage_failed".to_owned()), "{method}");
+        for fault in [
+            Fault::Fails,
+            Fault::NoSpace,
+            Fault::Stops { made: true },
+            Fault::Unknown { made: false },
+        ] {
+            for lasts in [false, true] {
+                for call in 0..12 {
+                    let (_p, faults, _c, mut root) = sample();
+                    root.link(&"o", ID).unwrap();
+                    root.make_directory(&"e").unwrap();
+                    match lasts {
+                        false => faults.after(call, fault),
+                        true => faults.from(call, fault),
+                    }
+                    let r = change(&mut root);
+                    let Err(e) = r else {
+                        assert!(call > 2, "{method}: {fault:?} in call {call}");
+                        break;
+                    };
+                    assert!(declared.contains(&e), "{method}: {e}, {fault:?} in {call}");
+                    full += u32::from(e == "directory_full");
+                }
+            }
+        }
+    }
+    assert!(full > 0);
+}
+
 /// `not_storable` for the node's own IDs, before that one of them is a
 /// directory's; and a store without room is `directory_full`.
 #[test]
@@ -401,6 +485,11 @@ fn what_a_store_refuses() {
     assert_eq!(root.link(&"m", ID), err("directory_full"));
     assert_eq!(root.walk("m"), err("no_such_entry 0"));
     root.link(&"m", ID).unwrap();
+    // A removal is written too, so it needs room, and is refused without it.
+    faults.after(2, Fault::NoSpace);
+    assert_eq!(root.unlink(&"m", false), err("directory_full"));
+    assert_eq!(root.walk("m"), Ok(At::Object(ID)));
+    root.unlink(&"m", false).unwrap();
     // A volatile service keeps an ID of the node's own as long as it lasts.
     let p = Place::new();
     let c = p.client(MOST);

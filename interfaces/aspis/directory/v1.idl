@@ -139,7 +139,9 @@ interface directory {
     [refused]
     error is_a_directory = 6;
 
-    /// The directory, or the manager's table of all entries, takes no more.
+    /// The directory, the manager's table of all entries, or the store that
+    /// keeps the directory takes no more. The last can refuse an `unlink`
+    /// too: a removal is written before it is made, and that takes room.
     [refused]
     error directory_full = 7;
 
@@ -237,7 +239,7 @@ interface directory {
     /// touched.
     [group(change)]
     @8 unlink(name: bytes<max_name>, directory: bool)
-        error(invalid_path, no_such_entry, not_a_directory, is_a_directory, not_empty, damaged, storage_failed, not_supported);
+        error(invalid_path, no_such_entry, not_a_directory, is_a_directory, not_empty, directory_full, damaged, storage_failed, not_supported);
 
     /// Moves an entry, a directory with all that is below it. Both paths
     /// start at the session's directory. A link on the way isn't followed,

@@ -275,6 +275,8 @@ impl World {
             2 => Some(Fault::NoSpace),
             3 => Some(Fault::Stops { made: false }),
             4 => Some(Fault::Stops { made: true }),
+            5 => Some(Fault::Unknown { made: false }),
+            6 => Some(Fault::Unknown { made: true }),
             _ => None,
         };
         if let Some(f) = fault {
@@ -335,7 +337,8 @@ impl World {
                     // The store has the old tree or the new one.
                     let now = paths(&stored);
                     let made = now != self.there;
-                    assert_eq!(made, fault == Some(Fault::Stops { made: true }));
+                    let all = [Fault::Stops { made: true }, Fault::Unknown { made: true }];
+                    assert_eq!(made, fault.is_some_and(|f| all.contains(&f)));
                     if made {
                         assert_eq!(now.len(), want.unwrap().len());
                     }
@@ -344,11 +347,17 @@ impl World {
             }
         }
         agrees(&after, &dump(&stored)).unwrap_or_else(|e| panic!("{c:?}, {got:?}: {e}"));
-        if let Some(Fault::Stops { .. }) = fault
-            && failed
-        {
-            self.store.restart();
-            self.start();
+        match fault {
+            Some(Fault::Stops { .. }) if failed => {
+                self.store.restart();
+                self.start();
+            }
+            // The store goes on, with what it has.
+            Some(Fault::Unknown { .. }) if failed => {
+                self.store.crash_of_the_manager();
+                self.start();
+            }
+            _ => {}
         }
         self.store.faults.end();
     }

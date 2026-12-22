@@ -30,6 +30,12 @@
 //! fail between the first write and the last, and a change that is refused
 //! leaves everything as it was: it purges no tombstone, and takes no position.
 //!
+//! **Positions** go up over the whole tree, so that the oldest tombstone is
+//! known. A change's is above every one given before it, and above its own
+//! directory's last. The second matters only where a store has a position far
+//! above all others, which no manager gave. That directory then takes few
+//! changes more, or none ([`Refused::Full`]), and the others go on.
+//!
 //! **Volatile or stored.** All of a tree is one or the other, but for `//`,
 //! which is always volatile, and empty. [`Tree::start`] makes a volatile one.
 //! [`Tree::start_stored`] reads a stored one whole, so that a walk never waits
@@ -58,7 +64,7 @@ use crate::{
         BadTarget, MAX_NAME, MAX_TARGET, check_variant_target, components, is_entry_name,
         is_symbolic_target, is_walk_path,
     },
-    stored::{Backing, IN_PAGE, SLOTS, Volatile, is_own_well_known},
+    stored::{Backing, IN_PAGE, POSITIONS, SLOTS, Volatile, is_own_well_known},
 };
 pub use keep::make_root;
 use keep::{Keeping, Kept};
@@ -129,7 +135,8 @@ pub enum Refused {
     NotEmpty,
     IsADirectory,
     /// Every row has a live entry, or every slot of a stored directory, or
-    /// the store has no room.
+    /// the store has no room, or the directory has had its last position. The
+    /// last two meet a removal too.
     Full,
     InsideItself,
     UnknownVariable,
@@ -733,12 +740,18 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         Ok(purged(oldest.ok_or(Refused::Full)?, slot))
     }
 
-    /// The position before a change, if there are enough for it: it takes two
-    /// at most.
-    fn position_before(&self) -> Result<u64, Refused> {
+    /// The last position that was given to any change.
+    fn given(&self) -> Result<u64, Refused> {
         let now = self.position.as_ref().map(Position::current);
-        now.filter(|p| p.checked_add(2).is_some())
-            .ok_or(Refused::Full)
+        now.ok_or(Refused::Full)
+    }
+
+    /// The position of a change in this directory, if there is one left:
+    /// above `given`, and above the directory's own last (module docs).
+    fn position_in(&self, dir: DirId, given: u64) -> Result<u64, Refused> {
+        let last = self.dir(dir)?.history.last();
+        let next = given.max(last).checked_add(1);
+        next.filter(|p| *p < POSITIONS).ok_or(Refused::Full)
     }
 
     // ---- Working a change out. Nothing here changes anything. ----
@@ -777,7 +790,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             New::Directory => (Target::Directory(self.vacant_dir()?), None),
         };
         let room = room?;
-        let position = self.position_before()? + 1;
+        let position = self.position_in(dir, self.given()?)?;
         Ok(Change {
             put: Some(Put {
                 room,
@@ -828,7 +841,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             (_, false) => None,
         };
         Ok(Change {
-            bury: Some((at, dir, self.position_before()? + 1)),
+            bury: Some((at, dir, self.position_in(dir, self.given()?)?)),
             removes,
             frees: match target {
                 Target::Symbolic(t) | Target::Variant(t) => Some(t),
@@ -871,7 +884,12 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         }
         let key = Key::new(new, name);
         let room = self.room(&key)?;
-        let position = self.position_before()? + 1;
+        let given = self.given()?;
+        let position = self.position_in(new, given)?;
+        // The second of the two. A position far ahead stays the one
+        // directory's.
+        let given = if new == old { position } else { given + 1 };
+        let left = self.position_in(old, given)?;
         Ok(Change {
             put: Some(Put {
                 room,
@@ -880,7 +898,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 position,
                 text: None,
             }),
-            bury: Some((at, old, position + 1)),
+            bury: Some((at, old, left)),
             moves: moved.map(|d| (d, new)),
             changed: Changed([Some(old), Some(new)]),
             ..Change::NONE
@@ -926,10 +944,11 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         c.changed
     }
 
-    /// Takes the position that a change was given when it was worked out.
+    /// Takes the position that a change was given when it was worked out. It
+    /// is the next one, but for a directory that is far ahead.
     fn spend(&mut self, position: u64) {
         let p = self.position.as_mut().and_then(Position::next);
-        debug_assert_eq!(p, Some(position), "a change without its position");
+        debug_assert!(p.is_some_and(|p| p <= position), "given twice");
     }
 
     fn put(&mut self, p: &Put<'_>) {

@@ -286,6 +286,14 @@ pub fn names_stored_seeds() -> Vec<(String, Vec<u8>)> {
             &[[LINK | FAILS, 0, long, 0x32], [LINK, 1, 1, 0]],
         ),
         (
+            "unknown-and-not-made",
+            &[[LINK | FAILS, 0, long, 0x42], [LINK, 1, 1, 0]],
+        ),
+        (
+            "unknown-and-made",
+            &[[LINK | FAILS, 0, long, 0x52], [LINK, 1, 1, 0]],
+        ),
+        (
             "stops-while-it-writes",
             &[[LINK | FAILS, 0, long, 0x21], [LINK, 0, 4, 0]],
         ),
@@ -295,6 +303,17 @@ pub fn names_stored_seeds() -> Vec<(String, Vec<u8>)> {
         s.changes = changes.to_vec();
         seed(name, &s);
     }
+    // `/dd` is far ahead of all others, with one position left.
+    let mut s = sound();
+    put_header(&mut s.objects[1][0], parent, (1 << 63) - 2, 13);
+    s.changes = vec![
+        [LINK, 0, long, 1],
+        [RENAME, 1, 0, 4],
+        [LINK, 1, 1, 0],
+        [UNLINK, 1, 0, 0],
+        [MAKE, 2, 0, 0],
+    ];
+    seed("far-ahead", &s);
     out
 }
 

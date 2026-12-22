@@ -66,8 +66,12 @@ interface record {
         format: u16,
         parent: parent,
         /// No change of the directory has a higher position. Positions go on
-        /// from here after a restart. It is at least 1, and below 2^63, so
-        /// that no record can leave a manager without positions.
+        /// from here after a restart. It is at least 1, and below 2^63.
+        ///
+        /// A manager refuses a change that would need a position of 2^63, so
+        /// it writes nothing that it can't read. One of 2^62 or more counts
+        /// for this directory alone. So no record can leave a manager without
+        /// positions for the other directories.
         highest_position: u64,
         /// The feed's floor: the lowest `after` that a watch may resume
         /// from. An entry that is gone, at or below it, is a free slot. It is
