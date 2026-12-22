@@ -2762,7 +2762,7 @@ How do tools call an interface from its IDL, fetched at run time?
 
 What are the time unit and sign of wall-clock times in messages?
 
-- **Proposed in [0088](../decisions/0088-time-on-a-node-and-between-nodes.md),** rule 1, and built on by C34a as Claude's default: a date is `date` of `aspis.time.date/1`, an `i64` of seconds since 1970 in UTC and a `u32` of nanoseconds below 10^9. A date that isn't known is an absent field, never zero. Every interface that sends or stores a date is to import the type. `aspis.tree.record` still has one of its own with the same octets, and C30 imports the shared one before it publishes that interface. Durations stay u64 nanoseconds. The type is hard to change once an interface that uses it is published.
+- **Proposed in [0088](../decisions/0088-time-on-a-node-and-between-nodes.md),** rule 1, and built on by C34a as Claude's default: a date is `date` of `aspis.time.date/1`, an `i64` of seconds since 1970 in UTC and a `u32` of nanoseconds below 10^9. A date that isn't known is an absent field, never zero. Every interface that sends or stores a date is to import the type, as `aspis.tree.record` does. `aspis.keys.record` (C25) still has one of its own with the same octets, and is to import the shared one before it is published. Durations stay u64 nanoseconds. The type is hard to change once an interface that uses it is published.
 - **From:** [The RPC request](#the-rpc-request); [The error envelope](#the-error-envelope).
 
 ### L35. Fuzzing on stable Rust

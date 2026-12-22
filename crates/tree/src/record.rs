@@ -29,8 +29,8 @@ use alloc::{vec, vec::Vec};
 
 use aspis_interfaces::aspis::tree::record::v1::MINOR;
 pub use aspis_interfaces::aspis::tree::record::v1::types::{
-    Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
-    PrincipalRecord, PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template,
+    Certificate, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
+    PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template, u1::Date,
 };
 use aspis_object_id::{
     Class, ObjectId, authority,

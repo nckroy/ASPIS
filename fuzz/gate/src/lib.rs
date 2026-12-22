@@ -1629,6 +1629,7 @@ pub const TREE_RECORD: Target = Target {
         "crates/idl",
         "tools/idlc",
         "interfaces/aspis/tree",
+        "interfaces/aspis/time/date",
         "grammars/core.abnf",
         "crates/object-id",
         "crates/crypto",

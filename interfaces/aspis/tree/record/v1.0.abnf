@@ -7,9 +7,6 @@
 ; hash
 t-hash = 32u8
 
-; date
-t-date = i64 u32
-
 ; principal_kind
 t-principal-kind = u8
 
@@ -52,7 +49,7 @@ r-object-head = object-id object-id u8 u32 %x00.00.00.00
 
 ; grant
 t-grant = object-id object-id t-hash object-id u64 u8 u16 t-grant---tail
-t-grant--expires = %x00.08 %x00.00.00.0C t-date
+t-grant--expires = %x00.08 %x00.00.00.0C u1--t-date
 t-grant---unknown = t-grant---unknown-tag octets
 t-grant---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
     ; constraint: at least 9
@@ -63,7 +60,7 @@ t-grant---opt = t-grant--expires / t-grant---unknown
 
 ; grant, strict
 r-grant = object-id object-id t-hash object-id u64 u8 u16 r-grant---tail
-r-grant--expires = %x00.08 %x00.00.00.0C t-date
+r-grant--expires = %x00.08 %x00.00.00.0C u1--t-date
 r-grant---tail = tail-count *1r-grant---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-grant---opt elements
@@ -260,7 +257,7 @@ t-issuer-head---opt = t-issuer-head---unknown
 r-issuer-head = object-id %x00.00.00.00
 
 ; certificate
-t-certificate = object-id t-certificate--serial object-id t-hash t-hash t-date t-date u8 t-certificate---tail
+t-certificate = object-id t-certificate--serial object-id t-hash t-hash u1--t-date u1--t-date u8 t-certificate---tail
 t-certificate--serial = 16u8
 t-certificate---unknown = t-certificate---unknown-tag octets
 t-certificate---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
@@ -271,7 +268,7 @@ t-certificate---tail = tail-count *t-certificate---opt
 t-certificate---opt = t-certificate---unknown
 
 ; certificate, strict
-r-certificate = object-id r-certificate--serial object-id t-hash t-hash t-date t-date u8 %x00.00.00.00
+r-certificate = object-id r-certificate--serial object-id t-hash t-hash u1--t-date u1--t-date u8 %x00.00.00.00
 r-certificate--serial = 16u8
 
 ; entry
@@ -365,3 +362,6 @@ r-entry--certificate---body = r-certificate
 r-entry---unknown = r-entry---unknown-tag octets
 r-entry---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
     ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+
+; types the use lines import, read at the minor each names
+u1--t-date = i64 u32
