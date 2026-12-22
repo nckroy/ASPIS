@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use aspis_keys::service::{KeyState, ManageError, Phase};
 use aspis_keys::world::{SECOND, STORAGE_LIMIT};
-use aspis_keys::{Page, Purpose, ROWS};
+use aspis_keys::{About, Page, Purpose, ROWS};
 use aspis_object_id::{ObjectId, Uuid};
 use common::model::*;
 
@@ -83,7 +83,7 @@ struct Judge {
     /// Keys whose end was answered for.
     ended: BTreeSet<ObjectId>,
     /// Rows that nobody may write to, as they were damaged.
-    damaged: BTreeMap<usize, (ObjectId, Vec<u8>)>,
+    damaged: BTreeMap<usize, (About, Vec<u8>)>,
     /// The random octets of every signature.
     used: BTreeSet<Vec<u8>>,
     signatures: u64,
@@ -181,12 +181,24 @@ impl Judge {
         if self.expected == Expected::Fail {
             assert_eq!(sim.disk.slot[0], self.found, "a damaged slot was changed");
         }
-        if !self.damaged.is_empty()
-            && let Some(table) = sim.disk.table()
-        {
-            for (row, (_, page)) in &self.damaged {
-                assert!(table[*row][..] == page[..], "damaged row {row} was changed");
-            }
+        if let (Some(table), Some(slot)) = (sim.disk.table(), sim.disk.slot()) {
+            let stored = sim.disk.keys();
+            let former = |about: &About| {
+                about.purpose == Purpose::Operational && about.incarnation < slot.incarnation
+            };
+            self.damaged.retain(|row, (about, page)| {
+                if table[*row][..] == page[..] {
+                    return true;
+                }
+                // Of the former operational keys only the newest is kept,
+                // sound or not. Nothing else may be written over.
+                let newer = stored.iter().any(|(other, key)| {
+                    let key = key.about();
+                    former(key) && (key.incarnation, *other) > (about.incarnation, *row)
+                });
+                assert!(former(about) && newer, "damaged row {row} was changed");
+                false
+            });
         }
     }
 
@@ -205,7 +217,7 @@ impl Judge {
             .and_then(|(n, _)| sim.disk.table().map(|t| t[*n]));
         drop(sim);
         // Whoever asks for its end may have it, at once or later.
-        self.damaged.retain(|_, (id, _)| id != key);
+        self.damaged.retain(|_, (about, _)| about.key != *key);
         keys.destroy(key)?;
         self.ended.insert(*key);
         let (Some(secret), Some((n, row)), Some(page)) = (secret, row, page) else {
@@ -528,11 +540,7 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
                 let len = u32::from_be_bytes(page[..4].try_into().unwrap()) as usize;
                 page[len - rng.below(300) as usize] ^= 1 << rng.below(8);
                 let page = page.to_vec();
-                // A former operational key that nobody needs goes, sound or
-                // not.
-                if key.about().purpose != Purpose::Operational {
-                    judge.damaged.insert(*row, (key.about().key, page));
-                }
+                judge.damaged.insert(*row, (key.about().clone(), page));
             }
         }
         _ => {}
