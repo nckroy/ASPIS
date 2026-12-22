@@ -2960,8 +2960,8 @@ fn lint() {
     // authorization tree, which the authorization service and every node's
     // replica run (C27), aspis-authzen, with which every manager asks the
     // policy decision point (C31), aspis-time, the clock's logic and the time
-    // service's client (C34a), and aspis-keys, the key service's records
-    // (C25).
+    // service's client (C34a), and aspis-keys, the key service's records and
+    // logic (C25).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
