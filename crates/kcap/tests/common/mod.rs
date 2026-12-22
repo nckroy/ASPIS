@@ -183,6 +183,8 @@ pub fn key(cap: &Cap) -> ObjKey {
         } => 18,
         // There is one log ring (C17a).
         Cap::LogRing { .. } => return (19, 0, 0),
+        // And one boot framebuffer (C24). 23 is C72's.
+        Cap::BootFramebuffer { .. } => return (24, 0, 0),
         // C20a's: device control names a range of requester IDs, not memory.
         Cap::DeviceControl { first, last } => return (20, *first as u64, *last as u64),
         Cap::Device { .. }

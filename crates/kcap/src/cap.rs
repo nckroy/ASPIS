@@ -38,6 +38,7 @@
 //! | Device control | tag | the first requester ID (0-31) and the last (32-63) |
 //! | Device | tag, size bits (5-10), pointer (13-47, in place) | 0 |
 //! | SMMU table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
+//! | Boot framebuffer | tag, rights (5-8) | 0 |
 //! | Power | tag | 0 |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
@@ -168,8 +169,8 @@ const TAG_LOG_RING: u64 = 18;
 /// a holder's records, `user:` and the badge in hexadecimal, has 16 octets
 /// (ADR 0042, rule 2), so 11 digits.
 pub const LOG_BADGE_BITS: u32 = 44;
-// Tag 19 is kept for the boot framebuffer's object, which C24 builds
-// (C17a; ADR 0042, rule 5). Tags 28 to 31 are unused.
+// Tags 28 to 31 are unused.
+const TAG_BOOT_FRAMEBUFFER: u64 = 19;
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
@@ -671,6 +672,8 @@ pub enum Kind {
     // C20a's. An SMMU table names none, as an ITS table.
     DeviceControl,
     Device,
+    // C24's.
+    BootFramebuffer,
     // C72's.
     Power,
 }
@@ -704,6 +707,7 @@ impl Kind {
             Kind::Job => TAG_JOB,
             Kind::JobMemory => TAG_JOB_MEMORY,
             Kind::LogRing => TAG_LOG_RING,
+            Kind::BootFramebuffer => TAG_BOOT_FRAMEBUFFER,
             Kind::DeviceControl => TAG_DEVICE_CONTROL,
             Kind::Device => TAG_DEVICE,
             Kind::Power => TAG_POWER,
@@ -925,6 +929,12 @@ pub enum Cap {
     /// 2^[`LOG_BADGE_BITS`], or 0 for none, and is set once, by a mint, as
     /// an endpoint's. It names no memory, and copies like any capability.
     LogRing { rights: Rights, badge: u64 },
+    /// The boot framebuffer's kernel object (C24; ADR 0042, rule 6), which
+    /// says whether the kernel still draws. The read right reads its state
+    /// and its shape; the write right claims and retires it. There is one,
+    /// so the capability names no memory: the pixels are a memory object of
+    /// their own. It copies like any capability.
+    BootFramebuffer { rights: Rights },
     /// Device control (C20a; ADR 0075, rule 3): it mints device
     /// capabilities for the requester IDs `first` to `last`, the segment in
     /// an ID's bits 16 to 31. It names no memory and carries no rights. A
@@ -1065,6 +1075,9 @@ impl Cap {
             Cap::IrqControl => [TAG_IRQ_CONTROL, 0],
             Cap::Power => [TAG_POWER, 0],
             Cap::LogRing { rights, badge } => [TAG_LOG_RING | (rights.bits() as u64) << 5, badge],
+            Cap::BootFramebuffer { rights } => {
+                [TAG_BOOT_FRAMEBUFFER | (rights.bits() as u64) << 5, 0]
+            }
             Cap::IrqHandler { ptr } => [TAG_IRQ_HANDLER | ((ptr & ADDR_MASK) >> 7) << 5, 0],
             Cap::ItsTable { ptr, bits, role } => [
                 TAG_ITS_TABLE
@@ -1231,6 +1244,9 @@ impl Cap {
                 rights: Rights::from_bits((w0 >> 5) as u8),
                 badge: w1,
             },
+            TAG_BOOT_FRAMEBUFFER => Cap::BootFramebuffer {
+                rights: Rights::from_bits((w0 >> 5) as u8),
+            },
             TAG_IRQ_HANDLER => Cap::IrqHandler {
                 ptr: ((w0 >> 5) & mask(41)) << 7,
             },
@@ -1362,7 +1378,7 @@ impl Cap {
             Cap::WaitSet { ptr, bits, .. } => {
                 (MIN_WAIT_SET_BITS..=MAX_WAIT_SET_BITS).contains(&bits) && aligned(ptr, bits as u32)
             }
-            Cap::IrqControl | Cap::Power => true,
+            Cap::IrqControl | Cap::BootFramebuffer { .. } | Cap::Power => true,
             Cap::LogRing { badge, .. } => badge >> LOG_BADGE_BITS == 0,
             Cap::IrqHandler { ptr } => aligned(ptr, HANDLER_BITS),
             Cap::ItsTable { ptr, bits, .. } => {
@@ -1468,6 +1484,7 @@ impl Cap {
             Cap::Job { .. } => Kind::Job,
             Cap::JobMemory { .. } => Kind::JobMemory,
             Cap::LogRing { .. } => Kind::LogRing,
+            Cap::BootFramebuffer { .. } => Kind::BootFramebuffer,
             Cap::DeviceControl { .. } => Kind::DeviceControl,
             Cap::Device { .. } => Kind::Device,
             Cap::Power => Kind::Power,
@@ -1495,7 +1512,8 @@ impl Cap {
             | Cap::Pager { rights, .. }
             | Cap::DeviceMemory { rights, .. }
             | Cap::Job { rights, .. }
-            | Cap::LogRing { rights, .. } => rights,
+            | Cap::LogRing { rights, .. }
+            | Cap::BootFramebuffer { rights } => rights,
             _ => Rights::NONE,
         }
     }
@@ -1578,6 +1596,9 @@ impl Cap {
             Cap::LogRing { rights, badge } => Cap::LogRing {
                 rights: rights.mask(mask),
                 badge,
+            },
+            Cap::BootFramebuffer { rights } => Cap::BootFramebuffer {
+                rights: rights.mask(mask),
             },
             Cap::DeviceMemory {
                 base,
@@ -1926,9 +1947,14 @@ impl Cap {
             Cap::DeviceMemory { base, bits, .. } => Some((base, 1 << bits)),
             // Interrupt control names the interrupt controller, and the log
             // ring's capability the kernel's ring, not memory (C17a).
-            // Device control names requester IDs (C20a), and power the
-            // machine (C72).
-            Cap::IrqControl | Cap::LogRing { .. } | Cap::DeviceControl { .. } | Cap::Power => None,
+            // Device control names requester IDs (C20a), the boot
+            // framebuffer's capability its state (C24), and power the machine
+            // (C72).
+            Cap::IrqControl
+            | Cap::LogRing { .. }
+            | Cap::DeviceControl { .. }
+            | Cap::BootFramebuffer { .. }
+            | Cap::Power => None,
             Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
             Cap::ItsTable { ptr, bits, .. }
             | Cap::ItsDevice { ptr, bits }
@@ -1960,8 +1986,9 @@ impl Cap {
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
     /// are: there is one interrupt controller. So are two log-ring
-    /// capabilities, since there is one log ring (C17a), and two power
-    /// capabilities would be, of which there is only one (C72). Two device-control
+    /// capabilities: there is one log ring (C17a), and one boot framebuffer
+    /// (C24). Two power capabilities would be, but there is only one (C72).
+    /// Two device-control
     /// capabilities are when their ranges are equal (C20a); one with a
     /// narrower range descends from the other all the same
     /// ([`crate::mdb::derives_from`]). A pager capability and a
@@ -1981,6 +2008,10 @@ impl Cap {
         }
         // There is one log ring too (C17a).
         if let (Cap::LogRing { .. }, Cap::LogRing { .. }) = (self, other) {
+            return true;
+        }
+        // And one boot framebuffer (C24).
+        if let (Cap::BootFramebuffer { .. }, Cap::BootFramebuffer { .. }) = (self, other) {
             return true;
         }
         if let (

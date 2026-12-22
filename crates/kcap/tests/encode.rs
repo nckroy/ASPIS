@@ -232,9 +232,8 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
     // Tags 13 to 15 are C15's, 16 and 17 C16's, 18 C17a's, 20 to 23
-    // C13b's, 24 to 26 C20a's, 27 C72's; 19 is kept for C24's boot
-    // framebuffer, and 28 to 31 are unused.
-    for tag in (19..20).chain(28..32) {
+    // C13b's, 24 to 26 C20a's, 19 C24's, 27 C72's; 28 to 31 are unused.
+    for tag in 28..32 {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
     // Zombie codes 0 to 8 name kinds: 6 is C15's memory object, 7 C13b's
@@ -1802,6 +1801,46 @@ fn the_log_ring_round_trips_with_its_rights_and_is_one_object() {
 }
 
 #[test]
+fn the_boot_framebuffer_round_trips_with_its_rights_and_is_one_object() {
+    // C24's kind: tag 19 and four bits of rights, and nothing else.
+    for rights in all_rights() {
+        let c = Cap::BootFramebuffer { rights };
+        round_trip(c);
+        let w0 = 19 | (rights.bits() as u64) << 5;
+        assert_eq!(c.encode(), [w0, 0]);
+        for bit in 9..64 {
+            assert_eq!(Cap::decode([w0 | 1 << bit, 0]), None, "{c:x?} bit {bit}");
+        }
+        for bit in 0..64 {
+            assert_eq!(Cap::decode([w0, 1 << bit]), None, "{c:x?} word 1 {bit}");
+        }
+        assert!(c.is_valid());
+        assert_eq!(
+            kcap::ops::identify(&c),
+            (Kind::BootFramebuffer, rights),
+            "{c:x?}"
+        );
+        for mask in all_rights() {
+            let masked = Cap::BootFramebuffer {
+                rights: rights.mask(mask),
+            };
+            assert_eq!(c.masked(mask), masked);
+            // There is one, whatever the rights.
+            assert!(c.same_object(&masked) && masked.same_object(&c));
+        }
+        // It copies unchanged, with or without children.
+        assert_eq!(derive(&c, true), Ok(c));
+        assert_eq!(derive(&c, false), Ok(c));
+        // No memory, no slots, no queue, no zombie, never a binding.
+        assert_eq!((c.object(), c.zombie()), (None, None));
+        assert!(!c.has_slots() && !c.has_queue() && !c.is_binding());
+        let ring = Cap::LogRing { rights, badge: 0 };
+        assert!(!c.same_object(&ring) && !ring.same_object(&c));
+        assert!(!c.same_object(&Cap::IrqControl));
+    }
+}
+
+#[test]
 fn kind_codes_are_the_tags() {
     // The private ABI's kind codes are the tags (C17a; K75): each kind's
     // code is the tag in its capability's word 0, and a zombie or an
@@ -1882,6 +1921,7 @@ fn kind_codes_are_the_tags() {
         Cap::ItsDevice { ptr: 0, bits: 9 },
         Cap::DeviceControl { first: 0, last: 0 },
         Cap::Device { ptr: 0, bits: 13 },
+        Cap::BootFramebuffer { rights: r },
         Cap::Power,
     ];
     let mut codes = Vec::new();

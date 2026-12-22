@@ -127,6 +127,36 @@ fn a_log_rings_badge_is_set_once() {
 }
 
 #[test]
+fn a_boot_framebuffers_copies_only_narrow() {
+    // C24: the root server gives its display driver copies.
+    let mut w = World::new();
+    let fb = |rights| Cap::BootFramebuffer { rights };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let own = sl(32);
+    mdb::insert_root(&mut w.mem, own, fb(Rights::ALL));
+    mint(&mut w.mem, own, sl(33), rw, MintData::None).unwrap();
+    assert_eq!(w.cap(sl(33)), fb(rw));
+    mint(&mut w.mem, sl(33), sl(34), Rights::READ, MintData::None).unwrap();
+    assert_eq!(w.cap(sl(34)), fb(Rights::READ));
+    // What a copy lost stays lost.
+    mint(&mut w.mem, sl(34), sl(35), Rights::ALL, MintData::None).unwrap();
+    copy(&mut w.mem, sl(34), sl(36)).unwrap();
+    assert_eq!(
+        (w.cap(sl(35)), w.cap(sl(36))),
+        (fb(Rights::READ), fb(Rights::READ))
+    );
+    // It has no badge.
+    let r = mint(&mut w.mem, own, sl(37), Rights::ALL, MintData::Badge(1));
+    assert_eq!(r, Err(Error::InvalidData));
+    assert!(w.empty(sl(37)));
+    // A revoke takes the copies made from it, and leaves it and its parent.
+    w.revoke(sl(33));
+    assert!(w.empty(sl(34)) && w.empty(sl(35)) && w.empty(sl(36)));
+    assert_eq!((w.cap(sl(33)), w.cap(own)), (fb(rw), fb(Rights::ALL)));
+    w.check();
+}
+
+#[test]
 fn a_guard_is_set_by_mint_and_mutate() {
     let mut w = World::new();
     let cn = w.make(ObjectType::CNode(4), 32);

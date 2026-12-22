@@ -289,7 +289,8 @@ fn with_rights(mut c: Cap, r: Rights) -> Cap {
         | Cap::Pager { rights, .. }
         | Cap::DeviceMemory { rights, .. }
         | Cap::Job { rights, .. }
-        | Cap::LogRing { rights, .. } => *rights = r,
+        | Cap::LogRing { rights, .. }
+        | Cap::BootFramebuffer { rights } => *rights = r,
         _ => {}
     }
     c
