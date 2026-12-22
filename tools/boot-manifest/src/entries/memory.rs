@@ -14,7 +14,8 @@ pub const PROGRAM: &str = "memory-server";
 ///   1 ms in 50 ms. Two serve, at the priority of the highest of their
 ///   callers.
 /// - **It never borrows,** since it is what lends. So its limit is its
-///   reservation.
+///   reservation. It takes some 445 pages with all of its stacks, and the
+///   entry's spawn 64 more than the number here.
 /// - **Its table** of 1,024 slots has one for each piece it can lend.
 /// - **Its keep node** has a slot for each original of the node's memory, up
 ///   to 256, and its keep memory one page, which says where they lie.
@@ -31,8 +32,8 @@ pub fn entries() -> Vec<Entry> {
             .share(1, 17_000, 100_000)
             .serves_on_another_thread("manage", 191)
             .serves_on_another_thread("memory", 191)
-            .pieces(19, 18)
-            .pages(768, 768)
+            .pieces(18, 17)
+            .pages(512, 512)
             .table_bits(10)
             .keep_slots(8)
             .keep_pages(1)

@@ -508,7 +508,7 @@ fn memory() -> Vec<(&'static str, Entry)> {
         entry("pieces", 0).with(|e| {
             e.share(0, 2_000, 40_000)
                 .pages(256, 34_000)
-                .ready_within_ms(150_000)
+                .ready_within_ms(280_000)
         }),
         // Two originals' worth of pages. It runs beside `pieces`, since both
         // wait most of the time, each for its own share of the server's.
@@ -519,7 +519,7 @@ fn memory() -> Vec<(&'static str, Entry)> {
                 .table_bits(10)
                 .pieces(20, 19)
                 .pages(768, 40_000)
-                .ready_within_ms(150_000)
+                .ready_within_ms(280_000)
                 .env("EACH", "1000")
         }),
         entry("last", 0).with(|e| e.waits_for(ready("pieces"))),

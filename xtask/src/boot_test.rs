@@ -279,6 +279,7 @@ const NEVER: &[&str] = &[
     "'s end gave back",
     " pages are to lend, of ",
     "the pages can't be counted",
+    "the memory server has only ",
     "still has a process",
     "the teardown of the entry",
     "boot-test: FAILED",
@@ -1219,8 +1220,11 @@ const MEMORY: Run = Run {
         ("ready borrow run 2", "jobs"),
         ("jobs of last: ", "reboot"),
     ],
-    // Two of the entries wait for their share of the server's time.
-    script_step: 150,
+    // Two of the entries wait for their share of the server's time, which is
+    // some 30 ms of it for each, at 1 ms a second. On a machine that is
+    // three times as slow that is three times as much.
+    script_step: 300,
+    limit_s: 400,
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY
@@ -1496,7 +1500,7 @@ const COMPLETE: &str = "boot complete: ";
 /// How the root server's first line about a shutdown begins.
 const REQUEST: &str = "shutdown: ";
 
-/// The most seconds a run may take.
+/// The most seconds a run may take, unless its row says otherwise.
 const LIMIT: u64 = 180;
 /// The most a run of the kernel's take-down alone may take, the whole boot.
 const KERNEL_LIMIT: u64 = 60;

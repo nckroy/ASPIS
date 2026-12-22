@@ -104,6 +104,12 @@ impl Lender {
         })
     }
 
+    /// The free pages of the memory server's own job, while it serves.
+    pub fn pages_left(&self, on: &Starts<'_>) -> Option<u64> {
+        let (place, _) = self.session()?;
+        Some(memory::free_pages(&jobs::instance(&on.slots.rows, place)))
+    }
+
     /// The memory server got what it needs to start.
     pub fn starts(&self, run: Run) {
         self.run.set(run.run);

@@ -422,8 +422,15 @@ fn came_back(on: &Starts<'_>, run: Run) {
                 "after {name}'s end {all} pages are to lend, of {before}"
             );
         }
+        // It never borrows, so its reservation must be enough.
+        if let Some(left) = on.lender.pages_left(on).filter(|&n| n < SPARE_PAGES) {
+            log!(ERROR, "the memory server has only {left} pages left");
+        }
     }
 }
+
+/// How many free pages the memory server's job must have at any time.
+const SPARE_PAGES: u64 = 64;
 
 /// C22: makes a run's cache job, right after its instance job. For now it
 /// does nothing: the checks refuse an entry that asks for one.

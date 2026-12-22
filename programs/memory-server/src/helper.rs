@@ -22,7 +22,7 @@ use aspis_memory::handover::{self, Handover};
 use aspis_memory::pieces::{Ended, Task};
 use aspis_memory::rows::{Fixed, PAGERS};
 use aspis_rt::interfaces::job_memory::v1::{Calls as _, errors::Error as Refused, types::Unit};
-use aspis_rt::interfaces::thread::v1 as thread;
+use aspis_rt::interfaces::{memory::v1 as memory, thread::v1 as thread};
 use aspis_rt::kernel::{JobMemory, Memory};
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
@@ -132,7 +132,8 @@ impl<'s> Maker<'_, 's, '_> {
     }
 
     /// Makes a thread with a share of the core. It has all of its stack now,
-    /// so it never waits for a page of it.
+    /// so it never waits for a page of it. In a test build it gets each page
+    /// as it touches it, so [`Stacks`] sees how many it needs.
     fn thread(
         &mut self,
         stack: u64,
@@ -140,10 +141,12 @@ impl<'s> Maker<'_, 's, '_> {
         (budget, period): (u64, u64),
         entry: extern "C" fn(u64) -> !,
     ) -> Made {
-        let b = Builder::new(self.start.block.self_, 0)
+        let mut b = Builder::new(self.start.block.self_, 0)
             .stack(stack)
-            .priority(priority, priority)
-            .resident();
+            .priority(priority, priority);
+        if !cfg!(aspis_test_build) {
+            b = b.resident();
+        }
         let pages = match b.span() {
             Ok(octets) => octets.div_ceil(PAGE),
             Err(e) => panic!("a thread's addresses: {e:?}"),
@@ -171,6 +174,32 @@ impl<'s> Maker<'_, 's, '_> {
         made
     }
 }
+
+/// The other threads' stacks: the release thread's, S's and C's.
+struct Stacks([Memory; 3]);
+
+impl Stacks {
+    /// In a test build, whether each has [`SPARE_PAGES`] that its thread never
+    /// touched.
+    fn check(&self) {
+        if !cfg!(aspis_test_build) {
+            return;
+        }
+        for (n, stack) in self.0.iter().enumerate() {
+            match memory::Calls::info(stack) {
+                Ok(i) if i.resident + SPARE_PAGES <= i.pages => {}
+                Ok(i) => panic!("the stack {n} has used {} of {} pages", i.resident, i.pages),
+                Err(e) => panic!("the stack {n}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// 32 KiB.
+const SPARE_PAGES: u64 = 8;
+/// What is left of the memory for kernel objects once all are made. Nothing
+/// makes one later.
+const SPARE_OCTETS: u64 = 32 << 10;
 
 /// The session with the root server.
 fn manager<'c>(start: &Start<'_>, caller: &'c Caller<'c, Rt>) -> Manager<'c, Rt> {
@@ -249,9 +278,11 @@ pub fn run(start: &mut Start<'_>) -> ! {
     };
 
     let made = m.thread(release::STACK, LOW, SELDOM, release::entry);
+    let release_stack = made.stack;
     leave(&release::START, releaser);
     go(&made, None);
     let made = m.thread(state::STACK, HIGH, OFTEN, state::entry);
+    let state_stack = made.stack;
     let state = state::Start {
         endpoint: m.named(MANAGE),
         reply: m.make(Object::Reply),
@@ -266,6 +297,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
     leave(&state::START, state);
     go(&made, Some(bells.state));
     let made = m.thread(calls::STACK, HIGH, OFTEN, calls::entry);
+    let calls_stack = made.stack;
     let calls = calls::Start {
         endpoint: m.named(MEMORY),
         reply: m.make(Object::Reply),
@@ -289,6 +321,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         keep,
         spare,
         moving,
+        stacks: Stacks([release_stack, state_stack, calls_stack]),
         manager: manager(m.start, &caller),
     };
     helper.wait_for(2);
@@ -299,10 +332,15 @@ pub fn run(start: &mut Start<'_>) -> ! {
     if let Err(e) = helper.manager.offer(n, &manage::META, session, limit()) {
         panic!("the root server doesn't take the offer {n}: {e:?}");
     }
+    let room = m.start.untyped.free();
     log!(
         INFO,
-        "has {originals} originals, and {left} of its {all} slots left"
+        "has {originals} originals, and {left} of its {all} slots and {} KiB for objects left",
+        room >> 10
     );
+    if cfg!(aspis_test_build) {
+        assert!(room >= SPARE_OCTETS, "{room} octets are too few");
+    }
     if let Err(e) = helper.manager.ready(limit()) {
         panic!("ready: {e:?}");
     }
@@ -320,6 +358,7 @@ struct Helper<'c> {
     /// an original on its way out of the keep node.
     spare: CSlot,
     moving: CSlot,
+    stacks: Stacks,
     manager: Manager<'c, Rt>,
 }
 
@@ -338,6 +377,7 @@ impl Helper<'_> {
             let Some(seen) = self.kernel.count(self.bells.helper) else {
                 panic!("the helper has no bell");
             };
+            self.stacks.check();
             if let Some(task) = SHARED.work.asked() {
                 let how = self.work(task);
                 if how == Ended::Failed {

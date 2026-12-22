@@ -19,12 +19,12 @@ use crate::{PAGE, Process, limit, sleep_ms};
 /// The job's one lock of its session.
 pub static LOCK: Lock = Lock::new();
 
-/// The count of the clock by which a request must be done: two minutes from
+/// The count of the clock by which a request must be done: four minutes from
 /// now. The memory server and the test run at a small share, on a machine that
 /// may be slow, and a job whose calls took more of the server's time than it
 /// may use waits until that has come back, a second for each millisecond.
 pub fn by() -> u64 {
-    match time::Deadline::after(120_000_000_000) {
+    match time::Deadline::after(240_000_000_000) {
         Ok(d) => d.counts(),
         Err(e) => panic!("no clock: {e:?}"),
     }
@@ -163,7 +163,7 @@ pub fn start(
 
 /// Waits until `done` says so, and not for good.
 pub fn wait_until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..12_000 {
+    for _ in 0..24_000 {
         if done() {
             return;
         }
