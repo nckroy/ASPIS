@@ -85,6 +85,36 @@ pub fn piece_at(
         .nth(k)
 }
 
+/// The ranges the root server is told its boot pieces come from (C19a;
+/// kernel specification K91), for [`piece_at`]: `ram`, then `device`, each
+/// a start and an end in address order, rounded inward to pages as
+/// [`split`] rounds them, with the RAM range that holds the store's piece
+/// cut in two around it. An empty range is left out. So [`piece_at`] on
+/// them gives the pieces [`BootPlacer`] puts in the untyped CNodes, in
+/// their order.
+pub fn boot_ranges(
+    ram: impl IntoIterator<Item = (u64, u64)>,
+    device: impl IntoIterator<Item = (u64, u64)>,
+    store: Option<(u64, u8)>,
+) -> impl Iterator<Item = (u64, u64, bool)> {
+    let cut = store.map_or((u64::MAX, u64::MAX), |(base, bits)| {
+        (base, base + (1 << bits))
+    });
+    let pages = |(s, e): (u64, u64)| {
+        let page = 1 << MIN_BITS;
+        (align_up(s, page).unwrap_or(u64::MAX), align_down(e, page))
+    };
+    let ram = ram.into_iter().map(pages).flat_map(move |(s, e)| {
+        if s <= cut.0 && cut.1 <= e {
+            [(s, cut.0, false), (cut.1, e, false)]
+        } else {
+            [(s, e, false), (e, e, false)]
+        }
+    });
+    let device = device.into_iter().map(pages).map(|(s, e)| (s, e, true));
+    ram.chain(device).filter(|&(s, e, _)| s < e)
+}
+
 /// The smallest boot piece the root job's store takes at boot: 2^23 octets,
 /// 8 MiB (C17b; ADR 0048, rule 1). Its pages pay for the root
 /// server's first page tables and mapping records.

@@ -11,7 +11,8 @@
 //! everything is: the kernel interface library, the named capabilities,
 //! the process's own CNode, address space, thread and scheduling context,
 //! its untyped memory, its environment, its ID, its stack and thread
-//! pointer, and where its image was loaded.
+//! pointer, where its image was loaded, the prefix of its request IDs, the
+//! processor's features and, for the root server, where its memory lies.
 //!
 //! **The layout** (K65), little-endian, one page at most ([`PAGE`]). Laid
 //! out like the boot information (ADR 0041, rule 2): a 32-octet header,
@@ -26,7 +27,7 @@
 //! |---:|---:|---|
 //! | 0 | 8 | magic `ASPISSB\0` |
 //! | 8 | 2 | major, 1 |
-//! | 10 | 2 | minor, 0 |
+//! | 10 | 2 | minor, 1 |
 //! | 12 | 2 | header length, 32 |
 //! | 14 | 2 | flags, 0 |
 //! | 16 | 4 | total length, header and records, at most 4096 |
@@ -35,6 +36,10 @@
 //!
 //! The records are [`kind`]'s, each payload described at its type below.
 //! LIBRARY, SELF, ID, MAIN_THREAD and IMAGE are required.
+//!
+//! **Minors.** 1.0 (C17b) has types 1 to 9. 1.1 (C19a) adds
+//! REQUEST_ID_PREFIX, RANGES and CPU_FEATURES, types 10 to 12, each
+//! optional: a 1.0 block decodes as before, with none of them.
 //!
 //! **Capability addresses.** Every capability address in the block is a
 //! 64-bit address at depth 64, as the `[kernel]` interfaces take them,
@@ -48,12 +53,15 @@
 //! the header's minor and every unknown non-critical record's octets, so
 //! [`Block::encode`] writes back exactly the octets it read. The ID
 //! record's octets are kept as read, whatever its present word says: the
-//! manager may write them while the process copies the block (K67).
+//! manager may write them while the process copies the block (K67). So are
+//! the request-ID prefix's, which the manager may write with the ID, and
+//! any bit of the feature word this crate doesn't know.
 //!
 //! **Writing.** [`Writer`] writes a block record by record, in type order,
 //! with the same checks the decoder makes, so it never writes a block the
 //! decoder refuses. It reserves the ID record at full size and reports its
-//! offset, for the manager's later write (K67).
+//! offset, for the manager's later write (K67), and the prefix's and the
+//! feature word's, which are written again too ([`Written`]).
 //!
 //! The crate is `no_std`, allocates nothing, has no dependencies, never
 //! panics on its input and has no `unsafe` code: the fuzz target
@@ -88,7 +96,7 @@ pub const MAGIC: [u8; 8] = *b"ASPISSB\0";
 pub const MAJOR: u16 = 1;
 /// The minor version this crate writes. A reader accepts any minor of its
 /// major.
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = 1;
 /// The header's length.
 pub const HEADER_LEN: usize = 32;
 /// A record's header: its type and its length.
@@ -150,8 +158,36 @@ pub mod kind {
     /// headers' address, or 0; 16 their entry size; 24 their count. Each
     /// `u64`.
     pub const IMAGE: u32 = 9;
+    /// REQUEST_ID_PREFIX, from 1.1: the first 8 octets of every request ID
+    /// the process makes, as they go in the ID (ADR 0071, rule 1; K90).
+    /// Payload: the 8 octets. Absent from a 1.0 block, whose process has no
+    /// prefix and makes no request ID. The manager may write it again,
+    /// once, with the ID (K67).
+    pub const REQUEST_ID_PREFIX: u32 = 10;
+    /// RANGES, from 1.1, for the root server alone: the memory its untyped
+    /// pieces were divided from (K91). Payload: 0 count `u32`, 1 to
+    /// [`MAX_RANGES`](crate::MAX_RANGES); 4 reserved; then `count` entries
+    /// of 16 octets: 0 the base `u64`, a page's address, with bit 0 set for
+    /// device memory; 8 the size `u64`, a nonzero multiple of a page, the
+    /// end at most 2^48. RAM comes first, then device memory, ascending and
+    /// disjoint within each. UNTYPED's piece `k` is the `k`th piece of the
+    /// ranges, divided as the kernel divides them
+    /// (`kmem::untyped::piece_at`); past the last range's pieces, a piece's
+    /// address isn't known.
+    pub const RANGES: u32 = 11;
+    /// CPU_FEATURES, from 1.1: the processor features that every online
+    /// core has (ADR 0073). Payload: a `u64` word of
+    /// [`feature`](crate::feature)'s bits. A reader keeps bits it doesn't
+    /// know, and takes a missing record as 0.
+    pub const CPU_FEATURES: u32 = 12;
     /// The highest type this crate knows.
-    pub const LAST: u32 = IMAGE;
+    pub const LAST: u32 = CPU_FEATURES;
+}
+
+/// CPU_FEATURES's bits. Bits 1 to 63 are 0 in this minor.
+pub mod feature {
+    /// FEAT_RNG: EL0 can read random numbers from `RNDR` and `RNDRRS`.
+    pub const RNG: u64 = 1;
 }
 
 /// The most named capabilities a block carries.
@@ -168,6 +204,14 @@ pub const MIN_PIECE_BITS: u8 = 12;
 pub const MAX_PIECE_BITS: u8 = 47;
 /// An ID's length (ADR 0070).
 pub const ID_LEN: usize = 32;
+/// A request-ID prefix's length (ADR 0071, rule 1).
+pub const PREFIX_LEN: usize = 8;
+/// The most ranges a block carries.
+pub const MAX_RANGES: usize = 48;
+/// One RANGES entry's length.
+pub const RANGE_ENTRY_LEN: usize = 16;
+/// Where a range ends at most: the 48-bit physical address space's end.
+pub const RANGE_LIMIT: u64 = 1 << 48;
 
 /// Offsets in the ID record's payload, from [`Block::id_offset`] or
 /// [`Written::id_offset`]: the present word, the ID's octets and the ID
@@ -187,6 +231,8 @@ const ENVIRONMENT_LEN: usize = 16;
 const ID_LEN_PAYLOAD: usize = 48;
 const MAIN_THREAD_LEN: usize = 72;
 const IMAGE_LEN: usize = 32;
+const RANGES_HEAD_LEN: usize = 8;
+const CPU_FEATURES_LEN: usize = 8;
 
 /// The page size the layout's alignments use.
 const PAGE_U64: u64 = PAGE as u64;
@@ -256,6 +302,11 @@ pub enum Error {
     /// An empty or overflowing environment, or a library or untyped range
     /// that overflows.
     BadRange,
+    /// More than [`MAX_RANGES`] ranges.
+    TooManyRanges,
+    /// No ranges, or one that isn't whole pages, is empty, ends past
+    /// [`RANGE_LIMIT`], or is out of order.
+    BadRanges,
     /// The writer: the block would pass a page.
     TooLarge,
     /// The writer: records written out of type order, a known type
@@ -265,7 +316,7 @@ pub enum Error {
 
 impl Error {
     /// Every kind, for the fuzz gate's table.
-    pub const ALL: [Error; 29] = [
+    pub const ALL: [Error; 31] = [
         Error::Truncated,
         Error::BadMagic,
         Error::BadMajor,
@@ -293,6 +344,8 @@ impl Error {
         Error::BadMainThread,
         Error::BadImage,
         Error::BadRange,
+        Error::TooManyRanges,
+        Error::BadRanges,
         Error::TooLarge,
         Error::WriteOrder,
     ];
@@ -327,6 +380,8 @@ impl Error {
             Error::BadMainThread => "bad-main-thread",
             Error::BadImage => "bad-image",
             Error::BadRange => "bad-range",
+            Error::TooManyRanges => "too-many-ranges",
+            Error::BadRanges => "bad-ranges",
             Error::TooLarge => "too-large",
             Error::WriteOrder => "write-order",
         }
@@ -804,6 +859,101 @@ impl Environment {
     }
 }
 
+/// The tag of a request-ID prefix made before the entropy gate
+/// ([`spawn_prefix`]).
+pub const SPAWN_TAG: [u8; 4] = *b"SPWN";
+
+/// The request-ID prefix of the `n`th process a spawner starts before the
+/// entropy gate (ADR 0071, rule 1; K90): [`SPAWN_TAG`], then `n`,
+/// big-endian. The root server's is number 0, which the kernel writes, and
+/// a spawner numbers its processes from 1. After the gate a prefix is
+/// random; nothing depends on telling the two apart.
+pub const fn spawn_prefix(n: u32) -> [u8; PREFIX_LEN] {
+    let [s, p, w, m] = SPAWN_TAG;
+    let [a, b, c, d] = n.to_be_bytes();
+    [s, p, w, m, a, b, c, d]
+}
+
+/// One range of RANGES: memory the root server's pieces were divided from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryRange {
+    /// Its physical address, a page's.
+    pub base: u64,
+    /// Its size, a nonzero multiple of a page.
+    pub size: u64,
+    /// Whether it is device memory.
+    pub device: bool,
+}
+
+impl MemoryRange {
+    /// Its end; the checks keep it from overflowing.
+    pub fn end(&self) -> u64 {
+        self.base.saturating_add(self.size)
+    }
+
+    /// The check the decoder and the writer make of a range after
+    /// `before`, the one before it.
+    fn check(&self, before: Option<&MemoryRange>) -> Result<(), Error> {
+        let fits = self.base.is_multiple_of(PAGE_U64)
+            && self.size.is_multiple_of(PAGE_U64)
+            && self.size != 0
+            && self
+                .base
+                .checked_add(self.size)
+                .is_some_and(|end| end <= RANGE_LIMIT);
+        // RAM, then device memory; ascending and disjoint within each.
+        let follows = before.is_none_or(|b| match (b.device, self.device) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => b.end() <= self.base,
+        });
+        if fits && follows {
+            Ok(())
+        } else {
+            Err(Error::BadRanges)
+        }
+    }
+
+    /// Its entry's two words.
+    fn words(&self) -> (u64, u64) {
+        (self.base | u64::from(self.device), self.size)
+    }
+
+    /// The range an entry holds, unchecked.
+    fn from_entry(e: &[u8]) -> MemoryRange {
+        let base = word(e, 0);
+        MemoryRange {
+            base: base & !1,
+            size: word(e, 8),
+            device: base & 1 != 0,
+        }
+    }
+}
+
+/// RANGES, as the block holds it: its entries, read on demand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ranges<'a> {
+    /// The entries' octets, [`RANGE_ENTRY_LEN`] each, already checked.
+    entries: &'a [u8],
+}
+
+impl<'a> Ranges<'a> {
+    /// How many: at least 1.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.entries.len() / RANGE_ENTRY_LEN
+    }
+
+    /// The ranges, in the block's order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = MemoryRange> + Clone + 'a {
+        self.entries
+            .as_chunks::<RANGE_ENTRY_LEN>()
+            .0
+            .iter()
+            .map(|e| MemoryRange::from_entry(e))
+    }
+}
+
 /// A decoded startup block. It borrows the octets it was decoded from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block<'a> {
@@ -819,8 +969,17 @@ pub struct Block<'a> {
     pub id: Id,
     pub main_thread: MainThread,
     pub image: Image,
+    /// The request-ID prefix, as read, or None in a 1.0 block.
+    pub request_prefix: Option<[u8; PREFIX_LEN]>,
+    /// The root server's memory, or None.
+    pub ranges: Option<Ranges<'a>>,
+    /// The feature word, as read ([`feature`]), or None in a 1.0 block.
+    pub cpu_features: Option<u64>,
     /// The ID record's payload offset from the block's start.
     id_offset: usize,
+    /// The prefix's and the feature word's, when there.
+    request_prefix_offset: Option<usize>,
+    cpu_features_offset: Option<usize>,
     /// The unknown non-critical records, as read: every one comes after
     /// the known ones, since their types are higher.
     unknown: &'a [u8],
@@ -905,6 +1064,11 @@ impl<'a> Block<'a> {
         let mut untyped: Option<Untyped<'a>> = None;
         let mut memory_endpoint = None;
         let mut environment = None;
+        let mut request_prefix = None;
+        let mut request_prefix_offset = None;
+        let mut ranges: Option<Ranges<'a>> = None;
+        let mut cpu_features = None;
+        let mut cpu_features_offset = None;
         let mut unknown_at: Option<usize> = None;
         let mut unknown_count = 0u32;
         let mut records = 0u32;
@@ -1036,6 +1200,17 @@ impl<'a> Block<'a> {
                     i.check()?;
                     seen.image = Some(i);
                 }
+                kind::REQUEST_ID_PREFIX => {
+                    let prefix = p.try_into().map_err(|_| Error::BadRecordLength)?;
+                    request_prefix = Some(prefix);
+                    request_prefix_offset = Some(payload_at);
+                }
+                kind::RANGES => ranges = Some(decode_ranges(p)?),
+                kind::CPU_FEATURES => {
+                    exact(p, CPU_FEATURES_LEN)?;
+                    cpu_features = Some(word(p, 0));
+                    cpu_features_offset = Some(payload_at);
+                }
                 t if t & CRITICAL != 0 => return Err(Error::UnknownCritical),
                 _ => {
                     // Unknown and not critical: skipped, and kept as read.
@@ -1073,7 +1248,12 @@ impl<'a> Block<'a> {
             id,
             main_thread,
             image,
+            request_prefix,
+            ranges,
+            cpu_features,
             id_offset,
+            request_prefix_offset,
+            cpu_features_offset,
             unknown,
             unknown_count,
         })
@@ -1083,6 +1263,18 @@ impl<'a> Block<'a> {
     /// word is at `id_offset() + ID_PRESENT` (K67).
     pub fn id_offset(&self) -> usize {
         self.id_offset
+    }
+
+    /// The request-ID prefix's offset from the block's start, 8-aligned, if
+    /// the block has one.
+    pub fn request_prefix_offset(&self) -> Option<usize> {
+        self.request_prefix_offset
+    }
+
+    /// The feature word's offset from the block's start, 8-aligned, if the
+    /// block has one.
+    pub fn cpu_features_offset(&self) -> Option<usize> {
+        self.cpu_features_offset
     }
 
     /// The unknown non-critical records' types and payloads, in order.
@@ -1145,6 +1337,15 @@ impl<'a> Block<'a> {
         w.id(&self.id)?;
         w.main_thread(&self.main_thread)?;
         w.image(&self.image)?;
+        if let Some(p) = self.request_prefix {
+            w.request_prefix(p)?;
+        }
+        if let Some(r) = self.ranges {
+            w.ranges(r.iter())?;
+        }
+        if let Some(f) = self.cpu_features {
+            w.cpu_features(f)?;
+        }
         Ok(())
     }
 }
@@ -1241,6 +1442,30 @@ fn check_untyped_range(first: u64, count: usize) -> Result<(), Error> {
         return Err(Error::BadRange);
     }
     Ok(())
+}
+
+/// Checks RANGES's payload.
+fn decode_ranges(p: &[u8]) -> Result<Ranges<'_>, Error> {
+    let count = u32_at(p, 0).ok_or(Error::BadRecordLength)? as usize;
+    if count > MAX_RANGES {
+        return Err(Error::TooManyRanges);
+    }
+    // A payload too short for the reserved field is a length error.
+    if u32_at(p, 4).ok_or(Error::BadRecordLength)? != 0 {
+        return Err(Error::NonzeroReserved);
+    }
+    exact(p, RANGES_HEAD_LEN + count * RANGE_ENTRY_LEN)?;
+    if count == 0 {
+        return Err(Error::BadRanges);
+    }
+    let entries = p.get(RANGES_HEAD_LEN..).ok_or(Error::BadRecordLength)?;
+    let ranges = Ranges { entries };
+    let mut before = None;
+    for r in ranges.iter() {
+        r.check(before.as_ref())?;
+        before = Some(r);
+    }
+    Ok(ranges)
 }
 
 /// The records of a run of checked records.

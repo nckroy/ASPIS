@@ -180,6 +180,7 @@ impl Lab<'_> {
         let memory = self.give(&mut own, CHILD_BITS);
         let svc = self.svc.address();
         let (exe, me) = (self.child, self.me);
+        let request_prefix = self.next_prefix();
         let r = (|| {
             let mut s = self.spawner.begin(Begin {
                 executable: exe,
@@ -201,6 +202,7 @@ impl Lab<'_> {
                     ..CHILD_SCHED
                 },
                 id: None,
+                request_prefix,
             })
         })();
         match r {

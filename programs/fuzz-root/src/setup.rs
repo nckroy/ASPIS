@@ -136,6 +136,9 @@ pub struct Lab<'a> {
     /// The root CNode, through the bridge.
     pub root: CNode,
     pub spawner: Spawner<'a>,
+    /// The processes spawned so far: the number in the last one's
+    /// request-ID prefix (K90).
+    pub spawned: u32,
     pub slots: Slots,
     pub job: Job,
     /// The first thread, the authority for every priority.
@@ -533,7 +536,9 @@ pub fn lab<'a>(
             sched_control: control,
             fault_endpoint: endpoint,
             library,
+            cpu_features: start.cpu_features(),
         }),
+        spawned: 0,
         slots,
         job: job_,
         me: Thread::from(Slot(self_.main_thread)),

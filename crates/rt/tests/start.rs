@@ -9,12 +9,28 @@ use aspis_rt::cspace;
 use aspis_rt::library::InstallError;
 use aspis_rt::slots::Slots;
 use aspis_rt::start::{Effects, Failure, Start, prepare, startup};
-use aspis_rt::untyped::Pool;
+use aspis_rt::untyped::{Pool, physical};
 use aspis_startup_block::{
-    Block, Cap, Error, Id, Image, Library, MainThread, PAGE, Piece, SelfRecord, Writer, layout,
+    Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, SelfRecord,
+    Writer, layout, spawn_prefix,
 };
 
+/// A 1.0 block: none of 1.1's records.
 fn block(s: &SelfRecord) -> Vec<u8> {
+    let pieces = (0..300).map(|k| Piece {
+        bits: 12 + (k % 3) as u8,
+        device: false,
+    });
+    block_with(s, pieces, |_| {})
+}
+
+/// A block with UNTYPED's `pieces`, and the records `after` writes after
+/// IMAGE.
+fn block_with(
+    s: &SelfRecord,
+    pieces: impl ExactSizeIterator<Item = Piece>,
+    after: impl FnOnce(&mut Writer<'_>),
+) -> Vec<u8> {
     let mut page = [0u8; PAGE];
     let mut w = Writer::new(&mut page);
     w.library(Library {
@@ -28,14 +44,7 @@ fn block(s: &SelfRecord) -> Vec<u8> {
     }])
     .unwrap();
     w.self_record(s).unwrap();
-    w.untyped(
-        16 << 7,
-        (0..300).map(|k| Piece {
-            bits: 12 + (k % 3) as u8,
-            device: false,
-        }),
-    )
-    .unwrap();
+    w.untyped(16 << 7, pieces).unwrap();
     w.id(&Id::absent(0)).unwrap();
     let a = layout::StartArea::new(1, layout::DEFAULT_STACK).unwrap();
     w.main_thread(&MainThread {
@@ -52,6 +61,7 @@ fn block(s: &SelfRecord) -> Vec<u8> {
         ..Image::default()
     })
     .unwrap();
+    after(&mut w);
     let n = w.finish().unwrap().len;
     page[..n].to_vec()
 }
@@ -226,8 +236,11 @@ impl Effects for Fake {
         self.seen.push(("library", base));
         self.library
     }
-    fn install_id(&mut self, at: usize) {
+    fn install_id(&mut self, at: usize, prefix: Option<usize>) {
         self.seen.push(("id", at as u64));
+        if let Some(p) = prefix {
+            self.seen.push(("prefix", p as u64));
+        }
     }
 }
 
@@ -292,4 +305,90 @@ fn every_failure_before_main() {
     // Root slot 35, through the bridge in root slot 34 (K65).
     assert_eq!(start.slots.alloc().unwrap().address, (34 << 7) | 35);
     assert_eq!(aspis_rt::exit::START_FAILED, 102);
+    // A 1.0 block: no prefix's place above, and no features.
+    assert_eq!(start.cpu_features(), 0);
+    assert_eq!(physical(&start, 0), None, "no RANGES");
+}
+
+/// 1.1's records reach the runtime: the prefix's place in the mapped
+/// block, the feature word, and each piece's physical address, where
+/// RANGES and UNTYPED agree (K90, K91).
+#[test]
+fn the_records_of_1_1() {
+    let range = |base, size, device| MemoryRange { base, size, device };
+    // RAM of 192 MiB from 1 GiB, less the 8 MiB at 1 GiB + 64 MiB that the
+    // store took, then device memory.
+    let ranges = [
+        range(0x4000_0000, 0x400_0000, false),
+        range(0x4480_0000, 0x780_0000, false),
+        range(0x0900_0000, 0x3000, true),
+    ];
+    let want: Vec<(u64, u8, bool)> = ranges
+        .iter()
+        .flat_map(|r| {
+            kmem::untyped::split(r.base, r.end(), r.device).map(|(b, n)| (b, n, r.device))
+        })
+        .collect();
+    // 64 MiB; 8, 16, 32 and 64 MiB; then 8 and 4 KiB of device memory.
+    let sizes: Vec<u8> = want.iter().map(|p| p.1).collect();
+    assert_eq!(sizes, [26, 23, 24, 25, 26, 13, 12]);
+    let pieces = |n: usize| {
+        want[..n]
+            .iter()
+            .map(|&(_, bits, device)| Piece { bits, device })
+            .collect::<Vec<_>>()
+    };
+    let start_of = |pieces: Vec<Piece>, f: &dyn Fn(&Start<'_>)| {
+        let b = block_with(&root_self(), pieces.into_iter(), |w| {
+            w.request_prefix(spawn_prefix(0)).unwrap();
+            w.ranges(ranges).unwrap();
+            w.cpu_features(1 | 1 << 9).unwrap();
+        });
+        let copy = copy_of(&b);
+        let decoded = Block::decode(&copy).unwrap();
+        let ipc = decoded.main_thread.ipc_buffer;
+        let mut e = Fake::new(ipc);
+        let mut pool = Box::new(Pool::new());
+        let start = startup(&copy, &mut e, &mut pool).ok().unwrap();
+        // The prefix's place, not its value: it is read from the mapped
+        // block (K67).
+        assert_eq!(
+            e.seen[3..],
+            [
+                ("id", decoded.id_offset() as u64),
+                ("prefix", decoded.request_prefix_offset().unwrap() as u64)
+            ]
+        );
+        f(&start);
+    };
+    start_of(pieces(7), &|start| {
+        // Bits this version doesn't know are kept.
+        assert_eq!(start.cpu_features(), 1 | 1 << 9);
+        for (k, &(base, _, _)) in want.iter().enumerate() {
+            assert_eq!(physical(start, k), Some(base), "piece {k}");
+        }
+        assert_eq!(physical(start, want.len()), None);
+        assert_eq!(physical(start, usize::MAX), None);
+    });
+    // The boot capability space was full: UNTYPED stops first.
+    start_of(pieces(4), &|start| {
+        assert_eq!(physical(start, 3), Some(want[3].0));
+        assert_eq!(physical(start, 4), None);
+    });
+    // UNTYPED says more than the ranges, another size, or device memory
+    // for RAM: no address rather than a wrong one.
+    let mut wrong = pieces(7);
+    wrong.push(Piece {
+        bits: 12,
+        device: true,
+    });
+    wrong[1].bits = 22;
+    wrong[2].device = true;
+    start_of(wrong, &|start| {
+        assert_eq!(physical(start, 0), Some(want[0].0));
+        assert_eq!(physical(start, 1), None);
+        assert_eq!(physical(start, 2), None);
+        assert_eq!(physical(start, 3), Some(want[3].0));
+        assert_eq!(physical(start, 7), None);
+    });
 }

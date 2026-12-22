@@ -86,6 +86,13 @@ mod mode {
     /// mapped, with [`KNOWN`](super::KNOWN)'s address in `x1` and its value
     /// in `x2`, so the parent's dump can be checked against them.
     pub const CRASH: u8 = b'K';
+    /// R31: the startup block's 1.1 records. Its request-ID prefix is
+    /// octets 1 to 8 and its feature word octets 9 to 16, with `RNDR` read
+    /// when the word has FEAT_RNG, and it has no RANGES. If octet 17 is 1,
+    /// the parent also writes its ID, octets 26 to 57, with a new prefix,
+    /// octets 18 to 25: the prefix is one of the two until the ID is there,
+    /// and then the new one.
+    pub const PREFIX: u8 = b'N';
 }
 
 /// The word [`mode::DEBUGGEE`] spins on: the parent ends the spin by
@@ -471,6 +478,46 @@ fn id_check(env: &[u8]) -> Result<(), Fail> {
     check(env.get(1..33) == Some(&id[..]), 71)
 }
 
+/// R31 (module docs, [`mode::PREFIX`]).
+fn prefix_check(start: &Start<'_>, env: &[u8]) -> Result<(), Fail> {
+    let prefix = || aspis_rt::id::request_prefix();
+    let given = env.get(1..9).ok_or(Fail(100))?;
+    let written = env.get(18..26).ok_or(Fail(100))?;
+    let rewrites = env.get(17) == Some(&1);
+    let now = prefix().ok_or(Fail(101))?;
+    check(now == given || (rewrites && now == written), 102)?;
+    check(start.block.ranges.is_none(), 103)?;
+    check(start.cpu_features() == u64_at(env, 9), 104)?;
+    if start.cpu_features() & aspis_startup_block::feature::RNG != 0 {
+        let (mut n, mut ok) = (0u64, 0u64);
+        for _ in 0..100 {
+            // SAFETY: reads `RNDR`, which EL0 may read when the processor
+            // has FEAT_RNG, as the feature word says; it changes only the
+            // flags.
+            unsafe {
+                core::arch::asm!(
+                    "mrs {n}, s3_3_c2_c4_0",
+                    "cset {ok}, ne",
+                    n = out(reg) n,
+                    ok = out(reg) ok,
+                    options(nomem, nostack),
+                );
+            }
+            if ok == 1 {
+                break;
+            }
+        }
+        black_box(n);
+        check(ok == 1, 105)?;
+    }
+    if rewrites {
+        let id = aspis_rt::id::wait_id().map_err(|_| Fail(106))?;
+        check(env.get(26..58) == Some(&id[..]), 107)?;
+        check(prefix().as_ref().map(|p| &p[..]) == Some(written), 108)?;
+    }
+    Ok(())
+}
+
 /// R14 to R17 (module docs, [`mode::DEBUGGEE`]): returns the exit status,
 /// `WORD`'s value once the parent writes it.
 fn debuggee(start: &Start<'_>) -> Result<u64, Fail> {
@@ -548,6 +595,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         Some(mode::THREAD) => thread_check(start),
         Some(mode::CONSUMED) => consumed_check(start),
         Some(mode::ID) => id_check(env),
+        Some(mode::PREFIX) => prefix_check(start, env),
         Some(mode::THREAD_PANIC) => thread_panic(start),
         Some(mode::DEBUGGEE) => match debuggee(start) {
             Ok(status) => return status,

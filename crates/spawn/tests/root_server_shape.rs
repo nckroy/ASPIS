@@ -32,8 +32,8 @@ use aspis_rt::thread::Builder;
 use aspis_rt::untyped::{Piece, Pool};
 use aspis_rt::window::Area;
 use aspis_spawn::{Begin, Config, Executable, Library, Process, Sched, SpawnError, Spawner, Start};
-use aspis_startup_block::SelfRecord;
 use aspis_startup_block::layout::{BLOCK, PROGRAM_BASE};
+use aspis_startup_block::{SelfRecord, spawn_prefix};
 use common::{
     ALL, G, IMMUTABLE, Obj, Pages, R, Shared, TestPage, ThreadState, W, World, bridged, install,
     kind,
@@ -147,6 +147,7 @@ fn spawner(window: &mut Pages, blocks: &mut Pages) -> Spawner<'static> {
             data_pages: 1,
             code_pages: 1,
         },
+        cpu_features: FEATURES,
     })
 }
 
@@ -170,6 +171,9 @@ fn begin(len: u64) -> Begin {
     }
 }
 
+/// The spawner's own feature word.
+const FEATURES: u64 = 1;
+
 fn start() -> Start {
     Start {
         priority: 100,
@@ -180,6 +184,7 @@ fn start() -> Start {
             period: 10_000,
         },
         id: None,
+        request_prefix: spawn_prefix(1),
     }
 }
 

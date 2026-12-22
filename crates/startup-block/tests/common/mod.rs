@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use aspis_startup_block::layout::{self, StartArea};
 use aspis_startup_block::{
-    Cap, Environment, Id, Image, Library, MainThread, PAGE, Piece, SelfRecord, Writer, Written,
-    root_server,
+    Cap, Environment, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, SelfRecord, Writer,
+    Written, feature, root_server, spawn_prefix,
 };
 
 /// A child's SELF (section 3.7's slots): radix 8, guard size 56.
@@ -115,11 +115,42 @@ pub fn long_name(i: usize) -> String {
 }
 
 /// The largest spawned block: 64 capabilities with 32-octet names, a
-/// memory endpoint, 48 pieces and an environment.
+/// memory endpoint, 48 pieces, an environment, a request-ID prefix and the
+/// feature word.
 pub fn maximum() -> Vec<u8> {
+    largest(None, |w| {
+        w.request_prefix(spawn_prefix(1)).unwrap();
+        w.cpu_features(feature::RNG).unwrap();
+    })
+}
+
+/// 1.0's largest spawned block, as C17b wrote it: no record of a later
+/// minor.
+pub fn maximum_1_0() -> Vec<u8> {
+    largest(Some(0), |_| {})
+}
+
+/// The type NAMESPACE is to have in minor 1.2 (C23), and its largest
+/// payload, 56 octets for each of 8 entries after an 8-octet head: today
+/// an unknown record.
+pub const NAMESPACE: u32 = 13;
+pub const NAMESPACE_LEN: usize = 456;
+
+/// [`maximum`] with a record as large as NAMESPACE will be: it still fits
+/// a page.
+pub fn maximum_reserved() -> Vec<u8> {
+    largest(None, |w| {
+        w.request_prefix(spawn_prefix(u32::MAX)).unwrap();
+        w.cpu_features(feature::RNG).unwrap();
+        w.record(NAMESPACE, &[0x4e; NAMESPACE_LEN]).unwrap();
+    })
+}
+
+/// The largest spawned block of 1.0's records at `minor`, then `after`'s.
+fn largest(minor: Option<u16>, after: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     let names: Vec<String> = (0..64).map(long_name).collect();
     write(
-        None,
+        minor,
         &child_self(),
         &Id::present(an_id(), 7),
         |w| {
@@ -145,14 +176,15 @@ pub fn maximum() -> Vec<u8> {
             })
             .unwrap();
         },
-        |_| {},
+        after,
     )
     .0
 }
 
 /// The root server's block: the kernel's 13 CAPS names, each through the
 /// bridge, `(34 << 7) | r` (`aspis_startup_block::root_server`); 2048
-/// pieces; first free `35 << 7`.
+/// pieces; first free `35 << 7`; the prefix numbered 0, 48 ranges and the
+/// feature word, still 0 as the kernel first writes it.
 pub fn root_server() -> Vec<u8> {
     write(
         None,
@@ -175,9 +207,54 @@ pub fn root_server() -> Vec<u8> {
             )
             .unwrap();
         },
-        |_| {},
+        |w| {
+            w.request_prefix(spawn_prefix(0)).unwrap();
+            w.ranges(some_ranges(48)).unwrap();
+            w.cpu_features(0).unwrap();
+        },
     )
     .0
+}
+
+/// `n` ranges, two thirds of them RAM: some touch the one before, and the
+/// device ranges start below the RAM.
+pub fn some_ranges(n: u64) -> impl Iterator<Item = MemoryRange> {
+    let ram = n - n / 3;
+    (0..n).map(move |i| {
+        let device = i >= ram;
+        let k = if device { i - ram } else { i };
+        MemoryRange {
+            base: if device { 0x0800_0000 } else { 0x4000_0000 } + k * 0x20_0000,
+            size: if k % 2 == 0 { 0x20_0000 } else { 0x3000 },
+            device,
+        }
+    })
+}
+
+/// The smallest block with a request-ID prefix, a spawner's third.
+pub fn request_id_prefix() -> Vec<u8> {
+    minimum_and(|w| {
+        w.request_prefix(spawn_prefix(3)).unwrap();
+    })
+}
+
+/// The smallest block with RANGES: two of RAM, which touch, and one of
+/// device memory.
+pub fn ranges() -> Vec<u8> {
+    minimum_and(|w| w.ranges(some_ranges(3)).unwrap())
+}
+
+/// The smallest block with the feature word, FEAT_RNG and a bit a later
+/// minor may give a meaning, which a reader keeps.
+pub fn cpu_features() -> Vec<u8> {
+    minimum_and(|w| {
+        w.cpu_features(feature::RNG | 1 << 63).unwrap();
+    })
+}
+
+/// [`minimum`] and `after`'s records.
+fn minimum_and(after: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    write(None, &child_self(), &Id::absent(7), |_| {}, |_| {}, after).0
 }
 
 /// No ID yet, with an ID eventcount to wait on.
@@ -198,6 +275,9 @@ pub fn id_present() -> Vec<u8> {
     .0
 }
 
+/// The type of the unknown records: past NAMESPACE's.
+pub const UNKNOWN_TYPE: u32 = 14;
+
 /// The payload of the unknown records.
 pub const UNKNOWN: &[u8] = b"a later minor's record";
 
@@ -209,7 +289,7 @@ pub fn unknown_record() -> Vec<u8> {
         &Id::absent(7),
         |_| {},
         |_| {},
-        |w| w.record(10, UNKNOWN).unwrap(),
+        |w| w.record(UNKNOWN_TYPE, UNKNOWN).unwrap(),
     )
     .0
 }
@@ -218,7 +298,7 @@ pub fn unknown_record() -> Vec<u8> {
 pub fn unknown_critical() -> Vec<u8> {
     let mut b = unknown_record();
     let at = b.len() - 32;
-    assert_eq!(&b[at..at + 4], &10u32.to_le_bytes());
+    assert_eq!(&b[at..at + 4], &UNKNOWN_TYPE.to_le_bytes());
     b[at + 3] |= 0x80;
     b
 }
@@ -232,7 +312,7 @@ pub fn higher_minor() -> Vec<u8> {
         |_| {},
         |_| {},
         |w| {
-            w.record(10, UNKNOWN).unwrap();
+            w.record(UNKNOWN_TYPE, UNKNOWN).unwrap();
             w.record(0x1234, &[1, 2, 3]).unwrap();
         },
     )
@@ -249,8 +329,8 @@ pub fn repeated_unknown() -> Vec<u8> {
         |_| {},
         |_| {},
         |w| {
-            w.record(10, UNKNOWN).unwrap();
-            w.record(10, &[1, 2, 3]).unwrap();
+            w.record(UNKNOWN_TYPE, UNKNOWN).unwrap();
+            w.record(UNKNOWN_TYPE, &[1, 2, 3]).unwrap();
         },
     )
     .0
@@ -288,16 +368,26 @@ pub fn tls() -> Vec<u8> {
 pub type Golden = (&'static str, &'static str, fn() -> Vec<u8>);
 
 /// Every golden block.
-pub const GOLDEN: [Golden; 10] = [
+pub const GOLDEN: [Golden; 15] = [
     ("minimum", "The required records only, no ID yet.", minimum),
     (
         "maximum",
-        "A spawned process's largest block: 64 capabilities with 32-octet names, a memory endpoint, 48 untyped pieces and an environment.",
+        "A spawned process's largest block: 64 capabilities with 32-octet names, a memory endpoint, 48 untyped pieces, an environment, a request-ID prefix and the feature word.",
         maximum,
     ),
     (
+        "maximum-1-0",
+        "Minor 0's largest spawned block, as C17b wrote it: no record of a later minor.",
+        maximum_1_0,
+    ),
+    (
+        "maximum-reserved",
+        "The largest spawned block, and an unknown record of 456 octets, type 13: as much as NAMESPACE is to take.",
+        maximum_reserved,
+    ),
+    (
         "root-server",
-        "The root server's shape: the kernel's 13 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 35 << 7.",
+        "The root server's shape: the kernel's 13 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 35 << 7; the prefix numbered 0, 48 ranges and the feature word.",
         root_server,
     ),
     (
@@ -307,8 +397,23 @@ pub const GOLDEN: [Golden; 10] = [
     ),
     ("id-present", "An ID, present.", id_present),
     (
+        "request-id-prefix",
+        "A request-ID prefix: a spawner's process number 3.",
+        request_id_prefix,
+    ),
+    (
+        "ranges",
+        "Three ranges: two of RAM, then one of device memory.",
+        ranges,
+    ),
+    (
+        "cpu-features",
+        "The feature word: FEAT_RNG, and bit 63, which this minor doesn't define and a reader keeps.",
+        cpu_features,
+    ),
+    (
         "unknown-record",
-        "An unknown non-critical record, type 10, after the known ones: skipped and kept.",
+        "An unknown non-critical record, type 14, after the known ones: skipped and kept.",
         unknown_record,
     ),
     (
@@ -323,7 +428,7 @@ pub const GOLDEN: [Golden; 10] = [
     ),
     (
         "repeated-unknown",
-        "Two unknown non-critical records of one type, 10: both skipped and kept.",
+        "Two unknown non-critical records of one type, 14: both skipped and kept.",
         repeated_unknown,
     ),
     (

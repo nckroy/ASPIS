@@ -478,10 +478,10 @@ pub fn elf_load_plan_seeds() -> Vec<(String, Vec<u8>)> {
 
 kinds! {
     /// The kinds `startup-block` reaches: each decoder error; an accepted
-    /// block, and whether it has an unknown record, a higher minor or an
-    /// ID; and the writer's two refusals, `write-order` and `too-large`,
+    /// block, and whether it has an unknown record, a higher minor, an ID,
+    /// a request-ID prefix, ranges or the feature word; and the writer's two refusals, `write-order` and `too-large`,
     /// which every accepted block reaches.
-    pub const BLOCK_KINDS = ["accepted", "unknown-record", "higher-minor", "id-present"];
+    pub const BLOCK_KINDS = ["accepted", "unknown-record", "higher-minor", "id-present", "request-id-prefix", "ranges", "cpu-features"];
     /// The kind of a refusal. Public for `tests/kinds.rs`, which holds
     /// each name to [`aspis_startup_block::Error::name`].
     pub fn block_kind(e: aspis_startup_block::Error) {
@@ -512,6 +512,8 @@ kinds! {
         aspis_startup_block::Error::BadMainThread => "bad-main-thread",
         aspis_startup_block::Error::BadImage => "bad-image",
         aspis_startup_block::Error::BadRange => "bad-range",
+        aspis_startup_block::Error::TooManyRanges => "too-many-ranges",
+        aspis_startup_block::Error::BadRanges => "bad-ranges",
         aspis_startup_block::Error::TooLarge => "too-large",
         aspis_startup_block::Error::WriteOrder => "write-order",
     }
@@ -538,6 +540,15 @@ fn run_block(data: &[u8]) -> Vec<&'static str> {
     }
     if b.id.present {
         kinds.push("id-present");
+    }
+    if b.request_prefix.is_some() {
+        kinds.push("request-id-prefix");
+    }
+    if b.ranges.is_some() {
+        kinds.push("ranges");
+    }
+    if b.cpu_features.is_some() {
+        kinds.push("cpu-features");
     }
 
     // The writer's refusals the decoder can't reach, after the block's
@@ -595,12 +606,17 @@ macro_rules! golden {
 }
 
 /// The golden blocks' names and texts.
-pub const GOLDEN: [(&str, &str); 10] = golden!(
+pub const GOLDEN: [(&str, &str); 15] = golden!(
     "minimum",
     "maximum",
+    "maximum-1-0",
+    "maximum-reserved",
     "root-server",
     "id-absent",
     "id-present",
+    "request-id-prefix",
+    "ranges",
+    "cpu-features",
     "unknown-record",
     "unknown-critical",
     "higher-minor",
@@ -634,10 +650,10 @@ fn get64(b: &[u8], at: usize) -> u64 {
 }
 
 /// `startup-block`'s generated seeds: the golden blocks, and the minimum,
-/// maximum, root server's and TLS blocks changed to reach each decoder
+/// maximum, root server's, TLS and RANGES blocks changed to reach each decoder
 /// error.
 pub fn startup_block_seeds() -> Vec<(String, Vec<u8>)> {
-    use aspis_startup_block::kind::{CAPS, ID, IMAGE, LIBRARY, MAIN_THREAD, SELF, UNTYPED};
+    use aspis_startup_block::kind::{CAPS, ID, IMAGE, LIBRARY, MAIN_THREAD, RANGES, SELF, UNTYPED};
     let golden = |name: &str| from_hex(GOLDEN.iter().find(|(n, _)| *n == name).unwrap().1);
     let mut out: Vec<(String, Vec<u8>)> = GOLDEN
         .iter()
@@ -671,7 +687,7 @@ pub fn startup_block_seeds() -> Vec<(String, Vec<u8>)> {
     add("unknown-critical", &min, &|b| {
         put32(b, image - 8, 0x8000_0010)
     });
-    add("missing", &min, &|b| put32(b, image - 8, 10));
+    add("missing", &min, &|b| put32(b, image - 8, 14));
     add("zero-address", &min, &|b| put64(b, image, 0));
     add("misaligned", &min, &|b| {
         let stack = get64(b, main);
@@ -707,6 +723,18 @@ pub fn startup_block_seeds() -> Vec<(String, Vec<u8>)> {
     add("too-many-pieces", &root, &|b| put32(b, untyped + 8, 2049));
     add("bad-piece", &root, &|b| b[untyped + 16] = 11);
     add("bad-range", &root, &|b| put64(b, untyped, u64::MAX - 5));
+
+    let ranged = golden("ranges");
+    let ranges = record(&ranged, RANGES);
+    add("too-many-ranges", &ranged, &|b| put32(b, ranges, 49));
+    add("ranges-empty", &ranged, &|b| put64(b, ranges + 16, 0));
+    add("ranges-unaligned", &ranged, &|b| b[ranges + 8] = 2);
+    add("ranges-overlap", &ranged, &|b| {
+        put64(b, ranges + 16, 0x20_1000)
+    });
+    add("ranges-ram-after-device", &ranged, &|b| {
+        put64(b, ranges + 8, 1)
+    });
     out
 }
 

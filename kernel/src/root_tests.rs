@@ -374,6 +374,47 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
         (m.ram_pieces, m.device_pieces),
         "the store's piece is left out"
     );
+    // RANGES (K91): divided as the boot divided them, they give every
+    // untyped capability's own base, size and device bit, in the CNodes'
+    // order, and nothing past the last. Earlier tests may have emptied a
+    // slot, never changed what a piece names.
+    let ranges = b.ranges.unwrap();
+    assert_eq!(crate::mm::report().ranges_left_out, 0);
+    let told = |k| kmem::untyped::piece_at(ranges.iter().map(|r| (r.base, r.end(), r.device)), k);
+    let mut checked = 0;
+    for (k, (address, p)) in u.iter().enumerate() {
+        let Some((base, bits, device)) = told(k) else {
+            panic!("RANGES has no piece {k}");
+        };
+        assert_eq!((bits, device), (p.bits, p.device), "piece {k}");
+        let s = cap::lookup_slot(address, 64).unwrap();
+        if let Cap::Untyped {
+            base: real,
+            bits: real_bits,
+            device: real_device,
+            ..
+        } = cap::cap(s)
+        {
+            assert_eq!(
+                (base, bits, device),
+                (real, real_bits, real_device),
+                "piece {k}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(told(u.len()).is_none(), "RANGES has more pieces");
+    assert!(
+        checked + 8 >= u.len(),
+        "only {checked} of {} pieces were left to check",
+        u.len()
+    );
+    // The node's first process: prefix number 0 (K90). The feature word is
+    // 0 until every core is up (`root_server_features_are_every_cores`).
+    assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\0"));
+    assert_eq!(b.cpu_features, Some(0));
+    assert!(!crate::smp::settled());
+    assert_eq!(b.unknown_count(), 0);
     // MAIN_THREAD and IMAGE.
     let t = b.main_thread;
     assert_eq!(
@@ -408,13 +449,62 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
     assert!(p.block_len <= PAGE_SIZE as usize);
 });
 
+// Once every core is up, the startup block holds what all of them have
+// (C19a): FEAT_RNG exactly where the processor has it, which the
+// Cortex-A72 hasn't and QEMU's `max` has. The root server hasn't run yet.
+crate::kernel_smp_test!(root_server_features_are_every_cores, {
+    use aspis_startup_block::feature;
+    let p = placed();
+    assert!(crate::smp::settled());
+    assert!(!Tcb(crate::sched::boot::first_thread()).has(crate::sched::object::flag::RESUMED));
+    // This core's own register, against what it recorded.
+    let me = crate::sched::percore::this_core().index;
+    let mine = if crate::mm::arch::has_rng() {
+        feature::RNG
+    } else {
+        0
+    };
+    assert_eq!(crate::smp::start::features_of(me), mine);
+    // The implementer and the part: Arm's Cortex-A72, and QEMU's `max`,
+    // which names no implementer and part 0x51, a Q.
+    let midr = crate::mm::arch::midr();
+    match (midr >> 24 & 0xff, midr >> 4 & 0xfff) {
+        (0x41, 0xd08) => assert_eq!(mine, 0, "a Cortex-A72 with FEAT_RNG"),
+        (0, 0x51) => assert_eq!(mine, feature::RNG, "QEMU's max without FEAT_RNG"),
+        _ => {}
+    }
+    crate::klog!(Info, "test", "MIDR {:#x}, feature word {}", midr, mine);
+    // QEMU's cores are all alike, so each recorded the same.
+    for k in (0..kirq::MAX_CORES).filter(|&k| crate::smp::is_online(k)) {
+        assert_eq!(crate::smp::start::features_of(k), mine, "core {k}");
+    }
+    // SAFETY: the start area's block page, a boot page in the direct map
+    // that only the root server, which hasn't run, reads.
+    let page = unsafe {
+        core::slice::from_raw_parts(DirectMem.va(p.start) as *const u8, PAGE_SIZE as usize)
+    };
+    let b = match Block::decode(page) {
+        Ok(b) => b,
+        Err(e) => panic!("the root server's startup block: {}", e.name()),
+    };
+    assert_eq!(b.cpu_features, Some(mine));
+    assert_eq!(
+        p.features_at,
+        p.start + b.cpu_features_offset().unwrap() as u64
+    );
+});
+
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R29 passes, then [`DONE`]; on a
+/// `STEP | n` as each of its steps passes, R0 to R29, then R31 (R30 is
+/// kept for the test-build UART read, K92), then [`DONE`]; on a
 /// panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 30;
+const STEPS: [u64; 31] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 31,
+];
 const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 60 s of the
@@ -449,7 +539,7 @@ fn stopped() -> bool {
 
 /// The `root_server` test (C17b; `crate::testing`'s `ROOT_SERVER`, run
 /// once, after every registered test): resumes the test root program and
-/// checks that it reports each of its steps, R0 to R29, then ends.
+/// checks that it reports each of its steps ([`STEPS`]), then ends.
 ///
 /// Earlier tests reconfigure the first thread's scheduling context, and
 /// one revokes root slot 1, which the thread's root CNode came from: the
@@ -555,7 +645,7 @@ pub fn root_server() {
         );
     }
     // Every step, in order, then the end.
-    let expected = (0..STEPS).map(|k| STEP | k).chain([DONE]);
+    let expected = STEPS.iter().map(|k| STEP | k).chain([DONE]);
     assert!(
         values.iter().copied().eq(expected),
         "the root server reported {values:x?}"

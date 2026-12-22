@@ -501,6 +501,7 @@ impl<'a> Calls<'_, '_, 'a> {
             give_untyped: true,
             own_job: None,
         };
+        let request_prefix = l.next_prefix();
         let r = (|| {
             let mut s = l.spawner.begin(begin)?;
             s.add(caps)?;
@@ -510,6 +511,7 @@ impl<'a> Calls<'_, '_, 'a> {
                 mcp: CHILD_PRIORITY,
                 sc,
                 id: None,
+                request_prefix,
             })
         })();
         let process = match r {

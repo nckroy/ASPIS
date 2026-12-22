@@ -26,13 +26,14 @@ use aspis_rt::slots::Slots;
 use aspis_rt::untyped::Piece;
 use aspis_rt::window::Area;
 use aspis_spawn::{
-    Begin, Config, Executable, IdError, Library, Process, Sched, SpawnError, Spawner, Start, slot,
+    Begin, Config, Executable, IdError, IdPlaces, IdStores, Library, Process, Sched, SpawnError,
+    Spawner, Start, slot, store_id,
 };
 use aspis_startup_block::layout::{
     BLOCK, DEFAULT_STACK, ENVIRONMENT_BASE, IPC_BUFFER, LIBRARY_BASE, PROGRAM_BASE, STACK_GUARD,
     START_TOP, TCB_IPC_BUFFER, TP_END,
 };
-use aspis_startup_block::{Block, SelfRecord};
+use aspis_startup_block::{Block, ID_OCTETS, ID_PRESENT, SelfRecord, spawn_prefix};
 use common::{
     ALL, Cap, G, IMMUTABLE, Loc, Obj, Pages, R, Shared, TestPage, W, World, install, kind,
 };
@@ -178,6 +179,7 @@ impl Env {
                 data_pages: 1,
                 code_pages: 1,
             },
+            cpu_features: FEATURES,
         })
     }
 
@@ -206,6 +208,10 @@ fn begin(give_untyped: bool) -> Begin {
     }
 }
 
+/// The spawner's own feature word, with a bit this version doesn't know:
+/// the engine copies it whole.
+const FEATURES: u64 = 1 | 1 << 40;
+
 fn start() -> Start {
     Start {
         priority: 100,
@@ -216,6 +222,7 @@ fn start() -> Start {
             period: 10_000,
         },
         id: None,
+        request_prefix: spawn_prefix(1),
     }
 }
 
@@ -530,6 +537,12 @@ fn spawns_the_canonical_program() {
     assert_start_area_guards(&w, space, &b);
     assert_eq!(b.image.base, PROGRAM_BASE);
     assert_eq!(b.library.base, LIBRARY_BASE);
+    // 1.1's records (C19a): the caller's prefix, the spawner's feature
+    // word, and no ranges, which only the root server gets (K91).
+    assert_eq!(b.minor, 1);
+    assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\x01"));
+    assert_eq!(b.cpu_features, Some(FEATURES));
+    assert!(b.ranges.is_none());
 
     // The thread-pointer area's control block (K65).
     let tp = map_at(&w, space, b.main_thread.thread_pointer);
@@ -587,8 +600,10 @@ fn writes_the_id_once() {
     let mut sp = env.spawner();
     let mut p = spawn(&mut sp, begin(false), start()).expect("spawned");
     let id = [0x5a; 32];
-    p.write_id(id).expect("written");
-    assert_eq!(p.write_id(id), Err(IdError::Present));
+    p.write_id(id, None).expect("written");
+    assert_eq!(p.write_id(id, None), Err(IdError::Present));
+    // The record changes once: a refused write leaves the prefix too.
+    assert_eq!(p.write_id(id, Some(*b"another!")), Err(IdError::Present));
     {
         let mut w = env.w();
         let space = {
@@ -603,6 +618,7 @@ fn writes_the_id_once() {
         let b = Block::decode(&page).expect("a valid block");
         assert!(b.id.present);
         assert_eq!(b.id.id, id);
+        assert_eq!(b.request_prefix, Some(spawn_prefix(1)));
         // No untyped record without give_untyped.
         assert!(b.untyped.is_none());
         let ec = w.at(slot_of_eventcount(&w)).unwrap().obj;
@@ -615,8 +631,64 @@ fn writes_the_id_once() {
     let mut st = start();
     st.id = Some(id);
     let mut p = spawn(&mut sp, begin(false), st).expect("spawned");
-    assert_eq!(p.write_id(id), Err(IdError::Present));
+    assert_eq!(p.write_id(id, None), Err(IdError::Present));
     sp.teardown(p).expect("torn down");
+
+    // With a new prefix, as after the entropy gate: both are there, and the
+    // rest of the block is as it was.
+    let mut p = spawn(&mut sp, begin(false), start()).expect("spawned");
+    let mut before = [0u8; 4096];
+    assert!(p.block().read(0, &mut before));
+    p.write_id(id, Some(*b"\x91random\x17")).expect("written");
+    let mut after = [0u8; 4096];
+    assert!(p.block().read(0, &mut after));
+    let b = Block::decode(&after).expect("a valid block");
+    assert_eq!((b.id.present, b.id.id), (true, id));
+    assert_eq!(b.request_prefix, Some(*b"\x91random\x17"));
+    let (id_at, prefix_at) = (b.id_offset(), b.request_prefix_offset().unwrap());
+    for (i, (x, y)) in before.iter().zip(&after).enumerate() {
+        let written = (id_at..id_at + 40).contains(&i) || (prefix_at..prefix_at + 8).contains(&i);
+        assert!(written || x == y, "octet {i} changed");
+    }
+    sp.teardown(p).expect("torn down");
+}
+
+/// The stores of the ID and the prefix, in K67's order: a reader that sees
+/// the present word sees the ID and the new prefix, and one that doesn't
+/// sees a whole prefix, since it is one word.
+#[test]
+fn the_ids_stores_are_in_order() {
+    #[derive(Debug, PartialEq)]
+    enum Store {
+        Plain(u64, Vec<u8>),
+        Release(u64, u64),
+    }
+    struct Recorder(Vec<Store>);
+    impl IdStores for Recorder {
+        fn write(&mut self, offset: u64, octets: &[u8]) {
+            self.0.push(Store::Plain(offset, octets.to_vec()));
+        }
+        fn store_release(&mut self, offset: u64, word: u64) {
+            self.0.push(Store::Release(offset, word));
+        }
+    }
+    let at = IdPlaces {
+        id: 0x100,
+        prefix: 0x200,
+    };
+    let id: [u8; 32] = core::array::from_fn(|i| i as u8);
+    let octets = || Store::Plain(0x100 + ID_OCTETS as u64, id.to_vec());
+    let present = || Store::Release(0x100 + ID_PRESENT as u64, 1);
+
+    let mut r = Recorder(Vec::new());
+    store_id(&mut r, at, &id, None);
+    assert_eq!(r.0, [octets(), present()]);
+
+    let mut r = Recorder(Vec::new());
+    store_id(&mut r, at, &id, Some([1, 2, 3, 4, 5, 6, 7, 8]));
+    // Little-endian, so the octets land in their order.
+    let prefix = Store::Release(0x200, 0x0807_0605_0403_0201);
+    assert_eq!(r.0, [octets(), prefix, present()]);
 }
 
 /// A process whose spawner gives it no manager session, and none of the

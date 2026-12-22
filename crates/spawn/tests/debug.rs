@@ -24,7 +24,7 @@ use aspis_rt::untyped::Piece;
 use aspis_rt::window::Area;
 use aspis_spawn::debug::{self, AttachError, DebugError, Handlers};
 use aspis_spawn::{Begin, Config, Executable, Library, Process, Sched, SpawnError, Spawner, Start};
-use aspis_startup_block::SelfRecord;
+use aspis_startup_block::{SelfRecord, spawn_prefix};
 use common::{
     ALL, G, IMMUTABLE, JobModel, Loc, Obj, ObjId, Pages, R, Shared, TestPage, ThreadState, W,
     World, install, kind,
@@ -171,6 +171,7 @@ impl Env {
                 data_pages: 1,
                 code_pages: 1,
             },
+            cpu_features: FEATURES,
         })
     }
 
@@ -232,6 +233,9 @@ fn begin(memory: u64, own_job: Option<u64>) -> Begin {
     }
 }
 
+/// The spawner's own feature word.
+const FEATURES: u64 = 1;
+
 fn start() -> Start {
     Start {
         priority: 100,
@@ -242,6 +246,7 @@ fn start() -> Start {
             period: 10_000,
         },
         id: None,
+        request_prefix: spawn_prefix(1),
     }
 }
 

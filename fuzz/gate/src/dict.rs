@@ -736,10 +736,10 @@ pub fn elf_load_plan() -> Vec<Vec<u8>> {
 }
 
 /// `startup-block`: the magic, the record types and the critical bit as
-/// little-endian `u32`s, the minimum block's header, and little-endian
-/// integers (K65).
+/// little-endian `u32`s, the minimum block's header, the bounds, the
+/// request-ID prefix's tag, and little-endian integers (K65).
 pub fn startup_block() -> Vec<Vec<u8>> {
-    use aspis_startup_block::kind;
+    use aspis_startup_block::{MAX_RANGES, RANGE_LIMIT, SPAWN_TAG, kind};
     let mut d = vec![aspis_startup_block::MAGIC.to_vec()];
     let types = [
         kind::LIBRARY,
@@ -751,11 +751,16 @@ pub fn startup_block() -> Vec<Vec<u8>> {
         kind::ID,
         kind::MAIN_THREAD,
         kind::IMAGE,
+        kind::REQUEST_ID_PREFIX,
+        kind::RANGES,
+        kind::CPU_FEATURES,
         kind::LAST + 1,
         0x8000_0000,
     ];
     d.extend(le(&types.map(u64::from), 4));
-    d.extend(le(&[4096, 32, 64, 2048], 4));
+    d.extend(le(&[4096, 32, 64, 2048, MAX_RANGES as u64], 4));
+    d.push(SPAWN_TAG.to_vec());
+    d.extend(le(&[RANGE_LIMIT], 8));
     d.extend(le_integers());
     d
 }

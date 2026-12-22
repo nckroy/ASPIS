@@ -46,9 +46,13 @@
 //! core that has claimed its start is waited for until it is online: its
 //! setup's own waits are bounded, and end in a panic, which the boot core's
 //! wait serves. Then the boot core gives each online core its scheduling
-//! control, and logs how many came up.
+//! control, publishes what every online core has (`settle`: the debug slot
+//! counts, and the feature word of the root server's startup block, C19a,
+//! which each core read from its registers before it went online), and logs
+//! how many came up.
 
 use crate::sched::percore;
+use aspis_startup_block::feature;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use kirq::MAX_CORES;
@@ -71,6 +75,36 @@ const OFF: u8 = 0;
 const ONLINE: u8 = 1;
 const GIVEN_UP: u8 = 2;
 const STARTING: u8 = 3;
+
+/// The features each core has (C19a; `aspis_startup_block::feature`), which
+/// the core reads from its own identification registers and stores before
+/// it sets its state to [`ONLINE`], a store-release: so whoever sees it
+/// online sees them.
+static FEATURES: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
+
+/// Records what this core, `i`, has, before it goes online.
+fn record_features(i: usize) {
+    let mut f = 0;
+    if crate::mm::arch::has_rng() {
+        f |= feature::RNG;
+    }
+    FEATURES[i].store(f, Ordering::Relaxed);
+}
+
+/// Core `i`'s features, as it recorded them (test builds:
+/// `crate::root_tests`).
+#[cfg(aspis_test_build)]
+pub fn features_of(i: usize) -> u64 {
+    FEATURES[i].load(Ordering::Relaxed)
+}
+
+/// The features every online core has. A core that isn't online runs no
+/// thread, so it doesn't count.
+fn common_features() -> u64 {
+    (0..MAX_CORES)
+        .filter(|&i| is_online(i))
+        .fold(u64::MAX, |f, i| f & FEATURES[i].load(Ordering::Relaxed))
+}
 
 /// Takes the identity map's four pages, zeroed, in `mm::init`.
 pub fn take_identity_pages(mut page: impl FnMut() -> u64) {
@@ -106,8 +140,19 @@ pub fn settled() -> bool {
     SETTLED.load(Ordering::Acquire)
 }
 
-/// Marks the boot core online, in `sched::init`.
+/// Ends the bring-up, on the boot core: no core comes online after this.
+/// Publishes what depends on which cores did: the debug slot counts, the
+/// minimum over the online cores (C70; K70), and the root server's feature
+/// word, what all of them have (C19a).
+fn settle() {
+    SETTLED.store(true, Ordering::Release);
+    crate::debug::hw::publish_counts();
+    crate::root::publish_cpu_features(common_features());
+}
+
+/// Marks the boot core online, in `sched::init`, which runs on it.
 pub fn boot_core_online(i: usize) {
+    record_features(i);
     STATE[i].store(ONLINE, Ordering::Release);
 }
 
@@ -278,6 +323,7 @@ extern "C" fn aspis_secondary_main(index: u64) -> ! {
     crate::timer::init_cpu();
     crate::sched::boot::init_cpu();
     crate::sched::boot::unmask_serror();
+    record_features(i);
     STATE[i].store(ONLINE, Ordering::Release);
     super::lock::lock();
     crate::irq::log_cpu_init(i, found);
@@ -419,8 +465,7 @@ pub fn start_secondaries() {
             cores.len(),
             if cores.len() == 1 { "core" } else { "cores" }
         );
-        SETTLED.store(true, Ordering::Release);
-        crate::debug::hw::publish_counts();
+        settle();
         return;
     };
     let with_psci = psci_cores(irq);
@@ -470,10 +515,7 @@ pub fn start_secondaries() {
     }
     // A core given up on parks if it starts later, and one whose CPU_ON
     // failed never runs: none comes online after this.
-    SETTLED.store(true, Ordering::Release);
-    // C70: the debug slot counts, the minimum over the online cores, from
-    // now on (K70).
-    crate::debug::hw::publish_counts();
+    settle();
     crate::klog!(
         Info,
         "smp",

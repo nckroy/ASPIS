@@ -38,7 +38,9 @@
 //!      (`aspis_startup_block::layout`), the startup block read-only, the
 //!      rest read-write, none executable. Each names the largest fetch
 //!      timeout, since a contiguous object has no pager to give a default;
-//!    - the thread control block's two words, and the startup block (K65).
+//!    - the thread control block's two words, and the startup block (K65),
+//!      with the request-ID prefix numbered 0 (K90), the ranges its untyped
+//!      pieces were divided from (K91), and the feature word, 0 for now.
 //! 3. [`start_thread`], in `kernel_main` once the scheduler has made the
 //!    first thread and the log is configured: gives the first thread its
 //!    root CNode and address space, registers its IPC buffer through the
@@ -48,6 +50,13 @@
 //!    0: the runtime sets it from the block (ADR 0060, rule 4). The thread
 //!    stays suspended, in production until C19's root server logic starts
 //!    it, and in a test build until the `root_server` test resumes it.
+//! 4. [`publish_cpu_features`], at the end of
+//!    [`crate::smp::start_secondaries`], once no other core will come
+//!    online: writes the features every online core has into the startup
+//!    block (C19a). **The thread must stay suspended until then,** since the
+//!    root server reads its block once, at its start, and copies the word
+//!    into every process it spawns: C19 resumes it after
+//!    `start_secondaries`, never before.
 //!
 //! Every page the kernel takes here is boot memory, never given back (ADR
 //! 0048, rule 2). Without a record, nothing is built, and root slots 3
@@ -61,7 +70,8 @@ use crate::vm::KStore;
 use crate::vm::boot::{ROOT_IMAGE_RECORD, ROOT_START_RECORD, record};
 use aspis_startup_block::layout::{self, StartArea};
 use aspis_startup_block::{
-    Cap as Named, Id, Image, Library, MainThread, Piece, SelfRecord, Writer,
+    Cap as Named, Id, Image, Library, MAX_RANGES, MainThread, MemoryRange, Piece, SelfRecord,
+    Writer, spawn_prefix,
 };
 use bootinfo::{RootServerImage, segment_flags};
 use kcap::cap::Cap;
@@ -118,6 +128,8 @@ pub struct Placed {
     pub start_obj: Obj,
     /// The startup block's length.
     pub block_len: usize,
+    /// The physical address of its feature word, 8-aligned.
+    pub features_at: u64,
 }
 
 /// Set by [`place`], once: during boot, on one core, before anything reads
@@ -375,9 +387,28 @@ pub const fn self_record() -> SelfRecord {
     }
 }
 
+/// What [`write_block`] wrote.
+struct WrittenBlock {
+    /// The block's length.
+    len: usize,
+    /// Its feature word's offset.
+    features_at: usize,
+    /// How many ranges, past [`MAX_RANGES`], it doesn't hold.
+    ranges_left_out: usize,
+}
+
 /// Writes the startup block into the zeroed page at `pa` (K65; module
-/// docs), and returns its length.
-fn write_block(pa: u64, r: &RootServerImage, a: &StartArea, space: &BootSpace) -> usize {
+/// docs). `ranges` is where the untyped pieces lie, each a start, an end
+/// and whether it is device memory (K91): the first [`MAX_RANGES`] of them
+/// go in the block, so the pieces the root server can't place are the last
+/// ones.
+fn write_block(
+    pa: u64,
+    r: &RootServerImage,
+    a: &StartArea,
+    space: &BootSpace,
+    ranges: impl Iterator<Item = (u64, u64, bool)>,
+) -> WrittenBlock {
     // SAFETY: the start area's first page, a boot page `take_pages` took
     // and zeroed, RAM the direct map covers read-write. Nothing else
     // refers to it until the root server runs, and this is the one
@@ -433,17 +464,48 @@ fn write_block(pa: u64, r: &RootServerImage, a: &StartArea, space: &BootSpace) -
         phnum: u64::from(r.phnum),
     })
     .unwrap_or_else(|e| fail("IMAGE", e));
+    // The node's first process, number 0 (K90).
+    w.request_prefix(spawn_prefix(0))
+        .unwrap_or_else(|e| fail("REQUEST_ID_PREFIX", e));
+    let mut ranges = ranges
+        .map(|(start, end, device)| MemoryRange {
+            base: start,
+            size: end - start,
+            device,
+        })
+        .peekable();
+    if ranges.peek().is_some() {
+        w.ranges(ranges.by_ref().take(MAX_RANGES))
+            .unwrap_or_else(|e| fail("RANGES", e));
+    }
+    let ranges_left_out = ranges.count();
+    // No features until every core has said what it has
+    // (`publish_cpu_features`).
+    let features_at = w
+        .cpu_features(0)
+        .unwrap_or_else(|e| fail("CPU_FEATURES", e));
     match w.finish() {
-        Ok(written) => written.len,
+        Ok(written) => WrittenBlock {
+            len: written.len,
+            features_at,
+            ranges_left_out,
+        },
         Err(e) => fail("header", e),
     }
 }
 
 /// Builds the root server's objects, mappings and startup block, inside
 /// `mm::seal` once the untyped pieces are placed (module docs, step 2).
-/// `records` is the boot memory objects' records page, and `space` the
-/// boot capability space.
-pub fn place(p: Pages, records: u64, space: &BootSpace) {
+/// `records` is the boot memory objects' records page, `space` the boot
+/// capability space, and `ranges` where its untyped pieces lie
+/// ([`kmem::untyped::boot_ranges`]). Returns how many of the ranges the
+/// startup block has no room for.
+pub fn place(
+    p: Pages,
+    records: u64,
+    space: &BootSpace,
+    ranges: impl Iterator<Item = (u64, u64, bool)>,
+) -> usize {
     let r = &p.record;
     let Some((span, span_end)) = r.phys_span() else {
         panic!("bad root server record: the segments' physical addresses");
@@ -520,7 +582,8 @@ pub fn place(p: Pages, records: u64, space: &BootSpace) {
         core::ptr::write_volatile(tcb as *mut u64, 0);
         core::ptr::write_volatile((tcb + layout::TCB_IPC_BUFFER) as *mut u64, a.ipc_buffer);
     }
-    let block_len = write_block(p.start + BLOCK_PAGE * PAGE_SIZE, r, &a, space);
+    let block_pa = p.start + BLOCK_PAGE * PAGE_SIZE;
+    let block = write_block(block_pa, r, &a, space, ranges);
     // SAFETY: once, during boot, on one core; nothing reads it yet.
     let slot = unsafe { PLACED.get_mut() };
     assert!(slot.is_none(), "the root server is placed twice");
@@ -531,8 +594,33 @@ pub fn place(p: Pages, records: u64, space: &BootSpace) {
         space: p.space,
         image_obj,
         start_obj,
-        block_len,
+        block_len: block.len,
+        features_at: block_pa + block.features_at as u64,
     });
+    block.ranges_left_out
+}
+
+/// Writes `features`, the features every online core has
+/// (`aspis_startup_block::feature`), into the root server's startup block
+/// (module docs, step 4). On the boot core, under the kernel lock, once no
+/// other core will come online. Nothing without a root server.
+pub fn publish_cpu_features(features: u64) {
+    let Some(p) = placed() else {
+        return;
+    };
+    let t = crate::sched::object::Tcb(crate::sched::boot::first_thread());
+    assert!(
+        !t.has(crate::sched::object::flag::RESUMED),
+        "the root server started before its startup block was finished"
+    );
+    // SAFETY: the feature word of the startup block, in the start area's
+    // first page: boot memory the direct map covers read-write, 8-aligned
+    // (the writer aligns every payload). Only the root server also reads
+    // it, through a read-only mapping, and it hasn't run. One aligned
+    // 64-bit store.
+    let word =
+        unsafe { core::sync::atomic::AtomicU64::from_ptr(DirectMem.va(p.features_at) as *mut u64) };
+    word.store(features.to_le(), core::sync::atomic::Ordering::Release);
 }
 
 /// Gives the first thread its spaces, its IPC buffer and its registers,

@@ -8,8 +8,8 @@
 //! place of the production placeholder, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R29 in
-//! order, reports `STEP | n` through the test trap as each passes, then
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R29, then
+//! R31 (R30 is kept for the test-build UART read, K92), in order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
 //!
@@ -45,6 +45,7 @@
 //! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor, with two cores or more, is any of 25 that come from a pull's start to well after it |
 //! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, and nothing more but the close, on a session that it doesn't know |
 //! | R29 | A one-way request; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
+//! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -93,7 +94,7 @@ use aspis_rt::window::{Area, Ro};
 use aspis_spawn::{
     Begin, Config, Executable, Library, Process, Sched, SpawnError, Spawner, Start as Launch,
 };
-use aspis_startup_block::{Block, layout, root_server};
+use aspis_startup_block::{Block, feature, layout, root_server, spawn_prefix};
 use cnode::types::Kind;
 use idl_rt::kernel::Slot;
 
@@ -117,6 +118,7 @@ mod mode {
     pub const THREAD_PANIC: u8 = b'Q';
     pub const DEBUGGEE: u8 = b'G';
     pub const CRASH: u8 = b'K';
+    pub const PREFIX: u8 = b'N';
 }
 
 /// Root slots the kernel's root build fills (kernel specification, "What
@@ -314,6 +316,9 @@ struct Lab<'a> {
     child_relro: u64,
     /// test-child's ELF header, for its dump's auxiliary vector (R18).
     child_ehdr: [u8; 64],
+    /// The processes spawned so far, refused ones included: the number in
+    /// the last one's request-ID prefix (K90). Its own is 0.
+    spawned: u32,
     /// Its own address space, where R18 maps its dump.
     own_space: AddressSpace,
     /// The cores it has a scheduling control of: R17 runs its child on
@@ -397,6 +402,7 @@ impl Lab<'_> {
         caps: &[(&str, u64)],
         id: Option<[u8; 32]>,
     ) -> Result<Process, SpawnError> {
+        let request_prefix = self.next_prefix();
         let mut s = self.spawner.begin(Begin {
             executable: exe,
             job: job_,
@@ -414,7 +420,15 @@ impl Lab<'_> {
             mcp: CHILD_PRIORITY,
             sc: CHILD_SCHED,
             id,
+            request_prefix,
         })
+    }
+
+    /// The next process's request-ID prefix: no two processes get the same
+    /// (K90).
+    fn next_prefix(&mut self) -> [u8; 8] {
+        self.spawned += 1;
+        spawn_prefix(self.spawned)
     }
 
     /// Spawns `exe` from fresh memory with the environment `env`, the
@@ -685,6 +699,7 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
             sched_control: control,
             fault_endpoint: fault_ep,
             library,
+            cpu_features: start.cpu_features(),
         }),
         pool,
         job: Job::from(Slot(boot_cap(start, "root_job", ROOT_JOB))),
@@ -701,6 +716,7 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         manifest,
         child_relro,
         child_ehdr,
+        spawned: 0,
         own_space: space_,
         cores: control.len(),
     }
@@ -1232,7 +1248,89 @@ fn controls(start: &Start<'_>, root: CNode) -> ([SchedControl; MAX_CORES], usize
     (all, up)
 }
 
-/// Runs R0 to R29 (module docs).
+/// A random number from `RNDR`, or None when the processor had none ready:
+/// only where the feature word has FEAT_RNG, without which the instruction
+/// is undefined.
+fn rndr() -> Option<u64> {
+    let (n, ok): (u64, u64);
+    // SAFETY: reads a system register EL0 may read when the processor has
+    // FEAT_RNG, which the caller checked; it changes only the flags.
+    unsafe {
+        core::arch::asm!(
+            "mrs {n}, s3_3_c2_c4_0",
+            "cset {ok}, ne",
+            n = out(reg) n,
+            ok = out(reg) ok,
+            options(nomem, nostack),
+        );
+    }
+    (ok == 1).then_some(n)
+}
+
+/// R31: the startup block's 1.1 records (module docs).
+fn prefixes(start: &Start<'_>, l: &mut Lab<'_>) {
+    // Its own: number 0, which the kernel wrote (K90), read from the mapped
+    // block.
+    assert_eq!(
+        aspis_rt::id::request_prefix(),
+        Some(spawn_prefix(0)),
+        "R31: the root server's prefix"
+    );
+    // The feature word, which the kernel test checked against every core's
+    // register: what it says works.
+    let features = start.cpu_features();
+    assert_eq!(features & !feature::RNG, 0, "R31: unknown features");
+    if features & feature::RNG != 0 {
+        let drawn = (0..100).find_map(|_| rndr());
+        assert!(drawn.is_some(), "R31: RNDR gave nothing in 100 reads");
+    }
+    // Every piece's place (K91), aligned to its size. The kernel test
+    // compared them with the capabilities.
+    let Some(u) = start.block.untyped else {
+        panic!("R31: no UNTYPED record");
+    };
+    for (k, (_, piece)) in u.iter().enumerate() {
+        let at = untyped_at(start, k);
+        assert!(
+            at.is_some_and(|a| a.is_multiple_of(1 << piece.bits)),
+            "R31: piece {k}, 2^{}, at {at:x?}",
+            piece.bits
+        );
+    }
+    assert_eq!(untyped_at(start, u.len()), None, "R31: past the last piece");
+
+    // A child's: the prefix and the features its spawner gave it, and no
+    // RANGES, which it checks itself.
+    let first = spawn_prefix(l.spawned + 1);
+    let mut env = [0u8; 58];
+    env[0] = mode::PREFIX;
+    env[1..9].copy_from_slice(&first);
+    env[9..17].copy_from_slice(&features.to_le_bytes());
+    l.run(l.child, &env, &[]).passed("R31's child");
+
+    // Another's, whose prefix is replaced with its ID while it runs, as a
+    // manager may (K67): once it has seen the ID, it has the new prefix.
+    let (first, second) = (spawn_prefix(l.spawned + 1), *b"\x91random\x17");
+    let id: [u8; 32] = core::array::from_fn(|i| 0x50 ^ i as u8);
+    env[1..9].copy_from_slice(&first);
+    env[17] = 1;
+    env[18..26].copy_from_slice(&second);
+    env[26..58].copy_from_slice(&id);
+    let (mut p, memory) = l.spawn(l.child, &env, &[]);
+    if let Err(e) = p.write_id(id, Some(second)) {
+        panic!("R31: write_id: {e:?}");
+    }
+    let (ended, reply_) = l.wait(&p);
+    ended.passed("R31's second child");
+    l.end(p, memory, reply_);
+}
+
+/// UNTYPED's piece `k`'s physical address.
+fn untyped_at(start: &Start<'_>, k: usize) -> Option<u64> {
+    aspis_rt::untyped::physical(start, k)
+}
+
+/// Runs R0 to R29, then R31 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));
@@ -1294,7 +1392,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         e.copy_from_slice(&id);
     }
     let (mut q, mem_q) = l.spawn(l.child, &env, &[]);
-    if let Err(e) = q.write_id(id) {
+    if let Err(e) = q.write_id(id, None) {
         panic!("write_id: {e:?}");
     }
     let (ended_q, reply_q) = l.wait(&q);
@@ -1337,6 +1435,9 @@ fn main(start: &mut Start<'_>) -> u64 {
 
     debugging::run(&mut l, control[0]);
     calls::run(&mut l, &mut start.slots, control);
+
+    prefixes(start, &mut l);
+    passed(31);
 
     testing::report(DONE);
     testing::end()

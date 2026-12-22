@@ -93,7 +93,15 @@ fn block_kinds_are_the_crates() {
         assert_eq!(block_kind(e), e.name(), "{e:?}");
     }
     let names = aspis_startup_block::Error::ALL.map(|e| e.name());
-    let extras = ["accepted", "unknown-record", "higher-minor", "id-present"];
+    let extras = [
+        "accepted",
+        "unknown-record",
+        "higher-minor",
+        "id-present",
+        "request-id-prefix",
+        "ranges",
+        "cpu-features",
+    ];
     let expected = [&extras[..], &names].concat();
     assert_eq!(BLOCK_KINDS, expected);
 }

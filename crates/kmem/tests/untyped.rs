@@ -11,8 +11,8 @@ use kmem::untyped::{
     EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX,
     MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_ITS_DEVICE_BITS,
     MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RAM_PIECE_BITS,
-    RetypeError, STORE_PIECE_BITS, THREAD_BITS, Untyped, decompose, decompose_max, piece_at, split,
-    store_piece, wait_set_entries,
+    RetypeError, STORE_PIECE_BITS, THREAD_BITS, Untyped, boot_ranges, decompose, decompose_max,
+    piece_at, split, store_piece, wait_set_entries,
 };
 
 const KIB: u64 = 1024;
@@ -137,6 +137,62 @@ fn a_range_split_around_one_of_its_pieces_keeps_the_others() {
         }
     }
     assert_eq!(piece_at([], 0), None);
+}
+
+/// The ranges the kernel tells the root server (K91) give the untyped
+/// CNodes' pieces, as the boot placed them, and no more.
+#[test]
+fn the_boot_ranges_give_the_untyped_cnodes_pieces() {
+    let mut rng = Lcg(0x9191);
+    let mut cut_in_two = 0;
+    for round in 0..400 {
+        // Ranges in address order, some not whole pages, some empty once
+        // rounded; RAM, then device memory at lower addresses.
+        let ranges = |rng: &mut Lcg, mut at: u64| -> Vec<(u64, u64)> {
+            (0..1 + rng.below(6))
+                .map(|_| {
+                    let s = at + rng.below(1 << 14);
+                    let most = 1 << (12 + rng.below(16));
+                    let e = s + rng.below(most);
+                    at = e + 0x2000;
+                    (s, e)
+                })
+                .collect()
+        };
+        let ram = ranges(&mut rng, 0x4000_0000);
+        let device = ranges(&mut rng, 0x0800_0000);
+        let store = store_piece(ram.iter().copied(), 12 + (round % 12) as u8);
+        let mut placer = BootPlacer::new(store, usize::MAX);
+        let want: Vec<(u64, u8, bool)> = ram
+            .iter()
+            .map(|r| (r, false))
+            .chain(device.iter().map(|r| (r, true)))
+            .flat_map(|(&(s, e), d)| split(s, e, d).map(move |(b, bits)| (b, bits, d)))
+            .filter(|&(b, bits, d)| placer.place(b, bits, d) == Placement::Space)
+            .collect();
+        let told: Vec<_> =
+            boot_ranges(ram.iter().copied(), device.iter().copied(), store).collect();
+        for (k, &p) in want.iter().enumerate() {
+            assert_eq!(piece_at(told.iter().copied(), k), Some(p), "piece {k}");
+        }
+        assert_eq!(piece_at(told.iter().copied(), want.len()), None);
+        // Whole pages, none empty, ascending and disjoint within each
+        // class, RAM first: what the startup block takes.
+        for w in told.windows(2) {
+            assert!((!w[0].2 && w[1].2) || (w[0].2 == w[1].2 && w[0].1 <= w[1].0));
+        }
+        for &(s, e, _) in &told {
+            assert!(s < e && (s | e) % 4096 == 0);
+        }
+        if let Some((base, bits)) = store {
+            let end = base + (1 << bits);
+            assert!(told.iter().all(|&(s, e, d)| d || e <= base || end <= s));
+            cut_in_two +=
+                u32::from(told.iter().any(|r| r.1 == base) && told.iter().any(|r| r.0 == end));
+        }
+    }
+    assert!(cut_in_two > 20, "only {cut_in_two} ranges cut in two");
+    assert_eq!(boot_ranges([], [], None).count(), 0);
 }
 
 #[test]

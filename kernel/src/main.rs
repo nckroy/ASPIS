@@ -437,6 +437,14 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
             m.dropped_bytes >> 20
         );
     }
+    if m.ranges_left_out > 0 {
+        klog!(
+            Notice,
+            "memory",
+            "{} memory ranges don't fit the root server's startup block, so it can't tell where the untyped pieces in them lie",
+            m.ranges_left_out
+        );
+    }
     if m.above_direct_limit > 0 {
         klog!(
             Warning,

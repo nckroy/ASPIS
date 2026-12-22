@@ -5,10 +5,11 @@
 //! engine fill a block with it.
 
 use crate::{
-    CAP_ENTRY_LEN, CAPS_HEAD_LEN, CRITICAL, Cap, ENVIRONMENT_LEN, Environment, Error, HEADER_LEN,
-    ID_EVENTCOUNT, ID_LEN_PAYLOAD, ID_OCTETS, ID_PRESENT, IMAGE_LEN, Id, Image, LIBRARY_LEN,
-    Library, MAGIC, MAIN_THREAD_LEN, MAJOR, MAX_CAPS, MAX_NAME, MAX_PIECES, MEMORY_ENDPOINT_LEN,
-    MINOR, MainThread, PAGE, Piece, RECORD_HEADER_LEN, SELF_LEN, SelfRecord, UNTYPED_HEAD_LEN,
+    CAP_ENTRY_LEN, CAPS_HEAD_LEN, CPU_FEATURES_LEN, CRITICAL, Cap, ENVIRONMENT_LEN, Environment,
+    Error, HEADER_LEN, ID_EVENTCOUNT, ID_LEN_PAYLOAD, ID_OCTETS, ID_PRESENT, IMAGE_LEN, Id, Image,
+    LIBRARY_LEN, Library, MAGIC, MAIN_THREAD_LEN, MAJOR, MAX_CAPS, MAX_NAME, MAX_PIECES,
+    MAX_RANGES, MEMORY_ENDPOINT_LEN, MINOR, MainThread, MemoryRange, PAGE, PREFIX_LEN, Piece,
+    RANGE_ENTRY_LEN, RANGES_HEAD_LEN, RECORD_HEADER_LEN, SELF_LEN, SelfRecord, UNTYPED_HEAD_LEN,
     check_untyped_range, is_name, kind, pad8,
 };
 
@@ -20,6 +21,12 @@ pub struct Written {
     /// The ID record's payload offset, for the manager's later write
     /// (K67): the present word is at `id_offset + ID_PRESENT`.
     pub id_offset: usize,
+    /// The request-ID prefix's offset, 8-aligned, if it was written: the
+    /// manager may store it again with the ID (K67).
+    pub request_prefix_offset: Option<usize>,
+    /// The feature word's offset, 8-aligned, if it was written: the kernel
+    /// stores the root server's again once every core is up.
+    pub cpu_features_offset: Option<usize>,
 }
 
 /// Writes a startup block into a page, one record at a time, in ascending
@@ -36,6 +43,8 @@ pub struct Writer<'a> {
     last: u32,
     count: u32,
     id_offset: Option<usize>,
+    request_prefix_offset: Option<usize>,
+    cpu_features_offset: Option<usize>,
     /// The required records written: LIBRARY, SELF, ID, MAIN_THREAD and
     /// IMAGE, a bit each.
     required: u8,
@@ -73,6 +82,8 @@ impl<'a> Writer<'a> {
             last: 0,
             count: 0,
             id_offset: None,
+            request_prefix_offset: None,
+            cpu_features_offset: None,
             required: 0,
         }
     }
@@ -295,6 +306,67 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// REQUEST_ID_PREFIX. Returns the prefix's offset.
+    pub fn request_prefix(&mut self, prefix: [u8; PREFIX_LEN]) -> Result<usize, Error> {
+        let at = self.begin(kind::REQUEST_ID_PREFIX, PREFIX_LEN)?;
+        put(self.buf, at, &prefix);
+        self.request_prefix_offset = Some(at);
+        Ok(at)
+    }
+
+    /// RANGES: each range, in order: RAM, then device memory, ascending and
+    /// disjoint within each. Refuses none at all, more than
+    /// [`MAX_RANGES`], and a range the decoder would refuse.
+    pub fn ranges(&mut self, ranges: impl IntoIterator<Item = MemoryRange>) -> Result<(), Error> {
+        if kind::RANGES <= self.last {
+            return Err(Error::WriteOrder);
+        }
+        // The entries first, then the record's header, once the count is
+        // known, as CAPS is written.
+        let entries_at = self.pos + RECORD_HEADER_LEN + RANGES_HEAD_LEN;
+        let mut n = 0usize;
+        let mut before = None;
+        let result = (|| {
+            for r in ranges {
+                if n == MAX_RANGES {
+                    return Err(Error::TooManyRanges);
+                }
+                r.check(before.as_ref())?;
+                before = Some(r);
+                let e = entries_at + n * RANGE_ENTRY_LEN;
+                if e + RANGE_ENTRY_LEN > PAGE {
+                    return Err(Error::TooLarge);
+                }
+                let (base, size) = r.words();
+                put(self.buf, e, &base.to_le_bytes());
+                put(self.buf, e + 8, &size.to_le_bytes());
+                n += 1;
+            }
+            if n == 0 {
+                return Err(Error::BadRanges);
+            }
+            self.begin(kind::RANGES, RANGES_HEAD_LEN + n * RANGE_ENTRY_LEN)
+        })();
+        match result {
+            Ok(at) => {
+                put(self.buf, at, &(n as u32).to_le_bytes());
+                Ok(())
+            }
+            Err(e) => {
+                self.clear(self.pos);
+                Err(e)
+            }
+        }
+    }
+
+    /// CPU_FEATURES. Returns the feature word's offset.
+    pub fn cpu_features(&mut self, features: u64) -> Result<usize, Error> {
+        let at = self.begin(kind::CPU_FEATURES, CPU_FEATURES_LEN)?;
+        put(self.buf, at, &features.to_le_bytes());
+        self.cpu_features_offset = Some(at);
+        Ok(at)
+    }
+
     /// A record of a type this crate doesn't know: a later minor's, kept
     /// as read when a block is re-encoded, or a test's. Refuses a known
     /// type, type 0 and a critical type, which a reader of this version
@@ -328,6 +400,8 @@ impl<'a> Writer<'a> {
         Ok(Written {
             len: self.pos,
             id_offset,
+            request_prefix_offset: self.request_prefix_offset,
+            cpu_features_offset: self.cpu_features_offset,
         })
     }
 

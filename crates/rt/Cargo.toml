@@ -29,6 +29,10 @@ idl-rt = { workspace = true, features = ["rpc"] }
 # block (K65; ADR 0068, rule 2: aspis-rt parses nothing itself), and the
 # default layout's constants.
 aspis-startup-block.workspace = true
+# How the kernel divides boot memory, which tells the root server where its
+# untyped pieces lie (`untyped::physical`; kernel specification K91): one
+# function for both, with no dependencies of its own.
+kmem.workspace = true
 # Never kabi: the private call numbers and kind codes are the library's
 # and the kernel's alone (ADR 0059, rule 2).
 
@@ -44,9 +48,6 @@ idl-rt.workspace = true
 kipc.workspace = true
 # The kernel's lookups, which `cspace::resolve` is checked against.
 kcap.workspace = true
-# The kernel's retype arithmetic, which the untyped pool's watermarks are
-# checked against.
-kmem.workspace = true
 # The IDL compiler's fixtures' bindings, which the `[kernel]` fixtures'
 # generated glue implements (`fixture`).
 idl-fixtures.workspace = true

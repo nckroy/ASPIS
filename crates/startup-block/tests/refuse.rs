@@ -9,8 +9,8 @@ mod common;
 use std::collections::HashSet;
 
 use aspis_startup_block::{
-    Block, Cap, Environment, Error, Id, Image, Library, MainThread, PAGE, Piece, SelfRecord,
-    Writer, fuzz, kind,
+    Block, Cap, Environment, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece,
+    SelfRecord, Writer, fuzz, kind,
 };
 use common::*;
 
@@ -137,7 +137,10 @@ fn every_kind_is_reached() {
         Error::UnknownCritical,
     );
     // IMAGE turned into an unknown record: IMAGE is missing.
-    see(mutated(|b| put32(b, IMAGE_AT, 10)), Error::Missing);
+    see(
+        mutated(|b| put32(b, IMAGE_AT, UNKNOWN_TYPE)),
+        Error::Missing,
+    );
     // A record's padding: an unknown record of 3 octets, padded to 8.
     let mut u = written(&child_self(), &main_thread(), &image(), library(), |_| {
         Ok(())
@@ -147,7 +150,7 @@ fn every_kind_is_reached() {
     let mut w = Writer::new(&mut page);
     let b = Block::decode(&u).unwrap();
     b.write_known(&mut w).unwrap();
-    w.record(11, &[1, 2, 3]).unwrap();
+    w.record(UNKNOWN_TYPE, &[1, 2, 3]).unwrap();
     let n = w.finish().unwrap().len;
     u = page[..n].to_vec();
     assert_eq!(fuzz::decode(&u), Ok(()));
@@ -233,6 +236,73 @@ fn every_kind_is_reached() {
     root = root0.clone();
     root[at + 12] = 1;
     see(Block::decode(&root).unwrap_err(), Error::NonzeroReserved);
+
+    // RANGES, REQUEST_ID_PREFIX and CPU_FEATURES (1.1).
+    let ranged = ranges();
+    let ranges_at = record_payload(&ranged, kind::RANGES);
+    let entry = |i: usize| ranges_at + 8 + 16 * i;
+    let bad = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = ranged.clone();
+        f(&mut b);
+        let e = Block::decode(&b).unwrap_err();
+        assert_eq!(fuzz::decode(&b), Err(e));
+        e
+    };
+    see(bad(&|b| put32(b, ranges_at, 49)), Error::TooManyRanges);
+    see(bad(&|b| put32(b, ranges_at, 2)), Error::BadRecordLength);
+    see(bad(&|b| put32(b, ranges_at, 4)), Error::BadRecordLength);
+    see(bad(&|b| b[ranges_at + 4] = 1), Error::NonzeroReserved);
+    // None at all: the record cut to its head.
+    see(
+        bad(&|b| {
+            b.truncate(ranges_at + 8);
+            put32(b, ranges_at, 0);
+            put32(b, ranges_at - 4, 16);
+            let n = b.len() as u32;
+            put32(b, 16, n);
+        }),
+        Error::BadRanges,
+    );
+    // Unaligned: the base past its device bit, and the size.
+    see(bad(&|b| b[entry(0)] = 2), Error::BadRanges);
+    see(bad(&|b| b[entry(0) + 1] = 8), Error::BadRanges);
+    see(bad(&|b| b[entry(1) + 8] = 1), Error::BadRanges);
+    // Empty; past 2^48; past 2^64.
+    see(bad(&|b| put64(b, entry(1) + 8, 0)), Error::BadRanges);
+    see(
+        bad(&|b| put64(b, entry(2), (1 << 48) | 1)),
+        Error::BadRanges,
+    );
+    see(bad(&|b| put64(b, entry(2) + 8, 1 << 48)), Error::BadRanges);
+    see(bad(&|b| put64(b, entry(2) + 8, !0xfff)), Error::BadRanges);
+    // Overlapping by a page; descending; RAM after device memory.
+    see(
+        bad(&|b| put64(b, entry(0) + 8, 0x20_1000)),
+        Error::BadRanges,
+    );
+    see(bad(&|b| put64(b, entry(1), 0x3000_0000)), Error::BadRanges);
+    see(
+        bad(&|b| put64(b, entry(0), 0x0700_0000 | 1)),
+        Error::BadRanges,
+    );
+    for (b, ty) in [
+        (request_id_prefix(), kind::REQUEST_ID_PREFIX),
+        (cpu_features(), kind::CPU_FEATURES),
+    ] {
+        let at = record_payload(&b, ty);
+        // A shorter payload, still padded to the same total.
+        let mut short = b.clone();
+        put32(&mut short, at - 4, 15);
+        short[at + 7] = 0;
+        see(Block::decode(&short).unwrap_err(), Error::BadRecordLength);
+        // The record twice.
+        let mut twice = b.clone();
+        twice.extend_from_slice(&b[at - 8..]);
+        let n = twice.len() as u32;
+        put32(&mut twice, 16, n);
+        twice[20] += 1;
+        see(Block::decode(&twice).unwrap_err(), Error::Repeated);
+    }
 
     // SELF, through the writer, which makes the decoder's checks.
     let (m, i, l) = (main_thread(), image(), library());
@@ -499,6 +569,37 @@ fn every_kind_is_reached() {
         Error::TooLarge,
     );
     see(w.record(20, &[0; 1024]).unwrap_err(), Error::TooLarge);
+    // RANGES: the decoder's checks, then the room.
+    w.id(&Id::absent(0)).unwrap();
+    w.main_thread(&m).unwrap();
+    w.image(&image()).unwrap();
+    let one = |base, size| {
+        [MemoryRange {
+            base,
+            size,
+            device: false,
+        }]
+    };
+    see(w.ranges([]).unwrap_err(), Error::BadRanges);
+    see(w.ranges(one(1, 4096)).unwrap_err(), Error::BadRanges);
+    see(w.ranges(one(0x1000, 0)).unwrap_err(), Error::BadRanges);
+    see(w.ranges(one(1 << 48, 4096)).unwrap_err(), Error::BadRanges);
+    see(
+        w.ranges(some_ranges(4).chain(some_ranges(1))).unwrap_err(),
+        Error::BadRanges,
+    );
+    see(w.ranges(some_ranges(48)).unwrap_err(), Error::TooLarge);
+    // Each refusal took the record back.
+    w.ranges(some_ranges(8)).unwrap();
+    see(w.ranges(some_ranges(1)).unwrap_err(), Error::WriteOrder);
+    see(w.request_prefix([0; 8]).unwrap_err(), Error::WriteOrder);
+    w.cpu_features(1).unwrap();
+    see(w.cpu_features(1).unwrap_err(), Error::WriteOrder);
+    see(w.record(kind::RANGES, &[]).unwrap_err(), Error::WriteOrder);
+    let mut page = [0u8; PAGE];
+    let mut w = Writer::new(&mut page);
+    see(w.ranges(some_ranges(49)).unwrap_err(), Error::TooManyRanges);
+    w.ranges(some_ranges(48)).unwrap();
 
     let missing: Vec<&str> = Error::ALL
         .iter()
@@ -514,14 +615,18 @@ fn kinds_have_distinct_names() {
     assert_eq!(names.len(), Error::ALL.len());
 }
 
-/// A CAPS or UNTYPED payload too short for its reserved field is a length
+/// A CAPS, UNTYPED or RANGES payload too short for its reserved field is a length
 /// error, not a reserved one: the minimum block with a record inserted
 /// raw, its count 0 and nothing after it.
 #[test]
 fn a_head_too_short_for_its_reserved_field_is_a_length_error() {
     // (where, kind, payload length): CAPS after LIBRARY, UNTYPED after
-    // SELF.
-    for (at, ty, len) in [(SELF_AT, kind::CAPS, 4usize), (136, kind::UNTYPED, 12)] {
+    // SELF, RANGES after IMAGE.
+    for (at, ty, len) in [
+        (SELF_AT, kind::CAPS, 4usize),
+        (136, kind::UNTYPED, 12),
+        (312, kind::RANGES, 4),
+    ] {
         let mut b = minimum();
         let padded = (8 + len).next_multiple_of(8);
         let mut r = vec![0u8; padded];

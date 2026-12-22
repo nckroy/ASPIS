@@ -19,7 +19,10 @@
 //! - **the bounds:** at most [`MAX_CAPS`] capabilities, each name a
 //!   `label` of 1 to [`MAX_NAME`] octets and unique, at most
 //!   [`MAX_PIECES`] pieces, each in range; SELF's first free slot is a
-//!   slot of the root.
+//!   slot of the root; 1 to [`MAX_RANGES`] ranges, each whole pages, RAM
+//!   before device memory, ascending and disjoint within each; the prefix
+//!   and the feature word 8-aligned in the block, for one-word loads and
+//!   stores.
 //!
 //! It allocates nothing.
 
@@ -27,8 +30,8 @@
 #![allow(clippy::indexing_slicing, clippy::expect_used, clippy::panic)]
 
 use crate::{
-    Block, Error, MAX_CAPS, MAX_NAME, MAX_PIECE_BITS, MAX_PIECES, MIN_PIECE_BITS, PAGE, Writer,
-    is_name,
+    Block, Error, MAX_CAPS, MAX_NAME, MAX_PIECE_BITS, MAX_PIECES, MAX_RANGES, MIN_PIECE_BITS, PAGE,
+    RANGE_LIMIT, Writer, is_name,
 };
 
 /// Decodes `data` and, if it is accepted, checks it (module docs).
@@ -50,6 +53,11 @@ pub fn decode(data: &[u8]) -> Result<(), Error> {
         "the block's total length isn't its end"
     );
     assert_eq!(w.id_offset, b.id_offset(), "the ID record moved");
+    assert_eq!(
+        (w.request_prefix_offset, w.cpu_features_offset),
+        (b.request_prefix_offset(), b.cpu_features_offset()),
+        "a word written again moved"
+    );
 
     // The values, through a fresh writer.
     let mut again = [0u8; PAGE];
@@ -77,6 +85,32 @@ pub fn decode(data: &[u8]) -> Result<(), Error> {
         assert!(u.len() <= MAX_PIECES);
         for (_, p) in u.iter() {
             assert!((MIN_PIECE_BITS..=MAX_PIECE_BITS).contains(&p.bits));
+        }
+    }
+    if let Some(r) = b.ranges {
+        assert!((1..=MAX_RANGES).contains(&r.len()));
+        for (i, x) in r.iter().enumerate() {
+            assert!(x.size > 0 && (x.base | x.size).is_multiple_of(PAGE as u64));
+            assert!(x.end() <= RANGE_LIMIT);
+            for y in r.iter().skip(i + 1) {
+                assert!(x.device <= y.device, "RAM after device memory");
+                assert!(x.device != y.device || x.end() <= y.base, "out of order");
+            }
+        }
+    }
+    // Where the words lie, against the record itself.
+    let words = [
+        (b.request_prefix_offset(), b.request_prefix),
+        (
+            b.cpu_features_offset(),
+            b.cpu_features.map(u64::to_le_bytes),
+        ),
+    ];
+    for (at, want) in words {
+        assert_eq!(at.is_some(), want.is_some());
+        if let (Some(at), Some(want)) = (at, want) {
+            assert!(at.is_multiple_of(8));
+            assert_eq!(data[at..at + 8], want, "not the word's place");
         }
     }
     let s = b.self_;

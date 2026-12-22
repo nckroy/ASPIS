@@ -53,6 +53,7 @@ use aspis_rt::testing::{count, tell};
 use aspis_rt::untyped::{Object, Piece};
 use aspis_rt::window::{NO_PAGER_TIMEOUT, Rw};
 use aspis_spawn::{Begin, Process, Sched, Start as Launch};
+use aspis_startup_block::spawn_prefix;
 use cnode::plain::SlotName;
 use cnode::types::Rights;
 use idl_rt::kernel::Slot;
@@ -302,6 +303,7 @@ impl Lab<'_> {
         };
         let mut s = must("begin a spawn", self.spawner.begin(begin));
         must("name a capability", s.add(&[("svc", svc.address)]));
+        self.spawned += 1;
         let launch = Launch {
             priority,
             mcp,
@@ -311,6 +313,7 @@ impl Lab<'_> {
                 period: sandbox::PERIOD_US,
             },
             id: None,
+            request_prefix: spawn_prefix(self.spawned),
         };
         must("start a process", s.start(launch))
     }

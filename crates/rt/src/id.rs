@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The process's ID (ADR 0050, rule 6; kernel specification K67).
+//! The process's ID (ADR 0050, rule 6; kernel specification K67), and the
+//! prefix of its request IDs (ADR 0071, rule 1; K90).
 //!
 //! The ID lives in the startup block's ID record, which the creator
 //! reserves at full size. A process named at spawn finds it there; a
@@ -18,16 +19,26 @@
 //! before the present word (K67). [`wait_id`] waits on the ID eventcount
 //! until the manager advances it.
 //!
+//! **The request-ID prefix** is in the block from the start, chosen by the
+//! creator, and the manager may replace it once, with the ID, before it
+//! writes the present word. [`request_prefix`] reads it from the mapped
+//! block too: the present word first, with an acquire load, then the
+//! prefix as one 64-bit word. So it returns the old prefix or the new one,
+//! never a mix, both this process's own, and a thread that has seen the ID
+//! gets the new one. A block of minor 1.0 has none, and then the process
+//! makes no request ID: a made-up prefix could be another process's.
+//!
 //! The block page is read-only in the process. An atomic load on
 //! read-only memory is sound only as a relaxed load of at most a word
 //! (`core::sync::atomic`, "Atomic accesses to read-only memory"), so the
 //! present word is read relaxed and followed by an acquire fence, which
-//! orders the octets' reads after it just as an acquire load would.
+//! orders the octets' and the prefix's reads after it just as an acquire
+//! load would.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 
 use aspis_interfaces::aspis::kernel::eventcount::v1 as eventcount;
-use aspis_startup_block::{ID_EVENTCOUNT, ID_LEN, ID_OCTETS, ID_PRESENT};
+use aspis_startup_block::{ID_EVENTCOUNT, ID_LEN, ID_OCTETS, ID_PRESENT, PREFIX_LEN};
 use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 
@@ -37,17 +48,21 @@ use crate::kernel::Eventcount;
 static RECORD: AtomicUsize = AtomicUsize::new(0);
 /// The ID eventcount's capability address, or 0 for none.
 static EVENTCOUNT: AtomicU64 = AtomicU64::new(0);
+/// The request-ID prefix in the mapped block, or 0 for none.
+static PREFIX: AtomicUsize = AtomicUsize::new(0);
 
-/// Records where the process's ID record is. The runtime's start calls it
-/// with the mapped block's address plus the decoded block's
-/// `id_offset()`; host tests call it with a record of their own.
+/// Records where the process's ID record and its request-ID prefix are,
+/// the prefix null for none. The runtime's start calls it with the mapped
+/// block's address plus the decoded block's `id_offset()` and
+/// `request_prefix_offset()`; host tests call it with words of their own.
 ///
 /// # Safety
 ///
 /// `record` is 8-aligned and valid for reads of the ID record's 48
-/// octets for the rest of the process's life, and nothing but the
-/// process's manager writes them (K67).
-pub unsafe fn install(record: *const u8) {
+/// octets for the rest of the process's life, and `prefix` null or
+/// 8-aligned and valid for reads of 8; nothing but the process's manager
+/// writes them, the prefix by one 64-bit store (K67).
+pub unsafe fn install(record: *const u8, prefix: *const u8) {
     let ec = if record.is_null() {
         0
     } else {
@@ -55,6 +70,7 @@ pub unsafe fn install(record: *const u8) {
         u64::from_le(unsafe { record.add(ID_EVENTCOUNT).cast::<u64>().read_volatile() })
     };
     EVENTCOUNT.store(ec, Ordering::Relaxed);
+    PREFIX.store(prefix.expose_provenance(), Ordering::Relaxed);
     RECORD.store(record.expose_provenance(), Ordering::Release);
 }
 
@@ -67,8 +83,11 @@ pub fn eventcount() -> Option<Eventcount> {
     }
 }
 
-/// The process's ID, or None while it has none or before [`install`].
-pub fn id() -> Option<[u8; ID_LEN]> {
+/// The mapped record's payload and its present word, or None before
+/// [`install`]. The caller's later reads of what the manager writes before
+/// that word come after it: its first barrier ordered those writes before
+/// the present word, and this fence orders the reads after it (K67).
+fn present() -> Option<(*const u8, u64)> {
     let at = RECORD.load(Ordering::Acquire);
     if at == 0 {
         return None;
@@ -80,12 +99,34 @@ pub fn id() -> Option<[u8; ID_LEN]> {
     let present = unsafe {
         AtomicU64::from_ptr(record.add(ID_PRESENT).cast::<u64>().cast_mut()).load(Ordering::Relaxed)
     };
-    if u64::from_le(present) != 1 {
+    fence(Ordering::Acquire);
+    Some((record, u64::from_le(present)))
+}
+
+/// The prefix of the process's request IDs (module docs), or None when
+/// its block has none, or before [`install`]: then it makes no request ID.
+/// Read it again for each ID, since the manager may replace it once.
+pub fn request_prefix() -> Option<[u8; PREFIX_LEN]> {
+    present()?;
+    match PREFIX.load(Ordering::Relaxed) {
+        0 => None,
+        at => {
+            let word = core::ptr::with_exposed_provenance::<u64>(at);
+            // SAFETY: `install`'s promise: 8 readable octets, 8-aligned. A
+            // relaxed load of one word is sound on read-only memory
+            // (module docs).
+            let word = unsafe { AtomicU64::from_ptr(word.cast_mut()).load(Ordering::Relaxed) };
+            Some(word.to_ne_bytes())
+        }
+    }
+}
+
+/// The process's ID, or None while it has none or before [`install`].
+pub fn id() -> Option<[u8; ID_LEN]> {
+    let (record, present) = present()?;
+    if present != 1 {
         return None;
     }
-    // The manager's first barrier ordered the octets before the present
-    // word, and this fence orders the reads after it (K67).
-    fence(Ordering::Acquire);
     let mut id = [0u8; ID_LEN];
     for (i, b) in id.iter_mut().enumerate() {
         // SAFETY: `install`'s promise: the record's 48 octets are

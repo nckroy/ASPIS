@@ -20,7 +20,8 @@
 //!    the runtime");
 //! 3. installs the library from LIBRARY ([`crate::library::install`]),
 //!    records the root CNode from SELF ([`crate::cspace::install_root`]),
-//!    records the ID record's place in the mapped block ([`crate::id`]),
+//!    records the ID record's and the request-ID prefix's places in the
+//!    mapped block ([`crate::id`]),
 //!    and makes the slot and untyped allocators ([`prepare`]);
 //! 4. calls the program's `main` with them, and exits with its status
 //!    ([`crate::exit`]).
@@ -28,8 +29,9 @@
 //! Steps 1 to 3 after the copy are [`startup`], over the target's effects
 //! ([`Effects`]), so host tests run every branch of it. A failure before
 //! `main` exits with [`START_FAILED`](crate::exit::START_FAILED) and
-//! [`Failure::code`] in `x1`. The runtime never reads the ID from its
-//! copy: the manager may write it later (K67).
+//! [`Failure::code`] in `x1`. The runtime never reads the ID or the
+//! request-ID prefix from its copy: the manager may write them later
+//! (K67).
 //!
 //! **The main stack.** The start needs about 8 KiB of the main stack
 //! before `main` runs: the block's copy, one page, and the decoded block
@@ -58,7 +60,8 @@ pub struct Start<'a> {
     /// snapshot the copy took while the manager may have been writing the
     /// ID record (K67), so it may be stale or torn: read the ID with
     /// [`crate::id::id`] or [`crate::id::wait_id`], which read the mapped
-    /// block in order.
+    /// block in order. So is its `request_prefix`: read that with
+    /// [`crate::id::request_prefix`].
     pub block: Block<'a>,
     /// The root CNode's free slots, from SELF's first free slot.
     pub slots: Slots,
@@ -93,6 +96,15 @@ impl<'a> Start<'a> {
         }
         let index = address & s.slots().wrapping_sub(1);
         all.slot(index).filter(|c| c.address == address)
+    }
+
+    /// The processor features every core has
+    /// (`aspis_startup_block::feature`): 0 when the block doesn't say, as a
+    /// 1.0 block doesn't. The word never changes once the process runs, so
+    /// the copy's is current. A spawner gives it to `aspis-spawn`, which
+    /// copies it into every process.
+    pub fn cpu_features(&self) -> u64 {
+        self.block.cpu_features.unwrap_or(0)
     }
 }
 
@@ -169,8 +181,9 @@ pub trait Effects {
     fn set_thread_pointer(&mut self, tp: u64);
     /// Installs the kernel interface library mapped at `base`.
     fn install_library(&mut self, base: u64) -> Result<(), InstallError>;
-    /// Records the ID record's payload, at offset `at` in the mapped block.
-    fn install_id(&mut self, at: usize);
+    /// Records the ID record's payload, at offset `at` in the mapped
+    /// block, and the request-ID prefix, at `prefix`, if it has one.
+    fn install_id(&mut self, at: usize, prefix: Option<usize>);
 }
 
 /// Steps 1 to 3 of the start (module docs) on the runtime's copy of the
@@ -193,7 +206,7 @@ pub fn startup<'a>(
     e.set_thread_pointer(m.thread_pointer);
     e.install_library(decoded.library.base)
         .map_err(Failure::Library)?;
-    e.install_id(decoded.id_offset());
+    e.install_id(decoded.id_offset(), decoded.request_prefix_offset());
     prepare(decoded, untyped)
 }
 
@@ -203,8 +216,8 @@ pub fn startup<'a>(
 /// # Safety
 ///
 /// `block` is the startup block's page as the creator mapped it: page-
-/// aligned, readable for the process's life, and only the ID record ever
-/// written again (K67). MAIN_THREAD's thread pointer and IPC buffer are
+/// aligned, readable for the process's life, and only the ID record and
+/// the request-ID prefix ever written again (K67). MAIN_THREAD's thread pointer and IPC buffer are
 /// mapped read-write for the main thread, as the creator's start area
 /// maps them, and LIBRARY's range holds the kernel interface library,
 /// mapped as the library's `install` requires. The thread is the
@@ -259,11 +272,15 @@ pub unsafe fn run(block: *const u8, main: fn(&mut Start<'_>) -> u64) -> ! {
             unsafe { crate::library::install(library) }
         }
 
-        fn install_id(&mut self, at: usize) {
+        fn install_id(&mut self, at: usize, prefix: Option<usize>) {
             // SAFETY: `run`'s caller's promise: the block's page stays
             // readable for the process's life; the ID record's payload
-            // is 8-aligned within it, at the offset the decoder found.
-            unsafe { crate::id::install(self.block.add(at)) };
+            // and the prefix are 8-aligned within it, at the offsets the
+            // decoder found.
+            unsafe {
+                let prefix = prefix.map_or(core::ptr::null(), |p| self.block.add(p));
+                crate::id::install(self.block.add(at), prefix);
+            }
         }
     }
 

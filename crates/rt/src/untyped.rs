@@ -31,6 +31,10 @@
 //! can't ask, and takes either refusal as the piece's. Device pieces are
 //! never used: they make only frames and device memory.
 //!
+//! [`physical`] says where the root server's pieces lie in physical memory,
+//! from the startup block's RANGES record (K91), which only the root
+//! server's block has.
+//!
 //! [`Piece`] is a whole untyped capability and its size: what the spawn
 //! engine's `begin` takes as a child's memory ([`Pool::carve`] makes one).
 
@@ -44,6 +48,7 @@ use crate::cspace;
 use crate::identify::reached;
 use crate::kernel::Untyped;
 use crate::slots::CSlot;
+use crate::start::Start;
 
 /// A whole untyped capability and its size: the spawn engine's memory
 /// handle.
@@ -53,6 +58,22 @@ pub struct Piece {
     pub slot: u64,
     /// Its size, as a power of two.
     pub bits: u8,
+}
+
+/// The physical address of UNTYPED's piece `k` (K91), for the root server:
+/// it divides the startup block's RANGES with the kernel's own function
+/// (`kmem::untyped::piece_at`) and takes the `k`th piece. `None` in a
+/// process without RANGES, which is every other one; past the last piece;
+/// for a piece past the ranges the block had room for; and if the piece's
+/// size or kind isn't what UNTYPED says, so a disagreement never gives a
+/// wrong address. It counts pieces from the first, so it takes time in
+/// proportion to `k`.
+pub fn physical(start: &Start<'_>, k: usize) -> Option<u64> {
+    let (_, piece) = start.block.untyped?.iter().nth(k)?;
+    let ranges = start.block.ranges?;
+    let ranges = ranges.iter().map(|r| (r.base, r.end(), r.device));
+    let (base, bits, device) = kmem::untyped::piece_at(ranges, k)?;
+    (bits == piece.bits && device == piece.device).then_some(base)
 }
 
 /// What a retype makes, with the size argument retype takes.

@@ -122,6 +122,9 @@ pub struct Report {
     /// their bytes.
     pub dropped_pieces: usize,
     pub dropped_bytes: u64,
+    /// Memory ranges past the most the root server's startup block lists
+    /// (C19a; K91): it can't find the addresses of the pieces in them.
+    pub ranges_left_out: usize,
     /// Bytes the boot allocator handed out: the kernel's page tables, and
     /// the boot CNodes.
     pub boot_pages_bytes: u64,
@@ -176,6 +179,7 @@ static STATE: BootCell<State> = BootCell::new(State {
         store_boot_pieces: 0,
         dropped_pieces: 0,
         dropped_bytes: 0,
+        ranges_left_out: 0,
         boot_pages_bytes: 0,
         direct_map_bytes: 0,
         above_direct_limit: 0,
@@ -547,7 +551,9 @@ pub fn boot_run(pages: u64, align: u64) -> u64 {
 ///    each other piece in the untyped CNodes;
 /// 4. builds the root server's objects, mappings and startup block (C17b;
 ///    [`crate::root::place`]), whose mapping records the store's piece pays
-///    for.
+///    for. The startup block tells the root server where the pieces lie:
+///    the ranges step 3 divided, without the store's piece (C19a; K91;
+///    [`kmem::untyped::boot_ranges`]).
 ///
 /// Other cores' pages are taken earlier, in [`init`]; later chunks take
 /// their boot objects in step 1.
@@ -604,7 +610,8 @@ pub fn seal() {
         |piece| space.add_untyped(&piece),
     );
     if let Some(p) = root_pages {
-        crate::root::place(p, vm.records, &space);
+        let ranges = kmem::untyped::boot_ranges(alloc.free().iter(), c.device.iter(), store);
+        state.report.ranges_left_out = crate::root::place(p, vm.records, &space, ranges);
     }
     state.report.untyped_bytes = t.ram_bytes;
     state.report.ram_pieces = t.ram;

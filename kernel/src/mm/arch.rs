@@ -42,6 +42,9 @@ macro_rules! read_sysreg {
 
 read_sysreg!(id_aa64mmfr0, "id_aa64mmfr0_el1");
 read_sysreg!(id_aa64mmfr1, "id_aa64mmfr1_el1");
+read_sysreg!(id_aa64isar0, "id_aa64isar0_el1");
+#[cfg(aspis_test_build)]
+read_sysreg!(midr, "midr_el1");
 read_sysreg!(dczid, "dczid_el0");
 read_sysreg!(ctr, "ctr_el0");
 read_sysreg!(tcr, "tcr_el1");
@@ -57,6 +60,12 @@ read_sysreg!(pan, "s3_0_c4_c2_3");
 /// Whether the processor implements PAN (`ID_AA64MMFR1_EL1.PAN` isn't 0).
 pub fn has_pan() -> bool {
     (id_aa64mmfr1() >> 20) & 0xf != 0
+}
+
+/// Whether this core implements FEAT_RNG (`ID_AA64ISAR0_EL1.RNDR` isn't 0):
+/// `RNDR` and `RNDRRS`, which EL0 can read.
+pub fn has_rng() -> bool {
+    (id_aa64isar0() >> 60) != 0
 }
 
 /// Sets `PSTATE.PAN`, on a core whose processor has PAN: each secondary

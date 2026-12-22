@@ -25,8 +25,11 @@
 //! })?;
 //! s.add(&[("log", log), ("svc", svc)])?; // each named at depth 64
 //! s.environment(bytes)?;
-//! let p = s.start(Start { priority, mcp, sc: Sched { core, budget, period }, id: None })?;
-//! // p.write_id(id) later (K67); spawner.teardown(p) when it ends (K81)
+//! let p = s.start(Start {
+//!     priority, mcp, sc: Sched { core, budget, period }, id: None,
+//!     request_prefix: spawn_prefix(n), // n: this spawner's nth process, from 1 (K90)
+//! })?;
+//! // p.write_id(id, None) later (K67); spawner.teardown(p) when it ends (K81)
 //! ```
 //!
 //! **Begin** checks, in this order, before anything is made:
@@ -99,7 +102,10 @@
 //! 6. the kernel interface library: its read-only data, then exactly its
 //!    code, read-only and executable (ADR 0059, rule 3; K60);
 //! 7. the environment, read-only, and the startup block, written through
-//!    a window and mapped read-only (K65). The engine keeps its window
+//!    a window and mapped read-only (K65), with the request-ID prefix the
+//!    caller chose ([`Start::request_prefix`]; K90) and the spawner's own
+//!    feature word ([`Config::cpu_features`]), and never RANGES: no spawned
+//!    process learns a physical address (K91). The engine keeps its window
 //!    onto the block for the process's life, for [`Process::write_id`]
 //!    (K67);
 //! 8. the capabilities, in the child's CNode (below);
@@ -244,8 +250,8 @@ use aspis_startup_block::layout::{
     StartArea, TCB_IPC_BUFFER,
 };
 use aspis_startup_block::{
-    Cap, Environment, ID_LEN, ID_OCTETS, ID_PRESENT, Id, Image, MAX_CAPS, MainThread, SelfRecord,
-    Writer, is_name,
+    Cap, Environment, ID_LEN, ID_OCTETS, ID_PRESENT, Id, Image, MAX_CAPS, MainThread, PREFIX_LEN,
+    SelfRecord, Writer, is_name,
 };
 use idl_rt::error::{CallError, ErrorKind};
 use idl_rt::kernel::Slot;
@@ -510,6 +516,11 @@ pub struct Config<'a> {
     pub fault_endpoint: Endpoint,
     /// The kernel interface library.
     pub library: Library,
+    /// The processor features every core has
+    /// (`aspis_startup_block::feature`), from the spawner's own startup
+    /// block (`aspis_rt::start::Start::cpu_features`): the engine copies the
+    /// word into each process's block.
+    pub cpu_features: u64,
 }
 
 /// The startup block pages given back, kept for reuse.
@@ -528,6 +539,7 @@ pub struct Spawner<'a> {
     sched_control: &'a [SchedControl],
     fault_endpoint: Endpoint,
     library: Library,
+    cpu_features: u64,
     /// The next process's badge.
     next_badge: u64,
 }
@@ -543,6 +555,7 @@ impl<'a> Spawner<'a> {
             sched_control: c.sched_control,
             fault_endpoint: c.fault_endpoint,
             library: c.library,
+            cpu_features: c.cpu_features,
             next_badge: 1,
         }
     }
@@ -767,6 +780,13 @@ pub struct Start {
     pub sc: Sched,
     /// The process's ID, or None when it has none yet (K67).
     pub id: Option<[u8; ID_LEN]>,
+    /// The prefix of the process's request IDs (ADR 0071, rule 1; K90),
+    /// which no other process of the node may have. Before the entropy gate
+    /// that is `aspis_startup_block::spawn_prefix` of a number the spawner
+    /// gives no other process, from 1; after it, 8 random octets. A process
+    /// given its ID later may get another prefix with it
+    /// ([`Process::write_id`]).
+    pub request_prefix: [u8; PREFIX_LEN],
 }
 
 /// Where a spawner slot's capability came from: the memory's child, which
@@ -1461,7 +1481,7 @@ impl<'b> Session<'_, '_, 'b> {
             .map_err(at(Step::Block))?;
         }
         let badge = self.spawner.next_badge;
-        let id_offset = self.write_block(&st, block, &given, ngiven)?;
+        let words = self.write_block(&st, block, &given, ngiven)?;
         let block_ = Memory::from(Slot(block.address));
         memory::Calls::map(
             &block_,
@@ -1631,7 +1651,7 @@ impl<'b> Session<'_, '_, 'b> {
             own_job,
             attached: false,
             block,
-            id_offset: id_offset as u64,
+            words,
             id_present: st.id.is_some(),
             badge,
             base,
@@ -1686,14 +1706,15 @@ impl<'b> Session<'_, '_, 'b> {
     }
 
     /// Writes the startup block (K65) through a block page's window, which
-    /// the session keeps. Returns the ID record's offset.
+    /// the session keeps. Returns where the ID record and the request-ID
+    /// prefix lie.
     fn write_block(
         &mut self,
         st: &Start,
         block: CSlot,
         given: &[u8; MAX_PIECES],
         ngiven: usize,
-    ) -> Result<usize, SpawnError> {
+    ) -> Result<IdPlaces, SpawnError> {
         let plan = self.plan;
         let area = self.area;
         let lib = self.spawner.library;
@@ -1776,6 +1797,8 @@ impl<'b> Session<'_, '_, 'b> {
             phnum: phdrs.map_or(0, |_| u64::from(plan.phnum())),
         })
         .map_err(werr)?;
+        let prefix = w.request_prefix(st.request_prefix).map_err(werr)?;
+        w.cpu_features(self.spawner.cpu_features).map_err(werr)?;
         let written = w.finish().map_err(werr)?;
 
         let page = self
@@ -1791,8 +1814,54 @@ impl<'b> Session<'_, '_, 'b> {
         };
         rw.write(0, buf.get(..written.len).unwrap_or(&[]));
         self.block = Some(rw);
-        Ok(id_offset)
+        Ok(IdPlaces {
+            id: id_offset as u64,
+            prefix: prefix as u64,
+        })
     }
+}
+
+/// Where a process's ID record's payload and its request-ID prefix lie in
+/// its startup block, both 8-aligned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdPlaces {
+    pub id: u64,
+    pub prefix: u64,
+}
+
+/// The stores [`store_id`] makes: a window's, or a test's recorder's.
+pub trait IdStores {
+    /// Writes `octets` at `offset`, in no order with other plain writes.
+    fn write(&mut self, offset: u64, octets: &[u8]);
+    /// Stores the little-endian `word` at `offset`, a multiple of 8, as one
+    /// single-copy-atomic store-release.
+    fn store_release(&mut self, offset: u64, word: u64);
+}
+
+impl IdStores for &Rw {
+    fn write(&mut self, offset: u64, octets: &[u8]) {
+        Rw::write(self, offset, octets);
+    }
+
+    fn store_release(&mut self, offset: u64, word: u64) {
+        self.store_word_release(offset, word);
+    }
+}
+
+/// [`Process::write_id`]'s stores into the block, in K67's order: the ID's
+/// octets; the prefix, as one 64-bit word; and last the present word, a
+/// store-release, so a reader that sees it sees the other two.
+pub fn store_id(
+    to: &mut impl IdStores,
+    at: IdPlaces,
+    id: &[u8; ID_LEN],
+    prefix: Option<[u8; PREFIX_LEN]>,
+) {
+    to.write(at.id + ID_OCTETS as u64, id);
+    if let Some(p) = prefix {
+        to.store_release(at.prefix, u64::from_le_bytes(p));
+    }
+    to.store_release(at.id + ID_PRESENT as u64, 1);
 }
 
 /// The file's octet at link address `a`, from the segment whose file data
@@ -1913,8 +1982,9 @@ pub struct Process {
     attached: bool,
     /// The spawner's window onto the startup block.
     block: Rw,
-    /// The ID record's payload offset in the block.
-    id_offset: u64,
+    /// Where the ID record's payload and the request-ID prefix lie in the
+    /// block.
+    words: IdPlaces,
     id_present: bool,
     badge: u64,
     base: u64,
@@ -2008,25 +2078,30 @@ impl Process {
     }
 
     /// Gives the process its ID (K67): writes the ID's octets, then the
-    /// present word as a store-release, through the spawner's window
-    /// onto the block, then a barrier and the ID eventcount's advance. The
-    /// runtime's reader reads the present word, then an acquire barrier,
-    /// then the octets (`aspis_rt::id`). The record changes once.
+    /// request-ID prefix, if there is a new one, then the present word as
+    /// a store-release, through the spawner's window onto the block, then a
+    /// barrier and the ID eventcount's advance. The runtime's reader reads
+    /// the present word, then an acquire barrier, then the octets
+    /// (`aspis_rt::id`). The record changes once.
+    ///
+    /// The prefix is one 64-bit store ([`store_id`]), so a thread that reads it
+    /// meanwhile gets the old one or the new one, never a mix, and both are
+    /// this process's own; one that has seen the ID gets the new one.
     ///
     /// The block lies in the caller's memory. If the caller has revoked
     /// that memory, the window is unmapped and the write faults in the
     /// spawner's thread: the caller must not (crate docs, "What the
     /// engine trusts its caller with"; K83).
-    pub fn write_id(&mut self, id: [u8; ID_LEN]) -> Result<(), IdError> {
+    pub fn write_id(
+        &mut self,
+        id: [u8; ID_LEN],
+        prefix: Option<[u8; PREFIX_LEN]>,
+    ) -> Result<(), IdError> {
         if self.id_present {
             return Err(IdError::Present);
         }
-        let at = self.id_offset;
-        self.block.write(at + ID_OCTETS as u64, &id);
-        // The present word as a store-release, so the octets come before
-        // it (K67), then DMB ISH: the present word before the advance's
-        // wake.
-        self.block.store_word_release(at + ID_PRESENT as u64, 1);
+        store_id(&mut &self.block, self.words, &id, prefix);
+        // DMB ISH: the present word before the advance's wake (K67).
         fence(Ordering::SeqCst);
         self.id_present = true;
         eventcount::Calls::advance(&Eventcount::from(Slot(self.eventcount.address)))

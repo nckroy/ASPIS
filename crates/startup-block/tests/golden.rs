@@ -11,8 +11,8 @@ mod common;
 use std::fs;
 
 use aspis_startup_block::{
-    Block, CAP_ENTRY_LEN, Error, ID_EVENTCOUNT, ID_OCTETS, ID_PRESENT, Id, MAX_CAPS, PAGE, Writer,
-    fuzz, kind,
+    Block, CAP_ENTRY_LEN, Error, ID_EVENTCOUNT, ID_OCTETS, ID_PRESENT, Id, MAX_CAPS, MAX_RANGES,
+    MINOR, PAGE, Writer, feature, fuzz, kind, spawn_prefix,
 };
 use common::*;
 
@@ -51,7 +51,7 @@ fn every_accepted_golden_round_trips() {
 fn the_minimum_decodes_to_its_values() {
     let data = read_golden("minimum");
     let b = Block::decode(&data).unwrap();
-    assert_eq!(b.minor, 0);
+    assert_eq!((b.minor, MINOR), (1, 1));
     assert_eq!(b.library, library());
     assert_eq!(b.self_, child_self());
     assert_eq!(b.main_thread, main_thread());
@@ -59,6 +59,11 @@ fn the_minimum_decodes_to_its_values() {
     assert_eq!(b.id, Id::absent(7));
     assert!(b.caps.is_none() && b.untyped.is_none() && b.environment.is_none());
     assert!(b.memory_endpoint.is_none());
+    assert!(b.request_prefix.is_none() && b.ranges.is_none() && b.cpu_features.is_none());
+    assert_eq!(
+        (b.request_prefix_offset(), b.cpu_features_offset()),
+        (None, None)
+    );
     assert_eq!(b.unknown_count(), 0);
     // Header 32, LIBRARY 24, SELF 80, ID 56, MAIN_THREAD 80, IMAGE 40.
     assert_eq!(data.len(), 32 + 24 + 80 + 56 + 80 + 40);
@@ -82,9 +87,10 @@ fn the_tls_template_decodes_to_its_values() {
 
 #[test]
 fn the_worst_cases_fit_a_page() {
-    // A spawned process: section 3.4's 3,512 octets.
+    // A spawned process: 1.0's 3,512 octets, and 16 each for the prefix
+    // and the feature word.
     let max = read_golden("maximum");
-    assert_eq!(max.len(), 3512);
+    assert_eq!(max.len(), 3512 + 16 + 16);
     let b = Block::decode(&max).unwrap();
     let caps = b.caps.unwrap();
     assert_eq!(caps.len(), MAX_CAPS);
@@ -101,10 +107,23 @@ fn the_worst_cases_fit_a_page() {
     assert_eq!(u.iter().next().unwrap().0, 80);
     assert_eq!(u.iter().last().unwrap().0, 80 + 47);
     assert_eq!(b.environment.unwrap().length, 300);
+    assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\x01"));
+    assert_eq!(b.cpu_features, Some(feature::RNG));
+    assert!(b.ranges.is_none(), "only the root server has ranges");
 
-    // The root server: 3,024 octets.
+    // With as much again as NAMESPACE is to take (C23): 4,008 octets.
+    let reserved = read_golden("maximum-reserved");
+    assert_eq!(reserved.len(), 4008);
+    assert!(reserved.len() <= PAGE);
+    let b = Block::decode(&reserved).unwrap();
+    assert_eq!(b.unknown().next().unwrap().0, NAMESPACE);
+    assert_eq!(b.unknown().next().unwrap().1.len(), NAMESPACE_LEN);
+
+    // The root server: 1.0's 3,024 octets, the same two records and 784
+    // for 48 ranges.
     let root = read_golden("root-server");
-    assert_eq!(root.len(), 3024);
+    assert_eq!(root.len(), 3024 + 16 + 16 + 784);
+    assert_eq!(root.len(), 3840);
     let b = Block::decode(&root).unwrap();
     assert_eq!(b.self_, root_self());
     let u = b.untyped.unwrap();
@@ -130,6 +149,104 @@ fn the_worst_cases_fit_a_page() {
         .collect();
     assert_eq!(caps, want);
     assert_eq!(b.cap("root_job"), Some((34 << 7) | 7));
+    assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\0"));
+    assert_eq!(b.cpu_features, Some(0));
+    let r = b.ranges.unwrap();
+    assert_eq!(r.len(), MAX_RANGES);
+    assert!(r.iter().eq(some_ranges(48)));
+}
+
+/// 1.0 blocks still decode, with none of 1.1's records, and re-encode to
+/// their own octets, the minor included (C19a).
+#[test]
+fn a_1_0_block_decodes_as_before() {
+    let old = read_golden("maximum-1-0");
+    assert_eq!(old.len(), 3512);
+    let b = Block::decode(&old).unwrap();
+    assert_eq!(b.minor, 0);
+    assert_eq!((b.request_prefix, b.cpu_features), (None, None));
+    assert!(b.ranges.is_none());
+    assert_eq!(
+        (b.request_prefix_offset(), b.cpu_features_offset()),
+        (None, None)
+    );
+    let mut out = [0u8; PAGE];
+    let w = b.encode(&mut out).unwrap();
+    assert_eq!(&out[..w.len], &old[..]);
+    assert_eq!(
+        (w.request_prefix_offset, w.cpu_features_offset),
+        (None, None)
+    );
+
+    // 1.1's largest block is the same records and two more: the octets
+    // between the header and them are 1.0's.
+    let new = read_golden("maximum");
+    assert_eq!(new[32..3512], old[32..]);
+
+    // Every other golden block that has no new record, at minor 0.
+    for name in ["minimum", "id-present", "tls", "unknown-record"] {
+        let mut b = read_golden(name);
+        assert_eq!(b[10], 1);
+        b[10] = 0;
+        assert_eq!(Block::decode(&b).unwrap().minor, 0, "{name}");
+        assert_eq!(fuzz::decode(&b), Ok(()), "{name}");
+    }
+}
+
+/// 1.1's records, one block each: their octets, their values and where
+/// their words lie.
+#[test]
+fn the_records_of_1_1() {
+    let data = read_golden("request-id-prefix");
+    let b = Block::decode(&data).unwrap();
+    let at = record_payload(&data, kind::REQUEST_ID_PREFIX);
+    assert_eq!(b.request_prefix, Some(spawn_prefix(3)));
+    assert_eq!(b.request_prefix_offset(), Some(at));
+    assert_eq!(&data[at..], b"SPWN\0\0\0\x03", "the block's last octets");
+    assert_eq!(spawn_prefix(0x0102_0304), *b"SPWN\x01\x02\x03\x04");
+
+    let data = read_golden("ranges");
+    let b = Block::decode(&data).unwrap();
+    let r = b.ranges.unwrap();
+    assert_eq!(r.len(), 3);
+    assert!(r.iter().eq(some_ranges(3)));
+    let at = record_payload(&data, kind::RANGES);
+    let words: Vec<u64> = data[at..]
+        .chunks(8)
+        .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            3,
+            0x4000_0000,
+            0x20_0000,
+            0x4020_0000,
+            0x3000,
+            0x0800_0000 | 1,
+            0x20_0000
+        ]
+    );
+
+    let data = read_golden("cpu-features");
+    let b = Block::decode(&data).unwrap();
+    // The bit this minor doesn't define is kept.
+    assert_eq!(b.cpu_features, Some(1 | 1 << 63));
+    let at = record_payload(&data, kind::CPU_FEATURES);
+    assert_eq!(b.cpu_features_offset(), Some(at));
+
+    // The writer says where the words lie, as the decoder does.
+    let root = read_golden("root-server");
+    let mut page = [0u8; PAGE];
+    let w = Block::decode(&root).unwrap().encode(&mut page).unwrap();
+    assert_eq!(
+        w.request_prefix_offset,
+        Some(record_payload(&root, kind::REQUEST_ID_PREFIX))
+    );
+    assert_eq!(
+        w.cpu_features_offset,
+        Some(record_payload(&root, kind::CPU_FEATURES))
+    );
 }
 
 #[test]
@@ -193,7 +310,7 @@ fn unknown_records_and_minors() {
     let u = read_golden("unknown-record");
     let b = Block::decode(&u).unwrap();
     assert_eq!(b.unknown_count(), 1);
-    assert_eq!(b.unknown().collect::<Vec<_>>(), [(10, UNKNOWN)]);
+    assert_eq!(b.unknown().collect::<Vec<_>>(), [(UNKNOWN_TYPE, UNKNOWN)]);
     assert_eq!(b.known(), Block::decode(&minimum()).unwrap());
 
     let h = read_golden("higher-minor");
@@ -211,7 +328,7 @@ fn unknown_records_and_minors() {
     assert_eq!(b.unknown_count(), 2);
     assert_eq!(
         b.unknown().collect::<Vec<_>>(),
-        [(10, UNKNOWN), (10, &[1u8, 2, 3][..])]
+        [(UNKNOWN_TYPE, UNKNOWN), (UNKNOWN_TYPE, &[1u8, 2, 3][..])]
     );
     assert_eq!(b.known(), Block::decode(&minimum()).unwrap());
     let mut out = [0u8; PAGE];
@@ -225,7 +342,7 @@ fn unknown_records_and_minors() {
     // So is a repeated unknown type marked critical.
     let mut c = r.clone();
     let at = c.len() - 16;
-    assert_eq!(&c[at..at + 4], &10u32.to_le_bytes());
+    assert_eq!(&c[at..at + 4], &UNKNOWN_TYPE.to_le_bytes());
     c[at + 3] |= 0x80;
     assert_eq!(Block::decode(&c).unwrap_err(), Error::UnknownCritical);
 
