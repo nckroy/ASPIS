@@ -265,7 +265,8 @@ fn a_records_octets_are_what_the_ring_takes() {
     for (tag, text) in [(6, 1), (6, 2), (16, 512), (16, 511), (7, 1), (0, 0)] {
         let (_, before) = ring.bounds();
         let (tag_, text_) = ("t".repeat(tag), "x".repeat(text));
-        ring.push(klog::Level::Info, 0, &tag_, &text_, || 0);
+        let w = ring.push(klog::Level::Info, 0, &tag_, &text_, || 0);
+        assert_eq!(w.position, before);
         let (_, after) = ring.bounds();
         // 8 KiB of storage, which these records don't reach the end of.
         assert_eq!(after - before, record_octets(tag, text));

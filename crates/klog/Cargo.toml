@@ -35,5 +35,9 @@ name = "model"
 path = "tests/model.rs"
 
 [[test]]
+name = "screen"
+path = "tests/screen.rs"
+
+[[test]]
 name = "user"
 path = "tests/user.rs"

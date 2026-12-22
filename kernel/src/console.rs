@@ -9,10 +9,16 @@
 //! Math and Noto Sans Symbols for the WGL4 symbols it lacks, at 16, 24 and
 //! 32 pixels (ADR 0034, ADR 0046). The kernel holds no rasterizer and no
 //! SVG code.
+//!
+//! Where each character goes is `klog::screen`'s, tested on the host (C24).
+//! It also remembers which log record each text row came from, so that
+//! whoever draws after the kernel can lay the same text out again.
 
 use bootinfo::{Framebuffer, pixel_format};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use glyph_atlas::Atlas;
+use klog::screen::{RowStart, Screen};
 
 static ATLAS_16: &[u8] = include_bytes!(concat!(env!("ASPIS_ATLAS_DIR"), "/atlas-16.bin"));
 static ATLAS_24: &[u8] = include_bytes!(concat!(env!("ASPIS_ATLAS_DIR"), "/atlas-24.bin"));
@@ -76,15 +82,34 @@ pub const ACCENT: Rgb = Rgb(0x3b, 0x6e, 0xa8);
 pub const WARNING: Rgb = Rgb(0xe8, 0xa8, 0x38);
 pub const PANIC_BG: Rgb = Rgb(0x7a, 0x1c, 0x1c);
 
+/// The most rows a console has: enough for a screen 8,192 pixels high with
+/// the smallest font.
+const MAX_ROWS: usize = 512;
+
+/// The console's row table (`klog::screen`), 8 KiB: a static of its own, so
+/// that nothing large crosses the kernel's stack.
+struct RowStarts(UnsafeCell<[RowStart; MAX_ROWS]>);
+// SAFETY: only `row_starts` reads the cell, once.
+unsafe impl Sync for RowStarts {}
+static ROW_STARTS: RowStarts = RowStarts(UnsafeCell::new([RowStart::UNUSED; MAX_ROWS]));
+static ROW_STARTS_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// The row table, for the one console there is: none the second time.
+fn row_starts() -> Option<&'static mut [RowStart]> {
+    if ROW_STARTS_TAKEN.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    // SAFETY: the flag was clear, so this is the only reference there ever
+    // is.
+    Some(unsafe { &mut *ROW_STARTS.0.get() })
+}
+
 pub struct Console {
     fb: Framebuffer,
     atlas: Atlas<'static>,
-    cols: u32,
-    rows: u32,
-    col: u32,
-    row: u32,
-    /// The first text row; rows above it hold the title bar.
-    top: u32,
+    /// The size in characters, the cursor, and the first text row; the rows
+    /// above that one hold the title bar and the logo.
+    screen: Screen<'static>,
     pub fg: Rgb,
     bg: Rgb,
     shift: [u32; 3],
@@ -140,24 +165,19 @@ impl Console {
             ],
             _ => return None,
         };
-        let (cw, ch) = (atlas.cell_width() as u32, atlas.cell_height() as u32);
-        let c = Self {
-            cols: fb.width / cw,
-            rows: fb.height / ch,
+        let (cols, rows) = grid_of(&fb, &atlas);
+        // A title row and at least one text row, or no console.
+        if rows < 3 {
+            return None;
+        }
+        Some(Self {
+            screen: Screen::new(cols, rows, 0, row_starts()?),
             fb,
             atlas,
-            col: 0,
-            row: 0,
-            top: 0,
             fg: TEXT,
             bg: BACKGROUND,
             shift,
-        };
-        // A title row and at least one text row, or no console.
-        if c.rows < 3 {
-            return None;
-        }
-        Some(c)
+        })
     }
 
     pub fn cell(&self) -> (u32, u32) {
@@ -168,13 +188,13 @@ impl Console {
     }
 
     pub fn grid(&self) -> (u32, u32) {
-        (self.cols, self.rows)
+        (self.screen.layout.columns, self.screen.layout.rows)
     }
 
     /// Text rows below the cursor's: how many more lines fit before the
     /// console scrolls. The panic path writes only the lines that fit.
     pub fn rows_left(&self) -> u32 {
-        self.rows.saturating_sub(self.row + 1)
+        self.screen.rows_left()
     }
 
     fn pack(&self, c: Rgb) -> u32 {
@@ -246,18 +266,25 @@ impl Console {
         };
         let (w, h) = (logo.width() as u32, logo.height() as u32);
         let rows = h.div_ceil(ch) + 1;
-        if cw + w > self.fb.width || self.top + rows + 3 > self.rows {
+        let top = self.screen.layout.top;
+        if cw + w > self.fb.width || top + rows + 3 > self.screen.layout.rows {
             return;
         }
         self.bitmap(
-            (cw, self.top * ch),
+            (cw, top * ch),
             (w, h),
             logo.coverage(),
             LOGO_INK,
             BACKGROUND,
         );
-        self.top += rows;
-        self.row = self.row.max(self.top);
+        self.start_text_at(top + rows);
+    }
+
+    /// Empties the text area, which starts at row `top` from now on. No text
+    /// has been drawn yet, or the panic path is about to draw over it.
+    fn start_text_at(&mut self, top: u32) {
+        let (cols, rows) = grid_of(&self.fb, &self.atlas);
+        self.screen.reset(cols, rows, top);
     }
 
     /// Clears the whole screen to the console's background.
@@ -278,7 +305,10 @@ impl Console {
                 ACCENT,
             );
         }
-        let start = self.cols.saturating_sub(right.chars().count() as u32 + 1);
+        let start = self
+            .grid()
+            .0
+            .saturating_sub(right.chars().count() as u32 + 1);
         for (i, c) in right.chars().enumerate() {
             self.bitmap(
                 ((start + i as u32) * cw, ch / 4),
@@ -288,23 +318,16 @@ impl Console {
                 ACCENT,
             );
         }
-        self.top = 2;
-        self.row = self.row.max(self.top);
+        self.start_text_at(2);
     }
 
-    fn newline(&mut self) {
-        #[cfg(aspis_test_build)]
-        LINE_ENDS.fetch_add(1, Ordering::Relaxed);
-        self.col = 0;
-        if self.row + 1 < self.rows {
-            self.row += 1;
-            return;
-        }
-        // Scroll the text rows up by one.
+    /// Scrolls the text rows up by one, and clears the last.
+    fn scroll(&self) {
         let (_, ch) = self.cell();
+        let (top, rows) = (self.screen.layout.top, self.screen.layout.rows);
         let line = self.fb.stride as usize * 4 * ch as usize;
-        let first = (self.top * ch) as usize * self.fb.stride as usize * 4;
-        let count = self.rows.saturating_sub(self.top + 1) as usize * line;
+        let first = (top * ch) as usize * self.fb.stride as usize * 4;
+        let count = rows.saturating_sub(top + 1) as usize * line;
         // SAFETY: both ranges lie inside the framebuffer, which is normal
         // non-cacheable memory, so unaligned copies are allowed.
         unsafe {
@@ -314,38 +337,43 @@ impl Console {
                 count,
             );
         }
-        self.fill_rect(0, self.row * ch, self.fb.width, ch, self.bg);
+        self.fill_rect(0, rows.saturating_sub(1) * ch, self.fb.width, ch, self.bg);
+    }
+
+    /// The text from here on is that of the log record at ring position
+    /// `at`, and ends with a line end (`klog::screen`).
+    pub fn record(&mut self, at: u64) {
+        self.screen.record(at);
     }
 
     pub fn write_str(&mut self, s: &str) {
         for c in s.chars() {
-            match c {
-                '\n' => self.newline(),
-                '\r' => self.col = 0,
-                c => {
-                    if self.col >= self.cols {
-                        self.newline();
-                    }
-                    self.glyph_at(self.col, self.row, c, self.fg, self.bg);
-                    self.col += 1;
-                }
+            let put = self.screen.put(c);
+            #[cfg(aspis_test_build)]
+            LINE_ENDS.fetch_add(u64::from(put.line_end), Ordering::Relaxed);
+            if put.scroll {
+                self.scroll();
+            }
+            if let Some((col, row)) = put.at {
+                self.glyph_at(col, row, c, self.fg, self.bg);
             }
         }
     }
 
     /// Clears the text area to `bg` and moves to its top: used by the panic
-    /// path, which draws on a background of its own.
+    /// path, which draws on a background of its own. The panic may have
+    /// interrupted a draw, so the layout is made again whole, but for the
+    /// first text row, which only the boot changes.
     pub fn clear_text_area(&mut self, bg: Rgb) {
-        let (_, ch) = self.cell();
+        self.start_text_at(self.screen.layout.top);
+        let y = self.screen.layout.top * self.cell().1;
         self.bg = bg;
-        self.fill_rect(
-            0,
-            self.top * ch,
-            self.fb.width,
-            self.fb.height - self.top * ch,
-            bg,
-        );
-        self.row = self.top;
-        self.col = 0;
+        self.fill_rect(0, y, self.fb.width, self.fb.height.saturating_sub(y), bg);
     }
+}
+
+/// A framebuffer's size in characters of `atlas`.
+fn grid_of(fb: &Framebuffer, atlas: &Atlas<'_>) -> (u32, u32) {
+    let (cw, ch) = (atlas.cell_width() as u32, atlas.cell_height() as u32);
+    (fb.width / cw, (fb.height / ch).min(MAX_ROWS as u32))
 }

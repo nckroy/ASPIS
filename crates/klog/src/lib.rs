@@ -39,16 +39,23 @@
 //! ([`user_tag`]), so a server can't pose as the kernel, takes only one
 //! line of text with no control character ([`user_text`]), and limits how
 //! much each badge writes ([`limit`]).
+//!
+//! **The console** (C24). [`screen`] says where the kernel's console puts
+//! each record's text, and lays it out again from the ring for whoever
+//! draws after the kernel.
 
 #![no_std]
 
 pub mod limit;
+pub mod screen;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// The ring's size unless the kernel's arguments set another (rule 1).
 pub const DEFAULT_SIZE: usize = 256 * 1024;
+/// The largest ring the kernel's arguments may ask for (rule 1).
+pub const MAX_SIZE: usize = 1024 * 1024;
 /// The smallest size a ring may have.
 pub const MIN_SIZE: usize = 4096;
 /// The longest text a record keeps, in octets (rule 2).
@@ -133,6 +140,15 @@ pub enum At<'a> {
     /// Nothing a reader can take for a record or a pad: a position that
     /// isn't a record's start.
     Invalid,
+}
+
+/// Where [`Ring::push`] put a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The record's sequence number.
+    pub seq: u64,
+    /// Its ring position, which names it for good.
+    pub position: u64,
 }
 
 /// What one `log_ring/read` returns, in its result words' order
@@ -325,8 +341,8 @@ impl<const WORDS: usize> Ring<WORDS> {
         unsafe { (*(self.base().add(at) as *const AtomicU64)).store(w, Ordering::Release) }
     }
 
-    /// Appends a record and returns its sequence number (module docs; ADR
-    /// 0042, rule 3): the writer reserves its octets with one atomic update
+    /// Appends a record and returns its sequence number and its position
+    /// (module docs; ADR 0042, rule 3): the writer reserves its octets with one atomic update
     /// of the head, drops the records they overwrite, marks the record as
     /// being written, fills it, and commits it by writing its first word
     /// last. `now` reads the clock, once the octets are reserved. The tag
@@ -339,7 +355,7 @@ impl<const WORDS: usize> Ring<WORDS> {
         tag: &str,
         text: &str,
         now: impl FnOnce() -> u64,
-    ) -> u64 {
+    ) -> Written {
         let size = self.size() as u64;
         // Each cut at a character's boundary, so a record's tag and text
         // read back as UTF-8, whole: a tag cut inside a character would
@@ -427,7 +443,10 @@ impl<const WORDS: usize> Ring<WORDS> {
         // The commit, with release: a reader that sees it sees the record.
         self.set_word(at, first_word(need, KIND_RECORD, level as u8, cpu));
         self.committed.fetch_add(1, Ordering::Release);
-        seq
+        Written {
+            seq,
+            position: start,
+        }
     }
 
     /// How many records have been committed since boot (C17a).
@@ -539,6 +558,48 @@ impl<const WORDS: usize> Ring<WORDS> {
         }
     }
 
+    /// What a read after `after` finds ([`Ring::read`]): its position, past
+    /// at most one pad, whether records before it were lost, and what lies
+    /// there, [`At::Writing`] at the head.
+    fn find(&self, after: Option<u64>) -> Result<(u64, bool, At<'_>), Invalid> {
+        let (oldest, head) = self.bounds();
+        let (mut from, lost) = match after {
+            None => (oldest, false),
+            Some(a) if a > head => return Err(Invalid),
+            Some(a) if a < oldest => (oldest, self.dropped_pad() != Some(a)),
+            Some(a) => (a, false),
+        };
+        let mut at = if from < head {
+            self.read_at(from)
+        } else {
+            At::Writing
+        };
+        if let At::Pad(next) = at {
+            from = next;
+            at = if from < head {
+                self.read_at(from)
+            } else {
+                At::Writing
+            };
+        }
+        Ok((from, lost, at))
+    }
+
+    /// The record that [`Ring::read`] finds at `position`, for
+    /// [`screen::replay`]: none at the head, or at no record's start.
+    pub fn next(&self, position: u64) -> Option<screen::Item<&str, &str>> {
+        match self.find(Some(position)) {
+            Ok((_, lost, At::Record(r, end))) => Some(screen::Item {
+                level: r.level,
+                tag: r.tag,
+                text: r.text,
+                position: end,
+                lost,
+            }),
+            _ => None,
+        }
+    }
+
     /// `log_ring/read` (kernel specification, "The log ring";
     /// `kernel/src/syscall/log.rs`): the record after `after`, a ring
     /// position, or with none the oldest, with its text from `offset`.
@@ -563,26 +624,7 @@ impl<const WORDS: usize> Ring<WORDS> {
         room: usize,
         put: impl FnMut(usize, u64),
     ) -> Result<Piece, Invalid> {
-        let (oldest, head) = self.bounds();
-        let (mut from, lost) = match after {
-            None => (oldest, false),
-            Some(a) if a > head => return Err(Invalid),
-            Some(a) if a < oldest => (oldest, self.dropped_pad() != Some(a)),
-            Some(a) => (a, false),
-        };
-        let mut at = if from < head {
-            self.read_at(from)
-        } else {
-            At::Writing
-        };
-        if let At::Pad(next) = at {
-            from = next;
-            at = if from < head {
-                self.read_at(from)
-            } else {
-                At::Writing
-            };
-        }
+        let (from, lost, at) = self.find(after)?;
         match at {
             At::Record(rec, next) => {
                 // An offset past the text's end writes none of it. A

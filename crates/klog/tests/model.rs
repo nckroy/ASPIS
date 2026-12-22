@@ -209,8 +209,9 @@ impl Model {
         self.ticks += 1 + self.rng.below(5);
         let ticks = self.ticks;
 
-        let seq = self.ring.push(level, cpu, &tag, &text, || ticks);
-        assert_eq!(seq, self.recs.len() as u64, "sequence numbers count up");
+        let w = self.ring.push(level, cpu, &tag, &text, || ticks);
+        assert_eq!(w.seq, self.recs.len() as u64, "sequence numbers count up");
+        assert_eq!(w.position, start, "the record's position");
         self.recs.push(Rec {
             start,
             end: start + need,

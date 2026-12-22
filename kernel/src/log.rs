@@ -48,10 +48,7 @@ use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub use klog::limit::Busy;
-pub use klog::{At, DEFAULT_SIZE, Invalid, Level, MAX_TEXT, Piece, Record};
-
-/// The largest ring the kernel's arguments may ask for (rule 1).
-pub const MAX_SIZE: usize = 1024 * 1024;
+pub use klog::{At, DEFAULT_SIZE, Invalid, Level, MAX_SIZE, MAX_TEXT, Piece, Record};
 
 /// The ring (`klog::Ring`): all zeros to start with, so it takes no space
 /// in the image, and of the default size until [`configure`] runs.
@@ -86,6 +83,11 @@ pub fn size() -> usize {
 /// 0042, rule 3; `klog::Ring::push`), with this core's index and the
 /// virtual count.
 pub fn push(level: Level, tag: &str, text: &str) -> u64 {
+    append(level, tag, text).seq
+}
+
+/// [`push`], with the record's position too.
+fn append(level: Level, tag: &str, text: &str) -> klog::Written {
     let cpu = crate::sched::percore::index() as u16;
     RING.push(level, cpu, tag, text, crate::timer::now)
 }
@@ -218,7 +220,7 @@ fn write(level: Level, tag: &str, text: &str, screen: bool, until: Option<u64>) 
         crate::smp::online_count() <= 1 || crate::smp::lock::in_kernel_state(),
         "a log record written without the kernel lock"
     );
-    push(level, tag, text);
+    let at = append(level, tag, text).position;
     if (level as u8) < THRESHOLD.load(Ordering::Relaxed) {
         return;
     }
@@ -238,6 +240,7 @@ fn write(level: Level, tag: &str, text: &str, screen: bool, until: Option<u64>) 
                 Level::Debug => crate::console::DIM,
                 _ => fg,
             };
+            c.record(at);
             c.write_str(text);
             c.write_str("\n");
             c.fg = fg;
