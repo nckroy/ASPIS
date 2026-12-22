@@ -1427,7 +1427,9 @@ fn host_tests() {
     crypto_tests();
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
-    // rule 7). Neither crate depends on libFuzzer, so this builds no C++.
+    // rule 7), and Cedar's judgment of the generated schemas (ADR 0085,
+    // rule 12). None of these crates depends on libFuzzer, so this builds
+    // no C++ of its own.
     run_cmd(
         fuzz::cargo()
             .args([
@@ -1437,7 +1439,8 @@ fn host_tests() {
                 "--manifest-path",
                 fuzz::MANIFEST,
             ])
-            .args(["-p", "fuzz-gate", "-p", "fuzz-alloc", "--target-dir"])
+            .args(["-p", "fuzz-gate", "-p", "fuzz-alloc", "-p", "fuzz-cedar"])
+            .arg("--target-dir")
             .arg(fuzz::host_target_dir()),
     );
     // The path validator against a second one, certval (ADR 0083). It is a

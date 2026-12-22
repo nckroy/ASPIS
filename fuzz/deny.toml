@@ -21,7 +21,8 @@ targets = [
 
 [licenses]
 confidence-threshold = 0.9
-# Dev-dependencies too, which cargo-deny leaves out unless told: certval and
+# Dev-dependencies too, which cargo-deny leaves out unless told: Cedar and
+# all it brings are dependencies of fuzz/cedar's tests alone, and certval and
 # what it brings are x509-oracle's, whose only target is its test.
 include-dev = true
 # The permissive licenses ADR 0008, rule 4 allows. NCSA is libFuzzer's,
@@ -51,6 +52,31 @@ private = { ignore = true }
 [[licenses.exceptions]]
 crate = "unicode-ident"
 allow = ["Unicode-3.0"]
+
+# The next two come with Cedar, the test oracle of fuzz/cedar (ADR 0085,
+# rule 12), and only while its own build runs. Each is a build dependency:
+# it runs on the build host, in CI and on developers' machines, and is
+# never linked into a test, a target or anything that ships, so it is
+# outside ADR 0008, rule 4, as unicode-ident is above. Each exception names
+# one version of one crate, so an update that brings the license in any
+# other way fails here. Both are Claude's default, not the project owner's
+# decision, which waits for question Q2 of milestone M4's list. Dropping
+# fuzz/cedar drops them.
+
+# foldhash is under Zlib alone. cedar-policy-core's build script runs
+# lalrpop, a parser generator, which uses petgraph, hashbrown 0.15 and so
+# this. serde_json from 1.0.154 on would link foldhash 0.2 into the tests
+# themselves, so fuzz/cedar pins the version before.
+[[licenses.exceptions]]
+crate = "foldhash@=0.1.5"
+allow = ["Zlib"]
+
+# ar_archive_writer is under Apache-2.0 with the LLVM exception, which only
+# adds permissions. stacker, which cedar-policy-core uses, builds psm, whose
+# build script uses this to write an archive of its assembly.
+[[licenses.exceptions]]
+crate = "ar_archive_writer@=0.5.5"
+allow = ["Apache-2.0 WITH LLVM-exception"]
 
 [bans]
 multiple-versions = "warn"

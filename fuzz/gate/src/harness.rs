@@ -38,12 +38,17 @@ pub const CRYPTO_SHIPPED_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg kec
      --cfg aes_backend=\"soft\" --cfg polyval_backend=\"soft\" \
      --cfg poly1305_backend=\"soft\" --cfg curve25519_dalek_backend=\"serial\"";
 
-/// The differential oracle's crates: libcrux, and the family's internal
-/// crates its eleven crates bring (ADR 0069, rule 8). They are the fuzz
-/// workspace's only, like the engine, so none may appear in the product
-/// `Cargo.lock` either (ADR 0068, rule 3); `tests/targets.rs` checks that
-/// this list is every `libcrux` crate in `fuzz/Cargo.lock`.
+/// The oracles' crates: Cedar's three, which `fuzz/cedar` judges the
+/// generated schemas with (ADR 0085, rule 12), and the crypto differential's
+/// libcrux, with the family's internal crates that its eleven crates bring
+/// (ADR 0069, rule 8). They are the fuzz workspace's only, like the engine,
+/// so none may appear in the product `Cargo.lock` either (ADR 0068, rule
+/// 3); `tests/targets.rs` checks that this list is every `cedar` and
+/// `libcrux` crate in `fuzz/Cargo.lock`.
 pub const ORACLE_CRATES: &[&str] = &[
+    "cedar-policy",
+    "cedar-policy-core",
+    "cedar-policy-formatter",
     "libcrux-aes",
     "libcrux-chacha20poly1305",
     "libcrux-curve25519",
@@ -1058,7 +1063,7 @@ mod tests {
         let lock = "[[package]]\nname = \"abnf\"\n\n[[package]]\nname = \"libfuzzer-sys\"\n";
         assert_eq!(engine_crates_in(lock), ["libfuzzer-sys"]);
         assert!(engine_crates_in("[[package]]\nname = \"arbitrary-ish\"\n").is_empty());
-        // The differential oracle's crates count as the engine's do.
+        // The oracles' crates count as the engine's do.
         let lock = "[[package]]\nname = \"sha2\"\n\n[[package]]\nname = \"libcrux-sha2\"\n";
         assert_eq!(engine_crates_in(lock), ["libcrux-sha2"]);
         // RustCrypto's own, which ships, doesn't.
@@ -1066,6 +1071,8 @@ mod tests {
         assert_eq!(engine_crates_in(lock), ["rust-argon2"]);
         let lock = "[[package]]\nname = \"x509-cert\"\n\n[[package]]\nname = \"certval\"\n";
         assert_eq!(engine_crates_in(lock), ["certval"]);
+        let lock = "[[package]]\nname = \"cedar-policy-core\"\n";
+        assert_eq!(engine_crates_in(lock), ["cedar-policy-core"]);
     }
 
     #[test]
