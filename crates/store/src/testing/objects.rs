@@ -239,16 +239,7 @@ impl Model {
     pub fn expect(&self, op: &Op, blocks: u64) -> (Self, Result<bool, Error>) {
         let mut after = self.clone();
         let result = after.change(op).and_then(|answer| {
-            // Only what reserves more than before can be refused.
-            let reserved = |m: &Self, id| m.objects.get(id).map_or((0, 0), Object::reserved);
-            let more = match op {
-                Op::Create(id, ..) | Op::Resize(id, _) | Op::SetAttribute(id, ..) => {
-                    let (before, after) = (reserved(self, id), reserved(&after, id));
-                    after.0 > before.0 || after.1 > before.1
-                }
-                _ => false,
-            };
-            if more && !after.fits(blocks) {
+            if !after.fits(blocks) {
                 return Err(Error::NoSpace);
             }
             Ok(answer)

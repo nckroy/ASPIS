@@ -205,6 +205,10 @@ pub struct Store<'m, D> {
     /// What every object reserves, all together.
     pub(crate) reserved: Reservation,
     pub(crate) promoting: Promoting,
+    /// The free blocks when the last step began, the most it could take,
+    /// and its generation.
+    #[cfg(feature = "testing")]
+    step: (u64, u64, u64),
 }
 
 impl<'m, D: BlockDevice> Store<'m, D> {
@@ -213,6 +217,8 @@ impl<'m, D: BlockDevice> Store<'m, D> {
             engine,
             reserved,
             promoting: Promoting::NONE,
+            #[cfg(feature = "testing")]
+            step: (0, 0, 0),
         }
     }
 
@@ -284,8 +290,25 @@ impl<'m, D: BlockDevice> Store<'m, D> {
 
     /// Makes sure of the blocks for a step of so many changes of the tree.
     pub(crate) fn begin_step(&mut self, changes: u64) -> Result<(), Error> {
+        #[cfg(feature = "testing")]
+        self.check_step();
         let cost = self.engine.step_cost(changes);
-        self.engine.ensure(cost)
+        self.engine.ensure(cost)?;
+        #[cfg(feature = "testing")]
+        {
+            self.step = (self.info().free, cost, self.info().generation);
+        }
+        Ok(())
+    }
+
+    /// Checks that the last step took no more blocks than it said, if no
+    /// checkpoint came since.
+    #[cfg(feature = "testing")]
+    fn check_step(&self) {
+        let (before, cost, generation) = self.step;
+        let took = before.saturating_sub(self.info().free);
+        let same = self.info().generation == generation;
+        assert!(!same || took <= cost, "a step took {took} blocks of {cost}");
     }
 
     /// A step, or a change of several, failed after a part of it was done.
@@ -367,11 +390,10 @@ impl<'m, D: BlockDevice> Store<'m, D> {
     pub(crate) fn check_room(&mut self, old: Reservation, new: Reservation) -> Result<(), Error> {
         let blocks = self.engine.tree.volume().blocks;
         loop {
+            // What there is always fits, so only what reserves more than
+            // before can be refused.
             let after = self.reserved.replace(old, new);
-            let after = after.ok_or(Error::Corrupt)?;
-            // What reserves no more than before is never refused.
-            let grows = new.pages > old.pages || new.octets > old.octets;
-            if !grows || after.fits(blocks) {
+            if after.ok_or(Error::Corrupt)?.fits(blocks) {
                 return Ok(());
             }
             let Some(oldest) = self.promoting.first() else {

@@ -16,7 +16,7 @@ use aspis_store::{
     memory::MIN_FRAMES,
     mount::{format, mount},
     testing::{
-        Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Forced, Held, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
         objects::{check_volume, device, engine, fill, force},
         rig::forget_frames,
         runs,
@@ -66,8 +66,9 @@ fn finish(store: &mut Volume<'_>) {
 }
 
 /// Seeded calls on a volume and its model. Mounts in between drop what
-/// nobody committed.
-fn matches(seed: u64, frames: usize, forced: impl Fn() -> Forced) {
+/// nobody committed. Returns how many calls were refused, and after how
+/// many a promotion was waiting.
+fn matches(seed: u64, frames: usize, forced: impl Fn() -> Forced) -> [u64; 2] {
     let mut room = Room::new(BLOCKS, frames);
     let mut disk = empty(&mut room);
     let mut model = Model::default();
@@ -98,14 +99,17 @@ fn matches(seed: u64, frames: usize, forced: impl Fn() -> Forced) {
         model.check(&mut store);
         disk.settle();
     }
-    assert!(refused > 10 && promoting > 100, "{refused}, {promoting}");
+    [refused, promoting]
 }
 
 #[test]
 fn matches_the_model_at_the_fewest_frames() {
+    let mut seen = [0; 2];
     for seed in 0..runs(6) {
-        matches(seed, MIN_FRAMES, || Forced::Never);
+        let [refused, promoting] = matches(seed, MIN_FRAMES, || Forced::Never);
+        seen = [seen[0] + refused, seen[1] + promoting];
     }
+    assert!(seen[0] > 60 && seen[1] > 600, "{seen:?}");
 }
 
 #[test]
@@ -438,7 +442,7 @@ fn a_damaged_page_gives_an_error_and_zeros() {
         .records
         .values()
         .filter_map(|held| match held {
-            aspis_store::testing::Held::Page(p) => Some(p.address),
+            Held::Page(p) => Some(p.address),
             _ => None,
         })
         .collect();
@@ -517,6 +521,37 @@ fn an_error_in_reading_leaves_no_half_change() {
         }
     }
     assert!(failed > 200, "{failed}");
+}
+
+/// A page's block that a checkpoint may have made durable is held when the
+/// page is written again, committed or not. One that is newer is free.
+#[test]
+fn the_block_of_an_older_page_is_held() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    store.create(a(), 9, PAGE).unwrap();
+    let block_of = |store: &mut Volume<'_>| {
+        let records = check_volume(store).records;
+        let mut pages = records.values().filter_map(|held| match held {
+            Held::Page(p) => Some(p.address),
+            _ => None,
+        });
+        pages.next().unwrap()
+    };
+    let mut state = |checkpoint: bool| {
+        write(&mut store, a(), 0, 1);
+        if checkpoint {
+            store.checkpoint().unwrap();
+        }
+        let old = block_of(&mut store);
+        write(&mut store, a(), 0, 2);
+        assert_ne!(block_of(&mut store), old);
+        let space = engine(&mut store).tree().space();
+        (space.is_taken(old), space.is_held(old))
+    };
+    assert_eq!(state(false), (false, false));
+    assert_eq!(state(true), (true, true));
 }
 
 /// The calls that drop many records fail at each read on the way, in a

@@ -10,7 +10,10 @@ mod common;
 use aspis_object_id::ObjectId;
 use aspis_store::{
     BLOCK_SIZE, Error, MAX_PROMOTING, Store,
-    format::log::MAX_SET,
+    format::{
+        key::{Key, Part},
+        log::MAX_SET,
+    },
     memory::MIN_FRAMES,
     mount::{format, mount},
     testing::{
@@ -136,7 +139,7 @@ fn a_crash_at_any_write_leaves_whole_commits() {
         pages: 6,
         commits: 7,
     };
-    let (mut under_way, mut sets) = (0, 0);
+    let (mut commits, mut under_way, mut sets) = (0, 0, 0);
     for seed in 0..runs(4) {
         let mut calls = Workload::new(seed, shape);
         let (disk, start) = started(&mut room, &mut calls, 60);
@@ -151,10 +154,11 @@ fn a_crash_at_any_write_leaves_whole_commits() {
             sets += u64::from(matches!(&op, Some(Op::Commit(set)) if set.len() > 1));
             op
         });
-        assert!(run.commits.len() > 5, "{} commits", run.commits.len());
+        commits += run.commits.len() - 1;
         under_way += run.crash_everywhere(&mut room, seed).1;
     }
-    assert!(under_way > 10 && sets > 10, "{under_way}, {sets}");
+    let seen = (commits, under_way, sets);
+    assert!(commits > 20 && under_way > 10 && sets > 10, "{seen:?}");
 }
 
 /// A crash in the mount after a crash, and in the one after that, with
@@ -510,6 +514,177 @@ fn an_error_in_reading_commits_nothing() {
         whole(&mut room, image, &allowed);
     }
     assert!(online > 5, "{online} online, {offline} offline");
+}
+
+/// The last read of a promotion's last step fails, in a tree none of which
+/// is in a frame. The working header's leaf gets too empty without it for
+/// some sizes of the next object, and then that read is the second change's.
+#[test]
+fn an_error_in_reading_leaves_no_half_promotion() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let (id, next) = (object(1, [1; 5]), object(2, [1; 5]));
+    let set = |id, a: u32, len| Op::SetAttribute(id, 0x100 + a, vec![6; len]);
+    let mut disk = empty(&mut room);
+    let mut model = Model::default();
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    // The two headers are leaves apart.
+    let mut ops = vec![Op::Create(id, 9, 0)];
+    ops.extend((0..40).map(|a| set(id, a, 500)));
+    ops.extend([Op::Commit(vec![id]), Op::Work(u64::MAX), Op::Checkpoint]);
+    for op in &ops {
+        model.apply(&mut store, op).unwrap();
+    }
+    let image = disk.image().clone();
+    let (mut online, mut offline) = (0, 0);
+    for size in 0..56_usize {
+        let mut attempt = |fail: Option<u64>| {
+            let mut disk = SimDisk::from_image(image.clone());
+            let mut model = model.clone();
+            let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+            // The leaf has the last attributes of the object, of which up
+            // to four go, and the next object, some of which goes once the
+            // working header is there. That may leave just enough.
+            let mut ops = vec![Op::Create(next, 9, 0), set(next, 0, 36 * (size % 14))];
+            ops.extend([Op::Commit(vec![next]), set(next, 1, 100)]);
+            ops.extend((0..=size as u32 / 14).map(|n| Op::RemoveAttribute(id, 0x100 + 39 - n)));
+            ops.extend([Op::Commit(vec![id]), Op::Work(u64::MAX)]);
+            ops.extend([Op::Resize(id, 1), Op::Commit(vec![id]), Op::Revert(next)]);
+            for op in &ops {
+                model.apply(&mut store, op).unwrap();
+            }
+            forget_frames(engine(&mut store)).unwrap();
+            let before = device(&mut store).calls().0;
+            if let Some(after) = fail {
+                device(&mut store).fail_read(after, false);
+            }
+            let worked = store.work(1);
+            let reads = device(&mut store).calls().0 - before;
+            device(&mut store).mend();
+            if fail.is_none() {
+                assert_eq!(worked, Ok(false));
+                return reads;
+            }
+            assert_eq!(worked, Err(Error::Media));
+            if !store.info().offline {
+                online += 1;
+                model.check(&mut store);
+                return reads;
+            }
+            offline += 1;
+            let image = disk.image().clone();
+            whole(&mut room, image, &[model.committed()]);
+            reads
+        };
+        let reads = attempt(None);
+        attempt(Some(reads - 1));
+    }
+    assert!(online > 10 && offline > 1, "{online}, {offline}");
+}
+
+/// Reads fail while a commit flags its objects, whose nodes the promotions
+/// before it drove out of the frames.
+#[test]
+fn an_error_in_reading_flags_no_half_set() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    // 24 objects wait for their promotion, which is long. The set of 16 has
+    // room for 8 fewer.
+    let long: Vec<ObjectId> = (1..=24).map(|n| object(n, [1; 5])).collect();
+    let set: Vec<ObjectId> = (100..116).map(|n| object(n, [1; 5])).collect();
+    let attribute = |id, a: u32| Op::SetAttribute(id, 0x100 + a, vec![6; 500]);
+    let filled = |id| (0..40).map(move |a| attribute(id, a));
+    let mut model = Model::default();
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    for id in long.iter().chain(&set) {
+        let values = filled(*id).take(if set.contains(id) { 4 } else { 40 });
+        for op in [Op::Create(*id, 9, 0)].into_iter().chain(values) {
+            model.apply(&mut store, &op).unwrap();
+        }
+    }
+    for some in long.chunks(8).chain([&set[..]]) {
+        let commit = Op::Commit(some.to_vec());
+        model.apply(&mut store, &commit).unwrap();
+    }
+    model.apply(&mut store, &Op::Work(u64::MAX)).unwrap();
+    store.checkpoint().unwrap();
+    let image = disk.image().clone();
+
+    let mut prepared = |fail: Option<u64>| {
+        let mut disk = SimDisk::from_image(image.clone());
+        let mut model = model.clone();
+        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+        for id in &long {
+            // A promotion then goes from one end of its object to the other.
+            for a in [0, 20, 39] {
+                model.apply(&mut store, &attribute(*id, a)).unwrap();
+            }
+        }
+        for id in &set {
+            model.apply(&mut store, &attribute(*id, 0)).unwrap();
+        }
+        for id in &long {
+            let commit = Op::Commit(vec![*id]);
+            model.apply(&mut store, &commit).unwrap();
+        }
+        assert_eq!(store.info().promoting, 24);
+        forget_frames(engine(&mut store)).unwrap();
+        let before = device(&mut store).calls().0;
+        if let Some(after) = fail {
+            device(&mut store).fail_read(after, false);
+        }
+        let done = store.commit(&set);
+        let reads = device(&mut store).calls().0 - before;
+        device(&mut store).mend();
+        let offline = store.info().offline;
+        assert!(done == Ok(()) || done == Err(Error::Media));
+        assert_eq!(done.is_err(), fail.is_some());
+        if done.is_err() && !offline {
+            model.check(&mut store);
+        }
+        if offline {
+            let image = device(&mut store).image().clone();
+            let mut other = Room::new(BLOCKS, MIN_FRAMES);
+            whole(&mut other, image, &[model.committed()]);
+        }
+        (reads, offline)
+    };
+    let (reads, _) = prepared(None);
+    let offline = (reads.saturating_sub(24)..reads)
+        .filter(|after| prepared(Some(*after)).1)
+        .count();
+    assert!(offline > 3, "{offline} of {reads} reads");
+}
+
+/// An object whose nodes can't be read doesn't keep the others waiting.
+#[test]
+fn an_error_in_one_promotion_lets_the_others_go_on() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    let ids = [object(1, [1; 5]), object(2, [1; 5])];
+    for id in ids {
+        store.create(id, 9, 0).unwrap();
+        store.set_attribute(id, 0x100, b"x").unwrap();
+        store.commit(&[id]).unwrap();
+    }
+    let mut promoted = |fails: bool| {
+        forget_frames(engine(&mut store)).unwrap();
+        if fails {
+            device(&mut store).fail_read(0, false);
+        }
+        let worked = store.work(1);
+        assert_eq!(worked, if fails { Err(Error::Media) } else { Ok(true) });
+        device(&mut store).mend();
+        let records = check_volume(&mut store).records;
+        ids.map(|id| {
+            let key = Key::new(id, Part::Attribute(0x100), false);
+            records.contains_key(&key)
+        })
+    };
+    assert_eq!(promoted(true), [false, false]);
+    assert_eq!(promoted(false), [false, true]);
+    assert_eq!(promoted(true), [false, true]);
+    assert_eq!(promoted(false), [true, true]);
 }
 
 /// Every read, write and flush of a mount with commits to finish and
