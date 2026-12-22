@@ -14,7 +14,9 @@
 //! - **What isn't wanted for a while is only put off.** Its waits stay as they
 //!   are, so a router's flag that comes and goes doesn't make us send faster.
 //! - **After each failure it rests:** 10 s, and twice as long each time, up to
-//!   10 minutes. So a server that lies costs few messages.
+//!   10 minutes. So a server that lies costs few messages. A lease that ends
+//!   before it was in use for 10 minutes is a failure too, whatever ended it.
+//! - **A server that failed comes after every other one** in the next search.
 //! - **Every time that a server names is held to a range.** A lie ends some
 //!   time after the liar is gone.
 
@@ -63,9 +65,13 @@ const REST: u64 = 10;
 const REST_MOST: u64 = 600;
 /// So many collisions bring the longest rest at once.
 const COLLISIONS: u8 = 3;
-/// A server that failed comes after others for so long, in seconds. A lease
-/// that was in use for as long ends a row of failures.
+/// A server that failed comes after others for so long, in seconds, from the
+/// end of the rest that follows. A lease that was in use for as long ends a
+/// row of failures.
 const FAILED_FOR: u64 = 600;
+/// An offer counts for so long after its Solicit, in seconds: the first wait,
+/// and more than a slow host is late.
+const OFFER_FOR: u64 = 10;
 
 // The ranges of a lease's times, in seconds.
 const T1_LEAST: u32 = 30;
@@ -168,7 +174,8 @@ struct Offer {
     from: Ipv6Addr,
     address: Ipv6Addr,
     preference: u8,
-    /// The server failed lately.
+    /// The server failed lately. Of one that is told of a collision: its lease
+    /// didn't last.
     failed: bool,
 }
 
@@ -253,17 +260,21 @@ struct Names {
     list: [Option<Ipv6Addr>; DNS_SERVERS],
     /// When they end. Those that came with a lease end with it.
     until: Option<u64>,
+    /// What stands for the server that was asked for them alone.
+    from: Option<u64>,
 }
 
 const NO_NAMES: Names = Names {
     list: [None; DNS_SERVERS],
     until: None,
+    from: None,
 };
 
 /// The client's side of DHCPv6 on one link.
 #[derive(Clone, Debug)]
 pub(crate) struct Client {
-    /// Who we are on this network. It stays until the link goes down.
+    /// Who we are on this network. It stays until the link goes down, or the
+    /// node turns out to be in another network.
     id: Option<ClientId>,
     state: State,
     lease: Option<Lease>,
@@ -285,6 +296,13 @@ pub(crate) struct Client {
     most: [u32; 2],
     said: [Said; 2],
     names: Names,
+    /// An address that hid a peer. No server gives it again until the link goes
+    /// down.
+    hid: Option<Ipv6Addr>,
+    /// Since when a lease is wanted, without a break.
+    wanted: Option<u64>,
+    /// The routers of the network that `id` is for don't answer any more.
+    lost: bool,
     limit: Limit<MESSAGES>,
     /// Why there is no lease, as far as this search knows.
     trouble: NoLease,
@@ -346,6 +364,9 @@ impl Client {
             most: [SEARCH_MOST; 2],
             said: [Said::Nothing; 2],
             names: NO_NAMES,
+            hid: None,
+            wanted: None,
+            lost: false,
             limit: Limit::new(),
             trouble: NoLease::Silent,
             told: false,
@@ -364,6 +385,14 @@ impl Client {
             most: DELAY,
         });
         (self.search, self.settings) = (first, first);
+    }
+
+    /// The node is in another network, and the link never went down. Everything
+    /// starts over, but the peer that an address hid is still known.
+    pub(crate) fn moves(&mut self, now: u64) {
+        let hid = self.hid;
+        self.link(now);
+        self.hid = hid;
     }
 
     // ---- What the stack asks -------------------------------------------
@@ -408,6 +437,29 @@ impl Client {
 
     pub(crate) fn set_name(&mut self, id: ClientId) {
         self.id = Some(id);
+    }
+
+    /// What the routers and our addresses make us want, after each change.
+    pub(crate) fn notes(&mut self, wants: Wants, now: u64) {
+        self.wanted = match wants {
+            Wants::Lease => self.wanted.or(Some(now)),
+            _ => None,
+        };
+    }
+
+    /// Since when a lease is wanted.
+    pub(crate) fn wanted(&self) -> Option<u64> {
+        self.wanted
+    }
+
+    /// Whether the last router of the network that our name is for failed to
+    /// answer. A name that no server has heard has no network.
+    pub(crate) fn has_lost_its_network(&self) -> bool {
+        self.lost
+    }
+
+    pub(crate) fn loses_its_network(&mut self, lost: bool) {
+        self.lost = lost && self.id.is_some();
     }
 
     /// When it has something to do, if the link-local address is in use then.
@@ -519,12 +571,19 @@ impl Client {
                     asking.next = When::At(now.saturating_add(wait));
                     return None;
                 }
-                // The first wait is over, and there are offers.
+                // The first wait is over, and there are offers. If the search
+                // was put off since, they are too old, and servers are asked
+                // anew.
                 if wants == Wants::Lease
                     && let Some(best) = best
                 {
-                    self.take(best, now);
-                    return None;
+                    let end = clock.seconds(OFFER_FOR);
+                    let fresh = |open: Open| now <= open.first.saturating_add(end);
+                    if self.open.is_some_and(fresh) {
+                        self.take(best, now);
+                        return None;
+                    }
+                    self.open = None;
                 }
             }
             State::Requesting(offer) if self.task.sent >= TRIES => {
@@ -633,6 +692,8 @@ impl Client {
         // Before anything else, since they count in a refusal too (sections
         // 18.2.9 and 18.2.10: must).
         self.longest_waits(&a, kind == Kind::Solicit);
+        let hid = self.hid;
+        let free = |ip: &Ipv6Addr| hid != Some(*ip) && free(ip);
         match kind {
             Kind::Solicit => self.offered(&a, from, now, free),
             // Whatever it says (section 18.2.10.2).
@@ -761,8 +822,10 @@ impl Client {
         });
         let given = match given {
             Err(_) if ends => {
-                self.lease_ends(now, clock);
-                self.rests(now, clock);
+                match self.lease_ends(now, clock) {
+                    Some((lease, false)) => self.fails(&lease.server, now, clock),
+                    _ => self.rests(now, clock),
+                }
                 return Ok(Heard::Ended);
             }
             given => given?,
@@ -788,7 +851,7 @@ impl Client {
             asking: Asking::at(When::Never),
             used: same.and_then(|(_, used)| used),
         });
-        self.names = named(a, None);
+        self.names = named(a);
         self.state = State::Held;
         self.open = None;
         Ok(match same {
@@ -799,13 +862,21 @@ impl Client {
 
     fn informed(&mut self, a: &Answer, now: u64, clock: Clock) -> Result<Heard, Ignored> {
         success(a.status)?;
-        let until = now.saturating_add(clock.seconds(VALID_MOST.into()));
-        let names = named(a, Some(until));
+        let (names, from) = (named(a), Some(short(&a.server)));
         if names.list.iter().all(Option::is_none) {
-            // Another server may do better, so the waits go on.
+            // The server that gave ours has none any more (section 18.2.10.5:
+            // should). Another one may do better, so the waits go on.
+            if self.names.from == from {
+                self.drop_names();
+            }
             return Err(Ignored::NothingUsable);
         }
-        self.names = names;
+        let until = now.saturating_add(clock.seconds(VALID_MOST.into()));
+        self.names = Names {
+            until: Some(until),
+            from,
+            ..names
+        };
         let again = a.refresh.unwrap_or(REFRESH_MOST);
         let again = clock.seconds(again.clamp(REFRESH_LEAST, REFRESH_MOST).into());
         self.settings = Asking::at(When::Draw {
@@ -833,8 +904,19 @@ impl Client {
             self.state = State::Held;
             return;
         }
-        let name = short(&offer.server);
-        let until = now.saturating_add(clock.seconds(FAILED_FOR));
+        // One quick no may be over in a moment.
+        if self.task.sent >= TRIES || self.rest != REST {
+            self.trouble(NoLease::Refused(offer.from));
+        }
+        self.fails(&offer.server, now, clock);
+    }
+
+    /// A server gave nothing, or nothing that lasted. A new search comes after a
+    /// rest, and then others come before it. That counts from the end of the
+    /// rest, or a long one would hide it from that search.
+    fn fails(&mut self, server: &ServerId, now: u64, clock: Clock) {
+        let name = short(server);
+        let until = now.saturating_add(clock.seconds(self.rest + FAILED_FOR));
         // Its own place, or the one whose time ends first.
         let mut places = self.failed.iter_mut();
         let own = places.position(|f| f.is_some_and(|(known, _)| known == name));
@@ -846,10 +928,6 @@ impl Client {
         let at = own.unwrap_or_else(first);
         if let Some(place) = self.failed.get_mut(at) {
             *place = Some((name, until));
-        }
-        // One quick no may be over in a moment.
-        if self.task.sent >= TRIES || self.rest != REST {
-            self.trouble(NoLease::Refused(offer.from));
         }
         self.rests(now, clock);
     }
@@ -875,7 +953,10 @@ impl Client {
             self.collisions = 0;
             self.rest = REST_MOST;
         }
-        self.rests(now, clock);
+        match self.state {
+            State::Declining(offer) if offer.failed => self.fails(&offer.server, now, clock),
+            _ => self.rests(now, clock),
+        }
     }
 
     /// The address passed its check.
@@ -885,9 +966,9 @@ impl Client {
         }
     }
 
-    /// The lease ends, and its name servers with it. If it was in use for a
-    /// while, the failures before it are forgotten.
-    fn lease_ends(&mut self, now: u64, clock: Clock) -> Option<Lease> {
+    /// The lease ends, and its name servers with it. Says if it was in use for
+    /// a while: then the failures before it are forgotten.
+    fn lease_ends(&mut self, now: u64, clock: Clock) -> Option<(Lease, bool)> {
         let lease = self.lease.take()?;
         if self.names.until.is_none() {
             self.drop_names();
@@ -900,26 +981,53 @@ impl Client {
             }
         }
         let long = clock.seconds(FAILED_FOR);
-        if lease.used.is_some_and(|at| at.saturating_add(long) <= now) {
+        let lasted = lease.used.is_some_and(|at| at.saturating_add(long) <= now);
+        if lasted {
             self.rest = REST;
             self.collisions = 0;
             self.told = false;
         }
-        Some(lease)
+        Some((lease, lasted))
     }
 
     /// The address's time is over. A server that was asked for it again may
-    /// still answer.
+    /// still answer. After a lease that lasted, the search starts at once.
     pub(crate) fn expired(&mut self, now: u64, clock: Clock) {
-        self.lease_ends(now, clock);
+        let ended = self.lease_ends(now, clock);
         if let State::Held = self.state {
-            self.searches(now);
+            match ended {
+                Some((lease, false)) => self.fails(&lease.server, now, clock),
+                _ => self.searches(now),
+            }
+        }
+    }
+
+    /// No lease is needed any more, and none that was asked for. Says if there
+    /// was one. A server that is being told of a collision still hears of it.
+    pub(crate) fn needs_none(&mut self, now: u64, clock: Clock) -> bool {
+        match self.state {
+            State::Searching(_) | State::Declining(_) => false,
+            State::Requesting(_) | State::Held => {
+                let had = self.lease_ends(now, clock).is_some();
+                self.searches(now);
+                had
+            }
+        }
+    }
+
+    /// The leased address is that of a node that we want to talk to. No server
+    /// gives it again while the link stays. Its server isn't told: nobody has
+    /// shown that the other node still has it.
+    pub(crate) fn hides_a_peer(&mut self, now: u64, clock: Clock) {
+        if let Some((lease, _)) = self.lease_ends(now, clock) {
+            self.hid = Some(lease.address);
+            self.fails(&lease.server, now, clock);
         }
     }
 
     /// Another node has our address. Its server is told.
     pub(crate) fn collided(&mut self, now: u64, clock: Clock) {
-        let Some(l) = self.lease_ends(now, clock) else {
+        let Some((l, lasted)) = self.lease_ends(now, clock) else {
             return;
         };
         self.collisions = self.collisions.saturating_add(1);
@@ -928,7 +1036,7 @@ impl Client {
             from: l.from,
             address: l.address,
             preference: 0,
-            failed: false,
+            failed: !lasted,
         });
         self.task = Asking::at(When::At(now));
         self.open = None;
@@ -991,11 +1099,8 @@ fn usable(ip: &Ipv6Addr, free: impl Fn(&Ipv6Addr) -> bool) -> bool {
 }
 
 /// The first name servers of an answer that a node can have, each once.
-fn named(a: &Answer, until: Option<u64>) -> Names {
-    let mut names = Names {
-        list: [None; DNS_SERVERS],
-        until,
-    };
+fn named(a: &Answer) -> Names {
+    let mut names = NO_NAMES;
     for ip in a.name_servers.iter().flatten().filter(|ip| is_node(ip)) {
         if names.list.contains(&Some(*ip)) {
             continue;
