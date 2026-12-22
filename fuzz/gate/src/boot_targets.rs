@@ -1,0 +1,531 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The boot manifest's target (C19): `boot-manifest`, for the record that
+//! the root server decodes and checks before it starts anything (ADR 0073,
+//! rules 1 and 8). The image's digest covers the record, so it is no other
+//! principal's input, and ADR 0068, rule 1 doesn't ask for the target.
+//!
+//! **An input** is octet 0, and then a record. Bits 0 to 3 of octet 0 are
+//! the cores online, from 1 to 8, or any number of them for 0; bit 4 is a
+//! test build's root server; bit 5 has a spawn of each entry take
+//! [`SPAWN`]; and bit 7 repeats the entries past the most there may be,
+//! which no decoder lets by.
+//!
+//! **What is checked:**
+//!
+//! - A record that decodes encodes to the same octets, and not into a buffer
+//!   that is one shorter.
+//! - What is refused for a number of cores is refused for all numbers, and
+//!   what passes for all passes for each, and takes the same.
+//! - A production root server takes what a test build's does.
+//! - What passes keeps the promises that the root server relies on, which
+//!   [`promises`] counts again in its own way. It has a plan, and each
+//!   entry has an environment.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aspis_boot::badge::grant_number;
+use aspis_boot::check::{
+    BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, MAX_CORES, MAX_GIVEN,
+    MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US, MONITOR_SHARE,
+    ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment, reserved_pages,
+    share_on,
+};
+use aspis_boot::manifest::types::{Entry, Manifest, Resource, Start, Wait};
+use aspis_boot::plan::{Interim, Plan};
+use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
+use idl_rt::view::Seq;
+
+/// The longest input: octet 0, and a record of 16 KiB. The boot test's
+/// largest is under 4 KiB.
+pub const BOOT_MAX: usize = 1 + (16 << 10);
+
+/// The one executable that the image hasn't.
+const MISSING: &str = "missing";
+
+/// What a spawn takes, with bit 5.
+const SPAWN: Spawn = Spawn {
+    pages: 100,
+    skeleton: 96 << 10,
+};
+
+kinds! {
+    /// The kinds `boot-manifest` reaches: a record that doesn't decode, one
+    /// that passes, and every reason there is to refuse one.
+    pub const BOOT_KINDS = ["malformed", "passes"];
+    /// A reason's name.
+    fn reason_kind(r: &Reason) {
+        // More than the record's types allow, which only a manifest made in
+        // memory has: here the entries alone, with bit 7.
+        Reason::TooManyEntries | Reason::TooManyEndpoints | Reason::TooManyCapabilities
+            => "too-many",
+        Reason::BadName => "bad-name",
+        Reason::DuplicateName => "duplicate-name",
+        Reason::DuplicateCondition => "duplicate-condition",
+        Reason::BadCapabilityName => "bad-capability-name",
+        Reason::DuplicateCapabilityName => "duplicate-capability-name",
+        Reason::BadEnvironment(_) => "bad-environment",
+        Reason::NoExecutable => "no-executable",
+        Reason::UnknownEntry => "unknown-entry",
+        Reason::UnknownCondition => "unknown-condition",
+        Reason::NotEarlier => "not-earlier",
+        Reason::Cycle => "cycle",
+        Reason::BadPriority => "bad-priority",
+        Reason::ServesTooHigh => "serves-too-high",
+        Reason::ServedTooLow => "served-too-low",
+        Reason::ServesRootTooLow => "serves-root-too-low",
+        Reason::UnknownEndpoint => "unknown-endpoint",
+        Reason::CoreFull { .. } => "core-full",
+        Reason::PastShare { .. } => "past-share",
+        Reason::ShortBudget => "short-budget",
+        Reason::BadPeriod => "bad-period",
+        Reason::TooManyPages => "too-many-pages",
+        Reason::LimitUnderPages => "limit-under-pages",
+        Reason::TooFewPages { .. } => "too-few-pages",
+        Reason::InstancePieceTooSmall => "instance-piece-too-small",
+        Reason::BadSize => "bad-size",
+        Reason::BankFull => "bank-full",
+        Reason::ServicePieceTooSmall => "service-piece-too-small",
+        Reason::TooManyGiven => "too-many-given",
+        Reason::TooManyOffers => "too-many-offers",
+        Reason::OfferMismatch => "offer-mismatch",
+        Reason::TooManyGrants => "too-many-grants",
+        Reason::AllowedTwice => "allowed-twice",
+        Reason::SecondSeed => "second-seed",
+        Reason::SecondPool => "second-pool",
+        Reason::UnknownRole => "unknown-role",
+        Reason::DuplicateRole => "duplicate-role",
+        Reason::BadRoute => "bad-route",
+        Reason::RebootNotCritical => "reboot-not-critical",
+        Reason::CacheNotBuilt => "cache-not-built",
+        Reason::PassiveNotBuilt => "passive-not-built",
+        Reason::NoTime => "no-time",
+        Reason::ConditionOfOnce => "condition-of-once",
+        Reason::BadTable => "bad-table",
+        Reason::BadTrustedCore => "bad-trusted-core",
+    }
+}
+
+/// A check: [`check`], or a broken one (`tests/oracles.rs`).
+pub type Checker = fn(&Manifest<'_>, &Inputs<'_>) -> Result<Sums, Refusal>;
+
+/// Runs `boot-manifest`'s checks on a checker, and returns its kinds.
+pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
+    let Some((&first, record)) = data.split_first() else {
+        return vec!["malformed"];
+    };
+    let Ok(m) = decode(record) else {
+        return vec!["malformed"];
+    };
+    let n = encoded_len(&m).expect("what decodes has a length");
+    let mut buf = vec![0; n];
+    let back = encode(&m, &mut buf).expect("what decodes encodes");
+    assert_eq!(back, record, "not the same octets");
+    if let Some(short) = n.checked_sub(1) {
+        assert!(encode(&m, &mut buf[..short]).is_err(), "too short a buffer");
+    }
+
+    let many: Vec<Entry<'_>>;
+    let m = if first & 0x80 != 0 && !m.entries.is_empty() {
+        let all: Vec<Entry<'_>> = m.entries.iter().collect();
+        many = all.iter().cycle().take(ENTRIES + 1).cloned().collect();
+        Manifest {
+            entries: Seq::Slice(&many),
+            ..m
+        }
+    } else {
+        m
+    };
+    let spawn = |_: &Entry<'_>| Some(SPAWN);
+    let flavor = match first & 0x10 {
+        0 => Flavor::Production,
+        _ => Flavor::Test,
+    };
+    let on = |cores, flavor| {
+        let inputs = Inputs {
+            executable: &|name| name != MISSING,
+            cores,
+            flavor,
+            spawn: (first & 0x20 != 0).then_some(&spawn),
+        };
+        checker(&m, &inputs)
+    };
+    let online = usize::from(first & 0x0f).min(MAX_CORES);
+    let any = on(Cores::Any, flavor);
+    let said = match online {
+        0 => any,
+        n => on(Cores::Online(n), flavor),
+    };
+    match (any, said) {
+        (Ok(all), one) => assert_eq!(one, Ok(all), "{online} cores"),
+        // Refused for the shares of another number of cores alone.
+        (Err(why), Ok(_)) => {
+            let (Reason::CoreFull { cores, .. } | Reason::PastShare { cores }) = why.reason else {
+                panic!("{why:?}, but not for {online} cores");
+            };
+            assert_ne!(cores, online);
+            assert_eq!(on(Cores::Online(cores), flavor), Err(why));
+        }
+        (Err(_), Err(_)) => {}
+    }
+    match said {
+        Err(Refusal { entry, reason }) => {
+            assert!(entry.is_none_or(|e| e < m.entries.len()), "no such entry");
+            assert!(!reason.to_string().is_empty());
+            let past = [Reason::TooManyEndpoints, Reason::TooManyCapabilities];
+            assert!(!past.contains(&reason), "past the record's bounds");
+            vec![reason_kind(&reason)]
+        }
+        Ok(sums) => {
+            let cores = match online {
+                0 => 1..=MAX_CORES,
+                n => n..=n,
+            };
+            let same = match online {
+                0 => Cores::Any,
+                n => Cores::Online(n),
+            };
+            assert_eq!(on(same, Flavor::Production), Ok(sums), "in production");
+            promises(&m, &sums, cores, flavor);
+            vec!["passes"]
+        }
+    }
+}
+
+/// What the root server relies on in a manifest that passed, for each of
+/// these numbers of cores.
+fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, flavor: Flavor) {
+    let entries: Vec<Entry<'_>> = m.entries.iter().collect();
+    let place: BTreeMap<&str, usize> = entries.iter().map(|e| &*e.name).zip(0..).collect();
+    assert_eq!(place.len(), entries.len(), "two of one name");
+    assert!(place.keys().all(|n| is_segment(n)), "a name");
+    let find = |name: &str| *place.get(name).unwrap_or_else(|| panic!("no entry {name}"));
+
+    // Each entry can start: what it needs comes first, or starts on
+    // request and so does all that needs.
+    let mut needs: Vec<BTreeSet<usize>> = Vec::new();
+    let mut numbers = BTreeSet::new();
+    let mut given = 0;
+    let mut granted = vec![0; entries.len()];
+    let mut offers: Vec<BTreeMap<u16, _>> = vec![BTreeMap::new(); entries.len()];
+    for (i, e) in entries.iter().enumerate() {
+        let mut mine = BTreeSet::new();
+        for w in e.waits.iter() {
+            mine.insert(match w {
+                Wait::Ready(name) => find(&name),
+                Wait::Condition(name) => {
+                    let c = m.conditions.iter().find(|c| c.name == name);
+                    find(&c.expect("no such condition").entry)
+                }
+            });
+        }
+        for (n, g) in e.grants.iter().enumerate() {
+            let manager = find(&g.manager);
+            let serves = entries[manager].serves.iter();
+            let at = serves.filter(|s| s.name == g.endpoint).map(|s| s.serves_at);
+            let at = at.max().expect("no such endpoint");
+            assert!(at >= e.thread.calls_at && at >= BOOT_PRIORITY, "served low");
+            mine.insert(manager);
+            granted[manager] += 1;
+            given += 1;
+            let number = grant_number(i, n).expect("a grant has a number");
+            assert!(numbers.insert(number), "two grants of one number");
+        }
+        for r in e.routes.iter() {
+            assert_eq!(r.resource == Resource::Offered, r.offer.is_some());
+            assert_eq!(r.resource == Resource::SchedControl, r.core.is_some());
+            if let Some(o) = r.offer {
+                let by = find(&o.by);
+                mine.insert(by);
+                given += 1;
+                let is = (o.interface, o.major);
+                assert_eq!(*offers[by].entry(o.number).or_insert(is), is);
+            }
+        }
+        needs.push(mine);
+
+        let t = &e.thread;
+        assert!(t.priority <= t.max_priority && t.max_priority <= MAX_PRIORITY);
+        assert!(t.budget_us >= MIN_BUDGET_US && t.period_us >= t.budget_us);
+        let mut page = [0; env::MAX];
+        for run in [1, env::MAX_RUN] {
+            let line = kargs::parse(b"").map_while(Result::ok);
+            let block = env::compose(&mut page, &e.name, run, &e.environment, line, |_, _| {});
+            assert_eq!(block.map(env::run), Ok(Some(run)), "no environment");
+        }
+    }
+    assert!(given <= MAX_GIVEN);
+    assert!(granted.iter().all(|&n| n <= MAX_MANAGER_GRANTS));
+    assert!(offers.iter().all(|o| o.len() <= MAX_OFFERS));
+    let mut done = vec![false; entries.len()];
+    // As often as it takes when each round starts one alone.
+    for _ in 0..entries.len() {
+        // The first in order that has to wait stops those after it.
+        let mut held = false;
+        for (i, e) in entries.iter().enumerate() {
+            let on_request = e.start == Start::OnRequest;
+            if done[i] || (held && !on_request) {
+                continue;
+            }
+            done[i] = needs[i].iter().all(|&n| done[n]);
+            held |= !done[i] && !on_request;
+        }
+    }
+    assert!(done.iter().all(|&d| d), "an entry that never starts");
+
+    // The memory.
+    let pages: u64 = entries.iter().map(reserved_pages).sum();
+    assert_eq!(sums.pages, pages + u64::from(m.store_headroom_pages));
+    assert!(sums.pages <= MAX_PAGES);
+    let pieces = entries.iter().map(|e| 1u64 << e.jobs.service_piece_bits);
+    assert!(pieces.sum::<u64>() <= sums.bank && sums.bank <= 1 << BANK_BITS);
+
+    // No core is promised more than all of its time.
+    let part = |(budget, period): (u64, u64)| budget as f64 / period as f64;
+    for cores in cores {
+        for core in 0..cores {
+            let of = |e: &Entry<'_>| share_on(&e.jobs.shares, core, cores).map_or(0.0, part);
+            let mut all: f64 = entries.iter().map(of).sum();
+            if core == 0 {
+                let monitor = (flavor == Flavor::Test).then_some(MONITOR_SHARE);
+                let root = ROOT_SHARES.into_iter().chain(monitor);
+                let root = root.chain(DEVICES_SHARE).chain(SHUTDOWN_SHARE);
+                all += root.map(|(b, p)| part((b.into(), p.into()))).sum::<f64>();
+            }
+            assert!(all < 1.0 + 1e-6, "{all} of core {core} of {cores}");
+        }
+    }
+
+    assert!(Plan::new(m, 1, Interim).is_some(), "no plan");
+}
+
+/// `boot-manifest`: the boot manifest's decoder and checks (module docs).
+pub fn boot_manifest(data: &[u8]) {
+    let _ = run(data, check);
+}
+
+/// The kinds an input reaches in `boot-manifest`.
+pub fn boot_manifest_kinds(data: &[u8]) -> Vec<&'static str> {
+    run(data, check)
+}
+
+/// The manifest that the crate's own tests start from, and its parts.
+#[path = "../../../crates/boot/tests/common/mod.rs"]
+mod common;
+
+/// `boot-manifest`'s generated seeds: the manifest that uses every part of
+/// the record, one with no entries, and for each reason one that is refused
+/// for it, as in the crate's own tests.
+pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
+    use aspis_boot::manifest::types::{Class, Served};
+    use common::*;
+    use idl_rt::view::Bytes;
+
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut add = |name: &str, first: u8, m: &Manifest<'_>| {
+        let mut input = vec![first; 1 + encoded_len(m).unwrap_or_else(|e| panic!("{name}: {e:?}"))];
+        encode(m, &mut input[1..]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(input.len() <= BOOT_MAX, "{name}: {}", input.len());
+        out.push((name.into(), input));
+    };
+    const TEST: u8 = 0x10;
+    add("good", TEST, &manifest());
+    add("good-on-one-core", 1, &manifest());
+    add("good-on-eight-cores", TEST | 8, &manifest());
+    add("no-entries", 0, &manifest_of(Vec::new()));
+    add("repeated", 0x80, &manifest());
+    add("spawns", 0x20, &manifest());
+
+    // One entry changed.
+    type Change = fn(&mut Entry<'static>);
+    let changes: &[(&str, usize, Change)] = &[
+        ("bad-name", DRIVER, |e| e.name = s("a.b")),
+        ("duplicate-name", DRIVER, |e| e.name = s("store")),
+        ("bad-capability", GATE, |e| {
+            e.routes = seq(vec![route("a-b", Resource::Seed)]);
+        }),
+        ("duplicate-capability", CLIENT, |e| {
+            e.routes = seq(vec![offered("files", "store", 0, 3)]);
+        }),
+        ("bad-environment", DRIVER, |e| {
+            e.environment = Bytes::Borrowed(b"ASPIS_RUN=1\0");
+        }),
+        ("no-executable", GATE, |e| e.executable = s(MISSING)),
+        ("unknown-entry", GATE, |e| {
+            e.waits = seq(vec![Wait::Ready(s("nobody"))]);
+        }),
+        ("unknown-condition", GATE, |e| {
+            e.waits = seq(vec![Wait::Condition(s("shut"))]);
+        }),
+        ("not-earlier", STORE, |e| {
+            e.waits = seq(vec![Wait::Ready(s("gate"))]);
+        }),
+        ("cycle", DRIVER, |e| {
+            e.waits = seq(vec![Wait::Ready(s("driver"))]);
+        }),
+        ("bad-priority", DRIVER, |e| e.thread.priority = 101),
+        ("serves-too-high", STORE, |e| {
+            e.serves = seq(vec![served("main", 101)]);
+        }),
+        ("served-too-low", CLIENT, |e| {
+            e.thread.max_priority = 130;
+            e.thread.calls_at = 130;
+        }),
+        ("unknown-endpoint", CLIENT, |e| {
+            e.grants = seq(vec![grant("files", "store", "mian")]);
+        }),
+        ("core-full", DRIVER, |e| {
+            e.jobs.shares = seq(vec![share(1, 100_000, 100_000)]);
+        }),
+        ("core-full-on-one", DRIVER, |e| {
+            e.jobs.shares = seq(vec![share(1, 60_000, 100_000)]);
+        }),
+        ("past-share", DRIVER, |e| e.thread.budget_us = 1_001),
+        ("past-share-on-two", DRIVER, |e| e.thread.core = 0),
+        ("short-budget", DRIVER, |e| e.thread.budget_us = 999),
+        ("bad-period", DRIVER, |e| e.thread.period_us = 0),
+        ("too-many-pages", DRIVER, |e| {
+            e.jobs.pages = u32::MAX;
+            e.jobs.limit_pages = u32::MAX;
+        }),
+        ("limit-under-pages", DRIVER, |e| e.jobs.limit_pages = 127),
+        ("bad-size", DRIVER, |e| e.jobs.service_piece_bits = 64),
+        ("small-service-piece", DRIVER, |e| {
+            e.jobs.instance_piece_bits = 18;
+        }),
+        ("too-many-offers", CLIENT, |e| {
+            let offers = (0..4).map(|i| offered(&format!("o{i}"), "store", i, 3));
+            e.routes = seq(offers.collect());
+        }),
+        ("offer-mismatch", CLIENT, |e| {
+            let of = |name, n| offered(name, "store", 0, n);
+            e.routes = seq(vec![of("a", 3), of("b", 4)]);
+        }),
+        ("allowed-twice", CLIENT, |e| {
+            let allows = seq(vec![allowed(1, 1, None), allowed(1, 1, None)]);
+            e.grants = seq(vec![aspis_boot::manifest::types::Grant {
+                allows,
+                ..grant("files", "store", "main")
+            }]);
+        }),
+        ("second-seed", CLIENT, |e| {
+            e.routes = seq(vec![route("mine", Resource::Seed)]);
+        }),
+        ("second-pool", CLIENT, |e| {
+            e.routes = seq(vec![route("mine", Resource::Pool)]);
+        }),
+        ("unknown-role", DRIVER, |e| {
+            e.role = Some(aspis_object_id::well_known::MANAGER);
+        }),
+        ("duplicate-role", DRIVER, |e| {
+            e.role = Some(aspis_object_id::well_known::CATALOG);
+        }),
+        ("bad-route", DRIVER, |e| {
+            e.routes = seq(vec![route("a", Resource::SchedControl)]);
+        }),
+        ("reboot-not-critical", GATE, |e| e.critical = false),
+        ("cache-not-built", DRIVER, |e| e.jobs.cache_pages = 1),
+        ("passive-not-built", STORE, |e| {
+            e.serves = seq(vec![Served {
+                passive: true,
+                ..served("main", 100)
+            }]);
+        }),
+        ("no-time", DRIVER, |e| e.ready_within_ms = 0),
+        ("condition-of-once", GATE, |e| e.class = Class::Once),
+        ("bad-table", DRIVER, |e| e.jobs.table_bits = 13),
+    ];
+    for (name, i, change) in changes {
+        let mut e = entries();
+        change(&mut e[*i]);
+        add(name, TEST, &manifest_of(e));
+    }
+    // The same two on a number of cores that suits them.
+    for name in ["core-full-on-one", "past-share-on-two"] {
+        let (_, i, change) = changes.iter().find(|c| c.0 == name).expect("one above");
+        let mut e = entries();
+        change(&mut e[*i]);
+        let cores = if name == "past-share-on-two" { 1 } else { 3 };
+        add(&format!("{name}-of-{cores}"), cores, &manifest_of(e));
+    }
+    let mut e = entries();
+    e[STORE].serves = seq(vec![served("main", BOOT_PRIORITY - 1)]);
+    e[CLIENT].thread.calls_at = 10;
+    add("serves-root-too-low", TEST, &manifest_of(e));
+    let mut e = entries();
+    e[DRIVER].jobs.pages = SPAWN.pages as u32 - 1;
+    add("too-few-pages", 0x20, &manifest_of(e));
+    let mut e = entries();
+    e[DRIVER].jobs.instance_piece_bits = 16;
+    add("small-instance-piece", 0x20, &manifest_of(e));
+
+    // The manifest itself changed.
+    let mut m = manifest();
+    m.conditions = seq(vec![condition("open", "gate"), condition("open", "store")]);
+    add("duplicate-condition", 0, &m);
+    add(
+        "no-watchdog-time",
+        0,
+        &Manifest {
+            watchdog_ms: Some(0),
+            ..manifest()
+        },
+    );
+    add(
+        "bad-trusted-core",
+        0,
+        &Manifest {
+            trusted_core: Some(0),
+            ..manifest()
+        },
+    );
+
+    // More of one kind than there may be. Each entry has a small share.
+    let small = |name: String| {
+        let mut e = entry(&name);
+        e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
+        e.thread.period_us = 200_000;
+        e
+    };
+    let without = |entries| Manifest {
+        trusted_core: None,
+        ..manifest_of(entries)
+    };
+    let all = (0..ENTRIES).map(|i| small(format!("e{i}")));
+    add("most-entries", TEST, &without(all.collect()));
+    let large = (0..16).map(|i| {
+        let mut e = small(format!("e{i}"));
+        e.jobs.service_piece_bits = 20;
+        e
+    });
+    add("bank-full", 0, &without(large.collect()));
+    let mut e = entries();
+    e.truncate(1);
+    for c in 0..9 {
+        let mut x = small(format!("c{c}"));
+        let offers =
+            (0..if c < 8 { 16 } else { 1 }).map(|r| offered(&format!("o{r}"), "store", 0, 3));
+        x.routes = seq(offers.collect());
+        e.push(x);
+    }
+    add("too-many-given", 0, &manifest_of(e));
+    let mut e = entries();
+    let grants = |n: usize, p: &str| {
+        seq((0..n)
+            .map(|i| grant(&format!("{p}{i}"), "store", "main"))
+            .collect())
+    };
+    e[CLIENT].grants = grants(16, "a");
+    let mut other = small("other".into());
+    other.grants = grants(1, "b");
+    e.push(other);
+    add("too-many-grants", 0, &manifest_of(e));
+
+    // Octets that are no record.
+    let good = out[0].1.clone();
+    out.push(("cut".into(), good[..good.len() - 1].to_vec()));
+    out.push(("longer".into(), [&good[..], &[0]].concat()));
+    out.push(("empty".into(), vec![]));
+    out
+}

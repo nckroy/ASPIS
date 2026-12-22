@@ -82,6 +82,9 @@ aspis-gpt = { path = "../../crates/gpt" }
 aspis-pci = { path = "../../crates/pci" }
 # C20b's virtio library, for `virtio-device`.
 aspis-virtio = { path = "../../crates/virtio" }
+# C19's boot manifest, for `boot-manifest`: its checks, and the plan and the
+# environment that rely on them.
+aspis-boot = { path = "../../crates/boot" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

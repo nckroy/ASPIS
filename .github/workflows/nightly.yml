@@ -3,7 +3,8 @@
 
 # The nightly QEMU matrix (C68; ADR 0036, rule 4): each CPU with each GIC,
 # at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2
-# and one with no IOMMU (C20a).
+# and one with no IOMMU (C20a), and the root server's boot test on 8 cores
+# (C19).
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in six shards, and the ABNF differential on 20,000 generated
@@ -51,10 +52,11 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # six shards: `--shard i/6` runs every sixth target from the i-th, 8 or
-  # 7 of the 45 in each (C17a's 13 kernel interface rows took the table
+  # 7 of the 46 in each (C17a's 13 kernel interface rows took the table
   # from 15, and the shards from 2 to 5; C17b's three loader rows from 28;
   # C18's eight rows from 31; C20a's device row is the 40th; C22's three
-  # rows from 40, and the shards to 6; C20b's two from 43).
+  # rows from 40, and the shards to 6; C20b's two from 43; C19's boot manifest
+  # is the 46th).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.

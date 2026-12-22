@@ -534,7 +534,7 @@ fn a_change_selects_its_targets() {
     let and = |a: &[&'static str], b: &[&'static str]| -> Vec<&str> { [a, b].concat() };
     let mut idl_rt = with_kernel(&idl4);
     idl_rt.extend(call);
-    idl_rt.push(DEVICE);
+    idl_rt.extend([DEVICE, "boot-manifest"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -542,7 +542,7 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
-    interfaces.push(DEVICE);
+    interfaces.extend([DEVICE, "boot-manifest"]);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -597,6 +597,10 @@ fn a_change_selects_its_targets() {
     // C22's crates.
     assert_eq!(names(&["crates/store/src/mount.rs"]), store);
     assert_eq!(names(&["crates/gpt/src/read.rs"]), ["gpt-read"]);
+    // C19's.
+    assert_eq!(names(&["crates/boot/src/check.rs"]), ["boot-manifest"]);
+    let boot = names(&["interfaces/aspis/boot/manifest/v1.idl"]);
+    assert_eq!(boot.last(), Some(&"boot-manifest"));
     // The root manifest pins aspis-crypto's primitives, their versions and
     // features, in `[workspace.dependencies]`, and initfs's SHA-512; a
     // crate's own manifest isn't the root one.
@@ -846,9 +850,9 @@ fn nightly_shards() {
     // or 5 each; C17b's three loader rows to 31, 7 or 6 each; and C18's
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
-    // took it to 43, and the shards to 6, 8 or 7 each; and C20b's two rows
-    // to 45, 8 or 7 each. At 49 targets a shard would hold 9 (466 s), and
-    // a seventh comes
+    // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to 45,
+    // and C19's boot manifest to 46, 8 or 7 each. At 49 targets a shard would
+    // hold 9 (466 s), and a seventh comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {

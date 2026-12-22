@@ -385,3 +385,10 @@ path = "fuzz_targets/virtio-device.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "boot-manifest"
+path = "fuzz_targets/boot-manifest.rs"
+test = false
+doc = false
+bench = false

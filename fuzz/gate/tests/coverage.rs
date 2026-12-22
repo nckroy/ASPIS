@@ -63,9 +63,10 @@ fn rows_count_the_generated_code_they_fuzz() {
         Part::Whole(interfaces).slug(),
         "aspis-interfaces-interfaces"
     );
-    // C18's runtime calls and serves through the interfaces' bindings, and
-    // its other three targets read through every binding.
-    for name in ["call-server", "call-client"] {
+    // C18's runtime calls and serves through the interfaces' bindings, C19's
+    // manifest is decoded by one, and C18's other three targets read through
+    // every binding.
+    for name in ["call-server", "call-client", "boot-manifest"] {
         assert_eq!(parts(name), [Part::Whole(interfaces)], "{name}");
     }
     for name in ["call-envelope", "call-text", "idl-bind"] {
@@ -81,6 +82,7 @@ fn rows_count_the_generated_code_they_fuzz() {
         "call-envelope",
         "call-text",
         "idl-bind",
+        "boot-manifest",
     ];
     for t in TARGETS {
         if !t.name.starts_with("idl-kernel-") && !some.contains(&t.name) {

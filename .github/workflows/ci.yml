@@ -119,8 +119,10 @@ jobs:
       # Host tests, the production-image check, the test images' marker
       # check, the in-QEMU tests on the two per-change configurations, a
       # boot through GRUB on each, a forced panic, symbolized, an LLDB
-      # attach, and a boot whose root-server entry's digest doesn't match
-      # (ADR 0036, rules 3 and 8; ADR 0061, rules 1 and 2).
+      # attach, a boot whose root-server entry's digest doesn't match, and
+      # the root server's boot test (C19): 12 boots of the production root
+      # server's code on test manifests, about 160 s on the development Mac
+      # (ADR 0036, rules 3 and 8; ADR 0061, rules 1 and 2; ADR 0073).
       - run: mkdir -p build && cargo xtask test 2>&1 | tee build/test.log
         shell: bash -o pipefail {0}
       - name: Screens and logs

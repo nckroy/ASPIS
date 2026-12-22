@@ -1269,6 +1269,67 @@ fn the_second_table_reader_catches_a_wrong_one() {
     }
 }
 
+/// `boot-manifest`'s own count of what the root server relies on, against
+/// checks that each let one reason by, and one that counts pages wrong.
+#[test]
+fn a_manifest_let_by_is_caught() {
+    use aspis_boot::check::{BANK_BITS, Inputs, Reason, Refusal, Sums, check, reserved_pages};
+    use aspis_boot::manifest::types::Manifest;
+    use fuzz_gate::boot_targets::{Checker, boot_manifest_seeds, run};
+    fn let_by(m: &Manifest<'_>, i: &Inputs<'_>, by: fn(Reason) -> bool) -> Result<Sums, Refusal> {
+        check(m, i).or_else(|r| match by(r.reason) {
+            true => Ok(Sums {
+                bank: 1 << BANK_BITS,
+                pages: u64::from(m.store_headroom_pages)
+                    + m.entries.iter().map(|e| reserved_pages(&e)).sum::<u64>(),
+            }),
+            false => Err(r),
+        })
+    }
+    macro_rules! without {
+        ($($seed:literal: $reason:pat),+ $(,)?) => {
+            [$(($seed, |m, i| let_by(m, i, |r| matches!(r, $reason)))),+]
+        };
+    }
+    let cases: &[(&str, Checker)] = &without! {
+        "bad-name": Reason::BadName,
+        "duplicate-name": Reason::DuplicateName,
+        "bad-environment": Reason::BadEnvironment(_),
+        "unknown-entry": Reason::UnknownEntry,
+        "unknown-condition": Reason::UnknownCondition,
+        "not-earlier": Reason::NotEarlier,
+        "cycle": Reason::Cycle,
+        "bad-priority": Reason::BadPriority,
+        "served-too-low": Reason::ServedTooLow,
+        "serves-root-too-low": Reason::ServesRootTooLow,
+        "unknown-endpoint": Reason::UnknownEndpoint,
+        "core-full": Reason::CoreFull { .. },
+        "core-full-on-one": Reason::CoreFull { .. },
+        "short-budget": Reason::ShortBudget,
+        "bad-period": Reason::BadPeriod,
+        "too-many-pages": Reason::TooManyPages,
+        "bank-full": Reason::BankFull,
+        "too-many-given": Reason::TooManyGiven,
+        "too-many-offers": Reason::TooManyOffers,
+        "offer-mismatch": Reason::OfferMismatch,
+        "too-many-grants": Reason::TooManyGrants,
+        "bad-route": Reason::BadRoute,
+    };
+    for (name, broken) in cases {
+        let seed = call_seed(boot_manifest_seeds(), name);
+        assert_ne!(run(&seed, check), ["passes"], "{name}");
+        assert!(panics(|| drop(run(&seed, *broken))), "{name}");
+    }
+    let good = call_seed(boot_manifest_seeds(), "good");
+    assert_eq!(run(&good, check), ["passes"]);
+    let off_by_one: Checker = |m, i| {
+        let mut sums = check(m, i)?;
+        sums.pages += 1;
+        Ok(sums)
+    };
+    assert!(panics(|| drop(run(&good, off_by_one))));
+}
+
 /// `store-format`'s checks of a node in its place, against a check of the
 /// node alone: it takes one of another place, with other bounds, or of a
 /// volume too small for its pointers.

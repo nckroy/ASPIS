@@ -16,8 +16,8 @@
 //! rule 3): not the engine, and not libcrux, `crypto-differential`'s
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
-//! `aspis-object-id`, C18's `aspis-call`, and C22's `aspis-store` and
-//! `aspis-gpt`, from their paths. It is `std` and host-only; the
+//! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and
+//! `aspis-gpt`, and C19's `aspis-boot`, from their paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -57,6 +57,7 @@ macro_rules! kinds {
 }
 
 pub mod abnf_targets;
+pub mod boot_targets;
 pub mod call_client_target;
 pub mod call_core_targets;
 pub mod call_server_target;
@@ -1295,6 +1296,30 @@ pub const VIRTIO_DEVICE: Target = Target {
     dict: dict::virtio_device,
 };
 
+/// The boot manifest's decoder and checks (C19), which the root server
+/// relies on ([`boot_targets`]).
+pub const BOOT_MANIFEST: Target = Target {
+    name: "boot-manifest",
+    chunk: "C19",
+    adr: "0073, rules 1 and 8; 0068, rules 1, 4 and 5",
+    paths: &["crates/boot"],
+    extra_paths: &[
+        "interfaces/aspis/boot",
+        "crates/idl-rt",
+        "crates/interfaces",
+    ],
+    max_len: boot_targets::BOOT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: boot_targets::boot_manifest,
+    kinds: boot_targets::BOOT_KINDS,
+    kinds_of: boot_targets::boot_manifest_kinds,
+    seeds: boot_targets::boot_manifest_seeds,
+    dict: dict::boot_manifest,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1313,8 +1338,9 @@ pub const VIRTIO_DEVICE: Target = Target {
 /// come next ([`call_server_target`], [`call_client_target`],
 /// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, then
 /// C22's three, for the object store and the partition table
-/// ([`store_targets`], [`gpt_targets`]), and C20b's two are last
-/// ([`device_targets`]). The order matters: the nightly deals
+/// ([`store_targets`], [`gpt_targets`]), then C20b's two
+/// ([`device_targets`]), and C19's `boot-manifest` is last
+/// ([`boot_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1365,12 +1391,13 @@ pub const TARGETS: &[Target] = &[
     GPT_READ,
     PCI_CONFIG,
     VIRTIO_DEVICE,
+    BOOT_MANIFEST,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 or 7 of the 45 targets
+/// files against it). Six since C22, which hold 8 or 7 of the 46 targets
 /// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
