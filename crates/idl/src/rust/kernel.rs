@@ -64,6 +64,25 @@ const METHOD: Paths = Paths {
 /// The error every generated call returns.
 const ERR: &str = "rt::error::CallError<'static, errors::Error<'static>>";
 
+/// Each field's name, and whether it is `[sensitive]`.
+fn sensitivity(fields: &[ast::Field]) -> Vec<(&str, bool)> {
+    fields
+        .iter()
+        .map(|f| (f.name.name.as_str(), ast::has_attr(&f.attrs, "sensitive")))
+        .collect()
+}
+
+/// A plain struct's derives: `Debug` unless it has a `[sensitive]` field,
+/// and `Default` unless core has none for one of its arrays.
+fn derived(secret: bool, default: bool) -> &'static str {
+    match (secret, default) {
+        (false, true) => "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]",
+        (false, false) => "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        (true, true) => "#[derive(Clone, Copy, PartialEq, Eq, Default)]",
+        (true, false) => "#[derive(Clone, Copy, PartialEq, Eq)]",
+    }
+}
+
 impl Gen<'_, '_> {
     /// The interface's ADR 0070 number: 0 for a name the table doesn't bind,
     /// which only the compiler's own test inputs use.
@@ -192,6 +211,8 @@ impl Gen<'_, '_> {
             match &m.kind {
                 MemberKind::Struct { name, fields } => {
                     let name = camel(&name.name);
+                    let named = sensitivity(fields);
+                    let secret = named.iter().any(|(_, s)| *s);
                     let fields: Vec<(String, String, bool, Vec<String>)> = fields
                         .iter()
                         .map(|f| {
@@ -217,11 +238,7 @@ impl Gen<'_, '_> {
                     let derive = lens.iter().flatten().all(|n| *n <= 32);
                     self.l("");
                     self.docs(&docs);
-                    if derive {
-                        self.l("#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]");
-                    } else {
-                        self.l("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
-                    }
+                    self.l(derived(secret, derive));
                     self.open(format!("pub struct {name} {{"));
                     for (f, ty, _, d) in &fields {
                         self.docs(d);
@@ -229,6 +246,10 @@ impl Gen<'_, '_> {
                     }
                     self.close("}");
                     self.l("");
+                    if secret {
+                        let header = format!("impl ::core::fmt::Debug for {name}");
+                        self.redacting_debug(&header, &name, &named, false);
+                    }
                     if !derive {
                         self.open(format!("impl ::core::default::Default for {name} {{"));
                         self.open("fn default() -> Self {");
@@ -685,11 +706,9 @@ impl Gen<'_, '_> {
         let derive = lens.iter().flatten().all(|n| *n <= 32);
         self.l("");
         self.l("/// The call's results, as plain values.");
-        if derive {
-            self.l("#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]");
-        } else {
-            self.l("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
-        }
+        let named = sensitivity(fs);
+        let secret = named.iter().any(|(_, s)| *s);
+        self.l(derived(secret, derive));
         self.open("pub struct Results {");
         for f in fs {
             self.docs(&f.docs);
@@ -697,6 +716,15 @@ impl Gen<'_, '_> {
             self.l(format!("pub {}: {ty},", snake(&f.name.name)));
         }
         self.close("}");
+        if secret {
+            self.l("");
+            self.redacting_debug(
+                "impl ::core::fmt::Debug for Results",
+                "Results",
+                &named,
+                false,
+            );
+        }
         if !derive {
             self.l("");
             self.open("impl ::core::default::Default for Results {");

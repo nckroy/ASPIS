@@ -15,7 +15,14 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+# `heap`, the global allocator that clears each block before it frees it
+# (ADR 0069, rule 5; C25), for a process that holds composite private keys.
+heap = ["dep:rlsf"]
+
 [dependencies]
+# The allocator under `heap`.
+rlsf = { workspace = true, optional = true }
 # The generated [kernel] interfaces: their plain values, `Calls` traits
 # and buffer codecs, which decode what the kernel writes (ADR 0068, rule
 # 2: aspis-rt itself parses nothing).
@@ -51,11 +58,11 @@ kcap.workspace = true
 # The IDL compiler's fixtures' bindings, which the `[kernel]` fixtures'
 # generated glue implements (`fixture`).
 idl-fixtures.workspace = true
-# Argon2id, whose used stack `argon2_stack` searches. That needs `unsafe`,
-# which aspis-crypto forbids. The library itself is there for the control,
-# which shows what it leaves without aspis-crypto's wrapper, and blake2 to
-# know what to look for.
-aspis-crypto = { workspace = true, features = ["aead", "argon2", "sha3"] }
+# The composite keys whose primes `heap` clears, and Argon2id, whose used
+# stack `argon2_stack` searches. That needs `unsafe`, which aspis-crypto
+# forbids. The library itself is there for the control, which shows what it
+# leaves without aspis-crypto's wrapper, and blake2 to know what to look for.
+aspis-crypto = { workspace = true, features = ["aead", "argon2", "composite", "sha3"] }
 argon2 = { workspace = true, features = ["zeroize"] }
 blake2 = { workspace = true, features = ["zeroize"] }
 # How a node's keys are sealed, whose used stack and freed memory
@@ -171,3 +178,13 @@ path = "tests/argon2_stack.rs"
 [[test]]
 name = "seal_secrets"
 path = "tests/seal_secrets.rs"
+
+[[test]]
+name = "heap"
+path = "tests/heap.rs"
+required-features = ["heap"]
+
+[[test]]
+name = "heap_key"
+path = "tests/heap_key.rs"
+required-features = ["heap"]

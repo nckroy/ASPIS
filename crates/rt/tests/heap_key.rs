@@ -1,0 +1,325 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What a composite private key leaves in the heap (`aspis_rt::heap`; ADR
+//! 0069, rule 5): nothing under the clearing allocator, and its primes under
+//! a plain one. And how much heap a key service's two threads need.
+//!
+//! The process's allocator is the system's, except on a thread that a test
+//! gives one of the heaps below.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use aspis_crypto::composite::{
+    CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN, RANDOMNESS_LEN, SEED_LEN,
+};
+use aspis_rt::heap::{Arenas, Clearing, ThreadPointer};
+
+/// The heap of a key service's main thread, which holds the open keys.
+const MAIN: usize = 1 << 20;
+/// The heap of its other thread, which searches for primes.
+const SEARCH: usize = 256 << 10;
+
+/// A heap of one thread, with what it has had at most.
+struct Watched<A> {
+    heap: A,
+    live: AtomicUsize,
+    most: AtomicUsize,
+    /// The highest address given out, with the block's length.
+    end: AtomicUsize,
+}
+
+impl<A> Watched<A> {
+    const fn new(heap: A) -> Self {
+        Self {
+            heap,
+            live: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            end: AtomicUsize::new(0),
+        }
+    }
+
+    /// The most octets that were live at once, and how far from its start
+    /// the arena was used.
+    fn used(&self, start: usize) -> (usize, usize) {
+        let end = self.end.load(Ordering::Relaxed);
+        (self.most.load(Ordering::Relaxed), end - start)
+    }
+
+    fn made(&self, p: *mut u8, size: usize) {
+        if !p.is_null() {
+            let live = self.live.fetch_add(size, Ordering::Relaxed) + size;
+            self.most.fetch_max(live, Ordering::Relaxed);
+            self.end.fetch_max(p.addr() + size, Ordering::Relaxed);
+        }
+    }
+}
+
+// SAFETY: every call goes to `A`, which is a `GlobalAlloc`.
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Watched<A> {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: the caller's promise, passed on, here and below.
+        let p = unsafe { self.heap.alloc(l) };
+        self.made(p, l.size());
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        // SAFETY: as above.
+        let p = unsafe { self.heap.alloc_zeroed(l) };
+        self.made(p, l.size());
+        p
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        // SAFETY: as above.
+        let q = unsafe { self.heap.realloc(p, l, new) };
+        self.made(q, new);
+        if !q.is_null() {
+            self.live.fetch_sub(l.size(), Ordering::Relaxed);
+        }
+        q
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        self.live.fetch_sub(l.size(), Ordering::Relaxed);
+        // SAFETY: as above.
+        unsafe { self.heap.dealloc(p, l) }
+    }
+}
+
+type Arena<const N: usize> = Arenas<ThreadPointer, N, 0>;
+
+static CLEARED: Watched<Clearing<Arena<MAIN>>> = Watched::new(Clearing::new(Arenas::new()));
+static PLAIN: Watched<Arena<MAIN>> = Watched::new(Arenas::new());
+static FOR_KEYS: Watched<Clearing<Arena<MAIN>>> = Watched::new(Clearing::new(Arenas::new()));
+static FOR_SEARCH: Watched<Clearing<Arena<SEARCH>>> = Watched::new(Clearing::new(Arenas::new()));
+
+/// Which heap a thread uses.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    System,
+    Cleared,
+    Plain,
+    Keys,
+    Search,
+}
+
+thread_local! {
+    static USE: Cell<Use> = const { Cell::new(Use::System) };
+}
+
+/// Sends each thread's allocations to the heap it uses, and each block back
+/// to where it came from.
+struct Switch;
+
+impl Switch {
+    fn mine() -> &'static dyn GlobalAlloc {
+        match USE.get() {
+            Use::System => &System,
+            Use::Cleared => &CLEARED,
+            Use::Plain => &PLAIN,
+            Use::Keys => &FOR_KEYS,
+            Use::Search => &FOR_SEARCH,
+        }
+    }
+
+    fn owner(p: *mut u8) -> &'static dyn GlobalAlloc {
+        let a = p.addr();
+        if CLEARED.heap.inner().addresses()[0].contains(&a) {
+            &CLEARED
+        } else if PLAIN.heap.addresses()[0].contains(&a) {
+            &PLAIN
+        } else if FOR_KEYS.heap.inner().addresses()[0].contains(&a) {
+            &FOR_KEYS
+        } else if FOR_SEARCH.heap.inner().addresses()[0].contains(&a) {
+            &FOR_SEARCH
+        } else {
+            &System
+        }
+    }
+}
+
+// SAFETY: each block goes back to the allocator that made it, which its
+// address tells.
+unsafe impl GlobalAlloc for Switch {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: the caller's promise, passed on, here and below.
+        unsafe { Self::mine().alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        // SAFETY: as above.
+        unsafe { Self::mine().alloc_zeroed(l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        // SAFETY: as above.
+        unsafe { Self::owner(p).realloc(p, l, new) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        // SAFETY: as above.
+        unsafe { Self::owner(p).dealloc(p, l) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Switch = Switch;
+
+/// Runs `f` with the calling thread's allocations in `heap`.
+fn within<T>(heap: Use, f: impl FnOnce() -> T) -> T {
+    USE.set(heap);
+    let out = f();
+    USE.set(Use::System);
+    out
+}
+
+/// The committed test keys (`crates/x509/tests/data/keys.json`): each one's
+/// private and public octets.
+fn keys() -> Vec<(Vec<u8>, CompositeVerifyingKey)> {
+    let text = include_str!("../../x509/tests/data/keys.json");
+    let field = |name: &str| -> Vec<Vec<u8>> {
+        text.split(&format!("\"{name}\": \""))
+            .skip(1)
+            .map(|rest| hex(rest.split('"').next().unwrap()))
+            .collect()
+    };
+    let (private, public) = (field("private"), field("public"));
+    assert_eq!((private.len(), public.len()), (12, 12));
+    private
+        .into_iter()
+        .zip(public)
+        .map(|(k, p)| (k, CompositeVerifyingKey::from_bytes(&p).unwrap()))
+        .collect()
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Pieces of 16 octets of the seed ξ and of each prime, from its start, its
+/// middle and its end, big-endian as the key's octets hold them and
+/// little-endian as rsa's integers do.
+fn pieces(private: &[u8]) -> Vec<(String, Vec<u8>)> {
+    assert_eq!(private.len(), PRIVATE_KEY_LEN);
+    let mut out = Vec::new();
+    for (name, part) in [
+        ("the seed", &private[..32]),
+        ("p", &private[32..224]),
+        ("q", &private[224..]),
+    ] {
+        for at in [0, part.len() / 2, part.len() - 16] {
+            let piece = part[at..at + 16].to_vec();
+            let reversed = piece.iter().rev().copied().collect();
+            out.push((format!("{name} at {at}"), piece));
+            out.push((format!("{name} at {at}, reversed"), reversed));
+        }
+    }
+    out
+}
+
+/// Which of the pieces an arena's memory holds.
+fn found(arena: &std::ops::Range<usize>, pieces: &[(String, Vec<u8>)]) -> Vec<String> {
+    let base = std::ptr::with_exposed_provenance::<u8>(arena.start);
+    // SAFETY: a static's memory, always written, which only this thread's
+    // allocations change.
+    let octets = unsafe { std::slice::from_raw_parts(base, arena.len()) };
+    pieces
+        .iter()
+        .filter(|(_, p)| octets.windows(16).any(|w| w == &p[..]))
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// Loads a key, signs with it and drops it, all in `heap`. Gives what the
+/// arena held of the key while it was live, and after.
+fn sign_and_drop(heap: Use, arena: std::ops::Range<usize>) -> (Vec<String>, Vec<String>) {
+    let (private, public) = keys().swap_remove(0);
+    let pieces = pieces(&private);
+    let key = within(heap, || {
+        let key = CompositeSigningKey::from_bytes(&private, &public).unwrap();
+        let signature = key.sign(b"message", b"", &[7; RANDOMNESS_LEN]).unwrap();
+        public.verify(b"message", b"", &signature).unwrap();
+        key
+    });
+    let live = found(&arena, &pieces);
+    within(heap, || drop(black_box(key)));
+    (live, found(&arena, &pieces))
+}
+
+#[test]
+fn a_dropped_keys_primes_are_nowhere_in_the_heap() {
+    let arena = CLEARED.heap.inner().addresses()[0].clone();
+    let (live, after) = sign_and_drop(Use::Cleared, arena);
+    // The search finds them while they are there.
+    assert!(live.iter().any(|n| n.starts_with("p ")), "{live:?}");
+    assert!(live.iter().any(|n| n.starts_with("q ")), "{live:?}");
+    assert_eq!(after, Vec::<String>::new());
+    assert_eq!(CLEARED.live.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_plain_allocator_keeps_them() {
+    // Why the clearing one is needed. If this ever fails, rsa has begun to
+    // clear what it frees.
+    let (_, after) = sign_and_drop(Use::Plain, PLAIN.heap.addresses()[0].clone());
+    assert!(!after.is_empty());
+    println!("a plain allocator still held: {after:?}");
+}
+
+#[test]
+fn five_open_keys_and_a_signature_fit_the_main_threads_heap() {
+    // Four live keys, and the genesis key while it certifies.
+    let keys = keys();
+    let start = FOR_KEYS.heap.inner().addresses()[0].start;
+    let mut open = Vec::with_capacity(5);
+    for (n, (private, public)) in keys.iter().take(5).enumerate() {
+        within(Use::Keys, || {
+            let key = CompositeSigningKey::from_bytes(private, public).unwrap();
+            open.push(Box::new(key));
+        });
+        let live = FOR_KEYS.live.load(Ordering::Relaxed);
+        println!(
+            "{} keys: {live} octets live, at most and to {:?}",
+            n + 1,
+            FOR_KEYS.used(start)
+        );
+    }
+    within(Use::Keys, || {
+        for key in &open {
+            let s = key.sign(b"message", b"", &[9; RANDOMNESS_LEN]).unwrap();
+            assert!(key.verifying_key().verify(b"message", b"", &s).is_ok());
+        }
+    });
+    let (most, reach) = FOR_KEYS.used(start);
+    println!(
+        "of each key, its own size, in a box here: {}",
+        size_of::<CompositeSigningKey>()
+    );
+    println!("with a signature by each: at most {most} live, {reach} octets of the arena");
+    within(Use::Keys, || open.drain(..).for_each(drop));
+    // An eighth is left, for the rest of what the thread does.
+    assert!(reach < MAIN / 8 * 7, "{reach}");
+}
+
+#[test]
+fn a_prime_search_fits_the_searching_threads_heap() {
+    let start = FOR_SEARCH.heap.inner().addresses()[0].start;
+    for n in 1..=4u8 {
+        let mut seed = [0; SEED_LEN];
+        for (i, b) in seed.iter_mut().enumerate() {
+            *b = n.wrapping_mul(31).wrapping_add(i as u8) | 1;
+        }
+        let private = within(Use::Search, || {
+            *CompositeSigningKey::generate(&seed).unwrap().to_bytes()
+        });
+        let arena = FOR_SEARCH.heap.inner().addresses()[0].clone();
+        assert_eq!(found(&arena, &pieces(&private)), Vec::<String>::new());
+        println!("search {n}: at most and to {:?}", FOR_SEARCH.used(start));
+    }
+    let (_, reach) = FOR_SEARCH.used(start);
+    assert!(reach < SEARCH / 4 * 3, "{reach}");
+}

@@ -49,6 +49,9 @@
 //!   out of objects that somebody else controls;
 //! - [`rndrrs`]: the processor's random number generator, for the entropy
 //!   service alone;
+//! - `heap`, behind the feature `heap`: a global allocator that clears
+//!   each block before it frees it, for a process that holds private keys
+//!   (ADR 0069, rule 5; C25);
 //! - `testing`, in test builds only: the test trap's REPORT and END.
 //!
 //! **Unsafe code** is confined to two modules, `glue` (the one call
@@ -59,9 +62,10 @@
 //! block and its write of `TPIDR_EL0` ([`start::run`]), the exit `brk`
 //! ([`exit`]), the ID's reads from the mapped block ([`id`]), the
 //! windows' accesses to their mappings ([`window`]), the thread
-//! builder's writes to a new thread control block and stack ([`thread`]),
-//! the place where one thread leaves another a value ([`handoff`]), the read
-//! of the register RNDRRS ([`rndrrs`]), and the test trap with its marker
+//! builder's writes to a new thread control block and stack ([`thread`]), the
+//! place where one thread leaves another a value ([`handoff`]), the read of
+//! the register RNDRRS ([`rndrrs`]), the allocator (`heap`: its blocks, its
+//! arenas and its read of `TPIDR_EL0`), and the test trap with its marker
 //! (`testing`); and to the generated [`abi`] glue,
 //! whose every method body calls `glue::call` in an `unsafe` block, with
 //! one obligation: it passes its own method's `In` and `Out`, and the
@@ -132,6 +136,9 @@ pub mod exit;
 mod glue;
 #[allow(unsafe_code)]
 pub mod handoff;
+#[cfg(feature = "heap")]
+#[allow(unsafe_code)]
+pub mod heap;
 #[cfg(not(target_os = "none"))]
 pub mod host;
 #[allow(unsafe_code)]
