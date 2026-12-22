@@ -21,14 +21,17 @@ use aspis.time.date/1.0.{date};
 interface control {
     /// Why the hardware clock's last reading wasn't taken.
     enum problem: u8 {
-        /// It is before the floor: the clock was set back, or lost its
-        /// time. Or a stored floor turned out to be above the time that was
+        /// It is before the floor. At a start, the clock was set back or
+        /// lost its time. Later, it is a little behind, and is passed over.
+        /// Or a stored floor turned out to be above the time that was
         /// confirmed.
         before_floor = 1,
         /// At a start, it is too far ahead of the floor to be believed.
         far_ahead = 2,
         /// It has moved away from where the last confirmation, or the
-        /// first reading of this run, put it.
+        /// first reading of this run, put it, in either direction. Or the
+        /// first reading after a confirmation didn't agree with it: then
+        /// the clock is no longer trusted, and somebody must confirm again.
         jumped = 3,
     }
 
@@ -89,6 +92,14 @@ interface control {
     [refused, retry(later)]
     error loading = 6;
 
+    /// The hardware clock doesn't say that the count has kept up since
+    /// `at`. The two have moved apart: the machine stood still, as when it
+    /// sleeps, or the clock was set. Or its first reading in this run came
+    /// after `at`. The time is no longer right, so show `clock` and ask
+    /// again.
+    [refused]
+    error clock_moved = 7;
+
     /// Hands in one reading of a hardware clock: at some moment between the
     /// counts `before` and `after`, the time was `earliest` or up to `width`
     /// nanoseconds later. What kind of clock it is follows from the caller's
@@ -106,7 +117,9 @@ interface control {
     /// - `time` is what the hardware clock said last, with its offset if it
     ///   is trusted, and `at` the count at that moment. Without a reading,
     ///   `time` is absent and `at` is the count now.
-    /// - `trusted` says whether somebody vouched for that clock.
+    /// - `trusted` says whether somebody vouched for that clock. After a
+    ///   confirmation it can be false: there was no reading in the last 35
+    ///   s, or the next one didn't agree.
     /// - `problem` says why its last reading wasn't taken, if it wasn't.
     /// - `store` says why nothing is stored yet, if nothing is.
     /// - `confirmed` is the number of the last confirmation in this run of
@@ -116,6 +129,10 @@ interface control {
     ///   answer, or a later one that replaced it, is on the disk. It is this
     ///   one while `confirmed` is still `number`. An answer that a stored
     ///   floor overruled never gets there, and `problem` says so.
+    /// - `trust_stored` says whether the record on the disk trusts the
+    ///   hardware clock. Without that, the next run has no time until
+    ///   somebody confirms one. It follows `durable` when the first reading
+    ///   after the confirmation, some 10 s later, has agreed.
     [group(confirm), readonly, idempotent]
     @2 clock() -> (
         time: date?,
@@ -125,12 +142,18 @@ interface control {
         store: store_state,
         confirmed: u64,
         durable: u64,
+        trust_stored: bool,
     );
 
     /// The administrator vouches that it was `time` at the count `at`. "Yes,
     /// the clock is right" passes on what `clock` gave, and "no, it is ..."
-    /// passes the right time. If the hardware clock was read lately, it is
-    /// trusted from now on, with the offset that follows.
+    /// passes the right time, with the count at which it was given.
+    ///
+    /// If the hardware clock was read in the last 35 s, it is trusted from
+    /// now on, with the offset that follows. The next reading must agree, or
+    /// it isn't, and there is no time until somebody confirms one again.
+    /// **If it wasn't read, no clock is trusted from now on, whatever was
+    /// before, and that is stored:** look at `trusted` afterwards.
     ///
     /// With `go_back` the time may be before the floor, which it lowers. It
     /// is for someone who confirmed a date in the future by mistake.
@@ -141,5 +164,5 @@ interface control {
     /// number.
     [group(confirm)]
     @3 confirm(time: date, at: u64, go_back: bool) -> (number: u64)
-        error(before_build, before_floor, bad_moment, loading);
+        error(before_build, before_floor, bad_moment, loading, clock_moved);
 }

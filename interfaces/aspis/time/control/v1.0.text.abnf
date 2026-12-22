@@ -52,9 +52,10 @@ m-clock--results--durable = %x22 %s"durable" %x22 ":" m-clock--results--durable-
 m-clock--results--durable---value = %x22 m-clock--results--durable---value---digits %x22
 m-clock--results--durable---value---digits = json-uint
     ; constraint: at most 18446744073709551615
+m-clock--results--trust-stored = %x22 %s"trust_stored" %x22 ":" json-bool
 m-clock--results---unknown = %x22 "@" m-clock--results---unknown-tag %x22 ":" json-bytes
 m-clock--results---unknown-tag = json-uint
-    ; constraint: in 8..65535
+    ; constraint: in 9..65535
 m-clock--results---unknowns = m-clock--results---unknown *( "," m-clock--results---unknown )
 m-clock--results---b0 = m-clock--results--time m-clock--results---a1 / m-clock--results--at m-clock--results---a2
 m-clock--results---a1 = "," m-clock--results--at m-clock--results---a2
@@ -63,7 +64,8 @@ m-clock--results---a3 = [ "," m-clock--results--problem ] m-clock--results---a4
 m-clock--results---a4 = "," m-clock--results--store m-clock--results---a5
 m-clock--results---a5 = "," m-clock--results--confirmed m-clock--results---a6
 m-clock--results---a6 = "," m-clock--results--durable m-clock--results---a7
-m-clock--results---a7 = *1( "," m-clock--results---unknowns )
+m-clock--results---a7 = "," m-clock--results--trust-stored m-clock--results---a8
+m-clock--results---a8 = *1( "," m-clock--results---unknowns )
     ; constraint: ascending m-clock--results---unknown-tag
 m-clock--reply = %s"ok" [ SP m-clock--results ] / outcome-word SP error-ref
 
@@ -142,6 +144,14 @@ e-loading---unknown = %x22 "@" e-loading---unknown-tag %x22 ":" json-bytes
 e-loading---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-loading---unknowns = e-loading---unknown *( "," e-loading---unknown )
+
+; error "clock_moved": its detail
+e-clock-moved = "{" *1( e-clock-moved---unknowns ) "}"
+    ; constraint: ascending e-clock-moved---unknown-tag
+e-clock-moved---unknown = %x22 "@" e-clock-moved---unknown-tag %x22 ":" json-bytes
+e-clock-moved---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-clock-moved---unknowns = e-clock-moved---unknown *( "," e-clock-moved---unknown )
 
 ; problem
 t-problem---number = json-uint

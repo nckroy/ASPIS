@@ -56,6 +56,12 @@ interface time {
     /// vouched for is within `uncertainty` nanoseconds of `time`, on either
     /// side.
     ///
+    /// **But time in which the machine stood still isn't in it,** as when a
+    /// laptop sleeps, or a virtual machine is paused or goes back to a
+    /// snapshot. The count stands still too, so the date is behind by all of
+    /// that until the hardware clock is read again, some 10 s later, and for
+    /// good if there is none. Nothing bounds that error.
+    ///
     /// The answer may be a little earlier than the last one. It was right
     /// when the service gave it, so a caller adds the time that the answer
     /// took. `aspis_time::client` does that.
@@ -70,9 +76,10 @@ interface time {
     @2 status() -> (state: state, time: date?, uncertainty: u64?, floor: date);
 
     /// An eventcount that advances whenever the state changes, when an
-    /// administrator confirms a time, and when `durable` or `store` of
-    /// [aspis.time.control/1.clock] changes. To miss no change, read its
-    /// count first, then ask, then wait for a higher count.
+    /// administrator confirms a time, and when `durable`, `store`,
+    /// `trusted` or `trust_stored` of [aspis.time.control/1.clock] changes.
+    /// To miss no change, read its count first, then ask, then wait for a
+    /// higher count.
     [group(read), readonly, idempotent]
     @3 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
 }

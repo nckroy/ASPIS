@@ -98,6 +98,7 @@ fn a_good_record_starts_the_clock() {
     let write = [Op::Write, Op::Commit];
     assert_eq!(b.ops()[2..], [write, write, write].concat());
     let stored = b.disk().record().unwrap();
+    assert!(b.clock.clock(b.now()).trust_stored);
     assert_eq!(stored, b.clock.record());
     assert!(stored.floor > record.floor + 86_400);
     assert_eq!(b.durable(), 0);
@@ -374,8 +375,11 @@ fn a_confirmation_waits_for_the_write_before_it() {
     b.driver = Some(10 * S);
     b.pass(&mut rng, 12 * S);
     confirm(&mut b).unwrap();
-    b.pass(&mut rng, HOUR - S);
+    // The driver's next reading proves the clock's offset, which is written
+    // too, and the hour begins again.
+    b.pass(&mut rng, HOUR + 7 * S);
     assert_eq!(b.durable(), 1);
+    assert_eq!(tries(&mut b, Op::Commit).len(), 2);
     // The hourly write takes a minute, and somebody confirms meanwhile,
     // twice.
     b.disk().mode = Mode::Slow;
@@ -395,6 +399,35 @@ fn a_confirmation_waits_for_the_write_before_it() {
     assert_eq!(b.durable(), 3);
     assert_eq!(commits(&mut b), before + 3);
     assert_eq!(b.disk().record(), Some(b.clock.record()));
+}
+
+#[test]
+fn the_offset_is_written_once_it_is_proven() {
+    let (mut b, mut rng) = bench(Disk::new());
+    b.driver = Some(10 * S);
+    b.pass(&mut rng, 12 * S);
+    confirm(&mut b).unwrap();
+    b.pass(&mut rng, 2 * S);
+    // The confirmation is on the disk, and the offset isn't.
+    let stored = |b: &Bench| b.clock.clock(b.now()).trust_stored;
+    assert_eq!((b.durable(), stored(&b)), (1, false));
+    assert_eq!(b.disk().record().unwrap().trust, None);
+    // The write of the offset fails once.
+    b.disk().once = Some((0, FAILS));
+    b.pass(&mut rng, 8 * S);
+    assert_eq!((b.store(), stored(&b)), (StoreState::FAILING, false));
+    b.pass(&mut rng, 5 * S);
+    assert_eq!((b.durable(), stored(&b)), (1, true));
+    assert_eq!(b.disk().record(), Some(b.clock.record()));
+    // The next confirmation begins with the floor again.
+    b.driver = None;
+    confirm(&mut b).unwrap();
+    b.pass(&mut rng, 2 * S);
+    assert_eq!((b.durable(), stored(&b)), (2, false));
+    assert_eq!(b.disk().record().unwrap().trust, None);
+    // Without a reading, it stays so, and nothing waits.
+    b.pass(&mut rng, 30 * MINUTE);
+    assert!(!stored(&b) && !b.desk.expects());
 }
 
 #[test]

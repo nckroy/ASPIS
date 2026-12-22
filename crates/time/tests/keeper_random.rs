@@ -58,6 +58,8 @@ struct Seen {
     /// reading was taken again.
     misled: u64,
     loading: u64,
+    /// Answers about a moment before the clock's first reading.
+    unseen: u64,
     durable: u64,
 }
 
@@ -97,6 +99,11 @@ impl Run<'_> {
                 }
             }
             Err(Refused::Loading) => self.seen.loading += 1,
+            Err(Refused::ClockMoved) => {
+                // Only the run's first reading leaves a moment unseen.
+                assert!(self.b.first.is_some_and(|first| first >= at));
+                self.seen.unseen += 1;
+            }
             Err(Refused::BeforeFloor(floor)) => {
                 assert!(!go_back && self.b.world.truth + wrong < floor.as_nanos());
             }
@@ -304,6 +311,7 @@ fn a_late_record_never_loses_a_higher_floor() {
         seen.third,
         seen.refused,
         seen.loading,
+        seen.unseen,
         seen.durable,
     ] {
         assert!(n >= 20, "{seen:?}");

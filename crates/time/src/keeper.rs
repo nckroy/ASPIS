@@ -32,6 +32,11 @@
 //! first ([`Clock::take_in`]), and the desk then makes a new job, or none.
 //! A job that the desk made before it knew of the record is dropped too,
 //! which [`Job::after_read`] shows.
+//!
+//! **A confirmation is written twice.** At once with the floor alone, and
+//! again when a later reading has proven the hardware clock's offset
+//! ([`Clock::record`]). A run that ends in between has the floor, and asks
+//! the person again.
 
 use aspis_interfaces::aspis::time::control::v1::types::StoreState;
 use aspis_object_id::Uuid;
@@ -39,7 +44,7 @@ use aspis_object_id::Uuid;
 use crate::{
     Date, SECOND,
     clock::{Clock, Refused, Taken},
-    record::{BadRecord, RECORD_MAX, Record},
+    record::{BadRecord, RECORD_MAX, Record, Trust},
 };
 
 /// The longest that one try may take, with all its calls.
@@ -143,6 +148,8 @@ pub struct Report {
     pub found: Option<Record>,
     /// The last confirmation whose record is on the disk.
     pub durable: u64,
+    /// Whether the record on the disk trusts the hardware clock.
+    pub trust_stored: bool,
     /// The last job that is over: written, or dropped.
     done: u64,
     /// The record is still to be read.
@@ -206,6 +213,7 @@ pub struct Keeper {
     /// The newest confirmation of any job so far.
     newest: u64,
     durable: u64,
+    trust_stored: bool,
     done: u64,
     /// When this try has to be over.
     end: u64,
@@ -234,6 +242,7 @@ impl Keeper {
             job: None,
             newest: 0,
             durable: 0,
+            trust_stored: false,
             done: 0,
             end: 0,
             due: 0,
@@ -270,6 +279,7 @@ impl Keeper {
             trouble: self.trouble,
             found: self.found,
             durable: self.durable,
+            trust_stored: self.trust_stored,
             done: self.done,
             looking: matches!(self.stored, Stored::Unread { .. }),
         }
@@ -406,6 +416,7 @@ impl Keeper {
             (Phase::Commit, Some(job)) => match store.commit(&node, until) {
                 Ok(()) => {
                     self.durable = self.durable.max(job.number);
+                    self.trust_stored = job.record.trust.is_some();
                     self.drop_job();
                     self.well();
                     self.phase = Phase::Idle;
@@ -441,6 +452,7 @@ impl Keeper {
         match read {
             Ok(found) => {
                 self.found = found;
+                self.trust_stored = found.is_some_and(|r| r.trust.is_some());
                 if found.is_some() {
                     // The clock takes it in before anything is written.
                     self.drop_job();
@@ -476,6 +488,8 @@ pub struct Desk {
     taken: bool,
     /// When the next hourly write is due.
     hourly: u64,
+    /// The trust in the last job, or in the record that was taken in.
+    trust: Option<Trust>,
 }
 
 impl Desk {
@@ -489,6 +503,7 @@ impl Desk {
             looking: true,
             taken: false,
             hourly: now.saturating_add(WRITE_EVERY),
+            trust: None,
         }
     }
 
@@ -496,9 +511,11 @@ impl Desk {
     fn hold(&mut self, clock: &Clock, now: u64) {
         self.made = self.made.saturating_add(1);
         self.hourly = now.saturating_add(WRITE_EVERY);
+        let record = clock.record();
+        self.trust = record.trust;
         self.held = Some(Job {
             serial: self.made,
-            record: clock.record(),
+            record,
             number: clock.confirmed(),
             after_read: self.taken,
         });
@@ -518,18 +535,25 @@ impl Desk {
         Ok(number)
     }
 
-    /// Has the record written once an hour, if there is a date. It is to be
+    /// Has the record written once an hour, if there is a date, and at once
+    /// when a reading has proven the hardware clock's offset. It is to be
     /// called at [`Desk::due`], and harmless at any other time.
     pub fn look(&mut self, clock: &mut Clock, now: u64) {
-        if now >= self.hourly && clock.raise_floor(now) {
+        let hour = now >= self.hourly && clock.raise_floor(now);
+        if hour || clock.record().trust != self.trust {
             self.hold(clock, now);
         }
     }
 
-    /// When the next hourly write is due. While there is no date it stays
-    /// in the past, and the write comes with the date.
-    pub fn due(&self) -> u64 {
-        self.hourly
+    /// When [`Desk::look`] has something to do: now, at the next hour, or
+    /// None. An hourly write that is due while there is no date waits for
+    /// one, and only a reading, a confirmation or a record brings that. So
+    /// whoever sleeps until this moment asks again after each of them.
+    pub fn due(&self, clock: &Clock, now: u64) -> Option<u64> {
+        if clock.record().trust != self.trust {
+            return Some(now);
+        }
+        (now < self.hourly || clock.now(now).is_ok()).then_some(self.hourly)
     }
 
     /// Takes what the keeper reports. Says what became of the stored record
@@ -539,10 +563,13 @@ impl Desk {
         self.looking = report.looking;
         clock.store = report.store;
         clock.durable = report.durable;
+        clock.trust_stored = report.trust_stored;
         let record = report.found.filter(|_| !self.taken)?;
         self.taken = true;
         self.held = None;
         let taken = clock.take_in(&record, now);
+        // What it overruled isn't written, so the disk keeps its own.
+        self.trust = clock.record().trust;
         if taken == Taken::Floor {
             self.hold(clock, now);
         }

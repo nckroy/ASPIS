@@ -302,6 +302,8 @@ pub struct Bench {
     /// Readings of a trusted clock that were refused: when, why, and how far
     /// the time that was vouched for was below the floor.
     pub refused: Vec<(u64, Problem, i128)>,
+    /// The first reading of the run.
+    pub first: Option<u64>,
     /// When a trusted clock's reading was last taken.
     pub taken: Option<u64>,
 }
@@ -344,6 +346,7 @@ impl Bench {
             idle: true,
             late: None,
             refused: Vec::new(),
+            first: None,
             taken: None,
         }
     }
@@ -397,7 +400,8 @@ impl Bench {
             let look = if self.desk.expects() {
                 self.look
             } else {
-                self.look.max(self.desk.due())
+                let due = self.desk.due(&self.clock, self.now());
+                self.look.max(due.unwrap_or(u64::MAX))
             };
             let drive = self.driver.map_or(u64::MAX, |_| self.drive);
             let next = self.wakes().min(look).min(drive);
@@ -502,6 +506,7 @@ impl Bench {
     pub fn read(&mut self, rng: &mut Rng) {
         let trusted = self.clock.clock(self.now()).trusted;
         self.world.submit(rng, &mut self.clock);
+        self.first = self.first.or(Some(self.now()));
         if trusted {
             let now = self.now();
             match self.clock.clock(now).problem {

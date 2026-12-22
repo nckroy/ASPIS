@@ -111,6 +111,11 @@ impl World {
         self.truth += i128::from(time);
     }
 
+    /// The hardware clock is set, or jumps by itself.
+    pub fn jump(&mut self, by: i128) {
+        self.off += by;
+    }
+
     /// Reads the hardware clock, which ticks in whole seconds. A slow read
     /// takes up to the 500 ms that are allowed.
     pub fn read(&mut self, rng: &mut Rng) -> Reading {
