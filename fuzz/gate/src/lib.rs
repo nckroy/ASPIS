@@ -85,6 +85,7 @@ pub mod names_target;
 pub mod net_targets;
 pub mod object_id_targets;
 pub mod oracle;
+pub mod quic_handshake_target;
 pub mod quic_targets;
 pub mod repo;
 pub mod rpc_targets;
@@ -1792,6 +1793,29 @@ pub const QUIC_DATAGRAM: Target = Target {
     dict: quic_targets::datagram_dict,
 };
 
+/// A TLS handshake of `aspis-quic`'s, both ends of it, with changed
+/// messages and with answers that are late, wrong or missing (C29;
+/// [`quic_handshake_target`]). TLS has no ABNF: RFC 9846's own notation
+/// describes it.
+pub const QUIC_HANDSHAKE: Target = Target {
+    name: "quic-handshake",
+    chunk: "C29",
+    adr: "0003, rule 5; 0068, rules 2, 4 and 5; 0069, rule 1",
+    paths: &["crates/quic"],
+    // The cryptography, and the versions of rustls and of what is below.
+    extra_paths: &["crates/crypto", "Cargo.toml"],
+    max_len: quic_handshake_target::INPUT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: quic_handshake_target::handshake,
+    kinds: quic_handshake_target::KINDS,
+    kinds_of: quic_handshake_target::handshake_kinds,
+    seeds: quic_handshake_target::handshake_seeds,
+    dict: quic_handshake_target::handshake_dict,
+};
+
 /// What the `rpc-` targets test: the wire format between nodes, its grammar
 /// and its vectors.
 const RPC_PATHS: &[&str] = &[
@@ -1874,7 +1898,7 @@ pub const RPC_TRANSLATE: Target = Target {
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
 /// [`key_targets`]), the network's two `net-` rows (C75; [`net_targets`]),
-/// and C29's `quic-datagram` ([`quic_targets`]) and two `rpc-` rows
+/// and C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
 /// ([`rpc_targets`]), which are last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
@@ -1946,12 +1970,13 @@ pub const TARGETS: &[Target] = &[
     QUIC_DATAGRAM,
     RPC_FRAME,
     RPC_TRANSLATE,
+    QUIC_HANDSHAKE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 65
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 66
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

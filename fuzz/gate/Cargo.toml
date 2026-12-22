@@ -122,18 +122,19 @@ smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-e
 # C29's vendored quinn-proto, for `quic-datagram`, which brings its own
 # keys: without TLS. `fuzz/quinn-oracle` tests it with aspis-quic.
 quinn-proto = { path = "../../third_party/quinn-proto" }
+# C29's TLS handshake, for `quic-handshake`, and the limits of its
+# connections, for the count of their heap (`tests/quic_heap.rs`).
+aspis-quic = { path = "../../crates/quic" }
+zeroize = "1.9.2"
 bytes = { version = "1.12.2", default-features = false }
 # C29's wire format between nodes, for the `rpc-` targets.
 aspis-rpc = { path = "../../crates/rpc" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
-# The limits of C29's connections, for the count of their heap
-# (`tests/quic_heap.rs`), and what the engine of the network server is given
-# in its tests (`tests/peers.rs`, `tests/peers_heap.rs`).
-aspis-quic = { path = "../../crates/quic" }
+# What C29's engine of the network server is given in its tests
+# (`tests/peers.rs`, `tests/peers_heap.rs`).
 aspis-time = { path = "../../crates/time" }
-zeroize = "1.9.2"
 # The core writer (C70), whose cores `tests/core_dump.rs` parses with
 # `object` above, as a second oracle beside the writer's own reader
 # (ADR 0061, rule 5). It has no dependencies of its own.
