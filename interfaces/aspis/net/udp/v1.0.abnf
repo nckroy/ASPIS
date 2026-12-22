@@ -9,10 +9,10 @@ m-state--req = %x00.00.00.00
 
 ; method 1 "state": the reply
 m-state--rep = u64 bool u16 m-state--rep--addresses m-state--rep--dns m-state--rep---tail
-m-state--rep--addresses = m-state--rep--addresses---count *8t-own-address
+m-state--rep--addresses = m-state--rep--addresses---count *9t-own-address
     ; constraint: exactly m-state--rep--addresses---count t-own-address elements
 m-state--rep--addresses---count = count32
-    ; constraint: at most 8
+    ; constraint: at most 9
 m-state--rep--dns = m-state--rep--dns---count *3t-ip
     ; constraint: exactly m-state--rep--dns---count t-ip elements
 m-state--rep--dns---count = count32
