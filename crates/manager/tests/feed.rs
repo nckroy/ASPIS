@@ -8,7 +8,7 @@
 mod table;
 
 use aspis_interfaces::aspis::collection::v1::methods::list;
-use aspis_manager::feed::{Cookie, Expired, Page, Start, Watched, start};
+use aspis_manager::feed::{Cookie, Expired, History, Page, Start, Watched, start};
 use idl_rt::{
     error::RpcError,
     wire::{DecodeCx, EncodeCx, Mode, Writer, decode_all},
@@ -275,6 +275,34 @@ fn a_position_of_the_time_before_a_restart_has_expired() {
     }
     // One that is made later has no position that another had before it.
     assert!(t.histories[&later].floor() > t.histories[&C].floor());
+}
+
+/// A stored collection's readers go on after a restart from any position
+/// that was still good before it, and from no other.
+#[test]
+fn a_stored_collection_goes_on() {
+    let mut t = table();
+    for k in [b"a", b"b", b"c"] {
+        t.put(C, k, None); // 101 to 103
+    }
+    t.remove(C, b"a"); // 104
+    assert!(t.purge());
+    t.put(C, b"d", None); // 105
+    t.remove(C, b"d"); // 106
+    let before = t.histories[&C];
+    let after = History::stored(before.last(), before.floor());
+    assert_eq!((after.last(), after.floor()), (106, 104));
+    for p in 0..=107 {
+        assert_eq!(
+            start(&after, Some(p)).is_ok(),
+            p == 0 || (104..=106).contains(&p)
+        );
+    }
+    assert_eq!(start(&after, None).unwrap().position(), 106);
+    // One whose numbers are damaged is still no worse than a new one.
+    let h = History::stored(0, 0);
+    assert_eq!((h.last(), h.floor()), (1, 1));
+    assert_eq!(History::stored(3, 9).last(), 9);
 }
 
 /// Even when the count is 0, 0 stays the position of nothing.

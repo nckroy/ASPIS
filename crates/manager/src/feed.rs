@@ -181,6 +181,17 @@ impl History {
         }
     }
 
+    /// That of a stored collection, as it was when its manager last stored
+    /// it. No stream outlives the manager, so the count of purges starts
+    /// again.
+    pub const fn stored(last: u64, floor: u64) -> History {
+        let mut h = History::new(floor);
+        if last > h.last {
+            h.last = last;
+        }
+        h
+    }
+
     /// The position of the collection's last change, or its first one. It
     /// never goes back.
     pub const fn last(&self) -> u64 {
