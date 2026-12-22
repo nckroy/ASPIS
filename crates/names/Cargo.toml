@@ -54,6 +54,9 @@ aspis-names = { path = ".", features = ["testing"] }
 abnf.workspace = true
 # The fake kernel that the server's and the client's tests run on.
 aspis-session = { workspace = true, features = ["testing"] }
+# The store that the tests of stored directories run on, with its simulated
+# disk. No product build of this crate has it: the program brings the store.
+aspis-store = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
@@ -70,6 +73,26 @@ required-features = ["server"]
 [[test]]
 name = "random"
 path = "tests/random.rs"
+required-features = ["server"]
+
+[[test]]
+name = "stored"
+path = "tests/stored.rs"
+required-features = ["server"]
+
+[[test]]
+name = "stored_disk"
+path = "tests/stored_disk.rs"
+required-features = ["server"]
+
+[[test]]
+name = "stored_random"
+path = "tests/stored_random.rs"
+required-features = ["server"]
+
+[[test]]
+name = "stored_server"
+path = "tests/stored_server.rs"
 required-features = ["server"]
 
 [[test]]

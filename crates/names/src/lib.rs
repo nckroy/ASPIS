@@ -18,8 +18,10 @@
 //! `client` the client. A program takes the one it is. `testing` needs std,
 //! and no product crate turns it on.
 //!
-//! Every entry here is volatile (ADR 0078, rule 11): it lasts as long as the
-//! service's process does.
+//! **Stored directories** (ADR 0078, rule 11) come with `server`: `stored`
+//! has their form, and the trait of the store that they are in. This crate
+//! has no such store but in its tests. Without one every entry is volatile,
+//! and lasts as long as the service's process does.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code.
 
@@ -42,6 +44,8 @@ pub mod name;
 pub mod resolve;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "server")]
+pub mod stored;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,

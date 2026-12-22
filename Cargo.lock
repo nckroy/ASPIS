@@ -295,6 +295,7 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "aspis-startup-block",
+ "aspis-store",
  "idl-rt",
 ]
 

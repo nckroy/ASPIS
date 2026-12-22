@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The directories of one node, in memory (ADR 0078, rules 5, 7 and 11).
+//! The directories of one node, in memory, and what a store keeps of them
+//! (ADR 0078, rules 5, 7 and 11).
 //!
 //! **Tables of a fixed size.** All directories share the rows: 512 entries,
 //! 64 directories with the two that are always there, and the texts of 64
@@ -25,21 +26,42 @@
 //! used. So a session of a directory that was removed never reaches the one
 //! that has its row later.
 //!
-//! **A change is worked out whole, then written.** Nothing can fail between
-//! the first write and the last, and a change that is refused leaves
-//! everything as it was: it purges no tombstone, and takes no position.
+//! **A change is worked out whole, then stored, then written.** Nothing can
+//! fail between the first write and the last, and a change that is refused
+//! leaves everything as it was: it purges no tombstone, and takes no position.
+//!
+//! **Volatile or stored.** All of a tree is one or the other, but for `//`,
+//! which is always volatile, and empty. [`Tree::start`] makes a volatile one.
+//! [`Tree::start_stored`] reads a stored one whole, so that a walk never waits
+//! for a disk nor fails half way. Its changes go through [`Tree::with`], to a
+//! [`Backing`]. `keep` has the rules.
+//!
+//! - Each directory has an ID then ([`Tree::id`]), which every answer about
+//!   it gives.
+//! - One whose pages are wrong is damaged, and answers [`Refused::Damaged`]
+//!   to everything. Its entry stays where it is.
+//! - One whose last change may or may not be stored answers
+//!   [`Refused::StorageFailed`] to everything, until the tree starts again.
+//! - No other directory suffers in either case.
 //!
 //! **A tree is large,** about 200 KiB, and most of a thread's stack. So it
 //! is built where it stays: a `static` that starts as [`Tree::VACANT`], which
 //! [`Tree::start`] makes a tree. No function returns one.
 
-use aspis_manager::feed::{History, MemberKind, Position, Row};
-use aspis_object_id::{Class, ObjectId};
+mod keep;
 
-use crate::name::{
-    BadTarget, MAX_NAME, MAX_TARGET, check_variant_target, components, is_entry_name,
-    is_symbolic_target, is_walk_path,
+use aspis_manager::feed::{History, MemberKind, Position, Row};
+use aspis_object_id::{Class, ObjectId, Uuid, well_known};
+
+use crate::{
+    name::{
+        BadTarget, MAX_NAME, MAX_TARGET, check_variant_target, components, is_entry_name,
+        is_symbolic_target, is_walk_path,
+    },
+    stored::{Backing, IN_PAGE, SLOTS, Volatile, is_own_well_known},
 };
+pub use keep::make_root;
+use keep::{Keeping, Kept};
 
 /// Rows for entries, tombstones among them.
 pub const ENTRIES: usize = 512;
@@ -106,12 +128,22 @@ pub enum Refused {
     EntryExists,
     NotEmpty,
     IsADirectory,
-    /// Every row has a live entry.
+    /// Every row has a live entry, or every slot of a stored directory, or
+    /// the store has no room.
     Full,
     InsideItself,
     UnknownVariable,
-    /// The directory takes no change.
+    /// The directory takes no change, or not this one: a rename from a stored
+    /// directory to a volatile one, or back.
     Fixed,
+    /// The ID is one of the node's own well-known ones, which a stored
+    /// directory never keeps.
+    NotStorable,
+    /// What is stored of the directory is damaged.
+    Damaged,
+    /// The store failed. If a change was under way, nobody may know whether
+    /// it was made, and its directories say this from now on.
+    StorageFailed,
     /// There are this many directories, or links, and no room for more.
     Limit {
         maximum: usize,
@@ -186,6 +218,9 @@ enum State {
 enum Target {
     Object([u8; 32]),
     Directory(DirId),
+    /// The stored directory of this ID, which a tombstone names: it has gone
+    /// or moved.
+    Past([u8; 32]),
     Symbolic(u16),
     Variant(u16),
 }
@@ -199,6 +234,8 @@ struct Entry {
     position: u64,
     target: Target,
     state: State,
+    /// Its slot in a stored directory.
+    slot: u8,
     len: u8,
     name: [u8; MAX_NAME],
 }
@@ -210,12 +247,31 @@ impl Entry {
         position: 0,
         target: Target::Object([0; 32]),
         state: State::Free,
+        slot: 0,
         len: 0,
         name: [0; MAX_NAME],
     };
 
     fn name(&self) -> &[u8] {
         self.name.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+
+    /// A new entry in this slot, which isn't gone.
+    fn live(k: &Key<'_>, position: u64, target: Target, slot: u8) -> Entry {
+        let mut e = Entry {
+            parent: k.parent,
+            hash: k.hash,
+            position,
+            target,
+            state: State::Live,
+            slot,
+            len: k.name.len() as u8,
+            name: [0; MAX_NAME],
+        };
+        for (to, from) in e.name.iter_mut().zip(k.name) {
+            *to = *from;
+        }
+        e
     }
 
     fn is(&self, k: &Key<'_>) -> bool {
@@ -271,13 +327,61 @@ impl Text {
     fn target(&self) -> &[u8] {
         self.octets.get(..usize::from(self.len)).unwrap_or(&[])
     }
+
+    fn set(&mut self, target: &[u8]) {
+        self.len = target.len() as u16;
+        self.octets.fill(0);
+        for (to, from) in self.octets.iter_mut().zip(target) {
+            *to = *from;
+        }
+    }
 }
 
 /// A row for a new entry, found but not yet taken.
 struct Room {
     at: usize,
+    /// Its slot, in a stored directory.
+    slot: u8,
     /// The tombstone that goes for it, by its directory and position.
     purges: Option<(DirId, u64)>,
+}
+
+/// A new entry: one that is made, or the new place of one that moves.
+struct Put<'c> {
+    room: Room,
+    key: Key<'c>,
+    target: Target,
+    position: u64,
+    /// The row and the target of a new link.
+    text: Option<(u16, &'c [u8])>,
+}
+
+/// A change, worked out and not yet made.
+struct Change<'c> {
+    put: Option<Put<'c>>,
+    /// The entry that becomes its own tombstone: its row, its directory and
+    /// the position.
+    bury: Option<(usize, DirId, u64)>,
+    /// The directory that is new, with its ID where it is stored.
+    makes: Option<(DirId, Option<[u8; 32]>)>,
+    /// The directory that moves, and its new parent.
+    moves: Option<(DirId, DirId)>,
+    removes: Option<DirId>,
+    /// The row of a link's target that is free again.
+    frees: Option<u16>,
+    changed: Changed,
+}
+
+impl Change<'_> {
+    const NONE: Change<'static> = Change {
+        put: None,
+        bury: None,
+        makes: None,
+        moves: None,
+        removes: None,
+        frees: None,
+        changed: Changed([None; 2]),
+    };
 }
 
 /// What a new entry is to lead to.
@@ -289,22 +393,37 @@ enum New<'n> {
 }
 
 /// A node's directories (module docs). `E` rows for entries, `D` for
-/// directories and `L` for links. Two of the directories are the roots.
+/// directories and `L` for links, and `S` slots in a stored directory. Two of
+/// the directories are the roots.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Tree<const E: usize = ENTRIES, const D: usize = DIRECTORIES, const L: usize = LINKS> {
+pub struct Tree<
+    const E: usize = ENTRIES,
+    const D: usize = DIRECTORIES,
+    const L: usize = LINKS,
+    const S: usize = SLOTS,
+> {
     /// None until it starts.
     position: Option<Position>,
     entries: [Entry; E],
     dirs: [Option<Dir>; D],
     /// How often each row of `dirs` was used.
     generations: [u32; D],
+    /// What is stored of each row of `dirs`.
+    kept: [Kept; D],
+    /// The node's authority, in a stored tree.
+    node: [u8; 16],
     texts: [Text; L],
 }
 
-impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
+impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, L, S> {
     const FITS: () = assert!(
-        D >= 2 && D <= u32::MAX as usize && L <= u16::MAX as usize,
-        "two roots, and rows that their numbers can name"
+        D >= 2
+            && D <= u32::MAX as usize
+            && L < u16::MAX as usize
+            && S >= 1
+            && S <= SLOTS
+            && S.is_multiple_of(IN_PAGE),
+        "two roots, rows that their numbers can name, and slots of whole pages"
     );
 
     /// A tree before it starts, for the initial value of a `static`. It has
@@ -317,6 +436,8 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             entries: [Entry::VACANT; E],
             dirs: [None; D],
             generations: [0; D],
+            kept: [Kept::VACANT; D],
+            node: [0; 16],
             texts: [Text::VACANT; L],
         }
     };
@@ -329,6 +450,8 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         self.entries.fill(Entry::VACANT);
         self.dirs.fill(None);
         self.generations.fill(0);
+        self.kept.fill(Kept::VACANT);
+        self.node = [0; 16];
         self.texts.fill(Text::VACANT);
         for root in [DirId::ROOT, DirId::NETWORK] {
             let row = root.row();
@@ -344,7 +467,8 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         self.position = Some(position);
     }
 
-    fn dir(&self, id: DirId) -> Result<&Dir, Refused> {
+    /// The directory, whether or not it can be used.
+    fn there(&self, id: DirId) -> Result<&Dir, Refused> {
         let row = id.row();
         if self.generations.get(row) != Some(&id.generation()) {
             return Err(Refused::Gone);
@@ -355,9 +479,75 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             .ok_or(Refused::Gone)
     }
 
-    fn dir_mut(&mut self, id: DirId) -> Option<&mut Dir> {
-        self.dir(id).ok()?;
+    fn there_mut(&mut self, id: DirId) -> Option<&mut Dir> {
+        self.there(id).ok()?;
         self.dirs.get_mut(id.row())?.as_mut()
+    }
+
+    /// What is stored of a directory that is there.
+    fn kept(&self, id: DirId) -> Option<&Kept> {
+        self.there(id).ok()?;
+        self.kept.get(id.row())
+    }
+
+    fn dir(&self, id: DirId) -> Result<&Dir, Refused> {
+        let d = self.there(id)?;
+        match self.kept(id).map(|k| k.how) {
+            None | Some(Keeping::Volatile | Keeping::Stored) => Ok(d),
+            Some(Keeping::Damaged) => Err(Refused::Damaged),
+            Some(Keeping::Failed) => Err(Refused::StorageFailed),
+        }
+    }
+
+    /// Why a directory can't be used, if it can't: it isn't there, or it is
+    /// damaged, or its storage failed.
+    pub fn check(&self, id: DirId) -> Result<(), Refused> {
+        self.dir(id).map(|_| ())
+    }
+
+    /// The ID of a directory that is stored, whether or not it can be used.
+    /// None for a volatile one, or for one that isn't there.
+    pub fn id(&self, id: DirId) -> Option<[u8; 32]> {
+        let k = self.kept(id)?;
+        (k.how != Keeping::Volatile).then_some(k.id)
+    }
+
+    /// The stored directory of this ID. The node's own well-known ID of its
+    /// root directory names `/`, for as long as the node has that authority.
+    pub fn find(&self, object: &[u8; 32]) -> Option<DirId> {
+        self.id(DirId::ROOT)?;
+        let root = well_known::root_directory(Uuid::from_octets(self.node));
+        if root.is_some_and(|r| r.octets() == *object) {
+            return Some(DirId::ROOT);
+        }
+        // Where a damaged directory names this one as its own, the one that
+        // can be used is meant.
+        let is = |id: &DirId| self.id(*id).as_ref() == Some(object);
+        let mut all = self.all().filter(is);
+        let first = all.next()?;
+        let sound = |id: &DirId| self.dir(*id).is_ok();
+        Some(
+            core::iter::once(first)
+                .chain(all)
+                .find(sound)
+                .unwrap_or(first),
+        )
+    }
+
+    /// Every directory there is.
+    fn all(&self) -> impl Iterator<Item = DirId> {
+        let rows = self.dirs.iter().zip(&self.generations).enumerate();
+        rows.filter(|(_, (d, _))| d.is_some())
+            .map(|(row, (_, g))| DirId::new(row as u32, *g))
+    }
+
+    /// The directories that can't be used, and why.
+    pub fn unusable(&self) -> impl Iterator<Item = (DirId, Refused)> {
+        self.all().filter_map(|id| Some((id, self.dir(id).err()?)))
+    }
+
+    fn is_stored(&self, id: DirId) -> bool {
+        self.id(id).is_some()
     }
 
     /// The directory, if it takes changes.
@@ -369,16 +559,18 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         Ok(d)
     }
 
-    /// How many entries a directory has. None when it isn't there.
+    /// How many entries a directory has. None when it isn't there, or can't be
+    /// used.
     pub fn len(&self, id: DirId) -> Option<u32> {
         self.dir(id).ok().map(|d| d.live)
     }
 
     /// The directories above this one, its parent first and a root last. None
-    /// for a root, or for one that isn't there.
+    /// for a root, or for one that isn't there. Above one whose last move may
+    /// or may not be stored, they are those from before it.
     pub fn ancestors(&self, id: DirId) -> impl Iterator<Item = DirId> {
         let above = |id: &DirId| {
-            let parent = self.dir(*id).ok()?.parent;
+            let parent = self.there(*id).ok()?.parent;
             (parent != DirId::NONE).then_some(parent)
         };
         // A directory is never below itself, so there are fewer than all.
@@ -386,19 +578,20 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
     }
 
     /// A directory's rows, tombstones too, and its history: what its changes
-    /// feed needs. None when it isn't there.
+    /// feed needs. None when it isn't there, or can't be used.
     pub fn feed(&self, id: DirId) -> Option<(impl Iterator<Item = Row<'_>>, &History)> {
         let history = self.history(id)?;
         let of = move |e: &&Entry| e.state != State::Free && e.parent == id;
         let rows = self.entries.iter().filter(of).map(|e| Row {
             key: e.name(),
             object: match e.target {
-                Target::Object(id) => Some(id),
+                Target::Object(id) | Target::Past(id) => Some(id),
+                Target::Directory(d) => self.id(d),
                 _ => None,
             },
             kind: match e.target {
                 Target::Object(_) => MemberKind::OBJECT,
-                Target::Directory(_) => MemberKind::COLLECTION,
+                Target::Directory(_) | Target::Past(_) => MemberKind::COLLECTION,
                 Target::Symbolic(_) => MemberKind::SYMBOLIC_LINK,
                 Target::Variant(_) => MemberKind::VARIANT_LINK,
             },
@@ -409,7 +602,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
     }
 
     /// A directory's last change, and how far back its readers may go on
-    /// from. None when it isn't there.
+    /// from. None when it isn't there, or can't be used.
     pub fn history(&self, id: DirId) -> Option<&History> {
         self.dir(id).ok().map(|d| &d.history)
     }
@@ -446,6 +639,7 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             };
             let found = match target {
                 Target::Directory(d) => {
+                    self.dir(d)?;
                     at = d;
                     continue;
                 }
@@ -456,6 +650,8 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
                     Some(Target::Object(id)) => Found::Object(id),
                     _ => return Err(Refused::Gone),
                 },
+                // Only a tombstone's.
+                Target::Past(_) => return Err(Refused::Gone),
                 Target::Symbolic(t) => link(MemberKind::SYMBOLIC_LINK, t),
                 Target::Variant(t) => link(MemberKind::VARIANT_LINK, t),
             };
@@ -481,100 +677,85 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         }
     }
 
-    /// Finds a row for a new entry, and changes nothing.
+    /// Finds a row for a new entry, and a slot where its directory is stored.
+    /// It changes nothing.
+    ///
+    /// A stored directory whose slots are all taken purges a tombstone of its
+    /// own, though there may be free rows.
     fn room(&self, k: &Key<'_>) -> Result<Room, Refused> {
+        let stored = self.is_stored(k.parent);
         let (mut own, mut free) = (None, None);
         let mut oldest: Option<(usize, &Entry)> = None;
+        let mut oldest_here: Option<(usize, &Entry)> = None;
+        let mut slots = [false; SLOTS];
         for (at, e) in self.entries.iter().enumerate() {
+            let here = stored && e.state != State::Free && e.parent == k.parent;
+            if here && let Some(s) = slots.get_mut(usize::from(e.slot)) {
+                *s = true;
+            }
             match e.state {
                 State::Live if e.is(k) => return Err(Refused::EntryExists),
                 State::Live => {}
                 State::Free => free = free.or(Some(at)),
-                State::Gone if e.is(k) => own = Some(at),
+                State::Gone if e.is(k) => own = Some((at, e.slot)),
                 State::Gone => {
-                    if oldest.is_none_or(|(_, o)| e.position < o.position) {
+                    let older = |o: &(usize, &Entry)| e.position < o.1.position;
+                    if oldest.as_ref().is_none_or(older) {
                         oldest = Some((at, e));
+                    }
+                    if here && oldest_here.as_ref().is_none_or(older) {
+                        oldest_here = Some((at, e));
                     }
                 }
             }
         }
-        if let Some(at) = own.or(free) {
-            return Ok(Room { at, purges: None });
+        if let Some((at, slot)) = own {
+            let purges = None;
+            return Ok(Room { at, slot, purges });
         }
-        let (at, e) = oldest.ok_or(Refused::Full)?;
-        Ok(Room {
+        let purged = |(at, e): (usize, &Entry), slot| Room {
             at,
+            slot,
             purges: Some((e.parent, e.position)),
-        })
-    }
-
-    /// Whether there are positions for a change, which takes two at most.
-    fn positions_left(&self) -> Result<(), Refused> {
-        let now = self.position.as_ref().map(Position::current);
-        match now.and_then(|p| p.checked_add(2)) {
-            Some(_) => Ok(()),
-            None => Err(Refused::Full),
-        }
-    }
-
-    // ---- Writing. Nothing below here fails, once a change has begun. ----
-
-    fn next_position(&mut self) -> u64 {
-        let p = self.position.as_mut().and_then(Position::next);
-        debug_assert!(p.is_some(), "`positions_left` was asked");
-        p.unwrap_or(u64::MAX)
-    }
-
-    fn put(&mut self, room: Room, k: &Key<'_>, target: Target) -> u64 {
-        if let Some((of, position)) = room.purges
-            && let Some(d) = self.dir_mut(of)
-        {
-            d.history.purge(position);
-        }
-        let position = self.next_position();
-        if let Some(e) = self.entries.get_mut(room.at) {
-            *e = Entry {
-                parent: k.parent,
-                hash: k.hash,
-                position,
-                target,
-                state: State::Live,
-                len: k.name.len() as u8,
-                name: [0; MAX_NAME],
-            };
-            for (to, from) in e.name.iter_mut().zip(k.name) {
-                *to = *from;
+        };
+        let slot = match slots.iter().take(S).position(|s| !s) {
+            _ if !stored => 0,
+            Some(slot) => slot as u8,
+            None => {
+                let (at, e) = oldest_here.ok_or(Refused::Full)?;
+                return Ok(purged((at, e), e.slot));
             }
+        };
+        if let Some(at) = free {
+            let purges = None;
+            return Ok(Room { at, slot, purges });
         }
-        if let Some(d) = self.dir_mut(k.parent) {
-            d.live += 1;
-            d.history.changed(position);
-        }
-        position
+        Ok(purged(oldest.ok_or(Refused::Full)?, slot))
     }
 
-    /// Makes a live entry its own tombstone.
-    fn bury(&mut self, at: usize, parent: DirId) {
-        let position = self.next_position();
-        if let Some(e) = self.entries.get_mut(at) {
-            (e.state, e.position) = (State::Gone, position);
-        }
-        if let Some(d) = self.dir_mut(parent) {
-            d.live -= 1;
-            d.history.changed(position);
-        }
+    /// The position before a change, if there are enough for it: it takes two
+    /// at most.
+    fn position_before(&self) -> Result<u64, Refused> {
+        let now = self.position.as_ref().map(Position::current);
+        now.filter(|p| p.checked_add(2).is_some())
+            .ok_or(Refused::Full)
     }
 
-    // ---- The changes ----
+    // ---- Working a change out. Nothing here changes anything. ----
 
-    fn make(&mut self, dir: DirId, name: &[u8], new: New<'_>) -> Result<Changed, Refused> {
+    fn work_out_make<'c>(
+        &self,
+        dir: DirId,
+        name: &'c [u8],
+        new: New<'c>,
+    ) -> Result<Change<'c>, Refused> {
         self.changeable(dir)?;
         if !is_entry_name(name) {
             return Err(Refused::InvalidPath);
         }
-        let k = Key::new(dir, name);
+        let key = Key::new(dir, name);
         // That the name is taken is said before that a table is full.
-        let room = self.room(&k);
+        let room = self.room(&key);
         if room.as_ref().is_err_and(|e| *e == Refused::EntryExists) {
             return Err(Refused::EntryExists);
         }
@@ -596,34 +777,22 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             New::Directory => (Target::Directory(self.vacant_dir()?), None),
         };
         let room = room?;
-        self.positions_left()?;
-
-        let position = self.put(room, &k, target);
-        if let Some((row, from)) = text
-            && let Some(t) = self.texts.get_mut(usize::from(row))
-        {
-            t.len = from.len() as u16;
-            t.octets.fill(0);
-            for (to, from) in t.octets.iter_mut().zip(from) {
-                *to = *from;
-            }
-        }
-        if let Target::Directory(id) = target
-            && let (Some(d), Some(g)) = (
-                self.dirs.get_mut(id.row()),
-                self.generations.get_mut(id.row()),
-            )
-        {
-            *g = id.generation();
-            *d = Some(Dir {
-                parent: dir,
-                live: 0,
-                // Its readers start at its making: an older position is from
-                // before a restart, or was never given.
-                history: History::new(position),
-            });
-        }
-        Ok(Changed([Some(dir), None]))
+        let position = self.position_before()? + 1;
+        Ok(Change {
+            put: Some(Put {
+                room,
+                key,
+                target,
+                position,
+                text,
+            }),
+            makes: match target {
+                Target::Directory(d) => Some((d, None)),
+                _ => None,
+            },
+            changed: Changed([Some(dir), None]),
+            ..Change::NONE
+        })
     }
 
     /// The number that the next directory gets. A row that was used 2^32 - 1
@@ -635,57 +804,19 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             .ok_or(Refused::Limit { maximum: D })
     }
 
-    /// Makes an entry for an object. A directory's ID is refused: it has one
-    /// parent (ADR 0078, rule 7).
-    pub fn link(&mut self, dir: DirId, name: &[u8], id: &[u8; 32]) -> Result<Changed, Refused> {
-        self.changeable(dir)?;
-        if ObjectId::from_octets(*id).class() == Class::DIRECTORY {
-            return Err(Refused::IsADirectory);
-        }
-        self.make(dir, name, New::Object(id))
-    }
-
-    pub fn link_symbolic(
-        &mut self,
+    fn work_out_unlink(
+        &self,
         dir: DirId,
         name: &[u8],
-        target: &[u8],
-    ) -> Result<Changed, Refused> {
-        self.changeable(dir)?;
-        if !is_symbolic_target(target) {
-            return Err(Refused::InvalidPath);
-        }
-        self.make(dir, name, New::Symbolic(target))
-    }
-
-    pub fn link_variant(
-        &mut self,
-        dir: DirId,
-        name: &[u8],
-        target: &[u8],
-    ) -> Result<Changed, Refused> {
-        self.changeable(dir)?;
-        check_variant_target(target).map_err(|e| match e {
-            BadTarget::Form => Refused::InvalidPath,
-            BadTarget::Variable => Refused::UnknownVariable,
-        })?;
-        self.make(dir, name, New::Variant(target))
-    }
-
-    pub fn make_directory(&mut self, dir: DirId, name: &[u8]) -> Result<Changed, Refused> {
-        self.make(dir, name, New::Directory)
-    }
-
-    /// Removes an entry: an empty directory with `directory`, and anything
-    /// else without.
-    pub fn unlink(&mut self, dir: DirId, name: &[u8], directory: bool) -> Result<Changed, Refused> {
+        directory: bool,
+    ) -> Result<Change<'static>, Refused> {
         self.changeable(dir)?;
         if !is_entry_name(name) {
             return Err(Refused::InvalidPath);
         }
         let k = Key::new(dir, name);
         let (at, target) = self.live(&k).ok_or(Refused::no_entry(0))?;
-        let removed = match (target, directory) {
+        let removes = match (target, directory) {
             (Target::Directory(d), true) if self.dir(d)?.live != 0 => {
                 return Err(Refused::NotEmpty);
             }
@@ -696,32 +827,24 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
             }
             (_, false) => None,
         };
-        self.positions_left()?;
-
-        self.bury(at, dir);
-        if let Target::Symbolic(t) | Target::Variant(t) = target
-            && let Some(t) = self.texts.get_mut(usize::from(t))
-        {
-            *t = Text::VACANT;
-        }
-        if let Some(d) = removed {
-            // It has no live entry, so these are its tombstones.
-            for e in self.entries.iter_mut().filter(|e| e.parent == d) {
-                *e = Entry::VACANT;
-            }
-            if let Some(d) = self.dirs.get_mut(d.row()) {
-                *d = None;
-            }
-        }
-        Ok(Changed([Some(dir), removed]))
+        Ok(Change {
+            bury: Some((at, dir, self.position_before()? + 1)),
+            removes,
+            frees: match target {
+                Target::Symbolic(t) | Target::Variant(t) => Some(t),
+                _ => None,
+            },
+            changed: Changed([Some(dir), removes]),
+            ..Change::NONE
+        })
     }
 
-    /// Moves an entry. Both paths start at `dir` and go down from there, so
-    /// neither end is outside it. Nothing is replaced.
-    ///
-    /// The new place gets the lower position of the two, so that whoever
-    /// reads both in order never finds the entry in neither.
-    pub fn rename(&mut self, dir: DirId, from: &[u8], to: &[u8]) -> Result<Changed, Refused> {
+    fn work_out_rename<'c>(
+        &self,
+        dir: DirId,
+        from: &[u8],
+        to: &'c [u8],
+    ) -> Result<Change<'c>, Refused> {
         self.changeable(dir)?;
         if [from, to].iter().any(|p| p.is_empty() || !is_walk_path(p)) {
             return Err(Refused::InvalidPath);
@@ -730,24 +853,298 @@ impl<const E: usize, const D: usize, const L: usize> Tree<E, D, L> {
         let (at, target) = self.live(&Key::new(old, name)).ok_or(Refused::no_entry(
             (from.len() - name.len()).saturating_sub(1),
         ))?;
+        let moved = match target {
+            Target::Directory(d) => {
+                self.dir(d)?;
+                Some(d)
+            }
+            _ => None,
+        };
         let (new, name) = self.parent_of(dir, to).map_err(Refused::of_to)?;
-        if let Target::Directory(d) = target
+        if self.is_stored(old) != self.is_stored(new) {
+            return Err(Refused::Fixed);
+        }
+        if let Some(d) = moved
             && (new == d || self.ancestors(new).any(|a| a == d))
         {
             return Err(Refused::InsideItself);
         }
-        let k = Key::new(new, name);
-        let room = self.room(&k)?;
-        self.positions_left()?;
+        let key = Key::new(new, name);
+        let room = self.room(&key)?;
+        let position = self.position_before()? + 1;
+        Ok(Change {
+            put: Some(Put {
+                room,
+                key,
+                target,
+                position,
+                text: None,
+            }),
+            bury: Some((at, old, position + 1)),
+            moves: moved.map(|d| (d, new)),
+            changed: Changed([Some(old), Some(new)]),
+            ..Change::NONE
+        })
+    }
 
-        self.put(room, &k, target);
-        self.bury(at, old);
-        if let Target::Directory(d) = target
-            && let Some(d) = self.dir_mut(d)
-        {
-            d.parent = new;
+    // ---- Writing. Nothing below here fails. ----
+
+    /// Makes a change that was worked out, and that is stored if it has to
+    /// be.
+    fn write(&mut self, c: Change<'_>) -> Changed {
+        if let Some(p) = &c.put {
+            self.put(p);
         }
-        Ok(Changed([Some(old), Some(new)]))
+        if let Some((id, object)) = c.makes
+            && let Some(p) = &c.put
+        {
+            self.begin(id, p.key.parent, p.position, object);
+        }
+        if let Some((at, dir, position)) = c.bury {
+            self.bury(at, dir, position);
+        }
+        if let Some(t) = c.frees
+            && let Some(t) = self.texts.get_mut(usize::from(t))
+        {
+            *t = Text::VACANT;
+        }
+        if let Some(d) = c.removes {
+            // It has no live entry, so these are its tombstones.
+            for e in self.entries.iter_mut().filter(|e| e.parent == d) {
+                *e = Entry::VACANT;
+            }
+            if let (Some(k), Some(d)) = (self.kept.get_mut(d.row()), self.dirs.get_mut(d.row())) {
+                *k = Kept::VACANT;
+                *d = None;
+            }
+        }
+        if let Some((d, parent)) = c.moves
+            && let Some(d) = self.there_mut(d)
+        {
+            d.parent = parent;
+        }
+        c.changed
+    }
+
+    /// Takes the position that a change was given when it was worked out.
+    fn spend(&mut self, position: u64) {
+        let p = self.position.as_mut().and_then(Position::next);
+        debug_assert_eq!(p, Some(position), "a change without its position");
+    }
+
+    fn put(&mut self, p: &Put<'_>) {
+        if let Some((of, position)) = p.room.purges
+            && let Some(d) = self.there_mut(of)
+        {
+            d.history.purge(position);
+        }
+        self.spend(p.position);
+        if let Some(e) = self.entries.get_mut(p.room.at) {
+            *e = Entry::live(&p.key, p.position, p.target, p.room.slot);
+        }
+        if let Some((row, from)) = p.text
+            && let Some(t) = self.texts.get_mut(usize::from(row))
+        {
+            t.set(from);
+        }
+        if let Some(k) = self.kept.get_mut(p.key.parent.row())
+            && k.how == Keeping::Stored
+        {
+            k.pages = k.pages.max(keep::page_of(p.room.slot) + 1);
+        }
+        if let Some(d) = self.there_mut(p.key.parent) {
+            d.live += 1;
+            d.history.changed(p.position);
+        }
+    }
+
+    /// Puts a new directory in its row.
+    fn begin(&mut self, id: DirId, parent: DirId, position: u64, object: Option<[u8; 32]>) {
+        let row = id.row();
+        if let (Some(d), Some(g), Some(k)) = (
+            self.dirs.get_mut(row),
+            self.generations.get_mut(row),
+            self.kept.get_mut(row),
+        ) {
+            *g = id.generation();
+            *k = object.map_or(Kept::VACANT, Kept::new);
+            *d = Some(Dir {
+                parent,
+                live: 0,
+                // Its readers start at its making: an older position is from
+                // before a restart, or was never given.
+                history: History::new(position),
+            });
+        }
+    }
+
+    /// Makes a live entry its own tombstone.
+    fn bury(&mut self, at: usize, parent: DirId, position: u64) {
+        self.spend(position);
+        let target = self.entries.get(at).map(|e| e.target);
+        let past = match target {
+            Some(Target::Directory(d)) => self.id(d).map(Target::Past),
+            _ => None,
+        };
+        if let Some(e) = self.entries.get_mut(at) {
+            (e.state, e.position) = (State::Gone, position);
+            e.target = past.unwrap_or(e.target);
+        }
+        if let Some(d) = self.there_mut(parent) {
+            d.live -= 1;
+            d.history.changed(position);
+        }
+    }
+
+    // ---- The changes ----
+
+    /// The changes, each kept in this store before anything here changes. A
+    /// tree that isn't stored asks it for nothing.
+    pub fn with<'t, B: Backing>(&'t mut self, backing: &'t mut B) -> Changes<'t, B, E, D, L, S> {
+        Changes {
+            tree: self,
+            backing,
+        }
+    }
+
+    fn volatile<'t>(&'t mut self, v: &'t mut Volatile) -> Changes<'t, Volatile, E, D, L, S> {
+        self.with(v)
+    }
+
+    /// [`Changes::link`] in a volatile tree, as are those that follow.
+    pub fn link(&mut self, dir: DirId, name: &[u8], id: &[u8; 32]) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile).link(dir, name, id)
+    }
+
+    pub fn link_symbolic(
+        &mut self,
+        dir: DirId,
+        name: &[u8],
+        target: &[u8],
+    ) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile)
+            .link_symbolic(dir, name, target)
+    }
+
+    pub fn link_variant(
+        &mut self,
+        dir: DirId,
+        name: &[u8],
+        target: &[u8],
+    ) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile).link_variant(dir, name, target)
+    }
+
+    pub fn make_directory(&mut self, dir: DirId, name: &[u8]) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile).make_directory(dir, name)
+    }
+
+    pub fn unlink(&mut self, dir: DirId, name: &[u8], directory: bool) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile).unlink(dir, name, directory)
+    }
+
+    pub fn rename(&mut self, dir: DirId, from: &[u8], to: &[u8]) -> Result<Changed, Refused> {
+        self.volatile(&mut Volatile).rename(dir, from, to)
+    }
+}
+
+/// A tree and the store that its changes go to first ([`Tree::with`]).
+#[derive(Debug)]
+pub struct Changes<
+    't,
+    B,
+    const E: usize = ENTRIES,
+    const D: usize = DIRECTORIES,
+    const L: usize = LINKS,
+    const S: usize = SLOTS,
+> {
+    tree: &'t mut Tree<E, D, L, S>,
+    backing: &'t mut B,
+}
+
+impl<B: Backing, const E: usize, const D: usize, const L: usize, const S: usize>
+    Changes<'_, B, E, D, L, S>
+{
+    /// Stores a change, and only then makes it.
+    fn make(&mut self, c: Change<'_>) -> Result<Changed, Refused> {
+        self.tree.store(self.backing, &c)?;
+        Ok(self.tree.write(c))
+    }
+
+    fn put(&mut self, dir: DirId, name: &[u8], new: New<'_>) -> Result<Changed, Refused> {
+        let c = self.tree.work_out_make(dir, name, new)?;
+        self.make(c)
+    }
+
+    /// Makes an entry for an object. A directory's ID is refused: it has one
+    /// parent (ADR 0078, rule 7). In a stored directory, so is one of the
+    /// node's own well-known IDs.
+    pub fn link(&mut self, dir: DirId, name: &[u8], id: &[u8; 32]) -> Result<Changed, Refused> {
+        self.tree.changeable(dir)?;
+        if self.tree.is_stored(dir) && is_own_well_known(&self.tree.node, id) {
+            return Err(Refused::NotStorable);
+        }
+        if ObjectId::from_octets(*id).class() == Class::DIRECTORY {
+            return Err(Refused::IsADirectory);
+        }
+        self.put(dir, name, New::Object(id))
+    }
+
+    pub fn link_symbolic(
+        &mut self,
+        dir: DirId,
+        name: &[u8],
+        target: &[u8],
+    ) -> Result<Changed, Refused> {
+        self.tree.changeable(dir)?;
+        if !is_symbolic_target(target) {
+            return Err(Refused::InvalidPath);
+        }
+        self.put(dir, name, New::Symbolic(target))
+    }
+
+    pub fn link_variant(
+        &mut self,
+        dir: DirId,
+        name: &[u8],
+        target: &[u8],
+    ) -> Result<Changed, Refused> {
+        self.tree.changeable(dir)?;
+        check_variant_target(target).map_err(|e| match e {
+            BadTarget::Form => Refused::InvalidPath,
+            BadTarget::Variable => Refused::UnknownVariable,
+        })?;
+        self.put(dir, name, New::Variant(target))
+    }
+
+    /// Makes an empty directory, stored if the one it is in is.
+    pub fn make_directory(&mut self, dir: DirId, name: &[u8]) -> Result<Changed, Refused> {
+        let mut c = self.tree.work_out_make(dir, name, New::Directory)?;
+        if self.tree.is_stored(dir)
+            && let Some((_, object)) = &mut c.makes
+        {
+            let id = self.backing.fresh();
+            let id = id.filter(|id| self.tree.may_be_new(id));
+            *object = Some(id.ok_or(Refused::StorageFailed)?);
+        }
+        self.make(c)
+    }
+
+    /// Removes an entry: an empty directory with `directory`, and anything
+    /// else without.
+    pub fn unlink(&mut self, dir: DirId, name: &[u8], directory: bool) -> Result<Changed, Refused> {
+        let c = self.tree.work_out_unlink(dir, name, directory)?;
+        self.make(c)
+    }
+
+    /// Moves an entry. Both paths start at `dir` and go down from there, so
+    /// neither end is outside it. Nothing is replaced.
+    ///
+    /// The new place gets the lower position of the two, so that whoever
+    /// reads both in order never finds the entry in neither.
+    pub fn rename(&mut self, dir: DirId, from: &[u8], to: &[u8]) -> Result<Changed, Refused> {
+        let c = self.tree.work_out_rename(dir, from, to)?;
+        self.make(c)
     }
 }
 

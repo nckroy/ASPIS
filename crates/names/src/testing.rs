@@ -29,8 +29,14 @@
 //! - and the path, all that is left.
 //!
 //! What a script lacks at its end reads as zeros.
+//!
+//! With `server`, `stored` has the same for directories that are stored: a
+//! store in memory, and the script of the fuzz target `names-stored`.
 
 extern crate std;
+
+#[cfg(feature = "server")]
+pub mod stored;
 
 use std::collections::VecDeque;
 use std::vec::Vec;

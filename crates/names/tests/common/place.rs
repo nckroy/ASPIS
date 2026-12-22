@@ -20,6 +20,7 @@ use aspis_interfaces::aspis::{
 };
 use aspis_names::{
     server::{Directories, LIMITS, Names, Roles, SERVED, WATCHED},
+    stored::{Backing, Volatile},
     tree::{DirId, Tree},
 };
 use aspis_object_id::well_known;
@@ -27,6 +28,7 @@ use aspis_rt::slots::CSlot;
 use aspis_session::{
     Binder, Caller, NotBound, Parts, Session, Space, Stop, Until, Want,
     ids::Prefix,
+    kernel::Kernel as _,
     stream::Pulled,
     testing::{Node, Thread},
 };
@@ -92,11 +94,12 @@ impl Process {
 /// An interface that a grant allows, with these action groups or with all.
 pub type Allows<'g> = (&'static InterfaceMeta, Option<&'g [&'g str]>);
 
-pub struct Place {
+/// `B` is the store that its directories are in.
+pub struct Place<B: Backing + 'static = Volatile> {
     pub node: Node,
     pub server: Process,
     pub names: Rc<RefCell<Names<'static, Thread>>>,
-    pub service: Rc<RefCell<Directories<'static, 'static, Thread>>>,
+    pub service: Rc<RefCell<Directories<'static, 'static, Thread, B>>>,
     /// Who mints the grants, as the root server does.
     root: Process,
     minter: RefCell<grants::Client<Chan>>,
@@ -104,11 +107,27 @@ pub struct Place {
     grants: RefCell<u32>,
     /// The server's free slots before any client came.
     free: u64,
+    /// The eventcounts of those who watch.
+    #[allow(dead_code, reason = "only one of the tests counts them")]
+    eventcounts: [CSlot; WATCHED],
 }
 
 impl Place {
     /// A service that starts at this count.
     pub fn at(count: u64) -> Place {
+        let tree: &'static mut Tree = Box::leak(Box::new(Tree::VACANT));
+        tree.start(count);
+        Place::over(tree, Volatile)
+    }
+
+    pub fn new() -> Place {
+        Place::at(5_000)
+    }
+}
+
+impl<B: Backing + 'static> Place<B> {
+    /// A service over this tree, which was read from this store.
+    pub fn over(tree: &'static mut Tree, backing: B) -> Place<B> {
         let node = Node::new();
         let server = Process::new(&node, || Some(*b"names000"));
         let k = &server.k;
@@ -120,9 +139,7 @@ impl Place {
             k.eventcount(at);
             at
         });
-        let tree: &'static mut Tree = Box::leak(Box::new(Tree::VACANT));
-        tree.start(count);
-        let service = Directories::new(tree, eventcounts, k.clone(), server.space);
+        let service = Directories::stored(tree, backing, eventcounts, k.clone(), server.space);
         let parts = Parts {
             endpoint,
             reply,
@@ -153,6 +170,7 @@ impl Place {
             minter: RefCell::new(minter),
             grants: RefCell::new(0),
             server,
+            eventcounts,
         };
         let (names, service) = (p.names.clone(), p.service.clone());
         let mut buf = [0; 960];
@@ -162,10 +180,6 @@ impl Place {
             assert_eq!(stop, Stop::Canceled);
         });
         p
-    }
-
-    pub fn new() -> Place {
-        Place::at(5_000)
     }
 
     /// Gives a process a grant that has this role and names this object, and
@@ -253,6 +267,13 @@ impl Place {
         self.free - self.server.space.available()
     }
 
+    /// How often each watcher was woken, in all.
+    #[allow(dead_code, reason = "as `eventcounts`")]
+    pub fn bells(&self) -> impl Fn() -> u64 + 'static {
+        let (k, eventcounts) = (self.server.k.clone(), self.eventcounts);
+        move || eventcounts.iter().map(|e| k.count(*e).unwrap()).sum()
+    }
+
     /// How many entries the root has.
     pub fn entries(&self) -> u32 {
         self.service.borrow().tree().len(DirId::ROOT).unwrap()
@@ -301,6 +322,7 @@ impl Client {
         Dir {
             of: directory::Client { channel },
             caller: self.process.caller(),
+            id: None,
         }
     }
 
@@ -321,8 +343,12 @@ impl Client {
 pub type Says = String;
 
 pub fn says(e: CallError<'_, Error<'_>>) -> Says {
-    // Whatever this service refuses, it did nothing.
-    assert_eq!(e.outcome, Outcome::Refused, "{e:?}");
+    // Whatever this service refuses, it did nothing. Only of a store that
+    // failed is that not said.
+    let failed = e
+        .app()
+        .is_some_and(|e| matches!(e, Error::StorageFailed(_)));
+    assert_eq!(e.outcome == Outcome::Refused, !failed, "{e:?}");
     let of = |in_to: bool| if in_to { " of to" } else { "" };
     match e.app() {
         Some(e) => {
@@ -341,7 +367,10 @@ pub fn says(e: CallError<'_, Error<'_>>) -> Says {
 /// Where a walk or an open ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum At {
+    /// One that is volatile.
     Directory,
+    /// One that is stored.
+    Stored([u8; 32]),
     Object([u8; 32]),
     /// The kind, the target and the octets that are done.
     Link(u8, Vec<u8>, u16),
@@ -355,6 +384,9 @@ fn at_link(l: &types::AtLink<'_>) -> At {
 pub struct Dir {
     pub of: directory::Client<Chan>,
     caller: Caller<'static, Thread>,
+    /// Its ID, where `open` gave one: that of a stored one.
+    #[allow(dead_code, reason = "as `eventcounts`")]
+    pub id: Option<[u8; 32]>,
 }
 
 fn octets(s: &(impl AsRef<[u8]> + ?Sized)) -> Bytes<'_> {
@@ -382,9 +414,12 @@ impl Dir {
         };
         match self.of.walk(&NOW, req).map_err(says)?.result {
             types::Walked::Entry(e) => {
-                assert_eq!(e.directory, e.object.is_none());
                 assert_eq!(e.kind.0, if e.directory { 2 } else { 1 });
-                Ok(e.object.map_or(At::Directory, At::Object))
+                Ok(match (e.directory, e.object) {
+                    (true, None) => At::Directory,
+                    (true, Some(id)) => At::Stored(id),
+                    (false, id) => At::Object(id.unwrap()),
+                })
             }
             types::Walked::Link(l) => Ok(at_link(&l)),
             other => panic!("{other:?}"),
@@ -410,7 +445,7 @@ impl Dir {
         let r = got.reply;
         match r.result {
             types::Opened::Directory(h) => {
-                assert_eq!((h.object, r.minor), (None, Some(directory::MINOR)));
+                assert_eq!(r.minor, Some(directory::MINOR));
                 let cap = got
                     .caps
                     .take_session(r.session.unwrap(), &directory::META, 0);
@@ -418,6 +453,7 @@ impl Dir {
                 Ok(Ok(Dir {
                     of: directory::Client { channel },
                     caller: self.caller.clone(),
+                    id: h.object,
                 }))
             }
             types::Opened::Link(l) => {
@@ -532,9 +568,10 @@ impl List {
         match self.of.watch(&NOW, req) {
             Ok(o) => Ok((o.id, o.start)),
             Err(e) => {
-                assert_eq!(e.outcome, Outcome::Refused);
+                let outcome = e.outcome;
                 let e = e.rpc().unwrap();
                 let name = e.name().unwrap();
+                assert_eq!(outcome == Outcome::Refused, name != "internal");
                 Err(match e {
                     idl_rt::error::RpcError::StreamExpired(d) => {
                         format!("{name} {}", d.oldest.unwrap())
