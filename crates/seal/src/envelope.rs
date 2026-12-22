@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use aspis_crypto::aead::{NONCE_LEN, TAG_LEN};
 use zeroize::Zeroizing;
 
-use crate::keys::{KEY_LEN, label};
+use crate::keys::{KEY_LEN, label, wiped};
 use crate::{DataKey, Error, Nonce, Salt, SealCost, Step, UnlockKey, WrappingKey};
 
 /// The one format there is.
@@ -114,8 +114,11 @@ impl Head {
         self.known()?;
         let (_, _, nonce) = self.values()?;
         DataKey::unwrap_with(|out| {
-            key.cipher()
-                .open(nonce.as_bytes(), &self.bound(), &self.wrapped_key, out)?;
+            let bound = self.bound();
+            wiped(|| {
+                key.cipher()
+                    .open(nonce.as_bytes(), &bound, &self.wrapped_key, out)
+            })?;
             Ok(())
         })
     }
@@ -180,12 +183,12 @@ impl Next {
             wrapped_key: [0; WRAPPED_KEY_LEN],
         };
         let bound = head.bound();
-        self.key.cipher().seal(
-            nonce.as_bytes(),
-            &bound,
-            data.octets(),
-            &mut head.wrapped_key,
-        )?;
+        let out = &mut head.wrapped_key;
+        wiped(|| {
+            self.key
+                .cipher()
+                .seal(nonce.as_bytes(), &bound, data.octets(), out)
+        })?;
         Ok(head)
     }
 
@@ -219,8 +222,11 @@ pub fn seal_body(
         return Err(Error::Length);
     }
     let mut body = alloc::vec![0; inside.len() + TAG_LEN];
-    data.body_cipher()
-        .seal(nonce.as_bytes(), &bound_body(record), inside, &mut body)?;
+    let bound = bound_body(record);
+    wiped(|| {
+        data.body_cipher()
+            .seal(nonce.as_bytes(), &bound, inside, &mut body)
+    })?;
     Ok(body)
 }
 
@@ -237,23 +243,31 @@ pub fn open_body(
         return Err(Error::Length);
     }
     let mut inside = Zeroizing::new(alloc::vec![0; body.len() - TAG_LEN]);
-    data.body_cipher()
-        .open(nonce.as_bytes(), &bound_body(record), body, &mut inside)?;
+    let bound = bound_body(record);
+    wiped(|| {
+        data.body_cipher()
+            .open(nonce.as_bytes(), &bound, body, &mut inside)
+    })?;
     Ok(inside)
 }
 
 /// The mark "must renew" of a stored record. `record` is the encoded record,
 /// with its `body` and without `mark`.
 pub fn mark(data: &DataKey, record: &[u8]) -> [u8; MARK_LEN] {
-    let mut tag = data.marker();
-    tag.update(record);
-    tag.finalize()
+    wiped(|| {
+        let mut tag = data.marker();
+        tag.update(record);
+        tag.finalize()
+    })
 }
 
 /// Checks a mark. [`Error::Refused`] for one that wasn't made with this data
 /// key for this record.
 pub fn check_mark(data: &DataKey, record: &[u8], mark: &[u8; MARK_LEN]) -> Result<(), Error> {
-    let mut tag = data.marker();
-    tag.update(record);
-    Ok(tag.verify(mark)?)
+    wiped(|| {
+        let mut tag = data.marker();
+        tag.update(record);
+        tag.verify(mark)
+    })?;
+    Ok(())
 }

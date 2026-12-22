@@ -89,6 +89,20 @@
 //! constant time, and print `..`. They live on the heap, so moving one leaves
 //! no copy on the stack. The unlock key gives its octets to nobody.
 //!
+//! The boot stub has no process isolation, so its old stack counts as
+//! readable. Every operation that uses a key therefore overwrites the stack
+//! below it: [`STACK`] octets, and
+//! [`aspis_crypto::argon2::STACK`] after a derivation. HKDF would otherwise
+//! leave the unlock key's pseudorandom key there, which opens every envelope
+//! of that passphrase without a guess. `crates/rt/tests/seal_secrets.rs`
+//! searches the used stack, and the heap memory that was freed.
+//!
+//! **What isn't cleared:** registers, which can hold pieces of a key until
+//! later code uses them or an interrupt stores them; the passphrase's single
+//! characters on their way from the console to the [`Phrase`]; what the caller
+//! copies out of a [`page`] or an opened body; and the page itself, which its
+//! holder clears.
+//!
 //! # The feature `testing`
 //!
 //! It adds a cost of 256 KiB and one pass, which protects nothing, so that
@@ -114,5 +128,5 @@ pub mod prompt;
 pub use cost::SealCost;
 pub use envelope::{Head, Judged, Next, check_mark, mark, open_body, seal_body};
 pub use error::Error;
-pub use keys::{DataKey, Nonce, Salt, Step, UnlockKey, WrappingKey};
+pub use keys::{DataKey, Nonce, STACK, Salt, Step, UnlockKey, WrappingKey};
 pub use phrase::Phrase;

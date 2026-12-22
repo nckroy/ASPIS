@@ -20,28 +20,45 @@ fn number(t: &Value, key: &str) -> u32 {
     t.get(key).as_u64().try_into().unwrap()
 }
 
-#[test]
-fn openssl() {
+/// Holds each of OpenSSL's tags whose cost `which` accepts to ours, and gives
+/// those costs. The first tag has a salt of 8 octets, which `src/kat.rs`
+/// runs.
+fn openssl(which: impl Fn(Cost) -> bool) -> Vec<(u32, u32)> {
     let v = vectors(include_str!("data/argon2id-openssl.json"));
-    let mut real = 0;
-    let mut ran = 0;
+    let mut ran = Vec::new();
     for t in v.get("tests").as_array() {
-        // The first has a salt of 8 octets, which src/kat.rs runs.
+        assert_eq!(number(t, "lanes"), 1);
+        let cost = Cost::new(number(t, "memoryKiB"), number(t, "passes")).unwrap();
         let Ok(salt) = <[u8; SALT_LEN]>::try_from(field(t, "salt")) else {
             continue;
         };
-        assert_eq!(number(t, "lanes"), 1);
-        let cost = Cost::new(number(t, "memoryKiB"), number(t, "passes")).unwrap();
+        if !which(cost) {
+            continue;
+        }
         let mut memory = Memory::new(cost).unwrap();
         let start = Instant::now();
         let key = derive(&field(t, "passphrase"), &salt, cost, &mut memory).unwrap();
         let name = t.get("tcId").as_str();
         println!("{name}: {:?}", start.elapsed());
         assert_eq!(key.as_bytes(), &array::<32>(t, "tag"), "{name}");
-        ran += 1;
-        real += u32::from((cost.memory_kib(), cost.passes()) == (256 << 10, 3));
+        ran.push((cost.memory_kib(), cost.passes()));
     }
-    assert_eq!((ran, real), (6, 1));
+    ran
+}
+
+/// The least memory that `aspis-seal` accepts, in KiB.
+const REAL_KIB: u32 = 64 << 10;
+
+#[test]
+fn openssl_at_real_costs() {
+    let ran = openssl(|c| c.memory_kib() >= REAL_KIB);
+    assert_eq!(ran, [(64 << 10, 3), (256 << 10, 3)]);
+}
+
+#[test]
+fn openssl_at_weak_costs() {
+    let ran = openssl(|c| c.memory_kib() < REAL_KIB);
+    assert_eq!(ran, [(8, 1), (11, 2), (256, 1), (1024, 3)]);
 }
 
 #[test]

@@ -26,6 +26,8 @@ struct Fake {
     early: usize,
     random: VecDeque<Option<[u8; 16]>>,
     memory: bool,
+    /// Whether old keys can be dropped.
+    drops: bool,
     /// How many calls of `show` work.
     shows: usize,
     shown: String,
@@ -40,6 +42,7 @@ impl Fake {
             early: 0,
             random: [Some([1; 16]), Some([2; 16])].into(),
             memory: true,
+            drops: true,
             shows: 100_000,
             shown: String::new(),
             tried: Vec::new(),
@@ -63,7 +66,7 @@ impl Machine for Fake {
             "keys are dropped before anything shows"
         );
         self.keys.drain(..self.early);
-        Ok(())
+        self.drops.then_some(()).ok_or(ConsoleError)
     }
 
     fn key(&mut self) -> Result<Key, ConsoleError> {
@@ -383,8 +386,101 @@ fn no_memory_ends_it_with_a_word() {
     assert!(fake.shown.ends_with(said));
 }
 
+/// What a terminal shows of `output`, line by line.
+fn screen(output: &str) -> Vec<String> {
+    let mut lines = vec![Vec::new()];
+    let mut at = 0usize;
+    for c in output.chars() {
+        let line = lines.last_mut().unwrap();
+        match c {
+            '\r' => at = 0,
+            '\n' => lines.push(Vec::new()),
+            '\u{8}' => at = at.checked_sub(1).expect("within the line"),
+            c => {
+                if at == line.len() {
+                    line.push(c);
+                } else {
+                    line[at] = c;
+                }
+                at += 1;
+            }
+        }
+    }
+    let text = |l: Vec<char>| l.iter().collect::<String>().trim_end().to_string();
+    lines.into_iter().map(text).collect()
+}
+
+/// A key that is stuck, or a serial line that floods: what is shown for each
+/// key stays bounded, however long the line is, and the line isn't cut.
+#[test]
+fn a_flood_of_characters_shows_little() {
+    let flood = 100_000;
+    let refused = 20;
+    let typed = format!(
+        "{}{}\r{RIGHT}\r",
+        "x".repeat(flood),
+        "\u{e9}".repeat(refused)
+    );
+    let mut fake = Fake::new(&typed).random(&[Some([3; 16])]);
+    let before = fake.shows;
+    assert!(start(&mut fake, &stored()).is_ok());
+    let calls = before - fake.shows;
+    // A line and its new showings have at most 129 stars and 3 texts each.
+    assert!(calls <= (refused + 2) * 132 + 10, "{calls}");
+    assert_eq!(fake.shown.matches("has 15 to 128 characters").count(), 1);
+    assert_eq!(fake.tried, [RIGHT.as_bytes()]);
+}
+
+/// Each character of a line that is too long is counted, though it shows
+/// nothing: it takes as many keys back to be rid of them, and the terminal
+/// shows the stars of what is left.
+#[test]
+fn a_line_that_is_too_long_can_be_taken_back() {
+    let beyond = 300;
+    for (back, stars) in [(171, 129), (172, 128), (173, 127), (beyond, 0)] {
+        for refused in ["", "\u{e9}"] {
+            let typed = format!("{}{refused}{}", "x".repeat(beyond), "\u{8}".repeat(back));
+            let mut fake = Fake::new(&typed);
+            assert_eq!(start(&mut fake, &stored()), Err(Stop::Console));
+            let line = format!("Passphrase: {}", "*".repeat(stars));
+            let shown = screen(&fake.shown).pop().unwrap();
+            assert_eq!(shown, line.trim_end(), "{back} back, {refused:?}");
+        }
+    }
+    // With all of them taken back, nothing of them is left.
+    let typed = format!("{}{}{RIGHT}\r", "x".repeat(300), "\u{7f}".repeat(300));
+    let mut fake = Fake::new(&typed).random(&[Some([3; 16])]);
+    assert!(start(&mut fake, &stored()).is_ok());
+    assert_eq!(fake.tried, [RIGHT.as_bytes()]);
+    // One too few taken back leaves 129, which is refused and never cut.
+    let typed = format!("{}{}\r", "x".repeat(300), "\u{8}".repeat(171));
+    let mut fake = Fake::new(&typed);
+    assert_eq!(start(&mut fake, &stored()), Err(Stop::Console));
+    assert!(fake.tried.is_empty());
+}
+
+/// Keys from before the prompt that can't be dropped would be taken for the
+/// start of the passphrase.
+#[test]
+fn a_console_that_keeps_old_keys_ends_it() {
+    let fake = |typed: &str| {
+        let mut fake = Fake::new(typed);
+        fake.drops = false;
+        fake
+    };
+    let mut on = fake(&format!("{RIGHT}\r"));
+    assert_eq!(start(&mut on, &stored()), Err(Stop::Console));
+    let mut first = fake(&format!("{OTHER}\r{OTHER}\r"));
+    assert_eq!(first_start(&mut first), Err(Stop::Console));
+    for fake in [on, first] {
+        assert_eq!(fake.shown, "");
+        assert_eq!(fake.random.len(), 2);
+        assert!(fake.tried.is_empty() && fake.made.is_empty());
+    }
+}
+
 /// A console that fails ends the prompt wherever it is: at each key and at
-/// each text.
+/// each text. The test above has the third way to fail.
 #[test]
 fn a_console_that_fails_ends_it() {
     let typed = format!("change\r{RIGHT}\r{OTHER}\r{OTHER}\r");

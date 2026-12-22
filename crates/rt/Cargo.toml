@@ -55,9 +55,13 @@ idl-fixtures.workspace = true
 # which aspis-crypto forbids. The library itself is there for the control,
 # which shows what it leaves without aspis-crypto's wrapper, and blake2 to
 # know what to look for.
-aspis-crypto = { workspace = true, features = ["argon2"] }
+aspis-crypto = { workspace = true, features = ["aead", "argon2", "sha2"] }
 argon2 = { workspace = true, features = ["zeroize"] }
 blake2 = { workspace = true, features = ["zeroize"] }
+# How a node's keys are sealed, whose used stack and freed memory
+# `seal_secrets` searches. Without its weak cost, which only its own tests
+# may have.
+aspis-seal = { path = "../seal" }
 
 [lints]
 workspace = true
@@ -153,3 +157,7 @@ path = "tests/copier.rs"
 [[test]]
 name = "argon2_stack"
 path = "tests/argon2_stack.rs"
+
+[[test]]
+name = "seal_secrets"
+path = "tests/seal_secrets.rs"

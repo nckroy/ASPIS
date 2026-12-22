@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What each secret type promises (ADR 0069, rule 5): it clears itself on
-//! drop, compares in constant time, and prints none of its octets. That none
-//! is `Clone` or `Copy` is checked by review of their definitions.
+//! What each secret type promises (ADR 0069, rule 5): it says that it clears
+//! itself on drop, compares in constant time, and prints none of its octets.
+//! That it does clear itself is tested in `crates/rt/tests/seal_secrets.rs`,
+//! which may use `unsafe` to look at freed memory. That none is `Clone` or
+//! `Copy` is checked by review of their definitions.
 
 mod common;
 
@@ -14,7 +16,7 @@ use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
 #[test]
-fn secret_types() {
+fn secret_types_at_a_weak_cost() {
     fn zod<T: ZeroizeOnDrop>() {}
     fn ct<T: ConstantTimeEq + Eq>() {}
     zod::<UnlockKey>();

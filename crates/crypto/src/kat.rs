@@ -1028,7 +1028,7 @@ mod argon2 {
     }
 
     #[test]
-    fn rfc9106_5_3() {
+    fn rfc9106_5_3_at_its_small_cost() {
         let v = vectors(include_str!("../tests/data/rfc9106.json"));
         let t = &v.get("tests").as_array()[0];
         let extra = Extra {

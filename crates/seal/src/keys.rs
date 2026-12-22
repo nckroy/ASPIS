@@ -9,6 +9,7 @@ use core::fmt;
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::argon2::{DerivedKey, Memory, derive};
 use aspis_crypto::mac::{HmacSha256, hkdf_sha256_extract};
+use aspis_crypto::stack;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -16,6 +17,19 @@ use crate::{Error, SealCost};
 
 /// A key's length in octets.
 pub const KEY_LEN: usize = 32;
+
+/// How much stack below its own frame each operation with a key overwrites,
+/// in octets, and [`UnlockKey::derive`] twice as much. The deepest one, the
+/// cipher, uses about 4 KiB in the host tests' build and in a release build,
+/// and `crates/rt/tests/seal_secrets.rs` checks that it is less than half of
+/// this. A caller's stack needs this much and a little more.
+pub const STACK: usize = 16 << 10;
+
+/// Runs `work` with a key, and overwrites the stack that it used. What it
+/// gives has its secrets on the heap.
+pub(crate) fn wiped<T>(work: impl FnOnce() -> T) -> T {
+    stack::wiped::<STACK, T>(work)
+}
 
 /// The labels. Each ends in its one zero octet, so none is the start of
 /// another.
@@ -99,7 +113,9 @@ impl Drop for Octets {
     }
 }
 
-/// HKDF-SHA-256 of `key`, without a salt, with the `info` that `parts` make.
+/// HKDF-SHA-256 of `key`, without a salt, with this `info`. It leaves the
+/// pseudorandom key on the stack, which is as good as `key`: only for use
+/// inside [`wiped`].
 fn hkdf(key: &[u8; KEY_LEN], info: &[u8]) -> Octets {
     let mut out = Octets::zeros();
     hkdf_sha256_extract(None, key)
@@ -161,7 +177,7 @@ impl UnlockKey {
         let (start, end) = info.split_at_mut(label::WRAPPING_KEY.len());
         start.copy_from_slice(label::WRAPPING_KEY);
         end.copy_from_slice(step.as_bytes());
-        WrappingKey(hkdf(self.octets(), &info))
+        WrappingKey(wiped(|| hkdf(self.octets(), &info)))
     }
 
     fn octets(&self) -> &[u8; KEY_LEN] {
@@ -185,6 +201,7 @@ impl WrappingKey {
         &self.0.0
     }
 
+    /// Only for use inside [`wiped`].
     pub(crate) fn cipher(&self) -> ChaCha20Poly1305Key {
         ChaCha20Poly1305Key::from_bytes(self.octets())
     }
@@ -214,10 +231,12 @@ impl DataKey {
         &self.0.0
     }
 
+    /// Only for use inside [`wiped`].
     pub(crate) fn body_cipher(&self) -> ChaCha20Poly1305Key {
         ChaCha20Poly1305Key::from_bytes(&hkdf(self.octets(), label::BODY_KEY).0)
     }
 
+    /// Only for use inside [`wiped`].
     pub(crate) fn marker(&self) -> HmacSha256 {
         HmacSha256::new(&hkdf(self.octets(), label::MARK_KEY).0[..])
     }

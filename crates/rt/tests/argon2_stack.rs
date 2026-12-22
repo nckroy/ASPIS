@@ -3,109 +3,23 @@
 
 //! What a derivation with Argon2id leaves on the stack (ADR 0069, rule 5):
 //! nothing under `aspis_crypto::argon2::derive`, and under the library alone
-//! the last block of the memory, of which the key is a hash. And how deep a derivation goes, which `aspis_crypto::argon2::STACK` must
-//! cover.
-//!
-//! Each derivation runs on a thread whose stack is this test's own memory, so
-//! that it can be read once the thread has ended. It runs below a large frame,
-//! which keeps what the thread does at its end away from what is searched.
+//! the last block of the memory, of which the key is a hash. And how deep a
+//! derivation goes, which `aspis_crypto::argon2::STACK` must cover.
 
-use std::alloc::{Layout, alloc, dealloc};
+mod used_stack;
+
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
 use std::hint::black_box;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use aspis_crypto::argon2::{Cost, DerivedKey, Memory, STACK, derive};
 use blake2::{Blake2b512, Digest};
-
-/// The whole stack, and what lies above the frames of interest.
-const SIZE: usize = 1 << 20;
-const ABOVE: usize = 128 << 10;
-/// What the stack holds before it is used.
-const PAINT: u8 = 0xA5;
+use used_stack::{depth, found, on_own_stack, want};
 
 const PASSPHRASE: &[u8] = b"a phrase that this test looks for";
 const SALT: [u8; 16] = *b"0123456789abcdef";
 /// A weak cost: how much memory there is changes nothing on the stack.
 const KIB: u32 = 256;
-
-/// At least a `pthread_attr_t` on macOS and Linux, which have 64 octets or
-/// fewer.
-#[repr(C, align(16))]
-struct Attributes([u64; 16]);
-
-unsafe extern "C" {
-    fn pthread_attr_init(attr: *mut Attributes) -> c_int;
-    fn pthread_attr_setstack(attr: *mut Attributes, low: *mut c_void, size: usize) -> c_int;
-    fn pthread_attr_destroy(attr: *mut Attributes) -> c_int;
-    fn pthread_create(
-        thread: *mut *mut c_void,
-        attr: *const Attributes,
-        start: extern "C" fn(*mut c_void) -> *mut c_void,
-        arg: *mut c_void,
-    ) -> c_int;
-    fn pthread_join(thread: *mut c_void, value: *mut *mut c_void) -> c_int;
-}
-
-/// What the thread runs, and where the frame that ran it lay.
-struct Job<'a> {
-    run: &'a mut dyn FnMut(),
-    frame: usize,
-}
-
-extern "C" fn start(job: *mut c_void) -> *mut c_void {
-    // SAFETY: `on_own_stack` gives a `Job` that outlives the thread, and
-    // touches it again only after the join.
-    let job = unsafe { &mut *job.cast::<Job<'_>>() };
-    below_a_large_frame(job);
-    std::ptr::null_mut()
-}
-
-#[inline(never)]
-fn below_a_large_frame(job: &mut Job<'_>) {
-    let mut above = [0u8; ABOVE];
-    black_box(&mut above);
-    job.frame = above.as_ptr().addr();
-    (job.run)();
-    black_box(&mut above);
-}
-
-/// Runs `run` on a stack of its own. Gives that stack's octets below the
-/// large frame, lowest first.
-fn on_own_stack(mut run: impl FnMut()) -> Vec<u8> {
-    let layout = Layout::from_size_align(SIZE, 1 << 16).unwrap();
-    let mut job = Job {
-        run: &mut run,
-        frame: 0,
-    };
-    // SAFETY: the block is this function's. While the thread runs, it is the
-    // thread's stack and nobody else touches it, and it is read only after
-    // the join, when every octet has been written. The layout is not empty.
-    unsafe {
-        let low = alloc(layout);
-        assert!(!low.is_null());
-        low.write_bytes(PAINT, SIZE);
-        let mut attr = Attributes([0; 16]);
-        assert_eq!(pthread_attr_init(&mut attr), 0);
-        assert_eq!(pthread_attr_setstack(&mut attr, low.cast(), SIZE), 0);
-        let mut thread = std::ptr::null_mut();
-        let arg = (&raw mut job).cast();
-        assert_eq!(pthread_create(&mut thread, &attr, start, arg), 0);
-        assert_eq!(pthread_join(thread, std::ptr::null_mut()), 0);
-        pthread_attr_destroy(&mut attr);
-        let len = job.frame.checked_sub(low.addr()).unwrap();
-        assert!((SIZE / 2..SIZE - ABOVE).contains(&len), "{len}");
-        let stack = std::slice::from_raw_parts(low, len).to_vec();
-        dealloc(low, layout);
-        stack
-    }
-}
-
-/// How far down the stack was used.
-fn depth(stack: &[u8]) -> usize {
-    stack.len() - stack.iter().position(|b| *b != PAINT).unwrap()
-}
 
 fn params() -> Params {
     // One pass, so the last block that is worked out is the one that the key
@@ -119,11 +33,7 @@ fn params() -> Params {
 /// guesses without the cost.
 fn wanted(key: &[u8; 32]) -> HashMap<[u8; 16], String> {
     let mut out = HashMap::new();
-    let mut add = |name: String, octets: &[u8]| {
-        for (i, piece) in octets.as_chunks::<16>().0.iter().enumerate() {
-            out.insert(*piece, format!("{name}, piece {i}"));
-        }
-    };
+    let mut add = |name: String, octets: &[u8]| want(&mut out, &name, octets);
     // H_0.
     let mut first = Blake2b512::new();
     for n in [1, 32, KIB, 1, 0x13, 2, PASSPHRASE.len() as u32] {
@@ -177,17 +87,6 @@ fn library(blocks: &mut [Block], key: &mut [u8; 32]) {
         .unwrap();
 }
 
-/// What of `wanted` the stack holds, sorted.
-fn found(stack: &[u8], wanted: &HashMap<[u8; 16], String>) -> Vec<String> {
-    let mut names: Vec<String> = stack
-        .array_windows::<16>()
-        .filter_map(|w| wanted.get(w).cloned())
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 fn derived() -> (Vec<u8>, DerivedKey) {
     let cost = Cost::new(KIB, 1).unwrap();
     let mut memory = Memory::new(cost).unwrap();
@@ -225,7 +124,7 @@ fn the_library_alone_leaves_the_last_block_at_a_weak_cost() {
 /// The search finds every kind of value, each put on the stack in turn: the
 /// test above may not meet them all.
 #[test]
-fn the_search_finds_each_value() {
+fn the_search_finds_each_value_at_a_weak_cost() {
     let (_, key) = derived();
     let wanted = wanted(key.as_bytes());
     let first = wanted.iter().filter(|(_, n)| n.ends_with(", piece 0"));

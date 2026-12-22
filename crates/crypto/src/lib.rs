@@ -52,9 +52,10 @@
 //! harness, and later C29's QUIC, where ADR 0003, rule 4 admits AES-128
 //! (rule 2).
 //!
-//! Two modules are built whatever the families: [`algorithm`], the
-//! algorithms' identifiers (rule 6), and [`fuzz`], the entry points C71's
-//! fuzz targets wrap, with the seam for the differential oracle (rule 8).
+//! Three modules are built whatever the families: [`algorithm`], the
+//! algorithms' identifiers (rule 6), [`fuzz`], the entry points C71's
+//! fuzz targets wrap, with the seam for the differential oracle (rule 8),
+//! and [`stack`], which overwrites the stack that work with a key used.
 //!
 //! The rules every module keeps:
 //!
@@ -72,7 +73,9 @@
 //!   libraries' internal stack temporaries (such as ML-DSA's per-signature
 //!   randomness or HMAC's padded key): a server that holds long-term keys
 //!   relies on its process isolation for those. [`argon2`] is the
-//!   exception, and overwrites the stack it used. Nor does it cover rsa's
+//!   exception, and overwrites the stack it used. A program without that
+//!   isolation does the same for the rest with [`stack::wiped`], as
+//!   `aspis-seal` does for the boot stub. Nor does it cover rsa's
 //!   heap memory: rsa leaves key material in blocks it has freed, and even
 //!   a dropped key leaves a copy of one prime there. Every process that
 //!   holds an RSA private key therefore clears memory as it frees it, with
@@ -122,6 +125,7 @@ pub mod quic;
 mod rng;
 #[cfg(feature = "composite")]
 pub(crate) mod rsa;
+pub mod stack;
 #[cfg(feature = "x25519")]
 pub(crate) mod x25519;
 

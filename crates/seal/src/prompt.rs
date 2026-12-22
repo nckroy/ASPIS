@@ -7,11 +7,11 @@
 //!
 //! It waits for a person as long as it takes, and there is no limit on wrong
 //! tries. A console that fails ends it. No character that was typed is ever
-//! shown: each gives a `*`.
+//! shown: each gives a `*`, up to [`MOST_STARS`] on a line.
 
 use alloc::format;
 
-use crate::phrase::Weak;
+use crate::phrase::{MOST, Weak};
 use crate::{Phrase, Salt, Step};
 
 /// A key, as the console reports it.
@@ -148,6 +148,12 @@ const NO_MEMORY: &str =
 const CHANGED: &str =
     "The old one counts until the node has started and says that it was changed.\r\n";
 
+/// The most stars a line shows: one more than a passphrase can have. More
+/// characters than that are counted, but show nothing, so that a key that is
+/// stuck, or a serial line that floods, can't make a line that takes long to
+/// show again.
+pub const MOST_STARS: usize = MOST + 1;
+
 /// The word that replaces the passphrase. It is too short to be one.
 const CHANGE: &str = "change";
 
@@ -230,17 +236,21 @@ impl<'a, M: Machine> Talk<'a, M> {
                     return Ok(phrase);
                 }
                 Key::Char('\u{8}' | '\u{7f}') => {
-                    if phrase.pop() {
+                    if phrase.pop() && phrase.typed() < MOST_STARS {
                         self.on.show("\u{8} \u{8}")?;
                     }
                 }
-                Key::Char(c) if phrase.push(c) => self.on.show("*")?,
+                Key::Char(c) if phrase.push(c) => {
+                    if phrase.typed() <= MOST_STARS {
+                        self.on.show("*")?;
+                    }
+                }
                 Key::Char(_) => {
                     // Said at once: left out without a word, it would make a
                     // passphrase that isn't what its owner believes.
                     self.on.show(REFUSED)?;
                     self.on.show(ask)?;
-                    for _ in 0..phrase.typed() {
+                    for _ in 0..phrase.typed().min(MOST_STARS) {
                         self.on.show("*")?;
                     }
                 }

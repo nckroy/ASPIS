@@ -454,6 +454,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-kil-format",
  "aspis-object-id",
+ "aspis-seal",
  "aspis-startup-block",
  "blake2",
  "idl",

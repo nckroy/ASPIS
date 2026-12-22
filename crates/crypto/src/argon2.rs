@@ -25,14 +25,13 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::hint::black_box;
 
 use argon2::{Algorithm, Argon2, AssociatedData, Block, ParamsBuilder, Version};
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::Error;
 use crate::secret::{Secret, secret_newtype};
+use crate::{Error, stack};
 
 /// The salt's length in octets, which RFC 9106, section 4 recommends.
 pub const SALT_LEN: usize = 16;
@@ -79,9 +78,25 @@ impl Cost {
     }
 }
 
+/// Blocks that clear themselves on drop. The memory owns them, and a test
+/// lends them, so that it can look at them afterwards.
+struct Blocks<B: AsMut<[Block]>>(B);
+
+impl<B: AsMut<[Block]>> Blocks<B> {
+    fn clear(&mut self) {
+        self.0.as_mut().iter_mut().zeroize();
+    }
+}
+
+impl<B: AsMut<[Block]>> Drop for Blocks<B> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// The memory of a derivation. It is cleared after each derivation and on
 /// drop.
-pub struct Memory(Vec<Block>);
+pub struct Memory(Blocks<Vec<Block>>);
 
 impl Memory {
     /// Reserves what `cost` takes. [`Error::OutOfMemory`] if the allocator
@@ -98,17 +113,7 @@ impl Memory {
             .try_reserve_exact(blocks)
             .map_err(|_| Error::OutOfMemory)?;
         memory.resize(blocks, Block::new());
-        Ok(Self(memory))
-    }
-
-    fn clear(&mut self) {
-        self.0.iter_mut().zeroize();
-    }
-}
-
-impl Drop for Memory {
-    fn drop(&mut self) {
-        self.clear();
+        Ok(Self(Blocks(memory)))
     }
 }
 
@@ -116,7 +121,7 @@ impl ZeroizeOnDrop for Memory {}
 
 impl core::fmt::Debug for Memory {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Memory({} KiB, ..)", self.0.len())
+        write!(f, "Memory({} KiB, ..)", self.0.0.len())
     }
 }
 
@@ -173,7 +178,6 @@ pub fn derive(
 }
 
 /// [`derive()`], with [`Extra`] inputs.
-#[inline(never)]
 pub(crate) fn derive_with(
     passphrase: &[u8],
     salt: &[u8],
@@ -182,16 +186,13 @@ pub(crate) fn derive_with(
     memory: &mut Memory,
 ) -> Result<DerivedKey, Error> {
     let mut key = DerivedKey(Box::new(Secret::new(&[0; KEY_LEN])));
-    let done = run(passphrase, salt, cost, extra, memory, key.0.as_mut_bytes());
-    // Both of these start where this frame ends, so the second covers the
-    // first.
-    wipe_stack();
-    memory.clear();
+    let out = key.0.as_mut_bytes();
+    let done = stack::wiped::<STACK, _>(|| run(passphrase, salt, cost, extra, memory, out));
+    memory.0.clear();
     done.map(|()| key)
 }
 
-/// Runs the library in a frame of its own, below the caller's.
-#[inline(never)]
+/// Runs the library, which leaves the memory full.
 fn run(
     passphrase: &[u8],
     salt: &[u8],
@@ -211,19 +212,11 @@ fn run(
         .build()
         .map_err(|_| Error::Length)?;
     Argon2::new_with_secret(extra.secret, Algorithm::Argon2id, Version::V0x13, params)
-        .and_then(|a| a.hash_password_into_with_memory(passphrase, salt, out, &mut memory.0[..]))
+        .and_then(|a| a.hash_password_into_with_memory(passphrase, salt, out, &mut memory.0.0[..]))
         .map_err(|e| match e {
             argon2::Error::MemoryTooLittle => Error::OutOfMemory,
             _ => Error::Length,
         })
-}
-
-/// Overwrites the [`STACK`] octets below the caller's frame.
-#[inline(never)]
-fn wipe_stack() {
-    let mut below = [0u8; STACK];
-    below.zeroize();
-    black_box(&mut below);
 }
 
 #[cfg(test)]
@@ -265,11 +258,29 @@ mod tests {
             &mut key,
         )
         .unwrap();
-        assert!(memory.0.iter().all(|b| b.as_ref().iter().any(|w| *w != 0)));
+        assert!(memory.0.0.iter().all(used));
         let derived = derive(b"words", &[1; 16], cost, &mut memory).unwrap();
         assert_eq!(derived.as_bytes(), &key);
-        assert_eq!(memory.0.len(), 64);
-        assert!(memory.0.iter().all(|b| b.as_ref().iter().all(|w| *w == 0)));
+        assert_eq!(memory.0.0.len(), 64);
+        assert!(!memory.0.0.iter().any(used));
+    }
+
+    /// Whether anything of `block` isn't zero.
+    fn used(block: &Block) -> bool {
+        block.as_ref().iter().any(|w| *w != 0)
+    }
+
+    /// After a derivation the memory is clear already, so this looks at the
+    /// blocks beneath it.
+    #[test]
+    fn blocks_are_cleared_on_drop() {
+        let mut full = Block::new();
+        full.as_mut().fill(u64::MAX);
+        let mut blocks = [full; 3];
+        let lent = Blocks(&mut blocks[..]);
+        assert!(lent.0.iter().all(used));
+        drop(lent);
+        assert!(!blocks.iter().any(used));
     }
 
     #[test]

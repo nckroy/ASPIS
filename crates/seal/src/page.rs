@@ -34,8 +34,6 @@
 use core::hint::black_box;
 use core::sync::atomic::{Ordering, compiler_fence};
 
-use aspis_crypto::Zeroizing;
-
 use crate::keys::KEY_LEN;
 use crate::{DataKey, Error, Next, Salt, Step, WrappingKey};
 
@@ -103,7 +101,7 @@ pub fn read(page: &[u8; LEN]) -> Result<Page, Error> {
         return Err(Error::Format);
     }
     let present = if flags & PRESENT != 0 {
-        Some(DataKey::new(&key(page, DATA_KEY))?)
+        Some(DataKey::new(key(page, DATA_KEY))?)
     } else {
         None
     };
@@ -113,7 +111,7 @@ pub fn read(page: &[u8; LEN]) -> Result<Page, Error> {
             passes: u32::from_le_bytes(field(page, PASSES)),
             salt: Salt::new(field(page, SALT))?,
             step: Step::new(field(page, STEP))?,
-            key: WrappingKey::new(&key(page, WRAPPING_KEY))?,
+            key: WrappingKey::new(key(page, WRAPPING_KEY))?,
         })
     } else {
         None
@@ -127,10 +125,11 @@ fn field<const N: usize>(page: &[u8; LEN], at: usize) -> [u8; N] {
     out
 }
 
-fn key(page: &[u8; LEN], at: usize) -> Zeroizing<[u8; KEY_LEN]> {
-    let mut out = Zeroizing::new([0; KEY_LEN]);
-    out.copy_from_slice(&page[at..at + KEY_LEN]);
-    out
+/// A key where it lies, so that no copy of it is made on the stack.
+fn key(page: &[u8; LEN], at: usize) -> &[u8; KEY_LEN] {
+    page[at..]
+        .first_chunk()
+        .expect("the page's keys end before it does")
 }
 
 /// Makes `data` the present data key and clears the next envelope. For once
