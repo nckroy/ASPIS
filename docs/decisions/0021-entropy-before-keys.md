@@ -89,7 +89,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 - **A crash of the entropy service reboots the node.** A restarted service would have lost its generator's state and closed the gate again ([0082](0082-supervision-of-system-servers.md), rule 2).
 - **The Pi 4 needs a driver before it can enroll.** Its SoC generator's noise source isn't publicly documented, so its credit rate starts conservatively.
 - **Cloned SD (Secure Digital) cards are safe**, because images hold no keys and persisted seeds are never credited.
-- **Time is the other first-boot gate.** The Pi 4 has no battery-backed clock, so enrollment also waits for authenticated time ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7; [0020](0020-realm-certificate-authority.md)).
+- **Time is the other first-boot gate.** The Pi 4 has no battery-backed clock, so enrollment also waits for authenticated time ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7; [0020](0020-realm-certificate-authority.md)). [0088](0088-time-on-a-node-and-between-nodes.md), rule 8, proposed, lists what waits for it. The node starts without it, and refuses only what needs a date.
 - **IDs before the gate need no randomness.** Only reserved IDs are used before the gate (rule 3), and they, like the node's well-known IDs, have the random field 0 ([0070](0070-the-object-id-format.md), rule 6). Rule 5 orders storing the genesis key before any ID under its authority is written.
 - **Reproducible tests** need a seed hook in test builds that production builds can't contain.
 

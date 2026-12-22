@@ -66,7 +66,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
    - The count starts near zero at boot, never goes back and doesn't wrap in any lifetime a node will have.
    - The kernel interface library converts nanoseconds to counts, so programs never see the counter's frequency.
    - A deadline in a message between nodes is a duration, never a count, since each node's count is its own. It is encoded as the nanoseconds remaining ([0064](0064-the-call-header-and-wire-encoding.md), rule 12).
-6. **Wall time lives in user space.** The kernel knows no date or time of day. A user-space time service supplies wall time, once the node has authenticated time. Log records ([0042](0042-log-ring-and-panic-path.md), rule 2) and deadlines use the count.
+6. **Wall time lives in user space.** The kernel knows no date or time of day. A user-space time service supplies wall time, once the node has authenticated time ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). Log records ([0042](0042-log-ring-and-panic-path.md), rule 2) and deadlines use the count.
 
 ## Consequences
 

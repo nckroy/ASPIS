@@ -52,7 +52,7 @@ The [security tokens design note](../design/security-tokens.md) works through th
    - Some peers outside ASPIS can't verify composite signatures. Tokens for them are signed with a separate key: ML-DSA-65 where the peer accepts it, and a classical algorithm only otherwise ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 5). ASPIS never accepts those tokens back.
    - **Classical signing keys that ASPIS holds are RSA.** Where a key that ASPIS signs with must be classical, it is RSA with a modulus of at least 3,072 bits (`PS256`, or `RS256` where the peer needs it), never ECDSA or EdDSA ([0003](0003-hybrid-post-quantum-cryptography.md), Consequences). The rule covers keys for external tokens, for external federation topologies and for the realm's edge. It doesn't limit what outside parties sign with: which of their algorithms the edge accepts is decided with D105 and D137 ([design backlog](../design/design-backlog.md)).
    - In external federation topologies, the realm's federation keys use the algorithms the topology mandates: ML-DSA-65 where it is accepted, and otherwise a classical algorithm that the rule above allows. They sign only statements and tokens that leave the realm. Between ASPIS realms, federation keys use the composite algorithm of rule 3 ([0017](0017-openid-federation-membership.md), rule 6).
-7. **Time is security-critical.** Token validity depends on clocks, so authenticated time synchronization becomes a requirement. Its design is a design-session item.
+7. **Time is security-critical.** Token validity depends on clocks, so authenticated time synchronization becomes a requirement. [0088](0088-time-on-a-node-and-between-nodes.md), proposed, is its design.
 
 ## Consequences
 
