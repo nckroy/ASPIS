@@ -210,6 +210,7 @@ fn peer(
     let (answer, asked) = validate(&input.candidates, false);
     assert_eq!(other_way, answer.is_ok(), "the order matters");
     let answer = answer?;
+    assert!(input.candidates.len() <= MAX_CANDIDATES, "too many");
 
     // The last two checks said that the root signed the CA's certificate,
     // and the CA's key the leaf.

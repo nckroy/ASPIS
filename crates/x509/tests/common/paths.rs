@@ -317,6 +317,43 @@ fn leaf_changes(valid: &Path, add: &mut Add<'_>) {
             },
         );
     }
+    // A name that the leaf's own CA may not give.
+    let own = valid.realm.as_str();
+    let other = if own == pki::PARTNER {
+        "realm.test"
+    } else {
+        pki::PARTNER
+    };
+    for (what, realm) in [
+        ("another realm", other.to_owned()),
+        ("a domain below the realm's", format!("a.{own}")),
+        ("a domain that ends as the realm's", format!("x{own}")),
+    ] {
+        let id = match valid.purpose {
+            Purpose::RpcNode => node_id(),
+            Purpose::Workload => pki::workload().to_string(),
+            // Any host below the realm's domain is a server's to have.
+            Purpose::HttpsServer { .. } if realm.starts_with("a.") => continue,
+            Purpose::HttpsServer { host } => {
+                add(
+                    &format!("leaf named in {what}"),
+                    bad(E::SubjectAltName),
+                    &|p| {
+                        set_san(&mut p.leaf, &[text(0x82, host), text(0x82, &realm)]);
+                    },
+                );
+                continue;
+            }
+        };
+        let name = text(0x86, &format!("spiffe://{realm}/{id}"));
+        add(
+            &format!("leaf named in {what}"),
+            Err(PathError::Realm),
+            &|p| {
+                set_san(&mut p.leaf, std::slice::from_ref(&name));
+            },
+        );
+    }
 }
 
 /// An extension that a certificate gets: what it is, its OBJECT IDENTIFIER,
@@ -458,6 +495,18 @@ fn question_changes(valid: &Path, add: &mut Add<'_>) {
     add("a time after the root", Err(PathError::RootDates), &|p| {
         p.now = before + life::ROOT + 1;
     });
+    // The root is what has expired: the rest is in its dates.
+    add(
+        "a path that outlives the root",
+        Err(PathError::RootDates),
+        &|p| {
+            p.now = before + life::ROOT + 1;
+            p.ca.parts.not_before = date(b"451231235900Z");
+            p.ca.parts.not_after = date(b"481230235859Z");
+            p.leaf.parts.not_before = date(b"461231235900Z");
+            p.leaf.parts.not_after = date(b"470101225859Z");
+        },
+    );
     add("a time after the leaf", Err(PathError::Dates), &|p| {
         p.now = before + 30 * life::DAY;
     });
