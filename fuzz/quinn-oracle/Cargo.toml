@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# aspis-quic, over the vendored and patched quinn-proto, against the
+# published quinn-proto (C29), and the heap that aspis-quic uses.
+#
+# It is a package of its own, which `cargo xtask test` runs in a command of
+# its own, as x509-oracle is: no other test then builds with its features.
+# It shows that ASPIS's patches keep quinn's behavior on the wire. Both ends
+# have aspis-quic's TLS, so it doesn't show that another TLS library
+# understands ASPIS: quinn's own adapter needs ring or aws-lc-rs, and
+# neither has the group and the signature that ASPIS uses.
+[package]
+name = "quinn-oracle"
+description = "aspis-quic against the published quinn-proto (C29)"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+authors = ["Nicole Roy"]
+publish = false
+rust-version = "1.100"
+# Declare each new file in tests/ here: iCloud's conflict copies would
+# otherwise be built as tests.
+autotests = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[dev-dependencies]
+aspis-crypto = { path = "../../crates/crypto", features = ["composite", "sha3", "aead", "sha2"] }
+aspis-quic = { path = "../../crates/quic" }
+fuzz-alloc = { path = "../alloc" }
+# The published crate, in fuzz/ only. Without its features it has no TLS.
+quinn-proto = { version = "=0.11.19", default-features = false }
+rustls = { version = "=0.24.0-dev.4", default-features = false }
+bytes = "1.12.2"
+zeroize = "1.9.2"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+
+[[test]]
+name = "heap"
+path = "tests/heap.rs"

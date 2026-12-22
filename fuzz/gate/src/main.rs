@@ -378,6 +378,20 @@ pub fn build() {
         "sources",
     ]));
 
+    //    And the product's own, against its lock file (C29).
+    run_cmd(cargo().args([
+        "deny",
+        "--manifest-path",
+        "Cargo.toml",
+        "--workspace",
+        "--config",
+        "deny.toml",
+        "check",
+        "licenses",
+        "bans",
+        "sources",
+    ]));
+
     // 5. Every target, with no sanitizer, and never -O: the oracle needs
     //    the debug assertions and overflow checks (ADR 0068, rule 2).
     //    RUSTFLAGS is set, never inherited: the backends that

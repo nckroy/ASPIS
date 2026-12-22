@@ -238,6 +238,8 @@ struct Progress {
     outbox: Arc<Outbox>,
     signed: Option<Signed>,
     approved: Option<Approved>,
+    /// The approved chain's key.
+    key: Option<Arc<composite::CompositeVerifyingKey>>,
     verified: Option<[u8; 32]>,
     question: Option<Question>,
     /// This node's transport parameters, encoded.
@@ -315,6 +317,7 @@ impl Handshake {
                 outbox: Outbox::new(),
                 signed: None,
                 approved: None,
+                key: None,
                 verified: None,
                 question: None,
                 parameters,
@@ -473,9 +476,10 @@ impl Handshake {
                 });
             }
             (Ask::Verdict { .. }, Answer::Approved { key, .. }) => {
+                let key = progress.key.insert(Arc::new(key));
                 progress.approved = Some(Approved {
                     chain: question.id,
-                    key: Arc::new(key),
+                    key: Arc::downgrade(key),
                 });
             }
             (Ask::Verdict { .. }, Answer::Refused { .. }) => {
@@ -582,6 +586,8 @@ impl Handshake {
             self.peer = progress.approved.as_ref().map(|a| a.chain);
             // The seed, the answers and the peer's octets are done with.
             self.progress = None;
+            // It is empty, but as large as all that the peer sent.
+            run.pending = Vec::new();
         }
         self.run = Some(run);
         Ok(news)

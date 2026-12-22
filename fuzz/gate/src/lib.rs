@@ -85,6 +85,7 @@ pub mod names_target;
 pub mod net_targets;
 pub mod object_id_targets;
 pub mod oracle;
+pub mod quic_targets;
 pub mod repo;
 pub mod seeds;
 pub mod store_targets;
@@ -1768,6 +1769,28 @@ pub const NET_STACK: Target = Target {
     dict: dict::net_frame,
 };
 
+/// What a peer's datagrams do to an endpoint and a connection of the
+/// vendored quinn-proto, under keys that the target knows (C29;
+/// [`quic_targets`]). QUIC has no ABNF here: RFC 9000's own notation
+/// describes it.
+pub const QUIC_DATAGRAM: Target = Target {
+    name: "quic-datagram",
+    chunk: "C29",
+    adr: "0064, rule 12; 0068, rules 2, 4 and 5",
+    paths: &["third_party/quinn-proto", "crates/quic-std"],
+    extra_paths: &["Cargo.toml"],
+    max_len: quic_targets::INPUT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: quic_targets::datagram,
+    kinds: quic_targets::DATAGRAM_KINDS,
+    kinds_of: quic_targets::datagram_kinds,
+    seeds: quic_targets::datagram_seeds,
+    dict: quic_targets::datagram_dict,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1795,8 +1818,9 @@ pub const NET_STACK: Target = Target {
 /// ([`x509_targets`]), the authorization tree's three `tree-` rows (C27;
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
-/// [`key_targets`]), and the network's two `net-` rows (C75;
-/// [`net_targets`]), which are last. The order matters: the nightly deals
+/// [`key_targets`]), the network's two `net-` rows (C75; [`net_targets`]),
+/// and C29's `quic-datagram` ([`quic_targets`]), which is last. The order
+/// matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1864,12 +1888,13 @@ pub const TARGETS: &[Target] = &[
     KEY_RECORD,
     NET_FRAME,
     NET_STACK,
+    QUIC_DATAGRAM,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 62
+/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 63
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

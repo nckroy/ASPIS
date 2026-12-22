@@ -779,11 +779,12 @@ fn an_approval_is_for_one_chain() {
     };
     let good: &[&[u8]] = &[b"leaf", b"issuer"];
     let outbox = Outbox::new();
+    let key = Arc::new(Peer::pair()[0].key.verifying_key().clone());
     let verifier = Verifier {
         outbox: outbox.clone(),
         approved: Some(Approved {
             chain: chain_id(good.iter().copied()),
-            key: Arc::new(Peer::pair()[0].key.verifying_key().clone()),
+            key: Arc::downgrade(&key),
         }),
         verified: None,
     };

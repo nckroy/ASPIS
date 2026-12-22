@@ -7,7 +7,9 @@
 //! there. One that is missing goes into the [`Outbox`], and rustls gets an
 //! error, which ends the run.
 
-use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use alloc::boxed::Box;
+use alloc::sync::{Arc, Weak};
+use alloc::{vec, vec::Vec};
 use core::fmt;
 use core::hash::Hasher;
 
@@ -36,7 +38,10 @@ fn stop() -> Error {
 #[derive(Clone)]
 pub(crate) struct Approved {
     pub(crate) chain: [u8; 32],
-    pub(crate) key: Arc<CompositeVerifyingKey>,
+    /// The handshake holds it, and drops it when it is complete. rustls
+    /// keeps a client's verifier for as long as the connection lasts, and
+    /// this key is 50 KiB.
+    pub(crate) key: Weak<CompositeVerifyingKey>,
 }
 
 /// Says that a chain is good if the caller said so, and asks otherwise.
@@ -91,9 +96,8 @@ impl Verifier {
         let id = id.finalize();
         if self.verified != Some(id) {
             let signature = CompositeSignature::from_bytes(input.signature.signature());
-            approved
-                .key
-                .verify(input.message, CONTEXT, &signature.map_err(|_| bad())?)
+            let key = approved.key.upgrade().ok_or_else(bad)?;
+            key.verify(input.message, CONTEXT, &signature.map_err(|_| bad())?)
                 .map_err(|_| bad())?;
         }
         self.outbox.set_verified(&id);
