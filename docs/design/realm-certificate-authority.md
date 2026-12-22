@@ -3,10 +3,10 @@
 
 # The realm as its own certificate authority
 
-*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md).*
+*2026-11-24, updated 2026-12-21. Input to the design session. The decisions it led to are recorded in [ADR 0020](../decisions/0020-realm-certificate-authority.md). The exact certificate profile is ADR 0083's, which is Proposed.*
 
 1. [The tenet](#1-the-tenet)
-2. [Standards status](#2-standards-status-november-2026)
+2. [Standards status](#2-standards-status-december-2026)
 3. [The hierarchy](#3-the-hierarchy)
 4. [Certificate profiles](#4-certificate-profiles)
 5. [Intermediates as CSRs](#5-intermediates-as-csrs)
@@ -18,7 +18,7 @@
 
 The realm is its own certificate authority (CA) for RPC and HTTPS across the realm. Its intermediate CAs are exposed as certificate signing requests (CSRs), which other PKIs can import or cross-sign. The certificates are hybrid post-quantum TLS certificates.
 
-## 2. Standards status, November 2026
+## 2. Standards status, December 2026
 
 | Standard | Status | Role in ASPIS |
 |---|---|---|
@@ -29,14 +29,15 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 | ML-DSA in X.509 (RFC 9881) | Proposed Standard, October 2025 [RFC9881] | ML-DSA alone in certificates |
 | Composite ML-DSA in X.509 (RFC 10073) | Proposed Standard, November 2026 [RFC10073] | `id-MLDSA65-RSA3072-PSS-SHA512` (OID 1.3.6.1.5.5.7.6.41) for every realm certificate, CSR and CRL, matching [0003](../decisions/0003-hybrid-post-quantum-cryptography.md) rule 2 |
 | ML-DSA in TLS 1.3 (`draft-ietf-tls-mldsa`) | Revision -06. In the RFC Editor queue as Informational, on a stream hold [TLS-MLDSA] | Codepoints for ML-DSA alone: `mldsa65` is 0x0905 |
-| Composite ML-DSA in TLS 1.3 (`draft-ietf-tls-composite-mldsa`) | Working-group draft, revision -00, October 2026. Codepoints still TBD [TLS-COMPOSITE] | `mldsa65_rsa3072_pss_sha512` for `CertificateVerify` |
-| TLS Trust Anchor Identifiers (`draft-ietf-tls-trust-anchor-ids`) | Working-group draft, revision -07, November 2026 [TAI] | Choosing which chain to send when an intermediate has several issuers |
+| Composite ML-DSA in TLS 1.3 (`draft-ietf-tls-composite-mldsa`) | Working-group draft, revision -01, 21 December 2026. Requests 0x0A10 for our algorithm, which IANA hasn't assigned [TLS-COMPOSITE] | `mldsa65_rsa3072_pss_sha512` for `CertificateVerify` |
+| TLS Trust Anchor Identifiers (`draft-ietf-tls-trust-anchor-ids`) | Working-group draft, revision -08, December 2026 [TAI] | Choosing which chain to send when an intermediate has several issuers |
 | TLS AuthKEM (`draft-celi-wiggers-tls-authkem`) | Individual draft, revision -08, October 2026; not adopted [AUTHKEM] | KEM-based authentication; a possible later suite |
-| Merkle Tree Certificates (`draft-ietf-plants-merkle-tree-certs`) | PLANTS working-group draft, revision -08, November 2026 [MTC] | Public post-quantum certificates at the edge, later |
+| Merkle Tree Certificates (`draft-ietf-plants-merkle-tree-certs`) | PLANTS working-group draft, revision -09, December 2026 [MTC] | Public post-quantum certificates at the edge, later |
 | Related Certificates (RFC 9763) | Proposed Standard, June 2025 [RFC9763] | The dual-certificate alternative, not chosen |
 | PQ/T hybrid terminology (RFC 9794) | Informational, June 2025 [RFC9794] | Vocabulary: a "PQ/T hybrid certificate" holds keys for two or more component algorithms |
 | PKCS #10 (RFC 2986) and PKCS #9 attributes (RFC 2985) | Informational | The CSR format, and the `extensionRequest` attribute |
-| X.509 profile (RFC 5280), path building (RFC 4158), CP/CPS framework (RFC 3647) | Proposed Standard; Informational; Informational | Certificates, CRLs and name constraints; validation through cross-certificates; the realm's certificate policy |
+| X.509 profile (RFC 5280, updated by RFCs 6818, 9549, 9598, 9608, 9618, 9925 and 10007), path building (RFC 4158), CP/CPS framework (RFC 3647) | Proposed Standard; Informational; Informational | Certificates, CRLs and name constraints; validation through cross-certificates; the realm's certificate policy |
+| `noRevAvail` (RFC 9608) | Proposed Standard, June 2024 [RFC9608] | Says in a leaf certificate that its issuer publishes no revocation data |
 | WIMSE Workload Identifier (`draft-ietf-wimse-identifier`) | Working-group draft, revision -04, October 2026 [WIMSE-ID] | The URI form for node and workload identities, with the `spiffe` scheme ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md)) |
 | WIMSE Workload Authentication Using Mutual TLS (`draft-ietf-wimse-mutual-tls`) | Working-group draft, revision -03, October 2026 [WIMSE-MTLS] | The model for identity in mutual TLS |
 | OAuth mutual-TLS client authentication (RFC 8705) | Proposed Standard | Workloads authenticating to external authorization servers |
@@ -56,7 +57,7 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 **TLS**
 
 - RFC 10024 marks `X25519MLKEM768` as Recommended [RFC10024].
-- The composite TLS signature schemes have names but no codepoints. In `draft-ietf-tls-composite-mldsa-00`, `mldsa65_rsa3072_pss_sha512` is "TBD13" [TLS-COMPOSITE]. TLS reserves 0xFE00–0xFFFF for private use [RFC9846].
+- The composite TLS signature schemes have names but no assigned codepoints. `draft-ietf-tls-composite-mldsa-01` requests 0x0A10 for `mldsa65_rsa3072_pss_sha512` [TLS-COMPOSITE]. TLS reserves 0xFE00–0xFFFF for private use [RFC9846].
 - Trust Anchor Identifiers let a client say which trust anchors it holds, so that a server with several certification paths can send the right one [TAI].
 
 **The Web PKI**
@@ -77,6 +78,7 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 **Paths and constraints**
 
 - RFC 5280 defines URI name constraints over the URI's host only (§4.2.1.10). **Analysis.** A URI with no host, such as `urn:uuid:…`, therefore can't be confined by a name constraint. Implementations either reject it or let it through.
+- A name constraint applies only to names of its own kind (RFC 5280 §4.2.1.10). **Analysis.** An HTTPS CA limited only to DNS names could still issue a node's identity URI, so each intermediate needs a constraint for every kind of name.
 - A CA's AIA `caIssuers` URL may point to a certs-only CMS bundle of every certificate issued to that CA (RFC 5280 §4.2.2.1). That is how path builders find cross-certificates (RFC 4158).
 - A QUIC server must not send more than three times the bytes it has received until it validates the client's address (RFC 9000 §8.1).
 
@@ -86,6 +88,7 @@ The realm is its own certificate authority (CA) for RPC and HTTPS across the rea
 flowchart TB
     root["Realm root CA: offline, self-signed"] --> rpc["RPC CA"]
     root --> https["HTTPS CA"]
+    root --> tree["Tree-signing key's certificate"]
     rpc --> node["Node certificates"]
     rpc --> wl["Workload certificates"]
     https --> srv["Server certificates"]
@@ -101,6 +104,7 @@ Dotted arrows are cross-certificates.
 - It signs only:
   - intermediate certificates;
   - cross-certificates for other realms' intermediates;
+  - the certificate of the key that signs authorization-tree roots, which can issue nothing;
   - its CRL.
 - It signs in a ceremony and is otherwise offline.
 - Its key is used for nothing else. It is separate from the key that signs authorization-tree roots ([0016](../decisions/0016-authorization-sparse-merkle-tree.md)) and from the federation keys ([0017](../decisions/0017-openid-federation-membership.md)).
@@ -122,20 +126,23 @@ Dotted arrows are cross-certificates.
 | Certificate | Issuer | Names | Key use | Lifetime | Revocation |
 |---|---|---|---|---|---|
 | Root | Itself | The realm root's distinguished name | `keyCertSign`, `cRLSign` | Long; set in the design session | Relying parties remove the anchor |
-| RPC CA | The root, plus any cross-signers | URI subjectAltName: `spiffe://<realm-domain>` ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 3). Name constraints: URIs whose host is the realm's trust domain | `keyCertSign`, `cRLSign`; path length 0 | Years, overlapping its successor | The root's CRL and the tree |
-| HTTPS CA | The root, plus any cross-signers | Name constraints: DNS names in the realm's domain | `keyCertSign`, `cRLSign`; path length 0 | Years, overlapping its successor | The root's CRL and the tree |
+| RPC CA | The root, plus any cross-signers | URI subjectAltName: `spiffe://<realm-domain>` ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 3). Name constraints: URIs whose host is the realm's trust domain; no DNS names or IP addresses | `keyCertSign`, `cRLSign`; path length 0 | Years, overlapping its successor | The root's CRL and the tree |
+| HTTPS CA | The root, plus any cross-signers | Name constraints: DNS names in the realm's domain; no IP addresses, and no URI that names a real host | `keyCertSign`, `cRLSign`; path length 0 | Years, overlapping its successor | The root's CRL and the tree |
 | Node | RPC CA | One URI subjectAltName: the node's identity URI | `digitalSignature`; `serverAuth` and `clientAuth` | Seven days at most | The tree; expiry outside ASPIS |
-| Workload | RPC CA | One URI subjectAltName: the workload's identity URI | `digitalSignature`; `clientAuth`, plus `serverAuth` if it serves | Seven days at most | The tree; expiry outside ASPIS |
+| Workload | RPC CA | One URI subjectAltName: the workload's identity URI | `digitalSignature`; `serverAuth` and `clientAuth`, which the X.509-SVID standard requires together | Seven days at most | The tree; expiry outside ASPIS |
 | HTTPS server | HTTPS CA | DNS names in the realm's domain | `digitalSignature`; `serverAuth` | Seven days at most | The tree; expiry outside ASPIS |
+| Tree-signing key | The root | A distinguished name in the CAs' style, and no subjectAltName | `digitalSignature`; ASPIS's own critical extended key usage | Years | The root's CRL, inside ASPIS and outside |
 
 Every certificate:
 
 - uses `id-MLDSA65-RSA3072-PSS-SHA512`;
-- carries the realm's certificate policy OID;
-- has a serial number with at least 64 random bits, within RFC 5280's 20 octets;
-- has an AIA `caIssuers` URL that points to its issuer's bundle (see [§5.4](#54-every-path-is-discoverable)).
+- has a serial number with at least 64 random bits, within RFC 5280's 20 octets.
 
-Only CA certificates carry CRL distribution points.
+Some extensions depend on the certificate:
+
+- The intermediates and what they issue carry the realm's certificate policy OID.
+- What an intermediate issues has an AIA `caIssuers` URL that points to its issuer's bundle (see [§5.4](#54-every-path-is-discoverable)). An intermediate has none: its issuer is the root, which a verifier already holds.
+- Only the intermediates' certificates and the tree-signing key's carry a CRL distribution point.
 
 **The founding node's initial certificate** is the one certificate in force that no CA issues. During the realm-creation ceremony no decision point runs yet, so the RPC CA can't certify the founding node. The node instead signs its initial certificate with its own genesis key. The certified key is its operational TLS key. Like a node certificate, it has one URI subjectAltName, the node's identity URI, uses `id-MLDSA65-RSA3072-PSS-SHA512` and lives seven days at most. The ceremony records it in the authorization tree's genesis state. Only the founding node uses it, since it doesn't chain to the realm's root. Once its decision point runs, the node renews with the RPC CA, before any other node enrolls, and the initial certificate is revoked in the tree. Decided: [0029](../decisions/0029-founding-node-self-signed-certificate.md), rules 1–5; [0020](../decisions/0020-realm-certificate-authority.md), rules 4 and 6.
 
@@ -163,8 +170,10 @@ Each intermediate's CSR is a PKCS #10 request (RFC 2986). It carries:
 - **An `extensionRequest` attribute** (RFC 2985) proposing the constraints a signer should apply:
   - `basicConstraints`: CA, path length 0;
   - `keyUsage`: `keyCertSign` and `cRLSign`;
-  - `nameConstraints`: permitted DNS names in the realm's domain (HTTPS CA), or URIs whose host is the realm's trust domain (RPC CA);
-  - `certificatePolicies`: the realm's policy OID.
+  - `nameConstraints`: permitted DNS names in the realm's domain (HTTPS CA), or URIs whose host is the realm's trust domain (RPC CA), with the exclusions of [§4](#4-certificate-profiles);
+  - `certificatePolicies`: the realm's policy OID;
+  - `subjectKeyIdentifier` and `extKeyUsage`, so that every signer issues matching certificates;
+  - `subjectAltName`, for the RPC CA: `spiffe://<realm-domain>`.
 
 A signer may apply tighter constraints, map its own policies onto the realm's, or require an explicit policy. The realm publishes its certificate policy in RFC 3647's framework so that signers can do that mapping.
 
@@ -330,6 +339,7 @@ sequenceDiagram
 - [RFC10024] Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3: https://www.rfc-editor.org/info/rfc10024
 - [RFC9881] ML-DSA in X.509: https://datatracker.ietf.org/doc/draft-ietf-lamps-dilithium-certificates/
 - [RFC10073] Composite ML-DSA for use in X.509: https://www.rfc-editor.org/info/rfc10073 and https://www.rfc-editor.org/rfc/rfc10073.html
+- [RFC9608] No Revocation Available for X.509 Public Key Certificates: https://www.rfc-editor.org/info/rfc9608
 - [TLS-MLDSA] ML-DSA in TLS 1.3: https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/
 - [TLS-COMPOSITE] Composite ML-DSA in TLS 1.3: https://datatracker.ietf.org/doc/draft-ietf-tls-composite-mldsa/
 - [TAI] TLS Trust Anchor Identifiers: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
