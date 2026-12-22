@@ -100,6 +100,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - A manager never resolves `..`, and refuses a path that contains it. So a directory capability never reaches its parent.
    - Because links are expanded first and a directory has one parent (rule 7), this `..` is POSIX's physical one.
    - A path that doesn't begin with `/` starts at an open directory. That directory counts as one more prefix (rule 10), at its own path, and goes before a prefix of the table at the same path: it is what the caller holds.
+   - **It counts only until the path leaves it:** by a `..` above it, or by a link whose target begins with `/`. It never counts for a path that begins with `/`. Such a name is what the table says now, as with POSIX's `openat`. The open directory may have been renamed, and another made in its place.
 9. **Variant links and symbolic links are entry kinds of their own.**
    - **A variant link** is made by a native call, never by POSIX `symlink`. Its target may use `$(NAME)` with one of a fixed set of variables: `SYSTYPE` (the personality), `ARCH`, `NODE` and `REALM`. The process's spawner sets their values with its namespace (rule 10). The program's environment never does, so a caller can't steer what a trusted program opens.
    - **A symbolic link** holds an opaque target of octets, which no manager interprets. The client runtime follows it, as POSIX resolves one: a target that begins with `/` from the process's root, any other from the link's directory. POSIX `symlink` and `readlink` map onto it.
@@ -122,6 +123,8 @@ Claude drafted this record from the options set out for the project owner, who a
     - **All stored directories are read when the name service starts.** It has room for 64 directories and 512 entries, and an entry that isn't in memory can't make a walk fail half way.
     - **A directory whose record is wrong is `damaged`,** and no other is. It answers so to everything, and its entry can't be removed or renamed, since nobody knows what it holds.
     - **When the store can't say whether a commit was made,** the client gets `storage_failed`, which promises nothing about the change. The directories of that commit answer so to everything until the name service has started again and read what is there.
+    - **A store without room refuses a removal too.** It is written before it is made. The client gets `directory_full`, and nothing has changed.
+    - **A record's positions can't use up those of other directories.** Positions stay below 2^63, and a change that would need a higher one is refused. A stored position of 2^62 or more, which no manager reaches by itself, counts for its own directory alone. So such a directory may take no more changes, and every other goes on.
     - **A stored directory has an ID, so it serves `aspis.base/1`** ([0014](0014-versioned-object-apis.md), rule 5), and may be bound by that ID. The bind needs a grant that names the ID. A grant for `/` is enough for `/` alone, by its ID or by `0xf001`. Otherwise a client could reach a directory by its ID without the right to look names up (rule 6).
     - **A tree is of one kind.** A new directory is stored exactly when its parent is, and a rename between a stored and a volatile directory is refused.
 12. **Shared mounts are entries, and per-process views are the namespace table.**
