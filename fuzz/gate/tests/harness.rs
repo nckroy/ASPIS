@@ -628,8 +628,8 @@ fn a_change_selects_its_targets() {
     // vectors, which the crypto targets' seeds are made from. C28's five
     // are certificates, whose keys and signatures it reads. The tree-
     // targets hash with it, and verify a composite signature. key-record
-    // opens keys, and `net-stack`'s identifiers and random numbers are its
-    // hashes.
+    // opens keys, `net-stack`'s identifiers and random numbers are its
+    // hashes, and `quic-handshake`'s TLS has all its cryptography from it.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -643,7 +643,7 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
-    let last = and(&tree, &["key-record", "net-stack"]);
+    let last = and(&tree, &["key-record", "net-stack", "quic-handshake"]);
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
@@ -660,13 +660,14 @@ fn a_change_selects_its_targets() {
     assert_eq!(boot.last(), Some(&"boot-manifest"));
     // The root manifest pins aspis-crypto's primitives, their versions and
     // features, in `[workspace.dependencies]`, initfs's SHA-512,
-    // aspis-x509's decoder, and the vendored quinn-proto's `bytes`; a
+    // aspis-x509's decoder, the vendored quinn-proto's `bytes` and
+    // aspis-quic's rustls; a
     // crate's own manifest isn't the root one.
     assert_eq!(
         names(&["Cargo.toml"]),
         and(
-            &and(&and(&and(&own, &["initfs-parse"]), &x509), &last),
-            &["quic-datagram"]
+            &and(&and(&and(&own, &["initfs-parse"]), &x509), &tree),
+            &["key-record", "net-stack", "quic-datagram", "quic-handshake"]
         )
     );
     // C29's vendored quinn-proto, and what it has in place of std.
@@ -676,6 +677,7 @@ fn a_change_selects_its_targets() {
     ] {
         assert_eq!(names(&[file]), ["quic-datagram"], "{file}");
     }
+    assert_eq!(names(&["crates/quic/src/ask.rs"]), ["quic-handshake"]);
     // C28's crate, its goldens among it.
     assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
     assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509);
@@ -1000,7 +1002,7 @@ fn nightly_shards() {
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
-    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's three to 65,
+    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
     // and the shards to 9, 8 or 7 each. At 73 targets a shard would hold 9
     // (466 s), and a tenth comes (docs/design/call-language.md, "Seams for
     // later", `--shard`).
@@ -1127,6 +1129,7 @@ fn coverage_is_counted_on_the_parsers() {
         dirs("quic-datagram"),
         ["third_party/quinn-proto/src", "crates/quic-std/src"]
     );
+    assert_eq!(dirs("quic-handshake"), ["crates/quic/src"]);
     for name in ["rpc-frame", "rpc-translate"] {
         assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
     }

@@ -513,6 +513,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "quic-handshake"
+path = "fuzz_targets/quic-handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rpc-frame"
 path = "fuzz_targets/rpc-frame.rs"
 test = false

@@ -45,7 +45,7 @@ use crate::{KIB, oracle, seeds};
 /// vectors with the same files as [`crate::crypto_repo`].
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../crates/x509/tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 use common::pki;
 
