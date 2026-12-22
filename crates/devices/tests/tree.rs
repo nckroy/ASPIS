@@ -239,6 +239,22 @@ fn windows() {
     let zero = mem(0, [0, 0x2000_0000], [0, 0x0100_0000]);
     assert_eq!(window(&[zero, MEM].concat()).unwrap().1, 0x1000_0000);
     assert_eq!(window(&zero), none);
+    // On the bridge's own registers, of its first bus and of its last:
+    // passed over for the next, and none where there is no next. Right
+    // before and right after them is fine.
+    let on = [
+        mem(0x1000_0000, [0x40, 0x1000_0000], [0, 0x0100_0000]),
+        mem(0x1000_0000, [0x40, 0x1f00_0000], [0, 0x0100_0000]),
+    ];
+    for on in on {
+        assert_eq!(window(&on), none);
+        let next = [on, MEM].concat();
+        assert_eq!(window(&next).unwrap().0, 0x1000_0000);
+    }
+    for cpu in [0x0f00_0000, 0x2000_0000] {
+        let beside = mem(0x1000_0000, [0x40, cpu], [0, 0x0100_0000]);
+        assert_eq!(window(&beside).unwrap().0, 0x40_0000_0000 + u64::from(cpu));
+    }
     // No 32-bit memory; none at all; less than a page; past 4 GiB on the
     // bus; not a whole entry.
     assert_eq!(window(&IO), none);
@@ -517,7 +533,12 @@ fn holds(t: &Tree) {
         let (size, bus) = (b.bus.window_size, b.bus.window_bus);
         assert!(size.is_power_of_two() && size <= 16 << 20);
         assert!(bus != 0 && bus % size == 0 && bus + size <= 1 << 32);
-        assert_eq!(b.bus.window_cpu, b.resources.memory.as_slice()[1].base);
+        let [config, window] = b.resources.memory.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(b.bus.window_cpu, window.base);
+        let end = |r: &Region| r.base + (1 << r.bits);
+        assert!(end(config) <= window.base || end(window) <= config.base);
         regions(&b.resources);
     }
     for d in t.devices() {

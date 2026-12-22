@@ -70,12 +70,43 @@ fn a_function_keeps_its_role() {
     }
 }
 
+/// A disk that a later report lacks keeps its role, and the next disk stays
+/// what it was.
+#[test]
+fn a_role_never_moves() {
+    let mut f = Functions::new();
+    let disk = |f: &mut Functions, at| f.function(at, VIRTIO, VIRTIO_BLK);
+    assert_eq!(disk(&mut f, 0x08), Ok(Some(role::BLK)));
+    assert_eq!(disk(&mut f, 0x10), Ok(Some(role::BLK_1)));
+    f.bridge();
+    assert_eq!(disk(&mut f, 0x10), Ok(Some(role::BLK_1)));
+    assert_eq!(entries(&f, true), ["virtio-blk-1"]);
+    // A third disk gets neither role, nor does another one in front.
+    assert_eq!(disk(&mut f, 0x18), Ok(None));
+    f.bridge();
+    assert_eq!(disk(&mut f, 0x04), Ok(None));
+    // The first is back.
+    assert_eq!(disk(&mut f, 0x08), Ok(Some(role::BLK)));
+    assert_eq!(entries(&f, true), ["virtio-blk"]);
+    // Another device in its place isn't it, and takes nothing from it.
+    f.bridge();
+    assert_eq!(f.function(0x08, VIRTIO, VIRTIO_NET), Ok(Some(role::NET)));
+    assert_eq!(disk(&mut f, 0x10), Ok(Some(role::BLK_1)));
+    assert_eq!(entries(&f, true), ["virtio-blk-1", "virtio-net"]);
+}
+
 #[test]
 fn two_functions_never_share_a_role() {
     let mut f = Functions::new();
-    assert_eq!(f.function(0x10, VIRTIO, VIRTIO_RNG), Ok(Some(role::RNG)));
-    // Out of order: by its place it is the first, but that role is out.
+    for _ in 0..2 {
+        assert_eq!(f.function(0x10, VIRTIO, VIRTIO_RNG), Ok(Some(role::RNG)));
+        // Out of order: by its place it is the first, but that role is out.
+        assert_eq!(f.function(0x08, VIRTIO, VIRTIO_RNG), Ok(None));
+        f.bridge();
+    }
+    // In order, each is still what it was.
     assert_eq!(f.function(0x08, VIRTIO, VIRTIO_RNG), Ok(None));
+    assert_eq!(f.function(0x10, VIRTIO, VIRTIO_RNG), Ok(Some(role::RNG)));
 }
 
 #[test]

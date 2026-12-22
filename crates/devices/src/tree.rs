@@ -131,7 +131,8 @@ pub enum Why {
     Key,
     /// The bridge's `bus-range` or `linux,pci-domain` makes no sense.
     Buses,
-    /// The bridge has no window for BARs of 32 bits.
+    /// The bridge has no window for BARs of 32 bits, or none that is clear
+    /// of its own configuration space.
     Window,
     /// The tree has another bridge before it.
     Second,
@@ -376,8 +377,7 @@ fn bridge(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>) -> Result<Result<Bridge,
     if !whole {
         return Ok(Err(Why::Window));
     }
-    let window = ranges.chunks_exact(entry).find_map(window);
-    Ok(window.ok_or(Why::Window).and_then(|w| host(node, w)))
+    Ok(host(node, ranges.chunks_exact(entry)))
 }
 
 /// Where BARs go: the first [`WINDOW_BITS`] of a range of 32-bit memory, or
@@ -416,13 +416,25 @@ fn window(entry: &[u8]) -> Option<Window> {
         .flatten()
 }
 
-/// The rest of a bridge whose window is known.
-fn host(node: FdtNode<'_, '_>, window: Window) -> Result<Bridge, Why> {
+/// A bridge with these entries of `ranges`.
+fn host<'a>(
+    node: FdtNode<'_, '_>,
+    mut ranges: impl Iterator<Item = &'a [u8]>,
+) -> Result<Bridge, Why> {
     // The configuration space starts with the first bus of `bus-range`.
     let (base, size) = register(node, 0).ok_or(Why::Registers)?;
     let config = region(base, 1 << BUS_BITS)
         .filter(|_| size >= 1 << BUS_BITS)
         .ok_or(Why::Registers)?;
+    // A BAR on the bridge's own registers would give a driver configuration
+    // space (ADR 0075, rule 5), of whichever bus.
+    let clear = |w: &Window| {
+        let (start, end) = (w.cpu.base, w.cpu.base + (1 << w.cpu.bits));
+        end <= base || start >= base.saturating_add(size)
+    };
+    let window = ranges
+        .find_map(|entry| window(entry).filter(clear))
+        .ok_or(Why::Window)?;
     let bus = match property(node, "bus-range") {
         None => 0,
         Some(p) => {

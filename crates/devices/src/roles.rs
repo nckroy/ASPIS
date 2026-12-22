@@ -84,10 +84,13 @@ struct Reported {
 }
 
 /// The device manager's side of a report: the functions of the report that
-/// runs, or of the last one.
+/// runs, or of the last one, and who got each role.
 #[derive(Clone, Debug)]
 pub struct Functions {
     list: List<Reported, FUNCTIONS>,
+    /// The function that each rule's role went to: its requester ID, vendor
+    /// and device. It has the role for as long as the device manager runs.
+    given: [Option<(u32, u16, u16)>; RULES.len()],
 }
 
 impl Default for Functions {
@@ -107,10 +110,12 @@ impl Functions {
                     role: None,
                 }; FUNCTIONS],
             ),
+            given: [None; RULES.len()],
         }
     }
 
-    /// A report starts, for `bridge`: what was reported before is forgotten.
+    /// A report starts, for `bridge`: what was reported before is forgotten,
+    /// but for who got each role.
     pub fn bridge(&mut self) {
         self.list.clear();
     }
@@ -118,9 +123,13 @@ impl Functions {
     /// A function is reported, and gets a role or none.
     ///
     /// The PCIe driver reports by rising requester ID, so a function's place
-    /// among its kind is known at once, and a driver that reports the same
-    /// functions again gets the same roles. A function reported out of order
-    /// gets no role that another one has.
+    /// among its kind is known at once. A function reported out of order gets
+    /// no role that another one has.
+    ///
+    /// **A role never moves to another function**, also in a later report
+    /// that lacks the first one. A disk that is missing after the PCIe
+    /// driver's next scan, since it is slow to come back from a reset, must
+    /// not have its role, and so its client, go to the next disk.
     pub fn function(
         &mut self,
         requester: u32,
@@ -137,11 +146,14 @@ impl Functions {
             .iter()
             .filter(|r| (r.vendor, r.device) == (vendor, device) && r.requester < requester)
             .count();
-        let role = RULES
-            .iter()
-            .find(|r| (r.vendor, r.device, r.nth) == (vendor, device, nth))
-            .map(|r| r.role)
-            .filter(|&role| list.iter().all(|r| r.role != Some(role)));
+        let this = (requester, vendor, device);
+        let had = self.given.iter().position(|g| *g == Some(this));
+        let rule = had.or_else(|| {
+            let by_place = |r: &Rule| (r.vendor, r.device, r.nth) == (vendor, device, nth);
+            let rule = RULES.iter().position(by_place)?;
+            self.given.get(rule)?.is_none().then_some(rule)
+        });
+        let role = rule.and_then(|r| RULES.get(r)).map(|r| r.role);
         let new = Reported {
             requester,
             vendor,
@@ -149,6 +161,9 @@ impl Functions {
             role,
         };
         self.list.push(new).map_err(|_| TooMany)?;
+        if let Some(given) = rule.and_then(|r| self.given.get_mut(r)) {
+            *given = Some(this);
+        }
         Ok(role)
     }
 
