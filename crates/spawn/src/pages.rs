@@ -17,6 +17,11 @@
 //! [`Pages::written`] adds the one page it writes outside that area, the
 //! startup block's. It is an upper bound: a clone's page that no
 //! relocation and no tail reaches keeps sharing the executable's frame.
+//!
+//! **The process's capability table isn't among them**, whatever its size
+//! ([`Session::set_table_bits`](crate::Session::set_table_bits)). Its octets
+//! are the spawn memory's, which was the job's before, and the kernel clears
+//! them. So a larger table needs a larger piece, not more pages.
 
 use aspis_elf::{MAX_LOADS, Plan};
 

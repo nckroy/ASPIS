@@ -20,7 +20,9 @@ pub mod test_entries;
 
 use std::collections::BTreeMap;
 
-use aspis_boot::check::{BANK_BITS, Cores, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums, check};
+use aspis_boot::check::{
+    BANK_BITS, Cores, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums, TABLE_BITS, check,
+};
 use aspis_boot::env;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_spawn::{pages, skeleton};
@@ -40,6 +42,12 @@ impl Programs {
     }
 }
 
+// What the checks let an entry have, the spawn engine makes.
+const _: () = {
+    let (ours, theirs) = (TABLE_BITS, skeleton::TABLE_BITS);
+    assert!(*ours.start() == *theirs.start() && *ours.end() == *theirs.end());
+};
+
 /// What a spawn of `file` takes. Every entry's environment holds at least
 /// its run's number, and kernel arguments may fill its page.
 fn spawn_of(file: &[u8]) -> Result<Spawn, String> {
@@ -48,7 +56,8 @@ fn spawn_of(file: &[u8]) -> Result<Spawn, String> {
         .map_err(|e| format!("{e:?}"))?
         .needed(env::MAX as u64);
     let records = skeleton::Records::of(&plan, true);
-    let skeleton = skeleton::watermark(records, skeleton::MAX_BITS)
+    // With the smallest table: the check adds what an entry's own takes more.
+    let skeleton = skeleton::watermark(records, *TABLE_BITS.start(), skeleton::MAX_BITS)
         .ok_or("its spawn makes more than a piece can hold")?;
     Ok(Spawn { pages, skeleton })
 }

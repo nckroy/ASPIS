@@ -154,7 +154,10 @@
 //!
 //! **A spawned child's CNode** has radix 8 and a guard of 56 bits, so it
 //! resolves all 64 bits in one level: slot `s` is capability address `s`,
-//! and every slot, CNodes included, can be invoked ([`slot`]).
+//! and every slot, CNodes included, can be invoked ([`slot`]). The spawner
+//! may choose a larger one, up to radix 12 ([`Session::set_table_bits`]).
+//! The guard is then as much shorter, so all of this holds, and only the
+//! free slots are more: the process can't make its table larger later.
 //!
 //! | Slot | Holds |
 //! |---|---|
@@ -259,7 +262,7 @@ use aspis_startup_block::{
 use idl_rt::error::{CallError, ErrorKind};
 use idl_rt::kernel::Slot;
 
-use skeleton::{CNODE_RADIX, GUARD_SIZE, Load, MAX_PIECES, Records};
+use skeleton::{DEFAULT_TABLE_BITS, Load, MAX_PIECES, Records, TABLE_BITS, guard_size};
 use windows::Windows;
 
 /// A page.
@@ -292,11 +295,14 @@ pub mod slot {
 const _: () = assert!(PROGRAM_BASE.is_multiple_of(aspis_elf::MAX_ALIGN));
 const _: () = assert!(slot::FIRST_CAP + MAX_CAPS as u64 == slot::FIRST_UNTYPED);
 const _: () = assert!(slot::FIRST_UNTYPED + MAX_PIECES as u64 == slot::FIRST_FREE);
-const _: () = assert!(slot::FIRST_FREE < 1 << CNODE_RADIX);
+const _: () = assert!(slot::FIRST_FREE < 1 << *TABLE_BITS.start());
 
-/// `cnode/mint`'s data for the child's root CNode: a 56-bit guard of 0
-/// (the guard's size in bits 0 to 5, its value from bit 6).
-const GUARD_DATA: u64 = GUARD_SIZE as u64;
+/// `cnode/mint`'s data for the child's root CNode, of this radix: a guard of
+/// 0 for the other bits (the guard's size in bits 0 to 5, its value from bit
+/// 6).
+fn guard_data(table_bits: u8) -> u64 {
+    guard_size(table_bits).into()
+}
 
 /// Capability rights (`aspis.kernel.cnode`).
 mod rights {
@@ -429,6 +435,9 @@ pub enum SpawnError {
     /// a stated size above the memory's true one the same way, as no room
     /// (crate docs, "Begin").
     MemoryInUse,
+    /// The capability table's size isn't in
+    /// [`TABLE_BITS`](skeleton::TABLE_BITS).
+    BadTable,
     /// More than 64 named capabilities.
     TooManyCapabilities,
     /// A name isn't a `label` of 1 to 32 octets (`grammars/names.abnf`;
@@ -680,6 +689,7 @@ impl<'a> Spawner<'a> {
             },
             zero_windows: [false; MAX_LOADS],
             need: 0,
+            table_bits: DEFAULT_TABLE_BITS,
             windows,
             memory: None,
             held: Held::new(),
@@ -1008,6 +1018,8 @@ pub struct Session<'s, 'a, 'b> {
     /// The window pages the start needs past the executable's, without
     /// the environment's.
     need: u64,
+    /// The radix of the process's root CNode.
+    table_bits: u8,
     windows: Windows,
     /// The memory's full-size child, everything's source.
     memory: Option<CSlot>,
@@ -1043,8 +1055,7 @@ impl<'b> Session<'_, '_, 'b> {
             self.check_own_job(own)?;
         }
         let plan = self.plan;
-        skeleton::watermark(Records::of(&plan, false), self.b.memory.bits)
-            .ok_or(SpawnError::MemoryTooSmall)?;
+        self.fits(false, self.table_bits)?;
 
         // The start area: the stack PT_GNU_STACK asks for, or the default,
         // and a thread-pointer area for the TLS block (K65).
@@ -1088,6 +1099,14 @@ impl<'b> Session<'_, '_, 'b> {
             return Err(SpawnError::OwnJobInUse);
         }
         Ok(())
+    }
+
+    /// Where the skeleton ends in the memory, with an environment or
+    /// without, and a root CNode of this radix.
+    fn fits(&self, environment: bool, table_bits: u8) -> Result<u64, SpawnError> {
+        let records = Records::of(&self.plan, environment);
+        skeleton::watermark(records, table_bits, self.b.memory.bits)
+            .ok_or(SpawnError::MemoryTooSmall)
     }
 
     /// Takes the memory whole (crate docs, "Begin").
@@ -1163,8 +1182,7 @@ impl<'b> Session<'_, '_, 'b> {
             return Err(SpawnError::EnvironmentTooLarge);
         }
         if len > 0 {
-            skeleton::watermark(Records::of(&self.plan, true), self.b.memory.bits)
-                .ok_or(SpawnError::MemoryTooSmall)?;
+            self.fits(true, self.table_bits)?;
             if self.need + pages::environment_pages(len) > self.windows.room() {
                 return Err(SpawnError::WindowTooSmall);
             }
@@ -1210,6 +1228,20 @@ impl<'b> Session<'_, '_, 'b> {
             all.sort_unstable_by_key(|p| p.path);
         }
         (self.systype, self.prefixes, self.nprefixes) = (systype, all, n);
+        Ok(())
+    }
+
+    /// Gives the process a root CNode of 2^`bits` slots, of which those from
+    /// [`slot::FIRST_FREE`] on are free: 8, which is what it gets without
+    /// this, to 12 ([`TABLE_BITS`](skeleton::TABLE_BITS)). It takes 32 octets
+    /// for each slot from the start of the spawn memory
+    /// ([`SpawnError::MemoryTooSmall`]). A refusal changes nothing.
+    pub fn set_table_bits(&mut self, bits: u8) -> Result<(), SpawnError> {
+        if !TABLE_BITS.contains(&bits) {
+            return Err(SpawnError::BadTable);
+        }
+        self.fits(!self.environment.is_empty(), bits)?;
+        self.table_bits = bits;
         Ok(())
     }
 
@@ -1294,14 +1326,14 @@ impl<'b> Session<'_, '_, 'b> {
         let plan = self.plan;
         let bits = self.b.memory.bits;
         let env = !self.environment.is_empty();
-        let watermark =
-            skeleton::watermark(Records::of(&plan, env), bits).ok_or(SpawnError::MemoryTooSmall)?;
+        let watermark = self.fits(env, self.table_bits)?;
         let exe = self.b.executable;
         let base = PROGRAM_BASE;
         let area = self.area;
+        let guard = guard_data(self.table_bits);
 
         // Step 2: the skeleton, largest first (skeleton::order).
-        let cn = self.retype(Step::Skeleton, Object::CNode(CNODE_RADIX))?;
+        let cn = self.retype(Step::Skeleton, Object::CNode(self.table_bits))?;
         let as_ = self.retype(Step::Skeleton, Object::AddressSpace)?;
         let th = self.retype(Step::Skeleton, Object::Thread)?;
         let mut segs = [SegmentObjects::default(); MAX_LOADS];
@@ -1384,7 +1416,7 @@ impl<'b> Session<'_, '_, 'b> {
                 d.depth,
                 cn.name(),
                 rights::NONE,
-                GUARD_DATA,
+                guard,
             )
             .map_err(KernelError::from)
         })?;
@@ -1560,7 +1592,7 @@ impl<'b> Session<'_, '_, 'b> {
 
         // Step 8: the capabilities, in the child's slots (crate docs).
         let child = CNode::from(Slot(cn.address));
-        let depth = CNODE_RADIX;
+        let depth = self.table_bits;
         let step8 = at(Step::Capabilities);
         cnode::Calls::mint(
             &child,
@@ -1568,7 +1600,7 @@ impl<'b> Session<'_, '_, 'b> {
             depth,
             cn.name(),
             rights::NONE,
-            GUARD_DATA,
+            guard,
         )
         .map_err(step8)?;
         let copy = |to: u64, from: cnode::plain::SlotName, r| {
@@ -1806,8 +1838,8 @@ impl<'b> Session<'_, '_, 'b> {
         }
         w.self_record(&SelfRecord {
             root_cnode: slot::ROOT_CNODE,
-            radix: CNODE_RADIX,
-            guard_size: GUARD_SIZE,
+            radix: self.table_bits,
+            guard_size: guard_size(self.table_bits),
             guard: 0,
             address_space: slot::ADDRESS_SPACE,
             main_thread: slot::MAIN_THREAD,

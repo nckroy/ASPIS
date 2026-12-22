@@ -16,7 +16,10 @@ use aspis_elf::writer::Writer;
 use aspis_elf::{PF_R, PF_W, PF_X, Segment};
 use aspis_rt::untyped::Object;
 use aspis_spawn::nonzero_runs;
-use aspis_spawn::skeleton::{Load, MAX_PIECES, Made, Records, order, pieces, watermark};
+use aspis_spawn::skeleton::{
+    DEFAULT_TABLE_BITS, Load, MAX_BITS, MAX_PIECES, Made, Records, TABLE_BITS, guard_size, order,
+    pieces, watermark,
+};
 use kmem::untyped::{ObjectType, Untyped};
 
 /// The number of seeded runs: 10,000 per change, times
@@ -64,8 +67,8 @@ fn kmem_type(o: Object) -> ObjectType {
 /// kmem's retype of the skeleton, call by call as the engine makes it:
 /// one object a call, each memory object's record its own call. The
 /// watermark after it, or None when a retype fails.
-fn kmem_skeleton(u: &mut Untyped, records: Records) -> Option<u64> {
-    for m in order(records) {
+fn kmem_skeleton(u: &mut Untyped, records: Records, table: u8) -> Option<u64> {
+    for m in order(records, table) {
         match m {
             Made::Objects(o, n) => {
                 for _ in 0..n {
@@ -92,17 +95,22 @@ fn the_prediction_is_kmems_retype() {
             segments: rng.below(33),
             environment: rng.below(2) == 1,
         };
+        // Half have the usual table.
+        let table = match rng.below(10) {
+            n @ 0..5 => DEFAULT_TABLE_BITS + n as u8,
+            _ => DEFAULT_TABLE_BITS,
+        };
         // Mostly small memories, where the skeleton may not fit, some
-        // large.
+        // large. A larger table gets a larger one.
         let bits = if rng.below(4) == 0 {
             12 + rng.below(36) as u8
         } else {
-            12 + rng.below(6) as u8
+            12 + rng.below(6) as u8 + (table - DEFAULT_TABLE_BITS)
         };
-        let predicted = watermark(records, bits);
+        let predicted = watermark(records, table, bits);
         let mut u = Untyped::new(0, bits, false).expect("a piece at 0");
-        let actual = kmem_skeleton(&mut u, records);
-        assert_eq!(predicted, actual, "{records:?} in 2^{bits}");
+        let actual = kmem_skeleton(&mut u, records, table);
+        assert_eq!(predicted, actual, "{records:?}, table {table}, in 2^{bits}");
         let Some(w) = predicted else { continue };
         fitted += 1;
 
@@ -137,19 +145,48 @@ fn the_order_never_pads() {
         segments: 3,
         environment: true,
     };
-    let sizes: Vec<u8> = order(records)
-        .iter()
-        .map(|m| m.bits_and_count().0)
-        .collect();
-    assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "{sizes:?}");
+    for table in TABLE_BITS {
+        let sizes: Vec<u8> = order(records, table)
+            .iter()
+            .map(|m| m.bits_and_count().0)
+            .collect();
+        assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "{sizes:?}");
+        assert_eq!(table + guard_size(table), 64);
+    }
     // 8 KiB + 8 KiB + 2 KiB + 8 records of 512 + 256 + 64.
-    assert_eq!(watermark(records, 20), Some(18 * 1024 + 8 * 512 + 256 + 64));
+    assert_eq!(
+        watermark(records, 8, 20),
+        Some(18 * 1024 + 8 * 512 + 256 + 64)
+    );
     assert_eq!(records.count(), 3 + 4 + 1);
     // Too small, and sizes that aren't a piece's.
-    assert_eq!(watermark(records, 14), None);
-    assert_eq!(watermark(records, 11), None);
-    assert_eq!(watermark(records, 48), None);
+    assert_eq!(watermark(records, 8, 14), None);
+    assert_eq!(watermark(records, 8, 11), None);
+    assert_eq!(watermark(records, 8, 48), None);
     assert_eq!(pieces(4096, 12).count(), 0);
+}
+
+/// A larger table moves the rest up by just what it is larger. The build's
+/// check of a boot manifest counts on that (`aspis_boot::check`, rule 8).
+#[test]
+fn a_larger_table_adds_its_own_size() {
+    let octets = |table: u8| 32u64 << table;
+    for segments in 0..33 {
+        for environment in [false, true] {
+            let records = Records {
+                segments,
+                environment,
+            };
+            let usual = watermark(records, DEFAULT_TABLE_BITS, MAX_BITS).unwrap();
+            for table in TABLE_BITS {
+                let ends = usual + octets(table) - octets(DEFAULT_TABLE_BITS);
+                assert_eq!(watermark(records, table, MAX_BITS), Some(ends));
+            }
+            for table in [0, 7, 13, 255] {
+                assert_eq!(watermark(records, table, MAX_BITS), None);
+            }
+        }
+    }
 }
 
 fn seg(vaddr: u64, filesz: u64, memsz: u64, flags: u32) -> Segment {

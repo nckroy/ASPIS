@@ -452,6 +452,7 @@ fn spawns_the_canonical_program() {
             segments: 2,
             environment: true,
         },
+        8,
         16,
     )
     .unwrap();
@@ -1172,6 +1173,8 @@ fn a_failure_at_any_call_leaves_nothing() {
     let mut env = fail_each_call(&file);
 
     let mut rng = Rng(0xc17b_0004_5eed_0001);
+    // The tables' sizes come from a generator of their own.
+    let mut tables = Rng(0xc83b_0003_5eed_0001);
     let (mut succeeded, mut injected) = (0u64, 0u64);
     for run in 0..runs(200) {
         let bits = 15 + rng.below(6) as u8;
@@ -1179,6 +1182,8 @@ fn a_failure_at_any_call_leaves_nothing() {
         let env_len = rng.below(3 * 4096) as usize;
         let ncaps = rng.below(4) as usize;
         let fail = rng.below(80) as usize;
+        // Up to half of the memory.
+        let table = 8 + tables.below(5).min(u64::from(bits) - 14) as u8;
         let mut w = env.w();
         let o = w.at(MEMORY).unwrap().obj;
         if let Obj::Untyped { bits: b, .. } = &mut w.objects[o] {
@@ -1194,6 +1199,7 @@ fn a_failure_at_any_call_leaves_nothing() {
         let mut sp = env.spawner();
         let r = (|| {
             let mut s = sp.begin(b)?;
+            s.set_table_bits(table)?;
             let caps: Vec<(&str, u64)> = names[..ncaps].iter().map(|&n| (n, LOG)).collect();
             s.add(&caps)?;
             s.environment(&environment)?;
@@ -1235,7 +1241,7 @@ fn a_failure_at_any_call_leaves_nothing() {
             // Every shape drawn fits its memory, so a refusal the failure
             // didn't cause is the engine's error.
             Err(e) => panic!(
-                "run {run}: bits {bits}, environment {env_len}, {ncaps} names refused: {e:?}"
+                "run {run}: bits {bits}, table {table}, environment {env_len}, {ncaps} names refused: {e:?}"
             ),
         }
         after_failure(&env, fail);
@@ -1244,6 +1250,96 @@ fn a_failure_at_any_call_leaves_nothing() {
         succeeded > 0 && injected > 0,
         "{succeeded} succeeded, {injected} failed"
     );
+}
+
+/// A larger capability table: every size, from what the CNode is to what the
+/// process reads of it in its startup block. The process's slots stay where
+/// they are, and only the free ones are more. What isn't a table's size, or
+/// doesn't fit, is refused, and changes nothing.
+#[test]
+fn a_process_gets_the_table_its_spawner_chose() {
+    use aspis_spawn::skeleton::TABLE_BITS;
+    let file = program();
+    let plan = aspis_elf::plan(&file).unwrap();
+    let count = pages::count(&plan, &file).unwrap();
+    let resize = |env: &Env, to: u8| {
+        let mut w = env.w();
+        let o = w.at(MEMORY).unwrap().obj;
+        if let Obj::Untyped { bits, .. } = &mut w.objects[o] {
+            *bits = to;
+        }
+    };
+    let mut env = Env::new(16, &file);
+    resize(&env, 18);
+    let mut b = begin(true);
+    b.memory.bits = 18;
+    let mut sp = env.spawner();
+    for table in TABLE_BITS {
+        env.w().writable.clear();
+        let mut s = sp.begin(b).unwrap();
+        for bad in [0, 7, 13, 63, 64, 255] {
+            assert_eq!(s.set_table_bits(bad), Err(SpawnError::BadTable));
+        }
+        s.set_table_bits(table).unwrap();
+        s.add(&[("log", LOG)]).unwrap();
+        let p = s.start(start()).expect("spawned");
+        {
+            let mut w = env.w();
+            let t = w.at(p.thread().address()).unwrap().obj;
+            let Obj::Thread(t) = &w.objects[t] else {
+                panic!("a thread")
+            };
+            // The kernel looks addresses up through this one.
+            let root = w.cap(t.cnode.unwrap()).unwrap().clone();
+            let space = w.cap(t.space.unwrap()).unwrap().obj;
+            let Obj::CNode { radix } = w.objects[root.obj] else {
+                panic!("a CNode")
+            };
+            assert_eq!((radix, root.guard), (table, 64 - table));
+            // Its own capability of itself is the same, so it names every
+            // slot by its index too.
+            let own = w.child(root.obj, slot::ROOT_CNODE).unwrap().clone();
+            assert_eq!((own.obj, own.guard), (root.obj, root.guard));
+            let last = (1 << table) - 1;
+            for a in [16, slot::FIRST_FREE, last] {
+                let at = w.walk(&own, a, 64, true).unwrap();
+                assert_eq!(at, Loc::Child(root.obj, a));
+            }
+            assert!(w.walk(&own, last + 1, 64, true).is_err());
+            assert_eq!(w.child(root.obj, 16).unwrap().obj, w.at(LOG).unwrap().obj);
+
+            let block = map_at(&w, space, BLOCK);
+            let page = w.data(block.object);
+            let own = Block::decode(&page).unwrap().self_;
+            assert_eq!((own.radix, own.guard_size), (table, 64 - table));
+            let mut slots = Slots::from_self(&own).unwrap();
+            assert_eq!(slots.available(), (1 << table) - slot::FIRST_FREE);
+            assert_eq!(slots.alloc().unwrap().address, slot::FIRST_FREE);
+            // The table takes the piece's memory, and no page of the job's.
+            w.sync();
+            assert_eq!(w.writable.len() as u64, count.written(0));
+        }
+        sp.teardown(p).expect("torn down");
+        assert_clean(&env.w(), 0);
+    }
+
+    // 64 KiB holds a table of 1,024 slots and the rest, and none of 2,048.
+    resize(&env, 16);
+    b.memory.bits = 16;
+    let mut s = sp.begin(b).unwrap();
+    assert_eq!(s.set_table_bits(11), Err(SpawnError::MemoryTooSmall));
+    s.set_table_bits(10).unwrap();
+    assert_eq!(s.set_table_bits(12), Err(SpawnError::MemoryTooSmall));
+    // The refusal left the size as it was.
+    let p = s.start(start()).expect("spawned");
+    let has = |r: u8| {
+        let w = env.w();
+        let is = |o: &Obj| matches!(o, Obj::CNode { radix } if *radix == r);
+        w.made().iter().any(|(_, o)| is(o))
+    };
+    assert!(has(10) && !has(8) && !has(12));
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
 }
 
 /// Fails each call of a spawn of `file` in turn: each failure leaves

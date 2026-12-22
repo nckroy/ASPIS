@@ -14,7 +14,7 @@
 //!
 //! | Order | Object | Size |
 //! |---|---|---|
-//! | 1 | the root CNode, radix 8 | 8 KiB |
+//! | 1 | the root CNode, radix 8 | 8 KiB, and twice as much for each bit more ([`TABLE_BITS`]) |
 //! | 2 | the address space | 8 KiB |
 //! | 3 | the main thread | 2 KiB |
 //! | 4 | each memory object's record, in [`Records`]' order | 512 octets each |
@@ -41,12 +41,21 @@ use aspis_rt::untyped::{Object, size};
 /// A page.
 const PAGE: u64 = 4096;
 
-/// The child's root CNode's radix: 256 slots (section "A spawned child's
-/// CNode" of the crate docs).
-pub const CNODE_RADIX: u8 = 8;
-/// Its guard's size: with the radix, 64 bits in one level, so slot `s` is
-/// capability address `s`.
-pub const GUARD_SIZE: u8 = 64 - CNODE_RADIX;
+/// The child's root CNode's radix, if its spawner doesn't choose another
+/// ([`Session::set_table_bits`](crate::Session::set_table_bits)): 256 slots
+/// (section "A spawned child's CNode" of the crate docs).
+pub const DEFAULT_TABLE_BITS: u8 = 8;
+/// The radixes that a spawner may choose. The smallest is the first whose
+/// slots reach past [`slot::FIRST_FREE`](crate::slot::FIRST_FREE); the
+/// largest has 4,096 slots and takes 128 KiB. `aspis-boot` allows a boot
+/// manifest the same, and its rule 8 counts what a larger table takes.
+pub const TABLE_BITS: core::ops::RangeInclusive<u8> = 8..=12;
+
+/// The guard's size of a child's root CNode of this radix: with the radix,
+/// 64 bits in one level, so slot `s` is capability address `s`.
+pub const fn guard_size(table_bits: u8) -> u8 {
+    64 - table_bits
+}
 /// The main scheduling context's size, as a power of two: the smallest
 /// (K15), with no refills past the minimum.
 pub const MAIN_SC_BITS: u8 = 8;
@@ -178,10 +187,11 @@ impl Made {
 }
 
 /// The skeleton's objects, in the order the engine makes them (module
-/// docs): sizes never grow along it, so none is padded.
-pub fn order(records: Records) -> [Made; 6] {
+/// docs), with a root CNode of radix `table_bits`: sizes never grow along
+/// it, so none is padded.
+pub fn order(records: Records, table_bits: u8) -> [Made; 6] {
     [
-        Made::Objects(Object::CNode(CNODE_RADIX), 1),
+        Made::Objects(Object::CNode(table_bits), 1),
         Made::Objects(Object::AddressSpace, 1),
         Made::Objects(Object::Thread, 1),
         Made::Records(records.count()),
@@ -197,13 +207,14 @@ fn align_up(x: u64, align: u64) -> Option<u64> {
 
 /// Where the skeleton ends, from watermark 0, if it fits in `2^bits`
 /// octets: the watermark after [`order`]'s last object. None when it
-/// doesn't fit, or `bits` isn't an untyped piece's size.
-pub fn watermark(records: Records, bits: u8) -> Option<u64> {
-    if !(MIN_BITS..=MAX_BITS).contains(&bits) {
+/// doesn't fit, `bits` isn't an untyped piece's size, or `table_bits` isn't
+/// in [`TABLE_BITS`].
+pub fn watermark(records: Records, table_bits: u8, bits: u8) -> Option<u64> {
+    if !(MIN_BITS..=MAX_BITS).contains(&bits) || !TABLE_BITS.contains(&table_bits) {
         return None;
     }
     let mut w = 0u64;
-    for m in order(records) {
+    for m in order(records, table_bits) {
         let (b, n) = m.bits_and_count();
         if n == 0 {
             continue;
