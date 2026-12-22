@@ -470,7 +470,8 @@ pub fn framed() -> Vec<(String, Vec<u8>, Result<(), PathError>)> {
             change.what.as_str(),
             "nothing" | "another realm" | "another host" | "a node"
         );
-        if of_node || is_new {
+        let is_name = change.what.starts_with("leaf named in");
+        if of_node || is_new || is_name {
             let input = frame(
                 question,
                 u8::from(!is_own) << 1 | host << 4,
