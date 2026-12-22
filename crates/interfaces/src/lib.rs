@@ -31,7 +31,8 @@
 //! asks whether they still answer (C73); what the name service serves, which
 //! C23 writes: base discovery (`aspis.base`) and collections
 //! (`aspis.collection`; ADR 0079) and directories (`aspis.directory`; ADR
-//! 0078), with `aspis.directory.record`, the types of a stored directory;
+//! 0078), with `aspis.directory.record`, the types of a stored directory; the
+//! `[local]` interface of a node's UDP (`aspis.net.udp`), which C75 writes;
 //! `aspis.catalog`, the design note's example, which C51 replaces;
 //! `aspis.pdp`, the policy decision point, which C31 writes and C32 serves
 //! (ADR 0085); the time service's (ADR 0088, C34a), `aspis.time` for whoever

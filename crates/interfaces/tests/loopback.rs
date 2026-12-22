@@ -24,7 +24,7 @@ use aspis_interfaces::aspis::{
     display::v1 as display,
     entropy::{source::v1 as source, v1 as entropy},
     manager::v1 as manager,
-    net::link::v1 as link,
+    net::{link::v1 as link, udp::v1 as udp},
     page_error::v1 as page_error,
     pci::v1 as pci,
     sequence::v1 as sequence,
@@ -50,7 +50,7 @@ use idl_rt::{
     error::{CallError, Disposition, ErrorKey, ErrorKind, LocalError, Outcome, RpcError},
     meta::{Identity, InterfaceMeta, Kind},
     rpc::v1::{self as rpc, errors::detail as rpcd},
-    view::{Bytes, Seq, Str, Unknown},
+    view::{Array, Bytes, Seq, Str, Unknown},
     wire::{EncodeCx, EncodeError, Opened, Writer},
 };
 
@@ -4407,4 +4407,249 @@ fn a_directorys_bounds() {
     };
     let octets = raw_body(|w| header.encode(w, &EncodeCx::ANY));
     assert_eq!(octets.len(), 52);
+}
+
+// ---- A node's UDP (C75) --------------------------------------------------
+
+/// A server of `aspis.net.udp` whose driver has room for `room` frames, and
+/// that echoes what it is given to send.
+#[derive(Default)]
+struct Net {
+    memory: Option<Cap>,
+    events: Option<Cap>,
+    open: bool,
+    room: usize,
+    came: Vec<udp::types::Datagram<'static>>,
+    results: Vec<udp::types::SendResult>,
+}
+
+impl Serve for Net {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        udp::dispatch(self, req, resp)
+    }
+}
+
+type UdpFail<'a> = Fail<'a, udp::errors::Error<'a>>;
+
+impl Net {
+    fn opened<'a>(&self) -> Result<(), UdpFail<'a>> {
+        let why = udp::errors::detail::NotOpen { unknown_: u() };
+        match self.open {
+            true => Ok(()),
+            false => Err(Fail::app(udp::errors::Error::NotOpen(why))),
+        }
+    }
+}
+
+impl udp::Server for Net {
+    type Cap = Cap;
+
+    fn state<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: udp::methods::state::Request<'a>,
+    ) -> Result<udp::methods::state::Reply<'a>, UdpFail<'a>> {
+        const OWN: [udp::types::OwnAddress<'static>; 1] = [udp::types::OwnAddress {
+            address: Array(Seq::Slice(&HERE)),
+            state: udp::types::AddressState::PREFERRED,
+        }];
+        Ok(udp::methods::state::Reply {
+            generation: 3,
+            link_up: true,
+            max_payload: 1452,
+            addresses: Seq::Slice(&OWN),
+            dns: Seq::Slice(&[]),
+            unknown_: u(),
+        })
+    }
+
+    fn open<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: udp::methods::open::Request<'a>,
+    ) -> Result<udp::methods::open::Reply<'a, CapArg<'a, Cap>>, UdpFail<'a>> {
+        self.open = true;
+        Ok(udp::methods::open::Reply {
+            datagrams: CapArg::Share(self.memory.as_ref().unwrap()),
+            events: CapArg::Share(self.events.as_ref().unwrap()),
+            receive_slots: 32,
+            send_slots: 32,
+            port: 51515,
+            unknown_: u(),
+        })
+    }
+
+    fn receive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: udp::methods::receive::Request<'a>,
+    ) -> Result<udp::methods::receive::Reply<'a>, UdpFail<'a>> {
+        self.opened()?;
+        Ok(udp::methods::receive::Reply {
+            datagrams: Seq::Slice(&self.came),
+            unknown_: u(),
+        })
+    }
+
+    fn send<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: udp::methods::send::Request<'a>,
+    ) -> Result<udp::methods::send::Reply<'a>, UdpFail<'a>> {
+        self.opened()?;
+        self.results = req
+            .datagrams
+            .iter()
+            .take(self.room)
+            .map(|d| match d.length {
+                0..=1452 => udp::types::SendResult::ACCEPTED,
+                _ => udp::types::SendResult::TOO_LONG,
+            })
+            .collect();
+        Ok(udp::methods::send::Reply {
+            taken: self.results.len() as u16,
+            results: Seq::Slice(&self.results),
+            unknown_: u(),
+        })
+    }
+
+    fn sent<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: udp::methods::sent::Request<'a>,
+    ) -> Result<udp::methods::sent::Reply<'a>, UdpFail<'a>> {
+        self.opened()?;
+        Ok(udp::methods::sent::Reply {
+            free: Seq::Slice(&[32, 33]),
+            unknown_: u(),
+        })
+    }
+}
+
+const HERE: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+const THERE: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+
+fn datagram(slot: u16, length: u16) -> udp::types::Datagram<'static> {
+    udp::types::Datagram {
+        slot,
+        length,
+        remote: Array(Seq::Slice(&THERE)),
+        remote_port: 443,
+        local: Array(Seq::Slice(&HERE)),
+        ecn: 2,
+        unproved: true,
+    }
+}
+
+#[test]
+fn a_flows_client_gets_slots_and_passes_full_batches() {
+    let full: Vec<_> = (0..16).map(|slot| datagram(slot, 1200)).collect();
+    let mut c = udp::Client {
+        channel: Loop::new(
+            Net {
+                room: 16,
+                came: full.clone(),
+                ..Net::default()
+            },
+            0,
+        ),
+    };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let kernel = |name, rights| Identity {
+        kind: Kind::Object(name),
+        rights,
+        immutable: false,
+    };
+    let memory = kernel("aspis.kernel.memory", rw.union(Rights::GRANT));
+    let events = kernel("aspis.kernel.eventcount", rw.union(Rights::GRANT));
+    c.channel.server.memory = Some(c.channel.world.make(memory));
+    c.channel.server.events = Some(c.channel.world.make(events));
+
+    let state = c
+        .state(&OPTS, udp::methods::state::Request { unknown_: u() })
+        .unwrap();
+    let own = state.addresses.iter().next().unwrap();
+    assert_eq!(
+        (own.address, own.state),
+        (
+            Array(Seq::Slice(&HERE[..])),
+            udp::types::AddressState::PREFERRED
+        )
+    );
+    assert_eq!((state.generation, state.max_payload), (3, 1452));
+
+    // Nothing passes before the flow is open.
+    let send = |batch| udp::methods::send::Request {
+        datagrams: Seq::Slice(batch),
+        unknown_: u(),
+    };
+    let e = c.send(&OPTS, send(&full)).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(udp::errors::Error::NotOpen(_))
+    ));
+
+    // The client can't write the eventcount.
+    let channel::WithCaps { reply, mut caps } = c
+        .open(&OPTS, udp::methods::open::Request { unknown_: u() })
+        .unwrap();
+    assert_eq!((reply.receive_slots, reply.send_slots), (32, 32));
+    let slots = caps.take(reply.datagrams).unwrap();
+    let events = caps.take(reply.events).unwrap();
+    assert_eq!(c.channel.world.ids[&slots.0].rights, rw);
+    assert_eq!(c.channel.world.ids[&events.0].rights, Rights::READ);
+
+    // A full batch each way.
+    let give_back: Vec<u16> = (0..16).collect();
+    let got = c
+        .receive(
+            &OPTS,
+            udp::methods::receive::Request {
+                give_back: Seq::Slice(&give_back),
+                unknown_: u(),
+            },
+        )
+        .unwrap();
+    assert_eq!(got.datagrams.iter().collect::<Vec<_>>(), full);
+    let reply = c.send(&OPTS, send(&full)).unwrap();
+    assert_eq!((reply.taken, reply.results.len()), (16, 16));
+
+    // The server looks at the first ones only, and each has its own result.
+    c.channel.server.room = 2;
+    let mixed = [datagram(32, 0), datagram(33, 1453), datagram(34, 9)];
+    let reply = c.send(&OPTS, send(&mixed)).unwrap();
+    assert_eq!(reply.taken, 2);
+    assert_eq!(
+        reply.results.iter().collect::<Vec<_>>(),
+        [
+            udp::types::SendResult::ACCEPTED,
+            udp::types::SendResult::TOO_LONG
+        ]
+    );
+
+    // A batch of 17 never leaves the client.
+    let calls = c.channel.server.results.len();
+    let long: Vec<_> = (0..17).map(|slot| datagram(slot, 1)).collect();
+    let e = c.send(&OPTS, send(&long)).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(e.sent.is_none(), "{e:?}");
+    assert_eq!(c.channel.server.results.len(), calls);
+}
+
+/// The batch is 16 because a full one fits one message: at its longest, and
+/// beside the largest header, no body spills into memory of its own.
+#[test]
+fn a_full_batch_of_datagrams_fits_one_message() {
+    const RECORD: u64 = 40;
+    assert_eq!(udp::consts::MAX_BATCH, 16);
+    let batch = 4 + 4 + 16 * RECORD;
+    let send = udp::META.method(udp::methods::send::NUMBER).unwrap();
+    let receive = udp::META.method(udp::methods::receive::NUMBER).unwrap();
+    assert_eq!(send.request.max, batch);
+    assert_eq!(receive.reply.unwrap().max, batch);
+    for method in udp::META.methods {
+        assert!(!method.request.may_spill, "{}", method.name);
+        assert!(!method.reply.unwrap().may_spill, "{}", method.name);
+    }
 }

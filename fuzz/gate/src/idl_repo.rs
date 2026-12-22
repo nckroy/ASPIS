@@ -314,6 +314,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     // The `[local]` interfaces of network drivers and of the PCIe driver
     // (C20b).
     repo_interface!("aspis.net.link", "interfaces/aspis/net/link", 1, [0]),
+    // A node's UDP, `[local]` (C75).
+    repo_interface!("aspis.net.udp", "interfaces/aspis/net/udp", 1, [0]),
     // Why a pager can't supply a page, which every pager-backed object's
     // session serves (C22).
     repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),

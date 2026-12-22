@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A node's UDP: datagrams over IPv6, passed through slots that the client
+//! shares with the server that owns the network card (ADR 0089, proposed).
+//! It has the shape of `aspis.net.link`, C20b's interface of network
+//! drivers.
+//!
+//! **A client has one flow**: a local port, and the remote addresses that it
+//! may use. The role of the client's grant picks the flow from a table in
+//! the server's code. A session with no role, or with one that has no flow,
+//! opens nothing.
+//!
+//! **One session at a time has a flow.** The session that opened it last
+//! has it. A later `open` takes it over, and the session before it then
+//! gets `not_open`.
+//!
+//! **Slots.** Slot n is the `slot_size` octets at n times `slot_size` of the
+//! memory that `open` gives. The first `receive_slots` hold datagrams that
+//! came, and the `send_slots` after them datagrams to send. After an `open`
+//! the receive slots are the server's and the send slots the client's. A
+//! slot changes hands with `receive`, `send` and `sent`, and only the side
+//! that has it writes it. The memory is an object of the server's current
+//! run.
+//!
+//! **No method waits.** `open`'s `events` advances when a datagram came,
+//! when a send slot came free, and when `state`'s `generation` changed, and
+//! may advance for less. A client reads its count, calls, and then waits
+//! past that count, so it misses nothing.
+//!
+//! **Datagrams may be lost**, sent twice or put in another order, as on any
+//! network. When every receive slot is full, those that come are dropped.
+//!
+//! **A datagram proves nothing about who sent it.** A client copies it out
+//! of its slot before it parses it.
+//!
+//! An address is its 16 octets, in the network's order.
+//!
+//! C75 writes it, and publishes 1.0 once the network server's QUIC (C29)
+//! has used it.
+//!
+//! Its object ID is `reserved(0x021a)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.net.udp), object_id(reserved(0x021a)), version(1.0), local, groups(observe, use)]
+interface udp {
+    /// A slot's size in octets.
+    const slot_size: u32 = 2048;
+    /// Most datagrams or slots that one call names. A full batch fits one
+    /// message, so no call needs memory of its own.
+    const max_batch: u32 = 16;
+    /// Most addresses that `state` gives.
+    const max_addresses: u32 = 8;
+    /// Most name servers that `state` gives.
+    const max_dns: u32 = 3;
+
+    /// An IPv6 address.
+    alias ip = array<u8, 16>;
+
+    /// What the server knows about one of the node's addresses.
+    enum address_state: u8 {
+        /// It isn't in use yet: the server still checks that no other node
+        /// has it.
+        tentative = 1,
+        /// It is in use.
+        preferred = 2,
+        /// It still works, but new conversations use another.
+        deprecated = 3,
+        /// Another node has it. The server tries it again later.
+        failed = 4,
+    }
+
+    /// What became of one datagram that `send` was given.
+    enum send_result: u8 {
+        /// The server took it. It may still be lost on its way.
+        accepted = 1,
+        /// No router is known, and the address isn't on the link.
+        no_route = 2,
+        /// The node has no address to send it from: none is in use yet, or
+        /// `local` isn't one that is.
+        no_address = 3,
+        /// The next node on its way doesn't answer.
+        unreachable = 4,
+        /// It is longer than `state`'s `max_payload`.
+        too_long = 5,
+        /// The flow may not send there.
+        not_allowed = 6,
+    }
+
+    /// The session has no flow.
+    [refused]
+    error not_allowed = 1;
+
+    /// The slot isn't one of its kind, isn't the client's now, or is named
+    /// twice. Nothing of the call was done.
+    [refused]
+    error bad_slot = 2;
+
+    /// A datagram is longer than its slot. Nothing of the call was done.
+    [refused]
+    error bad_length = 3;
+
+    /// This session hasn't opened its flow, or a later `open` took it over.
+    [refused]
+    error not_open = 4;
+
+    /// One of the node's addresses.
+    [closed]
+    struct own_address {
+        address: ip,
+        state: address_state,
+    }
+
+    /// One datagram. Its data starts where its slot does.
+    [closed]
+    struct datagram {
+        slot: u16,
+        /// Its data's length in octets, which may be 0.
+        length: u16,
+        /// The other node: where it came from, or where it goes.
+        remote: ip,
+        remote_port: u16,
+        /// The node's own address: where it came to, or where it is to come
+        /// from. All zeros in `send` lets the server choose.
+        local: ip,
+        /// The two bits of explicit congestion notification (RFC 3168), as
+        /// a number from 0 to 3. `send` ignores the bits above.
+        ecn: u8,
+        /// In `send`, that `remote` hasn't proved that it is where it says:
+        /// anybody could have written that address. The server then spends
+        /// less on finding it, so that strangers can't push out the nodes
+        /// that matter. False in `receive`.
+        unproved: bool,
+    }
+
+    /// The node's place on the network. `generation` changes with anything
+    /// else here. `max_payload` is the longest datagram's data in octets.
+    /// The name servers are the ones that the network announced.
+    [group(observe, use), readonly]
+    @1 state() -> (
+        generation: u64,
+        link_up: bool,
+        max_payload: u16,
+        addresses: seq<own_address, max_addresses>,
+        dns: seq<ip, max_dns>,
+    );
+
+    /// Opens the session's flow, on the local port `port`: ends what an
+    /// earlier `open` of it gave, and gives the slots, all zero, and the
+    /// eventcount to wait on.
+    [group(use)]
+    @2 open() -> (
+        datagrams: cap<aspis.kernel.memory/1, read, write>,
+        events: cap<aspis.kernel.eventcount/1, read>,
+        receive_slots: u16,
+        send_slots: u16,
+        port: u16,
+    ) error(not_allowed);
+
+    /// Gives receive slots back to the server, and takes the datagrams that
+    /// came, oldest first. Their slots are then the client's. With none
+    /// there, `datagrams` is empty.
+    [group(use)]
+    @3 receive(give_back: seq<u16, max_batch>) -> (datagrams: seq<datagram, max_batch>)
+        error(bad_slot, not_open);
+
+    /// Sends datagrams, in order. The server looks at the first `taken` of
+    /// them, and `results` says what became of each of those. The slot of
+    /// one that it accepted is its own until `sent` gives it back. Every
+    /// other slot stays the client's.
+    [group(use)]
+    @4 send(datagrams: seq<datagram, max_batch>) -> (
+        taken: u16,
+        results: seq<send_result, max_batch>,
+    ) error(bad_slot, bad_length, not_open);
+
+    /// Gives back the send slots that the server is done with. That a
+    /// datagram was sent doesn't mean that it arrived.
+    [group(use)]
+    @5 sent() -> (free: seq<u16, max_batch>) error(not_open);
+}
