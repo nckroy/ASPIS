@@ -17,7 +17,7 @@ use crate::{
         ALARMS, FIRST_WORDS, GATE_BITS, HOLD, LOOK_BACK, OUTPUT, RESEED_BITS, SEED, START_UP,
         WINDOW,
     },
-    pool::{FIRST, NEXT},
+    pool::{CARRY, FIRST, NEXT},
     service::{Entropy, Outside, PERSONALIZATION, RESEED, Refusal, Refused, Signal, Status, Waits},
     source::{Kind, ROWS, SourceStatus, State, USED},
 };
@@ -199,6 +199,12 @@ impl Model {
         (0..ROWS).map(|at| self.credit(at)).sum::<u32>().min(512)
     }
 
+    /// What physical sources alone earned.
+    fn physical(&self) -> u32 {
+        let physical = (0..ROWS).filter(|&at| USED[at].physical());
+        physical.map(|at| self.credit(at)).sum::<u32>().min(512)
+    }
+
     fn due(&self, now: u64) -> bool {
         now.saturating_sub(self.reseeded) >= (now / 2).clamp(1_000, 60_000)
     }
@@ -206,14 +212,13 @@ impl Model {
     /// Whether samples from this source are of use now.
     pub fn wants(&self, at: usize, now: u64) -> bool {
         let s = &self.sources[at];
-        // Every source that earns credit is physical, so far.
-        let enough = self.total() >= RESEED_BITS;
         USED[at].credit() > 0
             && !s.stopped
             && (!s.healthy
                 || self.drbg.is_none()
                 || self.paused
-                || (self.due(now) || self.waiting.is_some()) && !enough)
+                || self.due(now) && self.total() < RESEED_BITS
+                || self.waiting.is_some() && self.physical() < RESEED_BITS)
     }
 
     fn demands(&mut self, now: u64) {
@@ -228,7 +233,7 @@ impl Model {
 
     fn reseed(&mut self, now: u64) {
         let digest = sha512(&self.pool);
-        self.pool = [NEXT, &digest].concat();
+        self.pool = [NEXT, &sha512(&[CARRY, &digest].concat())].concat();
         for s in &mut self.sources {
             s.spent = s.run.len();
             s.earned = 0;
@@ -294,7 +299,7 @@ impl Model {
     fn settle(&mut self, now: u64) {
         self.unblock(now);
         if self.drbg.is_some() && !self.paused {
-            let enough = self.total() >= RESEED_BITS;
+            let enough = self.physical() >= RESEED_BITS;
             self.waiting = match self.waiting {
                 Some((until, _)) if !enough => Some((until, false)),
                 Some((_, false)) => {
@@ -305,7 +310,7 @@ impl Model {
                 other => other,
             };
             let held = self.waiting.is_some_and(|(until, _)| now < until);
-            if self.due(now) && !held && enough {
+            if self.due(now) && !held && self.total() >= RESEED_BITS {
                 self.reseed(now);
             }
         }
@@ -412,7 +417,7 @@ impl Model {
         if let Some(refusal) = self.blocked(now) {
             return Err(refusal);
         }
-        if self.total() < RESEED_BITS {
+        if self.physical() < RESEED_BITS {
             if self.waiting.is_none_or(|(_, told)| told) {
                 self.waiting = Some((now + HOLD, false));
             }
@@ -465,7 +470,7 @@ impl Model {
             open: self.drbg.is_some(),
             waits_for,
             credit: self.total(),
-            physical: self.total(),
+            physical: self.physical(),
             sources,
             generation: self.generation,
             resumes: self.resumes,

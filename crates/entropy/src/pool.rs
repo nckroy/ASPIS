@@ -4,10 +4,16 @@
 //! What the sources gave since the last reseed, in one running SHA-512, and
 //! the bits that each of them earned for it.
 //!
-//! The octets hashed are, in this order: [`FIRST`], or [`NEXT`] and the last
-//! digest; and then, for each input, its [tag](Input::tag), its length in
+//! The octets hashed are, in this order: [`FIRST`], or [`NEXT`] and what the
+//! last pool [carries over](CARRY); and then, for each input, its [tag](Input::tag), its length in
 //! eight octets, big-endian, and the input. So no two series of inputs give
 //! the same octets.
+//!
+//! **What is carried over is not the digest itself.** The digest makes or
+//! reseeds the generator, and the running hash keeps its last octets as they
+//! are until more input fills a block. Whoever read that memory could work
+//! out all that the generator gave since. So the next pool gets a one-way
+//! value of the digest.
 //!
 //! Credit is kept for each source, so that an alarm takes back what this one
 //! earned and no other's. The two sums are the pool's credits: the total,
@@ -22,9 +28,11 @@ use crate::{
 
 /// What the first pool of a boot begins with.
 pub const FIRST: &[u8] = b"ASPIS entropy pool, version 1, first";
-/// What each later one begins with. The last digest follows, so that input
-/// without credit isn't lost.
+/// What each later one begins with. SHA-512 of [`CARRY`] and the last digest
+/// follows, so that input without credit isn't lost.
 pub const NEXT: &[u8] = b"ASPIS entropy pool, version 1, next";
+/// What is hashed before a digest, for the pool after it.
+pub const CARRY: &[u8] = b"ASPIS entropy pool, version 1, carried over";
 
 /// An input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,8 +120,12 @@ impl Pool {
     /// Takes the digest and all credit, and begins the next pool.
     pub fn take(&mut self) -> Zeroizing<[u8; 64]> {
         let digest = Zeroizing::new(core::mem::take(&mut self.hash).finalize());
+        let mut carry = Sha512::new();
+        carry.update(CARRY);
+        carry.update(&digest[..]);
+        let carry = Zeroizing::new(carry.finalize());
         self.hash.update(NEXT);
-        self.hash.update(&digest[..]);
+        self.hash.update(&carry[..]);
         self.forfeit_all();
         digest
     }

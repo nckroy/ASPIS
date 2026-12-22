@@ -9,7 +9,7 @@ mod common;
 use aspis_crypto::{drbg::HmacDrbg, hash::sha512};
 use aspis_entropy::{
     Kind, Refusal, Refused, Signal, State, Waits,
-    pool::{FIRST, NEXT},
+    pool::{CARRY, FIRST, Input, NEXT, Pool},
     service::{PERSONALIZATION, RESEED, interval},
 };
 use common::{Bench, Rng};
@@ -108,6 +108,11 @@ fn input(tag: u8, octets: &[u8]) -> Vec<u8> {
     [&[tag], &(octets.len() as u64).to_be_bytes()[..], octets].concat()
 }
 
+/// What a pool with this digest leaves to the next.
+fn carried(digest: &[u8; 64]) -> [u8; 64] {
+    sha512(&[CARRY, digest].concat())
+}
+
 /// Every octet of output follows from what went in, by SP 800-90A's
 /// HMAC_DRBG over SHA-512 digests of framed inputs. This works it out by
 /// hand, with none of the service's code: a first seed, a persisted seed as
@@ -138,7 +143,7 @@ fn the_output_is_what_the_inputs_make() {
     b.now += interval(b.now);
     let samples = device.octets(256);
     b.give(Kind::Rndrrs, 1, &samples).unwrap();
-    let hashed = [NEXT, &digest, &input(5, &samples)].concat();
+    let hashed = [NEXT, &carried(&digest), &input(5, &samples)].concat();
     let digest = sha512(&hashed);
     drbg.reseed(&digest, RESEED).unwrap();
     let (seed, generation) = b.service.child(0, b.now, &mut b.world).unwrap();
@@ -149,11 +154,41 @@ fn the_output_is_what_the_inputs_make() {
     assert_eq!(b.draw_pr(), Err(PHYSICAL));
     let samples = device.octets(300);
     b.give(Kind::Rndrrs, 1, &samples).unwrap();
-    let hashed = [NEXT, &digest, &input(5, &samples)].concat();
+    let hashed = [NEXT, &carried(&digest), &input(5, &samples)].concat();
     drbg.reseed(&sha512(&hashed), RESEED).unwrap();
     let mut want = [0; 32];
     drbg.generate(&mut want, &[]).unwrap();
     assert_eq!(b.draw_pr(), Ok(want));
+}
+
+/// The digest makes the generator, so the pool after it must not hold it: its
+/// hash would keep it as it is until more input came. It holds a one-way
+/// value of it, and so nothing that went in is lost.
+#[test]
+fn a_pool_never_holds_the_digest_that_it_gave() {
+    let mut pool = Pool::new();
+    pool.absorb(Input::Firmware, b"firmware");
+    let first = pool.take();
+    assert_eq!(*first, sha512(&[FIRST, &input(0x80, b"firmware")].concat()));
+    let second = pool.take();
+    assert_ne!(*second, sha512(&[NEXT, &first[..]].concat()));
+    assert_eq!(*second, sha512(&[NEXT, &carried(&first)].concat()));
+}
+
+/// Only physical sources' bits count as physical. No source earns any
+/// without being one, until C63 credits jitter, so the pool is asked itself.
+#[test]
+fn credit_that_isnt_physical_counts_only_in_the_total() {
+    let mut pool = Pool::new();
+    let row = |kind: Kind| kind.row().unwrap();
+    pool.earn(row(Kind::Jitter), 300);
+    assert_eq!((pool.total(), pool.physical()), (300, 0));
+    pool.earn(row(Kind::VirtioRng), 100);
+    assert_eq!((pool.total(), pool.physical()), (400, 100));
+    pool.earn(row(Kind::Rndrrs), 60);
+    assert_eq!((pool.total(), pool.physical()), (460, 160));
+    pool.forfeit(row(Kind::Jitter));
+    assert_eq!((pool.total(), pool.physical()), (160, 160));
 }
 
 /// An alarm takes back what the source earned, puts it back to its start-up
