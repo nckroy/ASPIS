@@ -91,6 +91,10 @@ pub const KINDS: &[&str] = &[
     "refused",
     "not-usable",
     "ignored",
+    // A lease that was a peer's address went when that peer was called.
+    "unhidden",
+    // It found itself in another network, and took another name there.
+    "renamed",
 ];
 
 struct Reader<'a>(&'a [u8]);
@@ -195,6 +199,13 @@ impl Run {
                 });
             }
         }
+        let names = self.w.questions.iter().rev();
+        let mut names = names.filter_map(|(_, q)| q.client.as_ref());
+        if let (Some(last), Some(before)) = (names.next(), names.next())
+            && last != before
+        {
+            self.met.insert("renamed");
+        }
         if self.w.stack.dns_servers().next().is_some() {
             self.met.insert("named");
         }
@@ -263,7 +274,12 @@ impl Run {
 
     fn send(&mut self, d: &Outbound, length: usize) {
         let now = self.w.now;
+        let leased = |w: &Watched| w.stack.leased().is_some_and(|(ip, _)| ip == d.remote);
+        let hidden = leased(&self.w);
         let (_, sent) = self.w.send(d, &[0x5a; 1500][..length], now);
+        if hidden && !leased(&self.w) {
+            self.met.insert("unhidden");
+        }
         self.met.insert(match sent {
             Sent::Out => "sent",
             Sent::Parked => "parked",
@@ -294,6 +310,8 @@ impl Run {
         let ip = match what % 8 {
             n @ 0..5 => lease(n),
             5 => self.own(what / 8),
+            // A peer elsewhere, which nobody here would defend.
+            6 if what / 8 == 31 => FAR,
             6 => NODES,
             _ => q.address.unwrap_or(lease(0)),
         };
@@ -697,6 +715,20 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
         gives(s.ms(200).add(AGAIN, 16, &[0, 82, 0x55]), 0)
     });
     add("lease-claimed", many(s, 20, &|s, _| on(s, 500)));
+    // Router 0 has addresses of our own making, and router 1 a server that gives
+    // a peer's. The peer is called while that is checked, and later.
+    for n in [6, 24] {
+        let s = Script::new(0).settled();
+        let s = s.add(ANNOUNCE, 4 | 16, &[1, 1, 0]);
+        let s = many(s, n, &|s, _| gives(on(s, 200), 254));
+        let s = many(s.send(0), 24, &|s, _| gives(on(s, 1000), 254));
+        add(&format!("lease-hides-{n}"), s.send(0).timers(4));
+    }
+    // Router 0 falls silent, and router 1 is in another network.
+    let s = leased(0).add(ANNOUNCE, 4 | 16, &[1, 1, 0]);
+    let s = s.timers(2).add(ANSWER, 8, &[3]);
+    let s = many(s, 70, &|s, _| s.ms(1000));
+    add("another-network", served(s, 40));
     // Every answer to each of the questions.
     for (i, start) in [managed(0), served(managed(0), 9), late(leased(0))]
         .into_iter()

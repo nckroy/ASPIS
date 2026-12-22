@@ -9,10 +9,10 @@ extern crate alloc;
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::net::Ipv6Addr;
 
-use super::{ATTACKER, Kind, Trick, World, router_ip};
+use super::{ATTACKER, FIXED, Kind, Trick, World, router_ip};
 use crate::{
-    Mac,
-    stack::Line,
+    Mac, Prefix,
+    stack::{AddressState, Line},
     testing::{
         dhcp::{
             self, SERVER, SERVER_2, Sent as Question, address, answers, group, message,
@@ -205,7 +205,13 @@ impl World {
         }
         for (i, node) in self.nodes.iter().enumerate() {
             let router = node.stack.routers().any(|ip| ip == router_ip(1));
-            let asks = router && self.routers[1].alive && node.link_local().is_some();
+            // With a fixed address, unless that is given up, it needs no other.
+            let near = Prefix::slash_64(&FIXED);
+            let fixed = |(ip, state)| near.contains(&ip) && state != AddressState::Failed;
+            let asks = router
+                && self.routers[1].alive
+                && node.link_local().is_some()
+                && !node.stack.addresses().any(fixed);
             let leased = node.stack.leased();
             let has = leased.is_some_and(|(ip, _)| node.uses(ip));
             let since = &mut self.dhcp.since[i];

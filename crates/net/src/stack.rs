@@ -38,7 +38,9 @@ use crate::{
     groups::{Groups, When},
     keep::{Keep, Network},
     nd::{NdOption, PrefixInfo},
-    neighbors::{DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, REACHABLE, RETRANSMIT, Times},
+    neighbors::{
+        DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, REACHABLE, RETRANSMIT, Router, Times,
+    },
     policy::{PRODUCTION, ROWS, Row},
     receive,
     send::{Outgoing, Path, write},
@@ -628,6 +630,11 @@ impl Stack {
 
     /// One frame from the wire.
     pub fn frame(&mut self, frame: &[u8], now: u64, out: &mut dyn Out) {
+        self.hears(frame, now, out);
+        self.dhcp_follows(now, out);
+    }
+
+    fn hears(&mut self, frame: &[u8], now: u64, out: &mut dyn Out) {
         let Some(link) = self.link else { return };
         let mut addresses = [Address {
             ip: Ipv6Addr::UNSPECIFIED,
@@ -1294,6 +1301,10 @@ impl Stack {
         if usize::from(d.length) > self.max_payload() {
             return refuse(Refused::TooLong);
         }
+        if !d.unproved && self.hides(&d.remote) {
+            self.dhcp.hides_a_peer(now, self.clock);
+            self.lease_over(now, out);
+        }
         let Some(hop) = self.route(&d.remote, now) else {
             return refuse(Refused::NoRoute);
         };
@@ -1473,8 +1484,9 @@ impl Stack {
     /// that no DHCPv6 server gave, then the one that shares the most bits with
     /// `to`. `wanted` is the client's choice, or `::`.
     ///
-    /// **Nobody can check a DHCPv6 server,** so a leased address never comes
-    /// before a fixed one, and its bits are never compared with another's.
+    /// **Nobody can check a DHCPv6 server,** so the bits of a leased address are
+    /// never compared with another's. There is none while a fixed address is in
+    /// use.
     fn source(&self, to: &Ipv6Addr, router: Option<usize>, wanted: Ipv6Addr) -> Option<Ipv6Addr> {
         let near = to.is_unicast_link_local();
         let used = self.own.iter().flatten().filter(|o| {
@@ -1487,12 +1499,11 @@ impl Stack {
         let gateway = router
             .and_then(|at| self.neighbors.router(at))
             .is_some_and(|r| r.gateway);
-        let fixed = self.own(FIXED).is_some_and(Own::is_used);
         let best = used.min_by_key(|o| {
             let announced = |at: usize| match &o.lifetime {
                 Some(_) if o.is_leased() => {
                     let mut near = self.on_link.iter().flatten();
-                    !fixed && near.any(|x| x.prefix.contains(&o.ip) && x.origin.is_from(at))
+                    near.any(|x| x.prefix.contains(&o.ip) && x.origin.is_from(at))
                 }
                 Some(life) => life.origin.is_from(at),
                 // The operator set the fixed address and the gateway
@@ -1571,7 +1582,10 @@ impl Stack {
         let mut random = Random::new(random);
         for _ in 0..TIMERS {
             match self.first(now) {
-                Some((at, timer)) if at <= now => self.serve(timer, now, &mut random, out),
+                Some((at, timer)) if at <= now => {
+                    self.serve(timer, now, &mut random, out);
+                    self.dhcp_follows(now, out);
+                }
                 _ => return false,
             }
         }
@@ -1667,6 +1681,12 @@ impl Stack {
         let router = at
             .router()
             .and_then(|i| Some((i, self.neighbors.router(i)?)));
+        if let Some((i, r)) = router
+            && self.shows(i, r)
+            && !self.is_shown(Some(i))
+        {
+            self.dhcp.loses_its_network(true);
+        }
         let down = match router {
             Some((i, r)) if !r.gateway => return self.router_gone(i, now, out),
             Some((i, r)) => {
@@ -1754,6 +1774,10 @@ impl Stack {
     /// the search. RFC 7844, section 4 asks for this order: it tells the
     /// network less.
     ///
+    /// **Never while the operator's fixed address is in use or being checked.**
+    /// The node needs no other then, and nobody can check a server: one that
+    /// lies could grant a peer's address, and so hide that peer.
+    ///
     /// The project owner's open question on DHCPv6 may change this function,
     /// and one place in [`Stack::source`]. Nothing else knows the rule.
     fn looks_for_a_lease(&self) -> bool {
@@ -1764,8 +1788,73 @@ impl Stack {
                 from && !o.is_leased() && !o.is_failed() && !o.is_deprecated()
             })
         };
+        let fixed = self.own(FIXED).is_some_and(|o| !o.is_failed());
         let mut routers = self.neighbors.routers();
-        routers.any(|(at, r)| r.managed && !makes_own(at))
+        !fixed && routers.any(|(at, r)| r.managed && !makes_own(at))
+    }
+
+    /// Whether `ip` is the leased address, and the node has another one to send
+    /// from. **A server may grant any address, a peer's in another network too,
+    /// and nobody on the link objects to that.** So the lease goes when somebody
+    /// here wants to talk to that address. Where it is the only one that others
+    /// can reach, it stays: the node would reach nobody without it.
+    fn hides(&self, ip: &Ipv6Addr) -> bool {
+        let other = |o: &Own| o.is_used() && !o.is_leased() && !o.ip.is_unicast_link_local();
+        self.own(LEASED).is_some_and(|o| o.ip == *ip) && self.own.iter().flatten().any(other)
+    }
+
+    /// Whether a router shows the network that the last name for DHCPv6 was made
+    /// for.
+    fn shows(&self, at: usize, r: &Router) -> bool {
+        let kept = self.keep.network();
+        let mut on_link = self.on_link.iter().flatten();
+        kept.is_some()
+            && !r.failed
+            && (kept == r.neighbor.mac.map(Network::Router)
+                || on_link
+                    .any(|x| x.origin.is_from(at) && kept == Some(Network::of_prefix(&x.prefix))))
+    }
+
+    /// Whether any router does, but for the one at `other`.
+    fn is_shown(&self, other: Option<usize>) -> bool {
+        let mut routers = self.neighbors.routers();
+        routers.any(|(at, r)| Some(at) != other && self.shows(at, r))
+    }
+
+    /// Whether the node was moved to another network, and its link never went
+    /// down, once no router shows the network of our name for DHCPv6: another
+    /// one has answered, and the leased address is in no prefix that a router
+    /// announces.
+    fn is_elsewhere(&self) -> bool {
+        let there = |r: &Router| r.until.is_some() && !r.failed && r.neighbor.has_answered();
+        let leased = self.own(LEASED).map(|o| o.ip);
+        let near =
+            |x: &OnLink| x.origin.is_alive() && leased.is_some_and(|ip| x.prefix.contains(&ip));
+        self.neighbors.routers().any(|(_, r)| there(r)) && !self.on_link.iter().flatten().any(near)
+    }
+
+    /// What a frame or a timer changed for DHCPv6.
+    ///
+    /// - The fixed address is in use, so no lease is needed.
+    /// - **In another network everything starts over,** so that it hears neither
+    ///   the old address nor the old name. That takes more than an announcement,
+    ///   which anybody can forge: the last router of the old network must have
+    ///   failed its tries.
+    fn dhcp_follows(&mut self, now: u64, out: &mut dyn Out) {
+        if self.own(FIXED).is_some_and(Own::is_used) && self.dhcp.needs_none(now, self.clock) {
+            self.lease_over(now, out);
+        }
+        if self.dhcp.has_lost_its_network() {
+            if self.is_shown(None) {
+                self.dhcp.loses_its_network(false);
+            } else if self.is_elsewhere() {
+                self.dhcp.moves(now);
+                self.generation += 1;
+                self.lease_over(now, out);
+            }
+        }
+        let wants = self.wants();
+        self.dhcp.notes(wants, now);
     }
 
     /// An address if [`Stack::looks_for_a_lease`]. Otherwise name servers, if
@@ -1799,8 +1888,13 @@ impl Stack {
                 (_, true) => Some(at),
                 (None, _) => None,
                 (Some(_), _) if self.keep.network().is_none() => Some(at),
-                // It may be another network. Or its router is slower.
-                (Some(_), _) => Some(at.saturating_add(self.clock.seconds(NAME_WITHIN))),
+                // It may be another network. Or its router is slower. The time
+                // counts from when a lease was wanted, also if that came and
+                // went before.
+                (Some(_), _) => {
+                    let since = at.max(self.dhcp.wanted().unwrap_or(at));
+                    Some(since.saturating_add(self.clock.seconds(NAME_WITHIN)))
+                }
             }
         };
         ends.into_iter().chain(asks()).min()
@@ -1811,24 +1905,23 @@ impl Stack {
     /// of them announced, else the lowest card. And whether the one that the
     /// last name was made for is among them all.
     fn networks(&self) -> (Option<Network>, bool) {
-        let kept = self.keep.network();
         let (mut prefix, mut card, mut known) = (None, None, false);
         for (at, r) in self.neighbors.routers().filter(|(_, r)| r.managed) {
+            known |= self.shows(at, r);
             let on_link = self.on_link.iter().flatten();
             let mut any = false;
             for x in on_link.filter(|x| x.origin.is_from(at)) {
                 any = true;
-                known |= kept == Some(Network::of_prefix(&x.prefix));
                 let bits = x.prefix.address().to_bits();
                 if prefix.is_none_or(|(least, _)| bits < least) {
                     prefix = Some((bits, x.prefix));
                 }
             }
-            if let Some(mac) = r.neighbor.mac {
-                known |= kept == Some(Network::Router(mac));
-                if !any && card.is_none_or(|least| mac < least) {
-                    card = Some(mac);
-                }
+            if let Some(mac) = r.neighbor.mac
+                && !any
+                && card.is_none_or(|least| mac < least)
+            {
+                card = Some(mac);
             }
         }
         let prefix = prefix.map(|(_, prefix)| Network::of_prefix(&prefix));
@@ -1893,11 +1986,22 @@ impl Stack {
     }
 
     /// A message for DHCPv6's port came to the link-local address.
+    ///
+    /// No server may give an address that is known to be somebody's: ours, the
+    /// fixed gateway's, a name server's, or one that a datagram waits for. The
+    /// check for duplicates asks the link itself, but not other networks.
     fn dhcp_hears(&mut self, data: &[u8], from: Ipv6Addr, now: u64, out: &mut dyn Out) {
         let wants = self.wants();
         let names = self.dhcp.names();
-        let own = &self.own;
-        let free = |ip: &Ipv6Addr| !own.iter().flatten().any(|o| o.ip == *ip);
+        let (own, dns, waiting) = (&self.own, &self.dns, &self.waiting);
+        let gateway = self.config.gateway;
+        let free = |ip: &Ipv6Addr| {
+            !own.iter().flatten().any(|o| o.ip == *ip)
+                && !dns.iter().flatten().any(|d| d.ip == *ip)
+                && !waiting.iter().flatten().any(|w| w.datagram.remote == *ip)
+                && gateway != Some(*ip)
+                && !names.contains(&Some(*ip))
+        };
         let heard = self.dhcp.hears(wants, from, data, now, self.clock, free);
         match heard {
             Err(why) => self.counts.dhcp.add(why),
@@ -2068,6 +2172,9 @@ impl Stack {
             }
         }
         self.dhcp.audit()?;
+        if self.own(FIXED).is_some_and(Own::is_used) && self.dhcp.address().is_some() {
+            return Err("a lease beside a fixed address in use");
+        }
         if self.own(LEASED).map(|o| o.ip) != self.dhcp.address() {
             return Err("the leased address isn't the client's");
         }

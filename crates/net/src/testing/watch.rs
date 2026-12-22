@@ -232,6 +232,26 @@ impl Rate {
     }
 }
 
+/// All that [`Stack::generation`] speaks for.
+#[derive(PartialEq, Eq, Debug)]
+struct Shown {
+    up: bool,
+    max_payload: usize,
+    addresses: Vec<(Ipv6Addr, AddressState)>,
+    dns_servers: Vec<Ipv6Addr>,
+}
+
+impl Shown {
+    fn of(stack: &Stack) -> Self {
+        Self {
+            up: stack.is_up(),
+            max_payload: stack.max_payload(),
+            addresses: stack.addresses().collect(),
+            dns_servers: stack.dns_servers().collect(),
+        }
+    }
+}
+
 /// A stack, and what is known of it from the outside.
 pub struct Watched {
     pub stack: Stack,
@@ -246,6 +266,8 @@ pub struct Watched {
     /// The card and the longest frame, while the link is up.
     link: Option<(Mac, usize)>,
     rng: Rng,
+    /// The generation after the last call, and what it stood for.
+    shown: (u64, Shown),
     /// What the last call did.
     pub did: Vec<Did>,
     /// Whole frames that it sent, datagrams among them, until somebody
@@ -280,9 +302,12 @@ pub struct Watched {
     /// The addresses in announced prefixes after the call before, and which
     /// of them were in use.
     announced: Vec<(Ipv6Addr, bool)>,
+    /// The leased address after the call before, if it was in use.
+    leased: Option<Ipv6Addr>,
     /// What this call's frame claims, and how many prefixes it announces.
     claimed: Option<Ipv6Addr>,
     offered: usize,
+    named: Vec<[u8; 8]>,
     asked: Rate,
     asked_new: Rate,
     advertised: Rate,
@@ -294,6 +319,10 @@ pub struct Watched {
     /// link came up.
     exchange: usize,
     since_up: usize,
+    /// The node may give itself another name in its next question: the link is
+    /// new, or a router failed since the last name, so that this may be another
+    /// network.
+    may_rename: bool,
     questioned: Rate,
     /// The addresses that a server gave since the link came up, and when each
     /// ends at the latest.
@@ -312,8 +341,10 @@ impl Watched {
         let mut stack = Stack::new(config, keep, &rng.octets());
         assert!(stack.open(Some(ROLE), SESSION).is_some());
         let second = config.counts;
+        let shown = (stack.generation(), Shown::of(&stack));
         Self {
             stack,
+            shown,
             now: 0,
             next: None,
             second,
@@ -337,8 +368,10 @@ impl Watched {
             fixed: config.address.map(|(ip, _)| ip),
             ends: BTreeMap::new(),
             announced: Vec::new(),
+            leased: None,
             claimed: None,
             offered: 0,
+            named: Vec::new(),
             asked: Rate::new(
                 "solicitations",
                 2 * SOLICITATIONS + SOLICITATIONS_NEW_ROUTERS,
@@ -351,6 +384,7 @@ impl Watched {
             questions: Vec::new(),
             exchange: 0,
             since_up: 0,
+            may_rename: true,
             // The limit of ADR 0089, rule 2, written out here.
             questioned: Rate::new("DHCPv6 messages", 20, 20 * second),
             granted: BTreeMap::new(),
@@ -380,6 +414,7 @@ impl Watched {
             self.announced.clear();
             self.granted.clear();
             self.since_up = self.questions.len();
+            self.may_rename = true;
         }
         let mut out = Recorder::default();
         self.stack.link(up, self.mac, max_frame, now, &mut out);
@@ -576,8 +611,18 @@ impl Watched {
             assert!(call <= 20, "the timers of one time don't end");
             let mut out = Recorder::default();
             let random = self.rng.octets();
+            let before = self.routers.clone();
+            let held = self.stack.counts().lines_held;
             let more = self.stack.tick(now, &random, &mut out);
             self.after(out);
+            // A frame that says goodbye doesn't count. A fixed gateway stays, and
+            // only a line says that it failed, unless there were too many.
+            let gone = |ip: &Ipv6Addr| {
+                let line = Did::Log(Line::RouterGone(*ip));
+                !self.routers.contains(ip) || self.did.contains(&line)
+            };
+            let hidden = self.stack.gateway().is_some() && self.stack.counts().lines_held > held;
+            self.may_rename |= hidden || before.iter().any(gone);
             let next = self.next;
             assert_eq!(more, next.is_some_and(|at| at <= now), "{next:?} at {now}");
             if !more {
@@ -603,9 +648,13 @@ impl Watched {
         let two_hours = self.now + u64::from(TWO_HOURS) * self.second;
         let prefix = network(prefix);
         let there = self.announced.iter().any(|(ip, _)| network(ip) == prefix);
-        // Nothing is there before the first one that counts.
-        let old = self.ends.get(&prefix).copied().filter(|_| there);
-        let new = match old {
+        // Nothing is there before the first one that counts. One frame may name
+        // a prefix twice, and the stack may ignore either.
+        let twice = self.named.contains(&prefix);
+        self.named.push(prefix);
+        let old = self.ends.get(&prefix).copied();
+        let new = match old.filter(|_| there) {
+            None if twice => old.map_or(end, |old| end.min(old)),
             Some(old) if end > two_hours || end > old => end.min(old),
             Some(old) => old.min(two_hours),
             None => end,
@@ -630,6 +679,7 @@ impl Watched {
             .collect();
         let before = core::mem::replace(&mut self.announced, all);
         let (claimed, offered) = (self.claimed.take(), core::mem::take(&mut self.offered));
+        self.named.clear();
         if before.len() + offered > ANNOUNCED {
             return;
         }
@@ -703,12 +753,16 @@ impl Watched {
             assert_ne!(same, [true; 2], "three exchanges with one number");
             self.exchange = self.questions.len();
         }
-        // One name while the link is up, and never the card's.
+        // One name while the link is up and its routers are there, and never the
+        // card's.
         if let Some(name) = &q.client {
             assert!(!name.windows(6).any(|w| w == self.mac.0));
-            let up = &self.questions[self.since_up..];
-            let mut names = up.iter().filter_map(|(_, q)| q.client.as_ref());
-            assert!(names.all(|n| n == name), "two names on one network");
+            let mut names = self.questions.iter().rev();
+            let last = names.find_map(|(_, q)| q.client.as_ref());
+            if last != Some(name) {
+                assert!(self.may_rename, "two names on one network");
+                self.may_rename = false;
+            }
         }
         self.questions.push((self.now, q));
     }
@@ -770,6 +824,15 @@ impl Watched {
         self.did = out.0;
         assert!(self.slots.len() <= WAITING, "too many datagrams wait");
         self.stack.audit().unwrap();
+        // A client looks again only when the generation went up.
+        let shown = (self.stack.generation(), Shown::of(&self.stack));
+        let up = shown.0 > self.shown.0;
+        assert!(
+            up || shown == self.shown,
+            "{:?}, and now {shown:?}",
+            self.shown
+        );
+        self.shown = shown;
 
         assert!(self.stack.addresses().count() <= ADDRESSES);
         if let Some((ip, _)) = self.stack.leased() {
@@ -796,6 +859,8 @@ impl Watched {
         }
         self.routers = routers;
         self.next = self.stack.next();
+        let leased = self.stack.leased().map(|(ip, _)| ip);
+        self.leased = leased.filter(|ip| self.uses(*ip));
         self.check_ends();
     }
 
@@ -824,6 +889,10 @@ impl Watched {
             // An announcement that ends a router may send a datagram on, and
             // then push the address out that it came from.
             let had = self.offered > 0 && self.announced.contains(&(seen.source, true));
+            // So may a router's failure, which can also end a lease before its
+            // time.
+            let lasts = |ip| self.granted.get(&ip).is_some_and(|end| *end > self.now);
+            let had = had || self.leased == Some(seen.source) && lasts(seen.source);
             assert!(self.uses(seen.source) || had, "from {}", seen.source);
         }
         match seen.kind {
