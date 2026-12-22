@@ -35,7 +35,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 
 | Rule | Whose | Built on the host | Not built |
 |---|---|---|---|
-| 1. The date | C34a | The type and its check | A stored or published use |
+| 1. The date | C34a | The type and its check, and its use in the tree's records | A program that stores a date, and a published interface that uses the type |
 | 2. The time service | C34a | The interface, the states, the client | The service |
 | 3. The first node's time | C34a | What a confirmation does | The screen that asks a person (C35) |
 | 4. The first call | C34b | | All of it |
