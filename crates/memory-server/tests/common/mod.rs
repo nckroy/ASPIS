@@ -3,6 +3,9 @@
 
 //! What the seeded tests share.
 
+// Each test uses a part of it.
+#![allow(dead_code)]
+
 /// xorshift64*, so that a seed gives the same run on every machine.
 pub struct Rng(u64);
 

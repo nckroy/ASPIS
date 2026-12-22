@@ -9,12 +9,17 @@
 //!   that two threads share of each row;
 //! - [`lending`]: how many pages a job may have now;
 //! - [`pieces`]: the allocator of untyped memory, from whole originals down
-//!   to a page, and the work that it leaves to the memory helper.
+//!   to a page, and the work that it leaves to the memory helper;
+//! - [`reclaim`]: the parts of a pass that reclaims memory, and what is known
+//!   of each pager;
+//! - [`server`]: S's rounds, which put all of these together;
+//! - [`account`]: what each job's calls may take of the server's processor
+//!   time.
 //!
-//! **Nothing here calls the kernel.** What a decision needs of the kernel
-//! comes back as a value: [`pieces::Step`]s for the thread that decides, and
-//! a [`pieces::Task`] for the helper. So the program and the host tests
-//! drive one state machine. Nothing allocates, and nothing panics: a number
+//! **Nothing here calls the kernel.** What a decision needs of it goes in as
+//! a value, and what is to be done comes out as one: a [`server::Action`]
+//! for the thread that decides, and a [`pieces::Task`] for the helper. So the
+//! program and the host tests drive one state machine. Nothing allocates, and nothing panics: a number
 //! that names nothing finds nothing.
 //!
 //! **The threads.** S owns all of this but one word of each row
@@ -31,7 +36,10 @@
     clippy::panic
 )]
 
+pub mod account;
 pub mod lending;
 pub mod pieces;
+pub mod reclaim;
 pub mod rows;
+pub mod server;
 pub mod settings;

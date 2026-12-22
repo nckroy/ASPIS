@@ -555,9 +555,16 @@ impl Pieces {
         self.whole().any(|(other, b)| other != o && b >= bits)
     }
 
+    /// How many pages an original has.
+    pub fn pages_of(&self, original: Original) -> u64 {
+        pages(self.originals[original.0].bits)
+    }
+
     // A piece for a job.
 
-    fn held(&self, row: usize) -> usize {
+    /// How many pieces the row's job has, those included that W is to take
+    /// back.
+    pub fn held(&self, row: usize) -> usize {
         let of = |n: &Node| n.state.holder().is_some_and(|h| h.row == row);
         self.slots().filter(|(_, n)| of(n)).count()
     }
@@ -577,7 +584,7 @@ impl Pieces {
     }
 
     /// Whether the job may have one more piece, as far as their number goes.
-    fn may_have_more(&self, row: usize) -> bool {
+    pub fn may_have_more(&self, row: usize) -> bool {
         let held = self.held(row);
         if held < PIECES_KEPT {
             return true;
@@ -821,6 +828,24 @@ impl Pieces {
         piece.is_some()
     }
 
+    /// The lowest address, from this one on, of a piece that the row's job
+    /// has and that W isn't to take back.
+    pub fn next_lent(&self, row: usize, from: u64) -> Option<u64> {
+        let lent = |n: &Node| matches!(n.state, State::Lent(h) if h.row == row);
+        let all = self.slots().filter(|(_, n)| lent(n) && n.base >= from);
+        all.map(|(_, n)| n.base).min()
+    }
+
+    /// Whether W is to take back a piece of one of these rows' jobs, a bit
+    /// for each row.
+    pub fn is_coming_back(&self, rows: u32) -> bool {
+        let of = |n: &Node| match n.state {
+            State::Taking(Some(h)) => rows & 1 << h.row != 0,
+            _ => false,
+        };
+        self.slots().any(|(_, n)| of(n))
+    }
+
     /// The row's job has ended, so the kernel has returned all its pieces.
     pub fn job_ended(&mut self, row: usize) {
         for s in (0..SLOTS as u16).map(Slot) {
@@ -855,14 +880,26 @@ impl Pieces {
             self.originals[original.0].place = Place::Going;
             return Supply::Now(original);
         }
-        if self.whole().next().is_some() {
+        if self.has_for_store() {
             self.store = Some(pages);
-            return Supply::Coming;
+            Supply::Coming
+        } else {
+            Supply::None
         }
-        match self.working {
-            Some(Task::Give { .. } | Task::KeepOriginal { .. }) => Supply::Coming,
-            _ => Supply::None,
-        }
+    }
+
+    /// Whether an original is there for the store, or will be once W is done
+    /// with what it is about: nobody has anything of it.
+    pub fn has_for_store(&self) -> bool {
+        let is_top = |n: &Node| matches!(n.above, Above::Is(_));
+        let about = matches!(
+            self.working,
+            Some(Task::Give { .. } | Task::KeepOriginal { .. })
+        );
+        let kept = |o: &Origin| matches!(o.place, Place::Kept { .. });
+        about
+            || self.originals.0.iter().any(kept)
+            || self.slots().any(|(_, n)| is_top(n) && n.had == 0)
     }
 
     /// The store has enough again.

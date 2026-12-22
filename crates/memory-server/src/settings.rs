@@ -33,7 +33,14 @@ pub const MAX_BATCH_PAGES: u32 = 1_024;
 /// The most requests sent to pagers in one round.
 pub const ASKS_IN_ROUND: usize = 8;
 
-/// How long after a failed pass over the node the next one may start.
+/// The most looks at a job for memory to take back, over all passes in one
+/// round.
+pub const LOOKS_IN_ROUND: usize = 64;
+
+/// A pager that had less time than this to answer isn't silent.
+pub const FAIR_ASK_MS: u32 = 100;
+
+/// How long after a failed pass the next one of the same scope may start.
 pub const PASS_REST_MS: u32 = 250;
 
 /// How long a memory request waits for an original that is on its way to the

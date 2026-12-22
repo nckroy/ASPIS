@@ -151,7 +151,7 @@ impl Number {
         Number(row as u32 | generation << GENERATION_AT)
     }
 
-    fn row(self) -> usize {
+    pub(crate) fn row(self) -> usize {
         (self.0 & ((1 << GENERATION_AT) - 1)) as usize
     }
 }
@@ -293,6 +293,12 @@ impl<'w> Rows<'w> {
             own.leaving = true;
         }
         true
+    }
+
+    /// The row of the nearest registered job that this row's job is inside.
+    pub fn above(&self, row: usize) -> Option<usize> {
+        self.number(row)?;
+        self.find(self.own.get(row)?.within?)
     }
 
     /// The registered jobs of `row`'s subtree, its own row first: those that

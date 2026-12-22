@@ -20,6 +20,10 @@ autotests = false
 workspace = true
 
 [[test]]
+name = "account"
+path = "tests/account.rs"
+
+[[test]]
 name = "lending"
 path = "tests/lending.rs"
 
@@ -28,8 +32,16 @@ name = "pieces"
 path = "tests/pieces.rs"
 
 [[test]]
+name = "reclaim"
+path = "tests/reclaim.rs"
+
+[[test]]
 name = "rows"
 path = "tests/rows.rs"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
 
 [[test]]
 name = "settings"
