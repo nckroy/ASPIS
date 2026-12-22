@@ -169,6 +169,9 @@ tables![
     aspis_interfaces::aspis::net::link::v1,
     aspis_interfaces::aspis::pci::v1,
     aspis_interfaces::aspis::watchdog::v1,
+    // New rows go last: an input names its row by its place.
+    aspis_interfaces::aspis::lifecycle::v1,
+    aspis_interfaces::aspis::root::v1,
 ];
 
 /// A channel whose every call an error reply answers.

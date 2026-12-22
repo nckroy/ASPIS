@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What the root server asks of a server it started (ADR 0081, rule 4; ADR
+//! 0082, rule 1): to finish its work, so that it can be ended.
+//!
+//! A server that would lose something by its end offers a session of this
+//! interface, with [aspis.manager/1]'s `offer`, as number 0 and before it
+//! is ready. Its entry in the boot manifest says so
+//! ([aspis.boot.manifest/1.entry], `lifecycle`). Any other server has no
+//! such session, and is ended without being asked.
+//!
+//! Only the root server calls it, and never from two threads at once. It
+//! calls at the highest priority the server serves at, so its call waits
+//! for the turn under way and for nothing else that a client sent.
+//!
+//! C72 writes it. C73 adds the liveness check as method 2. Whichever of
+//! the two lands later publishes 1.0, once its own use has passed in QEMU.
+//!
+//! Its object ID is `reserved(0x0211)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.lifecycle), object_id(reserved(0x0211)), version(1.0), local]
+interface lifecycle {
+    /// Not all of it could be finished. `detail` is a number of the
+    /// server's own, for the log.
+    error unfinished = 1 { detail: u32 };
+
+    /// Finish what the end of this process would lose, by the call's
+    /// deadline, and answer. The deadline is the call's own, and no
+    /// parameter repeats it. The server bounds its own calls inside this
+    /// one, so that a server that hangs doesn't use up another's time.
+    ///
+    /// An answer, `unfinished` too, means that the process may be ended
+    /// now. It doesn't exit by itself.
+    ///
+    /// Nothing changes for clients: what the server tells them afterwards
+    /// is as true as before, so it may be called before a planned restart
+    /// too. A server that must not serve on, as the entropy service must
+    /// not once it has cleared its secrets, says so in its own interface.
+    ///
+    /// It makes nothing durable that no manager asked to be: a manager
+    /// with changes to keep commits them in its own `stop`. That is
+    /// Claude's default, not a decision of the project owner's, and ADR
+    /// 0081, rules 4.4 and 4.6, still say otherwise.
+    [idempotent]
+    @1 stop() error(unfinished);
+
+    // Method 2 is C73's: whether the server still answers.
+}

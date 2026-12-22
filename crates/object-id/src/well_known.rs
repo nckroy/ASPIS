@@ -103,7 +103,8 @@ pub const MEMORY: u16 = 0x0202;
 pub const ENTROPY_INTERFACE: u16 = 0x0203;
 /// Held for the key service's interface (C25 names it).
 pub const KEY_INTERFACE: u16 = 0x0204;
-/// Held for `aspis.root`, the root server's interface (C19 names it).
+/// `aspis.root`, the root server's interface for shutdown (ADR 0081, rule
+/// 3). C72 names it.
 pub const ROOT_INTERFACE: u16 = 0x0205;
 /// `aspis.manager`, the session every process holds to its manager (ADR
 /// 0072, rule 5). C18 names it.
@@ -137,8 +138,8 @@ pub const COLLECTION: u16 = 0x020f;
 /// Held for `aspis.directory`, the directory interface (C23 names it).
 /// The type `aspis.directory` takes a built-in type number instead.
 pub const DIRECTORY_INTERFACE: u16 = 0x0210;
-/// Held for `aspis.lifecycle`, through which the root server stops and
-/// supervises servers (C72 and C73 name it).
+/// `aspis.lifecycle`, through which the root server stops and supervises
+/// servers (ADR 0081, rule 4). C72 names it, and C73 adds to it.
 pub const LIFECYCLE: u16 = 0x0211;
 /// `aspis.store`, the storage server's object-store interface for managers
 /// (ADR 0077, rule 1). C22 names it.
@@ -346,7 +347,7 @@ pub const TABLE: &[Assignment] = &[
     bound(MEMORY, "aspis.memory"),
     held(ENTROPY_INTERFACE),
     held(KEY_INTERFACE),
-    held(ROOT_INTERFACE),
+    bound(ROOT_INTERFACE, "aspis.root"),
     bound(MANAGER, "aspis.manager"),
     bound(ENTROPY_SOURCE, "aspis.entropy.source"),
     bound(DEVICE_AUTHORITY, "aspis.device_authority"),
@@ -358,7 +359,7 @@ pub const TABLE: &[Assignment] = &[
     bound(DISPLAY, "aspis.display"),
     held(COLLECTION),
     held(DIRECTORY_INTERFACE),
-    held(LIFECYCLE),
+    bound(LIFECYCLE, "aspis.lifecycle"),
     bound(STORE, "aspis.store"),
     bound(SEQUENCE, "aspis.sequence"),
     bound(BIND_GRANTS, "aspis.bind.grants"),

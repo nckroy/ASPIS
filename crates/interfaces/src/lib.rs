@@ -23,6 +23,9 @@
 //! `aspis.net.link`, `aspis.pci`, `aspis.devices`,
 //! `aspis.device_authority` and `aspis.watchdog`, with its drafts of
 //! `aspis.entropy.source` for C21 and `aspis.display` for C24;
+//! C72's two `[local]` interfaces for a shutdown (ADR 0081), `aspis.root`,
+//! through which it is asked for, and `aspis.lifecycle`, through which the
+//! root server stops its servers;
 //! `aspis.catalog`, the design note's example, which C51 replaces; the
 //! `[local]` interfaces of messages the kernel sends
 //! (`aspis.kernel.fault`, `aspis.kernel.pager` and

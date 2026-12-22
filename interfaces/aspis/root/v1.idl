@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What the root server does for the holders that the boot manifest names
+//! (ADR 0073, rule 6; ADR 0081, rule 3): it shuts the node down.
+//!
+//! The session is the whole authority until there is a policy decision
+//! point, so only an entry with a route for `root_interface`
+//! ([aspis.boot.manifest/1.resource]) gets one. The session says who asked,
+//! for the log. The caller doesn't.
+//!
+//! C72 writes it, and publishes 1.0 once the root server serves it.
+//!
+//! Its object ID is `reserved(0x0205)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.root), object_id(reserved(0x0205)), version(1.0), local]
+interface root {
+    /// How the node ends.
+    [closed]
+    enum kind: u8 {
+        /// The power goes off, on a board that can cut it.
+        off = 1,
+        /// The node starts again, from cold.
+        reset = 2,
+    }
+
+    /// Why. It is for the log, here and in the kernel, and changes nothing.
+    enum reason: u8 {
+        /// Someone asked for it.
+        operator = 1,
+        /// The power key was pressed.
+        power_key = 2,
+        /// To start another version of the system.
+        update = 3,
+        /// Something the node needs has failed.
+        failure = 4,
+        /// The machine was copied, or taken back to an earlier state.
+        machine_copied = 5,
+        /// A test.
+        test = 6,
+    }
+
+    /// Shuts the node down in order. An answer means that it has begun, and
+    /// that nothing takes it back. The first request wins: once one has
+    /// begun, no other is answered.
+    ///
+    /// `within_ms` is the most time the shutdown may take, in milliseconds,
+    /// multiplied as every deadline of the boot is. Left out, it is the
+    /// boot manifest's. Stopping the devices, clearing secrets and turning
+    /// the power off always get their own times, some seconds, even at 0.
+    @1 shutdown(kind: kind, reason: reason, within_ms: u32?);
+}

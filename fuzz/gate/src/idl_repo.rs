@@ -267,6 +267,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // What the root server asks of the servers it started (C72, C73).
+    repo_interface!("aspis.lifecycle", "interfaces/aspis/lifecycle", 1, [0]),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
     // The `[local]` interfaces of network drivers and of the PCIe driver
@@ -276,6 +278,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     // session serves (C22).
     repo_interface!("aspis.page_error", "interfaces/aspis/page_error", 1, [0]),
     repo_interface!("aspis.pci", "interfaces/aspis/pci", 1, [0]),
+    // The root server's interface for shutdown (C72).
+    repo_interface!("aspis.root", "interfaces/aspis/root", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
     repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
     // The storage server's `[local]` interfaces: sequence blocks, and the
