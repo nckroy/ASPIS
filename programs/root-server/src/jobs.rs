@@ -251,6 +251,16 @@ pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
     Outcome::Done
 }
 
+/// Undoes a [`start`] whose next part failed: the instance job, and on the
+/// first run what lasts, so that the next start is a first one again.
+pub fn undo_start(on: &Starts<'_>, run: Run, first: bool) {
+    // Its trouble comes second to that of the part that failed.
+    let _ = end(on, run);
+    if first {
+        revoke(&on.slots.rows.slot(run.entry, Place::ServicePiece));
+    }
+}
+
 /// An original of the pool's, if an entry of `m` gets one in its keep node
 /// ([`keep_original`]). Else the pool stays whole.
 #[cfg(aspis_test_build)]
@@ -409,7 +419,8 @@ pub fn cache_start(run: Run) -> Outcome {
     Outcome::Done
 }
 
-/// C22: ends the cache job, right after the instance job's end.
+/// C22: ends the cache job, right after the instance job's end, however that
+/// went.
 pub fn cache_end(run: Run) -> Outcome {
     let _ = run;
     Outcome::Done

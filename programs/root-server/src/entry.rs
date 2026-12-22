@@ -151,7 +151,7 @@ impl<'b> Starts<'b> {
                 let made = then(jobs::start(self, &e, run, first), || {
                     let cache = jobs::cache_start(run);
                     if cache != Outcome::Done {
-                        jobs::end(self, run);
+                        jobs::undo_start(self, run, first);
                     }
                     cache
                 });
@@ -217,9 +217,11 @@ impl<'b> Starts<'b> {
             } => grants::end_sessions(self, client, grant, manager, within_ms),
             Step::Teardown(run) => watch::teardown(self, run),
             Step::EndJob(run) => {
-                let ended = then(watch::end_job(self, run), || jobs::cache_end(run));
+                let ended = watch::end_job(self, run);
+                // The plan takes the job for gone whatever comes of this.
+                let cache = jobs::cache_end(run);
                 devices::ended(run);
-                ended
+                then(ended, || cache)
             }
             #[cfg(aspis_test_build)]
             Step::Fault(run) => self.make_fault(run),
