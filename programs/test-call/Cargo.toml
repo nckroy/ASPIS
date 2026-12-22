@@ -34,6 +34,8 @@ aspis-call.workspace = true
 # builder and the exit trap (K65, K81).
 aspis-rt.workspace = true
 aspis-interfaces.workspace = true
+# The entropy service's logic, whose requests R48 times (C21).
+aspis-entropy.workspace = true
 aspis-startup-block.workspace = true
 # The generated bindings of its own interface use it.
 idl-rt = { workspace = true, features = ["rpc"] }

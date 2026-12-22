@@ -8,13 +8,16 @@
 //! A step's count of children includes the server's spare context, which
 //! takes less of the core than a child. R47's is one more, since its client
 //! has twice the share of another child for a while.
+//!
+//! And R48, which has no server: how long the entropy service's requests take
+//! (`programs/test-call/src/times.rs`).
 
 use aspis_rt::untyped::Object as Obj;
 
 use super::{ALONE, As, Calls, Child, MANAGED, Minter, Said, Status, Step, mode};
 use crate::note;
 
-pub const STEPS: [Step; 7] = [
+pub const STEPS: [Step; 8] = [
     (41, 3, holds),
     (42, 4, runs_out),
     (43, 3, long),
@@ -22,6 +25,7 @@ pub const STEPS: [Step; 7] = [
     (45, 1, refuses),
     (46, 3, first),
     (47, 4, hundred),
+    (48, 1, times),
 ];
 
 /// The interface that the passive server serves, `org.example.passive`: its
@@ -155,4 +159,22 @@ fn hundred(c: &mut Calls<'_, '_, '_>) {
     c.forget(grant);
     drop(minter);
     c.end(server, None);
+}
+
+/// R48: plan section 8. The child reports the longest and the median of each
+/// request's times, and the log gets those of the first run.
+fn times(c: &mut Calls<'_, '_, '_>) {
+    let child = c.spawn(mode::TIMES, MANAGED, &[]);
+    for _ in 0..7 {
+        match c.hears(&child, &[&child]) {
+            Said::Report(Status::RUNNING, n) if c.first => {
+                note(48, (n >> 16).into());
+                note(48, (n & 0xffff).into());
+            }
+            Said::Report(Status::RUNNING, _) => {}
+            s => panic!("not its times: {s:?}"),
+        }
+    }
+    let reply = c.ends(&[&child]);
+    c.end(child, Some(reply));
 }

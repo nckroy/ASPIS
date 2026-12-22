@@ -21,7 +21,8 @@
 //!
 //! The server serves `org.example.calls`, majors 1 and 2, which are under
 //! `interfaces/` beside this file's directory. Another, a passive one with its
-//! guardian, serves `org.example.passive` ([`passive`], C21).
+//! guardian, serves `org.example.passive` ([`passive`], C21). A last mode calls
+//! nobody: it times the entropy service's logic ([`times`], C21).
 
 #![no_std]
 #![no_main]
@@ -33,6 +34,7 @@ mod client;
 mod passive;
 mod server;
 mod stream;
+mod times;
 
 /// The bindings of the program's own interface. The program has no `alloc`
 /// feature, which they name.
@@ -117,6 +119,8 @@ mod mode {
     pub const FIRST: u8 = b'I';
     /// R47: makes 100 calls in a row, and then as [`RUNS_OUT`].
     pub const HUNDRED: u8 = b'1';
+    /// R48: times the entropy service's requests, without the service.
+    pub const TIMES: u8 = b'2';
 }
 
 /// What a thread's calls are made with, on the real kernel.
@@ -257,6 +261,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         mode::REFUSES => passive::refuses(start, &caller),
         mode::FIRST => passive::first(start, &caller),
         mode::HUNDRED => passive::runs_out(start, &caller, false),
+        mode::TIMES => times::entropy(start, &caller),
         m => panic!("an unknown mode, {m}"),
     }
     assert_eq!(space.available(), free, "the client lost a slot");

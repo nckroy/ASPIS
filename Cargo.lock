@@ -483,6 +483,7 @@ name = "aspis-test-call"
 version = "0.1.0"
 dependencies = [
  "aspis-call",
+ "aspis-entropy",
  "aspis-interfaces",
  "aspis-rt",
  "aspis-session",
