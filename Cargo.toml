@@ -31,6 +31,8 @@ members = [
     "crates/startup-block",
     "crates/spawn",
     "crates/boot",
+    "crates/devices",
+    "crates/pci",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",

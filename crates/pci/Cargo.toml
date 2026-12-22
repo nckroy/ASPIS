@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-pci"
+description = "The PCIe driver's logic: configuration space, capability lists, BARs, MSI-X, and the order in which a function changes hands (ADR 0075, rule 5)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/scan 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The kernel's own rule for where a retype puts an object, which the plan of
+# the BARs is held to.
+kmem.workspace = true
+
+[[test]]
+name = "scan"
+path = "tests/scan.rs"
+
+[[test]]
+name = "place"
+path = "tests/place.rs"
+
+[[test]]
+name = "open"
+path = "tests/open.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"

@@ -130,6 +130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-devices"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "fdt",
+ "kirq",
+]
+
+[[package]]
 name = "aspis-elf"
 version = "0.1.0"
 dependencies = [
@@ -265,6 +274,13 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-crypto",
+]
+
+[[package]]
+name = "aspis-pci"
+version = "0.1.0"
+dependencies = [
+ "kmem",
 ]
 
 [[package]]

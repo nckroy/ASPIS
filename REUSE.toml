@@ -28,6 +28,19 @@ path = "crates/core-dump/tests/data/*.core"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
+# Device trees, for aspis-devices' tests (C20b; ADR 0075): the output of
+# QEMU 11.1.3's `virt` machine, one for each of `cargo xtask`'s two
+# configurations, a72-v2 and max-v3, and one more of each with
+# `-device sbsa-gwdt`. Made with `qemu-system-aarch64 -machine
+# virt,gic-version=2|3,iommu=smmuv3,acpi=off,virtualization=off,dumpdtb=F
+# -cpu cortex-a72|max -smp 4 -m 1G`; then /chosen, which holds the seeds
+# that QEMU draws, was removed with `fdtput -r`, and the padding and the
+# unused names by a pass through the Device Tree Compiler's source form.
+[[annotations]]
+path = "crates/devices/tests/data/*.dtb"
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Noto Sans Mono and its license file, vendored unmodified from the Noto
 # project's release (ADR 0034, rules 1 and 2; assets/fonts/fonts.lock).
 [[annotations]]

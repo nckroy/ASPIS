@@ -10,3 +10,6 @@ fuzz/differential/** -text
 
 # The core writer's golden cores are octet-exact ELF files (C70).
 crates/core-dump/tests/data/*.core -text
+
+# The device manager's test trees are octet-exact QEMU output (C20b).
+crates/devices/tests/data/*.dtb -text
