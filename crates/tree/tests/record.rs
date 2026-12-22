@@ -1,0 +1,639 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Stored records (ADR 0084, rules 9 and 10): each kind at its path, each
+//! refusal, what a reader keeps without knowing it, and the size limits.
+
+mod common;
+
+use std::num::{NonZeroU8, NonZeroU32};
+
+use aspis_object_id::{Class, ObjectId, Random, authority, well_known};
+use aspis_tree::{
+    Key, Path, RECORD_MAX, hash,
+    key::{IssuerPart, Levels, ObjectKey},
+    record::{
+        Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
+        PrincipalRecord, PrincipalState, RealmRecord, RecordError, SchemaFragment, StaticPolicy,
+        Template, check, decode, encode,
+    },
+};
+use common::{id, read};
+use idl::{Limits, layout::Types};
+use idl_rt::view::{Array, Bytes, Seq, Str, Unknown};
+
+const WEEK: i64 = 604_800;
+
+fn hash_of(octet: &'static [u8; 32]) -> Array<'static, u8, 32> {
+    Array(Seq::Slice(octet))
+}
+
+fn object() -> ObjectId {
+    id(1, 0x1_0001, Class::GENERAL)
+}
+
+/// The bind interface's ID, which is a reserved one.
+fn reserved() -> ObjectId {
+    well_known::interface(0x0003).unwrap()
+}
+
+fn person() -> ObjectId {
+    id(1, 0x1_0010, Class::PRINCIPAL)
+}
+
+fn group(n: u64) -> ObjectId {
+    id(1, 0x1_0020 + n, Class::GROUP)
+}
+
+fn issuer() -> ObjectId {
+    id(1, 0x1_0030, Class::GENERAL)
+}
+
+static GENESIS: [u8; 2350] = [7; 2350];
+
+fn node() -> ObjectId {
+    let random = Random::from_octets([0; 5]);
+    ObjectId::from_parts(authority::node(&GENESIS), 0xf000, 1, Class::NODE, random)
+}
+
+fn grant_path(first: u32, second: u16, third: u16) -> Path {
+    let key = Key::Grant {
+        object: ObjectKey::of(&object()),
+        generation: NonZeroU8::MIN,
+        levels: Levels::new(first, second, third).unwrap(),
+    };
+    key.path()
+}
+
+fn certificate_path(week: u32) -> Path {
+    let key = Key::Certificate {
+        issuer: IssuerPart::of(&issuer()),
+        week: NonZeroU32::new(week).unwrap(),
+        serial: [3; 16],
+    };
+    key.path()
+}
+
+fn head() -> ObjectHead<'static> {
+    ObjectHead {
+        object: object().octets(),
+        object_type: id(9, 0x10, Class::TYPE).octets(),
+        generation: 1,
+        highest_grant: 4,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn grant() -> Grant<'static> {
+    Grant {
+        object: object().octets(),
+        grantee: person().octets(),
+        template: hash_of(&[5; 32]),
+        issuer: person().octets(),
+        epoch: 1,
+        may_pass_on: 0,
+        highest_child: 0,
+        expires: None,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn principal(id: ObjectId, kind: PrincipalKind) -> PrincipalRecord<'static> {
+    PrincipalRecord {
+        principal: id.octets(),
+        kind,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::default(),
+        issuer: None,
+        genesis_key: None,
+        genesis_proof: None,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn node_record() -> PrincipalRecord<'static> {
+    PrincipalRecord {
+        genesis_key: Some(Bytes::Borrowed(&GENESIS)),
+        ..principal(node(), PrincipalKind::NODE)
+    }
+}
+
+fn group_record() -> GroupRecord<'static> {
+    GroupRecord {
+        group: group(1).octets(),
+        name: "staff".into(),
+        groups: Seq::default(),
+        unknown_: Unknown::default(),
+    }
+}
+
+fn template() -> Template<'static> {
+    static ACTIONS: [Str<'static>; 1] = [Str::Borrowed("org.example.photos/1.view")];
+    Template {
+        name: "reader".into(),
+        actions: Seq::Slice(&ACTIONS),
+        text: "permit(principal == ?principal, action, resource == ?resource);".into(),
+        narrows: None,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn policy() -> StaticPolicy<'static> {
+    StaticPolicy {
+        name: "no-guests".into(),
+        text: "".into(),
+        unknown_: Unknown::default(),
+    }
+}
+
+fn schema() -> SchemaFragment<'static> {
+    SchemaFragment {
+        interface: reserved().octets(),
+        major: 1,
+        minor: 0,
+        text: "".into(),
+        unknown_: Unknown::default(),
+    }
+}
+
+fn date(seconds: i64) -> Date {
+    Date { seconds, nanos: 0 }
+}
+
+fn certificate() -> Certificate<'static> {
+    Certificate {
+        issuer: issuer().octets(),
+        serial: Array(Seq::Slice(&[3; 16])),
+        principal: person().octets(),
+        key: hash_of(&[5; 32]),
+        signed_part: hash_of(&[6; 32]),
+        not_before: date(0),
+        not_after: date(3_000 * WEEK),
+        profile: 1,
+        unknown_: Unknown::default(),
+    }
+}
+
+fn realm() -> RealmRecord<'static> {
+    RealmRecord {
+        realm: id(1, 0x1_0000, Class::REALM).octets(),
+        domain: "example.org".into(),
+        unknown_: Unknown::default(),
+    }
+}
+
+fn template_path(entry: &Entry<'_>) -> Path {
+    Key::template(&hash::record(&encode(entry).unwrap())).path()
+}
+
+/// One good record of each kind, and a node, at its path.
+fn samples() -> Vec<(Path, Entry<'static>)> {
+    let template = Entry::Template(template());
+    let interface = ObjectId::from_octets(schema().interface);
+    vec![
+        (Key::Realm.path(), Entry::Realm(realm())),
+        (
+            Key::Head(ObjectKey::of(&object())).path(),
+            Entry::Object(head()),
+        ),
+        (grant_path(1, 0, 0), Entry::Grant(grant())),
+        (
+            Key::Principal(person()).path(),
+            Entry::Principal(principal(person(), PrincipalKind::PERSON)),
+        ),
+        (
+            Key::Principal(node()).path(),
+            Entry::Principal(node_record()),
+        ),
+        (
+            Key::Principal(group(1)).path(),
+            Entry::Group(group_record()),
+        ),
+        (template_path(&template), template),
+        (Key::policy("no-guests").path(), Entry::Policy(policy())),
+        (Key::schema(&interface, 1).path(), Entry::Schema(schema())),
+        (
+            Key::IssuerHead(IssuerPart::of(&issuer())).path(),
+            Entry::Issuer(IssuerHead {
+                issuer: issuer().octets(),
+                unknown_: Unknown::default(),
+            }),
+        ),
+        (certificate_path(3_000), Entry::Certificate(certificate())),
+    ]
+}
+
+/// What `check` says of a record at a path.
+fn at(path: Path, entry: Entry<'_>) -> Result<(), RecordError> {
+    let octets = encode(&entry).unwrap();
+    // The octets alone are always good.
+    assert_eq!(decode(&octets).as_ref(), Ok(&entry));
+    check(&path, &octets).map(|_| ())
+}
+
+#[test]
+fn each_belongs_at_its_own_path() {
+    let samples = samples();
+    for (path, entry) in &samples {
+        let octets = encode(entry).unwrap();
+        assert_eq!(check(path, &octets).as_ref(), Ok(entry));
+        for (other, _) in samples.iter().filter(|(p, _)| p != path) {
+            assert_eq!(at(*other, entry.clone()), Err(RecordError::Place));
+        }
+        // Nor in the catalog's tree, whose keys aren't defined.
+        let nowhere = Path::new(5, [1; 32]).unwrap();
+        assert_eq!(at(nowhere, entry.clone()), Err(RecordError::Place));
+        for n in 0..octets.len() {
+            assert_eq!(decode(&octets[..n]), Err(RecordError::Malformed), "{n}");
+        }
+        let long = [&octets[..], &[0]].concat();
+        assert_eq!(decode(&long), Err(RecordError::Malformed));
+    }
+}
+
+#[test]
+fn realms_and_heads() {
+    let path = Key::Realm.path();
+    let nameless = RealmRecord {
+        domain: "".into(),
+        ..realm()
+    };
+    assert_eq!(at(path, Entry::Realm(nameless)), Err(RecordError::Name));
+
+    let path = Key::Head(ObjectKey::of(&object())).path();
+    let head_with = |f: fn(&mut ObjectHead<'static>)| {
+        let mut h = head();
+        f(&mut h);
+        at(path, Entry::Object(h))
+    };
+    assert_eq!(
+        head_with(|h| h.generation = 0),
+        Err(RecordError::Generation)
+    );
+    assert_eq!(head_with(|h| h.generation = 255), Ok(()));
+    assert_eq!(head_with(|h| h.highest_grant = 0xff_ffff), Ok(()));
+    let above = head_with(|h| h.highest_grant = 0x100_0000);
+    assert_eq!(above, Err(RecordError::Level));
+    // Another object with the same 24 octets. The reader compares the whole
+    // ID with the one it asked for (rule 6), so it is kept here.
+    assert_eq!(head_with(|h| h.object[31] ^= 1), Ok(()));
+    assert_eq!(head_with(|h| h.object[23] ^= 1), Err(RecordError::Place));
+}
+
+#[test]
+fn grants() {
+    let grant_with = |path, f: &dyn Fn(&mut Grant<'static>)| {
+        let mut g = grant();
+        f(&mut g);
+        at(path, Entry::Grant(g))
+    };
+    let path = grant_path(1, 0, 0);
+    let epoch = grant_with(path, &|g| g.epoch = 0);
+    assert_eq!(epoch, Err(RecordError::Epoch));
+    let zeros = grant_with(path, &|g| g.grantee = [0; 32]);
+    assert_eq!(zeros, Err(RecordError::Grantee));
+    assert_eq!(grant_with(path, &|g| g.grantee = group(1).octets()), Ok(()));
+    let other = grant_with(path, &|g| g.object[0] ^= 1);
+    assert_eq!(other, Err(RecordError::Place));
+    // At depth 1 a grant may be passed on twice, and at depth 3 not at all.
+    for (path, most) in [
+        (grant_path(1, 0, 0), 2),
+        (grant_path(1, 1, 0), 1),
+        (grant_path(1, 1, 1), 0),
+    ] {
+        for passes in [0, 1, 2, 3, 255] {
+            let want = if passes <= most {
+                Ok(())
+            } else {
+                Err(RecordError::Passes)
+            };
+            assert_eq!(grant_with(path, &|g| g.may_pass_on = passes), want);
+        }
+    }
+    for (nanos, want) in [
+        (0, Ok(())),
+        (999_999_999, Ok(())),
+        (1_000_000_000, Err(RecordError::Date)),
+        (u32::MAX, Err(RecordError::Date)),
+    ] {
+        let seconds = -1;
+        let got = grant_with(path, &|g| g.expires = Some(Date { seconds, nanos }));
+        assert_eq!(got, want);
+    }
+}
+
+/// A principal's record at the path of its own ID.
+fn principal_at(record: PrincipalRecord<'_>) -> Result<(), RecordError> {
+    let id = ObjectId::from_octets(record.principal);
+    at(Key::Principal(id).path(), Entry::Principal(record))
+}
+
+#[test]
+fn principals_and_groups() {
+    use PrincipalKind as K;
+    let of = |kind| principal(person(), kind);
+    assert_eq!(principal_at(of(K::SERVICE)), Ok(()));
+
+    // A group's ID, and a reserved one.
+    let grouped = principal(group(1), K::PERSON);
+    assert_eq!(principal_at(grouped), Err(RecordError::Class));
+    let service = principal(reserved(), K::SERVICE);
+    assert_eq!(principal_at(service), Err(RecordError::Reserved));
+    let group_at = |id: ObjectId, groups: &[[u8; 32]], name: &'static str| {
+        let record = GroupRecord {
+            group: id.octets(),
+            name: name.into(),
+            groups: Seq::Slice(groups),
+            unknown_: Unknown::default(),
+        };
+        at(Key::Principal(id).path(), Entry::Group(record))
+    };
+    assert_eq!(group_at(person(), &[], "a"), Err(RecordError::Class));
+    let random = Random::from_octets([0; 5]);
+    let top = ObjectId::from_parts(well_known::RESERVED_AUTHORITY, 9, 1, Class::GROUP, random);
+    assert_eq!(group_at(top, &[], "a"), Err(RecordError::Reserved));
+    assert_eq!(group_at(group(1), &[], ""), Err(RecordError::Name));
+
+    // The groups that each is in.
+    let (one, two) = (group(1).octets(), group(2).octets());
+    let three = group(3).octets();
+    for (groups, in_person, in_two) in [
+        (&[][..], true, true),
+        (&[one], true, true),
+        (&[one, three], true, true),
+        (&[one, two, three], true, false),
+        (&[two], true, false),
+        (&[three, one], false, false),
+        (&[one, one], false, false),
+        (&[person().octets()], false, false),
+        (&[one, node().octets()], false, false),
+        (&[[0; 32]], false, false),
+    ] {
+        let want = |good| {
+            if good {
+                Ok(())
+            } else {
+                Err(RecordError::Groups)
+            }
+        };
+        let record = PrincipalRecord {
+            groups: Seq::Slice(groups),
+            ..of(K::PERSON)
+        };
+        assert_eq!(principal_at(record), want(in_person), "{groups:02x?}");
+        assert_eq!(group_at(group(2), groups, "b"), want(in_two));
+    }
+
+    // An issuer is an external principal's, and nobody else's.
+    for kind in [K::PERSON, K::SERVICE, K::NODE, K::EXTERNAL] {
+        let bare = if kind == K::NODE {
+            node_record()
+        } else {
+            of(kind)
+        };
+        let issued = PrincipalRecord {
+            issuer: Some(issuer().octets()),
+            ..bare.clone()
+        };
+        let external = kind == K::EXTERNAL;
+        let want = |good| {
+            if good {
+                Ok(())
+            } else {
+                Err(RecordError::Issuer)
+            }
+        };
+        assert_eq!(principal_at(bare), want(!external));
+        assert_eq!(principal_at(issued), want(external));
+    }
+}
+
+#[test]
+fn a_node_is_its_genesis_key() {
+    let refused = Err(RecordError::GenesisKey);
+    let with = |key: Option<&'static [u8]>| {
+        principal_at(PrincipalRecord {
+            genesis_key: key.map(Bytes::Borrowed),
+            ..node_record()
+        })
+    };
+    assert_eq!(with(Some(&GENESIS)), Ok(()));
+    assert_eq!(with(None), refused);
+    static OTHER: [u8; 2350] = [8; 2350];
+    static LONG: [u8; 2351] = [7; 2351];
+    assert_eq!(with(Some(&OTHER)), refused);
+    assert_eq!(with(Some(&GENESIS[1..])), refused);
+    assert_eq!(with(Some(&LONG)), refused);
+    // The key binds the authority, whatever the rest of the ID is.
+    let mut moved = node_record();
+    moved.principal[0] ^= 1;
+    assert_eq!(principal_at(moved), refused);
+    let proved = PrincipalRecord {
+        genesis_proof: Some(hash_of(&[1; 32])),
+        ..node_record()
+    };
+    assert_eq!(principal_at(proved), Ok(()));
+    // Neither is another kind's.
+    let person = || principal(person(), PrincipalKind::PERSON);
+    let key = PrincipalRecord {
+        genesis_key: Some(Bytes::Borrowed(&GENESIS)),
+        ..person()
+    };
+    assert_eq!(principal_at(key), refused);
+    let proof = PrincipalRecord {
+        genesis_proof: Some(hash_of(&[1; 32])),
+        ..person()
+    };
+    assert_eq!(principal_at(proof), refused);
+}
+
+#[test]
+fn policies() {
+    // A template's key is its record's hash, so any change moves it.
+    let entry = Entry::Template(template());
+    let path = template_path(&entry);
+    let changed = Template {
+        narrows: Some(hash_of(&[1; 32])),
+        ..template()
+    };
+    let changed = Entry::Template(changed);
+    assert_eq!(at(path, changed.clone()), Err(RecordError::Place));
+    assert_eq!(at(template_path(&changed), changed), Ok(()));
+    let nameless = Entry::Template(Template {
+        name: "".into(),
+        ..template()
+    });
+    let path = template_path(&nameless);
+    assert_eq!(at(path, nameless), Err(RecordError::Name));
+
+    // A static policy's is its name's, so an edit replaces it.
+    let path = Key::policy("no-guests").path();
+    let edited = StaticPolicy {
+        text: "forbid(principal, action, resource);".into(),
+        ..policy()
+    };
+    assert_eq!(at(path, Entry::Policy(edited)), Ok(()));
+    let renamed = |name: &'static str| {
+        Entry::Policy(StaticPolicy {
+            name: name.into(),
+            ..policy()
+        })
+    };
+    assert_eq!(at(path, renamed("no-guest")), Err(RecordError::Place));
+    let path = Key::policy("").path();
+    assert_eq!(at(path, renamed("")), Err(RecordError::Name));
+
+    // A schema fragment's is its interface's and major's, not its minor's.
+    let interface = ObjectId::from_octets(schema().interface);
+    let path = Key::schema(&interface, 1).path();
+    let (mut minor, mut major, mut other) = (schema(), schema(), schema());
+    minor.minor = 9;
+    major.major = 2;
+    other.interface[31] ^= 1;
+    assert_eq!(at(path, Entry::Schema(minor)), Ok(()));
+    assert_eq!(at(path, Entry::Schema(major)), Err(RecordError::Place));
+    assert_eq!(at(path, Entry::Schema(other)), Err(RecordError::Place));
+}
+
+#[test]
+fn certificates() {
+    let with = |week, f: &dyn Fn(&mut Certificate<'static>)| {
+        let mut c = certificate();
+        f(&mut c);
+        at(certificate_path(week), Entry::Certificate(c))
+    };
+    // The whole of week 3,000, and no second beside it.
+    let end = |seconds| with(3_000, &|c| c.not_after = date(seconds));
+    assert_eq!(end(3_000 * WEEK), Ok(()));
+    assert_eq!(end(3_001 * WEEK - 1), Ok(()));
+    assert_eq!(end(3_000 * WEEK - 1), Err(RecordError::Place));
+    assert_eq!(end(3_001 * WEEK), Err(RecordError::Place));
+    assert_eq!(end(WEEK - 1), Err(RecordError::Place));
+    assert_eq!(end(-1), Err(RecordError::Place));
+    assert_eq!(end(i64::MAX), Err(RecordError::Place));
+    static SERIAL: [u8; 16] = [4; 16];
+    let serial = with(3_000, &|c| c.serial = Array(Seq::Slice(&SERIAL)));
+    assert_eq!(serial, Err(RecordError::Place));
+    let issuer = with(3_000, &|c| c.issuer[31] ^= 1);
+    assert_eq!(issuer, Err(RecordError::Place));
+
+    let from = |seconds, nanos| with(3_000, &|c| c.not_before = Date { seconds, nanos });
+    assert_eq!(from(3_000 * WEEK, 0), Ok(()));
+    assert_eq!(from(3_000 * WEEK, 1), Err(RecordError::Order));
+    assert_eq!(from(3_000 * WEEK + 1, 0), Err(RecordError::Order));
+    assert_eq!(from(-5, 0), Ok(()));
+    assert_eq!(from(0, 1_000_000_000), Err(RecordError::Date));
+    let nanos = with(3_000, &|c| c.not_after.nanos = 1_000_000_000);
+    assert_eq!(nanos, Err(RecordError::Date));
+}
+
+#[test]
+fn what_a_reader_does_not_know() {
+    // A later arm is kept, and refused at every path.
+    let later = Entry::Unknown_ {
+        tag: 11,
+        octets: Bytes::Borrowed(b"later"),
+    };
+    let octets = encode(&later).unwrap();
+    assert_eq!(octets, b"\x00\x0b\x00\x00\x00\x05later");
+    assert_eq!(decode(&octets), Ok(later));
+    for (path, _) in samples() {
+        assert_eq!(check(&path, &octets), Err(RecordError::Unknown));
+    }
+    // Arm 0 isn't one.
+    assert_eq!(decode(&[0; 6]), Err(RecordError::Malformed));
+
+    // A later field is kept, and hashed: the leaf commits to the octets.
+    let path = Key::Realm.path();
+    let mut octets = encode(&Entry::Realm(realm())).unwrap();
+    let known = hash::record(&octets);
+    let tail = b"\x00\x00\x00\x01\x00\x09\x00\x00\x00\x02hi";
+    octets.truncate(octets.len() - 4);
+    octets.extend(tail);
+    let length = octets.len() as u32 - 6;
+    octets[2..6].copy_from_slice(&length.to_be_bytes());
+    let read = check(&path, &octets).unwrap();
+    let Entry::Realm(realm) = &read else {
+        panic!("{read:?}")
+    };
+    let kept: Vec<_> = realm.unknown_.iter().collect();
+    assert_eq!(kept, [(9, &b"hi"[..])]);
+    assert_eq!(encode(&read).unwrap(), octets);
+    assert_ne!(hash::record(&octets), known);
+
+    // A later kind and state are kept as they are. Nothing is said of the
+    // fields that such a kind may have.
+    let record = PrincipalRecord {
+        state: PrincipalState(200),
+        issuer: Some(issuer().octets()),
+        genesis_key: Some(Bytes::Borrowed(b"key")),
+        ..principal(person(), PrincipalKind(77))
+    };
+    assert_eq!(principal_at(record.clone()), Ok(()));
+    // The rules for every principal still hold.
+    let record = PrincipalRecord {
+        principal: reserved().octets(),
+        ..record
+    };
+    assert_eq!(principal_at(record), Err(RecordError::Reserved));
+}
+
+/// The largest record that this version writes fits, and the limit holds
+/// for one that it can't read.
+#[test]
+fn sizes() {
+    let text = "x".repeat(49_152);
+    let action = "a".repeat(326);
+    let actions = vec![Str::Borrowed(&action[..]); 32];
+    let largest = Entry::Template(Template {
+        name: Str::Borrowed(&text[..255]),
+        actions: Seq::Slice(&actions),
+        text: Str::Borrowed(&text),
+        narrows: Some(hash_of(&[1; 32])),
+        unknown_: Unknown::default(),
+    });
+    let octets = encode(&largest).unwrap();
+    assert_eq!(octets.len(), 60_027);
+    assert_eq!(at(template_path(&largest), largest), Ok(()));
+
+    // The schema's own bound for an entry without unknown fields, over all
+    // its arms, is that record's.
+    let idl = read("interfaces/aspis/tree/record/v1.idl");
+    let checked = idl::check(&idl, &mut |_| None, &Limits::default()).unwrap();
+    let schema = idl::schema::Schema::new(&checked, 0);
+    let mut types = Types::new(&checked.model);
+    let mut entries = 0;
+    for top in schema.tops() {
+        if let idl::schema::Top::Type(id, _) = top
+            && schema.type_name(id) == "entry"
+        {
+            assert_eq!(types.named(id).max, octets.len() as u64);
+            entries += 1;
+        }
+    }
+    assert!(entries > 0 && octets.len() <= RECORD_MAX);
+
+    // 65,536 octets, and one more.
+    let later = |n: usize| {
+        let mut octets = vec![0x5a; n];
+        octets[..2].copy_from_slice(&[0, 11]);
+        octets[2..6].copy_from_slice(&(n as u32 - 6).to_be_bytes());
+        octets
+    };
+    let most = later(RECORD_MAX);
+    let read = decode(&most).unwrap();
+    assert_eq!(encode(&read).unwrap(), most);
+    let over = later(RECORD_MAX + 1);
+    assert_eq!(decode(&over), Err(RecordError::Length));
+    let over = Entry::Unknown_ {
+        tag: 11,
+        octets: Bytes::Borrowed(&over[6..]),
+    };
+    assert_eq!(encode(&over), Err(RecordError::Length));
+    // A part out of its bounds.
+    let long = StaticPolicy {
+        name: Str::Borrowed(&text[..256]),
+        ..policy()
+    };
+    assert_eq!(encode(&Entry::Policy(long)), Err(RecordError::Malformed));
+}

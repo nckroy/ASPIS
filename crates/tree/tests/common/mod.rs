@@ -5,6 +5,8 @@
 #![allow(dead_code)] // Each test file uses its own part of it.
 
 pub mod model;
+#[cfg(feature = "root")]
+pub mod roots;
 pub mod store;
 pub mod world;
 
@@ -65,6 +67,28 @@ pub fn runs() -> u64 {
 pub fn read(path: &str) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::read(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// Octets as the golden file writes them.
+pub fn octets(text: &str) -> Vec<u8> {
+    if text == "-" {
+        return Vec::new();
+    }
+    if let Some(text) = text.strip_prefix("text:") {
+        return text.as_bytes().to_vec();
+    }
+    if let Some(n) = text.strip_prefix("mod251:") {
+        return (0..n.parse().unwrap())
+            .map(|i: u32| (i % 251) as u8)
+            .collect();
+    }
+    assert!(text.len().is_multiple_of(2) && !text.is_empty(), "{text}");
+    let octet = |i| u8::from_str_radix(&text[i..i + 2], 16).unwrap();
+    (0..text.len()).step_by(2).map(octet).collect()
+}
+
+pub fn array<const N: usize>(text: &str) -> [u8; N] {
+    octets(text).try_into().unwrap()
 }
 
 pub fn hex(octets: &[u8]) -> String {

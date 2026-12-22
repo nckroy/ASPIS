@@ -40,6 +40,9 @@ enum Verdict {
     /// For a reason that the grammar can't give: a bit set after a
     /// prefix's end.
     Padding,
+    /// For another: octets that aren't a composite signature's.
+    #[cfg(feature = "root")]
+    Signature,
 }
 
 /// None for the rules that no decoder here reads.
@@ -54,6 +57,23 @@ fn ours(rule: &str, b: &[u8]) -> Option<Verdict> {
                 true
             }
             Err(ProofError::Padding) => return Some(Verdict::Padding),
+            Err(_) => false,
+        },
+        #[cfg(feature = "root")]
+        "root-body" => match aspis_tree::root::RootBody::decode(b) {
+            Ok(body) => {
+                assert_eq!(body.octets(), b);
+                true
+            }
+            Err(_) => false,
+        },
+        #[cfg(feature = "root")]
+        "signed-root" => match aspis_tree::root::SignedRoot::decode(b) {
+            Ok(root) => {
+                assert_eq!(root.encode(), b);
+                true
+            }
+            Err(aspis_tree::root::RootError::Signature) => return Some(Verdict::Signature),
             Err(_) => false,
         },
         _ => return None,
@@ -117,7 +137,10 @@ fn decoders_agree_with_the_vectors() {
         }
     }
     assert_eq!((refused.len(), &refused), (4, &listed));
-    assert_eq!(checked.len(), 3, "{checked:?}");
+    let rules = if cfg!(feature = "root") { 5 } else { 3 };
+    assert_eq!(checked.len(), rules, "{checked:?}");
+    // The file's one signed root is cut short, for its length.
+    checked.remove("signed-root");
     assert!(checked.values().all(|&n| n >= 7), "{checked:?}");
 }
 
@@ -213,4 +236,44 @@ fn long_inputs() {
     assert!(matches("tree-hash-input", &key_id(2_350)));
     assert!(!matches("tree-hash-input", &key_id(2_349)));
     assert!(!matches("tree-hash-input", &key_id(2_351)));
+}
+
+/// The golden file's signed root, whole, cut short, longer and changed.
+#[cfg(feature = "root")]
+#[test]
+fn signed_roots() {
+    let g = load();
+    let rule = g.rule("signed-root").unwrap();
+    let matches = |b: &[u8]| g.matches_constrained(rule, b, &Context::default()).unwrap();
+    let golden = String::from_utf8(read("crates/tree/tests/data/golden.txt")).unwrap();
+    let line = golden.lines().find(|l| l.starts_with("signed-root"));
+    let root = common::octets(line.unwrap().split_once(" = ").unwrap().1);
+    assert_eq!(root.len(), 205 + 3_693);
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut check = |b: &[u8]| {
+        let got = ours("signed-root", b).unwrap();
+        assert_eq!(got != Verdict::Refused, matches(b), "{:02x?}", &b[..193]);
+        *seen.entry(format!("{got:?}")).or_default() += 1;
+    };
+    check(&root);
+    check(&[&root[..], &[0]].concat());
+    for n in (193..root.len()).step_by(37) {
+        check(&root[..n]);
+    }
+    let mut rng = Rng(0x00C2_7002);
+    for _ in 0..1_000 {
+        let mut b = root.clone();
+        // In the body, in the whole root, or in the last 61 octets of the
+        // ML-DSA half, its hint, which has one form.
+        let hint = 205 + 3_309 - 61;
+        let parts = [(0, 20), (0, 205), (0, b.len()), (hint, 61)];
+        let (start, length) = *rng.pick(&parts);
+        let at = start + rng.below(length as u64) as usize;
+        b[at] ^= 1 << rng.below(8);
+        check(&b);
+    }
+    assert!(
+        seen.len() == 3 && seen.values().all(|&n| n > 20),
+        "{seen:?}"
+    );
 }

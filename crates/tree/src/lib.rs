@@ -23,7 +23,11 @@
 //! - [`get`], [`Cursor`] and [`Sweep`] read a tree: one path, a range, and
 //!   what a revocation dropped;
 //! - [`proof`]: what a root says about one path, for a verifier that has
-//!   no tree (rule 8).
+//!   no tree (rule 8);
+//! - `record`: what a record's octets mean, and whether it belongs at its
+//!   path (rules 9 and 10; feature `record`);
+//! - `root`: signed roots, and the order in which a node takes them (rules
+//!   11 and 12; feature `root`).
 //!
 //! No operation holds the whole tree. Each reads the nodes along the paths
 //! it needs, checks each against the hash that led to it, and keeps a
@@ -61,6 +65,10 @@ mod octets;
 pub mod path;
 pub mod proof;
 mod read;
+#[cfg(feature = "record")]
+pub mod record;
+#[cfg(feature = "root")]
+pub mod root;
 pub mod store;
 
 pub use apply::{Change, Error, Was, apply};

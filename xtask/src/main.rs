@@ -2791,6 +2791,23 @@ fn lint() {
                 .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
         );
     }
+    // aspis-tree without its records and signed roots, and with each alone,
+    // as a reader of proofs or a follower of roots builds it (C27).
+    for features in ["", "record", "root"] {
+        run_cmd(
+            cargo()
+                .args(["clippy", "--locked", "--all-targets", "-p", "aspis-tree"])
+                .args(["--no-default-features", "--features", features])
+                .args(["--", "-D", "warnings"]),
+        );
+        run_cmd(
+            cargo()
+                .args(["check", "--locked", "--target", "aarch64-unknown-none"])
+                .args(["-p", "aspis-tree", "--no-default-features"])
+                .args(["--features", features])
+                .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+        );
+    }
     // Each crypto family alone, as a user such as the IDL compiler builds
     // it (ADR 0069, rule 2): every target still compiles, nothing is left
     // unused, and the family alone builds without std.

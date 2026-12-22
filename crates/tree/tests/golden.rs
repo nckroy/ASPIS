@@ -22,33 +22,11 @@ use aspis_tree::{
     prove, root,
 };
 use common::{
-    hex,
+    array, hex,
     model::{self, Model, derived, record_hash},
-    read,
+    octets, read,
     store::Store,
 };
-
-/// Octets as the file writes them.
-fn octets(text: &str) -> Vec<u8> {
-    if text == "-" {
-        return Vec::new();
-    }
-    if let Some(text) = text.strip_prefix("text:") {
-        return text.as_bytes().to_vec();
-    }
-    if let Some(n) = text.strip_prefix("mod251:") {
-        return (0..n.parse().unwrap())
-            .map(|i: u32| (i % 251) as u8)
-            .collect();
-    }
-    assert!(text.len().is_multiple_of(2) && !text.is_empty(), "{text}");
-    let octet = |i| u8::from_str_radix(&text[i..i + 2], 16).unwrap();
-    (0..text.len()).step_by(2).map(octet).collect()
-}
-
-fn array<const N: usize>(text: &str) -> [u8; N] {
-    octets(text).try_into().unwrap()
-}
 
 fn link(text: &str) -> Link {
     Link {
@@ -142,6 +120,131 @@ impl Tree {
         assert_eq!(root(other), root(top));
         (loaded, top)
     }
+}
+
+/// The stored record of an `entry` line, which must also belong at the
+/// path that its fields give.
+#[cfg(feature = "record")]
+fn entry(what: &str, args: &[&str]) -> Vec<u8> {
+    use aspis_tree::record::{self, Date, Entry, Grant, ObjectHead, PrincipalRecord};
+    use idl_rt::view::{Array, Seq};
+    let id = |text: &str| array::<32>(text);
+    let object = ObjectKey::of(&ObjectId::from_octets(id(args[0])));
+    let number = |i: usize| args[i].parse::<u64>().unwrap();
+    let optional = |text: &str| (text != "-").then(|| octets(text));
+    let write = |key: Key, entry: Entry<'_>| {
+        let octets = record::encode(&entry).unwrap();
+        assert_eq!(record::check(&key.path(), &octets), Ok(entry));
+        octets
+    };
+    match what {
+        "head" => write(
+            Key::Head(object),
+            Entry::Object(ObjectHead {
+                object: id(args[0]),
+                object_type: id(args[1]),
+                generation: number(2) as u8,
+                highest_grant: number(3) as u32,
+                unknown_: Default::default(),
+            }),
+        ),
+        "grant" => {
+            let template = octets(args[2]);
+            let key = Key::Grant {
+                object,
+                generation: NonZeroU8::MIN,
+                levels: Levels::new(1, 0, 0).unwrap(),
+            };
+            let date = |text: &str| {
+                let (seconds, nanos) = text.split_once('.').unwrap();
+                Date {
+                    seconds: seconds.parse().unwrap(),
+                    nanos: nanos.parse().unwrap(),
+                }
+            };
+            write(
+                key,
+                Entry::Grant(Grant {
+                    object: id(args[0]),
+                    grantee: id(args[1]),
+                    template: Array(Seq::Slice(&template)),
+                    issuer: id(args[3]),
+                    epoch: number(4),
+                    may_pass_on: number(5) as u8,
+                    highest_child: number(6) as u16,
+                    expires: (args[7] != "-").then(|| date(args[7])),
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        "node" => {
+            let groups: Vec<_> = args[2].split(',').filter(|&g| g != "-").map(id).collect();
+            let (key, proof) = (optional(args[3]), optional(args[4]));
+            write(
+                Key::Principal(ObjectId::from_octets(id(args[0]))),
+                Entry::Principal(PrincipalRecord {
+                    principal: id(args[0]),
+                    kind: record::PrincipalKind::NODE,
+                    state: record::PrincipalState(number(1) as u8),
+                    groups: Seq::Slice(&groups),
+                    issuer: None,
+                    genesis_key: key.as_deref().map(Into::into),
+                    genesis_proof: proof.as_deref().map(|p| Array(Seq::Slice(p))),
+                    unknown_: Default::default(),
+                }),
+            )
+        }
+        _ => panic!("no record {what}"),
+    }
+}
+
+/// The body of a `body` or `signed-root` line, through the library: read,
+/// compared with the line's fields, and written again.
+#[cfg(feature = "root")]
+fn body(octets: &[u8], args: &[&str], key_id: &str) -> String {
+    let body = aspis_tree::root::RootBody::decode(octets).unwrap();
+    let contents = body.contents();
+    let date = contents.issued.map_or("-".to_string(), |d| {
+        format!("{}.{}", d.seconds(), d.nanos())
+    });
+    let previous = body.previous().map_or("0".repeat(64), Hash::to_string);
+    let have = [
+        hex(body.realm().as_octets()),
+        body.generation().to_string(),
+        body.key_id().to_string(),
+        body.epoch().to_string(),
+        previous,
+        contents.tree.to_string(),
+        contents.audit.to_string(),
+        date,
+    ];
+    let want = [
+        args[0], args[1], key_id, args[2], args[3], args[4], args[5], args[6],
+    ];
+    assert_eq!(have, want);
+    hex(&body.octets())
+}
+
+/// The whole root of a `signed-root` line. The first test key made it, and
+/// makes the same octets again from the same randomness.
+#[cfg(feature = "root")]
+fn signed_root(args: &[&str], result: &str) -> String {
+    use aspis_crypto::composite::CompositeVerifyingKey;
+    use aspis_tree::root::{SignedRoot, TreeKey};
+    use common::roots;
+    let root = SignedRoot::decode(&octets(result)).unwrap();
+    let public = CompositeVerifyingKey::from_bytes(&octets(args[0])).unwrap();
+    let key = TreeKey::new(args[2].parse().unwrap(), public);
+    let fields = &octets(result)[..result.len() / 2 - 3_693];
+    body(fields, &args[1..], &key.id().to_string());
+    let realm = ObjectId::from_octets(array(args[1]));
+    let verified = root.verify(&realm, &key).unwrap();
+    assert_eq!(verified.body(), root.body());
+    assert_eq!(*verified.hash(), hash::root_body(fields));
+    let again = root.body().sign(&roots::keys()[0], &roots::RANDOMNESS);
+    assert_eq!(again.as_ref(), Ok(&root));
+    assert!(result.ends_with(args[8]));
+    hex(&root.encode())
 }
 
 #[test]
@@ -267,9 +370,29 @@ fn every_line() {
                     model::Answer::Absent => "absent".to_string(),
                 }
             }
-            ["body", ..] => {
+            ["body", ref args @ ..] => {
                 assert!(in_grammar("root-body", &octets(result)), "line {n}");
                 bodies.push(result);
+                #[cfg(feature = "root")]
+                {
+                    let mut others = args.to_vec();
+                    let key_id = others.remove(2);
+                    assert_eq!(body(&octets(result), &others, key_id), result);
+                }
+                assert_eq!(args.len(), 8);
+                result.to_string()
+            }
+            ["entry", what, ref args @ ..] => {
+                #[cfg(feature = "record")]
+                assert_eq!(hex(&entry(what, args)), result, "line {n}");
+                assert!(!what.is_empty() && !args.is_empty());
+                result.to_string()
+            }
+            ["signed-root", ref args @ ..] => {
+                assert!(in_grammar("signed-root", &octets(result)), "line {n}");
+                assert_eq!(args.len(), 9);
+                #[cfg(feature = "root")]
+                assert_eq!(signed_root(args, result), result, "line {n}");
                 result.to_string()
             }
             ["body-hash", body] => {
@@ -287,6 +410,7 @@ fn every_line() {
         "body-hash",
         "branch",
         "derived",
+        "entry",
         "item",
         "key-id",
         "leaf",
@@ -295,6 +419,7 @@ fn every_line() {
         "proof",
         "record",
         "root",
+        "signed-root",
     ];
     assert_eq!(seen.keys().copied().collect::<Vec<_>>(), kinds);
 }

@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The records behind the leaves (ADR 0084, rules 9 and 10).
+//!
+//! A record is one [`Entry`] of `aspis.tree.record/1`, and a leaf holds
+//! the hash of its stored octets ([`hash::record`](crate::hash::record)).
+//! So a reader hashes what it was given, and never what it encoded again.
+//! What it doesn't know stays in the entry: an arm in `Entry::Unknown_`,
+//! and a field in `unknown_`.
+//!
+//! [`decode`] reads the octets alone. [`check`] also asks whether the
+//! record means something and belongs at its path, which every writer and
+//! every reader of the tree needs. A record that passes can still name a
+//! kind or state of principal, or a certificate's profile, that the reader
+//! doesn't know. The reader treats such a principal or certificate as not
+//! active.
+//!
+//! One record can't show that the grant above it is live, that an index is
+//! fresh, or that a grantee exists. The writer checks those (C30).
+
+use alloc::{vec, vec::Vec};
+
+use aspis_interfaces::aspis::tree::record::v1::MINOR;
+pub use aspis_interfaces::aspis::tree::record::v1::types::{
+    Certificate, Date, Entry, Grant, GroupRecord, IssuerHead, ObjectHead, PrincipalKind,
+    PrincipalRecord, PrincipalState, RealmRecord, SchemaFragment, StaticPolicy, Template,
+};
+use aspis_object_id::{Class, ObjectId, authority, well_known::RESERVED_AUTHORITY};
+use idl_rt::{
+    view::Seq,
+    wire::{DecodeCx, EncodeCx, Id, Mode, Writer, decode_all},
+};
+
+use crate::{
+    RECORD_MAX, hash,
+    key::{IssuerPart, Key, Levels, ObjectKey, expiry_week},
+    path::Path,
+};
+
+/// Why a record is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecordError {
+    /// It is longer than [`RECORD_MAX`].
+    Length,
+    /// It isn't one entry, or a part of it is out of its bounds.
+    Malformed,
+    /// A kind of record that this version doesn't know.
+    Unknown,
+    /// It doesn't belong at this path: its kind, its ID or its derived key
+    /// is another's.
+    Place,
+    /// A date with 10^9 nanoseconds or more.
+    Date,
+    /// A certificate that starts to be valid after it ends.
+    Order,
+    /// An empty name or domain.
+    Name,
+    /// An object head with generation 0.
+    Generation,
+    /// An object head whose highest first level is above 2^24 - 1.
+    Level,
+    /// A grant issued in epoch 0.
+    Epoch,
+    /// A grant for an ID of all zeros.
+    Grantee,
+    /// A grant whose depth and remaining passes are together more than 3.
+    Passes,
+    /// A principal or group with an ID of the reserved authority.
+    Reserved,
+    /// A principal whose ID is a group's, or a group whose ID isn't.
+    Class,
+    /// A list of groups that isn't strictly ascending, names an ID that
+    /// isn't a group's, or names the group it is in.
+    Groups,
+    /// An external principal without an issuer, or an issuer on another
+    /// kind.
+    Issuer,
+    /// A node without its genesis key, or with one that doesn't derive its
+    /// ID's authority; or a genesis key or proof on another kind.
+    GenesisKey,
+}
+
+fn need(right: bool, or: RecordError) -> Result<(), RecordError> {
+    if right { Ok(()) } else { Err(or) }
+}
+
+/// Reads a record's octets, and nothing about what they mean.
+pub fn decode(octets: &[u8]) -> Result<Entry<'_>, RecordError> {
+    need(octets.len() <= RECORD_MAX, RecordError::Length)?;
+    let mut cx = DecodeCx::new(MINOR, Mode::Tolerant, 0);
+    decode_all(octets, &mut cx, Entry::decode).map_err(|_| RecordError::Malformed)
+}
+
+/// Writes a record, for one that is new or changed. It is refused if a
+/// part is out of its bounds, or if it is longer than [`RECORD_MAX`]. A
+/// writer then calls [`check`] on the octets.
+pub fn encode(entry: &Entry<'_>) -> Result<Vec<u8>, RecordError> {
+    let mut measured = Writer::measure();
+    entry
+        .encode(&mut measured, &EncodeCx::ANY)
+        .map_err(|_| RecordError::Malformed)?;
+    need(measured.len() <= RECORD_MAX, RecordError::Length)?;
+    let mut out = vec![0; measured.len()];
+    entry
+        .encode(&mut Writer::new(&mut out), &EncodeCx::ANY)
+        .map_err(|_| RecordError::Malformed)?;
+    Ok(out)
+}
+
+/// Reads a record's octets, and refuses them unless they mean something
+/// and belong at `path` (rule 10).
+pub fn check<'a>(path: &Path, octets: &'a [u8]) -> Result<Entry<'a>, RecordError> {
+    let entry = decode(octets)?;
+    let key = Key::parse(path).ok_or(RecordError::Place)?;
+    match (&key, &entry) {
+        (_, Entry::Unknown_ { .. }) => return Err(RecordError::Unknown),
+        (Key::Realm, Entry::Realm(realm)) => name(&realm.domain)?,
+        (Key::Head(object), Entry::Object(head)) => {
+            need(object_key(&head.object) == *object, RecordError::Place)?;
+            need(head.generation != 0, RecordError::Generation)?;
+            need(head.highest_grant <= Levels::MAX_FIRST, RecordError::Level)?;
+        }
+        (Key::Grant { object, levels, .. }, Entry::Grant(grant)) => {
+            need(object_key(&grant.object) == *object, RecordError::Place)?;
+            need(grant.epoch != 0, RecordError::Epoch)?;
+            need(grant.grantee != [0; 32], RecordError::Grantee)?;
+            let depth = u16::from(levels.depth());
+            need(
+                depth + u16::from(grant.may_pass_on) <= 3,
+                RecordError::Passes,
+            )?;
+            if let Some(expires) = &grant.expires {
+                date(expires)?;
+            }
+        }
+        (Key::Principal(id), Entry::Principal(record)) => principal(id, record)?,
+        (Key::Principal(id), Entry::Group(group)) => {
+            need(group.group == id.octets(), RecordError::Place)?;
+            need(id.class() == Class::GROUP, RecordError::Class)?;
+            not_reserved(id)?;
+            name(&group.name)?;
+            groups(&group.groups, id)?;
+        }
+        (Key::Template(_), Entry::Template(template)) => {
+            need(
+                Key::template(&hash::record(octets)) == key,
+                RecordError::Place,
+            )?;
+            name(&template.name)?;
+        }
+        (Key::Policy(_), Entry::Policy(policy)) => {
+            need(Key::policy(&policy.name) == key, RecordError::Place)?;
+            name(&policy.name)?;
+        }
+        (Key::Schema(_), Entry::Schema(schema)) => {
+            let interface = ObjectId::from_octets(schema.interface);
+            need(
+                Key::schema(&interface, schema.major) == key,
+                RecordError::Place,
+            )?;
+        }
+        (Key::IssuerHead(issuer), Entry::Issuer(head)) => {
+            need(issuer_part(&head.issuer) == *issuer, RecordError::Place)?;
+        }
+        (
+            Key::Certificate {
+                issuer,
+                week,
+                serial,
+            },
+            Entry::Certificate(certificate),
+        ) => {
+            let (from, to) = (&certificate.not_before, &certificate.not_after);
+            need(
+                issuer_part(&certificate.issuer) == *issuer
+                    && expiry_week(to.seconds) == Some(*week)
+                    && certificate.serial.iter().eq(serial.iter().copied()),
+                RecordError::Place,
+            )?;
+            date(from)?;
+            date(to)?;
+            need(
+                (from.seconds, from.nanos) <= (to.seconds, to.nanos),
+                RecordError::Order,
+            )?;
+        }
+        _ => return Err(RecordError::Place),
+    }
+    Ok(entry)
+}
+
+/// A principal's own rules. The issuer's and the genesis key's bind the
+/// kinds that this version knows. What a later kind may have is that
+/// version's to say, and until then nobody of it is active.
+fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordError> {
+    need(record.principal == id.octets(), RecordError::Place)?;
+    need(id.class() != Class::GROUP, RecordError::Class)?;
+    not_reserved(id)?;
+    groups(&record.groups, id)?;
+    let kind = record.kind;
+    let known = matches!(
+        kind,
+        PrincipalKind::PERSON
+            | PrincipalKind::SERVICE
+            | PrincipalKind::NODE
+            | PrincipalKind::EXTERNAL
+    );
+    if !known {
+        return Ok(());
+    }
+    need(
+        record.issuer.is_some() == (kind == PrincipalKind::EXTERNAL),
+        RecordError::Issuer,
+    )?;
+    if kind == PrincipalKind::NODE {
+        let key = record.genesis_key.as_deref().unwrap_or_default();
+        let key = key.try_into().map_err(|_| RecordError::GenesisKey)?;
+        need(
+            authority::node(key) == id.authority(),
+            RecordError::GenesisKey,
+        )
+    } else {
+        need(
+            record.genesis_key.is_none() && record.genesis_proof.is_none(),
+            RecordError::GenesisKey,
+        )
+    }
+}
+
+/// The groups that the holder of `own` is directly in.
+fn groups(list: &Seq<'_, Id>, own: &ObjectId) -> Result<(), RecordError> {
+    let mut last = None;
+    for id in list.iter() {
+        let group = ObjectId::from_octets(id);
+        need(
+            group.class() == Class::GROUP && group != *own && last < Some(id),
+            RecordError::Groups,
+        )?;
+        last = Some(id);
+    }
+    Ok(())
+}
+
+/// A reserved ID is never a principal's (ADR 0001, rule 7).
+fn not_reserved(id: &ObjectId) -> Result<(), RecordError> {
+    need(id.authority() != RESERVED_AUTHORITY, RecordError::Reserved)
+}
+
+fn name(name: &str) -> Result<(), RecordError> {
+    need(!name.is_empty(), RecordError::Name)
+}
+
+fn date(date: &Date) -> Result<(), RecordError> {
+    need(date.nanos < 1_000_000_000, RecordError::Date)
+}
+
+fn object_key(id: &Id) -> ObjectKey {
+    ObjectKey::of(&ObjectId::from_octets(*id))
+}
+
+fn issuer_part(id: &Id) -> IssuerPart {
+    IssuerPart::of(&ObjectId::from_octets(*id))
+}

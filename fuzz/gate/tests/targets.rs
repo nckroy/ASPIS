@@ -501,14 +501,24 @@ fn decode_frames_pick_what_c07_picks() {
 }
 
 /// Rules whose worst-case body doesn't fit idl-rt's 16 KiB cap with 1 KiB
-/// to spare, so `idl-decode` can't reach their upper range. All are the
-/// boot manifest's (C19), which no message carries
-/// (`idl_targets::STORED`): the root server reads it from the initial
-/// image, whose digest covers it. C19's `boot-manifest` target is to read
-/// longer ones.
+/// to spare, so `idl-decode` can't reach their upper range. No message has
+/// one as its body: they are stored. The boot manifest's (C19;
+/// `idl_targets::STORED`) the root server reads from the initial image,
+/// whose digest covers it, and C19's `boot-manifest` target is to read
+/// longer ones. The authorization tree's (C27) are the records with a
+/// policy's text of up to 48 KiB, and the union of the records, at most
+/// 65,536 octets each, and `tree-record` reads them at their full size.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.boot.manifest 1.0 t-entry",
     "aspis.boot.manifest 1.0 t-manifest",
+    "aspis.tree.record 1.0 t-template",
+    "aspis.tree.record 1.0 r-template",
+    "aspis.tree.record 1.0 t-static-policy",
+    "aspis.tree.record 1.0 r-static-policy",
+    "aspis.tree.record 1.0 t-schema-fragment",
+    "aspis.tree.record 1.0 r-schema-fragment",
+    "aspis.tree.record 1.0 t-entry",
+    "aspis.tree.record 1.0 r-entry",
 ];
 
 #[test]
@@ -1006,9 +1016,21 @@ fn the_call_tables_are_the_bindings() {
     };
     let have: BTreeSet<_> = TABLES.iter().map(|t| name(t.module)).collect();
     assert_eq!(have.len(), TABLES.len());
+    // aspis.tree.record declares neither methods nor errors, so no reply can
+    // name an error of its own. Nor do aspis.boot.manifest (C19) and
+    // aspis.directory.record (C23), which have rows all the same: an input
+    // names its row by its place, so the rows stay.
+    let has_messages = |m: &idl_rt::rules::Module| {
+        let i = idl_repo::interface_of(m).unwrap();
+        let mut members = i.checked.unit().members().iter();
+        members.any(|m| matches!(m.kind, MemberKind::Method(_) | MemberKind::Error { .. }))
+    };
+    let kept = |m: &idl_rt::rules::Module| {
+        ["aspis.boot.manifest", "aspis.directory.record"].contains(&m.name)
+    };
     let want: BTreeSet<_> = idl_repo::MODULES
         .iter()
-        .filter(|m| !kernel(m))
+        .filter(|m| !kernel(m) && (has_messages(m) || kept(m)))
         .map(|m| name(m))
         .collect();
     assert_eq!(have, want);

@@ -760,8 +760,11 @@ pub fn json_agrees(
 /// second matches (`REMATCH_MAX`). The matcher's determinism is C06's.
 pub const REJUDGE_MAX: usize = 1 << 10;
 
-/// The interfaces whose values no message carries: the boot manifest's
-/// (C19), which the root server reads from the initial image.
+/// The interfaces whose values no message carries, and whose wire grammar
+/// can't judge their longest within its limits: the boot manifest's (C19),
+/// which the root server reads from the initial image. The authorization
+/// tree's records (C27) are stored too, but their grammar judges them at
+/// every length `idl-decode` reads.
 pub const STORED: &[&str] = &["aspis.boot.manifest"];
 
 /// The longest value of a [`STORED`] interface that its wire grammar

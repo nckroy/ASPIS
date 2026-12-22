@@ -1,0 +1,194 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The records of the authorization tree (ADR 0084, rules 9 and 10): what
+//! the octets behind a leaf mean. It has no methods. The authorization
+//! service's own interfaces carry a record as octets.
+//!
+//! C27 writes it, and C30 publishes it when it stores the first record.
+//!
+//! One stored record is one `entry`, of at most 65,536 octets. A leaf
+//! commits to the stored octets, so a reader keeps what it doesn't know,
+//! and never encodes a record again to check its hash. What a record must
+//! hold to belong at its path is rule 10's, and `aspis-tree` checks it.
+//!
+//! Its object ID is `reserved(0x0224)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.tree.record), object_id(reserved(0x0224)), version(1.0), local]
+interface record {
+    /// Most groups a principal or a group is directly in.
+    const max_groups: u32 = 256;
+    /// The longest policy text, in octets, so that every record fits
+    /// 65,536.
+    const max_text: u32 = 49152;
+    /// The longest name, in octets.
+    const max_name: u32 = 255;
+    /// Most actions a template covers.
+    const max_actions: u32 = 32;
+    /// The longest action reference, in octets.
+    const max_action: u32 = 326;
+
+    /// A hash of the tree's: SHA3-256.
+    alias hash = array<u8, 32>;
+
+    /// A date in Coordinated Universal Time (UTC).
+    [closed]
+    struct date {
+        /// Seconds since 1970.
+        seconds: i64,
+        /// Nanoseconds, below 10^9.
+        nanos: u32,
+    }
+
+    /// What a principal is. A reader treats a principal of a kind it
+    /// doesn't know as not active.
+    enum principal_kind: u8 {
+        person = 1,
+        service = 2,
+        node = 3,
+        /// Of another realm or provider, whose trust registration is
+        /// `principal_record.issuer`.
+        external = 4,
+    }
+
+    /// Whether a principal may act. Only `active` may, and a reader treats
+    /// a state it doesn't know as not active. A revoked principal has no
+    /// state: a marker is at its path.
+    enum principal_state: u8 {
+        /// Known to the realm, and not yet in use.
+        admitted = 1,
+        active = 2,
+        /// Locked out for a time.
+        suspended = 3,
+    }
+
+    /// The realm's own record.
+    struct realm_record {
+        realm: id,
+        /// The realm's domain name.
+        domain: string<253>,
+    }
+
+    /// The head of an object's grants. It decides which object the key is
+    /// about, since a key holds only 24 octets of the ID (rule 6).
+    struct object_head {
+        object: id,
+        object_type: id,
+        /// The generation that new grants are made in, 1 to 255.
+        generation: u8,
+        /// The highest first level used in this generation, or 0. A new
+        /// grant takes the next.
+        highest_grant: u32,
+    }
+
+    /// A grant on an object: a template linked to one principal or group.
+    struct grant {
+        object: id,
+        /// The principal or group it is for.
+        grantee: id,
+        /// The hash of the template's record.
+        template: hash,
+        /// The principal who issued it.
+        issuer: id,
+        /// The epoch it was issued in, never 0.
+        epoch: u64,
+        /// How many more times it may be passed on, 0 to 2.
+        may_pass_on: u8,
+        /// The highest next level used, or 0.
+        highest_child: u16,
+        expires: date?,
+    }
+
+    /// A principal, other than a group.
+    struct principal_record {
+        principal: id,
+        kind: principal_kind,
+        state: principal_state,
+        /// The groups it is directly in, strictly ascending.
+        groups: seq<id, max_groups>,
+        /// An external principal's trust registration, and nobody else's.
+        issuer: id?,
+        /// A node's genesis public key, and nobody else's: 2,350 octets.
+        genesis_key: bytes<4096>?,
+        /// The hash of the proof that the node holds that key. The
+        /// certificate authority keeps the proof.
+        genesis_proof: hash?,
+    }
+
+    /// A group of principals and groups. Its members' records name it.
+    struct group_record {
+        group: id,
+        name: string<max_name>,
+        /// The groups it is directly in, strictly ascending.
+        groups: seq<id, max_groups>,
+    }
+
+    /// A template that grants link to. It never changes: its key is its
+    /// record's hash.
+    struct template {
+        name: string<max_name>,
+        /// The actions it covers. C31 defines how one is written.
+        actions: seq<string<max_action>, max_actions>,
+        /// Cedar.
+        text: string<max_text>,
+        /// The hash of the template it narrows, if it narrows one.
+        narrows: hash?,
+    }
+
+    /// A static policy. Its key is its name's, so an edit replaces it.
+    struct static_policy {
+        name: string<max_name>,
+        /// Cedar.
+        text: string<max_text>,
+    }
+
+    /// The part of the policy schema that one interface major defines.
+    struct schema_fragment {
+        /// The interface's object ID.
+        interface: id,
+        major: u16,
+        /// The minor the text was made from.
+        minor: u16,
+        /// Cedar.
+        text: string<max_text>,
+    }
+
+    /// The head of an issuer's certificates: whose they are, since a key
+    /// holds only 12 octets of a hash of the ID.
+    struct issuer_head {
+        issuer: id,
+    }
+
+    /// What a peer checks of a certificate in a handshake. The certificate
+    /// authority keeps the certificate itself.
+    struct certificate {
+        issuer: id,
+        serial: array<u8, 16>,
+        principal: id,
+        /// The hash of the public key.
+        key: hash,
+        /// The hash of the part that the issuer signed.
+        signed_part: hash,
+        not_before: date,
+        not_after: date,
+        /// What it is for. C36 numbers the profiles. A reader treats one it
+        /// doesn't know as not active.
+        profile: u8,
+    }
+
+    /// One stored record.
+    union entry {
+        @1 realm: realm_record,
+        @2 object: object_head,
+        @3 grant: grant,
+        @4 principal: principal_record,
+        @5 group: group_record,
+        @6 template: template,
+        @7 policy: static_policy,
+        @8 schema: schema_fragment,
+        @9 issuer: issuer_head,
+        @10 certificate: certificate,
+    }
+}
