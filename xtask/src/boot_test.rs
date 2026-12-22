@@ -499,6 +499,17 @@ const RUNS: &[Run] = &[
         end: End::Halted,
         ..EMPTY
     },
+    // The report counts the cores that the take-down had stopped.
+    Run {
+        name: "kernel-panics",
+        args: "test.power=panics",
+        require: &[
+            "test.power: a panic after the others stopped",
+            "stopped 3 of 3 other cores",
+        ],
+        end: End::Panic,
+        ..EMPTY
+    },
 ];
 
 /// The reason that `test.power` gives.

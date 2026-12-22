@@ -618,10 +618,9 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     // or idles, stops too (kernel specification, "Cross-core signals and
     // TLB maintenance", the stop flag); then the SGI. Before
     // `irq::init` has finished, no SGI is sent.
-    let before = irq::STOPPED.load(Ordering::Relaxed);
     smp::remote::stop();
     irq::send_stop_to_others();
-    stop_report(before);
+    stop_report();
     // The calls' ring, which the other cores no longer write (C71).
     #[cfg(aspis_test_build)]
     testing::ring::lines(|l| {
@@ -662,12 +661,13 @@ fn panic(p: &PanicInfo<'_>) -> ! {
 }
 
 /// Waits at most 100 ms of the count for the other online cores to stop,
-/// then reports how many did on the UART (ADR 0052, rule 4). `before` is
-/// the stop count before the stop was sent.
-fn stop_report(before: u32) {
+/// then reports how many did on the UART (ADR 0052, rule 4). A core that
+/// had stopped before this stop was sent counts too: a take-down that the
+/// panic met stopped it (`power`), or it saw the panic by itself.
+fn stop_report() {
     let me = sched::percore::index();
     let others = smp::online_count() - usize::from(smp::is_online(me));
-    let stopped = || (irq::STOPPED.load(Ordering::Relaxed) - before) as usize;
+    let stopped = || irq::STOPPED.load(Ordering::Relaxed) as usize;
     let freq = timer::frequency();
     let start = timer::now();
     while stopped() < others && timer::now() - start < freq / 10 {

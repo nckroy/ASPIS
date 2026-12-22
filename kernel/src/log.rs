@@ -172,7 +172,24 @@ pub fn log(level: Level, tag: &str, args: fmt::Arguments<'_>) {
     );
     let mut line = Line::new();
     let _ = line.write_fmt(args);
-    write(level, tag, line.as_str(), TO_FB.load(Ordering::Relaxed));
+    write(
+        level,
+        tag,
+        line.as_str(),
+        TO_FB.load(Ordering::Relaxed),
+        None,
+    );
+}
+
+/// [`log`], but the UART has only until `until`, a time of the count, to
+/// take the line (`crate::uart::write_until`): for a take-down of the
+/// machine, which nothing may hold up (`crate::power`). The ring has all of
+/// the record whatever the UART took.
+pub fn log_until(level: Level, tag: &str, until: u64, args: fmt::Arguments<'_>) {
+    let mut line = Line::new();
+    let _ = line.write_fmt(args);
+    let screen = TO_FB.load(Ordering::Relaxed);
+    write(level, tag, line.as_str(), screen, Some(until));
 }
 
 /// Writes a record for the holder of a log-ring capability with this badge
@@ -189,13 +206,14 @@ pub fn user(level: Level, badge: u64, text: &str) -> Result<(), Busy> {
         klog::record_octets(tag.len(), text.len()),
     )?;
     full_at.store(next, Ordering::Relaxed);
-    write(level, tag, text, false);
+    write(level, tag, text, false, None);
     Ok(())
 }
 
 /// Writes a record, and shows it ([`log`]): on the framebuffer only with
-/// `screen`, which a user record never has (module docs).
-fn write(level: Level, tag: &str, text: &str, screen: bool) {
+/// `screen`, which a user record never has (module docs), and on the UART
+/// for as long as it takes, or until `until`.
+fn write(level: Level, tag: &str, text: &str, screen: bool, until: Option<u64>) {
     assert!(
         crate::smp::online_count() <= 1 || crate::smp::lock::in_kernel_state(),
         "a log record written without the kernel lock"
@@ -205,10 +223,12 @@ fn write(level: Level, tag: &str, text: &str, screen: bool) {
         return;
     }
     if TO_UART.load(Ordering::Relaxed) {
-        crate::uart::write(tag);
-        crate::uart::write(": ");
-        crate::uart::write(text);
-        crate::uart::write("\n");
+        for part in [tag, ": ", text, "\n"] {
+            match until {
+                None => crate::uart::write(part),
+                Some(until) => crate::uart::write_until(part, until),
+            }
+        }
     }
     if screen {
         crate::with_console(|c| {

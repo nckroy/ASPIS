@@ -575,10 +575,12 @@ crate::kernel_test!(long_operations_stop_for_a_waiting_interrupt, {
 
 crate::kernel_test!(the_stop_sgi_stops_a_core, {
     // One core shows the stop's whole path but the halt: sent, taken,
-    // counted, ended, and the core counted as stopped.
+    // counted, ended, and the stop counted as a test's. The core runs on,
+    // so a later panic's report mustn't count it as stopped.
     let irq = irq();
     let entry = daif();
     let (before, stopped) = (stats(), STOPPED.load(Ordering::Relaxed));
+    let intercepted = STOPS_INTERCEPTED.load(Ordering::Relaxed);
     STOP_INTERCEPT.store(true, Ordering::Relaxed);
     send_to_self(Sgi::Stop);
     assert!(pending_at_gic(Sgi::Stop.intid()));
@@ -594,7 +596,8 @@ crate::kernel_test!(the_stop_sgi_stops_a_core, {
             ..before
         }
     );
-    assert_eq!(STOPPED.load(Ordering::Relaxed), stopped + 1);
+    assert_eq!(STOPS_INTERCEPTED.load(Ordering::Relaxed), intercepted + 1);
+    assert_eq!(STOPPED.load(Ordering::Relaxed), stopped);
     // Ended: nothing active or pending, and the next acknowledge is
     // spurious.
     assert!(irq.idle(), "the stop wasn't ended");

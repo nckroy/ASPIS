@@ -127,12 +127,14 @@ pub trait Machine {
     fn send_stop(&mut self);
     /// Whether a core is panicking, or has panicked.
     fn panicked(&mut self) -> bool;
-    /// How many other cores have stopped since before the claim.
+    /// How many other cores have stopped, for good.
     fn stopped(&mut self) -> usize;
     /// The counter that the waits are measured by.
     fn now(&mut self) -> u64;
     /// Whether the UART still has something to send.
     fn uart_busy(&mut self) -> bool;
+    /// Logs a line. It must end in a bounded time even if the UART has
+    /// stopped sending: [`TakeDown`] has no limit on it.
     fn say(&mut self, what: Say);
     /// Calls the firmware, which doesn't return if it does as asked.
     fn firmware(&mut self);
@@ -176,7 +178,8 @@ pub struct TakeDown {
     at: At,
     others: usize,
     psci: bool,
-    /// The longest each of its two waits lasts, by [`Machine::now`].
+    /// The longest each of its two waits lasts, by [`Machine::now`]. What a
+    /// line may take is [`Machine::say`]'s.
     wait: u64,
     since: u64,
 }

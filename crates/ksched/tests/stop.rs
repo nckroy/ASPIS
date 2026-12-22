@@ -15,8 +15,9 @@ use std::collections::HashSet;
 /// The turns each wait of the model lasts.
 const WAIT: u64 = 2;
 /// The most the model's clock can show: it moves at each turn of a wait and
-/// at each wait's start.
-const CLOCK: u64 = 2 * (WAIT + 2);
+/// at each wait's start, and by a whole wait for each of at most three lines
+/// that a stuck UART doesn't take.
+const CLOCK: u64 = 2 * (WAIT + 2) + 3 * WAIT;
 /// The most steps a take-down has: the claim, the send, and a look and an act
 /// for each turn of the waits and for each of the other four.
 const STEPS: usize = 2 + 2 * (2 * (WAIT as usize + 1) + 4);
@@ -135,6 +136,11 @@ impl Machine for On<'_> {
     }
     fn say(&mut self, what: Say) {
         self.no_look_could_have_seen("logs");
+        // As `kernel/src/power.rs` has it, and tests in QEMU: a line waits
+        // for the UART once, and no longer than the other waits.
+        if self.1.uart_stuck {
+            self.0.clock += WAIT;
+        }
         self.0.said.push(what);
     }
     fn firmware(&mut self) {
@@ -320,8 +326,10 @@ fn a_take_down_alone() {
                 said.push(Say::Going);
                 said.push(if psci { Say::Returned } else { Say::NoPsci });
                 assert_eq!(w.said, said);
-                // Each wait's start, and its turns if it has to wait.
-                let waits = u64::from(stuck > 0) + u64::from(uart_stuck);
+                // Each wait's start, and its turns if it has to wait; and the
+                // lines, on a UART that takes none.
+                let lines = if uart_stuck { said.len() as u64 } else { 0 };
+                let waits = u64::from(stuck > 0) + u64::from(uart_stuck) + lines;
                 assert_eq!(w.clock, 2 + waits * WAIT);
                 let left = if psci { Core::Off } else { Core::Halted };
                 assert_eq!(

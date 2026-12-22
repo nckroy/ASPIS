@@ -31,7 +31,7 @@ pub struct Settings {
     /// `test.panic=fault`: the panic comes from a data abort at EL1, so its
     /// report is the exception path's, with `elr` and `lr` (test builds).
     pub test_panic_fault: bool,
-    /// `test.power=off|reset|returns`: take the machine down after boot
+    /// `test.power=off|reset|returns|panics`: take the machine down after boot
     /// (`crate::power::testing`; test builds).
     #[cfg(aspis_test_build)]
     pub test_power: Option<crate::power::testing::Test>,

@@ -96,28 +96,44 @@ pub fn rebase(va: u64) {
     BASE.store(va as usize, Ordering::Release);
 }
 
-fn put(base: usize, byte: u8) {
+/// No limit on how long the UART may take.
+const FOREVER: u64 = u64::MAX;
+
+/// Sends an octet once the UART has room for it. False if it has none by
+/// `until`, a time of the count: the octet isn't sent then.
+fn put(base: usize, byte: u8, until: u64) -> bool {
     // SAFETY: `base` is a PL011 found in the device tree, mapped as device
     // memory: in the boot window until `rebase`, then in the device window.
     unsafe {
         while core::ptr::read_volatile((base + FR) as *const u32) & FR_TXFF != 0 {
+            if until != FOREVER && crate::timer::now() >= until {
+                return false;
+            }
             core::hint::spin_loop();
         }
         core::ptr::write_volatile((base + DR) as *mut u32, byte as u32);
     }
+    true
 }
 
-/// Writes text, turning `\n` into `\r\n`. Does nothing until [`init`].
+/// Writes text, turning `\n` into `\r\n`. Does nothing until [`init`]. It
+/// waits for as long as the UART takes.
 pub fn write(s: &str) {
+    write_until(s, FOREVER);
+}
+
+/// [`write`], but the UART has until `until`, a time of the count, to take
+/// the text. What it hasn't taken by then is dropped, so a UART that has
+/// stopped sending can't hold up a take-down (`crate::power`).
+pub fn write_until(s: &str, until: u64) {
     let base = BASE.load(Ordering::Acquire);
     if base == 0 {
         return;
     }
     for b in s.bytes() {
-        if b == b'\n' {
-            put(base, b'\r');
+        if (b == b'\n' && !put(base, b'\r', until)) || !put(base, b, until) {
+            return;
         }
-        put(base, b);
     }
 }
 
@@ -220,8 +236,28 @@ pub fn loop_back(octets: &[u8]) {
     let cr = get(base, CR);
     set(base, CR, cr | CR_LBE);
     for &b in octets {
-        put(base, b);
+        put(base, b, FOREVER);
     }
     sent();
     set(base, CR, cr);
+}
+
+/// Runs `f` with a PL011 in the real one's place that never sends anything:
+/// its FIFO stays full, and it stays busy. Under the kernel lock, so nobody
+/// else writes meanwhile. A write in `f` with no limit never ends. Returns
+/// what `f` does, and whether the UART was given an octet.
+#[cfg(aspis_test_build)]
+pub fn with_stuck<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    use core::sync::atomic::AtomicU32;
+    /// Its registers, up to the flags.
+    static STUCK: [AtomicU32; FR / 4 + 1] = [const { AtomicU32::new(0) }; FR / 4 + 1];
+    /// More than an octet, so any that is written shows.
+    const NOTHING: u32 = 0x100;
+    let [dr, .., fr] = &STUCK;
+    dr.store(NOTHING, Ordering::Relaxed);
+    fr.store(FR_TXFF | FR_BUSY, Ordering::Relaxed);
+    let real = BASE.swap(STUCK.as_ptr() as usize, Ordering::AcqRel);
+    let r = f();
+    BASE.store(real, Ordering::Release);
+    (r, dr.load(Ordering::Relaxed) != NOTHING)
 }

@@ -995,8 +995,10 @@ pub fn take_reschedule() -> bool {
     RESCHEDULE[me()].swap(false, Ordering::Relaxed)
 }
 
-/// The cores that took the stop. The panic path waits for it, with a bound,
-/// and reports it, and so does a take-down (`crate::power`).
+/// The cores that stopped for good, since boot. The panic path waits for it,
+/// with a bound, and reports it, and so does a take-down (`crate::power`).
+/// None of them runs again, so a panic that meets a take-down counts those
+/// that the take-down stopped.
 pub static STOPPED: AtomicU32 = AtomicU32::new(0);
 
 /// One bit per INTID below 1024 that has been logged as unclaimed, so each
@@ -1046,7 +1048,7 @@ pub fn handle() -> Action {
             if STOP_INTERCEPT.swap(false, Ordering::Relaxed) {
                 // A test shows the stop's path on one core: everything
                 // but the halt.
-                STOPPED.fetch_add(1, Ordering::Relaxed);
+                STOPS_INTERCEPTED.fetch_add(1, Ordering::Relaxed);
                 return action;
             }
             stop_this_core();
@@ -1121,11 +1123,15 @@ pub fn handle() -> Action {
     action
 }
 
-/// In test builds, makes the next stop SGI this core takes count as a stop
-/// and return, instead of halting, so a test can follow the stop's path on
-/// one core.
+/// In test builds, makes the next stop SGI this core takes count in
+/// [`STOPS_INTERCEPTED`] and return, instead of halting, so a test can
+/// follow the stop's path on one core.
 #[cfg(aspis_test_build)]
 pub static STOP_INTERCEPT: AtomicBool = AtomicBool::new(false);
+/// The stops that only a test took. Those cores still run, so [`STOPPED`]
+/// doesn't count them.
+#[cfg(aspis_test_build)]
+pub static STOPS_INTERCEPTED: AtomicU32 = AtomicU32::new(0);
 
 /// What the panic path writes to send the stop: set by [`Irq::prepare_stop`]
 /// at the end of [`init`], and only read after. [`STOP_KIND`] is written

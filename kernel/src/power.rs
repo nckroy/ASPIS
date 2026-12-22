@@ -12,14 +12,17 @@
 //!
 //! It runs under the kernel lock, so no other core is inside the kernel's
 //! critical part. It allocates nothing, and each of its two waits lasts at
-//! most 100 ms of the count. The order of its steps, and when it gives way
+//! most 100 ms of the count. So does each line it logs: the UART may have
+//! stopped sending, and what it hasn't taken by then is dropped
+//! ([`log::log_until`]). The order of its steps, and when it gives way
 //! to a panic, are `ksched::smp::stop`'s, tested on the host; this module is
 //! that logic's [`Machine`].
 
 use crate::ipc::syscall::lookup;
+use crate::log::{self, Level};
 use crate::sched::object::Tcb;
 use crate::syscall::status;
-use crate::{irq, klog, smp, timer, uart};
+use crate::{irq, smp, timer, uart};
 use core::sync::atomic::Ordering;
 use kcap::cap::Cap;
 use kipc::msg::Status;
@@ -83,9 +86,8 @@ fn check(t: Tcb, a: u64, reason: u64) -> Result<u32, Status> {
 struct Kernel {
     kind: Kind,
     reason: u32,
-    /// How many cores had stopped before the claim: a core that spins sees
-    /// the state, and is counted, right after it.
-    before: u32,
+    /// The longest that the UART may hold a line up, by the count.
+    wait: u64,
     /// What the firmware's call returned.
     returned: u64,
 }
@@ -104,9 +106,7 @@ impl Machine for Kernel {
     }
 
     fn stopped(&mut self) -> usize {
-        irq::STOPPED
-            .load(Ordering::Relaxed)
-            .wrapping_sub(self.before) as usize
+        irq::STOPPED.load(Ordering::Relaxed) as usize
     }
 
     fn now(&mut self) -> u64 {
@@ -118,26 +118,24 @@ impl Machine for Kernel {
     }
 
     fn say(&mut self, what: Say) {
+        #[cfg(aspis_test_build)]
+        testing::panics_before(what);
+        let until = timer::now().saturating_add(self.wait);
+        let log = |level, args| log::log_until(level, "power", until, args);
         match what {
-            Say::Missed { stopped, others } => klog!(
-                Warning,
-                "power",
-                "only {stopped} of {others} other cores stopped in 100 ms"
+            Say::Missed { stopped, others } => log(
+                Level::Warning,
+                format_args!("only {stopped} of {others} other cores stopped in 100 ms"),
             ),
-            Say::Going => klog!(
-                Notice,
-                "power",
-                "{}, reason {}",
-                self.kind.name(),
-                self.reason
+            Say::Going => log(
+                Level::Notice,
+                format_args!("{}, reason {}", self.kind.name(), self.reason),
             ),
-            Say::NoPsci => klog!(Error, "power", "no PSCI, halted"),
+            Say::NoPsci => log(Level::Error, format_args!("no PSCI, halted")),
             // PSCI's errors are negative numbers of 32 bits.
-            Say::Returned => klog!(
-                Error,
-                "power",
-                "the firmware returned {}, halted",
-                self.returned as i32
+            Say::Returned => log(
+                Level::Error,
+                format_args!("the firmware returned {}, halted", self.returned as i32),
             ),
         }
     }
@@ -166,16 +164,16 @@ pub fn take_down(kind: Kind, reason: u32) -> ! {
             options(nomem, nostack, preserves_flags)
         )
     };
+    // 100 ms of the count, as the panic path's wait.
+    let wait = timer::frequency() / 10;
     let mut kernel = Kernel {
         kind,
         reason,
-        before: irq::STOPPED.load(Ordering::Relaxed),
+        wait,
         returned: 0,
     };
     let me = crate::sched::percore::index();
     let others = smp::online_count() - usize::from(smp::is_online(me));
-    // 100 ms of the count, as the panic path's wait.
-    let wait = timer::frequency() / 10;
     let mut steps = TakeDown::new(others, smp::psci().is_some(), wait);
     let end = loop {
         if let Some(end) = steps.step(&mut kernel) {
@@ -197,8 +195,9 @@ pub fn take_down(kind: Kind, reason: u32) -> ! {
 
 /// The kernel argument `test.power` (test builds only), and the tests of the
 /// capability and of the calls' refusals. A call that isn't refused ends the
-/// run, so `cargo xtask boot-test`'s rows `kernel-off`, `kernel-reset` and
-/// `kernel-returns` test those, each in a boot of its own.
+/// run, so `cargo xtask boot-test`'s rows `kernel-off`, `kernel-reset`,
+/// `kernel-returns` and `kernel-panics` test those, each in a boot of its
+/// own.
 #[cfg(aspis_test_build)]
 pub mod testing {
     use super::*;
@@ -235,12 +234,23 @@ pub mod testing {
         RETURNS.load(Ordering::Relaxed)
     }
 
+    /// `test.power=panics`: the core that takes the machine down panics
+    /// once every other core has stopped.
+    static PANICS: AtomicBool = AtomicBool::new(false);
+
+    pub fn panics_before(what: Say) {
+        if what == Say::Going && PANICS.load(Ordering::Relaxed) {
+            panic!("test.power: a panic after the others stopped");
+        }
+    }
+
     /// What `test.power` asks for.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Test {
         Off,
         Reset,
         Returns,
+        Panics,
     }
 
     impl Test {
@@ -249,6 +259,7 @@ pub mod testing {
                 "off" => Test::Off,
                 "reset" => Test::Reset,
                 "returns" => Test::Returns,
+                "panics" => Test::Panics,
                 _ => return None,
             })
         }
@@ -272,6 +283,7 @@ pub mod testing {
             );
         }
         RETURNS.store(test == Test::Returns, Ordering::Relaxed);
+        PANICS.store(test == Test::Panics, Ordering::Relaxed);
         take_down(
             if test == Test::Reset {
                 Kind::Reset
@@ -321,6 +333,34 @@ pub mod testing {
         // And nothing stopped.
         assert!(!smp::remote::stopping());
         finish(sc);
+    });
+
+    crate::kernel_test!(a_stuck_uart_holds_no_take_down_up, {
+        // The line that comes before the firmware's call, on a UART that has
+        // stopped sending, for example since the console's cable was pulled.
+        // Without a limit this never ends, and the run with it.
+        let wait = timer::frequency() / 100;
+        let mut kernel = Kernel {
+            kind: Kind::Reset,
+            reason: REASON,
+            wait,
+            returned: 0,
+        };
+        let start = timer::now();
+        let (busy, sent) = uart::with_stuck(|| {
+            kernel.say(Say::Going);
+            kernel.uart_busy()
+        });
+        let took = timer::now() - start;
+        assert!(busy && !sent);
+        // It waited, but once for the whole line. The rest is for the
+        // framebuffer, and for a slow host.
+        assert!(took >= wait, "it gave the UART no time");
+        assert!(took < 2 * timer::frequency(), "it took {took} of the count");
+        // The ring has all of it.
+        let mut last = false;
+        log::for_each(|r| last = r.tag == "power" && r.text == "reset, reason 3186");
+        assert!(last, "the last record isn't the take-down's");
     });
 
     crate::kernel_test!(the_power_capability_cant_be_copied, {
