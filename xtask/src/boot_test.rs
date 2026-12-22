@@ -441,6 +441,9 @@ const DEVICES: Run = Run {
         "panicked: ",
         " isn't started: ",
         "a device is left out",
+        // A new device manager asks for them, and leaves them running.
+        "started watchdog run 3",
+        "started power-key run 3",
     ],
     script: &[
         ("the watchdog is armed, and its driver may end", "jobs"),
