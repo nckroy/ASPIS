@@ -79,6 +79,15 @@ pub fn open(start: &Start<'_>, to: &CSlot) {
 
 /// Writes a line. False if the ring refused it.
 fn write(level: Level, dropped: u32, text: fmt::Arguments<'_>) -> bool {
+    match RING.load(Relaxed) {
+        0 => false,
+        a => write_to(&LogRing::from(Slot(a)), level, dropped, text),
+    }
+}
+
+/// Writes a line with `ring`, a capability of the caller's own. It says
+/// first how many were dropped before it. False if the ring refused it.
+pub fn write_to(ring: &LogRing, level: Level, dropped: u32, text: fmt::Arguments<'_>) -> bool {
     let mut line = Line {
         octets: [0; LINE],
         len: 0,
@@ -89,14 +98,10 @@ fn write(level: Level, dropped: u32, text: fmt::Arguments<'_>) -> bool {
         n => write!(line, "({n} lines dropped) "),
     }
     .and_then(|()| line.write_fmt(text));
-    let ring = match RING.load(Relaxed) {
-        0 => return false,
-        a => LogRing::from(Slot(a)),
-    };
     let text = line.octets.get(..line.len).unwrap_or(&[]);
     // Whole characters were written, so this is always text.
     let text = core::str::from_utf8(text).unwrap_or("?");
-    log_ring::Calls::write(&ring, level, text).is_ok()
+    log_ring::Calls::write(ring, level, text).is_ok()
 }
 
 /// Writes a line, for `log!`.

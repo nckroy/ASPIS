@@ -512,9 +512,10 @@ impl World {
             return;
         }
         let i = self.rng.below(self.e.len() as u64) as usize;
-        let want = match self.rng.below(10) {
+        let want = match self.rng.below(11) {
             0 | 1 => Want::Stop,
             2..=4 => Want::Restart,
+            10 => Want::Fault,
             _ => Want::Start,
         };
         let asker = ASKERS[self.rng.below(2) as usize];
@@ -676,6 +677,13 @@ impl World {
                 let p = self.e[i].now.as_ref().expect("it runs");
                 assert!(p.spawned);
             }
+            // B may not have seen yet that it has ended.
+            Step::Fault(run) => {
+                let p = self.e[i].now.as_ref().expect("it runs");
+                assert!(p.spawned && !p.seen.ended && p.undone == 0);
+                assert_eq!(run.run, self.e[i].run);
+                assert!(self.ending.is_none(), "another end is under way");
+            }
             // Everything else is part of a start: what the last run's end
             // still owes comes first.
             _ => {
@@ -788,6 +796,17 @@ impl World {
                 self.e[i].said = now;
             }
             Step::DropGiven { .. } => {}
+            Step::Fault(_) => {
+                *self.kinds.entry("made to fault").or_default() += 1;
+                if fails {
+                    return failed;
+                }
+                let now = self.now;
+                let p = self.instance(i);
+                // Nothing that it had in mind comes before.
+                p.deeds.insert(0, (now, Deed::End(None)));
+                self.pass(now);
+            }
 
             Step::StopJob(_) => self.instance(i).stopped = true,
             Step::Release(run) => {
@@ -1114,7 +1133,8 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 22] = [
+const KINDS: [&str; 23] = [
+    "made to fault",
     "started",
     "ready",
     "late, held",

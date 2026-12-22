@@ -22,6 +22,9 @@
 //! The words have one order here, as if every access were sequentially
 //! consistent. What the hardware may do more is held off by the release
 //! and acquire orderings the module gives.
+//!
+//! A second model, further down, does the same for a [`Survey`], between B
+//! and the boot monitor's thread, M.
 
 mod common;
 
@@ -30,6 +33,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::*;
+use aspis_boot::plan::On;
+use aspis_boot::shown::{Now, Shown};
 use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
 use common::*;
 
@@ -127,7 +132,7 @@ const SAYS: [Say; 3] = [Say::Running, Say::Degraded, Say::Ready];
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct World {
     // What the threads share.
-    row: [u64; 8],
+    row: [u64; ROW_WORDS],
     k_box: [u64; 2],
     s_box: [u64; 2],
     count: u8,
@@ -765,6 +770,8 @@ fn b_sees_each_wish_once() {
     assert_eq!(row.wanted(Asker::Monitor, &mut monitor), Some(Want::Stop));
     assert_eq!(row.wanted(Asker::Monitor, &mut monitor), None);
     assert_eq!(row.wanted(Asker::Devices, &mut devices), None);
+    row.ask(Asker::Monitor, Want::Fault);
+    assert_eq!(row.wanted(Asker::Monitor, &mut monitor), Some(Want::Fault));
 
     // The count goes round without becoming 0, which is nothing asked.
     let mut words = row.words();
@@ -841,4 +848,243 @@ fn k_takes_only_the_runs_it_adopted() {
     };
     assert!(k.adopt(none).is_none());
     assert!(!k.release(none));
+}
+
+/// M reads the word that B shows, and then the report of the run that it
+/// names. A run that has ended meanwhile gives none, and never another's.
+#[test]
+fn what_is_shown_goes_with_its_own_runs_report() {
+    let row = Row::new();
+    assert_eq!(row.shown(), None);
+    let first = Shown {
+        run: 1,
+        now: Now::Ready,
+    };
+    row.open(1);
+    row.report(1, Report::new(Status::RUNNING, 1));
+    row.show(first);
+    assert_eq!(row.shown(), Some(first));
+    assert_eq!(row.last(1), Some(Report::new(Status::RUNNING, 1)));
+    row.open(2);
+    row.report(2, Report::new(Status::FAILED, 2));
+    assert_eq!(row.shown(), Some(first));
+    assert_eq!(row.last(first.run), None);
+    // It touches no other cell, and no other cell touches it.
+    let waits = Shown {
+        run: 2,
+        now: Now::Waiting(Some(On::Ready(3))),
+    };
+    let before = row.words();
+    row.show(waits);
+    row.ask(Asker::Monitor, Want::Stop);
+    row.end(2, Fault::default());
+    assert_eq!(row.shown(), Some(waits));
+    assert_eq!(row.words()[..2], before[..2]);
+}
+
+#[test]
+fn a_report_has_a_text() {
+    assert_eq!(
+        Report::new(Status::RUNNING, 1).to_string(),
+        "running, detail 1"
+    );
+    let waits = Report {
+        waiting_for: Some(WaitingFor::ENTROPY),
+        ..Report::new(Status::WAITING, 0)
+    };
+    assert_eq!(waits.to_string(), "waiting, detail 0, for entropy");
+    let odd = Report {
+        waiting_for: Some(WaitingFor(99)),
+        ..Report::new(Status(77), 5)
+    };
+    assert_eq!(odd.to_string(), "status 77, detail 5, for 99");
+}
+
+fn pages(n: u64) -> Pages {
+    Pages {
+        free: n,
+        reserved: n + 1,
+        borrowed: n + 2,
+        limit: n + 3,
+    }
+}
+
+#[test]
+fn a_survey_answers_the_question_it_was_asked() {
+    let s = Survey::new();
+    assert_eq!(s.waiting(), None);
+    let first = s.ask(3);
+    assert_eq!(s.answer(first), None);
+    let q = s.waiting().expect("a question");
+    assert_eq!(q.entry, 3);
+    // M gives up on it, and asks for something else before B answers.
+    let second = s.ask(NODE);
+    s.tell(q, [Some(pages(10)), Some(pages(20))]);
+    assert_eq!(s.answer(second), None);
+    let q = s.waiting().expect("the second question");
+    assert_eq!(q.entry, NODE);
+    s.tell(q, [Some(pages(30)), None]);
+    assert_eq!(s.answer(second), Some([Some(pages(30)), None]));
+    assert_eq!(s.waiting(), None);
+    // The count goes round.
+    let round = u64::from(u32::MAX) << 32;
+    let mut words = s.words();
+    (words[0], words[1]) = (round, round);
+    let s = Survey::of_words(words);
+    assert_eq!(s.waiting(), None);
+    let asked = s.ask(0);
+    let q = s.waiting().expect("a question");
+    s.tell(q, [None, Some(pages(1))]);
+    assert_eq!(s.answer(asked), Some([None, Some(pages(1))]));
+}
+
+/// The questions of the survey's model, each for the entry of its number.
+const QUESTIONS: u8 = 4;
+
+/// B's next step in it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Answers {
+    Look,
+    Write(Question),
+    Publish(Question),
+}
+
+/// M's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Asks {
+    Ask,
+    /// Look for the answer, or give up on it.
+    Look(Asked),
+    /// The first and the last access of the numbers.
+    Read([bool; 2]),
+    HasRead,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Pair {
+    words: [u64; 10],
+    asked: u8,
+    b: Answers,
+    m: Asks,
+    /// Answers M has read.
+    read: u8,
+}
+
+/// What B says of the entry `n`: another number of jobs each time.
+fn jobs(n: usize) -> Jobs {
+    let first = Some(pages(10 * n as u64));
+    [first, first.filter(|_| n.is_multiple_of(2))]
+}
+
+/// Every state after `w`. `names` is false for a B that answers whatever
+/// question is there by then, as a [`Mailbox`] would.
+fn survey_steps(w: &Pair, names: bool) -> Result<Vec<Pair>, Broken> {
+    let survey = || Survey::of_words(w.words);
+    let mut next = Vec::new();
+    let mut step = |s: &Survey, b: Answers, m: Asks, asked: u8, read: u8| {
+        let words = s.words();
+        next.push(Pair {
+            words,
+            asked,
+            b,
+            m,
+            read,
+        });
+    };
+    let s = survey();
+    match w.b {
+        Answers::Look => {
+            if let Some(q) = s.waiting() {
+                step(&s, Answers::Write(q), w.m, w.asked, w.read);
+            }
+        }
+        Answers::Write(q) => {
+            if matches!(w.m, Asks::Read(_) | Asks::HasRead) {
+                return Err("B writes numbers that M reads".into());
+            }
+            drop(s.write_numbers(q, jobs(q.entry)));
+            step(&s, Answers::Publish(q), w.m, w.asked, w.read);
+        }
+        Answers::Publish(q) => {
+            let latest = s.waiting().ok_or("the question is gone")?;
+            let of = if names { q } else { latest };
+            // The numbers are there: writing the same again changes nothing.
+            let word = s.write_numbers(of, jobs(q.entry));
+            word.publish();
+            step(&s, Answers::Look, w.m, w.asked, w.read);
+        }
+    }
+    let s = survey();
+    match w.m {
+        Asks::Ask => {
+            if w.asked < QUESTIONS {
+                let n = w.asked + 1;
+                let asked = s.ask(n.into());
+                step(&s, w.b, Asks::Look(asked), n, w.read);
+            }
+        }
+        Asks::Look(asked) => {
+            step(&s, w.b, Asks::Ask, w.asked, w.read);
+            if let Some(there) = s.has_answer(asked) {
+                step(&s, w.b, Asks::Read(there), w.asked, w.read);
+            }
+        }
+        Asks::Read(there) => {
+            let got = s.read_numbers(there);
+            let want = jobs(w.asked.into());
+            if got != want {
+                return Err(format!("M read {got:?}, and asked for {want:?}"));
+            }
+            step(&s, w.b, Asks::HasRead, w.asked, w.read);
+        }
+        Asks::HasRead => step(&s, w.b, Asks::Ask, w.asked, w.read + 1),
+    }
+    Ok(next)
+}
+
+/// Goes through every state of the survey's model. Returns how many there
+/// are.
+fn explore_survey(names: bool) -> Result<usize, Broken> {
+    let start = Pair {
+        words: Survey::new().words(),
+        asked: 0,
+        b: Answers::Look,
+        m: Asks::Ask,
+        read: 0,
+    };
+    let mut seen = HashSet::from([start.clone()]);
+    let mut open = vec![start];
+    let mut all_read = false;
+    while let Some(w) = open.pop() {
+        all_read |= w.read == QUESTIONS;
+        // M never waits for an answer that nobody will give.
+        if let Asks::Look(asked) = w.m {
+            let s = Survey::of_words(w.words);
+            let comes = w.b != Answers::Look || s.waiting().is_some();
+            assert!(comes || s.has_answer(asked).is_some(), "no answer comes");
+        }
+        for n in survey_steps(&w, names)? {
+            if seen.insert(n.clone()) {
+                open.push(n);
+            }
+        }
+        assert!(seen.len() < MOST_STATES, "the model grows without end");
+    }
+    assert!(all_read, "every question can have its answer");
+    Ok(seen.len())
+}
+
+#[test]
+fn every_interleaving_of_a_survey_is_right() {
+    let states = explore_survey(true).unwrap_or_else(|broken| panic!("{broken}"));
+    println!("{states} states");
+    assert!(states > 100, "the model is smaller than it was: {states}");
+}
+
+/// The model finds what an answer without its question's number would do:
+/// M takes the numbers of a question that it gave up on.
+#[test]
+fn the_model_sees_an_answer_to_another_question() {
+    let broken = explore_survey(false).expect_err("answers to any question");
+    assert!(broken.starts_with("M read"), "{broken}");
 }

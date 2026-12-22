@@ -23,6 +23,8 @@ use aspis_rt::exit::{Ending, PANIC, START_FAILED, ending};
 use aspis_rt::interfaces::address_space::v1 as address_space;
 use aspis_rt::interfaces::job::v1 as job;
 use aspis_rt::interfaces::thread::v1 as thread;
+#[cfg(aspis_test_build)]
+use aspis_rt::interfaces::thread::v1::types::FaultState;
 use aspis_rt::kernel::{Endpoint, Job, Memory, Thread};
 use aspis_rt::slots::CSlot;
 use aspis_rt::time;
@@ -32,6 +34,8 @@ use aspis_spawn::{
     pages::{self, Pages},
 };
 use aspis_startup_block::MAX_CAPS;
+#[cfg(aspis_test_build)]
+use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 use idl_rt::view::Str;
 
@@ -214,6 +218,11 @@ impl<'b> Starts<'b> {
                 devices::ended(run);
                 ended
             }
+            #[cfg(aspis_test_build)]
+            Step::Fault(run) => self.make_fault(run),
+            // Only the monitor asks for one.
+            #[cfg(not(aspis_test_build))]
+            Step::Fault(_) => Outcome::Failed(0),
         }
     }
 
@@ -501,6 +510,36 @@ impl<'b> Starts<'b> {
                 INFO,
                 "the spawn of {name} took {took} of the {counted} pages counted"
             );
+        }
+    }
+
+    /// Makes the main thread of the run's process fault: it goes on at
+    /// address 0, where no process has anything. A thread that waits stops
+    /// waiting first, since a suspended one still does.
+    #[cfg(aspis_test_build)]
+    fn make_fault(&mut self, run: Run) -> Outcome {
+        let Some(p) = self.processes.get(run.entry).and_then(Option::as_ref) else {
+            return Outcome::Failed(0);
+        };
+        let main = p.thread();
+        let changed = || -> Result<(), CallError<'static, thread::errors::Error<'static>>> {
+            thread::Calls::suspend(&main)?;
+            let state = thread::Calls::read_state(&main)?;
+            // It has ended by itself meanwhile. What its registers hold is
+            // how, and K reads or has read it.
+            if state.job_stopped || state.fault != FaultState::NONE {
+                return Ok(());
+            }
+            // Refused for a thread that waits for nothing.
+            let _ = thread::Calls::cancel(&main);
+            let mut registers = thread::Calls::read_registers(&main)?;
+            registers.pc = 0;
+            thread::Calls::write_registers(&main, &registers)
+        }();
+        let resumed = thread::Calls::resume(&main);
+        match changed.and(resumed) {
+            Ok(()) => Outcome::Done,
+            Err(e) => Outcome::Failed(e.app().map_or(0, |a| a.code().into())),
         }
     }
 

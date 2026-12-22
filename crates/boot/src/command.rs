@@ -6,7 +6,8 @@
 //!
 //! A line is words with spaces between them, and there is no grammar file:
 //! ABNF describes protocols, and never what a person types (ADR 0031).
-//! [`parse`] takes one line, without its line ending. It looks at the
+//! [`Input`] makes lines of what the UART received, and [`parse`] takes one
+//! line, without its line ending. It looks at the
 //! words alone: whether there is an entry of a name, and whether it can be
 //! started, is for whoever runs the command.
 
@@ -16,6 +17,73 @@ use crate::manifest::consts::MAX_NAME;
 /// The most records `log` shows: its answer goes through the log ring's
 /// rate limit too.
 pub const MAX_LOG: u8 = 16;
+
+/// The longest line, without its ending: a command and an entry's name have
+/// room to spare.
+pub const MAX_LINE: usize = 80;
+const _: () = assert!("restart ".len() + MAX_NAME as usize <= MAX_LINE);
+
+/// Lines from the octets that the UART received, some at a time. A line
+/// ends with a carriage return, a line feed, or both.
+#[derive(Clone, Debug)]
+pub struct Input {
+    line: [u8; MAX_LINE],
+    len: usize,
+    /// The rest of the line is dropped: some of it is.
+    drops: bool,
+}
+
+/// What an octet ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Got<'a> {
+    /// A whole line, which may be empty.
+    Line(&'a [u8]),
+    /// A line that is longer than [`MAX_LINE`], or that some octets were
+    /// lost of. It is dropped.
+    Dropped,
+}
+
+impl Default for Input {
+    fn default() -> Input {
+        Input::new()
+    }
+}
+
+impl Input {
+    pub const fn new() -> Input {
+        Input {
+            line: [0; MAX_LINE],
+            len: 0,
+            drops: false,
+        }
+    }
+
+    /// Takes the next octet.
+    pub fn take(&mut self, octet: u8) -> Option<Got<'_>> {
+        if matches!(octet, b'\r' | b'\n') {
+            let len = core::mem::take(&mut self.len);
+            if core::mem::take(&mut self.drops) {
+                return Some(Got::Dropped);
+            }
+            return Some(Got::Line(self.line.get(..len).unwrap_or(&[])));
+        }
+        match self.line.get_mut(self.len) {
+            Some(to) => {
+                *to = octet;
+                self.len += 1;
+            }
+            None => self.drops = true,
+        }
+        None
+    }
+
+    /// Octets were lost after the last one taken. What is there of the line
+    /// is dropped with all that comes up to the next line ending: with its
+    /// start or its middle lost, a line could be another command.
+    pub fn lost(&mut self) {
+        self.drops = true;
+    }
+}
 
 /// Each command as it is typed, and what it does, for `help`.
 pub const HELP: [(&str, &str); 9] = [

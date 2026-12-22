@@ -105,6 +105,25 @@ pub fn half_of(memory: &Memory<'_>) -> u64 {
     originals::pages(memory.entries.bits) << 12
 }
 
+/// What the boot monitor shows of the jobs of the entry at `place`, or of
+/// the root job for any place past the entries.
+#[cfg(aspis_test_build)]
+pub fn accounts(rows: &Rows, root: &Job, place: usize) -> aspis_boot::cells::Jobs {
+    let pages = |of: Job| {
+        let d = job::Calls::info(&of).ok()?.details;
+        Some(aspis_boot::cells::Pages {
+            free: d.free,
+            reserved: d.reserved,
+            borrowed: d.borrowed,
+            limit: d.limit,
+        })
+    };
+    if place >= ENTRIES {
+        return [pages(Job::from(root.slot())), None];
+    }
+    [pages(service(rows, place)), pages(instance(rows, place))]
+}
+
 /// The untyped memory for the record of an instance job: the least there is,
 /// which holds one.
 const RECORD_BITS: u8 = 12;

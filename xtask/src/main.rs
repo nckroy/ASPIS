@@ -627,15 +627,25 @@ pub fn grub() -> PathBuf {
 /// `#[used]` whether or not the program can reach the trap.
 const RT_TEST_MARKER: &[u8] = b"ASPIS-RT-TESTING";
 
+/// The boot monitor's marker (C19; ADR 0073, rule 11), which the root
+/// server's test build carries in a loaded segment.
+const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
+
+/// The markers of the programs, which are in an `initfs.img` and in no
+/// kernel image.
+const PROGRAM_MARKERS: [&[u8]; 2] = [RT_TEST_MARKER, MONITOR_MARKER];
+
 /// The test build's marker, the test trap's (C12), the EL0 test
-/// programs' (C12), fuzz mode's (C71) and `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]):
+/// programs' (C12), fuzz mode's (C71), `aspis-rt`'s test trap module's
+/// ([`RT_TEST_MARKER`]) and the boot monitor's ([`MONITOR_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 5] = [
+const TEST_MARKERS: [&[u8]; 6] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
     b"ASPIS-FUZZ-MODE!",
     RT_TEST_MARKER,
+    MONITOR_MARKER,
 ];
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
@@ -824,14 +834,40 @@ fn check_test_programs(bytes: &[u8], child: &str, reads_uart: bool) -> Result<()
     Ok(())
 }
 
+/// Checks that the root server of a boot test's image has the boot monitor,
+/// as [`check_production`] would find it in a production image: its marker,
+/// and the UART read's `svc`.
+fn check_monitor(bytes: &[u8]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let e = image
+        .entry(initfs::ROOT_SERVER_NAME)
+        .ok_or("the boot test's initfs.img has no root server")?;
+    let loaded = program_loaded(e.data);
+    if !loaded.iter().any(|l| has_marker(l, MONITOR_MARKER)) {
+        return Err(format!(
+            "the boot test's root server lacks {} in a loaded segment: check-production can't \
+             see it",
+            String::from_utf8_lossy(MONITOR_MARKER)
+        ));
+    }
+    if !holds(&loaded, svc_uart()) {
+        return Err(
+            "the boot test's root server lacks the UART read's svc: check-production can't see it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Checks that the test images hold what [`check_production`] looks for,
 /// so a change in the images' format can't make that check pass unseen.
 fn check_test_markers() {
     let out = Flavor::Test.out();
     for name in ["aspis.efi", "kernel.elf"] {
         let bytes = fs::read(out.join(name)).unwrap();
-        // The programs' marker is in initfs.img, not here.
-        for marker in TEST_MARKERS.into_iter().filter(|&m| m != RT_TEST_MARKER) {
+        // The programs' markers are in initfs.img, not here.
+        let kernels = |m: &&[u8]| !PROGRAM_MARKERS.contains(m);
+        for marker in TEST_MARKERS.into_iter().filter(kernels) {
             if !has_marker(&bytes, marker) {
                 fail(format!(
                     "the test {name} lacks the test marker {}: check-production can't see it",
@@ -849,6 +885,9 @@ fn check_test_markers() {
     for child in ["test-child", "test-call"] {
         check_test_programs(&initfs, child, true).unwrap_or_else(|e| fail(e));
     }
+    // The test images' root server is another program, so the monitor is in
+    // the boot test's.
+    check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -2199,6 +2238,15 @@ mod tests {
         w.patch(layout::DATA + 0x900, RT_TEST_MARKER);
         let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
         assert!(e.contains("ASPIS-RT-TESTING"), "{e}");
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, MONITOR_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-BOOT-MONITOR"), "{e}");
+        // Every one of them, in a kernel image too.
+        for marker in TEST_MARKERS {
+            let e = production_image("kernel.elf", marker).unwrap_err();
+            assert!(e.contains("holds the test marker"), "{e}");
+        }
 
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
@@ -2308,6 +2356,36 @@ mod tests {
             .unwrap();
         let e = check_test_programs(&b.build().unwrap(), "test-child", false).unwrap_err();
         assert!(e.contains("no test-child entry"), "{e}");
+    }
+
+    /// The boot test's image: its root server carries the monitor's marker
+    /// in what it loads, and the UART read's svc.
+    #[test]
+    fn the_monitors_check() {
+        let program = |marker_at: u64, svc_at: u64| {
+            let mut w = Writer::program();
+            w.patch(marker_at, MONITOR_MARKER);
+            w.patch(svc_at, &svc_uart());
+            w.build()
+        };
+        let image = |name: &str, program: Vec<u8>| {
+            let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+            b.manifest(Vec::new());
+            b.add(name, initfs::Kind::Executable, program).unwrap();
+            b.build().unwrap()
+        };
+        let (rodata, text) = (layout::RELRO + 0x40, layout::TEXT + 0x10);
+        let unloaded = layout::DATA + 0x800;
+        let check = |marker_at, svc_at| {
+            check_monitor(&image(initfs::ROOT_SERVER_NAME, program(marker_at, svc_at)))
+        };
+        assert_eq!(check(rodata, text), Ok(()));
+        let e = check(unloaded, text).unwrap_err();
+        assert!(e.contains("lacks ASPIS-BOOT-MONITOR"), "{e}");
+        let e = check(rodata, unloaded).unwrap_err();
+        assert!(e.contains("lacks the UART read's svc"), "{e}");
+        let e = check_monitor(&image("test-entry", program(rodata, text))).unwrap_err();
+        assert!(e.contains("no root server"), "{e}");
     }
 
     /// The image with no root server keeps every other entry, and an image

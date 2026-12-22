@@ -133,7 +133,7 @@ fn main() -> Vec<(&'static str, Entry)> {
         entry("client-b", 2).with(|e| e.grant("store", "store", "store", None, store(&["write"]))),
         entry("gate", 2).with(|e| e.condition("gate-open", 1)),
         entry("after-gate", 3).with(|e| e.waits_for(condition("gate-open"))),
-        entry("driver", 3).with(Entry::on_request),
+        entry("driver", 3).with(|e| e.on_request().env("note", "from the manifest")),
         // It touches 400 pages of its 512, and all of them would be past
         // its limit.
         entry("hungry", 2).with(|e| e.pages(256, 512).env("BORROW", "400").env("OBJECT", "600")),

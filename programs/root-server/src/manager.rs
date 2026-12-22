@@ -37,7 +37,6 @@ use aspis_interfaces::aspis::manager::v1::{
     self as manager,
     errors::{Error, detail},
     methods,
-    types::{Status, WaitingFor},
 };
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::sched_control::v1::{self as sched_control, errors::Error as Refusal};
@@ -202,38 +201,6 @@ impl Live {
         session: None,
         lines: 0,
     };
-}
-
-/// A report, for the log.
-struct Said<'r>(&'r Report);
-
-impl fmt::Display for Said<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Report {
-            status,
-            detail,
-            waiting_for,
-        } = self.0;
-        match *status {
-            Status::RUNNING => f.write_str("running")?,
-            Status::DEGRADED => f.write_str("degraded")?,
-            Status::FAILED => f.write_str("failed")?,
-            Status::WAITING => f.write_str("waiting")?,
-            Status(n) => write!(f, "status {n}")?,
-        }
-        write!(f, ", detail {detail}")?;
-        match *waiting_for {
-            None => Ok(()),
-            Some(WaitingFor::ENTROPY) => f.write_str(", for entropy"),
-            Some(WaitingFor::STORAGE) => f.write_str(", for storage"),
-            Some(WaitingFor::IDENTITY) => f.write_str(", for its identity"),
-            Some(WaitingFor::TIME) => f.write_str(", for the time"),
-            Some(WaitingFor::NETWORK) => f.write_str(", for the network"),
-            Some(WaitingFor::SERVER) => f.write_str(", for a server"),
-            Some(WaitingFor::OPERATOR) => f.write_str(", for an operator"),
-            Some(WaitingFor(n)) => write!(f, ", for {n}"),
-        }
-    }
 }
 
 /// The service.
@@ -536,7 +503,7 @@ impl manager::Server for Manager {
             detail: req.detail,
             waiting_for: req.waiting_for,
         };
-        self.say(&who, Level::INFO, format_args!("reports {}", Said(&report)));
+        self.say(&who, Level::INFO, format_args!("reports {report}"));
         let known = self.known.as_ref().ok_or_else(refused)?;
         let conditions = &known.conditions;
         let met = conditions.met(who.entry, report.status, report.detail);

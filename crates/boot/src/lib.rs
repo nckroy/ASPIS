@@ -12,9 +12,10 @@
 //! - [`env`](mod@env): an entry's environment, its writer and its reader;
 //! - [`plan`]: the boot's state machine, which says what to do next;
 //! - [`cells`]: how the root server's threads tell each other things;
+//! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
 //! - [`originals`]: which of the node's memory goes where;
-//! - [`command`]: the boot monitor's commands, in test builds.
+//! - [`command`]: the boot monitor's input and commands, in test builds.
 //!
 //! Nothing here calls the kernel, allocates, or panics on a manifest's
 //! content.
@@ -35,6 +36,7 @@ pub mod command;
 pub mod env;
 pub mod originals;
 pub mod plan;
+pub mod shown;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 

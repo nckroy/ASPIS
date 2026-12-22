@@ -1324,3 +1324,98 @@ fn a_plan_fits_the_boot_threads_stack() {
     println!("{size} octets");
     assert!(size <= 24 << 10, "{size} octets");
 }
+
+#[test]
+fn a_process_can_be_made_to_fault() {
+    let mut b = Boot::new(vec![
+        after("a", &[]),
+        after("b", &["a"]),
+        on_request(after("driver", &[])),
+    ]);
+    b.go();
+    // Nothing that has no process can.
+    b.ask("b", Want::Fault);
+    b.ask("driver", Want::Fault);
+    assert_eq!(
+        b.lines()[1..],
+        [
+            "can't fault b: it has no process that runs",
+            "can't fault driver: it has no process that runs",
+        ]
+    );
+    b.took();
+    b.ask("a", Want::Fault);
+    let run = Run {
+        entry: b.at("a"),
+        run: 1,
+    };
+    assert_eq!(b.took(), [Step::Fault(run)]);
+    // It is one more fault for K, and nothing else says that it was asked
+    // for. It isn't asked for twice.
+    b.pass(100);
+    assert!(b.took().is_empty() && b.lines().is_empty());
+    b.fault("a");
+    assert_eq!(
+        b.lines()[0],
+        "ended a run 1: fault 2 at 0x1000, syndrome 0x92"
+    );
+    b.ask("a", Want::Fault);
+    assert_eq!(
+        b.lines().last().unwrap(),
+        "can't fault a: it has no process that runs"
+    );
+
+    // One that can't be made to is logged.
+    b.answer = Box::new(|s| match s {
+        Step::Fault(_) => Outcome::Failed(7),
+        s => well(s),
+    });
+    b.ask("a", Want::Restart);
+    b.ask("a", Want::Fault);
+    let lines = b.lines();
+    assert_eq!(
+        lines.last().unwrap(),
+        "a: making it fault failed with error 7"
+    );
+    assert_eq!(b.state("a"), State::Running);
+}
+
+#[test]
+fn what_an_entry_waits_for_can_be_seen() {
+    let mut client = after("client", &["b"]);
+    client.waits = seq(vec![Wait::Ready(s("b")), Wait::Condition(s("gate-open"))]);
+    let mut m = manifest_of(vec![
+        after("a", &[]),
+        after("b", &["a"]),
+        client,
+        after("last", &["client"]),
+        on_request(after("driver", &["b"])),
+    ]);
+    m.conditions = seq(vec![condition("gate-open", "a")]);
+    let mut b = Boot::of(m, 1, Interim);
+    let waits = |b: &Boot, name: &str| b.plan.view(b.at(name)).unwrap().waits_on;
+    let (a, second) = (b.at("a"), b.at("b"));
+    b.go();
+    assert_eq!(waits(&b, "a"), None);
+    assert_eq!(waits(&b, "b"), Some(On::Ready(a)));
+    // Its turn hasn't come, or nobody asked for it.
+    assert_eq!(waits(&b, "client"), None);
+    assert_eq!(waits(&b, "driver"), None);
+    assert!(b.plan.view(b.at("driver")).unwrap().on_request);
+    b.ask("driver", Want::Start);
+    assert_eq!(waits(&b, "driver"), Some(On::Ready(second)));
+    b.ready("a");
+    assert_eq!(waits(&b, "client"), Some(On::Ready(second)));
+    b.ready("b");
+    assert_eq!(waits(&b, "client"), Some(On::Condition(0)));
+    // The driver is late, and holds the boot: the next turn waits for it.
+    b.pass(5_000);
+    let driver = b.at("driver");
+    b.meet("a");
+    assert_eq!(b.state("client"), State::Waiting);
+    assert_eq!(waits(&b, "client"), Some(On::Ready(driver)));
+    b.ready("driver");
+    b.ready("client");
+    assert_eq!(b.state("last"), State::Running);
+    assert_eq!(waits(&b, "last"), None);
+}

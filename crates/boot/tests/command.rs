@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot monitor's commands: tables of good and bad lines.
+//! The boot monitor's input, and its commands: tables of good and bad lines.
 
-use aspis_boot::command::{Bad, Command, HELP, MAX_LOG, parse};
+use aspis_boot::command::{Bad, Command, Got, HELP, Input, MAX_LINE, MAX_LOG, parse};
 use aspis_boot::manifest::consts::MAX_NAME;
 
 #[test]
@@ -101,4 +101,56 @@ fn help_lists_every_command() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), HELP.len());
+}
+
+/// Everything that `octets` end, with None for a line that is dropped.
+fn all(input: &mut Input, octets: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let mut got = Vec::new();
+    for &o in octets {
+        match input.take(o) {
+            Some(Got::Line(l)) => got.push(Some(l.to_vec())),
+            Some(Got::Dropped) => got.push(None),
+            None => {}
+        }
+    }
+    got
+}
+
+fn line(text: &str) -> Option<Vec<u8>> {
+    Some(text.as_bytes().to_vec())
+}
+
+#[test]
+fn the_input_is_cut_into_lines() {
+    let mut i = Input::new();
+    assert_eq!(
+        all(&mut i, b"help\nlog 5\rjobs\r\nent"),
+        [line("help"), line("log 5"), line("jobs"), line("")]
+    );
+    assert_eq!(all(&mut i, b"ries\n"), [line("entries")]);
+    assert_eq!(all(&mut i, b"\n"), [line("")]);
+}
+
+#[test]
+fn a_line_that_is_too_long_is_dropped_whole() {
+    let mut i = Input::new();
+    let longest = "x".repeat(MAX_LINE);
+    let input = format!("{longest}\n{longest}y\n{longest}{longest}{longest}\nhelp\n");
+    assert_eq!(
+        all(&mut i, input.as_bytes()),
+        [line(&longest), None, None, line("help")]
+    );
+}
+
+/// A part of a line could be another command, so what was lost takes the
+/// whole line with it: `stop a`, then lost octets, then `restart b`.
+#[test]
+fn what_was_lost_takes_its_line_along() {
+    let mut i = Input::new();
+    assert_eq!(all(&mut i, b"help\nstop "), [line("help")]);
+    i.lost();
+    assert_eq!(all(&mut i, b"client\njobs\n"), [None, line("jobs")]);
+    // The start of a line may be what was lost.
+    i.lost();
+    assert_eq!(all(&mut i, b"b\nhelp\n"), [None, line("help")]);
 }

@@ -5,6 +5,8 @@
 //! has shown so far (`qemu::Options`). A text is found anywhere, inside a
 //! line or across two.
 
+use std::time::Duration;
+
 /// The first of `texts` that `seen` has.
 pub fn any_of<'t>(seen: &str, texts: &'t [String]) -> Option<&'t str> {
     let mut texts = texts.iter().map(String::as_str);
@@ -37,16 +39,21 @@ pub struct Script {
     /// text, and the second then waits for it to come again.
     next: usize,
     from: usize,
+    /// The longest that a step may wait for its text, and since when the
+    /// next one waits, as [`Script::due`] was told the time.
+    within: Duration,
+    since: Duration,
 }
 
 impl Script {
     /// Each step's text to wait for, and what to send then, whose line end
-    /// is added.
-    pub fn new(steps: Vec<(String, String)>) -> Script {
+    /// is added. Each text must come `within` that long of the one before,
+    /// so a run that waits in vain says for what, and soon.
+    pub fn new(steps: Vec<(String, String)>, within: Duration) -> Script {
         Script {
             steps,
-            next: 0,
-            from: 0,
+            within,
+            ..Script::default()
         }
     }
 
@@ -55,13 +62,22 @@ impl Script {
     }
 
     /// The line to send now, if the next step's text has come. `seen` is all
-    /// there is so far, and only ever grows.
-    pub fn due(&mut self, seen: &str) -> Option<String> {
+    /// there is so far, and only ever grows. `at` is the time, from the
+    /// start of the run.
+    pub fn due(&mut self, seen: &str, at: Duration) -> Option<String> {
         let (when, send) = self.steps.get(self.next)?;
-        let at = seen.get(self.from..)?.find(when.as_str())?;
-        self.from += at + when.len();
+        let found = seen.get(self.from..)?.find(when.as_str())?;
+        self.from += found + when.len();
         self.next += 1;
+        self.since = at;
         Some(format!("{send}\n"))
+    }
+
+    /// The text that the next step has waited for too long at the time `at`,
+    /// if it has.
+    pub fn overdue(&self, at: Duration) -> Option<&str> {
+        let waited = at.saturating_sub(self.since);
+        self.waits_for().filter(|_| waited > self.within)
     }
 
     /// The text that the script still waits for, so nothing after it was
@@ -74,6 +90,8 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const WITHIN: Duration = Duration::from_secs(10);
 
     fn list(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|t| t.to_string()).collect()
@@ -118,34 +136,48 @@ mod tests {
 
     #[test]
     fn a_script_goes_one_step_at_a_time() {
-        let mut s = Script::new(pairs(&[
-            ("> ", "jobs"),
-            ("> ", "stop a"),
-            ("ended", "jobs"),
-        ]));
+        let steps = pairs(&[("> ", "jobs"), ("> ", "stop a"), ("ended", "jobs")]);
+        let mut s = Script::new(steps, WITHIN);
         let mut seen = String::from("booting\n");
-        assert_eq!(s.due(&seen), None);
+        assert_eq!(s.due(&seen, Duration::ZERO), None);
         seen.push_str("> ");
-        assert_eq!(s.due(&seen).as_deref(), Some("jobs\n"));
+        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("jobs\n"));
         // The same prompt doesn't count twice.
-        assert_eq!(s.due(&seen), None);
+        assert_eq!(s.due(&seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("> "));
         // Two at once are taken one by one, in order.
         seen.push_str("jobs: 3\n> a ended\n");
-        assert_eq!(s.due(&seen).as_deref(), Some("stop a\n"));
-        assert_eq!(s.due(&seen).as_deref(), Some("jobs\n"));
-        assert_eq!((s.due(&seen), s.waits_for()), (None, None));
+        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("stop a\n"));
+        assert_eq!(s.due(&seen, Duration::ZERO).as_deref(), Some("jobs\n"));
+        assert_eq!((s.due(&seen, Duration::ZERO), s.waits_for()), (None, None));
     }
 
     /// A text that came before its step's turn isn't waited for in vain: it
     /// must come again, so a script names what follows its own line.
     #[test]
     fn a_script_doesnt_look_back() {
-        let mut s = Script::new(pairs(&[("second", "x"), ("first", "y")]));
+        let mut s = Script::new(pairs(&[("second", "x"), ("first", "y")]), WITHIN);
         let seen = "first\nsecond\n";
-        assert_eq!(s.due(seen).as_deref(), Some("x\n"));
-        assert_eq!(s.due(seen), None);
+        assert_eq!(s.due(seen, Duration::ZERO).as_deref(), Some("x\n"));
+        assert_eq!(s.due(seen, Duration::ZERO), None);
         assert_eq!(s.waits_for(), Some("first"));
         assert!(Script::default().is_empty() && !s.is_empty());
+    }
+
+    /// Each step has its time from the one before it, however long the
+    /// script is.
+    #[test]
+    fn each_step_of_a_script_has_its_own_time() {
+        let at = Duration::from_secs;
+        let mut s = Script::new(pairs(&[("one", "x"), ("two", "y")]), WITHIN);
+        assert_eq!(s.overdue(at(10)), None);
+        assert_eq!(s.overdue(at(11)), Some("one"));
+        assert!(s.due("one", at(9)).is_some());
+        assert_eq!(s.overdue(at(19)), None);
+        assert_eq!(s.overdue(at(20)), Some("two"));
+        assert!(s.due("one two", at(19)).is_some());
+        // Nothing waits any more.
+        assert_eq!(s.overdue(at(1_000)), None);
+        assert_eq!(Script::default().overdue(at(1_000)), None);
     }
 }

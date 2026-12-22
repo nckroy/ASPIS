@@ -73,6 +73,10 @@
 //!
 //! After a critical end ([`Verdict::Halt`]) nothing starts, and a start
 //! that is under way is undone.
+//!
+//! **A [`Want::Fault`] makes a running process fault** ([`Step::Fault`]),
+//! for the test build's monitor. Nothing else follows from it here: the
+//! kernel reports the fault as any other, and the run ends by it.
 
 use core::fmt;
 
@@ -185,6 +189,10 @@ pub enum Step {
     /// the engine has windows onto the process's memory.
     Teardown(Run),
     EndJob(Run),
+
+    // Neither: of a process that runs.
+    /// Make its main thread fault ([`Want::Fault`]).
+    Fault(Run),
 }
 
 /// How a step went.
@@ -324,6 +332,8 @@ pub enum Refused {
     NotOnRequest,
     /// Its turn hasn't come, so there is nothing to stop or restart.
     NotYet,
+    /// It has no process that could fault.
+    NotRunning,
     /// Nothing starts any more.
     NoMoreStarts,
 }
@@ -454,6 +464,7 @@ impl<'m> Text<'m> {
             Step::EndSessions(_) => "ending its sessions",
             Step::Teardown(_) => "taking its process down",
             Step::EndJob(_) => "ending its job",
+            Step::Fault(_) => "making it fault",
             Step::Mint {
                 client,
                 grant,
@@ -518,7 +529,7 @@ impl<'m> Text<'m> {
 }
 
 impl Step {
-    /// The entry whose start or end it is part of.
+    /// The entry that it is about.
     pub fn entry(&self) -> usize {
         match *self {
             Step::Check { entry } | Step::DropGiven { entry } => entry,
@@ -532,7 +543,8 @@ impl Step {
             | Step::ReadExit(run)
             | Step::EndSessions(run)
             | Step::Teardown(run)
-            | Step::EndJob(run) => run.entry,
+            | Step::EndJob(run)
+            | Step::Fault(run) => run.entry,
             Step::Mint { client, .. }
             | Step::Allow { client, .. }
             | Step::Duplicate { client, .. }
@@ -645,10 +657,12 @@ impl fmt::Display for Text<'_> {
                     Want::Start => "start",
                     Want::Stop => "stop",
                     Want::Restart => "restart",
+                    Want::Fault => "fault",
                 };
                 let why = match why {
                     Refused::NotOnRequest => "it starts in its turn",
                     Refused::NotYet => "it hasn't been started",
+                    Refused::NotRunning => "it has no process that runs",
                     Refused::NoMoreStarts => "nothing starts any more",
                 };
                 write!(f, "can't {want} {}: {why}", self.entry(entry))
@@ -692,6 +706,11 @@ pub struct View {
     pub up: bool,
     /// Whether its run wasn't ready in time.
     pub late: bool,
+    /// Whether it starts on request alone.
+    pub on_request: bool,
+    /// The first thing that its start waits for, if it waits: an entry to
+    /// be ready, a condition, or the late entry that holds the boot.
+    pub waits_on: Option<On>,
 }
 
 /// What the plan keeps of an entry of the manifest.
@@ -758,6 +777,8 @@ struct Live {
     /// The run's first fault, once B has read it.
     ended: Option<Fault>,
     stop: Option<Stop>,
+    /// It is to fault.
+    fault: bool,
     /// It is to start again when it has ended, whatever the policy says of
     /// a non-critical end.
     again: bool,
@@ -800,6 +821,7 @@ impl Live {
         latched: Latched::open(0),
         ended: None,
         stop: None,
+        fault: false,
         again: false,
         restart_at: None,
         how: How::Stopped,
@@ -1086,7 +1108,29 @@ impl<P: Policy> Plan<P> {
             run: live.run,
             up: self.is_up(entry),
             late: live.late,
+            on_request: self.fixed(entry).is_some_and(|f| !f.in_order),
+            waits_on: self.waits_on(entry),
         })
+    }
+
+    /// The first thing that the entry's start waits for.
+    fn waits_on(&self, i: usize) -> Option<On> {
+        let fixed = self.fixed(i)?;
+        let held = || (0..self.count).find(|&l| self.holds(l)).map(On::Ready);
+        let its_turn = i == self.turn && fixed.in_order;
+        match self.live[i].state {
+            // Its turn, which a late entry holds back.
+            State::Idle if its_turn => return held(),
+            State::Waiting => {}
+            _ => return None,
+        }
+        let managers = fixed.managers().map(On::Ready);
+        let mut all = fixed.waits.iter().flatten().copied().chain(managers);
+        let first = all.find(|on| match *on {
+            On::Ready(e) => !self.is_up(e),
+            On::Condition(c) => !self.is_met(c),
+        });
+        first.or_else(|| held().filter(|_| its_turn))
     }
 
     /// How a step went ([`Action::Step`]).
@@ -1130,6 +1174,9 @@ impl<P: Policy> Plan<P> {
             | Step::EndSessions(run)
             | Step::Teardown(run)
             | Step::EndJob(run) => self.undone(step, run.entry, outcome),
+            // The end that comes of it is news of K's.
+            Step::Fault(_) if outcome == Outcome::Done => {}
+            Step::Fault(_) => self.trouble(step, outcome),
         }
     }
 
@@ -1299,6 +1346,7 @@ impl<P: Policy> Plan<P> {
         let live = &mut self.live[i];
         live.state = State::Ending;
         live.how = how;
+        live.fault = false;
         live.was_up = live.made.spawned && live.latched.is_up(expected);
         live.late = false;
         // A client that never ran has no sessions at its managers.
@@ -1322,6 +1370,7 @@ impl<P: Policy> Plan<P> {
                 Some(Refused::NotYet)
             }
             Want::Stop if live.state == State::Idle => Some(Refused::NotYet),
+            Want::Fault if !live.is_running() => Some(Refused::NotRunning),
             _ => None,
         };
         if let Some(why) = refused {
@@ -1350,6 +1399,7 @@ impl<P: Policy> Plan<P> {
                 live.restart_at = None;
             }
             (Want::Stop, State::Idle) => {}
+            (Want::Fault, _) => live.fault = true,
         }
     }
 
@@ -1375,6 +1425,10 @@ impl<P: Policy> Plan<P> {
                     self.finish_end(now, i);
                 }
                 return step;
+            }
+            if let Some(i) = (0..self.count).find(|&i| self.live[i].fault) {
+                self.live[i].fault = false;
+                return Some(Step::Fault(self.run(i)));
             }
             if let Some(i) = self.starting {
                 if self.no_more {

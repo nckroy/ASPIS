@@ -240,6 +240,62 @@ const FAILURES: Run = Run {
     ..EMPTY
 };
 
+/// Longer than any line that the monitor takes.
+const LONG_LINE: &str = "stop an entry whose name is so long that no line of the monitor's could \
+                         ever hold the whole of it";
+
+/// The boot monitor's commands, after the boot that [`MAIN`] checks. Each
+/// answer is awaited before the next command goes, and a text that is
+/// awaited is the last line that comes of a command. The `root.` argument
+/// wins over what the manifest says in `driver`'s environment.
+const MONITOR: Run = Run {
+    name: "monitor",
+    config: "max-v3",
+    args: "root.driver.note=typed root.nobody.note=lost",
+    require: &[
+        "ASPIS-BOOT-MONITOR: ",
+        "unknown argument root.nobody.note; ignored",
+        "help: lists the commands",
+        "entry store: run 1, running and ready; has said nothing",
+        "entry gate: run 1, running and ready; says degraded, detail 0",
+        "entry hungry: run 1, ended: fault 5; has said nothing",
+        "entry crash: run 1, ended: fault 2; has said nothing",
+        "entry driver: run 0, starts on request; has said nothing",
+        "entry late: run 1, running, not ready in time; has said nothing",
+        "started driver run 1",
+        "started client-b run 2",
+        "jobs of the root server: ",
+        "jobs of driver: ",
+    ],
+    order: &[
+        // The first run ends before the second starts.
+        ("ended client-b run 1: stopped", "started client-b run 2"),
+    ],
+    reject: &["hungry: past its limit", "from the manifest", "PANIC"],
+    script: &[
+        ("boot complete: ", "help"),
+        ("reboot: ", "entries"),
+        ("entry done: run 1, running and ready", "start driver"),
+        (
+            "driver: was started, with the note typed",
+            "restart client-b",
+        ),
+        ("ready client-b run 2", "fault client-b"),
+        ("ended client-b run 2: fault 2 at 0x0, ", "fault client-b"),
+        ("can't fault client-b: it has no process", "stop gate"),
+        ("ended gate run 1: stopped", "jobs"),
+        ("jobs of done: ", "log 5"),
+        // The newest of the five, which shows the end of `jobs`.
+        (", user:2 info: jobs of done: ", "stop nobody"),
+        ("no entry is named nobody", "stop"),
+        ("needs a word after it", "halt"),
+        ("no such command: ", LONG_LINE),
+        ("a line was too long", "reboot"),
+    ],
+    end: End::Line("No power object until C72"),
+    ..MAIN
+};
+
 /// The root server's line at the end of a boot with no entries.
 pub const BOOTED: &str = "boot complete: 0 entries";
 
@@ -310,6 +366,7 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..MAIN
     },
+    MONITOR,
     Run {
         name: "failures",
         ..FAILURES
@@ -327,6 +384,10 @@ const RUNS: &[Run] = &[
 
 /// The most seconds a run may take.
 const LIMIT: u64 = 180;
+
+/// The most seconds between two texts that a run's script waits for. The
+/// first waits for a whole boot.
+const SCRIPT_STEP: u64 = 60;
 
 /// Where the images and the runs are.
 fn out() -> PathBuf {
@@ -386,6 +447,15 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
         }
     }
     failed
+}
+
+/// The initial image of a boot with no entries, whose root server is every
+/// row's, after a test build.
+pub fn empty_image() -> Vec<u8> {
+    let built = programs::build(Flavor::Test, programs::BOOT_TEST);
+    make(Images::Empty, &built);
+    let file = out().join(Images::Empty.name()).join("initfs.img");
+    fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
 /// Puts one set of images in its directory.
@@ -491,17 +561,21 @@ fn options(r: &Run) -> qemu::Options {
             require: r.require.iter().map(|&l| l.into()).collect(),
             order: pairs(r.order),
             reject: reject("KERNEL PANIC"),
-            script: Script::new(pairs(r.script)),
+            script: script(r),
             linger: Duration::from_millis(r.linger_ms),
             ..o
         },
         // The panic ends QEMU, so the whole report is seen first.
         End::Panic => qemu::Options {
             reject: reject("boot complete"),
-            script: Script::new(pairs(r.script)),
+            script: script(r),
             ..o
         },
     }
+}
+
+fn script(r: &Run) -> Script {
+    Script::new(pairs(r.script), Duration::from_secs(SCRIPT_STEP))
 }
 
 fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -546,6 +620,11 @@ mod tests {
         for r in RUNS {
             assert!(["a72-v2", "a72-v3", "max-v2", "max-v3"].contains(&r.config));
             assert!(options(r).args.starts_with("test.boot"), "{}", r.name);
+            // A script that sends nothing more ends with what its last
+            // line brings, which nothing brought before.
+            if let (End::Line(end), Some(_)) = (r.end, r.script.last()) {
+                assert!(r.script.iter().all(|(when, _)| !when.contains(end)));
+            }
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
         }

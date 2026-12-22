@@ -61,6 +61,10 @@ name = "cells"
 path = "tests/cells.rs"
 
 [[test]]
+name = "shown"
+path = "tests/shown.rs"
+
+[[test]]
 name = "command"
 path = "tests/command.rs"
 

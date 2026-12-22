@@ -17,6 +17,10 @@
 //! | ended | K | the run's first fault, then the run |
 //! | wanted | each [`Asker`] its own | what is asked of B |
 //!
+//! One cell of the row goes the other way: **shown**, which B writes and M
+//! reads, holds what the plan knows of the entry ([`Shown`]). The plan is
+//! B's alone.
+//!
 //! There is no queue, so nothing overflows.
 //!
 //! - **Each word has one writer, and is stored whole.** The one record of
@@ -35,6 +39,14 @@
 //!
 //! It has one place, since B is one thread and waits for the answer.
 //!
+//! # Numbers for M: a [`Survey`]
+//!
+//! M has no capability of an entry, so it can't read a job's accounts. It
+//! asks B for one entry's at a time. The numbers are B's from the request
+//! to the answer, and M's from the answer to its next request, so none is
+//! read while it is written. **M may give up on an answer and ask for
+//! something else.** So an answer names the request it is for.
+//!
 //! # K's copies of the jobs: [`Keeper`]
 //!
 //! K stops and lends to a job through its own copy of the job's
@@ -43,6 +55,7 @@
 //! one thing at a time. So between K's check of a message's run and its
 //! call to the kernel, the slot can't come to hold another run's job.
 
+use core::fmt;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::{Acquire, Release};
 
@@ -54,6 +67,7 @@ use crate::check::MAX_OFFERS;
 use crate::env::MAX_RUN;
 use crate::manifest::consts::MAX_CONDITIONS;
 use crate::manifest::types::Manifest;
+use crate::shown::Shown;
 use crate::{ENTRIES, PerEntry};
 
 /// The bits of a word that hold its run: the lowest.
@@ -291,6 +305,31 @@ impl Report {
     }
 }
 
+/// As a log line has it: `running, detail 1`.
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.status {
+            Status::RUNNING => f.write_str("running")?,
+            Status::DEGRADED => f.write_str("degraded")?,
+            Status::FAILED => f.write_str("failed")?,
+            Status::WAITING => f.write_str("waiting")?,
+            Status(n) => write!(f, "status {n}")?,
+        }
+        write!(f, ", detail {}", self.detail)?;
+        match self.waiting_for {
+            None => Ok(()),
+            Some(WaitingFor::ENTROPY) => f.write_str(", for entropy"),
+            Some(WaitingFor::STORAGE) => f.write_str(", for storage"),
+            Some(WaitingFor::IDENTITY) => f.write_str(", for its identity"),
+            Some(WaitingFor::TIME) => f.write_str(", for the time"),
+            Some(WaitingFor::NETWORK) => f.write_str(", for the network"),
+            Some(WaitingFor::SERVER) => f.write_str(", for a server"),
+            Some(WaitingFor::OPERATOR) => f.write_str(", for an operator"),
+            Some(WaitingFor(n)) => write!(f, ", for {n}"),
+        }
+    }
+}
+
 /// What B can be asked to do with an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Want {
@@ -300,7 +339,12 @@ pub enum Want {
     Stop,
     /// End its process, and start it again.
     Restart,
+    /// Make its main thread fault, as the monitor's `fault` does.
+    Fault,
 }
+
+/// Each, for the reader of a word.
+const WANTS: [Want; 4] = [Want::Start, Want::Stop, Want::Restart, Want::Fault];
 
 /// Who asks. Each writes its own word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +369,7 @@ pub struct Row {
     fault: [AtomicU64; 3],
     ended: AtomicU64,
     wanted: [AtomicU64; ASKERS.len()],
+    shown: AtomicU64,
 }
 
 impl Row {
@@ -336,6 +381,7 @@ impl Row {
             fault: [const { AtomicU64::new(0) }; 3],
             ended: AtomicU64::new(0),
             wanted: [const { AtomicU64::new(0) }; ASKERS.len()],
+            shown: AtomicU64::new(0),
         }
     }
 }
@@ -481,27 +527,55 @@ impl Row {
             return None;
         }
         *seen = count;
-        [Want::Start, Want::Stop, Want::Restart]
-            .into_iter()
-            .find(|&w| w as u8 == word as u8)
+        WANTS.into_iter().find(|&w| w as u8 == word as u8)
+    }
+
+    /// Shows the entry as it is now.
+    pub fn show(&self, shown: Shown) {
+        self.shown.store(shown.word(), Release);
     }
 
     /// Every word, for the tests to keep a state by.
-    pub fn words(&self) -> [u64; 6 + ASKERS.len()] {
+    pub fn words(&self) -> [u64; ROW_WORDS] {
         let [a, b, c] = &self.fault;
         let [m, d] = &self.wanted;
-        [&self.latched, &self.last, a, b, c, &self.ended, m, d].map(|w| w.load(Acquire))
+        [
+            &self.latched,
+            &self.last,
+            a,
+            b,
+            c,
+            &self.ended,
+            m,
+            d,
+            &self.shown,
+        ]
+        .map(|w| w.load(Acquire))
     }
 
     /// The row with these words ([`Row::words`]).
-    pub fn of_words([latched, last, a, b, c, ended, m, d]: [u64; 6 + ASKERS.len()]) -> Row {
+    pub fn of_words([latched, last, a, b, c, ended, m, d, shown]: [u64; ROW_WORDS]) -> Row {
         Row {
             latched: latched.into(),
             last: last.into(),
             fault: [a.into(), b.into(), c.into()],
             ended: ended.into(),
             wanted: [m.into(), d.into()],
+            shown: shown.into(),
         }
+    }
+}
+
+/// The words of a [`Row`].
+pub const ROW_WORDS: usize = 7 + ASKERS.len();
+
+/// M's half.
+impl Row {
+    /// What B last showed of the entry. None before it showed anything. M
+    /// reads the run's report by the run that this names ([`Row::last`]),
+    /// so the two are never of different runs.
+    pub fn shown(&self) -> Option<Shown> {
+        Shown::of_word(self.shown.load(Acquire))
     }
 }
 
@@ -605,6 +679,150 @@ impl Mailbox {
         Mailbox {
             request: request.into(),
             answer: answer.into(),
+        }
+    }
+}
+
+/// A job's accounts, in pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Pages {
+    pub free: u64,
+    pub reserved: u64,
+    pub borrowed: u64,
+    pub limit: u64,
+}
+
+/// The jobs that one answer of a [`Survey`] is about: an entry's service
+/// job, and the instance job of its run. None for one that there isn't.
+pub type Jobs = [Option<Pages>; 2];
+
+/// The numbers M asks B for (module docs). All its words start at 0.
+#[derive(Debug, Default)]
+pub struct Survey {
+    /// M's word: a count, and the entry.
+    request: AtomicU64,
+    /// B's: the count of the request that it answers, and which jobs there
+    /// are, a bit each.
+    answer: AtomicU64,
+    /// B's, from the request to the answer.
+    numbers: [[AtomicU64; 4]; 2],
+}
+
+/// A question of M's that B answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Question {
+    asked: Asked,
+    /// The place of the entry it is about. One past the last is the node
+    /// itself, whose job is the root job.
+    pub entry: usize,
+}
+
+/// What a [`Survey`] is asked for the root job.
+pub const NODE: usize = ENTRIES;
+const _: () = assert!(NODE <= u8::MAX as usize);
+
+/// Numbers that are in their cells, and that M doesn't look at yet.
+#[derive(Debug)]
+#[must_use = "M sees the numbers once they are published"]
+pub struct Told<'s> {
+    survey: &'s Survey,
+    word: u64,
+}
+
+impl Told<'_> {
+    /// The second half of [`Survey::tell`].
+    pub fn publish(self) {
+        self.survey.answer.store(self.word, Release);
+    }
+}
+
+impl Survey {
+    pub const fn new() -> Survey {
+        Survey {
+            request: AtomicU64::new(0),
+            answer: AtomicU64::new(0),
+            numbers: [const { [const { AtomicU64::new(0) }; 4] }; 2],
+        }
+    }
+
+    /// M: asks for the jobs of the entry at `entry`, or of [`NODE`]. M
+    /// waits for no earlier question any more.
+    pub fn ask(&self, entry: usize) -> Asked {
+        let count = ((self.request.load(Acquire) >> 32) as u32).wrapping_add(1);
+        let entry = entry.min(NODE) as u64;
+        self.request.store(u64::from(count) << 32 | entry, Release);
+        Asked(count)
+    }
+
+    /// M: the answer to `asked`, its last question. None until it is there.
+    pub fn answer(&self, asked: Asked) -> Option<Jobs> {
+        let there = self.has_answer(asked)?;
+        Some(self.read_numbers(there))
+    }
+
+    /// The first half of [`Survey::answer`]: which jobs there are.
+    pub fn has_answer(&self, asked: Asked) -> Option<[bool; 2]> {
+        let word = self.answer.load(Acquire);
+        ((word >> 32) as u32 == asked.0).then_some([word & 1 != 0, word & 2 != 0])
+    }
+
+    /// The second half of [`Survey::answer`].
+    pub fn read_numbers(&self, there: [bool; 2]) -> Jobs {
+        let [a, b] = &self.numbers;
+        let read = |from: &[AtomicU64; 4], there: bool| {
+            let [free, reserved, borrowed, limit] = from.each_ref().map(|w| w.load(Acquire));
+            there.then_some(Pages {
+                free,
+                reserved,
+                borrowed,
+                limit,
+            })
+        };
+        [read(a, there[0]), read(b, there[1])]
+    }
+
+    /// B: the question that has no answer yet.
+    pub fn waiting(&self) -> Option<Question> {
+        let request = self.request.load(Acquire);
+        if request >> 32 == self.answer.load(Acquire) >> 32 {
+            return None;
+        }
+        Some(Question {
+            asked: Asked((request >> 32) as u32),
+            entry: usize::from(request as u8),
+        })
+    }
+
+    /// B: answers `question`, whatever M has asked since.
+    pub fn tell(&self, question: Question, jobs: Jobs) {
+        self.write_numbers(question, jobs).publish();
+    }
+
+    /// The first half of [`Survey::tell`].
+    pub fn write_numbers(&self, question: Question, jobs: Jobs) -> Told<'_> {
+        let mut word = u64::from(question.asked.0) << 32;
+        for ((job, to), bit) in jobs.iter().zip(&self.numbers).zip([1, 2]) {
+            let Some(p) = job else { continue };
+            word |= bit;
+            for (to, n) in to.iter().zip([p.free, p.reserved, p.borrowed, p.limit]) {
+                to.store(n, Release);
+            }
+        }
+        Told { survey: self, word }
+    }
+
+    /// Every word, for the tests to keep a state by.
+    pub fn words(&self) -> [u64; 10] {
+        let [[a, b, c, d], [e, f, g, h]] = &self.numbers;
+        [&self.request, &self.answer, a, b, c, d, e, f, g, h].map(|w| w.load(Acquire))
+    }
+
+    /// The survey with these words ([`Survey::words`]).
+    pub fn of_words([request, answer, a, b, c, d, e, f, g, h]: [u64; 10]) -> Survey {
+        Survey {
+            request: request.into(),
+            answer: answer.into(),
+            numbers: [[a, b, c, d], [e, f, g, h]].map(|job| job.map(AtomicU64::new)),
         }
     }
 }

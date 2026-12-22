@@ -543,7 +543,8 @@ pub fn run(o: &Options) -> i32 {
 pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut q = start(o);
     let qmp = q.work.join("qmp.sock");
-    let deadline = o.timeout.map(|t| Instant::now() + Duration::from_secs(t));
+    let started = Instant::now();
+    let deadline = o.timeout.map(|t| started + Duration::from_secs(t));
     let mut seen = String::new();
     let mut script = o.script.clone();
     let mut status = loop {
@@ -551,9 +552,14 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             break code;
         }
         q.take_lines(&mut seen);
-        while let Some(line) = script.due(&seen) {
+        while let Some(line) = script.due(&seen, started.elapsed()) {
             eprintln!("xtask: sending \"{}\"", line.trim_end());
             q.send(&line);
+        }
+        if let Some(late) = script.overdue(started.elapsed()) {
+            eprintln!("xtask: waited too long for \"{late}\" to answer");
+            q.kill();
+            break 124;
         }
         if let Some(r) = lines::any_of(&seen, &o.reject) {
             q.kill();

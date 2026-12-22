@@ -40,6 +40,8 @@ use idl_rt::kernel::Slot;
 use crate::cores::{Controls, Cores};
 use crate::entry::Starts;
 use crate::memory::{Memory, root_and_lent};
+#[cfg(aspis_test_build)]
+use crate::monitor;
 use crate::routes::Boot;
 use crate::slots::Slots;
 use crate::threads::{self, Maker};
@@ -115,6 +117,13 @@ pub fn run(start: &mut Start<'_>) -> ! {
     let root = Job::from(Slot(given(start, "root_job").0));
     let controls = cores.controls();
     let kernel = start_threads(&mut maker, &mut slots, &mut memory, root, controls);
+    #[cfg(aspis_test_build)]
+    if let Some(s) = slots.monitor.take() {
+        let ring = given(start, "log_ring").0;
+        slots
+            .own
+            .with(|own| monitor::start(&mut maker, s, ring, own, &mut memory.own));
+    }
 
     // 4.
     let arguments = arguments(start, &mut maker);
@@ -156,6 +165,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
     // 8. S and K learn the entries before the first one starts.
     manager::know(&m);
     watch::know(&m);
+    #[cfg(aspis_test_build)]
+    monitor::know(&m);
     let controls = cores.controls();
     let spawner = Spawner::new(Config {
         // None of its own: each entry's group takes their place, whenever
@@ -234,10 +245,6 @@ fn start_threads(
         }
         if let Some(s) = slots.shutdown.take() {
             shutdown::start_server(maker, s, own, from);
-        }
-        #[cfg(aspis_test_build)]
-        if let Some(s) = slots.monitor.take() {
-            crate::monitor::start(maker, s, own, from);
         }
     });
 
@@ -360,7 +367,10 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
         // read before every step, so an end cuts a start short.
         let seen = cells::seen();
         plan.read(now_ms(), &cells::TABLE);
-        match plan.next(now_ms()) {
+        let action = plan.next(now_ms());
+        #[cfg(aspis_test_build)]
+        monitor::serve(&plan, starts);
+        match action {
             Action::Step(step) => {
                 let outcome = starts.step(step);
                 plan.done(now_ms(), outcome);
