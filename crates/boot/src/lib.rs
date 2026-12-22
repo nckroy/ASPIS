@@ -14,6 +14,7 @@
 //! - [`cells`]: how the root server's threads tell each other things;
 //! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
+//! - [`shutdown`]: the order of an orderly shutdown;
 //! - [`originals`]: which of the node's memory goes where;
 //! - [`command`]: the boot monitor's input and commands, in test builds.
 //!
@@ -37,6 +38,7 @@ pub mod env;
 pub mod originals;
 pub mod plan;
 pub mod shown;
+pub mod shutdown;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 

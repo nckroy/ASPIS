@@ -27,12 +27,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_boot::badge::grant_number;
 use aspis_boot::check::{
-    BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, MAX_CORES, MAX_GIVEN,
-    MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US, MONITOR_SHARE,
-    ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment, reserved_pages,
-    share_on,
+    BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MAX_CORES,
+    MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
+    MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment,
+    reserved_pages, share_on,
 };
-use aspis_boot::manifest::types::{Entry, Manifest, Resource, Start, Wait};
+use aspis_boot::manifest::types::{Entry, Manifest, Resource, Start, StopPhase, Wait};
 use aspis_boot::plan::{Interim, Plan};
 use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
 use idl_rt::view::Seq;
@@ -104,6 +104,13 @@ kinds! {
         Reason::PassiveNotBuilt => "passive-not-built",
         Reason::NoTime => "no-time",
         Reason::ConditionOfOnce => "condition-of-once",
+        Reason::StopsAfter => "stops-after",
+        Reason::TooManyRootHolders => "too-many-root-holders",
+        Reason::LongPhase => "long-phase",
+        Reason::ShortPhase => "short-phase",
+        Reason::StopsTooLong => "stops-too-long",
+        Reason::SecretsNotCleared => "secrets-not-cleared",
+        Reason::TooMuchToClear => "too-much-to-clear",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -211,6 +218,13 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     let mut given = 0;
     let mut granted = vec![0; entries.len()];
     let mut offers: Vec<BTreeMap<u16, _>> = vec![BTreeMap::new(); entries.len()];
+    for (e, mine) in entries.iter().zip(&mut offers) {
+        if e.lifecycle {
+            assert!(!e.serves.is_empty(), "no endpoint for its session");
+            let (number, interface, major) = LIFECYCLE_OFFER;
+            mine.insert(number, (interface, major));
+        }
+    }
     for (i, e) in entries.iter().enumerate() {
         let mut mine = BTreeSet::new();
         for w in e.waits.iter() {
@@ -275,6 +289,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
     }
     assert!(done.iter().all(|&d| d), "an entry that never starts");
+    shutdown(m, &entries, find);
 
     // The memory.
     let pages: u64 = entries.iter().map(reserved_pages).sum();
@@ -304,6 +319,55 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     }
 
     assert!(Plan::new(m, 1, Interim).is_some(), "no plan");
+}
+
+/// What an orderly shutdown relies on (ADR 0081, rule 4; C72).
+fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usize) {
+    // The phases' numbers. The last one's entries end with the power.
+    let phase = |e: &Entry<'_>| match e.stops {
+        StopPhase::Workload => 2,
+        StopPhase::Server => 3,
+        StopPhase::Storage => 4,
+        StopPhase::Device => 7,
+        StopPhase::Secrets => 8,
+        StopPhase::Last => 9,
+    };
+    // Whoever uses a server stops before it: in an earlier phase, or in the
+    // same one from a later place.
+    let turn = |i: usize| (phase(&entries[i]), entries.len() - i);
+    for (i, e) in entries.iter().enumerate() {
+        let grants = e.grants.iter().map(|g| find(&g.manager));
+        let offers = e.routes.iter().filter_map(|r| Some(find(&r.offer?.by)));
+        for used in grants.chain(offers) {
+            assert!(phase(e) == 9 || turn(i) < turn(used), "stops after it");
+        }
+        assert!(phase(e) != 8 || e.never_debug, "its secrets stay");
+    }
+    let routes = entries.iter().flat_map(|e| e.routes.iter());
+    let holders = routes.filter(|r| r.resource == Resource::RootInterface);
+    assert!(holders.count() <= 4, "the root server's callers");
+    // A run's limit, and what its service job keeps beside a run.
+    let holds =
+        |e: &Entry<'_>| u64::from(e.jobs.limit_pages) + reserved_pages(e) - u64::from(e.jobs.pages);
+    let marked = entries.iter().filter(|e| e.never_debug);
+    assert!(marked.map(holds).sum::<u64>() <= 16_384, "over 64 MiB");
+
+    let ms: Vec<u64> = m.shutdown.phase_ms.iter().map(u64::from).collect();
+    let &[_, _, servers, turn_ms, seed, last, devices, secrets, _] = &ms[..] else {
+        panic!("nine phases");
+    };
+    assert!(ms.iter().all(|&t| t <= 120_000) && ms.iter().sum::<u64>() <= 300_000);
+    assert!(devices >= 500 && secrets >= 500);
+    for (n, time) in [
+        (3, servers),
+        (4, turn_ms + seed + last),
+        (7, devices),
+        (8, secrets),
+    ] {
+        let asked = entries.iter().filter(|e| e.lifecycle && phase(e) == n);
+        let asked: u64 = asked.map(|e| u64::from(e.stop_within_ms)).sum();
+        assert!(asked <= time, "phase {n} asks for {asked} ms of {time}");
+    }
 }
 
 /// `boot-manifest`: the boot manifest's decoder and checks (module docs).
@@ -342,6 +406,11 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     add("no-entries", 0, &manifest_of(Vec::new()));
     add("repeated", 0x80, &manifest());
     add("spawns", 0x20, &manifest());
+    add(
+        "servers",
+        TEST,
+        &with_phases(manifest_of(servers()), PHASES_MS),
+    );
 
     // One entry changed.
     type Change = fn(&mut Entry<'static>);
@@ -441,6 +510,19 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("no-time", DRIVER, |e| e.ready_within_ms = 0),
         ("condition-of-once", GATE, |e| e.class = Class::Once),
         ("bad-table", DRIVER, |e| e.jobs.table_bits = 13),
+        ("stops-after", CLIENT, |e| e.stops = StopPhase::Device),
+        ("too-many-root-holders", DRIVER, |e| {
+            let routes = (0..5).map(|i| route(&format!("r{i}"), Resource::RootInterface));
+            e.routes = seq(routes.collect());
+        }),
+        ("stops-too-long", GATE, |e| {
+            e.serves = seq(vec![served("main", 100)]);
+            e.lifecycle = true;
+        }),
+        ("secrets-not-cleared", DRIVER, |e| {
+            e.stops = StopPhase::Secrets;
+        }),
+        ("too-much-to-clear", GATE, |e| e.jobs.limit_pages = 16_385),
     ];
     for (name, i, change) in changes {
         let mut e = entries();
@@ -495,6 +577,13 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             ..manifest()
         },
     );
+
+    let mut ms = PHASES_MS;
+    ms[8] = 120_001;
+    add("long-phase", 0, &with_phases(manifest(), ms));
+    ms[8] = 0;
+    ms[7] = 499;
+    add("short-phase", 0, &with_phases(manifest(), ms));
 
     // More of one kind than there may be. Each entry has a small share.
     let small = |name: String| {

@@ -406,11 +406,11 @@ fn on(m: &Manifest<'_>, cores: Cores, flavor: Flavor) -> Result<Sums, Refusal> {
     )
 }
 
-/// The root server takes 30% of core 0, or 32% with the monitor, and
+/// The root server takes 31% of core 0, or 33% with the monitor, and
 /// nothing of another core.
 #[test]
 fn rule_5_the_root_servers_share() {
-    for (flavor, left) in [(Flavor::Production, 70_000), (Flavor::Test, 68_000)] {
+    for (flavor, left) in [(Flavor::Production, 69_000), (Flavor::Test, 67_000)] {
         for cores in (1..=8).map(Cores::Online).chain([ALL]) {
             on(&one(0, left), cores, flavor).expect("fits");
             let full = on(&one(0, left + 1), cores, flavor).expect_err("full");
@@ -949,6 +949,202 @@ fn rule_16_a_task_that_ends_makes_no_condition() {
     passes(&with(STORE, once));
 }
 
+// Rules 17 to 22, a shutdown's.
+
+/// Changes the entry `name` of [`servers`], with the tool's times.
+fn node(name: &str, f: impl FnOnce(&mut Entry<'static>)) -> Manifest<'static> {
+    let mut e = servers();
+    f(&mut e[place(name)]);
+    with_phases(manifest_of(e), PHASES_MS)
+}
+
+/// The rows that other chunks plan pass: the key service (C25), a client of
+/// storage and of the entropy service, stops with the servers; and the
+/// memory server (C73) never stops, and has a liveness check.
+#[test]
+fn the_planned_servers_pass() {
+    passes(&node("keys", |e| {
+        assert_eq!(e.stops, StopPhase::Server);
+        assert!(e.lifecycle && e.never_debug);
+        assert_eq!((e.grants.len(), e.routes.len()), (2, 1));
+    }));
+    passes(&node("memory", |e| {
+        assert_eq!(e.stops, StopPhase::Last);
+        assert_eq!((e.lifecycle, e.liveness_ms), (true, Some(20_000)));
+    }));
+    // The key service can't wait for the phase of the secrets: storage,
+    // which it uses, stops before.
+    assert_eq!(
+        refusal(&node("keys", |e| e.stops = StopPhase::Secrets)),
+        at(place("keys"), Reason::StopsAfter)
+    );
+}
+
+#[test]
+fn rule_10_lifecycle_is_an_offer() {
+    let gate = |routes: &[(u16, u8)]| {
+        let mut e = entries();
+        e[GATE].serves = seq(vec![served("main", 100)]);
+        e[GATE].lifecycle = true;
+        e[GATE].stop_within_ms = 1_000;
+        let offers = routes.iter().enumerate();
+        e[CLIENT].routes = seq(offers
+            .map(|(i, &(number, n))| offered(&format!("o{i}"), "gate", number, n))
+            .collect());
+        manifest_of(e)
+    };
+    passes(&gate(&[(1, 3), (2, 4)]));
+    assert_eq!(
+        refusal(&gate(&[(1, 3), (2, 4), (3, 5)])),
+        at(GATE, Reason::TooManyOffers)
+    );
+    // Its number is taken.
+    assert_eq!(refusal(&gate(&[(0, 3)])), at(GATE, Reason::OfferMismatch));
+    // The session is served somewhere.
+    assert_eq!(
+        changed(DRIVER, |e| e.lifecycle = true),
+        at(DRIVER, Reason::UnknownEndpoint)
+    );
+}
+
+#[test]
+fn rule_17_nobody_stops_after_what_it_uses() {
+    let late = |i| at(i, Reason::StopsAfter);
+    // By its grant, and by its offered session.
+    let device = |e: &mut Entry<'static>| e.stops = StopPhase::Device;
+    assert_eq!(
+        changed(CLIENT, |e| {
+            device(e);
+            e.routes = Seq::default();
+        }),
+        late(CLIENT)
+    );
+    assert_eq!(
+        changed(CLIENT, |e| {
+            device(e);
+            e.grants = Seq::default();
+        }),
+        late(CLIENT)
+    );
+    // Together with it, the client must be the later one.
+    let mut e = entries();
+    e[STORE].start = Start::OnRequest;
+    e[STORE].jobs.keep_slots_bits = 0;
+    e[GATE].waits = Seq::default();
+    e.swap(STORE, CLIENT);
+    e[STORE].waits = Seq::default();
+    let of = |stops: StopPhase| {
+        let mut e = e.clone();
+        e[CLIENT].stops = stops;
+        manifest_of(e)
+    };
+    assert_eq!(refusal(&of(StopPhase::Server)), late(STORE));
+    passes(&of(StopPhase::Storage));
+    // One that no phase stops may use anybody, and be used by anybody.
+    passes(&with(CLIENT, |e| e.stops = StopPhase::Last));
+    passes(&with(STORE, |e| e.stops = StopPhase::Last));
+}
+
+#[test]
+fn rule_18_the_root_servers_holders() {
+    let holders = |n: usize| {
+        let mut e: Vec<_> = (0..n).map(|i| entry(&format!("e{i}"))).collect();
+        for e in &mut e {
+            e.routes = seq(vec![route("root", Resource::RootInterface)]);
+        }
+        manifest_of(e)
+    };
+    passes(&holders(4));
+    assert_eq!(refusal(&holders(5)), at(4, Reason::TooManyRootHolders));
+}
+
+#[test]
+fn rule_19_the_phases_times() {
+    let m = |ms: [u32; 9]| with_phases(manifest(), ms);
+    passes(&m([0, 0, 0, 0, 0, 0, 500, 500, 0]));
+    passes(&m([0, 60_000, 119_000, 120_000, 0, 0, 500, 500, 0]));
+    let long = whole(Reason::LongPhase);
+    assert_eq!(
+        refusal(&m([0, 60_000, 119_000, 120_000, 0, 0, 500, 500, 1])),
+        long
+    );
+    for phase in 0..9 {
+        let mut ms = [1_000; 9];
+        ms[phase] = 120_000;
+        passes(&m(ms));
+        ms[phase] = 120_001;
+        assert_eq!(refusal(&m(ms)), long, "phase {}", phase + 1);
+        ms[phase] = 499;
+        if phase == 6 || phase == 7 {
+            assert_eq!(refusal(&m(ms)), whole(Reason::ShortPhase));
+        } else {
+            passes(&m(ms));
+        }
+    }
+}
+
+#[test]
+fn rule_20_the_questions_fit_in_their_phase() {
+    let too_long = |name: &str| at(place(name), Reason::StopsTooLong);
+    // Storage has three phases' time, 60 s.
+    passes(&node("storage", |e| e.stop_within_ms = 60_000));
+    assert_eq!(
+        refusal(&node("storage", |e| e.stop_within_ms = 60_001)),
+        too_long("storage")
+    );
+    // The devices share theirs: `pcie` has 2 s of the 5 s, and `disk`,
+    // which comes later in the manifest, the rest.
+    passes(&node("disk", |e| e.stop_within_ms = 3_000));
+    assert_eq!(
+        refusal(&node("disk", |e| e.stop_within_ms = 3_001)),
+        too_long("disk")
+    );
+    // One that isn't asked takes none of it: it has no session, or its
+    // phase asks nobody, or no phase stops it.
+    passes(&node("devices", |e| e.stop_within_ms = u32::MAX));
+    passes(&node("memory", |e| e.stop_within_ms = u32::MAX));
+    passes(&node("asker", |e| {
+        e.serves = seq(vec![served("main", 100)]);
+        e.lifecycle = true;
+        e.stop_within_ms = u32::MAX;
+    }));
+}
+
+#[test]
+fn rule_21_secrets_are_cleared() {
+    assert_eq!(
+        refusal(&node("entropy", |e| e.never_debug = false)),
+        at(place("entropy"), Reason::SecretsNotCleared)
+    );
+}
+
+#[test]
+fn rule_22_what_a_shutdown_clears_has_a_bound() {
+    // `gate` alone is marked. Its piece isn't counted.
+    let m = |limit: u32, keep: u32| {
+        with(GATE, |e| {
+            e.jobs.limit_pages = limit;
+            e.jobs.keep_pages = keep;
+        })
+    };
+    passes(&m(16_384, 0));
+    let much = at(GATE, Reason::TooMuchToClear);
+    assert_eq!(refusal(&m(16_385, 0)), much);
+    // Its keep memory is, and what goes with it.
+    let keep = 16_384 - 64 - 1 - KEEP_OTHER_PAGES as u32;
+    passes(&m(keep, 64));
+    assert_eq!(refusal(&m(keep + 1, 64)), much);
+    // All the marked ones count together.
+    let mut e = entries();
+    e[GATE].jobs.limit_pages = 16_384 - 512;
+    e[CLIENT].never_debug = true;
+    passes(&manifest_of(e.clone()));
+    e[CLIENT].jobs.limit_pages = 513;
+    assert_eq!(refusal(&manifest_of(e)), at(CLIENT, Reason::TooMuchToClear));
+    // Those that aren't don't.
+    passes(&with(DRIVER, |e| e.jobs.limit_pages = 60_000));
+}
+
 // The marks of later chunks.
 
 #[test]
@@ -990,6 +1186,13 @@ fn reasons_read_as_sentences() {
         Reason::BadEnvironment(env::Error::Unended),
         Reason::NoTime,
         Reason::ConditionOfOnce,
+        Reason::StopsAfter,
+        Reason::TooManyRootHolders,
+        Reason::LongPhase,
+        Reason::ShortPhase,
+        Reason::StopsTooLong,
+        Reason::SecretsNotCleared,
+        Reason::TooMuchToClear,
     ] {
         let t = r.to_string();
         assert!(

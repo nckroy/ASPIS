@@ -75,3 +75,7 @@ path = "tests/plan.rs"
 [[test]]
 name = "simulation"
 path = "tests/simulation.rs"
+
+[[test]]
+name = "shutdown"
+path = "tests/shutdown.rs"

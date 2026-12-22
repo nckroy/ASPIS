@@ -1,0 +1,666 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The order of an orderly shutdown (ADR 0081, rule 4; C72): one node's by
+//! hand, and random ones in seeded runs.
+//!
+//! In a seeded run a random manifest, which passes the crate's own checks,
+//! is shut down with a random request. Each entry answers in time, answers
+//! late, answers with garbage, hangs, or ends. Every step takes some time
+//! of its own. The whole run is written down, and `holds` then checks it
+//! against the manifest: it shares no code with the order.
+//!
+//! A failure prints its seed, and `SHUTDOWN_SEED=<seed>` runs that one
+//! alone, with everything it did.
+
+mod common;
+
+use aspis_boot::check::{Cores, Flavor, Inputs, check};
+use aspis_boot::manifest::types::*;
+use aspis_boot::shutdown::{Answers, How, Order, Phase, Step, WORK_MS};
+use common::*;
+
+/// The seeded runs, and the most steps that one may take.
+const RUNS: u64 = 2_000;
+const MOST_STEPS: usize = 1_000;
+
+/// When a shutdown begins.
+const START: u64 = 7_000_000;
+
+/// The phases of the record that an entry stops in, as the numbers of
+/// `stop_phase`, with the times of each.
+const ORDER: [(u8, &[usize]); 6] = [
+    (1, &[1]),
+    (2, &[2]),
+    (3, &[3]),
+    (4, &[4, 5, 6]),
+    (7, &[7]),
+    (8, &[8]),
+];
+
+fn passes(m: &Manifest<'_>) {
+    let inputs = Inputs {
+        executable: &|n| n == "server",
+        cores: Cores::Any,
+        flavor: Flavor::Test,
+        spawn: None,
+    };
+    if let Err(r) = check(m, &inputs) {
+        let e = r.entry.and_then(|i| m.entries.iter().nth(i));
+        panic!("{:?} {}: {e:#?}", r.reason, r.reason);
+    }
+}
+
+fn node() -> Manifest<'static> {
+    let m = with_phases(manifest_of(servers()), PHASES_MS);
+    passes(&m);
+    m
+}
+
+/// A step, and when it was given.
+#[derive(Clone, Copy, Debug)]
+struct Given {
+    at: u64,
+    step: Step,
+}
+
+/// Runs a shutdown to [`Step::Power`]. `takes` gives the time that a step
+/// takes and, for a question, how it goes.
+fn run(order: &mut Order, mut takes: impl FnMut(Step, u64) -> (u64, How)) -> Vec<Given> {
+    let mut now = START;
+    let mut given = Vec::new();
+    loop {
+        let step = order.next(now);
+        given.push(Given { at: now, step });
+        assert!(given.len() <= MOST_STEPS, "it doesn't end: {given:?}");
+        let (ms, how) = takes(step, now);
+        now += ms;
+        match step {
+            Step::Ask { entry, .. } => order.answered(entry, how),
+            Step::Power => return given,
+            _ => {}
+        }
+    }
+}
+
+/// The steps as text, with the entries' names.
+fn lines(m: &Manifest<'_>, given: &[Given]) -> Vec<String> {
+    let name = |i: usize| m.entries.iter().nth(i).expect("an entry").name.to_string();
+    let line = |g: &Given| match g.step {
+        Step::Phase { phase, .. } => format!("{} {phase}", phase as u8),
+        Step::Ask { entry, .. } => format!("ask {}", name(entry)),
+        Step::Stop { entry } => format!("stop {}", name(entry)),
+        Step::Clear { entry } => format!("clear {}", name(entry)),
+        Step::Power => "power".to_owned(),
+    };
+    given.iter().map(line).collect()
+}
+
+/// Every step of a node like M4's: each question is followed by its stop,
+/// `last` entries are left alone, and the jobs with secrets end after the
+/// last question.
+#[test]
+fn a_node_stops_in_the_records_order() {
+    let m = node();
+    let mut order = Order::new(&m, None, 1, START);
+    let given = run(&mut order, |_, _| (0, How::Finished));
+    assert_eq!(
+        lines(&m, &given),
+        [
+            "1 announce",
+            "2 workloads",
+            "stop asker",
+            "3 servers",
+            "ask keys",
+            "stop keys",
+            "stop names",
+            "4 storage",
+            "ask storage",
+            "stop storage",
+            "7 devices",
+            "stop power-key",
+            "ask disk",
+            "stop disk",
+            "ask pcie",
+            "stop pcie",
+            "stop devices",
+            "8 secrets",
+            "ask entropy",
+            "stop entropy",
+            "clear keys",
+            "clear storage",
+            "clear disk",
+            "clear entropy",
+            "power",
+        ]
+    );
+    let all = Answers {
+        finished: 5,
+        ..Answers::default()
+    };
+    assert_eq!(order.answers(), all);
+    // Nothing comes after the power.
+    assert_eq!(order.next(u64::MAX), Step::Power);
+    // Storage has one question for its three phases, with their time.
+    let storage = place("storage");
+    let ask = given.iter().find_map(|g| match g.step {
+        Step::Ask { entry, until } if entry == storage => Some(until - g.at),
+        _ => None,
+    });
+    assert_eq!(ask, Some(60_000));
+}
+
+/// A request with no time asks nobody up to storage. The devices and the
+/// secrets are asked all the same, each with its whole time, and nobody's
+/// job goes without its stop.
+#[test]
+fn a_request_with_no_time_still_quiets_devices_and_clears_secrets() {
+    let m = node();
+    for within in [0, 1, 7_500] {
+        let mut order = Order::new(&m, Some(within), 1, START);
+        // Every question runs into its deadline.
+        let given = run(&mut order, |step, now| match step {
+            Step::Ask { until, .. } => (until - now, How::NoAnswer),
+            _ => (3, How::Finished),
+        });
+        let asked: Vec<(String, u64)> = given
+            .iter()
+            .zip(lines(&m, &given))
+            .filter_map(|(g, line)| match g.step {
+                Step::Ask { until, .. } => Some((line, until - g.at)),
+                _ => None,
+            })
+            .collect();
+        let want = [("disk", 1_000), ("pcie", 2_000), ("entropy", 1_000)];
+        assert_eq!(
+            asked,
+            want.map(|(name, ms)| (format!("ask {name}"), ms)),
+            "within {within}"
+        );
+        let stops = given.iter().filter(|g| matches!(g.step, Step::Stop { .. }));
+        assert_eq!(stops.count(), 9);
+        assert_eq!(order.longest_ms(), 7_500 + WORK_MS);
+        assert_eq!(order.answers().silent, 3);
+    }
+}
+
+/// A request with some time gives it to the phases in their order.
+#[test]
+fn a_short_request_is_spent_in_order() {
+    let m = node();
+    // 9 s for phases 1 to 6. The key service takes its 5 s, and storage has
+    // what is left.
+    let mut order = Order::new(&m, Some(16_500), 1, START);
+    let given = run(&mut order, |step, now| match step {
+        Step::Ask { until, .. } => (until - now, How::NoAnswer),
+        _ => (0, How::Finished),
+    });
+    let ask = |name: &str| {
+        given.iter().find_map(|g| match g.step {
+            Step::Ask { entry, until } if entry == place(name) => {
+                Some((g.at - START, until - START))
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(ask("keys"), Some((0, 5_000)));
+    assert_eq!(ask("storage"), Some((5_000, 9_000)));
+    assert_eq!(ask("disk"), Some((9_000, 10_000)));
+    assert_eq!(order.longest_ms(), 16_500 + WORK_MS);
+    // More time than the phases have changes nothing.
+    for within in [None, Some(80_000), Some(80_001), Some(u32::MAX)] {
+        let order = Order::new(&m, within, 1, START);
+        assert_eq!(order.longest_ms(), 80_000 + WORK_MS, "{within:?}");
+    }
+}
+
+#[test]
+fn every_time_is_scaled() {
+    let m = node();
+    for (within, ms) in [(None, 80_000), (Some(0), 7_500), (Some(9_000), 9_000)] {
+        let mut order = Order::new(&m, within, 3, START);
+        assert_eq!(order.longest_ms(), 3 * (ms + WORK_MS));
+        let given = run(&mut order, |_, _| (0, How::Finished));
+        for g in &given {
+            match g.step {
+                Step::Ask { entry, until } if entry == place("pcie") => {
+                    assert_eq!(until - g.at, 6_000);
+                }
+                Step::Phase {
+                    phase: Phase::Secrets,
+                    until,
+                } => assert_eq!(until - g.at, 6_000),
+                _ => {}
+            }
+        }
+    }
+    // A scale of 0 is 1, and no scale overflows.
+    assert_eq!(Order::new(&m, None, 0, 0).longest_ms(), 82_000);
+    let mut order = Order::new(&m, None, u32::MAX, u64::MAX - 5);
+    let mut now = u64::MAX - 5;
+    for _ in 0..MOST_STEPS {
+        if order.next(now) == Step::Power {
+            return;
+        }
+        now = now.saturating_add(1);
+    }
+    panic!("it doesn't end at the end of time");
+}
+
+/// Before there is a manifest no entry has run: the power alone.
+#[test]
+fn without_a_manifest_there_is_only_the_power() {
+    let mut order = Order::without_manifest(2, START);
+    assert_eq!(order.next(START), Step::Power);
+    order.answered(0, How::Finished);
+    assert_eq!(order.next(START + 1), Step::Power);
+    assert_eq!(order.longest_ms(), 2 * WORK_MS);
+    assert_eq!(order.answers(), Answers::default());
+}
+
+/// A manifest with no entries goes through its phases.
+#[test]
+fn a_node_with_no_entries_goes_through_the_phases() {
+    let m = with_phases(manifest_of(Vec::new()), PHASES_MS);
+    passes(&m);
+    let mut order = Order::new(&m, None, 1, START);
+    let given = run(&mut order, |_, _| (1, How::Finished));
+    assert_eq!(given.len(), 7);
+}
+
+/// An answer counts once, for the open question alone, and nobody who
+/// forgets to say how a question went is asked again.
+#[test]
+fn an_answer_is_for_the_open_question() {
+    let m = node();
+    let mut order = Order::new(&m, None, 1, START);
+    let keys = place("keys");
+    order.answered(keys, How::Finished);
+    while order.next(START)
+        != (Step::Ask {
+            entry: keys,
+            until: START + 5_000,
+        })
+    {}
+    order.answered(keys + 1, How::Finished);
+    order.answered(usize::MAX, How::BadAnswer);
+    assert_eq!(order.answers(), Answers::default());
+    // Nobody says how it went.
+    assert_eq!(order.next(START), Step::Stop { entry: keys });
+    // It comes after all, too late.
+    order.answered(keys, How::Finished);
+    let silent = Answers {
+        silent: 1,
+        ..Answers::default()
+    };
+    assert_eq!(order.answers(), silent);
+}
+
+/// Time doesn't go back: an earlier time gives no earlier deadline.
+#[test]
+fn time_never_goes_back() {
+    let m = node();
+    let mut order = Order::new(&m, None, 1, START);
+    order.next(START + 400);
+    let Step::Phase { until, .. } = order.next(0) else {
+        panic!("the second phase");
+    };
+    assert_eq!(until, START + 2_400);
+}
+
+#[test]
+fn how_a_question_went_reads_well() {
+    let all = [
+        (How::Finished, "finished"),
+        (How::Unfinished(3), "unfinished 3"),
+        (How::NoAnswer, "no answer"),
+        (How::BadAnswer, "bad answer"),
+        (How::NotRunning, "not running"),
+    ];
+    for (how, text) in all {
+        assert_eq!(how.to_string(), text);
+    }
+}
+
+// The seeded runs.
+
+/// xorshift64*.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        // Neighbors must not begin alike.
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Rng((z ^ (z >> 31)) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        (self.next() >> 16) % n
+    }
+
+    /// Whether something that happens `n` times in 100 happens.
+    fn percent(&mut self, n: u64) -> bool {
+        self.below(100) < n
+    }
+}
+
+/// A random manifest that passes the checks, with up to 32 entries.
+fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
+    let count = rng.below(33) as usize;
+    let phases = [
+        StopPhase::Workload,
+        StopPhase::Server,
+        StopPhase::Server,
+        StopPhase::Storage,
+        StopPhase::Device,
+        StopPhase::Device,
+        StopPhase::Secrets,
+        StopPhase::Last,
+    ];
+    let mut entries: Vec<Entry<'static>> = (0..count)
+        .map(|i| {
+            let mut e = entry(&format!("e{i}"));
+            // Half of a percent of core 1 each.
+            e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
+            e.thread.period_us = 200_000;
+            e.serves = seq(vec![served("main", 100)]);
+            e.stops = phases[rng.below(8) as usize];
+            e.lifecycle = rng.percent(60);
+            e.stop_within_ms = 1 + rng.below(2_000) as u32;
+            e.never_debug = e.stops == StopPhase::Secrets || rng.percent(15);
+            if rng.percent(15) {
+                e.start = Start::OnRequest;
+            }
+            e
+        })
+        .collect();
+    // Who uses whom: one that comes earlier and stops no earlier, or a
+    // later one that starts on request, stops later and uses nobody.
+    let kinds: Vec<(StopPhase, Start)> = entries.iter().map(|e| (e.stops, e.start)).collect();
+    let mut given = 0;
+    for (i, e) in entries.iter_mut().enumerate() {
+        if e.start == Start::OnRequest {
+            continue;
+        }
+        let (mut grants, mut routes) = (Vec::new(), Vec::new());
+        for (j, &(stops, start)) in kinds.iter().enumerate() {
+            let may = if j < i {
+                e.stops == StopPhase::Last || e.stops <= stops
+            } else {
+                start == Start::OnRequest && j != i && e.stops < stops
+            };
+            if !may || !rng.percent(20) || given == 128 || grants.len() + routes.len() > 8 {
+                continue;
+            }
+            given += 1;
+            let of = format!("e{j}");
+            if rng.percent(50) {
+                routes.push(offered(&format!("o{j}"), &of, 1, 3));
+            } else {
+                grants.push(grant(&format!("g{j}"), &of, "main"));
+            }
+        }
+        (e.grants, e.routes) = (seq(grants), seq(routes));
+    }
+    // No manager has more than 16 grants.
+    for j in 0..count {
+        let name = format!("e{j}");
+        let mut left = 16;
+        for e in &mut entries {
+            let kept = e.grants.iter().filter(|g| {
+                let of = *g.manager == *name;
+                left -= i32::from(of);
+                !of || left >= 0
+            });
+            e.grants = seq(kept.collect());
+        }
+    }
+    // Each phase has the time of its questions, and often some more.
+    let asks = |phase: StopPhase| {
+        let of = entries.iter().filter(|e| e.lifecycle && e.stops == phase);
+        of.map(|e| e.stop_within_ms).sum::<u32>()
+    };
+    let more = |rng: &mut Rng, ms: u32| match rng.below(3) {
+        0 => ms,
+        _ => ms + rng.below(3_000) as u32,
+    };
+    let mut ms = [0; 9];
+    ms[0] = more(rng, 0);
+    ms[1] = more(rng, 0);
+    ms[2] = more(rng, asks(StopPhase::Server));
+    let storage = asks(StopPhase::Storage);
+    ms[3] = storage / 2;
+    ms[4] = more(rng, 0);
+    ms[5] = more(rng, storage - storage / 2);
+    ms[6] = more(rng, asks(StopPhase::Device)).max(500);
+    ms[7] = more(rng, asks(StopPhase::Secrets)).max(500);
+    ms[8] = more(rng, 0);
+    let mut m = with_phases(manifest_of(entries), ms);
+    m.trusted_core = None;
+    m
+}
+
+/// What the runs met, so that a change of the manifests can't make them
+/// check nothing.
+#[derive(Debug, Default)]
+struct Met {
+    entries: usize,
+    answers: Answers,
+    /// Entries with `lifecycle` that weren't asked for want of time.
+    no_time: usize,
+    /// Questions cut by the phase's end.
+    cut: usize,
+    /// Pairs of a client and what it uses, both stopped.
+    clients: usize,
+    cleared: usize,
+    cleared_last: usize,
+    most_steps: usize,
+}
+
+/// Checks a run of `m`, from its request to the power. `asked` counts how
+/// its questions went, as the world saw them.
+fn holds(
+    m: &Manifest<'_>,
+    (within, scale): (Option<u32>, u64),
+    given: &[Given],
+    order: &Order,
+    asked: Answers,
+    met: &mut Met,
+) {
+    let entries: Vec<Entry<'_>> = m.entries.iter().collect();
+    let ms: Vec<u64> = m.shutdown.phase_ms.iter().map(u64::from).collect();
+    let end = given.last().expect("a step");
+    assert_eq!(end.step, Step::Power, "the power is last");
+
+    // The time.
+    let kept = ms[6] + ms[7] + ms[8];
+    let whole = ms
+        .iter()
+        .sum::<u64>()
+        .min(within.map_or(u64::MAX, u64::from));
+    let whole = whole.max(kept);
+    assert_eq!(order.longest_ms(), scale * (whole + WORK_MS));
+    let took = end.at - START;
+    assert!(took <= order.longest_ms(), "it took {took} ms");
+    assert_eq!(order.answers(), asked);
+
+    let stop_at = |i: usize| {
+        let is = |g: &Given| g.step == Step::Stop { entry: i };
+        given.iter().position(is)
+    };
+    // Nobody stops before one of its clients.
+    for (i, e) in entries.iter().enumerate() {
+        let is_last = e.stops == StopPhase::Last;
+        assert_eq!(stop_at(i).is_none(), is_last, "{} stops", &*e.name);
+        let grants = e.grants.iter().map(|g| g.manager);
+        let offers = e.routes.iter().filter_map(|r| Some(r.offer?.by));
+        for used in grants.chain(offers) {
+            let j = entries.iter().position(|e| e.name == used).expect("one");
+            if let (Some(client), Some(used)) = (stop_at(i), stop_at(j)) {
+                assert!(client < used, "{} stops before its server", &*e.name);
+                met.clients += 1;
+            }
+        }
+    }
+
+    // The phases, and what is in each.
+    let mut rest = given.iter().copied().peekable();
+    for (number, times) in ORDER {
+        let first = rest.next().expect("a phase");
+        let Step::Phase { phase, until } = first.step else {
+            panic!("a phase, not {first:?}");
+        };
+        assert_eq!(phase as u8, number);
+        let own = first.at + scale * times.iter().map(|t| ms[t - 1]).sum::<u64>();
+        let keeps = number >= 7;
+        assert_eq!(
+            until,
+            if keeps {
+                own
+            } else {
+                own.min(START + scale * (whole - kept))
+            },
+            "the end of phase {number}"
+        );
+        // Every entry of the phase, the last of the manifest first.
+        for (i, e) in entries.iter().enumerate().rev() {
+            if e.stops as u8 != number {
+                continue;
+            }
+            let mut g = rest.next().expect("a step");
+            if let Step::Ask { entry, until: by } = g.step {
+                assert_eq!(entry, i, "in reverse order");
+                assert!(e.lifecycle && number != 2, "nobody else is asked");
+                let own = g.at + scale * u64::from(e.stop_within_ms);
+                assert_eq!(by, if keeps { own } else { own.min(until) });
+                assert!(by > g.at, "a question has some time");
+                met.cut += usize::from(by < own);
+                g = rest.next().expect("a step");
+            } else if e.lifecycle && number != 2 {
+                assert!(!keeps, "{} is asked, whatever the request", &*e.name);
+                assert!(g.at >= until, "there was time to ask {}", &*e.name);
+                met.no_time += 1;
+            }
+            assert_eq!(g.step, Step::Stop { entry: i }, "in reverse order");
+        }
+    }
+    // Then the ends of the jobs with secrets, those with `last` too.
+    for (i, e) in entries.iter().enumerate().rev() {
+        if e.never_debug {
+            let g = rest.next().expect("a step");
+            assert_eq!(g.step, Step::Clear { entry: i });
+            met.cleared += 1;
+            met.cleared_last += usize::from(e.stops == StopPhase::Last);
+        }
+    }
+    assert_eq!(rest.next().map(|g| g.step), Some(Step::Power));
+    assert_eq!(rest.next().map(|g| g.step), None);
+    met.entries += entries.len();
+    met.most_steps = met.most_steps.max(given.len());
+}
+
+fn seeded(seed: u64, met: &mut Met, show: bool) {
+    let rng = &mut Rng::new(seed);
+    let m = random_manifest(rng);
+    passes(&m);
+    let whole: u32 = m.shutdown.phase_ms.iter().sum();
+    let within = match rng.below(6) {
+        0 | 1 => None,
+        2 => Some(0),
+        3 => Some(u32::MAX),
+        _ => Some(rng.below(u64::from(whole) * 5 / 4 + 1) as u32),
+    };
+    let scale = [1, 1, 1, 2, 3, 100][rng.below(6) as usize];
+    let mut order = Order::new(&m, within, scale, START);
+    let mut asked = Answers::default();
+    let given = run(&mut order, |step, now| match step {
+        Step::Ask { until, .. } => {
+            let left = until - now;
+            // The answer to a call that ran out comes a little later.
+            let late = left + rng.below(11);
+            let soon = rng.below(left + 1);
+            match rng.below(6) {
+                0 | 1 => {
+                    asked.finished += 1;
+                    (soon, How::Finished)
+                }
+                2 => {
+                    asked.unfinished += 1;
+                    (soon, How::Unfinished(rng.next() as u32))
+                }
+                3 => {
+                    asked.bad += 1;
+                    (soon, How::BadAnswer)
+                }
+                4 => {
+                    asked.not_running += 1;
+                    (soon, How::NotRunning)
+                }
+                _ => {
+                    asked.silent += 1;
+                    (late, How::NoAnswer)
+                }
+            }
+        }
+        Step::Stop { .. } => (rng.below(11), How::Finished),
+        Step::Clear { .. } => (rng.below(16), How::Finished),
+        Step::Phase { .. } | Step::Power => (rng.below(3), How::Finished),
+    });
+    if show {
+        println!("within {within:?}, scale {scale}: {:?}", m.shutdown);
+        for (g, line) in given.iter().zip(lines(&m, &given)) {
+            println!("{:>9} {line}: {:?}", g.at - START, g.step);
+        }
+    }
+    holds(&m, (within, scale.into()), &given, &order, asked, met);
+    let all = &mut met.answers;
+    all.finished += asked.finished;
+    all.unfinished += asked.unfinished;
+    all.silent += asked.silent;
+    all.bad += asked.bad;
+    all.not_running += asked.not_running;
+}
+
+#[test]
+fn every_shutdown_ends_in_time_and_in_order() {
+    let mut met = Met::default();
+    if let Some(seed) = std::env::var("SHUTDOWN_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return seeded(seed, &mut met, true);
+    }
+    for seed in 0..RUNS {
+        let run = std::panic::AssertUnwindSafe(|| seeded(seed, &mut met, false));
+        if let Err(e) = std::panic::catch_unwind(run) {
+            eprintln!("SHUTDOWN_SEED={seed} runs this one alone");
+            std::panic::resume_unwind(e);
+        }
+    }
+    println!("{met:?}");
+    let a = met.answers;
+    for (n, what) in [
+        (met.entries / 10, "entries"),
+        (a.finished, "answers"),
+        (a.unfinished, "answers that leave something"),
+        (a.silent, "hung entries"),
+        (a.bad, "bad answers"),
+        (a.not_running, "entries that ended"),
+        (met.no_time, "questions there was no time for"),
+        (met.clients, "clients"),
+        (met.cleared, "jobs ended"),
+        (met.cleared_last, "jobs with secrets that no phase stops"),
+    ] {
+        assert!(n >= 500, "only {n} {what}");
+    }
+    assert!(met.cut >= 100, "only {} questions cut short", met.cut);
+}

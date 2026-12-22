@@ -746,6 +746,28 @@ fn an_offer_has_the_place_of_its_first_route() {
     assert!(!gave(2).with(Mark::Announced).gave(expected));
 }
 
+/// An entry with `lifecycle` hands over that session too, before it is
+/// ready, whatever the routes name.
+#[test]
+fn the_lifecycle_session_is_an_offer() {
+    use aspis_boot::check::LIFECYCLE_OFFER;
+    let (number, id, major) = LIFECYCLE_OFFER;
+    let mut e = entries();
+    e[GATE].lifecycle = true;
+    e[CLIENT].routes = seq(vec![offered("a", "gate", 7, 3)]);
+    let m = manifest_of(e);
+    let place = |by, number, id: &_, major| Offers::of(&m, by).place(number, id, major);
+    assert_eq!(place("gate", number, &id, major), Some(0));
+    assert_eq!(place("gate", 7, &interface(3), 1), Some(1));
+    assert_eq!(place("gate", number, &id, major + 1), None);
+    // Nobody else's.
+    assert_eq!(place("store", number, &id, major), None);
+    let expected = Expected::of(&m, "gate");
+    let one = Latched::open(1).with(Mark::Offer(1));
+    assert!(!one.gave(expected));
+    assert!(one.with(Mark::Offer(0)).gave(expected));
+}
+
 #[test]
 fn b_sees_each_wish_once() {
     let row = Row::new();

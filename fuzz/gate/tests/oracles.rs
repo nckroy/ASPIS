@@ -1320,6 +1320,13 @@ fn a_manifest_let_by_is_caught() {
         "offer-mismatch": Reason::OfferMismatch,
         "too-many-grants": Reason::TooManyGrants,
         "bad-route": Reason::BadRoute,
+        "stops-after": Reason::StopsAfter,
+        "too-many-root-holders": Reason::TooManyRootHolders,
+        "long-phase": Reason::LongPhase,
+        "short-phase": Reason::ShortPhase,
+        "stops-too-long": Reason::StopsTooLong,
+        "secrets-not-cleared": Reason::SecretsNotCleared,
+        "too-much-to-clear": Reason::TooMuchToClear,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);

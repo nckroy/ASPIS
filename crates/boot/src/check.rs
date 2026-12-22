@@ -26,6 +26,15 @@
 //! | 14 | Nothing is asked for that isn't built yet |
 //! | 15 | No deadline is 0: nothing could meet it |
 //! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time |
+//! | 17 | In a shutdown, no entry stops after one that it has a grant or an offered session of. One with `last` never stops |
+//! | 18 | At most 4 routes give the root server's interface |
+//! | 19 | A shutdown's phases end, and those that no request shortens have some time |
+//! | 20 | The questions of a shutdown's phase fit in its time |
+//! | 21 | An entry with the phase `secrets` has `never_debug`, so its memory is cleared |
+//! | 22 | What the entries with `never_debug` may hold has a bound, since a shutdown ends their jobs |
+//!
+//! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
+//! for rules 4 and 10.
 //!
 //! A manifest's bounds are its types', which the decoder holds. The
 //! function also takes one made in memory, whose sequences no decoder
@@ -41,9 +50,13 @@ use ksched::time::{MAX_PERIOD_US, MAX_SHORTEST_US};
 use crate::ENTRIES;
 use crate::env;
 use crate::manifest::types::{
-    Class, Condition, Entry, Manifest, Name, Resource, Served, Share as EntryShare, Start, Wait,
+    Class, Condition, Entry, Manifest, Name, Resource, Served, Share as EntryShare, Start,
+    StopPhase, Wait,
 };
+use crate::shutdown::{self, Phase};
+use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use idl_rt::view::Seq;
+use idl_rt::wire::Id;
 
 /// The most cores a node has, and so a manifest is checked for.
 pub const MAX_CORES: usize = 8;
@@ -71,9 +84,10 @@ pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
 /// What the thread that serves `aspis.device_authority` takes of core 0,
 /// once there is one (C20b).
 pub const DEVICES_SHARE: Option<(u32, u32)> = None;
-/// What the thread that serves the machine's power takes of core 0, once
-/// there is one (C72).
-pub const SHUTDOWN_SHARE: Option<(u32, u32)> = None;
+/// What the thread that shuts the node down takes of core 0 (C72): 1%. It
+/// waits until the end. In a shutdown it changes shares with the boot
+/// thread.
+pub const SHUTDOWN_SHARE: Option<(u32, u32)> = Some((1_000, 100_000));
 
 /// The shortest budget, in microseconds: the longest that any platform's
 /// shortest budget may be, so every platform takes it.
@@ -103,8 +117,23 @@ pub const BANK_BITS: u8 = 24;
 pub const MAX_GIVEN: usize = 128;
 /// The sessions one entry may offer.
 pub const MAX_OFFERS: usize = 3;
+/// The offer that an entry with `lifecycle` makes: its number, its
+/// interface and its major.
+pub const LIFECYCLE_OFFER: (u16, Id, u16) = (0, lifecycle::ID, lifecycle::MAJOR);
 /// The grants one manager may have: `aspis-call`'s limit for now.
 pub const MAX_MANAGER_GRANTS: usize = 16;
+
+/// The routes that may give the root server's interface, `aspis.root`.
+pub const MAX_ROOT_HOLDERS: usize = 4;
+/// The most time that one phase of a shutdown may have, and that all may
+/// have together, in milliseconds before the deadline scale.
+pub const MAX_PHASE_MS: u32 = 120_000;
+pub const MAX_PHASES_MS: u64 = 300_000;
+/// The least time for the phases that stop devices and clear secrets.
+pub const MIN_KEPT_PHASE_MS: u32 = 500;
+/// The most pages that the entries with `never_debug` may hold together,
+/// their pieces aside: 64 MiB. A shutdown ends their jobs, with no deadline.
+pub const MAX_CLEARED_PAGES: u64 = (64 << 20) / kmem::PAGE_SIZE;
 
 /// The capability table's sizes, as a power of two in slots: from what the
 /// spawn engine makes to what the network server may need.
@@ -235,7 +264,8 @@ pub enum Reason {
     /// The entry is a manager, and serves the root server too low.
     ServesRootTooLow,
     /// A grant names an endpoint its manager doesn't serve, or a route an
-    /// offer of an entry that serves nothing.
+    /// offer of an entry that serves nothing. Or the entry has `lifecycle`
+    /// and serves nothing.
     UnknownEndpoint,
     // Rule 5.
     /// The shares of a core pass what the root server leaves of it.
@@ -277,9 +307,11 @@ pub enum Reason {
     /// More than [`MAX_GIVEN`] grants and offered routes in all.
     TooManyGiven,
     TooManyEndpoints,
-    /// The entry offers more than [`MAX_OFFERS`] sessions.
+    /// The entry offers more than [`MAX_OFFERS`] sessions, that of
+    /// `aspis.lifecycle` among them.
     TooManyOffers,
-    /// Two routes give one offer's number different interfaces.
+    /// One offer's number is given different interfaces, by two routes, or
+    /// by a route and `lifecycle`.
     OfferMismatch,
     // Rule 11.
     /// The entry has more than [`MAX_MANAGER_GRANTS`] grants of it.
@@ -314,6 +346,28 @@ pub enum Reason {
     // Rule 16.
     /// The entry makes a condition, and is of class `once`.
     ConditionOfOnce,
+    // Rule 17.
+    /// A shutdown stops the entry after one that it uses.
+    StopsAfter,
+    // Rule 18.
+    /// More than [`MAX_ROOT_HOLDERS`] routes for `root_interface`.
+    TooManyRootHolders,
+    // Rule 19.
+    /// A phase passes [`MAX_PHASE_MS`], or all of them [`MAX_PHASES_MS`].
+    LongPhase,
+    /// Phase 7 or 8 is under [`MIN_KEPT_PHASE_MS`].
+    ShortPhase,
+    // Rule 20.
+    /// With the entry's `stop_within_ms`, its phase's questions pass the
+    /// phase's time.
+    StopsTooLong,
+    // Rule 21.
+    /// The entry's phase is `secrets`, and it isn't marked `never_debug`.
+    SecretsNotCleared,
+    // Rule 22.
+    /// With the entry, the marked ones may hold more than
+    /// [`MAX_CLEARED_PAGES`].
+    TooMuchToClear,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -384,6 +438,13 @@ impl fmt::Display for Reason {
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
             NoTime => "has a deadline of 0 ms, which nothing can meet",
             ConditionOfOnce => "makes a condition, and is a task that ends",
+            StopsAfter => "stops after an entry that it uses, in a shutdown",
+            TooManyRootHolders => "is past the 4 routes for the root server's interface",
+            LongPhase => "has a phase of a shutdown over 120 s, or over 300 s of them",
+            ShortPhase => "gives a shutdown under 500 ms to stop devices or to clear secrets",
+            StopsTooLong => "takes its phase of a shutdown past the phase's time",
+            SecretsNotCleared => "stops with the secrets, and isn't marked never_debug",
+            TooMuchToClear => "passes the 64 MiB that a shutdown clears",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -412,6 +473,7 @@ struct Row<'a> {
     name: Name<'a>,
     in_order: bool,
     once: bool,
+    stops: StopPhase,
     serves: Seq<'a, Served<'a>>,
 }
 
@@ -429,6 +491,7 @@ impl<'a> Rows<'a> {
                 name: e.name,
                 in_order: e.start == Start::InOrder,
                 once: e.class == Class::Once,
+                stops: e.stops,
                 serves: e.serves,
             });
         }
@@ -491,6 +554,8 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     once(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
+    stops(m, &rows)?;
+    phases(m)?;
     let counts = match inputs.cores {
         Cores::Any => 1..=MAX_CORES,
         Cores::Online(n) => {
@@ -873,6 +938,11 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
             serves(i, &e, j, lowest)?;
         }
     }
+    for (i, e) in m.entries.iter().enumerate() {
+        if e.lifecycle && e.serves.is_empty() {
+            return Err(at(i, Reason::UnknownEndpoint));
+        }
+    }
     for (j, r) in rows.iter() {
         let grants = m.entries.iter().flat_map(|e| {
             let mine = e.grants.iter().filter(|g| g.manager == r.name).count();
@@ -890,6 +960,11 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
 /// that one number is one interface.
 fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
     let mut seen = [const { None }; MAX_OFFERS];
+    if m.entries.iter().any(|e| e.lifecycle && *e.name == *by)
+        && let Some(first) = seen.first_mut()
+    {
+        *first = Some(LIFECYCLE_OFFER);
+    }
     for e in m.entries.iter() {
         for o in e.routes.iter().filter_map(|r| r.offer) {
             if *o.by != *by {
@@ -902,6 +977,67 @@ fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
                 .ok_or(Reason::TooManyOffers)?;
             if *place.get_or_insert(this) != this {
                 return Err(Reason::OfferMismatch);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rules 17, 18, 21 and 22: what a shutdown stops, and what it clears.
+/// Every name is an entry's by now ([`order`]).
+fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
+    let (mut holders, mut cleared) = (0, 0);
+    for (i, e) in m.entries.iter().enumerate() {
+        let grants = e.grants.iter().map(|g| g.manager);
+        let offers = e.routes.iter().filter_map(|r| Some(r.offer?.by));
+        for used in grants.chain(offers) {
+            let (j, r) = rows.find(&used).ok_or(at(i, Reason::UnknownEntry))?;
+            // Within a phase, the last of the manifest stops first.
+            let first = e.stops < r.stops || (e.stops == r.stops && j < i);
+            if e.stops != StopPhase::Last && !first {
+                return Err(at(i, Reason::StopsAfter));
+            }
+        }
+        let root = |r: &crate::manifest::types::Route<'_>| r.resource == Resource::RootInterface;
+        holders += e.routes.iter().filter(root).count();
+        if holders > MAX_ROOT_HOLDERS {
+            return Err(at(i, Reason::TooManyRootHolders));
+        }
+        if e.stops == StopPhase::Secrets && !e.never_debug {
+            return Err(at(i, Reason::SecretsNotCleared));
+        }
+        if e.never_debug {
+            // What its service job may hold, but for the job's piece.
+            cleared += service_limit(&e) - piece_pages(e.jobs.service_piece_bits);
+        }
+        if cleared > MAX_CLEARED_PAGES {
+            return Err(at(i, Reason::TooMuchToClear));
+        }
+    }
+    Ok(())
+}
+
+/// Rules 19 and 20: a shutdown's times.
+fn phases(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let times = shutdown::times(m);
+    if times.iter().any(|&ms| ms > MAX_PHASE_MS)
+        || times.iter().copied().map(u64::from).sum::<u64>() > MAX_PHASES_MS
+    {
+        return Err(whole(Reason::LongPhase));
+    }
+    for phase in Phase::ALL {
+        let mut left = phase.ms(&times);
+        if phase.keeps_its_time() && left < MIN_KEPT_PHASE_MS.into() {
+            return Err(whole(Reason::ShortPhase));
+        }
+        if !phase.asks() {
+            continue;
+        }
+        for (i, e) in m.entries.iter().enumerate() {
+            if e.lifecycle && Phase::of(e.stops) == Some(phase) {
+                left = left
+                    .checked_sub(e.stop_within_ms.into())
+                    .ok_or(at(i, Reason::StopsTooLong))?;
             }
         }
     }
