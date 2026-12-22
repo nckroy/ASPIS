@@ -102,10 +102,11 @@ interface manager {
 
     /// Hands the manager a session of an interface that the process serves,
     /// for another process that reaches it without a bind (ADR 0072, rule
-    /// 4). `number` is which of the process's offers it is, `interface` and
+    /// 4), or for the manager itself. `number` is which of the process's offers it is, `interface` and
     /// `major` say what the session speaks, and all three must be what the
     /// manager's own configuration expects of the process: in the root
-    /// server's case, a route of the boot manifest. A process makes each
+    /// server's case, a route of the boot manifest, or a session that the
+    /// root server uses itself. A process makes each
     /// offer once, as it starts, and before `ready`. The manager refuses any
     /// other with the system error `method_not_granted`, and doesn't keep
     /// the session. It gives each user a duplicate, and keeps the session
