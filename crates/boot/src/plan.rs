@@ -297,9 +297,9 @@ pub trait Policy {
 }
 
 /// The policy until C73: nothing restarts by itself, and the end of a
-/// critical entry stops the boot. Nothing reboots the node before C72's
-/// shutdown thread is built, and a node that stays up and says why tells
-/// more than a panic.
+/// critical entry stops the boot. Nothing asks for a reboot then: when one
+/// helps is C73's to decide, and until then a node that stays up and says why
+/// tells more.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Interim;
 
@@ -1100,8 +1100,7 @@ impl<P: Policy> Plan<P> {
 
     /// Nothing starts from here on, as after a [`Verdict::Halt`]. A start
     /// that is under way is undone. An orderly shutdown (ADR 0081, rule 4)
-    /// isn't to call it: by C72's plan, it suspends the thread that runs
-    /// this plan.
+    /// doesn't call it: it suspends the thread that runs this plan.
     pub fn no_more_starts(&mut self) {
         self.no_more = true;
         for i in 0..self.count {

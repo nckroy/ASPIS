@@ -53,7 +53,9 @@ use crate::{ENTRIES, PerEntry};
 
 /// What the steps themselves may take beside the questions, before the
 /// scale: a job's stop for each entry, the ends of the jobs with secrets,
-/// and a log line for each step. It is a guess until C72 measures it.
+/// and a log line for each step. The boot test's shutdowns took up to 150 ms
+/// of it on a laptop, most of that to clear one small entry. The real
+/// servers with secrets aren't measured.
 pub const WORK_MS: u64 = 2_000;
 
 /// A phase, by its number in the record. Storage's stands for phases 4 to

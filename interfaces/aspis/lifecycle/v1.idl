@@ -42,8 +42,7 @@ interface lifecycle {
     ///
     /// It makes nothing durable that no manager asked to be: a manager
     /// with changes to keep commits them in its own `stop` (ADR 0081,
-    /// rules 4.3 to 4.6). That is Claude's default, not a decision of the
-    /// project owner's.
+    /// rules 4.3 to 4.6).
     [idempotent]
     @1 stop() error(unfinished);
 
