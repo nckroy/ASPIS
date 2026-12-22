@@ -931,6 +931,52 @@ fn each_badge_closes_alone_and_the_last_ends_the_session() {
     assert_eq!(closed, Closed::NotLive);
 }
 
+/// Whether an account still has a session of an interface, which a server
+/// asks since nothing tells it when one ends (C35).
+#[test]
+fn a_server_can_ask_whether_a_client_is_still_there() {
+    let mut w = World::with_grants(0..2);
+    let (client, other) = (w.payer(0), w.payer(1));
+    let has = |w: &World, payer| [0, 1, 2].map(|served| w.reg.has_session(payer, served));
+    let (none, store) = ([false; 3], [true, false, false]);
+    assert_eq!(has(&w, client), none);
+
+    // One session: of this account, and of this interface.
+    let c = w.bind(0).unwrap();
+    let first = w.badge(c);
+    assert_eq!((has(&w, client), has(&w, other)), (store, none));
+    assert_eq!(has(&w, Payer::SERVER), none);
+    let minter = w.reg.issue_minter(&w.port).unwrap();
+    assert_eq!(has(&w, Payer::SERVER), none, "the minter's isn't served");
+    assert!(w.reg.session(minter.session).is_some());
+
+    // It lasts as long as its last badge.
+    let second = w.reg.dup(first, &w.port).unwrap().badge;
+    w.reg.close_badge(first, &w.port, &mut w.rest);
+    assert_eq!(has(&w, client), store);
+    w.reg.close_badge(second, &w.port, &mut w.rest);
+    assert_eq!((has(&w, client), has(&w, other)), (none, none));
+
+    // Two sessions, of two interfaces, and each ends by itself. Then the
+    // grant's holder is gone.
+    let object = Object::Unnamed;
+    let open = |w: &mut World, payer, served| {
+        let all = Groups::All;
+        let o = w
+            .reg
+            .issue(payer, None, served, all, object, false, "", &w.port);
+        o.unwrap().badge
+    };
+    let catalog = open(&mut w, client, 2);
+    let _ = open(&mut w, client, 0);
+    let _ = open(&mut w, other, 0);
+    assert_eq!(has(&w, client), [true, false, true]);
+    w.reg.close_badge(catalog, &w.port, &mut w.rest);
+    assert_eq!((has(&w, client), has(&w, other)), (store, store));
+    w.end(0).unwrap();
+    assert_eq!((has(&w, client), has(&w, other)), (none, store));
+}
+
 /// A released badge takes three steps, in order, and its slot comes back.
 #[test]
 fn every_kept_copy_ends_deleted() {

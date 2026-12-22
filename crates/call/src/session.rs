@@ -433,6 +433,15 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         self.grant_rows
     }
 
+    /// Whether an account has a live session of the interface at this place
+    /// in the served list. **A server isn't told when a session ends,** so one
+    /// that keeps something for a client between its calls asks after each
+    /// message, and lets go of it.
+    pub fn has_session(&self, payer: Payer, served: u8) -> bool {
+        let mut all = self.sessions.iter().flatten();
+        all.any(|s| s.payer == payer && s.of == Of::Served(served))
+    }
+
     /// Whose message this badge brings. It is looked up before anything
     /// else of the message is read.
     pub fn lookup(&self, badge: Badge) -> Lookup {
