@@ -51,6 +51,11 @@ enum Images {
     Devices,
     /// The same with clients that never stop, for the fault runs.
     Faults,
+    /// What an orderly shutdown finds (C72).
+    Power,
+    Hang,
+    Press,
+    Due,
 }
 
 /// The name of the copy in the tool's table.
@@ -68,6 +73,10 @@ impl Images {
             Images::Hold => "hold",
             Images::Devices => "devices",
             Images::Faults => "faults",
+            Images::Power => "power",
+            Images::Hang => "hang",
+            Images::Press => "press",
+            Images::Due => "due",
         }
     }
 
@@ -931,6 +940,196 @@ const fn faults(name: &'static str, config: &'static str, smp: u32, when: When, 
     }
 }
 
+/// An entry asks for a shutdown, and again: the second request changes
+/// nothing. Every entry finishes, or says that it couldn't. Within a phase
+/// they stop in the reverse of the manifest's order.
+const POWER_OFF: Run = Run {
+    name: "power-off",
+    images: Images::Power,
+    require: &[
+        "shutdown: off, reason 6 (a test), asked for by off; it takes 14000 ms at the most",
+        "shutdown: half: unfinished 7, after ",
+        "names: is asked to finish, and finishes",
+        "off: asked again, and is told: under way, off, reason 6",
+        "shutdown: vault's memory is cleared, after ",
+        "5 finished, 1 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
+    ],
+    order: &[
+        ("shutdown: phase 2 workloads", "shutdown: phase 3 servers"),
+        ("shutdown: phase 3 servers", "shutdown: half: unfinished"),
+        ("shutdown: half: unfinished", "shutdown: names: finished"),
+        ("shutdown: names: finished", "shutdown: files: finished"),
+        ("shutdown: files: finished", "shutdown: disk: finished"),
+        ("shutdown: disk: finished", "shutdown: card: finished"),
+        ("shutdown: card: finished", "shutdown: vault: finished"),
+        ("shutdown: vault: finished", "shutdown: vault's memory"),
+    ],
+    script: &[(COMPLETE, "start off")],
+    end: End::Off(TEST),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// The boot monitor's `reboot`, over the same entries.
+const POWER_RESET: Run = Run {
+    name: "power-reset",
+    images: Images::Power,
+    config: "max-v3",
+    require: &[
+        "shutdown: reset, reason 1 (an operator), asked for by the root server; ",
+        "shutdown: half: unfinished 7, after ",
+        "5 finished, 1 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
+    ],
+    script: &[(COMPLETE, "reboot")],
+    end: End::Reset(OPERATOR),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// Every way to hold a shutdown up, on one core. Its times are the
+/// manifest's: 3 s for all servers, 3 s for storage and 1 s for secrets.
+/// `busy` would need some 6 s to come to a question behind its clients' calls.
+/// The boot thread waits for an answer of `mute`'s that never comes. The
+/// monitor's answer to `entries` gives it time to get there.
+const POWER_HANG: Run = Run {
+    name: "power-hang",
+    images: Images::Hang,
+    smp: 1,
+    require: &[
+        "callers: has 10 threads that call",
+        "shutdown: tardy: no answer, after ",
+        "faulty: is asked to finish, and faults",
+        "spinner: is asked to finish, and spins",
+        "shutdown: spinner: no answer, after ",
+        "shutdown: mute: no answer, after ",
+        "busy: is asked to finish, and finishes",
+        "shutdown: busy: finished, after ",
+        "vault: is asked to finish, and never",
+        "shutdown: vault: no answer, after ",
+        "shutdown: vault's memory is cleared, after ",
+        "; 8 stopped",
+    ],
+    order: &[
+        ("ready callers run 1", "asking for a poweroff"),
+        ("shutdown: tardy: no answer", "shutdown: faulty: "),
+        ("shutdown: faulty: ", "shutdown: spinner: "),
+        ("shutdown: spinner: ", "shutdown: mute: "),
+        ("shutdown: mute: ", "shutdown: busy: "),
+        ("shutdown: busy: ", "shutdown: vault: "),
+    ],
+    // `held` never starts, and nobody says why.
+    reject: &[
+        COMPLETE,
+        "started held",
+        "not started held",
+        "nobody ended it",
+    ],
+    script: &[
+        ("ready callers run 1", "entries"),
+        ("entry held: ", "poweroff"),
+    ],
+    end: End::Off(OPERATOR),
+    off_within_s: 30,
+    ..EMPTY
+};
+
+/// A request that gives no time at all: only the devices and the secrets
+/// are asked, and have all of theirs.
+const POWER_NOW: Run = Run {
+    name: "power-now",
+    images: Images::Power,
+    require: &[
+        "asked for by now; it takes 6000 ms at the most",
+        "shutdown: card: finished, after ",
+        "shutdown: vault: finished, after ",
+        "2 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
+    ],
+    reject: &[
+        "shutdown: half: ",
+        "shutdown: names: ",
+        "shutdown: files: ",
+        "shutdown: disk: ",
+    ],
+    script: &[(COMPLETE, "start now")],
+    end: End::Off(TEST),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// A request before the root server has read its manifest.
+const POWER_FIRST: Run = Run {
+    name: "power-first",
+    smp: 1,
+    args: "root.early-off",
+    require: &[
+        "ASPIS-EARLY-OFF: asking for a poweroff before any entry",
+        "shutdown: before any entry, straight to the power",
+    ],
+    reject: &[COMPLETE, "shutdown: phase "],
+    end: End::Off(OPERATOR),
+    limit_s: KERNEL_LIMIT,
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// The power key, twice. The first press begins a shutdown, which a server
+/// holds up for 30 s. The same press again changes nothing. The second turns
+/// the power off, and nothing is waited for.
+const POWER_PRESS: Run = Run {
+    name: "power-press",
+    images: Images::Press,
+    smp: 1,
+    require: &["shutdown: off, reason 2 (the power key), asked for by key; "],
+    order: &[
+        ("shutdown: phase 3 servers", "key: is pressed a second time"),
+        (
+            "key: the same press changed nothing",
+            "key: is pressed a second time",
+        ),
+    ],
+    reject: &["no answer", "shutdown: phase 4"],
+    script: &[(COMPLETE, "start key")],
+    end: End::Off(POWER_KEY_AGAIN),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// The power key during a reboot. The first press is noted, and the second
+/// turns the machine off: it doesn't start again.
+const POWER_PRESS_RESET: Run = Run {
+    name: "power-press-reset",
+    images: Images::Press,
+    config: "max-v3",
+    require: &["shutdown: reset, reason 1 (an operator), "],
+    reject: &["no answer", "shutdown: phase 4"],
+    script: &[
+        (COMPLETE, "reboot"),
+        ("shutdown: phase 3 servers", "press 5000"),
+        ("the next press turns the power off at once", "press 0"),
+    ],
+    end: End::Off(POWER_KEY_AGAIN),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// A restart that comes due while the node shuts down: `flaky` is to start
+/// again 4 s after its end, and `slow` takes 10 s to finish. The boot thread
+/// is suspended by then, so nothing starts.
+const POWER_RESTART: Run = Run {
+    name: "power-restart",
+    images: Images::Due,
+    args: "root.restart-after-ms=4000",
+    require: &[
+        "ended flaky run 1: fault 2 at",
+        "shutdown: slow: finished, after 1",
+    ],
+    reject: &["flaky run 2"],
+    script: &[("ended flaky run 1: ", "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 30,
+    ..EMPTY
+};
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -1114,6 +1313,47 @@ const RUNS: &[Run] = &[
         off_within_s: 90,
         ..EMPTY
     },
+    POWER_OFF,
+    POWER_RESET,
+    POWER_HANG,
+    POWER_NOW,
+    POWER_FIRST,
+    POWER_PRESS,
+    POWER_PRESS_RESET,
+    POWER_RESTART,
+    // In the middle of the boot. The entries that never started aren't
+    // asked, whatever the boot thread was doing.
+    Run {
+        name: "power-early",
+        when: When::Nightly,
+        require: &[
+            "shutdown: files: finished, after ",
+            "shutdown: disk: finished, after ",
+            "shutdown: vault: not running, after ",
+            "; 10 stopped",
+        ],
+        reject: &[COMPLETE],
+        script: &[("ready files run 1", "poweroff")],
+        end: End::Off(OPERATOR),
+        off_within_s: 20,
+        images: Images::Power,
+        ..EMPTY
+    },
+    Run {
+        name: "power-off-8",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        off_within_s: 30,
+        ..POWER_OFF
+    },
+    Run {
+        name: "power-hang-8",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..POWER_HANG
+    },
     // The report counts the cores that the take-down had stopped.
     Run {
         name: "kernel-panics",
@@ -1131,6 +1371,10 @@ const RUNS: &[Run] = &[
 const TEST_POWER: u32 = 0xc72;
 /// `aspis.root`'s reason `operator`, which the boot monitor gives.
 const OPERATOR: u32 = 1;
+/// And `test`, which `programs/test-entry` gives.
+const TEST: u32 = 6;
+/// The reason of a power-off that a second press of the power key asked for.
+const POWER_KEY_AGAIN: u32 = 7;
 
 /// How the last line of a boot begins.
 const COMPLETE: &str = "boot complete: ";
@@ -1232,9 +1476,15 @@ fn make(images: Images, built: &[programs::Built]) {
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
-        Images::Main | Images::Failures | Images::Hold | Images::Devices | Images::Faults => {
-            tool_manifest(&dir, &["--table", images.name()], &built)
-        }
+        Images::Main
+        | Images::Failures
+        | Images::Hold
+        | Images::Devices
+        | Images::Faults
+        | Images::Power
+        | Images::Hang
+        | Images::Press
+        | Images::Due => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

@@ -14,13 +14,21 @@
 //!   Before it, one that asks for memory past its limit again and again.
 //! - [`Table::Devices`]: the device manager, its drivers and their clients,
 //!   which are another program's (`crate::test_devices`);
-//! - [`Table::Faults`]: the same with other clients, which never stop.
+//! - [`Table::Faults`]: the same with other clients, which never stop;
+//! - [`Table::Power`], [`Table::Hang`], [`Table::Press`] and
+//!   [`Table::Due`]: what an orderly shutdown finds (C72). Its phases are
+//!   short there, so that a run is too. A question may take some 300 ms on
+//!   one core of a laptop, with the shares that these entries have, and
+//!   three times as long on a slow machine.
 
 use aspis_boot::check::KEEP_ORIGINAL;
+use aspis_boot::manifest::types::Manifest;
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
-use crate::table::{Entry, Resource, Thread, allows, condition};
+use crate::table::{
+    self, Entry, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition,
+};
 use crate::test_devices;
 
 /// The program's name in the image.
@@ -49,15 +57,29 @@ pub enum Table {
     Hold,
     Devices,
     Faults,
+    Power,
+    Hang,
+    Press,
+    Due,
 }
 
+/// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
+/// devices and 1 s for each other, of which storage has three.
+const SHORT: Phases = [
+    1_000, 1_000, 3_000, 1_000, 1_000, 1_000, 2_000, 1_000, 1_000,
+];
+
 impl Table {
-    pub const ALL: [Table; 5] = [
+    pub const ALL: [Table; 9] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
         Table::Devices,
         Table::Faults,
+        Table::Power,
+        Table::Hang,
+        Table::Press,
+        Table::Due,
     ];
 
     pub fn name(self) -> &'static str {
@@ -67,6 +89,10 @@ impl Table {
             Table::Hold => "hold",
             Table::Devices => "devices",
             Table::Faults => "faults",
+            Table::Power => "power",
+            Table::Hang => "hang",
+            Table::Press => "press",
+            Table::Due => "due",
         }
     }
 
@@ -79,6 +105,10 @@ impl Table {
             Table::Hold => hold(),
             Table::Devices => test_devices::clients(),
             Table::Faults => test_devices::load(),
+            Table::Power => power(),
+            Table::Hang => hang(),
+            Table::Press => press(),
+            Table::Due => due(),
         }
     }
 
@@ -89,6 +119,29 @@ impl Table {
             Table::Faults => test_devices::faults(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
+    }
+
+    /// The times of its shutdown's phases.
+    fn phases_ms(self) -> Phases {
+        let servers = |ms| {
+            let mut all = SHORT;
+            // Phase 3 (`aspis_boot::shutdown::Phase::Servers`).
+            all[2] = ms;
+            all
+        };
+        match self {
+            Table::Main | Table::Failures | Table::Hold | Table::Devices | Table::Faults => {
+                PHASES_MS
+            }
+            Table::Power | Table::Hang => SHORT,
+            Table::Press => servers(DEAF_MS),
+            Table::Due => servers(SLOW_MS),
+        }
+    }
+
+    /// The manifest that goes into an image.
+    pub fn manifest(self) -> Manifest<'static> {
+        table::manifest_with(self.entries(), &self.phases_ms())
     }
 
     /// Whether the tool's rule 8, that an entry reserves what its spawn
@@ -113,6 +166,49 @@ fn entry(name: &'static str, core: u16) -> (&'static str, Entry) {
         .route("log", Resource::LogWrite)
         .env("BEHAVIOR", name);
     (name, e)
+}
+
+/// The same for an entry that does what another module does, and says its
+/// own name.
+fn doing(name: &'static str, does: &str, core: u16) -> (&'static str, Entry) {
+    let e = Entry::server(name, PROGRAM)
+        .thread(Thread::on(core).budget_us(1_000, 40_000))
+        .route("log", Resource::LogWrite)
+        .env("BEHAVIOR", does)
+        .env("NAME", name);
+    (name, e)
+}
+
+/// An entry that is asked to finish when the node shuts down, within
+/// `within_ms`, and then `does` this, `after_ms` later (`stopping.rs`).
+fn stopping(
+    name: &'static str,
+    core: u16,
+    does: &str,
+    after_ms: u32,
+    within_ms: u32,
+) -> (&'static str, Entry) {
+    stopping_at(127, name, core, does, after_ms, within_ms)
+}
+
+/// The same for one that runs and serves at the priority `at`.
+fn stopping_at(
+    at: u8,
+    name: &'static str,
+    core: u16,
+    does: &str,
+    after_ms: u32,
+    within_ms: u32,
+) -> (&'static str, Entry) {
+    let thread = Thread::on(core).priority(at).budget_us(1_000, 40_000);
+    doing(name, "stopping", core).with(|e| {
+        e.thread(thread)
+            .serves("main", at)
+            .lifecycle()
+            .stop_within_ms(within_ms)
+            .env("STOP", does)
+            .env("STOP_MS", after_ms.to_string())
+    })
 }
 
 /// Changes the entry of a pair.
@@ -257,5 +353,95 @@ fn hold() -> Vec<(&'static str, Entry)> {
         entry("never", 1).with(|e| e.critical().ready_within_ms(500)),
         // The harness refuses to see it start.
         entry("last", 0),
+    ]
+}
+
+/// One entry for each way that a shutdown goes well (C72). `off` and `now`
+/// ask for it. They are the first of the manifest, so the last of their
+/// phase to be stopped: `off` still hears that its second request came too
+/// late.
+fn power() -> Vec<(&'static str, Entry)> {
+    let asks = |name| {
+        doing(name, "asks", 0).with(|e| e.on_request().route("power", Resource::RootInterface))
+    };
+    let still = |e: Entry| e.env("TURN_MS", "0");
+    vec![
+        asks("off"),
+        asks("now").with(|e| e.env("WITHIN_MS", "0")),
+        stopping("disk", 1, "finishes", 0, 2_000).with(|e| still(e).stops(StopPhase::Storage)),
+        stopping("files", 2, "finishes", 0, 500).with(still),
+        stopping("names", 3, "finishes", 100, 1_000).with(still),
+        stopping("half", 1, "unfinished", 0, 1_500).with(still),
+        stopping("card", 2, "finishes", 0, 2_000).with(|e| still(e).stops(StopPhase::Device)),
+        stopping("vault", 3, "finishes", 0, 1_000)
+            .with(|e| still(e).stops(StopPhase::Secrets).never_debug()),
+        // Neither is asked. A shutdown stops both.
+        doing("plain", "last", 0),
+        doing("work", "last", 1).with(|e| e.stops(StopPhase::Workload)),
+    ]
+}
+
+/// Entries that hold a shutdown up as they can (C72). B waits for `mute`'s
+/// answer to a `mint` all the while, so `held` never starts.
+fn hang() -> Vec<(&'static str, Entry)> {
+    let still = |e: Entry| e.env("TURN_MS", "0");
+    vec![
+        // Each of its turns takes 600 ms, and 10 calls wait for theirs. It
+        // serves above its clients.
+        stopping_at(200, "busy", 0, "finishes", 0, 2_000).with(|e| {
+            e.stops(StopPhase::Storage)
+                .env("TURN_MS", "600")
+                .env("MINTS", "1")
+        }),
+        stopping("mute", 0, "deaf", 0, 500)
+            .with(|e| still(e).env("MINTS", "1").ready_within_ms(60_000)),
+        stopping_at(254, "spinner", 0, "spins", 0, 500).with(still),
+        stopping("faulty", 0, "faults", 0, 1_000).with(still),
+        // It answers after nobody waits any more.
+        stopping("tardy", 0, "finishes", 1_500, 1_000).with(still),
+        stopping("vault", 0, "never", 0, 1_000)
+            .with(|e| still(e).stops(StopPhase::Secrets).never_debug()),
+        doing("callers", "callers", 0).with(|e| {
+            e.share(0, 2_000, 40_000)
+                .stops(StopPhase::Workload)
+                .ready_within_ms(30_000)
+                .sched_control("control", 0)
+                .grant("busy", "busy", "main", None, {
+                    vec![allows(id(COUNTER_ID), 1, None)]
+                })
+        }),
+        doing("held", "last", 0).with(|e| {
+            e.grant("mute", "mute", "main", None, {
+                vec![allows(id(COUNTER_ID), 1, None)]
+            })
+        }),
+    ]
+}
+
+/// How long `press`'s one server doesn't answer.
+const DEAF_MS: u32 = 30_000;
+
+/// The power key, and a server that holds the shutdown up meanwhile (C72).
+fn press() -> Vec<(&'static str, Entry)> {
+    vec![
+        stopping("mute", 0, "deaf", 0, DEAF_MS).with(|e| e.env("TURN_MS", "0")),
+        doing("key", "key", 0).with(|e| {
+            e.on_request()
+                .route("power", Resource::PowerKey)
+                .stops(StopPhase::Last)
+        }),
+    ]
+}
+
+/// The most that `due`'s `slow` may take.
+const SLOW_MS: u32 = 15_000;
+
+/// An entry whose restart comes due while the node shuts down, since `slow`
+/// takes 10 s to finish (C72).
+fn due() -> Vec<(&'static str, Entry)> {
+    vec![
+        // First, so that its job is stopped after `slow`'s, and could run.
+        doing("flaky", "flaky", 2).with(|e| e.env("AFTER_MS", "1000")),
+        stopping("slow", 1, "finishes", 10_000, SLOW_MS).with(|e| e.env("TURN_MS", "0")),
     ]
 }

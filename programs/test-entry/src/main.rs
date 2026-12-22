@@ -28,7 +28,9 @@ macro_rules! say {
 
 mod after_gate;
 mod asker;
+mod asks;
 mod big;
+mod callers;
 mod client_a;
 mod client_b;
 mod crash;
@@ -37,10 +39,12 @@ mod deaf;
 mod deaf_client;
 mod done;
 mod driver;
+mod flaky;
 mod flood;
 mod gate;
 mod greedy;
 mod hungry;
+mod key;
 mod last;
 mod late;
 mod lender;
@@ -50,6 +54,7 @@ mod offer;
 mod panics;
 mod server;
 mod short;
+mod stopping;
 mod store;
 mod threads;
 
@@ -88,7 +93,7 @@ struct Process<'p, 's> {
     environment: &'static [u8],
     /// The addresses that nothing uses yet.
     area: Option<Area>,
-    /// Its behavior's name.
+    /// Its behavior's name, or the entry's where several do the same.
     name: &'static str,
 }
 
@@ -314,7 +319,9 @@ fn main(start: &mut Start<'_>) -> u64 {
     match behavior {
         b"after-gate" => after_gate::run(p),
         b"asker" => asker::run(p),
+        b"asks" => asks::run(p),
         b"big" => big::run(p),
+        b"callers" => callers::run(p),
         b"client-a" => client_a::run(p),
         b"client-b" => client_b::run(p),
         b"crowd" => crowd::run(p),
@@ -322,10 +329,12 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"deaf-client" => deaf_client::run(p),
         b"done" => done::run(p),
         b"driver" => driver::run(p),
+        b"flaky" => flaky::run(p),
         b"flood" => flood::run(p),
         b"gate" => gate::run(p),
         b"greedy" => greedy::run(p),
         b"hungry" => hungry::run(p),
+        b"key" => key::run(p),
         b"last" => last::run(p),
         b"late" => late::run(p),
         b"lender" => lender::run(p),
@@ -334,6 +343,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
         b"short" => short::run(p),
+        b"stopping" => stopping::run(p),
         b"store" => store::run(p),
         b"threads" => threads::run(p),
         _ => panic!("an unknown behavior: {}", p.name),

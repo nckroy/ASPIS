@@ -16,7 +16,7 @@
 //! unchecked, for the boot test's look at how one is refused.
 //!
 //! With `--test`, `--table` writes one of the boot test's tables: `main`,
-//! `failures`, `hold`, `devices` or `faults`.
+//! `failures` and so on (`test_entries.rs`).
 //!
 //! It prints what the manifest takes, and fails with the entry and the
 //! reason when a check refuses it.
@@ -73,12 +73,11 @@ fn run() -> Result<String, String> {
     if test_table.is_some() && (empty || flavor != Flavor::Test) {
         return Err("--table is for a test build, and has entries".into());
     }
-    let entries = match test_table {
-        Some(t) => t.entries(),
-        None if empty => Vec::new(),
-        None => entries::production(),
+    let m = match test_table {
+        Some(t) => t.manifest(),
+        None if empty => table::manifest(Vec::new()),
+        None => table::manifest(entries::production()),
     };
-    let m = table::manifest(entries);
     let short = |name: &str| test_table.is_some_and(|t| t.may_be_short(name));
     let (octets, sums) = record_but(&m, flavor, &programs, &short)?;
     write(octets)?;

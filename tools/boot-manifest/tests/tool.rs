@@ -123,13 +123,13 @@ fn the_boot_tests_tables_pass() {
         "power-key",
     ]);
     for t in Table::ALL {
-        let m = manifest(t.entries());
+        let m = t.manifest();
         let short = |name: &str| t.may_be_short(name);
         let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
             .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
         assert_eq!(decode(&octets).expect("decodes"), m);
     }
-    let m = manifest(Table::Failures.entries());
+    let m = Table::Failures.manifest();
     let why = record(&m, Flavor::Test, &p).expect_err("refused");
     assert!(
         why.starts_with("the entry short reserves too few pages"),
@@ -165,16 +165,20 @@ fn a_driver_has_time_to_get_ready_under_load() {
 #[test]
 fn each_entry_has_a_behavior() {
     let devices = [Table::Devices, Table::Faults];
-    let tables = Table::ALL.iter().filter(|t| !devices.contains(t));
-    let entries = tables
-        .flat_map(|t| t.whole())
-        .map(|(n, _)| (n, "test-entry"));
-    let clients = devices.iter().flat_map(|t| t.whole());
-    let clients = clients.map(|(n, _)| (n, "test-device"));
-    for (name, program) in entries.chain(clients) {
-        let file = format!("{}.rs", name.replace('-', "_"));
-        let known = programs_dir().join(program).join("src").join(file).exists();
-        assert!(known || name == "forged", "{name}");
+    let known = |program: &str, does: &str| {
+        let file = format!("{}.rs", does.replace('-', "_"));
+        programs_dir().join(program).join("src").join(file).exists()
+    };
+    for (name, _) in devices.iter().flat_map(|t| t.whole()) {
+        assert!(known("test-device", name), "{name}");
+    }
+    let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
+    for m in tables.map(Table::manifest) {
+        for e in m.entries.iter() {
+            let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
+            let does = std::str::from_utf8(does).expect("text");
+            assert!(known("test-entry", does) || does == "forged", "{does}");
+        }
     }
 }
 
@@ -439,7 +443,7 @@ fn bad_arguments_fail() {
         ),
         (
             &["--out", out_, "--table", "other"],
-            "--table needs one of main, failures, hold, devices, faults",
+            "--table needs one of main, failures, hold, devices, faults, ",
         ),
         (&["--out", out_, "--what=x"], "what is --what=x?"),
         (

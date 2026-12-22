@@ -35,10 +35,12 @@ pub const READY_WITHIN_MS: u32 = 5_000;
 pub const CONDITION_WITHIN_MS: u32 = 30_000;
 /// How long an entry may take to stop, in milliseconds.
 pub const STOP_WITHIN_MS: u32 = 5_000;
+/// The times of the phases of a shutdown.
+pub type Phases = [u32; consts::PHASES as usize];
 /// How long each phase of a shutdown may take, in milliseconds, in the order
 /// of ADR 0081, rule 4: 80 s in all. All are guesses, which C72 measures once
 /// the servers can stop.
-pub const PHASES_MS: [u32; consts::PHASES as usize] = [
+pub const PHASES_MS: Phases = [
     // Announce.
     500,    // Workloads.
     2_000,  // Servers: a usual turn of storage, for what they commit.
@@ -537,8 +539,15 @@ fn share(core: u16, budget_us: u32, period_us: u32) -> types::Share {
     }
 }
 
-/// The manifest of `entries`, in start order.
+/// The manifest of `entries`, in start order, with the usual times of a
+/// shutdown.
 pub fn manifest(entries: Vec<Entry>) -> types::Manifest<'static> {
+    manifest_with(entries, &PHASES_MS)
+}
+
+/// The same, with these times for the phases of a shutdown, as
+/// [`PHASES_MS`] has them.
+pub fn manifest_with(entries: Vec<Entry>, phases_ms: &Phases) -> types::Manifest<'static> {
     let mut conditions = Vec::new();
     let mut previous = None;
     let mut records = Vec::new();
@@ -562,12 +571,10 @@ pub fn manifest(entries: Vec<Entry>) -> types::Manifest<'static> {
         conditions: seq(conditions),
         store_headroom_pages: STORE_HEADROOM_PAGES,
         memory: memory(),
-        shutdown: types::Shutdown { phase_ms: phases() },
+        shutdown: types::Shutdown {
+            phase_ms: Array(seq(phases_ms.to_vec())),
+        },
         watchdog_ms: None,
         trusted_core: None,
     }
-}
-
-fn phases() -> Array<'static, u32, { consts::PHASES }> {
-    Array(seq(PHASES_MS.to_vec()))
 }
