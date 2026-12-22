@@ -28,6 +28,7 @@ use aspis_boot::command::{self, Bad, Command, Got, HELP, Input, MAX_LOG};
 use aspis_boot::manifest::consts::MAX_CONDITIONS;
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::Plan;
+use aspis_boot::shutdown::{Kind, Reason};
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::log_ring::v1::{self as log_ring, types::Level};
@@ -42,7 +43,7 @@ use crate::boot::{after_ms, now};
 use crate::cells::{TABLE, news};
 use crate::entry::{Names, Starts, names, text};
 use crate::threads::{Maker, Spec};
-use crate::{jobs, log, slots};
+use crate::{jobs, log, shutdown, slots, supervise};
 
 /// The mark of a root server that has the monitor, which
 /// `cargo xtask check-production` refuses in a production image. M's first
@@ -115,7 +116,7 @@ pub fn know(m: &Manifest<'static>) {
 
 /// B, each time it goes round: shows M every entry as the plan has it, and
 /// answers what M has asked.
-pub fn serve(plan: &Plan, starts: &Starts<'_>) {
+pub fn serve(plan: &Plan<supervise::Rules>, starts: &Starts<'_>) {
     for n in 0..ENTRIES {
         if let (Some(row), Some(view)) = (TABLE.row(n), plan.view(n)) {
             row.show(view.into());
@@ -215,12 +216,20 @@ impl Monitor {
             Command::Stop(name) => self.ask(name, Want::Stop, "stop"),
             Command::Restart(name) => self.ask(name, Want::Restart, "restart"),
             Command::Fault(name) => self.ask(name, Want::Fault, "fault"),
-            Command::Press(_) | Command::PowerOff | Command::Reboot => {
-                self.say(format_args!(
-                    "No reboot until C72's shutdown thread is built"
-                ));
+            Command::Press(ms) => {
+                self.say(format_args!("the power key was pressed {ms} ms ago"));
+                shutdown::press(ms);
             }
+            Command::PowerOff => self.power(Kind::Off, "poweroff"),
+            Command::Reboot => self.power(Kind::Reset, "reboot"),
         }
+    }
+
+    /// Asks for a shutdown, as an operator would.
+    fn power(&mut self, kind: Kind, verb: &str) {
+        // The line first, so that it comes before those of the shutdown.
+        self.say(format_args!("asking for a {verb}"));
+        shutdown::request(kind, Reason::OPERATOR);
     }
 
     /// The manifest's names. None, and it says so, before B has read it.

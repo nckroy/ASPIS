@@ -8,7 +8,7 @@
 //! 1. the memory for its own objects, and B's own share of the boot core,
 //!    which nobody else can have until B is cut down to it;
 //! 2. the log;
-//! 3. the slots, S and K;
+//! 3. the slots, and the threads S, K, P and W;
 //! 4. the kernel arguments;
 //! 5. the initial image and the boot manifest, with its digest and its
 //!    checks;
@@ -29,7 +29,9 @@ use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::{Action, Level, Plan};
 use aspis_rt::interfaces::memory::v1 as memory_object;
-use aspis_rt::kernel::{Endpoint, Job, Memory as Object, Thread};
+use aspis_rt::kernel::{
+    Endpoint, Job, Memory as Object, Power, SchedContext, SchedControl, Thread,
+};
 use aspis_rt::start::Start;
 use aspis_rt::time;
 use aspis_rt::window::Ro;
@@ -75,7 +77,7 @@ pub fn after_ms(ms: u64) -> u64 {
 }
 
 /// The time now in milliseconds, which the plan goes by.
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     match time::to_nanos(now()) {
         Ok(ns) => ns / 1_000_000,
         Err(e) => panic!("no clock: {e:?}"),
@@ -117,7 +119,14 @@ pub fn run(start: &mut Start<'_>) -> ! {
     let mut maker = Maker::new(self_, cores.boot(), area);
     let root = Job::from(Slot(given(start, "root_job").0));
     let controls = cores.controls();
-    let kernel = start_threads(&mut maker, &mut slots, &mut memory, root, controls);
+    let power = shutdown::Given {
+        boot: Thread::from(Slot(self_.main_thread)),
+        boot_context: SchedContext::from(Slot(self_.main_sc)),
+        control: SchedControl::from(cores.boot().control.slot()),
+        power: Power::from(Slot(given(start, "power").0)),
+        rows: slots.rows.clone(),
+    };
+    let kernel = start_threads(&mut maker, &mut slots, &mut memory, root, controls, power);
     #[cfg(aspis_test_build)]
     if let Some(s) = slots.monitor.take() {
         let ring = given(start, "log_ring").0;
@@ -135,6 +144,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
         );
         1
     });
+    #[cfg(aspis_test_build)]
+    supervise::arguments(arguments);
 
     // 5.
     let image = image(start, &mut maker);
@@ -174,6 +185,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
     manager::know(&m);
     devices::know(&m);
     watch::know(&m);
+    shutdown::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
     let controls = cores.controls();
@@ -225,6 +237,7 @@ fn start_threads(
     memory: &mut Memory<'_>,
     root: Job,
     controls: Controls,
+    power: shutdown::Given,
 ) -> u64 {
     let from = &mut memory.own;
     let (Some(s), Some(k)) = (slots.serve.take(), slots.kernel.take()) else {
@@ -256,11 +269,11 @@ fn start_threads(
             devices::start_server(maker, s, own, from);
         }
         if let Some(s) = slots.shutdown.take() {
-            shutdown::start_server(maker, s, own, from);
+            shutdown::start_server(maker, power, s, own, from);
         }
     });
 
-    // Both serve before anything depends on them. Ending a run that never
+    // S and K serve before anything depends on them. Ending a run that never
     // was changes nothing.
     let nobody = Run { entry: 0, run: 0 };
     if !cells::end_sessions(None, nobody) || !cells::KERNEL.ask(Work::Drop, nobody) {
@@ -313,6 +326,8 @@ fn unknown_arguments(line: &[u8], m: &Manifest<'_>) {
     for arg in kargs::parse(line).map_while(Result::ok) {
         let known = match root_key(arg.key) {
             None => true,
+            #[cfg(aspis_test_build)]
+            Some(RootKey::Own(_)) if supervise::ARGUMENTS.contains(&arg.key) => true,
             Some(RootKey::Own(_)) => arg.key == DEADLINE_SCALE,
             Some(RootKey::Entry { entry, .. }) => m.entries.iter().any(|e| *e.name == *entry),
         };

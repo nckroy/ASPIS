@@ -6,9 +6,9 @@
 //!
 //! Each interface has its own endpoint (ADR 0073, rule 6), and so its own
 //! thread: `aspis.manager`'s is S ([`crate::manager`]), the device manager's
-//! is D ([`crate::devices`]), and later the power's (C72). So a request to
-//! shut down never waits behind a child's requests. Such a thread serves,
-//! does the work on its desk, and **waits for nobody**.
+//! is D ([`crate::devices`]), and `aspis.root`'s is P ([`crate::shutdown`]).
+//! So a request to shut down never waits behind a child's requests. Such a
+//! thread serves, does the work on its desk, and **waits for nobody**.
 
 use aspis_boot::badge::Run;
 use aspis_boot::cells::Work;
@@ -36,6 +36,10 @@ pub type Tables<'s> = Server<'s, Rt, Bootstrap, 0, 34, 68, 0, 128, 0>;
 pub trait Desked: Service<CSlot> {
     /// Does what B asks: [`Work::Issue`] or [`Work::End`]. Whether it could.
     fn work(&mut self, server: &mut Tables<'_>, work: Work, run: Run) -> bool;
+
+    /// Runs after every turn: the answer to its message has gone out, and the
+    /// next message hasn't come in.
+    fn after(&mut self) {}
 
     /// Looks at the slots that the thread has free, after a piece of work.
     #[cfg(aspis_test_build)]
@@ -95,5 +99,6 @@ pub fn run<V: Desked>(
             }),
             Turn::Stop(why) => panic!("a serving thread stopped: {why:?}"),
         }
+        service.after();
     }
 }

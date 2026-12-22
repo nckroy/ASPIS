@@ -25,6 +25,8 @@ use aspis_rt::kernel::Eventcount;
 use idl_rt::error::RpcError;
 use idl_rt::kernel::Slot;
 
+use crate::shutdown;
+
 /// The cells of every entry.
 pub static TABLE: Table = Table::new();
 
@@ -119,26 +121,26 @@ pub static SERVE: Desk = Desk::new("the manager thread");
 pub static KERNEL: Desk = Desk::new("the kernel's messages thread");
 /// That of the thread that serves the device manager.
 pub static DEVICES: Desk = Desk::new("the device manager's thread");
-/// That of the thread that serves the machine's power. C72 starts one.
-pub static SHUTDOWN: Desk = Desk::new("the shutdown thread");
+/// That of the thread that serves the machine's power, P.
+pub static SHUTDOWN: Desk = Desk::new("the power's thread");
 
-/// The threads that serve sessions, each with the resource whose route gives
-/// a process a session with it. Every process has one with S. They are in
-/// the order in which B asks them to end a run's: S first, so the run can
+/// The threads that serve sessions, each with the resources whose routes
+/// give a process a session with it. Every process has one with S. They are
+/// in the order in which B asks them to end a run's: S first, so the run can
 /// hand over nothing more.
-static SERVING: [(&Desk, Option<Resource>); 3] = [
+static SERVING: [(&Desk, Option<&[Resource]>); 3] = [
     (&SERVE, None),
-    (&DEVICES, Some(Resource::DeviceAuthority)),
-    (&SHUTDOWN, Some(Resource::RootInterface)),
+    (&DEVICES, Some(&[Resource::DeviceAuthority])),
+    (&SHUTDOWN, Some(&shutdown::RESOURCES)),
 ];
 
 /// The desks of the threads that a process with these routes has a session
 /// with. B asks no other: each has a small share of the core, and B would
 /// wait for it at every start and end.
 fn serving<'e>(e: Option<&'e Entry<'_>>) -> impl Iterator<Item = &'static Desk> + 'e {
-    let has = move |r| match r {
+    let has = move |r: Option<&[Resource]>| match r {
         None => true,
-        Some(r) => e.is_some_and(|e| routed(e, r)),
+        Some(r) => e.is_some_and(|e| r.iter().any(|&r| routed(e, r))),
     };
     let all = SERVING.iter().filter(move |(_, r)| has(*r));
     all.map(|(desk, _)| *desk).filter(|d| d.bell.hangs())
@@ -159,6 +161,11 @@ impl Desk {
     /// run, and `eventcount` is bound to it.
     pub fn open(&self, eventcount: u64) {
         self.bell.hang(eventcount);
+    }
+
+    /// Any thread: wakes this one, to look at a word that was left for it.
+    pub fn ring(&self) {
+        self.bell.ring();
     }
 
     /// The thread: does the work that waits, if any, with `f`, and tells B

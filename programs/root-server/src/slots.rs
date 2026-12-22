@@ -63,7 +63,7 @@ pub const KERNEL_SLOTS: u64 = 16;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub const MONITOR_SLOTS: u64 = 16;
 pub const DEVICES_SLOTS: u64 = 48;
-/// C72's.
+/// P's and W's ([`crate::shutdown`]).
 pub const SHUTDOWN_SLOTS: u64 = 48;
 const _: () = assert!(KERNEL_SLOTS + MONITOR_SLOTS + DEVICES_SLOTS + SHUTDOWN_SLOTS == 1 << RADIX);
 

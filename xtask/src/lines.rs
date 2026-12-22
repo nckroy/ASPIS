@@ -13,6 +13,12 @@ pub fn any_of<'t>(seen: &str, texts: &'t [String]) -> Option<&'t str> {
     texts.find(|t| seen.contains(t))
 }
 
+/// Whether `text` comes in `seen`, after `first` came if that is given.
+pub fn comes_after(seen: &str, text: &str, first: Option<&str>) -> bool {
+    let from = first.map_or(Some(0), |f| seen.find(f));
+    from.is_some_and(|at| seen[at..].contains(text))
+}
+
 /// Why `seen` isn't all that a run must show, if it isn't: each of
 /// `require`, and both of each pair of `order`, whose first text must be
 /// there before the second is there for the first time.
@@ -262,6 +268,15 @@ mod tests {
         );
         assert_eq!(any_of("a PANIC\npast its limit", &rejects), Some("PANIC"));
         assert_eq!(any_of("anything", &[]), None);
+    }
+
+    #[test]
+    fn a_text_after_another() {
+        let seen = "booted\nreset\nbooted\n";
+        assert!(comes_after(seen, "booted", None));
+        assert!(comes_after(seen, "booted", Some("reset")));
+        assert!(!comes_after("booted\nreset\n", "booted", Some("reset")));
+        assert!(!comes_after("booted\n", "booted", Some("reset")));
     }
 
     #[test]

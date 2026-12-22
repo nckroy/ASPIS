@@ -13,10 +13,12 @@
 //! | **S** | [`manager`], [`serve`] | Serves `aspis.manager` | Calls a server, or waits for B |
 //! | **K** | [`watch`] | Takes the kernel's messages: faults, memory requests | Calls a server, or waits for B |
 //! | **D** | [`devices`], [`serve`] | Serves `aspis.device_authority` to the device manager | Makes a capability, or waits for B |
+//! | **P** | [`shutdown`], [`serve`] | Serves `aspis.root`: who may turn the node off. Starts the one shutdown | Calls a server, or waits for one |
+//! | **W** | [`shutdown`] | Runs the one shutdown, up to the power object. It takes nothing of the core before | Waits for B, S, K or P |
 //! | **M**, in test builds | `monitor` | Answers commands typed on the serial line | Uses a capability of an entry |
 //!
 //! B calls servers that it started, and such a server may at that moment be
-//! calling S, or waiting for memory that only K lends. S, K and D wait
+//! calling S, or waiting for memory that only K lends. S, K, D and P wait
 //! for nobody, so no cycle can form. How they talk is in [`cells`].
 //!
 //! # What it must never do
@@ -43,7 +45,7 @@
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
 //! | [`entropy`] | the seed, request-ID prefixes | C21 |
 //! | [`display`] | the framebuffers | C24 |
-//! | [`shutdown`] | the machine's power | C72 |
+//! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
 //! | [`supervise`] | what an end means | C73 |
 //! | `monitor` | the boot monitor, in test builds | |
 //!

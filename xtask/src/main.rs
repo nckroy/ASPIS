@@ -631,16 +631,21 @@ const RT_TEST_MARKER: &[u8] = b"ASPIS-RT-TESTING";
 /// server's test build carries in a loaded segment.
 const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 
+/// The mark of a root server that can be told to shut down before any entry
+/// starts (C72; `programs/root-server/src/supervise.rs`).
+const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 2] = [RT_TEST_MARKER, MONITOR_MARKER];
+const PROGRAM_MARKERS: [&[u8]; 3] = [RT_TEST_MARKER, MONITOR_MARKER, EARLY_OFF_MARKER];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
 /// programs' (C12), fuzz mode's (C71), the kernel argument `test.power`'s
-/// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]) and the boot
-/// monitor's ([`MONITOR_MARKER`]):
+/// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]), the boot
+/// monitor's ([`MONITOR_MARKER`]) and the early shutdown's
+/// ([`EARLY_OFF_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 7] = [
+const TEST_MARKERS: [&[u8]; 8] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -648,6 +653,7 @@ const TEST_MARKERS: [&[u8]; 7] = [
     b"ASPIS-TEST-POWER",
     RT_TEST_MARKER,
     MONITOR_MARKER,
+    EARLY_OFF_MARKER,
 ];
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
@@ -845,12 +851,14 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
         .entry(initfs::ROOT_SERVER_NAME)
         .ok_or("the boot test's initfs.img has no root server")?;
     let loaded = program_loaded(e.data);
-    if !loaded.iter().any(|l| has_marker(l, MONITOR_MARKER)) {
-        return Err(format!(
-            "the boot test's root server lacks {} in a loaded segment: check-production can't \
-             see it",
-            String::from_utf8_lossy(MONITOR_MARKER)
-        ));
+    for marker in [MONITOR_MARKER, EARLY_OFF_MARKER] {
+        if !loaded.iter().any(|l| has_marker(l, marker)) {
+            return Err(format!(
+                "the boot test's root server lacks {} in a loaded segment: check-production \
+                 can't see it",
+                String::from_utf8_lossy(marker)
+            ));
+        }
     }
     if !holds(&loaded, svc_uart()) {
         return Err(
@@ -2441,12 +2449,14 @@ mod tests {
     /// in what it loads, and the UART read's svc.
     #[test]
     fn the_monitors_check() {
-        let program = |marker_at: u64, svc_at: u64| {
+        let with = |early: &[u8], marker_at: u64, svc_at: u64| {
             let mut w = Writer::program();
             w.patch(marker_at, MONITOR_MARKER);
+            w.patch(marker_at + 0x20, early);
             w.patch(svc_at, &svc_uart());
             w.build()
         };
+        let program = |marker_at, svc_at| with(EARLY_OFF_MARKER, marker_at, svc_at);
         let image = |name: &str, program: Vec<u8>| {
             let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
             b.manifest(Vec::new());
@@ -2461,6 +2471,9 @@ mod tests {
         assert_eq!(check(rodata, text), Ok(()));
         let e = check(unloaded, text).unwrap_err();
         assert!(e.contains("lacks ASPIS-BOOT-MONITOR"), "{e}");
+        let without = with(b"another", rodata, text);
+        let e = check_monitor(&image(initfs::ROOT_SERVER_NAME, without)).unwrap_err();
+        assert!(e.contains("lacks ASPIS-EARLY-OFF"), "{e}");
         let e = check(rodata, unloaded).unwrap_err();
         assert!(e.contains("lacks the UART read's svc"), "{e}");
         let e = check_monitor(&image("test-entry", program(rodata, text))).unwrap_err();

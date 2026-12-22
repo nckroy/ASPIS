@@ -11,12 +11,13 @@
 
 use aspis_boot::check::BOOT_PRIORITY;
 use aspis_rt::interfaces::{sched_control::v1 as sched_control, thread::v1 as thread};
-use aspis_rt::kernel::{SchedContext, Thread};
+use aspis_rt::kernel::{SchedContext, SchedControl, Thread};
 use aspis_rt::slots::{CSlot, Slots};
-use aspis_rt::thread::Builder;
+use aspis_rt::thread::{Builder, Made};
 use aspis_rt::untyped::{Object, Pool};
 use aspis_rt::window::Area;
 use aspis_startup_block::SelfRecord;
+use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 
 use crate::cells::Desk;
@@ -42,6 +43,13 @@ pub struct Spec {
     pub entry: extern "C" fn(u64) -> !,
 }
 
+/// A thread to make whose share comes later. It has the priority [`HIGH`].
+pub struct Idle {
+    pub name: &'static str,
+    pub stack: u64,
+    pub entry: extern "C" fn(u64) -> !,
+}
+
 /// What a serving thread starts with.
 pub struct Seat {
     /// What it receives on, unbadged and with every right.
@@ -60,11 +68,24 @@ pub struct Maker {
     area: Option<Area>,
 }
 
-/// Gives a context a share of a core.
-fn configure(core: Core, context: SchedContext, (budget, period): (u32, u32)) {
+/// Why the kernel gives a context no share.
+pub type NoShare = CallError<'static, sched_control::errors::Error<'static>>;
+
+/// Gives a context a share of the core of `control`: a budget and a period
+/// in microseconds. A thread that has waited for its first one runs from
+/// here on ([`Maker::start_without_share`]).
+pub fn share(
+    control: &SchedControl,
+    context: SchedContext,
+    (budget, period): (u32, u32),
+) -> Result<(), NoShare> {
     let (budget, period) = (budget.into(), period.into());
-    let r = sched_control::Calls::configure(&core.control, context.slot(), budget, period, 0, 0, 0);
-    if let Err(e) = r {
+    sched_control::Calls::configure(control, context.slot(), budget, period, 0, 0, 0)
+}
+
+/// Gives a context a share of a core.
+fn configure(core: Core, context: SchedContext, budget: (u32, u32)) {
+    if let Err(e) = share(&core.control, context, budget) {
         panic!("can't give a thread its share: {e:?}");
     }
 }
@@ -147,19 +168,7 @@ impl Maker {
         memory: &mut Pool<N>,
     ) {
         let name = spec.name;
-        let builder = Builder::new(self.self_, 0)
-            .stack(spec.stack)
-            .priority(spec.priority, spec.priority)
-            .resident();
-        let pages = match builder.span() {
-            Ok(octets) => octets.div_ceil(PAGE),
-            Err(e) => panic!("the thread {name}: {e:?}"),
-        };
-        let area = self.addresses(pages);
-        let made = match builder.make_in(area, memory, slots, spec.entry, 0) {
-            Ok(m) => m,
-            Err(e) => panic!("can't make the thread {name}: {e:?}"),
-        };
+        let made = self.make(name, spec.stack, spec.priority, spec.entry, slots, memory);
         configure(self.core, made.sc, spec.share);
         if let Some((desk, bell)) = desk {
             let r = thread::Calls::bind_eventcount(&made.thread, Slot(bell.address));
@@ -170,6 +179,50 @@ impl Maker {
         }
         if let Err(e) = made.bind_and_resume() {
             panic!("can't start the thread {name}: {e:?}");
+        }
+    }
+
+    /// Makes a thread that may run, and gives its context no share: it takes
+    /// nothing of the core, and waits until somebody gives it one with
+    /// [`share`]. `before` gets it first, to leave what it starts with.
+    pub fn start_without_share<const N: usize>(
+        &mut self,
+        what: &Idle,
+        slots: &mut Slots,
+        memory: &mut Pool<N>,
+        before: impl FnOnce(Thread),
+    ) -> SchedContext {
+        let Idle { name, stack, entry } = *what;
+        let made = self.make(name, stack, HIGH, entry, slots, memory);
+        before(made.thread);
+        if let Err(e) = made.bind_and_resume() {
+            panic!("can't start the thread {name}: {e:?}");
+        }
+        made.sc
+    }
+
+    /// Makes a thread with every page of its stack, not running yet.
+    fn make<const N: usize>(
+        &mut self,
+        name: &str,
+        stack: u64,
+        priority: u8,
+        entry: extern "C" fn(u64) -> !,
+        slots: &mut Slots,
+        memory: &mut Pool<N>,
+    ) -> Made {
+        let builder = Builder::new(self.self_, 0)
+            .stack(stack)
+            .priority(priority, priority)
+            .resident();
+        let pages = match builder.span() {
+            Ok(octets) => octets.div_ceil(PAGE),
+            Err(e) => panic!("the thread {name}: {e:?}"),
+        };
+        let area = self.addresses(pages);
+        match builder.make_in(area, memory, slots, entry, 0) {
+            Ok(m) => m,
+            Err(e) => panic!("can't make the thread {name}: {e:?}"),
         }
     }
 }

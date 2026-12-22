@@ -94,6 +94,12 @@ pub struct Options {
     pub scratch: bool,
     /// Whether a reset ends QEMU, with status 0, as a power-off does (C72).
     pub no_reboot: bool,
+    /// The expected text counts only once this one has come before it: a
+    /// machine that starts again says all of it twice.
+    pub expect_after: Option<String>,
+    /// From when this text first comes, the run may take that much longer,
+    /// beside [`Self::timeout`].
+    pub limit_from: Option<(String, Duration)>,
 }
 
 impl Default for Options {
@@ -127,6 +133,8 @@ impl Default for Options {
             qemu: Vec::new(),
             scratch: false,
             no_reboot: false,
+            expect_after: None,
+            limit_from: None,
         }
     }
 }
@@ -609,6 +617,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let deadline = o.timeout.map(|t| started + Duration::from_secs(t));
     let mut seen = String::new();
     let mut script = o.script.clone();
+    let mut from: Option<Instant> = None;
     let mut status = loop {
         if let Some(code) = q.exited() {
             break code;
@@ -645,7 +654,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             break 1;
         }
         if let Some(e) = &o.expect
-            && seen.contains(e.as_str())
+            && lines::comes_after(&seen, e, o.expect_after.as_deref())
             && o.also.iter().all(|a| seen.contains(a.as_str()))
         {
             let unsent = script.waits_for().map(|w| format!("no \"{w}\" to answer"));
@@ -665,6 +674,17 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             q.kill();
             eprintln!("xtask: saw \"{e}\"");
             break 0;
+        }
+        if let Some((text, within)) = &o.limit_from
+            && seen.contains(text.as_str())
+        {
+            let from = *from.get_or_insert_with(Instant::now);
+            if from.elapsed() > *within {
+                q.kill();
+                let s = within.as_secs();
+                eprintln!("xtask: timed out {s} s after \"{text}\"");
+                break 124;
+            }
         }
         if let Some(deadline) = deadline
             && Instant::now() > deadline
@@ -694,6 +714,10 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     {
         eprintln!("xtask: saw \"{r}\" at the end, which fails the run");
         status = 1;
+    }
+    if let Some(from) = from {
+        let s = from.elapsed().as_secs_f32();
+        eprintln!("xtask: {s:.1} s from the request to the end");
     }
     if o.expect.is_none() {
         eprintln!("xtask: QEMU exited with status {status}");

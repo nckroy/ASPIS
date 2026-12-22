@@ -488,6 +488,18 @@ impl Row {
     }
 }
 
+/// The half of the thread that shuts the node down.
+impl Row {
+    /// The entry's run that can be asked something on the session it handed
+    /// over at the place `offer`. None if no run was opened, or the last one
+    /// didn't hand it over, or K saw it end.
+    pub fn answers(&self, offer: u8) -> Option<u16> {
+        let l = Latched(self.latched.load(Acquire));
+        let run = Some(l.run()).filter(|&run| run != 0)?;
+        (l.has(Mark::Offer(offer)) && !self.has_ended(run)).then_some(run)
+    }
+}
+
 /// B's half.
 impl Row {
     /// What `run` has said.

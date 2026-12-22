@@ -92,6 +92,9 @@ enum End {
     Off(u32),
     /// The kernel resets it, which ends QEMU too.
     Reset(u32),
+    /// The kernel resets it with this reason, and it boots again: the run
+    /// ends with the second boot's [`COMPLETE`].
+    Rebooted(u32),
     /// The firmware's call returned, and the kernel halted: a test build's
     /// status 103.
     Halted,
@@ -226,6 +229,12 @@ struct Run {
     qemu: &'static [&'static str],
     /// Whether there is a second disk to write to (`qemu::Options`).
     scratch: bool,
+    /// The most seconds that the whole run may take.
+    limit_s: u64,
+    /// The most seconds from [`REQUEST`] to the end of QEMU, for a run that
+    /// shuts the node down in order (C72); or 0. It holds for a machine 3
+    /// times slower than a laptop.
+    off_within_s: u64,
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
     linger_ms: u64,
@@ -252,6 +261,14 @@ const NEVER: &[&str] = &[
     "can't keep ",
     // One of its threads that B still waits for after 5 s.
     " hasn't done ",
+    // What an orderly shutdown does itself, and no entry can hold up (C72).
+    "shutdown: over its time by",
+    "can't be stopped: ",
+    "job can't be ended: ",
+    "'s piece isn't cleared: ",
+    "'s memory was slow to clear",
+    "the shutdown's thread gets no share",
+    "the boot thread can't be suspended",
     // A line that the ring refused may have been one of these.
     " lines dropped) ",
 ];
@@ -277,6 +294,8 @@ const EMPTY: Run = Run {
     end: End::Line(BOOTED),
     qemu: &[],
     scratch: false,
+    limit_s: LIMIT,
+    off_within_s: 0,
     linger_ms: 500,
 };
 
@@ -432,7 +451,8 @@ const MONITOR: Run = Run {
         ("no such command: ", LONG_LINE),
         ("a line was too long", "reboot"),
     ],
-    end: End::Line("No reboot until C72's shutdown thread is built"),
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
     ..MAIN
 };
 
@@ -485,7 +505,8 @@ const RESTARTS: Run = Run {
         "jobs of client-b: ",
         "jobs of done: ",
     ],
-    end: End::Line("No reboot until C72's shutdown thread is built"),
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
     ..MAIN
 };
 
@@ -662,7 +683,8 @@ const DEVICES: Run = Run {
         "jobs of t-no-role: ",
         "jobs of t-entropy: ",
     ],
-    end: End::Line("No reboot until C72's shutdown thread is built"),
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
     qemu: &[
         "-action",
         "watchdog=none",
@@ -888,7 +910,8 @@ const FAULTS: Run = Run {
         "entry t-load-watchdog: ",
         "entry t-load-entropy: ",
     ],
-    end: End::Line("No reboot until C72's shutdown thread is built"),
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
     ..DEVICES
 };
 
@@ -1057,6 +1080,8 @@ const RUNS: &[Run] = &[
     Run {
         name: "kernel-off",
         args: "test.power=off",
+        reject: &[COMPLETE],
+        limit_s: KERNEL_LIMIT,
         end: End::Off(TEST_POWER),
         ..EMPTY
     },
@@ -1064,6 +1089,8 @@ const RUNS: &[Run] = &[
         name: "kernel-reset",
         config: "max-v3",
         args: "test.power=reset",
+        reject: &[COMPLETE],
+        limit_s: KERNEL_LIMIT,
         end: End::Reset(TEST_POWER),
         ..EMPTY
     },
@@ -1071,8 +1098,20 @@ const RUNS: &[Run] = &[
         name: "kernel-returns",
         smp: 1,
         args: "test.power=returns",
+        reject: &[COMPLETE],
+        limit_s: KERNEL_LIMIT,
         require: &["power: off, reason 3186"],
         end: End::Halted,
+        ..EMPTY
+    },
+    // A machine that really resets, and boots again.
+    Run {
+        name: "power-rebooted",
+        when: When::Nightly,
+        order: &[("asking for a reboot", "shutdown: reset, reason 1 ")],
+        script: &[(COMPLETE, "reboot")],
+        end: End::Rebooted(OPERATOR),
+        off_within_s: 90,
         ..EMPTY
     },
     // The report counts the cores that the take-down had stopped.
@@ -1090,6 +1129,13 @@ const RUNS: &[Run] = &[
 
 /// The reason that `test.power` gives.
 const TEST_POWER: u32 = 0xc72;
+/// `aspis.root`'s reason `operator`, which the boot monitor gives.
+const OPERATOR: u32 = 1;
+
+/// How the last line of a boot begins.
+const COMPLETE: &str = "boot complete: ";
+/// How the root server's first line about a shutdown begins.
+const REQUEST: &str = "shutdown: ";
 
 /// The most seconds a run may take.
 const LIMIT: u64 = 180;
@@ -1256,13 +1302,15 @@ fn options(r: &Run) -> qemu::Options {
         args: format!("test.boot {}", r.args).trim_end().into(),
         images: Some(out().join(r.images.name())),
         work: Some(format!("boot-test/run-{}", r.name)),
-        timeout: Some(LIMIT),
+        timeout: Some(r.limit_s),
+        limit_from: (r.off_within_s > 0)
+            .then(|| (REQUEST.into(), Duration::from_secs(r.off_within_s))),
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         scratch: r.scratch,
         ..qemu::Options::default()
     };
-    let reject = |more: &str| {
-        let all = [more].into_iter().chain(NEVER.iter().copied());
+    let reject = |more: Option<&str>| {
+        let all = more.into_iter().chain(NEVER.iter().copied());
         all.chain(r.reject.iter().copied())
             .map(String::from)
             .collect()
@@ -1272,22 +1320,31 @@ fn options(r: &Run) -> qemu::Options {
             expect: Some(line.into()),
             require: r.require.iter().map(|&l| l.into()).collect(),
             order: pairs(r.order),
-            reject: reject("KERNEL PANIC"),
+            reject: reject(Some("KERNEL PANIC")),
             script: script(r),
             linger: Duration::from_millis(r.linger_ms),
             ..o
         },
         // The panic ends QEMU, so the whole report is seen first.
         End::Panic => qemu::Options {
-            reject: reject("boot complete"),
+            reject: reject(Some("boot complete")),
             script: script(r),
             ..o
         },
-        // QEMU ends by itself, or the limit ends it.
+        // QEMU ends by itself, after a panic's whole report too, or a limit
+        // ends it. Then [`judge`] looks for the lines.
         End::Off(_) | End::Reset(_) | End::Halted => qemu::Options {
-            reject: reject("boot complete"),
-            timeout: Some(KERNEL_LIMIT),
+            reject: reject(None),
+            script: script(r),
             no_reboot: matches!(r.end, End::Reset(_)),
+            ..o
+        },
+        End::Rebooted(n) => qemu::Options {
+            expect: Some(COMPLETE.into()),
+            expect_after: Some(format!("power: reset, reason {n}")),
+            reject: reject(Some("KERNEL PANIC")),
+            script: script(r),
+            linger: Duration::from_millis(r.linger_ms),
             ..o
         },
     }
@@ -1323,7 +1380,7 @@ fn boot(r: &Run) -> Result<(), String> {
 /// Whether a run that ended with `status` and showed `seen` passed.
 fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let want = match r.end {
-        End::Line(_) | End::Off(_) | End::Reset(_) => 0,
+        End::Line(_) | End::Off(_) | End::Reset(_) | End::Rebooted(_) => 0,
         End::Panic => 101,
         End::Halted => 103,
     };
@@ -1337,9 +1394,18 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         End::Line(_) | End::Panic => {}
         End::Off(n) => ended(seen, &format!("power: off, reason {n}"))?,
         End::Reset(n) => ended(seen, &format!("power: reset, reason {n}"))?,
+        End::Rebooted(n) => {
+            let last = format!("power: reset, reason {n}");
+            let first = seen.find(&last).ok_or(format!("no \"{last}\""))?;
+            ended(&seen[..first + last.len()], &last)?;
+        }
         End::Halted => ended(seen, "power: the firmware returned -1, halted")?,
     }
-    let require: Vec<String> = r.require.iter().map(|&l| l.into()).collect();
+    // A machine that went off early may not have come to the end of a script.
+    let awaited = r.script.iter().map(|&(text, _)| text);
+    let awaited = awaited.map(|t| t.strip_prefix(lines::EVER).unwrap_or(t));
+    let require = r.require.iter().copied().chain(awaited);
+    let require: Vec<String> = require.map(|l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
     let counted = || lines::counted(seen, r.times);
     let changed = || lines::changed(seen, r.steady, "; its run's");
@@ -1582,9 +1648,54 @@ mod tests {
             let o = options(r);
             assert_eq!(o.no_reboot, matches!(r.end, End::Reset(_)), "{}", r.name);
             if matches!(r.end, End::Off(_) | End::Reset(_) | End::Halted) {
-                assert_eq!((o.timeout, o.expect), (Some(60), None), "{}", r.name);
-                assert_eq!(r.when, When::Change);
+                assert_eq!(o.expect, None, "{}", r.name);
             }
+            // The kernel's rows are short, and never get to the servers.
+            let kernels = r.args.contains("test.power=");
+            assert_eq!(r.name.starts_with("kernel-"), kernels, "{}", r.name);
+            if kernels && !matches!(r.end, End::Panic) {
+                assert_eq!((o.timeout, r.when), (Some(60), When::Change), "{}", r.name);
+                assert!(o.reject.iter().any(|t| t == COMPLETE), "{}", r.name);
+            }
+            // Every orderly shutdown has a limit of its own.
+            let ordered =
+                !kernels && matches!(r.end, End::Off(_) | End::Reset(_) | End::Rebooted(_));
+            assert_eq!(o.limit_from.is_some(), ordered, "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn a_second_boot_is_told_from_the_first() {
+        let r = Run {
+            end: End::Rebooted(OPERATOR),
+            ..EMPTY
+        };
+        let reset = "power: reset, reason 1\n";
+        let twice = format!("boot complete: 0 entries\n{reset}boot complete: 0 entries\n");
+        assert_eq!(judge(&r, 0, &twice), Ok(()));
+        assert!(judge(&r, 124, &twice).is_err());
+        assert!(judge(&r, 0, &twice.replace("reason 1", "reason 2")).is_err());
+        assert!(judge(&r, 0, &twice.replace("power: reset", "power: off")).is_err());
+        assert!(judge(&r, 0, "boot complete: 0 entries\n").is_err());
+        let o = options(&r);
+        let after = o.expect_after.as_deref();
+        assert!(lines::comes_after(
+            &twice,
+            o.expect.as_ref().unwrap(),
+            after
+        ));
+        assert!(!o.no_reboot);
+    }
+
+    #[test]
+    fn a_script_must_have_come_to_its_end() {
+        for ready in ["ready", "ever:ready"] {
+            let r = Run {
+                script: Box::leak(Box::new([(ready, "poweroff")])),
+                ..*RUNS.iter().find(|r| r.name == "kernel-off").unwrap()
+            };
+            assert!(judge(&r, 0, OFF).is_err());
+            assert_eq!(judge(&r, 0, &format!("ready\n{OFF}")), Ok(()));
         }
     }
 

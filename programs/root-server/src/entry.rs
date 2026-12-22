@@ -242,7 +242,11 @@ impl<'b> Starts<'b> {
             // Each run gets one of its own, just before its spawn.
             if matches!(
                 resource,
-                Resource::Offered | Resource::DeviceControl | Resource::DeviceAuthority
+                Resource::Offered
+                    | Resource::DeviceControl
+                    | Resource::DeviceAuthority
+                    | Resource::RootInterface
+                    | Resource::PowerKey
             ) {
                 continue;
             }
