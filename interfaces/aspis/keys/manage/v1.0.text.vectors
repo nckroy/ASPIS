@@ -16,8 +16,8 @@ ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":
 ok@m-status--reply	ok
 ok@m-status--reply	refused aspis.rpc/1!malformed
 ok@m-status--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
 ok@m-status--results	{"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
 ok@m-status--reply	ok {"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
 ok@m-status--results	{"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
@@ -56,6 +56,8 @@ ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":f
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"reseed"}
 ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"entropy"}
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"entropy"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"storage"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"storage"}
 ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":255}
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":255}
 ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"new_machine"}
@@ -76,8 +78,8 @@ ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":f
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"node":"01122334-4556-6778-899a-abbccddeef00"}
 ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"@10":"AQI"}
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"@10":"AQI"}
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
 err@m-status--results	{ "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
 err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0}
 errc@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0}
@@ -87,15 +89,15 @@ err@m-status--reply	OK {"phase":"deciding","sealing":"none","detects":[],"spare"
 err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0}
 errc@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0}
 err@m-status--reply	ok {"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"entropy","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
 ok@m-wait-points--args	{}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -170,6 +172,7 @@ ok@m-create--reply	failed aspis.keys.manage/1!exists
 ok@m-create--reply	failed aspis.keys.manage/1!no_spare
 ok@m-create--reply	failed aspis.keys.manage/1!no_room
 ok@m-create--reply	failed aspis.keys.manage/1!storage_offline
+ok@m-create--reply	failed aspis.keys.manage/1!unfinished
 ok@m-create--reply	refused aspis.rpc/1!malformed
 ok@m-create--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-create--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
@@ -200,6 +203,7 @@ ok@m-destroy--reply	failed aspis.keys.manage/1!not_now
 ok@m-destroy--reply	failed aspis.keys.manage/1!stopped
 ok@m-destroy--reply	failed aspis.keys.manage/1!no_such_key
 ok@m-destroy--reply	failed aspis.keys.manage/1!storage_offline
+ok@m-destroy--reply	failed aspis.keys.manage/1!unfinished
 ok@m-destroy--reply	refused aspis.rpc/1!malformed
 ok@m-destroy--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-destroy--results	{"@1":"AQI"}
@@ -224,9 +228,11 @@ ok@m-confirm--reply	ok {}
 ok@m-confirm--reply	ok
 ok@m-confirm--reply	failed aspis.keys.manage/1!not_now
 ok@m-confirm--reply	failed aspis.keys.manage/1!stopped
+ok@m-confirm--reply	failed aspis.keys.manage/1!exists
 ok@m-confirm--reply	failed aspis.keys.manage/1!no_such_key
 ok@m-confirm--reply	failed aspis.keys.manage/1!damaged
 ok@m-confirm--reply	failed aspis.keys.manage/1!storage_offline
+ok@m-confirm--reply	failed aspis.keys.manage/1!unfinished
 ok@m-confirm--reply	refused aspis.rpc/1!malformed
 ok@m-confirm--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-confirm--results	{"@1":"AQI"}
@@ -269,9 +275,12 @@ ok@m-certify-node--reply	ok {"certificate":""}
 ok@m-certify-node--reply	ok
 ok@m-certify-node--reply	failed aspis.keys.manage/1!not_now
 ok@m-certify-node--reply	failed aspis.keys.manage/1!stopped
+ok@m-certify-node--reply	failed aspis.keys.manage/1!no_spare
 ok@m-certify-node--reply	failed aspis.keys.manage/1!storage_offline
 ok@m-certify-node--reply	failed aspis.keys.manage/1!other_realm
 ok@m-certify-node--reply	failed aspis.keys.manage/1!bad_realm
+ok@m-certify-node--reply	failed aspis.keys.manage/1!unfinished
+ok@m-certify-node--reply	failed aspis.keys.manage/1!bad_date
 ok@m-certify-node--reply	refused aspis.rpc/1!malformed
 ok@m-certify-node--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-certify-node--results	{"certificate":"AP9B"}
@@ -287,14 +296,15 @@ err@m-certify-node--results	{ "certificate":"AP9B"}
 err@m-certify-node--reply	ok { "certificate":"AP9B"}
 err@m-certify-node--reply	OK {"certificate":"AP9B"}
 ok@e-not-now	{"waits_for":"deciding"}
-ok@e-not-now	{"waits_for":"entropy"}
+ok@e-not-now	{"waits_for":"storage"}
 ok@e-not-now	{"waits_for":"renewing"}
 ok@e-not-now	{"waits_for":"reseed"}
+ok@e-not-now	{"waits_for":"entropy"}
 ok@e-not-now	{"waits_for":255}
 ok@e-not-now	{"waits_for":"deciding","@2":"AQI"}
-ok@e-not-now	{"waits_for":"entropy","@2":"AQI"}
+ok@e-not-now	{"waits_for":"storage","@2":"AQI"}
 err@e-not-now	{ "waits_for":"deciding"}
-err@e-not-now	{ "waits_for":"entropy"}
+err@e-not-now	{ "waits_for":"storage"}
 ok@e-stopped	{}
 ok@e-stopped	{"@1":"AQI"}
 err@e-stopped	{ }
@@ -333,6 +343,14 @@ ok@e-bad-realm	{}
 ok@e-bad-realm	{"@1":"AQI"}
 err@e-bad-realm	{ }
 err@e-bad-realm	{ "@1":"AQI"}
+ok@e-unfinished	{}
+ok@e-unfinished	{"@1":"AQI"}
+err@e-unfinished	{ }
+err@e-unfinished	{ "@1":"AQI"}
+ok@e-bad-date	{}
+ok@e-bad-date	{"@1":"AQI"}
+err@e-bad-date	{ }
+err@e-bad-date	{ "@1":"AQI"}
 ok@t-phase	"deciding"
 ok@t-phase	"renewing"
 ok@t-phase	"serving"

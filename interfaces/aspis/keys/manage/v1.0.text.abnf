@@ -216,6 +216,22 @@ e-bad-realm---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-bad-realm---unknowns = e-bad-realm---unknown *( "," e-bad-realm---unknown )
 
+; error "unfinished": its detail
+e-unfinished = "{" *1( e-unfinished---unknowns ) "}"
+    ; constraint: ascending e-unfinished---unknown-tag
+e-unfinished---unknown = %x22 "@" e-unfinished---unknown-tag %x22 ":" json-bytes
+e-unfinished---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-unfinished---unknowns = e-unfinished---unknown *( "," e-unfinished---unknown )
+
+; error "bad_date": its detail
+e-bad-date = "{" *1( e-bad-date---unknowns ) "}"
+    ; constraint: ascending e-bad-date---unknown-tag
+e-bad-date---unknown = %x22 "@" e-bad-date---unknown-tag %x22 ":" json-bytes
+e-bad-date---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-bad-date---unknowns = e-bad-date---unknown *( "," e-bad-date---unknown )
+
 ; phase
 t-phase---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5
@@ -300,9 +316,9 @@ u1--t-key-state---number = json-uint
     ; constraint: at most 255
 u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" ) %x22 / u1--t-key-state---number
 u1--t-waits-for---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: not one of 1, 2, 3, 4, 5
     ; constraint: at most 255
-u1--t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" ) %x22 / u1--t-waits-for---number
+u1--t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s"storage" ) %x22 / u1--t-waits-for---number
 u2--t-sealing---number = json-uint
     ; constraint: not 0
     ; constraint: at most 255

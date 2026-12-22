@@ -135,20 +135,38 @@ impl Row {
         wrapping_key: &WrappingKey,
         nonce: &[u8; aead::NONCE_LEN],
     ) -> Option<Self> {
+        let public_key = key.verifying_key().to_bytes();
+        Self::seal_octets(
+            about,
+            &PrivateKey::of(key),
+            &public_key,
+            wrapping_key,
+            nonce,
+        )
+    }
+
+    /// The same, from the octets of the key's two halves, which must be a
+    /// pair.
+    pub(crate) fn seal_octets(
+        about: About,
+        private_key: &PrivateKey,
+        public_key: &[u8],
+        wrapping_key: &WrappingKey,
+        nonce: &[u8; aead::NONCE_LEN],
+    ) -> Option<Self> {
         if !about.is_sound() || *nonce == [0; aead::NONCE_LEN] {
             return None;
         }
         let mut row = Self {
             about,
-            public_key: key.verifying_key().to_bytes().to_vec(),
+            public_key: public_key.to_vec(),
             nonce: *nonce,
             wrapped: vec![0; WRAPPED],
         };
         let data = row.associated_data()?;
-        let private = PrivateKey::of(key);
         wrapping_key
             .cipher()
-            .seal(nonce, &data, private.octets(), &mut row.wrapped)
+            .seal(nonce, &data, private_key.octets(), &mut row.wrapped)
             .ok()?;
         Some(row)
     }
@@ -156,13 +174,20 @@ impl Row {
     /// Decrypts the key, and checks it against the public key beside it. The
     /// order is the tag, then the pair.
     pub fn open(&self, wrapping_key: &WrappingKey) -> Result<Box<CompositeSigningKey>, RowError> {
+        self.private_key(wrapping_key)?
+            .open(&self.public_key)
+            .ok_or(RowError::Damaged)
+    }
+
+    /// Decrypts the private key's octets, whose pair isn't checked yet.
+    pub(crate) fn private_key(&self, wrapping_key: &WrappingKey) -> Result<PrivateKey, RowError> {
         let data = self.associated_data().ok_or(RowError::Damaged)?;
         let mut private = PrivateKey::zeros();
         wrapping_key
             .cipher()
             .open(&self.nonce, &data, &self.wrapped, private.octets_mut())
             .map_err(|_| RowError::Damaged)?;
-        private.open(&self.public_key).ok_or(RowError::Damaged)
+        Ok(private)
     }
 
     /// What the row says of its key. Only a key that opens shows that it is

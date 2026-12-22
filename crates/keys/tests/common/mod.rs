@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod model;
+
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
@@ -64,6 +66,24 @@ pub fn hex(s: &str) -> Vec<u8> {
 
 pub fn to_hex(octets: &[u8]) -> String {
     octets.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `text` shows 4 octets in a row of any secret, as hex or as
+/// `Debug` prints octets.
+pub fn shows(text: &str, secrets: &[&[u8]]) -> bool {
+    let plain: String = text
+        .to_lowercase()
+        .split([',', ' ', '\n', '_'])
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    secrets.iter().any(|secret| {
+        secret.windows(4).any(|w| {
+            let decimal: Vec<_> = w.iter().map(u8::to_string).collect();
+            let spaced: Vec<_> = w.iter().map(|b| format!("{b:02x}")).collect();
+            words.contains(&decimal.join(" ")) || words.contains(&spaced.concat())
+        })
+    })
 }
 
 // ---- The wire encoding, by hand (docs/design/call-language.md) ----------

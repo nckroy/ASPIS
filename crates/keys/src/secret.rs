@@ -56,6 +56,13 @@ impl PrivateKey {
         Self(Secret::zeros())
     }
 
+    /// The same key again, for a slot that takes this one's place.
+    pub(crate) fn again(&self) -> Self {
+        let mut out = Self::zeros();
+        out.octets_mut().copy_from_slice(self.octets());
+        out
+    }
+
     pub(crate) fn octets_mut(&mut self) -> &mut [u8; PRIVATE_KEY_LEN] {
         &mut self.0.0
     }

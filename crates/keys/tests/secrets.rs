@@ -11,24 +11,6 @@ use aspis_crypto::composite::CompositeSigningKey;
 use aspis_keys::{Page, PrivateKey, Record, Slot};
 use common::*;
 
-/// Whether `text` shows 4 octets in a row of any secret, as hex or as
-/// `Debug` prints octets.
-fn shows(text: &str, secrets: &[&[u8]]) -> bool {
-    let plain: String = text
-        .to_lowercase()
-        .split([',', ' ', '\n', '_'])
-        .collect::<Vec<_>>()
-        .join(" ");
-    let words: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    secrets.iter().any(|secret| {
-        secret.windows(4).any(|w| {
-            let decimal: Vec<_> = w.iter().map(u8::to_string).collect();
-            let spaced: Vec<_> = w.iter().map(|b| format!("{b:02x}")).collect();
-            words.contains(&decimal.join(" ")) || words.contains(&spaced.concat())
-        })
-    })
-}
-
 fn print(value: &dyn Debug) -> [String; 2] {
     [format!("{value:?}"), format!("{value:#?}")]
 }

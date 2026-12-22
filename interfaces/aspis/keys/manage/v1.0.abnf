@@ -210,6 +210,26 @@ e-bad-realm---tail = tail-count *e-bad-realm---opt
     ; constraint: exactly tail-count e-bad-realm---opt elements
 e-bad-realm---opt = e-bad-realm---unknown
 
+; error "unfinished": its detail
+e-unfinished = e-unfinished---tail
+e-unfinished---unknown = e-unfinished---unknown-tag octets
+e-unfinished---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-unfinished---tail = tail-count *e-unfinished---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-unfinished---opt elements
+e-unfinished---opt = e-unfinished---unknown
+
+; error "bad_date": its detail
+e-bad-date = e-bad-date---tail
+e-bad-date---unknown = e-bad-date---unknown-tag octets
+e-bad-date---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-bad-date---tail = tail-count *e-bad-date---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-bad-date---opt elements
+e-bad-date---opt = e-bad-date---unknown
+
 ; phase
 t-phase = u8
 

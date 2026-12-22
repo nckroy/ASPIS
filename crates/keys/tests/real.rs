@@ -1,0 +1,268 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The key service with real keys: the genesis key's certificate, the
+//! context of each purpose, and four real searches. The keys are the
+//! committed test keys, but for those that are searched for here.
+
+mod common;
+
+use std::sync::LazyLock;
+
+use aspis_crypto::composite::{CompositeSignature, CompositeVerifyingKey, PUBLIC_KEY_LEN};
+use aspis_crypto::hash::sha512;
+use aspis_keys::job::{Found, Job, Outcome};
+use aspis_keys::scheme::{Composite, MAX_CERTIFICATE, Scheme, Statement};
+use aspis_keys::service::{Keys, ManageError, Phase};
+use aspis_keys::{PrivateKey, Purpose};
+use aspis_object_id::ObjectId;
+use aspis_x509::genesis::verify_genesis;
+use aspis_x509::time::life;
+use aspis_x509::{Certificate, PathError, RealmDomain, UnixTime, Validity};
+use common::model::*;
+use common::*;
+
+const NOW: i64 = 1_800_000_000;
+
+fn found(name: &str) -> Found {
+    let key = key(name);
+    Found {
+        private: PrivateKey::copied(&key.private).unwrap(),
+        public: Box::new(key.public.as_slice().try_into().unwrap()),
+    }
+}
+
+fn public(name: &str) -> CompositeVerifyingKey {
+    CompositeVerifyingKey::from_bytes(&key(name).public).unwrap()
+}
+
+/// A service that has made an identity, an operational key, and a key for
+/// each other purpose.
+fn service() -> (World, Keys<World, Composite>, [(Purpose, ObjectId); 4]) {
+    let world = World::new(1);
+    let names = ["genesis", "node", "rpc-ca", "https-ca", "tree", "spare"];
+    world.sim().stock = names.map(found).into();
+    let mut keys = world.start_with::<Composite>(true);
+    settle(&mut keys);
+    let made = Purpose::ALL.map(|purpose| {
+        let key = match purpose {
+            Purpose::Operational => keys.bind(purpose).unwrap(),
+            _ => keys.create(purpose).unwrap(),
+        };
+        settle(&mut keys);
+        (purpose, key)
+    });
+    (world, keys, made)
+}
+
+/// The longest domain name that a realm can have.
+fn longest_realm() -> String {
+    let realm = [&"a".repeat(63)[..]; 3].join(".") + "." + &"b".repeat(57);
+    assert_eq!(realm.len(), 249);
+    realm
+}
+
+/// A signature by each purpose's key verifies in that purpose's context, and
+/// in no other's, nor by another purpose's key.
+#[test]
+fn a_signature_is_good_for_one_purpose() {
+    let (_, mut keys, made) = service();
+    let message = b"a message";
+    let digest = sha512(message);
+    for (purpose, key) in made {
+        let signature = keys.sign(&key, &digest).unwrap();
+        let signature = CompositeSignature::from_bytes(&signature[..]).unwrap();
+        for (other, other_key) in made {
+            let public = keys.public_key(&other_key).unwrap();
+            let public = CompositeVerifyingKey::from_bytes(public).unwrap();
+            let right = public.verify(message, other.context(), &signature);
+            assert_eq!(right.is_ok(), purpose == other, "{purpose:?} as {other:?}");
+        }
+        let own = keys.public_key(&key).unwrap();
+        let own = CompositeVerifyingKey::from_bytes(own).unwrap();
+        for other in Purpose::ALL {
+            let same = other.context() == purpose.context();
+            let right = own.verify(message, other.context(), &signature);
+            assert_eq!(right.is_ok(), same, "{purpose:?} in {other:?}'s context");
+        }
+    }
+    assert_ne!(Purpose::Tree.context(), b"");
+}
+
+/// The certificate is one that every node accepts, with the longest realm
+/// too, and only for this realm, these days and this key.
+#[test]
+fn the_genesis_key_certifies_the_operational_key() {
+    let (world, mut keys, _) = service();
+    let realm = longest_realm();
+    let der = keys.certify_node(&realm, NOW).unwrap();
+    println!("with a realm of 249 octets: {} octets", der.len());
+    assert!(der.len() <= MAX_CERTIFICATE);
+
+    let certificate = Certificate::decode(&der).unwrap();
+    let domain = RealmDomain::parse(&realm).unwrap();
+    let at = |seconds: i64| UnixTime::new(NOW + seconds).unwrap();
+    let genesis = public("genesis");
+    let verify = |key: &CompositeVerifyingKey, realm: &RealmDomain, now| {
+        verify_genesis(&certificate, key, realm, now).map(|s| (s.node(), s.key().to_bytes()))
+    };
+    let node = keys.status().node.unwrap();
+    let right = Ok((node, public("node").to_bytes()));
+    for seconds in [-life::BACKDATE, 0, 7 * life::DAY - life::BACKDATE - 1] {
+        assert_eq!(verify(&genesis, &domain, at(seconds)), right);
+    }
+    for seconds in [-life::BACKDATE - 1, 7 * life::DAY - life::BACKDATE] {
+        assert_eq!(
+            verify(&genesis, &domain, at(seconds)),
+            Err(PathError::Dates)
+        );
+    }
+    let other = RealmDomain::parse(REALM).unwrap();
+    verify(&genesis, &other, at(0)).unwrap_err();
+    verify(&public("spare"), &domain, at(0)).unwrap_err();
+
+    // A repeat is another certificate, with a serial number of its own.
+    let again = keys.certify_node(&realm, NOW).unwrap();
+    let again = Certificate::decode(&again).unwrap();
+    assert_ne!(again.serial(), certificate.serial());
+
+    // The realm holds after a start.
+    let refused = Err(ManageError::OtherRealm);
+    assert_eq!(keys.certify_node(REALM, NOW), refused);
+    drop(keys);
+    world.reboot();
+    world.sim().stock = vec![found("workload")];
+    let mut keys = world.start_with::<Composite>(true);
+    until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
+    assert_eq!(keys.certify_node(REALM, NOW), refused);
+    keys.certify_node(&realm, NOW).unwrap();
+}
+
+/// A genesis key never certifies itself.
+#[test]
+fn the_genesis_key_is_not_its_own_operational_key() {
+    let genesis = key("genesis");
+    let open = genesis.open();
+    let realm = RealmDomain::parse(REALM).unwrap();
+    let at = UnixTime::new(NOW).unwrap();
+    let certify = |key: &[u8], serial: &[u8; 16], random: &[u8; 112]| {
+        let statement = Statement {
+            realm: &realm,
+            key,
+            at,
+            validity: Validity::issued(at, life::NODE).unwrap(),
+            serial,
+        };
+        Composite::certify(&open, &statement, random)
+    };
+    assert!(certify(&key("node").public, &[1; 16], &[1; 112]).is_some());
+    assert!(certify(&genesis.public, &[1; 16], &[1; 112]).is_none());
+    // Octets that nobody filled.
+    assert!(certify(&key("node").public, &[0; 16], &[1; 112]).is_none());
+    assert!(certify(&key("node").public, &[1; 16], &[0; 112]).is_none());
+}
+
+/// Octets that nobody filled make no signature.
+#[test]
+fn a_signature_refuses_zeros() {
+    let open = key("node").open();
+    for part in [0..32, 32..64, 64..112] {
+        let mut random = [1; 112];
+        random[part].fill(0);
+        assert!(Composite::sign(&open, &DIGEST, b"", &random).is_none());
+    }
+    assert!(Composite::sign(&open, &DIGEST, b"", &[1; 112]).is_some());
+    let half = PrivateKey::copied(&key("node").private).unwrap();
+    assert!(Composite::open(&half, &key("tree").public).is_none());
+}
+
+/// What the four searches of this file find.
+static SEARCHED: LazyLock<Vec<(Vec<u8>, [u8; PUBLIC_KEY_LEN])>> = LazyLock::new(|| {
+    (1..=4u8)
+        .map(|n| {
+            let job = Job::new();
+            assert!(!job.run(), "nobody asked");
+            assert!(job.ask(&std::array::from_fn(|i| n.wrapping_mul(31) ^ i as u8)));
+            assert!(job.run());
+            assert!(!job.run(), "it was asked once");
+            let Outcome::Found(found) = job.take() else {
+                panic!("seed {n} finds nothing");
+            };
+            (found.private.octets().to_vec(), *found.public)
+        })
+        .collect()
+});
+
+/// Four real searches, and a service that lives on what they find.
+#[test]
+fn real_searches() {
+    let world = World::new(2);
+    let again = |(private, public): &(Vec<u8>, [u8; PUBLIC_KEY_LEN])| Found {
+        private: PrivateKey::copied(private).unwrap(),
+        public: Box::new(*public),
+    };
+    world.sim().stock = SEARCHED.iter().map(again).collect();
+    let mut keys = world.start_with::<Composite>(true);
+    settle(&mut keys);
+    let tree = keys.create(Purpose::Tree).unwrap();
+    settle(&mut keys);
+    assert_eq!(world.see().searches, 4);
+    keys.sign(&tree, &DIGEST).unwrap();
+    keys.certify_node(REALM, NOW).unwrap();
+    // Four keys, each of them another.
+    for (n, a) in SEARCHED.iter().enumerate() {
+        assert!(
+            SEARCHED
+                .iter()
+                .skip(n + 1)
+                .all(|b| a.0 != b.0 && a.1 != b.1)
+        );
+    }
+}
+
+/// Nothing that the service says of itself, to a client, to the log or to a
+/// debugger, has an octet of a key in it.
+#[test]
+fn the_service_shows_no_secret() {
+    let (world, mut keys, made) = service();
+    let mut texts = vec![format!("{keys:?} {keys:#?}")];
+    let mut say = |text: String| texts.push(text);
+    say(format!("{:?} {:?}", keys.status(), keys.list()));
+    for (purpose, key) in made {
+        say(format!("{:?} {:?}", keys.bind(purpose), keys.info(&key)));
+        say(format!("{:?}", keys.create(purpose)));
+    }
+    say(format!("{:?}", keys.world().job()));
+    // The machine changes in the middle, and every answer after that.
+    let row = made[3].1;
+    world.sim().resume();
+    say(format!("{:?}", keys.sign(&row, &DIGEST).unwrap_err()));
+    world.sim().become_a_copy();
+    say(format!("{:?}", keys.sign(&row, &DIGEST).unwrap_err()));
+    say(format!("{:?} {keys:?}", keys.destroy(&row)));
+    until(&mut keys, "the end", |k| k.wants_reboot());
+    say(format!(
+        "{:?} {keys:?} {:?}",
+        keys.status(),
+        world.see().notes
+    ));
+    say(format!(
+        "{:?} {:?}",
+        found("node"),
+        Outcome::Found(found("node"))
+    ));
+
+    let slot = world.see().disk.slot[0].clone();
+    let mut secrets: Vec<Vec<u8>> = ["genesis", "node", "tree", "rpc-ca", "https-ca", "spare"]
+        .iter()
+        .map(|name| key(name).private.clone())
+        .collect();
+    secrets.extend((0..4).map(|row| wrapping_key_in(&slot, row).unwrap().to_vec()));
+    let secrets: Vec<&[u8]> = secrets.iter().map(|s| &s[..]).collect();
+    // The search finds one that is printed.
+    assert!(shows(&format!("{:?}", &secrets[1][100..120]), &secrets));
+    assert!(shows(&to_hex(secrets[7]), &secrets));
+    for text in &texts {
+        assert!(!shows(text, &secrets), "a secret is shown: {text}");
+    }
+}

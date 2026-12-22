@@ -155,3 +155,23 @@ e-unknown-serial---tail = tail-count *e-unknown-serial---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-unknown-serial---opt elements
 e-unknown-serial---opt = e-unknown-serial---unknown
+
+; error "volume_offline": its detail
+e-volume-offline = e-volume-offline---tail
+e-volume-offline---unknown = e-volume-offline---unknown-tag octets
+e-volume-offline---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-volume-offline---tail = tail-count *e-volume-offline---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-volume-offline---opt elements
+e-volume-offline---opt = e-volume-offline---unknown
+
+; error "media_error": its detail
+e-media-error = e-media-error---tail
+e-media-error---unknown = e-media-error---unknown-tag octets
+e-media-error---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-media-error---tail = tail-count *e-media-error---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-media-error---opt elements
+e-media-error---opt = e-media-error---unknown

@@ -1,8 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a node's key service stores, and what each of its keys is for
-//! (C25; ADR 0021, rule 5; ADR 0069, rules 4 and 5).
+//! The node's key service, but for its threads, its messages and its memory:
+//! what it stores, what each of its keys is for, and what it does (C25; ADR
+//! 0021, rule 5; ADR 0069, rules 4 and 5).
+//!
+//! What it does is [`Keys`], which is one thread's. Its program calls it
+//! for each message and whenever a wait ends:
+//!
+//! - [`service`]: the five phases, the start, and the methods of
+//!   `aspis.keys` and `aspis.keys.manage`.
+//! - [`decide`]: whether a start finds this machine's own disk.
+//! - [`world`]: the traits for all that is outside.
+//! - [`job`]: how the search for a key is asked of a second thread.
+//! - [`scheme`]: the signatures.
+//!
+//! What it stores:
 //!
 //! - [`slot`]: the genesis slot (ADR 0077, rule 4). It holds the node's
 //!   genesis key, a wrapping key for each other key, and what tells this
@@ -45,16 +58,23 @@
 
 extern crate alloc;
 
+pub mod decide;
+pub mod job;
 mod octets;
 pub mod purpose;
 pub mod row;
+pub mod scheme;
 pub mod secret;
+pub mod service;
 pub mod slot;
+pub mod world;
 
 pub use octets::Unknown;
 pub use purpose::Purpose;
 pub use row::{About, Page, Row, RowError};
+pub use scheme::{Composite, Scheme};
 pub use secret::{PrivateKey, Record, WrappingKey};
+pub use service::Keys;
 pub use slot::{Signs, Slot, SlotError, WrappingKeys};
 
 /// The rows of the key table.
