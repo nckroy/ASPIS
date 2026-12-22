@@ -6,8 +6,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
+use aspis_pci::node::{self, Kept, RADIX, SLOTS, slot};
 use aspis_pci::place::next;
-use aspis_pci::unit::{NoUnit, OWN_SLOTS, SLOTS};
+use aspis_pci::unit::NoUnit;
 use aspis_pci::{Fault, Step, UNITS, Units, Window, scan};
 use common::{Bus, Model, WINDOW_BUS};
 
@@ -54,7 +57,8 @@ fn qemus_bars() {
 }
 
 /// Eight functions with six BARs of 32 bits each: the most that the driver
-/// ever holds.
+/// ever keeps. Each capability has a slot of its own in the CNode, at each
+/// `open` the same.
 #[test]
 fn the_most_there_can_be() {
     let functions = (0..UNITS as u8).map(|n| {
@@ -67,14 +71,33 @@ fn the_most_there_can_be() {
     let (mut bus, mut units, steps) = placed(Bus::new(functions), 16 << 20);
     assert_eq!(steps.len(), 48);
     let mut most = 0;
+    let mut last = BTreeSet::new();
     for owner in [1, 2] {
         for role in 1..=8 {
             units.by_role(role).unwrap().open(&mut bus, owner).unwrap();
-            most = most.max(bus.slots());
+            let kept = bus.kept();
+            let taken: BTreeSet<_> = kept.iter().map(|&(u, k)| slot(u, k).unwrap()).collect();
+            assert_eq!(taken.len(), kept.len(), "two have one slot");
+            assert!(taken.iter().all(|&s| s < 1 << RADIX));
+            most = most.max(taken.len());
+            last = taken;
         }
     }
-    assert_eq!(most + OWN_SLOTS, SLOTS);
-    assert_eq!(SLOTS, 115);
+    assert_eq!((most, last.len()), (SLOTS, SLOTS));
+}
+
+#[test]
+fn slots_have_bounds() {
+    assert_eq!(slot(UNITS - 1, Kept::Bar(5)), Some(SLOTS as u64 - 1));
+    assert_eq!(slot(1, Kept::Device), Some(node::UNIT_SLOTS as u64));
+    for (unit, what) in [
+        (UNITS, Kept::Device),
+        (0, Kept::Handler(3)),
+        (0, Kept::Bar(6)),
+        (usize::MAX, Kept::Translation),
+    ] {
+        assert_eq!(slot(unit, what), None);
+    }
 }
 
 #[test]

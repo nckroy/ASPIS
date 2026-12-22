@@ -12,6 +12,7 @@
 //! - [`unit`](mod@unit): a function that a driver may open, and the order in
 //!   which `open` and a stop take it from one driver and give it to the
 //!   next;
+//! - [`node`]: which slot of the driver's CNode holds what;
 //! - [`fuzz`]: the entry function of the fuzz target `pci-config`.
 //!
 //! **A device is not trusted.** What it says is read once, each walk has a
@@ -37,6 +38,7 @@ mod bars;
 pub mod config;
 pub mod fuzz;
 mod msix;
+pub mod node;
 pub mod place;
 pub mod scan;
 pub mod unit;

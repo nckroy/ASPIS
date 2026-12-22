@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use aspis_pci::config::{command, register};
 use aspis_pci::fuzz::QEMU;
+use aspis_pci::node::Kept;
 use aspis_pci::unit::Device;
 use aspis_pci::{Bar, Config, Machine, Place, Plan, Sleep, Units};
 use kmem::untyped::{ObjectType, Untyped};
@@ -254,12 +255,19 @@ impl Bus {
         }
     }
 
-    /// The capability slots that the driver holds for its units.
-    pub fn slots(&self) -> usize {
-        let device = |vectors: &u8| 1 + usize::from(self.its) + usize::from(*vectors);
-        2 * self.units.len()
-            + self.objects.len()
-            + self.devices.iter().flatten().map(device).sum::<usize>()
+    /// What the driver keeps for its units, each with its unit.
+    pub fn kept(&self) -> Vec<(usize, Kept)> {
+        let bars = self.objects.keys();
+        let mut all: Vec<_> = bars.map(|&(u, b)| (u.into(), Kept::Bar(b))).collect();
+        for (unit, vectors) in self.devices.iter().enumerate() {
+            let Some(vectors) = *vectors else { continue };
+            all.push((unit, Kept::Device));
+            if self.its {
+                all.push((unit, Kept::Translation));
+            }
+            all.extend((0..vectors).map(|v| (unit, Kept::Handler(v))));
+        }
+        all
     }
 
     fn step(&mut self) {

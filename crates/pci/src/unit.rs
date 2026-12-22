@@ -30,25 +30,13 @@
 //! that to the end of its job, and to the next run's scan.
 
 use crate::{
-    BARS, Bar, Config, Function, Memory, Msix, Sleep, VECTORS,
+    Bar, Config, Function, Memory, Msix, Sleep,
     config::{command, register},
     msix::{ENABLE, ENTRY, MASK_ALL, MASKED},
 };
 
 /// Most functions that have a role.
 pub const UNITS: usize = 8;
-
-/// The capability slots of one unit: two pieces of untyped memory, the
-/// device, the interrupt translation object, the handlers, and the memory of
-/// its BARs.
-pub const UNIT_SLOTS: usize = 2 + 1 + 1 + VECTORS + BARS;
-/// The driver's own: its two regions, device control, the memory of the
-/// configuration space, its untyped memory, its eventcount, and five for the
-/// copies that one answer sends.
-pub const OWN_SLOTS: usize = 2 + 1 + 1 + 1 + 1 + 5;
-/// All that the driver ever holds at once. Its CNode has 128.
-pub const SLOTS: usize = UNITS * UNIT_SLOTS + OWN_SLOTS;
-const _: () = assert!(SLOTS == 115);
 
 /// After it starts a function-level reset, the driver leaves the function
 /// alone for this long, in milliseconds (PCI Express Base Specification 6.0,
