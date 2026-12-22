@@ -180,13 +180,23 @@ pub enum Seq<'a, T> {
     Owned(Vec<T>),
 }
 
-/// A decoded sequence's elements' octets, and how they were read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A decoded sequence's elements' octets, and how they were read. It prints
+/// its count alone: only the elements' own type knows which of the octets
+/// are `[sensitive]`, and [`Seq`] prints those.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct WireSeq<'a> {
     raw: &'a [u8],
     count: u32,
     minor: u16,
     mode: Mode,
+}
+
+impl fmt::Debug for WireSeq<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WireSeq")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, T> Seq<'a, T> {

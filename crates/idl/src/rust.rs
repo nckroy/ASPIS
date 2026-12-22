@@ -984,6 +984,35 @@ impl Gen<'_, '_> {
             .collect()
     }
 
+    /// `Debug` for a struct with a `[sensitive]` field, in place of a
+    /// derived one: `..` stands for the field's value, and never shows
+    /// whether one was given. `fields` gives each field's name and whether
+    /// it is sensitive. An open struct's fields of a newer minor are hidden
+    /// too, since this binding can't tell which of them are sensitive.
+    fn redacting_debug(&mut self, header: &str, name: &str, fields: &[(&str, bool)], open: bool) {
+        self.l("/// Prints `..` for a `[sensitive]` field.");
+        self.open(format!("{header} {{"));
+        self.open("fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {");
+        self.l(format!("f.debug_struct({})", lit(name)));
+        self.depth += 1;
+        for (field, sensitive) in fields {
+            let value = if *sensitive {
+                "::core::format_args!(\"..\")".to_string()
+            } else {
+                format!("self.{}", snake(field))
+            };
+            self.l(format!(".field({}, &{value})", lit(field)));
+        }
+        if open {
+            self.l(".field(\"unknown_\", &::core::format_args!(\"..\"))");
+        }
+        self.l(".finish()");
+        self.depth -= 1;
+        self.close("}");
+        self.close("}");
+        self.l("");
+    }
+
     fn body(&mut self, ctx: &Ctx, name: &str, docs: &[String], b: &Body<'_>) {
         let u = b.unit;
         let fields = self.fields(b);
@@ -1001,9 +1030,15 @@ impl Gen<'_, '_> {
         };
         let reader = if lt { "'a" } else { "'_" };
 
-        // The struct.
+        // The struct. One with a `[sensitive]` field prints itself without
+        // it.
+        let secret = fields.iter().any(|f| f.f.sensitive());
         self.docs(docs);
-        self.l("#[derive(Debug, Clone, PartialEq)]");
+        self.l(if secret {
+            "#[derive(Clone, PartialEq)]"
+        } else {
+            "#[derive(Debug, Clone, PartialEq)]"
+        });
         self.open(format!("pub struct {name}{def_g} {{"));
         for f in &fields {
             let fd = f.f.field.docs.clone();
@@ -1017,6 +1052,19 @@ impl Gen<'_, '_> {
         }
         self.close("}");
         self.l("");
+        if secret {
+            let bounds = match (lt, k) {
+                (true, true) => "<'a, K: ::core::fmt::Debug>",
+                (false, true) => "<K: ::core::fmt::Debug>",
+                _ => impl_lt,
+            };
+            let header = format!("impl{bounds} ::core::fmt::Debug for {name}{gen_g}");
+            let named: Vec<(&str, bool)> = fields
+                .iter()
+                .map(|f| (f.f.field.name.name.as_str(), f.f.sensitive()))
+                .collect();
+            self.redacting_debug(&header, name, &named, !b.closed);
+        }
 
         // Decoding and JSON, on decoded values.
         self.open(format!("impl{impl_lt} {name}{dec_g} {{"));

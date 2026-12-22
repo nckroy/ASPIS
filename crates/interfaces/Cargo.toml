@@ -76,3 +76,7 @@ required-features = ["alloc"]
 [[test]]
 name = "kernel"
 path = "tests/kernel.rs"
+
+[[test]]
+name = "redaction"
+path = "tests/redaction.rs"

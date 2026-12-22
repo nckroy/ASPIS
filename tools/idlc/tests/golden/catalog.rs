@@ -989,7 +989,7 @@ pub mod v1 {
             pub const INFO: rt::meta::MethodInfo = rt::meta::MethodInfo { number: NUMBER, since: SINCE, local: false };
 
             #[doc = " The method's parameters."]
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Clone, PartialEq)]
             pub struct Request<'a, K = rt::cap::CapRef> {
                 pub definition: K,
                 pub length: u32,
@@ -997,6 +997,19 @@ pub mod v1 {
                 pub dry_run: ::core::option::Option<bool>,
                 /// Tail fields unknown at the minor it was read at, preserved ("Rules for readers").
                 pub unknown_: rt::view::Unknown<'a>,
+            }
+
+            /// Prints `..` for a `[sensitive]` field.
+            impl<'a, K: ::core::fmt::Debug> ::core::fmt::Debug for Request<'a, K> {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    f.debug_struct("Request")
+                        .field("definition", &self.definition)
+                        .field("length", &self.length)
+                        .field("proof", &::core::format_args!(".."))
+                        .field("dry_run", &self.dry_run)
+                        .field("unknown_", &::core::format_args!(".."))
+                        .finish()
+                }
             }
 
             impl<'a> Request<'a, rt::cap::CapRef> {
