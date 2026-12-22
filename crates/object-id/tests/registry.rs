@@ -160,21 +160,6 @@ fn rows_are_consistent() {
     assert_eq!(well_known::lookup(0x0004).usage, Use::Held);
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0215), Some("aspis.boot.manifest"));
-    // M4's records take numbers of their own, past those that M3's take.
-    // C31 binds the policy decision point, and C27 the authorization tree's
-    // records.
-    assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
-    assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
-    for (first, last) in [
-        (0x0216, 0x0218),
-        (0x021a, 0x021d),
-        (0x021f, 0x0223),
-        (0x0228, 0x022a),
-        (0x022c, 0x0fff),
-    ] {
-        assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
-        assert_eq!(well_known::lookup(first).last, last);
-    }
     assert_eq!(well_known::name_of(0x0002), Some("aspis.base"));
     assert_eq!(well_known::name_of(0x020f), Some("aspis.collection"));
     assert_eq!(well_known::name_of(0x0210), Some("aspis.directory"));
@@ -185,6 +170,24 @@ fn rows_are_consistent() {
     assert_eq!((ty.first, ty.last, ty.usage), (0x1001, 0x1001, Use::Type));
     assert_eq!(ty.name, None);
     assert_eq!(well_known::number_of("aspis.directory"), Some(0x0210));
+    // M4's records take numbers of their own, past those that M3's take. C27
+    // binds the authorization tree's records, C31 the policy decision point,
+    // and C34a the time service's three.
+    assert_eq!(well_known::name_of(0x0218), Some("aspis.time"));
+    assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
+    assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
+    assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
+    assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
+    for (first, last) in [
+        (0x0216, 0x0217),
+        (0x021a, 0x021d),
+        (0x021f, 0x0223),
+        (0x022a, 0x022a),
+        (0x022c, 0x0fff),
+    ] {
+        assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
+        assert_eq!(well_known::lookup(first).last, last);
+    }
     assert_eq!(well_known::lookup(0x8004).usage, Use::NodeService);
     assert_eq!(well_known::lookup(0x8005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0001), Some("aspis.rpc"));
@@ -238,7 +241,7 @@ fn reserved_and_node_ids_follow_the_table() {
     assert_eq!(well_known::node(Uuid::MAX, well_known::NODE), None);
     assert_eq!(well_known::node(Uuid::NIL, well_known::NODE), None);
     // Spare node numbers have no class yet, so no ID.
-    assert_eq!(well_known::node(v8(), 0xf002), None);
+    assert_eq!(well_known::node(v8(), 0xf003), None);
 }
 
 #[test]
@@ -272,6 +275,9 @@ fn named_constructors() {
     let root = well_known::root_directory(v8()).unwrap();
     assert_eq!(root.class(), Class::DIRECTORY);
     assert_eq!(root.sequence(), 0xf001);
+    let clock = well_known::clock_record(v8()).unwrap();
+    assert_eq!(clock.class(), Class::GENERAL);
+    assert_eq!(clock.sequence(), 0xf002);
     assert_eq!(well_known::node_object(Uuid::MAX), None);
     // Reserved IDs sort after every derived authority's (ADR 0070,
     // Consequences).

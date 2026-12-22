@@ -173,12 +173,20 @@ pub const DIRECTORY_RECORD: u16 = 0x022b;
 /// since the interface [`DIRECTORY_INTERFACE`] has the same name and
 /// [`number_of`] finds a number by its name.
 pub const DIRECTORY_TYPE: u16 = 0x1001;
+/// `aspis.time`, the time service's interface for whoever needs a date
+/// (ADR 0088). C34a names it.
+pub const TIME: u16 = 0x0218;
 /// `aspis.pdp`, the policy decision point's interface (ADR 0019, rule 2).
 /// C31 names it.
 pub const PDP: u16 = 0x021e;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
+/// `aspis.time.control`, through which a clock's driver and an
+/// administrator set the time (ADR 0088). C34a names it.
+pub const TIME_CONTROL: u16 = 0x0228;
+/// `aspis.time.date`, the type of a date (ADR 0088). C34a names it.
+pub const TIME_DATE: u16 = 0x0229;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -193,6 +201,9 @@ pub const NAME_SERVICE: u16 = 0x8004;
 pub const NODE: u16 = 0xf000;
 /// The node's root directory, under the node's authority.
 pub const ROOT_DIRECTORY: u16 = 0xf001;
+/// The object that holds the time service's stored record, under the node's
+/// authority (ADR 0088).
+pub const CLOCK_RECORD: u16 = 0xf002;
 
 /// Which authority a row's numbers are under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -383,7 +394,8 @@ pub const TABLE: &[Assignment] = &[
     bound(SEQUENCE, "aspis.sequence"),
     bound(BIND_GRANTS, "aspis.bind.grants"),
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
-    spare(0x0216, 0x0218),
+    spare(0x0216, 0x0217),
+    bound(TIME, "aspis.time"),
     bound(NET_LINK, "aspis.net.link"),
     spare(0x021a, 0x021d),
     bound(PDP, "aspis.pdp"),
@@ -392,7 +404,9 @@ pub const TABLE: &[Assignment] = &[
     bound(BLOCK, "aspis.block"),
     bound(DEVICES, "aspis.devices"),
     bound(WATCHDOG, "aspis.watchdog"),
-    spare(0x0228, 0x022a),
+    bound(TIME_CONTROL, "aspis.time.control"),
+    bound(TIME_DATE, "aspis.time.date"),
+    spare(0x022a, 0x022a),
     bound(DIRECTORY_RECORD, "aspis.directory.record"),
     spare(0x022c, 0x0fff),
     built_in(0x1000, 0x1000),
@@ -408,7 +422,8 @@ pub const TABLE: &[Assignment] = &[
     row(0x9000, 0xefff, None, None, Use::Unassigned, None),
     node_object_row(NODE, Class::NODE),
     node_object_row(ROOT_DIRECTORY, Class::DIRECTORY),
-    row(0xf002, 0xffff, N, None, Use::Spare, None),
+    node_object_row(CLOCK_RECORD, Class::GENERAL),
+    row(0xf003, 0xffff, N, None, Use::Spare, None),
 ];
 
 /// Stands in for a number [`TABLE`] doesn't cover. It covers every one,
@@ -535,4 +550,10 @@ pub fn node_object(authority: Uuid) -> Option<ObjectId> {
 /// if that isn't a version 8 UUID.
 pub fn root_directory(authority: Uuid) -> Option<ObjectId> {
     node(authority, ROOT_DIRECTORY)
+}
+
+/// The ID of the object that holds the time service's stored record, under
+/// the node's `authority`, or `None` if that isn't a version 8 UUID.
+pub fn clock_record(authority: Uuid) -> Option<ObjectId> {
+    node(authority, CLOCK_RECORD)
 }

@@ -32,6 +32,7 @@ use aspis_call::{
 use aspis_interfaces::aspis::{
     bind::v1::{self as bind, methods::bind as bound},
     catalog::v1 as catalog,
+    time::{control::v1 as time_control, v1 as time},
 };
 use aspis_object_id::ObjectId;
 use idl::{ast::MemberKind, conformance::Judged, schema::Schema, schema::Top, value};
@@ -183,6 +184,8 @@ tables![
     aspis_interfaces::aspis::entropy::v1,
     idl_fixtures::org::example::shelf::v1,
     aspis_interfaces::aspis::pdp::v1,
+    aspis_interfaces::aspis::time::v1,
+    aspis_interfaces::aspis::time::control::v1,
 ];
 
 /// A channel whose every call an error reply answers.
@@ -646,8 +649,8 @@ pub struct Method {
 macro_rules! methods {
     ($($at:ident { $($m:ident [$($hide:literal),*]),+ $(,)? })+) => {
         /// The methods whose texts are written: every method of
-        /// `aspis.bind`, `aspis.catalog` and the two fixtures that have
-        /// one of every shape.
+        /// `aspis.bind`, `aspis.catalog`, the two fixtures that have one of
+        /// every shape, and the time service's two (C34a).
         pub const METHODS: &[Method] = &[$($(Method {
             module: &$at::MODULE,
             name: stringify!($m),
@@ -679,6 +682,8 @@ methods! {
         get ["secret"], put ["secret"], tail [], give [], big [], notify [],
         later_op [], newest [], count ["more"],
     }
+    time { now [], status [], wait_points [] }
+    time_control { submit [], clock [], confirm [] }
 }
 
 /// The kinds of `call-text`.
