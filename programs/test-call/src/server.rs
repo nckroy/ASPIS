@@ -46,7 +46,7 @@ static SERVED: [Served; 2] = [
 ];
 
 /// For three clients at a time, each with a grant of its own.
-const LIMITS: Limits = Limits {
+pub const LIMITS: Limits = Limits {
     slots: 64,
     runtime_slots: 16,
     grants: 3,
@@ -77,7 +77,7 @@ const LIMITS: Limits = Limits {
 type Small<'s> = Server<'s, Rt, Bootstrap, 3, 4, 32, 4, 24, 8>;
 
 /// The server is one object, which has no ID.
-struct Itself;
+pub struct Itself;
 
 impl Objects for Itself {
     fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
@@ -147,7 +147,7 @@ impl v1::Server for Adder<'_, '_, '_> {
 }
 
 /// The slot of a capability that came as an argument.
-fn slot(cx: &Ctx<'_, CSlot>, r: CapRef) -> CSlot {
+pub fn slot(cx: &Ctx<'_, CSlot>, r: CapRef) -> CSlot {
     match cx.cap(r) {
         Some(CapIn::Slot(c)) => *c,
         other => panic!("an argument came as {other:?}"),
@@ -357,6 +357,7 @@ impl Service<CSlot> for Adder<'_, '_, '_> {
 
 /// Serves for good (the program's `mode::SERVE` and `mode::TALLY`), on the
 /// endpoint that CAPS names `endpoint`, or on one of its own.
+#[inline(never)]
 pub fn serve(start: &mut Start<'_>, caller: &Calls<'_>, epoch: u16, tally: bool) -> ! {
     let given = start.cap("endpoint").and_then(|a| start.slot(a));
     let endpoint = given.unwrap_or_else(|| make(start.untyped, caller.space, Obj::Endpoint));

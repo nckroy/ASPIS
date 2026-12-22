@@ -16,11 +16,12 @@ use aspis_kil_format::word;
 use aspis_rt::{
     cspace,
     ipc::Delivered,
-    kernel::Endpoint,
+    kernel::{Endpoint, SchedContext, Thread, Untyped},
     slots::{CSlot, Slots},
 };
 use aspis_session::{
     Kernel, Rt,
+    guardian::{Guards, Unbound, Unheard},
     kernel::{RecvError, ReplyError, WaitError, call_result, recv_result, send_result},
 };
 use aspis_startup_block::SelfRecord;
@@ -278,6 +279,86 @@ fn a_message_too_long_is_refused_here() {
     assert_eq!(name(&e), ("malformed", Some(Outcome::Refused)));
     k.nb_send(on, &long);
     assert!(seen.borrow().is_empty());
+}
+
+/// Unbinding tells a guardian whose budget ran out. Only "invalid argument",
+/// the kernel's "not bound", says that it was the caller's.
+#[test]
+fn every_status_of_a_guardians_calls() {
+    let (_p, k, mut slots) = process();
+    let (on, reply) = (slots.alloc().unwrap(), slots.alloc().unwrap());
+    let (worker, spare) = (Thread::from(Slot(7)), SchedContext::from(Slot(8)));
+    let piece = Untyped::from(Slot(9));
+    let _seen = scripted();
+    for s in statuses() {
+        WORD.set(word_of(call::THREAD_UNBIND_CONTEXT, s));
+        let want = match s & !DELIVERED {
+            7 => Unbound::NotBound,
+            _ => Unbound::Other,
+        };
+        assert_eq!(k.unbind(worker), Err(want), "status {s:#x}");
+        WORD.set(word_of(call::THREAD_BIND_CONTEXT, s));
+        assert!(!k.bind(worker, spare), "status {s:#x}");
+        WORD.set(word_of(call::UNTYPED_RETYPE, s));
+        assert!(!k.make_reply(piece, reply), "status {s:#x}");
+        WORD.set(word_of(call::ENDPOINT_REPLY_RECV, s));
+        let want = match s & !DELIVERED {
+            1 => Unheard::Failed(RecvError::Canceled),
+            2 => Unheard::TimedOut,
+            3 => Unheard::Failed(RecvError::EndpointGone),
+            4 => Unheard::Failed(RecvError::NoCapability),
+            8 => Unheard::Failed(RecvError::Busy),
+            _ => Unheard::Failed(RecvError::Other),
+        };
+        let r = Guards::reply_recv(&k, on, reply, Some(9));
+        assert_eq!(r, Err(want), "status {s:#x}");
+        // A mark that can't be read is no mark.
+        WORD.set(word_of(call::ENDPOINT_CALLS_ONLY, s));
+        assert_eq!(k.calls_only(on), None, "status {s:#x}");
+    }
+}
+
+/// What a passive server and its guardian ask of the kernel.
+#[test]
+fn a_guardian_asks_for_what_it_is_told() {
+    let (p, k, mut slots) = process();
+    let page = p.page();
+    let [on, reply, cap] = three(&mut slots);
+    let receive = three(&mut slots);
+    let (worker, spare) = (Thread::from(Slot(70)), SchedContext::from(Slot(80)));
+    let seen = recorder(|_| Answer {
+        word: 0,
+        output: vec![0, 0],
+    });
+    assert_eq!(k.unbind(worker), Ok(()));
+    assert!(k.bind(worker, spare) && k.delete_reply(reply));
+    assert!(k.make_reply(Untyped::from(Slot(90)), reply));
+    assert!(Guards::reply_recv(&k, on, reply, Some(77)).is_ok());
+    let c = seen.borrow_mut().drain(..).collect::<Vec<_>>();
+    let at = |i: usize| (c[i].interface, c[i].target);
+    assert_eq!(at(0), (iface::THREAD, 70));
+    assert_eq!((at(1), &c[1].input[..]), ((iface::THREAD, 70), &[80][..]));
+    assert_eq!(at(2), (iface::CNODE, reply.root));
+    // One reply object, in the slot that the last one had.
+    assert_eq!(at(3), (iface::UNTYPED, 90));
+    let n = [reply.root, reply.node_index, reply.node_depth.into()];
+    assert_eq!(c[3].input[2..], [&n[..], &[reply.offset, 1]].concat());
+    // No octets, no capabilities, and its own deadline.
+    assert_eq!(at(4), (iface::ENDPOINT, on.address));
+    assert_eq!(c[4].input, [reply.address, 0, 77]);
+    assert_eq!(c.len(), 5);
+
+    // An answer's capabilities go with it, and what comes has other slots.
+    let caps = [None, Some(cap), None];
+    let r = Kernel::reply_recv(&k, on, reply, b"answer!!", &caps, &receive);
+    assert!(r.is_ok());
+    let c = seen.borrow_mut().pop().unwrap();
+    assert_eq!(c.input, [reply.address, 8 | 1 << 10, 0]);
+    assert_eq!(page.read_word(buffer::CAPS), cap.address);
+    for (i, s) in receive.iter().enumerate() {
+        let index = page.read_word(buffer::RECV_SLOTS + 24 * i + 8);
+        assert_eq!(index, s.index);
+    }
 }
 
 /// A debug build stops at a status that the library doesn't know. Any other

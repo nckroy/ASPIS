@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: what the passive server of
+//! `programs/test-call` serves in the in-QEMU tests (C21). It is never
+//! published, and has no lock.
+
+// Its object ID is an example, as org.example.calls's is, with the next
+// sequence number. Both majors have it.
+
+[id(org.example.passive), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca2-01-0006-ca11ca11ca), version(1.0), local]
+interface passive {
+    /// Works for `work` microseconds of processor time. `runs` is how many
+    /// times this method or `hold` has run, this time included, and `took`
+    /// the microseconds from its start to its end. Running it twice shows,
+    /// so the server keeps its answer.
+    @1 run(work: u32) -> (runs: u32, took: u64);
+
+    /// Waits until `gate` has a count, whatever the caller's deadline.
+    @2 hold(gate: cap<aspis.kernel.eventcount/1, read>) -> (runs: u32);
+
+    /// What the server has seen. `rescues` is its guardian's count.
+    ///
+    /// Of the requests that came after a rescue, but for the first two after
+    /// each, `settled` found that nothing but their callers' time was used
+    /// since the request before, and `late` that the server's spare time was.
+    [readonly]
+    @3 counts() -> (runs: u32, rescues: u64, settled: u32, late: u32);
+}

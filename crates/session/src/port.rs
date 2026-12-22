@@ -33,6 +33,11 @@
 //! most. A dup needs that limit, since a client's request may have no
 //! deadline. A badge that is made too late to be told of stays until its
 //! session ends.
+//!
+//! **A passive server's port calls nobody** ([`crate::server`], "A passive
+//! server"). It refuses the dup before anything is sent, so the reply that
+//! needed it becomes the error that a failed dup gives. With no dup there is
+//! no badge to close.
 
 use core::cell::{Cell, RefCell};
 
@@ -89,6 +94,8 @@ pub struct ServerPort<'a, K: Kernel> {
     copies: Cell<Copies>,
     /// For the long answers.
     buffers: &'a [Buffer<'a, K>],
+    /// It makes no call to another server.
+    passive: bool,
 }
 
 impl<'a, K: Kernel> ServerPort<'a, K> {
@@ -98,6 +105,7 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
         receive: Three,
         copier: Option<K::Copier>,
         buffers: &'a [Buffer<'a, K>],
+        passive: bool,
     ) -> Self {
         ServerPort {
             caller: caller.clone(),
@@ -109,6 +117,7 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
             copier: RefCell::new(copier),
             copies: Cell::default(),
             buffers,
+            passive,
         }
     }
 
@@ -274,6 +283,9 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
     }
 
     fn dup(&self, session: &CSlot) -> Result<CSlot, LocalError> {
+        if self.passive {
+            return Err(internal(Outcome::Refused));
+        }
         self.within(&self.dups, |left| {
             // The served request's deadline holds too, when it is earlier.
             let end = Deadline::At(self.now().saturating_add(left));
@@ -284,9 +296,11 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
     /// It is tried once. One that fails leaves the badge until its session
     /// ends.
     fn close(&self, session: CSlot) {
-        self.within(&self.closes, |left| {
-            self.channel(session, left).session_close();
-        });
+        if !self.passive {
+            self.within(&self.closes, |left| {
+                self.channel(session, left).session_close();
+            });
+        }
         self.space().discard(self.kernel(), session);
     }
 

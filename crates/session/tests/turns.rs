@@ -33,7 +33,7 @@ fn world() -> (Node, Desk, Client) {
 fn turn(desk: &Desk, deadline: Option<u64>) -> Turn {
     let mut buf = [0; 960];
     let (mut server, mut shop) = (desk.server.borrow_mut(), desk.shop.borrow_mut());
-    server.turn_until(&mut *shop, &mut buf, deadline)
+    server.turn_until(&mut shop, &mut buf, deadline)
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_deadline_ends_no_method() {
     node.serve(&desk.k, desk.endpoint, move || {
         let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
         let by = clock.now() + 10;
-        let t = server.turn_until(&mut *shop, &mut [0; 960], Some(by));
+        let t = server.turn_until(&mut shop, &mut [0; 960], Some(by));
         assert_eq!(t, Turn::Message);
         seen.set(seen.get() + 1);
     });

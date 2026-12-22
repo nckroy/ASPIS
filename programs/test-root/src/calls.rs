@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! R19 to R29: the call protocol between real processes (C18; ADR 0064; ADR
-//! 0066; ADR 0071; ADR 0072).
+//! 0066; ADR 0071; ADR 0072). And R41 to R47, a passive server (C21;
+//! [`passive`]).
 //!
 //! Each step spawns `programs/test-call`, as a server, as a client, or both,
 //! by a mode in its environment. The program is their manager: it serves
@@ -21,6 +22,8 @@
     clippy::result_large_err,
     reason = "a call's error is returned by value, as aspis-session returns it"
 )]
+
+mod passive;
 
 use aspis_call::{
     MAX_INLINE,
@@ -97,6 +100,15 @@ mod mode {
     pub const LEFT: u8 = b'F';
     pub const TAKE: u8 = b'T';
     pub const RULES: u8 = b'K';
+    pub const PASSIVE: u8 = b'V';
+    pub const HOLDS: u8 = b'Q';
+    pub const RUNS_OUT: u8 = b'M';
+    pub const MEANWHILE: u8 = b'J';
+    pub const LONG: u8 = b'Z';
+    pub const CROWD: u8 = b'U';
+    pub const REFUSES: u8 = b'X';
+    pub const FIRST: u8 = b'I';
+    pub const HUNDRED: u8 = b'1';
 }
 
 /// The interface that the children's server serves, `org.example.calls`: its
@@ -107,8 +119,9 @@ const CALLS: [u8; 32] = [
 ];
 
 /// How long the program waits for a child, in milliseconds: longer than a
-/// child's call may take, 5 s, so that a child whose call failed can say so.
-const PATIENCE_MS: u64 = 7_000;
+/// child's call may take, 5 s, or 10 s
+/// in the passive server's steps, so that a child whose call failed can say so.
+const PATIENCE_MS: u64 = 12_000;
 
 /// What the call children of a step share of a core, in microseconds of each
 /// 10 ms: more than the other steps' children, whose work is less, and as
@@ -184,9 +197,13 @@ impl Kernel for Patient {
         on: CSlot,
         reply: CSlot,
         message: &[u8],
+        caps: &Caps,
         receive: &Three,
     ) -> Result<Delivered, RecvError> {
-        self.0.reply_recv(on, reply, message, receive)
+        self.0.reply_recv(on, reply, message, caps, receive)
+    }
+    fn calls_only(&self, on: CSlot) -> Option<bool> {
+        self.0.calls_only(on)
     }
     fn mint(&self, from: CSlot, to: CSlot, badge: u64) -> Result<(), LocalError> {
         self.0.mint(from, to, badge)
@@ -454,6 +471,9 @@ struct As {
     core: usize,
     /// A server's.
     epoch: u8,
+    /// How many milliseconds a passive server's worker works before its first
+    /// receive.
+    burn: u8,
 }
 
 /// One with a session, on the first core.
@@ -461,6 +481,7 @@ const MANAGED: As = As {
     session: true,
     core: 0,
     epoch: 1,
+    burn: 0,
 };
 /// One without.
 const ALONE: As = As {
@@ -516,8 +537,10 @@ impl<'a> Calls<'_, '_, 'a> {
             }
         });
         self.spawned += 1;
-        // The mode, then a prefix that no other process has, then the epoch.
-        let mut env = [mode, b'c', b'a', b'l', b'l', 0, 0, 0, 0, what.epoch];
+        // The mode, then a prefix that no other process has, then the rest.
+        let mut env = [
+            mode, b'c', b'a', b'l', b'l', 0, 0, 0, 0, what.epoch, what.burn,
+        ];
         env[5..9].copy_from_slice(&self.spawned.to_be_bytes());
         let sc = Sched {
             core: what.core,
@@ -668,21 +691,37 @@ impl<'a> Calls<'_, '_, 'a> {
 
     fn server_as(&mut self, mode: u8, what: As, caps: &[(&str, u64)]) -> (Child, Minter<'a>) {
         let server = self.spawn(mode, what, caps);
-        assert_eq!(self.hears(&server, &[&server]), Said::Announced);
+        let minter = self.starts(&server);
+        (server, minter)
+    }
+
+    /// Hears a server announce its grant minter, and then that it is ready.
+    fn starts(&mut self, server: &Child) -> Minter<'a> {
+        assert_eq!(self.hears(server, &[server]), Said::Announced);
         let Some(minter) = self.desk.minter.take() else {
             panic!("no grant minter");
         };
-        assert_eq!(self.hears(&server, &[&server]), Said::Ready);
-        let minter = grants::Client {
+        assert_eq!(self.hears(server, &[server]), Said::Ready);
+        grants::Client {
             channel: Session::new(&self.caller, minter, grants::MINOR),
-        };
-        (server, minter)
+        }
     }
 
     /// Mints a grant that allows these majors of the server's interface, each
     /// with these action groups, or with every method.
     fn grant(
         &mut self,
+        server: (&Child, &mut Minter<'a>),
+        number: u32,
+        allows: &[(u16, Option<&[Str<'_>]>)],
+    ) -> CSlot {
+        self.grant_of(CALLS, server, number, allows)
+    }
+
+    /// The same, of the interface with this object ID.
+    fn grant_of(
+        &mut self,
+        interface: [u8; 32],
         (server, minter): (&Child, &mut Minter<'a>),
         number: u32,
         allows: &[(u16, Option<&[Str<'_>]>)],
@@ -706,7 +745,7 @@ impl<'a> Calls<'_, '_, 'a> {
             let req = minting::allow::Request {
                 number,
                 allows: grants::types::Allowed {
-                    interface: CALLS,
+                    interface,
                     major,
                     groups: groups.map(Seq::Slice),
                     unknown_: unknown(),
@@ -1054,9 +1093,37 @@ fn rules(c: &mut Calls<'_, '_, '_>) {
     }
 }
 
+/// A step: its number, how many children it has at once, at most, and what
+/// it does.
+type Step = (u64, u64, fn(&mut Calls<'_, '_, '_>));
+
 /// Runs R19 to R29. `slots` are the program's own free root slots, and
 /// `control` has a scheduling control for each core.
 pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
+    let steps: [Step; 11] = [
+        (19, 2, ready),
+        (20, 2, configure),
+        (21, 2, bind),
+        (22, 2, dup),
+        (23, 2, end_sessions),
+        (24, 3, nest),
+        (25, 2, again),
+        (26, 3, goes),
+        (27, 3, stream),
+        (28, 3, left),
+        (29, 2, rules),
+    ];
+    all(l, slots, control, &steps);
+}
+
+/// Runs R41 to R47, the passive server's ([`passive`]).
+pub fn run_passive(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
+    all(l, slots, control, &passive::STEPS);
+}
+
+/// Runs these steps, as the manager of their children, and gives the slots
+/// back.
+fn all(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl], steps: &[Step]) {
     let hz = match time::frequency() {
         Ok(hz) => hz,
         Err(e) => panic!("clock/frequency: {e:?}"),
@@ -1105,18 +1172,11 @@ pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
         at_once: 1,
         first: true,
     };
-    c.step(19, 2, ready);
-    c.step(20, 2, configure);
-    c.step(21, 2, bind);
-    c.step(22, 2, dup);
-    c.step(23, 2, end_sessions);
-    c.step(24, 3, nest);
-    c.step(25, 2, again);
-    c.step(26, 3, goes);
-    c.step(27, 3, stream);
-    c.step(28, 3, left);
-    c.step(29, 2, rules);
+    for &(n, at_once, f) in steps {
+        c.step(n, at_once, f);
+    }
     drop(c);
     l.remove(reply);
     l.remove(endpoint);
+    *slots = own.into_slots();
 }

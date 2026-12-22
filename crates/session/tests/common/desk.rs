@@ -7,7 +7,8 @@
 //! ran. Clients are processes of their own ([`Client`]).
 //!
 //! A wide one ([`Desk::wide`]) has methods with long messages too, and what
-//! it needs for them.
+//! it needs for them. A passive one ([`Loop::Passive`]) has no one-way method,
+//! and a guardian that the fake kernel plays.
 
 // Each test binary uses a part of it.
 #![allow(dead_code)]
@@ -16,6 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
+    sync::atomic::AtomicU64,
 };
 
 use aspis_call::{
@@ -24,14 +26,16 @@ use aspis_call::{
     grants::Groups,
     limits::{Bound, Limits, Served, Table, Timing},
     loans::Loan,
-    server::{Host, Issue, Service},
+    server::{Core, Host, Issue, Service},
     session::Object,
     stream::{BatchWriter, StreamOpen},
     streams::{Pulled, Source},
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Server, Session, Space, Stop, Turn,
+    Buffer, Caller, Guarded, Kernel, Long, LongParts, NotServing, Parts, Passive, Server,
+    ServerPort, Session, Space, Stop, Turn,
+    guardian::STARTED,
     ids::Prefix,
     port::Copies,
     testing::{EVENTCOUNT, MEMORY, Node, Op, Thread},
@@ -234,6 +238,20 @@ static WIDE: InterfaceMeta = InterfaceMeta {
     ..COUNTER
 };
 
+/// The same interface, without the one-way method.
+static CALLS: InterfaceMeta = InterfaceMeta {
+    methods: &[
+        COUNTER.methods[0],
+        COUNTER.methods[1],
+        COUNTER.methods[3],
+        COUNTER.methods[4],
+        COUNTER.methods[5],
+        COUNTER.methods[6],
+        COUNTER.methods[7],
+    ],
+    ..COUNTER
+};
+
 static KERNEL: InterfaceMeta = InterfaceMeta {
     name: "org.example.kernel",
     id: [0xFA; 32],
@@ -257,6 +275,11 @@ pub static SERVED: [Served; 1] = [Served {
 
 pub static SERVED_WIDE: [Served; 1] = [Served {
     meta: &WIDE,
+    highest_minor: 0,
+}];
+
+pub static SERVED_CALLS: [Served; 1] = [Served {
+    meta: &CALLS,
     highest_minor: 0,
 }];
 
@@ -302,6 +325,51 @@ pub const T: Timing = Timing::at(1_000);
 
 /// A server with the tables that [`LIMITS`] needs.
 pub type Small = Server<'static, Thread, Bootstrap, 1, 5, 40, 20, 24, 20>;
+
+/// A passive one.
+pub type SmallPassive = Passive<'static, Thread, Bootstrap, 1, 5, 40, 20, 24, 20>;
+
+/// A desk's server.
+#[allow(clippy::large_enum_variant)]
+pub enum Either {
+    Active(Small),
+    Passive(SmallPassive),
+}
+
+type Inside<'a> = (
+    &'a mut Core<CSlot, Bootstrap, 1, 5, 40, 20, 24, 20>,
+    &'a ServerPort<'static, Thread>,
+);
+
+impl Either {
+    pub fn split(&mut self) -> Inside<'_> {
+        match self {
+            Either::Active(s) => s.split(),
+            Either::Passive(s) => s.split(),
+        }
+    }
+
+    pub fn run(&mut self, shop: &mut Shop, buf: &mut [u8]) -> Stop {
+        match self {
+            Either::Active(s) => s.run(shop, buf),
+            Either::Passive(s) => s.run(shop, buf),
+        }
+    }
+
+    pub fn turn(&mut self, shop: &mut Shop, buf: &mut [u8]) -> Turn {
+        match self {
+            Either::Active(s) => s.turn(shop, buf),
+            Either::Passive(_) => panic!("a passive server has no turns"),
+        }
+    }
+
+    pub fn turn_until(&mut self, shop: &mut Shop, buf: &mut [u8], deadline: Option<u64>) -> Turn {
+        match self {
+            Either::Active(s) => s.turn_until(shop, buf, deadline),
+            Either::Passive(_) => panic!("a passive server has no turns"),
+        }
+    }
+}
 
 static OBJECT: CapType = CapType {
     interface: MEMORY,
@@ -731,6 +799,8 @@ pub fn caller(k: &Thread, space: &'static Space, prefix: Prefix) -> Caller<'stat
 pub enum Loop {
     Run,
     Turn,
+    /// A passive server's.
+    Passive,
 }
 
 /// A process's thread, its space, and its slots that the test filled.
@@ -815,8 +885,12 @@ pub struct Desk {
     pub k: Thread,
     pub endpoint: CSlot,
     pub reply: CSlot,
-    pub server: Rc<RefCell<Small>>,
+    pub server: Rc<RefCell<Either>>,
     pub shop: Rc<RefCell<Shop>>,
+    /// The count of a passive server's guardian, and the badges that the
+    /// server's plain sends came on.
+    pub rescues: &'static AtomicU64,
+    pub starts: Rc<RefCell<Vec<u64>>>,
     pub accounts: Vec<Payer>,
     /// What stopped the loop each time but a cancel, and the advances.
     pub seen: Rc<RefCell<Vec<Turn>>>,
@@ -838,6 +912,18 @@ pub fn start(p: Parts<'static, '_, Thread>, process: &Process) -> Result<Small, 
     Small::start(p, &caller, Bootstrap)
 }
 
+/// The same, a passive one, whose guardian counts in `rescues` and hears on
+/// `started`.
+pub fn start_passive(
+    p: Parts<'static, '_, Thread>,
+    process: &Process,
+    rescues: &'static AtomicU64,
+    started: CSlot,
+) -> Result<SmallPassive, NotServing> {
+    let caller = caller(&process.k, process.space, || Some(*b"server01"));
+    Small::start_passive(p, &caller, Bootstrap, Guarded { rescues, started })
+}
+
 /// What long messages need, in slots from 30 on. A server that serves is its
 /// node's as long as it lasts, so all of it is there for good.
 pub fn long_parts(process: &mut Process, shares: Table) -> LongParts<'static, 'static, Thread> {
@@ -853,6 +939,22 @@ pub fn long_parts(process: &mut Process, shares: Table) -> LongParts<'static, 's
         loans: Vec::leak(loans),
         shares,
     }
+}
+
+/// A process that receives on a timeout endpoint, and keeps the badges. The
+/// server's copy is for its plain send.
+fn guardian(node: &Node, to: (&Thread, CSlot), starts: Rc<RefCell<Vec<u64>>>) {
+    let k = node.process();
+    let [endpoint, reply] = [1, 2].map(|i| k.slot(i));
+    k.endpoint(endpoint);
+    k.reply_object(reply);
+    node.give((&k, endpoint), to, Rights::WRITE, STARTED);
+    let (by, receive) = (k.clone(), [101, 102, 103].map(|i| k.slot(i)));
+    node.serve(&by, endpoint, move || {
+        while let Ok(d) = k.recv(endpoint, reply, &receive, None) {
+            starts.borrow_mut().push(d.badge);
+        }
+    });
 }
 
 impl Desk {
@@ -877,7 +979,17 @@ impl Desk {
             p.served = &SERVED_WIDE;
             p.long = Some(long_parts(&mut process, shares));
         }
-        let mut server = start(p, &process).unwrap();
+        let rescues: &'static AtomicU64 = Box::leak(Box::default());
+        let starts: Rc<RefCell<Vec<u64>>> = Rc::default();
+        let mut server = if how == Loop::Passive {
+            p.served = &SERVED_CALLS;
+            k.mark(endpoint, rescues);
+            let started = process.fix(6);
+            guardian(node, (&k, started), starts.clone());
+            Either::Passive(start_passive(p, &process, rescues, started).unwrap())
+        } else {
+            Either::Active(start(p, &process).unwrap())
+        };
         let accounts = (0..3).map(|_| server.split().0.open_account().unwrap());
         let accounts = accounts.collect();
         let shop = Shop {
@@ -910,6 +1022,8 @@ impl Desk {
             reply,
             server: Rc::new(RefCell::new(server)),
             shop: Rc::new(RefCell::new(shop)),
+            rescues,
+            starts,
             accounts,
             seen: Rc::default(),
         };
@@ -926,8 +1040,8 @@ impl Desk {
             let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
             loop {
                 let t = match how {
-                    Loop::Run => Turn::Stop(server.run(&mut *shop, &mut buf)),
-                    Loop::Turn => server.turn(&mut *shop, &mut buf),
+                    Loop::Run | Loop::Passive => Turn::Stop(server.run(&mut shop, &mut buf)),
+                    Loop::Turn => server.turn(&mut shop, &mut buf),
                 };
                 match t {
                     // The fake's way to say that nothing waits.
@@ -1018,6 +1132,7 @@ impl Desk {
             Op::Revoke(_) => Some("revoke"),
             Op::CancelSends(_) => Some("cancel_sends"),
             Op::Call(_) => Some("call"),
+            Op::Send(_) => Some("send"),
             Op::Map { .. } => Some("map"),
             Op::ReadMemory(_) => Some("read"),
             Op::Unmap => Some("unmap"),

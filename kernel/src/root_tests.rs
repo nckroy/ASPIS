@@ -600,26 +600,31 @@ crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R39 passes, or `SKIPPED | n` for
-/// one that doesn't apply with no IOMMU, then [`DONE`]; on a panic,
-/// `u64::MAX` and then its message, up to 32 little-endian words
+/// `STEP | n` as each of its steps R0 to R47 passes, but for [`MISSING`], or
+/// `SKIPPED | n` for one that doesn't apply with no IOMMU, then [`DONE`]; on
+/// a panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 40;
+const STEPS: u64 = 48;
+/// The step that isn't here yet: another chunk's.
+const MISSING: u64 = 40;
 const SKIPPED: u64 = 0x5300;
+/// The high 32 bits of a number for the log: then come the step and the
+/// number, 16 bits each. A step may report some before it passes.
+const NOTE: u64 = 0x4e4f_5445;
 
 /// What the test puts in the UART's receive FIFO for R30 to read:
 /// `programs/test-root` holds the same octets.
 const TYPED: &[u8] = b"aspis";
 const DONE: u64 = 0x52_444f_4e45;
 
-/// The longest the test waits for the test root program: 60 s of the
+/// The longest the test waits for the test root program: 120 s of the
 /// virtual count, well inside `cargo xtask test`'s QEMU timeout of 300 s. The
 /// program takes 5 to 7 s on a fast host. On a slow one its time grows by more
 /// than the host is slower, since its children have a small part of a core
 /// each: 4 times slower, it took 31 s.
-const WAIT_S: u64 = 60;
+const WAIT_S: u64 = 120;
 
 /// The test root program's message after its panic report, from the
 /// little-endian words that follow `u64::MAX`.
@@ -654,7 +659,8 @@ fn stopped() -> bool {
 /// the boot did, binds its context again, and configures it to 4 ms in
 /// 10 ms on the boot core. The children the program spawns, and the thread
 /// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
-/// at once. Those of the call steps, R19 to R29, share 6 ms of the 10. So the
+/// at once. Those of the call steps, R19 to R29 and R41 to R47, share 6 ms of
+/// the 10. So the
 /// boot core's share admits them whatever the core count.
 ///
 /// The program has no fault endpoint: a fault panics, naming it
@@ -667,6 +673,7 @@ pub fn root_server() {
     use crate::sched::context;
     use crate::sched::object::UserContext;
     use crate::testing::report;
+    use core::fmt::Write as _;
     let p = placed();
     let first = cboot::root_slot(cboot::FIRST_THREAD);
     let t = Tcb(crate::sched::boot::first_thread());
@@ -719,7 +726,9 @@ pub fn root_server() {
     crate::uart::write("\n");
     report::clear();
     thread::resume(first).unwrap_or_else(|e| panic!("can't resume the root server: {e:?}"));
-    let held = driver::run_until(stopped, crate::timer::frequency() * WAIT_S);
+    let (from, hz) = (crate::timer::now(), crate::timer::frequency());
+    let held = driver::run_until(stopped, hz * WAIT_S);
+    let ms = (crate::timer::now() - from) * 1_000 / hz;
     // The program stays as it stopped: suspended, its children gone.
     // Room for every step, the end, and a panic's 33 words.
     let mut values = [0u64; 128];
@@ -764,16 +773,24 @@ pub fn root_server() {
     if !isolated {
         crate::uart::write("  (no IOMMU: R33 and R35 to R38, isolation, don't apply)\n");
     }
+    for v in values.iter().filter(|v| **v >> 32 == NOTE) {
+        let (step, number) = (v >> 16 & 0xffff, v & 0xffff);
+        let mut line = crate::log::Line::new();
+        let _ = writeln!(line, "  (R{step}: {number} rescues)");
+        crate::uart::write(line.as_str());
+    }
+    let mut line = crate::log::Line::new();
+    let _ = writeln!(line, "  (the test root program took {ms} ms)");
+    crate::uart::write(line.as_str());
+    let steps = || values.iter().copied().filter(|v| v >> 32 != NOTE);
     let expected = (0..STEPS)
+        .filter(|&k| k != MISSING)
         .map(|k| match k {
             33 | 35..=38 if !isolated => SKIPPED | k,
             _ => STEP | k,
         })
         .chain([DONE]);
-    assert!(
-        values.iter().copied().eq(expected),
-        "the root server reported {values:x?}"
-    );
+    assert!(steps().eq(expected), "the root server reported {values:x?}");
     if crate::testing::keep_core() {
         print_core(&p);
     }

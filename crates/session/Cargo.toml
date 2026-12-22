@@ -45,6 +45,8 @@ kinterface.workspace = true
 # against, over kcap's test world.
 kcap.workspace = true
 kmem.workspace = true
+# The kernel's own encoder of the faults that a guardian decodes.
+kmsg.workspace = true
 
 [lints]
 workspace = true
@@ -88,6 +90,14 @@ path = "tests/stream.rs"
 [[test]]
 name = "server"
 path = "tests/server.rs"
+
+[[test]]
+name = "passive"
+path = "tests/passive.rs"
+
+[[test]]
+name = "guardian"
+path = "tests/guardian.rs"
 
 [[test]]
 name = "long"

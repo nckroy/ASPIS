@@ -8,6 +8,10 @@
 //! every process is back. Bodies are short and long, both ways, and so are a
 //! stream's items.
 //!
+//! The same against a passive server, which has no long messages: its callers
+//! leave at any point of their requests, some before its first instruction,
+//! and several wait at once.
+//!
 //! Then a fixed run of long messages, with a fault at every operation that
 //! either side makes.
 //!
@@ -97,6 +101,7 @@ struct World {
     peers: Vec<Peer>,
     seen: BTreeMap<&'static str, u64>,
     raw: u64,
+    passive: bool,
 }
 
 fn count(seen: &mut BTreeMap<&'static str, u64>, what: &'static str) {
@@ -105,10 +110,18 @@ fn count(seen: &mut BTreeMap<&'static str, u64>, what: &'static str) {
 
 impl World {
     fn new(run: u64) -> World {
+        World::make(run, false)
+    }
+
+    fn make(run: u64, passive: bool) -> World {
         let mut rng = Rng((run + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let node = Node::new();
         let mut how = || rng.pick(&[Loop::Run, Loop::Turn]);
-        let (mut desk, other) = (Desk::wide(&node, how(), FEW), Desk::new(&node, how()));
+        let (mut desk, other) = if passive {
+            (Desk::new(&node, Loop::Passive), Desk::new(&node, how()))
+        } else {
+            (Desk::wide(&node, how(), FEW), Desk::new(&node, how()))
+        };
         desk.shares(&other);
         let peers = (0..3).map(|n| {
             let mut client = Client::new(&node, n);
@@ -129,7 +142,72 @@ impl World {
             peers: peers.collect(),
             seen: BTreeMap::new(),
             raw: 0,
+            passive,
         }
+    }
+
+    /// Several calls wait at a passive server at once. Some of their callers
+    /// leave as soon as the kernel has delivered the call, or while its
+    /// method runs. Then those send the same request again. An answer that
+    /// arrived is forgotten, unless another caller left meanwhile, and one
+    /// that didn't is there still.
+    fn crowd(&mut self, i: usize, at: &str) {
+        let (rng, p) = (&mut self.rng, &mut self.peers[i]);
+        let k = p.client.k.clone();
+        let on = *p.mine[rng.below(p.mine.len() as u64) as usize].cap();
+        if k.holds(on).is_none() {
+            return;
+        }
+        // What is left of an earlier step's.
+        k.no_faults();
+        let shop = &self.desk.shop;
+        let takes = std::mem::replace(&mut shop.borrow_mut().takes, 10);
+        // As many as a badge may keep answers for, or none is refused here.
+        let mut all = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            self.raw += 1;
+            let mut id = [0xEE; 16];
+            id[8..].copy_from_slice(&self.raw.to_be_bytes());
+            let octets = request(RUN, RequestId(id), 0, &body(ask(0), &[]));
+            let posted = k.post(on, &octets);
+            let to = k.clone();
+            match rng.below(4) {
+                0 => {
+                    let hook = move || to.leave(posted);
+                    self.desk.k.on_arrival(hook);
+                }
+                1 => {
+                    self.desk.k.on_arrival(|| {});
+                    let in_it = self.node.now() + 1 + 10 * all.len() as u64;
+                    self.node.at(in_it, move || to.leave(posted));
+                }
+                _ => self.desk.k.on_arrival(|| {}),
+            }
+            all.push((octets, posted));
+        }
+        // It serves them all, and then this one.
+        let slots = [101, 102, 103].map(|i| k.slot(i));
+        let push = |octets: &[u8]| {
+            let r = k.call(on, octets, &[None; 3], &slots, Some(k.now() + 500));
+            r.unwrap_or_else(|e| panic!("{at}: {e:?}"))
+        };
+        self.raw += 1;
+        let mut id = [0xEE; 16];
+        id[8..].copy_from_slice(&self.raw.to_be_bytes());
+        push(&request(PEEK, RequestId(id), 0, &body(ask(0), &[])));
+        for (octets, posted) in all {
+            let ended = k.ended(posted);
+            let ended = ended.unwrap_or_else(|| panic!("{at}: a call that waits"));
+            count(
+                &mut self.seen,
+                if ended.is_some() { "posted" } else { "left" },
+            );
+            if ended.is_none() {
+                // Shop checks that it doesn't run twice.
+                push(&octets);
+            }
+        }
+        shop.borrow_mut().takes = takes;
     }
 
     /// Something else of the peer's: another badge, a stream, or an end.
@@ -407,8 +485,8 @@ impl World {
             let f = rng.pick(&Fault::ALL);
             k.fault([(rng.below(2) == 0).then_some(f)]);
         }
-        // The server's own calls go wrong too.
-        if rng.below(8) == 0 {
+        // The server's own calls go wrong too. A passive one makes none.
+        if rng.below(8) == 0 && !self.passive {
             self.desk.k.fault([rng.pick(&Fault::ALL)]);
         }
         let mut opts = CallOptions::new(match rng.below(3) {
@@ -569,6 +647,58 @@ fn clients_and_a_server_over_the_kernel() {
         "no buffer for an item",
         "too_large",
         "overloaded",
+    ] {
+        assert!(seen.get(what).is_some_and(|n| *n > 5), "{what}: {seen:?}");
+    }
+}
+
+#[test]
+fn clients_and_a_passive_server() {
+    let mut seen = BTreeMap::new();
+    for run in 0..runs(200) {
+        let mut w = World::make(run, true);
+        // The server's one send, which must not go wrong here.
+        w.other_step(0);
+        w.crowd(0, "the start");
+        for step in 0..STEPS {
+            let i = w.rng.below(3) as usize;
+            let at = format!("run {run}, step {step}");
+            if w.rng.below(3) == 0 || w.peers[i].mine.is_empty() {
+                w.other_step(i);
+            } else if w.rng.below(4) == 0 {
+                w.crowd(i, &at);
+            } else {
+                w.call_step(i, &at);
+            }
+            let most = w.rng.pick(&[10, 200, 200, 2_000, 70_000]);
+            let by = w.rng.below(most);
+            w.node.pass(by);
+        }
+        let ops = w.desk.did();
+        assert!(!ops.contains(&"reply"), "run {run}: a plain reply");
+        assert!(!ops.contains(&"call"), "run {run}: a call");
+        assert_eq!(w.desk.starts.borrow().len(), 1, "run {run}");
+        for (what, n) in &w.seen {
+            *seen.entry(*what).or_insert(0) += n;
+        }
+        w.end(&format!("run {run}"));
+    }
+    println!("{seen:?}");
+    for what in [
+        "answered",
+        "own",
+        "canceled",
+        "deadline_passed",
+        "indeterminate",
+        "session_ended",
+        "internal",
+        "close",
+        "dup",
+        "pull",
+        "raw",
+        "dead",
+        "posted",
+        "left",
     ] {
         assert!(seen.get(what).is_some_and(|n| *n > 5), "{what}: {seen:?}");
     }

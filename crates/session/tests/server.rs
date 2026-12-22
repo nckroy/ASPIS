@@ -568,8 +568,8 @@ fn an_answers_memory_is_long_enough_or_nothing_is_received() {
                     let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
                     let mut buf = vec![0; room];
                     seen.borrow_mut().push(match run {
-                        true => Turn::Stop(server.run(&mut *shop, &mut buf)),
-                        false => server.turn(&mut *shop, &mut buf),
+                        true => Turn::Stop(server.run(&mut shop, &mut buf)),
+                        false => server.turn(&mut shop, &mut buf),
                     });
                 });
                 desk.did();
@@ -1005,7 +1005,7 @@ fn an_advances_count_isnt_a_badge() {
         assert_eq!(did[..2], ["recv", "recv"]);
         assert_eq!(did.iter().filter(|d| d.starts_with("reply")).count(), 1);
         let seen = match how {
-            Loop::Run => vec![],
+            Loop::Run | Loop::Passive => vec![],
             Loop::Turn => vec![Turn::Advance(badge)],
         };
         assert_eq!(*desk.seen.borrow(), seen);
@@ -1027,7 +1027,7 @@ fn a_program_ends_sessions_after_an_advance() {
     node.serve(&desk.k, desk.endpoint, move || {
         loop {
             let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
-            match server.turn(&mut *shop, &mut buf) {
+            match server.turn(&mut shop, &mut buf) {
                 Turn::Message => {}
                 Turn::Advance(_) => {
                     let (core, port) = server.split();
@@ -1077,7 +1077,7 @@ fn a_program_that_stops_has_answered() {
         node.serve(&desk.k, desk.endpoint, move || {
             loop {
                 let (mut server, mut shop) = (server.borrow_mut(), shop.borrow_mut());
-                let t = server.turn(&mut *shop, &mut buf);
+                let t = server.turn(&mut shop, &mut buf);
                 seen.borrow_mut().push(t);
                 // Whatever else a turn says ends it too, so that a server
                 // that is wrong fails here and doesn't loop.
@@ -1229,7 +1229,7 @@ fn a_busy_reply_object_that_nothing_held_is_broken() {
     desk.node.serve(&desk.k, desk.endpoint, move || {
         k.recv(on, reply, &slots, None).unwrap();
         let mut shop = shop.borrow_mut();
-        let t = server.borrow_mut().turn(&mut *shop, &mut [0; 960]);
+        let t = server.borrow_mut().turn(&mut shop, &mut [0; 960]);
         *end.borrow_mut() = Some(t);
     });
     let octets = request(RUN, id(1), 0, &body(ask(0), &[]));
@@ -1323,7 +1323,7 @@ fn a_messages_calls_to_other_servers_share_their_time() {
         n.pass(600);
         let t = server
             .borrow_mut()
-            .turn(&mut *shop.borrow_mut(), &mut [0; 960]);
+            .turn(&mut shop.borrow_mut(), &mut [0; 960]);
         assert_eq!(t, Turn::Message);
         n.stop(&k, on);
     });
@@ -1367,7 +1367,7 @@ fn closes_share_a_second_that_each_message_renews() {
         n.pass(600);
         let t = theirs
             .borrow_mut()
-            .turn(&mut *shop.borrow_mut(), &mut [0; 960]);
+            .turn(&mut shop.borrow_mut(), &mut [0; 960]);
         assert_eq!(t, Turn::Message);
         n.stop(&k, on);
     });

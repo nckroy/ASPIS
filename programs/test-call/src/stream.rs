@@ -125,6 +125,7 @@ fn by_hand(caller: &Calls<'_>, c: &mut Two<'_>, other: &mut Two<'_>) {
 /// Reads a stream: once by hand, then with [`Pull`]. It advances the
 /// eventcount that CAPS names `got` before it goes for each item, so that a
 /// lost wakeup has no later item to make up for it.
+#[inline(never)]
 pub fn read(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut b = Binder::new(caller, named(start, "grant"));
     let (mut c, mut other) = (two(&mut b), two(&mut b));
@@ -154,6 +155,7 @@ pub fn read(start: &mut Start<'_>, caller: &Calls<'_>) {
 /// after its cue than the one before. It binds at the first cue, and closes
 /// its session at the one after the last. It doesn't sleep in between, since
 /// a sleep can take longer than the pull that the item is to come after.
+#[inline(never)]
 pub fn push(start: &mut Start<'_>, caller: &Calls<'_>) {
     let got = named(start, "got");
     passes(caller, got, 1);

@@ -8,9 +8,10 @@
 //! for each process that a step needs, and is itself the manager of each. The
 //! environment block says what the process is: its first octet is a [`mode`],
 //! the next eight are the request-ID prefix its calls use, which no other
-//! process of the tests has, and the last is a server's epoch. Its startup
-//! block carries a prefix too (C19a), which it doesn't read: C19 connects that
-//! record to `aspis-session`.
+//! process of the tests has, and then come a server's epoch and how long a
+//! passive server's worker works before it receives. Its startup block carries
+//! a prefix too (C19a), which it doesn't read: C19 connects that record to
+//! `aspis-session`.
 //!
 //! A client makes its calls, checks what comes of them, and exits with status
 //! 0. A failed check panics: the parent reads the message and fails with it.
@@ -19,7 +20,8 @@
 //! hang it.
 //!
 //! The server serves `org.example.calls`, majors 1 and 2, which are under
-//! `interfaces/` beside this file's directory.
+//! `interfaces/` beside this file's directory. Another, a passive one with its
+//! guardian, serves `org.example.passive` ([`passive`], C21).
 
 #![no_std]
 #![no_main]
@@ -28,6 +30,7 @@
 compile_error!("test-call is a test program: build it with `cargo xtask build --test-build`");
 
 mod client;
+mod passive;
 mod server;
 mod stream;
 
@@ -94,6 +97,26 @@ mod mode {
     pub const TAKE: u8 = b'T';
     /// R29: the kernel's behavior that `aspis-session` rests on.
     pub const RULES: u8 = b'K';
+    /// R41 to R44, R46 and R47: a passive server with its guardian. The
+    /// octet after the epoch is how many milliseconds its worker works
+    /// before its first receive.
+    pub const PASSIVE: u8 = b'V';
+    /// R41: has its deadline end while a passive server's method waits.
+    pub const HOLDS: u8 = b'Q';
+    /// R42: runs out of budget in a call, and goes on at its next refill.
+    pub const RUNS_OUT: u8 = b'M';
+    /// R42: is served meanwhile.
+    pub const MEANWHILE: u8 = b'J';
+    /// R43: makes a call that takes several of the spare's refills.
+    pub const LONG: u8 = b'Z';
+    /// R44: one of two that call without a pause.
+    pub const CROWD: u8 = b'U';
+    /// R45: a passive server that doesn't start.
+    pub const REFUSES: u8 = b'X';
+    /// R46: makes the first calls after a long start.
+    pub const FIRST: u8 = b'I';
+    /// R47: makes 100 calls in a row, and then as [`RUNS_OUT`].
+    pub const HUNDRED: u8 = b'1';
 }
 
 /// What a thread's calls are made with, on the real kernel.
@@ -188,6 +211,7 @@ fn main(start: &mut Start<'_>) -> u64 {
     };
     PREFIX.store(u64::from_be_bytes(*p), Ordering::Relaxed);
     let epoch = rest.get(p.len()).copied().unwrap_or(0).into();
+    let burn = rest.get(p.len() + 1).copied().unwrap_or(0);
     let hz = match time::frequency() {
         Ok(hz) => hz,
         Err(e) => panic!("no clock: {e:?}"),
@@ -203,6 +227,8 @@ fn main(start: &mut Start<'_>) -> u64 {
         timing: Timing::at(hz),
     };
     let free = space.available();
+    // Each mode has a frame of its own: were they inlined, the main stack
+    // would have to hold what all of them need together.
     match asked {
         mode::SERVE => server::serve(start, &caller, epoch, false),
         mode::TALLY => server::serve(start, &caller, epoch, true),
@@ -222,6 +248,15 @@ fn main(start: &mut Start<'_>) -> u64 {
         mode::LEFT => client::left(start, &caller),
         mode::TAKE => client::take(start, &caller),
         mode::RULES => client::rules(start, &caller),
+        mode::PASSIVE => passive::serve(start, &caller, epoch, burn),
+        mode::HOLDS => passive::holds(start, &caller),
+        mode::RUNS_OUT => passive::runs_out(start, &caller, true),
+        mode::MEANWHILE => passive::meanwhile(start, &caller),
+        mode::LONG => passive::long(start, &caller),
+        mode::CROWD => passive::crowd(start, &caller),
+        mode::REFUSES => passive::refuses(start, &caller),
+        mode::FIRST => passive::first(start, &caller),
+        mode::HUNDRED => passive::runs_out(start, &caller, false),
         m => panic!("an unknown mode, {m}"),
     }
     assert_eq!(space.available(), free, "the client lost a slot");

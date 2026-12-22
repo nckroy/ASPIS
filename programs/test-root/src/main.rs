@@ -8,8 +8,8 @@
 //! place of the root server, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 in
-//! order, reports `STEP | n` through the test trap as each passes, then
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 and R41
+//! to R47 (R40 is another chunk's) in order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
 //!
@@ -48,6 +48,13 @@
 //! | R30 | The test builds' UART read (K92): the octets the kernel's test put in the receive FIFO, once, then none |
 //! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
 //! | R32 to R39 | A device's DMA and MSIs, with QEMU's virtio-rng ([`dma`]): what it may reach and what it may not. With no IOMMU, R33 and R35 to R38 don't apply, and it reports `SKIPPED \| n` for each |
+//! | R41 | A passive server with its guardian, and a client whose deadline ends while the method waits: the next call is served within a second ([`calls`]; `programs/test-call`'s `passive`) |
+//! | R42 | A client with 1 ms in each second runs out in a method: it gets its context back, another client is served before it can run again, and its call, sent again, gets the answer of the one run. Reports `NOTE` with the rescues |
+//! | R43 | A method that needs many of the spare's budgets, and more than its caller's, ends over several refills |
+//! | R44 | Two clients call without a pause: after each rescue the server is back on its callers' time within two calls |
+//! | R45 | A passive server refuses to start on an endpoint without the mark, with a one-way method, and with an answer that may be longer than a message |
+//! | R46 | A worker that uses more than four of the spare's budgets before its first receive starts, and serves |
+//! | R47 | 100 cached calls in a row, of which none is refused, and then one that its client's budget cuts, and that ran once. Reports `NOTE` with the rescues |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -105,6 +112,9 @@ use idl_rt::kernel::Slot;
 /// same values).
 const STEP: u64 = 0x5200;
 const DONE: u64 = 0x52_444f_4e45;
+/// A number for the test's log, which nothing checks: `NOTE << 32`, then the
+/// step in 16 bits, then the number in 16.
+const NOTE: u64 = 0x4e4f_5445;
 
 /// The test child's modes, its environment's first octet
 /// (`programs/test-child`, which documents each).
@@ -190,6 +200,11 @@ fn slot_name(s: &CSlot) -> endpoint::plain::SlotName {
 /// Reports step `n` passed.
 fn passed(n: u64) {
     testing::report(STEP | n);
+}
+
+/// Reports a number that step `n` leaves in the log.
+fn note(n: u64, number: u64) {
+    testing::report(NOTE << 32 | n << 16 | number.min(0xffff));
 }
 
 /// A deadline `ms` milliseconds from now.
@@ -1462,6 +1477,8 @@ fn main(start: &mut Start<'_>) -> u64 {
     passed(31);
 
     dma::run(start, &mut l);
+
+    calls::run_passive(&mut l, &mut start.slots, control);
 
     testing::report(DONE);
     testing::end()

@@ -202,7 +202,7 @@ fn an_item_between_the_count_and_the_empty_answer_is_found() {
     let mut messages = 0;
     w.node.serve(&w.desk.k, w.desk.endpoint, move || {
         let mut shop = shop.borrow_mut();
-        server.borrow_mut().turn(&mut *shop, &mut [0; 960]);
+        server.borrow_mut().turn(&mut shop, &mut [0; 960]);
         messages += 1;
         // The first pull, the eventcount, and then the pull after the count.
         if messages == 3 {

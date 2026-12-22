@@ -143,14 +143,21 @@ pub trait Kernel: Clone {
     /// Answers, then receives. It doesn't say whether the answer reached
     /// anybody. [`RecvError::Canceled`] and [`RecvError::EndpointGone`] end
     /// the receive, so the answer went before. After any other error the
-    /// reply object may still hold the call.
+    /// reply object may still hold the call. The kernel copies the answer's
+    /// capabilities before it receives, so what comes finds them in their
+    /// slots still.
     fn reply_recv(
         &self,
         on: CSlot,
         reply: CSlot,
         message: &[u8],
+        caps: &Caps,
         receive: &Three,
     ) -> Result<Delivered, RecvError>;
+
+    /// Whether an endpoint is marked calls-only (ADR 0054, rule 2). None
+    /// when the kernel refused, as it does without the read right.
+    fn calls_only(&self, on: CSlot) -> Option<bool>;
 
     /// Copies the unbadged endpoint capability in `from` into the empty slot
     /// `to`, with this badge and every right that `from` has. Badge 0 is
@@ -522,13 +529,19 @@ impl Kernel for Rt {
         on: CSlot,
         reply: CSlot,
         message: &[u8],
+        caps: &Caps,
         receive: &Three,
     ) -> Result<Delivered, RecvError> {
-        let m = endpoint_message(message, &[None; 3]).map_err(|_| RecvError::Other)?;
+        let m = endpoint_message(message, caps).map_err(|_| RecvError::Other)?;
         let slots = receive.map(|s| endpoint_slot(&s));
         let on = on_endpoint(on);
         let r = endpoint::Calls::reply_recv(&on, Slot(reply.address), &m, &slots, None);
         recv_result(r)
+    }
+
+    fn calls_only(&self, on: CSlot) -> Option<bool> {
+        let r = endpoint::Calls::calls_only(&on_endpoint(on));
+        r.ok().map(|r| r.marked)
     }
 
     fn mint(&self, from: CSlot, to: CSlot, badge: u64) -> Result<(), LocalError> {

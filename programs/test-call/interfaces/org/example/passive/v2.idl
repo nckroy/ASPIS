@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What no passive server serves: an answer that may be longer than a
+//! message ([org.example.passive/1] is what one does serve).
+
+// Its object ID is an example, as major 1's is.
+
+[id(org.example.passive), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca2-01-0006-ca11ca11ca), version(2.0), local]
+interface passive {
+    /// Octets, too many for one message.
+    [readonly]
+    @1 dump() -> (data: bytes<4096>);
+}

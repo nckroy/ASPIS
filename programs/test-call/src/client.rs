@@ -60,6 +60,7 @@ fn is_over<T: core::fmt::Debug, E: core::fmt::Debug>(r: Result<T, CallError<'_, 
 
 /// R19: the manager session is in root slot 6, with a session's rights, and
 /// `ready` goes through on it.
+#[inline(never)]
 pub fn ready(start: &mut Start<'_>, caller: &Calls<'_>) {
     let session = start.manager_session().map(|s| s.address());
     assert_eq!(session, Some(SESSION), "SELF's manager session");
@@ -78,6 +79,7 @@ pub fn ready(start: &mut Start<'_>, caller: &Calls<'_>) {
 }
 
 /// R19: a process that was given no session has none, and an empty slot 6.
+#[inline(never)]
 pub fn alone(start: &mut Start<'_>, caller: &Calls<'_>) {
     assert_eq!(start.block.self_.manager_session, 0);
     assert!(Manager::of(start, caller).is_none(), "a manager session");
@@ -111,6 +113,7 @@ fn stay() -> ! {
     clippy::result_large_err,
     reason = "the closure returns the builder's error as it comes"
 )]
+#[inline(never)]
 pub fn configure(start: &mut Start<'_>, caller: &Calls<'_>) -> u64 {
     let b = Builder::new(start.block.self_, THREAD_WINDOW).priority(50, 50);
     let entry = second_thread as extern "C" fn() -> ! as usize as u64;
@@ -213,6 +216,7 @@ pub fn free_slots(c: &mut Two<'_>) -> u64 {
 
 /// R21: `aspis.bind/1` for real. The grant allows group `read` of major 1,
 /// and all of major 2.
+#[inline(never)]
 pub fn bind(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut b = Binder::new(caller, named(start, "grant"));
     let (read, write): ([Str<'_>; 1], [Str<'_>; 1]) = (["read".into()], ["write".into()]);
@@ -268,6 +272,7 @@ pub fn bind(start: &mut Start<'_>, caller: &Calls<'_>) {
 }
 
 /// R22: a session's second badge works beside the first, and dies alone.
+#[inline(never)]
 pub fn dup(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut b = Binder::new(caller, named(start, "grant"));
     let mut first = two(&mut b);
@@ -317,6 +322,7 @@ pub fn dup(start: &mut Start<'_>, caller: &Calls<'_>) {
 /// R23: the parent ends the sessions of the grant that CAPS names `grant`,
 /// between two reports, while this process has one. That of another grant
 /// goes on, and the grant is as good as before.
+#[inline(never)]
 pub fn ended(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut manager = manager(start, caller);
     let mut b = Binder::new(caller, named(start, "grant"));
@@ -348,6 +354,7 @@ pub fn ended(start: &mut Start<'_>, caller: &Calls<'_>) {
 
 /// R24: a server calls another as part of a request. The other sees the
 /// request's own deadline, or the one that the nested call has of its own.
+#[inline(never)]
 pub fn nest(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut relay = two(&mut Binder::new(caller, named(start, "grant")));
     let mut other = two(&mut Binder::new(caller, named(start, "other")));
@@ -390,6 +397,7 @@ fn rung(caller: &Calls<'_>, bell: Option<CSlot>) -> u64 {
 /// R25: a call that is canceled after its delivery, and sent again, runs
 /// once: the server kept the answer that nobody took. A call whose deadline
 /// has passed isn't sent again, which it tries if `late`: that takes 1 s.
+#[inline(never)]
 pub fn again(start: &mut Start<'_>, caller: &Calls<'_>, late: bool) {
     let mut b = Binder::new(caller, named(start, "grant"));
     let mut c = two(&mut b);
@@ -457,6 +465,7 @@ pub fn again(start: &mut Start<'_>, caller: &Calls<'_>, late: bool) {
 
 /// R26: the server forgets an answer that its caller has, and keeps one
 /// whose caller is gone, with the capability in it.
+#[inline(never)]
 pub fn witness(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut manager = manager(start, caller);
     let mut c = two(&mut Binder::new(caller, named(start, "grant")));
@@ -488,6 +497,7 @@ pub fn witness(start: &mut Start<'_>, caller: &Calls<'_>) {
 }
 
 /// R26: calls, and is torn down meanwhile.
+#[inline(never)]
 pub fn goes(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut c = two(&mut Binder::new(caller, named(start, "grant")));
     let gate = named(start, "gate");
@@ -521,6 +531,7 @@ fn raw(caller: &Calls<'_>, on: CSlot, receive: &Three) -> Result<Delivered, Stop
 /// R28: a server goes while it holds a call. The kernel ends the call and
 /// says that it was delivered. Under the runtime, the same request goes to
 /// the next server on the endpoint, which doesn't know the session.
+#[inline(never)]
 pub fn left(start: &mut Start<'_>, caller: &Calls<'_>) {
     let slots = three(caller);
     let r = raw(caller, named(start, "endpoint"), &slots);
@@ -550,6 +561,7 @@ pub fn left(start: &mut Start<'_>, caller: &Calls<'_>) {
 }
 
 /// R28: receives a call, says so, and holds it until it is torn down.
+#[inline(never)]
 pub fn take(start: &mut Start<'_>, caller: &Calls<'_>) {
     let reply = make(start.untyped, caller.space, Object::Reply);
     let slots = three(caller);
@@ -566,6 +578,7 @@ pub fn take(start: &mut Start<'_>, caller: &Calls<'_>) {
 
 /// R29: what `aspis-session` relies on the kernel for. The parent is the
 /// other end of the endpoint that CAPS names `peer`.
+#[inline(never)]
 pub fn rules(start: &mut Start<'_>, caller: &Calls<'_>) {
     let k = &caller.kernel;
     // A one-way request runs, and its server goes on.

@@ -29,6 +29,10 @@
 //! ([`Thread::fault_at`]) or by what it is ([`Thread::before`]), which can
 //! also have something else happen just before it.
 //!
+//! **A passive server's guardian** is one that never fails ([`Thread::mark`]):
+//! a caller that leaves its delivered call is a rescue, counted at once. The
+//! budgets of callers have no counterpart here.
+//!
 //! **Memory objects** have contents, and pages that are there once somebody
 //! wrote or read them ([`Thread::memory`]). A mapping is a child of the
 //! capability that it was made with, so a revoke takes it away, as the
@@ -58,6 +62,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     vec::Vec,
 };
 
@@ -171,6 +176,7 @@ pub enum Op {
     },
     ReplyRecv {
         octets: Vec<u8>,
+        caps: Vec<u64>,
     },
     Mint {
         from: u64,
@@ -190,6 +196,7 @@ pub enum Op {
     Delete(u64),
     CancelSends(u64),
     Identify(u64),
+    CallsOnly(u64),
     Advance(u64),
     Count(u64),
     Wait {
@@ -265,6 +272,8 @@ enum Object {
         /// An eventcount bound to the server's thread, and the count that
         /// the last receive told of.
         bound: Option<(usize, u64)>,
+        /// Marked calls-only, and then the count of its server's guardian.
+        guarded: Option<&'static AtomicU64>,
     },
     /// The call it holds.
     Reply(Option<usize>),
@@ -337,6 +346,7 @@ struct ThreadState {
     faults: Vec<(usize, Fault)>,
     next: VecDeque<Option<Fault>>,
     hooks: Vec<Hook>,
+    arrivals: VecDeque<Event>,
     /// It waits for something other than a message.
     waits: bool,
     canceled: bool,
@@ -381,10 +391,16 @@ impl State {
     fn end(&mut self, message: usize, end: End) {
         let m = &mut self.messages[message];
         if m.end.is_none() {
+            let left = m.delivered && !matches!(end, End::Answer(_));
             m.end = Some(end);
             let endpoint = m.endpoint;
-            if let Object::Endpoint { queue, .. } = &mut self.objects[endpoint] {
+            if let Object::Endpoint { queue, guarded, .. } = &mut self.objects[endpoint] {
                 queue.retain(|q| *q != message);
+                // The caller took its context along, and the guardian lends
+                // the server the spare before the server's next instruction.
+                if let Some(rescues) = guarded.filter(|_| left) {
+                    rescues.fetch_add(1, Ordering::Release);
+                }
             }
         }
     }
@@ -401,7 +417,7 @@ impl State {
     /// it is gone.
     fn comes(&self, endpoint: usize) -> bool {
         match &self.objects[endpoint] {
-            Object::Endpoint { queue, bound } => {
+            Object::Endpoint { queue, bound, .. } => {
                 let advanced = |(ec, seen): &(usize, u64)| match self.objects[*ec] {
                     Object::Eventcount(n) => n > *seen,
                     _ => false,
@@ -968,7 +984,73 @@ impl Thread {
     /// Makes an endpoint, with every right.
     pub fn endpoint(&self, at: CSlot) {
         let queue = VecDeque::new();
-        self.create(at, Object::Endpoint { queue, bound: None }, ALL_RIGHTS);
+        let o = Object::Endpoint {
+            queue,
+            bound: None,
+            guarded: None,
+        };
+        self.create(at, o, ALL_RIGHTS);
+    }
+
+    /// Marks an endpoint calls-only. Its server is passive, and has a
+    /// guardian that never fails: `rescues` grows by one each time the caller
+    /// of a delivered call stops waiting before the answer.
+    pub fn mark(&self, at: CSlot, rescues: &'static AtomicU64) {
+        let mut s = self.node.0.borrow_mut();
+        let object = s.slots[&self.place(&s, at)].object;
+        match &mut s.objects[object] {
+            Object::Endpoint { guarded, .. } => *guarded = Some(rescues),
+            _ => panic!("{at:?} is no endpoint"),
+        }
+    }
+
+    /// Puts a call in an endpoint's queue, that nobody of the test's waits
+    /// for. Returns its number, for [`Thread::ended`].
+    pub fn post(&self, on: CSlot, octets: &[u8]) -> usize {
+        let e = self.look(on, Rights::WRITE).expect("a session");
+        let mut s = self.node.0.borrow_mut();
+        let on = self.place(&s, on);
+        let number = s.messages.len();
+        s.messages.push(Message {
+            by: self.id,
+            is_call: true,
+            on,
+            endpoint: e.object,
+            badge: e.badge,
+            octets: octets.into(),
+            caps: Vec::new(),
+            grant: false,
+            receive: Vec::new(),
+            deadline: None,
+            delivered: false,
+            end: None,
+            fault: None,
+        });
+        if let Object::Endpoint { queue, .. } = &mut s.objects[e.object] {
+            queue.push_back(number);
+        }
+        number
+    }
+
+    /// The answer to a posted call. None: it has none, and `Some(None)`: it
+    /// ended without one.
+    pub fn ended(&self, posted: usize) -> Option<Option<Vec<u8>>> {
+        let s = self.node.0.borrow();
+        s.messages[posted].end.as_ref().map(|e| match e {
+            End::Answer(d) => Some(d.data.as_slice().into()),
+            _ => None,
+        })
+    }
+
+    /// Ends the wait of a posted call, as its deadline does.
+    pub fn leave(&self, posted: usize) {
+        self.node.0.borrow_mut().end(posted, End::TimedOut);
+    }
+
+    /// Runs `f` once, as soon as the thread's next receive has brought a
+    /// message, before the thread's next instruction.
+    pub fn on_arrival(&self, f: impl FnOnce() + 'static) {
+        self.state(|t| t.arrivals.push_back(Box::new(f)));
     }
 
     /// Makes a reply object, with every right.
@@ -1043,6 +1125,11 @@ impl Thread {
     /// None, one goes well.
     pub fn fault<F: Into<Option<Fault>>>(&self, faults: impl IntoIterator<Item = F>) {
         self.state(|t| t.next.extend(faults.into_iter().map(Into::into)));
+    }
+
+    /// Forgets the faults of the thread's next calls and sends.
+    pub fn no_faults(&self) {
+        self.state(|t| t.next.clear());
     }
 
     /// The operation after `n` more goes wrong like this. One that a fault
@@ -1149,10 +1236,11 @@ impl Thread {
         };
         let Rights(r) = e.rights;
         let calls = Rights::GRANT.0 | Rights::GRANT_REPLY.0;
-        if !matches!(s.objects[e.object], Object::Endpoint { .. })
-            || r & Rights::WRITE.0 == 0
-            || (is_call && r & calls == 0)
-        {
+        let takes = match s.objects[e.object] {
+            Object::Endpoint { guarded, .. } => is_call || guarded.is_none(),
+            _ => false,
+        };
+        if !takes || r & Rights::WRITE.0 == 0 || (is_call && r & calls == 0) {
             return Err(End::Refused);
         }
         // A send that needn't wait goes, whatever its deadline: a server that
@@ -1268,6 +1356,17 @@ impl Thread {
         Ok((on, reply))
     }
 
+    /// Whether this endpoint is marked calls-only.
+    fn is_marked(&self, endpoint: usize) -> bool {
+        matches!(
+            self.node.0.borrow().objects[endpoint],
+            Object::Endpoint {
+                guarded: Some(_),
+                ..
+            }
+        )
+    }
+
     fn receive(
         &self,
         on: CSlot,
@@ -1287,6 +1386,10 @@ impl Thread {
             Some(_) => return Err(RecvError::Other),
         }
         let (on, reply) = self.receives_with(on, reply)?;
+        // The kernel refuses a deadline on an endpoint for calls only.
+        if deadline.is_some() && self.is_marked(on.object) {
+            return Err(RecvError::Other);
+        }
         let mut s = self.node.0.borrow_mut();
         match s.objects[reply.object] {
             Object::Reply(Some(m)) if s.messages[m].end.is_none() => return Err(RecvError::Busy),
@@ -1303,7 +1406,7 @@ impl Thread {
             }
         }
         let mut s = self.node.0.borrow_mut();
-        let Object::Endpoint { queue, bound } = &s.objects[on.object] else {
+        let Object::Endpoint { queue, bound, .. } = &s.objects[on.object] else {
             return Err(RecvError::EndpointGone);
         };
         if let Some((ec, seen)) = *bound
@@ -1325,7 +1428,11 @@ impl Thread {
         }
         drop(s);
         let message = next.ok_or(RecvError::Canceled)?;
-        Ok(self.deliver(message, reply.object, receive))
+        let d = self.deliver(message, reply.object, receive);
+        if let Some(f) = self.state(|t| t.arrivals.pop_front()) {
+            f();
+        }
+        Ok(d)
     }
 
     fn answer(
@@ -1491,8 +1598,15 @@ impl Kernel for Thread {
             return;
         };
         let mut s = self.node.0.borrow_mut();
+        let marked = matches!(
+            s.objects[e.object],
+            Object::Endpoint {
+                guarded: Some(_),
+                ..
+            }
+        );
         // It arrives only if the server waits in a receive now.
-        if fault.is_some() || !s.turns.contains_key(&e.object) {
+        if fault.is_some() || marked || !s.turns.contains_key(&e.object) {
             return;
         }
         let on = self.place(&s, on);
@@ -1545,10 +1659,14 @@ impl Kernel for Thread {
         on: CSlot,
         reply: CSlot,
         message: &[u8],
+        caps: &Caps,
         receive: &Three,
     ) -> Result<Delivered, RecvError> {
-        let octets = message.into();
-        let fault = self.op(Op::ReplyRecv { octets });
+        let caps = addresses(caps);
+        let fault = self.op(Op::ReplyRecv {
+            octets: message.into(),
+            caps: caps.clone(),
+        });
         // The kernel checks everything first. A cancel, and the endpoint's
         // end, find the thread receiving.
         let waits = matches!(
@@ -1559,9 +1677,18 @@ impl Kernel for Thread {
             return Err(RecvError::Other);
         }
         self.receives_with(on, reply)?;
-        match self.answer(reply, message, &[], None) {
+        match self.answer(reply, message, &caps, None) {
             Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, None, fault),
             Err(ReplyError::Other) => Err(RecvError::Other),
+        }
+    }
+
+    fn calls_only(&self, on: CSlot) -> Option<bool> {
+        let fault = self.op(Op::CallsOnly(on.address));
+        let e = self.look(on, Rights::READ)?;
+        match self.node.0.borrow().objects[e.object] {
+            Object::Endpoint { guarded, .. } if fault.is_none() => Some(guarded.is_some()),
+            _ => None,
         }
     }
 

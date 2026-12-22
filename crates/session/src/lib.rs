@@ -21,7 +21,10 @@
 //! - [`stream`]: [`Pull`], a client's end of a stream.
 //! - [`port`]: [`ServerPort`], the [`Port`](aspis_call::port::Port) under a
 //!   server's core.
-//! - [`server`]: [`Server`], an active server's checks at start and its loop.
+//! - [`server`]: [`Server`], an active server's checks at start and its loop,
+//!   and [`Passive`], those of a server that runs on its callers' time.
+//! - [`guardian`]: [`Guardian`], the thread that lends a passive server a
+//!   scheduling context when a caller leaves it without one.
 //!
 //! **What a program sets up.** It makes one [`Space`] for each thread that
 //! makes calls, from the slots that its start gave it, and a [`Caller`] with
@@ -73,6 +76,7 @@ extern crate std;
 
 pub mod bind;
 pub mod buffer;
+pub mod guardian;
 pub mod ids;
 pub mod kernel;
 pub mod manager;
@@ -87,10 +91,11 @@ pub mod transport;
 
 pub use bind::{Binder, NotBound, Want};
 pub use buffer::Buffer;
+pub use guardian::Guardian;
 pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
 pub use port::ServerPort;
-pub use server::{LongParts, NotServing, Parts, Server, Stop, Turn};
+pub use server::{Guarded, LongParts, NotServing, Parts, Passive, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;
 pub use stream::Pull;
