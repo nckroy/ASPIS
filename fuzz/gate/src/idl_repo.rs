@@ -147,6 +147,14 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // What the realm ceremony reads and writes on its disk, types alone
+    // (C35).
+    repo_interface!(
+        "aspis.ceremony.record",
+        "interfaces/aspis/ceremony/record",
+        1,
+        [0]
+    ),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(
         "aspis.kernel.address_space",
