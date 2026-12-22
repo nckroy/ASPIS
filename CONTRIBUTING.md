@@ -101,7 +101,7 @@ CI runs eight jobs on every pull request, the tests in QEMU as two shards in par
 
 ### Code
 
-- **Rust on the pinned stable toolchain**, with no nightly features ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md)).
+- **Rust on the pinned stable toolchain**, with no nightly features. Two programs, which aren't built yet, are the only exception ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 1).
 - **Every source file starts with two SPDX tags**, in its comment syntax ([0023](docs/decisions/0023-copyright-notices.md), [0033](docs/decisions/0033-contributions-docs-license-and-notice-years.md)):
 
   ```rust

@@ -261,7 +261,7 @@ Source compatibility comes first. Running unmodified Linux AArch64 binaries woul
 ## 7. C library and Rust
 
 - **libc:** port relibc by adding an ASPIS runtime layer beside its Linux and Redox backends. relibc is MIT-licensed [RELIBC-LIC], which fits [ADR 0008](../decisions/0008-mpl-2.0-license.md). The alternative is musl (also MIT), which is written in C and assumes Linux system calls.
-- **Rust std:** implemented directly on ASPIS APIs, as a target such as `aarch64-unknown-aspis`, rather than through libc. That way native Rust programs don't inherit POSIX semantics. Partly decided: [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rules 1 and 5. The toolchain is pinned stable Rust, and a custom target needs nightly until `build-std` is stable. So until a std port exists, user-space programs are `no_std`, built for `aarch64-unknown-none` with ASPIS's runtime crate. Whether and when to port std is decided when the POSIX personality or applications need it.
+- **Rust std:** implemented directly on ASPIS APIs, as a target such as `aarch64-unknown-aspis`, rather than through libc. That way native Rust programs don't inherit POSIX semantics. Partly decided: [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rules 1 and 5. The toolchain is pinned stable Rust, and a custom target needs unstable features until `build-std` is stable. Only the policy decision point and the policy service may use those, with a small std of their own (C26a). So until a std port exists, other user-space programs are `no_std`, built for `aarch64-unknown-none` with ASPIS's runtime crate. Whether and when to port std for others is decided when the POSIX personality or applications need it.
 
 ## 8. Open questions
 
