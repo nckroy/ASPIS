@@ -123,7 +123,7 @@ impl<'w> Sim<'w> {
 
     /// A job starts, inside another or not.
     fn arrive(&mut self) {
-        self.tenants.retain(|t| !self.w.jobs[t.job].ended);
+        self.tenants.retain(|t| !self.w.jobs[t.job].gone());
         if self.tenants.len() >= self.most {
             return;
         }
@@ -159,15 +159,23 @@ impl<'w> Sim<'w> {
             Some(p) => {
                 // A part of its parent's reservation, if that is free.
                 let j = &self.w.jobs[p];
-                if j.ended {
+                if j.gone() {
                     return;
                 }
-                let r = reserved.min(j.free).min(j.reserved);
+                let r = reserved.min(j.free).min(j.reserved - j.piece_reserved);
                 let limit = (r + extra).min(j.limit);
                 self.w.make(parent, r, limit)
             }
             None => self.w.make(None, reserved, reserved + extra),
         };
+        // Its manager gives it pieces of its own first, sometimes more than
+        // have a record inside the job.
+        if parent.is_none() && self.w.rng.percent(40) {
+            for _ in 0..1 + self.below(12) {
+                let pages = 1 << self.below(5);
+                self.w.give_piece(job, pages);
+            }
+        }
         // The root server may lend it something before it is registered.
         let spare = self.w.free.saturating_sub(FLOORS);
         let early = self.below(20).min(spare);
@@ -198,7 +206,7 @@ impl<'w> Sim<'w> {
                 0 => Pager::Busy(ms),
                 _ => Pager::Honest(ms / 10),
             };
-            if self.w.jobs[job].ended {
+            if self.w.jobs[job].gone() {
                 break;
             }
             self.w.add_pager(job, pager);
@@ -212,7 +220,13 @@ impl<'w> Sim<'w> {
         let at = self.below(self.tenants.len() as u64) as usize;
         let job = self.tenants[at].job;
         let inside = |j: &world::Job| j.parent == Some(job) && !j.ended;
-        if self.w.jobs[job].ended || self.w.jobs.iter().any(inside) {
+        if self.w.jobs[job].gone() || self.w.jobs.iter().any(inside) {
+            return;
+        }
+        if self.w.rng.percent(50) {
+            // Its end takes a while. S sees for itself when it is over.
+            let ms = self.below(100);
+            self.w.begin_end(job, ms);
             return;
         }
         self.w.end(job);
@@ -245,7 +259,7 @@ impl<'w> Sim<'w> {
         let (job, kind) = (self.tenants[at].job, self.tenants[at].kind);
         let honest = matches!(kind, Kind::Honest | Kind::Cache);
         let now = self.w.now;
-        if self.w.jobs[job].ended
+        if self.w.jobs[job].gone()
             || self.tenants[at].cut
             || honest && now < self.tenants[at].calls_at
         {
@@ -309,6 +323,19 @@ impl<'w> Sim<'w> {
         }
     }
 
+    /// A hostile job registers one of its pagers again.
+    fn swap(&mut self, at: usize) {
+        let (job, kind) = (self.tenants[at].job, self.tenants[at].kind);
+        let j = &self.w.jobs[job];
+        let bad = kind != Kind::Cache && kind != Kind::Honest;
+        if let (true, false, Some(&p)) = (bad, j.gone(), j.pagers.first()) {
+            self.w.remove_pager(job, p.number);
+            if !self.w.jobs[job].gone() {
+                self.w.add_pager(job, p.kind);
+            }
+        }
+    }
+
     fn step(&mut self) {
         self.w.issue_sessions(50);
         let some = |s: &mut Sim| s.below(s.tenants.len().max(1) as u64) as usize;
@@ -356,8 +383,9 @@ impl<'w> Sim<'w> {
                 let n = self.below(100).min(spare);
                 self.w.lend(self.tenants[at].job, n);
             }
+            96..98 => self.swap(at),
             _ => {
-                if self.w.rng.percent(5) {
+                if self.w.rng.percent(10) {
                     self.w.check_floors();
                 }
             }
@@ -391,6 +419,7 @@ impl<'w> Sim<'w> {
             let n = self.w.jobs[t.job].number.unwrap().0;
             let _ = self.w.server.unregister(n, true);
         }
+        self.w.issue_sessions(100);
         self.w.round();
         self.w.run(200_000);
         assert_eq!(self.w.server.rows().used().count(), 0);
@@ -449,7 +478,11 @@ fn no_job_can_hold_up_or_starve_another() {
         assert!(n > SEEDS);
     }
     assert!(all.pieces > 20 * SEEDS);
-    for n in [all.signals, all.gives, all.filled, cuts, full] {
+    for n in [all.signals, all.gives, all.filled, all.judged] {
+        assert!(n > SEEDS / 10);
+    }
+    assert!(all.dying > SEEDS / 50);
+    for n in [cuts, full] {
         assert!(n > SEEDS / 10);
     }
 }

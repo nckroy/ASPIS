@@ -38,6 +38,9 @@ pub struct Kernel {
     pub slots: BTreeMap<usize, Cap>,
     pub ids: u64,
     pub given: Vec<(u64, u8)>,
+    /// The job's copy of the piece that was lent last, until C has sent it:
+    /// the giver's slot, the row and the number.
+    pub copy: Option<(usize, usize, u32)>,
 }
 
 impl Kernel {
@@ -79,11 +82,20 @@ impl Kernel {
                 assert_eq!(self.children(id), 0, "something was made from it");
                 let cap = self.slots.get_mut(&piece.index()).unwrap();
                 assert!(cap.lent.is_none(), "lent twice");
+                let copy = (piece.index(), row, number);
+                assert_eq!(self.copy.replace(copy), None, "the slot is full");
                 cap.mark = 1 << cap.bits;
                 let empty = true;
                 cap.lent = Some(Lent { row, number, empty });
             }
         }
+    }
+
+    /// C sends the job's copy, and empties its slot. The giver stays.
+    pub fn send_copy(&mut self, row: usize, number: u32) {
+        let (slot, r, n) = self.copy.take().expect("a copy to send");
+        assert_eq!((r, n), (row, number), "another job's piece");
+        assert!(self.slots.contains_key(&slot), "the giver is gone");
     }
 
     /// Deletes all that was made from what `slot` holds.

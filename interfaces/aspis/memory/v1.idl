@@ -16,6 +16,9 @@ edition 2026;
 //! The caller asks again after the time it is told. A fault that finds no
 //! memory is another matter: the kernel asks for it, and its thread waits.
 //!
+//! Each job has a share of the server's processor time. Once its calls have
+//! used that up, every method fails with `exhausted`, and nothing is done.
+//!
 //! Its object ID is `reserved(0x0202)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
@@ -46,10 +49,14 @@ interface memory {
 
     /// The node has too little memory to lend now. Either reclaim found too
     /// little, or it is still at work. For `piece`, the job may also hold as
-    /// many pieces as the server keeps for one job, or the piece that had
-    /// the number is on its way back. The caller asks again after this many
-    /// milliseconds, and no sooner. The server ends the sessions of a job
-    /// that keeps asking too soon.
+    /// much as the server keeps for one job, in pieces or in the larger ones
+    /// that they were made from, or the piece that had the number is on its
+    /// way back. For any method, the job's calls may have used up its share
+    /// of the server's processor time.
+    ///
+    /// The caller asks again after this many milliseconds, and no sooner.
+    /// The time is for the whole job. The server ends the sessions of a job
+    /// whose processes keep asking too soon.
     [refused, retry(later)]
     error exhausted = 2 { retry_after_ms: u32 };
 
@@ -75,6 +82,10 @@ interface memory {
     /// Lends the job at least `count` free pages, and returns how many. It
     /// may lend more, so that a job that grows page by page doesn't ask for
     /// each. A count of 0 lends nothing.
+    ///
+    /// When too few are free, the server reclaims no more than 1024 for a
+    /// call, however many it asks for. So a job that needs more asks for
+    /// that many at a time, and keeps what it gets.
     @1 pages(count: u32) -> (lent: u32) error(at_limit, exhausted, not_registered);
 
     /// Lends the job a piece of untyped memory of 2^`size_bits` octets. A
@@ -91,6 +102,13 @@ interface memory {
     ///
     /// Any capability that an earlier answer brought is dead by then. So two
     /// threads never use one number.
+    ///
+    /// **A piece that nothing is made from isn't kept for the job.** When
+    /// memory is short, the server may take it back at any time without
+    /// being asked, even one that it has just lent. Then its capability is
+    /// dead, `release` fails with `no_such_piece`, and the number is free.
+    /// So a caller whose first use of a piece fails with an invalid
+    /// capability asks for the piece again.
     [idempotent]
     @2 piece(number: u32, size_bits: u8) -> (piece: cap<aspis.kernel.untyped/1>)
         error(at_limit, exhausted, too_large, not_registered, piece_in_use);
@@ -100,7 +118,7 @@ interface memory {
     /// `piece_in_use`. The piece's capability dies when the server takes it
     /// back, which may be after this returns.
     [idempotent]
-    @3 release(number: u32) error(not_registered, piece_in_use, no_such_piece);
+    @3 release(number: u32) error(exhausted, not_registered, piece_in_use, no_such_piece);
 
     /// The job's accounts, in pages of 4096 octets, and how short of memory
     /// the node is. A runtime sizes itself by them.
@@ -117,17 +135,19 @@ interface memory {
         /// What its subtree holds.
         subtree: u64,
         level: level,
-    ) error(not_registered);
+    ) error(exhausted, not_registered);
 
     /// The node's memory-pressure eventcount. The server advances it when it
     /// needs memory that only runtimes can free, and then waits a short time
     /// (ADR 0058, rule 7). A runtime that sees it advance decommits what it
     /// doesn't need.
     [idempotent]
-    @5 pressure() -> (eventcount: cap<aspis.kernel.eventcount/1, read>) error(not_registered);
+    @5 pressure() -> (eventcount: cap<aspis.kernel.eventcount/1, read>)
+        error(exhausted, not_registered);
 
     /// The job's pager registration capability, which a runtime passes to
     /// each pager that it hands memory to (ADR 0074, rule 7).
     [idempotent]
-    @6 registration() -> (registration: cap<aspis.memory.pager/1>) error(not_registered);
+    @6 registration() -> (registration: cap<aspis.memory.pager/1>)
+        error(exhausted, not_registered);
 }

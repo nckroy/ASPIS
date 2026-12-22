@@ -70,12 +70,15 @@ fn a_job_seen_to_have_ended_leaves_its_row() {
     assert!(!rows.end(99));
     assert_eq!(rows.unregister(n.0, true), Err(NotEnded::NoSuchJob));
 
-    assert_eq!(rows.next_delete(), Some(Fixed::Row(0)));
-    rows.deleted(Fixed::Row(0), true);
+    // C goes first: it may be about to move a pager's endpoint in.
     assert_eq!(rows.next_delete(), None);
     let word = words.get(0).unwrap();
+    assert_eq!(word.finish(Part::Sessions), None);
+    assert_eq!(rows.next_delete(), Some(Fixed::Row(0)));
     assert_eq!(word.read(), (State::Ending, 1));
-    assert_eq!(word.finish(Part::Sessions), Some(2));
+    rows.deleted(Fixed::Row(0), true);
+    assert_eq!(rows.next_delete(), None);
+    assert_eq!(word.read(), (State::Stocked, 2));
     assert_eq!(rows.register(0), Ok(Number(2 << 8)));
     assert_eq!(rows.find(n), None);
 }
@@ -178,9 +181,9 @@ fn a_row_that_ends_while_a_pager_leaves() {
     assert_eq!(first, Fixed::Pager(0, 0));
     rows.end(0);
     rows.deleted(first, true);
+    words.get(0).unwrap().finish(Part::Sessions);
     assert_eq!(rows.next_delete(), Some(Fixed::Row(0)));
     rows.deleted(Fixed::Row(0), true);
-    words.get(0).unwrap().finish(Part::Sessions);
     assert_eq!(rows.register(0), Ok(Number(2 << 8)));
     assert_eq!(rows.add_pager(0), Some((0, 1)));
     // A late word about the last job changes nothing.
@@ -224,8 +227,10 @@ impl Orders {
     }
 }
 
-/// S registers a job, ends it, and does so again. C and E replace the row's
-/// sessions, and W deletes its capabilities, whenever each is asked to. Each
+/// S registers a job, perhaps a pager of its, ends it, and does so again. C
+/// moves the pager's endpoint into its slot once S has answered. C and E
+/// replace the row's sessions, and W deletes its capabilities, whenever each
+/// is asked to. Each
 /// step is one read or change of a shared word. Whatever the order, no job
 /// gets the row while something of the one before is left, and the row comes
 /// back once each time.
@@ -248,6 +253,8 @@ fn every_order_of_two_registrations() {
         // of the last job is left.
         let (mut sessions_clean, mut capabilities_clean) = (false, true);
         let mut c = 0;
+        // Whether C has an endpoint to move in, and what is in its slot.
+        let (mut to_move, mut endpoint) = (false, false);
         let (mut badges, mut w) = (Helper::Idle, Helper::Idle);
         let mut numbers = Vec::new();
         let mut s_steps = 0;
@@ -263,6 +270,9 @@ fn every_order_of_two_registrations() {
             }
             if held {
                 can.push("end");
+                if c == 0 && !to_move && rows.pagers(0).count() == 0 {
+                    can.push("pager");
+                }
             }
             if w == Helper::Idle && rows.next_delete().is_some() {
                 can.push("ask w");
@@ -275,6 +285,7 @@ fn every_order_of_two_registrations() {
             }
             // C: look, hand the badges to E, then issue and finish.
             match c {
+                _ if to_move => can.push("c moves"),
                 0 if word.waits_for(Part::Sessions) => can.push("c looks"),
                 1 if badges == Helper::Idle => can.push("c asks e"),
                 1 if badges == Helper::Finished => can.push("c issues"),
@@ -292,6 +303,7 @@ fn every_order_of_two_registrations() {
                     s_steps += 1;
                     if let Ok(n) = rows.register(0) {
                         assert!(sessions_clean && capabilities_clean);
+                        assert!(!endpoint, "the last job's endpoint is there");
                         assert_eq!(rows.find(n), Some(0));
                         numbers.push(n);
                         (sessions_clean, capabilities_clean) = (false, false);
@@ -302,9 +314,14 @@ fn every_order_of_two_registrations() {
                     assert_eq!(rows.unregister(n.0, true), Ok(0));
                     assert_eq!(rows.find(n), None);
                 }
+                "pager" => {
+                    assert_eq!(rows.add_pager(0), Some((0, 1)));
+                    to_move = true;
+                }
+                "c moves" => (to_move, endpoint) = (false, true),
                 "ask w" => w = Helper::Asked,
                 "w" => {
-                    capabilities_clean = true;
+                    (capabilities_clean, endpoint) = (true, false);
                     w = Helper::Finished;
                 }
                 "w is done" => {
@@ -340,6 +357,7 @@ fn every_order_of_two_registrations() {
         let used = numbers.len() as u32;
         assert!(used == 2 || s_steps == 3);
         assert_eq!(word.read(), (State::Stocked, used + 1));
+        assert!(!endpoint);
         let generations: Vec<_> = (1..=used + 1).collect();
         assert_eq!(stocked, generations);
         let expected: Vec<_> = (1..=used).map(|g| Number(g << 8)).collect();
@@ -351,5 +369,5 @@ fn every_order_of_two_registrations() {
         }
     }
     println!("{count} orders");
-    assert!(count > 1_000);
+    assert!(count > 400);
 }

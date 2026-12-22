@@ -18,6 +18,9 @@ autotests = false
 [lints]
 workspace = true
 
+[dev-dependencies]
+aspis-call = { workspace = true }
+
 [[test]]
 name = "sweep"
 path = "tests/sweep.rs"

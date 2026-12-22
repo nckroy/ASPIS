@@ -5,7 +5,7 @@
 //! the registrations.
 
 use aspis_pager::clock::{CHUNK, Clock, Object, Pages, Phase, Wanted};
-use aspis_pager::registry::{Done, Registry};
+use aspis_pager::registry::{Done, Key, Registry};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -376,8 +376,10 @@ fn registrations() {
     let now = Rc::new(Cell::new(0));
     let mut r = Registry::<Fake, 2, 1>::new();
     let (a, b) = (r.reserve().unwrap(), r.reserve().unwrap());
-    assert!(a != b && a.0 != 0 && r.reserve().is_none());
+    assert!(a != b && r.reserve().is_none());
+    assert_eq!(r.number(a), None);
     assert!(r.registered(a, 7));
+    assert_eq!((r.number(a), r.number(b)), (Some(7), None));
     let objects = r.objects(a).unwrap();
     assert!(objects.add(Fake::new(10, CLEAN, &now)).is_ok());
     let wanted = Wanted {
@@ -402,12 +404,140 @@ fn registrations() {
     assert_eq!((r.end(b), r.end(a), r.end(a)), (None, Some(7), None));
     // The place's next registration isn't the old one's.
     let next = r.reserve().unwrap();
-    assert!(next != a && next.0 & 0xff == a.0 & 0xff);
+    assert!(next != a && next.value() & 0xff == a.value() & 0xff);
     assert!(r.evict(a, 57, &wanted, || now.get()).is_none());
     assert!(!r.registered(a, 8) && r.objects(a).is_none());
     assert!(r.objects(next).unwrap().get(0).is_none());
-    assert!(
-        r.evict(aspis_pager::registry::Key(1 << 40 | 200), 1, &wanted, || 0)
-            .is_none()
-    );
+    let none = Key::from_value(Key::MARK | 1 << 40 | 200).unwrap();
+    assert!(r.evict(none, 1, &wanted, || 0).is_none());
+}
+
+/// The memory server's request comes on a badge that the call runtime takes
+/// for the kernel's kind. The bare value would be no badge at all, and the
+/// request would be dropped.
+#[test]
+fn a_key_travels_in_a_kernel_badge() {
+    use aspis_call::badge::{Badge, BadgeKind};
+    let mut r = Registry::<Fake, 3, 1>::new();
+    for _ in 0..5 {
+        let keys = [(); 3].map(|()| r.reserve().unwrap());
+        for key in keys {
+            let badge = Badge::kernel(key.value()).expect("a value that fits");
+            let Some(BadgeKind::Kernel(value)) = badge.kind() else {
+                panic!("{badge:?}");
+            };
+            assert_eq!(Key::from_value(value), Some(key));
+            assert!(r.registered(key, 1));
+            assert_eq!(Badge(key.value()).kind(), None);
+            r.end(key);
+        }
+    }
+    // The values of a server's other kernel badges, with the bit clear.
+    for other in [0, 5, 0xffff, Key::MARK - 1] {
+        assert_eq!(Key::from_value(other), None);
+    }
+    assert_eq!(Key::from_value(u64::MAX), None);
+}
+
+// A step at a time.
+
+/// Each step looks at one chunk at most, and all of them do what one sweep
+/// does.
+#[test]
+fn steps_do_what_a_sweep_does() {
+    for (page, phase) in [
+        (CLEAN, Phase::Clean),
+        (USED, Phase::Clean),
+        (DIRTY, Phase::Dirty),
+        (DIRTY, Phase::Clean),
+    ] {
+        let (mut whole, now) = one(1_000, page);
+        let wanted = Wanted {
+            pages: 700,
+            phase,
+            until: 1_000_000,
+        };
+        let evicted = whole.sweep(&wanted, || now.get());
+        let (mut c, now) = one(1_000, page);
+        let mut sweep = c.begin(wanted);
+        let mut looked = 0;
+        for steps in 1.. {
+            assert!(steps <= 2 * 1_000 / 64 + 3, "too many steps");
+            let over = c.step(&mut sweep, || now.get());
+            let now_looked = c.get(0).unwrap().looked;
+            assert!(now_looked - looked <= CHUNK.into());
+            looked = now_looked;
+            if let Some(n) = over {
+                assert_eq!(n, evicted);
+                break;
+            }
+        }
+        let (a, b) = (whole.get(0).unwrap(), c.get(0).unwrap());
+        assert_eq!((&a.evicted, &a.written), (&b.evicted, &b.written));
+        assert_eq!(a.looked, b.looked);
+        // One that is over stays so.
+        assert_eq!(c.step(&mut sweep, || 2_000_000), Some(evicted));
+    }
+}
+
+/// Between two steps the objects may change, and the time may run out.
+#[test]
+fn a_sweep_outlives_its_objects() {
+    let now = Rc::new(Cell::new(0));
+    let mut c = Clock::<Fake, 2>::new();
+    let a = c.add(Fake::new(200, CLEAN, &now)).ok().unwrap();
+    c.add(Fake::new(200, CLEAN, &now)).ok().unwrap();
+    let wanted = Wanted {
+        pages: 400,
+        phase: Phase::Clean,
+        until: 100,
+    };
+    let mut sweep = c.begin(wanted);
+    assert_eq!(c.step(&mut sweep, || 0), None);
+    c.remove(a).unwrap();
+    assert_eq!(c.step(&mut sweep, || 0), None);
+    assert_eq!(c.step(&mut sweep, || 100), Some(128));
+    let mut sweep = c.begin(wanted);
+    c.remove(1).unwrap();
+    assert_eq!(c.step(&mut sweep, || 0), Some(0));
+}
+
+#[test]
+fn open_requests_take_turns() {
+    let now = Rc::new(Cell::new(0));
+    let mut r = Registry::<Fake, 3, 1>::new();
+    let keys = [(); 3].map(|()| r.reserve().unwrap());
+    for key in keys {
+        let objects = r.objects(key).unwrap();
+        assert!(objects.add(Fake::new(640, CLEAN, &now)).is_ok());
+    }
+    let wanted = |pages| Wanted {
+        pages,
+        phase: Phase::Clean,
+        until: 1_000,
+    };
+    assert!(!r.has_work() && r.step(|| 0).is_none());
+    assert!(r.begin(keys[0], 1, wanted(128)));
+    assert!(r.begin(keys[2], 2, wanted(64)));
+    assert!(r.has_work());
+    let done = |ask, evicted| Done { ask, evicted };
+    assert_eq!(r.step(|| 0), None);
+    assert_eq!(r.step(|| 0), Some((keys[2], done(2, 64))));
+    // A second request means that the memory server gave up the first.
+    assert!(r.begin(keys[0], 3, wanted(64)));
+    assert_eq!(r.step(|| 0), Some((keys[0], done(3, 64))));
+    assert!(!r.has_work());
+    // So does one that is served at once.
+    assert!(r.begin(keys[0], 7, wanted(64)));
+    assert_eq!(r.evict(keys[0], 8, &wanted(64), || 0), Some(done(8, 64)));
+    assert!(!r.has_work());
+    // One whose time is over is answered, and one of a registration that
+    // has ended isn't.
+    assert!(r.begin(keys[0], 4, wanted(64)));
+    assert_eq!(r.step(|| 1_000), Some((keys[0], done(4, 0))));
+    assert!(r.begin(keys[1], 5, wanted(64)));
+    r.end(keys[1]);
+    assert!(!r.has_work() && !r.begin(keys[1], 6, wanted(1)));
+    let mut none = Registry::<Fake, 0, 1>::new();
+    assert!(none.reserve().is_none() && none.step(|| 0).is_none());
 }

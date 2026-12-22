@@ -81,3 +81,15 @@ e-no-such-pager---unknown = %x22 "@" e-no-such-pager---unknown-tag %x22 ":" json
 e-no-such-pager---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-no-such-pager---unknowns = e-no-such-pager---unknown *( "," e-no-such-pager---unknown )
+
+; error "exhausted": its detail
+e-exhausted = "{" e-exhausted--retry-after-ms e-exhausted---a1 "}"
+e-exhausted--retry-after-ms = %x22 %s"retry_after_ms" %x22 ":" e-exhausted--retry-after-ms---value
+e-exhausted--retry-after-ms---value = json-uint
+    ; constraint: at most 4294967295
+e-exhausted---unknown = %x22 "@" e-exhausted---unknown-tag %x22 ":" json-bytes
+e-exhausted---unknown-tag = json-uint
+    ; constraint: in 2..65535
+e-exhausted---unknowns = e-exhausted---unknown *( "," e-exhausted---unknown )
+e-exhausted---a1 = *1( "," e-exhausted---unknowns )
+    ; constraint: ascending e-exhausted---unknown-tag

@@ -18,6 +18,11 @@
 //! after [`TURNS`] turns. After one turn every accessed bit is clear, so a
 //! third could only find what became clean or was let go meanwhile.
 //!
+//! **A step at a time.** A server with one thread mustn't leave its page
+//! requests waiting while it writes pages back. So it begins a [`Sweep`] and
+//! takes one [`Clock::step`] of it between two messages, each at most one
+//! Query's pages. [`Clock::sweep`] is for a pager with nothing else to do.
+//!
 //! **Clean pages first.** In the clean phase dirty pages stay. In the dirty
 //! phase a dirty page is written back before it is evicted.
 
@@ -78,6 +83,17 @@ pub struct Wanted {
     pub until: Ms,
 }
 
+/// A sweep under way ([`Clock::begin`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Sweep {
+    wanted: Wanted,
+    /// The pages that it may look at still.
+    left: u64,
+    evicted: u32,
+    /// How many objects in a row had nothing to look at.
+    nothing: usize,
+}
+
 /// One job's objects, at most `N`, and the hand (module docs).
 #[derive(Debug)]
 pub struct Clock<O, const N: usize> {
@@ -134,44 +150,66 @@ impl<O, const N: usize> Clock<O, N> {
 }
 
 impl<O: Object, const N: usize> Clock<O, N> {
-    /// Evicts what is wanted, as far as it can (module docs), and returns
-    /// how many pages it evicted.
-    pub fn sweep(&mut self, wanted: &Wanted, mut now: impl FnMut() -> Ms) -> u32 {
+    /// Begins to evict what is wanted. Two turns are counted from now, over
+    /// the objects that there are now.
+    pub fn begin(&self, wanted: Wanted) -> Sweep {
         let all = self.objects.iter().flatten().map(O::pages);
-        // The pages that it may look at still.
-        let mut left = all.fold(0, u64::saturating_add).saturating_mul(TURNS);
-        let mut evicted = 0;
-        // How many objects in a row had nothing to look at.
-        let mut nothing = 0;
-        while left > 0 && evicted < wanted.pages && nothing <= N && now() < wanted.until {
+        Sweep {
+            wanted,
+            left: all.fold(0, u64::saturating_add).saturating_mul(TURNS),
+            evicted: 0,
+            nothing: 0,
+        }
+    }
+
+    /// Goes on with a sweep: the hand passes at most [`CHUNK`] pages. Returns
+    /// how many pages it evicted in all, once it is over, as far as it could
+    /// (module docs).
+    ///
+    /// Between two steps, objects may come and go. In the dirty phase a step
+    /// may go past the deadline by the one write-back that it has begun.
+    pub fn step(&mut self, sweep: &mut Sweep, mut now: impl FnMut() -> Ms) -> Option<u32> {
+        let wanted = sweep.wanted;
+        // Each time round without a look goes on to the next object.
+        while sweep.left > 0
+            && sweep.evicted < wanted.pages
+            && sweep.nothing <= N
+            && now() < wanted.until
+        {
             let page = self.page;
-            let Some(object) = self.get(self.at) else {
-                nothing += 1;
+            let looked = self.get(self.at).and_then(|object| {
+                let ahead = object.pages().saturating_sub(page).min(sweep.left);
+                let count = ahead.min(CHUNK.into()) as u32;
+                let want = wanted.pages - sweep.evicted;
+                let some = count > 0;
+                let n = some.then(|| chunk(object, page, count, want, &wanted, &mut now))??;
+                Some((count, n))
+            });
+            let Some((count, n)) = looked else {
+                sweep.nothing += 1;
                 self.next_object();
                 continue;
             };
-            let ahead = object.pages().saturating_sub(page).min(left);
-            let count = ahead.min(CHUNK.into()) as u32;
-            if count == 0 {
-                nothing += 1;
-                self.next_object();
-                continue;
-            }
-            let want = wanted.pages - evicted;
-            match chunk(object, page, count, want, wanted, &mut now) {
-                Some(n) => {
-                    nothing = 0;
-                    evicted += n;
-                    left -= u64::from(count);
-                    self.page += u64::from(count);
-                }
-                None => {
-                    nothing += 1;
-                    self.next_object();
-                }
+            sweep.nothing = 0;
+            sweep.evicted += n;
+            sweep.left -= u64::from(count);
+            self.page += u64::from(count);
+            let over = sweep.left == 0 || sweep.evicted >= wanted.pages;
+            return over.then_some(sweep.evicted);
+        }
+        Some(sweep.evicted)
+    }
+
+    /// Evicts what is wanted, as far as it can (module docs), and returns
+    /// how many pages it evicted.
+    pub fn sweep(&mut self, wanted: &Wanted, mut now: impl FnMut() -> Ms) -> u32 {
+        let mut sweep = self.begin(*wanted);
+        loop {
+            // Each step looks at some of the pages that are left, or ends.
+            if let Some(evicted) = self.step(&mut sweep, &mut now) {
+                return evicted;
             }
         }
-        evicted
     }
 }
 

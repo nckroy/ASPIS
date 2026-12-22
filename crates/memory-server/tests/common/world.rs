@@ -11,7 +11,8 @@
 
 use crate::common::Rng;
 use crate::untyped::{Cap, Kernel, Lent};
-use aspis_memory::pieces::{self, Ended, PIECES_OF_JOB, Task};
+use aspis_memory::lending::INLINE_RECORDS;
+use aspis_memory::pieces::{self, Ended, JobsCopy, PIECES_OF_JOB, Task};
 use aspis_memory::reclaim::{Ms, Phase};
 use aspis_memory::rows::{Number, Part, Words};
 use aspis_memory::server::*;
@@ -53,6 +54,9 @@ pub struct PagerAt {
     pub place: usize,
     pub number: u32,
     pub asked: Option<Asked>,
+    /// When it registered, and when it received the last request.
+    pub since: Ms,
+    pub last: Ms,
     /// How many requests it received.
     pub count: u64,
 }
@@ -85,9 +89,19 @@ pub struct Job {
     pub promised: u64,
     pub borrowed: u64,
     pub piece_borrowed: u64,
+    /// The pages of the pieces that its manager gave it, and their count.
+    pub piece_reserved: u64,
+    pub theirs: usize,
     pub limit: u64,
     pub subtree: u64,
+    /// Its end has begun, and is over at this time.
+    pub dying: Option<Ms>,
     pub ended: bool,
+    began: Ms,
+    /// Since when it has clean pages above its floor. None if it has none.
+    ripe: Option<Ms>,
+    /// Its manager revoked its capability, and S's with it.
+    pub revoked: bool,
     pub wait: Option<Wait>,
     seq: u32,
     pub pagers: Vec<PagerAt>,
@@ -97,7 +111,19 @@ pub struct Job {
 
 impl Job {
     fn holding(&self) -> u64 {
-        self.free + self.anonymous + self.clean + self.dirty + self.piece_borrowed
+        let pieces = self.piece_reserved + self.piece_borrowed;
+        self.free + self.anonymous + self.clean + self.dirty + pieces
+    }
+
+    /// The clean pages that others may have.
+    fn ripe_pages(&self) -> u64 {
+        self.clean.min(self.as_pages().saturating_sub(FLOOR_PAGES))
+    }
+
+    /// The kernel lends it nothing and takes nothing back, and none of its
+    /// threads runs.
+    pub fn gone(&self) -> bool {
+        self.ended || self.dying.is_some()
     }
 
     pub fn as_pages(&self) -> u64 {
@@ -119,6 +145,10 @@ pub struct Seen {
     pub taken: u64,
     pub pieces: u64,
     pub filled: u64,
+    /// Pieces that couldn't be taken back since their job was dying.
+    pub dying: u64,
+    /// Refusals that were held to ADR 0058, rule 7.
+    pub judged: u64,
     pub most_actions: usize,
     pub longest_wait: Ms,
 }
@@ -136,6 +166,8 @@ impl Seen {
         self.taken += o.taken;
         self.pieces += o.pieces;
         self.filled += o.filled;
+        self.dying += o.dying;
+        self.judged += o.judged;
         self.most_actions = self.most_actions.max(o.most_actions);
         self.longest_wait = self.longest_wait.max(o.longest_wait);
     }
@@ -165,8 +197,12 @@ pub struct World<'w> {
     /// In how many of 100 times something happens between two of S's calls.
     pub races: u64,
     raced: bool,
+    /// S has a new pager's place, and its endpoint isn't there yet.
+    adding: bool,
     /// The kernel refuses to lend, for a reason that S can't see.
     pub fail_lends: bool,
+    /// How many of 100 records of a job's later pieces take a page.
+    pub records: u64,
     /// The longest that a request may wait.
     pub bound: Ms,
     pub next_round: Option<Ms>,
@@ -196,7 +232,9 @@ impl<'w> World<'w> {
             rng: Rng::new(seed),
             races: 0,
             raced: false,
+            adding: false,
             fail_lends: false,
+            records: 20,
             bound: Ms::from(pagers) + 1_000 + Ms::from(GIVE_WITHIN_MS),
             next_round: None,
             seen: Seen::default(),
@@ -229,6 +267,8 @@ impl<'w> World<'w> {
             let word = self.words.get(row).unwrap();
             if word.waits_for(Part::Sessions) && self.rng.percent(percent) {
                 word.finish(Part::Sessions);
+                // C wakes S, whose W may go on now.
+                self.next_round.get_or_insert(self.now);
             }
         }
     }
@@ -274,6 +314,32 @@ impl<'w> World<'w> {
         self.jobs.len() - 1
     }
 
+    /// The job's manager gives it a piece of its own. Only for a job of the
+    /// root's, whose untyped memory isn't in these accounts.
+    pub fn give_piece(&mut self, job: usize, pages: u64) -> bool {
+        let j = &mut self.jobs[job];
+        assert_eq!(j.parent, None);
+        if j.gone() || j.subtree + pages > j.limit {
+            return false;
+        }
+        j.reserved += pages;
+        j.promised += pages;
+        j.piece_reserved += pages;
+        j.subtree += pages;
+        j.theirs += 1;
+        true
+    }
+
+    /// And has it back.
+    pub fn piece_given_back(&mut self, job: usize, pages: u64) {
+        let j = &mut self.jobs[job];
+        j.reserved -= pages;
+        j.promised -= pages;
+        j.piece_reserved -= pages;
+        j.subtree -= pages;
+        j.theirs -= 1;
+    }
+
     fn subtree(&mut self, job: usize, pages: u64, up: bool) {
         let chain: Vec<usize> = self.chain(job).collect();
         for j in chain {
@@ -283,7 +349,7 @@ impl<'w> World<'w> {
     }
 
     pub fn lend(&mut self, job: usize, pages: u64) -> Outcome<'static> {
-        if self.jobs[job].ended || pages > self.free {
+        if self.jobs[job].gone() || self.jobs[job].revoked || pages > self.free {
             return Outcome::Failed;
         }
         if self.limit(job, pages).is_some() {
@@ -296,17 +362,45 @@ impl<'w> World<'w> {
         Outcome::Done
     }
 
-    fn take_back(&mut self, job: usize, pages: u64) -> u64 {
+    fn take_back(&mut self, job: usize, pages: u64) -> Outcome<'static> {
         let j = &mut self.jobs[job];
-        if j.ended {
-            return 0;
+        if j.gone() || j.revoked {
+            assert!(self.raced || self.stale(job), "S knows that it is dying");
+            return Outcome::Failed;
         }
         let n = pages.min(j.free).min(j.as_pages());
         j.free -= n;
         j.borrowed -= n;
         self.free += n;
         self.subtree(job, n, false);
-        n
+        self.seen.taken += n;
+        Outcome::Taken(n)
+    }
+
+    /// Whether the job's end began in the last of S's ticks, so that S may
+    /// not have seen it.
+    fn stale(&self, job: usize) -> bool {
+        self.jobs[job].began + Ms::from(TICK_MS) >= self.now
+    }
+
+    /// The job's end begins, and takes this long.
+    pub fn begin_end(&mut self, job: usize, ms: Ms) {
+        assert!(!self.jobs.iter().any(|j| j.parent == Some(job) && !j.ended));
+        let j = &mut self.jobs[job];
+        assert!(!j.gone());
+        (j.dying, j.began) = (Some(self.now + ms), self.now);
+        // The kernel ends its requests with its threads.
+        j.wait = None;
+    }
+
+    /// Ends that are over by now.
+    fn ends(&mut self) {
+        for job in 0..self.jobs.len() {
+            let j = &self.jobs[job];
+            if !j.ended && j.dying.is_some_and(|at| at <= self.now) {
+                self.end(job);
+            }
+        }
     }
 
     fn piece_back(&mut self, job: usize, pages: u64) {
@@ -336,6 +430,8 @@ impl<'w> World<'w> {
         self.free += borrowed;
         let reserved = self.jobs[job].reserved;
         assert_eq!(subtree, reserved + borrowed + pieces);
+        // The pieces that its manager gave it are no pages of the pool's.
+        let reserved = reserved - self.jobs[job].piece_reserved;
         match self.jobs[job].parent {
             None => self.free += reserved,
             Some(p) => {
@@ -360,7 +456,7 @@ impl<'w> World<'w> {
     pub fn touch(&mut self, job: usize, pages: u32, kind: impl Fn(&mut Job) -> &mut u64) {
         let now = self.now;
         let j = &mut self.jobs[job];
-        if j.ended || j.number.is_none() {
+        if j.gone() || j.number.is_none() {
             return;
         }
         if j.free >= pages.into() {
@@ -397,7 +493,10 @@ impl<'w> World<'w> {
     }
 
     pub fn add_pager(&mut self, job: usize, kind: Pager) -> Option<u32> {
-        let Reply::Pager { place, number } = self.call(job, Call::AddPager) else {
+        self.adding = true;
+        let reply = self.call(job, Call::AddPager);
+        self.adding = false;
+        let Reply::Pager { place, number } = reply else {
             return None;
         };
         self.jobs[job].pagers.push(PagerAt {
@@ -405,9 +504,17 @@ impl<'w> World<'w> {
             place,
             number,
             asked: None,
+            since: self.now,
+            last: 0,
             count: 0,
         });
         Some(number)
+    }
+
+    /// Whether the job had a pager of this number.
+    pub fn remove_pager(&mut self, job: usize, number: u32) -> bool {
+        self.jobs[job].pagers.retain(|p| p.number != number);
+        self.call(job, Call::RemovePager { pager: number }) == Reply::Removed
     }
 
     /// The job's piece of this number, and whether it is to be empty.
@@ -462,6 +569,7 @@ impl<'w> World<'w> {
     /// Runs until this time: S's rounds as they are due, its pagers and W.
     pub fn run_until(&mut self, until: Ms) {
         for _ in 0..OPERATIONS {
+            self.ends();
             for (job, ask) in self.pagers() {
                 if self.jobs[job].ended {
                     continue;
@@ -481,6 +589,12 @@ impl<'w> World<'w> {
             let answers = asked.filter_map(|p| p.asked.filter(|a| !a.over).map(|a| a.at));
             let times = answers
                 .chain(self.work.as_ref().map(|w| w.at))
+                .chain(
+                    self.jobs
+                        .iter()
+                        .filter(|j| !j.ended)
+                        .filter_map(|j| j.dying),
+                )
                 .chain(self.next_round);
             let next = times.min().unwrap_or(until).max(self.now);
             if next > until || self.now == until {
@@ -516,6 +630,9 @@ impl<'w> World<'w> {
     /// One round of S, with all that waits for it.
     pub fn round(&mut self) -> Option<Reply> {
         self.raced = false;
+        for j in &mut self.jobs {
+            j.ripe = (j.ripe_pages() > 0).then(|| j.ripe.unwrap_or(self.now));
+        }
         if self.work.as_ref().is_some_and(|w| w.at <= self.now) {
             let task = self.work.take().unwrap().task;
             let how = self.do_work(task);
@@ -552,6 +669,11 @@ impl<'w> World<'w> {
         self.seen.rounds += 1;
         self.seen.most_actions = self.seen.most_actions.max(actions);
         self.next_round = self.server.due().map(|d| self.now + d);
+        if let Some(Reply::Piece(JobsCopy)) = reply {
+            let (_, row, _) = self.untyped.copy.expect("the job's copy");
+            self.untyped.send_copy(row, self.piece_number);
+        }
+        assert_eq!(self.untyped.copy, None, "a copy that nobody sends");
         self.check();
         reply
     }
@@ -566,7 +688,12 @@ impl<'w> World<'w> {
         let inside = self.jobs.iter().any(|j| j.parent == Some(at) && !j.ended);
         let n = self.rng.below(4) + 1;
         match self.rng.below(10) {
-            0 if !inside && self.jobs[at].number.is_some() && !self.jobs[at].ended => self.end(at),
+            0 if !inside && self.jobs[at].number.is_some() && !self.jobs[at].gone() => {
+                match self.rng.below(2) {
+                    0 => self.end(at),
+                    _ => self.begin_end(at, 200),
+                }
+            }
             1..=4 => {
                 let j = &mut self.jobs[at];
                 let n = n.min(j.free);
@@ -596,6 +723,7 @@ impl<'w> World<'w> {
         let at = |row: usize| self.rows[row].expect("a job in the row");
         let how = match action {
             Action::ReadPool => Outcome::Pool(self.free),
+            Action::ReadJob { row } if self.jobs[at(row)].revoked => Outcome::Failed,
             Action::ReadJob { row } => Outcome::Job(self.snapshot(at(row))),
             Action::ListPieces { row, from } => {
                 let mut all: Vec<_> = self
@@ -626,9 +754,8 @@ impl<'w> World<'w> {
                 how
             }
             Action::TakeBack { row, pages } => {
-                let n = self.take_back(at(row), pages);
-                self.seen.taken += n;
-                Outcome::Taken(n)
+                let job = at(row);
+                self.take_back(job, pages)
             }
             Action::Piece { row, step } => self.piece(at(row), row, step),
             Action::Give(original) => {
@@ -670,11 +797,11 @@ impl<'w> World<'w> {
             free: j.free,
             reserved: j.reserved,
             borrowed: j.borrowed,
-            piece_reserved: 0,
+            piece_reserved: j.piece_reserved,
             piece_borrowed: j.piece_borrowed,
             limit: j.limit,
             subtree: j.subtree,
-            dying: j.ended,
+            dying: j.gone(),
             ended: j.ended,
         }
     }
@@ -691,8 +818,9 @@ impl<'w> World<'w> {
         let pages = pieces::pages(bits);
         let held = self.untyped.lent().filter(|(_, l)| l.row == row).count();
         // Its record may take a page of the store.
-        let record = u64::from(held >= 8 && self.rng.percent(20));
-        if self.jobs[job].ended || record > self.free {
+        let inline = held + self.jobs[job].theirs < INLINE_RECORDS;
+        let record = u64::from(!inline && self.rng.percent(self.records));
+        if self.jobs[job].gone() || record > self.free {
             return Outcome::Failed;
         }
         if self.limit(job, pages + record).is_some() {
@@ -723,6 +851,12 @@ impl<'w> World<'w> {
             Task::TakeBack { piece, .. } => self.untyped.slots[&piece.index()].lent,
             _ => None,
         };
+        if let Some(job) = lent.and_then(|l| self.rows[l.row])
+            && self.jobs[job].gone()
+        {
+            self.seen.dying += 1;
+            return Ended::Dying;
+        }
         let how = self.untyped.work(task);
         for &(_, bits) in &self.untyped.given[given..] {
             self.free += pieces::pages(bits);
@@ -750,7 +884,9 @@ impl<'w> World<'w> {
         assert!(waits || above || self.raced, "it has no excess");
         let mut pagers = self.jobs[job].pagers.iter_mut();
         let Some(p) = pagers.find(|p| p.place == evict.place) else {
-            assert!(self.raced || self.jobs[job].ended, "no such pager");
+            // C may not have moved a new one's endpoint in yet.
+            let unknown = self.raced || self.adding || self.jobs[job].gone();
+            assert!(unknown, "no such pager");
             return Outcome::Failed;
         };
         if let Some(a) = p.asked {
@@ -769,6 +905,7 @@ impl<'w> World<'w> {
             Pager::Silent | Pager::Liar => now,
         };
         p.count += 1;
+        p.last = now;
         p.asked = Some(Asked {
             evict,
             at,
@@ -782,7 +919,7 @@ impl<'w> World<'w> {
 
     fn answer(&mut self, job: usize, seq: u32, answer: Answer) {
         let Some(wait) = self.jobs[job].wait else {
-            assert!(self.jobs[job].ended, "an answer to nothing");
+            assert!(self.jobs[job].gone(), "an answer to nothing");
             return;
         };
         assert_eq!(wait.seq, seq, "another request's number");
@@ -807,11 +944,36 @@ impl<'w> World<'w> {
                     assert!(self.free < pages + kept, "refused, but there is enough");
                     let gives = !self.untyped.whole().is_empty();
                     assert!(!gives || took >= 5_000, "refused with a whole original");
+                    self.judge(job, pages + kept - self.free, wait.since);
                 }
             }
         }
         self.jobs[job].wait = None;
         self.jobs[job].answered = Some((answer, self.now));
+    }
+
+    /// A refusal for want of `short` pages. ADR 0058, rule 7 has the server
+    /// reclaim before it refuses: so honest pagers were asked, unless that
+    /// failed a moment ago.
+    fn judge(&mut self, job: usize, short: u64, since: Ms) {
+        self.seen.judged += 1;
+        let pass = Ms::from(PASS_REST_MS + self.settings.reclaim_within_ms);
+        let recent = since.min(self.now.saturating_sub(pass));
+        let mut unasked = 0;
+        for (at, j) in self.jobs.iter().enumerate() {
+            let honest = |p: &PagerAt| matches!(p.kind, Pager::Honest(_)) && p.since < recent;
+            let ripe = j.ripe.is_some_and(|since| since < recent);
+            let there = at != job && !j.gone() && !j.revoked;
+            let known = there && ripe && j.pagers.iter().any(honest);
+            if known && j.pagers.iter().all(|p| p.last < recent) {
+                unasked += j.ripe_pages();
+            }
+        }
+        assert!(
+            unasked < short,
+            "refused {short} pages since {since}, at {}: nobody asked for {unasked} clean ones",
+            self.now
+        );
     }
 
     /// The root server takes pages, or gives some back.
@@ -843,7 +1005,8 @@ impl<'w> World<'w> {
         let floors = KEPT_PAGES + self.floors(None);
         assert!(self.free >= floors, "{} free of {floors}", self.free);
         // None is lost, or made from nothing: only an original adds any.
-        let theirs = self.jobs.iter().map(|j| j.reserved + j.as_pages());
+        let theirs = self.jobs.iter();
+        let theirs = theirs.map(|j| j.reserved - j.piece_reserved + j.as_pages());
         assert_eq!(self.free + theirs.sum::<u64>(), self.pages);
         for (at, j) in self.jobs.iter().enumerate().filter(|(_, j)| !j.ended) {
             assert_eq!(j.reserved, j.promised, "job {at}'s reservation");
@@ -861,13 +1024,13 @@ impl<'w> World<'w> {
         for job in 0..self.jobs.len() {
             let j = &self.jobs[job];
             let n = FLOOR_PAGES.saturating_sub(j.as_pages());
-            if j.ended || j.number.is_none() || n == 0 || self.limit(job, n).is_some() {
+            if j.gone() || j.number.is_none() || n == 0 || self.limit(job, n).is_some() {
                 continue;
             }
             match self.call(job, Call::Pages { count: n as u32 }) {
                 Reply::Lent(got) => assert!(got >= n),
                 // It ended just now.
-                other => assert!(self.jobs[job].ended, "job {job}: {other:?}"),
+                other => assert!(self.jobs[job].gone(), "job {job}: {other:?}"),
             }
         }
         let new = self.make(None, 0, 1 << 30);
@@ -877,7 +1040,7 @@ impl<'w> World<'w> {
         }
         let got = self.call(new, Call::Pages { count: 64 });
         let ok = matches!(got, Reply::Lent(n) if n >= 64);
-        assert!(ok || self.jobs[new].ended, "a new job: {got:?}");
+        assert!(ok || self.jobs[new].gone(), "a new job: {got:?}");
         if !self.jobs[new].ended {
             self.end(new);
         }

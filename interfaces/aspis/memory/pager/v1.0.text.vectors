@@ -18,6 +18,7 @@ ok@m-register--reply	ok {"number":0}
 ok@m-register--reply	ok
 ok@m-register--reply	failed aspis.memory.pager/1!full
 ok@m-register--reply	failed aspis.memory.pager/1!not_registered
+ok@m-register--reply	failed aspis.memory.pager/1!exhausted
 ok@m-register--reply	refused aspis.rpc/1!malformed
 ok@m-register--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-register--results	{"number":1}
@@ -69,6 +70,7 @@ ok@m-done--results	{}
 ok@m-done--reply	ok {}
 ok@m-done--reply	ok
 ok@m-done--reply	failed aspis.memory.pager/1!not_registered
+ok@m-done--reply	failed aspis.memory.pager/1!exhausted
 ok@m-done--reply	refused aspis.rpc/1!malformed
 ok@m-done--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-done--results	{"@1":"AQI"}
@@ -97,6 +99,7 @@ ok@m-unregister--reply	ok {}
 ok@m-unregister--reply	ok
 ok@m-unregister--reply	failed aspis.memory.pager/1!not_registered
 ok@m-unregister--reply	failed aspis.memory.pager/1!no_such_pager
+ok@m-unregister--reply	failed aspis.memory.pager/1!exhausted
 ok@m-unregister--reply	refused aspis.rpc/1!malformed
 ok@m-unregister--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-unregister--results	{"@1":"AQI"}
@@ -119,3 +122,11 @@ ok@e-no-such-pager	{}
 ok@e-no-such-pager	{"@1":"AQI"}
 err@e-no-such-pager	{ }
 err@e-no-such-pager	{ "@1":"AQI"}
+ok@e-exhausted	{"retry_after_ms":0}
+ok@e-exhausted	{"retry_after_ms":1}
+ok@e-exhausted	{"retry_after_ms":4294967295}
+ok@e-exhausted	{"retry_after_ms":0,"@2":"AQI"}
+ok@e-exhausted	{"retry_after_ms":1,"@2":"AQI"}
+err@e-exhausted	{ "retry_after_ms":0}
+errc@e-exhausted	{"retry_after_ms":99999999999999999999}
+err@e-exhausted	{ "retry_after_ms":1}

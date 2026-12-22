@@ -106,3 +106,19 @@ fn a_quiet_job_saves_up_no_more_than_the_burst() {
     // A row that there isn't.
     assert_eq!(calls.arrives(Number(200), 0), Verdict::Gone);
 }
+
+/// The time is the job's. Processes that weren't told it count as early, so
+/// a job of very many can be cut off (module docs of `account`). This is the
+/// limit that C49 must lift, and not a wish.
+#[test]
+fn a_job_of_many_processes_is_early_as_one() {
+    let mut calls = Calls::new();
+    calls.arrives(JOB, 0);
+    calls.took(JOB, u64::from(CALLS_BURST_US) + 100_000, 0);
+    assert!(matches!(calls.arrives(JOB, 1), Verdict::Exhausted { .. }));
+    // Each of these is a process's first call.
+    for _ in 1..EARLY_CALLS {
+        assert!(matches!(calls.arrives(JOB, 2), Verdict::Exhausted { .. }));
+    }
+    assert_eq!(calls.arrives(JOB, 2), Verdict::CutOff);
+}

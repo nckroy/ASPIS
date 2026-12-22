@@ -10,10 +10,23 @@
 //! so a slow machine is as fair.
 //!
 //! **Below zero** a call is told when to come again, and nothing is done for
-//! it. **A call that comes before that time is early.** After
-//! [`EARLY_CALLS`] of them in a row the job is cut off: C ends its sessions
-//! for that run. A process that waits as it is told is never early, so it is
-//! never cut off, whatever its calls cost.
+//! it. Every method of `aspis.memory/1` and `aspis.memory.pager/1` declares
+//! `exhausted` for that. The call protocol's own methods, such as closing a
+//! session, have no such error, so C lets the runtime answer them. They are
+//! charged, and count as calls, all the same.
+//!
+//! **A call that comes before that time is early.** After [`EARLY_CALLS`] of
+//! them in a row the job is cut off: C ends its sessions for that run. A
+//! *job* whose calls wait as it was told is never early, so it is never cut
+//! off, whatever its calls cost.
+//!
+//! **The time is the job's, not the process's.** Only the process that got
+//! the answer knows it, and the first call of any other counts as early. So
+//! a job of 64 processes or more that all run short at once can be cut off
+//! though each does as it is told. In M3 each job of the boot manifest is
+//! one process, whose helper sends one call at a time. C49, which starts
+//! jobs of many processes, must have them share the time, or count a call as
+//! early only on a badge that was told one.
 
 use crate::rows::Number;
 use crate::settings::{CALLS_BURST_US, CALLS_US_PER_S, EARLY_CALLS, ROWS};
@@ -26,7 +39,8 @@ pub type Ms = u64;
 pub enum Verdict {
     /// C serves it.
     Serve,
-    /// C answers `exhausted` with this time, and does nothing for it.
+    /// C answers `exhausted` with this time, and does nothing for it (module
+    /// docs).
     Exhausted { retry_after_ms: u32 },
     /// This was one early call too many. C ends the job's sessions, logs
     /// its number, and reports it to the root server.

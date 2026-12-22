@@ -29,12 +29,13 @@
 
 use crate::lending::{Borrowed, INLINE_RECORDS, Pool, Refusal};
 use crate::pieces::{self, Ended, Grant, NoPiece, NotLent, NotReleased, Original, Pieces};
-use crate::pieces::{MAX_BITS, MIN_BITS, Slot, Supply, Task};
+use crate::pieces::{JobsCopy, MAX_BITS, MIN_BITS, Supply, Task};
 use crate::reclaim::{Asks, Ms, Own, Pass, Phase, Places, Round, Step, place, places_of, row_of};
 use crate::rows::{NotEnded, NotRegistered, Number, Rows, Words};
 use crate::settings::ASKS_IN_ROUND;
 use crate::settings::{
-    FLOOR_PAGES, GIVE_WITHIN_MS, LOOKS_IN_ROUND, PASS_REST_MS, ROWS, SOON_MS, Settings, TICK_MS,
+    FLOOR_PAGES, GIVE_WITHIN_MS, LOOKS_IN_ROUND, MAX_BATCH_PAGES, PASS_REST_MS, ROWS, SOON_MS,
+    Settings, TICK_MS,
 };
 
 /// A job's accounts, as `job_memory/info` gives them, in pages.
@@ -111,7 +112,7 @@ pub enum Level {
     Normal,
     /// The pool has fewer free pages than the low watermark.
     Warning,
-    /// A pass over the node is open, or failed a moment ago.
+    /// A pass for the node's pages is open, or failed a moment ago.
     Critical,
 }
 
@@ -119,9 +120,9 @@ pub enum Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     Lent(u64),
-    /// The piece's copy is in this slot. C deletes that once its answer has
-    /// left.
-    Piece(Slot),
+    /// The piece is lent, and the job's copy of its capability is in this
+    /// slot. C sends the copy, and then deletes what is there.
+    Piece(JobsCopy),
     Released,
     Info(Snapshot, Level),
     /// C moves the pager's endpoint into this fixed slot of the row's two.
@@ -163,7 +164,10 @@ pub struct Evict {
 pub enum Action {
     /// Read the root job's free pages. [`Outcome::Pool`].
     ReadPool,
-    /// Read the accounts of the row's job. [`Outcome::Job`].
+    /// Read the accounts of the row's job. [`Outcome::Job`], or
+    /// [`Outcome::Failed`] if the capability is dead: a manager that revokes
+    /// its job's capability kills S's too. The call has no other error that
+    /// passes, so S then gives the job up.
     ReadJob { row: usize },
     /// List the job's pieces, from this address on. [`Outcome::Pieces`].
     ListPieces { row: usize, from: u64 },
@@ -172,7 +176,8 @@ pub enum Action {
     /// Take back at most this many free borrowed pages.
     /// [`Outcome::Taken`].
     TakeBack { row: usize, pages: u64 },
-    /// A step of a piece for the job. [`Outcome::Done`], or why not.
+    /// A step of a piece for the job. [`Outcome::Done`], or why not. A lend
+    /// puts the job's copy into the [`JobsCopy`].
     Piece { row: usize, step: pieces::Step },
     /// Give this original, which is clean, from the keep node to the root
     /// job. [`Outcome::Done`], or [`Outcome::Failed`].
@@ -219,9 +224,11 @@ pub enum Outcome<'a> {
     Pieces(&'a [Listed], u64),
 }
 
-/// The scope of the node's pass. Every other is its row's.
+/// The scope of the pass for the node's pages, and that of the one for a
+/// piece. Every other is its row's.
 const NODE: usize = ROWS;
-const SCOPES: usize = ROWS + 1;
+const PIECE: usize = ROWS + 1;
+const SCOPES: usize = ROWS + 2;
 
 /// The most actions of one round: the reads; C's call; for each waiting job
 /// its accounts, two lends and an answer, and what it asks its pagers; a
@@ -249,13 +256,21 @@ struct Waiting {
     own: Option<Own>,
 }
 
+/// What a job's runtime was short of, while a pass works on it.
+#[derive(Clone, Copy, Debug)]
+struct Called {
+    pages: u64,
+    /// It is for a piece's record, which may take the pool below the low
+    /// watermark.
+    record: bool,
+}
+
 /// What S knows of a row's job.
 #[derive(Clone, Copy, Debug, Default)]
 struct Job {
     is: Snapshot,
     waiting: Option<Waiting>,
-    /// How many pages its runtime was short of, while a pass works on it.
-    called: Option<u64>,
+    called: Option<Called>,
 }
 
 /// What an action's outcome is for.
@@ -577,6 +592,14 @@ impl<'w> Server<'w> {
                 self.saw(row, is);
                 None
             }
+            (Doing::Row(row) | Doing::TurnJob(row), Outcome::Failed) => {
+                self.lose(row);
+                None
+            }
+            (Doing::CallJob(row, _), Outcome::Failed) => {
+                self.lose(row);
+                reply(Reply::NotRegistered)
+            }
             (Doing::CallPool(row, what), Outcome::Pool(free)) => {
                 self.free = self.free.min(free);
                 Some((Action::ReadJob { row }, Doing::CallJob(row, what)))
@@ -714,9 +737,9 @@ impl<'w> Server<'w> {
         self.jobs.get(row).is_some_and(|j| j.waiting.is_some())
     }
 
-    fn set_called(&mut self, row: usize, pages: Option<u64>) {
+    fn set_called(&mut self, row: usize, called: Option<Called>) {
         if let Some(j) = self.jobs.get_mut(row) {
-            j.called = pages;
+            j.called = called;
         }
     }
 
@@ -738,6 +761,14 @@ impl<'w> Server<'w> {
         self.rows.end(row);
         self.pieces.job_ended(row);
         self.forget(row);
+    }
+
+    /// S has no capability to the row's job any more. It can neither lend to
+    /// it nor answer it, so the row is over as at the job's end. But the job
+    /// may go on, so nothing that it has is free.
+    fn lose(&mut self, row: usize) {
+        self.pieces.job_lost(row);
+        self.end(row);
     }
 
     /// The accounts of a row's job, just read.
@@ -819,16 +850,15 @@ impl<'w> Server<'w> {
                 }
             }
             Call::AddPager => reply(match self.rows.add_pager(row) {
-                Some((place, number)) => {
-                    self.asks.clear(crate::reclaim::place(row, place));
-                    Reply::Pager { place, number }
-                }
+                // It inherits the strikes of the one before it.
+                Some((place, number)) => Reply::Pager { place, number },
                 None => Reply::Full,
             }),
             Call::RemovePager { pager } => reply(match self.rows.pager(row, pager) {
                 Some(at) => {
                     self.rows.remove_pager(row, pager);
-                    self.asks.clear(place(row, at));
+                    let used = self.is(row).used();
+                    self.asks.left(place(row, at), self.now, used);
                     Reply::Removed
                 }
                 None => Reply::NoSuchPager,
@@ -877,7 +907,7 @@ impl<'w> Server<'w> {
                         }
                     }
                     Err(Refusal::AtLimit) => reply(Reply::AtLimit { up: 0 }),
-                    Err(Refusal::Short) => self.short_call(row, Some(asked)),
+                    Err(Refusal::Short) => self.short_call(row, asked, false),
                 }
             }
             Call::Piece { number, bits } => {
@@ -894,7 +924,7 @@ impl<'w> Server<'w> {
                 match self.pool().for_piece(row, pages, held, is.room()) {
                     Err(Refusal::AtLimit) => reply(Reply::AtLimit { up: 0 }),
                     _ if above => reply(Reply::AtLimit { up: 1 }),
-                    Err(Refusal::Short) => self.short_call(row, Some(1)),
+                    Err(Refusal::Short) => self.short_call(row, 1, true),
                     Ok(()) => self.take(row, number, bits, false),
                 }
             }
@@ -909,33 +939,52 @@ impl<'w> Server<'w> {
         Some((Action::Lend { row, pages }, doing))
     }
 
-    /// A call finds too little memory. A pass over the node begins, or the
-    /// open one works for it too, and C's caller asks again. Without `pages`
-    /// it is untyped memory that is short.
-    fn short_call(&mut self, row: usize, pages: Option<u64>) -> Next {
-        if self.rest(NODE) <= self.now {
+    /// A call finds too few pages. A pass over the node begins, or the open
+    /// one works for it too, and C's caller asks again.
+    ///
+    /// The caller has nothing of this yet, and pays for nothing. So a call
+    /// for more than could ever be had begins nothing. And no call has more
+    /// reclaimed than [`MAX_BATCH_PAGES`] beyond what is free: the job must
+    /// borrow that before more is.
+    fn short_call(&mut self, row: usize, pages: u64, record: bool) -> Next {
+        let called = Called { pages, record };
+        let excess = (0..ROWS).map(|r| self.excess(NODE, r)).sum::<u64>();
+        let in_reach = self.free + self.pieces.to_spare() + excess;
+        let needs = pages.saturating_add(self.kept_for(row, called));
+        if self.rest(NODE) <= self.now && needs <= in_reach {
             self.open(NODE);
-            match (pages, self.passes.last_mut()) {
-                (Some(_), _) => self.set_called(row, pages),
-                (None, Some(Some(pass))) => pass.for_piece = true,
-                _ => {}
-            }
+            let before = self.short(NODE);
+            let pages = pages.min(MAX_BATCH_PAGES.into());
+            self.set_called(row, Some(Called { pages, record }));
+            self.joined(NODE, before);
         }
-        reply(Reply::Exhausted {
-            retry_after_ms: self.retry_after(),
-        })
+        self.exhausted(NODE)
     }
 
-    /// When a call that found too little may come again.
-    fn retry_after(&self) -> u32 {
-        let rest = self.rest(NODE).saturating_sub(self.now);
+    /// What must stay free when a call is served.
+    fn kept_for(&self, row: usize, called: Called) -> u64 {
+        let kept = self.borrowed.kept(row);
+        // Past its floor, a call stops at the low watermark.
+        let floor = FLOOR_PAGES.saturating_sub(self.borrowed.of(row));
+        if called.record || called.pages <= floor {
+            kept
+        } else {
+            kept.max(self.settings.low_watermark())
+        }
+    }
+
+    /// The answer to a call that the pass of this scope works for.
+    fn exhausted(&self, scope: usize) -> Next {
+        let rest = self.rest(scope).saturating_sub(self.now);
         let wait = if rest > 0 {
             u32::try_from(rest).unwrap_or(PASS_REST_MS)
         } else {
             // A caller that tries four times sees the whole pass.
             self.settings.reclaim_within_ms() / 4
         };
-        wait.max(SOON_MS)
+        reply(Reply::Exhausted {
+            retry_after_ms: wait.max(SOON_MS),
+        })
     }
 
     fn take(&mut self, row: usize, number: u32, bits: u8, is_empty: bool) -> Next {
@@ -944,9 +993,14 @@ impl<'w> Server<'w> {
             Err(NoPiece::TooLarge) => reply(Reply::TooLarge),
             Err(NoPiece::InUse) => reply(Reply::PieceInUse),
             Err(NoPiece::Soon { .. }) => reply(SOON),
-            // The job has its most, so nothing of others' would help.
-            Err(NoPiece::Short) if !self.pieces.may_have_more(row) => reply(SOON),
-            Err(NoPiece::Short) => self.short_call(row, None),
+            // Nothing of others' would help.
+            Err(NoPiece::Most) => reply(SOON),
+            Err(NoPiece::Short) => {
+                if self.rest(PIECE) <= self.now {
+                    self.open(PIECE);
+                }
+                self.exhausted(PIECE)
+            }
         }
     }
 
@@ -961,7 +1015,7 @@ impl<'w> Server<'w> {
                 j.is.piece_borrowed += pages;
             }
             self.held(row, |n| *n += pages);
-            return reply(Reply::Piece(grant.piece));
+            return reply(Reply::Piece(JobsCopy));
         };
         let doing = Doing::Grant {
             row,
@@ -992,7 +1046,7 @@ impl<'w> Server<'w> {
     }
 
     fn level(&self) -> Level {
-        let open = self.passes.last().is_some_and(Option::is_some);
+        let open = self.passes.get(NODE).is_some_and(Option::is_some);
         if open || self.rest(NODE) > self.now {
             Level::Critical
         } else if self.free < self.settings.low_watermark() {
@@ -1065,7 +1119,7 @@ impl<'w> Server<'w> {
     /// that has failed, or has taken too long.
     fn join(&mut self, row: usize, scope: usize) -> Next {
         let (now, rest) = (self.now, self.rest(scope));
-        let coming = scope == NODE && self.pieces.has_for_store();
+        let coming = scope == NODE && self.pieces.has_for_store(true);
         let w = self.waiting(row)?;
         let since = now.saturating_sub(w.seen);
         w.seen = now;
@@ -1076,8 +1130,10 @@ impl<'w> Server<'w> {
         if w.own.is_some() || now >= w.reclaim_until || now < rest {
             return self.own(row, Some(scope));
         }
-        w.scope = Some(scope);
+        let before = self.short(scope);
+        self.waiting(row)?.scope = Some(scope);
         self.open(scope);
+        self.joined(scope, before);
         None
     }
 
@@ -1129,7 +1185,7 @@ impl<'w> Server<'w> {
             Some(scope) => self.in_scope(scope),
             None => 1 << row,
         };
-        let gives = scope == Some(NODE) && self.pieces.has_for_store();
+        let gives = scope == Some(NODE) && self.pieces.has_for_store(true);
         let coming = gives || self.pieces.is_coming_back(rows);
         let now = self.now;
         let w = self.waiting(row)?;
@@ -1144,16 +1200,24 @@ impl<'w> Server<'w> {
     /// Step 0, whether or not a job waits: an original for the store when
     /// the pool falls below the low watermark, or is short.
     fn feed(&mut self) -> Next {
-        let low = self.settings.low_watermark().saturating_sub(self.free);
-        let pages = low.max(self.short(NODE));
+        let (pages, last) = self.store_needs();
         if pages == 0 {
             self.pieces.store_has_enough();
             return None;
         }
-        match self.pieces.for_store(pages) {
+        match self.pieces.for_store(pages, last) {
             Supply::Now(original) => Some((Action::Give(original), Doing::Give(original))),
             Supply::Coming | Supply::None => None,
         }
+    }
+
+    /// How many pages the store is short of, and whether it may have the last
+    /// whole original for them. A runtime's call alone is no reason for that
+    /// one: an original never comes back from the store.
+    fn store_needs(&self) -> (u64, bool) {
+        let low = self.settings.low_watermark().saturating_sub(self.free);
+        let last = low > 0 || self.short_of(NODE, false) > 0;
+        (low.max(self.short(NODE)), last)
     }
 
     // Passes.
@@ -1165,6 +1229,16 @@ impl<'w> Server<'w> {
     fn open(&mut self, scope: usize) {
         if let Some(pass) = self.passes.get_mut(scope) {
             pass.get_or_insert(Pass::new(self.now));
+        }
+    }
+
+    /// More is missing than `before`, for one that comes to an open pass. It
+    /// counts from the phase's beginning, so that what pagers freed since is
+    /// seen as help, and they are asked again.
+    fn joined(&mut self, scope: usize, before: u64) {
+        let more = self.short(scope).saturating_sub(before);
+        if let Some(Some(pass)) = self.passes.get_mut(scope) {
+            pass.short = pass.short.saturating_add(more);
         }
     }
 
@@ -1189,7 +1263,7 @@ impl<'w> Server<'w> {
 
     /// The rows of a scope, a bit for each.
     fn in_scope(&self, scope: usize) -> u32 {
-        if scope == NODE {
+        if scope >= NODE {
             self.rows.used().map(|r| 1u32 << r).sum()
         } else {
             self.rows.subtree(scope).map(|r| 1u32 << r).sum()
@@ -1199,19 +1273,20 @@ impl<'w> Server<'w> {
     /// How many pages are missing for all that wait for the pass of this
     /// scope.
     fn short(&self, scope: usize) -> u64 {
+        self.short_of(scope, true)
+    }
+
+    /// The same, with or without what runtimes called for.
+    fn short_of(&self, scope: usize, calls: bool) -> u64 {
         let (mut asked, mut kept) = (0u64, 0);
         for (row, job) in self.jobs.iter().enumerate() {
             if let Some(w) = job.waiting.filter(|w| w.scope == Some(scope)) {
                 asked = asked.saturating_add(w.pages);
                 kept = kept.max(self.borrowed.kept(row));
             }
-            if let Some(pages) = job.called.filter(|_| scope == NODE) {
-                asked = asked.saturating_add(pages);
-                kept = kept.max(self.borrowed.kept(row));
-                // Past its floor, a call stops at the low watermark.
-                if pages > FLOOR_PAGES.saturating_sub(self.borrowed.of(row)) {
-                    kept = kept.max(self.settings.low_watermark());
-                }
+            if let Some(called) = job.called.filter(|_| calls && scope == NODE) {
+                asked = asked.saturating_add(called.pages);
+                kept = kept.max(self.kept_for(row, called));
             }
         }
         if asked == 0 {
@@ -1225,9 +1300,11 @@ impl<'w> Server<'w> {
 
     /// What reclaim may take of a row's job: what it borrowed as pages. For
     /// the node, only what is above the floor that is kept for it anyway: a
-    /// page below that frees nothing that another job may have.
+    /// page below that frees nothing that another job may have. Nothing of a
+    /// dying job: the kernel takes nothing back from it, and returns it all.
     fn excess(&self, scope: usize, row: usize) -> u64 {
-        let borrowed = self.is(row).as_pages();
+        let is = self.is(row);
+        let borrowed = if is.dying { 0 } else { is.as_pages() };
         if scope == NODE {
             borrowed.saturating_sub(FLOOR_PAGES)
         } else {
@@ -1254,7 +1331,7 @@ impl<'w> Server<'w> {
     fn step(&mut self, scope: usize) -> Next {
         let mut pass = (*self.passes.get(scope)?)?;
         let short = self.short(scope);
-        if short == 0 && !pass.for_piece {
+        if short == 0 && scope != PIECE {
             self.close(scope, true);
             return None;
         }
@@ -1262,8 +1339,7 @@ impl<'w> Server<'w> {
         let since = now.saturating_sub(pass.seen);
         pass.seen = now;
         pass.paused = scope == NODE
-            && short > 0
-            && self.pieces.has_for_store()
+            && self.pieces.has_for_store(self.store_needs().1)
             && now < *pass.give_until.get_or_insert(now + GIVE);
         if pass.paused {
             pass.put_off(since);
@@ -1369,7 +1445,7 @@ impl<'w> Server<'w> {
             if pass.paused {
                 return None;
             }
-            if short == 0 && !pass.for_piece {
+            if short == 0 && scope != PIECE {
                 // Those that wait can be lent it at once.
                 self.again = true;
                 return None;
@@ -1392,7 +1468,8 @@ impl<'w> Server<'w> {
             }
             let pass = self.passes.get_mut(scope)?.as_mut()?;
             pass.looks &= !(1 << row);
-            let lists = is.piece_borrowed > 0 && matches!(pass.step, Step::TakeBack { .. });
+            let lists =
+                is.piece_borrowed > 0 && !is.dying && matches!(pass.step, Step::TakeBack { .. });
             pass.list = lists.then_some((row, 0));
             if takes {
                 return Some((Action::TakeBack { row, pages }, Doing::Taken(row)));

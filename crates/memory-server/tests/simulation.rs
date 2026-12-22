@@ -178,7 +178,7 @@ impl Run {
             Err(why) => {
                 match why {
                     NoPiece::Soon { .. } => self.seen.soon += 1,
-                    NoPiece::Short => self.seen.short += 1,
+                    NoPiece::Short | NoPiece::Most => self.seen.short += 1,
                     NoPiece::InUse => assert!(had.is_some() && !empty),
                     NoPiece::TooLarge => panic!("{bits} bits"),
                 }
@@ -195,6 +195,7 @@ impl Run {
             }
             self.k.step(step, row, number);
         }
+        self.k.send_copy(row, number);
         self.seen.lent += 1;
         let (cap, _) = self
             .k
@@ -245,8 +246,11 @@ impl Run {
     }
 
     fn store(&mut self, pages: u64) -> Supply {
-        let supply = self.p.for_store(pages);
+        let last = pages == 1 || self.rng.percent(50);
+        let whole = self.k.whole().len();
+        let supply = self.p.for_store(pages, last);
         if let Supply::Now(o) = supply {
+            assert!(last || whole > 1, "the last one went");
             let cap = self.k.original(o, None);
             assert!(cap.mark <= 4096, "S clears an original");
             self.k.give(cap);

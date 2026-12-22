@@ -37,6 +37,11 @@
 //! memory is wanted whole, so a job that takes and releases one page can't
 //! make W clear 64 MiB each time.
 //!
+//! **A lent piece has two capabilities.** The allocator's own, the *giver*,
+//! stays in its slot for as long as the piece is lent, and can't be copied.
+//! The kernel puts the job's copy into one more slot, the [`JobsCopy`], from
+//! which C sends it. C deletes that one, and never one of the allocator's.
+//!
 //! **What W has** is absent for S. W does one [`Task`] at a time
 //! ([`Pieces::next_task`]).
 
@@ -53,17 +58,27 @@ pub const MAX_BITS: u8 = 26;
 /// The most originals.
 pub const ORIGINALS: usize = 256;
 /// The most pieces that jobs have at once.
-pub const PIECES: usize = 448;
-/// The most regions from which something is lent at once.
-pub const REGIONS: usize = 48;
+pub const PIECES: usize = 304;
+/// The most regions that jobs' pieces keep open. One counts once for each
+/// job that has something in it ([`REGIONS_KEPT`]).
+pub const REGIONS: usize = 192;
 /// The slots: one for each piece, lent or free, and for each region.
 pub const SLOTS: usize = PIECES + REGIONS;
 
-/// How many pieces each job can have whatever the others have, if there is
-/// memory for them.
+/// How many pieces each job can have whatever the others have, as far as
+/// their number goes. It needs memory for them too, and they may lie in
+/// [`REGIONS_KEPT`] regions at least.
 pub const PIECES_KEPT: usize = 4;
 /// The most pieces of one job.
 pub const PIECES_OF_JOB: usize = 32;
+
+/// In how many regions each job can have pieces, whatever the others have.
+///
+/// A region counts for each job with a piece in it. So what one job returns
+/// never raises the sum, though others keep the region open, and jobs that
+/// hold many regions can't use up what is kept for the others.
+pub const REGIONS_KEPT: usize = 4;
+const _: () = assert!(ROWS * PIECES_KEPT <= PIECES && ROWS * REGIONS_KEPT <= REGIONS);
 
 /// With fewer empty slots than this, W empties one after another.
 const EMPTY_SLOTS: usize = 16;
@@ -88,6 +103,15 @@ impl Slot {
         self.0.into()
     }
 }
+
+/// The one fixed slot, outside the allocator's table, that the kernel puts a
+/// job's copy of its piece into ([`Step::Lend`]). S lends only while it
+/// answers a call of C's, and C hands over the next call only once it has
+/// sent the copy, or failed to, and has emptied the slot. So it is empty
+/// before each lend. It is a type of its own so that no [`Slot`] can be
+/// taken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobsCopy;
 
 /// An original's place in the keep node: one of [`ORIGINALS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -231,7 +255,8 @@ pub enum Step {
     /// Make a piece of untyped memory from the next of `from`. The kernel
     /// never clears more than a page for it.
     Carve { from: Slot, bits: u8, to: Slot },
-    /// Lend it to the job.
+    /// Lend it to the job. `piece` is the giver, and the kernel's
+    /// destination is the [`JobsCopy`].
     Lend { piece: Slot },
 }
 
@@ -254,8 +279,12 @@ pub enum NoPiece {
     /// W has something to do first. If it must reset memory, this is how
     /// much, as a power of two, and else 0.
     Soon { resets: u8 },
-    /// There is no memory for it, or no slot, or the job has its most.
+    /// There is no memory for it, or no slot.
     Short,
+    /// The job has its most pieces, or its pieces lie in as many regions as
+    /// the others leave it. Nothing that they could free would help, short
+    /// of whole regions.
+    Most,
 }
 
 /// How a grant ended, when it didn't end well.
@@ -321,6 +350,11 @@ pub enum Ended {
     Done,
     /// The piece to take back wasn't empty after all.
     InUse,
+    /// The kernel took no piece back since the job is dying ("job dying").
+    /// That is no bug: a job may release a piece and then die. The end
+    /// returns the piece, so it stays the job's until S sees that the job
+    /// has ended ([`Pieces::job_ended`]).
+    Dying,
     /// The kernel refused, which only a bug can cause. What it was about is
     /// left as it is.
     Failed,
@@ -367,8 +401,9 @@ pub struct Pieces {
     nodes: Table<Node, SLOTS>,
     /// What W is at.
     working: Option<Task>,
-    /// The store needs an original that covers this many pages.
-    store: Option<u64>,
+    /// The store needs an original that covers this many pages, and whether
+    /// it may have the last one.
+    store: Option<(u64, bool)>,
     /// What a piece waits for.
     wanted: Option<Task>,
     /// Where the search for the next piece to take back begins, so that each
@@ -619,10 +654,17 @@ impl Pieces {
             Err(NotReleased::NoSuchPiece) => {}
         }
         if !self.may_have_more(row) {
-            return Err(NoPiece::Short);
+            return Err(NoPiece::Most);
         }
         let bits = bits.max(MIN_BITS);
-        let source = self.source(bits).ok_or(NoPiece::Short)?;
+        let mut source = self.source(bits).ok_or(NoPiece::Short)?;
+        if !self.may_open(row, source, bits) {
+            // One of its own original opens one region at most.
+            source = self.source_original(bits).ok_or(NoPiece::Most)?;
+            if !self.may_open(row, source, bits) {
+                return Err(NoPiece::Most);
+            }
+        }
         if let Source::Wait(task) = source {
             // The first stays: its piece has waited longest.
             if !self.wanted.is_some_and(|t| self.can_do(t)) {
@@ -634,11 +676,7 @@ impl Pieces {
             let resets = if reset { self.bits_of(task) } else { 0 };
             return Err(NoPiece::Soon { resets });
         }
-        let (slots, regions) = self.cost(source, bits);
-        if self.regions() + regions > REGIONS {
-            return Err(NoPiece::Short);
-        }
-        if self.empty_slots() < slots {
+        if self.empty_slots() < self.slots_for(source, bits) {
             return Err(match self.tidy() {
                 Some(_) => NoPiece::Soon { resets: 0 },
                 None => NoPiece::Short,
@@ -715,24 +753,52 @@ impl Pieces {
         }))
     }
 
-    /// How many empty slots a source takes, and how many more regions have
-    /// something lent afterward.
-    fn cost(&self, source: Source, bits: u8) -> (usize, usize) {
-        let whole = |s: Slot| self.up(s).filter(|a| self.nodes[a.0].had == 0).count();
+    /// How many empty slots a source takes.
+    fn slots_for(&self, source: Source, bits: u8) -> usize {
         match source {
-            // The piece itself is no region.
-            Source::Whole(s) => (0, whole(s).saturating_sub(1)),
-            Source::Carve(s) => (1, whole(s)),
-            Source::Original(o) if self.originals[o.0].bits == bits => (1, 0),
-            Source::Original(_) => (2, 1),
-            Source::Wait(_) => (0, 0),
+            Source::Whole(_) | Source::Wait(_) => 0,
+            Source::Carve(_) => 1,
+            Source::Original(o) if self.originals[o.0].bits == bits => 1,
+            Source::Original(_) => 2,
         }
     }
 
-    /// How many regions have something lent.
-    fn regions(&self) -> usize {
-        let region = |n: &Node| n.state == State::Region && n.had > 0;
-        self.slots().filter(|(_, n)| region(n)).count()
+    /// Whether the row's job may have a piece from this source, as far as
+    /// regions go ([`REGIONS_KEPT`]).
+    fn may_open(&self, row: usize, source: Source, bits: u8) -> bool {
+        // The rows that have something of each slot, a bit for each, and how
+        // many regions each row has something of.
+        let mut rows = Table([0u32; SLOTS]);
+        let mut of = Table::<usize, ROWS>([0; ROWS]);
+        for (s, n) in self.slots() {
+            let Some(h) = n.state.holder() else { continue };
+            for a in self.up(s).skip(1) {
+                if rows[a.0] & 1 << h.row != 0 {
+                    // All above it are counted too.
+                    break;
+                }
+                rows[a.0] |= 1 << h.row;
+                of[h.row as u16] += 1;
+            }
+        }
+        let is_new = |s: &Slot| rows[s.0] & 1 << row == 0;
+        let more = match source {
+            // The piece itself is no region.
+            Source::Whole(s) => self.up(s).skip(1).filter(is_new).count(),
+            Source::Carve(s) => self.up(s).filter(is_new).count(),
+            Source::Original(o) => usize::from(self.originals[o.0].bits != bits),
+            // W's work opens none.
+            Source::Wait(_) => return true,
+        };
+        if more == 0 {
+            return true;
+        }
+        of[row as u16] += more;
+        let shares: usize = of.0.iter().map(|&n| n.max(REGIONS_KEPT)).sum();
+        // Some that no job has: W is about a piece of a job that has ended.
+        let region = |s: Slot, n: &Node| n.state == State::Region && n.had > 0 && rows[s.0] == 0;
+        let nobodys = self.slots().filter(|&(s, n)| region(s, n)).count();
+        shares + nobodys <= REGIONS
     }
 
     fn grant(&mut self, source: Source, bits: u8, holder: Holder) -> Grant {
@@ -846,6 +912,18 @@ impl Pieces {
         self.slots().any(|(_, n)| of(n))
     }
 
+    /// S can't see the row's job any more, though it may not have ended. So
+    /// nobody knows when its pieces are free, and they are left as they are
+    /// for good. W may still say that it took one back.
+    pub fn job_lost(&mut self, row: usize) {
+        for s in (0..SLOTS as u16).map(Slot) {
+            let holder = self.nodes[s.0].state.holder();
+            if holder.is_some_and(|h| h.row == row) {
+                self.set(s, State::Stuck);
+            }
+        }
+    }
+
     /// The row's job has ended, so the kernel has returned all its pieces.
     pub fn job_ended(&mut self, row: usize) {
         for s in (0..SLOTS as u16).map(Slot) {
@@ -872,31 +950,50 @@ impl Pieces {
 
     /// The store is this many pages short. S asks again in each round while
     /// it is. The original is the smallest that covers them, or else the
-    /// largest.
-    pub fn for_store(&mut self, pages: u64) -> Supply {
+    /// largest. Without `last` it is one that is to spare.
+    pub fn for_store(&mut self, pages: u64, last: bool) -> Supply {
         self.store = None;
-        let clean = self.whole().filter(|&(o, _)| self.is_clean(o));
+        let clean = self.for_the_store(last);
+        let clean = clean.filter(|&(o, _)| self.is_clean(o));
         if let Some(original) = best_for(pages, clean) {
             self.originals[original.0].place = Place::Going;
             return Supply::Now(original);
         }
-        if self.has_for_store() {
-            self.store = Some(pages);
+        if self.has_for_store(last) {
+            self.store = Some((pages, last));
             Supply::Coming
         } else {
             Supply::None
         }
     }
 
+    /// The whole originals that the store may have: all, or without `last`
+    /// only those that are to spare.
+    fn for_the_store(&self, last: bool) -> impl Iterator<Item = (Original, u8)> + '_ {
+        self.whole().filter(move |&(o, _)| last || self.spare(o))
+    }
+
+    /// How many pages the store could get if the last original stays: those
+    /// of all whole ones but the largest.
+    pub fn to_spare(&self) -> u64 {
+        let all = self.whole().map(|(_, bits)| pages(bits));
+        let (sum, most) = all.fold((0, 0), |(sum, most), n| (sum + n, n.max(most)));
+        sum - most
+    }
+
     /// Whether an original is there for the store, or will be once W is done
-    /// with what it is about: nobody has anything of it.
-    pub fn has_for_store(&self) -> bool {
+    /// with what it is about: nobody has anything of it. Without `last` it
+    /// must be one that is to spare.
+    pub fn has_for_store(&self, last: bool) -> bool {
         let is_top = |n: &Node| matches!(n.above, Above::Is(_));
         let about = matches!(
             self.working,
             Some(Task::Give { .. } | Task::KeepOriginal { .. })
         );
         let kept = |o: &Origin| matches!(o.place, Place::Kept { .. });
+        if !last {
+            return about || self.for_the_store(false).next().is_some();
+        }
         about
             || self.originals.0.iter().any(kept)
             || self.slots().any(|(_, n)| is_top(n) && n.had == 0)
@@ -960,9 +1057,11 @@ impl Pieces {
     }
 
     fn give(&self) -> Option<Task> {
-        let pages = self.store?;
-        let kept = self.whole().filter(|&(o, _)| self.out(o).is_none());
-        let original = best_for(pages, kept).or_else(|| best_for(pages, self.whole()))?;
+        let (pages, last) = self.store?;
+        let kept = self.for_the_store(last);
+        let kept = kept.filter(|&(o, _)| self.out(o).is_none());
+        let original =
+            best_for(pages, kept).or_else(|| best_for(pages, self.for_the_store(last)))?;
         let out = self.out(original);
         Some(Task::Give { original, out })
     }
@@ -1082,8 +1181,12 @@ impl Pieces {
                 self.set(piece, if ok { State::Empty } else { State::Stuck });
             }
             Task::TakeBack { piece, .. } => match (self.nodes[piece.0].state, how) {
-                (State::Taking(Some(h)), Ended::InUse) => self.set(piece, State::Lent(h)),
+                (State::Taking(Some(h)), Ended::InUse | Ended::Dying) => {
+                    self.set(piece, State::Lent(h));
+                }
                 (State::Taking(Some(_)), Ended::Failed) => self.set(piece, State::Stuck),
+                // Its job is lost ([`Pieces::job_lost`]).
+                (State::Stuck, Ended::InUse | Ended::Dying | Ended::Failed) => {}
                 // Taken, or returned at its job's end.
                 _ => self.returned(piece),
             },

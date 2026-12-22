@@ -28,16 +28,25 @@ interface pager {
     [refused]
     error no_such_pager = 3;
 
+    /// The job's calls have used up its share of the server's processor time,
+    /// which this interface and [aspis.memory/1] draw on together. Nothing
+    /// was done. The caller asks again after this many milliseconds, and no
+    /// sooner, as for [aspis.memory/1.exhausted].
+    [refused, retry(later)]
+    error exhausted = 4 { retry_after_ms: u32 };
+
     /// Registers a pager of the job. The server sends its requests on
     /// `endpoint`, one at a time. Returns the pager's number.
-    @1 register(endpoint: cap<aspis.memory.reclaim/1>) -> (number: u32) error(full, not_registered);
+    @1 register(endpoint: cap<aspis.memory.reclaim/1>) -> (number: u32)
+        error(full, not_registered, exhausted);
 
     /// Says that the pager has done what it can for the request `ask`, and
     /// how many pages it evicted. It only makes the server look at the job's
     /// accounts sooner, and those say what was freed. An `ask` that is over
-    /// changes nothing.
-    @2 done(ask: u64, evicted: u32) error(not_registered);
+    /// changes nothing. A pager that is told `exhausted` needn't ask again:
+    /// the server sees for itself when the request's time is over.
+    @2 done(ask: u64, evicted: u32) error(not_registered, exhausted);
 
     /// Ends a pager's registration. The server sends it nothing more.
-    @3 unregister(number: u32) error(not_registered, no_such_pager);
+    @3 unregister(number: u32) error(not_registered, no_such_pager, exhausted);
 }

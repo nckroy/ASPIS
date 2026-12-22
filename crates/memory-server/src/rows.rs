@@ -10,12 +10,20 @@
 //! |---|---|---|
 //! | stocked | C has issued the row's two sessions | [`Rows::register`] takes it |
 //! | used | a job has it | [`Rows::end`]: its manager unregistered it, or S saw that it has ended |
-//! | ending | C ends the sessions, and W deletes the row's capabilities | both are done, and C has issued new sessions |
+//! | ending | C ends the sessions, and then W deletes the row's capabilities | both are done, and C has issued new sessions |
 //! | worn | every generation was used | never |
 //!
 //! State and generation are one atomic word, the only thing that S and C
 //! share of a row ([`Word`]). S alone takes a row and ends it. The last of
 //! the two to finish with an ending row stocks it.
+//!
+//! **W comes after C.** C moves a pager's endpoint into its fixed slot after
+//! S has registered it, and the job may end in between. If W went first, it
+//! would find the slot empty, and the endpoint would wait there for the
+//! row's next job. So W gets a row only once C is done with its sessions
+//! ([`Rows::next_delete`]). From then on C puts nothing into the row's
+//! slots: S answers each call of the old sessions with "not registered". C
+//! wakes S when it is done.
 //!
 //! **A job's number** is its row and the row's generation, `row |
 //! generation << 8`. It is also the payload of the badge that the kernel's
@@ -42,7 +50,8 @@ const MAX_GENERATION: u32 = u32::MAX >> GENERATION_AT;
 #[repr(u32)]
 pub enum Part {
     /// C ended the old sessions, E released their badges, and C issued new
-    /// ones.
+    /// ones. It has also moved every endpoint that S gave it a place for.
+    /// C wakes S after this, since W's part waits for it.
     Sessions = 1 << 2,
     /// W deleted the job-memory capability and the pagers' endpoints.
     Capabilities = 1 << 3,
@@ -369,14 +378,16 @@ impl<'w> Rows<'w> {
         })
     }
 
-    /// What W is to delete next.
+    /// What W is to delete next. A row waits until C is done with its
+    /// sessions (module docs).
     pub fn next_delete(&self) -> Option<Fixed> {
         self.own.iter().enumerate().find_map(|(row, own)| {
             if own.stuck {
                 return None;
             }
             if own.leaving {
-                return Some(Fixed::Row(row));
+                let word = self.words.get(row)?;
+                return (!word.waits_for(Part::Sessions)).then_some(Fixed::Row(row));
             }
             let leaving = own.pagers.iter().position(|&p| p == Pager::Leaving);
             leaving.map(|place| Fixed::Pager(row, place))

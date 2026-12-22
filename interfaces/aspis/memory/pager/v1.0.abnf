@@ -72,3 +72,13 @@ e-no-such-pager---tail = tail-count *e-no-such-pager---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-no-such-pager---opt elements
 e-no-such-pager---opt = e-no-such-pager---unknown
+
+; error "exhausted": its detail
+e-exhausted = u32 e-exhausted---tail
+e-exhausted---unknown = e-exhausted---unknown-tag octets
+e-exhausted---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+e-exhausted---tail = tail-count *e-exhausted---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-exhausted---opt elements
+e-exhausted---opt = e-exhausted---unknown

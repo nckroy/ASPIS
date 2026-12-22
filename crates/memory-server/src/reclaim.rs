@@ -6,8 +6,10 @@
 //!
 //! **A pass** has a scope: the node, or the subtree of a registered job
 //! whose limit binds. One pass is open for a scope, and every job that waits
-//! for memory there shares it. [`crate::server`] takes one step of each open
-//! pass in a round:
+//! for memory there shares it. A piece that no original is left for has a
+//! scope of its own, whose pass evicts nothing: evicted pages make no
+//! original whole. So its failure says nothing of the node's pages.
+//! [`crate::server`] takes one step of each open pass in a round:
 //!
 //! | Step | What S does | Leaves when |
 //! |---|---|---|
@@ -28,6 +30,10 @@
 //! strikes in a row, steps 2 and 4 leave that pager out for a while. Step 5
 //! never does. A pager that answers has no strike, whatever its answer says:
 //! a busy job may fault in as much as its pager evicts.
+//!
+//! **Strikes are the job's, for each of its two places.** A pager that
+//! registers inherits those of the one before it there. So a job whose pager
+//! is silent gains nothing by registering it again.
 
 pub use crate::account::Ms;
 use crate::rows::PAGERS;
@@ -88,7 +94,7 @@ struct Ask {
     used: u64,
 }
 
-/// What is known of one pager.
+/// What is known of a place's pager, and of those before it.
 #[derive(Clone, Copy, Debug)]
 struct Line {
     out: Option<Ask>,
@@ -141,7 +147,23 @@ impl Asks {
         (self.tried, self.left) = (0, ASKS_IN_ROUND);
     }
 
-    /// Another pager has this place, or none.
+    /// The pager at these places is gone. A request that it left unanswered
+    /// is over, and is a strike as if its time were ([`Asks::expire`],
+    /// [`Asks::unreached`]).
+    pub fn left(&mut self, places: Places, now: Ms, used: u64) {
+        self.unreached(places, now);
+        for (at, line) in self.lines.iter_mut().enumerate() {
+            if places & 1 << at == 0 {
+                continue;
+            }
+            if let Some(ask) = line.out.take() {
+                let sent = ask.until.saturating_sub(ask.given);
+                over(line, ask, now.saturating_sub(sent), now, used);
+            }
+        }
+    }
+
+    /// Another job has these places.
     pub fn clear(&mut self, places: Places) {
         for (at, line) in self.lines.iter_mut().enumerate() {
             if places & 1 << at != 0 {
@@ -223,12 +245,7 @@ impl Asks {
                 continue;
             };
             line.out = None;
-            let worked = used(row_of(at).0) < ask.used;
-            if worked {
-                line.strikes = 0;
-            } else if ask.given >= FAIR_ASK_MS.into() {
-                strike(line, now);
-            }
+            over(line, ask, ask.given, now, used(row_of(at).0));
         }
     }
 
@@ -244,6 +261,15 @@ impl Asks {
                 strike(line, now);
             }
         }
+    }
+}
+
+/// A request is over with no answer, after its pager had it for `had`.
+fn over(line: &mut Line, ask: Ask, had: Ms, now: Ms, used: u64) {
+    if used < ask.used {
+        line.strikes = 0;
+    } else if had >= FAIR_ASK_MS.into() {
+        strike(line, now);
     }
 }
 
@@ -311,8 +337,6 @@ pub struct Pass {
     pub give_until: Option<Ms>,
     /// S's last step of it.
     pub seen: Ms,
-    /// A piece is wanted, for which pages are of no use.
-    pub for_piece: bool,
     /// The rows to look at still, in step 1.
     pub looks: u32,
     /// The row whose pieces are looked at, and from which address on.
@@ -334,7 +358,6 @@ impl Pass {
             until: Ms::MAX,
             give_until: None,
             seen: now,
-            for_piece: false,
             looks: 0,
             list: None,
             round: Round::new(Phase::Clean, 0, 0),

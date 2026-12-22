@@ -108,6 +108,7 @@ err@m-release--call	aspis.memory/1/release 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-
 ok@m-release--results	{}
 ok@m-release--reply	ok {}
 ok@m-release--reply	ok
+ok@m-release--reply	failed aspis.memory/1!exhausted
 ok@m-release--reply	failed aspis.memory/1!not_registered
 ok@m-release--reply	failed aspis.memory/1!piece_in_use
 ok@m-release--reply	failed aspis.memory/1!no_such_piece
@@ -129,6 +130,7 @@ err@m-info--call	aspis.memory/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-000000
 ok@m-info--results	{"reserved":"0","borrowed":"0","free":"0","limit":"0","subtree":"0","level":"normal"}
 ok@m-info--reply	ok {"reserved":"0","borrowed":"0","free":"0","limit":"0","subtree":"0","level":"normal"}
 ok@m-info--reply	ok
+ok@m-info--reply	failed aspis.memory/1!exhausted
 ok@m-info--reply	failed aspis.memory/1!not_registered
 ok@m-info--reply	refused aspis.rpc/1!malformed
 ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -186,6 +188,7 @@ err@m-pressure--call	aspis.memory/1/pressure 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c9
 ok@m-pressure--results	{"eventcount":{"cap":0}}
 ok@m-pressure--reply	ok {"eventcount":{"cap":0}}
 ok@m-pressure--reply	ok
+ok@m-pressure--reply	failed aspis.memory/1!exhausted
 ok@m-pressure--reply	failed aspis.memory/1!not_registered
 ok@m-pressure--reply	refused aspis.rpc/1!malformed
 ok@m-pressure--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -211,6 +214,7 @@ err@m-registration--call	aspis.memory/1/registration 0e8a3c1f-5b7d-8e2a-9c4f-6d1
 ok@m-registration--results	{"registration":{"cap":0}}
 ok@m-registration--reply	ok {"registration":{"cap":0}}
 ok@m-registration--reply	ok
+ok@m-registration--reply	failed aspis.memory/1!exhausted
 ok@m-registration--reply	failed aspis.memory/1!not_registered
 ok@m-registration--reply	refused aspis.rpc/1!malformed
 ok@m-registration--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17

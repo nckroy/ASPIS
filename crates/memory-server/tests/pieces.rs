@@ -183,7 +183,7 @@ fn the_last_whole_original_is_the_stores() {
     let mut p = clean(1);
     assert_eq!(take(&mut p, 0, 1, 12), Err(NoPiece::Short));
     assert_eq!(p.whole_originals(), 1);
-    assert!(matches!(p.for_store(1), Supply::Now(_)));
+    assert!(matches!(p.for_store(1, true), Supply::Now(_)));
 
     // One that is smaller doesn't do instead.
     let mut p = pool(&[(26, false), (20, false)]);
@@ -198,7 +198,7 @@ fn the_last_whole_original_is_the_stores() {
 fn an_original_that_came_back_can_be_the_last() {
     let mut p = clean(2);
     take(&mut p, 0, 1, 12).unwrap();
-    let Supply::Now(o) = p.for_store(1) else {
+    let Supply::Now(o) = p.for_store(1, true) else {
         panic!();
     };
     p.given(o, true);
@@ -208,12 +208,12 @@ fn an_original_that_came_back_can_be_the_last() {
     assert_eq!(p.whole_originals(), 1);
     assert_eq!(take(&mut p, 0, 1, 12), Err(NoPiece::Short));
     // It is out and used, so W gives it.
-    assert_eq!(p.for_store(1), Supply::Coming);
+    assert_eq!(p.for_store(1, true), Supply::Coming);
     let t = p.next_task(None).unwrap();
     assert!(matches!(t, Task::Give { out: Some(_), .. }), "{t:?}");
-    assert_eq!(p.for_store(1), Supply::Coming);
+    assert_eq!(p.for_store(1, true), Supply::Coming);
     p.done(Ended::Done);
-    assert_eq!(p.for_store(1), Supply::None);
+    assert_eq!(p.for_store(1, true), Supply::None);
     assert_eq!(p.whole_originals(), 0);
 }
 
@@ -229,7 +229,7 @@ fn an_original_that_the_helper_is_about_can_be_the_last() {
     assert_eq!(take(&mut p, 0, 4, 12), Err(NoPiece::Soon { resets: 24 }));
     let t = p.next_task(None).unwrap();
     assert!(matches!(t, Task::Merge { .. }), "{t:?}");
-    let Supply::Now(o) = p.for_store(1) else {
+    let Supply::Now(o) = p.for_store(1, true) else {
         panic!();
     };
     p.given(o, true);
@@ -260,7 +260,7 @@ fn a_used_original_is_cleaned_ahead_of_need() {
     // The clean one is opened at once, and the next is cleaned.
     assert_eq!(take(&mut p, 0, 1, 12), Ok(MIB_64));
     assert_eq!(work(&mut p).len(), 1);
-    assert!(matches!(p.for_store(1), Supply::Now(_)));
+    assert!(matches!(p.for_store(1, true), Supply::Now(_)));
 }
 
 /// A job that takes and releases one page makes W clear nothing.
@@ -396,13 +396,13 @@ fn what_fails_with_the_helper_is_left() {
     p.next_task(None).unwrap();
     p.done(Ended::Failed);
     assert_eq!(p.whole_originals(), 1);
-    assert_eq!(p.for_store(1), Supply::Coming);
+    assert_eq!(p.for_store(1, true), Supply::Coming);
     assert!(matches!(
         p.next_task(None),
         Some(Task::Give { out: None, .. })
     ));
     p.done(Ended::Failed);
-    assert_eq!(p.for_store(1), Supply::None);
+    assert_eq!(p.for_store(1, true), Supply::None);
     assert_eq!(p.next_task(None), None);
     assert_eq!(p.done(Ended::Done), None);
 }
@@ -415,7 +415,7 @@ fn a_job_has_32_pieces_at_most() {
     for n in 0..32 {
         take(&mut p, 0, n, 12).unwrap();
     }
-    assert_eq!(take(&mut p, 0, 32, 12), Err(NoPiece::Short));
+    assert_eq!(take(&mut p, 0, 32, 12), Err(NoPiece::Most));
     assert!(take(&mut p, 1, 32, 12).is_ok());
     give_back(&mut p, 0, 0);
     assert!(take(&mut p, 0, 32, 12).is_ok());
@@ -437,23 +437,117 @@ fn four_pieces_are_kept_for_each_job() {
         for n in 0..4 {
             assert!(take(&mut p, row, n, 12).is_ok(), "{row}: {n}");
         }
-        assert_eq!(take(&mut p, row, 4, 12), Err(NoPiece::Short));
+        assert_eq!(take(&mut p, row, 4, 12), Err(NoPiece::Most));
     }
 }
 
-/// Two halves use up a region, so each two take another original.
+/// Two halves use up a region, so each two take another original. However
+/// many regions greedy jobs keep open, each other job gets its four.
 #[test]
-fn something_is_lent_from_48_regions_at_most() {
-    let mut p = clean(60);
-    for n in 0..2 * REGIONS as u32 {
-        assert!(take(&mut p, n as usize / 32, n, 25).is_ok(), "{n}");
+fn four_regions_are_kept_for_each_job() {
+    let mut p = clean(230);
+    let shared = REGIONS - 24 * REGIONS_KEPT;
+    // Eight jobs take all that there is but for the others' regions.
+    for n in 0..2 * shared as u32 {
+        let got = take(&mut p, n as usize / 24, n, 25);
+        assert!(got.is_ok(), "{n}: {got:?}");
     }
-    assert_eq!(take(&mut p, 5, 0, 25), Err(NoPiece::Short));
+    assert_eq!(take(&mut p, 0, 1_000, 25), Err(NoPiece::Most));
     // All of an original needs no region.
-    assert!(take(&mut p, 5, 0, 26).is_ok());
-    // One region gets free.
-    p.job_ended(2);
-    assert!(take(&mut p, 5, 1, 25).is_ok());
+    assert!(take(&mut p, 0, 1_000, 26).is_ok());
+    for row in 8..32 {
+        for n in 0..PIECES_KEPT as u32 {
+            assert!(take(&mut p, row, n, 25).is_ok(), "{row}: {n}");
+        }
+    }
+    // One job's end frees no region that others share, but its own four are
+    // there for the next job of its row.
+    p.job_ended(8);
+    assert!(take(&mut p, 0, 1_001, 25).is_err());
+    assert!(take(&mut p, 8, 1, 25).is_ok());
+}
+
+/// Two jobs that take a piece, release it, and have it carved for the next
+/// size down keep a region open for each piece they hold. A third job gets
+/// its pieces all the same, and so does it once it has given them back, even
+/// if the two have put something into its region meanwhile.
+#[test]
+fn two_jobs_cant_use_up_the_regions() {
+    let mut p = clean(16);
+    let hoard = |p: &mut Pieces, from: u32| {
+        for row in 0..2 {
+            for n in 0..32u32 {
+                let bits = 25 - (n % 13) as u8;
+                if take_soon(p, row, from + n, bits).is_err() {
+                    continue;
+                }
+                if take_soon(p, row, 1_000, bits).is_ok() {
+                    give_back(p, row, 1_000);
+                }
+            }
+        }
+    };
+    hoard(&mut p, 0);
+    for round in 0..4 {
+        let whole = p.whole_originals();
+        assert!(whole > 1, "the test has no memory left");
+        for n in 0..4 {
+            let got = take_soon(&mut p, 2, n, 12);
+            assert!(got.is_ok(), "round {round}, piece {n}: {got:?}");
+        }
+        hoard(&mut p, 100 * (round + 1));
+        (0..4).for_each(|n| give_back(&mut p, 2, n));
+    }
+}
+
+/// [`take`], once W has done what it waits for.
+fn take_soon(p: &mut Pieces, row: usize, number: u32, bits: u8) -> Result<u64, NoPiece> {
+    for _ in 0..10 {
+        match take(p, row, number, bits) {
+            Err(NoPiece::Soon { .. }) => drop(work(p)),
+            got => return got,
+        }
+    }
+    panic!("it never comes");
+}
+
+/// A job may release a piece and then die, and the kernel then refuses the
+/// take-back. Its end returns the piece, and the original is whole again.
+#[test]
+fn a_piece_of_a_dying_job_comes_back_with_its_end() {
+    let mut p = clean(2);
+    let a = take(&mut p, 0, 1, 14).unwrap();
+    p.release(0, 1, true).unwrap();
+    assert!(matches!(p.next_task(None), Some(Task::TakeBack { .. })));
+    p.done(Ended::Dying);
+    // Nobody else gets it before.
+    assert_eq!(p.piece(0, 1), Some((a, 14)));
+    assert_eq!(p.whole_originals(), 1);
+    p.job_ended(0);
+    assert_eq!(p.whole_originals(), 2);
+    assert_eq!(take(&mut p, 1, 1, 14), Ok(a));
+}
+
+/// Nobody knows when a job's pieces are free that S can't see any more, so
+/// no other job gets one, but for one that W has just taken back.
+#[test]
+fn a_lost_jobs_pieces_stay_as_they_are() {
+    for how in [Ended::Done, Ended::InUse, Ended::Dying, Ended::Failed] {
+        let mut p = clean(3);
+        let a = take(&mut p, 0, 1, 14).unwrap();
+        let b = take(&mut p, 0, 2, 14).unwrap();
+        p.release(0, 1, true).unwrap();
+        p.next_task(None).unwrap();
+        p.job_lost(0);
+        p.job_ended(0);
+        p.done(how);
+        let next = take(&mut p, 1, 1, 14).unwrap();
+        assert_eq!(next == a, how == Ended::Done, "{how:?}");
+        assert_ne!(next, b);
+        p.job_ended(1);
+        work(&mut p);
+        assert_eq!(p.whole_originals(), 2);
+    }
 }
 
 /// Free pieces of many sizes fill the slots, and W empties them again.
@@ -462,25 +556,28 @@ fn free_pieces_give_up_their_slots() {
     let mut p = clean(8);
     // Each keeps the region from being all free.
     take(&mut p, 31, 0, 12).unwrap();
-    let mut did = Vec::new();
+    let (mut did, mut lent) = (Vec::new(), 0);
     for round in 0..40 {
         let bits = 12 + (round % 8) as u8;
-        for row in 0..8 {
+        for row in 0..6 {
             for n in 0..32 {
                 for _ in 0..100 {
                     match take(&mut p, row, n, bits) {
                         Err(NoPiece::Soon { .. }) => did.extend(work(&mut p)),
+                        // Its share of the regions is used up.
+                        Err(NoPiece::Most) if n >= 4 => break,
                         got => {
                             assert!(got.is_ok(), "round {round}, {row}: {n}: {got:?}");
+                            lent += 1;
                             break;
                         }
                     }
                 }
-                assert!(p.piece(row, n).is_some());
             }
         }
-        (0..8).for_each(|row| p.job_ended(row));
+        (0..6).for_each(|row| p.job_ended(row));
     }
+    assert!(lent > 40 * 150, "{lent}");
     let kept = |t: &Task| matches!(t, Task::KeepOriginal { reset: false, .. });
     assert!(did.iter().any(kept));
     assert!(did.iter().any(|t| matches!(t, Task::Drop { .. })));
@@ -520,11 +617,11 @@ fn the_helpers_order() {
     // Now everything at once: a piece waits, one is to go back, a row is to
     // be deleted, the stock is empty and the store is short.
     assert_eq!(take(&mut p, 0, 3, 12), Err(NoPiece::Soon { resets: 25 }));
-    let Supply::Now(o) = p.for_store(1) else {
+    let Supply::Now(o) = p.for_store(1, true) else {
         panic!();
     };
     p.given(o, true);
-    assert_eq!(p.for_store(1), Supply::Coming);
+    assert_eq!(p.for_store(1, true), Supply::Coming);
     p.release(0, 2, true).unwrap();
     let order: Vec<Task> = (0..5)
         .map(|i| {

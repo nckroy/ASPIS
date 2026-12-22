@@ -10,7 +10,7 @@ mod untyped;
 #[path = "common/world.rs"]
 mod world;
 
-use aspis_memory::reclaim::{Ms, Phase, quotas};
+use aspis_memory::reclaim::{Asks, Ms, Phase, place, quotas};
 use aspis_memory::rows::Words;
 use aspis_memory::server::{Answer, Call, Level, Reply, Request, Snapshot};
 use aspis_memory::settings::*;
@@ -735,8 +735,8 @@ fn pagers_that_never_receive_leave_room_for_a_pass() {
 #[test]
 fn a_runtimes_call_never_waits() {
     let words = Words::default();
-    let mut w = world(&words, 1_000 - 64);
-    let a = cache(&mut w, 1_000, NO_LIMIT, Pager::Honest(5), false);
+    let mut w = world(&words, 3_000 - 64);
+    let a = cache(&mut w, 3_000, NO_LIMIT, Pager::Honest(5), false);
     let b = needy(&mut w);
     let level = |w: &mut World| match w.call(b, Call::Info) {
         Reply::Info(is, level) => (is, level),
@@ -818,4 +818,363 @@ fn a_pager_of_no_job_and_a_third_one() {
     assert!(matches!(w.call(a, Call::AddPager), Reply::Pager { .. }));
     // Nobody asked for that.
     assert_eq!(w.call(a, Call::Done { ask: 99 }), Reply::Noted);
+}
+
+const PAGE_PIECE: Call = Call::Piece {
+    number: 1,
+    bits: 12,
+};
+
+/// Evicted pages make no original whole. So a piece that can't be had says
+/// nothing of the pages, and nobody's fault is refused for it, whenever it
+/// comes.
+#[test]
+fn a_piece_that_cant_be_had_refuses_no_fault() {
+    for (again, after) in (0..50).flat_map(|n| [(false, 10 * n), (true, 10 * n)]) {
+        let words = Words::default();
+        let mut w = world(&words, 1_000 - 64);
+        let a = cache(&mut w, 1_000, NO_LIMIT, Pager::Honest(5), false);
+        let b = needy(&mut w);
+        let c = job(&mut w, 0, NO_LIMIT);
+        let until = w.now + after;
+        loop {
+            // It asks again exactly when it is told, or never.
+            let got = w.call(c, PAGE_PIECE);
+            let Reply::Exhausted { retry_after_ms } = got else {
+                panic!("{got:?}");
+            };
+            let next = w.now + Ms::from(retry_after_ms);
+            if !again || next > until {
+                break;
+            }
+            w.run_until(next);
+        }
+        w.run_until(until);
+        assert_eq!(w.jobs[a].pagers[0].count, 0, "a piece evicts nothing");
+        let got = w.call(b, Call::Info);
+        assert!(matches!(got, Reply::Info(_, Level::Warning)), "{got:?}");
+        let (answer, took) = fault(&mut w, b);
+        assert!(answer == Answer::Lent && took <= SLACK, "{after}: {took}");
+    }
+}
+
+/// A silent pager that registers again and again has its strikes still, also
+/// if it does so while a request is out.
+#[test]
+fn a_silent_pager_that_registers_again_is_left_out() {
+    // How long after a fault began the pager is swapped: with its request
+    // out, or once the pass is over.
+    for swap_after in [150, 800] {
+        let words = Words::default();
+        let mut w = world(&words, 1_000 - 64);
+        let bad = cache(&mut w, 1_000, NO_LIMIT, Pager::Silent, false);
+        let b = needy(&mut w);
+        let (mut asked, mut last) = (0, 0);
+        for round in 0..10 {
+            let began = w.now;
+            touch(&mut w, b);
+            w.run(swap_after);
+            let before = w.jobs[bad].pagers[0];
+            assert!(w.remove_pager(bad, before.number));
+            assert!(w.add_pager(bad, Pager::Silent).is_some());
+            w.run_until(began + 900);
+            let count = before.count + w.jobs[bad].pagers[0].count;
+            asked += count;
+            if count > 0 {
+                last = round;
+            }
+        }
+        // Three strikes for each of its places, and each pass asks twice.
+        assert!((6..=8).contains(&asked), "{swap_after}: {asked}");
+        assert!(last < 8, "{swap_after}: asked in round {last}");
+        // One that comes after it answers for itself, once it is asked.
+        w.run(11_000);
+        let number = w.jobs[bad].pagers[0].number;
+        w.remove_pager(bad, number);
+        w.add_pager(bad, Pager::Honest(1)).unwrap();
+        assert_eq!(fault(&mut w, b).0, Answer::Lent);
+    }
+}
+
+/// One that never receives is as silent, and gains as little by leaving.
+#[test]
+fn a_deaf_pager_that_registers_again_is_left_out() {
+    let mut asks = Asks::new();
+    let at = place(3, 0);
+    for round in 0..STRIKES as Ms {
+        assert_eq!(asks.skipped(1_000 * round), 0);
+        let now = 1_000 * round;
+        asks.begin_round();
+        let (to, id) = asks.next(at, 0).unwrap();
+        asks.sent(to, id, false, now, now + 250, 0);
+        asks.left(at, now + Ms::from(FAIR_ASK_MS), 0);
+    }
+    assert_eq!(asks.skipped(1_000 * STRIKES as Ms), at);
+    // One that had too little time for it has no strike.
+    let mut asks = Asks::new();
+    for round in 0..10 {
+        let now = 1_000 * round;
+        asks.begin_round();
+        let (to, id) = asks.next(at, 0).unwrap();
+        asks.sent(to, id, round % 2 == 0, now, now + 250, 0);
+        asks.left(at, now + Ms::from(FAIR_ASK_MS) - 1, 0);
+    }
+    assert_eq!((asks.skipped(10_000), asks.out()), (0, 0));
+}
+
+/// The next job of a row has no strikes.
+#[test]
+fn strikes_go_with_the_job() {
+    let words = Words::default();
+    let mut w = world(&words, 1_000 - 64);
+    let bad = cache(&mut w, 1_000, NO_LIMIT, Pager::Silent, false);
+    let b = needy(&mut w);
+    for _ in 0..4 {
+        fault(&mut w, b);
+        w.run(300);
+    }
+    let row = w.jobs[bad].number.unwrap().0 & 0xff;
+    w.end(bad);
+    w.run(10);
+    w.round();
+    w.issue_sessions(100);
+    w.run(50);
+    let next = cache(&mut w, 900, NO_LIMIT, Pager::Honest(1), false);
+    assert_eq!(w.jobs[next].number.unwrap().0 & 0xff, row);
+    let kept = w.kept(b);
+    w.set_free(kept);
+    use_all(&mut w, b);
+    assert_eq!(fault(&mut w, b).0, Answer::Lent);
+    assert_eq!(w.jobs[next].pagers[0].count, 1);
+}
+
+/// A call holds nothing and pays nothing. So one for more than there could
+/// ever be costs nobody anything, however often it comes.
+#[test]
+fn a_call_for_more_than_there_is_costs_nobody_anything() {
+    let words = Words::default();
+    let mut w = world(&words, 2_000);
+    let a = cache(&mut w, 1_000, NO_LIMIT, Pager::Honest(5), false);
+    let b = job(&mut w, 0, 5_000);
+    for count in [5_000, 4_000, 2_000] {
+        let got = w.call(b, Call::Pages { count });
+        assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+        w.run(1_000);
+    }
+    assert_eq!((w.jobs[a].clean, w.seen.signals), (1_000, 0));
+    assert_eq!((w.jobs[b].borrowed, w.next_round), (0, None));
+}
+
+/// One that could be had gets a part at a time. The job must borrow that
+/// before more is reclaimed, and an original for it is never the last.
+#[test]
+fn a_large_call_is_served_in_parts() {
+    let words = Words::default();
+    let mut w = world(&words, 21_000);
+    let a = cache(&mut w, 20_000, NO_LIMIT, Pager::Honest(5), false);
+    let b = job(&mut w, 0, NO_LIMIT);
+    let count = MAX_BATCH_PAGES;
+    let large = Call::Pages { count: 10 * count };
+    for _ in 0..20 {
+        let got = w.call(b, large);
+        assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+        w.run(300);
+    }
+    let left = w.jobs[a].clean;
+    // At most what the low watermark lacks besides, and a batch.
+    let least = 20_000 - u64::from(count) - u64::from(DEFAULTS.low_watermark_pages);
+    assert!((least..20_000).contains(&left), "{left}");
+    let got = w.call(b, Call::Pages { count });
+    assert!(
+        matches!(got, Reply::Lent(n) if n >= count.into()),
+        "{got:?}"
+    );
+    // Now more may go.
+    assert!(matches!(w.call(b, large), Reply::Exhausted { .. }));
+    w.run(300);
+    assert!(w.jobs[a].clean < left);
+}
+
+#[test]
+fn a_call_opens_one_original_and_never_the_last() {
+    let words = Words::default();
+    let mut w = world(&words, 1_024);
+    for place in 0..10 {
+        w.add_original(place, 26, place % 2 == 0);
+    }
+    let b = job(&mut w, 0, 200_000);
+    let c = job(&mut w, 0, NO_LIMIT);
+    // More than nine of them have.
+    for count in [160_000, 200_000] {
+        let got = w.call(b, Call::Pages { count });
+        assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+        w.run(500);
+        assert_eq!(w.seen.gives, 0);
+    }
+    for _ in 0..10 {
+        let got = w.call(b, Call::Pages { count: 100_000 });
+        assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+        w.run(500);
+    }
+    assert_eq!((w.seen.gives, w.jobs[b].borrowed), (1, 0));
+    // It borrows all it can, and one is left still, and none for a piece.
+    for _ in 0..500 {
+        w.call(b, Call::Pages { count: 1_000 });
+        w.run(50);
+    }
+    assert_eq!(w.untyped.whole().len(), 1);
+    assert_eq!(w.jobs[b].borrowed, w.jobs[b].free);
+    // A fault may have that one.
+    let kept = w.kept(c);
+    w.set_free(kept);
+    assert_eq!(fault(&mut w, c).0, Answer::Lent);
+    assert_eq!(w.untyped.whole().len(), 0);
+}
+
+/// Its manager's pieces have the records inside the job. So the first that S
+/// lends may take a page of the store, and that page must be there.
+#[test]
+fn a_managers_pieces_count_for_the_records() {
+    let words = Words::default();
+    let mut w = world(&words, 0);
+    w.records = 100;
+    w.add_original(0, 12, false);
+    w.add_original(1, 12, false);
+    w.add_original(2, 12, false);
+    let a = job(&mut w, 64, NO_LIMIT);
+    for _ in 0..8 {
+        assert!(w.give_piece(a, 4));
+    }
+    let kept = w.kept(a);
+    w.set_free(kept);
+    // `World::check` looks at the others' floors.
+    let got = w.call(a, PAGE_PIECE);
+    assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+    // One with none of them has its record inside.
+    let b = w.make(None, 0, NO_LIMIT);
+    w.register(b, 0).unwrap();
+    let got = w.call(b, PAGE_PIECE);
+    assert!(matches!(got, Reply::Piece(_)), "{got:?}");
+}
+
+/// A pager's silence is judged by the pages that its job uses. A piece that
+/// the job's manager takes back meanwhile is no eviction.
+#[test]
+fn a_managers_piece_is_no_sign_of_eviction() {
+    let words = Words::default();
+    let mut w = world(&words, 1_000 - 64);
+    let bad = cache(&mut w, 1_000, NO_LIMIT, Pager::Silent, false);
+    let b = needy(&mut w);
+    for _ in 0..40 {
+        assert!(w.give_piece(bad, 4));
+    }
+    let until = w.now + 9_000;
+    let mut asked = None;
+    while w.now < until {
+        touch(&mut w, b);
+        w.run(10);
+        use_all(&mut w, b);
+        let now = w.jobs[bad].pagers[0].asked.map(|a| a.evict.ask);
+        if now != asked {
+            asked = now;
+            w.piece_given_back(bad, 4);
+        }
+    }
+    let count = w.jobs[bad].pagers[0].count;
+    assert!((3..=4).contains(&count), "{count}");
+}
+
+/// The kernel lends a dying job nothing and takes nothing back from it.
+#[test]
+fn a_dying_job_is_left_alone() {
+    let words = Words::default();
+    let mut w = world(&words, 2_000 - 128);
+    let a = cache(&mut w, 1_000, NO_LIMIT, Pager::Honest(5), false);
+    let c = cache(&mut w, 1_000, NO_LIMIT, Pager::Honest(5), false);
+    let b = needy(&mut w);
+    touch(&mut w, c);
+    w.round();
+    w.begin_end(a, 5_000);
+    w.begin_end(c, 5_000);
+    // Its request is forgotten, and S rests.
+    w.run(1_200);
+    assert_eq!(w.next_round, None);
+    // A message that was sent before gets an answer.
+    assert_eq!(w.call(a, Call::Pages { count: 1 }), Reply::NotRegistered);
+    assert_eq!(w.call(a, Call::Info), Reply::NotRegistered);
+    let (asked, taken) = (w.seen.evicts, w.seen.taken);
+    assert_eq!(fault(&mut w, b).0, Answer::Refused);
+    assert_eq!((w.seen.evicts, w.seen.taken), (asked, taken));
+    // Once it has ended, all of its memory is there.
+    w.run(5_000);
+    assert_eq!(fault(&mut w, b).0, Answer::Lent);
+}
+
+/// Its manager revoked its capability, and S's with it. The row and the
+/// request are over, and nobody gets the pieces, which the job may still
+/// use.
+#[test]
+fn a_job_that_cant_be_seen_leaves_its_row() {
+    for asks in [true, false] {
+        let words = Words::default();
+        let mut w = world(&words, 5_000);
+        w.add_original(0, 26, false);
+        w.add_original(1, 26, false);
+        w.add_original(2, 26, false);
+        let a = job(&mut w, 0, NO_LIMIT);
+        assert!(matches!(w.call(a, PAGE_PIECE), Reply::Piece(_)));
+        let n = w.jobs[a].number.unwrap();
+        w.jobs[a].revoked = true;
+        if asks {
+            use_all(&mut w, a);
+            touch(&mut w, a);
+            w.round();
+        } else {
+            assert_eq!(w.call(a, Call::Info), Reply::NotRegistered);
+        }
+        w.jobs[a].wait = None;
+        assert_eq!(w.server.rows().find(n), None);
+        w.issue_sessions(100);
+        w.run(100);
+        assert_eq!(w.next_round, None);
+        let b = job(&mut w, 0, NO_LIMIT);
+        assert_eq!(w.jobs[b].number.unwrap().0 & 0xff, n.0 & 0xff);
+        for number in 1..5 {
+            let got = w.call(b, Call::Piece { number, bits: 12 });
+            // The model refuses a lend of what is lent.
+            assert!(matches!(got, Reply::Piece(_)), "{got:?}");
+        }
+        w.end(b);
+        w.round();
+        w.issue_sessions(100);
+        w.run(100);
+    }
+}
+
+/// One that comes while the pagers are at work has them asked again for
+/// what it lacks, if they help at all.
+#[test]
+fn a_late_comer_has_its_share_of_a_pass() {
+    let words = Words::default();
+    let mut w = world(&words, 5_000);
+    let a = cache(&mut w, 3_000, NO_LIMIT, Pager::Honest(40), false);
+    let (b, c) = (needy(&mut w), job(&mut w, 0, NO_LIMIT));
+    let kept = w.kept(b);
+    w.set_free(kept);
+    touch(&mut w, b);
+    while w.jobs[a].pagers[0].count == 0 {
+        w.run(1);
+        assert!(w.now < 1_000);
+    }
+    // The pager was asked for a batch, and this needs far more.
+    let low = u64::from(DEFAULTS.low_watermark_pages);
+    let count = 800;
+    let got = w.call(c, Call::Pages { count });
+    assert!(matches!(got, Reply::Exhausted { .. }), "{got:?}");
+    while w.free < low + u64::from(count) {
+        w.run(10);
+        assert_eq!(w.seen.signals, 0, "clean pages were enough");
+        assert!(w.now < 1_500, "{} free", w.free);
+    }
+    assert!(matches!(w.call(c, Call::Pages { count }), Reply::Lent(_)));
 }
