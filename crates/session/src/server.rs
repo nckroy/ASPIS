@@ -68,7 +68,10 @@
 //!   the same, the answer arrived. It isn't enough to read it once the
 //!   request is there: its caller may have left before the server's first
 //!   instruction. A count that moved for another reason keeps an answer for
-//!   longer than it need be, and no more.
+//!   longer than it need be, and no more: when the next caller's budget ends
+//!   just as its request arrives, the last one's answer is kept until it
+//!   expires. A badge has few cells ([`Limits::cells_per_badge`]), so callers
+//!   with tiny budgets can bring others an `overloaded`.
 //! - **It has no long messages and no one-way methods**, and
 //!   [`Server::start_passive`] refuses an interface that has them.
 //! - **It calls no other server.** It would wait there on its caller's time,
