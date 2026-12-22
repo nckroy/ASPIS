@@ -83,3 +83,7 @@ path = "tests/stack_neighbors.rs"
 [[test]]
 name = "stack_routers"
 path = "tests/stack_routers.rs"
+
+[[test]]
+name = "world"
+path = "tests/world.rs"
