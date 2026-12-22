@@ -601,10 +601,12 @@ pub const IDL_DECODE: Target = Target {
     // range a 960-octet IPC message would never reach.
     max_len: idl_targets::FRAME_MAX + 3 + idl_rt::fuzz::MAX_MESSAGE,
     // The wire grammar judges every input ([`WIRE_LIMITS`]), and a 16 KiB
-    // message can take it 3.1 M steps a match: the costliest found, a
-    // fixture's reply padded to the longest input, took about 840 ms in
-    // the fuzz build, under a quarter of 4 s. The slowest seed took 76 ms.
-    timeout_s: 4,
+    // message takes it millions of steps a match. The costliest found, a
+    // request of `aspis.authz` (C30a) padded to the longest input, took 1.42
+    // to 1.47 s in the fuzz build on a busy laptop, under a fifth of 8 s.
+    // The slowest seeds, the 10 KiB certificates of its `replace_key`, took
+    // 660 to 710 ms there.
+    timeout_s: 8,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,
     grammar: None,
