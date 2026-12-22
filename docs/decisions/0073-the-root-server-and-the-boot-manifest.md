@@ -92,8 +92,9 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 3. **Entries start in manifest order.** Each starts when the entry before it reports ready, through `aspis.manager/1`'s `ready` ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), or when a named condition holds, such as "gate open". Each wait has a boot deadline.
    - **A named condition** is one entry's report of `running` with a certain detail, through `aspis.manager/1`'s `report`. Once met, it holds until that run of the entry ends. "Gate open" is such a report by the entropy service. An entry that runs once and ends can't make a condition.
    - **No entry starts before a condition it waits for.** If the entry that makes the condition has ended for good, the waiting entry isn't started, and a log line says why.
-   - **An entry waits for the managers of its grants and of its offered sessions** ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), whether or not the manifest lists the wait. If one of them never comes up, the entry isn't started.
+   - **An entry waits for the managers of its grants and of its offered sessions** ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), whether or not the manifest lists the wait. If one of them never comes up, the entry isn't started. All that one start asks of such a manager shares the manager's own deadline. One that doesn't answer within it has failed: the root server ends it, and doesn't start the entry.
    - **Deadlines** are 5 seconds for an entry and 30 seconds for a condition, unless the manifest says otherwise. The kernel argument `root.deadline-scale` multiplies them, for a slow machine. Each entry says what a missed deadline means: `hold` keeps waiting, with a warning, and starts nothing more until the entry is ready; `go_on` starts the next entry.
+   - **A late `go_on` entry is given up on by what needs it.** An entry that has a grant on it, expects a session from it, or waits for a condition that it makes isn't started, and a log line says why. It stays unstarted even if the late entry is ready, or the condition holds, a moment later. An entry that only waits for the late one to be ready starts without it. So `go_on` suits an entry that nothing else depends on, not a manager that is merely slow: that one needs a longer deadline.
    - **Driver entries** start when the device manager asks for them (rule 7), not by their place in the list. The manifest marks them "on request", and the next entry that isn't a driver lists them among its waits, so steps 4 and 7 of rule 4 are waits. C20b, which builds the asking, confirms this.
 4. **The M3 boot order:**
    1. the entropy service;
@@ -108,7 +109,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    No process mints or presents an ID before the gate ([0021](0021-entropy-before-keys.md), rule 3; [0050](0050-ids-for-kernel-objects.md), rule 6). Processes may start before it, as the root server and the entries of steps 1 to 5 do. They are named later (rule 9).
 5. **The root server keeps what it can't recover, and routes the rest.**
    - It keeps every original it can't recover: interrupt control, the device untyped originals, and from C20a the device-control capability over every requester ID ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3). It hands out narrowed copies and derived objects along the manifest's routes.
-   - At boot it gives the kernel's store of fault pages what the manifest's entries reserve, plus a stated headroom ([0074](0074-the-memory-server.md), rule 2).
+   - At boot it gives the kernel's store of fault pages what the manifest's entries reserve, plus a stated headroom ([0074](0074-the-memory-server.md), rule 2). A manifest whose headroom is under 1,088 pages is refused: the root server keeps 1,024 for itself, and lends 64 at once.
    - The seed's capability goes only to the entropy service, unread, and the root server deletes its own copy ([0076](0076-the-entropy-service.md), rule 1).
    - The framebuffer's memory object goes to `bootfb`, and from C24 the boot framebuffer's kernel object too ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 5).
    - The device tree goes to the device manager, read-only.
@@ -139,7 +140,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 12. **Servers log through the kernel log ring until C74.**
     - A server writes records through a write-right copy of the ring's capability, at a level it gives. The ring's usual rules then send them to the UART, but not to the framebuffer, which shows the kernel's own records only ([0042](0042-log-ring-and-panic-path.md), rule 4). The root server gives copies to the entries its manifest names.
     - The kernel tags each such record as from user space, with the writer's badge, so a server can't pose as the kernel.
-    - The kernel rate-limits each badge, which its copies share, so a noisy server can't flood out the kernel's own records.
+    - The kernel rate-limits each badge, which its copies share, so a noisy server can't flood out the kernel's own records. All of the root server's lines share one badge, so it logs only a few about what a process may do as often as it likes, for each of the process's runs.
     - [0042](0042-log-ring-and-panic-path.md), rules 2, 3 and 5, and [0049](0049-capability-spaces-rights-and-revocation.md), rule 3, which lets a log-ring capability carry a badge, are edited to match.
 
 ## Consequences
