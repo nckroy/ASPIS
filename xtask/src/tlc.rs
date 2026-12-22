@@ -528,14 +528,49 @@ fn state_counts(log: &Path) -> Option<(u64, u64)> {
     Some((init, found))
 }
 
+/// The most heap Java may use for one run: 8 GiB.
+const MAX_HEAP: u64 = 8 << 30;
+
+/// The option that limits Java's heap: the smaller of half the machine's
+/// memory and [`MAX_HEAP`].
+///
+/// Half the memory, not Java's default quarter: the nightly's JobTraces
+/// module, 100 traces of 200 steps, needs more than 3 GiB of heap, and
+/// ran out with a quarter of a CI runner's 16 GiB. No more than 8 GiB,
+/// which is what those runners give: Java lets its heap grow toward the
+/// limit rather than collect more often, so with half of a 128 GiB Mac's
+/// memory as the limit, two runs grew to 24 GiB, on a machine that other
+/// work shares.
+///
+/// Where the memory isn't known, Java takes half of what it finds.
+fn heap_limit(memory: Option<u64>) -> String {
+    match memory {
+        Some(m) if m / 2 > MAX_HEAP => format!("-Xmx{}m", MAX_HEAP >> 20),
+        _ => "-XX:MaxRAMPercentage=50".into(),
+    }
+}
+
+/// The machine's memory in octets, from Linux's `/proc/meminfo` or macOS's
+/// `sysctl`.
+fn machine_memory() -> Option<u64> {
+    if let Ok(info) = fs::read_to_string("/proc/meminfo") {
+        let kib = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+        let kib: u64 = kib.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        return Some(kib << 10);
+    }
+    let out = Command::new("sysctl").args(["-n", "hw.memsize"]).output();
+    String::from_utf8(out.ok()?.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn tlc(java: &Path, jar: &Path, dir: &Path, spec: &str, cfg: &str, deadlock_ok: bool) -> Command {
     let mut c = niced(java);
     c.current_dir(dir)
         .arg("-XX:+UseParallelGC")
-        // Half the machine's memory, not Java's default quarter: the
-        // nightly's JobTraces module, 100 traces of 200 steps, needs more
-        // than 3 GiB of heap, and CI's 16 GiB runners give 4.
-        .arg("-XX:MaxRAMPercentage=50")
+        .arg(heap_limit(machine_memory()))
         .arg("-cp")
         .arg(jar)
         .arg("tlc2.TLC")
@@ -694,6 +729,22 @@ fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heap_is_half_the_memory_up_to_8_gib() {
+        let half = "-XX:MaxRAMPercentage=50";
+        assert_eq!(heap_limit(None), half);
+        assert_eq!(heap_limit(Some(8 << 30)), half);
+        assert_eq!(heap_limit(Some(16 << 30)), half);
+        assert_eq!(heap_limit(Some(24 << 30)), "-Xmx8192m");
+        assert_eq!(heap_limit(Some(128 << 30)), "-Xmx8192m");
+    }
+
+    #[test]
+    fn this_machines_memory_is_known() {
+        // The build runs on Linux and macOS, where it can be read.
+        assert!(machine_memory().is_some_and(|m| m > 1 << 30));
+    }
 
     /// The models each part checks, by config.
     fn models(part: Part) -> Vec<&'static str> {
