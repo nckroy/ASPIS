@@ -24,6 +24,8 @@
 //! | 12 | The seed and the pool go to one entry, and a role is a node service's |
 //! | 13 | An entry whose end reboots the node is critical |
 //! | 14 | Nothing is asked for that isn't built yet |
+//! | 15 | No deadline is 0: nothing could meet it |
+//! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time |
 //!
 //! A manifest's bounds are its types', which the decoder holds. The
 //! function also takes one made in memory, whose sequences no decoder
@@ -73,8 +75,9 @@ pub const MIN_BUDGET_US: u32 = MAX_SHORTEST_US as u32;
 /// The most pages the entries' reservations, their keep memory and the
 /// store's headroom may take: 512 MiB, half of the smallest test machine.
 pub const MAX_PAGES: u64 = (512 << 20) / kmem::PAGE_SIZE;
-/// The pages added to a keep object's, for the kernel's records of them.
-pub const KEEP_RECORD_PAGES: u32 = 8;
+/// The pages added to a keep object's and its page index's, for the
+/// kernel's other records in the service job.
+pub const KEEP_OTHER_PAGES: u64 = 7;
 
 /// The entries' half of the bank, as a power of two in octets.
 pub const BANK_BITS: u8 = 24;
@@ -277,6 +280,13 @@ pub enum Reason {
     CacheNotBuilt,
     /// An endpoint is passive.
     PassiveNotBuilt,
+    // Rule 15.
+    /// `ready_within_ms`, `stop_within_ms`, `liveness_ms`, a condition's
+    /// `within_ms` or the watchdog's time is 0.
+    NoTime,
+    // Rule 16.
+    /// The entry makes a condition, and is of class `once`.
+    ConditionOfOnce,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -344,6 +354,8 @@ impl fmt::Display for Reason {
             CacheNotBuilt => "asks for a cache job, which isn't built yet",
             PassiveNotBuilt => "asks for a passive endpoint, which isn't built yet",
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
+            NoTime => "has a deadline of 0 ms, which nothing can meet",
+            ConditionOfOnce => "makes a condition, and is a task that ends",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -371,6 +383,7 @@ const fn whole(reason: Reason) -> Refusal {
 struct Row<'a> {
     name: Name<'a>,
     in_order: bool,
+    once: bool,
     serves: Seq<'a, Served<'a>>,
 }
 
@@ -387,6 +400,7 @@ impl<'a> Rows<'a> {
             *row = Some(Row {
                 name: e.name,
                 in_order: e.start == Start::InOrder,
+                once: e.class == Class::Once,
                 serves: e.serves,
             });
         }
@@ -414,11 +428,17 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     {
         return Err(whole(Reason::BadTrustedCore));
     }
+    if m.watchdog_ms == Some(0) {
+        return Err(whole(Reason::NoTime));
+    }
     conditions(m, &rows)?;
     let mut sums = Sums {
         bank: 0,
         pages: u64::from(m.store_headroom_pages),
     };
+    if sums.pages > MAX_PAGES {
+        return Err(whole(Reason::TooManyPages));
+    }
     let mut given = 0;
     for (i, e) in m.entries.iter().enumerate() {
         let is = |r: Result<(), Reason>| r.map_err(|reason| at(i, reason));
@@ -428,6 +448,9 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         }
         is(priorities(&e))?;
         is(budgets(&e))?;
+        if e.ready_within_ms == 0 || e.stop_within_ms == 0 || e.liveness_ms == Some(0) {
+            return Err(at(i, Reason::NoTime));
+        }
         is(jobs(&e, inputs, &mut sums))?;
         is(gives(&e, &mut given))?;
         if e.class == Class::Reboot && !e.critical {
@@ -450,7 +473,8 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     Ok(sums)
 }
 
-/// Rule 1, for the conditions, and that each is of an entry there is.
+/// Rules 1, 15 and 16, for the conditions, and that each is of an entry
+/// there is.
 fn conditions(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     for (i, c) in m.conditions.iter().enumerate() {
         if !is_segment(&c.name) {
@@ -459,8 +483,12 @@ fn conditions(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         if m.conditions.iter().take(i).any(|d| d.name == c.name) {
             return Err(whole(Reason::DuplicateCondition));
         }
-        if rows.find(&c.entry).is_none() {
-            return Err(whole(Reason::UnknownEntry));
+        let (j, r) = rows.find(&c.entry).ok_or(whole(Reason::UnknownEntry))?;
+        if r.once {
+            return Err(at(j, Reason::ConditionOfOnce));
+        }
+        if c.within_ms == 0 {
+            return Err(whole(Reason::NoTime));
         }
     }
     Ok(())
@@ -606,13 +634,27 @@ fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reaso
 }
 
 /// The pages an entry's service job reserves: a run's, and the keep
-/// object's with [`KEEP_RECORD_PAGES`] more.
+/// object's with those of its page index ([`index_pages`]) and
+/// [`KEEP_OTHER_PAGES`] more.
 pub fn reserved_pages(e: &Entry<'_>) -> u64 {
-    let keep = match e.jobs.keep_pages {
+    let keep = match u64::from(e.jobs.keep_pages) {
         0 => 0,
-        n => u64::from(n) + u64::from(KEEP_RECORD_PAGES),
+        n => n + index_pages(n) + KEEP_OTHER_PAGES,
     };
     u64::from(e.jobs.pages) + keep + u64::from(e.jobs.cache_pages)
+}
+
+/// The slab pages that the kernel's index of a memory object takes, when
+/// the object holds all of its `pages` pages: a tree of nodes, each over
+/// 64 pages or nodes, up to one root (`kvm::index`).
+pub fn index_pages(pages: u64) -> u64 {
+    let mut level = pages.div_ceil(kvm::index::FANOUT);
+    let mut nodes = level;
+    while level > 1 {
+        level = level.div_ceil(kvm::index::FANOUT);
+        nodes += level;
+    }
+    nodes.div_ceil(kvm::slab::capacity(kvm::job::Class::C512))
 }
 
 /// The octets an entry's service piece holds: the instance's piece, the

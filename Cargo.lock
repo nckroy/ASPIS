@@ -82,6 +82,7 @@ dependencies = [
  "kargs",
  "kmem",
  "ksched",
+ "kvm",
 ]
 
 [[package]]

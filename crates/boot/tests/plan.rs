@@ -6,6 +6,11 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU16;
+use std::sync::atomic::Ordering::{Acquire, Release};
+use std::time::{Duration, Instant};
+
 use aspis_boot::badge::Run;
 use aspis_boot::cells::{Asker, Fault, Mark, Table, Want};
 use aspis_boot::check::{Cores, Flavor, Inputs, check};
@@ -23,7 +28,8 @@ type Answer = Box<dyn FnMut(&Step) -> Outcome>;
 struct Boot<P: Policy = Interim> {
     m: Manifest<'static>,
     plan: Plan<P>,
-    table: Table,
+    /// Shared with the threads that write to it, in one test.
+    table: Arc<Table>,
     now: u64,
     steps: Vec<Step>,
     log: Vec<String>,
@@ -57,7 +63,7 @@ impl<P: Policy> Boot<P> {
         Boot {
             m,
             plan,
-            table: Table::new(),
+            table: Arc::new(Table::new()),
             now: 0,
             steps: Vec::new(),
             log: Vec::new(),
@@ -615,6 +621,75 @@ fn no_entry_starts_before_its_condition_even_where_the_boot_goes_on() {
     );
 }
 
+/// Nothing can meet the condition any more, so neither its waiter nor the
+/// boot waits for it, though the gate is one that holds the boot.
+#[test]
+fn a_condition_whose_entry_is_gone_isnt_waited_for() {
+    let boot = || {
+        let mut e = gate_and_client();
+        e.push(after("last", &[]));
+        let mut b = Boot::new(e);
+        b.go();
+        b
+    };
+    let given_up = |b: &mut Boot, gate_ends: &str| {
+        let lines = b.lines();
+        let at = lines.iter().position(|l| l.starts_with(gate_ends));
+        let at = at.unwrap_or_else(|| panic!("{lines:?}"));
+        assert_eq!(
+            lines[at + 1],
+            "not started client: the condition open doesn't hold"
+        );
+        assert!(lines[at + 2].starts_with("started last run 1"), "{lines:?}");
+        assert_eq!(b.state("last"), State::Running);
+    };
+    let mut b = boot();
+    b.ready("gate");
+    b.fault("gate");
+    given_up(&mut b, "ended gate run 1: fault");
+    // It met the condition, and ended well before B looked.
+    let mut b = boot();
+    b.ready("gate");
+    b.meet_quietly("gate");
+    b.exit("gate", 0);
+    given_up(&mut b, "ended gate run 1: exit status 0");
+    // Somebody stopped it.
+    let mut b = boot();
+    b.ask("gate", Want::Stop);
+    given_up(&mut b, "ended gate run 1: stopped");
+    // It never ran.
+    let mut e = gate_and_client();
+    e.push(after("last", &[]));
+    let mut b = Boot::new(e);
+    b.answer = Box::new(|s| match s {
+        Step::Check { entry: 0 } => Outcome::Failed(1),
+        s => well(s),
+    });
+    b.go();
+    given_up(&mut b, "not started gate");
+
+    // By hand, both start again.
+    b.answer = Box::new(well);
+    b.ask("gate", Want::Restart);
+    b.meet("gate");
+    b.ask("client", Want::Restart);
+    assert_eq!(b.state("client"), State::Running);
+}
+
+#[test]
+fn a_condition_whose_entry_starts_again_is_waited_for() {
+    let mut b = Boot::of(manifest_of(gate_and_client()), 1, Again(vec![]));
+    b.go();
+    b.ready("gate");
+    b.fault("gate");
+    b.pass(999);
+    assert_eq!(b.state("client"), State::Waiting);
+    b.pass(1);
+    assert_eq!((b.run_of("gate"), b.state("client")), (2, State::Waiting));
+    b.meet("gate");
+    assert_eq!(b.state("client"), State::Running);
+}
+
 #[test]
 fn a_condition_that_ends_during_a_start_stops_it() {
     let mut b = Boot::new(gate_and_client());
@@ -1048,6 +1123,63 @@ fn a_restart_by_hand_doesnt_ask_the_policy() {
     b.go();
     b.ask("a", Want::Stop);
     assert!(b.lines().iter().any(|l| l.starts_with("boot stopped")));
+}
+
+/// An asker that saw a run end and asks for the next one gets it, however
+/// its two news fall between B's own reads. Another thread writes the end
+/// and then the wish, while B looks as fast as it can.
+#[test]
+fn a_wish_that_follows_an_end_is_never_taken_for_the_run_before() {
+    const BOOTS: usize = 4;
+    const RUNS: u16 = 4_000;
+    /// For all of it: far more than the slowest machine needs.
+    const MOST_TIME: Duration = Duration::from_secs(60);
+    let begun = Instant::now();
+    // Waits for the word to be `run`. False if it is [`RUNS`]: no more.
+    let comes = |word: &AtomicU16, run: u16| {
+        for turn in 0u64.. {
+            match word.load(Acquire) {
+                RUNS => return false,
+                is if is == run => return true,
+                _ if turn.is_multiple_of(1 << 10) => {
+                    assert!(begun.elapsed() < MOST_TIME, "the other thread is gone");
+                    std::thread::yield_now();
+                }
+                _ => std::hint::spin_loop(),
+            }
+        }
+        false
+    };
+    for _ in 0..BOOTS {
+        let mut b = Boot::new(vec![on_request(after("driver", &[]))]);
+        b.ask("driver", Want::Start);
+        let table = b.table.clone();
+        // The run that is to end, and the last whose news are all there.
+        let (end, told) = (AtomicU16::new(0), AtomicU16::new(0));
+        let lost = std::thread::scope(|s| {
+            s.spawn(|| {
+                let row = table.row(0).unwrap();
+                for run in (1..RUNS).take_while(|&run| comes(&end, run)) {
+                    row.end(run, FAULT);
+                    row.ask(Asker::Devices, Want::Start);
+                    told.store(run, Release);
+                }
+            });
+            let lost = (1..RUNS).find(|&run| {
+                end.store(run, Release);
+                while told.load(Acquire) != run && begun.elapsed() < MOST_TIME {
+                    b.go();
+                }
+                b.go();
+                b.lines();
+                b.took();
+                (b.run_of("driver"), b.state("driver")) != (run + 1, State::Running)
+            });
+            end.store(RUNS, Release);
+            lost
+        });
+        assert_eq!(lost, None, "the wish after this run's end is lost");
+    }
 }
 
 /// Starts everything again, after a second.

@@ -290,7 +290,7 @@ interface manifest {
 
     /// A named state of an entry that others may wait for. It holds from
     /// the first [aspis.manager/1.report] of `running` with this detail to
-    /// the end of the run that made it.
+    /// the end of the run that made it, so its entry isn't of class `once`.
     [closed]
     struct condition {
         name: name,

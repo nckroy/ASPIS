@@ -550,6 +550,51 @@ fn rule_7_pages() {
     let mut m = m(rest);
     m.store_headroom_pages += 1;
     assert_eq!(refusal(&m), full);
+    // The headroom alone, with no entry to refuse.
+    let m = |pages: u64| Manifest {
+        store_headroom_pages: u32::try_from(pages).unwrap(),
+        ..manifest_of(Vec::new())
+    };
+    assert_eq!(passes(&m(MAX_PAGES)).pages, MAX_PAGES);
+    let full = whole(Reason::TooManyPages);
+    assert_eq!(refusal(&m(MAX_PAGES + 1)), full);
+    assert_eq!(refusal(&m(u32::MAX.into())), full);
+}
+
+/// The keep object's page index is reserved with its pages, whatever its
+/// size. `kvm`'s own test holds the same numbers against a real index.
+#[test]
+fn rule_7_keep_memory_has_room_for_its_index() {
+    for (pages, index) in [
+        (1, 1),
+        (64, 1),
+        // Six nodes and their root fill a slab page.
+        (384, 1),
+        (385, 2),
+        // 55 nodes and their root fill eight.
+        (3_520, 8),
+        (3_521, 9),
+        (4_096, 10),
+        (65_536, 149),
+    ] {
+        assert_eq!(index_pages(pages), index, "{pages} pages");
+        // The nodes over any page of the object, each once.
+        let mut nodes = std::collections::HashSet::new();
+        let height = (1..=6).find(|h| pages <= 1 << (6 * h)).unwrap();
+        for page in 0..pages {
+            nodes.extend((1..=height).map(|h| (h, page >> (6 * h))));
+        }
+        assert_eq!(nodes.len().div_ceil(7) as u64, index, "{pages} pages");
+
+        let mut e = entry("e");
+        e.jobs.keep_pages = pages as u32;
+        assert_eq!(
+            reserved_pages(&e),
+            128 + pages + index + KEEP_OTHER_PAGES,
+            "{pages} pages"
+        );
+    }
+    assert_eq!(reserved_pages(&entry("e")), 128, "no keep memory");
 }
 
 // Rule 8.
@@ -834,6 +879,44 @@ fn rule_14_what_is_not_built_yet() {
     );
 }
 
+// Rule 15.
+
+#[test]
+fn rule_15_no_deadline_is_zero() {
+    let none = at(DRIVER, Reason::NoTime);
+    assert_eq!(changed(DRIVER, |e| e.ready_within_ms = 0), none);
+    assert_eq!(changed(DRIVER, |e| e.stop_within_ms = 0), none);
+    assert_eq!(changed(DRIVER, |e| e.liveness_ms = Some(0)), none);
+    passes(&with(DRIVER, |e| {
+        e.ready_within_ms = 1;
+        e.stop_within_ms = 1;
+        e.liveness_ms = Some(1);
+    }));
+    let mut m = manifest();
+    m.watchdog_ms = Some(0);
+    assert_eq!(refusal(&m), whole(Reason::NoTime));
+    m.watchdog_ms = None;
+    passes(&m);
+    let open = |within_ms| Condition {
+        within_ms,
+        ..condition("open", "gate")
+    };
+    m.conditions = seq(vec![open(0)]);
+    assert_eq!(refusal(&m), whole(Reason::NoTime));
+    m.conditions = seq(vec![open(1)]);
+    passes(&m);
+}
+
+// Rule 16.
+
+#[test]
+fn rule_16_a_task_that_ends_makes_no_condition() {
+    let once = |e: &mut Entry<'static>| e.class = Class::Once;
+    assert_eq!(changed(GATE, once), at(GATE, Reason::ConditionOfOnce));
+    // It may still be waited for.
+    passes(&with(STORE, once));
+}
+
 // The marks of later chunks.
 
 #[test]
@@ -873,6 +956,8 @@ fn reasons_read_as_sentences() {
         Reason::CoreFull { core: 1, cores: 4 },
         Reason::PastShare { cores: 2 },
         Reason::BadEnvironment(env::Error::Unended),
+        Reason::NoTime,
+        Reason::ConditionOfOnce,
     ] {
         let t = r.to_string();
         assert!(

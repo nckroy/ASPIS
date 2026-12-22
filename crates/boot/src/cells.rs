@@ -374,6 +374,12 @@ impl Written<'_> {
 impl Row {
     /// Asks B for something. An asker's later wish replaces its earlier
     /// one, if B hasn't seen that yet.
+    ///
+    /// [`Want::Start`] of an entry that runs is granted already, and does
+    /// nothing. So an asker that wants a new run after an end must have
+    /// learned of the end from these cells ([`Row::has_ended`]), and B then
+    /// sees the end with the wish. One that learned of it elsewhere may be
+    /// earlier than K, and asks for [`Want::Restart`].
     pub fn ask(&self, asker: Asker, want: Want) {
         let Some(cell) = self.wanted.get(asker as usize) else {
             return;

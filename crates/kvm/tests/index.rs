@@ -92,6 +92,30 @@ fn six_levels_cover_2_36_pages() {
     assert_eq!(h.charged(J1).slab_pages, 1, "six nodes in one slab page");
 }
 
+/// What a full object's index takes of its job. `aspis-boot` reserves this
+/// for a server's keep memory, and its test has the same numbers.
+#[test]
+fn a_full_objects_index_takes_a_node_for_64() {
+    let mut h = Host::two_jobs(16, 0);
+    let mut r = Root::default();
+    let mut at = 0;
+    for (pages, slabs) in [
+        (1, 1),
+        (64, 1),
+        (384, 1),
+        (385, 2),
+        (3_520, 8),
+        (3_521, 9),
+        (4_096, 10),
+    ] {
+        while at < pages {
+            index::set(&mut h, J1, &mut r, at, resident(0x1000)).unwrap();
+            at += 1;
+        }
+        assert_eq!(h.charged(J1).slab_pages, slabs, "{pages} pages");
+    }
+}
+
 #[test]
 fn insert_lookup_remove_at_every_height() {
     for h_ in 1..=MAX_HEIGHT {

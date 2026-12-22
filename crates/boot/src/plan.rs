@@ -48,6 +48,7 @@
 //! | A process that isn't ready in time | It is **late**: with `hold`, nothing more gets its turn until it is ready, and a line says so every [`REPEAT_MS`]. With `go_on`, a wait for it is over |
 //! | An entry that has no process in time, such as one that nobody asked for | The same, by the waiter's own clock, with the reason |
 //! | An entry that ended, or wasn't started, and stays so | A wait for it is over: the policy let the boot go on |
+//! | A condition whose maker ended, or wasn't started, and stays so | Nothing can meet it any more, so **the waiter isn't started**, whatever `on_late` says |
 //! | A condition that isn't met in time | With `hold`, the waiter goes on waiting, with a line. With `go_on`, **the waiter isn't started**: no entry starts before a condition it waits for |
 //! | A manager that a grant or an offered session needs | As for an entry, but where the wait is over without it, the client isn't started |
 //!
@@ -998,10 +999,20 @@ impl<P: Policy> Plan<P> {
 
     /// Takes the news from the cells. Call it before [`Plan::next`], after
     /// reading the eventcount and before waiting for it.
+    ///
+    /// **An entry's wishes are read before its end.** An asker that saw the
+    /// run end and asks for the next one writes its wish after K wrote the
+    /// end. So whoever reads the wish finds the end too. Read the other way
+    /// round, the wish could seem to be for the run that goes on, and be
+    /// dropped as granted already.
     pub fn read(&mut self, now: u64, table: &Table) {
         for i in 0..self.count {
             let Some(row) = table.row(i) else { return };
             let live = &mut self.live[i];
+            let mut wants = [None; ASKERS.len()];
+            for ((want, asker), seen) in wants.iter_mut().zip(ASKERS).zip(&mut live.seen) {
+                *want = row.wanted(asker, seen);
+            }
             // The cells of a run that has no job yet are the last run's,
             // and this names the run.
             if live.made.job {
@@ -1012,12 +1023,8 @@ impl<P: Policy> Plan<P> {
                     live.ended = row.ended(live.run);
                 }
             }
-            for (n, asker) in ASKERS.into_iter().enumerate() {
-                let live = &mut self.live[i];
-                let want = live.seen.get_mut(n).and_then(|s| row.wanted(asker, s));
-                if let Some(want) = want {
-                    self.want(now, i, want);
-                }
+            for want in wants.into_iter().flatten() {
+                self.want(now, i, want);
             }
         }
     }
@@ -1856,6 +1863,11 @@ impl<P: Policy> Plan<P> {
         let Some((entry, within)) = self.conditions.get(c).copied().flatten() else {
             return Standing::Over;
         };
+        let maker = &self.live[entry];
+        if matches!(maker.state, State::Stopped(_)) && maker.restart_at.is_none() {
+            // Only a new run could meet it, and none is to come.
+            return Standing::Over;
+        }
         let deadline = since.saturating_add(within);
         if now < deadline {
             Standing::Until(Some(deadline))

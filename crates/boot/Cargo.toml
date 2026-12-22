@@ -28,6 +28,8 @@ aspis-startup-block.workspace = true
 kargs.workspace = true
 # The sizes of the kernel's objects, as retype makes them.
 kmem.workspace = true
+# The size of a memory object's page index, for the keep memory.
+kvm.workspace = true
 # The kernel's own check of a core's shares, so the manifest's is the same.
 ksched.workspace = true
 

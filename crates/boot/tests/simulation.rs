@@ -94,11 +94,15 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
     let mut conditions = Vec::new();
     for i in 0..count {
         if i > 0 && rng.percent(25) {
-            conditions.push(Condition {
-                detail: 1 + rng.below(3) as u32,
-                within_ms: 100 + rng.below(3_000) as u32,
-                ..condition(&format!("c{i}"), &name(rng.below(i as u64) as usize))
-            });
+            // A task that ends makes none.
+            let by = rng.below(i as u64) as usize;
+            if entries[by].class != Class::Once {
+                conditions.push(Condition {
+                    detail: 1 + rng.below(3) as u32,
+                    within_ms: 100 + rng.below(3_000) as u32,
+                    ..condition(&format!("c{i}"), &name(by))
+                });
+            }
         }
         let mut e = entry(&name(i));
         // Two in a hundred of core 1 each.
@@ -1043,6 +1047,13 @@ impl World {
             // so is the late entry's.
             if held && in_order {
                 continue;
+            }
+            for w in self.entry(i).waits.iter() {
+                if let Wait::Condition(n) = w {
+                    let c = self.m.conditions.iter().find(|c| c.name == n).unwrap();
+                    let gone = self.e[self.place(&c.entry)].over;
+                    assert!(!gone, "e{i} waits for a condition nothing can meet");
+                }
             }
             let ready = self.entry(i).waits.iter().all(|w| match w {
                 Wait::Ready(n) => self.is_up(self.place(&n)),
