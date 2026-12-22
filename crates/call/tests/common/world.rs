@@ -322,11 +322,21 @@ impl World {
 
     /// Mints a grant, and gives it to its client.
     pub fn mint(&mut self, number: u32, object: Option<[u8; 32]>) -> Result<Cap, No> {
+        self.mint_as(number, object, Some(7))
+    }
+
+    /// The same, for a client of this role.
+    pub fn mint_as(
+        &mut self,
+        number: u32,
+        object: Option<[u8; 32]>,
+        role: Option<u32>,
+    ) -> Result<Cap, No> {
         let mut m = Minter::new(&mut self.reg, &self.port, &mut self.rest);
         let req = grants::methods::mint::Request {
             number,
             object,
-            role: Some(7),
+            role,
             label: "client".into(),
             unknown_: u(),
         };

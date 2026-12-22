@@ -201,6 +201,7 @@ impl<P: Port, U: Authorizer, const G: usize, const A: usize, const N: usize> Ser
         let Some(grant) = self.registry.grant(self.grant) else {
             return Err(refusal(no_such_object(), &mut self.versions, served, &req));
         };
+        let role = grant.role;
         let d = match self.authorizer.authorize(grant, &req, served, self.objects) {
             Ok(d) => d,
             Err(e) => return Err(refusal(e, &mut self.versions, served, &req)),
@@ -213,6 +214,7 @@ impl<P: Port, U: Authorizer, const G: usize, const A: usize, const N: usize> Ser
             // Every grant is this node's own. How a bind capability marks
             // its sessions remote is C29's (ADR 0072, rule 6).
             remote: false,
+            role,
             label: Label::new(&req.label),
         };
         let payer = Payer::of_grant(self.grant.0);

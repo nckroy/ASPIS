@@ -158,6 +158,10 @@ pub struct Session {
     pub payer: Payer,
     /// Its live badges: at least one.
     pub badges: u8,
+    /// What its client is to the server, in the server's own numbers: the
+    /// role of the grant it was bound on ([`Grant::role`]). None for a
+    /// session that no bind made. It carries authority.
+    pub role: Option<u32>,
     pub label: Label,
 }
 
@@ -179,6 +183,7 @@ pub struct Opening {
     pub granted: MethodSet,
     pub object: Object,
     pub remote: bool,
+    pub role: Option<u32>,
     pub label: Label,
 }
 
@@ -471,6 +476,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 remote: o.remote,
                 payer,
                 badges: 1,
+                role: o.role,
                 label: o.label,
             });
         }
@@ -507,6 +513,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             granted,
             object,
             remote,
+            role: None,
             label: Label::new(label),
         };
         self.open(payer, o, port)
@@ -522,6 +529,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             granted: MethodSet::of(&minter::META, minter::MINOR, Groups::All),
             object: Object::Unnamed,
             remote: false,
+            role: None,
             label: Label::new("grant minter"),
         };
         self.open(Payer::SERVER, o, port)

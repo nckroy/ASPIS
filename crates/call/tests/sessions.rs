@@ -828,6 +828,27 @@ fn a_bind_opens_a_session() {
     assert_eq!(w.reg.lookup(fault), Lookup::Kernel(77));
 }
 
+/// A session has its grant's role, and so has every badge of it (C20b): a
+/// driver of the PCIe driver's is told apart by it.
+#[test]
+fn a_session_has_its_grants_role() {
+    let mut w = World::new(0);
+    for (number, role) in [(1, Some(7)), (2, None), (3, Some(0))] {
+        w.mint_as(number, Some(OBJECT), role).unwrap();
+        w.allow(number, STORE.id, 1, None).unwrap();
+        let first = w.bind(number).unwrap();
+        let first = w.badge(first);
+        let second = w.reg.dup(first, &w.port).unwrap().badge;
+        assert_ne!(first, second);
+        for b in [first, second] {
+            let Lookup::Session(id) = w.reg.lookup(b) else {
+                panic!("a session's badge");
+            };
+            assert_eq!(w.reg.session(id).unwrap().role, role, "grant {number}");
+        }
+    }
+}
+
 #[test]
 fn each_badge_closes_alone_and_the_last_ends_the_session() {
     let mut w = World::with_grants(0..1);
@@ -1046,6 +1067,7 @@ fn a_session_no_bind_made() {
     let s = *w.reg.session(o.session).unwrap();
     // It speaks the highest minor the server serves.
     assert_eq!((s.minor, s.remote, s.object), (2, true, object));
+    assert_eq!(s.role, None);
     assert_eq!(s.label.as_str(), "job 7");
     assert_eq!(s.granted, MethodSet::of(&STORE, 2, read));
     // Its account is its own, and ends with it.
@@ -1061,7 +1083,7 @@ fn a_session_no_bind_made() {
     // The minter's session is the server's own.
     let m = w.reg.issue_minter(&w.port).unwrap();
     let s = w.reg.session(m.session).unwrap();
-    assert_eq!((s.of, s.payer), (Of::Minter, Payer::SERVER));
+    assert_eq!((s.of, s.payer, s.role), (Of::Minter, Payer::SERVER, None));
     assert_eq!(w.reg.meta(s.of).unwrap().id, grants::ID);
     assert!((0..3).all(|i| s.granted.contains(i)));
     assert_eq!(w.port.rights(m.cap), Some(FLOOR));
