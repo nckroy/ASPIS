@@ -497,6 +497,17 @@ fn policies() {
 
 #[test]
 fn certificates() {
+    // An issuer's head says whose the 12 octets of its key are.
+    let path = Key::IssuerHead(IssuerPart::of(&issuer())).path();
+    let head = |issuer: ObjectId| {
+        Entry::Issuer(IssuerHead {
+            issuer: issuer.octets(),
+            unknown_: Unknown::default(),
+        })
+    };
+    assert_eq!(at(path, head(issuer())), Ok(()));
+    assert_eq!(at(path, head(object())), Err(RecordError::Place));
+
     let with = |week, f: &dyn Fn(&mut Certificate<'static>)| {
         let mut c = certificate();
         f(&mut c);
