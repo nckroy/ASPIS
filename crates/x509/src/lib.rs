@@ -18,7 +18,8 @@
 //!   ([`profile`], rules 3 and 5 to 8), and the issuers that have it
 //!   ([`TrustAnchor`], [`CaCertificate`]);
 //! - requests ([`request`]), the root's revocation list ([`crl`]) and
-//!   bundles of certificates ([`bundle`], rule 10).
+//!   bundles of certificates ([`bundle`], rule 10);
+//! - a realm's fingerprint, which a person compares ([`fingerprint`]).
 //!
 //! It also writes them, from specifications that leave no room for
 //! anything outside the profile ([`issue`], rule 2). It holds no private
@@ -58,6 +59,7 @@ mod certificate;
 pub mod crl;
 mod error;
 pub mod ext;
+pub mod fingerprint;
 pub mod fuzz;
 pub mod genesis;
 mod identity;
