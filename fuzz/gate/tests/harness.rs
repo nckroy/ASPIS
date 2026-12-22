@@ -473,8 +473,9 @@ fn a_change_selects_its_targets() {
     // whose oracles match against names.abnf, idl.abnf and the generated
     // grammars, object-id-text, whose oracle matches against
     // object-id.abnf, initfs-parse, whose one-way check matches against
-    // initfs.abnf, and the call- targets, whose oracles match against
-    // call-header.abnf.
+    // initfs.abnf, the call- targets, whose oracles match against
+    // call-header.abnf, and names-resolve, whose oracle matches against
+    // namespace.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -497,7 +498,8 @@ fn a_change_selects_its_targets() {
             "call-client",
             "call-envelope",
             "call-text",
-            "idl-bind"
+            "idl-bind",
+            "names-resolve"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -616,12 +618,23 @@ fn a_change_selects_its_targets() {
         ["startup-block"]
     );
     // Its part that says what a namespace's prefix is, which the boot
-    // manifest's checks ask too (C23).
+    // manifest's checks and the resolver ask too (C23).
     assert_eq!(
         names(&["crates/startup-block/src/namespace.rs"]),
-        ["startup-block", "boot-manifest"]
+        ["startup-block", "boot-manifest", "names-resolve"]
     );
     assert_eq!(names(&["crates/initfs/src/fuzz.rs"]), ["initfs-parse"]);
+    // C23's names and resolver. The grammar selects the ABNF targets too.
+    assert_eq!(names(&["crates/names/src/resolve.rs"]), ["names-resolve"]);
+    assert_eq!(
+        names(&["grammars/namespace.vectors"]),
+        [
+            "abnf-grammar",
+            "abnf-match",
+            "abnf-vectors",
+            "names-resolve"
+        ]
+    );
     // C20b's PCIe driver logic, and its virtio library.
     assert_eq!(names(&["crates/pci/src/scan.rs"]), ["pci-config"]);
     assert_eq!(names(&["crates/virtio/src/queue.rs"]), ["virtio-device"]);
@@ -857,8 +870,8 @@ fn nightly_shards() {
     // three framing rows to 34, 7 or 6 each, and its five runtime rows to
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
     // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to 45,
-    // and C19's boot manifest to 46, 8 or 7 each. At 49 targets a shard would
-    // hold 9 (466 s), and a seventh comes
+    // C19's boot manifest to 46, and C23's first to 47, 8 or 7 each. At 49
+    // targets a shard would hold 9 (466 s), and a seventh comes
     // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
@@ -966,6 +979,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("object-id-text"), ["crates/object-id/src"]);
     assert_eq!(dirs("pci-config"), ["crates/pci/src"]);
     assert_eq!(dirs("virtio-device"), ["crates/virtio/src"]);
+    assert_eq!(dirs("names-resolve"), ["crates/names/src"]);
     for name in TARGETS.iter().filter(|t| t.chunk == "C18").map(|t| t.name) {
         assert_eq!(dirs(name), ["crates/call/src"], "{name}");
     }

@@ -17,7 +17,8 @@
 //! oracle ([`crypto_oracle`]). It builds the parsers it wraps, ABNF's,
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and
-//! `aspis-gpt`, and C19's `aspis-boot`, from their paths. It is `std` and host-only; the
+//! `aspis-gpt`, C19's `aspis-boot`, and C23's `aspis-names`, from their
+//! paths. It is `std` and host-only; the
 //! parsers it tests stay `no_std` and `#![forbid(unsafe_code)]` (rule 2),
 //! and so does this crate.
 
@@ -74,6 +75,7 @@ pub mod idl_repo;
 pub mod idl_targets;
 pub mod kargs_targets;
 pub mod loader_targets;
+pub mod names_target;
 pub mod object_id_targets;
 pub mod oracle;
 pub mod repo;
@@ -1322,6 +1324,34 @@ pub const BOOT_MANIFEST: Target = Target {
     dict: dict::boot_manifest,
 };
 
+/// The names of the namespace and the client's path resolver (C23), under a
+/// script, against the grammar and a resolver that goes a name at a time
+/// ([`names_target`]).
+pub const NAMES_RESOLVE: Target = Target {
+    name: "names-resolve",
+    chunk: "C23",
+    adr: "0078, rules 4, 8, 9, 10 and 12; 0068, rules 1, 4 and 5",
+    paths: &[
+        "crates/names",
+        "grammars/namespace.abnf",
+        "grammars/namespace.vectors",
+    ],
+    // What a clean path and a prefix are is the startup block's.
+    extra_paths: &["crates/startup-block/src/namespace.rs"],
+    max_len: names_target::NAMES_MAX,
+    // The slowest seed took 2 ms in the test build, once the grammar was
+    // loaded, with 0.7 MiB. A loop of long links in a full tree took less.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("namespace", "walk-path")),
+    run: names_target::names_resolve,
+    kinds: names_target::NAMES_KINDS,
+    kinds_of: names_target::names_resolve_kinds,
+    seeds: names_target::names_resolve_seeds,
+    dict: dict::names_resolve,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1341,8 +1371,9 @@ pub const BOOT_MANIFEST: Target = Target {
 /// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, then
 /// C22's three, for the object store and the partition table
 /// ([`store_targets`], [`gpt_targets`]), then C20b's two
-/// ([`device_targets`]), and C19's `boot-manifest` is last
-/// ([`boot_targets`]). The order matters: the nightly deals
+/// ([`device_targets`]), then C19's `boot-manifest` ([`boot_targets`]), and
+/// C23's `names-resolve` is last
+/// ([`names_target`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1394,12 +1425,13 @@ pub const TARGETS: &[Target] = &[
     PCI_CONFIG,
     VIRTIO_DEVICE,
     BOOT_MANIFEST,
+    NAMES_RESOLVE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 or 7 of the 46 targets
+/// files against it). Six since C22, which hold 8 or 7 of the 47 targets
 /// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

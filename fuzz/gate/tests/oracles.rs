@@ -1350,6 +1350,90 @@ fn a_manifest_let_by_is_caught() {
     assert!(panics(|| drop(run(&good, off_by_one))));
 }
 
+/// `names-resolve`'s two checks: of a name's forms against the grammar, and
+/// of what a path led to against the slow resolver.
+#[test]
+fn the_slow_resolver_and_the_grammar_catch_a_wrong_name() {
+    use aspis_names::{
+        name::{BadTarget, check_variant_target},
+        resolve::{End, Error, On},
+        testing::{Outcome, World},
+    };
+    use fuzz_gate::names_target::{FORMS, Forms, check_names, names_resolve_seeds};
+    let uuid = b"0123abcd-0123-0123-0123-0123456789ab";
+    let forms: &[(&[u8], Forms)] = &[
+        (
+            b"..",
+            Forms {
+                entry: |n| !n.is_empty() && !n.contains(&b'/'),
+                ..FORMS
+            },
+        ),
+        (
+            b"a//b",
+            Forms {
+                walk: |p| !p.contains(&0),
+                ..FORMS
+            },
+        ),
+        (
+            b"$(HOME)",
+            Forms {
+                variant: |t| match check_variant_target(t) {
+                    Err(BadTarget::Variable) => Ok(()),
+                    r => r,
+                },
+                ..FORMS
+            },
+        ),
+        (
+            uuid,
+            Forms {
+                node: |n| n.len() < 64,
+                ..FORMS
+            },
+        ),
+    ];
+    for (text, broken) in forms {
+        check_names(text, FORMS);
+        assert!(panics(|| drop(check_names(text, *broken))), "{text:?}");
+    }
+
+    let world = |name| World::read(&call_seed(names_resolve_seeds(), name));
+    let led = |end, number, path: &str| -> Outcome { Ok((end, number, path.into())) };
+    let cases: &[(&str, Outcome)] = &[
+        // Another directory, another path to it, and a refusal of what is
+        // there.
+        ("directory", led(End::Directory, Some(1), "/a/b")),
+        ("directory", led(End::Directory, Some(2), "/b")),
+        ("directory", Err(Error::NoSuchName)),
+        // `..` before the link, and a prefix read at the start alone.
+        ("link-up", led(End::Directory, Some(1), "/a")),
+        ("into-a-prefix", Err(Error::NoSuchName)),
+        // A prefix's name inside another, and one link too many.
+        ("not-in-a-prefix", led(End::Directory, Some(4), "/tmpx")),
+        ("forty-one-links", led(End::Directory, Some(0), "/")),
+        // Bounds that this path doesn't reach.
+        ("directory", Err(Error::TooLong)),
+        ("directory", Err(Error::TooManyCalls)),
+        ("escapes", led(End::Directory, Some(0), "/")),
+    ];
+    for (name, wrong) in cases {
+        let (w, path) = world(name);
+        let (fast, calls) = w.check(&path);
+        assert_ne!(fast, *wrong, "{name}");
+        let calls = if calls.is_empty() {
+            vec![(On::Start, Vec::new(), true)]
+        } else {
+            calls
+        };
+        assert!(
+            panics(|| w.compare(&path, wrong, &calls)),
+            "{name}: {wrong:?}"
+        );
+    }
+}
+
 /// `store-format`'s checks of a node in its place, against a check of the
 /// node alone: it takes one of another place, with other bounds, or of a
 /// volume too small for its pointers.

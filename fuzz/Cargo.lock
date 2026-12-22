@@ -136,6 +136,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-names"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "aspis-startup-block",
+]
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 
@@ -519,6 +527,7 @@ dependencies = [
  "aspis-elf",
  "aspis-gpt",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "aspis-pci",
  "aspis-startup-block",

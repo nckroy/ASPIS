@@ -157,3 +157,12 @@ fn store_and_gpt_kinds_are_the_crates() {
     let errors = aspis_gpt::Error::ALL.iter();
     table(GPT_KINDS, 2, errors.map(|e| (gpt_kind(e), e.name())));
 }
+
+/// So does `names-resolve`'s, after the five forms and the three ends.
+#[test]
+fn names_kinds_are_the_crates() {
+    use fuzz_gate::names_target::{NAMES_KINDS, names_kind};
+    let all = aspis_names::resolve::Error::ALL;
+    assert_eq!(all.map(names_kind), all.map(|e| e.name()));
+    assert_eq!(NAMES_KINDS[8..], all.map(names_kind));
+}

@@ -837,6 +837,25 @@ pub fn gpt_read() -> Vec<Vec<u8>> {
     d
 }
 
+/// `names-resolve`: the entries' names, the parts of paths and targets, and
+/// an entry of each kind in the first directories.
+pub fn names_resolve() -> Vec<Vec<u8>> {
+    let mut d = crate::names_target::entry_names();
+    d.extend(words(&[
+        "/", "//", "///", ".", "..", "/..", "/../", "/a/../", "/tmp", "/tmp/", "//a", "$(",
+    ]));
+    let variables = aspis_names::name::VARIABLES.iter();
+    d.extend(variables.map(|v| [b"$(", *v, b")"].concat()));
+    for parent in 0..3 {
+        for name in [0, 3, 4, 0x82] {
+            d.push(vec![parent, name, 0]);
+            d.push(vec![parent, name, 3, 2, b'.', b'.']);
+            d.push(vec![parent, name, 3, 4, b'/', b't', b'm', b'p']);
+        }
+    }
+    d
+}
+
 /// `pci-config`: the capabilities' heads and the header's and BARs' kinds,
 /// as little-endian `u32`s; the reset's and MSI-X's bits; and little-endian
 /// integers.

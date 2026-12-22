@@ -392,3 +392,10 @@ path = "fuzz_targets/boot-manifest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "names-resolve"
+path = "fuzz_targets/names-resolve.rs"
+test = false
+doc = false
+bench = false
