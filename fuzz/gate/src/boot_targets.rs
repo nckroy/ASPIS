@@ -119,6 +119,7 @@ kinds! {
         Reason::UnknownGrant => "unknown-grant",
         Reason::SystypeAlone => "systype-alone",
         Reason::PowerKeyStops => "power-key-stops",
+        Reason::PowerKeyWaits => "power-key-waits",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -393,6 +394,15 @@ fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usiz
         entries.iter().filter(key).all(|e| phase(e) == 9),
         "it stops"
     );
+    // And nobody else who may call the same endpoint gets ahead of it.
+    for (i, k) in entries.iter().enumerate().filter(|(_, e)| key(e)) {
+        let calls_at = k.thread.calls_at.min(k.thread.priority);
+        for (_, e) in entries.iter().enumerate().filter(|&(j, _)| j != i) {
+            let mut routes = e.routes.iter();
+            let asks = routes.any(|r| r.resource == Resource::RootInterface);
+            assert!(!asks || e.thread.max_priority < calls_at, "it waits");
+        }
+    }
     // A run's limit, and what its service job keeps beside a run.
     let holds =
         |e: &Entry<'_>| u64::from(e.jobs.limit_pages) + reserved_pages(e) - u64::from(e.jobs.pages);
@@ -633,6 +643,17 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     e[STORE].serves = seq(vec![served("main", BOOT_PRIORITY - 1)]);
     e[CLIENT].thread.calls_at = 10;
     add("serves-root-too-low", TEST, &manifest_of(e));
+    // The power key's driver, and another that may ask for a shutdown.
+    let mut e = entries();
+    e[DRIVER].routes = seq(vec![route("key", Resource::PowerKey)]);
+    e[DRIVER].stops = StopPhase::Last;
+    e[CLIENT].routes = seq(vec![route("root", Resource::RootInterface)]);
+    add("power-key-waits", TEST, &manifest_of(e.clone()));
+    let below = e[DRIVER].thread.priority - 1;
+    e[CLIENT].thread.priority = below;
+    e[CLIENT].thread.max_priority = below;
+    e[CLIENT].thread.calls_at = below;
+    add("power-key-first", TEST, &manifest_of(e));
     let mut e = entries();
     e[DRIVER].jobs.pages = SPAWN.pages as u32 - 1;
     add("too-few-pages", 0x20, &manifest_of(e));

@@ -1324,6 +1324,7 @@ fn a_manifest_let_by_is_caught() {
         "too-many-root-holders": Reason::TooManyRootHolders,
         "power-key-too-many": Reason::TooManyRootHolders,
         "power-key-stops": Reason::PowerKeyStops,
+        "power-key-waits": Reason::PowerKeyWaits,
         "long-phase": Reason::LongPhase,
         "short-phase": Reason::ShortPhase,
         "stops-too-long": Reason::StopsTooLong,
@@ -1342,8 +1343,10 @@ fn a_manifest_let_by_is_caught() {
         assert_ne!(run(&seed, check), ["passes"], "{name}");
         assert!(panics(|| drop(run(&seed, *broken))), "{name}");
     }
-    let holders = call_seed(boot_manifest_seeds(), "four-root-holders");
-    assert_eq!(run(&holders, check), ["passes"]);
+    for name in ["four-root-holders", "power-key-first"] {
+        let holders = call_seed(boot_manifest_seeds(), name);
+        assert_eq!(run(&holders, check), ["passes"], "{name}");
+    }
     let good = call_seed(boot_manifest_seeds(), "good");
     assert_eq!(run(&good, check), ["passes"]);
     let off_by_one: Checker = |m, i| {
