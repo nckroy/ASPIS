@@ -92,5 +92,9 @@ name = "genesis"
 path = "tests/genesis.rs"
 
 [[test]]
+name = "fingerprint"
+path = "tests/fingerprint.rs"
+
+[[test]]
 name = "fuzz"
 path = "tests/fuzz.rs"
