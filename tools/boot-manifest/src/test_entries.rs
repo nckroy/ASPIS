@@ -20,14 +20,17 @@
 //!   short there, so that a run is too. A question may take some 300 ms on
 //!   one core of a laptop, with the shares that these entries have, and
 //!   three times as long on a slow machine.
+//! - [`Table::Memory`]: the memory server, as a production image has it, and
+//!   entries that it lends to.
 
 use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_boot::manifest::types::Manifest;
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
+use crate::entries;
 use crate::table::{
-    self, Entry, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition,
+    self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
 };
 use crate::test_devices;
 
@@ -61,6 +64,7 @@ pub enum Table {
     Hang,
     Press,
     Due,
+    Memory,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -70,7 +74,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 9] = [
+    pub const ALL: [Table; 10] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -80,6 +84,7 @@ impl Table {
         Table::Hang,
         Table::Press,
         Table::Due,
+        Table::Memory,
     ];
 
     pub fn name(self) -> &'static str {
@@ -93,6 +98,7 @@ impl Table {
             Table::Hang => "hang",
             Table::Press => "press",
             Table::Due => "due",
+            Table::Memory => "memory",
         }
     }
 
@@ -109,7 +115,13 @@ impl Table {
             Table::Hang => hang(),
             Table::Press => press(),
             Table::Due => due(),
+            Table::Memory => memory(),
         }
+    }
+
+    /// What the table says of the node's memory.
+    pub fn memory(self) -> Memory {
+        Memory::default()
     }
 
     /// The entries that go into an image.
@@ -130,9 +142,12 @@ impl Table {
             all
         };
         match self {
-            Table::Main | Table::Failures | Table::Hold | Table::Devices | Table::Faults => {
-                PHASES_MS
-            }
+            Table::Main
+            | Table::Failures
+            | Table::Hold
+            | Table::Devices
+            | Table::Faults
+            | Table::Memory => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -142,7 +157,7 @@ impl Table {
 
     /// The manifest that goes into an image.
     pub fn manifest(self) -> Manifest<'static> {
-        table::manifest_with(self.entries(), &self.phases_ms())
+        table::manifest_with(self.entries(), self.memory(), &self.phases_ms())
     }
 
     /// Whether the tool's rule 8, that an entry reserves what its spawn
@@ -467,4 +482,47 @@ fn due() -> Vec<(&'static str, Entry)> {
         doing("flaky", "flaky", 2).with(|e| e.env("AFTER_MS", "1000")),
         stopping("slow", 1, "finishes", 10_000, SLOW_MS).with(|e| e.env("TURN_MS", "0")),
     ]
+}
+
+/// The store starts with no more than its low watermark, so the first page
+/// that the memory server lends has it give an original.
+fn memory() -> Vec<(&'static str, Entry)> {
+    let server = entries::memory::entries();
+    let server = server.into_iter().map(|e| ("memory", e));
+    let before = [entry("early", 0).with(|e| {
+        // Over three minutes, one page after the other.
+        e.pages(256, 5_600)
+            .env("BORROW", "300")
+            .env("OBJECT", "5000")
+            .env("EVERY_MS", "40")
+    })];
+    let after = [
+        entry("borrow", 2).with(|e| {
+            e.pages(256, 1_024)
+                .ready_within_ms(30_000)
+                .env("OBJECT", "400")
+                .env("CALL", "100")
+                .env("LIMIT", "1000")
+        }),
+        // Room for one piece of each size, and not much more.
+        entry("pieces", 0).with(|e| {
+            e.share(0, 2_000, 40_000)
+                .pages(256, 34_000)
+                .ready_within_ms(150_000)
+        }),
+        // Two originals' worth of pages. It runs beside `pieces`, since both
+        // wait most of the time, each for its own share of the server's.
+        entry("throng", 0).with(|e| {
+            e.without_previous()
+                .waits_for(ready("memory"))
+                .share(0, 4_200, 40_000)
+                .table_bits(10)
+                .pieces(20, 19)
+                .pages(768, 40_000)
+                .ready_within_ms(150_000)
+                .env("EACH", "1000")
+        }),
+        entry("last", 0).with(|e| e.waits_for(ready("pieces"))),
+    ];
+    before.into_iter().chain(server).chain(after).collect()
 }

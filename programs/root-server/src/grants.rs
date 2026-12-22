@@ -125,7 +125,7 @@ pub fn behind(client: usize, route: usize) -> What {
     What::Duplicate(client as u8, route as u8)
 }
 
-fn kernel() -> Rt {
+pub fn kernel() -> Rt {
     match Rt::new() {
         Some(k) => k,
         None => panic!("the boot thread has no IPC buffer"),
@@ -133,7 +133,7 @@ fn kernel() -> Rt {
 }
 
 /// What B calls servers with. A close takes `within_ms` at the most.
-fn caller(space: &Space, within_ms: u64) -> Caller<'_, Rt> {
+pub fn caller(space: &Space, within_ms: u64) -> Caller<'_, Rt> {
     let (Ok(hz), Ok(close)) = (
         time::frequency(),
         time::to_counts(within_ms.saturating_mul(1_000_000)),
@@ -151,7 +151,7 @@ fn caller(space: &Space, within_ms: u64) -> Caller<'_, Rt> {
     }
 }
 
-fn opts(within_ms: u64) -> CallOptions {
+pub fn opts(within_ms: u64) -> CallOptions {
     CallOptions::new(Until::At(after_ms(within_ms)).deadline())
 }
 

@@ -18,8 +18,8 @@
 //! | **M**, in test builds | `monitor` | Answers commands typed on the serial line | Uses a capability of an entry |
 //!
 //! B calls servers that it started, and such a server may at that moment be
-//! calling S, or waiting for memory that only K lends. S, K, D and P wait
-//! for nobody, so no cycle can form. How they talk is in [`cells`].
+//! calling S, or waiting for memory that K lends. S, K, D and P wait for
+//! nobody, so no cycle can form. How they talk is in [`cells`].
 //!
 //! # What it must never do
 //!
@@ -41,7 +41,8 @@
 //! | [`watch`] | K | |
 //! | [`cells`], [`threads`], [`slots`], [`cores`], [`log`] | how threads talk, how they are made, the capability slots, the cores online, the log | |
 //! | [`entry`](mod@entry), [`jobs`], [`grants`], [`routes`] | the steps of a start and an end | C22: the cache job, in [`jobs`] |
-//! | [`memory`] | the bank, the store, the pool, lending | C83 |
+//! | [`memory`] | the bank, the store, the pool, lending | |
+//! | [`lending`] | the calls to the memory server | |
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
 //! | [`entropy`] | the seed, request-ID prefixes | C21 |
 //! | [`display`] | the framebuffers | C24 |
@@ -74,6 +75,7 @@ mod entropy;
 mod entry;
 mod grants;
 mod jobs;
+mod lending;
 mod manager;
 mod memory;
 #[cfg(aspis_test_build)]

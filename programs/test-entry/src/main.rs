@@ -30,6 +30,7 @@ mod after_gate;
 mod asker;
 mod asks;
 mod big;
+mod borrow;
 mod callers;
 mod client_a;
 mod client_b;
@@ -39,6 +40,7 @@ mod deaf;
 mod deaf_client;
 mod done;
 mod driver;
+mod early;
 mod flaky;
 mod flood;
 mod gate;
@@ -48,15 +50,18 @@ mod key;
 mod last;
 mod late;
 mod lender;
+mod lent;
 mod never;
 mod objects;
 mod offer;
 mod panics;
+mod pieces;
 mod server;
 mod short;
 mod stopping;
 mod store;
 mod threads;
+mod throng;
 
 /// The bindings of the program's own interfaces. The program has no `alloc`
 /// feature, which they name.
@@ -321,6 +326,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"asker" => asker::run(p),
         b"asks" => asks::run(p),
         b"big" => big::run(p),
+        b"borrow" => borrow::run(p),
         b"callers" => callers::run(p),
         b"client-a" => client_a::run(p),
         b"client-b" => client_b::run(p),
@@ -329,6 +335,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"deaf-client" => deaf_client::run(p),
         b"done" => done::run(p),
         b"driver" => driver::run(p),
+        b"early" => early::run(p),
         b"flaky" => flaky::run(p),
         b"flood" => flood::run(p),
         b"gate" => gate::run(p),
@@ -342,10 +349,12 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"objects" => objects::run(p),
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
+        b"pieces" => pieces::run(p),
         b"short" => short::run(p),
         b"stopping" => stopping::run(p),
         b"store" => store::run(p),
         b"threads" => threads::run(p),
+        b"throng" => throng::run(p),
         _ => panic!("an unknown behavior: {}", p.name),
     }
 }

@@ -163,7 +163,6 @@ pub fn copy(from: u64, to: &CSlot, rights: Rights, badge: u64) -> Result<(), u32
 /// slot `index` of the CNode at `node`, of 2^`radix` slots and no guard. An
 /// untyped original stays one: only a copy is a child. The error's number if
 /// the kernel refuses.
-#[cfg(aspis_test_build)]
 pub fn move_into(from: u64, node: &CSlot, index: u64, radix: u8) -> Result<(), u32> {
     let source = SlotName {
         cnode: node.root,

@@ -29,6 +29,7 @@ use aspis_rt::kernel::{Endpoint, Job, Memory, Thread};
 use aspis_rt::slots::CSlot;
 use aspis_rt::time;
 use aspis_rt::untyped::Piece;
+use aspis_rt::window::Area;
 use aspis_spawn::{
     Begin, Executable, Process, Sched, SpawnError, Spawner, Start,
     pages::{self, Pages},
@@ -40,7 +41,8 @@ use idl_rt::kernel::Slot;
 use idl_rt::view::Str;
 
 use crate::cores::Cores;
-use crate::memory::{runtime_endpoint, used_pages};
+use crate::lending::{self, Lender, Registered};
+use crate::memory::{Rest, used_pages};
 use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
 use crate::{cells, devices, entropy, grants, jobs, manager, watch};
@@ -84,6 +86,14 @@ pub struct Starts<'b> {
     pub kept: [Cell<Option<u64>>; ENTRIES],
     /// The pages that are the root job's or lent, before any entry started.
     pub pool: Option<u64>,
+    /// The memory server, and what it gets: the root job's job memory, whose
+    /// slot is None in a boot without it, and the originals.
+    pub lender: Lender,
+    pub pool_memory: Option<CSlot>,
+    pub rest: Rest<'b>,
+    /// The addresses at which B writes the memory server's page, until it
+    /// has.
+    pub page: Cell<Option<Area>>,
     /// An untyped original for the keep node of the boot test's entry.
     #[cfg(aspis_test_build)]
     pub original: Cell<Option<u64>>,
@@ -191,7 +201,7 @@ impl<'b> Starts<'b> {
             } => grants::duplicate(self, client, route, within_ms),
             Step::Spawn { run, spawn } => self.start(run, spawn),
             Step::DropGiven { entry } => {
-                // C83: and the pool, which is moved, and leaves nothing here.
+                // The pool's originals were moved, and left nothing here.
                 let e = self.entry(entry);
                 if e.routes.iter().any(|r| r.resource == Resource::Seed) {
                     entropy::given(&self.boot);
@@ -344,10 +354,16 @@ impl<'b> Starts<'b> {
                     return Outcome::Failed(0);
                 }
             };
+        // A start that fails from here on is undone with the job's end, which
+        // unregisters it.
+        let lent = match lending::register(self, run.entry) {
+            Ok(r) => r,
+            Err(n) => return Outcome::Failed(n),
+        };
         // The copies for the routes, which the process gets copies of.
         let mut given = Given::default();
         let outcome = match self.name_all(&e, run, &mut given) {
-            Ok(()) => self.spawn(&e, run, prefix, environment, &given),
+            Ok(()) => self.spawn(&e, run, prefix, environment, &given, lent.as_ref()),
             Err((what, error)) => {
                 log!(ERROR, "{name}: no copy of {what}: error {error}");
                 Outcome::Failed(error)
@@ -356,6 +372,9 @@ impl<'b> Starts<'b> {
         for slot in given.copies.iter().flatten() {
             delete(slot);
             self.slots.own.free(*slot);
+        }
+        if let Some(r) = lent {
+            r.done(self);
         }
         outcome
     }
@@ -426,6 +445,7 @@ impl<'b> Starts<'b> {
         request_prefix: [u8; 8],
         environment: &[u8],
         given: &Given,
+        lent: Option<&Registered>,
     ) -> Outcome {
         let name = &*e.name;
         let own = jobs::instance(&self.slots.rows, run.entry);
@@ -456,7 +476,7 @@ impl<'b> Starts<'b> {
             job: own,
             memory: piece,
             caller_thread: self.me,
-            memory_endpoint: runtime_endpoint(run),
+            memory_endpoint: lent.map(|r| Endpoint::from(Slot(r.runtime.address))),
             manager_session: manager::session(run.entry).map(|a| Endpoint::from(Slot(a))),
             give_untyped: true,
             own_job: Some(own),
@@ -500,11 +520,15 @@ impl<'b> Starts<'b> {
             used_pages(&own).saturating_sub(before),
             environment,
         );
-        if let Err(why) = job::Calls::resume(&own) {
-            log!(ERROR, "{name} can't be let run: {why:?}");
+        // From here on nobody but the process asks for the job's memory.
+        let switched = lent.map_or(Ok(()), |r| r.switch(self, run.entry));
+        let resumed = switched
+            .and_then(|()| job::Calls::resume(&own).map_err(|why| crate::memory::code(&why)));
+        if let Err(n) = resumed {
+            log!(ERROR, "{name} can't be let run: error {n}");
             // The step undoes its own part.
             let _ = watch::teardown(self, run);
-            return Outcome::Failed(crate::memory::code(&why));
+            return Outcome::Failed(n);
         }
         Outcome::Done
     }

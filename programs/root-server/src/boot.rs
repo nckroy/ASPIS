@@ -32,6 +32,7 @@ use aspis_rt::interfaces::memory::v1 as memory_object;
 use aspis_rt::kernel::{
     Endpoint, Job, Memory as Object, Power, SchedContext, SchedControl, Thread,
 };
+use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
 use aspis_rt::time;
 use aspis_rt::window::Ro;
@@ -42,7 +43,8 @@ use idl_rt::kernel::Slot;
 use crate::cores::{Controls, Cores};
 use crate::devices::Devices;
 use crate::entry::Starts;
-use crate::memory::{Memory, root_and_lent};
+use crate::lending::{self, Lender};
+use crate::memory::{self, Memory, root_and_lent};
 #[cfg(aspis_test_build)]
 use crate::monitor;
 use crate::routes::Boot;
@@ -188,6 +190,14 @@ pub fn run(start: &mut Start<'_>) -> ! {
     shutdown::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
+    let lender = Lender::of(&m, scale);
+    let pool_memory = lender.is_one().then(|| pool_memory(&root, &slots));
+    #[cfg(aspis_test_build)]
+    let original = Cell::new(jobs::take_original(&m, &mut memory));
+    let start = &*start;
+    let Some(rest) = memory.take_pool(start) else {
+        panic!("the pool was given before the first entry");
+    };
     let controls = cores.controls();
     let spawner = Spawner::new(Config {
         // None of its own: each entry's group takes their place, whenever
@@ -221,12 +231,27 @@ pub fn run(start: &mut Start<'_>) -> ! {
         processes: [const { None }; ENTRIES],
         kept: [const { Cell::new(None) }; ENTRIES],
         pool: None,
+        lender,
+        pool_memory,
+        rest,
+        page: Cell::new(Some(maker.addresses(1))),
         #[cfg(aspis_test_build)]
-        original: Cell::new(jobs::take_original(&m, &mut memory)),
+        original,
     };
     // After the engine's own first use of the root job's pages.
     starts.pool = root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n));
     boot(&mut starts, scale)
+}
+
+/// The root job's job memory, for the memory server's route.
+fn pool_memory(root: &Job, slots: &Slots) -> CSlot {
+    let Some(to) = slots.own.alloc() else {
+        panic!("no slot for the root job's memory");
+    };
+    if let Err(n) = memory::derive(root, &to) {
+        panic!("no job memory of the root job: error {n}");
+    }
+    to
 }
 
 /// Makes B's bell and the other threads, and hears from each once. Returns
@@ -394,6 +419,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
         // read before every step, so an end cuts a start short.
         let seen = cells::seen();
         plan.read(now_ms(), &cells::TABLE);
+        lending::look(starts);
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
         monitor::serve(&plan, starts);

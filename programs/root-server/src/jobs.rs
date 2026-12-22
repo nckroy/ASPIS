@@ -22,7 +22,7 @@ use core::cell::Cell;
 use aspis_boot::badge::{Message, Run};
 #[cfg(aspis_test_build)]
 use aspis_boot::check::KEEP_ORIGINAL;
-use aspis_boot::check::{instance_limit, reserved_pages, service_limit, share_on};
+use aspis_boot::check::{gets_pool, instance_limit, reserved_pages, service_limit, share_on};
 #[cfg(aspis_test_build)]
 use aspis_boot::env;
 use aspis_boot::manifest::consts::MAX_SERVES;
@@ -38,9 +38,8 @@ use idl_rt::kernel::Slot;
 
 use crate::cores::Cores;
 use crate::entry::Starts;
-use crate::memory::{
-    self, FLOOR_PAGES, Memory, NotLent, code, free_pages, root_and_lent, set_job_endpoint,
-};
+use crate::lending;
+use crate::memory::{self, Memory, NotLent, code, free_pages, root_and_lent, set_job_endpoint};
 #[cfg(aspis_test_build)]
 use crate::slots::move_into;
 use crate::slots::{Place, Rows, copy, delete, revoke};
@@ -237,6 +236,14 @@ pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
         revoke(&rows.slot(run.entry, Place::ServicePiece));
         return failed(name, "the original for its keep node", n);
     }
+    if gets_pool(e) {
+        // Of class `Reboot`, so it has one run.
+        if let Err(why) = memory::hand_over(on, e, run.entry) {
+            log!(ERROR, "{name} can't have the pool: {why}");
+            return Outcome::Failed(0);
+        }
+        on.lender.starts(run);
+    }
     if let Some(kept) = on.kept.get(run.entry).filter(|_| first) {
         kept.set(Some(free_pages(&service(rows, run.entry))));
     }
@@ -271,9 +278,9 @@ pub fn take_original(m: &Manifest<'_>, memory: &mut Memory<'_>) -> Option<u64> {
 }
 
 /// Moves an original of the pool's into the keep node of an entry whose
-/// environment has [`KEEP_ORIGINAL`], at the slot that it says: what C83
-/// does with all of them for the memory server (ADR 0074, rule 2). The boot
-/// test looks whether it outlives a run.
+/// environment has [`KEEP_ORIGINAL`], at the slot that it says, as
+/// [`memory::hand_over`] does with all of them for the memory server. The
+/// boot test looks whether it outlives a run.
 #[cfg(aspis_test_build)]
 fn keep_original(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32> {
     let Some(slot) = env::get(&e.environment, KEEP_ORIGINAL) else {
@@ -344,7 +351,7 @@ pub fn lend(on: &Starts<'_>, e: &Entry<'_>, run: Run, needed: u64) -> Outcome {
     let Some(short) = needed.checked_sub(free_pages(&to)).filter(|&n| n > 0) else {
         return Outcome::Done;
     };
-    match memory::lend(&on.root, to.address(), short, FLOOR_PAGES) {
+    match memory::lend(&on.root, to.address(), short, memory::floor_of_new(short)) {
         Ok(_) => Outcome::Done,
         Err(why) => {
             let error = match why {
@@ -373,6 +380,7 @@ pub fn stop(on: &Starts<'_>, run: Run) -> Outcome {
 /// knows that the process is gone.
 pub fn end(on: &Starts<'_>, run: Run) -> Outcome {
     let ended = job::Calls::end(&instance(&on.slots.rows, run.entry));
+    lending::unregister(on, run.entry);
     clear(&on.slots.rows, run.entry);
     if ended.is_ok() {
         came_back(on, run);
@@ -401,9 +409,14 @@ fn came_back(on: &Starts<'_>, run: Run) {
     // takes the time.
     if cfg!(aspis_test_build) {
         let all = root_and_lent(&on.root, |n| instance(&on.slots.rows, n));
-        if let (Some(all), Some(before)) = (all, on.pool)
-            && all != before
-        {
+        let (Some(all), Some(before)) = (all, on.pool) else {
+            log!(ERROR, "after {name}'s end the pages can't be counted");
+            return;
+        };
+        // The memory server gives the store whole originals, and nothing
+        // ever takes one back.
+        let grown = all.checked_sub(before);
+        if !grown.is_some_and(|n| n == 0 || on.lender.may_have_given(on, n)) {
             log!(
                 ERROR,
                 "after {name}'s end {all} pages are to lend, of {before}"

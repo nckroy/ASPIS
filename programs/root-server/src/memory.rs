@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The node's memory, until C83's memory server has it (ADR 0074; C19).
+//! The node's memory, until the memory server has it (ADR 0074; C19, C83).
 //!
 //! `aspis_boot::originals` picks what becomes what:
 //!
@@ -13,24 +13,38 @@
 //! 2. **The store's originals**, which back the pages of every job.
 //! 3. **The rest**, untouched, which [`Memory::take_pool`] hands out once.
 //!    Until then nothing is made from one, so every one stays a root of the
-//!    derivation tree (ADR 0074, rule 2).
+//!    derivation tree (ADR 0074, rule 2). The memory server gets them all as
+//!    it starts ([`hand_over`]).
 //!
-//! C83 owns this file.
+//! **Two lend from the root job's pages besides the memory server:** B, what
+//! a spawn is short of, and K, to a job that isn't registered there. Once the
+//! memory server serves, both leave what it promises to the jobs that it
+//! knows ([`floor`]).
+
+use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::ENTRIES;
-use aspis_boot::badge::Run;
-use aspis_boot::check::BATCH_PAGES;
+use aspis_boot::check::{BATCH_PAGES, MIN_LOW_WATERMARK_PAGES};
+use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::originals::{Originals, pages};
+use aspis_memory::handover::{self, Kept};
+use aspis_memory::pieces::ORIGINALS;
+use aspis_memory::settings::Wanted;
+use aspis_rt::interfaces::cnode::v1::{self as cnode, types::Rights};
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
-use aspis_rt::kernel::{Endpoint, Job};
-use aspis_rt::slots::Slots;
+use aspis_rt::kernel::{CNode, Job, Memory as Object};
+use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::start::Start;
-use aspis_rt::untyped::{Piece, Pool};
+use aspis_rt::untyped::{Piece, Pool, placed};
+use aspis_rt::window::Rw;
 use aspis_startup_block::{MAX_PIECES, Untyped};
 use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 
+use crate::entry::Starts;
 use crate::routes::Answer;
+use crate::slots::{Place, move_into};
 
 pub use aspis_boot::check::FLOOR_PAGES;
 
@@ -63,23 +77,44 @@ pub struct Memory<'b> {
 }
 
 /// The pool's originals: RAM, untouched, each a root of the derivation tree.
-#[allow(dead_code)] // C83 moves them.
 pub struct Rest<'b> {
-    pieces: Untyped<'b>,
+    start: &'b Start<'b>,
     originals: Originals<MAX_PIECES>,
+    /// Whether the memory server has them.
+    given: Cell<bool>,
 }
 
 impl Rest<'_> {
-    /// Each one's capability address and its size as a power of two.
-    #[allow(dead_code)] // C83 moves them.
-    pub fn iter(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
-        let all = self.pieces.iter().enumerate();
-        // The places are in order in both.
-        let mut mine = self.originals.iter().peekable();
-        all.filter_map(move |(place, (address, _))| {
-            mine.next_if(|&(at, _)| at == place)
-                .map(|(_, bits)| (address, bits))
+    /// Each one's capability address, its physical address and its size as a
+    /// power of two, from the lowest address up. One whose physical address
+    /// the startup block doesn't say is left out: nobody could lend it.
+    fn iter(&self) -> impl Iterator<Item = (u64, u64, u8)> + '_ {
+        let pieces = self.start.block.untyped.iter().flat_map(|u| u.iter());
+        // Both walks go in the same order, and the second leaves some out.
+        let mut places = pieces.enumerate();
+        placed(self.start).filter_map(move |(at, _, base)| {
+            let (place, _) = places.find(|&(_, (a, _))| a == at)?;
+            Some((at, base, self.originals.at(place)?))
         })
+    }
+
+    /// Whether some of the originals that the memory server has taken out of
+    /// its keep node, `node`, have `pages` pages in all: what the store may
+    /// have grown by. The server may have others of them out, to lend from.
+    pub fn may_have_given(&self, pages: u64, node: &CSlot, radix: u8) -> bool {
+        let node = CNode::from(Slot(node.address));
+        let mut out = Originals::<ORIGINALS>::of(core::iter::empty());
+        if self.given.get() {
+            let sizes = self.iter().take(ORIGINALS).enumerate();
+            // An empty slot has the kind `none`.
+            let is_out = |n: usize| {
+                cnode::Calls::identify(&node, n as u64, radix)
+                    .is_ok_and(|r| r.kind == cnode::types::Kind::NONE)
+            };
+            let sizes = sizes.map(|(n, (_, _, bits))| (bits, !is_out(n)));
+            out = Originals::of(sizes);
+        }
+        out.adds_up(pages)
     }
 }
 
@@ -174,24 +209,17 @@ impl<'b> Memory<'b> {
     /// The pool: every original that is still untouched, once. The store
     /// must be full by then, since [`Memory::fill_store`] can take no more
     /// after.
-    #[allow(dead_code)] // C83's route gives it to the memory server.
-    pub fn take_pool(&mut self) -> Option<Rest<'b>> {
+    pub fn take_pool(&mut self, start: &'b Start<'b>) -> Option<Rest<'b>> {
         if core::mem::replace(&mut self.given, true) {
             return None;
         }
         let none = Originals::of(core::iter::empty());
         Some(Rest {
-            pieces: self.pieces,
+            start,
             originals: core::mem::replace(&mut self.originals, none),
+            given: Cell::new(false),
         })
     }
-}
-
-/// The pool's route, which one entry gets. C83 gives it what
-/// [`Memory::take_pool`] returns, as the originals that they are, and says
-/// here that it has.
-pub fn route() -> Answer {
-    Answer::NotYet
 }
 
 /// The pages a job may still use without borrowing.
@@ -220,17 +248,26 @@ pub fn used_pages(of: &Job) -> u64 {
 }
 
 /// The pages that are the root job's, or lent to one of `jobs`: the same
-/// count for as long as the root server runs, since each job that ends gives
-/// back what it borrowed. None if it changes while it is counted.
+/// count for as long as the root server runs, but for the originals that the
+/// memory server gives the store, since each job that ends gives back what it
+/// borrowed. A piece isn't counted: its pages are the memory server's, and
+/// were never the store's. None if the count changes each time it is made:
+/// the memory server lends and takes back meanwhile.
 pub fn root_and_lent(root: &Job, jobs: impl Fn(usize) -> Job) -> Option<u64> {
     let own = || free_pages(root) + used_pages(root);
-    let lent = |n| job::Calls::info(&jobs(n)).map_or(0, |i| i.borrowed);
-    (0..10).find_map(|_| {
+    let lent = |n| {
+        job::Calls::info(&jobs(n))
+            .map_or(0, |i| i.borrowed.saturating_sub(i.details.piece_borrowed))
+    };
+    (0..COUNTS).find_map(|_| {
         let before = own();
         let lent: u64 = (0..ENTRIES).map(lent).sum();
         (own() == before).then_some(before + lent)
     })
 }
+
+/// How often [`root_and_lent`] counts at the most.
+const COUNTS: usize = 50;
 
 /// The number of a job call's error, or 0.
 pub fn code(e: &CallError<'_, job::errors::Error<'_>>) -> u32 {
@@ -247,6 +284,36 @@ pub enum NotLent {
     /// The kernel refused, with this error's number: a limit binds, or the
     /// job is ending.
     Refused(u32),
+}
+
+/// Whether the memory server serves, so that B and K must leave it what it
+/// promises.
+static SERVED: AtomicBool = AtomicBool::new(false);
+
+/// B: says whether the memory server serves.
+pub fn served(is: bool) {
+    SERVED.store(is, Release);
+}
+
+/// The pages that B and K leave the root job. While the memory server serves,
+/// each job that it knows can still borrow [`BATCH_PAGES`] of those.
+pub fn floor() -> u64 {
+    if SERVED.load(Acquire) {
+        MIN_LOW_WATERMARK_PAGES.into()
+    } else {
+        FLOOR_PAGES
+    }
+}
+
+/// The same for a job that is about to start and asks for `asked` pages. The
+/// memory server's promise is for it too, so its first pages may come from
+/// there.
+pub fn floor_of_new(asked: u64) -> u64 {
+    if SERVED.load(Acquire) {
+        floor() - asked.min(BATCH_PAGES)
+    } else {
+        floor()
+    }
 }
 
 /// Lends the job at `to` `asked` pages from the root job's, or a batch if
@@ -266,10 +333,76 @@ pub fn lend(root: &Job, to: u64, asked: u64, floor: u64) -> Result<u64, NotLent>
     .map_err(|e| NotLent::Refused(code(&e)))
 }
 
-/// The memory endpoint that a process's own runtime gets, to ask for memory
-/// itself. None for every run: nothing serves `aspis.memory` yet, and K's
-/// endpoint must not be it, since the badge would let the process pose as
-/// the kernel (ADR 0074, rule 5).
-pub fn runtime_endpoint(_: Run) -> Option<Endpoint> {
-    None
+/// The job memory of the root job: what the pool's route gives. It lends to
+/// a job and gives the store an original, and does nothing else to a job (ADR
+/// 0058, rule 9). `to` is empty.
+pub fn derive(of: &Job, to: &CSlot) -> Result<(), u32> {
+    job::Calls::derive_memory(of, to.address).map_err(|e| code(&e))
+}
+
+/// The pool's route, which one entry gets. The originals go into its keep
+/// node ([`hand_over`]).
+pub fn route(on: &Starts<'_>) -> Answer {
+    let rights = Rights(Rights::READ.0 | Rights::WRITE.0);
+    Answer::of(on.pool_memory, rights)
+}
+
+/// The memory server's settings in the manifest.
+fn wanted(m: &Manifest<'_>) -> Wanted {
+    Wanted {
+        low_watermark_pages: m.memory.low_watermark_pages,
+        reclaim_within_ms: m.memory.reclaim_within_ms,
+        pressure_wait_ms: m.memory.pressure_wait_ms,
+        pager_within_ms: m.memory.pager_within_ms,
+        lending_batch_pages: m.memory.lending_batch_pages,
+    }
+}
+
+/// Gives the memory server the pool: writes the page that says where each
+/// original lies (`aspis_memory::handover`) into its keep memory, and moves
+/// the originals into its keep node, each into the slot of its place on the
+/// page. Those that the node has no slot for go to the store.
+///
+/// It is done once, before the server's first run, and what fails here isn't
+/// undone: without a memory server the boot ends.
+pub fn hand_over(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), &'static str> {
+    let rest = &on.rest;
+    if rest.given.replace(true) {
+        return Err("the originals were given to an earlier run");
+    }
+    let at = |p| on.slots.rows.slot(place, p);
+    let node = at(Place::KeepNode);
+    let bits = e.jobs.keep_slots_bits;
+    let room = ORIGINALS.min(1usize.checked_shl(bits.into()).unwrap_or(0));
+
+    let object = Object::from(Slot(at(Place::KeepObject).address));
+    let area = on.page.take().ok_or("no addresses for the page")?;
+    let page = Rw::map_in(area, object, 0).map_err(|_| "the page can't be mapped")?;
+    let core = usize::from(e.thread.core) % on.cores.len();
+    let kept = rest.iter().take(room).map(|(_, base, bits)| Kept {
+        base,
+        bits,
+        used: false,
+    });
+    let written = handover::write(&wanted(on.m), core as u16, kept, |at, word| {
+        page.write_word(at, word)
+    });
+    let unmapped = page.unmap();
+    let count = match written {
+        Ok(n) => n,
+        Err(why) => {
+            log!(ERROR, "the originals can't be written down: {why:?}");
+            return Err("the page can't be written");
+        }
+    };
+    unmapped.map_err(|_| "the page can't be unmapped")?;
+
+    for (n, (from, _, _)) in rest.iter().enumerate() {
+        if n < count {
+            move_into(from, &node, n as u64, bits).map_err(|_| "an original can't be moved")?;
+        } else if job::Calls::give_root(&on.root, Slot(from)).is_err() {
+            log!(ERROR, "the store took no original past the {count} kept");
+        }
+    }
+    Ok(())
 }

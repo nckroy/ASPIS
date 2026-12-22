@@ -1225,7 +1225,7 @@ fn test(host_only: bool) {
         let opts = qemu::Options {
             flavor: Flavor::Production,
             config: config.into(),
-            expect: Some("boot complete: ".into()),
+            expect: Some(boot_test::PRODUCTION_BOOTED.into()),
             also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
             reject: vec!["KERNEL PANIC".into()],
             // QEMU's budget minimums are the unmeasured ones, and the boot
@@ -1236,6 +1236,7 @@ fn test(host_only: bool) {
                     .into(),
                 "root server: ".into(),
                 "the SMMUv3 has its tables".into(),
+                "ready memory run 1".into(),
                 "ready device-manager run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
@@ -2342,7 +2343,7 @@ fn lint() {
         if flavor == Flavor::Test {
             let more = programs::KERNEL_FUZZ
                 .iter()
-                .chain(programs::BOOT_TEST)
+                .chain(programs::BOOT_TEST_MEMORY)
                 .chain(programs::DEVICE_TEST);
             for p in more {
                 c.args(["-p", p.package]);

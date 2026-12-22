@@ -62,6 +62,7 @@ members = [
     "programs/virtio-rng",
     "programs/watchdog",
     "programs/power-key",
+    "programs/memory-server",
     "programs/test-root",
     "programs/test-child",
     "programs/test-call",

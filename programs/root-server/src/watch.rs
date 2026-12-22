@@ -15,12 +15,13 @@
 //! names, so B can read an exit status from it. So K keeps no reply object
 //! for anybody, however many threads fault, and never waits for B.
 //!
-//! **A memory request is answered at once**, until C83's memory server does
-//! it: K lends from the root job's free pages, down to
-//! [`FLOOR_PAGES`], or refuses, and then the
-//! thread that asked takes a memory fault. A process may handle that fault
-//! itself, and ask again for as long as it likes. So K answers each request,
-//! and logs [`LINES`] of them.
+//! **A memory request is answered at once.** K lends from the root job's
+//! free pages, down to [`floor`], or refuses, and then the thread that asked
+//! takes a memory fault. A process may handle that fault itself, and ask
+//! again for as long as it likes. So K answers each request, and logs
+//! [`LINES`] of them. In a boot with a memory server, K gets those of a job
+//! that isn't registered there: one that starts, and the memory server's own
+//! ([`crate::lending`]).
 //!
 //! **What is torn down first** ([`teardown`], then [`end_job`]): the spawn
 //! engine has a window onto each process's startup block, and a write there
@@ -49,7 +50,7 @@ use idl_rt::kernel::Slot;
 use crate::boot::after_ms;
 use crate::entry::{Names, Starts, names};
 use crate::log::{Few, Level};
-use crate::memory::{FLOOR_PAGES, NotLent, STARTING_FLOOR_PAGES, code, lend};
+use crate::memory::{NotLent, STARTING_FLOOR_PAGES, code, floor, lend};
 use crate::slots::{Place, Rows, copy, delete};
 use crate::threads::{HIGH, Seat, Spec};
 use crate::{cells, jobs, shutdown};
@@ -312,7 +313,7 @@ impl K {
         let floor = if is_starting {
             STARTING_FLOOR_PAGES
         } else {
-            FLOOR_PAGES
+            floor()
         };
         let lent = if r.limit_up == kmsg::NO_LIMIT {
             lend(&self.w.root, to, r.pages.into(), floor)

@@ -97,6 +97,9 @@ const fn program(package: &'static str, name: &'static str) -> Program {
     }
 }
 
+/// The memory server (C83).
+const MEMORY_SERVER: Program = program("aspis-memory-server", "memory-server");
+
 /// The device manager and the drivers (C20b).
 const DEVICE_MANAGER: Program = program("aspis-device-manager", "device-manager");
 const PCIE: Program = program("aspis-pcie", "pcie");
@@ -110,6 +113,7 @@ const POWER_KEY: Program = program("aspis-power-key", "power-key");
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
     ROOT_SERVER,
+    MEMORY_SERVER,
     DEVICE_MANAGER,
     PCIE,
     VIRTIO_BLK,
@@ -162,10 +166,17 @@ pub const KERNEL_FUZZ: &[Program] = &[
     },
 ];
 
+/// The program that the entries of the boot test are.
+const TEST_ENTRY: Program = program("aspis-test-entry", "test-entry");
+
 /// The boot test's programs (C19): the root server itself, with the test
 /// builds' flags, and the program that its entries are. They are of the
 /// test flavor, in initial images of their own (`boot_test`).
-pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, program("aspis-test-entry", "test-entry")];
+pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY];
+
+/// Those of the boots with the memory server (C83), so that the other
+/// images don't grow.
+pub const BOOT_TEST_MEMORY: &[Program] = &[ROOT_SERVER, TEST_ENTRY, MEMORY_SERVER];
 
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
@@ -196,7 +207,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .iter()
         .chain(TEST)
         .chain(KERNEL_FUZZ)
-        .chain(BOOT_TEST)
+        .chain(BOOT_TEST_MEMORY)
         .chain(DEVICE_TEST)
 }
 

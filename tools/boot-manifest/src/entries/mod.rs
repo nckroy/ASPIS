@@ -8,7 +8,7 @@
 mod bootfb;
 pub mod devices;
 mod entropy;
-mod memory;
+pub mod memory;
 mod names;
 mod storage;
 

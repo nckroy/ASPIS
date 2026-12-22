@@ -334,6 +334,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-memory-server"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-memory",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-names"
 version = "0.1.0"
 dependencies = [
@@ -404,6 +418,7 @@ dependencies = [
  "aspis-elf",
  "aspis-interfaces",
  "aspis-kil-format",
+ "aspis-memory",
  "aspis-rt",
  "aspis-session",
  "aspis-spawn",

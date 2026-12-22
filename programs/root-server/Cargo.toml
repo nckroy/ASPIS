@@ -33,6 +33,8 @@ aspis-startup-block.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 # The boot's logic, tested on the host.
 aspis-boot.workspace = true
+# The page that says what the memory server has.
+aspis-memory.workspace = true
 # What it reads at boot: the boot information, the kernel arguments and the
 # initial image.
 bootinfo.workspace = true

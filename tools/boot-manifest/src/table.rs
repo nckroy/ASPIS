@@ -50,18 +50,30 @@ pub const PHASES_MS: Phases = [
     2_000,  // Power.
     500,
 ];
-/// What the kernel's store gets beyond the reservations: 16 MiB.
-pub const STORE_HEADROOM_PAGES: u32 = 4_096;
+/// The node's memory: what the root server gives the kernel's store at the
+/// boot, and what the memory server goes by (ADR 0074, rule 10).
+#[derive(Clone, Debug)]
+pub struct Memory {
+    /// What the store gets beyond the reservations, in pages.
+    pub headroom_pages: u32,
+    pub server: types::Memory,
+}
 
-/// The memory server's settings, all C83's to measure (ADR 0074, rule
-/// 10). It lends at least 64 pages at once, that rule says.
-fn memory() -> types::Memory {
-    types::Memory {
-        low_watermark_pages: 1_024,
-        reclaim_within_ms: 1_000,
-        pressure_wait_ms: 100,
-        pager_within_ms: 5_000,
-        lending_batch_pages: 64,
+impl Default for Memory {
+    /// The store gets 16 MiB, and the memory server gives it another original
+    /// as soon as anybody borrowed of those. It lends at least 64 pages at
+    /// once.
+    fn default() -> Memory {
+        Memory {
+            headroom_pages: 4_096,
+            server: types::Memory {
+                low_watermark_pages: 4_096,
+                reclaim_within_ms: 1_000,
+                pressure_wait_ms: 100,
+                pager_within_ms: 5_000,
+                lending_batch_pages: 64,
+            },
+        }
     }
 }
 
@@ -546,15 +558,19 @@ fn share(core: u16, budget_us: u32, period_us: u32) -> types::Share {
     }
 }
 
-/// The manifest of `entries`, in start order, with the usual times of a
-/// shutdown.
+/// The manifest of `entries`, in start order, with the usual [`Memory`] and
+/// the usual times of a shutdown.
 pub fn manifest(entries: Vec<Entry>) -> types::Manifest<'static> {
-    manifest_with(entries, &PHASES_MS)
+    manifest_with(entries, Memory::default(), &PHASES_MS)
 }
 
-/// The same, with these times for the phases of a shutdown, as
-/// [`PHASES_MS`] has them.
-pub fn manifest_with(entries: Vec<Entry>, phases_ms: &Phases) -> types::Manifest<'static> {
+/// The same, with this memory, and with these times for the phases of a
+/// shutdown, as [`PHASES_MS`] has them.
+pub fn manifest_with(
+    entries: Vec<Entry>,
+    memory: Memory,
+    phases_ms: &Phases,
+) -> types::Manifest<'static> {
     let mut conditions = Vec::new();
     let mut previous = None;
     let mut records = Vec::new();
@@ -576,8 +592,8 @@ pub fn manifest_with(entries: Vec<Entry>, phases_ms: &Phases) -> types::Manifest
     types::Manifest {
         entries: seq(records),
         conditions: seq(conditions),
-        store_headroom_pages: STORE_HEADROOM_PAGES,
-        memory: memory(),
+        store_headroom_pages: memory.headroom_pages,
+        memory: memory.server,
         shutdown: types::Shutdown {
             phase_ms: Array(seq(phases_ms.to_vec())),
         },

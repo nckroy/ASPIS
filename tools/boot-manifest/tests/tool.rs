@@ -12,8 +12,8 @@ use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
 use boot_manifest::table::{
-    Allowed, Class, Entry, PHASES_MS, Resource, STORE_HEADROOM_PAGES, StopPhase, Systype, Thread,
-    Wait, allows, condition, manifest, ready, role,
+    Allowed, Class, Entry, Memory, PHASES_MS, Resource, StopPhase, Systype, Thread, Wait, allows,
+    condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but, test_devices};
@@ -122,6 +122,7 @@ fn the_boot_tests_tables_pass() {
         "virtio-rng",
         "watchdog",
         "power-key",
+        entries::memory::PROGRAM,
     ]);
     for t in Table::ALL {
         let m = t.manifest();
@@ -175,7 +176,8 @@ fn each_entry_has_a_behavior() {
     }
     let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
     for m in tables.map(Table::manifest) {
-        for e in m.entries.iter() {
+        let is_other = |e: &types::Entry<'_>| *e.executable == *entries::memory::PROGRAM;
+        for e in m.entries.iter().filter(|e| !is_other(e)) {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
             assert!(known("test-entry", does) || does == "forged", "{does}");
@@ -185,6 +187,29 @@ fn each_entry_has_a_behavior() {
 
 fn programs_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs")
+}
+
+/// The memory server looks for what its row gives by the row's names, and
+/// has the threads that the row's share is for.
+#[test]
+fn the_memory_servers_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "memory");
+    let main = programs_dir().join("memory-server/src");
+    let text = std::fs::read_to_string(main.join("helper.rs")).expect("read");
+    let routes = e.routes.iter().map(|r| r.name.to_string());
+    let served = e.serves.iter().map(|s| s.name.to_string());
+    let names: Vec<String> = routes.chain(served).collect();
+    assert_eq!(names, ["pool", "log", "manage", "memory"]);
+    for name in names {
+        assert!(text.contains(&format!(": &str = \"{name}\";")), "{name}");
+    }
+    // It never borrows.
+    assert_eq!(e.jobs.pages, e.jobs.limit_pages);
+    // Three threads of 1 ms in 20 ms, and one of 1 ms in 50 ms.
+    let share = e.jobs.shares.iter().next().expect("one");
+    let (budget, period) = (u64::from(share.budget_us), u64::from(share.period_us));
+    assert_eq!(budget * 100, period * (3 * 5 + 2));
 }
 
 fn test_entry() -> PathBuf {
@@ -208,7 +233,7 @@ fn a_manifest_with_no_entries_passes() {
     let back = decode(&octets).expect("decodes");
     assert!(back.entries.is_empty() && back.conditions.is_empty());
     assert_eq!(sums.bank, 0);
-    assert_eq!(sums.pages, u64::from(STORE_HEADROOM_PAGES));
+    assert_eq!(sums.pages, u64::from(Memory::default().headroom_pages));
 }
 
 /// The record states what the table leaves out: the wait for the in-order

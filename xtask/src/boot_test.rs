@@ -11,8 +11,9 @@
 //! build in every run, so a panic ends QEMU with status 101.
 //!
 //! **The images** go in `build/boot-test/<images>/`: the test build's
-//! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], or for the
-//! devices' of [`programs::DEVICE_TEST`], with a manifest of its own. A test
+//! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], for the
+//! devices' of [`programs::DEVICE_TEST`], or for the memory server's of
+//! [`programs::BOOT_TEST_MEMORY`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
@@ -56,6 +57,8 @@ enum Images {
     Hang,
     Press,
     Due,
+    /// Its image has the memory server too.
+    Memory,
 }
 
 /// The name of the copy in the tool's table.
@@ -77,6 +80,7 @@ impl Images {
             Images::Hang => "hang",
             Images::Press => "press",
             Images::Due => "due",
+            Images::Memory => "memory",
         }
     }
 
@@ -84,6 +88,7 @@ impl Images {
     fn programs(self) -> &'static [programs::Program] {
         match self {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
+            Images::Memory => programs::BOOT_TEST_MEMORY,
             _ => programs::BOOT_TEST,
         }
     }
@@ -236,6 +241,9 @@ struct Run {
     soon: &'static [(&'static str, u64)],
     /// Texts, and how often each must have come by the end.
     times: &'static [(&'static str, usize)],
+    /// The most seconds between two texts that the script waits for. The
+    /// first waits for a whole boot.
+    script_step: u64,
     /// Texts of the monitor's answers to `jobs`. What such a line says must
     /// be the same each time it comes, but for what a run's own job uses.
     steady: &'static [&'static str],
@@ -270,6 +278,7 @@ const NEVER: &[&str] = &[
     // The pages of an entry that has ended.
     "'s end gave back",
     " pages are to lend, of ",
+    "the pages can't be counted",
     "still has a process",
     "the teardown of the entry",
     "boot-test: FAILED",
@@ -307,6 +316,7 @@ const EMPTY: Run = Run {
     whenever: &[],
     soon: &[],
     times: &[],
+    script_step: 60,
     steady: &[],
     healthy: &[],
     end: End::Line(BOOTED),
@@ -1166,8 +1176,62 @@ const POWER_RESTART: Run = Run {
     ..EMPTY
 };
 
+/// The memory server lends to entries that ran before it and after it (C83).
+/// `pieces` and `throng` end while they hold what they borrowed, `borrow` is
+/// started again and registers anew, and after each end the root server
+/// counts the pages.
+const MEMORY: Run = Run {
+    images: Images::Memory,
+    require: &[
+        "the memory server serves, and lends to 1 entries that run already",
+        "borrow: run 1 has 400 pages, ",
+        "borrow: run 2 has 400 pages, ",
+        "borrow: run 2 borrowed ",
+        ": gave the store Original(",
+        "pieces: has a piece of each size from 12 to 26",
+        "pieces: gave a piece back once nothing was in it",
+        "pieces: got another piece of the same number",
+        "pieces: two threads asked for one number, and one has a piece",
+        "ended pieces run 1: exit status 0",
+        "throng: each of 32 threads has its 1000 pages",
+        "ended throng run 1: exit status 0",
+        "last: boot-test: passed",
+    ],
+    order: &[
+        ("early: goes on", "ready memory run 1"),
+        ("ended borrow run 1: stopped", "started borrow run 2"),
+    ],
+    reject: &[
+        "ended early",
+        "ended memory",
+        ": a bug",
+        "cut off",
+        "dead",
+        "stays registered",
+        // The memory server answers these jobs' requests.
+        "no more pages",
+        "PANIC",
+    ],
+    script: &[
+        ("boot complete: ", "jobs"),
+        // The memory server answers its faults now.
+        ("early: goes on", "restart borrow"),
+        ("ready borrow run 2", "jobs"),
+        ("jobs of last: ", "reboot"),
+    ],
+    // Two of the entries wait for their share of the server's time.
+    script_step: 150,
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
+
+/// The same of a production boot: the memory server (C83) and the device
+/// manager (C20b).
+pub const PRODUCTION_BOOTED: &str = "boot complete: 2 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -1292,6 +1356,20 @@ const RUNS: &[Run] = &[
     faults("faults-1-core-max-v3", "max-v3", 1, When::Nightly, 4),
     faults("faults-8-cores-a72-v2", "a72-v2", 8, When::Nightly, 5),
     faults("faults-8-cores-max-v3", "max-v3", 8, When::Nightly, 6),
+    Run {
+        name: "memory-a72-v2",
+        ..MEMORY
+    },
+    Run {
+        name: "memory-max-v3",
+        config: "max-v3",
+        ..MEMORY
+    },
+    Run {
+        name: "memory-1-core",
+        smp: 1,
+        ..MEMORY
+    },
     // A critical entry that is never ready holds the boot, for good. The
     // entry before it was refused memory some hundred times, and the root
     // server's log has room for the rest.
@@ -1423,10 +1501,6 @@ const LIMIT: u64 = 180;
 /// The most a run of the kernel's take-down alone may take, the whole boot.
 const KERNEL_LIMIT: u64 = 60;
 
-/// The most seconds between two texts that a run's script waits for. The
-/// first waits for a whole boot.
-const SCRIPT_STEP: u64 = 60;
-
 /// Where the images and the runs are.
 fn out() -> PathBuf {
     build_dir().join("boot-test")
@@ -1495,7 +1569,7 @@ pub fn empty_image() -> Vec<u8> {
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
-/// Puts one set of images in its directory.
+/// Puts one set of images in its directory, with its programs, `built`.
 fn make(images: Images, built: &[programs::Built]) {
     let dir = out().join(images.name());
     fs::create_dir_all(&dir).unwrap();
@@ -1521,7 +1595,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Power
         | Images::Hang
         | Images::Press
-        | Images::Due => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Due
+        | Images::Memory => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -1642,7 +1717,7 @@ fn script(r: &Run) -> Script {
     let rule = |&(when, send, most): &(&str, &str, usize)| (when.into(), send.into(), most);
     let mut steps = pairs(r.script);
     steps.extend(r.restarts.iter().flat_map(Restarts::script));
-    Script::new(steps, Duration::from_secs(SCRIPT_STEP))
+    Script::new(steps, Duration::from_secs(r.script_step))
         .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }

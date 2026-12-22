@@ -90,7 +90,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         Resource::Framebuffer => display::framebuffer(&on.boot),
         Resource::BootFramebuffer => display::boot_framebuffer(),
         Resource::RootInterface | Resource::PowerKey => shutdown::session(run),
-        Resource::Pool => memory::route(),
+        Resource::Pool => memory::route(on),
         // To write, and not to read what others wrote. The badge says whose
         // the lines are.
         Resource::LogWrite => match Writer::Entry(run).badge() {
