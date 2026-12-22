@@ -95,7 +95,7 @@ These come from the project brief and aren't re-decided here:
 | [0057](0057-memory-objects-and-the-pager-protocol.md) | Memory objects and the pager protocol | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0058](0058-jobs-and-budgets.md) | Jobs, memory reservations and limits, and CPU shares | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0059](0059-the-kernel-interface-library.md) | The kernel interface library | Accepted | 2026-11-25, updated 2026-12-12 |
-| [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25, updated 2026-12-21 |
+| [0060](0060-processes-native-spawn-and-elf.md) | Processes, native spawn and the executable format | Accepted | 2026-11-25, updated 2026-12-22 |
 | [0061](0061-debugging.md) | Debugging: the kernel, user threads and crash dumps | Accepted | 2026-11-25, updated 2026-12-19 |
 | [0062](0062-core-rules-big-endian-fixed-width.md) | Core rules: big-endian, fixed-width binary conventions | Accepted | 2026-11-25, updated 2026-11-26 |
 | [0063](0063-names-and-the-canonical-call-text.md) | Names and the canonical call text | Accepted | 2026-11-25, updated 2026-12-21 |

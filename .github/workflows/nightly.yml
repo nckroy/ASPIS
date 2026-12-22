@@ -391,6 +391,17 @@ jobs:
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"
+      # In shard 2 only, outside its TLC budget, since shard 1's step above
+      # is estimated to be near its timeout already: aspis-memory's simulated memory
+      # server, its allocator and its lending rule (C83) take 85 seconds at
+      # 20 times on a developer's machine, and aspis-pager's sweeps 5. Not
+      # measured on CI.
+      - name: Seeded memory-server and pager runs, 20 times the per-change count
+        if: matrix.shard == 2
+        timeout-minutes: 8
+        run: cargo test --locked --release -p aspis-memory -p aspis-pager
+        env:
+          KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:

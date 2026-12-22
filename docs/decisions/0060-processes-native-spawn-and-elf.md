@@ -4,7 +4,7 @@
 # 0060. Processes, native spawn and the executable format
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -32,7 +32,7 @@ Claude drafted this record on 2026-11-25.
    - **The program's own code doesn't run until everything is in place.**
 4. **A process starts with what spawn gives it, and nothing else.**
    - Its initial capabilities are the ones named in spawn, the job's memory endpoint ([0058](0058-jobs-and-budgets.md), rule 6), its session to its manager ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), and what its runtime needs to make its own threads (rule 7), which the [kernel specification](../design/kernel-specification.md#native-spawn-and-program-loading) lists.
-   - **A startup block delivers them**: a read-only, versioned page the spawner fills, which carries the initial capabilities, the environment block and what the runtime needs to start, such as the kernel interface library's address ([0059](0059-the-kernel-interface-library.md), rule 5) and the job's memory endpoint, on which the runtime asks for more memory ([0058](0058-jobs-and-budgets.md), rule 6). Its fields are in the [kernel specification](../design/kernel-specification.md#the-startup-block).
+   - **A startup block delivers them**: a read-only, versioned page the spawner fills, which carries the initial capabilities, the environment block and what the runtime needs to start, such as the kernel interface library's address ([0059](0059-the-kernel-interface-library.md), rule 5) and the memory server's endpoint on which the runtime asks for more memory ([0058](0058-jobs-and-budgets.md), rule 6). Its fields are in the [kernel specification](../design/kernel-specification.md#the-startup-block).
    - The main thread starts at the ELF entry point, with the startup block's address in `x0`. The runtime crate, `aspis-rt` ([0059](0059-the-kernel-interface-library.md), rule 8), sets its `TPIDR_EL0` from the block.
 5. **Executables are static ELF64 AArch64 programs, position-independent**, so the spawner can place them where it chooses. This applies to native programs and to POSIX programs.
 6. **Dynamic linking is still open.** Whether ASPIS has shared libraries, where the dynamic linker lives and how an executable names it are decided in a later record, written with the POSIX personality (M6). One option is a user-space linker inside the process, named by the executable's `PT_INTERP` header, as on Linux and Fuchsia. The question is tracked as [design backlog, D162](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K73](../design/kernel-specification.md#k73-dynamic-linking).
