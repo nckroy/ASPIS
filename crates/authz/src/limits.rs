@@ -51,8 +51,40 @@ pub const SEGMENT_AGE: i64 = 30 * 86_400;
 pub const CONTENTS: u64 = 8 * 1024 * 1024;
 /// The room for the public files, in octets.
 pub const PUBLIC: u32 = 256 * 1024;
+/// The longest certificate or signing request (`aspis.authz`'s
+/// `max_certificate`).
+pub const CERTIFICATE: u32 = 10_240;
+/// The longest CRL (`max_crl`).
+pub const CRL: u32 = 65_536;
 /// Most revoked branches that wait to be swept.
 pub const SWEEPS: usize = 1_024;
+
+/// The places for a kind of public file (`aspis.tree`'s `file_kind`), of as
+/// many octets each as the longest needs. The two kinds that are replaced
+/// have two, so that a new one is never written over the one that the newest
+/// durable state names. None for a kind that isn't known.
+pub(crate) const fn public_places(kind: u8) -> &'static [u32] {
+    // Pages for one certificate.
+    const ONE: u32 = CERTIFICATE.next_multiple_of(PAGE as u32);
+    const LISTS: u32 = 8 * ONE;
+    const { assert!(LISTS + 2 * CRL <= PUBLIC) };
+    match kind {
+        1 => &[0],
+        2 => &[ONE, 2 * ONE],
+        3 => &[3 * ONE],
+        4 => &[4 * ONE],
+        5 => &[5 * ONE],
+        6 => &[LISTS, LISTS + CRL],
+        7 => &[6 * ONE],
+        8 => &[7 * ONE],
+        _ => &[],
+    }
+}
+
+/// The longest file of a kind.
+pub(crate) const fn public_room(kind: u8) -> u32 {
+    if kind == 6 { CRL } else { CERTIFICATE }
+}
 
 // ---- Pages that one set changes ----------------------------------------
 
@@ -108,6 +140,8 @@ const _: () = assert!(LONGEST_TURN_MS < 60_000);
 
 /// Between two tries of a start that waits for another service.
 pub const START_AGAIN: u64 = 5 * SECOND;
+/// Between two looks at the date.
+pub const LOOK_AGAIN: u64 = 60 * SECOND;
 /// The first and the longest wait between two tries of a signature.
 pub const SIGN_AGAIN: (u64, u64) = (SECOND, 30 * SECOND);
 

@@ -9,12 +9,12 @@
 mod common;
 
 use aspis_authz::{Authz, SetError, error::WaitsFor, limits::*, service::Phase, world::SECOND};
-use common::{model::*, records::*, sim::*};
+use common::{model::*, papers::*, records::*, sim::*};
 
 const MS: u64 = SECOND / 1000;
 
 fn founded() -> Life<Cheap> {
-    Life::founded(1, cheap(0))
+    Life::founded(1, cheap(TREE))
 }
 
 fn some_set() -> Asks {
@@ -78,28 +78,53 @@ fn slow_at_each<T>(
 
 #[test]
 fn no_turn_is_too_long_whichever_call_is_slow() {
-    let set = some_set();
-    let submit = slow_at_each(founded, |s| set.submit(s, &ALL).is_ok());
-    let found = slow_at_each(
+    let one = some_set();
+    let submit = slow_at_each(founded, |s| one.submit(s, &ALL).is_ok());
+    let found = slow_at_each(|| Life::new(1, cheap(TREE)), |s| genesis().found(s).is_ok());
+    // A volume whose former identity nobody can name, and a person who says
+    // that there was no realm on it, or whose state it is.
+    let unknown = |other: bool| {
+        move || {
+            let mut life = Life::<Cheap>::new(1, cheap(TREE));
+            if !other {
+                life.machine.sim().wipe();
+            }
+            life.machine.sim().moves(8, None);
+            life.machine.sim().identity.lost_slot = true;
+            life.restart(true);
+            life.idle();
+            assert_eq!(life.service.phase(), Phase::Unknown);
+            life
+        }
+    };
+    let (node, was) = (authority(8), authority(9));
+    let first = slow_at_each(unknown(false), |s| s.settle(&CEREMONY, node, None).is_ok());
+    let moved = slow_at_each(unknown(true), |s| {
+        s.settle(&CEREMONY, node, Some(was)).is_ok()
+    });
+    let list_of = crl(2);
+    let newer = slow_at_each(founded, |s| set_crl(s, &CEREMONY, list_of).is_ok());
+    let (next, set) = (tree(2, NEXT), some_set());
+    let replaced = slow_at_each(
         || {
-            let mut life = Life::new(1, cheap(0));
-            life.turn(|s| s.store_no_realm()).well().unwrap();
+            let life = founded();
+            life.machine.sim().signer = cheap(NEXT);
             life
         },
-        |s| {
-            let key = Life::<Cheap>::new(2, cheap(0)).key();
-            genesis().begin(s, &key).is_ok()
-        },
+        |s| replace_key(s, &CEREMONY, &set, next, list_of).is_ok(),
     );
-    let first = slow_at_each(|| Life::new(1, cheap(0)), |s| s.store_no_realm().is_ok());
     let list = slow_at_each(founded, |s| s.list(&REPLICA, 1, &[], None).is_ok());
     let path = person_path(0).octets();
     let prove = slow_at_each(founded, |s| s.prove(&REPLICA, path).is_ok());
     println!(
-        "longest turns in ms: submit {}, the first set {}, no realm {}, list {}, prove {}",
+        "longest turns in ms: submit {}, found {}, no realm {}, a move {}, a CRL {}, a key {}, \
+         list {}, prove {}",
         submit / MS,
         found / MS,
         first / MS,
+        moved / MS,
+        newer / MS,
+        replaced / MS,
         list / MS,
         prove / MS
     );
@@ -109,6 +134,9 @@ fn no_turn_is_too_long_whichever_call_is_slow() {
     // comes.
     let most = LONGEST_TURN_MS * MS - VERIFY;
     assert!(submit > most - SECOND && submit <= most, "{submit}");
+    assert!(found <= most && newer <= most && replaced <= most);
+    // What nothing follows may take the rest.
+    assert!(first.max(moved) <= FIRST_PART + STORAGE_LIMIT);
     assert!(list <= FIRST_PART + PAGE_LIMIT && prove <= FIRST_PART + PAGE_LIMIT);
 }
 

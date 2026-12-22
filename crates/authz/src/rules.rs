@@ -24,7 +24,7 @@ use aspis_tree::{
 };
 
 use crate::{
-    disk::{Disk, Trouble},
+    disk::{Disk, Trouble, settings},
     error::{SetError, Why},
     set::{Asked, Set, Writer, invalid},
     world::World,
@@ -351,6 +351,12 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                 }
                 if realm.realm != self.realm.octets() {
                     return wrong(Why::OTHER_REALM);
+                }
+                // Every certificate of the realm has its name.
+                let old = self.old_record(i)?;
+                let old = old.as_deref().and_then(settings);
+                if old.is_some_and(|old| old.domain != *realm.domain) {
+                    return wrong(Why::FIXED);
                 }
             }
             Key::Head(object) => {

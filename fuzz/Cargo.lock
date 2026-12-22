@@ -117,6 +117,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-object-id",
  "aspis-tree",
+ "aspis-x509",
  "idl-rt",
 ]
 

@@ -65,6 +65,10 @@ pub enum File {
     /// The state, whose ID is the node's well-known
     /// `aspis_object_id::well_known::authz_state`.
     State,
+    /// A state under another authority, which this service had on an earlier
+    /// identity of the disk's. It is read, and deleted when its content has
+    /// moved to [`File::State`].
+    Former,
     /// The tree's nodes.
     Nodes,
     /// The records.
@@ -124,6 +128,11 @@ pub trait Files {
         until: Time,
     ) -> Result<ObjectId, StoreError>;
 
+    /// Deletes an open file, once a commit names it. Until then a
+    /// [`revert`](Self::revert) brings it back, open as it was. Its ID is
+    /// never used again.
+    fn delete(&mut self, file: File, until: Time) -> Result<(), StoreError>;
+
     /// Makes an open file longer. The octets that it gains are zeros.
     fn resize(&mut self, file: File, size: u64, until: Time) -> Result<(), StoreError>;
 
@@ -133,7 +142,8 @@ pub trait Files {
     /// Writes a part of one page.
     fn write(&mut self, file: File, at: u64, octets: &[u8]);
 
-    /// Makes every change of these files durable, or none of them.
+    /// Makes every change of these files durable, or none of them. A deleted
+    /// one is closed by it.
     fn commit(&mut self, files: &[File], until: Time) -> Result<(), StoreError>;
 }
 
@@ -143,10 +153,35 @@ pub trait Files {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NoKey;
 
+/// Who the node is, and what the key service knows of who it was
+/// (`aspis.keys.manage`'s `status`; ADR 0087, rule 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Identity {
+    /// The node's authority, which the state's ID is under.
+    pub node: Uuid,
+    /// The authority that the volume had before, if it had another one.
+    pub former: Option<Uuid>,
+    /// How many authorities the volume has had, with this one. 1 on a first
+    /// start.
+    pub incarnation: u32,
+    /// The volume had another authority that nobody can name any more, since
+    /// it was restored without its genesis slot. **The key service doesn't
+    /// say this yet** (C25). It then says incarnation 1 and no `former`, as
+    /// on a first start.
+    pub lost_slot: bool,
+}
+
+impl Identity {
+    /// Whether it is certain that the volume never had another identity.
+    pub const fn is_first(&self) -> bool {
+        self.former.is_none() && self.incarnation == 1 && !self.lost_slot
+    }
+}
+
 /// The key service (`aspis.keys`, for the tree's key).
 pub trait KeyService {
-    /// The node's authority, which the state's ID is under.
-    fn node(&mut self, until: Time) -> Result<Uuid, NoKey>;
+    /// The node's identity.
+    fn identity(&mut self, until: Time) -> Result<Identity, NoKey>;
 
     /// The public key of the key that signs roots.
     fn public_key(&mut self, until: Time) -> Result<Box<[u8; PUBLIC_KEY_LEN]>, NoKey>;
@@ -168,14 +203,23 @@ pub enum Note {
     Damaged(&'static str),
     /// The state is of a format that this version doesn't know.
     UnknownFormat(u16),
-    /// There is no state under the node's authority.
+    /// There is no state under the node's authority, and there may have been
+    /// one elsewhere. A person has to say.
     NoState,
+    /// The state was moved here from this authority. The node has another one
+    /// than when it was written.
+    Moved(Uuid),
     /// Nobody said whether a commit was stored. It will be read back.
     CommitUnknown,
     /// The key service's signature of this epoch isn't right.
     WrongSignature(u64),
     /// The key service holds another key than the one that signs this epoch.
     OtherKey(u64),
+    /// One of the root's certificate, the tree's and the CRL ends within 60
+    /// days.
+    EndsSoon,
+    /// One of them has ended.
+    Expired,
 }
 
 /// Whoever wants to know what the service is doing.

@@ -8,7 +8,7 @@ mod common;
 
 use aspis_authz::{Composite, service::Phase};
 use aspis_tree::root::SignedRoot;
-use common::{lives::lives, model::*, records::*, runs};
+use common::{lives::lives, model::*, papers::*, records::*, runs};
 
 #[test]
 fn a_few_lives_with_real_signatures() {
@@ -17,13 +17,13 @@ fn a_few_lives_with_real_signatures() {
 
 #[test]
 fn the_newest_root_is_one_that_everybody_can_check() {
-    let mut life = Life::<Composite>::founded(1, real(0));
+    let mut life = Life::<Composite>::founded(1, real(TREE));
     let person = Ask::put(person_path(1), person_record(1, true), None);
     life.make(&REGISTRY, &Asks::new([person]));
     let newest = life.service.newest(&NETWORK).unwrap();
     assert!(newest.current);
     let root = SignedRoot::decode(newest.root.unwrap()).unwrap();
-    let verified = root.verify(&realm(), &life.key()).unwrap();
+    let verified = root.verify(&realm(), &life.key(1)).unwrap();
     assert_eq!(verified.body().epoch().get(), 2);
     assert_eq!(newest.crl_number, 1);
 }
@@ -32,9 +32,9 @@ fn the_newest_root_is_one_that_everybody_can_check() {
 /// signature that isn't right is never given to anybody.
 #[test]
 fn a_signature_of_another_key_isnt_published() {
-    let mut life = Life::<Composite>::founded(1, real(0));
+    let mut life = Life::<Composite>::founded(1, real(TREE));
     // The other key's, over the right digest and under the right context.
-    life.machine.sim().signer = real(1);
+    life.machine.sim().signer = real(NOBODYS);
     let person = Ask::put(person_path(1), person_record(1, true), None);
     let set = Asks::new([person]);
     let done = life.turn(|s| set.submit(s, &REGISTRY)).well();
@@ -44,7 +44,7 @@ fn a_signature_of_another_key_isnt_published() {
     let root = SignedRoot::decode(newest.root.unwrap()).unwrap();
     assert_eq!((root.body().epoch().get(), newest.current), (1, false));
     assert_eq!(life.service.phase(), Phase::Unsigned);
-    life.machine.sim().signer = real(0);
+    life.machine.sim().signer = real(TREE);
     life.recover();
     assert!(life.service.newest(&NETWORK).unwrap().current);
 }

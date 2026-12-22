@@ -12,14 +12,14 @@ use alloc::vec::Vec;
 
 use aspis_interfaces::aspis::tree::v1::{
     MINOR,
-    types::{Item as Listed, Leaf, Marker},
+    types::{FileKind, Item as Listed, Leaf, Marker},
 };
 use aspis_tree::{Cursor, Found, Item, Path, get, prove};
 use idl_rt::view::Bytes;
 
 use super::{Authz, Phase, set::encode};
 use crate::{
-    disk::{Disk, Trouble},
+    disk::{Disk, Trouble, extent},
     error::ReadError,
     limits::*,
     log::{self, HEAD, Head, Salt},
@@ -58,6 +58,17 @@ pub struct Answer {
     pub part: Vec<u8>,
     /// How many there are in all.
     pub length: u32,
+}
+
+/// `trust`: what a reader needs to trust a root.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TrustNow {
+    /// The certificate of the key that signs the tree's roots.
+    pub certificate: Vec<u8>,
+    /// The number of the CRL.
+    pub crl_number: u64,
+    /// Its length, for `file`.
+    pub crl_length: u32,
 }
 
 /// `prove`.
@@ -248,6 +259,51 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 epoch,
                 record,
                 proof,
+            })
+        })
+    }
+
+    /// `trust`.
+    pub fn trust(&mut self, caller: &Caller<'_>) -> Result<TrustNow, ReadError> {
+        if caller.role.0 == 0 {
+            return Err(ReadError::NotYours);
+        }
+        self.read(|s, turn, state| {
+            const WHERE: Trouble = Trouble::Damaged("the public files");
+            let realm = state.realm.ok_or(ReadError::NotNow)?;
+            let tree = FileKind::TREE_CERTIFICATE.0;
+            let certificate = s.disk(turn).public(&realm, tree)?.ok_or(WHERE)?;
+            let crl = extent(&realm.files, FileKind::CRL.0).ok_or(WHERE)?;
+            Ok(TrustNow {
+                certificate,
+                crl_number: realm.crl_number,
+                crl_length: crl.len,
+            })
+        })
+    }
+
+    /// `file`: a part of a public file, by its kind.
+    pub fn file(
+        &mut self,
+        caller: &Caller<'_>,
+        which: FileKind,
+        from: u32,
+    ) -> Result<Answer, ReadError> {
+        if caller.role.0 == 0 {
+            return Err(ReadError::NotYours);
+        }
+        self.read(|s, turn, state| {
+            let realm = state.realm.ok_or(ReadError::NotNow)?;
+            let file = extent(&realm.files, which.0).ok_or(ReadError::NoFile)?;
+            let len = (file.len.saturating_sub(from) as usize).min(PART);
+            let mut part = alloc::vec![0; len];
+            if len > 0 {
+                let at = u64::from(file.at) + u64::from(from);
+                s.disk(turn).get(File::Public, at, &mut part)?;
+            }
+            Ok(Answer {
+                part,
+                length: file.len,
             })
         })
     }

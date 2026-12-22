@@ -368,15 +368,15 @@ t-attention = "[" [ t-attention---b0 ] "]"
 
 ; waits_for
 t-waits-for---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
     ; constraint: at most 255
-t-waits-for = %x22 ( %s"start" / %s"realm" / %s"new_key" / %s"person" / %s"signature" / %s"storage" / %s"entropy" / %s"rate" / %s"sweeps" / %s"time" ) %x22 / t-waits-for---number
+t-waits-for = %x22 ( %s"start" / %s"realm" / %s"new_key" / %s"person" / %s"signature" / %s"storage" / %s"entropy" / %s"rate" / %s"sweeps" / %s"time" / %s"key" ) %x22 / t-waits-for---number
 
 ; why
 t-why---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27
     ; constraint: at most 255
-t-why = %x22 ( %s"order" / %s"length" / %s"place" / %s"record" / %s"realm_record" / %s"head_deleted" / %s"fixed" / %s"generation" / %s"index" / %s"head" / %s"above" / %s"passes" / %s"grantee" / %s"template" / %s"epoch" / %s"beneath" / %s"issuer" / %s"certificate" / %s"crl" / %s"not_newer" / %s"other_key" / %s"other_realm" / %s"no_number" / %s"files" / %s"other_node" / %s"settled" ) %x22 / t-why---number
+t-why = %x22 ( %s"order" / %s"length" / %s"place" / %s"record" / %s"realm_record" / %s"head_deleted" / %s"fixed" / %s"generation" / %s"index" / %s"head" / %s"above" / %s"passes" / %s"grantee" / %s"template" / %s"epoch" / %s"beneath" / %s"issuer" / %s"certificate" / %s"crl" / %s"not_newer" / %s"other_key" / %s"other_realm" / %s"no_number" / %s"files" / %s"other_node" / %s"settled" / %s"genesis" ) %x22 / t-why---number
 
 ; put
 t-put = "{" t-put--path t-put---a1 "}"

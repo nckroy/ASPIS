@@ -20,17 +20,19 @@ use aspis_tree::{
     Path, Prefix,
     root::{RootBody, TreeKey},
 };
+use aspis_x509::EnterpriseNumber;
 use idl_rt::wire::{DecodeCx, Mode, Reader};
 
 use super::{
     Bound,
     check::{self, Plain, Seen},
+    papers,
     records::*,
     sim::*,
 };
 
 /// The keys of aspis-x509's tests (`crates/x509/tests/data/README.md`).
-static KEYS: LazyLock<Vec<CompositeSigningKey>> = LazyLock::new(|| {
+pub static KEYS: LazyLock<Vec<CompositeSigningKey>> = LazyLock::new(|| {
     let text = include_str!("../../../x509/tests/data/keys.json");
     let field = |name: &str| -> Vec<Vec<u8>> {
         let start = format!("\"{name}\": \"");
@@ -67,6 +69,12 @@ pub fn real(n: usize) -> Signer {
     Signer::Real(&KEYS[n])
 }
 
+/// A service that has just started, with the enterprise number that stands
+/// for ASPIS's in tests.
+pub fn started<S: Scheme>(machine: &Machine) -> Authz<Machine, S> {
+    Authz::new(machine.clone(), Some(EnterpriseNumber::example()))
+}
+
 /// How a call to the service ended.
 #[derive(Debug)]
 pub enum Done<T> {
@@ -97,11 +105,11 @@ pub struct Life<S: Scheme> {
 }
 
 impl<S: Scheme> Life<S> {
-    /// A service on a new disk, which has looked at it and found nothing.
+    /// A service on a new disk of a new node.
     pub fn new(seed: u64, signer: Signer) -> Self {
         let machine = Machine::new(seed, signer);
         let mut life = Self {
-            service: Authz::new(machine.clone()),
+            service: started(&machine),
             machine,
             plain: Plain::default(),
             seen: Seen::default(),
@@ -109,7 +117,7 @@ impl<S: Scheme> Life<S> {
             starts: 0,
         };
         life.idle();
-        assert_eq!(life.service.phase(), Phase::Unknown);
+        assert_eq!(life.service.phase(), Phase::NoRealm);
         life
     }
 
@@ -121,19 +129,38 @@ impl<S: Scheme> Life<S> {
     }
 
     pub fn found(&mut self) {
-        self.turn(|s| s.store_no_realm()).well().unwrap();
-        let key = self.key();
         let set = genesis();
-        let done = self.turn(|s| set.begin(s, &key)).well();
+        let done = self.turn(|s| set.found(s)).well();
         assert_eq!(done, Ok(1));
         self.stored(&set);
         assert_eq!(self.service.phase(), Phase::Serving);
     }
 
-    /// The key service's key, of generation 1.
-    pub fn key(&self) -> TreeKey {
+    /// The key service's key, of this generation.
+    pub fn key(&self, generation: u32) -> TreeKey {
         let key = self.machine.look().signer.public().clone();
-        TreeKey::new(NonZeroU32::MIN, key)
+        TreeKey::new(NonZeroU32::new(generation).unwrap(), key)
+    }
+
+    /// A new key for the tree, with changes, when all goes well.
+    pub fn new_key(&mut self, set: &Asks, certificate: &[u8], crl: &[u8]) -> Result<u64, SetError> {
+        let done = self.turn(|s| papers::replace_key(s, &CEREMONY, set, certificate, crl));
+        let done = done.well();
+        if let Ok(epoch) = done {
+            self.stored(set);
+            assert_eq!(epoch, self.epoch);
+        }
+        done
+    }
+
+    /// A newer CRL, when all goes well.
+    pub fn new_crl(&mut self, crl: &[u8]) -> Result<u64, SetError> {
+        let done = self.turn(|s| papers::set_crl(s, &CEREMONY, crl)).well();
+        if let Ok(epoch) = done {
+            self.stored(&Asks::default());
+            assert_eq!(epoch, self.epoch);
+        }
+        done
     }
 
     /// One turn. A crash in it starts the next program.
@@ -156,7 +183,7 @@ impl<S: Scheme> Life<S> {
     /// The program or the machine ends, and starts again.
     pub fn restart(&mut self, power: bool) {
         self.machine.sim().crash(power);
-        self.service = Authz::new(self.machine.clone());
+        self.service = started(&self.machine);
         self.starts += 1;
     }
 
@@ -192,7 +219,7 @@ impl<S: Scheme> Life<S> {
                     assert!(at > sim.now, "a wait for what is past");
                     sim.now = at;
                 }
-                Done::Well(Next::Idle) => return,
+                Done::Well(Next::Idle(_)) => return,
             }
         }
     }
