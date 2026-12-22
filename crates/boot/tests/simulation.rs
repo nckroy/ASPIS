@@ -278,6 +278,12 @@ struct Record {
     /// The duplicates it holds: the route, and the server's run.
     duplicates: HashMap<usize, u16>,
     checked: bool,
+    /// What its last end still owes: the route or the grant (true), the
+    /// server, the server's run, and since when.
+    owes: Vec<(bool, usize, usize, u16, u64)>,
+    /// How long its calls for a grant or a duplicate took at each server,
+    /// since its start began, and the run of the server.
+    asked: HashMap<usize, (u16, u64)>,
 }
 
 /// When the policy starts each entry again.
@@ -322,6 +328,8 @@ struct World {
     starting: Option<usize>,
     /// The entry whose end is under way.
     ending: Option<usize>,
+    /// The step is one of a start, as the plan has it.
+    starts: bool,
     /// B has seen a critical end, or a critical entry not started.
     halted: bool,
     /// Nothing happens any more but what B does.
@@ -358,6 +366,7 @@ impl World {
             m,
             starting: None,
             ending: None,
+            starts: false,
             halted: false,
             quiet: false,
             spawns: HashSet::new(),
@@ -627,16 +636,62 @@ impl World {
             self.meddle();
         }
         let before = self.now;
+        let (took, late) = self.within(step, took);
         if !matches!(step, Step::Spawn { .. }) {
             self.pass(before + took);
         }
-        let outcome = self.take(step);
+        let outcome = match late {
+            // It may have done it all the same.
+            Some(m) => {
+                self.instance(m).failed = true;
+                Outcome::NoAnswer
+            }
+            None => self.take(step),
+        };
         if matches!(step, Step::Spawn { .. }) {
             // The process runs before the step returns.
             self.pass(before + took);
         }
         self.note(format_args!("  -> {outcome:?}"));
         outcome
+    }
+
+    /// How long a step takes that would take `took`: a call to a server that
+    /// has failed if it isn't answered in time ends with its time, and the
+    /// server is given too. All such calls that one start needs of a server
+    /// fit the time that the server has to be ready.
+    fn within(&mut self, step: Step, took: u64) -> (u64, Option<usize>) {
+        let (client, server, within_ms) = match step {
+            Step::Mint {
+                client,
+                manager,
+                within_ms,
+                ..
+            }
+            | Step::Allow {
+                client,
+                manager,
+                within_ms,
+                ..
+            } => (client, manager, within_ms),
+            Step::Duplicate {
+                client,
+                by,
+                within_ms,
+                ..
+            } => (client, by, within_ms),
+            _ => return (took, None),
+        };
+        let all = u64::from(self.entry(server).ready_within_ms);
+        let run = self.e[server].run;
+        let asked = self.e[client].asked.entry(server).or_default();
+        if asked.0 != run {
+            *asked = (run, 0);
+        }
+        assert_eq!(within_ms, all.saturating_sub(asked.1).max(1), "{step:?}");
+        let time = took.min(within_ms);
+        asked.1 += time;
+        (time, (took > within_ms).then_some(server))
     }
 
     /// What must hold when the plan asks for this step.
@@ -684,6 +739,14 @@ impl World {
                 assert_eq!(run.run, self.e[i].run);
                 assert!(self.ending.is_none(), "another end is under way");
             }
+            // The client of what is owed hasn't started again.
+            Step::CloseSession { .. } | Step::EndSessionsAt { .. } if !self.starts => {
+                assert!(self.starting.is_none() && self.ending.is_none());
+                assert!(self.e[i].now.is_none() && !self.e[i].owes.is_empty());
+                let due = |o: &(bool, usize, usize, u16, u64)| self.now >= o.4 + OWED_RETRY_MS;
+                assert!(self.e[i].owes.iter().all(due), "too soon");
+                *self.kinds.entry("owed, and it never started").or_default() += 1;
+            }
             // Everything else is part of a start: what the last run's end
             // still owes comes first.
             _ => {
@@ -694,6 +757,7 @@ impl World {
                     None => {
                         self.check_waits(i);
                         self.starting = Some(i);
+                        self.e[i].asked.clear();
                         self.e[i].had_turn = true;
                         assert!(self.e[i].now.is_none(), "it runs already");
                     }
@@ -827,18 +891,25 @@ impl World {
                 if answered || last {
                     self.e[i].duplicates.remove(&route);
                 }
+                self.owe((false, route, by), i, !answered && !last);
                 if !answered {
                     return Outcome::NoAnswer;
                 }
             }
-            Step::EndSessionsAt { manager, .. } => {
+            Step::EndSessionsAt { manager, grant, .. } => {
                 let number = step.grant_number().unwrap();
                 let there = self.e[manager]
                     .now
                     .as_ref()
                     .map(|p| p.table.contains_key(&number));
                 assert_eq!(there, Some(true), "no such grant");
-                if self.rng.percent(20) && !self.quiet {
+                let answered = !self.rng.percent(20) || self.quiet;
+                self.owe(
+                    (true, grant, manager),
+                    i,
+                    !answered && self.ending == Some(i),
+                );
+                if !answered {
                     return Outcome::NoAnswer;
                 }
             }
@@ -856,6 +927,18 @@ impl World {
             }
         }
         Outcome::Done
+    }
+
+    /// Whether the client `i` still owes the end of a grant's sessions, or of
+    /// a duplicate, at a server.
+    fn owe(&mut self, (grant, place, server): (bool, usize, usize), i: usize, owes: bool) {
+        let run = self.e[server].run;
+        let now = self.now;
+        let all = &mut self.e[i].owes;
+        all.retain(|&(g, p, ..)| (g, p) != (grant, place));
+        if owes {
+            all.push((grant, place, server, run, now));
+        }
     }
 
     fn instance(&mut self, i: usize) -> &mut Instance {
@@ -1021,6 +1104,20 @@ impl World {
     fn check_wait(&self, plan: &Boot, until: Option<u64>) {
         assert!(self.starting.is_none() && self.ending.is_none());
         assert!(until.is_none_or(|u| u > self.now), "a wait that is over");
+        // What an ended client owes a server that still runs is asked again,
+        // whether the client starts again or not.
+        for (i, r) in self.e.iter().enumerate().filter(|(_, r)| r.now.is_none()) {
+            for &(_, _, server, run, since) in &r.owes {
+                let there = &self.e[server];
+                if there.run != run || there.now.as_ref().is_none_or(|p| p.seen.ended) {
+                    continue;
+                }
+                // The rest of the end may take some seconds.
+                let soon = until.is_some_and(|u| u <= self.now + OWED_RETRY_MS);
+                let late = self.now >= since + OWED_RETRY_MS + 60_000;
+                assert!(soon && !late, "e{i} owes e{server} for good");
+            }
+        }
         for (i, r) in self.e.iter().enumerate() {
             let Some(p) = &r.now else { continue };
             assert!(!p.seen.ended, "B sleeps through the end of e{i}");
@@ -1133,8 +1230,9 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 23] = [
+const KINDS: [&str; 24] = [
     "made to fault",
+    "owed, and it never started",
     "started",
     "ready",
     "late, held",
@@ -1219,6 +1317,7 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
         w.follow_turns(&plan);
         match action {
             Action::Step(step) => {
+                w.starts = plan.view(step.entry()).unwrap().state == State::Starting;
                 let outcome = w.step(step);
                 plan.done(w.now, outcome);
                 waits_in_a_row = 0;

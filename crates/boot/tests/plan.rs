@@ -1076,6 +1076,101 @@ fn an_unanswered_end_of_sessions_is_owed_and_tried_once_more() {
 }
 
 #[test]
+fn what_an_ended_client_owes_is_tried_again_though_it_never_starts() {
+    let deaf = |s: &Step| match s {
+        Step::CloseSession { .. } | Step::EndSessionsAt { .. } => Outcome::NoAnswer,
+        s => well(s),
+    };
+    for answers in [true, false] {
+        let mut b = Boot::new(with_an_offer());
+        b.go();
+        b.ready("store");
+        b.ready("client");
+        b.answer = Box::new(deaf);
+        b.fault("client");
+        b.took();
+        b.lines();
+        b.pass(OWED_RETRY_MS - 1);
+        assert!(b.took().is_empty(), "too soon");
+        if answers {
+            b.answer = Box::new(well);
+        }
+        b.pass(1);
+        assert_eq!(b.took(), [CLOSE, END_SESSIONS]);
+        assert_eq!(b.lines().len(), if answers { 0 } else { 2 });
+        // Then it is let go, answered or not.
+        b.pass(10 * OWED_RETRY_MS);
+        assert!(b.took().is_empty() && b.lines().is_empty());
+        assert_eq!(b.state("store"), State::Running);
+    }
+
+    // A server that ended meanwhile is owed nothing.
+    let mut b = Boot::new(with_an_offer());
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    b.answer = Box::new(deaf);
+    b.fault("client");
+    b.fault("store");
+    b.took();
+    b.pass(10 * OWED_RETRY_MS);
+    assert!(b.took().is_empty());
+}
+
+/// A manager that answers each call just in time, but not all of them in the
+/// time that it has for one, has failed.
+#[test]
+fn the_calls_of_one_start_share_their_managers_time() {
+    // `mint`, two `allow`s and a duplicate, 5 s for all.
+    for (each, starts) in [(1_250, true), (1_700, false), (4_900, false)] {
+        let mut b = Boot::new(with_an_offer());
+        b.go();
+        let row = b.table.row(0).unwrap();
+        for mark in [Mark::Announced, Mark::Offer(0), Mark::Ready] {
+            row.latch(1, mark);
+        }
+        let mut left = 5_000u64;
+        let began = b.now;
+        for _ in 0..MOST {
+            b.plan.read(b.now, &b.table);
+            match b.plan.next(b.now) {
+                Action::Step(step) => {
+                    if let Step::Issue(run) = step {
+                        b.table.row(run.entry).unwrap().open(run.run);
+                    }
+                    let outcome = match step {
+                        Step::Mint { within_ms, .. }
+                        | Step::Allow { within_ms, .. }
+                        | Step::Duplicate { within_ms, .. } => {
+                            assert_eq!(within_ms, left.max(1));
+                            let took = within_ms.min(each);
+                            b.now += took;
+                            left -= took.min(left);
+                            if took < each {
+                                Outcome::NoAnswer
+                            } else {
+                                Outcome::Done
+                            }
+                        }
+                        s => well(&s),
+                    };
+                    b.plan.done(b.now, outcome);
+                }
+                Action::Log(line) => b.log.push(line.text(&b.m).to_string()),
+                Action::Wait { .. } => break,
+            }
+        }
+        assert!(b.now - began <= 5_000, "{} ms", b.now - began);
+        assert_eq!(b.state("client") == State::Running, starts, "{:?}", b.log);
+        let failed = b
+            .log
+            .iter()
+            .any(|l| l.starts_with("no answer from store run 1"));
+        assert_eq!(failed, !starts);
+    }
+}
+
+#[test]
 fn a_wish_that_makes_no_sense_yet_is_refused() {
     let mut b = Boot::new(vec![
         after("a", &[]),

@@ -66,10 +66,15 @@
 //! **A manager that doesn't answer `mint`, `allow` or `session_dup` in
 //! time has failed.** The call may have run, and none of them can be asked
 //! again. So the manager is ended, and its next instance has an empty
-//! table. `end_sessions` and `session_close` can be asked again. One that
-//! isn't answered is **owed**, and is tried once more before the client's
-//! next run. After that it is let go: the client's next end asks again for
-//! the same grant, and the manager's end does it in any case.
+//! table. **The time is for all of these calls that one client's start
+//! needs of the manager**, or that a running client needs again: a manager
+//! that answers each just in time would hold every start for minutes.
+//!
+//! `end_sessions` and `session_close` can be asked again. One that isn't
+//! answered is **owed**, and is tried once more: after [`OWED_RETRY_MS`],
+//! or before the client's next run if that comes first. After that it is let
+//! go: the client's next end asks again for the same grant, and the
+//! manager's end does it in any case.
 //!
 //! After a critical end ([`Verdict::Halt`]) nothing starts, and a start
 //! that is under way is undone.
@@ -92,6 +97,9 @@ pub const REPEAT_MS: u64 = 30_000;
 /// How long `end_sessions` and `session_close` may take, before the
 /// deadline scale.
 pub const END_CALL_MS: u64 = 1_000;
+/// How long after a client's end an `end_sessions` or `session_close` that
+/// wasn't answered is tried again, if the client doesn't start before.
+pub const OWED_RETRY_MS: u64 = 10_000;
 /// How long the boot thread waits for the root server's own threads before
 /// it logs a line, and again after each. It never gives up on them: a
 /// child can slow them down, so their slowness is no proof of a bug.
@@ -808,6 +816,11 @@ struct Live {
     /// The grants and the duplicates whose end is owed, as sets.
     owed_grants: u16,
     owed_duplicates: u16,
+    /// When what is owed is tried again.
+    owed_at: u64,
+    /// Of a manager: how long the calls of `asked_for`'s start took, in all.
+    asked_ms: u64,
+    asked_for: usize,
     /// The spawn number of its process, or 0.
     spawn: u64,
     /// How often each asker had asked when B last looked.
@@ -851,6 +864,9 @@ impl Live {
         to_end: 0,
         owed_grants: 0,
         owed_duplicates: 0,
+        owed_at: 0,
+        asked_ms: 0,
+        asked_for: 0,
         spawn: 0,
         seen: [0; ASKERS.len()],
     };
@@ -858,6 +874,11 @@ impl Live {
     /// Whether the process runs, and nothing has asked it to end.
     fn is_running(&self) -> bool {
         self.state == State::Running && self.ended.is_none() && self.stop.is_none()
+    }
+
+    /// Whether a call at its last end is still to be made again.
+    fn owes(&self) -> bool {
+        self.owed_grants | self.owed_duplicates != 0
     }
 }
 
@@ -941,6 +962,8 @@ pub struct Plan<P = Interim> {
     ending: Option<usize>,
     /// The step that has no outcome yet.
     doing: Option<Step>,
+    /// When it was given.
+    given_at: u64,
     lines: Lines,
     /// The number of the last spawn.
     spawns: u64,
@@ -968,6 +991,7 @@ impl<P: Policy> Plan<P> {
             starting: None,
             ending: None,
             doing: None,
+            given_at: 0,
             lines: Lines {
                 ring: [None; Lines::ROOM],
                 first: 0,
@@ -1062,6 +1086,7 @@ impl<P: Policy> Plan<P> {
                 return Action::Log(line);
             }
             self.doing = self.act(now);
+            self.given_at = now;
             if self.doing.is_none() && self.lines.is_empty() {
                 return Action::Wait {
                     until: self.wake(now),
@@ -1138,6 +1163,21 @@ impl<P: Policy> Plan<P> {
         let Some(step) = self.doing.take() else {
             return;
         };
+        if let Step::Mint {
+            client, manager, ..
+        }
+        | Step::Allow {
+            client, manager, ..
+        }
+        | Step::Duplicate {
+            client,
+            by: manager,
+            ..
+        } = step
+        {
+            let took = now.saturating_sub(self.given_at);
+            self.live[manager].asked(client, took);
+        }
         match step {
             Step::Mint {
                 client,
@@ -1266,10 +1306,9 @@ impl<P: Policy> Plan<P> {
         }
     }
 
-    /// `session_close` or `end_sessions`, at an end, or owed before a
-    /// start.
+    /// `session_close` or `end_sessions`, at an end, or owed from the last.
     fn closed(&mut self, step: Step, i: usize, outcome: Outcome) {
-        // Owed once at the most: at the next start it is let go.
+        // Owed once at the most: the second time it is let go.
         let owe = outcome != Outcome::Done && self.live[i].state == State::Ending;
         let live = &mut self.live[i];
         match step {
@@ -1452,10 +1491,16 @@ impl<P: Policy> Plan<P> {
                 return Some(step);
             }
             self.pass_turn(now);
-            if !self.pick_start(now) {
-                self.finish_boot();
-                break;
+            if self.pick_start(now) {
+                continue;
             }
+            self.finish_boot();
+            if self.lines.is_empty()
+                && let Some(step) = self.owed_again(now)
+            {
+                return Some(step);
+            }
+            break;
         }
         None
     }
@@ -1593,6 +1638,7 @@ impl<P: Policy> Plan<P> {
     /// All of the run is undone: what now?
     fn finish_end(&mut self, now: u64, i: usize) {
         self.ending = None;
+        self.live[i].owed_at = now.saturating_add(OWED_RETRY_MS);
         let run = self.run(i);
         let fixed = self.fixed(i).copied();
         let live = &mut self.live[i];
@@ -1638,17 +1684,9 @@ impl<P: Policy> Plan<P> {
         if let Some(why) = self.lost_need(i) {
             return Err(why);
         }
-        let owed = self.live[i].owed_duplicates;
-        if let Some(step) = self.close_step(i, owed) {
+        if let Some(step) = self.owed_step(i) {
             return Ok(step);
         }
-        let owed = self.live[i].owed_grants;
-        if let Some(step) = self.end_sessions_step(i, owed) {
-            return Ok(step);
-        }
-        self.live[i].owed_duplicates = 0;
-        self.live[i].owed_grants = 0;
-
         if !self.live[i].checked {
             return Ok(Step::Check { entry: i });
         }
@@ -1689,6 +1727,45 @@ impl<P: Policy> Plan<P> {
         })
     }
 
+    /// The next call that the client's last end still owes. Without one it
+    /// owes nothing.
+    fn owed_step(&mut self, client: usize) -> Option<Step> {
+        let live = &self.live[client];
+        let (duplicates, grants) = (live.owed_duplicates, live.owed_grants);
+        let step = self
+            .close_step(client, duplicates)
+            .or_else(|| self.end_sessions_step(client, grants));
+        if step.is_none() {
+            let live = &mut self.live[client];
+            (live.owed_duplicates, live.owed_grants) = (0, 0);
+        }
+        step
+    }
+
+    /// The same, of the clients that haven't started again by the time that
+    /// it is due. They may never.
+    fn owed_again(&mut self, now: u64) -> Option<Step> {
+        (0..self.count).find_map(|i| {
+            let live = &self.live[i];
+            let due = live.owes() && !live.made.job && now >= live.owed_at;
+            due.then(|| self.owed_step(i)).flatten()
+        })
+    }
+
+    /// How long a call to `manager` for `client` may take: what the client's
+    /// calls before it left of the manager's time. A manager that has used
+    /// it all has the least there is, and has most likely failed.
+    fn within(&self, client: usize, manager: usize) -> Option<u64> {
+        let live = &self.live[manager];
+        let took = if live.asked_for == client {
+            live.asked_ms
+        } else {
+            0
+        };
+        let all = self.fixed(manager)?.ready_within;
+        Some(all.saturating_sub(took).max(1))
+    }
+
     /// The first need of a start that no longer holds. A plain wait for an
     /// entry to be ready did hold, and that is enough.
     fn lost_need(&self, i: usize) -> Option<Why> {
@@ -1714,7 +1791,7 @@ impl<P: Policy> Plan<P> {
             if !self.is_up(manager) || granted.refused == run {
                 return None;
             }
-            let within_ms = self.fixed(manager)?.ready_within;
+            let within_ms = self.within(client, manager)?;
             if granted.run != run {
                 Some(Step::Mint {
                     client,
@@ -1755,7 +1832,7 @@ impl<P: Policy> Plan<P> {
                 client,
                 route,
                 by,
-                within_ms: self.fixed(by)?.ready_within,
+                within_ms: self.within(client, by)?,
             })
         })
     }
@@ -1955,6 +2032,9 @@ impl<P: Policy> Plan<P> {
                         }
                     }
                     self.live[i].begin();
+                    for manager in &mut self.live.0 {
+                        manager.forget(i);
+                    }
                     self.starting = Some(i);
                     return true;
                 }
@@ -2012,6 +2092,9 @@ impl<P: Policy> Plan<P> {
             let Some(fixed) = self.fixed(i) else { continue };
             let live = &self.live[i];
             at = earliest(at, live.restart_at);
+            if live.owes() && !live.made.job {
+                at = earliest(at, Some(live.owed_at));
+            }
             if live.is_running() && !self.is_up(i) {
                 if !live.late {
                     at = earliest(at, Some(live.since.saturating_add(fixed.ready_within)));
@@ -2050,9 +2133,25 @@ impl Live {
         self.restart_at = None;
     }
 
+    /// A call to it for `client` took this long.
+    fn asked(&mut self, client: usize, took: u64) {
+        if self.asked_for != client {
+            (self.asked_for, self.asked_ms) = (client, 0);
+        }
+        self.asked_ms = self.asked_ms.saturating_add(took);
+    }
+
+    /// The calls to it for `client` count from none again.
+    fn forget(&mut self, client: usize) {
+        if self.asked_for == client {
+            self.asked_ms = 0;
+        }
+    }
+
     /// Its start begins.
     fn begin(&mut self) {
         self.state = State::Starting;
+        self.asked_ms = 0;
         self.made = Made::default();
         self.ended = None;
         self.late = false;
