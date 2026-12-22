@@ -91,8 +91,9 @@ pub const ALARMS: u32 = 3;
 /// uncredited octets cover it.
 pub const SUBMISSION: usize = 512;
 
-/// The most octets of one answer. Claude's default: 0076, rule 5 says 2^16,
-/// and a message holds less.
+/// The most octets of one answer. Claude's default, which 0076, rule 5 takes
+/// up: a message holds little more. In QEMU, an answer of 512 octets takes
+/// well under half a budget of 1 ms (R48).
 pub const OUTPUT: usize = 512;
 
 /// The octets of a child generator's seed: 384 bits. The ADR's (0021, rule

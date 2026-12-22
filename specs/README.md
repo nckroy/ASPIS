@@ -113,7 +113,7 @@ Chains of three run nightly, in two models that each fit a shard. `SchedDonation
 
 ## A passive server and its guardian (C18)
 
-A passive server's worker runs on its callers' scheduling contexts, and a guardian, on a context of its own, lends it a spare one when a caller leaves. The endpoint is calls-only: the kernel specification's [Passive servers and taking a context back](../docs/design/kernel-specification.md#passive-servers-and-taking-a-context-back) gives what that means. The kernel's part is built. The two programs aren't yet, so nothing validates this spec's traces.
+A passive server's worker runs on its callers' scheduling contexts, and a guardian, on a context of its own, lends it a spare one when a caller leaves. The endpoint is calls-only: the kernel specification's [Passive servers and taking a context back](../docs/design/kernel-specification.md#passive-servers-and-taking-a-context-back) gives what that means. All of it is built: the kernel's part, and the two programs in `crates/session` (`Passive` and `Guardian`, C21). Nothing validates traces of the programs against this spec: their host tests, and steps R41 to R47 of the test root program, check the same properties on the code.
 
 | File | What it is |
 |---|---|
