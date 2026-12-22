@@ -4,7 +4,7 @@
 # 0019. AuthZEN for requesting and receiving authorization decisions
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-11-25
+- **Date:** 2026-11-24, updated 2026-12-21
 
 ## Context
 
@@ -43,16 +43,17 @@ See the [design note](../design/policy-and-decisions.md).
    - an enforcement point may supply properties only for objects it manages, and the PDP checks that it does.
 6. **Authentication.**
    - Local requests need a kernel capability to the node's PDP.
-   - Remote requests travel on the post-quantum channel ([0003](0003-hybrid-post-quantum-cryptography.md)), carrying the enforcement point's workload token ([0015](0015-jwt-tokens-and-oidc-identity.md)).
+   - Remote requests travel on the post-quantum channel ([0003](0003-hybrid-post-quantum-cryptography.md)), through a session with the PDP. The enforcement point presents its workload token once, when it binds to the PDP, and its requests carry none ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1).
    - Requests over HTTPS use OAuth, as AuthZEN recommends.
-7. **Decision context (ASPIS profile).** A decision's context carries:
-   - the policies that determined it, as authorization-tree keys taken from Cedar's diagnostics;
-   - the epoch it was evaluated at;
-   - step-up hints such as `acr_values`.
+7. **Decision context (ASPIS profile).** A decision's context has one ASPIS member, `aspis`. It carries:
+   - `policies`: the policies that determined it, as authorization-tree keys taken from Cedar's diagnostics;
+   - `depends`: the keys of everything else in the tree that it relied on: the principal, its groups, and the grants above a grant that was passed on;
+   - `epoch`: the epoch it was evaluated at;
+   - `step_up`: on a denial, step-up hints such as `acr_values`.
 
    An enforcement point rejects a permit whose context it doesn't understand, as the spec allows. Decisions sent across nodes are signed with the node's key.
 8. **Revocation tracking.**
-   - Managers tag each session and capability with the determining policies from the decision, not with grant keys named in tokens. When a new root revokes any of those branches, the session ends ([0016](0016-authorization-sparse-merkle-tree.md), rule 6).
+   - Managers tag each session and capability with `policies` and `depends` from the decision (rule 7), not with grant keys named in tokens. When a new root revokes any of those branches, the session ends. When it changes one of them in another way, or changes any realm-wide policy, the manager asks for a new decision ([0016](0016-authorization-sparse-merkle-tree.md), rule 6).
    - Token scopes are an upper bound, enforced by a realm-wide Cedar `forbid` rule: no decision ever exceeds the token's scopes ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 3).
 9. **Search.** Subject and action search come first, because they can be answered from an object's branch. Resource search follows once a per-principal index exists.
 

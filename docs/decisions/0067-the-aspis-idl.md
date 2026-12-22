@@ -4,7 +4,7 @@
 # 0067. The ASPIS IDL
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-20
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -50,6 +50,9 @@ This record edits no accepted record. The [call-language specification](../desig
 5. **Attributes and doc comments** ([Attributes](../design/call-language.md#attributes)).
    - The attribute set is closed: an unknown attribute is an error.
    - `groups(...)` declares an interface's action groups, and `group(...)` puts a method in them ([0063](0063-names-and-the-canonical-call-text.md), rule 7).
+   - `implements(name/major, ...)` on an object type names the interface majors its objects serve, so the compiler can say which types each Cedar action applies to. The file's own interface isn't implied. The list is fixed once published.
+   - `[entity(type)]` on an object type's own attribute, of type `id` or `seq<id, N>`, makes the ID a Cedar entity of that type.
+   - An object type's attribute takes `since`, `deprecated` and `entity`, and no other attribute: it has a Cedar mapping and no wire or text grammar, and a sensitive value must not reach a policy.
    - Support periods aren't attributes but registration data ([0014](0014-versioned-object-apis.md), rule 7), since dates in the source would change its hash.
    - `///` documents the next item and `//!` the file, in a CommonMark subset. The compiler emits a doc model. Docs are outside the canonical form, so fixing one needs no new minor.
 6. **Numbers stay stable** ([How numbers stay stable](../design/call-language.md#how-numbers-stay-stable)). Method numbers ([0063](0063-names-and-the-canonical-call-text.md), rule 6), union arms, enum and flag values, and error codes are explicit and never reused; `reserved` retires one. Struct fields are numbered by position and only appended.

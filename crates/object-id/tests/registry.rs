@@ -161,11 +161,14 @@ fn rows_are_consistent() {
     assert_eq!(well_known::lookup(0x0005).usage, Use::Spare);
     assert_eq!(well_known::name_of(0x0215), Some("aspis.boot.manifest"));
     // M4's records take numbers of their own, past those that M3's take.
-    // C27 binds the authorization tree's records.
+    // C31 binds the policy decision point, and C27 the authorization tree's
+    // records.
+    assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     for (first, last) in [
         (0x0216, 0x0218),
-        (0x021a, 0x0223),
+        (0x021a, 0x021d),
+        (0x021f, 0x0223),
         (0x0228, 0x022a),
         (0x022c, 0x0fff),
     ] {
