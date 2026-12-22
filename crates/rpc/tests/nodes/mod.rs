@@ -257,7 +257,6 @@ pub struct Directory {
     pub revoked: BTreeSet<Vec<u8>>,
     /// The ones that aren't listed.
     pub unlisted: BTreeSet<Vec<u8>>,
-    pub changes: u64,
     /// For how long an answer stands. None: the tree can't say.
     pub stands: Option<u64>,
     /// Every question: the CA's hash, the leaf's, and the principal.
@@ -269,7 +268,6 @@ impl Default for Directory {
         Self {
             revoked: BTreeSet::new(),
             unlisted: BTreeSet::new(),
-            changes: 1,
             stands: Some(STANDS),
             asked: Vec::new(),
         }
@@ -314,9 +312,6 @@ impl Tree for Trees<'_> {
             leaf: status(&lookup.leaf, lookup.principal),
         };
         Some((statuses, *now + tree.stands?))
-    }
-    fn changes(&mut self) -> u64 {
-        self.0.changes
     }
 }
 
@@ -576,11 +571,23 @@ impl<S: Sort> World<S> {
 
     /// Changes a node's tree, and tells its engine so.
     pub fn change_tree(&mut self, host: usize, f: impl FnOnce(&mut Directory)) {
-        let tree = &mut self.hosts[host].tree;
-        f(tree);
-        tree.changes += 1;
-        let changes = tree.changes;
-        self.with(host, |peers, turn| peers.tree_changed(turn, changes));
+        f(&mut self.hosts[host].tree);
+        self.with(host, |peers, turn| peers.tree_changed(turn));
+    }
+
+    /// Corrects a node's date by so many seconds, or takes it away, and
+    /// tells its engine so.
+    pub fn change_date(&mut self, host: usize, by: Option<i64>) {
+        let date = &mut self.hosts[host].date;
+        *date = by.map(|by| date.unwrap_or(DATE) + by);
+        self.with(host, |peers, turn| peers.date_changed(turn));
+    }
+
+    /// Takes a node's certificates away, or gives them back.
+    pub fn credentials(&mut self, host: usize, there: bool) {
+        let who = self.hosts[host].who.credentials.clone();
+        let who = there.then_some(&who);
+        self.with(host, |peers, _| peers.set_credentials(who).unwrap());
     }
 
     /// Takes everything out of an engine: questions, events and datagrams.
@@ -673,7 +680,14 @@ impl<S: Sort> World<S> {
         for peer in peers {
             let of = past.clone().filter(|l| l.node == Some(peer));
             assert!(of.clone().count() <= PER_PEER, "{}", self.shown(host));
-            assert!(of.filter(|l| l.stage == Stage::Confirmed).count() <= 1);
+            // Calls go on one of them, and that one is confirmed. Another
+            // that was confirmed is leaving, and only beside that one.
+            let standing = self.hosts[host].peers.standing(&peer);
+            let confirmed = of.clone().filter(|l| l.stage == Stage::Confirmed);
+            let confirmed: Vec<_> = confirmed.map(|l| l.link).collect();
+            assert_eq!(confirmed, Vec::from_iter(standing), "{}", self.shown(host));
+            let leaving = of.filter(|l| l.stage == Stage::Leaving).count();
+            assert!(leaving == 0 || standing.is_some(), "{}", self.shown(host));
         }
     }
 

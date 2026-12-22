@@ -69,6 +69,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    - It gives at most 4 addresses, best first. One that failed goes last for 10 minutes. "Nothing is known" is an answer of its own, apart from "can't be reached".
    - It holds 64 nodes with 4 addresses each. A full table gives up what proved itself longest ago, and never a configured entry.
    - **An address is only a hint.** The certificate says who is there, never the address. `proved` may be called only after the peer's certificate was checked. That is C29's duty.
+   - It also says which nodes have been at an address, or are configured there. The network server keeps places for the handshakes of such nodes ([0093](0093-the-secure-rpc-transport.md), rule 8, proposed). A node that is refused after it was let in loses that until it proves itself again.
 6. **Addresses never go into the authorization tree.** Only the realm's enrolled nodes may read the registry's list of them, which C36 builds.
 7. **Packets start at 1,200 octets of UDP payload and are never fragmented.** That is QUIC's own minimum. QUIC then probes for more by itself (RFC 9000, section 14.3). Every link that IPv6 works on carries 1,232, and Ethernet 1,452. A link whose MTU is under 1,280 is refused, with a log line.
 8. **No DNS resolver in M4.** The node keeps up to 3 servers that routers announce, and shows them in the interface. No answer from DNS is ever trusted: like any address, it is a hint.

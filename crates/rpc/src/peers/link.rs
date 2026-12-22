@@ -10,10 +10,13 @@ use aspis_crypto::composite::PREHASH_LEN;
 use aspis_net::locator::Location;
 use aspis_object_id::ObjectId;
 use aspis_quic::quinn_proto::{Connection, StreamId};
+use aspis_time::Now;
+use aspis_x509::UnixTime;
 use aspis_x509::path::{Listings, NeedsTree};
 
 use super::Why;
-use super::limits::{HANDSHAKE, SILENCE};
+use super::limits::{HANDSHAKE, SECOND, SILENCE};
+use super::strangers::Coming;
 use crate::frame::{Front, HeadReader};
 
 /// Names a connection for as long as the engine lives.
@@ -50,10 +53,39 @@ pub(super) enum Want {
     Signature([u8; PREHASH_LEN]),
     /// The date, for the peer's certificates.
     Date(Arc<[Vec<u8>]>),
-    /// The tree, and the first count at which a certificate has ended.
-    Tree(Box<NeedsTree>, u64),
+    /// The tree, and when the certificates end.
+    Tree(Box<NeedsTree>, Ends),
     /// The tree once more, for a peer that it has let in.
-    Again,
+    TreeAgain,
+    /// And the date.
+    DateAgain,
+}
+
+/// When the first of a peer's certificates ends, or the root's.
+#[derive(Clone, Copy)]
+pub(super) struct Ends {
+    /// The last second in which all are valid.
+    pub(super) last: UnixTime,
+    /// The first count at which one has ended, by the date as it was.
+    pub(super) at: u64,
+    /// The news of the date that this is from.
+    pub(super) news: u64,
+}
+
+impl Ends {
+    /// By this date, which was asked for after this news.
+    pub(super) fn new(last: UnixTime, date: Now, news: u64) -> Ends {
+        // The first moment after the last second.
+        let left = last.seconds().saturating_add(1);
+        let left = left.saturating_sub(date.time.seconds());
+        let left = u64::try_from(left).unwrap_or(0).saturating_mul(SECOND);
+        let left = left.saturating_sub(date.time.nanos().into());
+        Ends {
+            last,
+            at: date.at.saturating_add(left),
+            news,
+        }
+    }
 }
 
 /// A question, from when it came up to when it is answered.
@@ -63,6 +95,9 @@ pub(super) struct Pending {
     pub(super) tls: [u8; 32],
     /// The number under which it was handed out, unless it waits to be.
     pub(super) number: Option<u64>,
+    /// The engine's count of news about its subject when it was handed out.
+    /// So news that comes later is asked about again.
+    pub(super) news: u64,
     /// It isn't handed out before this.
     pub(super) from: u64,
     /// It has to be answered before this.
@@ -72,14 +107,15 @@ pub(super) struct Pending {
 /// A verdict on a peer, which has to be renewed.
 pub(super) struct Verdict {
     pub(super) listings: Listings,
-    /// The first count at which one of the certificates has ended.
-    pub(super) ends: u64,
+    pub(super) ends: Ends,
     /// The tree's answer stands until this.
     pub(super) until: u64,
-    /// When the tree is asked again if nothing changes.
+    /// When the tree and the date are asked again if nothing changes.
     pub(super) again: u64,
-    /// The tree's count of changes that the answer is from.
-    pub(super) changes: u64,
+    /// The news of the tree that the answer is from.
+    pub(super) news: u64,
+    /// When each was last asked again: the tree, and the date.
+    pub(super) asked: [Option<u64>; 2],
 }
 
 pub(super) struct Link {
@@ -88,6 +124,11 @@ pub(super) struct Link {
     pub(super) stage: Stage,
     /// Whether this node opened it.
     pub(super) dialed: bool,
+    /// Who this node was when it began, which is what the peer has seen.
+    /// [`super::Peers::set_credentials`] may change that later.
+    pub(super) own: ObjectId,
+    /// Whose place among the handshakes it has, if another node began it.
+    pub(super) place: Option<Coming>,
     /// Who the peer is: from the start who it has to be, if this node
     /// dialed, and otherwise once the verdict is there.
     pub(super) node: Option<ObjectId>,
@@ -102,8 +143,8 @@ pub(super) struct Link {
     /// When the peer's last datagram came.
     pub(super) heard: u64,
     pub(super) verdict: Option<Verdict>,
-    /// The tree, asked again.
-    pub(super) again: Option<Pending>,
+    /// The tree and the date, asked again.
+    pub(super) again: [Option<Pending>; 2],
     /// Whether this end has said hello.
     pub(super) said: bool,
     /// Where the peer has proved itself.
@@ -126,10 +167,11 @@ pub(super) struct Link {
 pub(super) const LONGEST_HELLO: usize = Front::MAX_LEN + 16;
 
 impl Link {
+    /// `node` is whom this node dialed, and nobody if the other did.
     pub(super) fn new(
         id: LinkId,
         quic: Connection,
-        dialed: bool,
+        own: ObjectId,
         node: Option<ObjectId>,
         now: u64,
     ) -> Link {
@@ -137,7 +179,9 @@ impl Link {
             id,
             quic,
             stage: Stage::Handshake,
-            dialed,
+            dialed: node.is_some(),
+            own,
+            place: None,
             node,
             until: now.saturating_add(HANDSHAKE),
             since: now,
@@ -145,7 +189,7 @@ impl Link {
             asked: None,
             heard: now,
             verdict: None,
-            again: None,
+            again: [None, None],
             said: false,
             proved: None,
             hello: None,
