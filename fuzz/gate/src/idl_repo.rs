@@ -293,10 +293,11 @@ pub const INTERFACES: &[RepoInterface] = &[
     // What the root server asks of the servers it started (C72, C73).
     repo_interface!("aspis.lifecycle", "interfaces/aspis/lifecycle", 1, [0]),
     // The key service's `[local]` interfaces, and the types of its records
-    // (C25).
+    // (C25). C35's is the root key's session.
     repo_interface!("aspis.keys", "interfaces/aspis/keys", 1, [0]),
     repo_interface!("aspis.keys.manage", "interfaces/aspis/keys/manage", 1, [0]),
     repo_interface!("aspis.keys.record", "interfaces/aspis/keys/record", 1, [0]),
+    repo_interface!("aspis.keys.root", "interfaces/aspis/keys/root", 1, [0]),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
     // The memory server's `[local]` interfaces (C83).

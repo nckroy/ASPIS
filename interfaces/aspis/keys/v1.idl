@@ -38,6 +38,10 @@ interface keys {
         /// The storage server doesn't answer. For `sign`: whether a change
         /// to this key was stored isn't known yet.
         storage = 5,
+        /// The realm's root key is there ([aspis.keys.root/1]), and the
+        /// service opens no other key beside it that it can do without. For
+        /// 3 hours at most.
+        root_key = 6,
     }
 
     /// Whether a key can be used.
