@@ -95,7 +95,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - the virtio-pci library, which implements the modern virtio transport over PCIe (VIRTIO 1.4, §4.1) and which the virtio drivers share;
    - the virtio-rng, virtio-blk and virtio-net drivers;
    - `bootfb` ([0080](0080-the-display-driver-interface-and-the-console-handoff.md));
-   - a power-key driver for QEMU's `gpio-keys` GPIO (general-purpose input/output) button, so continuous integration (CI) can test an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md));
+   - a power-key driver for QEMU's `gpio-keys` GPIO (general-purpose input/output) button, so continuous integration (CI) can test an orderly shutdown. It tells the root server that the key was pressed, and when, and may ask it for nothing else. No phase of a shutdown stops it, so that it still sees a second press ([0081](0081-shutdown-reboot-and-power.md), rule 3);
    - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7).
 
    Input drivers come in M6, with the input decisions ([design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to)). There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11). The PL031 real-time clock's driver waits for M4's time chunk.

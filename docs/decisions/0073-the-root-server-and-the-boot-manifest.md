@@ -120,7 +120,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - **The exception is the pool's free RAM originals.** The root server moves them into the memory server's keep capability node ([0082](0082-supervision-of-system-servers.md), rule 3) when it spawns the memory server. It never copies or transfers them, because the store takes only a root of the derivation tree ([0074](0074-the-memory-server.md), rule 2).
 6. **The root server serves three interfaces**, each on its own badged endpoint:
    - `aspis.manager/1` to the processes it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5);
-   - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown: the entries with a route for it, at most 4 routes in all (C72's default; [0081](0081-shutdown-reboot-and-power.md), rule 3);
+   - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown: the entries with a route for it. The resource `root_interface` lets an entry ask for a shutdown, and `power_key` lets it say that the power key was pressed, and nothing else. There are at most 4 such routes in all (C72's defaults; [0081](0081-shutdown-reboot-and-power.md), rule 3);
    - `aspis.device_authority/1` (`0x0208`) to the device manager. Its one method, `start`, names a driver entry, with the device pieces and the interrupts that it needs, or the requester IDs that the PCIe driver has device control over. The root server makes the capabilities, and gives them to the driver at each of its starts.
 
    Until the memory server runs, the root server also answers memory requests on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4).
@@ -135,7 +135,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
     - `root.<entry>.<key>=v` becomes `key=v` in that entry's environment, and `root.<key>` is the root server's own.
 11. **A boot monitor, in test builds only.**
     - The root server of a test build has a boot monitor. It reads the kernel's UART through a kernel call that exists in test builds only ([kernel specification K92](../design/kernel-specification.md#k92-the-test-build-uart-read)).
-    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), and `reboot`, which answers that nothing reboots the node until C72 builds the root server's shutdown thread.
+    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), `press` (say that the power key was pressed), and `poweroff` and `reboot`, which end the node by an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 4).
     - It is a thread of the lowest priority, and uses no capability of an entry. What a command asks for, the thread that runs the boot does.
     - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
     - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
@@ -171,9 +171,9 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
   C19 built the root server, `programs/root-server`, and the manifest, and needed C09, C17b, C18 and C19a.
   - The manifest's record is `aspis.boot.manifest/1` (`interfaces/aspis/boot/manifest/v1.idl`), which stays unpublished through M3, since an image and its root server are built together. `tools/boot-manifest` holds the typed table, one file for each chunk's servers. Production's table starts with C20b's: the device manager, the PCIe driver and the drivers. The later chunks add theirs.
-  - The root server has four threads. One runs the boot, one serves `aspis.manager/1`, one takes the kernel's faults and memory requests, and one serves `aspis.device_authority/1` (C20b). The last three wait for nobody, so a server that is slow, or that the boot thread is calling, can't stop them. The boot thread alone makes a driver's capabilities. A test build's monitor is a fifth.
+  - The root server has six threads. One runs the boot, one serves `aspis.manager/1`, one takes the kernel's faults and memory requests, one serves `aspis.device_authority/1` (C20b), one serves `aspis.root/1`, and one runs a shutdown, and does nothing before ([0081](0081-shutdown-reboot-and-power.md), Consequences). The four in the middle wait for nobody, so a server that is slow, or that the boot thread is calling, can't stop them. The boot thread alone makes a driver's capabilities. A test build's monitor is a seventh.
   - At the boot the root server gives the SMMUv3 a piece of its own memory for its tables, once: 8 MiB, which QEMU's need, or as much as the kernel asks for. The kernel keeps the piece for good, and nothing else is ever made from it. If the machine has no SMMUv3, the piece stays unused. If the SMMUv3 already has its tables, that is no failure, and the root server doesn't ask again. If they can't be made, the boot goes on, and a device behind the SMMUv3 is refused.
-  - `aspis.root/1` (rule 6) comes with its first method, in C72.
+  - `aspis.root/1` (rule 6) has its first methods, from C72, and `aspis.device_authority/1` its one, from C20b.
 - **In M4** the manifest gains the key service, the network driver and the network server after the name service (C25, C75).
 - **Still open, each with its owner:**
   - who creates the cache job (rule 2; C22), and who registers each job (C83);
