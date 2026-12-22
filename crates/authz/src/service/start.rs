@@ -7,19 +7,25 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_crypto::composite::{CompositeVerifyingKey, prehash};
+use aspis_crypto::{
+    composite::{CompositeVerifyingKey, prehash},
+    hash::sha3_256,
+};
+use aspis_interfaces::aspis::{authz::v1::types::Role, tree::v1::types::FileKind};
 use aspis_object_id::{ObjectId, Uuid, well_known};
 use aspis_tree::{Node, ReadNodes, root::TreeKey};
 
 use super::{Authz, Next, Phase, Retry, Signed};
 use crate::{
     disk::{Sizes, Trouble},
-    error::{SetError, WaitsFor},
+    error::{SetError, WaitsFor, Why},
     limits::*,
     restore::{AFTER_A_RESTORE, AfterRestore},
     scheme::Scheme,
-    state::{self, Ids, State, StateError},
-    world::{File, Note, StoreError, Time, World},
+    set::Caller,
+    state::{self, Ids, Realm, State, StateError},
+    trust::{Dates, Papers},
+    world::{File, Identity, Note, StoreError, Time, World},
 };
 
 /// What a start does next.
@@ -27,16 +33,22 @@ use crate::{
 pub(super) enum Stage {
     /// Put every file back to what was last committed.
     Revert,
-    /// Ask for the node's authority.
+    /// Ask who the node is.
     Node,
     /// Open the state.
-    Open(Uuid),
+    Open(Identity),
+    /// Look for a state under this authority, which the volume had before.
+    Former(Identity, Uuid),
+    /// Store "no realm" on a volume that never had another identity.
+    First,
     /// Read it.
     Load,
     /// Open this one of the other files.
     Files(u8),
     /// Compare the newest body with the tree's top and the log's end.
     Compare,
+    /// Read the certificates and the CRL, for their dates.
+    Trust,
 }
 
 /// Why a piece of a start didn't end well.
@@ -84,11 +96,11 @@ impl<W: World, S: Scheme> Authz<W, S> {
             Err(Failed::Format(format)) => {
                 self.w.note(Note::UnknownFormat(format));
                 self.enter(Phase::Damaged);
-                Next::Idle
+                Next::Idle(None)
             }
             Err(Failed::Damaged(what)) => {
                 self.damaged(what);
-                Next::Idle
+                Next::Idle(None)
             }
         }
     }
@@ -108,41 +120,41 @@ impl<W: World, S: Scheme> Authz<W, S> {
             }
             Stage::Node => {
                 let until = self.w.now().after(KEY_LIMIT);
-                let node = self.w.node(until).map_err(|_| Failed::Again)?;
-                Some(Stage::Open(node))
+                let identity = self.w.identity(until).map_err(|_| Failed::Again)?;
+                self.node = Some(identity.node);
+                Some(Stage::Open(identity))
             }
-            Stage::Open(node) => {
-                let id = state_id(node).ok_or(Failed::Again)?;
+            // Whose state is it? The first that fits decides, and nobody else
+            // may say that there is no realm.
+            Stage::Open(identity) => {
+                let id = state_id(identity.node).ok_or(Failed::Again)?;
                 let until = self.alone();
-                match self.w.open(File::State, &id, until)? {
-                    Some(state::LEN) => Some(Stage::Load),
-                    Some(_) => return Err(Failed::Damaged("the state's length")),
-                    // Whose state is looked for elsewhere, and when it is
-                    // certain that there never was a realm, is the next step's
-                    // (C30a, step 3). Until then nobody may take this for a
-                    // disk without a realm.
-                    None => {
-                        self.w.note(Note::NoState);
-                        self.enter(Phase::Unknown);
-                        None
-                    }
+                match (self.w.open(File::State, &id, until)?, identity.former) {
+                    (Some(state::LEN), _) => Some(Stage::Load),
+                    (Some(_), _) => return Err(Failed::Damaged("the state's length")),
+                    (None, Some(former)) => Some(Stage::Former(identity, former)),
+                    (None, None) if identity.is_first() => Some(Stage::First),
+                    (None, None) => self.nobody_knows(),
                 }
             }
-            Stage::Load => {
-                let mut disk = self.disk(turn);
-                let mut pages = Vec::with_capacity(state::PAGES);
-                for page in 0..state::PAGES {
-                    pages.push(disk.array(File::State, (page * PAGE) as u64)?);
+            Stage::Former(identity, former) => {
+                if self.adopt(turn, former)? {
+                    Some(Stage::Open(identity))
+                } else {
+                    self.nobody_knows()
                 }
-                let state = State::from_pages(&pages).map_err(|e| match e {
-                    StateError::Format(format) => Failed::Format(format),
-                    StateError::Damaged(what) => Failed::Damaged(what),
-                })?;
+            }
+            Stage::First => match self.store_no_realm(turn) {
+                Ok(()) => None,
+                Err(_) => return Err(Failed::Again),
+            },
+            Stage::Load => {
+                let state = self.load(turn, File::State)?;
                 self.sizes = Sizes::default();
                 self.loading = Some(Box::new(state));
                 Some(Stage::Files(0))
             }
-            Stage::Files(_) | Stage::Compare => {
+            Stage::Files(_) | Stage::Compare | Stage::Trust => {
                 let Some(state) = self.loading.take() else {
                     return Ok(Some(Stage::Revert));
                 };
@@ -155,6 +167,63 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 next?
             }
         })
+    }
+
+    /// There is no state, and there may have been a realm.
+    fn nobody_knows(&mut self) -> Option<Stage> {
+        self.w.note(Note::NoState);
+        self.enter(Phase::Unknown);
+        None
+    }
+
+    /// Reads a state.
+    fn load(&mut self, turn: Turn, file: File) -> Result<State, Failed> {
+        let mut disk = self.disk(turn);
+        let mut pages = Vec::with_capacity(state::PAGES);
+        for page in 0..state::PAGES {
+            pages.push(disk.array(file, (page * PAGE) as u64)?);
+        }
+        State::from_pages(&pages).map_err(|e| match e {
+            StateError::Format(format) => Failed::Format(format),
+            StateError::Damaged(what) => Failed::Damaged(what),
+        })
+    }
+
+    /// Moves the state that is under another authority to the node's own, if
+    /// there is one, and says whether there was. **A realm that comes with it
+    /// is marked as restored,** since the disk is another's or an older one's.
+    /// The new state and the old one's deletion are one commit, so there is
+    /// never none, nor two.
+    fn adopt(&mut self, turn: Turn, from: Uuid) -> Result<bool, Failed> {
+        self.revert(turn)?;
+        let id = state_id(from).ok_or(Failed::Again)?;
+        let until = self.disk(turn).until()?;
+        let Some(size) = self.w.open(File::Former, &id, until)? else {
+            return Ok(false);
+        };
+        if size != state::LEN {
+            return Err(Failed::Damaged("the former state's length"));
+        }
+        self.sizes.former = size;
+        let mut state = self.load(turn, File::Former)?;
+        if let Some(realm) = &mut state.realm {
+            realm.restored = true;
+        }
+        let mut disk = self.disk(turn);
+        let until = disk.until()?;
+        *disk.dirty = true;
+        disk.w.create(File::State, [0; 5], state::LEN, until)?;
+        for (page, octets) in state.pages(None) {
+            disk.put(File::State, page * PAGE as u64, &octets[..])?;
+        }
+        let until = disk.until()?;
+        disk.w.delete(File::Former, until)?;
+        // Nothing follows, so the commit may take its whole limit.
+        let until = disk.look()?.after(STORAGE_LIMIT);
+        self.commit(&[File::State, File::Former], until)
+            .map_err(|_| Failed::Again)?;
+        self.w.note(Note::Moved(from));
+        Ok(true)
     }
 
     /// The pieces after the state was read.
@@ -172,8 +241,41 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 Stage::Compare
             }));
         }
-        self.compare(turn, state)?;
+        let Some(realm) = &state.realm else {
+            return Ok(None);
+        };
+        if let Stage::Compare = stage {
+            self.compare(turn, state, realm)?;
+            return Ok(Some(Stage::Trust));
+        }
+        self.read_trust(turn, realm)?;
         Ok(None)
+    }
+
+    /// Reads the certificates and the CRL that were accepted, and keeps their
+    /// dates. What has ended since stops nothing.
+    fn read_trust(&mut self, turn: Turn, realm: &Realm) -> Result<(), Failed> {
+        const WHERE: Failed = Failed::Damaged("the public files");
+        let mut disk = self.disk(turn);
+        let settings = disk.settings(realm)?;
+        let mut file = |kind: FileKind| disk.public(realm, kind.0)?.ok_or(WHERE);
+        let (root, tree, crl) = (
+            file(FileKind::ROOT_CERTIFICATE)?,
+            file(FileKind::TREE_CERTIFICATE)?,
+            file(FileKind::CRL)?,
+        );
+        let papers = Papers {
+            root: &root,
+            tree: &tree,
+            crl: &crl,
+        };
+        disk.look()?;
+        let (dates, number) = Dates::read(&papers, &settings.domain).ok_or(WHERE)?;
+        if sha3_256(&tree) != realm.certificate || number != realm.crl_number {
+            return Err(WHERE);
+        }
+        self.dates = Some(dates);
+        Ok(())
     }
 
     /// Opens the `n`th file beside the state, and says whether there was one.
@@ -213,17 +315,14 @@ impl<W: World, S: Scheme> Authz<W, S> {
             File::Links => self.sizes.links = size,
             File::Public => self.sizes.public = size,
             File::Segment(row) => self.sizes.current = Some((row, size)),
-            File::State => {}
+            File::State | File::Former => {}
         }
         Ok(true)
     }
 
     /// Whether the files are the ones that the state speaks of: the tree's
     /// top, and the end of the log.
-    fn compare(&mut self, turn: Turn, state: &State) -> Result<(), Failed> {
-        let Some(realm) = state.realm else {
-            return Ok(());
-        };
+    fn compare(&mut self, turn: Turn, state: &State, realm: &Realm) -> Result<(), Failed> {
         let mut disk = self.disk(turn);
         if let Some(top) = realm.top
             && disk.read(top.at)?.hash() != Ok(top.hash)
@@ -271,20 +370,67 @@ impl<W: World, S: Scheme> Authz<W, S> {
     /// and read again.
     pub(super) fn start_over(&mut self) {
         self.w.note(Note::CommitUnknown);
+        self.start_again();
+    }
+
+    fn start_again(&mut self) {
         self.state = None;
         self.stage = Stage::Revert;
         self.retry = Retry::NONE;
         self.enter(Phase::Starting);
     }
 
-    /// Stores a state that says "no realm", with its empty files. **It is for
-    /// a disk of which it is certain that it never had a realm.** Finding that
-    /// out is step 3's of C30a, and it is this method's only caller then.
-    pub fn store_no_realm(&mut self) -> Result<(), SetError> {
+    /// Ends [`Phase::Unknown`] by a person's word (`settle`). `node` is this
+    /// node's authority, so that an answer for another machine does nothing.
+    /// `was` is the authority that the disk had before, or `None` if there
+    /// was none, and so no realm.
+    pub fn settle(
+        &mut self,
+        caller: &Caller<'_>,
+        node: Uuid,
+        was: Option<Uuid>,
+    ) -> Result<(), SetError> {
         let turn = self.turn();
-        if self.phase != Phase::Unknown {
-            return Err(SetError::NotNow(WaitsFor::PERSON));
+        if !caller.has(Role::CEREMONY) {
+            return Err(SetError::NotYours);
         }
+        match self.phase {
+            Phase::Unknown => {}
+            Phase::Starting => return Err(SetError::NotNow(WaitsFor::START)),
+            _ => return Err(invalid_call(Why::SETTLED)),
+        }
+        if self.node != Some(node) {
+            return Err(invalid_call(Why::OTHER_NODE));
+        }
+        let Some(was) = was else {
+            return self.store_no_realm(turn);
+        };
+        match self.adopt(turn, was) {
+            Ok(true) => {
+                self.start_again();
+                Ok(())
+            }
+            Ok(false) => Err(SetError::NoState),
+            // The commit's answer was lost.
+            Err(_) if self.phase == Phase::Starting => Err(SetError::Unfinished),
+            Err(Failed::Again) => Err(SetError::NotNow(WaitsFor::STORAGE)),
+            Err(Failed::Format(format)) => {
+                self.w.note(Note::UnknownFormat(format));
+                self.enter(Phase::Damaged);
+                Err(SetError::NotNow(WaitsFor::PERSON))
+            }
+            Err(Failed::Damaged(what)) => {
+                self.damaged(what);
+                Err(SetError::NotNow(WaitsFor::PERSON))
+            }
+        }
+    }
+
+    /// Stores a state that says "no realm", with its empty files. **It is for
+    /// a disk of which it is certain that it never had a realm:** the key
+    /// service says that the volume never had another identity, or a person
+    /// says so.
+    fn store_no_realm(&mut self, turn: Turn) -> Result<(), SetError> {
         self.revert(turn).map_err(|e| self.refused(e))?;
         let made = self.write_no_realm(turn).map_err(|e| self.refused(e))?;
         let until = self.disk(turn).until().map_err(|e| self.refused(e))?;
@@ -446,6 +592,11 @@ impl<W: World, S: Scheme> Authz<W, S> {
         self.w.changed();
         true
     }
+}
+
+/// Something is wrong with a call, and not with one of its changes.
+pub(super) const fn invalid_call(why: Why) -> SetError {
+    SetError::Invalid { why, index: None }
 }
 
 /// The state object's ID under a node's authority.

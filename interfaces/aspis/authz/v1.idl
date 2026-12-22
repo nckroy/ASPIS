@@ -143,6 +143,8 @@ interface authz {
         /// The set took too long to check. Another try may go faster, since
         /// some of the work is kept.
         time = 10,
+        /// The key service didn't answer, or it has no key for the tree yet.
+        key = 11,
     }
 
     /// What is wrong with a set, a file or a call.
@@ -194,7 +196,8 @@ interface authz {
         /// key, or its dates don't hold now.
         certificate = 18,
         /// The list isn't the root's, or its dates don't hold now, or it
-        /// revokes the key.
+        /// revokes the key, or it is another list with the number of the one
+        /// before.
         crl = 19,
         /// The key's generation, or the list's number, isn't higher than the
         /// one before.
@@ -213,6 +216,8 @@ interface authz {
         other_node = 25,
         /// The phase isn't `unknown`, so there is nothing to settle.
         settled = 26,
+        /// The genesis puts new records, and does nothing else.
+        genesis = 27,
     }
 
     /// Puts a record at a path.
@@ -262,8 +267,9 @@ interface authz {
     error not_yours = 1;
 
     /// Something is wrong. `index` is the change's place in `changes`, from
-    /// 0, or for `found` and [aspis.authz/1.why.files] the file's, and is
-    /// absent if it isn't about one of them.
+    /// 0. When `found` refuses a certificate, the list or the `files`
+    /// themselves, it is the file's place in `files`. It is absent if it isn't
+    /// about one of them.
     [refused]
     error invalid = 2 { why: why, index: u16? };
 
@@ -411,16 +417,18 @@ interface authz {
     /// so that an answer meant for another machine does nothing. `was` is the
     /// authority that the disk had before.
     ///
-    /// - If state is found under `was`, the service takes it over. If it
-    ///   holds a realm, the phase is then `restored`. If none is found, the
-    ///   answer is `no_state`.
+    /// - If state is found under `was`, the service takes it over, and reads
+    ///   it again as at a start: the phase is `starting` for a moment. It is
+    ///   then `restored` if the state holds a realm, and `no_realm` if it says
+    ///   that there is none. If no state is found, the answer is `no_state`.
     /// - **Without `was`, the person says that there never was a realm on
     ///   this disk,** and the phase becomes `no_realm`. If that is wrong, the
     ///   old tree stays on the disk for good, unread, and nobody can get back
     ///   the room that is reserved for it: up to 49 MiB. The question that is
     ///   put to the person has to say so.
     ///
-    /// After a lost answer, ask `status`.
+    /// After the answer, or a lost one, wait until the phase isn't `starting`,
+    /// and go by that.
     @7 settle(node: uuid, was: uuid?)
         error(not_yours, invalid, no_state, not_now, unfinished);
 }

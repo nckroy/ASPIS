@@ -269,6 +269,7 @@ pub fn state_seeds() -> Seeds {
     let (none, realm) = (golden("header-none"), golden("header-realm"));
     push("header-none", input(0, &none));
     push("header-realm", input(0, &realm));
+    push("header-later", input(0, &golden("header-later")));
     push("header-cut", input(0, &realm[..700]));
     push("header-hash", input(0, &put(&realm, 760, &[0; 32])));
     push("header-magic", input(1, &put(&realm, 0, b"B")));
@@ -344,7 +345,12 @@ pub fn state_seeds() -> Seeds {
         );
     }
 
-    for n in 1..=3 {
+    for n in [3, 4] {
+        let links = [n, n + 1].map(|n| golden(&format!("link-{n}")));
+        let two = [&links[0][96..], &links[1]].concat();
+        push(&format!("link-after-{n}"), input(2, &two));
+    }
+    for n in 1..=5 {
         push(
             &format!("entry-{n}"),
             input(4, &golden(&format!("entry-{n}"))),

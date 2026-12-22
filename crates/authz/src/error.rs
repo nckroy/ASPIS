@@ -32,6 +32,8 @@ pub enum SetError {
     LogFull,
     /// There is a realm already.
     Sealed,
+    /// The disk has no state under the authority that `settle` names.
+    NoState,
     /// Nothing was changed, and another try may do.
     NotNow(WaitsFor),
     /// It is stored as this epoch, and will be signed.
@@ -53,6 +55,8 @@ pub enum ReadError {
     Gone,
     /// There is no record at that path.
     NoRecord,
+    /// There is no such file.
+    NoFile,
     /// The log has no such entry, or the part no such octet.
     NoEntry,
 }

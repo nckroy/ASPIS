@@ -8,14 +8,14 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use aspis_interfaces::aspis::{
     audit::v1::{
         MINOR,
-        types::{ChangeSet, What, Who, u1 as logged, u2::Date as LoggedDate},
+        types::{ChangeSet, NewCrl, NewKey, What, Who, u1 as logged, u2::Date as LoggedDate},
     },
-    authz::v1::{methods::submit, types::Change},
+    authz::v1::methods::submit,
 };
 use aspis_object_id::ObjectId;
 use aspis_tree::{
-    Error, Key,
-    root::{Contents, Date, RootBody, TreeKey},
+    Error,
+    root::{Contents, Date, RootBody},
 };
 use idl_rt::{
     view::{Bytes, Seq, Str},
@@ -25,46 +25,55 @@ use idl_rt::{
 use super::{Authz, Phase};
 use crate::{
     disk::{NewEntry, NewNodes, Trouble},
-    error::{SetError, WaitsFor, Why},
+    error::{SetError, WaitsFor},
     limits::*,
     log::kind_of,
-    octets::padded,
+    octets::{array, padded},
     rules::{Allowed, Check, Stop, changes},
     scheme::Scheme,
     set::{Caller, Set, Writer},
-    state::{Extent, PUBLIC_FILES, Realm, State},
+    state::{Extent, PUBLIC_FILES, Point, Realm, State},
+    trust::Proven,
     world::{File, World},
 };
 
-/// What the realm's first set is made under. **Whoever makes one has checked
-/// all of it:** that the certificate is the root's for this key and this
-/// realm, that the CRL doesn't revoke it, and that the key service holds the
-/// key. Checking is step 3's of C30a (`found`).
-#[derive(Clone, Debug)]
-pub struct Trust {
-    /// The realm.
-    pub realm: ObjectId,
-    /// The certified key, with the generation that its certificate names.
-    pub key: TreeKey,
-    /// SHA3-256 of the certificate.
-    pub certificate: [u8; 32],
-    /// The number of the CRL.
-    pub crl_number: u64,
+/// The key and the public files that a set goes by. **All of it was
+/// checked** (`trust.rs`).
+pub(super) struct Accepted<'a> {
+    pub proven: Proven,
+    /// The files that aren't stored yet: their kind and their octets.
+    pub files: Vec<(u8, &'a [u8])>,
 }
 
 /// What a set is for.
-enum Purpose<'a> {
+pub(super) enum Purpose<'a> {
     /// The next epoch, under the same key.
     Next,
-    /// Epoch 1.
-    First(&'a Trust),
+    /// Epoch 1 of this realm.
+    First(ObjectId, &'a Accepted<'a>),
+    /// The next epoch, under a key of a higher generation.
+    NewKey(&'a Accepted<'a>),
+    /// The next epoch, under the same key, with another CRL and no change.
+    NewCrl(&'a Accepted<'a>),
 }
+
+impl Purpose<'_> {
+    const fn accepted(&self) -> Option<&Accepted<'_>> {
+        match self {
+            Self::Next => None,
+            Self::First(_, new) | Self::NewKey(new) | Self::NewCrl(new) => Some(new),
+        }
+    }
+}
+
+const NO_FILES: [Extent; PUBLIC_FILES] = [Extent { at: 0, len: 0 }; PUBLIC_FILES];
 
 /// What was written and not yet committed.
 struct Made {
     epoch: u64,
     state: Box<State>,
-    files: [File; 5],
+    files: Vec<File>,
+    date: Option<Date>,
 }
 
 impl<W: World, S: Scheme> Authz<W, S> {
@@ -112,38 +121,8 @@ impl<W: World, S: Scheme> Authz<W, S> {
         done
     }
 
-    /// The realm's first set, epoch 1, under trust that was checked. Only
-    /// `found` calls it, which step 3 of C30a adds, and until then the tests.
-    pub fn begin(
-        &mut self,
-        caller: &Caller<'_>,
-        trust: &Trust,
-        changes: &Seq<'_, Change<'_>>,
-        records: &[u8],
-        actor: Option<[u8; 32]>,
-    ) -> Result<u64, SetError> {
-        let turn = self.turn();
-        match self.phase {
-            Phase::NoRealm => {}
-            Phase::Serving | Phase::Unsigned | Phase::Restored => return Err(SetError::Sealed),
-            Phase::Starting => return Err(SetError::NotNow(WaitsFor::START)),
-            Phase::Unknown | Phase::Damaged => return Err(SetError::NotNow(WaitsFor::PERSON)),
-        }
-        let writer = Writer::Ceremony;
-        let set = Set::parse(changes, records, Some(1), actor, writer, &trust.realm)?;
-        if set.at(&Key::Realm.path()).is_none() {
-            return Err(SetError::Invalid {
-                why: Why::REALM_RECORD,
-                index: None,
-            });
-        }
-        let purpose = Purpose::First(trust);
-        let (epoch, _) = self.make(turn, caller, &set, writer, (0, 0), &purpose)?;
-        Ok(epoch)
-    }
-
     /// Whether the phase is one in which sets are taken.
-    fn may_take_sets(&self) -> Result<(), SetError> {
+    pub(super) fn may_take_sets(&self) -> Result<(), SetError> {
         Err(SetError::NotNow(match self.phase {
             Phase::Serving => return Ok(()),
             Phase::Starting => WaitsFor::START,
@@ -156,7 +135,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
 
     /// Checks, writes, commits and signs a set whose form is right. `kept`
     /// slots of nodes and units of records stay free.
-    fn make(
+    pub(super) fn make(
         &mut self,
         turn: Turn,
         caller: &Caller<'_>,
@@ -200,8 +179,10 @@ impl<W: World, S: Scheme> Authz<W, S> {
             signed.whole = false;
         }
         self.state = Some(made.state);
-        if let Purpose::First(trust) = purpose {
-            self.key = Some(trust.key.clone());
+        self.today = made.date.map(|d| d.seconds());
+        if let Some(Accepted { proven, .. }) = purpose.accepted() {
+            self.key = Some(proven.key.clone());
+            self.dates = Some(proven.dates);
         }
         self.phase = Phase::Unsigned;
         if self.sign(turn) {
@@ -251,8 +232,8 @@ impl<W: World, S: Scheme> Authz<W, S> {
         old: &State,
     ) -> Result<Option<Made>, Stop> {
         let (realm, top, epoch) = match (purpose, &old.realm) {
-            (Purpose::First(trust), None) => (trust.realm, None, 1),
-            (Purpose::Next, Some(realm)) => {
+            (Purpose::First(realm, _), None) => (*realm, None, 1),
+            (Purpose::Next | Purpose::NewKey(_) | Purpose::NewCrl(_), Some(realm)) => {
                 let next = realm.body.epoch().checked_add(1);
                 let next = next.ok_or(Trouble::Full)?;
                 (realm.id, realm.top, next.get())
@@ -260,8 +241,8 @@ impl<W: World, S: Scheme> Authz<W, S> {
             _ => return Err(SetError::Sealed.into()),
         };
         let mut disk = self.disk(turn);
-        // 2: two salts, and the random field of an ID. The rest is for step
-        // 3's upkeep, so that a set always draws the same.
+        // 2: two salts, and the random field of an ID. The rest is spare, so
+        // that a set always draws the same.
         let mut random = [0; 96];
         let until = turn.call(disk.look()?, SMALL_LIMIT);
         if disk.w.generate(&mut random, until).is_err() {
@@ -313,13 +294,39 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 }
             }
         }
+        let was = old.realm.map_or(NO_FILES, |r| r.files);
+        let new = purpose.accepted();
+        let files = match new {
+            Some(new) if !new.files.is_empty() => disk.place_files(&was, &new.files)?,
+            _ => was,
+        };
         let logged = set.logged();
-        let what = What::ChangeSet(ChangeSet {
-            epoch,
-            changes: Seq::from(&logged[..]),
-            records: Bytes::from(set.records),
-            unknown_: Default::default(),
-        });
+        let changes = Seq::from(&logged[..]);
+        let records = Bytes::from(set.records);
+        let key_id = new.map(|new| new.proven.key.id());
+        let what = match (purpose, &key_id) {
+            (Purpose::NewKey(new), Some(key)) => What::NewKey(NewKey {
+                epoch,
+                generation: new.proven.key.generation().get(),
+                key: array(key.as_octets()),
+                crl_number: new.proven.crl_number,
+                changes,
+                records,
+                unknown_: Default::default(),
+            }),
+            (Purpose::NewCrl(new), _) => What::NewCrl(NewCrl {
+                epoch,
+                crl_number: new.proven.crl_number,
+                crl: array(&new.proven.crl),
+                unknown_: Default::default(),
+            }),
+            _ => What::ChangeSet(ChangeSet {
+                epoch,
+                changes,
+                records,
+                unknown_: Default::default(),
+            }),
+        };
         let who = who(caller, set.actor, date);
         let encoded = (
             encode(MINOR, |w, cx| what.encode(w, cx)),
@@ -346,35 +353,46 @@ impl<W: World, S: Scheme> Authz<W, S> {
             audit: newest.hash,
             issued: date,
         };
-        let realm = match (purpose, &old.realm) {
-            (Purpose::Next, Some(realm)) => {
+        let made = |body| Realm {
+            restored: false,
+            id: realm,
+            crl_number: 0,
+            certificate: [0; 32],
+            top,
+            body,
+            body_link: newest.number,
+            newest,
+            folded: old.realm.map_or(Point::NONE, |r| r.folded),
+            files,
+        };
+        let mut realm = match (purpose, &old.realm) {
+            (Purpose::Next | Purpose::NewCrl(_), Some(realm)) => {
                 let signed = self.signed.as_ref().filter(|s| s.body == realm.body);
                 let body = signed
                     .zip(self.key.as_ref())
                     .and_then(|(signed, key)| S::next(&signed.verified, key, contents).ok())
                     .ok_or(SetError::NotNow(WaitsFor::SIGNATURE))?;
                 Realm {
-                    top,
-                    body,
-                    body_link: newest.number,
-                    newest,
-                    ..*realm
+                    restored: realm.restored,
+                    crl_number: realm.crl_number,
+                    certificate: realm.certificate,
+                    ..made(body)
                 }
             }
-            (Purpose::First(trust), _) => Realm {
-                restored: false,
-                id: trust.realm,
-                crl_number: trust.crl_number,
-                certificate: trust.certificate,
-                top,
-                body: RootBody::first(trust.realm, &trust.key, contents),
-                body_link: newest.number,
-                newest,
-                folded: crate::state::Point::NONE,
-                files: [Extent::default(); PUBLIC_FILES],
-            },
+            // The newest body may never have been signed, or not here.
+            (Purpose::NewKey(new), Some(realm)) => {
+                let body = RootBody::next_generation(&realm.body, &new.proven.key, contents);
+                made(body.map_err(|_| Trouble::Full)?)
+            }
+            (Purpose::First(id, new), None) => {
+                made(RootBody::first(*id, &new.proven.key, contents))
+            }
             _ => return Err(SetError::Sealed.into()),
         };
+        if let Some(Accepted { proven, .. }) = new {
+            realm.crl_number = proven.crl_number;
+            realm.certificate = proven.certificate;
+        }
         state.realm = Some(realm);
         let Some((row, _)) = state.current() else {
             return Err(Trouble::Damaged("the log").into());
@@ -383,16 +401,21 @@ impl<W: World, S: Scheme> Authz<W, S> {
         for (page, octets) in state.pages(Some(old)) {
             disk.put(File::State, page * PAGE as u64, &octets[..])?;
         }
+        let mut changed = vec![
+            File::State,
+            File::Nodes,
+            File::Records,
+            File::Links,
+            File::Segment(row),
+        ];
+        if files != was {
+            changed.push(File::Public);
+        }
         Ok(Some(Made {
             epoch,
             state,
-            files: [
-                File::State,
-                File::Nodes,
-                File::Records,
-                File::Links,
-                File::Segment(row),
-            ],
+            files: changed,
+            date,
         }))
     }
 }

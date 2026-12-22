@@ -15,7 +15,7 @@ use aspis_authz::{
 use aspis_interfaces::aspis::authz::v1::types::Role;
 use aspis_object_id::{Class, ObjectId};
 use aspis_tree::{Key, Path};
-use common::{model::*, records::*, sim::Cheap};
+use common::{model::*, papers::*, records::*, sim::Cheap};
 
 /// The epoch in which [`shop`]'s grants were made. A test's own set makes the
 /// next.
@@ -54,7 +54,7 @@ fn other() -> GrantAt {
 
 /// A realm with an object that has four grants, three of them in a chain.
 fn shop() -> Life<Cheap> {
-    let mut life = Life::founded(1, cheap(0));
+    let mut life = Life::founded(1, cheap(TREE));
     let set = Asks::new([
         head().put(None),
         first().put(None),
@@ -568,23 +568,21 @@ fn the_realms_record_isnt_changed_by_submit() {
 
 #[test]
 fn the_first_set_has_the_realms_own_record() {
-    let mut life = Life::<Cheap>::new(1, cheap(0));
-    life.turn(|s| s.store_no_realm()).well().unwrap();
-    let key = life.key();
+    let mut life = Life::<Cheap>::new(1, cheap(TREE));
     let of = |realm| Ask::put(Key::Realm.path(), realm_record(realm, 365), None);
     let person = || Ask::put(person_path(0), person_record(0, true), None);
     for (bad, why, index) in [
         (set([person()]), Why::REALM_RECORD, None),
         (set([of(id(1, Class::REALM))]), Why::OTHER_REALM, Some(0)),
     ] {
-        let done = life.turn(|s| bad.begin(s, &key)).well();
+        let done = life.turn(|s| bad.found(s)).well();
         assert_eq!(done, Err(SetError::Invalid { why, index }));
     }
     let good = set([of(realm()), person()]);
-    assert_eq!(life.turn(|s| good.begin(s, &key)).well(), Ok(1));
+    assert_eq!(life.turn(|s| good.found(s)).well(), Ok(1));
     life.stored(&good);
     life.check();
-    let again = life.turn(|s| good.begin(s, &key)).well();
+    let again = life.turn(|s| good.found(s)).well();
     assert_eq!(again, Err(SetError::Sealed));
 }
 
@@ -772,7 +770,7 @@ fn what_is_revoked_already_changes_nothing() {
 
 #[test]
 fn a_writer_has_64_sets_and_then_one_every_30_seconds() {
-    let mut life = Life::<Cheap>::founded(1, cheap(0));
+    let mut life = Life::<Cheap>::founded(1, cheap(TREE));
     let person = |n| set([Ask::put(person_path(n), person_record(n, true), None)]);
     let rate = Err(SetError::NotNow(WaitsFor::RATE));
     for n in 1..=64 {

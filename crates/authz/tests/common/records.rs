@@ -5,7 +5,7 @@
 
 use std::num::{NonZeroU8, NonZeroU32};
 
-use aspis_authz::{Authz, Caller, Scheme, SetError, service::Trust, world::World};
+use aspis_authz::{Authz, Caller, Scheme, SetError, world::World};
 use aspis_interfaces::aspis::authz::v1::{
     methods::submit,
     types::{self, Role},
@@ -18,9 +18,10 @@ use aspis_tree::{
         Certificate, Date, Entry, Grant, IssuerHead, ObjectHead, PrincipalKind, PrincipalRecord,
         PrincipalState, RealmRecord, StaticPolicy, Template, encode,
     },
-    root::TreeKey,
 };
 use idl_rt::view::{Array, Bytes, Seq, Unknown};
+
+use super::papers::{self, DOMAIN};
 
 /// An ID that these numbers name.
 pub fn id(sequence: u64, class: Class) -> ObjectId {
@@ -57,7 +58,7 @@ fn array(octets: &[u8]) -> Array<'_, u8, 32> {
 pub fn realm_record(realm: ObjectId, keep_log_days: u32) -> Vec<u8> {
     octets(&Entry::Realm(RealmRecord {
         realm: realm.octets(),
-        domain: "example.org".into(),
+        domain: DOMAIN.into(),
         staleness_s: 600,
         keep_log_days,
         unknown_: Unknown::default(),
@@ -387,21 +388,9 @@ impl Asks {
         service.submit(caller, &request)
     }
 
-    pub fn begin<W: World, S: Scheme>(
-        &self,
-        service: &mut Authz<W, S>,
-        key: &TreeKey,
-    ) -> Result<u64, SetError> {
-        let (changes, records) = (self.types(), self.records());
-        let trust = Trust {
-            realm: realm(),
-            key: key.clone(),
-            certificate: [4; 32],
-            crl_number: 1,
-        };
-        let changes = Seq::from(&changes[..]);
-        let actor = self.actor.map(|a| a.octets());
-        service.begin(&CEREMONY, &trust, &changes, &records, actor)
+    /// Founds a realm with this set and the committed certificates.
+    pub fn found<W: World, S: Scheme>(&self, service: &mut Authz<W, S>) -> Result<u64, SetError> {
+        papers::found(service, &CEREMONY, self, &papers::PublicFiles::least())
     }
 }
 

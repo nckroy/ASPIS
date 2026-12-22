@@ -12,11 +12,11 @@ use aspis_authz::{
     state::{HEADER, Header, State, StateError},
 };
 use aspis_crypto::hash::sha3_256;
-use common::{model::*, records::*, sim::Cheap};
+use common::{model::*, papers::*, records::*, sim::Cheap};
 
 /// A life with three entries in its log.
 fn life() -> Life<Cheap> {
-    let mut life = Life::founded(1, cheap(0));
+    let mut life = Life::founded(1, cheap(TREE));
     let person = |n| Ask::put(person_path(n), person_record(n, true), None);
     life.make(&REGISTRY, &Asks::new([person(1), person(2)]));
     let mark = Ask::Revoke(person_path(1).octets().to_vec());
@@ -54,7 +54,7 @@ fn the_header_has_each_field_at_its_place() {
     assert_eq!(page[272..280], [0, 0, 0, 1, 0, 0, 0, 0]);
     assert_eq!(page[280..312], common::records::realm().octets());
     assert_eq!(page[312..320], 1u64.to_be_bytes());
-    assert_eq!(page[320..352], [4; 32]);
+    assert_eq!(page[320..352], sha3_256(TREE_CER));
     assert_eq!(page[352], 1);
     let top = realm.top.unwrap();
     assert_eq!(page[360..392], top.hash.octets());
@@ -62,7 +62,26 @@ fn the_header_has_each_field_at_its_place() {
     assert_eq!(page[400..408], 3u64.to_be_bytes());
     assert_eq!(page[408..416], 3u64.to_be_bytes());
     assert_eq!(page[416..448], realm.newest.hash.octets());
-    assert_eq!(page[448..552], [0; 104]);
+    assert_eq!(page[448..488], [0; 40]);
+    // The root's and the tree's certificate and the CRL, of the eight kinds.
+    let files = [
+        (0u32, ROOT_CER),
+        (12_288, TREE_CER),
+        (0, &[]),
+        (0, &[]),
+        (0, &[]),
+        (98_304, EMPTY_CRL),
+        (0, &[]),
+        (0, &[]),
+    ];
+    let sim = life.machine.look();
+    for ((at, octets), row) in files.into_iter().zip(page[488..552].chunks(8)) {
+        let len = octets.len() as u32;
+        assert_eq!(row, [at.to_be_bytes(), len.to_be_bytes()].concat());
+        let stored = sim.durable[&state.ids.public].get(at.into(), octets.len());
+        assert_eq!(stored, octets);
+    }
+    drop(sim);
     let body = realm.body.octets();
     assert_eq!(page[552..554], (body.len() as u16).to_be_bytes());
     assert_eq!(page[554..554 + body.len()], body);
@@ -116,7 +135,7 @@ fn no_field_of_a_header_may_be_anything() {
         (417, good[417] ^ 1), // the newest link
         (455, good[455] ^ 1), // a folded number without its link
         (460, good[460] ^ 1), // a folded link without its number
-        (491, good[491] ^ 1), // a public file of no octets, and not at 0
+        (507, good[507] ^ 1), // a public file of no octets, and not at 0
         (492, 1),             // one that is too long
         (552, 1),             // the body's length
         (553, 7),
@@ -306,16 +325,28 @@ fn a_segments_row() {
     }
 }
 
+/// The same life goes on, until its log has an entry of every kind.
+fn longer(mut life: Life<Cheap>) -> Life<Cheap> {
+    assert_eq!(life.new_crl(crl(2)), Ok(4));
+    life.machine.sim().signer = cheap(NEXT);
+    let person = Ask::put(person_path(3), person_record(3, true), None);
+    let done = life.new_key(&Asks::new([person]), tree(2, NEXT), crl(3));
+    assert_eq!(done, Ok(5));
+    life.check();
+    life
+}
+
 /// What a node without a realm has, and what [`life`] left on the disk.
 fn golden_records() -> Vec<(String, Vec<u8>)> {
-    let mut new = Life::<Cheap>::new(1, cheap(0));
-    new.turn(|s| s.store_no_realm()).well().unwrap();
+    let new = Life::<Cheap>::new(1, cheap(TREE));
     let mut out = vec![("header-none".into(), pages(&new)[0][..HEADER].to_vec())];
     let life = life();
     out.push(("header-realm".into(), pages(&life)[0][..HEADER].to_vec()));
+    let life = longer(life);
+    out.push(("header-later".into(), pages(&life)[0][..HEADER].to_vec()));
     let sim = life.machine.look();
     let state = sim.durable_state().unwrap();
-    for number in 1..=3u64 {
+    for number in 1..=state.realm.unwrap().newest.number {
         let octets = sim.durable[&state.ids.links].get((number - 1) * 128, 128);
         let link = Link::decode(&octets[..].try_into().unwrap()).unwrap();
         out.push((format!("link-{number}"), octets));

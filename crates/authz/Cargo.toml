@@ -23,8 +23,15 @@ aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
 # The requests, and the audit log's types.
 aspis-interfaces.workspace = true
 idl-rt.workspace = true
+# The certificates that say which key signs the tree, and the root's CRL.
+aspis-x509 = { path = "../x509" }
 # IDs, and the state object's under the node's authority.
 aspis-object-id = { workspace = true, features = ["authority"] }
+
+[dev-dependencies]
+# The enterprise number for documentation, so that the tests can found a
+# realm. xtask has the list of who may turn it on.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
 
 [lints]
 workspace = true
@@ -48,6 +55,14 @@ path = "tests/time.rs"
 [[test]]
 name = "read"
 path = "tests/read.rs"
+
+[[test]]
+name = "trust"
+path = "tests/trust.rs"
+
+[[test]]
+name = "whose"
+path = "tests/whose.rs"
 
 [[test]]
 name = "life"

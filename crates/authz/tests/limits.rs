@@ -14,7 +14,7 @@ use aspis_authz::{
     service::Phase,
     world::{File, SECOND},
 };
-use common::{full::*, model::*, records::*, sim::Cheap};
+use common::{full::*, model::*, papers::*, records::*, sim::Cheap};
 
 /// The pages of the last set, by what is in them.
 struct Pages {
@@ -62,7 +62,7 @@ fn show(what: &str, p: &Pages) {
 
 #[test]
 fn the_largest_sets_on_a_nearly_full_tree() {
-    let (mut life, policies) = full::<Cheap>(cheap(0));
+    let (mut life, policies) = full::<Cheap>(cheap(TREE));
     let used = life.service.state().unwrap().nodes.used();
     assert!(used.abs_diff(USED) < 64, "{used}");
     assert!(!life.service.status().log_filling);
@@ -100,7 +100,7 @@ fn the_largest_sets_on_a_nearly_full_tree() {
 /// What is kept for revocations and deletions can't be used up by others.
 #[test]
 fn usual_sets_leave_room_for_revocations() {
-    let (mut life, policies) = full::<Cheap>(cheap(0));
+    let (mut life, policies) = full::<Cheap>(cheap(TREE));
     let mut n = policies;
     let full = loop {
         let new = (n..n + 8).map(|n| {
@@ -133,7 +133,7 @@ fn usual_sets_leave_room_for_revocations() {
 /// records of every set.
 #[test]
 fn records_and_the_log_end_with_their_room() {
-    let mut life = Life::<Cheap>::founded(1, cheap(0));
+    let mut life = Life::<Cheap>::founded(1, cheap(TREE));
     let record = |n: u32, i: u32| policy(&format!("{n}-{i}"), 7_900);
     let path = |n: u32, i: u32| policy_path(&format!("{n}-{i}"));
     let new = |n| Asks::new((0..16).map(|i| Ask::put(path(n, i), record(n, i), None)));

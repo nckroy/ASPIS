@@ -92,6 +92,7 @@ pub type Files = BTreeMap<ObjectId, Octets>;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Op {
     Revert,
+    Delete(File),
     Open(File),
     Close(File),
     Create(File),
@@ -111,7 +112,7 @@ impl Op {
         use Op::*;
         matches!(
             self,
-            Revert | Open(_) | Close(_) | Create(_) | Resize(_) | Commit
+            Revert | Delete(_) | Open(_) | Close(_) | Create(_) | Resize(_) | Commit
         )
     }
 
@@ -223,6 +224,11 @@ impl Scheme for Cheap {
     }
 }
 
+/// The `n`th authority that a node of the model may have. The first is 9.
+pub fn authority(n: u8) -> Uuid {
+    Uuid::v8_from_hash(&[n; 16])
+}
+
 pub struct Sim {
     pub now: u64,
     pub rng: Rng,
@@ -232,7 +238,8 @@ pub struct Sim {
     pub files: Files,
     open: BTreeMap<File, ObjectId>,
     numbers: u64,
-    node: Uuid,
+    /// Who the key service says that the node is.
+    pub identity: Identity,
     pub signer: Signer,
     /// The date at the clock's 0, if the node has one.
     pub date: Option<i64>,
@@ -268,7 +275,12 @@ impl Sim {
             files: Files::new(),
             open: BTreeMap::new(),
             numbers: 0x2_0000,
-            node: Uuid::v8_from_hash(&[9; 16]),
+            identity: Identity {
+                node: authority(9),
+                former: None,
+                incarnation: 1,
+                lost_slot: false,
+            },
             signer,
             date: Some(1_800_000_000),
             fates: Box::new(|_, _| Fate::Well(SECOND / 1000)),
@@ -287,7 +299,7 @@ impl Sim {
     }
 
     pub fn state_id(&self) -> ObjectId {
-        well_known::authz_state(self.node).unwrap()
+        well_known::authz_state(self.identity.node).unwrap()
     }
 
     /// Every call goes well, each after a millisecond.
@@ -427,12 +439,18 @@ impl Sim {
                 pages.insert(*file, changed);
             }
         }
+        for id in self.durable.keys() {
+            let gone = !self.files.contains_key(id);
+            assert!(!gone || ids.contains(id), "a commit leaves a deletion out");
+        }
         self.most_pages = self.most_pages.max(pages.values().sum());
         for (file, n) in pages {
             let most = self.pages.entry(file).or_default();
             *most = n.max(*most);
         }
         self.durable = self.files.clone();
+        let files = &self.files;
+        self.open.retain(|_, id| files.contains_key(id));
         self.committed = true;
         // One body for each epoch, ever.
         let state = self.durable_state().unwrap();
@@ -442,6 +460,12 @@ impl Sim {
             assert_eq!(*first, body, "two bodies of epoch {epoch}");
             self.commits.push(epoch);
         }
+    }
+
+    /// The disk is an empty one.
+    pub fn wipe(&mut self) {
+        self.durable.clear();
+        self.files.clear();
     }
 
     /// Changes the stored state behind the service's back.
@@ -473,9 +497,24 @@ impl Sim {
         self.files = self.durable.clone();
     }
 
-    /// The state as it was last committed.
+    /// The disk is put into another machine, or an old copy of it is started:
+    /// the node gets another authority.
+    pub fn moves(&mut self, node: u8, former: Option<Uuid>) {
+        self.identity = Identity {
+            node: authority(node),
+            former,
+            incarnation: self.identity.incarnation + u32::from(former.is_some()),
+            lost_slot: false,
+        };
+    }
+
+    /// The state as it was last committed, also if the volume has moved and
+    /// nobody has read it since.
     pub fn durable_state(&self) -> Option<State> {
-        let file = self.durable.get(&self.state_id())?;
+        let former = self.identity.former;
+        let former = former.and_then(well_known::authz_state);
+        let of = |id: &ObjectId| self.durable.get(id);
+        let file = of(&self.state_id()).or_else(|| of(&former?))?;
         let pages: Vec<_> = (0..state::PAGES).map(|n| *file.page(n)).collect();
         Some(State::from_pages(&pages).unwrap())
     }
@@ -570,7 +609,7 @@ impl aspis_authz::world::Files for Machine {
             } else {
                 sim.numbers += 1;
                 let random = Random::from_octets(random);
-                ObjectId::from_parts(sim.node, sim.numbers, 1, Class::GENERAL, random)
+                ObjectId::from_parts(sim.identity.node, sim.numbers, 1, Class::GENERAL, random)
             };
             let mut octets = Octets::default();
             octets.resize(size);
@@ -578,6 +617,14 @@ impl aspis_authz::world::Files for Machine {
             sim.open.insert(file, id);
             assert!(sim.open.len() <= 5 + 4, "too many files are open");
             id
+        })
+    }
+
+    fn delete(&mut self, file: File, until: Time) -> Result<(), StoreError> {
+        self.sim().call(Op::Delete(file), until, STORAGE, |sim| {
+            // It stays open until a commit names it.
+            let id = sim.id_of(file);
+            assert!(sim.files.remove(&id).is_some(), "deleted twice");
         })
     }
 
@@ -611,9 +658,9 @@ impl aspis_authz::world::Files for Machine {
 }
 
 impl KeyService for Machine {
-    fn node(&mut self, until: Time) -> Result<Uuid, NoKey> {
+    fn identity(&mut self, until: Time) -> Result<Identity, NoKey> {
         let ends = (KEY_LIMIT, NoKey, NoKey, NoKey);
-        self.sim().call(Op::Node, until, ends, |sim| sim.node)
+        self.sim().call(Op::Node, until, ends, |sim| sim.identity)
     }
 
     fn public_key(&mut self, until: Time) -> Result<Box<[u8; PUBLIC_KEY_LEN]>, NoKey> {

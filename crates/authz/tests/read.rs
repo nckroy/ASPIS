@@ -19,10 +19,10 @@ use aspis_tree::{
     hash::{AuditPart, audit_part},
     proof::Answer,
 };
-use common::{model::*, records::*, sim::*};
+use common::{model::*, papers::*, records::*, sim::*};
 
 fn founded() -> Life<Cheap> {
-    Life::founded(1, cheap(0))
+    Life::founded(1, cheap(TREE))
 }
 
 fn new_person(n: u64) -> Asks {

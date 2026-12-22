@@ -4,12 +4,13 @@
 //! The files as one turn sees them: page by page, with a look at the clock
 //! before each; the room that a set may take; and the log's newest entry.
 
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 use aspis_object_id::ObjectId;
 use aspis_tree::{
-    Addr, Link, Node, Nodes, ReadNodes, RecordRef,
+    Addr, Found, Key, Link, Node, Nodes, ReadNodes, RecordRef,
     hash::{self, AuditPart, audit_part},
+    record::{self, Entry},
     root::Date,
 };
 
@@ -17,7 +18,8 @@ use crate::{
     bitmap::Bitmap,
     limits::*,
     log::{self, Added, HEAD, Head, Salt, Segment, link_after},
-    state::{Point, State},
+    state::{Extent, PUBLIC_FILES, Point, Realm, State},
+    trust::Settings,
     world::{File, StoreError, Time, World},
 };
 
@@ -54,6 +56,8 @@ pub(crate) struct Sizes {
     pub records: u64,
     pub links: u64,
     pub public: u64,
+    /// The state under another authority, while it is moved.
+    pub former: u64,
     /// The segment that takes the next entry.
     pub current: Option<(u8, u64)>,
     /// An older one, which somebody reads.
@@ -68,6 +72,7 @@ impl Sizes {
         let named = |s: &Option<(u8, u64)>, row| s.is_some_and(|(r, _)| r == row);
         match file {
             File::State => None,
+            File::Former => Some(&mut self.former),
             File::Nodes => Some(&mut self.nodes),
             File::Records => Some(&mut self.records),
             File::Links => Some(&mut self.links),
@@ -250,6 +255,56 @@ impl<W: World> Disk<'_, W> {
         Ok(places)
     }
 
+    // ---- The public files -----------------------------------------------
+
+    /// The octets of a public file, or `None` if there is no such file.
+    pub fn public(&mut self, realm: &Realm, kind: u8) -> Result<Option<Vec<u8>>, Trouble> {
+        let Some(file) = extent(&realm.files, kind) else {
+            return Ok(None);
+        };
+        let mut octets = vec![0; file.len as usize];
+        self.get(File::Public, file.at.into(), &mut octets)?;
+        Ok(Some(octets))
+    }
+
+    /// Writes public files, each at a place that no file of `old` is in, and
+    /// gives where they all are then.
+    pub fn place_files(
+        &mut self,
+        old: &[Extent; PUBLIC_FILES],
+        new: &[(u8, &[u8])],
+    ) -> Result<[Extent; PUBLIC_FILES], Trouble> {
+        const WHERE: Trouble = Trouble::Damaged("a public file's place");
+        let mut files = *old;
+        for (kind, octets) in new {
+            let len = octets.len() as u32;
+            let free = |at: &&u32| {
+                let end = **at + public_room(*kind);
+                !old.iter()
+                    .any(|f| f.len != 0 && f.at < end && **at < f.at + f.len)
+            };
+            let at = *public_places(*kind).iter().find(free).ok_or(WHERE)?;
+            let file = usize::from(*kind).checked_sub(1);
+            let file = file.and_then(|i| files.get_mut(i)).ok_or(WHERE)?;
+            *file = Extent { at, len };
+            let end = u64::from(at) + u64::from(len);
+            self.grow(File::Public, end, PAGE as u64, PUBLIC.into())?;
+            self.put(File::Public, at.into(), octets)?;
+        }
+        Ok(files)
+    }
+
+    /// What the realm's own record says.
+    pub fn settings(&mut self, realm: &Realm) -> Result<Settings, Trouble> {
+        const WHERE: Trouble = Trouble::Damaged("the realm's record");
+        let path = Key::Realm.path();
+        let found = aspis_tree::get(self, realm.top, &path).map_err(crate::rules::trouble)?;
+        let Found::Present(record) = found else {
+            return Err(WHERE);
+        };
+        settings(&self.record(&record)?).ok_or(WHERE)
+    }
+
     // ---- The log --------------------------------------------------------
 
     /// The stored link with this number, if it is that link.
@@ -396,6 +451,23 @@ pub(crate) struct NewEntry<'a> {
     pub random: [u8; 5],
     pub epoch: u64,
     pub date: Option<Date>,
+}
+
+/// Where a public file of this kind is, if there is one.
+pub(crate) fn extent(files: &[Extent; PUBLIC_FILES], kind: u8) -> Option<Extent> {
+    let file = usize::from(kind).checked_sub(1).and_then(|i| files.get(i));
+    file.copied().filter(|f| f.len != 0)
+}
+
+/// What a realm's record says, or `None` if it isn't one.
+pub(crate) fn settings(octets: &[u8]) -> Option<Settings> {
+    match record::decode(octets) {
+        Ok(Entry::Realm(realm)) => Some(Settings {
+            domain: String::from(&*realm.domain),
+            keep_log_days: realm.keep_log_days,
+        }),
+        _ => None,
+    }
 }
 
 /// How many octets lie between a place and the end of its page.

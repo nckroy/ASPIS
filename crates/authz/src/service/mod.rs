@@ -10,14 +10,16 @@
 mod read;
 mod set;
 mod start;
+mod trust;
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_object_id::ObjectId;
+use aspis_object_id::{ObjectId, Uuid};
 use aspis_tree::{Link, root::RootBody, root::TreeKey};
 
-pub use read::{Answer, Info, Newest, Proved};
-pub use set::Trust;
+use aspis_x509::EnterpriseNumber;
+
+pub use read::{Answer, Info, Newest, Proved, TrustNow};
 
 use crate::{
     disk::{Disk, Sizes, Trouble},
@@ -26,6 +28,7 @@ use crate::{
     rates::Rates,
     scheme::{Composite, Scheme},
     state::State,
+    trust::{Dates, Ends, Tried},
     world::{Note, Time, World},
 };
 use start::Stage;
@@ -64,6 +67,12 @@ pub struct Status {
     pub generation: u32,
     /// The number of the newest CRL, or 0.
     pub crl_number: u64,
+    /// The root's certificate, the tree's or the CRL ends within 60 days.
+    pub ends_soon: bool,
+    /// One of them has ended. Nothing that runs stops for that.
+    pub expired: bool,
+    /// The node has no date, so nobody has compared them with one.
+    pub undated: bool,
     /// Three quarters of the audit log are used.
     pub log_filling: bool,
     /// Three quarters of the room for the tree are used.
@@ -77,8 +86,8 @@ pub enum Next {
     Now,
     /// At this time, or after the next message.
     At(Time),
-    /// After the next message.
-    Idle,
+    /// After the next message, or at this time if none comes before.
+    Idle(Option<Time>),
 }
 
 /// The newest root whose signature was found right.
@@ -133,12 +142,28 @@ pub struct Authz<W: World, S: Scheme = Composite> {
     signed: Option<Signed<S::Verified>>,
     /// The next try of a start or of a signature.
     retry: Retry,
+    /// ASPIS's enterprise number, without which no certificate can be checked
+    /// (ADR 0083, rule 9).
+    number: Option<EnterpriseNumber>,
+    /// The node's authority, once the key service said it.
+    node: Option<Uuid>,
+    /// The dates of the certificates and the CRL that were accepted.
+    dates: Option<Dates>,
+    /// What the date was when it was last asked for, in seconds since 1970.
+    today: Option<i64>,
+    /// When to ask for it again.
+    look_at: Time,
+    /// The last papers that somebody brought, and how far their check came.
+    tried: Tried,
     rates: Rates,
 }
 
 impl<W: World, S: Scheme> Authz<W, S> {
     /// A service that has just started. It has read nothing.
-    pub fn new(w: W) -> Self {
+    ///
+    /// Without an enterprise `number` it founds no realm and takes no new
+    /// key and no CRL. ASPIS has none yet.
+    pub fn new(w: W, number: Option<EnterpriseNumber>) -> Self {
         Self {
             w,
             phase: Phase::Starting,
@@ -150,6 +175,12 @@ impl<W: World, S: Scheme> Authz<W, S> {
             key: None,
             signed: None,
             retry: Retry::NONE,
+            number,
+            node: None,
+            dates: None,
+            today: None,
+            look_at: Time(0),
+            tried: Tried::default(),
             rates: Rates::default(),
         }
     }
@@ -176,6 +207,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
         let realm = state.and_then(|s| s.realm);
         // Three quarters.
         let most = |used: u64, all: u64| used >= all / 4 * 3;
+        let Ends { soon, expired } = self.ends();
         Status {
             phase: self.phase,
             realm: realm.map(|r| r.id),
@@ -183,6 +215,9 @@ impl<W: World, S: Scheme> Authz<W, S> {
             signed_epoch: self.signed().map_or(0, |s| s.body.epoch().get()),
             generation: realm.map_or(0, |r| r.body.generation().get()),
             crl_number: realm.map_or(0, |r| r.crl_number),
+            ends_soon: soon,
+            expired,
+            undated: realm.is_some() && self.today.is_none(),
             log_filling: state.is_some_and(|s| {
                 let links = realm.map_or(0, |r| r.newest.number - r.folded.number);
                 most(s.contents(), CONTENTS) || most(links, LINKS)
@@ -192,6 +227,17 @@ impl<W: World, S: Scheme> Authz<W, S> {
                     || most(s.records.used().into(), UNITS.into())
             }),
         }
+    }
+
+    /// What the dates are, as far as the date is known.
+    fn ends(&self) -> Ends {
+        let dates = self.dates.as_ref().filter(|_| self.has_realm());
+        let ends = dates.zip(self.today).map(|(dates, now)| dates.ends(now));
+        ends.unwrap_or_default()
+    }
+
+    fn has_realm(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.realm.is_some())
     }
 
     /// The newest signed root, if one may be served.
@@ -206,7 +252,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
     pub fn background(&mut self) -> Next {
         let turn = self.turn();
         if self.phase == Phase::Damaged {
-            return Next::Idle;
+            return Next::Idle(None);
         }
         // A start begins with a revert of its own.
         if self.dirty && self.phase != Phase::Starting {
@@ -216,11 +262,43 @@ impl<W: World, S: Scheme> Authz<W, S> {
             };
         }
         let now = self.w.now();
+        let waits = self.retry.at > now;
         match self.phase {
-            Phase::Starting | Phase::Unsigned if self.retry.at > now => Next::At(self.retry.at),
+            Phase::Starting if waits => Next::At(self.retry.at),
             Phase::Starting => self.start(turn),
-            Phase::Unsigned => self.sign_again(turn),
-            _ => self.close_one(turn),
+            Phase::Unsigned if !waits => self.sign_again(turn),
+            _ if !self.sizes.leaving.is_empty() => self.close_one(turn),
+            _ if self.has_realm() && self.look_at <= now => self.look_at_the_date(),
+            Phase::Unsigned => Next::At(self.retry.at.min(self.look_at)),
+            _ => Next::Idle(self.has_realm().then_some(self.look_at)),
+        }
+    }
+
+    /// Asks for the date, and says so if a certificate or the CRL ends soon
+    /// or has ended.
+    fn look_at_the_date(&mut self) -> Next {
+        let was = self.status();
+        let now = self.w.now();
+        self.today = self.w.date(now.after(SMALL_LIMIT)).map(|d| d.seconds());
+        self.look_at = self.w.now().after(LOOK_AGAIN);
+        self.tell(&was);
+        Next::Now
+    }
+
+    /// Tells whoever waits that `status` would say something else now than
+    /// it `was`.
+    fn tell(&mut self, was: &Status) {
+        let now = self.status();
+        for (is, before, note) in [
+            (now.ends_soon, was.ends_soon, Note::EndsSoon),
+            (now.expired, was.expired, Note::Expired),
+        ] {
+            if is && !before {
+                self.w.note(note);
+            }
+        }
+        if now != *was {
+            self.w.changed();
         }
     }
 
@@ -272,7 +350,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
     /// Closes a segment that nobody needs, if there is one.
     fn close_one(&mut self, turn: Turn) -> Next {
         let Some(row) = self.sizes.leaving.last().copied() else {
-            return Next::Idle;
+            return Next::Now;
         };
         let file = crate::world::File::Segment(row);
         let until = turn.call(self.w.now(), STORAGE_LIMIT);

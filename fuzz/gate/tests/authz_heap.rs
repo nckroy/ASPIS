@@ -19,8 +19,9 @@ use aspis_authz::{
 };
 use aspis_crypto::composite::{PREHASH_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN};
 use aspis_interfaces::aspis::authz::v1::methods::submit;
-use aspis_object_id::{ObjectId, Uuid};
+use aspis_object_id::ObjectId;
 use aspis_tree::root::Date;
+use aspis_x509::EnterpriseNumber;
 use fuzz_alloc::{Bounded, live, peak, reset_peak};
 use idl_rt::view::{Bytes, Seq, Unknown};
 
@@ -28,7 +29,7 @@ use idl_rt::view::{Bytes, Seq, Unknown};
 #[path = "../../../crates/authz/tests/common/mod.rs"]
 mod authz;
 
-use authz::{Bound, full::*, model::*, records::*, sim::Machine};
+use authz::{Bound, full::*, model::*, papers::*, records::*, sim::Machine};
 
 #[global_allocator]
 static ALLOC: Bounded = Bounded::mib(1024);
@@ -135,6 +136,10 @@ impl Files for Apart {
         self.1.outside(make, |_| 0)
     }
 
+    fn delete(&mut self, file: File, until: Time) -> Result<(), StoreError> {
+        self.1.outside(|| self.0.delete(file, until), |_| 0)
+    }
+
     fn resize(&mut self, file: File, size: u64, until: Time) -> Result<(), StoreError> {
         self.1.outside(|| self.0.resize(file, size, until), |_| 0)
     }
@@ -153,8 +158,8 @@ impl Files for Apart {
 }
 
 impl KeyService for Apart {
-    fn node(&mut self, until: Time) -> Result<Uuid, NoKey> {
-        self.1.outside(|| self.0.node(until), |_| 0)
+    fn identity(&mut self, until: Time) -> Result<Identity, NoKey> {
+        self.1.outside(|| self.0.identity(until), |_| 0)
     }
 
     fn public_key(&mut self, until: Time) -> Result<Box<[u8; PUBLIC_KEY_LEN]>, NoKey> {
@@ -194,7 +199,7 @@ impl Measured {
         let meter = Meter::default();
         let apart = Apart(machine.clone(), meter.clone());
         let before = live();
-        let service = Authz::new(apart);
+        let service = Authz::new(apart, Some(EnterpriseNumber::example()));
         Self {
             own: live() - before,
             machine: machine.clone(),
@@ -250,7 +255,7 @@ impl Measured {
             match next {
                 Next::Now => {}
                 Next::At(Time(at)) => self.machine.sim().now = at,
-                Next::Idle => break,
+                Next::Idle(_) => break,
             }
         }
         self.held(what, most);
@@ -278,7 +283,7 @@ impl Measured {
 
 #[test]
 fn the_largest_sets_fit_in_the_heap() {
-    let (mut life, policies) = full::<Composite>(real(0));
+    let (mut life, policies) = full::<Composite>(real(TREE));
     life.machine.sim().crash(true);
     let mut service = Measured::new(&life.machine);
     service.idle("a start");

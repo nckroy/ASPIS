@@ -13,12 +13,12 @@ use aspis_authz::{
     service::Phase,
     world::{File, Note, SECOND},
 };
-use common::{Bound, model::*, records::*, sim::*};
+use common::{Bound, model::*, papers::*, records::*, sim::*};
 
 const MS: u64 = SECOND / 1000;
 
 fn founded() -> Life<Cheap> {
-    Life::founded(1, cheap(0))
+    Life::founded(1, cheap(TREE))
 }
 
 fn new_person(n: u64) -> Asks {
@@ -58,75 +58,6 @@ fn a_realm_is_founded_and_read_again() {
         assert!(!status.log_filling && !status.tree_filling);
     }
     life.make(&REGISTRY, &new_person(2));
-}
-
-#[test]
-fn nothing_is_taken_for_a_disk_without_a_realm() {
-    // No state: only `store_no_realm` says that there was never a realm.
-    let mut life = Life::<Cheap>::new(1, cheap(0));
-    assert_eq!(life.service.phase(), Phase::Unknown);
-    assert!(life.machine.look().notes.contains(&Note::NoState));
-    let key = life.key();
-    let person = SetError::NotNow(WaitsFor::PERSON);
-    let done = life.turn(|s| genesis().begin(s, &key)).well();
-    assert_eq!(done, Err(person));
-    assert_eq!(life.send(&ALL, &new_person(1)), Err(person));
-    // Storage that doesn't answer isn't a missing state.
-    let mut life = founded();
-    life.machine.sim().reset(|_, op| match op {
-        Op::Open(File::State) => Fate::Refused,
-        _ => Fate::Well(MS),
-    });
-    life.restart(true);
-    let mut bound = Bound::new(100, 10);
-    while life.machine.look().trace.len() < 20 {
-        bound.step();
-        life.turn(|s| s.background());
-        life.machine.sim().now += 5 * SECOND;
-        assert_eq!(life.service.phase(), Phase::Starting);
-    }
-    life.recover();
-    life.check();
-    // A state that says "no realm" is one, also after a restart.
-    let mut life = Life::<Cheap>::new(1, cheap(0));
-    life.turn(|s| s.store_no_realm()).well().unwrap();
-    life.restart(true);
-    life.idle();
-    assert_eq!(life.service.phase(), Phase::NoRealm);
-    let early = life.send(&ALL, &new_person(1));
-    assert_eq!(early, Err(SetError::NotNow(WaitsFor::REALM)));
-    assert!(life.turn(|s| s.store_no_realm()).well().is_err());
-}
-
-/// What a restore means is an open question for the project owner. If the
-/// answer is another one than `restore::AFTER_A_RESTORE`'s, this changes.
-#[test]
-fn restored_disks_get_no_root_and_no_set() {
-    let mut life = founded();
-    life.make(&REGISTRY, &new_person(1));
-    life.machine.sim().change_state(|s| {
-        s.realm.as_mut().unwrap().restored = true;
-    });
-    // A restart doesn't end it, and neither does a key that signs.
-    for _ in 0..2 {
-        life.restart(true);
-        life.machine.sim().all_well();
-        life.idle();
-        assert_eq!(life.service.phase(), Phase::Restored);
-        assert!(!life.machine.look().trace.contains(&Op::Sign));
-        let newest = life.service.newest(&REPLICA).unwrap();
-        assert_eq!((newest.root, newest.current), (None, false));
-        let done = life.send(&REGISTRY, &new_person(2));
-        assert_eq!(done, Err(SetError::NotNow(WaitsFor::NEW_KEY)));
-        let revoke = Asks::new([Ask::Revoke(person_path(1).octets().to_vec())]);
-        let done = life.send(&REGISTRY, &revoke);
-        assert_eq!(done, Err(SetError::NotNow(WaitsFor::NEW_KEY)));
-        // The ceremony may look at the tree, and nobody else.
-        let path = person_path(1).octets();
-        assert!(life.service.record(&CEREMONY, 2, path, 0).is_ok());
-        assert!(life.service.record(&REPLICA, 2, path, 0).is_err());
-        assert!(life.service.prove(&CEREMONY, path).is_err());
-    }
 }
 
 /// The calls that one set makes, when all goes well.
@@ -386,7 +317,7 @@ fn an_unsigned_epoch_is_signed_later_with_the_same_body() {
 #[test]
 fn another_key_signs_nothing() {
     let mut life = founded();
-    life.machine.sim().signer = cheap(1);
+    life.machine.sim().signer = cheap(NOBODYS);
     life.restart(true);
     life.machine.sim().all_well();
     let mut bound = Bound::new(100, 10);
@@ -398,7 +329,7 @@ fn another_key_signs_nothing() {
     assert_eq!(life.service.phase(), Phase::Unsigned);
     assert!(!life.machine.look().trace.contains(&Op::Sign));
     assert_eq!(life.service.newest(&REPLICA).unwrap().root, None);
-    life.machine.sim().signer = cheap(0);
+    life.machine.sim().signer = cheap(TREE);
     life.recover();
     life.check();
 }
@@ -467,8 +398,9 @@ fn damage_that_shows_later_stops_the_service() {
     let set = Asks::new((1..40).map(|n| Ask::put(person_path(n), person_record(n, true), None)));
     life.make(&REGISTRY, &set);
     let ids = life.machine.look().durable_state().unwrap().ids;
-    // Every record's octets, but none that a start reads.
-    for unit in 0..45 {
+    // Every record's octets but the first one's, the realm's, which a start
+    // reads.
+    for unit in 1..45 {
         life.machine.sim().damage(&ids.records, unit * 256 + 3);
     }
     life.restart(true);

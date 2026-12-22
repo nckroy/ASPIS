@@ -8,6 +8,7 @@ pub mod check;
 pub mod full;
 pub mod lives;
 pub mod model;
+pub mod papers;
 pub mod records;
 pub mod shop;
 pub mod sim;

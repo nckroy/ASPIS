@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use super::{Rng, model::*, records::*, shop::Shop, sim::*};
+use super::{Rng, model::*, papers::*, records::*, shop::Shop, sim::*};
 use aspis_authz::{Scheme, SetError, error::ReadError, service::Phase, world::SECOND};
 use aspis_tree::{Proof, proof::Answer};
 
@@ -59,6 +59,9 @@ struct Met {
     refused: AtomicU64,
     broken: AtomicU64,
     idle: AtomicU64,
+    keys: AtomicU64,
+    crls: AtomicU64,
+    moves: AtomicU64,
 }
 
 fn more(count: &AtomicU64) {
@@ -135,31 +138,143 @@ fn write<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, rng: &mut Rng, met: &Me
                 more(&met.idle);
             }
         }
-        Done::Well(Err(e)) => match e {
-            SetError::Unsigned(epoch) => {
-                assert_eq!((epoch, stored), (life.epoch, true));
-                more(&met.unsigned);
-            }
-            SetError::Unfinished => {
-                assert_eq!(life.service.phase(), Phase::Starting);
-                more(&met.unfinished);
-            }
-            SetError::NotNow(_) | SetError::NoSpace => {
-                assert!(!stored);
-                more(&met.refused);
-            }
-            SetError::Conflict(_) | SetError::Moved(_) => {
-                assert!(wish.broken && !stored, "{e:?}: {set:?}");
-                more(&met.broken);
-            }
-            _ => panic!("{e:?}: {set:?}"),
-        },
+        Done::Well(Err(SetError::Conflict(_) | SetError::Moved(_))) => {
+            assert!(wish.broken && !stored, "{set:?}");
+            more(&met.broken);
+        }
+        Done::Well(Err(e)) => refused(life, e, stored, met),
     }
 }
 
-fn live<S: Scheme>(seed: u64, signer: Signer, met: &Met) {
+/// Why a set that isn't at fault wasn't made, or not all of it.
+fn refused<S: Scheme>(life: &Life<S>, e: SetError, stored: bool, met: &Met) {
+    match e {
+        SetError::Unsigned(epoch) => {
+            assert_eq!((epoch, stored), (life.epoch, true));
+            more(&met.unsigned);
+        }
+        SetError::Unfinished => {
+            assert_eq!(life.service.phase(), Phase::Starting);
+            more(&met.unfinished);
+        }
+        SetError::NotNow(_) | SetError::NoSpace => {
+            assert!(!stored);
+            more(&met.refused);
+        }
+        _ => panic!("{e:?}"),
+    }
+}
+
+/// The root's work: a new key with one of the writers' sets, or a newer CRL.
+struct Roots {
+    signer: fn(usize) -> Signer,
+    key: usize,
+    generation: u32,
+    crl: u64,
+    /// The disk has moved, and no new key has come since. Then nothing is
+    /// signed.
+    restored: bool,
+}
+
+impl Roots {
+    fn new_key<S: Scheme>(
+        &mut self,
+        life: &mut Life<S>,
+        shop: &mut Shop,
+        rng: &mut Rng,
+        met: &Met,
+    ) {
+        let wish = shop.wish(rng, life.next());
+        if wish.broken || wish.idle {
+            return;
+        }
+        let keys = [TREE, NEXT, LATER];
+        let key = keys[(self.generation as usize) % keys.len()];
+        let (generation, number) = (self.generation + 1, self.crl + rng.below(2));
+        // The key service has made a new key, and keeps the old one until
+        // the new one is taken.
+        life.machine.sim().signer = (self.signer)(key);
+        let certificate = tree(generation, key);
+        let set = wish.set.clone();
+        let done = life.turn(|s| {
+            let list = if number == 1 { EMPTY_CRL } else { crl(number) };
+            replace_key(s, &CEREMONY, &set, certificate, list)
+        });
+        if life.settle(&set) {
+            *shop = wish.then.clone();
+            (self.key, self.generation, self.crl) = (key, generation, number);
+            self.restored = false;
+            more(&met.keys);
+            assert!(matches!(
+                done,
+                Done::Crashed
+                    | Done::Well(Ok(_) | Err(SetError::Unsigned(_) | SetError::Unfinished))
+            ));
+        } else {
+            life.machine.sim().signer = (self.signer)(self.key);
+            if let Done::Well(done) = done {
+                refused(life, done.unwrap_err(), false, met);
+            }
+        }
+    }
+
+    fn new_crl<S: Scheme>(&mut self, life: &mut Life<S>, met: &Met) {
+        let list = crl(self.crl + 1);
+        let done = life.turn(|s| set_crl(s, &CEREMONY, list));
+        let stored = life.settle(&Asks::default());
+        if stored {
+            self.crl += 1;
+            more(&met.crls);
+        }
+        if let Done::Well(Err(e)) = done {
+            refused(life, e, stored, met);
+        }
+    }
+}
+
+/// The disk goes into another node, whose key service knows whose it was.
+fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
+    {
+        let mut sim = life.machine.sim();
+        // What the last move left half done has to come first.
+        let id = sim.state_id();
+        if !sim.durable.contains_key(&id) {
+            return;
+        }
+        let was = sim.identity.node;
+        let next = (1..=9).find(|n| authority(*n) != was).unwrap();
+        sim.crash(true);
+        sim.moves(next, Some(was));
+    }
+    life.restart(true);
+    roots.restored = true;
+    more(&met.moves);
+}
+
+/// All goes well from now on, and a new key comes if one is needed.
+fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, met: &Met) {
+    life.machine.sim().all_well();
+    life.idle();
+    let mut rng = Rng::new(1);
+    let mut bound = super::Bound::new(100, 60);
+    while life.service.phase() == Phase::Restored {
+        bound.step();
+        life.machine.sim().now += 30 * SECOND;
+        roots.new_key(life, shop, &mut rng, met);
+    }
+    life.recover();
+}
+
+fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
     let mut rng = Rng::new(seed);
-    let mut life = Life::<S>::founded(seed, signer);
+    let mut life = Life::<S>::founded(seed, signer(TREE));
+    let mut roots = Roots {
+        signer,
+        key: TREE,
+        generation: 1,
+        crl: 1,
+        restored: false,
+    };
     let mut shop = Shop::default();
     let weather = [
         Weather { call: 0, page: 0 },
@@ -180,8 +295,14 @@ fn live<S: Scheme>(seed: u64, signer: Signer, met: &Met) {
     life.machine.sim().reset(fates(own, weather));
     let mut starts = life.starts;
     for _ in 0..1 + rng.below(STEPS) {
+        let restored = life.service.phase() == Phase::Restored;
         match rng.below(100) {
-            0..70 => write(&mut life, &mut shop, &mut rng, met),
+            0..30 if restored => roots.new_key(&mut life, &mut shop, &mut rng, met),
+            0..66 => write(&mut life, &mut shop, &mut rng, met),
+            66 | 67 => roots.new_key(&mut life, &mut shop, &mut rng, met),
+            68 => roots.new_crl(&mut life, met),
+            69 if rng.percent(30) => moves(&mut life, &mut roots, met),
+            69 => {}
             70..92 => read(&mut life, &mut rng),
             92..98 => life.machine.sim().now += rng.below(120 * SECOND),
             power => life.restart(power == 98),
@@ -199,13 +320,16 @@ fn live<S: Scheme>(seed: u64, signer: Signer, met: &Met) {
             "{:?}",
             life.machine.look().notes
         );
+        let phase = life.service.phase();
+        let signs = matches!(phase, Phase::Serving | Phase::Unsigned);
+        assert!(!(roots.restored && signs), "{phase:?} after a move");
         if life.starts != starts {
             starts = life.starts;
             life.check();
         }
     }
     met.starts.fetch_add(life.starts.into(), Ordering::Relaxed);
-    life.recover();
+    end_well(&mut life, &mut shop, &mut roots, met);
     life.check();
     assert_eq!(life.listed(), life.plain, "as a replica has it");
     // Whoever starts next finds the same.
@@ -219,7 +343,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
     let met = Met::default();
     if let Ok(seed) = std::env::var("AUTHZ_SEED") {
         let seed: u64 = seed.parse().unwrap();
-        return live::<S>(seed, signer(seed as usize % 12), &met);
+        return live::<S>(seed, signer, &met);
     }
     let (seeds, next) = (lives, AtomicU64::new(0));
     let threads = thread::available_parallelism().map_or(4, |n| n.get().min(6));
@@ -233,9 +357,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
                         return;
                     }
                     // Its number is what a failure is found again by.
-                    let failed = std::panic::catch_unwind(|| {
-                        live::<S>(seed, signer(seed as usize % 12), &met)
-                    });
+                    let failed = std::panic::catch_unwind(|| live::<S>(seed, signer, &met));
                     if let Err(e) = failed {
                         eprintln!("AUTHZ_SEED={seed}");
                         next.store(seeds, Ordering::Relaxed);
@@ -248,7 +370,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
     let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
     println!(
         "{seeds} lives in {:?}: {} epochs, {} starts, {} unfinished, {} unsigned, {} refused, \
-         {} broken, {} that changed nothing",
+         {} broken, {} that changed nothing, {} new keys, {} new CRLs, {} moves",
         began.elapsed(),
         count(&met.epochs),
         count(&met.starts),
@@ -257,6 +379,9 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         count(&met.refused),
         count(&met.broken),
         count(&met.idle),
+        count(&met.keys),
+        count(&met.crls),
+        count(&met.moves),
     );
     // Each of these came up often, or the lives aren't what they say.
     if seeds < 100 {
@@ -270,6 +395,9 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         &met.refused,
         &met.broken,
         &met.idle,
+        &met.keys,
+        &met.crls,
+        &met.moves,
     ] {
         assert!(count(met) >= seeds / 10);
     }
