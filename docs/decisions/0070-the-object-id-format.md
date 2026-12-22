@@ -57,7 +57,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **A node service** is a lasting role that a system server fills on every node. Its ID names the role, never the process that fills it.
    - IDs of classes `node` and `node_service` are only well-known IDs (rule 5). No sequence block mints them.
    - **Application types** use the general-purpose class, with the type as an attribute ([0027](0027-applications-extend-the-system.md), rule 4).
-   - **A group** ([0018](0018-cedar-policy-language.md), rule 3) has a class of its own, not `principal`. A group never logs in, so its ID can never be a token's subject, and the class alone shows it ([0084](0084-the-authorization-trees-format.md), rule 9).
+   - **A group** ([0018](0018-cedar-policy-language.md), rule 3) has a class of its own, not `principal`. A group never logs in, so its ID can never be a token's subject, and the class alone shows it ([0084](0084-the-authorization-trees-format.md), rule 9, proposed).
    - **Still open:** whether memory objects and jobs get classes when a server presents them ([0050](0050-ids-for-kernel-objects.md), rule 2; C22 and C49: the memory server names jobs by badge and presents no objects, [0074](0074-the-memory-server.md), rule 11), and the class of an issuer's trust registration (rule 9; C36).
    - The table's layout is fixed, so a tool can read it: each class as `0x` and four lowercase hex digits, its name in backticks. `cargo xtask idl` checks it against the library (rule 11).
 
@@ -75,7 +75,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x000a | `thread` | system | [0001](0001-object-identifiers.md); [0050](0050-ids-for-kernel-objects.md), rule 4 |
    | 0x000b | `endpoint` | system | [0001](0001-object-identifiers.md); [0050](0050-ids-for-kernel-objects.md), rule 5 |
    | 0x000c | `node_service` | system | This rule |
-   | 0x000d | `group` | system | [0084](0084-the-authorization-trees-format.md), rule 9 |
+   | 0x000d | `group` | system | [0084](0084-the-authorization-trees-format.md), rule 9, proposed |
    | 0x0100 | `app` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0101 | `deploy` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0102 | `build` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
@@ -151,7 +151,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0216–0x0218 | reserved | interface | spare | — | System interfaces |
    | 0x0219 | reserved | interface | interface | `aspis.net.link` | A network driver's interface: Ethernet frames through shared slots ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C75 |
    | 0x021a–0x0223 | reserved | interface | spare | — | System interfaces |
-   | 0x0224 | reserved | interface | interface | `aspis.tree.record` | The records of the authorization tree ([0084](0084-the-authorization-trees-format.md), rule 9). It has no methods. C27 writes it and C30 publishes it |
+   | 0x0224 | reserved | interface | interface | `aspis.tree.record` | The records of the authorization tree ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). It has no methods. C27 writes it and C30 publishes it |
    | 0x0225 | reserved | interface | interface | `aspis.block` | A disk driver's interface ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C22 |
    | 0x0226 | reserved | interface | interface | `aspis.devices` | The device manager's interface for the PCIe driver ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 1). C20b writes it |
    | 0x0227 | reserved | interface | interface | `aspis.watchdog` | The watchdog driver's interface ([0082](0082-supervision-of-system-servers.md), rule 7). C20b wrote it, and C73 published it |
