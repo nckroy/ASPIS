@@ -1131,9 +1131,9 @@ fn the_call_tables_are_the_bindings() {
     };
     let have: BTreeSet<_> = TABLES.iter().map(|t| name(t.module)).collect();
     assert_eq!(have.len(), TABLES.len());
-    // aspis.tree.record declares neither methods nor errors, so no reply can
-    // name an error of its own. Nor do aspis.boot.manifest (C19) and
-    // aspis.directory.record (C23), which have rows all the same: an input
+    // aspis.time.date and aspis.tree.record declare neither methods nor errors,
+    // so no reply can name an error of theirs. Nor do aspis.boot.manifest (C19)
+    // and aspis.directory.record (C23), which have rows all the same: an input
     // names its row by its place, so the rows stay.
     let has_messages = |m: &idl_rt::rules::Module| {
         let i = idl_repo::interface_of(m).unwrap();

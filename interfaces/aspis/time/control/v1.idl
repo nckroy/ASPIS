@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Setting the clock (ADR 0088): what a driver of a hardware clock tells
+//! the time service, and how an administrator vouches for a time.
+//!
+//! C34a writes and serves it. It stays unpublished until C35, whose
+//! ceremony asks the administrator, has used it.
+//!
+//! `before`, `after` and `at` are values of the node's virtual count, which
+//! is why the interface is [local] (ADR 0051, rule 5). Durations are in
+//! nanoseconds.
+//!
+//! Its object ID is `reserved(0x0228)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.time.control), object_id(reserved(0x0228)), version(1.0), local, groups(source, confirm)]
+interface control {
+    /// Why the hardware clock's last reading wasn't taken.
+    enum problem: u8 {
+        /// It is before the floor: the clock was set back, or lost its
+        /// time. Or a stored floor turned out to be above the time that was
+        /// confirmed.
+        before_floor = 1,
+        /// At a start, it is too far ahead of the floor to be believed.
+        far_ahead = 2,
+        /// It has moved away from where the last confirmation, or the
+        /// first reading of this run, put it.
+        jumped = 3,
+    }
+
+    /// What has become of the stored record.
+    enum store_state: u8 {
+        /// The first try at reading it isn't over.
+        loading = 1,
+        /// The node has no identity yet, and so no place to keep it.
+        no_identity = 2,
+        /// It couldn't be read or written. The service tries again.
+        failing = 3,
+        /// It was read, or there was none, and what was written since is
+        /// kept.
+        ready = 4,
+    }
+
+    /// How far to trust the hardware clock.
+    [closed]
+    struct trust {
+        /// Milliseconds to add to what it says.
+        offset_ms: i64,
+        /// How wrong that may be, in milliseconds, rounded up.
+        error_ms: u32,
+    }
+
+    /// What the service stores between runs.
+    [closed]
+    struct record {
+        /// Seconds since 1970, in UTC. The date was never earlier than this.
+        floor: i64,
+        /// Absent when nobody vouched for the hardware clock.
+        trust: trust?,
+    }
+
+    /// The caller's grant doesn't say that it is a clock.
+    [refused]
+    error not_a_clock = 1;
+
+    /// The counts are out of order, in the future, or over 10 s old, the
+    /// read took over 500 ms, or the width is over 1 s.
+    [refused]
+    error bad_reading = 2;
+
+    /// The time is before the service was built.
+    [refused]
+    error before_build = 3 { build: date };
+
+    /// The time is before the floor. `go_back` lowers it.
+    [refused]
+    error before_floor = 4 { floor: date };
+
+    /// `at` is in the future, or over an hour ago.
+    [refused]
+    error bad_moment = 5;
+
+    /// The first try at reading the stored record isn't over. That takes
+    /// 120 s at most.
+    [refused, retry(later)]
+    error loading = 6;
+
+    /// Hands in one reading of a hardware clock: at some moment between the
+    /// counts `before` and `after`, the time was `earliest` or up to `width`
+    /// nanoseconds later. What kind of clock it is follows from the caller's
+    /// grant, and nothing that it says.
+    ///
+    /// An answer without an error doesn't say that the time was taken. A
+    /// clock that nobody vouched for changes nothing, and one that has gone
+    /// astray shows in `clock`.
+    [group(source)]
+    @1 submit(earliest: date, width: u64, before: u64, after: u64)
+        error(not_a_clock, bad_reading);
+
+    /// What to show the administrator, and what became of their answers.
+    ///
+    /// - `time` is what the hardware clock said last, with its offset if it
+    ///   is trusted, and `at` the count at that moment. Without a reading,
+    ///   `time` is absent and `at` is the count now.
+    /// - `trusted` says whether somebody vouched for that clock.
+    /// - `problem` says why its last reading wasn't taken, if it wasn't.
+    /// - `store` says why nothing is stored yet, if nothing is.
+    /// - `confirmed` is the number of the last confirmation in this run of
+    ///   the service, and 0 before the first.
+    /// - `durable` is the number of the last confirmation whose record is on
+    ///   the disk, and 0 for none. `durable >= number` means that this
+    ///   answer, or a later one that replaced it, is on the disk. It is this
+    ///   one while `confirmed` is still `number`. An answer that a stored
+    ///   floor overruled never gets there, and `problem` says so.
+    [group(confirm), readonly, idempotent]
+    @2 clock() -> (
+        time: date?,
+        at: u64,
+        trusted: bool,
+        problem: problem?,
+        store: store_state,
+        confirmed: u64,
+        durable: u64,
+    );
+
+    /// The administrator vouches that it was `time` at the count `at`. "Yes,
+    /// the clock is right" passes on what `clock` gave, and "no, it is ..."
+    /// passes the right time. If the hardware clock was read lately, it is
+    /// trusted from now on, with the offset that follows.
+    ///
+    /// With `go_back` the time may be before the floor, which it lowers. It
+    /// is for someone who confirmed a date in the future by mistake.
+    ///
+    /// The answer is the confirmation's number, counted from 1 in each run
+    /// of the service. It comes before the record is on the disk: whoever
+    /// must know that waits until `clock`'s `durable` has reached the
+    /// number.
+    [group(confirm)]
+    @3 confirm(time: date, at: u64, go_back: bool) -> (number: u64)
+        error(before_build, before_floor, bad_moment, loading);
+}

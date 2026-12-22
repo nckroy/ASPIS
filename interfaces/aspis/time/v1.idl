@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The time service (ADR 0088): what the date is, and how sure the node is
+//! of it.
+//!
+//! C34a writes and serves it. It stays unpublished until C29, its first
+//! user, has used it. Whoever sets the clock speaks
+//! [aspis.time.control/1] instead.
+//!
+//! **It is for dates.** `now` may step back a little from one call to the
+//! next. Whoever measures how long something takes, or waits, uses the
+//! node's count (ADR 0051, rule 6).
+//!
+//! **What the uncertainty is measured against.** It is how far the answer
+//! may be from the time that the realm's administrator vouched for, not
+//! from true UTC. On a realm's first node there is nothing else to compare
+//! with. A clock that was set 10 minutes wrong, and has kept to that since,
+//! says that it is sure.
+//!
+//! Durations are in nanoseconds. The interface isn't [local]: another node
+//! may call `now` and `status`. `wait_points` carries a capability of the
+//! kernel's, so it is for callers on the node alone.
+//!
+//! Its object ID is `reserved(0x0218)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.time), object_id(reserved(0x0218)), version(1.0), groups(read)]
+interface time {
+    /// How the clock is doing. A reader treats a state it doesn't know as
+    /// one without a time.
+    enum state: u8 {
+        /// Nobody has vouched for a time yet in this run of the service, and
+        /// no stored record has either.
+        unset = 1,
+        /// A trusted clock agreed a moment ago, and the uncertainty is
+        /// small.
+        synchronized = 2,
+        /// There is a time, but no clock agrees with it any more, or there
+        /// is no clock. The uncertainty grows.
+        holdover = 3,
+        /// The uncertainty has grown past what anybody may rely on, or the
+        /// clock jumped.
+        unsynchronized = 4,
+    }
+
+    /// There is no time that may be relied on: the state is `unset` or
+    /// `unsynchronized`.
+    [refused]
+    error no_time = 1 { state: state };
+
+    /// The date now, if it may be relied on. The true value of what was
+    /// vouched for is within `uncertainty` nanoseconds of `time`, on either
+    /// side.
+    ///
+    /// The answer may be a little earlier than the last one. It was right
+    /// when the service gave it, so a caller adds the time that the answer
+    /// took. `aspis_time::client` does that.
+    [group(read), readonly, idempotent]
+    @1 now() -> (time: date, uncertainty: u64) error(no_time);
+
+    /// The state, and the best guess at the date even when it may not be
+    /// relied on: for people and for logs. `time` and `uncertainty` are
+    /// absent when there is no guess. The date is never before `floor`,
+    /// which only an administrator can lower.
+    [group(read), readonly, idempotent]
+    @2 status() -> (state: state, time: date?, uncertainty: u64?, floor: date);
+
+    /// An eventcount that advances whenever the state changes, when an
+    /// administrator confirms a time, and when `durable` or `store` of
+    /// [aspis.time.control/1.clock] changes. To miss no change, read its
+    /// count first, then ask, then wait for a higher count.
+    [group(read), readonly, idempotent]
+    @3 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+}

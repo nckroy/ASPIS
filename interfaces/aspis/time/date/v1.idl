@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A date (ADR 0088): one type, which every interface that carries or
+//! stores a date imports. It has no methods.
+//!
+//! It is a file of its own because a published interface may import only
+//! published ones, and files hold dates before the time service's methods
+//! are settled. C34a writes it, and it is published with the first
+//! published interface that imports it.
+//!
+//! A date that isn't known is an absent field, never zero. There is no
+//! field for leap seconds. `aspis_time::Date` checks what the type can't
+//! say.
+//!
+//! It is [local] because nobody binds it. A date itself crosses between
+//! nodes in the interfaces that import it.
+//!
+//! Its object ID is `reserved(0x0229)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.time.date), object_id(reserved(0x0229)), version(1.0), local]
+interface date {
+    /// A date in Coordinated Universal Time (UTC).
+    [closed]
+    struct date {
+        /// Seconds since 1970-01-01T00:00:00Z, leap seconds not counted.
+        seconds: i64,
+        /// Nanoseconds, below 10^9.
+        nanos: u32,
+    }
+}

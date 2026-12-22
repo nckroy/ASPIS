@@ -1246,8 +1246,8 @@ mod tests {
         assert!(p[0].contains("rule 5's well-known table"), "{p:?}");
         // A row the library doesn't have.
         let p = tables_against_library(&edited(
-            "| 0xf002–0xffff | node | — | spare |",
-            "| 0xf002–0xfffe | node | — | spare | — | |\n   | 0xffff | node | — | spare |",
+            "| 0xf003–0xffff | node | — | spare |",
+            "| 0xf003–0xfffe | node | — | spare | — | |\n   | 0xffff | node | — | spare |",
         ));
         assert!(p.iter().any(|p| p.contains("rule 5's")), "{p:?}");
         // A class row whose range differs from the library's.
