@@ -417,6 +417,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-virtio"
+version = "0.1.0"
+
+[[package]]
 name = "atlas"
 version = "0.1.0"
 dependencies = [

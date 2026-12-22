@@ -33,6 +33,7 @@ members = [
     "crates/boot",
     "crates/devices",
     "crates/pci",
+    "crates/virtio",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",

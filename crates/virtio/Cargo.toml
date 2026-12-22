@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-virtio"
+description = "The virtio drivers' library: the modern transport over PCI and the split virtqueue, against a device that isn't trusted (ADR 0075, rules 6 and 8)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/queue 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "transport"
+path = "tests/transport.rs"
+
+[[test]]
+name = "queue"
+path = "tests/queue.rs"
+
+[[test]]
+name = "order"
+path = "tests/order.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"
