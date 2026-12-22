@@ -741,7 +741,9 @@ fn check_test_markers() {
         }
     }
     let initfs = fs::read(out.join("initfs.img")).unwrap();
-    check_test_programs(&initfs, "test-child").unwrap_or_else(|e| fail(e));
+    for child in ["test-child", "test-call"] {
+        check_test_programs(&initfs, child).unwrap_or_else(|e| fail(e));
+    }
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 

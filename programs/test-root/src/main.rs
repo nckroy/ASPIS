@@ -8,7 +8,7 @@
 //! place of the production placeholder, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R18 in
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R23 in
 //! order, reports `STEP | n` through the test trap as each passes, then
 //! [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
@@ -34,6 +34,11 @@
 //! | R16 | Hardware debugging end to end, as the child's fault handler: a breakpoint, stepped over (unset, step, set), a watchpoint and a 3-instruction step, each fault's event and address |
 //! | R17 | The private clone: attach with clone memory, the clone reads the original code, a `brk #0` written into it faults, a second child of the program runs through the same address untouched and can't be debugged without a job of its own; detach while the child is stopped at the `brk`, with a breakpoint, a step and a suspend set: the child runs on to its exit, and the job's account is back |
 //! | R18 | A crash dump: a two-thread child in a job of its own faults; the program writes its dump into an anonymous object and checks it with the reader ([`dump`]) |
+//! | R19 | A child with a manager session, in root slot 6, calls `ready` on it, on the badge made for it; a child without one finds none ([`calls`]; `programs/test-call`) |
+//! | R20 | The program, as its manager, configures the context of a thread that a child made, from a capability that came with no rights; then it ends the child's session, and the child's own capability is gone |
+//! | R21 | A server announces its grant minter; a client binds with a grant minted there: refused outside the grant and for a major that isn't served, then two majors at once |
+//! | R22 | A session's duplicate has a badge of its own, and closing it leaves the first |
+//! | R23 | `end_sessions` while a client has a session: its capability is gone, another grant's session goes on, and the same grant binds again |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -59,6 +64,7 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-root is a test program: build it with `cargo xtask build --test-build`");
 
+mod calls;
 mod debugging;
 mod dump;
 
@@ -118,8 +124,12 @@ const LIBRARY: u64 = 13;
 const BRIDGE: u64 = 34;
 const FIRST_FREE: u64 = 35;
 
-/// The radix of the CNode it makes in root slot 35.
+/// The radix of the CNode it makes in root slot 35, and of the
+/// scheduling-control CNode.
 const RADIX: u8 = 7;
+
+/// The most cores the kernel brings up (its own `MAX_CORES`).
+const MAX_CORES: usize = 8;
 
 /// Where it maps the initial image to read it, and the spawn engine's
 /// windows: ranges of its own space that nothing else uses.
@@ -290,6 +300,8 @@ struct Lab<'a> {
     spare: [Option<Piece>; 8],
     /// The executables, in the initial image's object.
     child: Executable,
+    /// The server and the clients of R19 to R23's calls.
+    call: Executable,
     dirty: Executable,
     manifest: Executable,
     /// The link address of test-child's RELRO's first page.
@@ -414,13 +426,29 @@ impl Lab<'_> {
     /// object, which the caller removes after the teardown: a delivered
     /// fault holds its reply object while the thread lives.
     fn wait(&mut self, p: &Process) -> (Ended, CSlot) {
+        let (_, ended, reply_) = self.wait_any(core::iter::once(p), after_ms(WAIT_MS));
+        (ended, reply_)
+    }
+
+    /// The same, of whichever of these children faults first, by the count
+    /// `by`, and which that is.
+    fn wait_any<'p>(
+        &mut self,
+        mut of: impl Iterator<Item = &'p Process> + Clone,
+        by: Option<u64>,
+    ) -> (usize, Ended, CSlot) {
         let reply_ = self.make(Obj::Reply);
-        let d = endpoint::Calls::recv(&self.fault_ep, Slot(reply_.address), &[], after_ms(WAIT_MS));
+        let d = endpoint::Calls::recv(&self.fault_ep, Slot(reply_.address), &[], by);
         let d = match d {
             Ok(d) => d,
-            Err(e) => panic!("no fault from the child (badge {}): {e:?}", p.badge()),
+            Err(e) => panic!(
+                "no fault from the child (badge {:?}): {e:?}",
+                of.next().map(Process::badge)
+            ),
         };
-        assert_eq!(d.badge, p.badge(), "a fault from another child");
+        let Some((i, p)) = of.enumerate().find(|(_, p)| p.badge() == d.badge) else {
+            panic!("a fault from another child (badge {})", d.badge);
+        };
         let Some((site, fault)) = kmsg::decode_fault(d.data.as_slice()) else {
             panic!("a fault message that doesn't decode");
         };
@@ -441,7 +469,7 @@ impl Lab<'_> {
             raw,
             raw_len: data.len(),
         };
-        (ended, reply_)
+        (i, ended, reply_)
     }
 
     /// Tears `p` down, removes the reply object its fault held, and keeps
@@ -609,6 +637,7 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         None => panic!("test-child is shorter than its ELF header"),
     }
     let (dirty, manifest) = (exe("test-child-dirty-tail").0, exe("manifest").0);
+    let call = exe("test-call").0;
 
     // The library, from its header where the root server's LIBRARY record
     // says it is mapped.
@@ -661,6 +690,7 @@ fn lab<'a>(start: &mut Start<'_>, mut pool: Pool<256>, control: &'a [SchedContro
         cnode: first.address,
         spare: [None; 8],
         child,
+        call,
         dirty,
         manifest,
         child_relro,
@@ -1178,7 +1208,25 @@ fn refusals(l: &mut Lab<'_>) {
     l.end(p, memory, reply_);
 }
 
-/// Runs R0 to R18 (module docs).
+/// The scheduling controls that CAPS' `sched_control` leads to, one for each
+/// core that is up, and how many there are. It names the scheduling-control
+/// CNode, root slot 4: core `n`'s control is its slot `n`, `(4 << 7) | n`,
+/// which resolves the root's 57 bits and the CNode's 7 (kernel
+/// specification, "What the root server receives", the root CNode's slots).
+fn controls(start: &Start<'_>, root: CNode) -> ([SchedControl; MAX_CORES], usize) {
+    boot_cap(start, "sched_control", SCHED_CONTROL);
+    let at = |n: usize| (SCHED_CONTROL << RADIX) | n as u64;
+    let all = core::array::from_fn(|n| SchedControl::from(Slot(at(n))));
+    let is = |n: &usize| {
+        let r = cnode::Calls::identify(&root, at(*n), 64);
+        r.is_ok_and(|r| r.kind == Kind::SCHED_CONTROL)
+    };
+    let up = (0..MAX_CORES).take_while(is).count();
+    assert!(up > 0, "no scheduling control for core 0");
+    (all, up)
+}
+
+/// Runs R0 to R23 (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     let self_ = start.block.self_;
     let root = CNode::from(Slot(self_.root_cnode));
@@ -1198,13 +1246,9 @@ fn main(start: &mut Start<'_>) -> u64 {
             }
         }
     }
-    // CAPS' sched_control names the scheduling-control CNode, root slot
-    // 4; core 0's control is its slot 0, `4 << 7`, which resolves the
-    // root's 57 bits and the CNode's 7 (kernel specification, "What the
-    // root server receives", the root CNode's slots).
-    boot_cap(start, "sched_control", SCHED_CONTROL);
-    let control = [SchedControl::from(Slot(SCHED_CONTROL << RADIX))];
-    let mut l = lab(start, pool, &control);
+    let (control, up) = controls(start, root);
+    let control = &control[..up];
+    let mut l = lab(start, pool, control);
     runtime(start, root);
     passed(1);
 
@@ -1286,6 +1330,7 @@ fn main(start: &mut Start<'_>) -> u64 {
     passed(13);
 
     debugging::run(&mut l, control[0]);
+    calls::run(&mut l, &mut start.slots, control);
 
     testing::report(DONE);
     testing::end()

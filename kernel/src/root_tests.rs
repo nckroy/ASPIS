@@ -408,12 +408,12 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R18 passes, then [`DONE`]; on a
+/// `STEP | n` as each of its steps R0 to R23 passes, then [`DONE`]; on a
 /// panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 19;
+const STEPS: u64 = 24;
 const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 30 s of the
@@ -445,7 +445,7 @@ fn stopped() -> bool {
 
 /// The `root_server` test (C17b; `crate::testing`'s `ROOT_SERVER`, run
 /// once, after every registered test): resumes the test root program and
-/// checks that it reports each of its steps, R0 to R18, then ends.
+/// checks that it reports each of its steps, R0 to R23, then ends.
 ///
 /// Earlier tests reconfigure the first thread's scheduling context, and
 /// one revokes root slot 1, which the thread's root CNode came from: the
@@ -513,7 +513,8 @@ pub fn root_server() {
     thread::resume(first).unwrap_or_else(|e| panic!("can't resume the root server: {e:?}"));
     let held = driver::run_until(stopped, crate::timer::frequency() * WAIT_S);
     // The program stays as it stopped: suspended, its children gone.
-    let mut values = [0u64; 64];
+    // Room for every step, the end, and a panic's 33 words.
+    let mut values = [0u64; 128];
     let mut n = 0;
     for v in report::values_of(t.0) {
         if n < values.len() {

@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The next major of the test interface [org.example.calls/1]: a wider
+//! total, and what a test asks of the server about itself.
+
+// Its object ID is an example, as major 1's is.
+
+[id(org.example.calls), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca1-01-0006-ca11ca11ca), version(2.0), local]
+interface calls {
+    /// Adds to the same total as [org.example.calls/1.add], and says how
+    /// many times a method that adds has run, at either major.
+    @1 add(n: u64) -> (total: u64, runs: u32);
+
+    /// The badge that the call came on, which only a test has a use for.
+    [readonly]
+    @2 badge() -> (badge: u64);
+
+    /// How many capability slots the server has free, so that a client can
+    /// see that the server lost none.
+    [readonly]
+    @3 free_slots() -> (slots: u64);
+}

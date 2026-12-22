@@ -43,6 +43,7 @@ members = [
     "programs/root-server",
     "programs/test-root",
     "programs/test-child",
+    "programs/test-call",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",

@@ -312,6 +312,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-call"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
+ "idl",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-test-child"
 version = "0.1.0"
 dependencies = [
@@ -324,11 +337,13 @@ dependencies = [
 name = "aspis-test-root"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-core-dump",
  "aspis-elf",
  "aspis-interfaces",
  "aspis-kil-format",
  "aspis-rt",
+ "aspis-session",
  "aspis-spawn",
  "aspis-startup-block",
  "idl-rt",

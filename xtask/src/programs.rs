@@ -87,8 +87,9 @@ const PRODUCTION: &[Program] = &[Program {
     dirty_tail: None,
 }];
 
-/// The test image's programs: the test root program, as the root server,
-/// and the child it spawns, with its dirty-tail copy (C17b).
+/// The test image's programs: the test root program, as the root server;
+/// the child it spawns, with its dirty-tail copy (C17b); and the server and
+/// clients of its calls (C18).
 const TEST: &[Program] = &[
     Program {
         package: "aspis-test-root",
@@ -101,6 +102,12 @@ const TEST: &[Program] = &[
         name: "test-child",
         entry: "test-child",
         dirty_tail: Some("test-child-dirty-tail"),
+    },
+    Program {
+        package: "aspis-test-call",
+        name: "test-call",
+        entry: "test-call",
+        dirty_tail: None,
     },
 ];
 

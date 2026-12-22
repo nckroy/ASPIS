@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-test-call"
+description = "A server or a client of the call protocol that the test root program spawns (C18; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# in test builds (ADR 0036, rule 6) by `cargo xtask build --test-build`
+# with the `user` profile and linked with the flags its build.rs gives
+# (ADR 0035, rule 5). It doesn't build for the host, so the host test and
+# clippy lists leave it out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-test-call"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# What it tests: the call protocol over kernel IPC, and its core, whose
+# limits and services a server declares.
+aspis-session.workspace = true
+aspis-call.workspace = true
+# The runtime: the entry point, the startup block's decode, the thread
+# builder and the exit trap (K65, K81).
+aspis-rt.workspace = true
+aspis-interfaces.workspace = true
+aspis-startup-block.workspace = true
+# The generated bindings of its own interface use it.
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[build-dependencies]
+# Its own interface, org.example.calls, is generated here: in idl-fixtures,
+# which the fuzz gate links, it would change every fuzz target's binary.
+idl.workspace = true
+idl-rt.workspace = true
+
+[lints]
+workspace = true
