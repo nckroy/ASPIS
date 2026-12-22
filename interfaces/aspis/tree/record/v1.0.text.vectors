@@ -12,21 +12,6 @@ err@t-hash	[ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 errc@t-hash	[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 err@t-hash	[ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 errc@t-hash	[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
-ok@t-date	{"seconds":"0","nanos":0}
-ok@t-date	{"seconds":"1","nanos":1}
-ok@t-date	{"seconds":"-9223372036854775808","nanos":0}
-ok@t-date	{"seconds":"9223372036854775807","nanos":0}
-ok@t-date	{"seconds":"1","nanos":0}
-ok@t-date	{"seconds":"0","nanos":4294967295}
-ok@t-date	{"seconds":"0","nanos":1}
-err@t-date	{ "seconds":"0","nanos":0}
-err@t-date	{"seconds":0,"nanos":0}
-errc@t-date	{"seconds":"0","nanos":99999999999999999999}
-err@t-date	{"nanos":0,"seconds":"0"}
-err@t-date	{ "seconds":"1","nanos":1}
-err@t-date	{"seconds":1,"nanos":1}
-errc@t-date	{"seconds":"1","nanos":99999999999999999999}
-err@t-date	{"nanos":1,"seconds":"1"}
 ok@t-principal-kind	"person"
 ok@t-principal-kind	"service"
 ok@t-principal-kind	"node"

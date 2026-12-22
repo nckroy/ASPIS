@@ -9,18 +9,6 @@ t-hash = "[" t-hash---elem 31( "," t-hash---elem ) "]"
 t-hash---elem = json-uint
     ; constraint: at most 255
 
-; date
-t-date = "{" t-date--seconds "," t-date--nanos "}"
-t-date--seconds = %x22 %s"seconds" %x22 ":" t-date--seconds---value
-t-date--seconds---value = %x22 ( "-" t-date--seconds---value---neg / t-date--seconds---value---digits ) %x22
-t-date--seconds---value---neg = json-uint-nz
-    ; constraint: at most 9223372036854775808
-t-date--seconds---value---digits = json-uint
-    ; constraint: at most 9223372036854775807
-t-date--nanos = %x22 %s"nanos" %x22 ":" t-date--nanos---value
-t-date--nanos---value = json-uint
-    ; constraint: at most 4294967295
-
 ; principal_kind
 t-principal-kind---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
@@ -97,7 +85,7 @@ t-grant--may-pass-on---value = json-uint
 t-grant--highest-child = %x22 %s"highest_child" %x22 ":" t-grant--highest-child---value
 t-grant--highest-child---value = json-uint
     ; constraint: at most 65535
-t-grant--expires = %x22 %s"expires" %x22 ":" t-date
+t-grant--expires = %x22 %s"expires" %x22 ":" u1--t-date
 t-grant---unknown = %x22 "@" t-grant---unknown-tag %x22 ":" json-bytes
 t-grant---unknown-tag = json-uint
     ; constraint: in 9..65535
@@ -128,7 +116,7 @@ r-grant--may-pass-on---value = json-uint
 r-grant--highest-child = %x22 %s"highest_child" %x22 ":" r-grant--highest-child---value
 r-grant--highest-child---value = json-uint
     ; constraint: at most 65535
-r-grant--expires = %x22 %s"expires" %x22 ":" t-date
+r-grant--expires = %x22 %s"expires" %x22 ":" u1--t-date
 r-grant---a1 = "," r-grant--grantee r-grant---a2
 r-grant---a2 = "," r-grant--template r-grant---a3
 r-grant---a3 = "," r-grant--issuer r-grant---a4
@@ -301,8 +289,8 @@ t-certificate--serial---value---elem = json-uint
 t-certificate--principal = %x22 %s"principal" %x22 ":" json-id
 t-certificate--key = %x22 %s"key" %x22 ":" t-hash
 t-certificate--signed-part = %x22 %s"signed_part" %x22 ":" t-hash
-t-certificate--not-before = %x22 %s"not_before" %x22 ":" t-date
-t-certificate--not-after = %x22 %s"not_after" %x22 ":" t-date
+t-certificate--not-before = %x22 %s"not_before" %x22 ":" u1--t-date
+t-certificate--not-after = %x22 %s"not_after" %x22 ":" u1--t-date
 t-certificate--profile = %x22 %s"profile" %x22 ":" t-certificate--profile---value
 t-certificate--profile---value = json-uint
     ; constraint: at most 255
@@ -330,8 +318,8 @@ r-certificate--serial---value---elem = json-uint
 r-certificate--principal = %x22 %s"principal" %x22 ":" json-id
 r-certificate--key = %x22 %s"key" %x22 ":" t-hash
 r-certificate--signed-part = %x22 %s"signed_part" %x22 ":" t-hash
-r-certificate--not-before = %x22 %s"not_before" %x22 ":" t-date
-r-certificate--not-after = %x22 %s"not_after" %x22 ":" t-date
+r-certificate--not-before = %x22 %s"not_before" %x22 ":" u1--t-date
+r-certificate--not-after = %x22 %s"not_after" %x22 ":" u1--t-date
 r-certificate--profile = %x22 %s"profile" %x22 ":" r-certificate--profile---value
 r-certificate--profile---value = json-uint
     ; constraint: at most 255
@@ -369,3 +357,15 @@ r-entry---unknown = %x22 "@" r-entry---unknown-tag %x22 ":" json-bytes
 r-entry---unknown-tag = json-uint
     ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
     ; constraint: at most 65535
+
+; types the use lines import, read at the minor each names
+u1--t-date = "{" u1--t-date--seconds "," u1--t-date--nanos "}"
+u1--t-date--seconds = %x22 %s"seconds" %x22 ":" u1--t-date--seconds---value
+u1--t-date--seconds---value = %x22 ( "-" u1--t-date--seconds---value---neg / u1--t-date--seconds---value---digits ) %x22
+u1--t-date--seconds---value---neg = json-uint-nz
+    ; constraint: at most 9223372036854775808
+u1--t-date--seconds---value---digits = json-uint
+    ; constraint: at most 9223372036854775807
+u1--t-date--nanos = %x22 %s"nanos" %x22 ":" u1--t-date--nanos---value
+u1--t-date--nanos---value = json-uint
+    ; constraint: at most 4294967295

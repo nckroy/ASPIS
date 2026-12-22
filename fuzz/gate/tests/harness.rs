@@ -577,6 +577,11 @@ fn a_change_selects_its_targets() {
         names(&["interfaces/aspis/tree/record/v1.idl"]),
         and(&and(&idl3, judged), &["tree-record"])
     );
+    // The records import the type of a date.
+    assert_eq!(
+        names(&["interfaces/aspis/time/date/v1.idl"]),
+        and(&and(&idl3, judged), &["tree-record"])
+    );
     assert_eq!(
         names(&["interfaces/aspis/keys/record/v1.idl"]),
         and(&and(&idl3, judged), &["key-record"])

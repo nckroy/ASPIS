@@ -47,7 +47,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 | 10. Tests | C34a, C34b | The seeded tests | QEMU's part, the hook, lying servers |
 
 1. **One type for a date.**
-   - It is `date` of `aspis.time.date/1`: `seconds`, an `i64` of seconds since 1970-01-01T00:00:00Z in Coordinated Universal Time (UTC), and `nanos`, a `u32` below 10^9. Every interface that sends or stores a date is to import it. One doesn't yet: `aspis.tree.record` ([0084](0084-the-authorization-trees-format.md), rule 9, proposed) has a type of its own with the same octets, and C30 imports this one before it publishes that interface.
+   - It is `date` of `aspis.time.date/1`: `seconds`, an `i64` of seconds since 1970-01-01T00:00:00Z in Coordinated Universal Time (UTC), and `nanos`, a `u32` below 10^9. Every interface that sends or stores a date is to import it, as `aspis.tree.record` does ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). One doesn't yet: `aspis.keys.record` ([0086](0086-key-records-and-the-key-service.md), proposed) has a type of its own with the same octets, which `aspis.keys.manage` uses too. It is to import this one before it is published.
    - **A date that isn't known is an absent field,** never zero.
    - **There is no field for leap seconds,** and the count leaves them out. Continuous UTC takes effect on 20 May 2027 ([CGPM 2026, Resolution 5](https://www.bipm.org/en/cgpm-2026/resolution-5), of the General Conference on Weights and Measures).
    - The type can't say every limit. `aspis_time::Date` checks a date that comes from elsewhere: from 1970 to the end of 9999, with fewer than 10^9 nanoseconds.

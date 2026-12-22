@@ -667,7 +667,10 @@ fn sizes() {
     // The schema's own bound for an entry without unknown fields, over all
     // its arms, is that record's.
     let idl = read("interfaces/aspis/tree/record/v1.idl");
-    let checked = idl::check(&idl, &mut |_| None, &Limits::default()).unwrap();
+    let mut date = |r: &idl_rt::names::InterfaceRef<'_>| {
+        (r.name == "aspis.time.date").then(|| read("interfaces/aspis/time/date/v1.idl"))
+    };
+    let checked = idl::check(&idl, &mut date, &Limits::default()).unwrap();
     let schema = idl::schema::Schema::new(&checked, 0);
     let mut types = Types::new(&checked.model);
     let mut entries = 0;

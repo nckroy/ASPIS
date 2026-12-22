@@ -16,6 +16,8 @@ edition 2026;
 //! Its object ID is `reserved(0x0224)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
+use aspis.time.date/1.0.{date};
+
 [id(aspis.tree.record), object_id(reserved(0x0224)), version(1.0), local]
 interface record {
     /// Most groups a principal or a group is directly in.
@@ -32,15 +34,6 @@ interface record {
 
     /// A hash of the tree's: SHA3-256.
     alias hash = array<u8, 32>;
-
-    /// A date in Coordinated Universal Time (UTC).
-    [closed]
-    struct date {
-        /// Seconds since 1970.
-        seconds: i64,
-        /// Nanoseconds, below 10^9.
-        nanos: u32,
-    }
 
     /// What a principal is. A reader treats a principal of a kind it
     /// doesn't know as not active.
