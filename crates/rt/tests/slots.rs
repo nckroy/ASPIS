@@ -193,7 +193,7 @@ fn no_slot_given_back_is_lost() {
 
     // Past TRACKED, the list keeps FREE, and the last slot given steps
     // the next down.
-    let mut wide = Slots::over(&child_wide(), 5 << 60, 10).unwrap();
+    let mut wide = Slots::over(&child_wide(), 5 << 60, 11).unwrap();
     let given: Vec<_> = (0..TRACKED + FREE as u64 + 4)
         .map(|_| wide.alloc().unwrap())
         .collect();
@@ -208,8 +208,46 @@ fn no_slot_given_back_is_lost() {
     assert_eq!(wide.available(), before + FREE as u64 + 1);
 }
 
+/// So with a larger table (`aspis_spawn::Session::set_table_bits`): one of
+/// 1,024 slots, the memory server's, loses none in any order. Its slots split
+/// between two threads as those of a small one do.
+#[test]
+fn a_larger_table_loses_no_slot_either() {
+    for radix in [9, 10] {
+        let shape = SelfRecord {
+            radix,
+            guard_size: 64 - radix,
+            ..child()
+        };
+        let last = (1 << radix) - 1;
+        let mut slots = Slots::from_self(&shape).unwrap();
+        let all = slots.available();
+        assert_eq!(all, last + 1 - 128);
+        assert_eq!(slots.slot(last + 1), None);
+        let mut given: Vec<_> = std::iter::from_fn(|| slots.alloc()).collect();
+        // Each slot is its own address, in one level of 64 bits.
+        assert!(given.iter().all(|s| s.address == s.index && s.depth == 64));
+        assert_eq!(given.last().unwrap().address, last);
+        assert_eq!((given.len() as u64, slots.available()), (all, 0));
+        // An order with no pattern: far more than FREE lie freed at once.
+        let mut n = 0x9e37_79b9_u64;
+        while !given.is_empty() {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let i = (n >> 33) as usize % given.len();
+            assert!(slots.free(&given.swap_remove(i)));
+        }
+        assert_eq!((slots.available(), slots.remaining()), (all, all));
+        let mut part = slots.split_off(all / 2).unwrap();
+        let theirs: Vec<_> = std::iter::from_fn(|| part.alloc()).collect();
+        assert_eq!(theirs.last().unwrap().address, last);
+        assert!(theirs.iter().all(|s| !slots.free(s)), "not the first's");
+        assert!(theirs.iter().all(|s| part.free(s)));
+        assert_eq!(slots.available() + part.available(), all);
+    }
+}
+
 /// A root of radix 4 and guard 0, which leaves 60 bits: room for a CNode
-/// of radix 10 in a root slot.
+/// of radix 11 in a root slot.
 fn child_wide() -> SelfRecord {
     SelfRecord {
         root_cnode: 1 << 60,

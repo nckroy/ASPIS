@@ -6,7 +6,7 @@
 //!
 //! [`Slots`] is a bump allocator over the slots of one CNode, which keeps
 //! every slot given back: one bit each for the first [`TRACKED`], which
-//! covers a CNode of radix 8 or less whole, and a list of [`FREE`] for
+//! covers a CNode of radix 10 or less whole, and a list of [`FREE`] for
 //! the rest; and when the last slot given comes back, the next to give
 //! steps down. [`Slots::from_self`] covers the root CNode from SELF's
 //! first free slot to its last; [`Slots::over`] covers a CNode of guard 0
@@ -42,7 +42,7 @@
 //! with radix `r` and guard 0, has slot `k` at address `((p << r) | k) <<
 //! (64 − d − r)`, and a CNode operation names that slot by index `(p << r)
 //! | k` at depth `d + r`. The root is the CNode with `p` its guard and `d`
-//! its guard size. For a spawned process (radix 8, guard size 56) a slot's
+//! its guard size. For a spawned process (radix 8 to 12, guard size 64 − radix) a slot's
 //! address is its index. For the root server (radix 7, guard size 50) a
 //! root slot's index is `r` at depth 57, and its address the bridge's,
 //! `(34 << 7) | r`: the root's 57 bits reach the bridge in root slot 34,
@@ -51,8 +51,9 @@
 //! **A spawned process's root can't grow.** Its root CNode resolves all 64
 //! bits in one level, so no CNode in its slots can be reached by an
 //! invocation, and [`Slots::over`] and [`crate::cspace::make_cnode`]
-//! refuse every one: its slots are SELF's first free slot, 128, to 255
-//! (kernel specification, "A spawned process's slots").
+//! refuse every one: its slots are SELF's first free slot, 128, to its
+//! root's last, 255 unless its spawner gave it a larger table (kernel
+//! specification, "A spawned process's slots").
 //!
 //! Slots are a process's to share out: the allocator isn't locked, so a
 //! program that allocates from more than one thread gives each its own
@@ -63,8 +64,9 @@ use aspis_interfaces::aspis::kernel::cnode::v1 as cnode;
 use aspis_startup_block::SelfRecord;
 
 /// The slots below this offset a [`Slots`] keeps one bit each for, so it
-/// never drops one given back: every slot of a CNode of radix 8 or less.
-pub const TRACKED: u64 = 256;
+/// never drops one given back: every slot of a CNode of radix 10 or less, as
+/// the memory server's is. The bits take 128 octets.
+pub const TRACKED: u64 = 1024;
 
 /// The slots at or past [`TRACKED`] a [`Slots`] remembers as freed, besides
 /// the last one given, which it takes back by stepping down.
