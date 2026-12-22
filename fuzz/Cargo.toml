@@ -30,7 +30,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = [".", "gate", "alloc", "cedar", "x509-oracle"]
+members = [".", "gate", "alloc", "cedar", "x509-oracle", "quinn-oracle"]
 
 # As the product workspace's, with cargo-fuzz's `--cfg fuzzing`.
 [workspace.lints.rust]
@@ -501,6 +501,13 @@ bench = false
 [[bin]]
 name = "net-stack"
 path = "fuzz_targets/net-stack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "quic-datagram"
+path = "fuzz_targets/quic-datagram.rs"
 test = false
 doc = false
 bench = false

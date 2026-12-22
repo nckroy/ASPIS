@@ -955,12 +955,17 @@ pub fn in_shard(index: usize, (i, n): (usize, usize)) -> bool {
 }
 
 /// The source directories a target's coverage is reported on: the
-/// `src/` of each crate in its `paths` (`crates/<name>`). Grammar files,
+/// `src/` of each crate in its `paths` (`crates/<name>`, or
+/// `third_party/<name>` for one that is vendored). Grammar files,
 /// `extra_paths` and the harness's own code aren't counted.
 pub fn coverage_dirs(t: &Target) -> Vec<String> {
     t.paths
         .iter()
-        .filter(|p| p.strip_prefix("crates/").is_some_and(|c| !c.contains('/')))
+        .filter(|p| {
+            let name = p.strip_prefix("crates/");
+            let name = name.or_else(|| p.strip_prefix("third_party/"));
+            name.is_some_and(|c| !c.contains('/'))
+        })
         .map(|p| format!("{p}/src"))
         .collect()
 }

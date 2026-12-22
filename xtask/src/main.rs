@@ -1441,6 +1441,13 @@ fn host_tests() {
     );
     names_tests();
     crypto_tests();
+    // QUIC and TLS between nodes (C29), on their own as in `lint`.
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .args(["test", "--locked", "--quiet"])
+            .args(["-p", "aspis-quic", "-p", "aspis-quic-std"]),
+    );
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
     // rule 7), and Cedar's judgment of the generated schemas (ADR 0085,
@@ -1468,6 +1475,16 @@ fn host_tests() {
             .args(["test", "--locked", "--quiet", "--manifest-path"])
             .arg(fuzz::MANIFEST)
             .args(["-p", "x509-oracle", "--target-dir"])
+            .arg(fuzz::host_target_dir()),
+    );
+    // aspis-quic against the published quinn-proto, and its heap (C29). It
+    // is a command of its own for the same reason: it builds quinn-proto
+    // and aspis-crypto with its own features.
+    run_cmd(
+        fuzz::cargo()
+            .args(["test", "--locked", "--quiet", "--manifest-path"])
+            .arg(fuzz::MANIFEST)
+            .args(["-p", "quinn-oracle", "--target-dir"])
             .arg(fuzz::host_target_dir()),
     );
 }
@@ -2278,8 +2295,9 @@ fn check_crypto_families() {
 /// `fuzz/gate`, builds aspis-crypto with it, so the `crypto-` targets
 /// open AES-128-GCM and the differential compares AES-128-GCM and the AES
 /// masks with libcrux (rule 8); the fuzz workspace is its own build, so
-/// the feature reaches no product crate. C29's QUIC joins when it needs it.
-const CRYPTO_QUIC_USERS: &[&str] = &["fuzz/gate/Cargo.toml"];
+/// the feature reaches no product crate. `crates/quic` is QUIC itself (C29):
+/// Initial packets are under AES-128-GCM, with keys that anyone can derive.
+const CRYPTO_QUIC_USERS: &[&str] = &["crates/quic/Cargo.toml", "fuzz/gate/Cargo.toml"];
 
 /// Fails if a manifest outside [`CRYPTO_QUIC_USERS`] turns on aspis-crypto's
 /// `quic` feature. Cargo merges features across a build, so naming `quic`
@@ -2581,6 +2599,34 @@ fn x509_dependencies() {
     let forbidden = [CRYPTO_FORBIDDEN, X509_FORBIDDEN].concat();
     let count = no_std_tree("aspis-x509", &[], &forbidden, "ADR 0083, rule 2");
     eprintln!("xtask: aspis-x509's {count} crates bring in no std, randomness or other X.509 code");
+}
+
+/// The crates that aspis-quic must not bring in (ADR 0008, rule 4; ADR
+/// 0069, rules 1 and 2): other cryptography, and the system's randomness.
+/// `rand` isn't here, unlike in [`CRYPTO_FORBIDDEN`]: quinn-proto draws
+/// packet number gaps from it, seeded by its caller.
+const QUIC_FORBIDDEN: &[&str] = &[
+    "getrandom",
+    "ring",
+    "untrusted",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "rustls-webpki",
+];
+
+/// Fails if aspis-quic's tree, for the target without std, holds a crate of
+/// [`QUIC_FORBIDDEN`], or if the lock file names one of those that are other
+/// cryptography, which nothing in the product may bring in.
+fn quic_dependencies() {
+    let count = no_std_tree("aspis-quic", &[], QUIC_FORBIDDEN, "ADR 0069, rules 1 and 2");
+    let lock = fs::read_to_string(root().join("Cargo.lock"))
+        .unwrap_or_else(|e| fail(format!("Cargo.lock: {e}")));
+    for name in QUIC_FORBIDDEN.iter().filter(|name| **name != "getrandom") {
+        if lock.contains(&format!("name = \"{name}\"\n")) {
+            fail(format!("Cargo.lock names {name} (ADR 0069, rule 2)"));
+        }
+    }
+    eprintln!("xtask: aspis-quic's {count} crates bring in no other cryptography or randomness");
 }
 
 /// The number of crates `package` depends on, built with the arguments
@@ -2922,6 +2968,22 @@ fn lint() {
             );
         }
     }
+    // aspis-quic and what it takes from std (C29). They are commands of
+    // their own because aspis-quic turns on aspis-crypto's `quic`, which
+    // would bring AES-128 to every crate checked beside it.
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--all-targets"])
+            .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["--", "-D", "warnings"]),
+    );
+    run_cmd(
+        cargo()
+            .args(["build", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["-p", "quinn-proto"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // aspis-x509 as a program links it, without its `testing` feature,
     // which its own tests turn on in the run above (C28).
     run_cmd(
@@ -3036,6 +3098,7 @@ fn lint() {
     );
     crypto_dependencies();
     x509_dependencies();
+    quic_dependencies();
     production_dependencies();
     // The kernel and the stub need the build's inputs: lint against them.
     let out = build(Flavor::Production);

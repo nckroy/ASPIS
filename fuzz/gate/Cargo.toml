@@ -120,6 +120,10 @@ aspis-net = { path = "../../crates/net", features = ["testing"] }
 # target lists where the two differ. It and `managed`, which it needs, are
 # 0BSD (../deny.toml).
 smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv6", "socket-udp"] }
+# C29's vendored quinn-proto, for `quic-datagram`, which brings its own
+# keys: without TLS. `fuzz/quinn-oracle` tests it with aspis-quic.
+quinn-proto = { path = "../../third_party/quinn-proto" }
+bytes = { version = "1.12.2", default-features = false }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
@@ -201,3 +205,7 @@ path = "tests/core_dump.rs"
 [[test]]
 name = "tree"
 path = "tests/tree.rs"
+
+[[test]]
+name = "quic_heap"
+path = "tests/quic_heap.rs"

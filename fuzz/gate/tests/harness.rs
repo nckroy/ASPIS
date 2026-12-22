@@ -653,12 +653,23 @@ fn a_change_selects_its_targets() {
     let boot = names(&["interfaces/aspis/boot/manifest/v1.idl"]);
     assert_eq!(boot.last(), Some(&"boot-manifest"));
     // The root manifest pins aspis-crypto's primitives, their versions and
-    // features, in `[workspace.dependencies]`, initfs's SHA-512, and
-    // aspis-x509's decoder; a crate's own manifest isn't the root one.
+    // features, in `[workspace.dependencies]`, initfs's SHA-512,
+    // aspis-x509's decoder, and the vendored quinn-proto's `bytes`; a
+    // crate's own manifest isn't the root one.
     assert_eq!(
         names(&["Cargo.toml"]),
-        and(&and(&and(&own, &["initfs-parse"]), &x509), &last)
+        and(
+            &and(&and(&and(&own, &["initfs-parse"]), &x509), &last),
+            &["quic-datagram"]
+        )
     );
+    // C29's vendored quinn-proto, and what it has in place of std.
+    for file in [
+        "third_party/quinn-proto/src/frame.rs",
+        "crates/quic-std/src/lib.rs",
+    ] {
+        assert_eq!(names(&[file]), ["quic-datagram"], "{file}");
+    }
     // C28's crate, its goldens among it.
     assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
     assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509);
@@ -979,9 +990,9 @@ fn nightly_shards() {
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
-    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each. At 65 targets a
-    // shard would hold 9 (466 s), and a ninth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's one to 63, 8
+    // or 7 each. At 65 targets a shard would hold 9 (466 s), and a ninth
+    // comes (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1101,6 +1112,10 @@ fn coverage_is_counted_on_the_parsers() {
     for name in ["net-frame", "net-stack"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }
+    assert_eq!(
+        dirs("quic-datagram"),
+        ["third_party/quinn-proto/src", "crates/quic-std/src"]
+    );
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

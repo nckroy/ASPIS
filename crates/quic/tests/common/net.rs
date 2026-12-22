@@ -42,7 +42,8 @@ impl Peer {
     pub fn first_key() -> CompositeSigningKey {
         Self::generate("first")
     }
-    fn generate(name: &str) -> CompositeSigningKey {
+    /// A private key by its name.
+    pub fn generate(name: &str) -> CompositeSigningKey {
         CompositeSigningKey::generate(&Self::expand(name, 0)).expect("a key")
     }
     fn new(name: &str) -> Self {
