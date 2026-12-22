@@ -74,6 +74,19 @@ pub fn record(
         },
     )
     .map_err(|r| refused(m, r))?;
+    Ok((encoded(m)?, sums))
+}
+
+/// The record of a manifest that decodes and that every root server
+/// refuses, for the boot test: its one entry's executable is in no image.
+/// Nothing checks it here.
+pub fn broken() -> Result<Vec<u8>, String> {
+    let entry = table::Entry::server("broken", "no-such-executable");
+    encoded(&table::manifest(vec![entry]))
+}
+
+/// The record of `m`, unchecked but for what it decodes to.
+fn encoded(m: &Manifest<'_>) -> Result<Vec<u8>, String> {
     let len = aspis_boot::encoded_len(m).map_err(|e| format!("encoding: {e:?}"))?;
     let mut octets = vec![0; len];
     aspis_boot::encode(m, &mut octets).map_err(|e| format!("encoding: {e:?}"))?;
@@ -81,7 +94,7 @@ pub fn record(
     if back != *m {
         return Err("its own record decodes to another manifest".to_owned());
     }
-    Ok((octets, sums))
+    Ok(octets)
 }
 
 /// The line the build prints for a record.

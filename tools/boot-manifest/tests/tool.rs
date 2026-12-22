@@ -258,6 +258,33 @@ fn two_runs_write_the_same_octets() {
     }
 }
 
+/// The broken manifest decodes, and both root servers refuse it for its one
+/// reason, whatever the image holds.
+#[test]
+fn the_broken_manifest_is_refused() {
+    let d = dir("broken");
+    let elf = d.join("root-server.elf");
+    std::fs::write(&elf, Writer::program().build()).expect("written");
+    let program = format!("root-server={}", elf.display());
+    let out = d.join("out");
+    let o = run(&[
+        "--broken",
+        "--test",
+        "--out",
+        out.to_str().unwrap(),
+        &program,
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    let octets = std::fs::read(&out).expect("written");
+    let m = decode(&octets).expect("decodes");
+    for flavor in [Flavor::Production, Flavor::Test] {
+        assert_eq!(
+            record(&m, flavor, &programs(["root-server"])).expect_err("refused"),
+            "the entry broken names an executable that the image doesn't have"
+        );
+    }
+}
+
 #[test]
 fn bad_arguments_fail() {
     let d = dir("bad-arguments");
@@ -268,6 +295,11 @@ fn bad_arguments_fail() {
         (&["--empty"][..], "--out FILE is missing"),
         (&["--out"], "--out needs a file"),
         (&["--out", out_, "server"], "what is server?"),
+        (&["--out", out_, "--broken"], "--broken is for a test build"),
+        (
+            &["--out", out_, "--broken", "--test", "--empty"],
+            "--broken is for a test build",
+        ),
         (&["--out", out_, "--what=x"], "what is --what=x?"),
         (
             &["--out", out_, "a=/there/is/no/such/file"],
