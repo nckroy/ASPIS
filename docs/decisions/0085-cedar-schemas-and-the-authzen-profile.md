@@ -4,7 +4,7 @@
 # 0085. Cedar schemas from the IDL, and the ASPIS AuthZEN profile
 
 - **Status:** Proposed
-- **Date:** 2026-12-21
+- **Date:** 2026-12-21, updated 2026-12-22
 
 ## Context
 
@@ -47,11 +47,13 @@ Claude drafted this record from the research for milestone M4 (the first node of
 ## Decision
 
 1. **One schema fragment for each interface major.**
-   - The IDL compiler reads a major at its newest minor, since minors only add, and writes its fragment as plain Cedar schema text. It is committed beside the IDL file, as `v<M>.cedarschema`, and CI (continuous integration) regenerates and compares it.
+   - The IDL compiler reads a major at its newest minor, since minors only add, and writes its fragment as plain Cedar schema text. It is committed beside the IDL file, as `v<M>.cedarschema`, and CI (continuous integration) regenerates and compares it: `cargo xtask idl` runs `idlc schema`.
+   - **A major with neither methods nor object types** has nothing to say to Cedar, and gets no fragment.
    - **Whoever writes fragments joins them.** Which types an action applies to comes from every file in the set, so the compiler takes the whole set and writes all its fragments. A PDP only loads plain Cedar and joins it.
    - **A new type rewrites other fragments.** When a type that implements an existing interface arrives, that interface's fragment changes too. Both are written in one batch, so no signed root holds half of the change ([0016](0016-authorization-sparse-merkle-tree.md), rule 4).
    - **The join refuses**, and names the interface at fault: a type declared twice; a parent or an `[entity(...)]` type declared nowhere; `implements(...)` of an interface that isn't in the set or has no actions; the same major twice; a type under `aspis.` from an interface that isn't under `aspis.`; and any declaration of `aspis.principal` or `aspis.group`. Who owns any other prefix is D110's.
-   - A fragment is at most 49,152 octets. The compiler stops at the first octet over that, because structs inside structs are written in place and can grow without end.
+   - A fragment is at most 49,152 octets. Its comment lines count. The compiler stops at the first octet over that, because structs inside structs are written in place and can grow without end.
+   - **Nothing in the schema says that a fragment is missing,** unless another fragment names a type in it. A PDP that must notice one needs a list of them, which C30 and C33 keep.
 2. **Two additions to the IDL** ([0067](0067-the-aspis-idl.md), rule 5).
    - **`implements(name/major, ...)`** on an object type names the interface majors that objects of the type serve. A file's own interface isn't implied: leaving it out fails closed, since no policy can then allow the action on that type. The list is fixed once published. Letting it grow in a minor later would break nothing.
    - **`[entity(type)]`** on an object type's own attribute, of type `id` or `seq<id, N>`, says that the ID is an entity of that type. Then a policy can say `resource.owner == principal`. Any other ID is a string to Cedar.
@@ -77,30 +79,34 @@ Claude drafted this record from the research for milestone M4 (the first node of
    - 64-bit integers are strings, as in the IDL's JSON mapping, because I-JSON (Internet JSON) can't hold them all as numbers.
    - Cedar's entity tags aren't used.
 4. **What gets actions.**
-   - **Every method of every interface**, but for two kinds. A `[kernel]` interface has no actions, because the kernel never asks a PDP. Neither does an interface of messages the kernel sends ([0063](0063-names-and-the-canonical-call-text.md), rule 3). A `[local]` interface has actions like any other.
+   - **Every method of every interface**, but for two kinds. A `[kernel]` interface has no actions, because the kernel never asks a PDP. Neither does an interface of messages the kernel sends ([0063](0063-names-and-the-canonical-call-text.md), rule 3). A `[local]` interface has actions like any other. An object type becomes an entity type whether or not its file's interface has actions.
    - **Each action lists the object types that implement its major.** If none does, no request can use it, and nothing else fails.
    - **`*` is never an action**, and a group covers one major only. A policy that covers two majors names both groups.
    - **`discover`** applies to every object type, and is evaluated against the object being discovered, never against the catalog. Until a catalog interface declares it as a method, the fragment of `aspis.pdp/1` declares `aspis.catalog/1/discover`. C51 confirms the name.
    - **Principals and groups** are `aspis::principal`, whose one attribute is its `kind` (person, service, node or external), and `aspis::group`. Both can be in a group. They and the context's type are part of `aspis.pdp/1`'s fragment, since that interface defines what a PDP is asked.
 5. **A group may grow in a minor (working default; Q16 is open).**
    - A grant names the group, so it covers a method that a later minor adds to the group.
-   - `idlc check` and `idlc lock` print each method that a minor adds to a group an earlier minor has, so that a reviewer sees the widening. It is a note, never an error.
+   - `idlc check` and `idlc lock` print each method that a minor adds to a group an earlier minor has, so that a reviewer sees the widening. It is a note, never an error, and there is none for an interface without actions.
    - The realm's audit log records the widening when the new fragment is written. C30 and C33 build that.
 6. **`aspis.pdp/1` carries AuthZEN's JSON unchanged, as text.**
-   - It has four methods: `evaluate`, `evaluations`, `search_subject` and `search_action`. Requests and answers are at most 65,536 octets each. It takes the reserved number `0x021e` ([0070](0070-the-object-id-format.md), rule 5), and C32 serves and publishes it. Resource search has no method number yet ([0019](0019-authzen-decision-protocol.md), rule 9; C61).
+   - It has four methods: `evaluate`, `evaluations`, `search_subject` and `search_action`. Requests and answers are at most 65,536 octets each. A PDP that can't read a request, or can't answer it whole, gives the error `bad_request`. The interface takes the reserved number `0x021e` ([0070](0070-the-object-id-format.md), rule 5), and C32 serves and publishes it. Resource search has no method number yet ([0019](0019-authzen-decision-protocol.md), rule 9; C61).
    - Both sides are `[sensitive]`: they hold token claims and other people's access.
-   - **One `no_std` library**, `aspis-authzen`, writes requests and reads answers for every manager. It escapes every string, so no attribute's value can add a member to a request. A request that doesn't fit is an error, and never a shortened request.
+   - **One `no_std` library**, `aspis-authzen`, writes requests and reads answers for every manager. It escapes every string, so no attribute's value can add a member to a request. A request that doesn't fit is an error, and never a shortened request. So is one with a string that ASPIS may not hold: the library never replaces a character, since the changed string could match another policy.
+   - **Its limits:** 64 questions in a batch, 64 scopes, 64 direct parents, 64 members in an object's `properties` (`@parents` is one of them), and attributes nested 8 deep. An answer names at most 128 `policies` and 512 `depends`, and a search page holds at most 256 results.
    - **The reader is strict.** The whole answer must be I-JSON, with no name given twice in one object. Whatever it refuses means no.
-   - **A batch** is checked whole before its first decision counts. AuthZEN's answers carry no index, so a batch with the wrong number of answers is refused.
+   - **Its grammar** is `grammars/authzen.abnf`: the requests as the library writes them, and the answers as a PDP writes them. The reader takes more, such as members in another order. It is a parser at a trust boundary, with the fuzz target `authzen-answer` ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 4).
+   - **A batch** is checked whole before its first decision counts. AuthZEN's answers carry no index, so a batch with the wrong number of answers is refused. With a semantic that stops early, the answer that stops the batch must be the last.
    - **A manager sends an object's direct parents** as the resource property `@parents`. No attribute's name can begin with `@`, so none can collide with it. A PDP that can't complete the chain above them denies. How a manager learns that its object was linked or unlinked is C39's.
 7. **One member, `aspis`, in AuthZEN's context.** A reader has one place to look, and nothing collides with AuthZEN's drafts.
    - **In a request:** `token`, with the verified claims `iss`, `scopes` and `exp`, and `acr` and `auth_time` when the token has them; `channel`, `"local"` or `"remote"`, with the remote `node`; and `min_epoch`, the oldest tree the caller accepts.
    - **In an answer:** `policies`, `depends` and `epoch`, and on a denial `step_up` (`acr_values` and `max_age`) and `reason`.
-   - **A permit** needs `policies`, `depends` and `epoch`, and its epoch isn't below `min_epoch`. A permit with a member that the reader doesn't know, or with a hint that belongs to a denial, is refused.
-   - **A denial** needs nothing more, and one with unknown members is still a denial. Unknown members outside the context are ignored, as AuthZEN asks (section 10.1.1).
+   - **Not there yet:** the federation topology and the trust marks that [0018](0018-cedar-policy-language.md), rule 3 also names. No verified token brings them before C59, which adds them to both sides as optional members. Until then no policy can name them. The tree's epoch isn't in Cedar's context either: a PDP checks it before it asks Cedar, and no policy reads it.
+   - **Every integer** in `aspis` is a string of digits, as rule 3 writes 64-bit integers.
+   - **A permit** needs `policies`, with at least one path, `depends` and `epoch`, and its epoch isn't below `min_epoch`. A permit with a member that the reader doesn't know, or with a hint that belongs to a denial, is refused.
+   - **A denial** needs nothing more, and one with unknown members is still a denial. One whose known members have the wrong shape is refused, which is no permit either. A `step_up` has at least one of its two members, as RFC 9470 (step-up authentication) has them. Unknown members outside the context are ignored, as AuthZEN asks (section 10.1.1).
 8. **`depends` lists everything else the answer relied on.**
    - `policies` holds the policies that determined the decision. `depends` holds the rest: the principal, its groups at every level, and the grants above a grant that was passed on.
-   - Both are lists of paths in the authorization tree: a tree's number and a key, 33 octets, written as 66 lowercase hex digits. The proposed record 0084, the authorization tree's format, defines them. It isn't merged yet.
+   - Both are lists of paths in the authorization tree: a tree's number and a key, 33 octets, written as 66 lowercase hex digits, of which the first is `0`. The proposed record 0084, the authorization tree's format, defines them. It isn't merged yet.
    - **A manager tags each session with both lists.** When a new root changes or removes any path in either, or changes any realm-wide policy, a new one included, the manager asks again or ends the session. So taking a person out of a group ends what the group gave them, which the determining policies alone would miss.
    - A PDP that can't fit every path refuses the call. It never shortens `depends`.
 9. **The token ceiling is one realm-wide `forbid`.**
@@ -117,25 +123,27 @@ Claude drafted this record from the research for milestone M4 (the first node of
 11. **A remote caller presents its token once,** when it binds to the PDP, and then uses the session. Calls carry no token, as [0015](0015-jwt-tokens-and-oidc-identity.md), rule 1 says.
 12. **Checked against Cedar itself, on the build host.**
     - **The policies that ship** with the realm ceremony's tool are validated there, in Cedar's strict mode. The ceremony fills in names only, so the node needs no validator for it (C35).
-    - **Cedar is the oracle, never a dependency of shipped code here.** A test crate in the `fuzz/` workspace, with a lock file of its own, loads every fragment with unmodified `cedar-policy` 4.16.0. It checks that they join, that the table of rule 3 holds value by value, and that rule 9's ceiling denies when it should. How the engine itself ships is C32's question.
-    - **Two licenses outside [0008](0008-mpl-2.0-license.md), rule 4's list** come with it: `foldhash` 0.1.5, under Zlib alone, and `ar_archive_writer`, under Apache-2.0 with the LLVM exception. Both run only while that test crate is being built, and nothing of them ships. They are named exceptions in `fuzz/deny.toml`, as a default until Q2 is answered.
+    - **Cedar is the oracle, never a dependency of shipped code here.** A test crate in the `fuzz/` workspace, with a lock file of its own, loads every fragment with unmodified `cedar-policy` 4.16.0. It checks that they join, that the table of rule 3 holds value by value, that every name of [0063](0063-names-and-the-canonical-call-text.md) is one to Cedar, that a request the library writes becomes the entity it describes, and that rule 9's ceiling denies when it should. How the engine itself ships is C32's question.
+    - **Two licenses outside [0008](0008-mpl-2.0-license.md), rule 4's list** come with it: `foldhash` 0.1.5, under Zlib alone, and `ar_archive_writer`, under Apache-2.0 with the LLVM exception. Both run only while that test crate is being built, and nothing of them ships. They are named exceptions in `fuzz/deny.toml`, each for one version, as a default until Q2 is answered. Two more pins keep other licenses out of what the tests link: `serde_json` 1.0.153 and `unicode-normalization` 0.1.25.
     - The profile is published in this repository from C31, and offered to the AuthZEN working group once C61 has used it over HTTPS.
 
 ## Consequences
 
 - **D73 and D74 are settled** if this record is accepted, and so are the call-language specification's L12 and L44. Its [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor) waits for Q16.
-- **Records that change with this one:** [0016](0016-authorization-sparse-merkle-tree.md) (rule 6), [0018](0018-cedar-policy-language.md) (rule 4), [0019](0019-authzen-decision-protocol.md) (rules 6 to 8), [0067](0067-the-aspis-idl.md) (rule 5) and [0070](0070-the-object-id-format.md) (rule 5). They are edited in a commit of their own, so the project owner can refuse them apart from this record.
+- **Records that change with this one:** [0015](0015-jwt-tokens-and-oidc-identity.md) (rules 1 and 3), [0016](0016-authorization-sparse-merkle-tree.md) (rule 6), [0018](0018-cedar-policy-language.md) (rule 4), [0019](0019-authzen-decision-protocol.md) (rules 4 and 6 to 8, and Consequences), [0067](0067-the-aspis-idl.md) (rules 3, 5 and 10) and [0070](0070-the-object-id-format.md) (rule 5). [0063](0063-names-and-the-canonical-call-text.md) (rule 8 and Consequences), 0067's Consequences and [0078](0078-the-realm-namespace-and-path-resolution.md) (rule 7 and Consequences) change only where they called these questions open. The edits are in commits of their own, so the project owner can refuse them apart from this record.
 - **Policies depend on the mapping.** Once policies are written, changing rule 3 means checking every one of them again.
 - **A careless publisher can widen access** by adding a method to the wrong group. The printed note and the audit log are the defense until Q16 is answered.
 - **Sessions are asked about more often.** Any change to a realm-wide policy makes every manager ask again about every session. Such changes should be rare.
 - **No published interface changes.** The two additions are new forms, and no published interface declares an object type.
-- **Left to later chunks:** the PDP (C32); checking policies and storing fragments (C33, C30); sessions' tags (C39); what scopes mean (D85, C37); the HTTPS binding and resource search (C61); and object types on the real interfaces, each with its interface's chunk.
+- **A set holds about 1,500 object types,** by an estimate. `discover` lists every type in one fragment, and a fragment has a limit (rule 1). Past it the join fails and says so, and never leaves a type out. Splitting the list, or a higher limit, is a later change.
+- **The host tests take longer to build.** Cedar adds about 77 seconds to a cold build of the fuzz workspace's tests on the project's Mac, and about 1.1 GB. The product workspace, its lock file and the images don't change.
+- **Left to later chunks:** the PDP (C32); checking policies and storing fragments (C33, C30); sessions' tags (C39); what scopes mean (D85, C37); topologies and trust marks (C59); the HTTPS binding and resource search (C61); and object types on the real interfaces, each with its interface's chunk.
 
 ## References
 
 - [AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0.html), OpenID Final Specification, January 2026: sections 5.5 (the decision's context), 10 (transport) and 10.1.1
 - [`cedar-policy` 4.16.0](https://docs.rs/cedar-policy/4.16.0/cedar_policy/), and [Cedar's schema format](https://docs.cedarpolicy.com/schema/human-readable-schema.html)
-- RFC 7493 (I-JSON); RFC 8259 (JSON); RFC 6749, section 3.3 (scopes)
+- RFC 7493 (I-JSON); RFC 8259 (JSON); RFC 6749, section 3.3 (scopes); RFC 9470 (step-up authentication)
 - [0014](0014-versioned-object-apis.md), [0015](0015-jwt-tokens-and-oidc-identity.md), [0016](0016-authorization-sparse-merkle-tree.md), [0018](0018-cedar-policy-language.md), [0019](0019-authzen-decision-protocol.md), [0063](0063-names-and-the-canonical-call-text.md), [0065](0065-typed-errors-and-minor-versions-on-the-wire.md), [0067](0067-the-aspis-idl.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), [0078](0078-the-realm-namespace-and-path-resolution.md)
 - [The call-language specification](../design/call-language.md): [Object types](../design/call-language.md#object-types), [Action groups](../design/call-language.md#action-groups), [The JSON mapping](../design/call-language.md#the-json-mapping)
 - [Policy and decisions design note](../design/policy-and-decisions.md)
