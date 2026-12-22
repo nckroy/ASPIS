@@ -30,9 +30,9 @@ use fuzz_gate::{
 #[global_allocator]
 static ALLOC: fuzz_alloc::Bounded = fuzz_alloc::Bounded::unlimited();
 
-/// The allocator's peak is process-wide, so this file's tests take turns:
-/// another test's allocations would otherwise count against the oracle
-/// test's peak.
+/// The allocator's peak and the processor time are process-wide, so this
+/// file's tests take turns: another test's allocations would otherwise
+/// count against the oracle test's peak, and its work against every cost.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -182,7 +182,6 @@ fn the_oracles_judge_their_targets_longest_inputs() {
             .1;
         let names_max = fuzz_gate::target("idl-names").unwrap().max_len;
         let constraint = fuzz_gate::target("abnf-constraint").unwrap();
-        let watch = cost::Watch::new("the oracles");
         for (n, bounded) in [(AGREEMENT_MAX, true), (constraint.max_len, false)] {
             let mut cases: Vec<(&str, &str, Vec<u8>, bool)> = vec![
                 ("constraint", "constraint", words(n, b""), true),
@@ -224,24 +223,22 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                         },
                     )
                 };
-                watch.at(&format!("{grammar}/{rule} on {} octets", input.len()));
+                let what = format!("{grammar}/{rule} on {} octets", input.len());
+                let watch = cost::Watch::new(&what);
                 let judge = || {
                     g.matches_constrained(g.rule(rule).unwrap(), &input, &abnf::Context::default())
                 };
                 fuzz_alloc::reset_peak();
                 let base = fuzz_alloc::live();
-                assert_eq!(
-                    judge(),
-                    Ok(want),
-                    "{grammar}/{rule} on {} octets",
-                    input.len()
-                );
+                let mut got = None;
+                let first = cost::once(|| got = Some(judge()));
                 let peak = fuzz_alloc::peak().saturating_sub(base);
                 eprintln!(
-                    "{grammar}/{rule}: {} octets, {want}: peak {:.1} MiB",
-                    input.len(),
+                    "{what}, {want}: {:.0} ms of the laptop's time, peak {:.1} MiB",
+                    first * 1e3,
                     peak as f64 / f64::from(1u32 << 20)
                 );
+                assert_eq!(got, Some(Ok(want)), "{what}");
                 if bounded {
                     let t = fuzz_gate::TARGETS
                         .iter()
@@ -251,15 +248,20 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                         peak < (t.malloc_limit_mb as usize) << 19,
                         "{grammar}/{rule}: {peak} bytes"
                     );
-                    let secs = cost::cost(|| {
+                    let mut c = cost::cost(&watch, &what, || {
                         std::hint::black_box(judge()).unwrap();
                     });
+                    c.once = c.once.max(first);
+                    // The fresh processes below have watches of their own.
+                    drop(watch);
                     let limit = cost::limit(t, cost::LONGEST);
-                    eprintln!("    costs {:.1} of {:.1} ms", secs * 1e3, limit * 1e3);
+                    eprintln!("    costs {:.1} of {:.1} ms", c.secs * 1e3, limit * 1e3);
+                    let test = "the_oracles_judge_their_targets_longest_inputs";
                     assert!(
-                        secs < limit,
-                        "{grammar}/{rule}: {:.0} ms of the laptop's time",
-                        secs * 1e3
+                        !cost::over(c, limit, test),
+                        "{what}: {:.0} ms of the laptop's time, and {:.0} ms in one run",
+                        c.secs * 1e3,
+                        c.once * 1e3
                     );
                 }
             }
@@ -294,6 +296,7 @@ fn every_repository_vector_is_judged_within_the_fuzz_limits() {
 /// same claim as for the grammar vectors above.
 #[test]
 fn every_wire_vector_is_judged() {
+    let _turn = serial();
     use fuzz_gate::{idl_repo, idl_targets};
     use idl::{conformance::Judged, schema::Schema};
     common::on_big_stack(|| {
@@ -817,6 +820,8 @@ fn stored_values_are_judged_up_to_their_length() {
 #[test]
 fn idl_decode_judges_its_longest_inputs() {
     use fuzz_gate::idl_targets;
+
+    let _turn = serial();
     common::on_big_stack(|| {
         let t = fuzz_gate::target("idl-decode").unwrap();
         let mut longest = std::collections::BTreeMap::new();
@@ -856,14 +861,17 @@ fn idl_decode_judges_its_longest_inputs() {
         eprintln!(
             "idl-decode: {} rules padded to {max} octets, {judged} judged; {name} costs {:.1} of {:.1} ms",
             longest.len(),
-            most.secs * 1e3,
+            most.cost.secs * 1e3,
             limit * 1e3
         );
         assert!(judged > 500, "{judged}");
+        let test = "idl_decode_judges_its_longest_inputs";
         assert!(
-            most.secs < limit,
-            "{name}: {:.0} ms of the laptop's time",
-            most.secs * 1e3
+            !cost::over(most.cost, limit, test),
+            "{name}: {:.0} ms of the laptop's time, and {:.0} ms in one run of {}",
+            most.cost.secs * 1e3,
+            most.cost.once * 1e3,
+            names[most.once]
         );
     });
 }
@@ -880,6 +888,7 @@ fn idl_decode_judges_its_longest_inputs() {
 /// this shows the target's limits keep that.
 #[test]
 fn generated_messages_are_judged() {
+    let _turn = serial();
     use fuzz_gate::{generate::SplitMix64, idl_repo, idl_targets};
     use idl::{conformance::Judged, schema::Schema};
     common::on_big_stack(|| {

@@ -12,7 +12,8 @@
 //! measures. This test holds each seed to a third
 //! ([`SEED`](cost::SEED), with each target's measured factor between the
 //! two builds), so a CI runner up to three times as slow still ends within
-//! the timeout. The peak memory stays under half the bound.
+//! the timeout, and any single run, the first included, to half. The peak
+//! memory stays under half the bound.
 //!
 //! Times here are costs: processor time against reference work timed right
 //! beside it, in the laptop's milliseconds ([`cost`]). So the test says
@@ -93,6 +94,9 @@ fn kernel_args_lines() -> Vec<u8> {
 #[global_allocator]
 static ALLOC: fuzz_alloc::Bounded = fuzz_alloc::Bounded::unlimited();
 
+/// The test's name, for the fresh processes that repeat it.
+const TEST: &str = "targets_stay_within_their_bounds";
+
 #[test]
 fn targets_stay_within_their_bounds() {
     common::on_big_stack(|| {
@@ -132,21 +136,24 @@ fn targets_stay_within_their_bounds() {
                 .map(|&(s, i)| format!("{} {:.1} ms", names[i], s * 1e3))
                 .collect();
             eprintln!(
-                "{}: {} seeds; slowest {}; measured {}: {name} costs {:.1} of {:.1} ms; reference {:.1} ms; peak {:.1} MiB",
+                "{}: {} seeds; slowest {}; measured {}: {name} costs {:.1} of {:.1} ms; one run at most {:.1} ms; reference {:.1} ms; peak {:.1} MiB",
                 t.name,
                 seeds.len(),
                 slowest.join(", "),
                 most.careful,
-                most.secs * 1e3,
+                most.cost.secs * 1e3,
                 limit * 1e3,
+                most.cost.once * 1e3,
                 most.reference * 1e3,
                 peak as f64 / f64::from(1u32 << 20)
             );
             assert!(
-                most.secs < limit,
-                "{}: {name} costs {:.0} ms of the laptop's time, which in the fuzz build is over a third of the {} s timeout",
+                !cost::over(most.cost, limit, TEST),
+                "{}: {name} costs {:.0} ms of the laptop's time, and one run of {} {:.0} ms: in the fuzz build, over a third of the {} s timeout, or over half for one run",
                 t.name,
-                most.secs * 1e3,
+                most.cost.secs * 1e3,
+                names[most.once],
+                most.cost.once * 1e3,
                 t.timeout_s
             );
             assert!(
