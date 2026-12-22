@@ -25,7 +25,8 @@
 //! answer to a stranger is over three times what it sent, each
 //! step ends within [`TURNS`] turns, what a connection keeps of its peer's
 //! streams is within the limits for all of them together and wasn't copied
-//! too often ([`World::check_kept`]), and once the peer is silent the
+//! too often, what it remembers of its own packets is within its limits
+//! ([`World::check_kept`]), and once the peer is silent the
 //! connection is over and forgotten within [`QUIET_TURNS`] timers. So
 //! nothing a peer sends leaves state behind for ever.
 
@@ -76,6 +77,10 @@ const WASTE: usize = (32 + 3 * 8) * KIB;
 /// The most octets that compacting copies for each octet that comes. It
 /// takes hundreds of tiny pieces that all grow at once to get near it.
 const COPIES: u64 = 32;
+/// The most packets of its own that a connection remembers: 128 that have to
+/// be acknowledged in each of the three spaces, and the probes, which are
+/// few, and 64 others in each space.
+const REMEMBERED: (usize, usize) = (3 * 128 + 64, 3 * 64);
 /// The longest datagram that this node sends: the path's largest that is
 /// probed for, by quinn's defaults.
 const MTU: usize = 1452;
@@ -494,6 +499,7 @@ pub fn transport() -> TransportConfig {
         .receive_window(VarInt::from_u32(128 << 10))
         .stream_receive_window(VarInt::from_u32(64 << 10))
         .send_window(128 << 10)
+        .max_unacked_packets(128)
         .max_concurrent_bidi_streams(VarInt::from_u32(8))
         .max_concurrent_uni_streams(VarInt::from_u32(8))
         .datagram_receive_buffer_size(None);
@@ -898,6 +904,11 @@ impl World {
         stats.unwrap_or_default()
     }
 
+    /// The place of the newest stream in that list.
+    pub fn newest(&self) -> u8 {
+        u8::try_from(self.streams.len().saturating_sub(1)).unwrap_or(u8::MAX)
+    }
+
     /// Where a stream stands in the list that [`step::READ`] and its like
     /// take a place of.
     pub fn place(&self, id: u64) -> Option<u8> {
@@ -906,9 +917,13 @@ impl World {
     }
 
     /// The limits for what is kept hold for all streams together, and
-    /// keeping them doesn't cost much time.
+    /// keeping them doesn't cost much time. So do those for this node's own
+    /// packets that the peer hasn't acknowledged.
     fn check_kept(&self) {
         let stats = self.stats();
+        let own = stats.unacknowledged;
+        assert!(own.ack_eliciting <= REMEMBERED.0, "{own:?}");
+        assert!(own.others <= REMEMBERED.1, "{own:?}");
         let kept = stats.reassembly;
         assert!(kept.chunks <= PIECES, "{} pieces", kept.chunks);
         assert!(kept.waste <= WASTE, "{} wasted octets", kept.waste);

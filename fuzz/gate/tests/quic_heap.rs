@@ -209,6 +209,98 @@ fn a_connection_with_full_windows() {
         fill_the_receive_window(world);
         fill_the_send_window(world);
     });
+    // What `peers_heap` counts for what is sent is this less "all that may
+    // come".
+    measure("and nothing is acknowledged", 440, 505, &|world| {
+        fill_the_receive_window(world);
+        (0..200).for_each(|_| world.frames(Space::Data, &[1, 0, 0, 0]));
+        // Small packets first, until no more may go. The rest waits.
+        send_small(world, 200);
+        let own = world.newest();
+        for _ in 0..3 {
+            for which in 0..=own {
+                world.step(step::WRITE, &[&[which][..], &[7; 60_000]].concat());
+            }
+        }
+        let kept = world.stats().unacknowledged;
+        assert_eq!((kept.ack_eliciting, kept.others), (128, 64));
+    });
+}
+
+/// A peer that acknowledges nothing and has this node acknowledge PINGs. Now
+/// and then this node has to send something else, which upstream's limit on
+/// what it remembers began again at. A thousand of its records took 192 KiB.
+#[test]
+fn what_is_never_acknowledged_is_bounded() {
+    let _turn = turn();
+    let ping = [1, 0, 0, 0];
+    measure("PINGs alone", 20, 22, &|world| {
+        (0..20_000).for_each(|_| world.frames(Space::Data, &ping));
+    });
+    // Each stream is reset and stopped, as `aspis_rpc::peers` does.
+    let turned_away = |world: &mut World, pings: usize| {
+        for i in 0..STREAMS {
+            let id = stream(i);
+            world.frames(Space::Data, &stream_frame(id, 0, b"x", false));
+            let place = world.place(id).expect("a stream");
+            world.step(step::STOP, &[place]);
+            world.step(step::RESET, &[place]);
+            (0..pings).for_each(|_| world.frames(Space::Data, &ping));
+        }
+        let kept = world.stats().unacknowledged;
+        assert_eq!(kept.others, 64, "{kept:?}");
+    };
+    measure("PINGs between streams", 69, 71, &|world| {
+        turned_away(world, 1000)
+    });
+    // And the most that waits for an acknowledgment. Then the node sends
+    // nothing new but probes.
+    measure("small packets", 99, 101, &|world| {
+        turned_away(world, 200);
+        send_small(world, 400);
+        assert_eq!(world.stats().unacknowledged.ack_eliciting, 128);
+        world.step(step::WAIT, &[0, 60, 0]);
+        let kept = world.stats().unacknowledged.ack_eliciting;
+        assert!((130..150).contains(&kept), "{kept}");
+    });
+}
+
+/// This node writes single octets, each of which goes in a packet of its own.
+/// It gives the packets' numbers.
+fn send_small(world: &mut World, count: usize) -> Vec<u32> {
+    world.step(step::OPEN, &[0]);
+    let own = world.newest();
+    let mut numbers = Vec::new();
+    for _ in 0..count {
+        world.step(step::WRITE, &[own, b'x']);
+        numbers.push(world.sent[0]);
+    }
+    numbers.dedup();
+    numbers
+}
+
+/// Probes go out however much is unacknowledged. A peer that acknowledges the
+/// oldest packet each time doesn't get many: that packet's age is then the
+/// round trip.
+#[test]
+fn a_peer_that_acknowledges_the_oldest_alone_gets_few_probes() {
+    let _turn = turn();
+    for wait in [1_u16, 40, 512, 5000] {
+        let mut world = world();
+        let numbers = send_small(&mut world, 400);
+        assert_eq!(world.stats().unacknowledged.ack_eliciting, 128);
+        let mut most = 0;
+        for number in numbers {
+            let ack = [&[2][..], &varint(number.into()), &[0, 0, 0]].concat();
+            world.frames(Space::Data, &ack);
+            world.step(step::WAIT, &wait.to_be_bytes());
+            most = most.max(world.stats().unacknowledged.ack_eliciting);
+        }
+        eprintln!("at most {most} packets with a wait of {wait} ms");
+        assert!(most < 128 + 24, "{most}");
+        assert!(world.is_open(), "{:?}", world.kinds);
+        world.end();
+    }
 }
 
 /// One gap more than a connection takes ends it, in however many streams

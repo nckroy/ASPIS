@@ -3,7 +3,7 @@ use std::{
     cmp,
     collections::{BTreeMap, VecDeque},
     mem,
-    ops::{Bound, Index, IndexMut, Range},
+    ops::{Index, IndexMut, Range},
 };
 
 use crate::FxHashSet;
@@ -34,10 +34,10 @@ pub(super) struct PacketSpace {
     /// The largest packet number the remote peer acknowledged in an ACK frame.
     pub(super) largest_acked_packet: Option<u64>,
     pub(super) largest_acked_packet_sent: Instant,
-    /// The highest-numbered ACK-eliciting packet we've sent
-    pub(super) largest_ack_eliciting_sent: u64,
-    /// Number of packets in `sent_packets` with numbers above `largest_ack_eliciting_sent`
-    pub(super) unacked_non_ack_eliciting_tail: u64,
+    /// Number of packets in `sent_packets` that aren't ACK-eliciting
+    pub(super) unacked_non_ack_eliciting: usize,
+    /// No packet in `sent_packets` with a number below this one is non-ACK-eliciting
+    pub(super) first_non_ack_eliciting: u64,
     /// Transmitted but not acked
     // We use a BTreeMap here so we can efficiently query by range on ACK and for loss detection
     pub(super) sent_packets: BTreeMap<u64, SentPacket>,
@@ -85,8 +85,8 @@ impl PacketSpace {
             next_packet_number: 0,
             largest_acked_packet: None,
             largest_acked_packet_sent: now,
-            largest_ack_eliciting_sent: 0,
-            unacked_non_ack_eliciting_tail: 0,
+            unacked_non_ack_eliciting: 0,
+            first_non_ack_eliciting: 0,
             sent_packets: BTreeMap::new(),
             ecn_counters: frame::EcnCounts::ZERO,
             ecn_feedback: frame::EcnCounts::ZERO,
@@ -219,49 +219,47 @@ impl PacketSpace {
     /// Stop tracking sent packet `number`, and return what we knew about it
     pub(super) fn take(&mut self, number: u64) -> Option<SentPacket> {
         let packet = self.sent_packets.remove(&number)?;
-        if !packet.ack_eliciting && number > self.largest_ack_eliciting_sent {
-            self.unacked_non_ack_eliciting_tail =
-                self.unacked_non_ack_eliciting_tail.checked_sub(1).unwrap();
+        if !packet.ack_eliciting {
+            self.unacked_non_ack_eliciting = self.unacked_non_ack_eliciting.checked_sub(1).unwrap();
         }
         Some(packet)
     }
 
+    /// Stop tracking every sent packet, and return what we knew about them
+    pub(super) fn take_all(&mut self) -> BTreeMap<u64, SentPacket> {
+        self.unacked_non_ack_eliciting = 0;
+        mem::take(&mut self.sent_packets)
+    }
+
+    /// Number of ACK-eliciting packets that are neither acknowledged nor lost
+    pub(super) fn unacked_ack_eliciting(&self) -> usize {
+        self.sent_packets.len() - self.unacked_non_ack_eliciting
+    }
+
     /// May return a packet that should be forgotten
     pub(super) fn sent(&mut self, number: u64, packet: SentPacket) -> Option<SentPacket> {
-        // Retain state for at most this many non-ACK-eliciting packets sent after the most recently
-        // sent ACK-eliciting packet. We're never guaranteed to receive an ACK for those, and we
-        // can't judge them as lost without an ACK, so to limit memory in applications which receive
-        // packets but don't send ACK-eliciting data for long periods use we must eventually start
-        // forgetting about them, although it might also be reasonable to just kill the connection
-        // due to weird peer behavior.
-        const MAX_UNACKED_NON_ACK_ELICTING_TAIL: u64 = 1_000;
-
+        // Retain state for at most this many non-ACK-eliciting packets. We're never guaranteed to
+        // receive an ACK for those, and we can't judge them as lost without an ACK. They are
+        // counted wherever they lie: a peer that acknowledges nothing decides how often there is
+        // an ACK-eliciting packet between them.
         let mut forgotten = None;
-        if packet.ack_eliciting {
-            self.unacked_non_ack_eliciting_tail = 0;
-            self.largest_ack_eliciting_sent = number;
-        } else if self.unacked_non_ack_eliciting_tail > MAX_UNACKED_NON_ACK_ELICTING_TAIL {
-            let oldest_after_ack_eliciting = *self
-                .sent_packets
-                .range((
-                    Bound::Excluded(self.largest_ack_eliciting_sent),
-                    Bound::Unbounded,
-                ))
-                .next()
-                .unwrap()
-                .0;
-            // Per https://www.rfc-editor.org/rfc/rfc9000.html#name-frames-and-frame-types,
-            // non-ACK-eliciting packets must only contain PADDING, ACK, and CONNECTION_CLOSE
-            // frames, which require no special handling on ACK or loss beyond removal from
-            // in-flight counters if padded.
-            let packet = self
-                .sent_packets
-                .remove(&oldest_after_ack_eliciting)
-                .unwrap();
-            debug_assert!(!packet.ack_eliciting);
-            forgotten = Some(packet);
-        } else {
-            self.unacked_non_ack_eliciting_tail += 1;
+        if !packet.ack_eliciting {
+            if self.unacked_non_ack_eliciting >= MAX_UNACKED_NON_ACK_ELICITING {
+                let oldest = self
+                    .sent_packets
+                    .range(self.first_non_ack_eliciting..)
+                    .find(|(_, sent)| !sent.ack_eliciting)
+                    .map(|(&number, _)| number);
+                if let Some(oldest) = oldest {
+                    // Per https://www.rfc-editor.org/rfc/rfc9000.html#name-frames-and-frame-types,
+                    // non-ACK-eliciting packets must only contain PADDING, ACK, and
+                    // CONNECTION_CLOSE frames, which require no special handling on ACK or loss
+                    // beyond removal from in-flight counters if padded.
+                    forgotten = self.take(oldest);
+                    self.first_non_ack_eliciting = oldest + 1;
+                }
+            }
+            self.unacked_non_ack_eliciting += 1;
         }
 
         self.sent_packets.insert(number, packet);
@@ -276,6 +274,9 @@ impl PacketSpace {
         self.sent_packets.values().any(|x| x.size != 0)
     }
 }
+
+/// The most non-ACK-eliciting packets of a space that are remembered
+const MAX_UNACKED_NON_ACK_ELICITING: usize = 64;
 
 impl Index<SpaceId> for [PacketSpace; 3] {
     type Output = PacketSpace;

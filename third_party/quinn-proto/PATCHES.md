@@ -3,7 +3,7 @@
 
 # quinn-proto, and what ASPIS changed in it
 
-*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, three more put in by hand, a port to `no_std`, two new functions, BBR taken out, a seed that isn't printed, and one limit for all that a connection keeps of its peer's data. Nothing here was sent upstream.*
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, three more put in by hand, a port to `no_std`, two new functions, BBR taken out, a seed that isn't printed, one limit for all that a connection keeps of its peer's data, and limits for what it remembers of the packets that it sent. Nothing here was sent upstream.*
 
 ## Where it comes from
 
@@ -106,13 +106,26 @@ A peer may send its streams in any order and in any pieces, and quinn keeps what
 
 Reads that aren't in order (`RecvStream::read(false)`) keep a set of ranges besides, which isn't counted. ASPIS reads in order.
 
+## What a connection remembers of what it sent
+
+quinn remembers each packet until the peer says that it came, or until it counts as lost. A peer decides when it says so. **Upstream bounds the octets of those packets, and not their number,** and a short packet costs many times its size to remember. A packet that holds only acknowledgments doesn't count for the congestion window at all. Upstream forgets such packets only while they are the newest: one that asks for an acknowledgment ends their row, and the ones before it stay. So a peer that sends PINGs, and acknowledges nothing, made a connection remember more and more for as long as it wanted. A stranger could do that during a handshake. Everything is in `src/connection/spaces.rs` and `src/config/transport.rs`, with a few lines of `src/connection/mod.rs` and `stats.rs`.
+
+| Change | Why |
+|---|---|
+| In each packet number space, at most 64 packets that ask for no acknowledgment are remembered, wherever they are in the row. For one more, the oldest is forgotten | Nothing in them has to be sent again. Upstream kept 1,000 of the newest |
+| `TransportConfig::max_unacked_packets` is new: how many packets that do ask for one may wait in each space. Then only probes are sent, as when the congestion window is full. By default there is no limit, as before. ASPIS sets 128 | Each of them may have to be sent again, so none can be forgotten. 128 KiB are at most 110 whole packets, so this holds back only very many short ones |
+| `ConnectionStats::unacknowledged` is new: both numbers | The tests and the fuzz target `quic-datagram` hold the bounds to it |
+
+- **Probes go over the second limit, and stay few.** The time to the next one doubles until the peer acknowledges something. If that is an old packet, its age is the new sample of the round-trip time, so the next probe waits longer. The most that a test got was 142 packets.
+- **What is lost with a forgotten packet:** if its acknowledgment comes after all, it does nothing. So such a packet no longer says that the network marked it for congestion, and nothing else is learned from it.
+
 ## The manifest
 
 `Cargo.toml` is upstream's, cut to what is built. Gone are the features, which were all off; the dependencies that only they or a browser's target use (among them `ring`, `rustls`, `aws-lc-rs`, `web-time` and `ring`'s `untrusted`), and those of the tests. So none of them enters `Cargo.lock`.
 
 ## The tests
 
-quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. They were run again on the same day after the change to what a connection keeps, and after the one to the probes, with the same result; the tests of `assembler.rs` take its limits by name, and `insert` there now asks the `Keeper` for one stream alone. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
+quinn-proto's own tests need `std`, `ring` and upstream's manifest, so they aren't part of ASPIS's gate. They were run once on a copy of these sources in upstream's repository, with its manifest, a `std` feature added and on, on 2026-12-22: 333 passed, and none failed. They were run again on the same day after the change to what a connection keeps, and after the one to the probes, with the same result, and after the one to what it remembers of sent packets: 332 passed, which are all that these sources have; the tests of `assembler.rs` take its limits by name, and `insert` there now asks the `Keeper` for one stream alone. ASPIS tests this copy in `crates/quic`, against the published 0.11.19 in `fuzz/quinn-oracle`, and with the fuzz target `quic-datagram`.
 
 ## Its `unsafe`, read on 2026-12-22
 

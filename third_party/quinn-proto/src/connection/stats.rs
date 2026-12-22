@@ -173,6 +173,16 @@ pub struct ReassemblyStats {
     pub copied: u64,
 }
 
+/// Statistics about the sent packets that are remembered until they are acknowledged or lost
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnacknowledgedStats {
+    /// Number of packets that the peer must acknowledge, in all packet number spaces
+    pub ack_eliciting: usize,
+    /// Number of the others, which only acknowledge the peer's
+    pub others: usize,
+}
+
 /// Connection statistics
 #[derive(Debug, Default, Copy, Clone)]
 #[non_exhaustive]
@@ -189,4 +199,6 @@ pub struct ConnectionStats {
     pub path: PathStats,
     /// Statistics about received data that is kept
     pub reassembly: ReassemblyStats,
+    /// Statistics about sent packets that are remembered
+    pub unacknowledged: UnacknowledgedStats,
 }
