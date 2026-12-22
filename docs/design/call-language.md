@@ -995,7 +995,7 @@ A bind is a call of `aspis.bind/1` ([Binding](#binding)). A manager, the catalog
 
 Below the bootstrap line no policy says who may `discover`. A bind outside its grant gets `bind_refused` when the grant names the object, since its holder then knows of it, and `no_such_object` otherwise ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4; C18).
 
-The manager asks for `discover` in the same AuthZEN batch as the bind's decision ([0019](../decisions/0019-authzen-decision-protocol.md), rule 1). So both answers take the same round trip, and timing doesn't tell them apart. Interfaces and types are visible to every principal in the realm by default ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8), so a denied bind to an interface object normally gets `bind_refused`. `tree_too_stale` comes before either check.
+The manager asks for `discover` in the same AuthZEN batch as the bind's decision ([0019](../decisions/0019-authzen-decision-protocol.md), rule 1), or in the first of several that it sends whatever they answer, when the bind covers more than 63 methods ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 3). So both answers take the same round trip, and timing doesn't tell them apart. Interfaces and types are visible to every principal in the realm by default ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8), so a denied bind to an interface object normally gets `bind_refused`. `tree_too_stale` comes before either check.
 
 ### Kernel results
 
@@ -1517,7 +1517,8 @@ What each attribute type becomes ([0085](../decisions/0085-cedar-schemas-and-the
 | a struct | a record, written in place | an object |
 | `T?`, as a field | an optional attribute | left out when absent |
 
-- **Refused by the compiler**, wherever they sit, through aliases, structs and imports: floats, `bytes`, `array`, unions, capabilities, slots, a sequence of optional elements, and a struct with a `[sensitive]` field.
+- **Refused by the compiler**, wherever they sit, through aliases, structs and imports: floats, `bytes`, `array`, unions, capabilities, slots, a sequence of optional elements, and a struct with a `[sensitive]` field. So is an object type that no request could hold: over 63 attributes, a struct of over 64 fields, or structs and sequences nested over 8 deep in one attribute (`idl::cedar`'s `MAX_ATTRIBUTES`, `MAX_FIELDS` and `MAX_NESTING`).
+- **Names of values** aren't checked. An enum's value and a flag are plain strings to Cedar, so a misspelled one in a policy never matches, and nothing says so. C33 checks them once it has a table of the declared names (rule 3).
 - **Entity tags** aren't used.
 - **The manager writes its attributes** with `aspis-authzen` ([Crates](#crates)), which has one method for each row, and sends the object's direct parents as `@parents` beside them ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 6, proposed). It isn't the JSON mapping of [the call text](#the-json-mapping): an unknown enum value, unknown flag bits and an entity's ID are written another way.
 
