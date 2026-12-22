@@ -98,7 +98,7 @@ The in-QEMU fuzzer of the kernel's calls isn't a libFuzzer target and doesn't us
 2. **Reproduce it:** `cargo xtask fuzz kernel replay <finding>`. A kernel finding counts from its first occurrence: a race on four cores may not come back, and a finding that never replays is still a bug to find. So may a slow leak, whose finding names the program it began at.
 3. **Minimize it:** `cargo xtask fuzz kernel tmin <finding>`.
 4. **Fix the kernel at the cause,** with a named test of it that fails before the fix. If the oracle was wrong, fix it in `crates/kfuzz`, `programs/fuzz-root` or the test kernel, never by skipping the case.
-5. **Commit the shrunk program** as `regressions/kernel/<what-it-was>`. Regressions are read exactly: a program from an older format is refused, and must be shrunk again.
+5. **Commit the shrunk program** as `regressions/kernel/<what-it-was>`. Regressions are read exactly: a program from an older format is refused, and must be shrunk again. One written by hand has its source in `crates/kfuzz/tests/regressions.rs`, which writes the file with `KFUZZ_WRITE_REGRESSIONS=1` and otherwise checks that the file is still that program.
 
 A failure that says `the fuzzer itself failed:` is the harness's, not the kernel's: fix the harness. The supervisor is the root server of a fuzz-mode boot, so its own fault is the kernel's panic `root server thread ...` (C19a), and `cargo xtask fuzz kernel` reports that as the harness's failure too. Look there first, but a kernel bug that made the supervisor fault would look the same.
 

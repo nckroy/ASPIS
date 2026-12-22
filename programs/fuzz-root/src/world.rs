@@ -46,7 +46,7 @@ use aspis_rt::interfaces::{
 };
 use aspis_rt::kernel::{
     AddressSpace, CNode, Device, DeviceMemory, InterruptControl, InterruptHandler, Job, Memory,
-    PagerObject, Thread, Untyped,
+    PagerObject, SchedContext, Thread, Untyped,
 };
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::testing::{count, tell};
@@ -121,6 +121,11 @@ pub struct Made {
 impl Made {
     pub fn thread(&self) -> Thread {
         Thread::from(Slot(self.thread.address))
+    }
+
+    /// Its own scheduling context's capability.
+    pub fn context(&self) -> SchedContext {
+        SchedContext::from(Slot(self.context.address))
     }
 
     /// Word `i` of its area.

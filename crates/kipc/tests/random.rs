@@ -12,8 +12,11 @@ mod common;
 use common::Lcg;
 use common::ep_actions::Op;
 use common::{ec_actions, ep_actions};
+use std::collections::BTreeMap;
 
-fn endpoint_run(seed: u64, k: ep_actions::Consts, steps: usize) {
+type Seen = BTreeMap<&'static str, u64>;
+
+fn endpoint_run(seed: u64, k: ep_actions::Consts, steps: usize, seen: &mut Seen) {
     let mut rng = Lcg(seed);
     let mut w = ep_actions::World::init(k);
     for _ in 0..steps {
@@ -31,6 +34,7 @@ fn endpoint_run(seed: u64, k: ep_actions::Consts, steps: usize) {
             assert_eq!(w.h.eps[1].calls_only, marked || op == Op::Mark, "{op:?}");
         }
     }
+    ep_actions::add_seen(seen, &w);
 }
 
 fn eventcount_run(seed: u64, k: ec_actions::Consts, steps: usize) {
@@ -60,21 +64,26 @@ fn endpoints() {
         with_badge: true,
         with_destroy: true,
         contexts: false,
+        mark_from: None,
         traced: false,
     };
+    let mut seen = Seen::new();
     for seed in 0..common::runs(2_000) {
-        // Half the runs mark the endpoint calls-only, and unbind and bind
-        // contexts (C18).
+        // Half the runs unbind and bind contexts, and half of those mark the
+        // endpoint calls-only early (C18).
         let contexts = seed % 2 == 1;
         endpoint_run(
             seed,
             ep_actions::Consts {
                 contexts,
+                mark_from: ep_actions::mark_from(seed),
                 ..k.clone()
             },
             120,
+            &mut seen,
         );
     }
+    ep_actions::check_seen(&seen);
 }
 
 #[test]
@@ -89,19 +98,24 @@ fn endpoints_without_destruction() {
         with_badge: false,
         with_destroy: false,
         contexts: false,
+        mark_from: None,
         traced: false,
     };
+    let mut seen = Seen::new();
     for seed in 0..common::runs(300) {
         let contexts = seed % 2 == 1;
         endpoint_run(
             1_000_000 + seed,
             ep_actions::Consts {
                 contexts,
+                mark_from: ep_actions::mark_from(seed),
                 ..k.clone()
             },
             400,
+            &mut seen,
         );
     }
+    ep_actions::check_seen(&seen);
 }
 
 #[test]

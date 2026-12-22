@@ -620,6 +620,19 @@ impl Program {
         self.records.get(..self.len).unwrap_or(&[])
     }
 
+    /// Whether an endpoint the executors receive on may become calls-only
+    /// (C18): a record marks one, or a victim makes random calls, in the
+    /// executors' capability space. A receive on such an endpoint gives up
+    /// the executor's own scheduling context, which the supervisor then
+    /// binds to it again.
+    pub fn may_mark_calls_only(&self) -> bool {
+        self.header.modes.contains(&Mode::Calls)
+            || self.records().iter().any(|r| {
+                r.method()
+                    .is_some_and(|m| m.interface == kind::ENDPOINT && m.name == "set_calls_only")
+            })
+    }
+
     /// Replaces the header, then puts the program in its normal form.
     pub fn set_header(&mut self, h: Header) {
         self.header = h;

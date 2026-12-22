@@ -13,7 +13,9 @@
 //! nothing is queued, and threads lose and get back their own contexts
 //! (C18). The spec has no contexts, so to it a mark, a refused send and a
 //! context bound are no step, and a context unbound is a `Cancel` of the
-//! thread's queued or delivered call, if it waits in one.
+//! thread's queued or delivered call, if it waits in one. A mark is too rare
+//! to leave to chance, so [`Consts::mark_from`] asks for one. [`World::seen`]
+//! counts what the C18 steps reached.
 
 use super::store::{Host, Shape, badged, c, cap, ep, r, t};
 use super::{Lcg, tla_bool, tla_str, tup};
@@ -22,7 +24,7 @@ use kipc::msg::{Info, Status};
 use kipc::store::Role;
 use kipc::{Outcome, Rights, endpoint};
 use ksched::donation::{self, RState, Res, TState};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One of the spec's actions, with its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,9 @@ pub struct Consts {
     /// Whether [`Op::Mark`], [`Op::Unbind`] and [`Op::Bind`] are chosen
     /// (module docs).
     pub contexts: bool,
+    /// With `contexts`, the step from which [`Op::Mark`] is chosen as soon
+    /// as it is enabled. Without it, a mark is a rare choice among others.
+    pub mark_from: Option<usize>,
     /// Whether the run is a trace for the spec, whose cancel ends one wait
     /// at once: walks are drained with the step that starts them, and a
     /// donated call is cut only while its server holds the context and runs.
@@ -80,6 +85,48 @@ pub struct World {
     pub ralive: Vec<bool>,
     /// Messages sent, for labels.
     pub sent: u64,
+    /// Steps picked.
+    pub picked: usize,
+    /// How often each of [`CASES`] happened.
+    pub seen: BTreeMap<&'static str, u64>,
+}
+
+/// What C18's steps must reach over a set of runs, or the runs say nothing
+/// of it ([`check_seen`]).
+pub const CASES: [&str; 6] = [
+    MARKED,
+    GAVE_UP,
+    ON_THE_CALLERS,
+    REFUSED,
+    CALL_ENDED,
+    WITHDRAWN,
+];
+const MARKED: &str = "the endpoint is marked calls-only";
+const GAVE_UP: &str = "a receive on a marked endpoint gives up a context";
+const ON_THE_CALLERS: &str = "a receive on a marked endpoint gets a call, and its context";
+const REFUSED: &str = "a marked endpoint refuses a send";
+const CALL_ENDED: &str = "an unbind ends a queued call";
+const WITHDRAWN: &str = "a server of a marked endpoint loses its caller's context";
+
+/// Run `seed`'s [`Consts::mark_from`]: every other run with contexts, the
+/// odd ones, marks the endpoint in its first steps. The rest unbind contexts
+/// on an endpoint that takes sends and faults too.
+pub fn mark_from(seed: u64) -> Option<usize> {
+    (seed % 4 == 1).then_some(1 + (seed / 4 % 8) as usize)
+}
+
+/// Adds one run's cases to `all`.
+pub fn add_seen(all: &mut BTreeMap<&'static str, u64>, w: &World) {
+    for (k, n) in &w.seen {
+        *all.entry(k).or_insert(0) += n;
+    }
+}
+
+/// Fails unless each of [`CASES`] happened in the runs `all` counts.
+pub fn check_seen(all: &BTreeMap<&'static str, u64>) {
+    for case in CASES {
+        assert!(all.contains_key(case), "no run reached \"{case}\": {all:?}");
+    }
 }
 
 impl World {
@@ -104,7 +151,13 @@ impl World {
             ep: "live",
             revoked: BTreeSet::new(),
             sent: 0,
+            picked: 0,
+            seen: BTreeMap::new(),
         }
+    }
+
+    fn saw(&mut self, case: &'static str) {
+        *self.seen.entry(case).or_insert(0) += 1;
     }
 
     pub fn badge(&self, i: usize) -> u64 {
@@ -219,9 +272,15 @@ impl World {
     }
 
     /// After thread `i` received on the marked endpoint: it gave up its own
-    /// context, and whatever it got, it runs on its caller's.
-    fn passive(&self, i: usize, got: Result<Outcome, Status>) {
+    /// context, `home` before, and whatever it got, it runs on its caller's.
+    fn passive(&mut self, i: usize, home: bool, got: Result<Outcome, Status>) {
         let tr = self.h.threads[i];
+        if home && tr.home.is_none() {
+            self.saw(GAVE_UP);
+        }
+        if got == Ok(Outcome::Done) {
+            self.saw(ON_THE_CALLERS);
+        }
         match got {
             Ok(Outcome::Done) => {
                 assert!(tr.sc.is_some(), "thread {i} runs on no context");
@@ -246,6 +305,29 @@ impl World {
 
     /// Applies `op` through kipc and donation.
     pub fn apply(&mut self, op: Op) {
+        let marked = self.h.eps[1].calls_only;
+        // The threads that run on a context lent to them.
+        let served = |w: &World, i: usize| {
+            let tr = w.h.threads[i];
+            tr.state == TState::Ready && tr.home.is_none() && tr.sc.is_some()
+        };
+        let lent: Vec<usize> = (1..=self.k.nt).filter(|&i| served(self, i)).collect();
+        self.act(op);
+        // A server's own answer or receive gives the context back too.
+        let own = |i: usize| match op {
+            Op::Reply(a, _) | Op::ReplyRecv(a, _) | Op::Recv(a, _) => a == i,
+            _ => false,
+        };
+        let lost = |w: &World, i: usize| {
+            let tr = w.h.threads[i];
+            !own(i) && tr.state == TState::Ready && tr.sc.is_none()
+        };
+        if marked && lent.iter().any(|&i| lost(self, i)) {
+            self.saw(WITHDRAWN);
+        }
+    }
+
+    fn act(&mut self, op: Op) {
         let all = Rights::ALL;
         match op {
             Op::Send(i) | Op::NBSend(i) => {
@@ -256,6 +338,7 @@ impl World {
                 let r = endpoint::send(&mut self.h, t(i), c, info, block);
                 if marked {
                     assert_eq!(r, Err(Status::InvalidArgument));
+                    self.saw(REFUSED);
                 } else {
                     r.expect("send");
                 }
@@ -270,9 +353,10 @@ impl World {
                 endpoint::fault(&mut self.h, t(i), ep(1), b);
             }
             Op::Recv(i, j) => {
+                let home = self.h.threads[i].home.is_some();
                 let got = endpoint::recv(&mut self.h, t(i), cap(1), r(j));
                 if self.h.eps[1].calls_only {
-                    self.passive(i, got);
+                    self.passive(i, home, got);
                 }
             }
             Op::Reply(i, j) => {
@@ -281,9 +365,10 @@ impl World {
             }
             Op::ReplyRecv(i, j) => {
                 let info = self.info();
+                let home = self.h.threads[i].home.is_some();
                 let got = endpoint::reply_recv(&mut self.h, t(i), cap(1), r(j), info, false);
                 if self.h.eps[1].calls_only {
-                    self.passive(i, got);
+                    self.passive(i, home, got);
                 }
             }
             Op::Cancel(i) => {
@@ -317,8 +402,18 @@ impl World {
             }
             Op::Mark => {
                 endpoint::set_calls_only(&mut self.h, cap(1), true).expect("mark");
+                self.saw(MARKED);
             }
-            Op::Unbind(i) => donation::unbind_sc(&mut self.h, c(i)).expect("bound"),
+            Op::Unbind(i) => {
+                let queued =
+                    self.h.threads[i].state == TState::Send && self.h.ipcs[i].role == Role::Call;
+                donation::unbind_sc(&mut self.h, c(i)).expect("bound");
+                if queued {
+                    let tr = self.h.threads[i];
+                    assert_eq!((tr.state, tr.result), (TState::Ready, Res::Canceled));
+                    self.saw(CALL_ENDED);
+                }
+            }
             Op::Bind(i) => donation::bind_sc(&mut self.h, c(i), t(i)).expect("free"),
             Op::Walk => {
                 let q = self.h.walks[0];
@@ -333,9 +428,13 @@ impl World {
 
     /// Picks an enabled action at random: deliveries and receives are
     /// favored, so queues fill and drain; destruction is rare, so runs
-    /// last.
+    /// last. A mark that is due comes first.
     pub fn pick(&mut self, rng: &mut Lcg) -> Option<Op> {
         let mut ops = self.enabled();
+        self.picked += 1;
+        if self.k.mark_from.is_some_and(|n| self.picked >= n) && ops.contains(&Op::Mark) {
+            return Some(Op::Mark);
+        }
         let rare = |o: &Op| {
             matches!(
                 o,

@@ -9,6 +9,14 @@
 //! whose wait has no deadline is canceled, and one that stays
 //! [`STUCK_S`] at a call, while the supervisor itself runs, is a finding.
 //!
+//! **An executor may give up its own scheduling context:** a receive on an
+//! endpoint that is marked calls-only does so (ADR 0051, rule 3; C18). It
+//! then runs only on a caller's context, and stops when that caller leaves,
+//! when it answers, or when its receive is canceled. So the supervisor binds
+//! the executor's context to it again ([`restore`]), but only in a program
+//! that may have marked an endpoint: in any other, an executor without a
+//! context is the kernel's fault, and stays stuck.
+//!
 //! **A victim's faults are the random calls' doing**, so most say nothing.
 //! The findings are a message that doesn't decode, a capability fault,
 //! which nothing in the kernel raises, and an unknown system call from the
@@ -38,6 +46,7 @@ use aspis_kfuzz::hostile::Own;
 use aspis_kfuzz::pool::{Seed, WINDOW_PAGES, Window};
 use aspis_kfuzz::program::{Env, Op, Program};
 use aspis_kfuzz::rows::{self, Class};
+use aspis_kfuzz::sandbox::SOON_US;
 use aspis_kfuzz::table::{MAX_WORDS, Method, kind};
 use aspis_rt::buffer::Page;
 use aspis_rt::exit::{PANIC, is_exit};
@@ -60,6 +69,10 @@ use crate::{badge, finding, print};
 
 /// How often the supervisor looks at the executors' progress.
 const POLL_US: u64 = 2_000;
+/// How long an executor may be at a call that has a deadline before the
+/// supervisor makes sure that it has a scheduling context to go on with:
+/// longer than any deadline a program asks for.
+const RESTORE_US: u64 = 2 * SOON_US;
 /// How long a call may take once its deadline has passed, in seconds.
 const STUCK_S: u64 = 5;
 /// The most of the time between two of the supervisor's looks that counts
@@ -117,6 +130,7 @@ fn after_us(us: u64) -> u64 {
 pub fn until_done(lab: &mut Lab<'_>, w: &mut World, p: &Program, check: u64) {
     own_records(lab, w, p);
     let mut last = count();
+    let marks = p.may_mark_calls_only();
     let mut s = Watch {
         p,
         check,
@@ -147,7 +161,7 @@ pub fn until_done(lab: &mut Lab<'_>, w: &mut World, p: &Program, check: u64) {
         for (e, at) in w.executors.iter().zip(&mut s.progress) {
             if let Some(e) = e.as_ref().filter(|_| !at.done) {
                 left = true;
-                look(p, e, at, step);
+                look(p, e, at, step, marks);
             }
         }
         if !left {
@@ -167,8 +181,9 @@ pub fn until_done(lab: &mut Lab<'_>, w: &mut World, p: &Program, check: u64) {
 }
 
 /// Looks at one executor, `step` counts after the last look: cancels a
-/// wait that has no deadline, and reports a call that doesn't end.
-fn look(p: &Program, e: &Made, s: &mut Progress, step: u64) {
+/// wait that has no deadline, gives the executor its context back if it may
+/// have given it up (`marks`), and reports a call that doesn't end.
+fn look(p: &Program, e: &Made, s: &mut Progress, step: u64, marks: bool) {
     let at = e.word(word::AT);
     if at != s.at {
         (s.at, s.waited) = (at, 0);
@@ -188,13 +203,32 @@ fn look(p: &Program, e: &Made, s: &mut Progress, step: u64) {
             at - 1
         );
     }
-    if r.waits_for_ever() && waited > POLL_US * frequency() / 1_000_000 {
+    let past = |us: u64| waited > us * frequency() / 1_000_000;
+    let for_ever = r.waits_for_ever();
+    if for_ever && past(POLL_US) {
         match thread::Calls::cancel(&e.thread()) {
             Ok(()) => {}
             // The call has returned meanwhile, or is yet to wait.
             Err(e) if matches!(e.app(), Some(thread::errors::Error::InvalidArgument(_))) => {}
             Err(e) => finding!("canceling an executor's wait failed: {e:?}"),
         }
+    }
+    // After the cancel, so that a receive that waits on a calls-only
+    // endpoint has ended: bound to a thread that still waits there, the
+    // context would only be given up again.
+    if marks && past(if for_ever { POLL_US } else { RESTORE_US }) {
+        restore(e);
+    }
+}
+
+/// Binds an executor's own scheduling context to it again, if it gave it up
+/// (module docs). It is busy while the executor has it, or runs on a
+/// caller's.
+fn restore(e: &Made) {
+    match thread::Calls::bind_context(&e.thread(), e.context().slot()) {
+        Ok(()) => {}
+        Err(e) if matches!(e.app(), Some(thread::errors::Error::Busy(_))) => {}
+        Err(e) => finding!("an executor's context can't be bound to it again: {e:?}"),
     }
 }
 

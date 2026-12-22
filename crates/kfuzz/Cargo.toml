@@ -75,3 +75,7 @@ path = "tests/shrink.rs"
 [[test]]
 name = "exec"
 path = "tests/exec.rs"
+
+[[test]]
+name = "regressions"
+path = "tests/regressions.rs"
