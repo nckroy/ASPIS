@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The realm's root key, for one session of the key service. The root key is
+//! offline: no node stores it. It is made when a realm is founded, or opened
+//! from the file in which it was saved, signs a few times, and is erased.
+//! While it is there, it is in the key service's memory and nowhere else.
+//!
+//! **A new key is saved before it can be ended:** `make`, `seal`, `sealed` and
+//! `recovery`, then the client stores the file and reads it back, then `fill`
+//! and `check`, and `end`. A saved one is used with `fill`, `open`, `sign` and
+//! `end`.
+//!
+//! There is one root key at a time, and it belongs to one client. Anybody
+//! else is refused with `busy`. **The key, the staging area, the encrypted
+//! file and the recovery key are erased together:** by `end`, once the client
+//! has no session left, 3 hours after the key was made or opened, when the
+//! machine was resumed, and when the service stops or is shut down. So any
+//! call may find that the key is gone, `no_root`, and
+//! [aspis.keys.manage/1.status] says it too.
+//!
+//! Nothing here can be asked twice with harm. The methods with long answers
+//! are idempotent or read only, so no answer is kept for a repeat, and least of
+//! all a recovery key.
+//!
+//! C35 writes it (ADR 0086, rule 11). It stays unpublished until C36 has
+//! used it.
+//!
+//! Its object ID is `reserved(0x022d)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.keys/1.0.{waits_for};
+
+[id(aspis.keys.root), object_id(reserved(0x022d)), version(1.0), local]
+interface root {
+    /// The longest piece that `fill` takes, in octets.
+    const max_piece: u32 = 768;
+    /// The staging area, in octets.
+    const max_staged: u32 = 4096;
+    /// The longest file, in octets.
+    const max_file: u32 = 3072;
+
+    /// Not at the moment.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// The service has stopped for this boot ([aspis.keys.manage/1.status]
+    /// says why).
+    [refused]
+    error stopped = 2;
+
+    /// No key is ready to become the root key. The eventcount of
+    /// [aspis.keys.manage/1.wait_points] advances when there is one.
+    [refused, retry(later)]
+    error no_spare = 3;
+
+    /// Another client has the root key or the staging area, or this one has
+    /// another root key.
+    [refused, retry(later)]
+    error busy = 4;
+
+    /// No root key is there: none was made or opened, or it was erased.
+    [refused]
+    error no_root = 5;
+
+    /// There is no encrypted file: `seal` wasn't called for this key, or
+    /// `check` has succeeded since, or the key came from `open`. `check` itself
+    /// says it only for a key that wasn't encrypted yet.
+    [refused]
+    error not_sealed = 6;
+
+    /// The key came from `open`, so it is saved, and isn't encrypted again.
+    [refused]
+    error already_saved = 7;
+
+    /// The piece doesn't begin where the last one ended, nor repeat it, nor
+    /// start over at 0. Or it is empty, or ends past the staging area. For
+    /// `open` and `check`: the staging area doesn't hold the length given.
+    [refused]
+    error out_of_order = 8 { filled: u16 };
+
+    /// What is staged isn't a root key's file that this recovery key opens,
+    /// or for `check` it isn't this root key's. For `make`: the ID isn't a
+    /// realm's, so no file could name it. It doesn't say which.
+    [refused]
+    error bad_file = 9;
+
+    /// The key was made in this session, and no copy of it was read back and
+    /// checked. `seal` and `check` come first.
+    [refused]
+    error unchecked = 10;
+
+    /// The key has made as many signatures as it may in one session, 16.
+    [refused]
+    error used_up = 11;
+
+    /// Makes the realm's root key, and returns its public key. It never waits
+    /// for a key to be found. Nothing is stored. While that key is there, a
+    /// repeat with the same realm and generation returns the same public key,
+    /// and any other call is `busy`.
+    [idempotent]
+    @1 make(realm: id, [nonzero] generation: u32) -> (public_key: bytes<2350>)
+        error(not_now, stopped, no_spare, busy, bad_file);
+
+    /// Puts a piece of a saved root key's file into the staging area. One at 0
+    /// starts over, and any other begins where the last one ended, or repeats
+    /// it.
+    [idempotent]
+    @2 fill(offset: u16, piece: bytes<max_piece>) error(not_now, stopped, busy, out_of_order);
+
+    /// Opens the root key that is saved in the staging area's `length`
+    /// octets, an [aspis.keys.record/1.root_file]. The staging area stays as
+    /// it is. If a root key is there already, the file must hold that same
+    /// key, and is `busy` otherwise.
+    [idempotent]
+    @3 open(length: u16, [sensitive] recovery: array<u8, 32>) -> (public_key: bytes<2350>)
+        error(not_now, stopped, busy, out_of_order, bad_file);
+
+    /// Signs the SHA-512 digest of a message, with the empty context, which
+    /// certificates need. Each call makes another signature, and each counts:
+    /// a root key signs 16 times at most. **The service can't see what it
+    /// signs.**
+    [idempotent]
+    @4 sign(digest: array<u8, 64>) -> (signature: bytes<3693>)
+        error(not_now, stopped, busy, no_root, used_up);
+
+    /// Encrypts a key that `make` made, under a new recovery key. Both are
+    /// kept in memory, for `sealed` and `recovery`. Each call makes a new file
+    /// and a new recovery key in the place of the last, and `check` must
+    /// follow it. A repeat would do so too, so this answer is kept for one.
+    @5 seal() error(not_now, stopped, busy, no_root, already_saved);
+
+    /// The file that the last `seal` made, an
+    /// [aspis.keys.record/1.root_file].
+    [readonly]
+    @6 sealed() -> (file: bytes<max_file>) error(not_now, stopped, busy, no_root, not_sealed);
+
+    /// The recovery key of the last `seal`, until `check` has succeeded.
+    /// **Whoever has it and the file has the realm's root key.** It is lost
+    /// for good with this session, and nobody can make another for the same
+    /// file. It belongs in no log.
+    [readonly]
+    @7 recovery() -> ([sensitive] key: array<u8, 32>) error(not_now, stopped, busy, no_root, not_sealed);
+
+    /// Opens what is staged, `length` octets that the client read back from
+    /// where it saved the file, and compares it with the root key in memory.
+    /// On success the encrypted file and the recovery key are erased, and
+    /// `end` is allowed.
+    [idempotent]
+    @8 check(length: u16, [sensitive] recovery: array<u8, 32>)
+        error(not_now, stopped, busy, no_root, not_sealed, out_of_order, bad_file);
+
+    /// Erases the root key, and all that goes with it. With none there it
+    /// succeeds. It waits for nobody.
+    [idempotent]
+    @9 end() error(busy, unchecked);
+}

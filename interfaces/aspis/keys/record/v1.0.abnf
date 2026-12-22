@@ -172,3 +172,41 @@ r-row---tail = tail-count *1r-row---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-row---opt elements
 r-row---opt = r-row--created
+
+; protection
+t-protection = u8
+
+; root_file
+t-root-file = u16 t-algorithm t-protection t-root-file--generation object-id t-root-file--public-key t-root-file--nonce t-root-file--wrapped t-root-file---tail
+t-root-file--generation = u32
+    ; constraint: not 0
+t-root-file--public-key = t-root-file--public-key---len *2350OCTET
+    ; constraint: exactly t-root-file--public-key---len octets
+t-root-file--public-key---len = len32
+    ; constraint: at most 2350
+t-root-file--nonce = 12u8
+t-root-file--wrapped = t-root-file--wrapped---len *432OCTET
+    ; constraint: exactly t-root-file--wrapped---len octets
+t-root-file--wrapped---len = len32
+    ; constraint: at most 432
+t-root-file---unknown = t-root-file---unknown-tag octets
+t-root-file---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
+    ; constraint: at least 9
+t-root-file---tail = tail-count *t-root-file---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count t-root-file---opt elements
+t-root-file---opt = t-root-file---unknown
+
+; root_file, strict
+r-root-file = u16 t-algorithm t-protection r-root-file--generation object-id r-root-file--public-key r-root-file--nonce r-root-file--wrapped %x00.00.00.00
+r-root-file--generation = u32
+    ; constraint: not 0
+r-root-file--public-key = r-root-file--public-key---len *2350OCTET
+    ; constraint: exactly r-root-file--public-key---len octets
+r-root-file--public-key---len = len32
+    ; constraint: at most 2350
+r-root-file--nonce = 12u8
+r-root-file--wrapped = r-root-file--wrapped---len *432OCTET
+    ; constraint: exactly r-root-file--wrapped---len octets
+r-root-file--wrapped---len = len32
+    ; constraint: at most 432

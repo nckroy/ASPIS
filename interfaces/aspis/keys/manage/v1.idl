@@ -166,6 +166,12 @@ interface manage {
         /// The authority that the node had before this one. Absent if it had
         /// none, and while `node` is.
         former: uuid?,
+        /// The realm that this identity is certified for, once it is stored.
+        /// It never changes. Absent before that, and while `node` is.
+        realm: string<max_realm>?,
+        /// Whether the service holds a realm's root key
+        /// ([aspis.keys.root/1]).
+        root_key: bool,
     );
 
     /// The eventcount that advances whenever `status` or `list` would say
@@ -202,7 +208,8 @@ interface manage {
     /// A certificate by which the genesis key vouches for the operational
     /// key, for 7 days from a minute before `at` (ADR 0029). The first call
     /// ties this identity to `realm`. A repeat makes another certificate, so
-    /// the answer isn't kept for one.
+    /// the answer isn't kept for one. It is `not_now`, and waits for
+    /// `root_key`, while the service holds a realm's root key.
     [group(certify), idempotent]
     @7 certify_node(realm: string<max_realm>, at: date) -> (certificate: bytes<7168>)
         error(not_now, stopped, no_spare, storage_offline, other_realm, bad_realm, unfinished, bad_date);

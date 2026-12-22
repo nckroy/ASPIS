@@ -97,9 +97,9 @@ e-stopped---unknowns = e-stopped---unknown *( "," e-stopped---unknown )
 
 ; waits_for
 t-waits-for---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5
+    ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255
-t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s"storage" ) %x22 / t-waits-for---number
+t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s"storage" / %s"root_key" ) %x22 / t-waits-for---number
 
 ; key_state
 t-key-state---number = json-uint

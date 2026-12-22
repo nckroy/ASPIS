@@ -8,18 +8,27 @@
 m-status--req = %x00.00.00.00
 
 ; method 1 "status": the reply
-m-status--rep = t-phase u2--t-sealing t-signs bool u8 u32 u64 bool m-status--rep---tail
+m-status--rep = t-phase u2--t-sealing t-signs bool u8 u32 u64 bool bool m-status--rep---tail
 m-status--rep--waits-for = %x00.09 %x00.00.00.01 u1--t-waits-for
 m-status--rep--problem = %x00.0A %x00.00.00.01 t-problem
 m-status--rep--node = %x00.0B %x00.00.00.10 uuid
 m-status--rep--former = %x00.0C %x00.00.00.10 uuid
+m-status--rep--realm = %x00.0D m-status--rep--realm---len m-status--rep--realm---body
+m-status--rep--realm---value = m-status--rep--realm---value---len *249text-char
+    ; constraint: exactly m-status--rep--realm---value---len octets
+m-status--rep--realm---value---len = len32
+    ; constraint: at most 249
+m-status--rep--realm---len = len32
+    ; constraint: in 4..253
+m-status--rep--realm---body = m-status--rep--realm---value
+    ; constraint: exactly m-status--rep--realm---len octets
 m-status--rep---unknown = m-status--rep---unknown-tag octets
-m-status--rep---unknown-tag = %x00 %x0D-FF / %x01-FF OCTET
-    ; constraint: at least 13
+m-status--rep---unknown-tag = %x00 %x0F-FF / %x01-FF OCTET
+    ; constraint: at least 15
 m-status--rep---tail = tail-count *m-status--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-status--rep---opt elements
-m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep--former / m-status--rep---unknown
+m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep--former / m-status--rep--realm / m-status--rep---unknown
 
 ; method 2 "wait_points": the request, strict
 m-wait-points--req = %x00.00.00.00

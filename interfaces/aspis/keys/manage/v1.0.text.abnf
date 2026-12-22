@@ -29,9 +29,11 @@ m-status--results--waits-for = %x22 %s"waits_for" %x22 ":" u1--t-waits-for
 m-status--results--problem = %x22 %s"problem" %x22 ":" t-problem
 m-status--results--node = %x22 %s"node" %x22 ":" json-uuid
 m-status--results--former = %x22 %s"former" %x22 ":" json-uuid
+m-status--results--realm = %x22 %s"realm" %x22 ":" json-string
+m-status--results--root-key = %x22 %s"root_key" %x22 ":" json-bool
 m-status--results---unknown = %x22 "@" m-status--results---unknown-tag %x22 ":" json-bytes
 m-status--results---unknown-tag = json-uint
-    ; constraint: in 13..65535
+    ; constraint: in 15..65535
 m-status--results---unknowns = m-status--results---unknown *( "," m-status--results---unknown )
 m-status--results---a1 = "," m-status--results--sealing m-status--results---a2
 m-status--results---a2 = "," m-status--results--detects m-status--results---a3
@@ -44,7 +46,9 @@ m-status--results---a8 = [ "," m-status--results--waits-for ] m-status--results-
 m-status--results---a9 = [ "," m-status--results--problem ] m-status--results---a10
 m-status--results---a10 = [ "," m-status--results--node ] m-status--results---a11
 m-status--results---a11 = [ "," m-status--results--former ] m-status--results---a12
-m-status--results---a12 = *1( "," m-status--results---unknowns )
+m-status--results---a12 = [ "," m-status--results--realm ] m-status--results---a13
+m-status--results---a13 = "," m-status--results--root-key m-status--results---a14
+m-status--results---a14 = *1( "," m-status--results---unknowns )
     ; constraint: ascending m-status--results---unknown-tag
 m-status--reply = %s"ok" [ SP m-status--results ] / outcome-word SP error-ref
 
@@ -341,9 +345,9 @@ u1--t-key-state---number = json-uint
     ; constraint: at most 255
 u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" ) %x22 / u1--t-key-state---number
 u1--t-waits-for---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5
+    ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255
-u1--t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s"storage" ) %x22 / u1--t-waits-for---number
+u1--t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s"storage" / %s"root_key" ) %x22 / u1--t-waits-for---number
 u2--t-sealing---number = json-uint
     ; constraint: not 0
     ; constraint: at most 255

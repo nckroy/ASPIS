@@ -187,11 +187,12 @@ tables![
     aspis_interfaces::aspis::time::v1,
     aspis_interfaces::aspis::time::control::v1,
     // C25's, last, so that an input's octet 0 keeps its table, and C75's
-    // after them, for the same reason.
+    // after them, for the same reason, and then C35's root key.
     aspis_interfaces::aspis::keys::v1,
     aspis_interfaces::aspis::keys::manage::v1,
     aspis_interfaces::aspis::store::genesis::v1,
     aspis_interfaces::aspis::net::udp::v1,
+    aspis_interfaces::aspis::keys::root::v1,
 ];
 
 /// A channel whose every call an error reply answers.

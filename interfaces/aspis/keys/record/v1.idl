@@ -4,17 +4,18 @@ edition 2026;
 
 //! What the key service stores: the node's genesis identity, in the storage
 //! server's genesis slot (ADR 0077, rule 4), and the rows of the key table,
-//! which hold every other key. It has types and no methods, and nobody
-//! serves it.
+//! which hold every other key. And one record that it gives away: the file in
+//! which a realm's root key is saved, which no node stores. It has types and
+//! no methods, and nobody serves it.
 //!
-//! C25 writes it (ADR 0086, rules 2 and 3). It stays unpublished until C36 has used it. The crate
-//! `aspis-keys` reads and writes the records, and checks what a field may
-//! hold beyond its type.
+//! C25 writes it (ADR 0086, rules 2 and 3), and C35 the root key's file. It
+//! stays unpublished until C36 has used it. The crate `aspis-keys` reads and
+//! writes the records, and checks what a field may hold beyond its type.
 //!
-//! **The format's version comes first** in both records, in the same two
+//! **The format's version comes first** in all three records, in the same two
 //! octets for good. A reader refuses a version, a sealing method, an
-//! algorithm, a state or a purpose that it doesn't know, and never writes
-//! over such a record. Version 1 is read at minor 0. A later minor that adds
+//! algorithm, a state, a purpose or a protection that it doesn't know, and
+//! never writes over such a record. Version 1 is read at minor 0. A later minor that adds
 //! a field raises the version, since a reader that skipped the field would
 //! lose it with its next write.
 //!
@@ -30,6 +31,11 @@ edition 2026;
 //! row on the disk. A row without a wrapping key is a destroyed one. What
 //! this can't reach is an earlier copy of the slot: in an image of the whole
 //! disk, or on a drive that keeps blocks which were written over.
+//!
+//! **The root key's file** is one [aspis.keys.record/1.root_file], encrypted
+//! under a recovery key that is shown once and kept elsewhere. It must be
+//! readable for as long as a root lasts, 20 years, so version 1 is never
+//! dropped.
 //!
 //! Its object ID is `reserved(0x022a)`, its number in ADR 0070's well-known
 //! table (rule 5).
@@ -152,6 +158,7 @@ interface record {
         /// The slot's incarnation when the row was written. A key of an older
         /// one belongs to an identity that the node no longer has.
         [nonzero] incarnation: u32,
+        /// The key's own ID: one that a node minted, of class `key`.
         key: id,
         public_key: bytes<public_key_len>,
         /// Fresh random octets for each write.
@@ -161,5 +168,33 @@ interface record {
         [sensitive] wrapped: bytes<wrapped_key_len>,
         /// When the key was made, if the node knew the time.
         created: date?,
+    }
+
+    /// How a saved root key is protected.
+    enum protection: u8 {
+        /// By ChaCha20-Poly1305 under a recovery key: 32 octets from the
+        /// entropy service, which are in no file.
+        recovery_key = 1,
+    }
+
+    /// A realm's root key, saved outside the node. Everything but `wrapped` is
+    /// the associated data of its encryption, as for a row: the file's own
+    /// octets with `wrapped` empty.
+    struct root_file {
+        /// The format's version: 1.
+        format: u16,
+        algorithm: algorithm,
+        protection: protection,
+        /// Which of the realm's roots it is: 1 for the first.
+        [nonzero] generation: u32,
+        /// The realm: an ID that a node minted, of class `realm`.
+        realm: id,
+        public_key: bytes<public_key_len>,
+        /// Fresh random octets for each file, and so is the recovery key. Never
+        /// zeros.
+        nonce: array<u8, 12>,
+        /// The private key under ChaCha20-Poly1305 (RFC 8439) and the recovery
+        /// key, then the tag.
+        [sensitive] wrapped: bytes<wrapped_key_len>,
     }
 }

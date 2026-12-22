@@ -210,3 +210,62 @@ r-row---a6 = "," r-row--public-key r-row---a7
 r-row---a7 = "," r-row--nonce r-row---a8
 r-row---a8 = "," r-row--wrapped r-row---a9
 r-row---a9 = [ "," r-row--created ]
+
+; protection
+t-protection---number = json-uint
+    ; constraint: not 1
+    ; constraint: at most 255
+t-protection = %x22 ( %s"recovery_key" ) %x22 / t-protection---number
+
+; root_file
+t-root-file = "{" t-root-file--format t-root-file---a1 "}"
+t-root-file--format = %x22 %s"format" %x22 ":" t-root-file--format---value
+t-root-file--format---value = json-uint
+    ; constraint: at most 65535
+t-root-file--algorithm = %x22 %s"algorithm" %x22 ":" t-algorithm
+t-root-file--protection = %x22 %s"protection" %x22 ":" t-protection
+t-root-file--generation = %x22 %s"generation" %x22 ":" t-root-file--generation---value
+t-root-file--generation---value = json-uint
+    ; constraint: at most 4294967295
+    ; constraint: not 0
+t-root-file--realm = %x22 %s"realm" %x22 ":" json-id
+t-root-file--public-key = %x22 %s"public_key" %x22 ":" t-root-file--public-key---value
+t-root-file--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+t-root-file--nonce = %x22 %s"nonce" %x22 ":" t-root-file--nonce---value
+t-root-file--nonce---value = "[" t-root-file--nonce---value---elem 11( "," t-root-file--nonce---value---elem ) "]"
+t-root-file--nonce---value---elem = json-uint
+    ; constraint: at most 255
+t-root-file--wrapped = %x22 %s"wrapped" %x22 ":" json-null
+t-root-file---unknown = %x22 "@" t-root-file---unknown-tag %x22 ":" json-bytes
+t-root-file---unknown-tag = json-uint
+    ; constraint: in 9..65535
+t-root-file---unknowns = t-root-file---unknown *( "," t-root-file---unknown )
+t-root-file---a1 = "," t-root-file--algorithm t-root-file---a2
+t-root-file---a2 = "," t-root-file--protection t-root-file---a3
+t-root-file---a3 = "," t-root-file--generation t-root-file---a4
+t-root-file---a4 = "," t-root-file--realm t-root-file---a5
+t-root-file---a5 = "," t-root-file--public-key t-root-file---a6
+t-root-file---a6 = "," t-root-file--nonce t-root-file---a7
+t-root-file---a7 = "," t-root-file--wrapped t-root-file---a8
+t-root-file---a8 = *1( "," t-root-file---unknowns )
+    ; constraint: ascending t-root-file---unknown-tag
+
+; root_file, strict
+r-root-file = "{" r-root-file--format "," r-root-file--algorithm "," r-root-file--protection "," r-root-file--generation "," r-root-file--realm "," r-root-file--public-key "," r-root-file--nonce "," r-root-file--wrapped "}"
+r-root-file--format = %x22 %s"format" %x22 ":" r-root-file--format---value
+r-root-file--format---value = json-uint
+    ; constraint: at most 65535
+r-root-file--algorithm = %x22 %s"algorithm" %x22 ":" t-algorithm
+r-root-file--protection = %x22 %s"protection" %x22 ":" t-protection
+r-root-file--generation = %x22 %s"generation" %x22 ":" r-root-file--generation---value
+r-root-file--generation---value = json-uint
+    ; constraint: at most 4294967295
+    ; constraint: not 0
+r-root-file--realm = %x22 %s"realm" %x22 ":" json-id
+r-root-file--public-key = %x22 %s"public_key" %x22 ":" r-root-file--public-key---value
+r-root-file--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+r-root-file--nonce = %x22 %s"nonce" %x22 ":" r-root-file--nonce---value
+r-root-file--nonce---value = "[" r-root-file--nonce---value---elem 11( "," r-root-file--nonce---value---elem ) "]"
+r-root-file--nonce---value---elem = json-uint
+    ; constraint: at most 255
+r-root-file--wrapped = %x22 %s"wrapped" %x22 ":" json-null
