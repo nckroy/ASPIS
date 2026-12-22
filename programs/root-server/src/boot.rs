@@ -40,6 +40,7 @@ use idl_rt::kernel::Slot;
 use crate::cores::{Controls, Cores};
 use crate::entry::Starts;
 use crate::memory::{Memory, root_and_lent};
+use crate::routes::Boot;
 use crate::slots::Slots;
 use crate::threads::{self, Maker};
 use crate::watch::Watch;
@@ -179,6 +180,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         me: Thread::from(Slot(self_.main_thread)),
         cores: &cores,
         slots,
+        boot: Boot::of(start),
         spawner,
         kernel,
         log_ring: given(start, "log_ring").0,

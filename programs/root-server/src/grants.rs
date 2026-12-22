@@ -32,7 +32,7 @@ use idl_rt::channel::{CallOptions, CapOps};
 use idl_rt::error::{CallError, RpcError};
 use idl_rt::view::Unknown;
 
-use crate::boot::after_ms;
+use crate::boot::{after_ms, now};
 use crate::entry::Starts;
 use crate::slots::{Place, delete};
 
@@ -216,10 +216,15 @@ pub fn mint(
         remote: false,
         unknown_: Unknown::default(),
     };
+    let began = now();
     let grant_cap = match minter.mint(&opts(within_ms), req) {
         Ok(mut got) => got.caps.take(got.reply.grant),
         Err(e) => return failed("mint", number, &e),
     };
+    if cfg!(aspis_test_build) {
+        let took = time::to_nanos(now().saturating_sub(began)).unwrap_or(0);
+        log!(INFO, "mint {number} took {} ms", took / 1_000_000);
+    }
     match grant_cap {
         Some(from) => on
             .slots

@@ -37,7 +37,7 @@ use idl_rt::view::Str;
 
 use crate::cores::Cores;
 use crate::memory::{runtime_endpoint, used_pages};
-use crate::routes::{self, Answer};
+use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
 use crate::{cells, devices, entropy, grants, jobs, manager, watch};
 
@@ -60,6 +60,8 @@ pub struct Starts<'b> {
     pub me: Thread,
     pub cores: &'b Cores,
     pub slots: Slots,
+    /// What the boot gave that routes pass on.
+    pub boot: Boot,
     /// The spawn engine, whose slots are swapped for each spawn and each
     /// teardown ([`Starts::with_spawner`]).
     pub spawner: Spawner<'b>,
@@ -181,8 +183,14 @@ impl<'b> Starts<'b> {
                 ..
             } => grants::duplicate(self, client, route, within_ms),
             Step::Spawn { run, spawn } => self.start(run, spawn),
-            // C21 and C83: the seed and the pool, once they were given.
-            Step::DropGiven { .. } => Outcome::Done,
+            Step::DropGiven { entry } => {
+                // C83: and the pool, which is moved, and leaves nothing here.
+                let e = self.entry(entry);
+                if e.routes.iter().any(|r| r.resource == Resource::Seed) {
+                    entropy::given(&self.boot);
+                }
+                Outcome::Done
+            }
 
             Step::StopJob(run) => jobs::stop(self, run),
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),

@@ -111,8 +111,11 @@ fn main() -> Vec<(&'static str, Entry)> {
         .collect();
     vec![
         entry("store", 0).with(|e| {
+            // It answers its first `mint` 2 s late, on machines that may be
+            // slow.
             e.thread(Thread::on(0).budget_us(1_000, 25_000))
                 .serves("store", 127)
+                .ready_within_ms(20_000)
         }),
         entry("offer", 1).with(|e| {
             e.thread(Thread::on(1).budget_us(1_000, 25_000))
@@ -135,6 +138,13 @@ fn main() -> Vec<(&'static str, Entry)> {
         // its limit.
         entry("hungry", 2).with(|e| e.pages(256, 512).env("BORROW", "400").env("OBJECT", "600")),
         entry("threads", 0).with(|e| e.share(0, 2_000, 40_000)),
+        // Not one of them is there on every machine.
+        entry("objects", 1).with(|e| {
+            e.route("seed", Resource::Seed)
+                .route("tree", Resource::DeviceTree)
+                .route("information", Resource::BootInformation)
+                .route("screen", Resource::Framebuffer)
+        }),
         entry("late", 3).with(|e| e.may_be_late().ready_within_ms(500)),
         entry("crash", 1),
         entry("done", 0).with(|e| {

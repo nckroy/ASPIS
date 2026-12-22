@@ -162,12 +162,18 @@ const MAIN: Run = Run {
         "ready client-b run 1",
         "threads run 1 asks for 20000 us in 40000 us on core 0: refused, over_share",
         "threads: a second thread ran",
+        // QEMU has them all (ADR 0036, rule 2).
+        "objects: tree true, information true, screen true, seed true",
         "boot-test: passed",
     ],
     order: &[
         ("the condition gate-open holds", "started after-gate run 1"),
         ("started gate run 1", "started after-gate run 1"),
         ("ready after-gate run 1", "started hungry run 1"),
+        (
+            "started objects run 1",
+            "the seed is given, and nobody else has it",
+        ),
         ("started late run 1", "started crash run 1"),
         ("started crash run 1", "started done run 1"),
     ],

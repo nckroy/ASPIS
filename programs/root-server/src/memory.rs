@@ -29,6 +29,8 @@ use aspis_startup_block::{MAX_PIECES, Untyped};
 use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 
+use crate::routes::Answer;
+
 /// The free pages below which the root job lends no more: 4 MiB. Its own
 /// threads' page tables come from them.
 pub const FLOOR_PAGES: u64 = 1024;
@@ -175,6 +177,13 @@ impl<'b> Memory<'b> {
             originals: core::mem::replace(&mut self.originals, none),
         })
     }
+}
+
+/// The pool's route, which one entry gets. C83 gives it what
+/// [`Memory::take_pool`] returns, as the originals that they are, and says
+/// here that it has.
+pub fn route() -> Answer {
+    Answer::NotYet
 }
 
 /// The pages a job may still use without borrowing.

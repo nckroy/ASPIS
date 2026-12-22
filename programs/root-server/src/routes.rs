@@ -4,12 +4,48 @@
 //! What a route of the manifest gives (ADR 0073, rule 5): one place that
 //! knows every resource. Each owner's file answers for its own.
 
+use core::cell::Cell;
+
 use aspis_boot::badge::{Run, Writer};
 use aspis_boot::manifest::types::{Resource, Route};
-use aspis_rt::interfaces::cnode::v1::types::Rights;
+use aspis_rt::interfaces::cnode::v1::{self as cnode, types::Rights};
+use aspis_rt::kernel::CNode;
+use aspis_rt::slots::CSlot;
+use aspis_rt::start::Start;
+use idl_rt::kernel::Slot;
 
 use crate::entry::Starts;
-use crate::{devices, display, entropy, shutdown, slots};
+use crate::{devices, display, entropy, memory, shutdown, slots};
+
+/// The boot's objects that a route gives as they are: each one's slot, or
+/// None if this machine has none.
+pub struct Boot {
+    /// None too once it was given ([`entropy::given`]).
+    pub seed: Cell<Option<CSlot>>,
+    pub device_tree: Option<CSlot>,
+    pub information: Option<CSlot>,
+    pub framebuffer: Option<CSlot>,
+}
+
+impl Boot {
+    /// What the boot gave. It names every object, and leaves the slot of one
+    /// that it hasn't empty.
+    pub fn of(start: &Start<'_>) -> Boot {
+        let root = CNode::from(Slot(start.block.self_.root_cnode));
+        let there = |name| {
+            let slot = start.slot(start.cap(name)?)?;
+            cnode::Calls::identify(&root, slot.index, slot.depth)
+                .is_ok()
+                .then_some(slot)
+        };
+        Boot {
+            seed: Cell::new(there("seed")),
+            device_tree: there("device_tree"),
+            information: there("boot_info"),
+            framebuffer: there("framebuffer"),
+        }
+    }
+}
 
 /// What there is of a resource.
 #[derive(Clone, Copy, Debug)]
@@ -24,24 +60,37 @@ pub enum Answer {
     },
     /// This machine has none. The entry starts without the name, and a line
     /// says so.
-    #[allow(dead_code)] // C21 and C24 say so first.
     Absent,
     /// Nobody has built it yet: the entry can't start.
     NotYet,
 }
 
+impl Answer {
+    /// The capability in a slot of the boot's, with these rights, if there
+    /// is one.
+    pub fn of(slot: Option<CSlot>, rights: Rights) -> Answer {
+        match slot {
+            Some(s) => Answer::Given {
+                address: s.address,
+                rights,
+                badge: 0,
+            },
+            None => Answer::Absent,
+        }
+    }
+}
+
 /// What there is, for `run`, of the resource that `route` names.
 pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
     match route.resource {
-        Resource::Seed => entropy::seed(),
-        Resource::DeviceTree => devices::device_tree(),
+        Resource::Seed => entropy::seed(&on.boot),
+        Resource::DeviceTree => devices::device_tree(&on.boot),
         Resource::DeviceControl => devices::control(),
         Resource::DeviceAuthority => devices::authority(),
-        Resource::Framebuffer => display::framebuffer(),
+        Resource::Framebuffer => display::framebuffer(&on.boot),
         Resource::BootFramebuffer => display::boot_framebuffer(),
         Resource::RootInterface => shutdown::root_interface(),
-        // C83, from `Memory::take_pool`.
-        Resource::Pool => Answer::NotYet,
+        Resource::Pool => memory::route(),
         // To write, and not to read what others wrote. The badge says whose
         // the lines are.
         Resource::LogWrite => match Writer::Entry(run).badge() {
@@ -65,8 +114,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
                 None => Answer::Absent,
             }
         }
-        // Step 5.
-        Resource::BootInformation => Answer::NotYet,
+        Resource::BootInformation => Answer::of(on.boot.information, Rights::READ),
         // Another entry's, and not the boot's: `grants` has each run's
         // duplicate.
         Resource::Offered => Answer::NotYet,

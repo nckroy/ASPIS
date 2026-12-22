@@ -45,9 +45,9 @@
 //! | [`supervise`] | what an end means | C73 |
 //! | `monitor` | the boot monitor, in test builds | |
 //!
-//! What a later chunk or a later step of C19 builds answers "not built yet"
-//! ([`entry::NOT_YET`]): the grants and the offered sessions, and the boot
-//! monitor. An entry that needs one isn't started, and the boot goes on.
+//! A route that a later chunk builds answers "not built yet"
+//! ([`routes::Answer::NotYet`]). An entry that has one isn't started, and
+//! the boot goes on.
 //!
 //! The crate has no `unsafe` code of its own: `aspis-rt` holds it all.
 

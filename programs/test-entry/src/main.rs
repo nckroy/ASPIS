@@ -44,6 +44,7 @@ mod last;
 mod late;
 mod lender;
 mod never;
+mod objects;
 mod offer;
 mod panics;
 mod server;
@@ -327,6 +328,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"late" => late::run(p),
         b"lender" => lender::run(p),
         b"never" => never::run(p),
+        b"objects" => objects::run(p),
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
         b"short" => short::run(p),

@@ -10,6 +10,7 @@
 
 use aspis_boot::badge::Run;
 use aspis_boot::check::DEVICES_SHARE;
+use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::interrupt_control::v1::{self as interrupt_control, errors::Error};
 use aspis_rt::kernel::InterruptControl;
 use aspis_rt::slots::Slots;
@@ -17,7 +18,7 @@ use aspis_rt::time;
 use aspis_rt::untyped::{Piece, Pool};
 use idl_rt::kernel::Slot;
 
-use crate::routes::Answer;
+use crate::routes::{Answer, Boot};
 use crate::threads::Maker;
 
 /// How often, and how long apart, the interrupt controller's tables are
@@ -119,9 +120,10 @@ pub fn ended(run: Run) {
     let _ = run;
 }
 
-/// The device tree's route.
-pub fn device_tree() -> Answer {
-    Answer::NotYet
+/// The device tree's route, to read. A machine that boots with ACPI tables
+/// alone has it [`Answer::Absent`].
+pub fn device_tree(boot: &Boot) -> Answer {
+    Answer::of(boot.device_tree, Rights::READ)
 }
 
 /// The device-control capability's.

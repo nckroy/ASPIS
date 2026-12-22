@@ -6,11 +6,14 @@
 //!
 //! C24 owns this file.
 
-use crate::routes::Answer;
+use aspis_rt::interfaces::cnode::v1::types::Rights;
 
-/// The framebuffer's memory object.
-pub fn framebuffer() -> Answer {
-    Answer::NotYet
+use crate::routes::{Answer, Boot};
+
+/// The framebuffer's memory object, to read and write.
+pub fn framebuffer(boot: &Boot) -> Answer {
+    let rights = Rights(Rights::READ.0 | Rights::WRITE.0);
+    Answer::of(boot.framebuffer, rights)
 }
 
 /// The boot framebuffer's kernel object.
