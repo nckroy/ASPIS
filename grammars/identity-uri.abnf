@@ -1,0 +1,25 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: core, object-id
+
+; The identity URI of a node or a workload (ADR 0022, rule 2; ADR 0083, rule
+; 3). It is a SPIFFE ID and a WIMSE workload identifier. One identity has one
+; text: there is no port, user, query, fragment, second slash, uppercase
+; letter or percent sign.
+; crates/x509 parses it. Test vectors: identity-uri.vectors.
+
+identity-uri  = %s"spiffe://" realm-domain "/" object-id-text
+
+; A realm's DNS name: 2 to 8 labels, each of 1 to 63 octets. It is at most
+; DNS's 253 octets less the 4 of "pki.", a host that every realm's
+; certificates name under it. The last label starts with a letter, so a
+; domain is never an IP address. "none.invalid" stands for "no host" in the
+; HTTPS CA's name constraints.
+realm-domain  = 1*7( domain-label "." ) top-label
+    ; constraint: length at most 249
+    ; constraint: not word none.invalid
+domain-label  = lower-digit [ *61label-char lower-digit ]
+top-label     = lower [ *61label-char lower-digit ]
+label-char    = lower-digit / "-"
+lower-digit   = lower / DIGIT
+lower         = %x61-7A                       ; a-z

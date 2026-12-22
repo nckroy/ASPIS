@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-x509"
+description = "ASPIS's X.509 library: strict DER, the realm's certificate profile, its names and its numbers (ADR 0020, ADR 0083)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/names 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# For this crate's tests and the fuzz gate only: the enterprise number for
+# documentation and a test realm. No product crate turns it on.
+testing = []
+
+[dependencies]
+# Types and decoding only (ADR 0083, rule 2). Never turn on x509-cert's
+# `builder` (it adds SHA-1), `hazmat` (it skips checks), `pem` or `std`.
+x509-cert.workspace = true
+der = { workspace = true, features = ["alloc", "oid"] }
+# Every signature and hash (ADR 0069, rule 2).
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+# The object ID in an identity URI, and the class of a realm's ID.
+aspis-object-id.workspace = true
+
+[dev-dependencies]
+# Itself, with what its tests share.
+aspis-x509 = { path = ".", features = ["testing"] }
+# The reference matcher, for grammars/identity-uri.abnf.
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "rfc10073"
+path = "tests/rfc10073.rs"
+
+[[test]]
+name = "strict"
+path = "tests/strict.rs"
+
+[[test]]
+name = "names"
+path = "tests/names.rs"
+
+[[test]]
+name = "numbers"
+path = "tests/numbers.rs"

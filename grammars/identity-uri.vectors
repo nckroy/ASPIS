@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+#
+# Test vectors for identity-uri.abnf, the identity URI of a node or a
+# workload (ADR 0022, rule 2; ADR 0083, rule 3). crates/x509's parsers read
+# every identity-uri and realm-domain line too.
+#
+# Each vector is one line: "ok", "err" or "errc", an optional "@" and the
+# rule it tests, a tab, then the text, with \t, \\, \" and \xHH escapes.
+# "errc" matches the context-free grammar but breaks a constraint. Lines with
+# no "@rule" test identity-uri. Lines starting with "#", and empty lines, are
+# ignored.
+#
+# rule: identity-uri
+
+
+# ---- Identities ------------------------------------------------------------
+# A node.
+ok	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A workload.
+ok	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-0000000000010000-01-0003-0102030405
+ok	spiffe://a.b/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+ok	spiffe://xn--bcher-kva.example/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+ok	spiffe://7.b.example.org/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# The longest domain.
+ok	spiffe://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+
+# ---- The scheme and the authority ------------------------------------------
+# Uppercase, though a URI scheme ignores case.
+err	SPIFFE://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	https://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	wimse://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe:/realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# No domain.
+err	spiffe:///5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# Uppercase, though DNS ignores case.
+err	spiffe://Realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A port.
+err	spiffe://realm.test:443/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe://realm.test:/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A user.
+err	spiffe://user@realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe://@realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A percent sign.
+err	spiffe://realm%2etest/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A zero octet, which C libraries read as the end.
+err	spiffe://realm.test\x00.evil.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# An IP address.
+err	spiffe://192.0.2.1/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe://[2001:db8::1]/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# One label.
+err	spiffe://realm/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# One octet too long.
+errc	spiffe://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# The domain that stands for "no host".
+errc	spiffe://none.invalid/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+
+# ---- The path --------------------------------------------------------------
+err	spiffe://realm.test
+err	spiffe://realm.test/
+err	spiffe://realm.test//5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000/
+err	spiffe://realm.test/node/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# A query and a fragment.
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000?a=b
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000#a
+# Uppercase hex.
+err	spiffe://realm.test/5C146B14-3C52-8AFD-938A-375D0DF1FBF6-000000000000F000-01-0001-0000000000
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-000000000
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-00000000000
+# A percent-encoded digit.
+err	spiffe://realm.test/%35c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+# White space around it.
+err	 spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000\x0a
+err	spiffe://realm.test/5c146b14-3c52-8afd-938a-375d0df1fbf6-000000000000f000-01-0001-0000000000\x00
+err	spiffe://realm.test/..
+err	
+
+# ---- The domain alone (realm-domain) ---------------------------------------
+ok@realm-domain	realm.test
+ok@realm-domain	a.b
+ok@realm-domain	a1-b2.c
+ok@realm-domain	1.a
+ok@realm-domain	1-2.a
+ok@realm-domain	a--b.test
+ok@realm-domain	a.b.c.d.e.f.g.h
+ok@realm-domain	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ok@realm-domain	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test
+ok@realm-domain	none.invalid.test
+ok@realm-domain	x.none.invalid
+ok@realm-domain	none.invalids
+err@realm-domain	
+err@realm-domain	a
+err@realm-domain	.
+err@realm-domain	a.
+err@realm-domain	.a
+err@realm-domain	a..b
+err@realm-domain	realm.test.
+err@realm-domain	-a.test
+err@realm-domain	a-.test
+err@realm-domain	a.-b
+err@realm-domain	a.b-
+err@realm-domain	a_b.test
+err@realm-domain	a.1b
+err@realm-domain	a.1
+err@realm-domain	1.2.3.4
+err@realm-domain	a.b.c.d.e.f.g.h.i
+err@realm-domain	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test
+err@realm-domain	A.test
+err@realm-domain	r\xc3\xa9.test
+err@realm-domain	a b.test
+err@realm-domain	*.realm.test
+err@realm-domain	realm.test/
+err@realm-domain	a,b.test
+errc@realm-domain	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test
+errc@realm-domain	none.invalid

@@ -53,7 +53,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
    - **A node or workload** has exactly one name, the URI `spiffe://<realm-domain>/<object-id-text>` ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 2), and `grammars/identity-uri.abnf` gives its form. It has no port, user, query, fragment, second slash, uppercase letter or percent sign.
    - **A node differs from a workload by its object ID.** A node's has class `node` and the number `0xf000`; a workload's has class `principal`.
    - **The founding node's first certificate** ([0029](0029-founding-node-self-signed-certificate.md)) has `CN=<node UUID>` as both subject and issuer, because RFC 5280 doesn't allow an empty issuer.
-   - **A realm's domain** is 2 to 8 lowercase labels of letters, digits and hyphens. The last starts with a letter, so a domain is never an IP address.
+   - **A realm's domain** is 2 to 8 lowercase labels of letters, digits and hyphens. The last starts with a letter, so a domain is never an IP address. It is at most 249 octets, so that `pki.<realm>` (rule 5) still fits DNS's 253. `none.invalid` is refused, because rule 6 uses it for "no host".
    - Names are compared octet for octet.
 4. **Numbers.**
    - **A serial number** is 16 random octets with the top two bits set to `01`: positive, of fixed length, with 126 random bits. No CA has to share a counter.
