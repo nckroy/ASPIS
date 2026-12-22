@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use aspis_kil_format::word::{DELIVERED, Error, rpc};
+use aspis_rt::buffer::Serving;
 use aspis_rt::time::{self, Deadline, SleepError};
 use common::{Answer, TestPage, recorder};
 use idl_rt::kernel::buffer;
@@ -70,6 +71,19 @@ fn a_timeout_ends_the_sleep() {
         w.input,
         [p.page().address() + buffer::USER_DATA as u64, 8, 42, 500]
     );
+}
+
+/// The word that a sleep waits on is the served request's deadline's too.
+#[test]
+fn a_thread_that_serves_a_request_can_sleep() {
+    let p = TestPage::install();
+    let (_, seen) = host(vec![Error::rpc(rpc::DEADLINE_PASSED).word()]);
+    let _s = Serving::new(Some(700)).unwrap();
+    time::sleep_until(Deadline::at(500)).unwrap();
+    let s = seen.borrow();
+    let w = s.iter().find(|c| c.interface == SPACE).unwrap();
+    assert_eq!(w.input[2..], [700, 500]);
+    assert_eq!(p.page().read_word(buffer::USER_DATA), 700);
 }
 
 #[test]

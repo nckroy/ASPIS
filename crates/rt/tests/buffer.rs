@@ -7,7 +7,7 @@
 
 mod common;
 
-use aspis_rt::buffer::{Page, install_buffer};
+use aspis_rt::buffer::{Page, Serving, install_buffer};
 use aspis_rt::interfaces::endpoint::v1 as endpoint;
 use aspis_rt::kernel::Endpoint;
 use common::{TestPage, scripted};
@@ -171,4 +171,54 @@ fn a_delivery_reads_back() {
     });
     let e = endpoint::Calls::recv(&Endpoint::from(Slot(1)), Slot(2), &[], None).unwrap_err();
     assert_eq!(e.outcome, idl_rt::error::Outcome::Indeterminate);
+}
+
+#[test]
+fn a_served_deadline_is_put_back() {
+    let p = TestPage::install();
+    let word = || p.page().read_word(buffer::USER_DATA);
+    assert_eq!(Serving::deadline(), None);
+    let outer = Serving::new(Some(500)).unwrap();
+    assert_eq!((Serving::deadline(), word()), (Some(500), 500));
+    {
+        // A request without one, while another is served.
+        let _inner = Serving::new(None).unwrap();
+        assert_eq!((Serving::deadline(), word()), (None, 0));
+        // 0 says "none", so a deadline of 0 is 1, which has passed too.
+        let _innermost = Serving::new(Some(0)).unwrap();
+        assert_eq!(Serving::deadline(), Some(1));
+    }
+    assert_eq!(Serving::deadline(), Some(500));
+    drop(outer);
+    assert_eq!((Serving::deadline(), word()), (None, 0));
+}
+
+#[test]
+fn a_panic_puts_a_served_deadline_back() {
+    let _p = TestPage::install();
+    let _outer = Serving::new(Some(500)).unwrap();
+    let r = std::panic::catch_unwind(|| {
+        let _inner = Serving::new(Some(7)).unwrap();
+        assert_eq!(Serving::deadline(), Some(7));
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(r.is_err());
+    assert_eq!(Serving::deadline(), Some(500));
+}
+
+#[test]
+fn each_thread_serves_its_own_request() {
+    assert!(Serving::new(Some(5)).is_none(), "no buffer to say so in");
+    assert_eq!(Serving::deadline(), None);
+    let _p = TestPage::install();
+    let _s = Serving::new(Some(500)).unwrap();
+    std::thread::spawn(|| {
+        let _q = TestPage::install();
+        assert_eq!(Serving::deadline(), None);
+        let _s = Serving::new(Some(9)).unwrap();
+        assert_eq!(Serving::deadline(), Some(9));
+    })
+    .join()
+    .unwrap();
+    assert_eq!(Serving::deadline(), Some(500));
 }

@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-session"
+description = "The ASPIS call protocol over kernel IPC: a client's sessions, and the transport under them (ADR 0064, ADR 0066, ADR 0071)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/client 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# A kernel for host tests: capability spaces, endpoints, a clock and
+# scripted failures. No product crate turns it on. It needs std.
+testing = ["dep:aspis-startup-block"]
+
+[dependencies]
+# The protocol's core, which this crate gives a kernel.
+aspis-call.workspace = true
+# The kernel's calls, the slot allocator and the IPC buffer.
+aspis-rt.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The shape of a process's root CNode, for the fake kernel's slots.
+aspis-startup-block = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Itself, with its fake kernel.
+aspis-session = { workspace = true, features = ["testing"] }
+# IdSource at any count, which the process's counter is checked against.
+aspis-call = { workspace = true, features = ["testing"] }
+# The kernel's statuses as the library returns them, for the result table.
+aspis-kil-format.workspace = true
+kabi.workspace = true
+kinterface.workspace = true
+# The kernel's own capability operations, which the fake's are checked
+# against, over kcap's test world.
+kcap.workspace = true
+kmem.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "results"
+path = "tests/results.rs"
+
+[[test]]
+name = "fake"
+path = "tests/fake.rs"
+
+[[test]]
+name = "space"
+path = "tests/space.rs"
+
+[[test]]
+name = "ids"
+path = "tests/ids.rs"
+
+[[test]]
+name = "client"
+path = "tests/client.rs"
+
+[[test]]
+name = "session"
+path = "tests/session.rs"

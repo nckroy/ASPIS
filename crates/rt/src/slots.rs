@@ -206,6 +206,19 @@ impl Slots {
         })
     }
 
+    /// Takes every free slot out, and leaves this allocator with none: it
+    /// then gives none and takes none back. So the slots have one owner,
+    /// which two clones of an allocator would not. `aspis-session` takes a
+    /// thread's this way.
+    pub fn take(&mut self) -> Slots {
+        let all = self.clone();
+        self.first = self.end;
+        self.next = self.end;
+        self.freed = [0; WORDS];
+        self.nfree = 0;
+        all
+    }
+
     /// The slot at `offset` in the CNode, whether given or not.
     pub fn slot(&self, offset: u64) -> Option<CSlot> {
         if offset >= self.end {

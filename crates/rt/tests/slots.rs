@@ -221,3 +221,25 @@ fn child_wide() -> SelfRecord {
         ..SelfRecord::default()
     }
 }
+
+#[test]
+fn taken_slots_have_one_owner() {
+    let mut slots = Slots::from_self(&child()).unwrap();
+    let given = [slots.alloc().unwrap(), slots.alloc().unwrap()];
+    slots.free(&given[0]);
+    let mut taken = slots.take();
+    // The one that was given back, and all past the two.
+    assert_eq!((taken.available(), slots.available()), (127, 0));
+    assert_eq!(slots.alloc(), None);
+    let mut all = Vec::new();
+    while let Some(s) = taken.alloc() {
+        all.push(s.address);
+    }
+    all.sort_unstable();
+    assert_eq!(all, [&[128], &(130..256).collect::<Vec<_>>()[..]].concat());
+    // The slot that was in use goes back to the new owner only.
+    taken.free(&given[1]);
+    assert_eq!(taken.alloc(), Some(given[1]));
+    slots.free(&given[1]);
+    assert_eq!(slots.alloc(), None);
+}

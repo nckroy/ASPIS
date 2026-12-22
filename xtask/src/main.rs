@@ -905,6 +905,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-call",
                 "-p",
+                "aspis-session",
+                "-p",
                 "idl",
                 "-p",
                 "idlc",
@@ -1610,6 +1612,8 @@ fn lint() {
         "-p",
         "aspis-call",
         "-p",
+        "aspis-session",
+        "-p",
         "idl",
         "-p",
         "idlc",
@@ -1694,6 +1698,7 @@ fn lint() {
     // aspis-kdebug, the kernel's debugging logic, and aspis-core-dump,
     // the core writer and reader a fault handler runs (C70), and
     // aspis-call, the call protocol every server and client runs (C18),
+    // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
     // and workers run (C71).
     run_cmd(
@@ -1707,6 +1712,7 @@ fn lint() {
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
+            .args(["-p", "aspis-session"])
             .args(["-p", "aspis-kfuzz"])
             .args([
                 "--features",

@@ -260,6 +260,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-session"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-kil-format",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
+ "idl-rt",
+ "kabi",
+ "kcap",
+ "kinterface",
+ "kmem",
+]
+
+[[package]]
 name = "aspis-spawn"
 version = "0.1.0"
 dependencies = [

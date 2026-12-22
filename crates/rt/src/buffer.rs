@@ -19,9 +19,16 @@
 //! runtime never holds a reference into it: [`Page`] copies octets and
 //! words in and out, with volatile accesses, and every value is decoded
 //! from a local copy.
+//!
+//! **The served request's deadline.** While a thread serves a request, the
+//! buffer's user-data word holds that request's deadline ([`Serving`]), so a
+//! call that the thread makes meanwhile can take it over (ADR 0071, rule 6).
+//! Neither the kernel nor the library touches the word. `sleep_until` waits
+//! on it too ([`crate::time`]), at whatever value it holds, and never writes
+//! it.
 
 use core::ptr::NonNull;
-use idl_rt::kernel::buffer::SIZE;
+use idl_rt::kernel::buffer::{SIZE, USER_DATA};
 
 /// The calling thread's IPC buffer page: a page-aligned address the
 /// thread installed ([`install_buffer`]). A `Page` is `Copy`, and stays
@@ -98,6 +105,45 @@ impl Page {
                 .cast::<u64>()
                 .write_volatile(v.to_le())
         }
+    }
+}
+
+/// Marks the calling thread as serving a request, until it is dropped: then
+/// the thread serves what it served before (module docs). Guards nest, and
+/// each is dropped before the one made before it.
+///
+/// It holds a [`Page`], so it isn't `Send`: it can't mark another thread.
+#[derive(Debug)]
+#[must_use = "the thread stops serving the request when this is dropped"]
+pub struct Serving {
+    page: Page,
+    before: u64,
+}
+
+impl Serving {
+    /// Serves a request with this deadline, or with none. None on a thread
+    /// that has no IPC buffer.
+    pub fn new(deadline: Option<u64>) -> Option<Serving> {
+        let page = Page::current()?;
+        let before = page.read_word(USER_DATA);
+        page.write_word(USER_DATA, idl_rt::kernel::deadline(deadline));
+        Some(Serving { page, before })
+    }
+
+    /// The deadline of the request that the calling thread serves. None when
+    /// it serves none, when that request has no deadline, and on a thread
+    /// with no IPC buffer: none of them limits a call.
+    pub fn deadline() -> Option<u64> {
+        match Page::current()?.read_word(USER_DATA) {
+            0 => None,
+            d => Some(d),
+        }
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.page.write_word(USER_DATA, self.before);
     }
 }
 
