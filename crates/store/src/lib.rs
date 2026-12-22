@@ -10,6 +10,13 @@
 //! - [`format`](mod@format): the codecs of every block on the disk.
 //! - [`device`]: the block device the store runs on, as a trait. The
 //!   storage server implements it over its block driver's interface.
+//! - [`mount`](mod@mount): probing, formatting and mounting a volume.
+//! - [`engine`]: checkpoints, and the space they free.
+//! - [`tree`]: the tree's records: reading, changing and writing them.
+//! - [`walk`]: a walk over a whole tree, and what mount checks on it.
+//! - [`cache`], [`space`] and [`memory`]: the frames that hold tree nodes,
+//!   the map of free blocks, and the memory they and the rest take, all of
+//!   it the caller's.
 //!
 //! The crate is `no_std`, allocates nothing, has no `unsafe` code and
 //! never panics on what it reads (ADR 0068, rules 1 and 2). It has one
@@ -30,9 +37,14 @@
 #[cfg(feature = "testing")]
 extern crate std;
 
+pub mod cache;
 pub mod device;
+pub mod engine;
 pub mod error;
 pub mod format;
+pub mod memory;
+pub mod mount;
+pub mod space;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
@@ -41,11 +53,14 @@ pub mod format;
     clippy::expect_used
 )]
 pub mod testing;
+pub mod tree;
+pub mod walk;
 
 use core::fmt;
 
 pub use device::{BlockDevice, IoError};
 pub use error::Error;
+pub use memory::{Memory, Work};
 
 /// A block's length in octets, which is a page's.
 pub const BLOCK_SIZE: usize = 4096;

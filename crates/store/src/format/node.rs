@@ -38,6 +38,7 @@
 //!   greater than its bound.
 //! - Every node but the root has at least [`MIN_FILL`] octets of entries.
 //!   The space the volume reserves for metadata depends on it.
+//! - A root that is an interior node has at least two children.
 //!
 //! [`NodeRef`] reads a node, and [`NodeMut`] changes one in place. Both
 //! name an entry by its index. An accessor of a node that nobody checked
@@ -107,6 +108,16 @@ pub fn verify<'a>(
     if node_checksum(block) != place.pointer.checksum {
         return Err(Refusal::Checksum);
     }
+    belongs(octets, volume, place)
+}
+
+/// All of [`verify`] but the checksum, which a node that was changed since
+/// it was written doesn't have yet.
+pub fn belongs<'a>(
+    octets: &'a [u8],
+    volume: &Volume,
+    place: &Place,
+) -> Result<NodeRef<'a>, Refusal> {
     let node = NodeRef::check(octets)?;
     if node.uuid() != volume.uuid {
         return Err(Refusal::Volume);
@@ -120,7 +131,12 @@ pub fn verify<'a>(
     if node.level() != place.level {
         return Err(Refusal::Level);
     }
-    if !place.root && node.is_underfull() {
+    let underfull = if place.root {
+        !node.is_leaf() && node.count() < 2
+    } else {
+        node.is_underfull()
+    };
+    if underfull {
         return Err(Refusal::Fill);
     }
     let first = node.key(0);
@@ -273,6 +289,11 @@ impl<'a> NodeRef<'a> {
             }
             self.pointer_at(span).check(self.generation())
         }
+    }
+
+    /// The node's octets.
+    pub const fn octets(&self) -> &'a [u8; BLOCK_SIZE] {
+        self.0
     }
 
     /// Whether the node is a leaf.

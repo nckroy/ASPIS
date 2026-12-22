@@ -51,6 +51,15 @@ impl Pointer {
     /// A checksum's length in octets.
     pub const CHECKSUM_LEN: usize = 32;
 
+    /// The pointer to a block whose checksum isn't known yet.
+    pub const fn unwritten(address: u64, birth: u64) -> Self {
+        Self {
+            address,
+            birth,
+            checksum: [0; Self::CHECKSUM_LEN],
+        }
+    }
+
     /// The pointer's octets.
     pub fn octets(&self) -> [u8; Self::LEN] {
         let mut out = [0; Self::LEN];

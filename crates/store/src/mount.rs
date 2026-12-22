@@ -1,0 +1,284 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Probing, formatting and mounting a volume (ADR 0077, rules 2, 5, 9 and
+//! 10).
+//!
+//! **Mount** takes the newest root record that verifies and whose whole
+//! tree verifies, and the older one if it doesn't. It reads every node of
+//! the tree, which also rebuilds the space map. It ends with a checkpoint,
+//! over the root record it didn't take.
+//!
+//! Going back to the older record loses what the newer one had, so mount
+//! does it only for blocks that are wrong. A block that can't be read, or a
+//! record that this code is too old for, stops the mount, and nothing is
+//! written: another try, or newer code, may do better.
+//!
+//! **Format** writes a volume only where there is nothing. A crash within
+//! it leaves a disk that is still empty to [`probe`], or a volume.
+
+use aspis_object_id::Uuid;
+
+use crate::{
+    BlockDevice, Error, Memory, Work,
+    cache::Cache,
+    engine::{Engine, read_root, slot_blocks, write_root},
+    format::{
+        DATA_START, MAX_BLOCKS, MIN_BLOCKS, Refusal, Volume,
+        key::{Key, is_authority},
+        node::{NodeMut, Place},
+        pointer::{Pointer, node_checksum},
+        root::{Fields, LogStart, Root},
+    },
+    space::Space,
+    tree::Tree,
+    walk::{Census, Older, Totals, walk},
+};
+
+/// The first generation that no volume reaches. A checkpoint a millisecond
+/// would take 292 million years. So generations never overflow.
+const END_OF_GENERATIONS: u64 = 1 << 63;
+
+/// What is on a device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Probe {
+    /// Nothing, or what a crash within [`format`] left. It can be
+    /// formatted.
+    Empty,
+    /// A volume, which may be damaged or of a version that this code
+    /// doesn't know. [`mount`] says.
+    Formatted,
+    /// Something else, or a volume whose root records are both damaged. The
+    /// store never writes to it.
+    Foreign,
+}
+
+/// Says what is on a device. `Invalid` if it is too small for a volume.
+pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, Error> {
+    if device.blocks() < MIN_BLOCKS {
+        return Err(Error::Invalid);
+    }
+    for slot in [0, 1] {
+        let read = read_root(device, &mut work.io, slot, &mut work.other);
+        let check = work.other.check(slot);
+        work.other.octets_mut().fill(0);
+        read?;
+        if matches!(check, Ok(()) | Err(Refusal::Unsupported)) {
+            return Ok(Probe::Formatted);
+        }
+    }
+    // The first root record that format writes goes to slot 1. If a crash
+    // tore it, everything else is still zero.
+    for block in (0..DATA_START).filter(|&b| slot_blocks(1).all(|s| s != b)) {
+        device.read(block, &mut work.io)?;
+        if !work.io.is_zero() {
+            work.io.clear();
+            return Ok(Probe::Foreign);
+        }
+    }
+    Ok(Probe::Empty)
+}
+
+/// Makes an empty volume, with this UUID, on a device that is
+/// [`Probe::Empty`]. `Exists` if there is a volume, and `Invalid` if there
+/// is something else, or if the UUID is Nil or Max.
+///
+/// After an error the device is still empty, or has the volume.
+pub fn format<D: BlockDevice>(device: &mut D, work: &mut Work, uuid: Uuid) -> Result<(), Error> {
+    match probe(device, work)? {
+        Probe::Empty => {}
+        Probe::Formatted => return Err(Error::Exists),
+        Probe::Foreign => return Err(Error::Invalid),
+    }
+    if !is_authority(&uuid) {
+        return Err(Error::Invalid);
+    }
+    let volume = Volume {
+        uuid,
+        blocks: device.blocks().min(MAX_BLOCKS),
+    };
+    let leaf = DATA_START;
+    NodeMut::init(&mut work.io.0, &uuid, 0, leaf, 1);
+    let tree = Pointer {
+        address: leaf,
+        birth: 1,
+        checksum: node_checksum(&work.io.0),
+    };
+    device.write(leaf, &work.io)?;
+    device.flush()?;
+
+    // Each record has a log of its own, both empty.
+    work.root.init();
+    for generation in [1, 2] {
+        let fields = Fields {
+            minor: crate::format::root::MINOR,
+            compatible: 0,
+            volume,
+            generation,
+            tree,
+            tree_level: 0,
+            log: LogStart::Here(leaf + generation),
+        };
+        work.root.set_fields(&fields).map_err(|_| Error::Corrupt)?;
+        work.root.seal();
+        write_root(device, &mut work.io, &work.root)?;
+        device.flush()?;
+    }
+    Ok(())
+}
+
+/// What a mount found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MountReport {
+    /// The generation of the root record that was taken.
+    pub generation: u64,
+    /// Why the newer root record's tree wasn't taken, if there was a newer
+    /// one that verified. What it had, and the older one hasn't, is lost.
+    pub fell_back: Option<Error>,
+    /// What the tree held.
+    pub totals: Totals,
+}
+
+/// Mounts the volume on `device`.
+///
+/// - `Invalid`: `memory` is too small for the volume.
+/// - `Media`: a block couldn't be read, or the checkpoint at the end
+///   failed.
+/// - `Unsupported`: a root record is of a version, or has a feature, that
+///   this code doesn't know.
+/// - `Corrupt`: no root record verifies with its tree, or there is no
+///   volume ([`probe`] says which).
+pub fn mount<D: BlockDevice>(
+    device: D,
+    memory: Memory<'_>,
+) -> Result<(Engine<'_, D>, MountReport), Error> {
+    let (mut engine, report) = open(device, memory)?;
+    engine.checkpoint()?;
+    Ok((engine, report))
+}
+
+/// Mount up to its checkpoint: it writes nothing.
+pub(crate) fn open<D: BlockDevice>(
+    mut device: D,
+    memory: Memory<'_>,
+) -> Result<(Engine<'_, D>, MountReport), Error> {
+    memory.check()?;
+    let Memory {
+        frames,
+        tags,
+        bitmaps,
+        work,
+    } = memory;
+    let mut cache = Cache::new(frames, tags);
+    let mut space = Space::new(bitmaps);
+
+    read_root(&mut device, &mut work.io, 0, &mut work.root)?;
+    read_root(&mut device, &mut work.io, 1, &mut work.other)?;
+    let checks = [work.root.check(0), work.other.check(1)];
+    if checks.contains(&Err(Refusal::Unsupported)) {
+        return Err(Error::Unsupported);
+    }
+    let of = |root: &Root| root.fields().generation;
+    let mut both = false;
+    match checks {
+        [Ok(()), Ok(())] => {
+            both = true;
+            if of(&work.other) > of(&work.root) {
+                core::mem::swap(&mut work.root, &mut work.other);
+            }
+        }
+        [Ok(()), Err(_)] => {}
+        [Err(_), Ok(())] => core::mem::swap(&mut work.root, &mut work.other),
+        [Err(_), Err(_)] => return Err(Error::Corrupt),
+    }
+
+    let mut fell_back = None;
+    let totals = loop {
+        match survey(&mut device, &mut cache, &mut space, &work.root) {
+            Ok(totals) => break totals,
+            // Neither says that the tree is wrong.
+            Err(e @ (Error::Media | Error::Invalid)) => return Err(e),
+            Err(e) if both && fell_back.is_none() => {
+                fell_back = Some(e);
+                core::mem::swap(&mut work.root, &mut work.other);
+            }
+            Err(_) => return Err(Error::Corrupt),
+        }
+    };
+    let fields = work.root.fields();
+    if both && fell_back.is_none() {
+        let older = work.other.fields();
+        if older.volume == fields.volume {
+            hold_older(&mut device, &mut cache, &mut space, &older);
+        }
+    }
+    work.other.octets_mut().fill(0);
+
+    let head = work.root.log().address;
+    let working = fields.generation + 1;
+    let place = root_place(&fields);
+    let tree = Tree::new(device, cache, space, fields.volume, &place, working);
+    let report = MountReport {
+        generation: fields.generation,
+        fell_back,
+        totals,
+    };
+    Ok((Engine::new(tree, work, head), report))
+}
+
+fn root_place(fields: &Fields) -> Place {
+    Place {
+        pointer: fields.tree,
+        level: fields.tree_level,
+        lower: Key::MIN,
+        upper: None,
+        root: true,
+    }
+}
+
+/// Checks the whole tree of a root record, and marks its blocks and the
+/// head of its log in a new space map.
+fn survey<D: BlockDevice>(
+    device: &mut D,
+    cache: &mut Cache<'_>,
+    space: &mut Space<'_>,
+    root: &Root,
+) -> Result<Totals, Error> {
+    let fields = root.fields();
+    let volume = fields.volume;
+    if volume.blocks > device.blocks() || fields.generation >= END_OF_GENERATIONS {
+        return Err(Error::Corrupt);
+    }
+    if !space.reset(volume.blocks) {
+        return Err(Error::Invalid);
+    }
+    // The frames may have nodes of the tree that was tried before.
+    cache.clear();
+    if !space.mark(root.log().address) {
+        return Err(Error::Corrupt);
+    }
+    let mut census = Census::new(space);
+    let place = root_place(&fields);
+    walk(device, cache, &volume, &place, true, &mut census)?;
+    Ok(census.finish()?)
+}
+
+/// Holds the blocks that only the older root record needs, so that it can
+/// still be mounted until the next checkpoint replaces it. If its tree is
+/// damaged it can't be anyway, so an error only ends this.
+fn hold_older<D: BlockDevice>(
+    device: &mut D,
+    cache: &mut Cache<'_>,
+    space: &mut Space<'_>,
+    older: &Fields,
+) {
+    if let LogStart::Here(head) = older.log {
+        space.mark_older(head);
+    }
+    let place = root_place(older);
+    let mut visitor = Older(space);
+    if walk(device, cache, &older.volume, &place, false, &mut visitor).is_err() {
+        // The walk's last nodes are still in their frames.
+        cache.clear();
+    }
+}

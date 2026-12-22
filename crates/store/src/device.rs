@@ -58,8 +58,10 @@ pub trait BlockDevice {
     ///   different blocks may land in any order.
     /// - Until a flush, a crash may keep the write, lose it, or keep some
     ///   of its 512-octet sectors.
-    /// - An error may show here or at any later call, at the latest at the
-    ///   next `flush`. A failed write may still land.
+    /// - An error may show here or at a later `write`, and at the latest at
+    ///   the next `flush`. A `read` never reports it: the store goes on
+    ///   after a failed read, but not after a failed write. A failed write
+    ///   may still land.
     fn write(&mut self, block: u64, from: &Block) -> Result<(), IoError>;
 
     /// Makes every earlier write durable. After an error, nobody knows

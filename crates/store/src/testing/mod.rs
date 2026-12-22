@@ -7,11 +7,17 @@
 //! - [`disk`]: a simulated disk that loses, tears and reorders writes that
 //!   were not flushed.
 //! - [`roundtrip`]: that an accepted block encodes again to its octets.
+//! - [`rig`]: memory for a volume, a reference model of a tree with seeded
+//!   changes to both, and an audit of a mounted volume.
+//! - [`plant`]: volumes that no honest writer makes, with right checksums.
 
 pub mod disk;
+pub mod plant;
+pub mod rig;
 pub mod roundtrip;
 
 pub use disk::{Image, Loss, SimDisk};
+pub use rig::{Audit, Held, Model, Room, audit};
 
 /// A small seeded generator (SplitMix64), the same on every host.
 #[derive(Clone, Debug)]

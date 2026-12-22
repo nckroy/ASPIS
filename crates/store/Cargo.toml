@@ -57,3 +57,23 @@ path = "tests/robust.rs"
 [[test]]
 name = "disk"
 path = "tests/disk.rs"
+
+[[test]]
+name = "space"
+path = "tests/space.rs"
+
+[[test]]
+name = "tree"
+path = "tests/tree.rs"
+
+[[test]]
+name = "crash"
+path = "tests/crash.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
+
+[[test]]
+name = "faults"
+path = "tests/faults.rs"
