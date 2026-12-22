@@ -119,4 +119,5 @@ These come from the project brief and aren't re-decided here:
 | [0081](0081-shutdown-reboot-and-power.md) | Shutdown, reboot and power | Accepted | 2026-12-14, updated 2026-12-23 |
 | [0082](0082-supervision-of-system-servers.md) | Supervision of system servers | Accepted | 2026-12-14, updated 2026-12-23 |
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Proposed | 2026-12-21, updated 2026-12-22 |
+| [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Proposed | 2026-12-21 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23 |
