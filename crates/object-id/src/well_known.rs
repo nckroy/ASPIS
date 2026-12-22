@@ -181,6 +181,8 @@ pub const STORE_GENESIS: u16 = 0x0217;
 /// `aspis.time`, the time service's interface for whoever needs a date
 /// (ADR 0088). C34a names it.
 pub const TIME: u16 = 0x0218;
+/// `aspis.net.udp`, a node's UDP (ADR 0089, proposed). C75 names it.
+pub const NET_UDP: u16 = 0x021a;
 /// `aspis.pdp`, the policy decision point's interface (ADR 0019, rule 2).
 /// C31 names it.
 pub const PDP: u16 = 0x021e;
@@ -405,7 +407,8 @@ pub const TABLE: &[Assignment] = &[
     bound(STORE_GENESIS, "aspis.store.genesis"),
     bound(TIME, "aspis.time"),
     bound(NET_LINK, "aspis.net.link"),
-    spare(0x021a, 0x021d),
+    bound(NET_UDP, "aspis.net.udp"),
+    spare(0x021b, 0x021d),
     bound(PDP, "aspis.pdp"),
     spare(0x021f, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
