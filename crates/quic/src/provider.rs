@@ -39,16 +39,15 @@ use crate::seed;
 /// draft-ietf-tls-composite-mldsa-01 asks for isn't assigned.
 pub const COMPOSITE: SignatureScheme = SignatureScheme(0xfe10);
 
-/// **Claude's default for question Q21, which is open: the project owner
-/// hasn't decided it.** Whether AES-128-GCM is on the list of ciphers that
-/// this node offers and takes.
+/// Whether AES-128-GCM is on the list of ciphers that this node offers and
+/// takes. It is, last, and no connection uses it: the project owner decided
+/// so on 2026-12-22 (ADR 0069, rule 6).
 ///
-/// ADR 0069, rule 6 lets no TLS number select AES-128-GCM. rustls doesn't
-/// start QUIC unless the list has it, because QUIC's Initial packets are
-/// always encrypted with it. So it is listed last, and nothing selects it:
-/// a server passes it over ([`NeverAes128`]), and a handshake in which it
-/// was selected anyway ends before any key of it is used. If the answer is
-/// no, this becomes `false`, and rustls needs a patch.
+/// Rule 6 lets no TLS number select AES-128-GCM. rustls doesn't start QUIC
+/// unless the list has it, because QUIC's Initial packets are always
+/// encrypted with it. So nothing selects it: a server passes it over
+/// ([`NeverAes128`]), and a handshake in which it was selected anyway ends
+/// before any key of it is used. With `false`, rustls needs a patch.
 pub const LIST_AES_128_GCM: bool = true;
 
 /// The ciphers that a peer is told of, the preferred one first.

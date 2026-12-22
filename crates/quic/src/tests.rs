@@ -336,9 +336,9 @@ fn suites(list: &'static [&'static Tls13CipherSuite]) -> CryptoProvider {
     }
 }
 
-/// **Q21 is open: this is Claude's default.** AES-128-GCM may be on the
-/// list, and no connection uses it: whatever a client lists, and whatever a
-/// server picks.
+/// AES-128-GCM may be on the list, and no connection uses it: whatever a
+/// client lists, and whatever a server picks (ADR 0069, rule 6, as the
+/// project owner decided on 2026-12-22).
 #[test]
 fn no_connection_uses_aes_128_gcm() {
     use provider::{CHACHA20_POLY1305 as CHACHA, INITIAL_ONLY_AES_128_GCM as AES};
