@@ -45,10 +45,10 @@
 # seeded host tests at 20 times their per-change runs, the second after
 # crates/memory-server's, crates/pager's (C83), crates/entropy's and
 # crates/random's (C21) at 20 times and crates/storage's at 5 times (C22), and
-# crates/tree's at 20 times, and the third after crates/devices's,
-# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
-# crates/names's and crates/display's at 20 times and crates/store's at 5
-# times.
+# crates/tree's and crates/time's at 20 times, and the third after
+# crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
+# crates/manager's, crates/names's and crates/display's at 20 times and
+# crates/store's at 5 times.
 
 name: Nightly
 
@@ -485,14 +485,15 @@ jobs:
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-storage
         env:
           KSCHED_RUNS_SCALE: "20"
-      # In shard 2 too, in a step of its own, since no other step has room for
-      # it: aspis-tree's histories, damaged stores and spliced proofs (C27)
-      # take 30 seconds at 20 times on a developer's machine. Unmeasured on
-      # CI, and estimated at about 2 minutes with the build.
-      - name: Seeded authorization-tree runs, 20 times the per-change count
+      # In shard 2 too, in a step of their own, since no other step has room
+      # for them: aspis-tree's histories, damaged stores and spliced proofs
+      # (C27) take 30 seconds at 20 times on a developer's machine, and
+      # aspis-time's clock, lying drivers and keeper (C34a) 18 seconds.
+      # Unmeasured on CI, and estimated at 2 to 3 minutes with the builds.
+      - name: Seeded authorization-tree and clock runs, 20 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 8
-        run: cargo test --locked --release -p aspis-tree
+        run: cargo test --locked --release -p aspis-tree -p aspis-time
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models
