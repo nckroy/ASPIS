@@ -431,6 +431,20 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..MAIN
     },
+    // The other two of 1 and 8 cores on both configurations.
+    Run {
+        name: "main-1-core-max-v3",
+        config: "max-v3",
+        smp: 1,
+        when: When::Nightly,
+        ..MAIN
+    },
+    Run {
+        name: "main-8-cores-a72-v2",
+        smp: 8,
+        when: When::Nightly,
+        ..MAIN
+    },
     MONITOR,
     RESTARTS,
     Run {
