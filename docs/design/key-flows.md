@@ -545,9 +545,9 @@ sequenceDiagram
 - **Not drawn.** Revoking a workload's branch also stops the realm issuing its Subordinate Statement, and marks its keys revoked in the realm's historical-keys endpoint ([0017](../decisions/0017-openid-federation-membership.md), rule 11).
 - **Partitions.** The PDP keeps deciding from the node's replica, within the staleness bound ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3). Past the bound, managers refuse any new bind they can't confirm, and existing sessions last no longer than their tokens ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 7). Catalog lookups keep answering, marked with their epoch ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 6).
 - **Open.**
-  - The write path from each writer into the authorization service.
-  - The staleness bound's value, the batch interval and the distribution protocol ([the authorization tree note](authorization-tree.md#6-open-questions)).
-  - The audit log: no decision yet says where it lives or how it is read.
+  - The write path from each writer into the authorization service. C30a proposes one ([design backlog](design-backlog.md), D70).
+  - The staleness bound's value and the distribution protocol ([the authorization tree note](authorization-tree.md#6-open-questions)). C30a proposes 10 minutes, set in the realm's record, and an epoch for each set of changes (D68).
+  - The audit log: no decision yet says where it lives or how it is read. C30a proposes the authorization service (D72).
 
 ## 9. Deploying a change
 

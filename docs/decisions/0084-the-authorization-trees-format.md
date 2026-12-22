@@ -13,7 +13,7 @@
 - **D61** asks how grants, principals, policies, certificates and catalog entries share one signed root, how deep and how wide delegation goes, whether a grant's key keeps the object's authority as a raw prefix, and how an object whose branch was revoked gets fresh keys.
 - **D62** asks for the encoding of a grant's and a principal's record, and where group memberships are kept.
 
-C27 builds the tree as a library ([build plan](../design/build-plan.md)). Everything after it stores, signs or checks this format: the authorization service (C30), the certificate authority (C36), the policy decision point (C32), the policy service (C33) and the realm ceremony (C35). A realm that exists can change it only by moving every node to a new format at once. So the keys, the hashing and the signed root have to be right the first time.
+C27 builds the tree as a library ([build plan](../design/build-plan.md)). Everything after it stores, signs or checks this format: the authorization service (C30a), the certificate authority (C36), the policy decision point (C32), the policy service (C33) and the realm ceremony (C35). A realm that exists can change it only by moving every node to a new format at once. So the keys, the hashing and the signed root have to be right the first time.
 
 Accepted records constrain the answers:
 
@@ -189,9 +189,9 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
     A reader that meets a kind or state of principal, or a certificate's profile, that it doesn't know keeps the record and treats it as not active. The rules above on the class `node`, the issuer and the genesis key say nothing of such a kind.
 
-    **`check` doesn't show that a head or a grant is about the object that was asked for.** It compares the 24 octets that the key holds, and two IDs can share them. So a reader also compares the whole ID with the head's and the grant's (rule 6). A reader that leaves this out would give one object's grants on another. The library's `are_about` makes the comparison, and C30 and C32 use it.
+    **`check` doesn't show that a head or a grant is about the object that was asked for.** It compares the 24 octets that the key holds, and two IDs can share them. So a reader also compares the whole ID with the head's and the grant's (rule 6). A reader that leaves this out would give one object's grants on another. The library's `are_about` makes the comparison, and C30a and C32 use it.
 
-    What one record can't show is the writer's to check (C30): that the grant above is live, that an index is fresh, and that a grantee exists.
+    What one record can't show is the writer's to check (C30a): that the grant above is live, that an index is fresh, and that a grantee exists.
 11. **The signed root** is a body of 193 or 205 octets, then a composite signature of 3,693.
 
     | Offset | Length | Field |
@@ -211,7 +211,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
     - **The first epoch is 1.** Its previous hash is 32 zeros.
     - **The signature covers the whole body,** with the context string `aspis.tree.root/1`. A new algorithm or a new field takes a new format number.
-    - **The generation** is that of the tree certificate, which names the signing key. The root certifies that key, and the root's CRL revokes it ([0083](0083-the-certificate-profile-and-its-library.md), rule 7, proposed). What a node keeps of the two, and what an expired CRL means to it, is for C30's record.
+    - **The generation** is that of the tree certificate, which names the signing key. The root certifies that key, and the root's CRL revokes it ([0083](0083-the-certificate-profile-and-its-library.md), rule 7, proposed). What a node keeps of the two, and what an expired CRL means to it, is for C30a's record.
     - **The date is optional,** so a revocation never waits for a clock. It says how old a root is, and never orders two roots.
     - **A body's hash names a root.** Its signature's octets don't: one body can have many valid signatures.
 12. **The order of roots.**
@@ -227,7 +227,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of three of rule 9's kinds. A change to a committed result is a change of format.
     - `tools/ci/check-tree-golden.py` recomputes the results from this record's text, and the stored records from the interface's IDL file, with no code from the library. It has no signature algorithm, so the library's tests verify the one signed root in the file, and make it again.
     - The library's tests hold it to rules 2, 5, 10 and 12 as well. The fuzz targets compare it with a second model, written from this record, of rules 3, 5, 8 and 10 to 12.
-    - How a node is stored isn't part of the format. No hash covers it, and C30 may choose another layout.
+    - How a node is stored isn't part of the format. No hash covers it, and C30a may choose another layout.
 
 These values are fixed. A record's octets are in quotation marks, in ASCII:
 
@@ -249,12 +249,12 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - **Shortened hashes.** The keys of tree 3 keep 248 bits of a hash, so finding two texts with one key takes about 2^124 attempts. An issuer part keeps 96, so making one that matches a given issuer takes about 2^96, and the issuer's head, which holds the full ID, then fails closed.
 - **A proof shows what the tree says, not that the tree is right.** The signer is trusted to have followed rules 2, 5 and 10. A node with a whole replica recomputes the root and would see a broken rule. A client with one proof wouldn't.
 - **A thief of the signing key isn't always seen.** A node sees a fork only when a root of the service comes within one epoch of the last root that the node took from the thief. A thief who signs further ahead is seen when the service catches up, and one who stays two or more epochs ahead isn't seen this way at all. Meanwhile the node follows the thief's tree. A new key generation ends it either way.
-- **A node that never hears of a new key generation** still follows a thief's roots. The staleness bound doesn't catch it, since those roots look fresh. How a revoked tree certificate reaches such a node is for C30's record.
+- **A node that never hears of a new key generation** still follows a thief's roots. The staleness bound doesn't catch it, since those roots look fresh. A reader that asks the service for the root's CRL learns of it (C30a). How it reaches another node is C30b's.
 - **It needs two accepted records edited:** [0016](0016-authorization-sparse-merkle-tree.md), rules 1, 2 and 4, and [0070](0070-the-object-id-format.md), rules 3 and 5.
 - **Still open, each with its owner:**
-  - how the audit log is kept and erased, how roots reach nodes, and collecting old records (C30). The log's hashes are rule 3's;
-  - how the tree certificate and the root's CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30). How the root certifies and revokes the key is [0083](0083-the-certificate-profile-and-its-library.md), rule 7's;
-  - whom a certificate's record names as the principal when the certificate is the tree-signing key's (C30, C35) or an HTTPS server's (C36, C52), since neither certificate holds an object ID;
+  - how the audit log is kept and erased, and collecting old records (C30a), and how roots reach other nodes (C30b). The log's hashes are rule 3's;
+  - how the tree certificate and the root's CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30a, and C30b for other nodes). How the root certifies and revokes the key is [0083](0083-the-certificate-profile-and-its-library.md), rule 7's;
+  - whom a certificate's record names as the principal when the certificate is the tree-signing key's (C30a, C35) or an HTTPS server's (C36, C52), since neither certificate holds an object ID;
   - how a node gets its root's object ID with its trust anchor (C35, C36), and how a realm learns the object ID of a CA that it cross-certifies, which the CA's request doesn't hold (C62);
   - the catalog's keys (C51);
   - how a decision picks grants, and the rules for passing one on (C32, C33).

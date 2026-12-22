@@ -117,7 +117,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    | Log records | Carry the count. A reader turns it into a date once there is one |
    | The node's key and its UUID (C25) | Are made |
    | A new file (C23) | Has no creation date |
-   | Signing a root of the authorization tree (C30) | **Goes on, without a date.** So a revocation never waits for a clock ([0084](0084-the-authorization-trees-format.md), rule 11, proposed). How stale a root without a date counts is C30's |
+   | Signing a root of the authorization tree (C30a) | **Goes on, without a date.** So a revocation never waits for a clock ([0084](0084-the-authorization-trees-format.md), rule 11, proposed). How stale a root without a date counts is C30a's |
    | The realm ceremony (C35) | Asks the administrator for the time first, before it makes any key of the realm |
    | Issuing a certificate, the founding node's first one included (C25, C35, C36) | Refused |
    | Connections that need a certificate's dates (C29) | Refused, but for the first call (rule 4) |

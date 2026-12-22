@@ -187,7 +187,7 @@ C25's work has six steps. The first two and the interface files of the third are
 
     - The node's UUID is told only once it is stored with its counter. In `stopping` and `failed` it isn't told at all, since it may be another machine's.
     - After a new identity, the service makes the key table, then the operational key, then the spare.
-    - **The service says that it is ready before it has any key.** A search can take minutes under emulation, and an entry of the boot manifest that waits holds back all that follow. So a client starts, says that it is ready too, and waits on `wait_points`' eventcount for as long as it takes. C23, C29, C30 and C36 follow this.
+    - **The service says that it is ready before it has any key.** A search can take minutes under emulation, and an entry of the boot manifest that waits holds back all that follow. So a client starts, says that it is ready too, and waits on `wait_points`' eventcount for as long as it takes. C23, C29, C30a and C36 follow this.
 15. **No secret stays behind.**
     - **The allocator.** The process's global allocator is `aspis-rt`'s, `aspis_rt::heap`, behind the feature `heap`. It writes zeros over a block before it frees it, and never lets a block grow in place or move. It has an arena for each of the two threads and no lock, since a lock held by the slow thread would stop signing. The allocator under it is the crate `rlsf`. This is the allocator that [0069](0069-cryptography-libraries.md), rule 5 asks for.
     - **Types that hold a secret** clear themselves, and print `..` for it. So do the types that the compiler generates for the interface definition language (IDL): a field marked `[sensitive]` never prints its value.

@@ -160,14 +160,20 @@ Revocation replaces the subtree at a prefix with a marker node:
 [0084](../decisions/0084-the-authorization-trees-format.md) answers the questions this note first had about the key layout, the depth and fan-out, the object's authority as a raw prefix, and the records. It is Proposed, so they are settled only when it is accepted ([design backlog](design-backlog.md), D61 and D62). Still open:
 
 - **The catalog's keys** in tree 5 (C51).
-- **The tree certificate**, which names the signing key and its generation. The root certifies the key, and the root's certificate revocation list (CRL) revokes it ([0083](../decisions/0083-the-certificate-profile-and-its-library.md), rule 7, proposed). Still open: how the certificate and the CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30).
-- **The principal in some certificates' records:** the tree-signing key's (C30, C35) and an HTTPS server's (C36, C52).
-- **The audit log**, and the hash of it that each root holds (C30).
-- **Root distribution.** The batch interval, the distribution protocol and the staleness bound.
-- **Authorization service availability.** How the service is replicated, and whether it needs consensus or sharding.
+- **The principal in an HTTPS server's certificate record** (C36, C52).
+
+C30a's part 1 answers the rest with Claude's defaults, which are proposed and not settled. Their record comes with its part 2, and the [design backlog](design-backlog.md) has them under D68 to D72:
+
+- **The tree certificate and the root's CRL,** and what a node keeps of them (D68). The tree-signing certificate's record names the realm as its principal.
+- **Root distribution** on the service's own node, and the staleness bound (D68). Between nodes it is C30b's.
+- **The authorization service's availability,** and who may read which branches (D69). One service for a realm, until after M5. How it is replicated is open.
+- **Garbage collection** of expired grants and certificate records (D71).
+- **The audit log,** and the hash of it that each root holds (D72).
+
+Still open too:
+
+- **Whether the old tree may be used after a restore** (D69). That is the project owner's to answer. It is built as no.
 - **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree. A node sees a fork only when it is shown both sides of it, within one epoch of each other. A thief who stays two epochs ahead of the service isn't seen ([0084](../decisions/0084-the-authorization-trees-format.md), Consequences).
-- **Garbage collection** of expired grants and expired certificate records. The certificate tree groups certificates by the week they expire in, so one marker can collect a week.
-- **Read access.** Who may read which branches of the tree.
 
 ## Sources
 
