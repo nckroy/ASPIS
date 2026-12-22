@@ -61,6 +61,13 @@ pub mod method {
     pub const LATER: u16 = 10;
     /// Of a group that no other is in.
     pub const RARE: u16 = 11;
+    // 12 is none, and `call-server` counts on it.
+    /// Changes something, and takes more than a message holds.
+    pub const STORE: u16 = 13;
+    /// Read-only. It takes and gives more than a message holds.
+    pub const VIEW: u16 = 14;
+    /// Opens a stream, each of whose items is longer than a message.
+    pub const SCAN: u16 = 15;
 }
 use method::*;
 
@@ -101,8 +108,17 @@ const fn meta(number: u16, name: &'static str) -> MethodMeta {
     }
 }
 
-/// The most octets that `big` answers.
+/// The most octets that `big` and `view` answer, and that `store` and
+/// `view` take.
 pub const BIG_MAX: usize = 4096;
+const LONG: BodyMeta = BodyMeta {
+    max: BIG_MAX as u64,
+    caps: 0,
+    may_spill: true,
+};
+
+/// The octets of each of `scan`'s items.
+pub const LONG_ITEM: usize = 1000;
 
 pub static COUNTER: InterfaceMeta = InterfaceMeta {
     name: "org.example.counter",
@@ -148,11 +164,7 @@ pub static COUNTER: InterfaceMeta = InterfaceMeta {
             ..meta(WATCH, "watch")
         },
         MethodMeta {
-            reply: Some(BodyMeta {
-                max: BIG_MAX as u64,
-                caps: 0,
-                may_spill: true,
-            }),
+            reply: Some(LONG),
             ..meta(BIG, "big")
         },
         MethodMeta {
@@ -166,6 +178,25 @@ pub static COUNTER: InterfaceMeta = InterfaceMeta {
         MethodMeta {
             groups: &["rare"],
             ..meta(RARE, "rare")
+        },
+        MethodMeta {
+            request: LONG,
+            ..meta(STORE, "store")
+        },
+        MethodMeta {
+            readonly: true,
+            request: LONG,
+            reply: Some(LONG),
+            ..meta(VIEW, "view")
+        },
+        MethodMeta {
+            readonly: true,
+            stream: Some(StreamMeta {
+                kind: StreamKind::Lossless,
+                item_max: LONG_ITEM as u64,
+                entry_max: LONG_ITEM as u64 + 13,
+            }),
+            ..meta(SCAN, "scan")
         },
     ],
 };
@@ -230,6 +261,22 @@ const COUNT: CapType = CapType {
 static TAKES: [CapType; 3] = [SELF, OBJECT, CapType::SESSION];
 static GIVES: [CapType; 3] = [OBJECT, SELF, COUNT];
 static OPENS: [CapType; 1] = [CapType::SESSION];
+
+/// The filling of a request to `store`, by its length: octets that differ,
+/// so that a part of another body isn't taken for it.
+pub fn filling(n: u32) -> impl Iterator<Item = u8> {
+    (0..n).map(move |i| (i ^ n) as u8 | 1)
+}
+
+/// The whole body of a request: what it asks, and for `store` as many
+/// octets of [`filling`] as it says.
+pub fn body(method: u16, ask: &Ask) -> Vec<u8> {
+    let mut b = ask.octets();
+    if method == STORE {
+        b.extend(filling(ask.n));
+    }
+    b
+}
 
 /// A request's body: how to end, a number whose meaning is the method's,
 /// and how many capabilities it names, each by its index.
@@ -373,6 +420,8 @@ pub struct Shop {
     pub pulls: u32,
     /// How many sessions `open` makes before the one it gives.
     pub wastes: u32,
+    /// How many octets `store` got last.
+    pub stored: usize,
 }
 
 /// The capabilities the shop itself holds.
@@ -398,6 +447,7 @@ impl Shop {
             takes: 0,
             pulls: 0,
             wastes: 0,
+            stored: 0,
         }
     }
 
@@ -493,7 +543,15 @@ impl Service<Cap> for Shop {
         assert_eq!(COUNTER.id, SERVED[usize::from(served)].meta.id);
         let m = COUNTER.method(req.method).expect("the core looked it up");
         let takes: &'static [CapType] = if m.number == TAKE { &TAKES } else { &[] };
-        let decode = |r: &mut Reader<'_>, cx: &mut DecodeCx| Ask::decode(r, cx, takes);
+        let decode = |r: &mut Reader<'_>, cx: &mut DecodeCx| {
+            let a = Ask::decode(r, cx, takes)?;
+            if m.number == STORE {
+                let n = usize::try_from(a.n).map_err(|_| DecodeError::Malformed)?;
+                let right = r.take(n)?.iter().copied().eq(filling(a.n));
+                right.then_some(()).ok_or(DecodeError::Malformed)?;
+            }
+            Ok(a)
+        };
         let a = match accept(&req, resp, &info(m), false, decode) {
             Ok(a) => a,
             Err(refusal) => return resp.refuse(&refusal),
@@ -554,7 +612,8 @@ impl Service<Cap> for Shop {
                     }
                 }
             }
-            WATCH => {
+            STORE => self.stored = a.n as usize,
+            WATCH | SCAN => {
                 let ec = self.port.other(Rights::READ.union(Rights::WRITE));
                 let cookie = self.cookie + 1;
                 match host.open_stream(cookie, ec) {
@@ -564,7 +623,7 @@ impl Service<Cap> for Shop {
                             eventcount: ec,
                             items: Vec::new(),
                             end: None,
-                            size: 8,
+                            size: if m.number == SCAN { LONG_ITEM } else { 8 },
                             repeats: false,
                         };
                         self.feeds.insert(cookie, feed);
@@ -593,7 +652,8 @@ impl Service<Cap> for Shop {
         if m.oneway {
             return;
         }
-        let filling = std::vec![0x5A; if m.number == BIG { a.n as usize } else { 0 }];
+        let long = matches!(m.number, BIG | VIEW);
+        let filling = std::vec![0x5A; if long { a.n as usize } else { 0 }];
         let (run, gives) = (self.total, &gives);
         reply(
             resp,
@@ -690,6 +750,9 @@ pub fn call<'c, C: Channel<Cap = Cap>>(
         w.u8(args.len() as u8)?;
         for (c, ty) in args.iter().zip(&TAKES) {
             w.u8(caps.put(c, ty)?)?;
+        }
+        if method == STORE {
+            filling(ask.n).try_for_each(|b| w.u8(b))?;
         }
         Ok(())
     };

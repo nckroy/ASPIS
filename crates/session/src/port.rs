@@ -29,7 +29,14 @@
 
 use core::cell::Cell;
 
-use aspis_call::{MAX_INLINE, badge::Badge, client::ClientChannel, limits::Timing, port::Port};
+use aspis_call::{
+    MAX_INLINE,
+    badge::Badge,
+    client::ClientChannel,
+    limits::Timing,
+    port::{Port, Unread},
+    spill::SpillRef,
+};
 use aspis_rt::{ipc::Delivered, slots::CSlot};
 use idl_rt::{
     cap::{CapIn, Rights},
@@ -184,8 +191,20 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
         self.kernel().identify(*cap)
     }
 
-    /// Until C18 adds long messages. A server that has a method which may
-    /// need one doesn't start.
+    /// Until C18 adds long messages, this and the next three refuse. A
+    /// server that has a method which may need one doesn't start.
+    fn fetch(&self, _: &CSlot, _: &SpillRef, _: &mut [u8], _: u64) -> Result<(), Unread> {
+        Err(Unread::Ours)
+    }
+
+    fn ready(&self, _: u8) -> bool {
+        false
+    }
+
+    fn lend(&self, _: u8, _: &[u8]) -> Result<CSlot, LocalError> {
+        Err(too_large())
+    }
+
     fn spill(&self, _: &[u8]) -> Result<CSlot, LocalError> {
         Err(too_large())
     }

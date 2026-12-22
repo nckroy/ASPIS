@@ -62,6 +62,8 @@ const TIMING: Timing = Timing {
     kernel_window: 4,
     stream_idle: 60,
     close: 1,
+    lent: 1,
+    copy: 1,
 };
 const LAST_ARRIVAL: u64 = MAX_TIME + LATE;
 

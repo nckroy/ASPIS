@@ -24,6 +24,12 @@ impl Payer {
     pub(crate) fn of_grant(row: u8) -> Payer {
         Payer(1 + u16::from(row))
     }
+
+    /// Its place among the clients' accounts, from 0. None of the server's
+    /// own.
+    pub(crate) fn client(self) -> Option<u16> {
+        self.0.checked_sub(1)
+    }
 }
 
 /// What an account is charged for.

@@ -9,6 +9,10 @@
 //! counts what each account holds, and derives each bound from the
 //! [`Limits`], with no code of the runtime's.
 //!
+//! It keeps who has each buffer too, and holds every one that the server
+//! takes back to the rule of [`crate::loans`]: a buffer isn't written while
+//! its loan lasts, unless for the same badge or once that badge has ended.
+//!
 //! **One thing isn't exact.** The runtime frees what has expired a few
 //! entries at a time. So a request is refused for want of room
 //!
@@ -30,14 +34,14 @@ use idl_rt::{
 };
 
 use super::{
-    fixtures::{Ask, BIG_MAX, how, method},
-    net::Got,
+    fixtures::{Ask, BIG_MAX, LONG_ITEM, how, method},
+    net::{Got, buffers},
     port::Ledger,
 };
 use crate::{
     badge::Badge,
     header::{Answer, Info},
-    limits::{Bound, Limits, Timing},
+    limits::{Bound, Limits, Table, Timing},
     stream::{EndReason, StreamBatch, StreamEnd, StreamOpen},
 };
 
@@ -87,6 +91,8 @@ pub struct Sent {
     pub id: [u8; 16],
     /// The header's: 0 is none.
     pub deadline: u64,
+    /// Its body came in a memory object.
+    pub long: bool,
     pub what: What,
 }
 
@@ -159,9 +165,27 @@ struct Stream {
     id: u32,
     last_pull: u64,
     items: Vec<u64>,
+    /// The octets of each item.
+    size: usize,
     end: Option<EndReason>,
     lag: usize,
 }
+
+/// Who has a buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Free,
+    Lent {
+        account: usize,
+        badge: u64,
+        until: u64,
+    },
+    Lost,
+}
+
+/// The buffers that the server asked for during a message, with whether each
+/// was taken back.
+type Readied = [(u8, bool)];
 
 /// How a bound applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +217,8 @@ pub struct Model {
     entries: BTreeMap<(u64, [u8; 16]), Entry>,
     streams: Vec<Stream>,
     births: u64,
+    shares: Table,
+    rows: Vec<Row>,
 }
 
 type Checked = Result<(), String>;
@@ -220,7 +246,15 @@ impl Model {
             entries: BTreeMap::new(),
             streams: Vec::new(),
             births: 0,
+            shares: buffers(&limits),
+            rows: std::vec![Row::Free; buffers(&limits).total.into()],
         }
+    }
+
+    /// The server has these buffers, not [`buffers`]' of its limits.
+    pub fn set_buffers(&mut self, shares: Table) {
+        self.shares = shares;
+        self.rows = std::vec![Row::Free; shares.total.into()];
     }
 
     /// A grant was minted, whose sessions this account pays for: 1 for the
@@ -455,10 +489,128 @@ impl Model {
         Some(wait.div_ceil(u128::from(self.timing.hz)) as u64)
     }
 
+    /// The buffers that the server may take for a badge: every one that is
+    /// as good as any. Or how long until there is one, in nanoseconds, and
+    /// None when no wait would help.
+    fn choice(&self, account: usize, badge: u64, now: u64) -> Result<Vec<usize>, Option<u64>> {
+        let all = || self.rows.iter().copied().enumerate();
+        let mut last =
+            all().filter(|(_, r)| matches!(r, Row::Lent { badge: b, .. } if *b == badge));
+        if let Some((i, _)) = last.next() {
+            return Ok(std::vec![i]);
+        }
+        let (floor, max) = (usize::from(self.shares.floor), usize::from(self.shares.max));
+        // The first rows are each account's own. Account 0 is the server's.
+        let owner = |i: usize| {
+            let a = i.checked_div(floor).map_or(usize::MAX, |a| a + 1);
+            (a < self.accounts()).then_some(a)
+        };
+        // When each is idle: from the start, or from a count on.
+        let from = |r: Row| match r {
+            Row::Free => Some(0),
+            Row::Lent { badge, .. } if !self.live(badge) => Some(0),
+            Row::Lent { until, .. } => Some(until),
+            Row::Lost => None,
+        };
+        let busy = |r: Row| from(r).is_some_and(|t| t > now);
+        let borrows = |i: usize, r: Row| {
+            let mine = matches!(r, Row::Lent { account: a, .. } if a == account);
+            owner(i).is_none() && mine && busy(r)
+        };
+        let full = all().filter(|(i, r)| borrows(*i, *r)).count() >= max - floor;
+        let own: Vec<_> = all().filter(|(i, _)| owner(*i) == Some(account)).collect();
+        let shared: Vec<_> = all()
+            .filter(|(i, r)| owner(*i).is_none() && (!full || borrows(*i, *r)))
+            .collect();
+        for (rows, may) in [(&own, true), (&shared, !full)] {
+            let idle = rows.iter().filter(|(_, r)| may && !busy(*r));
+            let idle: Vec<_> = idle.filter_map(|(i, r)| Some((from(*r)?, *i))).collect();
+            if let Some(first) = idle.iter().map(|(t, _)| *t).min() {
+                let best = idle.iter().filter(|(t, _)| *t == first);
+                return Ok(best.map(|(_, i)| *i).collect());
+            }
+        }
+        let first = own
+            .iter()
+            .chain(&shared)
+            .filter_map(|(_, r)| from(*r))
+            .min();
+        Err(first.map(|t| {
+            let wait = u128::from(t - now) * 1_000_000_000;
+            wait.div_ceil(u128::from(self.timing.hz)) as u64
+        }))
+    }
+
+    /// Holds the buffers that the server asked for to the rule. Gives the one
+    /// that it has now, or how long the client must wait.
+    fn takes(
+        &mut self,
+        account: usize,
+        badge: u64,
+        now: u64,
+        readied: &Readied,
+    ) -> Result<Result<usize, Option<u64>>, String> {
+        let mut readied = readied.iter();
+        loop {
+            let may = match (self.choice(account, badge, now), readied.next()) {
+                (Err(wait), None) => return Ok(Err(wait)),
+                (Err(_), Some((i, _))) => return wrong(format!("buffer {i} is somebody's")),
+                (Ok(may), None) => return wrong(format!("none of {may:?} was taken")),
+                (Ok(may), Some(r)) => (may, *r),
+            };
+            let (may, (i, went)) = may;
+            let i = usize::from(i);
+            ensure!(may.contains(&i), "buffer {i}, not one of {may:?}");
+            self.rows[i] = if went { Row::Free } else { Row::Lost };
+            if went {
+                ensure!(readied.next().is_none(), "it took more than one");
+                return Ok(Ok(i));
+            }
+        }
+    }
+
+    /// A long body for a badge is in a buffer, from now on.
+    fn lent(
+        &mut self,
+        i: usize,
+        account: usize,
+        s: &Sent,
+        got: &Got,
+        now: u64,
+        port: &Ledger,
+    ) -> Checked {
+        let object = got.object.ok_or("no memory object")?;
+        ensure!(
+            port.buffer_of(object) == Some(i as u8),
+            "it isn't in buffer {i}"
+        );
+        let copy = self.timing.copy as u128 * got.body.len() as u128;
+        self.rows[i] = Row::Lent {
+            account,
+            badge: s.badge,
+            until: now + self.timing.lent + copy.div_ceil(1 << 20) as u64,
+        };
+        Ok(())
+    }
+
+    /// The server refused a message that the model has no words for. It may
+    /// have taken a buffer first.
+    pub fn refused(&mut self, badge: u64, now: u64, port: &Ledger) -> Checked {
+        self.tick(now);
+        let readied = port.take_readied();
+        if readied.is_empty() {
+            return Ok(());
+        }
+        let session = self.session_of(badge).ok_or("a buffer for no session")?;
+        let account = self.sessions[&session].account;
+        self.takes(account, badge, now, &readied).map(|_| ())
+    }
+
     /// Checks the answer to a message, and remembers what it did.
     pub fn check(&mut self, s: &Sent, got: &Got, took: Took, port: &Ledger) -> Checked {
         let now = took.from;
         self.tick(now);
+        let readied = port.take_readied();
         let late = s.deadline != 0 && now >= s.deadline;
         let must = if !self.live(s.badge) {
             Must::No("session_ended", Outcome::Refused)
@@ -475,18 +627,28 @@ impl Model {
             Must::No("overloaded", Outcome::Refused)
         } else {
             return match &s.what {
-                What::Counter { .. } | What::Bind { .. } => self.method(s, got, took, port),
+                What::Counter { .. } | What::Bind { .. } => {
+                    self.method(s, got, took, &readied, port)
+                }
                 _ => {
                     ensure!(took.ran == 0, "a protocol method ran something");
-                    self.protocol(s, got, now, port)
+                    self.protocol(s, got, now, &readied, port)
                 }
             };
         };
         ensure!(took.ran == 0, "it ran");
+        ensure!(readied.is_empty(), "a buffer for a refusal");
         must.of(got)
     }
 
-    fn method(&mut self, s: &Sent, got: &Got, took: Took, port: &Ledger) -> Checked {
+    fn method(
+        &mut self,
+        s: &Sent,
+        got: &Got,
+        took: Took,
+        readied: &Readied,
+        port: &Ledger,
+    ) -> Checked {
         let now = took.from;
         let grant = self.grants.get(&s.badge).copied();
         let (account, granted) = match grant {
@@ -526,8 +688,31 @@ impl Model {
             }
             (_, None) => false,
         };
+        if s.long && !matches!(m, method::STORE | method::VIEW) {
+            ensure!(
+                took.ran == 0,
+                "a body in memory that may not be, and it ran"
+            );
+            ensure!(readied.is_empty(), "a buffer for a refusal");
+            return Must::No("malformed", Outcome::Refused).of(got);
+        }
+        // Only a method whose long answer isn't kept needs a buffer, and it
+        // needs one whatever it answers.
+        let mut buffer = None;
+        if m == method::VIEW {
+            match self.takes(account, s.badge, now, readied)? {
+                Ok(i) => buffer = Some(i),
+                Err(wait) => {
+                    ensure!(took.ran == 0, "its answer has no place, and it ran");
+                    return wait_for(wait, got);
+                }
+            }
+        } else {
+            ensure!(readied.is_empty(), "a buffer for method {m}");
+        }
         let one_way = m == method::NOTE;
-        let cached = !matches!(m, method::PEEK | method::WATCH | method::SET);
+        let opens = matches!(m, method::WATCH | method::SCAN);
+        let cached = !opens && !matches!(m, method::PEEK | method::SET | method::VIEW);
         let key = (s.badge, s.id);
         // Nothing is remembered of a method that may run twice, and nothing
         // looked up.
@@ -588,7 +773,7 @@ impl Model {
         // What the method itself makes of it.
         let more = match m {
             0 | method::OPEN => Holds { badges: 1, ..none },
-            method::WATCH => Holds { streams: 1, ..none },
+            _ if opens => Holds { streams: 1, ..none },
             _ => none,
         };
         let session = self.session_of(s.badge);
@@ -606,7 +791,7 @@ impl Model {
             Must::No("internal", Outcome::Failed)
         } else {
             let mut room = self.room(account, now, &running, &more);
-            if m == method::WATCH {
+            if opens {
                 let most = u32::from(self.limits.streams_per_session);
                 let open = |stale| self.streams_where(now, stale, |x| Some(x.session) == session);
                 if open(false) >= most {
@@ -664,11 +849,17 @@ impl Model {
             };
             self.sessions.insert(self.births as usize, new);
         }
-        if must == Must::Reply && m == method::WATCH {
+        if let Some(i) = buffer
+            && got.object.is_some()
+        {
+            self.lent(i, account, s, got, took.to, port)?;
+        }
+        if must == Must::Reply && opens {
             ensure!(got.answer == Answer::Reply { stream: true }, "no stream");
             let (o, _) = StreamOpen::decode(&got.body).map_err(|e| format!("{e:?}"))?;
-            self.open(session.unwrap(), o.stream, took.to)?;
-        } else if m == method::WATCH && a.how == how::LATE_FAIL {
+            let size = if m == method::SCAN { LONG_ITEM } else { 8 };
+            self.open(session.unwrap(), o.stream, took.to, size)?;
+        } else if opens && a.how == how::LATE_FAIL {
             // It had an ID, and closed.
             self.sessions.get_mut(&session.unwrap()).unwrap().last += 1;
         }
@@ -730,7 +921,7 @@ impl Model {
         Ok(())
     }
 
-    fn open(&mut self, session: usize, id: u32, now: u64) -> Checked {
+    fn open(&mut self, session: usize, id: u32, now: u64, size: usize) -> Checked {
         let s = self.sessions.get_mut(&session).unwrap();
         ensure!(id > s.last, "stream {id} was another's");
         s.last = id;
@@ -739,13 +930,25 @@ impl Model {
             id,
             last_pull: now,
             items: Vec::new(),
+            size,
             end: None,
             lag: 0,
         });
         Ok(())
     }
 
-    fn protocol(&mut self, s: &Sent, got: &Got, now: u64, port: &Ledger) -> Checked {
+    fn protocol(
+        &mut self,
+        s: &Sent,
+        got: &Got,
+        now: u64,
+        readied: &Readied,
+        port: &Ledger,
+    ) -> Checked {
+        ensure!(
+            readied.is_empty() || matches!(s.what, What::Next { .. }),
+            "a buffer for one of the protocol's methods"
+        );
         let gone = Must::No("no_such_method", Outcome::Refused);
         let Some(session) = self.session_of(s.badge) else {
             return gone.of(got);
@@ -844,8 +1047,21 @@ impl Model {
                     self.streams.remove(i);
                     return ended(why);
                 }
-                // 45 entries of 21 octets fit in one message.
-                want.truncate(credit.min(45) as usize);
+                // How many entries fit in one message, or else in the server's
+                // whole room.
+                let entry = 13 + x.size;
+                let fit = |room: usize| (room - 8 - 4) / entry;
+                let long = !want.is_empty() && fit(960) == 0;
+                want.truncate(credit.min(fit(if long { 8192 } else { 960 }) as u32) as usize);
+                if long {
+                    match self.takes(account, s.badge, now, readied)? {
+                        // The stream stays, and nothing of it is lost.
+                        Err(wait) => return wait_for(wait, got),
+                        Ok(i) => self.lent(i, account, s, got, now, port)?,
+                    }
+                } else {
+                    ensure!(readied.is_empty(), "a buffer for a short batch");
+                }
                 ensure!(got.answer == Answer::Item, "no batch: {:?}", got.answer);
                 let b = StreamBatch::decode(&got.body).map_err(|e| format!("{e:?}"))?;
                 let have: Vec<u64> = b.iter().map(|e| e.position()).collect();
@@ -867,6 +1083,14 @@ impl Model {
         };
         (of(false), of(true))
     }
+}
+
+/// The refusal of what needs a buffer, when the client may have none.
+fn wait_for(wait: Option<u64>, got: &Got) -> Checked {
+    Must::No("overloaded", Outcome::Refused).of(got)?;
+    let hint = got.error().retry_after;
+    ensure!(hint == wait, "a buffer after {hint:?} ns, not {wait:?}");
+    Ok(())
 }
 
 fn same_request(a: &What, b: &What) -> bool {

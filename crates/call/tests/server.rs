@@ -20,7 +20,7 @@ use aspis_call::{
     limits::{Limits, Served, StartError},
     port::Port,
     protocol::is_protocol,
-    server::{Action, Config, Core, Host, Incoming, Issue, Service, spilled},
+    server::{Action, Config, Core, Host, Incoming, Issue, LongRoom, Service},
     session::{NotStarted, Object},
     spill::SpillRef,
     stream::BatchWriter,
@@ -594,8 +594,8 @@ fn the_kernels_faults_reach_a_generated_server() {
         let m = Incoming {
             badge: kernel_badge(OBJECT),
             octets: &buf[..n],
-            spilled: None,
             caps: &[],
+            long: LongRoom::none(),
         };
         let got = core.on_message(&mut svc, &port, m, &mut answer);
         match got {
@@ -868,7 +868,9 @@ fn a_spilled_body_is_read_where_it_is() {
         length: length as u64,
     };
     let good = port.new_body(&inside, false);
-    let mutable = port.object(MEMORY, Rights::READ, false);
+    // Its sender may write it still. Only the server's own copy is read, so
+    // that is its sender's affair.
+    let mutable = port.new_memory(&inside, Rights::READ, false);
     let n = body.len();
     for (name, object, at, error) in [
         ("inside", good, at(100, n), None),
@@ -880,44 +882,30 @@ fn a_spilled_body_is_read_where_it_is() {
         ),
         ("across its end", good, at(100, 200), Some("malformed")),
         ("far away", good, at(u64::MAX - 3, 3), Some("malformed")),
-        ("mutable", mutable, at(0, n), Some("malformed")),
+        ("mutable", mutable, at(100, n), None),
         ("one octet more", good, at(100, n + 1), Some("malformed")),
     ] {
         let id = r.id();
-        let got = r.octets(s, &spill(method::RUN, id, at), &[object]);
+        let got = r.octets(s, &spill(method::STORE, id, at), &[object]);
         assert_eq!(got.error.and_then(|e| e.name), error, "{name}");
     }
+    assert_eq!(port.copies(), 6);
     // Without its object, or with a second one that nothing names.
     let id = r.id();
-    let m = spill(method::RUN, id, at(100, n));
+    let m = spill(method::STORE, id, at(100, n));
     for caps in [vec![], vec![good, good]] {
         assert_eq!(r.octets(s, &m, &caps).no().0, "malformed");
     }
-    assert_eq!(spilled(&m, 0), None);
-    assert_eq!(spilled(&m, 1), Some((at(100, n), 0)));
-    // Whoever maps it hands over another part than the message names.
-    let badge = r.desk.badge(s).0;
+    // A part of the body, none of it, and more than it.
     for len in [0, n - 1, n + 1] {
         let id = r.id();
-        let octets = spill(method::RUN, id, at(100, len));
-        let slot = port.arrive(good);
-        let mut net = r.net();
-        let net = &mut *net;
-        let m = Incoming {
-            badge,
-            octets: &octets,
-            spilled: Some(&body),
-            caps: &[slot],
-        };
-        let mut buf = [0; 960];
-        let Action::Answer(a) = net.core.on_message(&mut net.shop, &port, m, &mut buf) else {
-            panic!("a client's message");
-        };
-        assert_eq!(raw::Got::read(a.octets, vec![], None).no().0, "malformed");
+        let octets = spill(method::STORE, id, at(100, len));
+        assert_eq!(r.octets(s, &octets, &[good]).no().0, "malformed", "{len}");
     }
+    assert_eq!(r.total(), 2);
     // A message that names more than any may hold.
     let over = at(0, MAX_MESSAGE as usize);
-    let got = r.octets(s, &spill(method::RUN, id, over), &[good]);
+    let got = r.octets(s, &spill(method::STORE, id, over), &[good]);
     assert_eq!(got.no().0, "too_large");
 }
 
@@ -954,8 +942,8 @@ fn an_issued_session_is_paid_for_by_its_own_account() {
         let m = Incoming {
             badge,
             octets: &octets,
-            spilled: None,
             caps: &[],
+            long: LongRoom::none(),
         };
         let Action::Answer(a) = core.on_message(shop, &port, m, &mut buf) else {
             panic!("a client's message");
@@ -1085,8 +1073,8 @@ fn a_capability_no_bind_made_refuses_a_newer_field() {
         let m = Incoming {
             badge,
             octets: &octets,
-            spilled: None,
             caps: &caps,
+            long: LongRoom::none(),
         };
         let mut buf = [0; 1024];
         let Action::Answer(a) = core.on_message(svc, &port, m, &mut buf) else {
@@ -1247,8 +1235,8 @@ fn a_newer_field_that_spills_is_malformed_where_grant_is_newer() {
         let m = Incoming {
             badge,
             octets,
-            spilled: None,
             caps: &[],
+            long: LongRoom::none(),
         };
         let mut buf = [0; 1024];
         let Action::Answer(a) = core.on_message(shop, &port, m, &mut buf) else {
@@ -1449,8 +1437,8 @@ fn a_reply_that_isnt_sent_releases_its_capabilities() {
             let m = Incoming {
                 badge: on.badge.0,
                 octets: &octets,
-                spilled: None,
                 caps: &[],
+                long: LongRoom::none(),
             };
             let mut buf = [0; 8192];
             let Action::Answer(a) = core.on_message(&mut svc, &port, m, &mut buf) else {

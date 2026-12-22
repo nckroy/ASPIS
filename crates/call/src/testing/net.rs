@@ -35,8 +35,9 @@ use crate::{
     header::{Answer, Info, Message, RequestHead, RequestId},
     ids::IdSource,
     limits::{Bound, Limits, Table, Timing},
+    loans::Loan,
     port::{ALL_RIGHTS, Port},
-    server::{Action, Config, Core, Incoming, spilled},
+    server::{Action, Config, Core, Incoming, LongRoom},
     spill::SpillRef,
 };
 
@@ -72,6 +73,16 @@ pub const LIMITS: Limits = Limits {
 /// A runtime with the tables that [`LIMITS`] needs, and a little more for
 /// tests with other limits.
 pub type Tiny = Core<Cap, Bootstrap, 3, 4, 24, 40, 24, 20>;
+
+/// The buffers of a server with these limits: one for each client's
+/// account, and three that they share, two of them to a client at most.
+pub fn buffers(limits: &Limits) -> Table {
+    Table {
+        total: limits.accounts() - 1 + 3,
+        floor: 1,
+        max: 3,
+    }
+}
 
 /// 1,000 counts a second.
 pub const T: Timing = Timing::at(1_000);
@@ -111,6 +122,10 @@ pub struct Net {
     pub port: Ledger,
     /// Where the server writes its answers.
     buf: Vec<u8>,
+    /// Its copy of a long request's body, and who has its buffers.
+    room: Vec<u8>,
+    pub loans: Vec<Loan>,
+    shares: Table,
     /// The session that mints its grants.
     pub minter: Cap,
 }
@@ -130,13 +145,30 @@ impl Net {
         };
         let mut core = Tiny::start(&config, Bootstrap).unwrap();
         let minter = core.issue_minter(&port).unwrap().cap;
-        Net {
+        let mut net = Net {
             core,
             shop: Shop::new(&port),
             minter: port.send(minter),
             port,
             buf: std::vec![0; 8192],
-        }
+            room: std::vec![0; 8192],
+            loans: Vec::new(),
+            shares: buffers(&limits),
+        };
+        net.set_buffers(buffers(&limits));
+        net
+    }
+
+    /// Gives the server these buffers, all free, for those that it had.
+    pub fn set_buffers(&mut self, shares: Table) {
+        self.port.set_buffers(shares.total);
+        self.loans = std::vec![Loan::Free; shares.total.into()];
+        self.shares = shares;
+    }
+
+    /// The server takes requests of at most this many octets.
+    pub fn set_room(&mut self, octets: usize) {
+        self.room = std::vec![0; octets];
     }
 
     /// The server gets a message on a badge.
@@ -147,25 +179,15 @@ impl Net {
 
     /// The same, with its capabilities as the kernel hands them over.
     pub fn receive(&mut self, badge: u64, octets: &[u8], caps: &[CapIn<Cap>]) -> Came {
-        // As the receive loop does: a badge first, then the body.
-        let at = self
-            .core
-            .knows(badge)
-            .then(|| spilled(octets, caps.len() as u8))
-            .flatten();
-        let body = at.and_then(|(at, i)| {
-            let object = self.port.body(*caps[usize::from(i)].slot()?)?;
-            at.fits(object.len() as u64).then_some((object, at))
-        });
-        let body = body.as_ref().map(|(o, at)| {
-            let from = at.offset as usize;
-            &o[from..from + at.length as usize]
-        });
         let m = Incoming {
             badge,
             octets,
-            spilled: body,
             caps,
+            long: LongRoom {
+                room: &mut self.room,
+                loans: &mut self.loans,
+                shares: self.shares,
+            },
         };
         let action = self
             .core
@@ -220,6 +242,8 @@ pub struct Got {
     pub octets: Vec<u8>,
     pub body: Vec<u8>,
     pub caps: Vec<Cap>,
+    /// The memory object of a body that spilled.
+    pub object: Option<Cap>,
     pub error: Option<Error>,
 }
 
@@ -256,6 +280,7 @@ impl Got {
             octets: octets.to_vec(),
             body,
             caps: caps[..usize::from(own)].to_vec(),
+            object: r.body.spill().and(caps.last().copied()),
             error,
         }
     }
@@ -314,7 +339,7 @@ impl Error {
     }
 }
 
-/// A request's octets, with a body that fits.
+/// A request's octets, with its body after its head, however long.
 pub fn request(method: u16, id: RequestId, deadline: u64, body: &[u8]) -> Vec<u8> {
     let head = RequestHead {
         info: Info::NONE,
@@ -323,7 +348,7 @@ pub fn request(method: u16, id: RequestId, deadline: u64, body: &[u8]) -> Vec<u8
         id,
         extensions: Extensions::NONE,
     };
-    let mut buf = std::vec![0; 2048];
+    let mut buf = std::vec![0; 64 + body.len()];
     let mut w = Writer::new(&mut buf);
     // A test may ask for method 0, which no encoder writes.
     let zero = method == 0;

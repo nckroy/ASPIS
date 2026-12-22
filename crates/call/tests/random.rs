@@ -24,12 +24,14 @@ use aspis_call::{
     badge::Badge,
     header::{Answer, Cancel, Info, RequestId},
     ids::kernel_deadline,
+    limits::{Table, Timing},
     port::Port,
     protocol::{ProtocolMethod, ProtocolRequest},
+    spill::SpillRef,
     stream::{EndReason, StreamOpen},
     streams::Pulled,
     testing::{
-        fixtures::{Ask, EVENT, FAULT, OWN_SLOTS, call, how, method},
+        fixtures::{Ask, EVENT, FAULT, OWN_SLOTS, body, call, how, method},
         model::{Model, Named, Sent, Took, What},
         net::{Came, Chan, Desk, Fault, Ids, LIMITS, Line, Shipped, T, bind_on, request},
         port::{Cap, MEMORY},
@@ -130,15 +132,31 @@ struct World {
     tokens: Vec<(aspis_call::cache::ConfirmToken, u64)>,
     ids: u64,
     start: usize,
+    slow: bool,
     /// How often each kind of thing happened.
     seen: BTreeMap<&'static str, u32>,
 }
 
 impl World {
-    fn new(rng: Rng) -> World {
-        let mut desk = Desk::new(LIMITS);
+    /// With `slow`, the server lends its buffers for longer, and has none to
+    /// share, and its clients ask for more long answers.
+    fn new(rng: Rng, slow: bool) -> World {
+        let timing = Timing {
+            lent: if slow { 30_000 } else { T.lent },
+            ..T
+        };
+        let mut desk = Desk::timed(LIMITS, timing);
         let port = desk.port.clone();
-        let mut model = Model::new(LIMITS, T, [24, 20, 40]);
+        let mut model = Model::new(LIMITS, timing, [24, 20, 40]);
+        if slow {
+            let own = Table {
+                total: 3,
+                floor: 1,
+                max: 1,
+            };
+            desk.net.borrow_mut().set_buffers(own);
+            model.set_buffers(own);
+        }
         let mut grants = Vec::new();
         for n in 0..3 {
             // The last allows only a part.
@@ -168,6 +186,7 @@ impl World {
             tokens: Vec::new(),
             ids: 0,
             start,
+            slow,
             seen: BTreeMap::new(),
         }
     }
@@ -198,7 +217,7 @@ impl World {
     }
 
     fn some_ask(&mut self) -> (u16, Ask) {
-        const METHODS: [u16; 15] = [
+        const METHODS: [u16; 21] = [
             method::RARE,
             method::RUN,
             method::RUN,
@@ -214,7 +233,17 @@ impl World {
             method::WATCH,
             method::BIG,
             method::SET,
+            method::STORE,
+            method::STORE,
+            method::VIEW,
+            method::VIEW,
+            method::VIEW,
+            method::SCAN,
         ];
+        if self.slow && self.rng.below(4) == 0 {
+            let (how, n) = (how::REPLY, 4_000);
+            return (method::VIEW, Ask { how, n, caps: 0 });
+        }
         let m = pick(&mut self.rng, &METHODS).unwrap();
         let how = match self.rng.below(12) {
             0..7 => how::REPLY,
@@ -225,7 +254,8 @@ impl World {
         };
         let n = match m {
             method::GIVE => self.rng.below(4) as u32,
-            method::BIG => pick(&mut self.rng, &[0, 900, 943, 944, 4_000]).unwrap(),
+            method::BIG | method::VIEW => pick(&mut self.rng, &[0, 900, 943, 944, 4_000]).unwrap(),
+            method::STORE => pick(&mut self.rng, &[0, 9, 894, 2_000, 4_000]).unwrap(),
             _ => self.rng.below(9) as u32,
         };
         let caps = u8::from(m == method::TAKE);
@@ -271,6 +301,15 @@ impl World {
                 }
             }
         };
+        // Any method's body may come in memory, whatever its interface says.
+        let long = match &what {
+            What::Counter { method, ask, .. } => {
+                let must = body(*method, ask).len() > 900;
+                must || self.rng.below(8) == 0
+            }
+            What::Bind { .. } => self.rng.below(16) == 0,
+            _ => false,
+        };
         self.ids += 1;
         let mut id = [0x33; 16];
         id[8..].copy_from_slice(&self.ids.to_be_bytes());
@@ -278,6 +317,7 @@ impl World {
             badge,
             id,
             deadline,
+            long,
             what,
         });
     }
@@ -380,6 +420,11 @@ impl World {
     /// The server receives the next message.
     fn deliver(&mut self) -> Result<(), String> {
         self.withdraw();
+        if self.rng.below(500) == 0 {
+            // The kernel doesn't take the next buffer back.
+            self.desk.port.break_buffers(1);
+            self.saw("a buffer is lost");
+        }
         let Some(w) = self.queue.pop_front() else {
             return Ok(());
         };
@@ -393,7 +438,8 @@ impl World {
         // method that has no cache may run again.
         let once = match &sent.what {
             What::Counter { method, .. } => {
-                !matches!(*method, method::PEEK | method::SET | method::WATCH)
+                use method::{PEEK, SCAN, SET, VIEW, WATCH};
+                !matches!(*method, PEEK | SET | WATCH | VIEW | SCAN)
             }
             _ => false,
         };
@@ -452,10 +498,26 @@ impl World {
         octets: &[u8],
     ) -> Result<(Got, Option<(aspis_call::cache::ConfirmToken, u64)>), String> {
         let port = self.desk.port.clone();
-        let args = match &sent.what {
+        let mut args = match &sent.what {
             What::Counter { arg: Some(b), .. } => vec![CapIn::Own(*b)],
             _ => Vec::new(),
         };
+        let mut octets = octets.to_vec();
+        if sent.long {
+            // At some place in memory that the client may write still.
+            let body = octets.split_off(32);
+            let at = SpillRef {
+                offset: self.rng.below(5_000) as u64,
+                length: body.len() as u64,
+            };
+            let mut object = vec![0xEE; at.offset as usize];
+            object.extend(body);
+            octets[3] |= 1;
+            octets.extend(common::encoded(|w| at.encode(w)).unwrap());
+            let object = port.new_memory(&object, Rights::READ, false);
+            args.push(port.arrive(object));
+            port.client_delete(object);
+        }
         let from = self.now();
         let (came, ran) = {
             let mut net = self.desk.net.borrow_mut();
@@ -465,7 +527,7 @@ impl World {
                 0
             };
             let before = net.shop.total;
-            let came = net.receive(sent.badge, octets, &args);
+            let came = net.receive(sent.badge, &octets, &args);
             (came, net.shop.total - before)
         };
         let Came::Answer {
@@ -480,6 +542,9 @@ impl World {
         let body = caps.last().and_then(|c| port.body(*c));
         let long = body.is_some();
         let spare = caps.last().copied().filter(|_| long);
+        if spare.is_some_and(|c| port.buffer_of(c).is_some()) {
+            self.saw("lent");
+        }
         let got = Got::read(&octets, caps, body);
         let took = Took {
             from,
@@ -489,6 +554,20 @@ impl World {
         self.model.check(sent, &got, took, &port)?;
         if let Some(c) = spare {
             port.client_delete(c);
+        }
+        let waits = got.error.as_ref().is_some_and(|e| {
+            let named = matches!(
+                sent.what,
+                What::Next { .. }
+                    | What::Counter {
+                        method: method::VIEW,
+                        ..
+                    }
+            );
+            e.name == Some("overloaded") && e.retry_after.is_some() && named
+        });
+        if waits {
+            self.saw("no buffer");
         }
         let token = confirm.map(|t| (t, self.model.birth(sent).expect("only what is kept")));
         Ok((got, token))
@@ -571,6 +650,7 @@ impl World {
                     badge,
                     id: [0; 16],
                     deadline: 0,
+                    long: false,
                     what: What::Bind { groups: None },
                 };
                 self.receive(&sent, &octets)?;
@@ -634,6 +714,7 @@ impl World {
                 if let Some(c) = pick(&mut self.rng, &(0..self.calls.len()).collect::<Vec<_>>()) {
                     let mut sent = self.calls[c].sent.clone();
                     sent.what = What::Cancel;
+                    sent.long = false;
                     let octets = common::encoded(|w| {
                         Cancel {
                             info: Info::NONE,
@@ -751,7 +832,7 @@ fn octets(s: &Sent) -> Vec<u8> {
     };
     match s.what {
         What::Counter { method, ask, .. } => {
-            request(method, RequestId(s.id), s.deadline, &ask.octets())
+            request(method, RequestId(s.id), s.deadline, &body(method, &ask))
         }
         What::Bind { groups } => request(1, RequestId(s.id), s.deadline, &bind_body(groups)),
         What::Dup => of(ProtocolRequest::SessionDup),
@@ -774,8 +855,8 @@ fn octets(s: &Sent) -> Vec<u8> {
 #[test]
 fn a_server_does_what_the_model_says() {
     let mut seen = BTreeMap::new();
-    for run in 0..runs(200) {
-        let mut w = World::new(seeded(run));
+    for run in 0..runs(300) {
+        let mut w = World::new(seeded(run), run % 2 == 1);
         for step in 0..STEPS {
             if let Err(e) = w.step() {
                 panic!("run {run}, step {step}: {e}");
@@ -809,6 +890,10 @@ fn a_server_does_what_the_model_says() {
         "capability_rights",
         "session_ended",
         "no_such_stream",
+        "malformed",
+        "lent",
+        "no buffer",
+        "a buffer is lost",
     ] {
         let n = seen.get(what).copied().unwrap_or(0);
         assert!(n >= 30, "{what}: only {n}: {seen:?}");

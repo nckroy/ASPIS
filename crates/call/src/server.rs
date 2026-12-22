@@ -17,6 +17,14 @@
 //!
 //! The server itself is a [`Service`]: its generated dispatchers, its
 //! objects and its streams. The binds and the grants are the core's.
+//!
+//! **Long bodies** ([`LongRoom`]). A request's body that came in a memory
+//! object is copied, once every check that needs no copy has passed, and
+//! only the copy is read. A long answer that isn't kept goes in one of the
+//! server's own buffers, which is chosen and taken back before the method
+//! runs ([`crate::loans`]). So a client whose answer has no place is
+//! refused, and nothing ran. A kept answer has memory of its own
+//! ([`Port::spill`]).
 
 use aspis_interfaces::aspis::bind::{grants::v1 as minter, v1 as bind};
 use idl_rt::{
@@ -40,8 +48,11 @@ use crate::{
     cache::{self, Cache, ConfirmToken, Full, Kept, KeptCaps, Key, Lookup as Known, Slot, digest},
     grants::{Groups, Minter},
     header::{Answer, Info, Message, Request as Asked, RequestId, ResponseHead},
-    limits::{Caching, Limits, Served, StartError, Tables, Timing, Worst, caching, check_kernel},
-    port::Port,
+    limits::{
+        Caching, Limits, Served, StartError, Table, Tables, Timing, Worst, caching, check_kernel,
+    },
+    loans::{Loan, MAX_LOANS, pick},
+    port::{Port, Unread},
     protocol::{ProtocolMethod, ProtocolReply, ProtocolRequest, is_protocol},
     session::{
         Attached, GrantId, Limit, Lookup, MethodSet, NotMade, NotStarted, Object, Of, Opened,
@@ -125,27 +136,130 @@ pub struct Issue<'a> {
 }
 
 /// A message from the endpoint.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Incoming<'a, C> {
     pub badge: u64,
     pub octets: &'a [u8],
-    /// The body of a spilled message, from its memory object
-    /// ([`spilled`]). None when it didn't spill, or when the object isn't
-    /// one a server reads from: it is mutable, or the body isn't within it.
-    pub spilled: Option<&'a [u8]>,
     /// The capabilities that came, a spilled body's memory object the last.
     pub caps: &'a [CapIn<C>],
+    pub long: LongRoom<'a>,
 }
 
-/// Where the body of a request is, if it spilled: the descriptor, and which
-/// of the capabilities that came is the memory object. The caller maps it
-/// before it hands the message over. It looks the badge up first
-/// ([`Core::knows`]), so that nobody without a session has anything mapped.
-pub fn spilled(octets: &[u8], caps: u8) -> Option<(SpillRef, u8)> {
-    match Message::decode(octets) {
-        Ok(Message::Request(r)) => Some((*r.body.spill()?, r.own_caps(caps).ok()?)),
-        _ => None,
+/// What long messages need. The program owns it, and hands the same over
+/// with every message.
+#[derive(Debug)]
+pub struct LongRoom<'a> {
+    /// The server's private copy of a request's body: as long as the
+    /// longest that a method takes.
+    pub room: &'a mut [u8],
+    /// Who has each buffer, in the port's order: 255 of them at most.
+    pub loans: &'a mut [Loan],
+    /// The buffers: how many there are, how many each client account keeps,
+    /// and the most that it may have.
+    pub shares: Table,
+}
+
+impl LongRoom<'_> {
+    /// Nothing, for a server without long messages. A method that needs
+    /// some of it is refused.
+    pub fn none() -> LongRoom<'static> {
+        LongRoom {
+            room: &mut [],
+            loans: &mut [],
+            shares: Table {
+                total: 0,
+                floor: 0,
+                max: 0,
+            },
+        }
     }
+}
+
+/// The buffers, for one message on a badge.
+struct Lender<'l> {
+    loans: &'l mut [Loan],
+    shares: Table,
+    clients: u16,
+    payer: Payer,
+    badge: Badge,
+}
+
+impl Lender<'_> {
+    /// Which buffer the badge may have now, or how long until it may have
+    /// one, if a wait helps.
+    fn pick<C: Clone + 'static, const G: usize, const A: usize, const N: usize>(
+        &self,
+        registry: &Registry<C, G, A, N>,
+        timing: &Timing,
+        now: u64,
+    ) -> Result<u8, Refusal> {
+        let alive = |b| !matches!(registry.lookup(b), Lookup::Ended(_));
+        let (payer, badge) = (self.payer, self.badge);
+        pick(
+            self.loans,
+            &self.shares,
+            self.clients,
+            payer,
+            badge,
+            now,
+            alive,
+        )
+        .map_err(|wait| Refusal::Overloaded {
+            retry_after: wait.map(|w| timing.nanoseconds(w)),
+        })
+    }
+
+    /// Takes a buffer back for the badge's next long body. One that can't be
+    /// taken back is lost, and the next is tried.
+    fn take<P: Port, const G: usize, const A: usize, const N: usize>(
+        &mut self,
+        registry: &Registry<P::Cap, G, A, N>,
+        timing: &Timing,
+        port: &P,
+    ) -> Result<u8, Refusal> {
+        let now = port.now();
+        for _ in 0..self.loans.len().min(MAX_LOANS) {
+            let i = self.pick(registry, timing, now)?;
+            let ready = port.ready(i);
+            self.set(i, if ready { Loan::Free } else { Loan::Lost });
+            if ready {
+                return Ok(i);
+            }
+        }
+        Err(Refusal::Overloaded { retry_after: None })
+    }
+
+    /// The buffer holds a body of this many octets for the badge, from now
+    /// on.
+    fn lent<P: Port>(&mut self, i: u8, octets: u32, timing: &Timing, port: &P) {
+        let until = port.now().saturating_add(timing.loan(octets));
+        let (payer, badge) = (self.payer, self.badge);
+        self.set(
+            i,
+            Loan::Lent {
+                payer,
+                badge,
+                until,
+            },
+        );
+    }
+
+    fn set(&mut self, i: u8, l: Loan) {
+        if let Some(row) = self.loans.get_mut(usize::from(i)) {
+            *row = l;
+        }
+    }
+}
+
+/// Where an answer goes that is too long for a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Long {
+    /// Nowhere: it isn't one that may be so long.
+    Never,
+    /// To a memory object of its own, since the answer is kept.
+    Kept,
+    /// To this buffer, which is ready.
+    Buffer(u8),
 }
 
 /// An answer to send.
@@ -248,6 +362,8 @@ pub struct Core<
     timing: Timing,
     budget: u8,
     spares: u8,
+    /// How many accounts there are but the server's own.
+    clients: u16,
     /// Reply objects that a kernel message holds.
     held: u8,
 }
@@ -345,6 +461,7 @@ impl<
             timing: c.timing,
             budget: c.limits.expiry_per_message,
             spares: c.limits.spare_replies,
+            clients: c.limits.accounts() - 1,
             held: 0,
         })
     }
@@ -464,10 +581,11 @@ impl<
         self.tell_ended(svc);
         self.registry.take_given();
 
-        let step = match self.handle(svc, port, &m, now, buf) {
+        let octets = m.octets;
+        let step = match self.handle(svc, port, m, now, buf) {
             Ok(s) => s,
             Err(no) => {
-                let head = ResponseHead::error_to(m.octets);
+                let head = ResponseHead::error_to(octets);
                 Step::Answer(Ready::plain(write_no(buf, head.method, &no)))
             }
         };
@@ -503,7 +621,7 @@ impl<
         &mut self,
         svc: &mut V,
         port: &P,
-        m: &Incoming<'_, C>,
+        m: Incoming<'_, C>,
         now: u64,
         buf: &mut [u8],
     ) -> Result<Step<C>, No> {
@@ -511,7 +629,7 @@ impl<
         // nobody's.
         let badge = Badge(m.badge);
         let who = match self.registry.lookup(badge) {
-            Lookup::Kernel(v) => return Ok(self.kernel(svc, port, v, m, buf)),
+            Lookup::Kernel(v) => return Ok(self.kernel(svc, port, v, &m, buf)),
             Lookup::Ended(why) => return Err(Refusal::SessionEnded(why).into()),
             Lookup::Grant(g) => Who::Grant(g),
             Lookup::Session(id) => match self.registry.session(id) {
@@ -540,13 +658,12 @@ impl<
         if deadline.is_some_and(|d| now >= d) {
             return Err(Refusal::Late.into());
         }
-        let body = match (r.body.spill(), m.spilled) {
-            (None, _) => r.body.inline(),
-            (Some(s), Some(b)) if b.len() as u64 == s.length => b,
-            (Some(_), _) => return Err(Refusal::Malformed.into()),
-        };
         let caps = m.caps.get(..own).unwrap_or(&[]);
         if is_protocol(r.head.method) {
+            // None of their bodies spills.
+            if r.body.is_spilled() {
+                return Err(Refusal::Malformed.into());
+            }
             return match who {
                 Who::Grant(_) => Err(no_such_protocol_method(r.head.method, bind::MINOR)),
                 Who::Session(id, s) => self.protocol(
@@ -556,14 +673,18 @@ impl<
                     id,
                     &s,
                     r.head.method,
-                    body,
+                    r.body.inline(),
                     caps,
+                    m.long,
                     now,
                     buf,
                 ),
             };
         }
-        self.method(svc, port, badge, who, &r, deadline, body, caps, now, buf)
+        let object = m.caps.get(own);
+        self.method(
+            svc, port, badge, who, &r, deadline, caps, object, m.long, now, buf,
+        )
     }
 
     /// A message the kernel sent. Nothing here refuses it, or answers for
@@ -581,7 +702,7 @@ impl<
             return Step::Hold;
         };
         let method = r.head.method;
-        let mut resp = Capture::new(port, buf, m.caps, method, false);
+        let mut resp = Capture::new(port, buf, m.caps, method, false, Long::Never);
         resp.kernel = true;
         let req = Request {
             method,
@@ -619,6 +740,7 @@ impl<
         method: u16,
         body: &[u8],
         caps: &[CapIn<C>],
+        long: LongRoom<'_>,
         now: u64,
         buf: &mut [u8],
     ) -> Result<Step<C>, No> {
@@ -663,16 +785,33 @@ impl<
                     Named::Ended => return Ok(end(buf, method, EndReason::CLOSED)),
                     Named::Unknown => return Err(Refusal::NoSuchStream.into()),
                 };
-                match pull(svc, port, buf, method, cookie, after, max_items) {
-                    Ok(ready) => Ok(Step::Answer(ready)),
-                    Err(over) => {
-                        streams.close(id, stream, accounts, port);
-                        Ok(match over {
-                            Over::End(r) => end(buf, method, r),
-                            Over::Error(e) => end_error(buf, method, &e),
-                        })
-                    }
-                }
+                let mut lender = Lender {
+                    loans: long.loans,
+                    shares: long.shares,
+                    clients: self.clients,
+                    payer: s.payer,
+                    badge,
+                };
+                let take = |l: &mut Lender<'_>| l.take(&self.registry, &self.timing, port);
+                let mut item = Item {
+                    method,
+                    cookie,
+                    after,
+                    credit: max_items,
+                    lender: &mut lender,
+                    timing: &self.timing,
+                };
+                let step = match item.pull(svc, port, buf, take) {
+                    Ok(ready) => return Ok(Step::Answer(ready)),
+                    // Nothing of the stream moved, so the same pull can come
+                    // again.
+                    Err(Over::Refused(r)) => return Err(r.into()),
+                    Err(Over::End(r)) => end(buf, method, r),
+                    Err(Over::Error(e)) => end_error(buf, method, &e),
+                };
+                let accounts = &mut self.registry.accounts;
+                self.rest.streams.close(id, stream, accounts, port);
+                Ok(step)
             }
         }
     }
@@ -687,8 +826,9 @@ impl<
         who: Who,
         r: &Asked<'_>,
         deadline: Option<u64>,
-        body: &[u8],
         caps: &[CapIn<C>],
+        object: Option<&CapIn<C>>,
+        long: LongRoom<'_>,
         now: u64,
         buf: &mut [u8],
     ) -> Result<Step<C>, No> {
@@ -727,14 +867,56 @@ impl<
             return Err(Refusal::MethodNotGranted.into());
         }
 
-        // The cache first. A retry of a request that ran gets its answer
+        // Every check that needs no copy comes before the copy.
+        let copy = match r.body.spill() {
+            None => None,
+            Some(at) if !mm.request.may_spill || at.length > mm.request.max => {
+                return Err(Refusal::Malformed.into());
+            }
+            Some(at) => {
+                let len = usize::try_from(at.length).ok();
+                let room = len.and_then(|n| long.room.get_mut(..n));
+                Some((at, room.ok_or(Refusal::Malformed)?))
+            }
+        };
+        let keeps = caching(mm);
+        let mut lender = Lender {
+            loans: long.loans,
+            shares: long.shares,
+            clients: self.clients,
+            payer,
+            badge,
+        };
+        let served = matches!(&who, Who::Session(_, s) if matches!(s.of, Of::Served(_)));
+        let lends = served && keeps == Caching::Nothing && mm.reply.is_some_and(|r| r.may_spill);
+        if lends {
+            lender.pick(&self.registry, &self.timing, now)?;
+        }
+        let body = match copy {
+            None => r.body.inline(),
+            Some((at, room)) => {
+                // A badge of the server's own came where the object should.
+                let Some(CapIn::Slot(object)) = object else {
+                    return Err(Refusal::Malformed.into());
+                };
+                let until = now.saturating_add(self.timing.fetch(at.length));
+                let until = deadline.map_or(until, |d| d.min(until));
+                port.fetch(object, at, room, until).map_err(|e| match e {
+                    Unread::Theirs => Refusal::Malformed,
+                    Unread::Ours => Refusal::Overloaded { retry_after: None },
+                    Unread::Late => Refusal::Late,
+                })?;
+                &*room
+            }
+        };
+
+        // Then the cache. A retry of a request that ran gets its answer
         // even when a session it named has ended since.
         let key = Key {
             badge,
             id: r.head.id,
         };
         let d = digest(method, caps.len() as u8, body);
-        let keeps = caching(mm);
         if keeps != Caching::Nothing {
             let cache = &mut self.rest.cache;
             match cache.lookup(key, &d, now, &mut self.registry.accounts, port) {
@@ -751,8 +933,18 @@ impl<
             }
         }
         let held = self.reserve(port, key, d, payer, mm, &who, deadline, now)?;
+        // The place of a long answer, before the method runs. A method that
+        // lends keeps no answer, so there is nothing to give back when this
+        // refuses.
+        let to = if lends {
+            Long::Buffer(lender.take(&self.registry, &self.timing, port)?)
+        } else if served && keeps == Caching::Answer {
+            Long::Kept
+        } else {
+            Long::Never
+        };
 
-        let mut resp = Capture::new(port, buf, caps, method, mm.stream.is_some());
+        let mut resp = Capture::new(port, buf, caps, method, mm.stream.is_some(), to);
         for (o, c) in resp.own.iter_mut().zip(caps) {
             if let CapIn::Own(b) = c {
                 *o = self.speaks(Badge(*b));
@@ -769,6 +961,16 @@ impl<
         };
         self.run(svc, port, &who, req, &mut resp);
         let (got, unsent) = (resp.got.take(), resp.unsent);
+        // A short answer leaves the buffer free.
+        if let (
+            Long::Buffer(i),
+            Some(Got {
+                spilled: n @ 1.., ..
+            }),
+        ) = (to, &got)
+        {
+            lender.lent(i, *n, &self.timing, port);
+        }
         let ready = self.keep(port, held, got, mm, deadline, state.remote, buf);
         for c in unsent.into_iter().flatten() {
             if self.registry.given(&c).is_none() {
@@ -1065,51 +1267,77 @@ fn replay<P: Port, const G: usize, const A: usize, const N: usize>(
     }))
 }
 
-/// Why a pull ends its stream.
+/// Why a pull gives no batch.
 enum Over {
+    /// Its stream ends.
     End(EndReason),
     Error(RpcError<'static>),
+    /// Every buffer that the client may have is lent. The stream goes on.
+    Refused(Refusal),
 }
 
-/// Asks the server for a stream's next entries. A batch goes in one message
-/// if its first entry does, and otherwise in a memory object.
-fn pull<P: Port, V: Source>(
-    svc: &mut V,
-    port: &P,
-    buf: &mut [u8],
+/// A pull of a stream's next entries.
+struct Item<'i, 'l> {
     method: u16,
     cookie: u64,
     after: u64,
     credit: u32,
-) -> Result<Ready<P::Cap>, Over> {
-    let failed = |_: EncodeError| Over::Error(internal().error);
-    for room in [MAX_INLINE.min(buf.len()), buf.len()] {
-        let body = buf.get_mut(ResponseHead::OCTETS..room).unwrap_or(&mut []);
-        let mut w = BatchWriter::with_credit(body, credit).map_err(failed)?;
-        match svc.pull(cookie, after, &mut w) {
-            Pulled::Batch => {}
-            Pulled::End(r) => return Err(Over::End(r)),
-            Pulled::Error(e) => return Err(Over::Error(e)),
-        }
-        if w.is_empty() && w.is_cramped() {
-            continue;
-        }
-        let len = w.finish().map_err(failed)?;
-        return finish(port, buf, Answer::Item, method, len)
-            .map(|(len, cap, _)| Ready {
+    lender: &'i mut Lender<'l>,
+    timing: &'i Timing,
+}
+
+impl Item<'_, '_> {
+    /// Asks the server for the entries. A batch goes in one message if its
+    /// first entry does, and otherwise in a buffer, which `take` gives. It is
+    /// asked for only then.
+    fn pull<P: Port, V: Source>(
+        &mut self,
+        svc: &mut V,
+        port: &P,
+        buf: &mut [u8],
+        take: impl Fn(&mut Lender<'_>) -> Result<u8, Refusal>,
+    ) -> Result<Ready<P::Cap>, Over> {
+        let failed = |_: EncodeError| Over::Error(internal().error);
+        for (room, long) in [(MAX_INLINE.min(buf.len()), false), (buf.len(), true)] {
+            let to = if !long {
+                Long::Never
+            } else if self.lender.loans.is_empty() {
+                // No wait would help.
+                break;
+            } else {
+                Long::Buffer(take(self.lender).map_err(Over::Refused)?)
+            };
+            let body = buf.get_mut(ResponseHead::OCTETS..room).unwrap_or(&mut []);
+            let mut w = BatchWriter::with_credit(body, self.credit).map_err(failed)?;
+            match svc.pull(self.cookie, self.after, &mut w) {
+                Pulled::Batch => {}
+                Pulled::End(r) => return Err(Over::End(r)),
+                Pulled::Error(e) => return Err(Over::Error(e)),
+            }
+            if w.is_empty() && w.is_cramped() {
+                continue;
+            }
+            let len = w.finish().map_err(failed)?;
+            let (len, cap, spilled) = finish(port, buf, Answer::Item, self.method, len, to)
+                .map_err(|e| Over::Error(e.error))?;
+            if let (Long::Buffer(i), 1..) = (to, spilled) {
+                self.lender.lent(i, spilled, self.timing, port);
+            }
+            return Ok(Ready {
                 len,
                 caps: [cap, None, None],
                 dups: 0,
                 confirm: None,
-            })
-            .map_err(|e| Over::Error(e.error));
+            });
+        }
+        // An entry longer than the server has room for.
+        Err(Over::Error(internal().error))
     }
-    // An entry longer than the server's own buffer.
-    Err(Over::Error(internal().error))
 }
 
 /// Writes the head before a body of `len` octets that is already in its
-/// place. A body too long for a message moves to a memory object first.
+/// place. A body too long for a message moves to memory first, where `to`
+/// says.
 /// Returns the message's length, that object, and how many octets it holds.
 #[allow(clippy::type_complexity)]
 fn finish<P: Port>(
@@ -1118,6 +1346,7 @@ fn finish<P: Port>(
     answer: Answer,
     method: u16,
     len: usize,
+    to: Long,
 ) -> Result<(usize, Option<P::Cap>, u32), LocalError> {
     let head = ResponseHead {
         answer,
@@ -1132,7 +1361,11 @@ fn finish<P: Port>(
     }
     let body = buf.get(ResponseHead::OCTETS..whole).ok_or_else(internal)?;
     let spilled = u32::try_from(len).map_err(|_| internal())?;
-    let cap = port.spill(body)?;
+    let cap = match to {
+        Long::Never => return Err(internal()),
+        Long::Kept => port.spill(body),
+        Long::Buffer(i) => port.lend(i, body),
+    }?;
     let at = SpillRef {
         offset: 0,
         length: len as u64,
@@ -1369,6 +1602,8 @@ struct Capture<'r, P: Port> {
     method: u16,
     /// A reply opens a stream.
     stream: bool,
+    /// Where a reply goes that is too long for a message.
+    to: Long,
     /// The kernel sent the request, so it gets a reply or nothing.
     kernel: bool,
     got: Option<Got<P::Cap>>,
@@ -1384,6 +1619,7 @@ impl<'r, P: Port> Capture<'r, P> {
         caps: &'r [CapIn<P::Cap>],
         method: u16,
         stream: bool,
+        to: Long,
     ) -> Self {
         Capture {
             port,
@@ -1392,6 +1628,7 @@ impl<'r, P: Port> Capture<'r, P> {
             own: [None; MAX_CAPS as usize],
             method,
             stream,
+            to,
             kernel: false,
             got: None,
             unsent: [None, None, None],
@@ -1427,7 +1664,7 @@ impl<'r, P: Port> Capture<'r, P> {
         let answer = Answer::Reply {
             stream: self.stream,
         };
-        finish(self.port, self.buf, answer, self.method, len)
+        finish(self.port, self.buf, answer, self.method, len, self.to)
     }
 }
 

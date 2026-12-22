@@ -159,7 +159,14 @@ pub struct Timing {
     pub stream_idle: u64,
     /// How long a close may take.
     pub close: u64,
+    /// How long a buffer is lent for, however short the body
+    /// ([`Timing::loan`]).
+    pub lent: u64,
+    /// How long the copy of a long body may take, for each MiB of it.
+    pub copy: u64,
 }
+
+const MIB: u64 = 1 << 20;
 
 impl Timing {
     /// The values ADR 0071 and C18 chose, at this timer frequency.
@@ -171,7 +178,23 @@ impl Timing {
             kernel_window: 55 * hz,
             stream_idle: 60 * hz,
             close: hz,
+            // 50 ms.
+            lent: hz.div_ceil(20),
+            copy: hz,
         }
+    }
+
+    /// How long a buffer with a body of this many octets is lent for.
+    pub fn loan(&self, octets: u32) -> u64 {
+        let copy = (u128::from(self.copy) * u128::from(octets)).div_ceil(MIB.into());
+        let copy = u64::try_from(copy).unwrap_or(u64::MAX);
+        self.lent.saturating_add(copy)
+    }
+
+    /// How long the server spends on the copy of a request's body: the time
+    /// for each MiB begun, and for one at least.
+    pub fn fetch(&self, octets: u64) -> u64 {
+        self.copy.saturating_mul(octets.div_ceil(MIB).max(1))
     }
 
     /// Counts as nanoseconds, rounded up, for an envelope's `retry_after`.

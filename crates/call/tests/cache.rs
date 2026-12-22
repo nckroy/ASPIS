@@ -117,9 +117,9 @@ fn the_digest_covers_method_caps_and_body_only() {
     // deadline, a trace context, and its body in a memory object.
     let id = r.id();
     let body = ask(how::REPLY, 0).octets();
-    let first = request(method::RUN, id, 90_000, &body);
+    let first = request(method::STORE, id, 90_000, &body);
     let ran = r.octets(s, &first, &[]);
-    let other_deadline = request(method::RUN, id, 80_000, &body);
+    let other_deadline = request(method::STORE, id, 80_000, &body);
     let mut traced = first.clone();
     traced[2] = 0x80;
     traced[6] = 6;

@@ -11,7 +11,7 @@
 
 use idl_rt::{cap::Rights, error::LocalError, meta::Identity};
 
-use crate::badge::Badge;
+use crate::{badge::Badge, spill::SpillRef};
 
 /// All four rights: those of the copy of a badge that a manager keeps.
 /// `cancel_badged_sends` needs them all. A client never gets them, since
@@ -20,6 +20,17 @@ pub const ALL_RIGHTS: Rights = Rights::READ
     .union(Rights::WRITE)
     .union(Rights::GRANT)
     .union(Rights::GRANT_REPLY);
+
+/// Why a long body couldn't be copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// The object can't be read there: its sender's doing.
+    Theirs,
+    /// The server lacks what it needs.
+    Ours,
+    /// The time was up first.
+    Late,
+}
 
 /// A server's capability operations.
 ///
@@ -64,9 +75,30 @@ pub trait Port {
     /// The kernel's identify operation (L41). None: nothing is there.
     fn identify(&self, cap: &Self::Cap) -> Option<Identity<'static>>;
 
-    /// Puts a body that is too long for a message into a new memory object
-    /// that nobody can write any more, from its first octet, and returns a
-    /// capability to it with read.
+    /// Copies a body out of the memory object in `cap`, which its sender may
+    /// still write, into `out`, whose length is the body's. It gives up at
+    /// `until`. After an error, nobody may read `out`.
+    fn fetch(
+        &self,
+        cap: &Self::Cap,
+        at: &SpillRef,
+        out: &mut [u8],
+        until: u64,
+    ) -> Result<(), Unread>;
+
+    /// Takes back what buffer `i` lent, so that it can be written. False:
+    /// the kernel didn't, and the buffer is lost.
+    fn ready(&self, i: u8) -> bool;
+
+    /// Puts a body into buffer `i`, from its first octet, and returns a
+    /// capability to it with read, to send. The buffer was made
+    /// [`ready`](Port::ready) since it last lent anything.
+    fn lend(&self, i: u8, body: &[u8]) -> Result<Self::Cap, LocalError>;
+
+    /// Puts a body that is too long for a message, and that the reply cache
+    /// keeps, into a new memory object, from its first octet, and returns a
+    /// capability to it with read. Nobody writes that memory again (ADR
+    /// 0071, rule 2).
     fn spill(&self, body: &[u8]) -> Result<Self::Cap, LocalError>;
 
     /// `session_dup` on a session of another server's: a new badge of it.

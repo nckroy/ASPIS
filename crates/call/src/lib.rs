@@ -28,6 +28,7 @@
 //!   `aspis.bind/1`, and who decides a bind.
 //! - [`cache`]: the answers it keeps, so that no request runs twice.
 //! - [`streams`]: its open streams, and how a client reads one.
+//! - [`loans`]: who has the buffers of its long answers.
 //! - [`port`]: the capability operations all of it needs.
 //! - [`server`]: a server's runtime: one message in, one answer out.
 //! - [`client`]: a client's: the channel that generated stubs call through.
@@ -46,7 +47,7 @@
 //! The crate is `no_std`, allocates nothing, has no `unsafe` code and
 //! never panics on its input (ADR 0068, rules 1 and 2). It does no I/O:
 //! the codecs take capabilities as a count, the core reaches the kernel
-//! through [`port::Port`], and a spilled body is for the caller to fetch.
+//! through [`port::Port`], a spilled body's copy included.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -71,6 +72,7 @@ pub mod grants;
 pub mod header;
 pub mod ids;
 pub mod limits;
+pub mod loans;
 pub mod port;
 pub mod protocol;
 pub mod server;

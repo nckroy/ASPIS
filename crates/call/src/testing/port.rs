@@ -11,6 +11,10 @@
 //!
 //! It allocates slots as the server's runtime does: one that a revoke has
 //! emptied is still taken until the server deletes it.
+//!
+//! It keeps the server's buffers too. A body really overwrites the last one
+//! of its buffer, and it panics when a buffer is written that wasn't taken
+//! back.
 
 use std::{
     cell::RefCell,
@@ -29,7 +33,8 @@ use idl_rt::{
 
 use crate::{
     badge::Badge,
-    port::{ALL_RIGHTS, Port},
+    port::{ALL_RIGHTS, Port, Unread},
+    spill::SpillRef,
 };
 
 /// A capability, wherever it is held.
@@ -62,9 +67,26 @@ enum What {
     Foreign,
     /// A kernel object, by its interface.
     Object(&'static str),
-    /// Memory that holds a spilled body.
+    /// Memory that holds a spilled body, and that nobody writes.
     Body(Rc<[u8]>),
+    /// Memory that its owner may write again.
+    Memory(Rc<RefCell<Vec<u8>>>),
 }
+
+/// One of the server's buffers.
+#[derive(Debug)]
+struct Buffer {
+    /// What every copy that it lends derives from. It is in no slot that
+    /// [`Ledger::slots`] counts.
+    root: Cap,
+    memory: Rc<RefCell<Vec<u8>>>,
+    /// It was taken back since it last lent anything.
+    ready: bool,
+    lost: bool,
+}
+
+/// The longest body that a buffer takes.
+pub const BUFFER: usize = 8192;
 
 #[derive(Debug, Clone)]
 struct Entry {
@@ -103,6 +125,17 @@ struct State {
     /// Sessions of other servers', dup'd and closed.
     dups: u32,
     closed: u32,
+    buffers: Vec<Buffer>,
+    /// The buffers that the server asked for, with whether each was taken
+    /// back.
+    readied: Vec<(u8, bool)>,
+    /// How many of the next buffers asked for are lost.
+    breaks: u32,
+    /// How many bodies the server asked to copy.
+    copies: u32,
+    /// How long each copy takes, and what the next one says instead.
+    slow: u64,
+    unread: Option<Unread>,
 }
 
 impl State {
@@ -191,6 +224,78 @@ pub struct Ledger {
 impl Ledger {
     pub fn new() -> Ledger {
         Ledger::default()
+    }
+
+    /// Gives the server this many buffers, all free, and takes away those
+    /// that it had.
+    pub fn set_buffers(&self, n: u16) {
+        let mut s = self.state.borrow_mut();
+        for b in std::mem::take(&mut s.buffers) {
+            s.revoke(b.root);
+        }
+        for _ in 0..n {
+            s.last += 1;
+            let root = Cap(s.last);
+            s.buffers.push(Buffer {
+                root,
+                memory: Rc::default(),
+                ready: false,
+                lost: false,
+            });
+        }
+    }
+
+    /// The buffer that holds the body of a capability, wherever that is.
+    pub fn buffer_of(&self, c: Cap) -> Option<u8> {
+        let s = self.state.borrow();
+        let What::Memory(m) = &s.caps.get(&c)?.what else {
+            return None;
+        };
+        let at = s.buffers.iter().position(|b| Rc::ptr_eq(&b.memory, m))?;
+        u8::try_from(at).ok()
+    }
+
+    /// The buffers that the server asked for since the last time, with
+    /// whether each was taken back.
+    pub fn take_readied(&self) -> Vec<(u8, bool)> {
+        std::mem::take(&mut self.state.borrow_mut().readied)
+    }
+
+    /// The same, which stay for [`Ledger::take_readied`].
+    pub fn readied(&self) -> Vec<(u8, bool)> {
+        self.state.borrow().readied.clone()
+    }
+
+    /// What is in a buffer now, whoever may read it.
+    pub fn buffer(&self, i: u8) -> Vec<u8> {
+        let s = self.state.borrow();
+        s.buffers[usize::from(i)].memory.borrow().clone()
+    }
+
+    /// The kernel takes back none of the next `n` buffers asked for.
+    pub fn break_buffers(&self, n: u32) {
+        self.state.borrow_mut().breaks = n;
+    }
+
+    /// How many bodies the server asked to copy.
+    pub fn copies(&self) -> u32 {
+        self.state.borrow().copies
+    }
+
+    /// Each copy takes this many counts.
+    pub fn slow_copies(&self, counts: u64) {
+        self.state.borrow_mut().slow = counts;
+    }
+
+    /// The next copy fails so.
+    pub fn fail_copy(&self, why: Unread) {
+        self.state.borrow_mut().unread = Some(why);
+    }
+
+    /// Makes memory that its owner may write again.
+    pub fn new_memory(&self, octets: &[u8], rights: Rights, server: bool) -> Cap {
+        let memory = Rc::new(RefCell::new(octets.into()));
+        self.new_cap(What::Memory(memory), rights, server)
     }
 
     /// Moves the count on.
@@ -318,7 +423,7 @@ impl Ledger {
             kind: match &e.what {
                 What::Session(_) | What::Foreign => Kind::Endpoint,
                 What::Object(name) => Kind::Object(name),
-                What::Body(_) => Kind::Object(MEMORY),
+                What::Body(_) | What::Memory(_) => Kind::Object(MEMORY),
             },
             rights: e.rights,
             immutable: matches!(e.what, What::Body(_)),
@@ -344,10 +449,11 @@ impl Ledger {
             .unwrap_or(0)
     }
 
-    /// The octets of a spilled body's memory object.
+    /// The octets of a spilled body's memory object, as they are now.
     pub fn body(&self, c: Cap) -> Option<Rc<[u8]>> {
         match &self.state.borrow().caps.get(&c)?.what {
             What::Body(b) => Some(b.clone()),
+            What::Memory(m) => Some(m.borrow()[..].into()),
             _ => None,
         }
     }
@@ -490,6 +596,72 @@ impl Port for Ledger {
 
     fn identify(&self, cap: &Cap) -> Option<Identity<'static>> {
         self.identity(*cap)
+    }
+
+    fn fetch(&self, cap: &Cap, at: &SpillRef, out: &mut [u8], until: u64) -> Result<(), Unread> {
+        let mut s = self.state.borrow_mut();
+        s.copies += 1;
+        let e = s.held(*cap, true);
+        // The part that was copied is there after an error too.
+        out.fill(0xBD);
+        if let Some(why) = s.unread.take() {
+            return Err(why);
+        }
+        assert!(s.now < until, "a copy that has no time");
+        s.now += s.slow;
+        if s.now >= until {
+            s.now = until;
+            return Err(Unread::Late);
+        }
+        drop(s);
+        if !e.rights.contains(Rights::READ) {
+            return Err(Unread::Theirs);
+        }
+        let from = self.body(*cap).ok_or(Unread::Theirs)?;
+        if !at.fits(from.len() as u64) {
+            return Err(Unread::Theirs);
+        }
+        let from = &from[at.offset as usize..];
+        out.copy_from_slice(&from[..at.length as usize]);
+        Ok(())
+    }
+
+    fn ready(&self, i: u8) -> bool {
+        let mut s = self.state.borrow_mut();
+        let b = &s.buffers[usize::from(i)];
+        assert!(!b.lost, "buffer {i} was lost before");
+        let root = b.root;
+        let went = s.breaks == 0;
+        s.readied.push((i, went));
+        if went {
+            s.revoke(root);
+        } else {
+            s.breaks -= 1;
+        }
+        let b = &mut s.buffers[usize::from(i)];
+        (b.ready, b.lost) = (went, !went);
+        went
+    }
+
+    fn lend(&self, i: u8, body: &[u8]) -> Result<Cap, LocalError> {
+        let mut s = self.state.borrow_mut();
+        let b = &mut s.buffers[usize::from(i)];
+        assert!(b.ready, "buffer {i} is written, and somebody may read it");
+        assert!(body.len() <= BUFFER, "a body longer than the buffer");
+        // One body after each taking back, whether its copy can be made or
+        // not.
+        b.ready = false;
+        *b.memory.borrow_mut() = body.into();
+        let (root, memory) = (b.root, b.memory.clone());
+        s.make()?;
+        let object = root;
+        Ok(s.add(Entry {
+            what: What::Memory(memory),
+            rights: Rights::READ,
+            parent: Some(root),
+            object,
+            server: true,
+        }))
     }
 
     fn spill(&self, body: &[u8]) -> Result<Cap, LocalError> {

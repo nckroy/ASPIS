@@ -41,7 +41,7 @@ use aspis_call::{
     header::{Message, ResponseHead},
     limits::{Limits, Served},
     port::{ALL_RIGHTS, Port},
-    server::{Action, Config, Core, Host, Incoming, Outgoing, Service},
+    server::{Action, Config, Core, Host, Incoming, LongRoom, Outgoing, Service},
     session::NotStarted,
     stream::BatchWriter,
     streams::{Pulled, Source},
@@ -366,8 +366,8 @@ impl<
         let m = Incoming {
             badge: d.badge,
             octets,
-            spilled: None,
             caps: caps.get(..count).unwrap_or(&[]),
+            long: LongRoom::none(),
         };
         let kernel = self.port.kernel();
         let serving = kernel.serve(deadline);

@@ -36,15 +36,18 @@
 //! 4. what the server holds, account by account and slot by slot, is what
 //!    the model says, and a client never gets the right to receive;
 //! 5. a stream that ends wakes whoever waits for its eventcount;
-//! 6. the kernel's own message never gets an error reply, and the reply
+//! 6. a buffer that the server lent keeps its octets until it is taken
+//!    back, which it is only for the same badge, or once its loan or its
+//!    badge has ended;
+//! 7. the kernel's own message never gets an error reply, and the reply
 //!    objects held are counted;
-//! 7. at the end every session ends, and nothing is left: no answer, no
+//! 8. at the end every session ends, and nothing is left: no answer, no
 //!    mark, no stream, and no slot more than at the start.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use aspis_call::{
-    MAX_CAPS,
+    MAX_CAPS, MAX_INLINE,
     accounts::{Kind, Payer},
     badge::{Badge, BadgeKind},
     cache::ConfirmToken,
@@ -56,7 +59,7 @@ use aspis_call::{
     stream::{EndReason, StreamOpen},
     streams::Pulled,
     testing::{
-        fixtures::{Ask, COUNTER, EVENT, FAULT, OWN_SLOTS, how, method},
+        fixtures::{self, Ask, COUNTER, EVENT, FAULT, OWN_SLOTS, how, method},
         model::{Model, Named, Sent, Took, What},
         net::{Came, Desk, Got, LIMITS, T, request},
         port::{Cap, EVENTCOUNT, MEMORY},
@@ -102,7 +105,8 @@ pub mod op {
     /// `value thaws`, then the message's octets, or none for a fault's.
     pub const KERNEL: u8 = 6;
     /// `takes(u16) room`: how long the next method runs, and how many
-    /// capabilities the kernel can still make for it.
+    /// capabilities the kernel can still make for it, or that it doesn't
+    /// take the next buffer back.
     pub const SLOW: u8 = 7;
     pub const COUNT: u8 = 8;
 }
@@ -160,6 +164,13 @@ pub const SERVER_KINDS: &[&str] = &[
     "gave-3",
     "lost",
     "method-0",
+    // Long bodies, and the buffers for them.
+    "stored",
+    "lent",
+    "item-lent",
+    "no-buffer",
+    "item-refused",
+    "buffer-lost",
     // What else happened.
     "confirmed",
     "confirmed-late",
@@ -280,7 +291,10 @@ enum Pick {
     StreamReady,
 }
 
-/// More of the methods whose answers are kept.
+/// A method that the counter doesn't have.
+const UNKNOWN: u16 = 12;
+
+/// More of the binds and the pulls.
 const PICKS: [Pick; 24] = [
     Pick::Own(method::RUN),
     Pick::Own(method::PEEK),
@@ -293,7 +307,7 @@ const PICKS: [Pick; 24] = [
     Pick::Own(method::SET),
     Pick::Own(method::LATER),
     Pick::Own(method::RARE),
-    Pick::Own(12),
+    Pick::Own(UNKNOWN),
     Pick::Bind,
     Pick::Bind,
     Pick::Dup,
@@ -303,9 +317,9 @@ const PICKS: [Pick; 24] = [
     Pick::Next,
     Pick::StreamClose,
     Pick::StreamReady,
-    Pick::Own(method::RUN),
-    Pick::Own(method::NOTE),
-    Pick::Own(method::GIVE),
+    Pick::Own(method::STORE),
+    Pick::Own(method::VIEW),
+    Pick::Own(method::SCAN),
 ];
 
 /// An open stream, as its client knows it.
@@ -315,6 +329,13 @@ struct Watched {
     id: u32,
     cookie: u64,
     after: u64,
+}
+
+/// A buffer that the server lent.
+struct Lent {
+    badge: u64,
+    until: u64,
+    body: Vec<u8>,
 }
 
 /// A wrong server, for the tests of this target's checks: it may change an
@@ -341,6 +362,8 @@ struct World<'w> {
     counts: BTreeMap<u64, (Cap, u64)>,
     /// What confirms the last answers, with the model's place of each.
     tokens: VecDeque<(ConfirmToken, Option<u64>)>,
+    /// Who has each buffer that isn't free.
+    lent: BTreeMap<u8, Lent>,
     start: usize,
     kinds: Vec<&'static str>,
 }
@@ -362,6 +385,16 @@ impl World<'_> {
         let mut desk = Desk::new(limits);
         let port = desk.port.clone();
         let mut model = Model::new(limits, T, [24, 20, 40]);
+        if first % 3 == 1 {
+            // Nothing to share here either.
+            let own = Table {
+                total: limits.accounts() - 1,
+                floor: 1,
+                max: 1,
+            };
+            desk.net.borrow_mut().set_buffers(own);
+            model.set_buffers(own);
+        }
         let mut grants = Vec::new();
         let mut minted = Vec::new();
         for n in 0..3 {
@@ -396,6 +429,7 @@ impl World<'_> {
             streams: VecDeque::new(),
             counts: BTreeMap::new(),
             tokens: VecDeque::new(),
+            lent: BTreeMap::new(),
             start,
             kinds: Vec::new(),
         }
@@ -484,11 +518,13 @@ impl World<'_> {
                     self.model = None;
                     self.desk.port.leave_room(Some(u32::from(room & 3)));
                 }
+                self.desk.port.break_buffers(u32::from(room >> 6 & 1));
             }
         }
         if op % op::COUNT <= op::RAW {
             // What a slow record said holds for one message.
             self.desk.port.leave_room(None);
+            self.desk.port.break_buffers(0);
             self.desk.net.borrow_mut().shop.takes = 0;
         }
         self.balance();
@@ -533,7 +569,7 @@ impl World<'_> {
                 }
                 let n = match m {
                     method::GIVE => n % 4,
-                    method::BIG => n * 16,
+                    method::BIG | method::STORE | method::VIEW => n * 16,
                     _ => n,
                 };
                 let ask = Ask {
@@ -593,16 +629,17 @@ impl World<'_> {
             2 => Fate::Later,
             _ => Fate::Lost,
         };
-        let sent = Sent {
+        let mut sent = Sent {
             badge,
             id,
             deadline,
+            long: false,
             what,
         };
         let mut octets = octets(&sent);
         // The same request, with its body in memory, if a message has room
-        // for the object.
-        if at(7) & 4 != 0
+        // for the object. One that no message holds has to.
+        if (at(7) & 4 != 0 || octets.len() > MAX_INLINE)
             && caps.len() < usize::from(MAX_CAPS)
             && matches!(sent.what, What::Counter { .. } | What::Bind { .. })
         {
@@ -617,6 +654,7 @@ impl World<'_> {
             let mut buf = [0; 16];
             at.encode(&mut Writer::new(&mut buf)).expect("16 octets");
             octets.extend(buf);
+            sent.long = true;
             self.kinds.push("request-spilled");
         }
         // It binds on grants alone, and calls the counter's own on sessions alone.
@@ -624,7 +662,7 @@ impl World<'_> {
         right &= badge != self.minter;
         right &= match sent.what {
             What::Bind { .. } => !self.sessions.contains(&badge),
-            What::Counter { method: m, .. } => m <= method::RARE && !self.grants.contains(&badge),
+            What::Counter { method: m, .. } => m != UNKNOWN && !self.grants.contains(&badge),
             _ => true,
         };
         let sent = right.then_some(sent);
@@ -663,6 +701,19 @@ impl World<'_> {
         else {
             panic!("a client's message got {came:?}");
         };
+        for (i, went) in port.readied() {
+            if !went {
+                self.kinds.push("buffer-lost");
+            }
+            // Nobody else may still count on what is in it.
+            if let Some(l) = self.lent.remove(&i) {
+                let theirs = l.badge != badge && l.until > from;
+                assert!(
+                    !theirs || !self.desk.net.borrow().core.knows(l.badge),
+                    "buffer {i} was taken back while it was lent"
+                );
+            }
+        }
         let mut ran = ran;
         (self.wrong)(&mut answer, &mut ran);
         if sample {
@@ -676,6 +727,19 @@ impl World<'_> {
         let body = caps.last().and_then(|c| port.body(*c));
         let spare = caps.last().copied().filter(|_| body.is_some());
         let got = Got::read(&answer, caps, body);
+        if let Some(i) = got.object.and_then(|c| port.buffer_of(c)) {
+            let l = Lent {
+                badge,
+                until: self.now() + T.loan(got.body.len() as u32),
+                body: got.body.clone(),
+            };
+            let before = self.lent.insert(i, l);
+            assert!(before.is_none(), "buffer {i} was never taken back");
+            self.kinds.push(match got.answer {
+                Answer::Item => "item-lent",
+                _ => "lent",
+            });
+        }
         let asked = octets
             .get(4..6)
             .map_or(0, |m| u16::from_be_bytes([m[0], m[1]]));
@@ -722,13 +786,18 @@ impl World<'_> {
                 birth = m.birth(s);
             }
             // It changed nothing, whatever it was.
-            (Some(m), None) if got.error.is_some() && ran == 0 => m.tick(from),
+            (Some(m), None) if got.error.is_some() && ran == 0 => {
+                if let Err(e) = m.refused(badge, from, &port) {
+                    panic!("{e}");
+                }
+            }
             (Some(_), None) => {
                 self.kinds.push("past-the-model");
                 self.model = None;
             }
             (None, _) => {}
         }
+        port.take_readied();
         if let Some(c) = spare {
             port.client_delete_any(c);
         }
@@ -763,6 +832,7 @@ impl World<'_> {
             badge,
             id: [0; 16],
             deadline: 0,
+            long: false,
             what: What::Dup,
         };
         if !anyone {
@@ -789,6 +859,7 @@ impl World<'_> {
             badge,
             id: r.head.id.0,
             deadline: r.head.deadline,
+            long: false,
             what,
         };
         let body = r.body.inline();
@@ -814,7 +885,8 @@ impl World<'_> {
                 },
             }));
         }
-        let known = (method::RUN..=method::RARE).contains(&r.head.method);
+        let m = r.head.method;
+        let known = (method::RUN..=method::SCAN).contains(&m) && m != UNKNOWN;
         let &[how, a, b, c, d, 0] = body else {
             return None;
         };
@@ -823,8 +895,13 @@ impl World<'_> {
             n: u32::from_be_bytes([a, b, c, d]),
             caps: 0,
         };
-        // The model's fixture gives at most three, and this many octets.
-        let fits = r.head.method != method::BIG || ask.n <= 4_000;
+        // The model's fixture gives at most three, and this many octets. A
+        // body to store follows what the message asks.
+        let fits = match m {
+            method::BIG | method::VIEW => ask.n <= 4_000,
+            method::STORE => ask.n == 0,
+            _ => true,
+        };
         (known && fits && how <= how::LATE_FAIL).then(|| {
             sent(What::Counter {
                 method: r.head.method,
@@ -885,6 +962,13 @@ impl World<'_> {
             {
                 kinds.push("late");
             }
+            if e.name == Some("overloaded") && e.retry_after.is_some() {
+                match got.method {
+                    method::VIEW => kinds.push("no-buffer"),
+                    0xFF01 => kinds.push("item-refused"),
+                    _ => {}
+                }
+            }
         }
         if ran > 0 {
             kinds.push("ran");
@@ -915,6 +999,10 @@ impl World<'_> {
             What::Dup => kinds.push("dup"),
             What::Close => kinds.push("closed"),
             What::StreamReady { .. } => kinds.push("ready"),
+            What::Counter {
+                method: method::STORE,
+                ..
+            } => kinds.push("stored"),
             What::Counter {
                 method: method::NOTE,
                 ..
@@ -1071,6 +1159,10 @@ impl World<'_> {
             net.core.released_held();
         }
         drop(net);
+        assert!(
+            self.desk.port.readied().is_empty(),
+            "a buffer for the kernel"
+        );
         if let Some(m) = &mut self.model {
             m.tick(now);
         }
@@ -1082,6 +1174,9 @@ impl World<'_> {
         assert!(net.core.cache().free_cells_are_zero());
         assert!(net.core.held() <= self.limits.spare_replies + 1);
         let port = &self.desk.port;
+        for (i, l) in &self.lent {
+            assert!(port.buffer(*i) == l.body, "buffer {i} was written over");
+        }
         for (cookie, (ec, last)) in &self.counts {
             // An item comes in a record of its own.
             assert!(
@@ -1168,7 +1263,9 @@ fn octets(s: &Sent) -> Vec<u8> {
         request(r.method().number(), id, s.deadline, &buf[..n])
     };
     match s.what {
-        What::Counter { method, ask, .. } => request(method, id, s.deadline, &ask.octets()),
+        What::Counter { method, ask, .. } => {
+            request(method, id, s.deadline, &fixtures::body(method, &ask))
+        }
         What::Bind { groups } => request(1, id, s.deadline, &bind_body(groups)),
         What::Dup => protocol(ProtocolRequest::SessionDup),
         What::Close => protocol(ProtocolRequest::SessionClose),
@@ -1355,6 +1452,38 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         let p = |pick, id| [7, pick, 0, 0, id, 0, 0, 6, 1, 42];
         new().add(op::SHAPED, &p(0, 5)).add(op::SHAPED, &p(3, 6))
     });
+    // A long request twice, and a long answer to one.
+    add("long-requests", {
+        let p = |pick, n, id| [7, pick, 0, n, id, 0, 0, 6];
+        let s = new().add(op::SHAPED, &p(21, 250, 5));
+        let s = s.add(op::SHAPED, &p(21, 250, 5));
+        let s = s.add(op::SHAPED, &p(21, 0, 6));
+        s.add(op::SHAPED, &p(22, 250, 7)).shaped(7, 22, 0, 1, 8)
+    });
+    // Two badges of an account that has one buffer, and as many as it may
+    // have of those that are shared.
+    for p in 0..3 {
+        add(&format!("buffers-{p}"), {
+            let s = (1..4).fold(Script::new(p), |s, i| s.shaped(0, 12, 0, 0, i));
+            let s = (0..8).fold(s, |s, i| s.shaped(7 + i % 4, 22, 0, 100, 10 + i));
+            let s = s.pass(40).shaped(8, 22, 0, 100, 20).pass(12);
+            let s = (0..4).fold(s, |s, i| s.shaped(7 + i, 22, 0, 90, 30 + i));
+            // One ends, and leaves its own.
+            let s = s.shaped(7, 15, 0, 0, 40).shaped(9, 22, 0, 90, 41);
+            // Then the kernel doesn't take one back, three times.
+            (0..3).fold(s, |s, i| {
+                s.add(op::SLOW, &[0, 0, 0x40]).shaped(8, 22, 0, 80, 50 + i)
+            })
+        });
+    }
+    add("long-items", {
+        let s = Script::new(1).bound().shaped(0, 12, 0, 0, 2);
+        let s = s.shaped(7, 23, 0, 0, 5).shaped(7, 17, 0, 0, 6);
+        let s = s.add(op::FEED, &[0, 0]).add(op::FEED, &[0, 0]);
+        let s = s.shaped(8, 22, 0, 100, 7).shaped(7, 17, 0, 0, 8);
+        let s = s.pass(60).shaped(7, 17, 0, 1, 9).shaped(8, 22, 0, 100, 10);
+        s.add(op::FEED, &[0, 7]).shaped(7, 17, 0, 0, 11)
+    });
     add("lost-and-dead", {
         let s = new().add(op::SHAPED, &[7, 0, 0, 0, 5, 0, 0, 3]);
         let s = s.shaped(7, 16, 0, 0, 5).shaped(7, 15, 0, 0, 6);
@@ -1362,7 +1491,7 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         (0..7).fold(s, |s, b| s.shaped(b, 0, 0, 0, 9))
     });
     add("no-room", {
-        [4, 5, 6, 7, 14].iter().fold(new(), |s, &pick| {
+        [4, 5, 6, 7, 14, 22].iter().fold(new(), |s, &pick| {
             (0..3).fold(s, |s, room| {
                 s.add(op::SLOW, &[1, 0, 0x80 | room])
                     .shaped(7, pick, 0, 250 | 3, pick * 4 + room)

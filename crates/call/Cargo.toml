@@ -88,6 +88,10 @@ name = "server"
 path = "tests/server.rs"
 
 [[test]]
+name = "loans"
+path = "tests/loans.rs"
+
+[[test]]
 name = "client"
 path = "tests/client.rs"
 
