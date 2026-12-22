@@ -446,6 +446,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-net"
+version = "0.1.0"
+dependencies = [
+ "aspis-net",
+]
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [
