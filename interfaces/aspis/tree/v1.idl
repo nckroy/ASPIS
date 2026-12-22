@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The authorization tree, for its readers (ADR 0016, ADR 0084): a
+//! replica, which keeps its own copy, and whoever needs a proof about one
+//! path. Whoever changes the tree speaks [aspis.authz/1] instead.
+//!
+//! C30a writes and serves it, from the authorization service. It stays
+//! unpublished until C32 and C35 have used it. C30b opens it to other
+//! nodes, and adds a stream of roots. Until then it is [local].
+//!
+//! **What a session may read is its bind grant's role**
+//! ([aspis.authz/1.role]). Any one bit of it opens `newest`, `wait_points`,
+//! `trust` and `file`.
+//!
+//! **The epochs.** The tree that `list` and `record` read is the newest that
+//! is stored, and its root may still wait for a signature. `newest` and
+//! `prove` go by the newest signed root. A replica uses an epoch only if the
+//! root that it worked out itself is the signed one.
+//!
+//! **After a restore** (the phase `restored` of [aspis.authz/1.phase])
+//! `newest` has no root, and only the ceremony may ask for `list`, `record`
+//! and `changes`.
+//!
+//! Its object ID is `reserved(0x021b)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.tree), object_id(reserved(0x021b)), version(1.0), local]
+interface tree {
+    /// The longest signed root, in octets.
+    const max_root: u32 = 3898;
+    /// The longest proof, in octets.
+    const max_proof: u32 = 8876;
+    /// The longest certificate, in octets.
+    const max_certificate: u32 = 10240;
+    /// The longest part of something that takes several calls, in octets.
+    const max_part: u32 = 8192;
+    /// The longest record that `list` gives with its leaf, in octets.
+    const max_listed: u32 = 2048;
+    /// The longest record that `prove` gives, in octets. A node's own record
+    /// fits, with up to 19 groups.
+    const max_proved: u32 = 3072;
+
+    /// A hash of the tree's: SHA3-256 (ADR 0084, rule 3).
+    alias hash = array<u8, 32>;
+
+    /// The tree's number, then the key (ADR 0084, rule 1).
+    alias path = array<u8, 33>;
+
+    /// The first whole octets of a path. Which may be marked is ADR 0084,
+    /// rule 5's.
+    alias prefix = bytes<33>;
+
+    /// A public file of the realm, which the service keeps beside the tree.
+    enum file_kind: u8 {
+        /// The root's own certificate.
+        root_certificate = 1,
+        /// The certificate of the key that signs the tree's roots.
+        tree_certificate = 2,
+        /// The certificate of the CA (certificate authority) for calls
+        /// between nodes.
+        rpc_ca_certificate = 3,
+        /// The certificate of the CA for HTTPS.
+        https_ca_certificate = 4,
+        /// The founding node's certificate.
+        node_certificate = 5,
+        /// The root's certificate revocation list (CRL).
+        crl = 6,
+        /// The signing request of the CA for calls between nodes.
+        rpc_ca_request = 7,
+        /// The signing request of the CA for HTTPS.
+        https_ca_request = 8,
+    }
+
+    /// A record in the tree.
+    [closed]
+    struct leaf {
+        path: path,
+        /// The record's hash, which the tree's root commits to.
+        hash: hash,
+        /// The record's length in octets.
+        length: u32,
+        /// The record, if it has at most `max_listed` octets. A longer one
+        /// comes from `record`.
+        record: bytes<max_listed>?,
+    }
+
+    /// A revoked branch. Nothing is beneath it.
+    [closed]
+    struct marker {
+        prefix: prefix,
+        /// The epoch in which it was revoked.
+        epoch: u64,
+    }
+
+    /// One thing in the tree. `list` answers with these, one after another.
+    union item {
+        @1 leaf: leaf,
+        @2 marker: marker,
+    }
+
+    /// The session's role doesn't allow this.
+    [refused]
+    error not_yours = 1;
+
+    /// The service can't say at the moment: it is starting, there is no
+    /// realm, or there is no root that it may serve.
+    /// [aspis.authz/1.status] says which.
+    [refused, retry(later)]
+    error not_now = 2;
+
+    /// The tree is at another epoch, which this names. It may still wait for
+    /// its signature. Whoever was reading a whole tree starts over.
+    [refused]
+    error moved = 3 { epoch: u64 };
+
+    /// The log no longer has that epoch's changes. A replica then reads the
+    /// whole tree with `list`.
+    [refused]
+    error gone = 4;
+
+    /// There is no record at that path in this epoch.
+    [refused]
+    error no_record = 5;
+
+    /// The service has no such file.
+    [refused]
+    error no_file = 6;
+
+    /// The newest signed root, as ADR 0084, rule 11 writes it, or none if
+    /// there is none that may be served.
+    ///
+    /// **`current` is false while a later epoch waits for its signature,** and
+    /// when there is no root. Such an answer confirms nothing: a revocation
+    /// may be waiting behind it. So a reader counts how old its tree is from
+    /// the last answer that was current.
+    ///
+    /// `crl_number` is that of the newest CRL, and 0 without a realm.
+    [readonly]
+    @1 newest() -> (root: bytes<max_root>?, current: bool, crl_number: u64) error(not_yours);
+
+    /// An eventcount that advances whenever `newest` would say something
+    /// else. To miss no change, read its count first, then ask, then wait
+    /// for a higher count.
+    [readonly]
+    @2 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>) error(not_yours);
+
+    /// What one epoch changed, from octet `from` on: a part of the *what* of
+    /// the log's entry, one [aspis.audit/1.what], which is `length` octets
+    /// long in all. Read on until there is no more. `moved` means that the
+    /// epoch isn't there yet.
+    [readonly]
+    @3 changes(epoch: u64, from: u32) -> (part: bytes<max_part>, length: u32)
+        error(not_yours, not_now, moved, gone);
+
+    /// What the tree holds beneath a prefix, in order: canonical `item`s, one
+    /// after another, as many whole ones as fit or as the service reads in
+    /// one turn. `under` may be empty, for the whole tree.
+    ///
+    /// `after` is the last item's place: a leaf's path, or a marker's prefix
+    /// with zeros up to 33 octets. It is absent at first. There may be `more`
+    /// even when `items` is short, and then there is at least one item.
+    [readonly]
+    @4 list(epoch: u64, under: prefix, after: path?)
+        -> (items: bytes<max_part>, more: bool)
+        error(not_yours, not_now, moved);
+
+    /// A record, from octet `from` on, and its whole length.
+    [readonly]
+    @5 record(epoch: u64, path: path, from: u32) -> (part: bytes<max_part>, length: u32)
+        error(not_yours, not_now, moved, no_record);
+
+    /// What the newest signed root says about a path (ADR 0084, rule 8), with
+    /// that root's epoch. If there is a record, and it has at most
+    /// `max_proved` octets, it comes too. **The caller checks the proof
+    /// against a root that it has verified, and the record against the hash
+    /// in the proof.**
+    [readonly]
+    @6 prove(path: path) -> (epoch: u64, record: bytes<max_proved>?, proof: bytes<max_proof>)
+        error(not_yours, not_now);
+
+    /// What a reader needs to trust a root: the tree-signing key's
+    /// certificate, and the number and the length of the root's CRL, which
+    /// `file` gives. The reader checks both under a trust anchor of its own.
+    [readonly]
+    @7 trust() -> (certificate: bytes<max_certificate>, crl_number: u64, crl_length: u32)
+        error(not_yours, not_now);
+
+    /// A file, from octet `from` on, and its whole length. The CRL can be
+    /// replaced between two parts. Its signature then doesn't hold, and the
+    /// reader starts over.
+    [readonly]
+    @8 file(which: file_kind, from: u32) -> (part: bytes<max_part>, length: u32)
+        error(not_yours, not_now, no_file);
+}

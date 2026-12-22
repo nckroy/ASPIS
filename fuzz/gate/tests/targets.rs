@@ -544,7 +544,24 @@ fn decode_frames_pick_what_c07_picks() {
 /// the string's length differs, and
 /// [`the_longest_texts_of_the_pdp_are_judged`] judges both sides of that
 /// bound.
+///
+/// The authorization service's (C30a) are its writers' requests and the
+/// entries of its log. Their lists reach their bounds within 16 KiB, but
+/// for a list of 256 removed items, and
+/// [`the_longest_sets_are_judged`] judges both sides of every bound.
 const OUT_OF_REACH: &[&str] = &[
+    "aspis.audit 1.0 t-change-set",
+    "aspis.audit 1.0 r-change-set",
+    "aspis.audit 1.0 t-removed",
+    "aspis.audit 1.0 r-removed",
+    "aspis.audit 1.0 t-new-key",
+    "aspis.audit 1.0 r-new-key",
+    "aspis.audit 1.0 t-what",
+    "aspis.audit 1.0 r-what",
+    "aspis.authz 1.0 submit request",
+    "aspis.authz 1.0 found request",
+    "aspis.authz 1.0 replace_key request",
+    "aspis.authz 1.0 set_crl request",
     "aspis.boot.manifest 1.0 t-entry",
     "aspis.boot.manifest 1.0 t-manifest",
     "aspis.ceremony.record 1.0 t-results",
@@ -641,6 +658,160 @@ fn the_longest_texts_of_the_pdp_are_judged() {
         }
     }
     assert_eq!(judged, 8 * cases.len());
+}
+
+/// The authorization service's longest requests and log entries, past what
+/// `idl-decode` reads: the binding and the dynamic codec take every list and
+/// every run of octets at its bound, and refuse one more. The grammar judges
+/// the certificate revocation list, the one that fits its limit.
+#[test]
+fn the_longest_sets_are_judged() {
+    let run = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![0x5a; n]].concat();
+    let list = |n: usize, one: &[u8]| [&(n as u32).to_be_bytes()[..], &one.repeat(n)].concat();
+    let arm = |n: u8, body: &[u8]| {
+        let length = (body.len() as u32).to_be_bytes();
+        [&[0, n][..], &length, body].concat()
+    };
+    // The longest change: a path, a length, and a hash.
+    let put = arm(1, &[&[1; 37][..], &[1], &[2; 32]].concat());
+    let changes = |n| list(n, &put);
+    let leaf = arm(1, &[3; 65]);
+    let files = |n| list(n, &[1, 0, 0, 0, 9]);
+    // A tail with `next` and `actor`, by their tags.
+    let tail = |next: u8| {
+        let mut out = vec![0, 0, 0, 2, 0, next, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 7];
+        out.extend([0, next + 1, 0, 0, 0, 32]);
+        out.extend([4; 32]);
+        out
+    };
+    let actor = [&[0, 0, 0, 1, 0, 6, 0, 0, 0, 32][..], &[4; 32]].concat();
+    let none = vec![0; 4];
+    // Each body is its parts, and each part with a bound has one past it.
+    type Part = (Vec<u8>, Option<Vec<u8>>);
+    let fixed = |octets: Vec<u8>| -> Part { (octets, None) };
+    let runs = |n| -> Part { (run(n), Some(run(n + 1))) };
+    let sets = || -> Part { (changes(64), Some(changes(65))) };
+    let epoch = || fixed(vec![1; 8]);
+    let bodies: Vec<(&str, &str, u8, Vec<Part>)> = vec![
+        (
+            "aspis.authz",
+            "submit",
+            0,
+            vec![sets(), runs(131_072), fixed(tail(3))],
+        ),
+        (
+            "aspis.authz",
+            "found",
+            0,
+            vec![
+                fixed(vec![6; 32]),
+                sets(),
+                runs(65_536),
+                (files(8), Some(files(9))),
+                runs(98_304),
+                fixed(actor),
+            ],
+        ),
+        (
+            "aspis.authz",
+            "replace-key",
+            0,
+            vec![
+                runs(10_240),
+                runs(65_536),
+                sets(),
+                runs(65_536),
+                fixed(tail(5)),
+            ],
+        ),
+        (
+            "aspis.authz",
+            "set-crl",
+            0,
+            vec![runs(65_536), fixed(none.clone())],
+        ),
+        (
+            "aspis.audit",
+            "t-what",
+            1,
+            vec![epoch(), sets(), runs(131_072), fixed(none.clone())],
+        ),
+        (
+            "aspis.audit",
+            "t-what",
+            2,
+            vec![
+                (list(256, &leaf), Some(list(257, &leaf))),
+                fixed(none.clone()),
+            ],
+        ),
+        (
+            "aspis.audit",
+            "t-what",
+            3,
+            vec![
+                fixed(vec![1; 8 + 4 + 32 + 8]),
+                sets(),
+                runs(131_072),
+                fixed(none),
+            ],
+        ),
+    ];
+    let mut refused = 0;
+    for (interface, name, in_arm, parts) in bodies {
+        let named = |i: &&idl_repo::Interface| i.repo.name == interface;
+        let i = idl_repo::LOADED.iter().find(named).unwrap();
+        let mut modules = idl_repo::MODULES.iter();
+        let m = *modules.find(|m| m.name == interface).unwrap();
+        let s = Schema::new(&i.checked, 0);
+        let rules: Vec<String> = s
+            .tops()
+            .into_iter()
+            .filter(|t| !matches!(t, Top::Reply(_)))
+            .map(|t| s.top_rule(t))
+            .filter(|r| r == name || r.starts_with(&format!("m-{name}--")))
+            .collect();
+        let [rule] = &rules[..] else {
+            panic!("{name}: {rules:?}")
+        };
+        let body = |past: Option<usize>| {
+            let part = |(at, (good, over)): (usize, &Part)| match over {
+                Some(over) if past == Some(at) => over.clone(),
+                _ => good.clone(),
+            };
+            let body = parts
+                .iter()
+                .enumerate()
+                .map(part)
+                .collect::<Vec<_>>()
+                .concat();
+            if in_arm == 0 {
+                body
+            } else {
+                arm(in_arm, &body)
+            }
+        };
+        let good = body(None);
+        let judge = |octets: &[u8]| {
+            let grammar = (name == "set-crl").then(|| {
+                let opts = LoadOptions {
+                    limits: ORACLE_LIMITS,
+                    kind: Kind::Strict,
+                };
+                Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap()
+            });
+            idl_targets::differential_of(m, &s, grammar.as_ref(), rule, 0, octets)
+        };
+        assert_eq!(judge(&good), Judged::Accepted, "{name}, arm {in_arm}");
+        assert_eq!(judge(&good[..good.len() - 1]), Judged::Refused, "{name}");
+        for (at, (_, over)) in parts.iter().enumerate() {
+            if over.is_some() {
+                assert_eq!(judge(&body(Some(at))), Judged::Refused, "{name}, part {at}");
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(refused, 2 + 4 + 4 + 1 + 2 + 1 + 2);
 }
 
 #[test]

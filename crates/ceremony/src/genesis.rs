@@ -111,6 +111,8 @@ macro_rules! fragments {
 /// Every fragment that is committed under `interfaces/`: a realm's policies
 /// are validated against all of them together.
 pub const FRAGMENTS: &[Fragment] = fragments! {
+    "aspis.audit", audit, "audit";
+    "aspis.authz", authz, "authz";
     "aspis.base", base, "base";
     "aspis.bind", bind, "bind";
     "aspis.bind.grants", bind::grants, "bind/grants";
@@ -143,6 +145,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.store.genesis", store::genesis, "store/genesis";
     "aspis.time", time, "time";
     "aspis.time.control", time::control, "time/control";
+    "aspis.tree", tree, "tree";
     "aspis.watchdog", watchdog, "watchdog";
 };
 

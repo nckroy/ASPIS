@@ -104,6 +104,10 @@ pub const SHADOWED: &[&str] = &[
 pub const INTERFACES: &[RepoInterface] = &[
     // What an object is, and what it serves (C23).
     repo_interface!("aspis.base", "interfaces/aspis/base", 1, [0]),
+    // The audit log's readers, and those who change the authorization tree
+    // (C30a).
+    repo_interface!("aspis.audit", "interfaces/aspis/audit", 1, [0]),
+    repo_interface!("aspis.authz", "interfaces/aspis/authz", 1, [0]),
     // The bind interface, which any client calls, and the grant minter's
     // `[local]` interface (C18).
     repo_interface!("aspis.bind", "interfaces/aspis/bind", 1, [0]),
@@ -360,6 +364,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     repo_interface!("aspis.time.date", "interfaces/aspis/time/date", 1, [0]),
+    // The authorization tree, for its readers (C30a).
+    repo_interface!("aspis.tree", "interfaces/aspis/tree", 1, [0]),
     // The authorization tree's records, which nobody sends as a call's body
     // (C27).
     repo_interface!("aspis.tree.record", "interfaces/aspis/tree/record", 1, [0]),

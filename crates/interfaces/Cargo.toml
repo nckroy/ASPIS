@@ -69,6 +69,10 @@ name = "fuzz_entry"
 path = "tests/fuzz_entry.rs"
 
 [[test]]
+name = "authz"
+path = "tests/authz.rs"
+
+[[test]]
 name = "alloc"
 path = "tests/alloc.rs"
 required-features = ["alloc"]

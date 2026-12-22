@@ -177,8 +177,8 @@ fn rows_are_consistent() {
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
     // C34a the time service's three, C25 the key service's, with the genesis
-    // slot, C75 a node's UDP, and C35 the root key's session and the record
-    // of the realm ceremony.
+    // slot, C75 a node's UDP, C35 the root key's session and the record of
+    // the realm ceremony, and C30a the authorization service's three.
     assert_eq!(well_known::name_of(0x022d), Some("aspis.keys.root"));
     assert_eq!(well_known::name_of(0x022e), Some("aspis.ceremony.record"));
     assert_eq!(well_known::name_of(0x0204), Some("aspis.keys"));
@@ -187,16 +187,14 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x022a), Some("aspis.keys.record"));
     assert_eq!(well_known::name_of(0x0218), Some("aspis.time"));
     assert_eq!(well_known::name_of(0x021a), Some("aspis.net.udp"));
+    assert_eq!(well_known::name_of(0x021b), Some("aspis.tree"));
+    assert_eq!(well_known::name_of(0x021c), Some("aspis.authz"));
+    assert_eq!(well_known::name_of(0x021d), Some("aspis.audit"));
     assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [
-        (0x021b, 0x021d),
-        (0x021f, 0x0223),
-        (0x022c, 0x022c),
-        (0x022f, 0x0fff),
-    ] {
+    for (first, last) in [(0x021f, 0x0223), (0x022c, 0x022c), (0x022f, 0x0fff)] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }
@@ -253,7 +251,7 @@ fn reserved_and_node_ids_follow_the_table() {
     assert_eq!(well_known::node(Uuid::MAX, well_known::NODE), None);
     assert_eq!(well_known::node(Uuid::NIL, well_known::NODE), None);
     // Spare node numbers have no class yet, so no ID.
-    assert_eq!(well_known::node(v8(), 0xf003), None);
+    assert_eq!(well_known::node(v8(), 0xf004), None);
 }
 
 #[test]
@@ -290,6 +288,9 @@ fn named_constructors() {
     let clock = well_known::clock_record(v8()).unwrap();
     assert_eq!(clock.class(), Class::GENERAL);
     assert_eq!(clock.sequence(), 0xf002);
+    let state = well_known::authz_state(v8()).unwrap();
+    assert_eq!(state.class(), Class::GENERAL);
+    assert_eq!(state.sequence(), 0xf003);
     assert_eq!(well_known::node_object(Uuid::MAX), None);
     // Reserved IDs sort after every derived authority's (ADR 0070,
     // Consequences).

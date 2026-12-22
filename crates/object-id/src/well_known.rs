@@ -183,6 +183,15 @@ pub const STORE_GENESIS: u16 = 0x0217;
 pub const TIME: u16 = 0x0218;
 /// `aspis.net.udp`, a node's UDP (ADR 0089, proposed). C75 names it.
 pub const NET_UDP: u16 = 0x021a;
+/// `aspis.tree`, through which a replica and other readers get the
+/// authorization tree. C30a names it.
+pub const TREE: u16 = 0x021b;
+/// `aspis.authz`, the authorization service's interface for whoever changes
+/// the tree. C30a names it.
+pub const AUTHZ: u16 = 0x021c;
+/// `aspis.audit`, the reader's interface of the realm's audit log. C30a
+/// names it.
+pub const AUDIT: u16 = 0x021d;
 /// `aspis.pdp`, the policy decision point's interface (ADR 0019, rule 2).
 /// C31 names it.
 pub const PDP: u16 = 0x021e;
@@ -219,6 +228,9 @@ pub const ROOT_DIRECTORY: u16 = 0xf001;
 /// The object that holds the time service's stored record, under the node's
 /// authority (ADR 0088).
 pub const CLOCK_RECORD: u16 = 0xf002;
+/// The object that holds the authorization service's state, under the
+/// node's authority. C30a names it.
+pub const AUTHZ_STATE: u16 = 0xf003;
 
 /// Which authority a row's numbers are under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -414,7 +426,9 @@ pub const TABLE: &[Assignment] = &[
     bound(TIME, "aspis.time"),
     bound(NET_LINK, "aspis.net.link"),
     bound(NET_UDP, "aspis.net.udp"),
-    spare(0x021b, 0x021d),
+    bound(TREE, "aspis.tree"),
+    bound(AUTHZ, "aspis.authz"),
+    bound(AUDIT, "aspis.audit"),
     bound(PDP, "aspis.pdp"),
     spare(0x021f, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
@@ -443,7 +457,8 @@ pub const TABLE: &[Assignment] = &[
     node_object_row(NODE, Class::NODE),
     node_object_row(ROOT_DIRECTORY, Class::DIRECTORY),
     node_object_row(CLOCK_RECORD, Class::GENERAL),
-    row(0xf003, 0xffff, N, None, Use::Spare, None),
+    node_object_row(AUTHZ_STATE, Class::GENERAL),
+    row(0xf004, 0xffff, N, None, Use::Spare, None),
 ];
 
 /// Stands in for a number [`TABLE`] doesn't cover. It covers every one,
@@ -576,4 +591,10 @@ pub fn root_directory(authority: Uuid) -> Option<ObjectId> {
 /// the node's `authority`, or `None` if that isn't a version 8 UUID.
 pub fn clock_record(authority: Uuid) -> Option<ObjectId> {
     node(authority, CLOCK_RECORD)
+}
+
+/// The ID of the object that holds the authorization service's state, under
+/// the node's `authority`, or `None` if that isn't a version 8 UUID.
+pub fn authz_state(authority: Uuid) -> Option<ObjectId> {
+    node(authority, AUTHZ_STATE)
 }

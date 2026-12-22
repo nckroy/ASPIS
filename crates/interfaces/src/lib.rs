@@ -39,9 +39,11 @@
 //! needs a date, `aspis.time.control`, which sets the clock, and
 //! `aspis.time.date`, the type of a date and no methods; `aspis.tree.record`,
 //! the records of the authorization tree (ADR 0084), which has no methods;
-//! C25's `[local]` interfaces of the key service, `aspis.keys` and
-//! `aspis.keys.manage`, C35's third one for a realm's root key,
-//! `aspis.keys.root`, their records `aspis.keys.record`, which have no
+//! C30a's `[local]` interfaces of the authorization service, `aspis.authz` for
+//! whoever changes the tree, `aspis.tree` for its readers and `aspis.audit`
+//! for the audit log's; C25's `[local]` interfaces of the key service,
+//! `aspis.keys` and `aspis.keys.manage`, C35's third one for a realm's root
+//! key, `aspis.keys.root`, their records `aspis.keys.record`, which have no
 //! methods, and `aspis.store.genesis`, through which it reaches the storage
 //! server's genesis slot; `aspis.ceremony.record`, what the realm ceremony
 //! reads and writes on its disk, which has no methods (ADR 0029, C35); the
