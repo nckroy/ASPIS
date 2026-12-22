@@ -79,6 +79,11 @@ pub const ARGON2_ORACLE_CRATES: &[&str] = &["rust-argon2", "blake2b_simd", "cons
 /// ASPIS doesn't ship.
 pub const X509_ORACLE_CRATES: &[&str] = &["certval"];
 
+/// `net-frame`'s second codec, smoltcp's, and managed, which it needs. They
+/// are the fuzz workspace's only too: ASPIS ships its own codec, and their
+/// license, 0BSD, is allowed only there (`fuzz/deny.toml`).
+pub const NET_ORACLE_CRATES: &[&str] = &["smoltcp", "managed"];
+
 /// A tool's pinned version from `fuzz/Cargo.toml`'s
 /// `[workspace.metadata.aspis]` table, such as `cargo-fuzz = "0.13.2"`.
 pub fn pin<'a>(manifest: &'a str, tool: &str) -> Option<&'a str> {
@@ -109,14 +114,15 @@ pub fn version_of<'a>(output: &'a str, tool: &str) -> Option<&'a str> {
 }
 
 /// The engine crates ([`ENGINE_CRATES`]) and oracle crates
-/// ([`ORACLE_CRATES`], [`ARGON2_ORACLE_CRATES`], [`X509_ORACLE_CRATES`]) a
-/// `Cargo.lock` names.
+/// ([`ORACLE_CRATES`], [`ARGON2_ORACLE_CRATES`], [`X509_ORACLE_CRATES`],
+/// [`NET_ORACLE_CRATES`]) a `Cargo.lock` names.
 pub fn engine_crates_in(lock: &str) -> Vec<&'static str> {
     ENGINE_CRATES
         .iter()
         .chain(ORACLE_CRATES)
         .chain(ARGON2_ORACLE_CRATES)
         .chain(X509_ORACLE_CRATES)
+        .chain(NET_ORACLE_CRATES)
         .copied()
         .filter(|c| {
             lock.lines()
@@ -1073,6 +1079,8 @@ mod tests {
         assert_eq!(engine_crates_in(lock), ["certval"]);
         let lock = "[[package]]\nname = \"cedar-policy-core\"\n";
         assert_eq!(engine_crates_in(lock), ["cedar-policy-core"]);
+        let lock = "[[package]]\nname = \"managed\"\n\n[[package]]\nname = \"smoltcp\"\n";
+        assert_eq!(engine_crates_in(lock), ["smoltcp", "managed"]);
     }
 
     #[test]

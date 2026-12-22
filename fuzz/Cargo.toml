@@ -490,3 +490,10 @@ path = "fuzz_targets/key-record.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "net-frame"
+path = "fuzz_targets/net-frame.rs"
+test = false
+doc = false
+bench = false
