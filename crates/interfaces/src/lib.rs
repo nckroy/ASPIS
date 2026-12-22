@@ -23,8 +23,8 @@
 //! boot manifest and no methods (ADR 0073, C19); the `[local]` interfaces of
 //! devices and their drivers, which C20b writes (ADR 0075): `aspis.block`,
 //! `aspis.net.link`, `aspis.pci`, `aspis.devices`,
-//! `aspis.device_authority` and `aspis.watchdog`, with its draft of
-//! `aspis.display` for C24; the entropy service's, both `[local]` (ADR
+//! `aspis.device_authority`, `aspis.watchdog` and `aspis.display`, which
+//! C24 completed; the entropy service's, both `[local]` (ADR
 //! 0076, C21): `aspis.entropy` for its clients and `aspis.entropy.source`
 //! for its sources;
 //! C72's two `[local]` interfaces for a shutdown (ADR 0081), `aspis.root`,

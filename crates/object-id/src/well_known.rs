@@ -131,7 +131,7 @@ pub const PAGE_ERROR: u16 = 0x020c;
 /// driver (ADR 0075, rule 5). C20b names it.
 pub const PCI: u16 = 0x020d;
 /// `aspis.display`, the display driver interface (ADR 0080, rule 1). C20b
-/// names it, and C24 publishes it.
+/// names it. It is unpublished until C45 or C48 uses it.
 pub const DISPLAY: u16 = 0x020e;
 /// `aspis.collection`, which lists a collection and watches it (ADR 0079,
 /// rule 3). C23 names it.
