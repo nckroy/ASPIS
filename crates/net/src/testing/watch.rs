@@ -582,6 +582,10 @@ impl Watched {
             Some(old) => old.min(two_hours),
             None => end,
         };
+        // One announcement can push an address out of a full table and bring it
+        // back, and then its time is a new one's.
+        let full = self.announced.len() + self.offered > ANNOUNCED;
+        let new = if full { new.min(end) } else { new };
         self.ends.insert(prefix, new);
     }
 
