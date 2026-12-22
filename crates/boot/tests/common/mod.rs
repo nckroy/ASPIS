@@ -129,6 +129,8 @@ pub fn entry(name: &str) -> Entry<'static> {
         critical: false,
         restart_bound: None,
         liveness_ms: None,
+        stops: StopPhase::Server,
+        lifecycle: false,
         stop_within_ms: 5_000,
         never_debug: false,
     }
@@ -238,4 +240,87 @@ pub fn manifest_of(entries: Vec<Entry<'static>>) -> Manifest<'static> {
 
 pub fn manifest() -> Manifest<'static> {
     manifest_of(entries())
+}
+
+/// A manifest whose entries stop as M3's and M4's servers will (C72): each
+/// phase of a shutdown has some, with grants and offers between them, and
+/// the times are the tool's.
+pub fn servers() -> Vec<Entry<'static>> {
+    let server = |name: &str, stops: StopPhase| {
+        let mut e = entry(name);
+        e.stops = stops;
+        e.serves = seq(vec![served("main", 100)]);
+        e
+    };
+    // It is asked for a `stop` of at most `ms`.
+    let asked = |name: &str, stops: StopPhase, ms: u32| {
+        let mut e = server(name, stops);
+        e.lifecycle = true;
+        e.stop_within_ms = ms;
+        e
+    };
+    let uses = |of: &[&str]| seq(of.iter().map(|m| grant(m, m, "main")).collect());
+
+    let mut entropy = asked("entropy", StopPhase::Secrets, 1_000);
+    entropy.never_debug = true;
+    // The memory server's row, as C73 has it.
+    let mut memory = asked("memory", StopPhase::Last, 5_000);
+    memory.role = Some(well_known::MEMORY_SERVER);
+    memory.class = Class::Reboot;
+    memory.critical = true;
+    memory.liveness_ms = Some(20_000);
+    memory.routes = seq(vec![route("pool", Resource::Pool)]);
+    let devices = server("devices", StopPhase::Device);
+    // It outlives the device manager, which it has a grant of.
+    let mut watchdog = asked("watchdog", StopPhase::Last, 1_000);
+    watchdog.grants = uses(&["devices"]);
+    let mut pcie = asked("pcie", StopPhase::Device, 2_000);
+    pcie.grants = uses(&["devices"]);
+    let mut disk = asked("disk", StopPhase::Device, 1_000);
+    disk.never_debug = true;
+    disk.grants = uses(&["pcie"]);
+    let mut storage = asked("storage", StopPhase::Storage, 60_000);
+    storage.never_debug = true;
+    storage.grants = uses(&["entropy", "memory", "disk"]);
+    let mut names = server("names", StopPhase::Server);
+    names.role = Some(well_known::NAME_SERVICE);
+    // The key service's row, as C25 has it.
+    let mut keys = asked("keys", StopPhase::Server, 5_000);
+    keys.role = Some(well_known::KEY_SERVICE);
+    keys.critical = true;
+    keys.never_debug = true;
+    keys.grants = uses(&["storage", "entropy"]);
+    keys.routes = seq(vec![offered("sequence", "storage", 1, 3)]);
+    let mut power_key = entry("power-key");
+    power_key.stops = StopPhase::Device;
+    power_key.grants = uses(&["pcie"]);
+    power_key.routes = seq(vec![route("root", Resource::RootInterface)]);
+    let mut asker = entry("asker");
+    asker.stops = StopPhase::Workload;
+    asker.grants = uses(&["storage", "names"]);
+    asker.routes = seq(vec![route("root", Resource::RootInterface)]);
+    vec![
+        entropy, memory, devices, watchdog, pcie, disk, storage, names, keys, power_key, asker,
+    ]
+}
+
+/// The place of the entry `name` in [`servers`].
+pub fn place(name: &str) -> usize {
+    servers()
+        .iter()
+        .position(|e| &*e.name == name)
+        .expect("an entry")
+}
+
+/// A shutdown's times, as the tool has them.
+pub const PHASES_MS: [u32; 9] = [500, 2_000, 10_000, 45_000, 5_000, 10_000, 5_000, 2_000, 500];
+
+/// `m` with these times for a shutdown's phases.
+pub fn with_phases(m: Manifest<'static>, ms: [u32; 9]) -> Manifest<'static> {
+    Manifest {
+        shutdown: Shutdown {
+            phase_ms: Array(seq(ms.to_vec())),
+        },
+        ..m
+    }
 }

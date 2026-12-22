@@ -16,7 +16,7 @@ use aspis_boot::manifest::{consts, types};
 use idl_rt::view::{Array, Bytes, Seq, Str};
 use idl_rt::wire::Id;
 
-pub use types::{Allowed, Class, Resource, Wait};
+pub use types::{Allowed, Class, Resource, StopPhase, Wait};
 
 /// The numbers of the node services, an entry's role (ADR 0070, rule 5).
 pub mod role {
@@ -33,8 +33,21 @@ pub mod role {
 pub const READY_WITHIN_MS: u32 = 5_000;
 /// How long a wait for a condition may take, in milliseconds.
 pub const CONDITION_WITHIN_MS: u32 = 30_000;
-/// How long an entry may take to stop, and each phase of a shutdown.
+/// How long an entry may take to stop, in milliseconds.
 pub const STOP_WITHIN_MS: u32 = 5_000;
+/// How long each phase of a shutdown may take, in milliseconds, in the order
+/// of ADR 0081, rule 4: 80 s in all. All are guesses, which C72 measures once
+/// the servers can stop.
+pub const PHASES_MS: [u32; consts::PHASES as usize] = [
+    // Announce.
+    500,    // Workloads.
+    2_000,  // Servers: a usual turn of storage, for what they commit.
+    10_000, // Storage: its longest turn, the seed, and the checkpoint.
+    45_000, 5_000, 10_000, // Devices.
+    5_000,  // Secrets.
+    2_000,  // Power.
+    500,
+];
 /// What the kernel's store gets beyond the reservations: 16 MiB.
 pub const STORE_HEADROOM_PAGES: u32 = 4_096;
 
@@ -165,7 +178,8 @@ impl Entry {
     /// An entry that starts in its turn, once the in-order entry before it
     /// is ready, and that is started again when it ends. It gets 1 MiB
     /// reserved of at most 4 MiB, a piece of 256 KiB for each run in a
-    /// service piece of 512 KiB, no keep node and no keep memory.
+    /// service piece of 512 KiB, no keep node and no keep memory. A shutdown
+    /// stops it with the servers, without asking it.
     pub fn server(name: &str, executable: &str) -> Entry {
         Entry {
             record: types::Entry {
@@ -196,6 +210,8 @@ impl Entry {
                 critical: false,
                 restart_bound: None,
                 liveness_ms: None,
+                stops: types::StopPhase::Server,
+                lifecycle: false,
                 stop_within_ms: STOP_WITHIN_MS,
                 never_debug: false,
             },
@@ -406,12 +422,25 @@ impl Entry {
         self
     }
 
+    /// When an orderly shutdown stops it. By default, with the servers.
+    pub fn stops(mut self, phase: StopPhase) -> Entry {
+        self.record.stops = phase;
+        self
+    }
+
+    /// It offers a session of `aspis.lifecycle`, as its offer number 0.
+    pub fn lifecycle(mut self) -> Entry {
+        self.record.lifecycle = true;
+        self
+    }
+
     pub fn stop_within_ms(mut self, ms: u32) -> Entry {
         self.record.stop_within_ms = ms;
         self
     }
 
-    /// Never dumped, and never debugged. Nothing honors it yet (C49).
+    /// Never dumped, and never debugged, which nothing honors yet (C49). A
+    /// shutdown ends its jobs, so that the kernel clears their memory.
     pub fn never_debug(mut self) -> Entry {
         self.record.never_debug = true;
         self
@@ -510,7 +539,6 @@ pub fn manifest(entries: Vec<Entry>) -> types::Manifest<'static> {
     }
 }
 
-/// The same deadline for each phase of a shutdown, until C72 sets them.
 fn phases() -> Array<'static, u32, { consts::PHASES }> {
-    Array(seq(vec![STOP_WITHIN_MS; consts::PHASES as usize]))
+    Array(seq(PHASES_MS.to_vec()))
 }

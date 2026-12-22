@@ -21,6 +21,9 @@ t-on-late = %x22 ( %s"hold" / %s"go_on" ) %x22
 ; class
 t-class = %x22 ( %s"reboot" / %s"restart" / %s"once" ) %x22
 
+; stop_phase
+t-stop-phase = %x22 ( %s"workload" / %s"server" / %s"storage" / %s"device" / %s"secrets" / %s"last" ) %x22
+
 ; resource
 t-resource = %x22 ( %s"seed" / %s"device_tree" / %s"framebuffer" / %s"boot_framebuffer" / %s"boot_information" / %s"log_write" / %s"sched_control" / %s"pool" / %s"device_control" / %s"root_interface" / %s"device_authority" / %s"offered" ) %x22
 
@@ -189,6 +192,8 @@ t-entry--restart-bound = %x22 %s"restart_bound" %x22 ":" t-restart-bound
 t-entry--liveness-ms = %x22 %s"liveness_ms" %x22 ":" t-entry--liveness-ms---value
 t-entry--liveness-ms---value = json-uint
     ; constraint: at most 4294967295
+t-entry--stops = %x22 %s"stops" %x22 ":" t-stop-phase
+t-entry--lifecycle = %x22 %s"lifecycle" %x22 ":" json-bool
 t-entry--stop-within-ms = %x22 %s"stop_within_ms" %x22 ":" t-entry--stop-within-ms---value
 t-entry--stop-within-ms---value = json-uint
     ; constraint: at most 4294967295
@@ -208,7 +213,7 @@ t-entry---a12 = "," t-entry--environment t-entry---a13
 t-entry---a13 = "," t-entry--class t-entry---a14
 t-entry---a14 = "," t-entry--critical t-entry---a15
 t-entry---a15 = [ "," t-entry--restart-bound ] t-entry---a16
-t-entry---a16 = [ "," t-entry--liveness-ms ] "," t-entry--stop-within-ms "," t-entry--never-debug
+t-entry---a16 = [ "," t-entry--liveness-ms ] "," t-entry--stops "," t-entry--lifecycle "," t-entry--stop-within-ms "," t-entry--never-debug
 
 ; condition
 t-condition = "{" t-condition--name "," t-condition--entry "," t-condition--detail "," t-condition--within-ms "}"

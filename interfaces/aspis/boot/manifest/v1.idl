@@ -91,6 +91,31 @@ interface manifest {
         once = 3,
     }
 
+    /// When an orderly shutdown stops an entry: the number of the phase in
+    /// ADR 0081, rule 4. Entries of one phase stop in the reverse of the
+    /// manifest's order. No entry stops after one that it has a grant or an
+    /// offered session of.
+    [closed]
+    enum stop_phase: u8 {
+        /// A program that no server depends on. It is stopped without being
+        /// asked.
+        workload = 2,
+        /// A server that no later phase uses. One with changes to keep
+        /// commits them in its `stop`, while storage still serves.
+        server = 3,
+        /// A storage server. Its one `stop` covers phases 4 to 6: the turn
+        /// under way, the seed, and the checkpoint.
+        storage = 4,
+        /// A driver, or the device manager.
+        device = 7,
+        /// A server that holds secrets and that a device or storage server
+        /// may use until the end: the entropy service.
+        secrets = 8,
+        /// No phase asks or stops it, and the power call ends it: the
+        /// memory server, and the watchdog's driver.
+        last = 9,
+    }
+
     /// What a route gives.
     [closed]
     enum resource: u8 {
@@ -279,12 +304,22 @@ interface manifest {
         restart_bound: restart_bound?,
         /// How often its liveness is checked. Left out, never.
         liveness_ms: u32?,
-        /// How long it may take to stop when it is asked to.
+        /// When an orderly shutdown stops it.
+        stops: stop_phase,
+        /// Whether it offers a session of [aspis.lifecycle/1], as its offer
+        /// number 0, before it is ready. An entry that would lose something
+        /// by its end has one. A shutdown asks only the entries of phases 3
+        /// to 8 that have one.
+        lifecycle: bool,
+        /// How long it may take to stop when it is asked to. The times of a
+        /// phase's entries with `lifecycle` add up to no more than the
+        /// phase's own.
         stop_within_ms: u32,
         /// Whether its process is never dumped and never debugged, as for
-        /// one that holds keys or seeds. Nothing honors this yet: crash
+        /// one that holds keys or seeds. Nothing honors that half yet: crash
         /// dumps and debuggers come with C49. The root server has no
-        /// entry, and counts as marked.
+        /// entry, and counts as marked. An orderly shutdown ends its jobs,
+        /// so that the kernel clears their memory.
         never_debug: bool,
     }
 
@@ -320,7 +355,13 @@ interface manifest {
     /// An orderly shutdown's settings (ADR 0081, rule 4).
     [closed]
     struct shutdown {
-        /// Each phase's deadline, in the record's order.
+        /// The most time each phase takes, in the record's order. A phase
+        /// ends as soon as its entries have stopped. One `stop` covers
+        /// phases 4 to 6, with the sum of their times. A phase of 0 asks
+        /// nobody, and only stops jobs: phases 1 to 6 may be 0. A request
+        /// with a deadline shortens those six alone. Phases 7 to 9 always
+        /// keep their times, so that devices are quiet and secrets are
+        /// cleared before the power goes.
         phase_ms: array<u32, phases>,
     }
 

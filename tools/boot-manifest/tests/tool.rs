@@ -12,8 +12,8 @@ use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
 use boot_manifest::table::{
-    Allowed, Class, Entry, Resource, STORE_HEADROOM_PAGES, Thread, Wait, allows, condition,
-    manifest, ready, role,
+    Allowed, Class, Entry, PHASES_MS, Resource, STORE_HEADROOM_PAGES, StopPhase, Thread, Wait,
+    allows, condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but};
@@ -328,6 +328,28 @@ fn the_broken_manifest_is_refused() {
             "the entry broken names an executable that the image doesn't have"
         );
     }
+}
+
+/// What a shutdown reads: the defaults, what the methods change, and the
+/// phases' times, whose sum the harness and the watchdog count on.
+#[test]
+fn a_shutdowns_part_is_written_out() {
+    let m = manifest(vec![
+        Entry::server("disk", "server")
+            .serves("main", 127)
+            .stops(StopPhase::Device)
+            .lifecycle(),
+        Entry::server("names", "server"),
+    ]);
+    let (octets, _) = record(&m, Flavor::Test, &programs(["server"])).expect("passes");
+    let m = decode(&octets).expect("decodes");
+    let disk = find(&m, "disk");
+    assert_eq!((disk.stops, disk.lifecycle), (StopPhase::Device, true));
+    let names = find(&m, "names");
+    assert_eq!((names.stops, names.lifecycle), (StopPhase::Server, false));
+    let ms: Vec<u32> = m.shutdown.phase_ms.iter().collect();
+    assert_eq!(ms, PHASES_MS);
+    assert_eq!(ms.iter().sum::<u32>(), 80_000);
 }
 
 #[test]

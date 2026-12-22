@@ -24,6 +24,9 @@ t-on-late = %x01 / %x02
 ; class
 t-class = %x01 / %x02 / %x03
 
+; stop_phase
+t-stop-phase = %x02 / %x03 / %x04 / %x07 / %x08 / %x09
+
 ; resource
 t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A / %x0B / %x0C
 
@@ -80,7 +83,7 @@ t-route--offer = %x00 / %x01 t-offer
 t-restart-bound = u32 u32 u32
 
 ; entry
-t-entry = t-name t-entry--executable t-entry--role t-start t-entry--waits u32 t-on-late t-jobs t-thread t-entry--serves t-entry--grants t-entry--routes t-entry--environment t-class bool t-entry--restart-bound t-entry--liveness-ms u32 bool
+t-entry = t-name t-entry--executable t-entry--role t-start t-entry--waits u32 t-on-late t-jobs t-thread t-entry--serves t-entry--grants t-entry--routes t-entry--environment t-class bool t-entry--restart-bound t-entry--liveness-ms t-stop-phase bool u32 bool
 t-entry--executable = t-entry--executable---len *40text-char
     ; constraint: exactly t-entry--executable---len octets
 t-entry--executable---len = len32
