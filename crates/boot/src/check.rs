@@ -35,6 +35,7 @@
 //! | 23 | No route and no grant gives `aspis.lifecycle`: only the root server stops a server |
 //! | 24 | A namespace's prefixes are clean paths, each once, and each has a grant of the entry's |
 //! | 25 | An entry with a `power_key` route has the phase `last`: whoever says that the key was pressed again runs until the power goes |
+//! | 26 | An entry with a `power_key` route calls above every thread of any other with `root_interface`: both routes lead to one endpoint, whose callers wait by priority |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10.
@@ -402,6 +403,10 @@ pub enum Reason {
     // Rule 25.
     /// The entry has a `power_key` route, and a phase stops it.
     PowerKeyStops,
+    // Rule 26.
+    /// The entry has a `power_key` route, and another with `root_interface`
+    /// may call as high as it does, and so hold its calls up.
+    PowerKeyWaits,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -487,6 +492,10 @@ impl fmt::Display for Reason {
             UnknownGrant => "has a path prefix for a grant that it doesn't have",
             SystypeAlone => "has a SYSTYPE and no path prefix",
             PowerKeyStops => "says that the power key was pressed, and stops before the power goes",
+            PowerKeyWaits => {
+                "says that the power key was pressed, no higher than one that may ask for a \
+                 shutdown can call"
+            }
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -1056,7 +1065,8 @@ fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 17, 18, 21, 22 and 25: what a shutdown stops, and what it clears.
+/// Rules 17, 18, 21, 22, 25 and 26: what a shutdown stops, what it clears,
+/// and who may say that the power key was pressed.
 /// Every name is an entry's by now ([`order`]).
 fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     let (mut holders, mut cleared) = (0, 0);
@@ -1075,6 +1085,16 @@ fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         let keys = of(Resource::PowerKey);
         if keys > 0 && e.stops != StopPhase::Last {
             return Err(at(i, Reason::PowerKeyStops));
+        }
+        // The lower of the two: a thread that calls nobody may run higher.
+        let calls_at = e.thread.priority.min(e.thread.calls_at);
+        let others = m.entries.iter().enumerate().filter(|&(j, _)| j != i);
+        let mut asking = others.filter(|(_, o)| {
+            let mut routes = o.routes.iter();
+            routes.any(|r| r.resource == Resource::RootInterface)
+        });
+        if keys > 0 && asking.any(|(_, o)| o.thread.max_priority >= calls_at) {
+            return Err(at(i, Reason::PowerKeyWaits));
         }
         holders += of(Resource::RootInterface) + keys;
         if holders > MAX_ROOT_HOLDERS {

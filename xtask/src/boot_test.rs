@@ -947,7 +947,7 @@ const POWER_OFF: Run = Run {
     name: "power-off",
     images: Images::Power,
     require: &[
-        "shutdown: off, reason 6 (a test), asked for by off; it takes 14000 ms at the most",
+        "shutdown: off, reason 6 (a test), asked for by off; it takes 15500 ms at the most",
         "shutdown: half: unfinished 7, after ",
         "names: is asked to finish, and finishes",
         "off: asked again, and is told: under way, off, reason 6",
@@ -987,7 +987,8 @@ const POWER_RESET: Run = Run {
 };
 
 /// Every way to hold a shutdown up, on one core. Its times are the
-/// manifest's: 3 s for all servers, 3 s for storage and 1 s for secrets.
+/// manifest's: 2 s for the servers but `faulty`, 3 s for storage and 1 s for
+/// secrets. `faulty` has 60 s, which nobody waits for once it has faulted.
 /// `busy` would need some 6 s to come to a question behind its clients' calls.
 /// The boot thread waits for an answer of `mute`'s that never comes. The
 /// monitor's answer to `entries` gives it time to get there.
@@ -1000,6 +1001,7 @@ const POWER_HANG: Run = Run {
         "shutdown: tardy: no answer, after ",
         "faulty: is asked to finish, and faults",
         "spinner: is asked to finish, and spins",
+        "shutdown: faulty: not running, after ",
         "shutdown: spinner: no answer, after ",
         "shutdown: mute: no answer, after ",
         "busy: is asked to finish, and finishes",
@@ -1092,6 +1094,18 @@ const POWER_PRESS: Run = Run {
     end: End::Off(POWER_KEY_AGAIN),
     off_within_s: 20,
     ..EMPTY
+};
+
+/// The power key, while an entry that may only ask for a shutdown has 10
+/// threads that call the root server all the time. Every press still arrives.
+const POWER_FLOOD: Run = Run {
+    name: "power-flood",
+    smp: 4,
+    script: &[
+        (COMPLETE, "start noisy"),
+        ("ready noisy run 1", "start key"),
+    ],
+    ..POWER_PRESS
 };
 
 /// The power key during a reboot. The first press is noted, and the second
@@ -1319,6 +1333,7 @@ const RUNS: &[Run] = &[
     POWER_NOW,
     POWER_FIRST,
     POWER_PRESS,
+    POWER_FLOOD,
     POWER_PRESS_RESET,
     POWER_RESTART,
     // In the middle of the boot. The entries that never started aren't

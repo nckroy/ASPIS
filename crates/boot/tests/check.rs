@@ -1055,6 +1055,17 @@ fn rule_17_nobody_stops_after_what_it_uses() {
     passes(&with(STORE, |e| e.stops = StopPhase::Last));
 }
 
+/// A main thread at `priority`, in a process that may run at `max_priority`
+/// and calls servers at `calls_at`.
+fn calling(priority: u8, max_priority: u8, calls_at: u8) -> Thread {
+    Thread {
+        priority,
+        max_priority,
+        calls_at,
+        ..entry("any").thread
+    }
+}
+
 #[test]
 fn rule_18_the_root_servers_holders() {
     let holders = |n: usize| {
@@ -1073,6 +1084,7 @@ fn rule_18_the_root_servers_holders() {
             e.routes = seq(vec![route("root", Resource::RootInterface)]);
         }
         e[0].stops = StopPhase::Last;
+        e[0].thread = calling(101, 101, 101);
         e[0].routes = seq(vec![
             route("root", Resource::RootInterface),
             route("key", Resource::PowerKey),
@@ -1109,6 +1121,60 @@ fn rule_25_the_power_keys_driver_never_stops() {
         e.stops = StopPhase::Device;
         e.routes = seq(vec![route("root", Resource::RootInterface)]);
     }));
+}
+
+/// Both routes lead to one endpoint, whose callers wait by priority. So
+/// whoever may only ask for a shutdown must not be able to hold up the power
+/// key's calls.
+#[test]
+fn rule_26_nobody_holds_the_power_key_up() {
+    // The key's driver and another entry, in both orders.
+    let of = |key: Thread, other: Thread, resource, first: bool| {
+        let mut k = entry("key");
+        k.stops = StopPhase::Last;
+        k.thread = key;
+        k.routes = seq(vec![route("key", Resource::PowerKey)]);
+        let mut o = entry("other");
+        o.thread = other;
+        o.routes = seq(vec![route("root", resource)]);
+        manifest_of(if first { vec![k, o] } else { vec![o, k] })
+    };
+    let asks = Resource::RootInterface;
+    for first in [true, false] {
+        let late = at(usize::from(!first), Reason::PowerKeyWaits);
+        for (key, other, ok) in [
+            (calling(101, 101, 101), calling(100, 100, 100), true),
+            (calling(100, 100, 100), calling(100, 100, 100), false),
+            (calling(64, 64, 64), calling(200, 200, 200), false),
+            // What the other's threads may run at counts, whatever it says
+            // that they do.
+            (calling(101, 101, 101), calling(50, 101, 50), false),
+            // And of the key's, where it calls, and what its main thread
+            // runs at. A thread for its interrupt may run higher.
+            (calling(90, 200, 90), calling(100, 100, 100), false),
+            (calling(150, 200, 90), calling(100, 100, 100), false),
+            (calling(90, 200, 200), calling(100, 100, 100), false),
+            (calling(150, 200, 150), calling(100, 100, 100), true),
+        ] {
+            let m = of(key.clone(), other.clone(), asks, first);
+            if ok {
+                passes(&m);
+            } else {
+                assert_eq!(refusal(&m), late, "{key:?} {other:?}");
+            }
+        }
+        // Another driver of a power key has the same right, and one without
+        // either route doesn't call there.
+        let high = calling(200, 200, 200);
+        let mut m = of(calling(64, 64, 64), high, Resource::PowerKey, first);
+        let mut e = m.entries.iter().collect::<Vec<_>>();
+        e[usize::from(first)].stops = StopPhase::Last;
+        m.entries = seq(e.clone());
+        passes(&m);
+        e[usize::from(first)].routes = Seq::default();
+        m.entries = seq(e);
+        passes(&m);
+    }
 }
 
 /// In a shutdown the boot thread gives its share to the thread that runs
@@ -1174,7 +1240,7 @@ fn rule_20_the_questions_fit_in_their_phase() {
     passes(&node("devices", |e| e.stop_within_ms = u32::MAX));
     passes(&node("memory", |e| e.stop_within_ms = u32::MAX));
     passes(&node("asker", |e| {
-        e.serves = seq(vec![served("main", 100)]);
+        e.serves = seq(vec![served("main", 99)]);
         e.lifecycle = true;
         e.stop_within_ms = u32::MAX;
     }));
@@ -1407,6 +1473,7 @@ fn reasons_read_as_sentences() {
         Reason::UnknownGrant,
         Reason::SystypeAlone,
         Reason::PowerKeyStops,
+        Reason::PowerKeyWaits,
     ] {
         let t = r.to_string();
         assert!(

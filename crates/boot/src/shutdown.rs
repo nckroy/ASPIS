@@ -43,10 +43,14 @@
 //! ([`crate::env::DEADLINE_SCALE`]).
 
 use core::fmt;
-use core::sync::atomic::{AtomicU32, Ordering::AcqRel, Ordering::Acquire};
+use core::sync::atomic::{
+    AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed,
+    Ordering::Release, Ordering::SeqCst, fence,
+};
 
 pub use aspis_interfaces::aspis::root::v1::types::{Kind, Reason};
 
+use crate::badge::Run;
 use crate::manifest::consts::PHASES;
 use crate::manifest::types::{Manifest, StopPhase};
 use crate::{ENTRIES, PerEntry};
@@ -585,5 +589,69 @@ impl Inside {
             within_ms: None,
             by: None,
         })
+    }
+}
+
+/// The run that is being asked to finish, for whoever learns that it has
+/// ended: then nobody is left to answer, and the wait can end too.
+///
+/// One thread asks, one question at a time, and one other cuts:
+///
+/// | The asker | The other |
+/// |---|---|
+/// | [`Question::begin`] | writes down that the run has ended |
+/// | looks whether the run has ended | [`Question::cut`], again and again until it is true |
+/// | waits for the answer | |
+/// | [`Question::end`], again and again until it is true | |
+///
+/// So whichever comes first, one of the two sees the other. And no cut meets
+/// a wait of the asker's that isn't this question's.
+#[derive(Debug, Default)]
+pub struct Question(AtomicU64);
+
+/// The bit that says that a run is being asked.
+const ASKED: u64 = 1 << 62;
+/// The bit that says that a cut is under way.
+const CUTTING: u64 = 1 << 63;
+
+impl Question {
+    pub const fn new() -> Question {
+        Question(AtomicU64::new(0))
+    }
+
+    fn word(run: Run) -> u64 {
+        ASKED | (run.entry as u64 & 0xffff_ffff) << 16 | u64::from(run.run)
+    }
+
+    /// The asker: the question to `run` begins. It must look whether the run
+    /// has ended after this, and before it waits.
+    pub fn begin(&self, run: Run) {
+        self.0.store(Question::word(run), Release);
+        fence(SeqCst);
+    }
+
+    /// The asker: it waits for the answer no longer. False while a cut is
+    /// under way, which takes a moment: then it has to try again.
+    pub fn end(&self) -> bool {
+        let word = self.0.load(Relaxed);
+        word & CUTTING == 0 && self.0.compare_exchange(word, 0, AcqRel, Relaxed).is_ok()
+    }
+
+    /// The other: `run` has ended, which the asker can see by now. `cancel`
+    /// ends the asker's wait, and says whether it waited. True once there is
+    /// nothing more to do. False if the asker had begun and not come to its
+    /// wait yet: then this has to try again.
+    pub fn cut(&self, run: Run, cancel: impl FnOnce() -> bool) -> bool {
+        fence(SeqCst);
+        let word = Question::word(run);
+        let begins = self
+            .0
+            .compare_exchange(word, word | CUTTING, AcqRel, Relaxed);
+        if begins.is_err() {
+            return true;
+        }
+        let cut = cancel();
+        self.0.store(word, Release);
+        cut
     }
 }

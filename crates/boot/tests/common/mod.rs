@@ -310,6 +310,10 @@ pub fn servers() -> Vec<Entry<'static>> {
     power_key.routes = seq(vec![route("root", Resource::PowerKey)]);
     let mut asker = entry("asker");
     asker.stops = StopPhase::Workload;
+    // It may ask for a shutdown, so it runs below the power key's driver.
+    asker.thread.priority = 99;
+    asker.thread.max_priority = 99;
+    asker.thread.calls_at = 99;
     asker.grants = uses(&["storage", "names"]);
     asker.routes = seq(vec![route("root", Resource::RootInterface)]);
     vec![

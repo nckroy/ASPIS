@@ -43,14 +43,16 @@ use aspis_rt::interfaces::{
     reply::v1 as reply,
 };
 use aspis_rt::kernel::{Endpoint, Job, Reply};
+use idl_rt::error::RpcError;
 use idl_rt::kernel::Slot;
 
+use crate::boot::after_ms;
 use crate::entry::{Names, Starts, names};
 use crate::log::{Few, Level};
 use crate::memory::{FLOOR_PAGES, NotLent, STARTING_FLOOR_PAGES, code, lend};
 use crate::slots::{Place, Rows, copy, delete};
 use crate::threads::{HIGH, Seat, Spec};
-use crate::{cells, jobs};
+use crate::{cells, jobs, shutdown};
 
 /// What K starts with.
 pub struct Watch {
@@ -80,6 +82,9 @@ pub const SPEC: Spec = Spec {
     share: ROOT_SHARES[2],
     entry,
 };
+
+/// How soon K tries again to end a wait of the shutdown's.
+const AGAIN_MS: u64 = 5;
 
 /// The lines about one run's memory requests that K logs ([`Few`]).
 const LINES: u8 = 8;
@@ -140,6 +145,7 @@ extern "C" fn entry(_: u64) -> ! {
         more: [0; ENTRIES],
         lines: [const { Few::new(LINES) }; ENTRIES],
         names: [""; ENTRIES],
+        asked: None,
     };
     k.run()
 }
@@ -152,6 +158,10 @@ struct K {
     /// The lines left for each entry's run.
     lines: [Few; ENTRIES],
     names: Names,
+    /// A run that ended just as the shutdown was about to ask it to finish.
+    /// K looks again until it can end that wait ([`shutdown::ended`]). There
+    /// is one question at a time, so there is one of these.
+    asked: Option<Run>,
 }
 
 impl K {
@@ -164,13 +174,16 @@ impl K {
         let on = Endpoint::from(Slot(self.w.seat.endpoint.address));
         let reply = Slot(self.w.seat.reply.address);
         loop {
+            let again = self.asked.map(|_| after_ms(AGAIN_MS));
             // It names no slots, so a message brings no capability.
-            match endpoint::Calls::recv(&on, reply, &[], None) {
+            match endpoint::Calls::recv(&on, reply, &[], again) {
                 // The bell of its desk.
                 Ok(d) if d.advance => cells::KERNEL.work(|work, run| self.work(work, run)),
                 Ok(d) => self.message(d.badge, d.data.as_slice()),
+                Err(e) if matches!(e.rpc(), Some(RpcError::DeadlinePassed(_))) => {}
                 Err(e) => panic!("the kernel's messages can't be received: {e:?}"),
             }
+            self.asked = self.asked.filter(|&run| !shutdown::ended(run));
         }
     }
 
@@ -243,6 +256,11 @@ impl K {
                     row.end(run.run, fault);
                 }
                 cells::news();
+                // One that is kept from before stays: while its question is
+                // open, no other is.
+                if !shutdown::ended(run) {
+                    self.asked = Some(run);
+                }
                 self.reply();
             }
             Handling::Reply => {

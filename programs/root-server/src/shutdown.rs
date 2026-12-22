@@ -20,10 +20,24 @@
 //! has promised. With B suspended, nothing starts, restarts or tears down an
 //! entry any more, wherever B was.
 //!
+//! **B is never suspended with a lock.** The process has one lock,
+//! `aspis_rt::cspace`'s, which each check of a capability's type takes. So P
+//! holds it while it suspends B.
+//!
 //! **Why a shutdown ends when every server hangs.** W waits for two things
 //! alone: a call with a deadline, and an operation of the kernel's on a job,
 //! which what the job owns bounds. Its stack is resident and its share is
-//! admitted, so no other program can hold it up.
+//! admitted, so no other program can hold it up. An answer can't either: W
+//! deletes any capability that comes with one, unread.
+//!
+//! **A server that ends in its `stop` holds nothing up.** Its call would wait
+//! until the deadline all the same, since a fault leaves a thread where it
+//! is. So K, which hears of the end first, ends W's wait ([`ended`]).
+//!
+//! **Nobody keeps the power key's call from P.** Both groups of `aspis.root`
+//! come in on one endpoint, whose callers wait by priority. The manifest's
+//! checks see to it that the key's driver calls above everyone who may ask
+//! for a shutdown.
 //!
 //! What comes next is `aspis_boot::shutdown::Order`'s to say, which goes by
 //! the manifest and not by the boot's plan. **An entry without a process is
@@ -40,7 +54,7 @@ use aspis_boot::check::{
 };
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::shutdown::{
-    How, Inside, Kind, Order, Pressed, Reason, Request as Asked, Requests, Step, Stops,
+    How, Inside, Kind, Order, Pressed, Question, Reason, Request as Asked, Requests, Step, Stops,
 };
 use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
@@ -62,8 +76,9 @@ use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::{job::v1 as job, power::v1 as power, thread::v1 as thread};
 use aspis_rt::kernel::{Job, Power, SchedContext, SchedControl, Thread};
 use aspis_rt::slots::{CSlot, Slots};
+use aspis_rt::time::Deadline;
 use aspis_rt::untyped::{Object, Pool};
-use aspis_rt::{id, time};
+use aspis_rt::{cspace, id, time};
 use aspis_session::{Caller, Rt, Session, Space, Until};
 use idl_rt::channel::{CallOptions, Ctx, Fail, Request, Responder};
 use idl_rt::error::{CallError, RpcError};
@@ -120,6 +135,7 @@ pub fn start_server(
         rows,
     } = given;
     let runner = maker.start_without_share(&RUNNER, own, memory, |me| {
+        WAITS.store(me.slot().0, Release);
         let with = Runner {
             me,
             rows,
@@ -220,6 +236,26 @@ fn why(reason: Reason) -> &'static str {
         Reason::POWER_KEY_AGAIN => "the power key again",
         _ => "?",
     }
+}
+
+/// How long P waits for B to let go of the record of the process's CNodes.
+/// B reads some 16 rows there, or makes one, and has its share of the core
+/// for it, but every entry's thread on the core may run before it.
+const HOLD_NS: u64 = 500_000_000;
+
+/// The run that W asks to finish.
+static ASKING: Question = Question::new();
+/// W's thread, by its capability's address.
+static WAITS: AtomicU64 = AtomicU64::new(0);
+
+/// K: `run` has ended, and its row says so. If W waits for its answer, that
+/// wait ends. False if W is just about to wait: then K asks again soon.
+pub fn ended(run: Run) -> bool {
+    ASKING.cut(run, || {
+        let w = Thread::from(Slot(WAITS.load(Acquire)));
+        // Refused while W waits for nothing.
+        thread::Calls::cancel(&w).is_ok()
+    })
 }
 
 // P.
@@ -466,13 +502,19 @@ impl Root {
         }
     }
 
-    /// Starts W on the shutdown. None of this waits. If W can't run, the
+    /// Starts W on the shutdown. It waits only while B is in the process's
+    /// record of its CNodes, and at most [`HOLD_NS`]. If W can't run, the
     /// node still has to stop, so P goes straight to the power.
     fn begin(&self, r: Asked) {
         let start = || {
+            let held = Deadline::after(HOLD_NS).ok().and_then(cspace::hold);
+            if held.is_none() {
+                log!(WARNING, "the boot thread is suspended with a lock");
+            }
             thread::Calls::suspend(&self.boot).map_err(|e| {
                 log!(ERROR, "the boot thread can't be suspended: {e:?}");
             })?;
+            drop(held);
             let shares = |context, of| {
                 share(&self.control, context, of).map_err(|e| {
                     log!(ERROR, "the shutdown's thread gets no share: {e:?}");
@@ -645,6 +687,8 @@ static KNOWN: Handoff<Known> = Handoff::new();
 /// The flags of a job whose threads don't run: dying, ended or stopped
 /// (`aspis.kernel.job`'s `job_details`).
 const OVER: u64 = 0b111;
+/// How often W looks whether K is done with its wait, 1 ms apart.
+const CUT_TRIES: u32 = 100;
 /// How far a shutdown may pass its longest time before a line says so.
 const LATE_MS: u64 = 4_000;
 /// How long the end of a job with secrets may take before one does.
@@ -779,12 +823,28 @@ impl Shutdown {
             return How::NotRunning;
         };
         let deadline = after_ms(until.saturating_sub(now_ms()));
-        self.at(ask.at);
-        let how = self.call(self.rows.offer(entry, offer.into()), deadline);
-        self.at(HIGH);
+        let run = Run { entry, run };
+        ASKING.begin(run);
+        // K ends the wait of a question that comes before the run's end. One
+        // that comes after it isn't asked.
+        let how = if row.has_ended(run.run) {
+            How::NoAnswer
+        } else {
+            self.at(ask.at);
+            let how = self.call(self.rows.offer(entry, offer.into()), deadline);
+            self.at(HIGH);
+            how
+        };
+        // K is above every entry, and in one call of the kernel's.
+        for _ in 0..CUT_TRIES {
+            if ASKING.end() {
+                break;
+            }
+            let _ = time::sleep(1_000_000);
+        }
         match how {
             // It ended with the question, so nobody was left to answer.
-            How::NoAnswer if row.has_ended(run) => How::NotRunning,
+            How::NoAnswer if row.has_ended(run.run) => How::NotRunning,
             how => how,
         }
     }
@@ -807,7 +867,10 @@ impl Shutdown {
             prefix: id::request_prefix,
             timing: Timing::at(hz),
         };
-        let channel: Session<'_, Rt> = Session::borrowed(&caller, session, lifecycle::MINOR);
+        let mut channel: Session<'_, Rt> = Session::borrowed(&caller, session, lifecycle::MINOR);
+        // `stop` gives nothing. A capability that comes all the same is the
+        // server's choice, and must cost no time.
+        channel.take_nothing();
         let mut server = lifecycle::Client { channel };
         let opts = CallOptions::new(Until::At(deadline).deadline());
         let unknown_ = Unknown::default();
@@ -880,7 +943,8 @@ const LARGEST_PIECE: u8 = 26;
 fn how(e: &CallError<'_, NotStopped<'_>>) -> How {
     match (e.app(), e.rpc()) {
         (Some(NotStopped::Unfinished(d)), _) => How::Unfinished(d.detail),
-        (_, Some(RpcError::DeadlinePassed(_))) => How::NoAnswer,
+        // K cancels a call to a run that has ended ([`ended`]).
+        (_, Some(RpcError::DeadlinePassed(_) | RpcError::Canceled(_))) => How::NoAnswer,
         _ => How::BadAnswer,
     }
 }

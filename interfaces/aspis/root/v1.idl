@@ -76,6 +76,12 @@ interface root {
     /// The key's driver says each press, and the root server decides what
     /// it means.
     ///
+    /// The driver says a press only if it has seen the key let go before,
+    /// and stay so for 50 ms. So a key that is held is one press, however
+    /// long, and one that bounces as it is let go is none. The root server
+    /// can't tell either from a second press, since only the driver sees
+    /// the key let go.
+    ///
     /// The first press begins a shutdown that turns the power off, as
     /// `shutdown` does. A second one while a shutdown runs turns the power
     /// off at once, and then there is no answer: what no manager committed

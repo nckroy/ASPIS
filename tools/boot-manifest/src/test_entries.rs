@@ -133,7 +133,8 @@ impl Table {
             Table::Main | Table::Failures | Table::Hold | Table::Devices | Table::Faults => {
                 PHASES_MS
             }
-            Table::Power | Table::Hang => SHORT,
+            Table::Power => servers(4_500),
+            Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
             Table::Due => servers(SLOW_MS),
         }
@@ -369,7 +370,8 @@ fn power() -> Vec<(&'static str, Entry)> {
         asks("off"),
         asks("now").with(|e| e.env("WITHIN_MS", "0")),
         stopping("disk", 1, "finishes", 0, 2_000).with(|e| still(e).stops(StopPhase::Storage)),
-        stopping("files", 2, "finishes", 0, 500).with(still),
+        // The first question of `power-early` that anybody answers.
+        stopping("files", 2, "finishes", 0, 1_500).with(still),
         stopping("names", 3, "finishes", 100, 1_000).with(still),
         stopping("half", 1, "unfinished", 0, 1_500).with(still),
         stopping("card", 2, "finishes", 0, 2_000).with(|e| still(e).stops(StopPhase::Device)),
@@ -380,6 +382,10 @@ fn power() -> Vec<(&'static str, Entry)> {
         doing("work", "last", 1).with(|e| e.stops(StopPhase::Workload)),
     ]
 }
+
+/// How long `hang`'s `faulty` may take, which is longer than the whole
+/// shutdown may in its run.
+const LONG_FAULTY_MS: u32 = 60_000;
 
 /// Entries that hold a shutdown up as they can (C72). B waits for `mute`'s
 /// answer to a `mint` all the while, so `held` never starts.
@@ -396,13 +402,16 @@ fn hang() -> Vec<(&'static str, Entry)> {
         stopping("mute", 0, "deaf", 0, 500)
             .with(|e| still(e).env("MINTS", "1").ready_within_ms(60_000)),
         stopping_at(254, "spinner", 0, "spins", 0, 500).with(still),
-        stopping("faulty", 0, "faults", 0, 1_000).with(still),
+        // Nobody waits so long for one that has ended.
+        stopping("faulty", 0, "faults", 0, LONG_FAULTY_MS).with(still),
         // It answers after nobody waits any more.
         stopping("tardy", 0, "finishes", 1_500, 1_000).with(still),
         stopping("vault", 0, "never", 0, 1_000)
             .with(|e| still(e).stops(StopPhase::Secrets).never_debug()),
         doing("callers", "callers", 0).with(|e| {
             e.share(0, 2_000, 40_000)
+                .env("PRIORITY", "127")
+                .env("PERIOD_US", "1000000")
                 .stops(StopPhase::Workload)
                 .ready_within_ms(30_000)
                 .sched_control("control", 0)
@@ -422,8 +431,20 @@ fn hang() -> Vec<(&'static str, Entry)> {
 const DEAF_MS: u32 = 30_000;
 
 /// The power key, and a server that holds the shutdown up meanwhile (C72).
+/// `noisy`, which only one run starts, calls the root server all the time,
+/// just under the key. It is the last of its phase to be stopped.
 fn press() -> Vec<(&'static str, Entry)> {
     vec![
+        doing("noisy", "callers", 1).with(|e| {
+            e.on_request()
+                .route("power", Resource::RootInterface)
+                .thread(Thread::on(1).priority(126).budget_us(1_000, 40_000))
+                .share(1, 12_000, 40_000)
+                .sched_control("control", 1)
+                .env("PRIORITY", "126")
+                // More than the root server can answer.
+                .env("PERIOD_US", "40000")
+        }),
         stopping("mute", 0, "deaf", 0, DEAF_MS).with(|e| e.env("TURN_MS", "0")),
         doing("key", "key", 0).with(|e| {
             e.on_request()

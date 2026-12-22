@@ -15,11 +15,12 @@
 
 mod common;
 
+use aspis_boot::badge::Run;
 use aspis_boot::check::{Cores, Flavor, Inputs, check};
 use aspis_boot::manifest::types::*;
 use aspis_boot::shutdown::{
-    Answers, How, Inside, Kind, Order, PRESS_MS, Phase, Pressed, Reason, Request, Requests, Step,
-    Stops, WORK_MS,
+    Answers, How, Inside, Kind, Order, PRESS_MS, Phase, Pressed, Question, Reason, Request,
+    Requests, Step, Stops, WORK_MS,
 };
 use common::*;
 use idl_rt::view::{Array, Seq};
@@ -456,6 +457,84 @@ fn a_request_from_inside_stands_until_it_is_taken() {
             assert_eq!(inside.take(), None);
         }
     }
+}
+
+#[test]
+fn a_question_is_cut_when_its_run_ends() {
+    let run = |entry, run| Run { entry, run };
+    let never = || -> bool { panic!("nobody waits for that") };
+    let q = Question::new();
+    // Nobody asks.
+    assert!(q.cut(run(0, 1), never));
+    q.begin(run(3, 7));
+    // Another entry's run, and another run of the same.
+    assert!(q.cut(run(2, 7), never));
+    assert!(q.cut(run(3, 8), never));
+    // The asker isn't at its wait yet, and then it is.
+    assert!(!q.cut(run(3, 7), || false));
+    assert!(q.cut(run(3, 7), || true));
+    // The asker can't go on to another wait in the middle of a cut.
+    assert!(q.cut(run(3, 7), || {
+        assert!(!q.end());
+        true
+    }));
+    assert!(q.end());
+    assert!(q.cut(run(3, 7), never), "the question is over");
+}
+
+/// Two threads, over and over: a run ends at any moment of its question. The
+/// asker is never left waiting, and is never cut in another wait.
+#[test]
+fn a_question_and_a_run_that_ends_never_miss_each_other() {
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+    use std::thread::yield_now;
+    use std::time::{Duration, Instant};
+    const ROUNDS: u16 = 5_000;
+    const LONG: Duration = Duration::from_secs(60);
+    let (q, ended) = (Question::new(), AtomicU16::new(0));
+    // Whether the asker waits, and for which question. A cut takes that away.
+    let (waits, wrong) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let round = AtomicU16::new(0);
+    let began = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for n in 1..=ROUNDS {
+                while round.load(Ordering::Acquire) < n {
+                    assert!(began.elapsed() < LONG, "no round {n}");
+                    yield_now();
+                }
+                ended.store(n, Ordering::Release);
+                let cancel = || {
+                    let was = waits.swap(0, Ordering::AcqRel);
+                    wrong.fetch_or(was != 0 && was != usize::from(n), Ordering::Relaxed);
+                    was != 0
+                };
+                while !q.cut(Run { entry: 1, run: n }, cancel) {
+                    assert!(began.elapsed() < LONG, "no cut in round {n}");
+                    yield_now();
+                }
+            }
+        });
+        for n in 1..=ROUNDS {
+            q.begin(Run { entry: 1, run: n });
+            round.store(n, Ordering::Release);
+            if ended.load(Ordering::Acquire) != n {
+                waits.store(n.into(), Ordering::Release);
+                while waits.load(Ordering::Acquire) != 0 {
+                    assert!(began.elapsed() < LONG, "round {n} waits for ever");
+                    yield_now();
+                }
+            }
+            while !q.end() {
+                yield_now();
+            }
+            // A wait that isn't the question's.
+            waits.store(usize::MAX, Ordering::Release);
+            yield_now();
+            waits.store(0, Ordering::Release);
+        }
+    });
+    assert!(!wrong.load(Ordering::Relaxed), "another wait was cut");
 }
 
 // The seeded runs.

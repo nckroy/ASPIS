@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Says that the power key was pressed, as the key's driver does (C72; ADR
-//! 0081, rule 5): once, the same press again, and then a second time, while
-//! the shutdown that the first one began still runs. It is started on
-//! request.
+//! 0081, rule 3): once, the same press again, and then a second time, while
+//! the shutdown that the first one began still runs. Before that it asks for
+//! a reboot, which it has no right to and which begins nothing. It is started
+//! on request.
 
-use aspis_interfaces::aspis::root::v1::{self as root, methods, types::Press};
+use aspis_interfaces::aspis::root::v1::{
+    self as root, methods,
+    types::{Kind, Press, Reason},
+};
 use aspis_rt::time;
 use aspis_session::{Rt, Session};
+use idl_rt::error::RpcError;
 use idl_rt::view::Unknown;
 
 use crate::{Process, opts, sleep_ms};
@@ -25,6 +30,16 @@ pub fn run(p: &Process<'_, '_>) -> ! {
     let channel: Session<'_, Rt> = Session::borrowed(p.caller, p.named("power"), root::MINOR);
     let mut power = root::Client { channel };
     p.ready();
+    let reboot = methods::shutdown::Request {
+        kind: Kind::Reset,
+        reason: Reason::TEST,
+        within_ms: None,
+        unknown_: Unknown::default(),
+    };
+    match power.shutdown(&opts(), reboot) {
+        Err(e) if matches!(e.rpc(), Some(RpcError::MethodNotGranted(_))) => {}
+        r => panic!("a shutdown without the right to one: {r:?}"),
+    }
     let mut pressed = |at| {
         let unknown_ = Unknown::default();
         match power.pressed(&opts(), methods::pressed::Request { at, unknown_ }) {
