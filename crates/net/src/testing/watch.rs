@@ -227,6 +227,9 @@ pub struct Watched {
     pub got: Vec<Got>,
     /// Every line since the start.
     pub lines: Vec<Line>,
+    /// How many datagrams waited, and how many of those were given up.
+    pub parked: u64,
+    pub given_up: u64,
     /// The data in each slot in use.
     slots: BTreeMap<u16, (Session, Vec<u8>)>,
     slot: u16,
@@ -266,6 +269,8 @@ impl Watched {
             frames: Vec::new(),
             got: Vec::new(),
             lines: Vec::new(),
+            parked: 0,
+            given_up: 0,
             slots: BTreeMap::new(),
             slot: 0,
             probes: BTreeMap::new(),
@@ -419,6 +424,7 @@ impl Watched {
         }
         self.after(out);
         assert_eq!(sent == Sent::Parked, self.slots.contains_key(&slot));
+        self.parked += u64::from(sent == Sent::Parked);
         (slot, sent)
     }
 
@@ -486,6 +492,7 @@ impl Watched {
                 }
                 Did::GivenUp(session, slot) => {
                     let (of, _) = self.slots.remove(slot).expect("a slot is given up twice");
+                    self.given_up += 1;
                     assert_eq!(of, *session);
                 }
                 Did::Deliver(session, got) => {
@@ -509,9 +516,11 @@ impl Watched {
 
         assert!(self.stack.addresses().count() <= ADDRESSES);
         let used: Vec<_> = self.used().collect();
-        for ip in used {
-            self.is_checked(ip);
+        for ip in &used {
+            self.is_checked(*ip);
         }
+        // An address that went and came back starts over.
+        self.claims.retain(|ip, _| used.contains(ip));
         let routers: Vec<_> = self.stack.routers().collect();
         assert!(routers.len() <= ROUTERS);
         assert!(self.stack.neighbors().count() <= NEIGHBORS);

@@ -414,19 +414,19 @@ impl Neighbors {
         Some(at)
     }
 
-    /// A router that we have announced itself again, from the card `mac`.
+    /// A router that we have announced itself again, from the card `mac`. A
+    /// gateway that was given up is asked at once.
     pub(crate) fn announced(&mut self, at: usize, mac: Option<Mac>, now: u64, times: &Times) {
-        if let Some(n) = self.get_mut(Place(at)) {
-            let known = *n.mac.get_or_insert(match mac {
-                Some(mac) => mac,
-                None => return,
-            });
-            if mac.is_some_and(|mac| mac != known) {
-                // It is asked where it was. If it has moved, it is removed
-                // for that and comes back.
-                n.doubted = true;
-                n.ask(now, 0, times);
-            }
+        let Some(n) = self.get_mut(Place(at)) else {
+            return;
+        };
+        n.mac = n.mac.or(mac);
+        // One that says it has another card is asked where it was. If it has
+        // moved, it doesn't answer there, is removed, and comes back.
+        let moved = mac.is_some() && mac != n.mac;
+        n.doubted |= moved;
+        if moved || n.is_down() {
+            n.ask(now, 0, times);
         }
     }
 

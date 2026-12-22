@@ -594,6 +594,22 @@ impl Stack {
             Err(why) => return self.counts.dropped.add(why),
         };
         let (mac, source) = (received.mac, received.source);
+        // Where an answer goes, or where the sender says that it is. That
+        // is never our own card: such a frame is one of ours from before a
+        // change of address, or a lie. Claims on our addresses are looked at
+        // more closely below.
+        let from = match received.message {
+            Message::Solicitation(s) if !source.is_unspecified() => s.link.unwrap_or(mac),
+            Message::Advertisement(a) if self.own_place(&a.target).is_none() => {
+                a.link.unwrap_or(mac)
+            }
+            Message::Router(r) => r.link.unwrap_or(mac),
+            Message::Echo(_) => mac,
+            _ => Mac([0; 6]),
+        };
+        if from == link.mac {
+            return count(&mut self.counts.loops);
+        }
         match received.message {
             Message::Solicitation(s) => self.solicitation(&s, source, mac, now, out),
             Message::Advertisement(a) => self.advertisement(&a, mac, now, out),

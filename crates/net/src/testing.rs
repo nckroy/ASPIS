@@ -20,6 +20,7 @@
 extern crate alloc;
 
 pub mod watch;
+pub mod world;
 
 use alloc::{vec, vec::Vec};
 use core::net::Ipv6Addr;
