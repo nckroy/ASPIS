@@ -1119,8 +1119,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `attr-arg = version-lit / int-lit / interface-name / member-name /
-    /// id-lit`.
+    /// `attr-arg = version-lit / int-lit / interface-ref / interface-name /
+    /// member-name / id-lit`.
     fn attr_arg(&mut self) -> R<AttrArg> {
         let start = self.c.pos;
         if self.at_object_id_text() {
@@ -1155,6 +1155,14 @@ impl<'a> Parser<'a> {
                     Ok(AttrArg::Id(id, self.span_from(start)))
                 } else if self.c.after_word() == Some(b'.') {
                     let name = self.dotted_name()?;
+                    // A `/` and a digit go on as an interface-ref. Any other
+                    // `/` ends the name: a second one starts a comment.
+                    if self.c.peek() == Some(b'/')
+                        && self.c.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+                    {
+                        self.c.pos = start;
+                        return Ok(AttrArg::Interface(self.iface_ref()?));
+                    }
                     Ok(AttrArg::Name(name, self.span_from(start)))
                 } else {
                     let m = self.member_name()?;

@@ -66,6 +66,8 @@ pub enum IdLit {
 pub enum AttrArg {
     Version(Version, Span),
     Int(IntLit),
+    /// An interface's major: `interface-ref`.
+    Interface(IfaceRef),
     /// A dotted name: `interface-name`.
     Name(String, Span),
     /// A `member-name`.
@@ -81,6 +83,7 @@ impl AttrArg {
             | AttrArg::Member(_, s)
             | AttrArg::Id(_, s) => *s,
             AttrArg::Int(i) => i.span,
+            AttrArg::Interface(r) => r.span,
         }
     }
 }

@@ -43,8 +43,10 @@ enum Item {
     Error,
     Method,
     Reserved,
-    /// A field, parameter, result, error-detail field or object attribute.
+    /// A field, parameter, result or error-detail field.
     Field,
+    /// An object type's own attribute.
+    Attribute,
     Arm,
     Value,
 }
@@ -54,7 +56,7 @@ impl Item {
         let list: &[&str] = match self {
             Item::Interface => &["id", "object_id", "version", "kernel", "local", "groups"],
             Item::Type => &["closed", "since", "deprecated"],
-            Item::Object => &["type", "parents", "since", "deprecated"],
+            Item::Object => &["type", "parents", "implements", "since", "deprecated"],
             Item::Plain => &["since", "deprecated"],
             Item::Error => &["refused", "retry", "since", "deprecated"],
             Item::Method => &[
@@ -72,6 +74,9 @@ impl Item {
             ],
             Item::Reserved => &[],
             Item::Field => &["since", "deprecated", "sensitive", "nonzero", "format"],
+            // It has a Cedar mapping, and no wire or text grammar, and a
+            // sensitive value must not reach a policy (ADR 0067, rule 5).
+            Item::Attribute => &["since", "deprecated", "entity"],
             Item::Arm => &["since", "deprecated", "format"],
             Item::Value => &["since", "deprecated"],
         };
@@ -88,6 +93,7 @@ impl Item {
             Item::Method => "a method",
             Item::Reserved => "a reserved method",
             Item::Field => "a field",
+            Item::Attribute => "an object type's attribute",
             Item::Arm => "a union arm",
             Item::Value => "an enum or flags value",
         }
@@ -306,11 +312,13 @@ impl<'m> Checker<'m> {
                 continue;
             }
             if !item.allows(name) {
-                self.err(
-                    a.span,
-                    Code::Attribute,
-                    format!("[{name}] can't stand on {}", item.what()),
-                );
+                let message = match (item, name) {
+                    (Item::Attribute, "nonzero") => "[nonzero] stands on no object attribute: an object's attributes have no wire or text grammar".into(),
+                    (Item::Attribute, "sensitive") => "[sensitive] stands on no object attribute: a sensitive value must not reach a policy, so the object doesn't report it".into(),
+                    (Item::Field, "entity") => "[entity] stands only on an object type's own attribute".into(),
+                    _ => format!("[{name}] can't stand on {}", item.what()),
+                };
+                self.err(a.span, Code::Attribute, message);
                 continue;
             }
             if !seen.insert(name) {
@@ -328,10 +336,15 @@ impl<'m> Checker<'m> {
             "kernel" | "local" | "oneway" | "idempotent" | "readonly" | "lossy" | "coalescing" | "static"
             | "sensitive" | "nonzero" | "closed" | "refused" => args.is_none(),
             "version" | "since" | "deprecated" => matches!(args, Some([AttrArg::Version(..)])),
-            "id" | "type" => matches!(args, Some([AttrArg::Name(..)])),
+            "id" | "type" | "entity" => matches!(args, Some([AttrArg::Name(..)])),
             // The header check judges the ID itself.
             "object_id" => matches!(args, Some([AttrArg::Id(..)])),
             "parents" => args.is_some_and(|a| a.iter().all(|x| matches!(x, AttrArg::Name(..)))),
+            // Which interfaces there are is the schema join's to check
+            // (ADR 0085, rule 1): this file doesn't import them.
+            "implements" => args.is_some_and(|a| {
+                a.iter().all(|x| matches!(x, AttrArg::Interface(r) if r.minor.is_none()))
+            }),
             "groups" | "group" => args.is_some_and(|a| a.iter().all(|x| matches!(x, AttrArg::Member(..)))),
             "requires" => args.is_some_and(|a| {
                 a.iter().all(|x| matches!(x, AttrArg::Member(r, _) if ["read", "write", "grant", "grant_reply"].contains(&r.as_str())))
@@ -343,9 +356,10 @@ impl<'m> Checker<'m> {
         if !ok {
             let shape = match name {
                 "version" | "since" | "deprecated" => "a version, M.m",
-                "id" | "type" => "one dotted name",
+                "id" | "type" | "entity" => "one dotted name",
                 "object_id" => "reserved(n), or an object ID's text form",
                 "parents" => "dotted type names",
+                "implements" => "interface majors, name/M, without a minor",
                 "groups" | "group" => "group names",
                 "requires" => "rights: read, write, grant, grant_reply",
                 "retry" => "never, later, rebind or higher",
@@ -361,6 +375,15 @@ impl<'m> Checker<'m> {
                     && !seen.insert(n.as_str())
                 {
                     self.err(*s, Code::Attribute, format!("'{n}' is given twice"));
+                }
+            }
+            let mut majors = BTreeSet::new();
+            for x in args {
+                if let AttrArg::Interface(r) = x
+                    && !majors.insert((r.name.as_str(), r.major))
+                {
+                    let message = format!("'{}/{}' is given twice", r.name, r.major);
+                    self.err(r.span, Code::Attribute, message);
                 }
             }
         }
@@ -499,19 +522,7 @@ impl<'m> Checker<'m> {
                             ),
                         ),
                     }
-                    self.fields(fields, since, false);
-                    // An object's attributes have a Cedar mapping, and no
-                    // wire or text grammar, so `[nonzero]` would mean
-                    // nothing there.
-                    for f in fields {
-                        if let Some(a) = ast::attr(&f.attrs, "nonzero") {
-                            self.err(
-                                a.span,
-                                Code::Attribute,
-                                "[nonzero] stands on no object attribute: an object's attributes have no wire or text grammar",
-                            );
-                        }
-                    }
+                    self.fields_of(fields, since, false, Item::Attribute);
                 }
                 MemberKind::Union { name, arms } => {
                     self.attrs(&m.attrs, Item::Type);
@@ -663,10 +674,14 @@ impl<'m> Checker<'m> {
     /// Struct fields, parameters, results, error details and object
     /// attributes: appended in order, and new ones optional (rule 5).
     fn fields(&mut self, fields: &[Field], container: Version, closed: bool) {
+        self.fields_of(fields, container, closed, Item::Field);
+    }
+
+    fn fields_of(&mut self, fields: &[Field], container: Version, closed: bool, item: Item) {
         let mut names = BTreeSet::new();
         let mut last = container;
         for (i, f) in fields.iter().enumerate() {
-            self.attrs(&f.attrs, Item::Field);
+            self.attrs(&f.attrs, item);
             if !names.insert(f.name.name.as_str()) {
                 self.err(
                     f.name.span,
@@ -1274,6 +1289,8 @@ impl<'m> Checker<'m> {
         let base = self.base;
         let mut types = Types::new(model);
         let members = self.members();
+        // The declared types that the object attributes checked so far hold.
+        let mut cedar = BTreeSet::new();
         for (i, m) in members.iter().enumerate() {
             let since = since_of(&m.attrs, base);
             let closed = ast::has_attr(&m.attrs, "closed");
@@ -1332,12 +1349,18 @@ impl<'m> Checker<'m> {
                     }
                 }
                 MemberKind::Alias { ty, .. } => self.elements(&mut types, ty),
-                MemberKind::Object { fields, .. } => {
+                MemberKind::Object { name, fields } => {
+                    let d = types.fields(u, fields, true).depth;
+                    self.depth(m.span, &format!("object '{}'", name.name), d);
                     for f in fields {
-                        let t = types.base(u, &f.ty);
                         self.elements(&mut types, &f.ty);
-                        if t.has_float || t.has_bytes || t.has_cap || t.has_slot {
-                            self.err(f.span, Code::Type, "an object's attributes have a Cedar mapping: no floats, bytes, capabilities or slots");
+                        if let Some(what) = self.not_cedar(&f.ty, &mut cedar) {
+                            self.err(f.span, Code::Type, format!("attribute '{}' of object '{}' has no Cedar mapping (ADR 0085, rule 3): {what}", f.name.name, name.name));
+                        }
+                        if let Some(a) = ast::attr(&f.attrs, "entity")
+                            && !self.holds_ids(&f.ty)
+                        {
+                            self.err(a.span, Code::Attribute, "[entity] stands on an attribute of type id or seq<id, N>, optional or not");
                         }
                     }
                 }
@@ -1392,6 +1415,94 @@ impl<'m> Checker<'m> {
             self.kernel_codec_names();
         }
         self.sizes();
+    }
+
+    /// What Cedar can't hold in an object attribute's type, if anything,
+    /// through aliases, structs and imports (ADR 0085, rule 3). `held`
+    /// remembers the declared types already walked, for every attribute of
+    /// the file, so the walk is linear in the declarations however structs
+    /// nest: a type two attributes hold is reported at the first of them.
+    fn not_cedar(&self, t: &'m Type, held: &mut BTreeSet<TypeId>) -> Option<String> {
+        let model = self.model;
+        // A type expression, its unit, and the declaration it stands in,
+        // "" for the attribute itself. Type cycles are refused already,
+        // and `held` would stop at one.
+        let mut stack = Vec::from([(self.u, t, String::new())]);
+        while let Some((u, t, place)) = stack.pop() {
+            let what = match &t.base {
+                BaseType::Bool
+                | BaseType::Int(_)
+                | BaseType::Id
+                | BaseType::Uuid
+                | BaseType::String(_) => continue,
+                BaseType::Seq(e, _) if e.optional => "a sequence of optional elements",
+                BaseType::Seq(e, _) => {
+                    stack.push((u, e, place));
+                    continue;
+                }
+                BaseType::Ref(r) => {
+                    let Some(id) = model.resolve(u, r).filter(|id| held.insert(*id)) else {
+                        continue;
+                    };
+                    let name = &r.name.name;
+                    match &model.member(id).kind {
+                        MemberKind::Alias { ty, .. } => {
+                            stack.push((id.unit, ty, format!(", in alias '{name}'")));
+                            continue;
+                        }
+                        MemberKind::Struct { fields, .. } => {
+                            for f in fields.iter().rev() {
+                                let field = &f.name.name;
+                                if ast::has_attr(&f.attrs, "sensitive") {
+                                    return Some(format!(
+                                        "a [sensitive] field, '{field}' of struct '{name}'"
+                                    ));
+                                }
+                                let place = format!(", in '{field}' of struct '{name}'");
+                                stack.push((id.unit, &f.ty, place));
+                            }
+                            continue;
+                        }
+                        MemberKind::Union { .. } => {
+                            return Some(format!("a union, '{name}'{place}"));
+                        }
+                        // An enum is a string, and flags are a set of them.
+                        _ => continue,
+                    }
+                }
+                BaseType::F32 | BaseType::F64 => "a float",
+                BaseType::Bytes(_) => "bytes",
+                BaseType::Array(..) => "an array",
+                BaseType::Cap(..) | BaseType::Session => "a capability",
+                BaseType::Slot(..) => "a slot",
+            };
+            return Some(format!("{what}{place}"));
+        }
+        None
+    }
+
+    /// Whether a type is `id` or a sequence of them, through aliases.
+    fn holds_ids(&self, t: &'m Type) -> bool {
+        match self.behind(self.u, t) {
+            Some((_, BaseType::Id)) => true,
+            Some((u, BaseType::Seq(e, _))) => {
+                !e.optional && matches!(self.behind(u, e), Some((_, BaseType::Id)))
+            }
+            _ => false,
+        }
+    }
+
+    /// What a type expression is behind its aliases, and the unit it is
+    /// written in. It runs only when no type contains itself.
+    fn behind(&self, mut u: usize, mut t: &'m Type) -> Option<(usize, &'m BaseType)> {
+        while let BaseType::Ref(r) = &t.base {
+            let id = self.model.resolve(u, r)?;
+            let MemberKind::Alias { ty, .. } = &self.model.member(id).kind else {
+                break;
+            };
+            (u, t) = (id.unit, ty);
+        }
+        Some((u, &t.base))
     }
 
     /// No two methods of a `[kernel]` interface make codec functions of

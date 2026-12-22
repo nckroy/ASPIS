@@ -1648,6 +1648,7 @@ The attribute set is closed.
 | `id(...)` | interface | Required. The interface's full dotted name. `interface` takes its last label. |
 | `object_id(...)` | interface | The interface's 32-octet object ID. Required until D110 says whether IDs derive from names. |
 | `type(...)`, `parents(...)` | object | The object type's full dotted name, and the types its entities' parents may have ([Object types](#object-types)). |
+| `implements(name/M, ...)` | object | The interface majors that objects of the type serve, each without a minor. The file's own isn't implied. Fixed once published ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 2, proposed). |
 | `version(M.m)` | interface | Required. The newest minor described. |
 | `kernel` | interface | Reached through the kernel interface library. No wire grammar. Implies `local` ([0059](../decisions/0059-the-kernel-interface-library.md)). |
 | `local` | interface, method | On an interface: never reached across nodes; a bind through a network server is refused. On a method: refused on a remote session. The compiler also infers it for any method whose parameters or results hold a non-remotable capability kind ([Local methods and interfaces](#local-methods-and-interfaces)). |
@@ -1663,6 +1664,7 @@ The attribute set is closed.
 | `deprecated(M.m)` | any member, field, arm or value | Deprecated as of that minor. The text goes in the doc comment. |
 | `sensitive` | field, parameter, result | Redacted in the canonical text and in logs; never in a span attribute ([The canonical call text](#the-canonical-call-text)). |
 | `nonzero` | a field, parameter, named result or error-detail field whose type is written as an integer, `u8` to `u64` or `i8` to `i64`, optional or not | The value 0 is invalid. The generated grammars write the value's rule with `; constraint: not 0`, and a decoder refuses 0 as malformed. An encoder refuses to write 0 rather than send an invalid body. An absent optional field is still absent. Not on an alias, an enum or flags type, a union arm or a sequence element: so `aspis.rpc`'s `field_too_new` can't mark its tags, which are never 0 ([The system errors](#the-system-errors)). Not on an object attribute either, which has a Cedar mapping and no wire or text grammar, so the attribute would change nothing there: the checker refuses it. In the canonical form it comes after `sensitive`, as this table orders it. Adding or removing it on an existing field is a change no minor may make ([The compatibility check](#the-compatibility-check)) (C07). |
+| `entity(type)` | an object type's own attribute of type `id` or `seq<id, N>`, optional or not | Each ID is a Cedar entity of that type ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 2, proposed). |
 | `closed` | struct, union, enum, flags | Never grows within the major ([Open and closed types](#open-and-closed-types)). |
 | `refused` | error | The error promises that the method didn't run ([Outcomes](#outcomes)). |
 | `retry(never \| later \| rebind \| higher)` | error | The error's default disposition, 0 to 3 ([The error envelope](#the-error-envelope)). `never` if absent. |
@@ -1691,7 +1693,7 @@ The attribute set is closed.
 - **The canonical form** of one minor is the source projected to that minor, with comments and docs removed, every derived number written out (field tags as `@n`), attributes in a fixed order, and fixed whitespace. Its octets are what the lock and the catalog hash ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 2). Where documentation revisions live, beside that hash, is D111's and D114's. C07 fixed its layout (`idl::canon`):
   - `edition 2026;`, then the `use` lines, then the header attributes and `interface name {` on one line, one member per line, and `}`. LF line ends, no indentation, no blank lines, and a final LF. It is itself a valid `idl-file`, so it parses back. It checks under the same limits as its file, since the checker refuses a file whose form at any minor is over the source limit ([Types](#types), Limits).
   - One space after `,` and `:`, around `=` and `->`, after `]`, between words, and before `{`, `stream<...>` and `error(...)`; none elsewhere. The bodies of structs, unions, enums, flags, errors and objects stay on their member's line, and every field writes its position.
-  - Attributes in the order of [the attribute table](#attributes). Set-valued lists are sorted: `groups`, `group`, `requires`, `parents`, a capability's qualifiers, and a `use` line's names. So reordering a set is no change.
+  - Attributes in the order of [the attribute table](#attributes). Set-valued lists are sorted: `groups`, `group`, `requires`, `parents`, `implements`, a capability's qualifiers, and a `use` line's names. So reordering a set is no change.
   - Integers in decimal, `reserved(n)` included; an object ID's text form as written. Interface references always carry their minor (`aspis.kernel.memory/1.0`). Bounds keep a constant's name. An imported type is written by its bare name, which its `use` line brings into scope.
   - What means the same is written the same. A `since` no later than its container's, `retry(never)`, `[local]` beside `[kernel]` and an empty detail block are left out, and results that are one field named `result` are written as the bare type.
 - **Projection** to M.m drops every item whose `since` is above M.m, every `deprecated(M.k)` with k above m, every entry of an `error(...)` list that names a dropped error, and every declared action group that no remaining method names. It also drops every imported name that nothing left references, and a `use` line left with no names. A method whose results all came later is left with none, as it had before them, never `-> ()`, which isn't IDL (C07). It sets `version(M.m)`. A member's effective `since` is its own, or its container's when it has none; it is never earlier than its container's.
@@ -1967,7 +1969,7 @@ decl-name    = member-name                                  ; a declared type's 
 ; ---- Attributes and literals ------------------------------------------
 attrs        = "[" s attr *( s "," s attr ) s "]"
 attr         = member-name [ "(" s attr-arg *( s "," s attr-arg ) s ")" ]
-attr-arg     = version-lit / int-lit / interface-name / member-name / id-lit
+attr-arg     = version-lit / int-lit / interface-ref / interface-name / member-name / id-lit
 version-lit  = number "." number
 id-lit       = %s"reserved(" s int-lit s ")" / object-id-text  ; ADR 0070, rules 2 and 5
 int-lit      = [ "-" ] ( "0" / %x31-39 *DIGIT ) / %s"0x" 1*( DIGIT / %x61-66 )

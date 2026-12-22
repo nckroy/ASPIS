@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test fixture, not an interface of ASPIS: object types with an
+//! attribute of every type that Cedar can hold, for the Cedar schema
+//! tests (ADR 0085, rules 2 and 3). It is unpublished.
+
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+/// Boxes, and the shelves they stand on.
+[id(org.example.shelf), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000000100f1-01-0006-f1f1f1f1f1), version(1.0), groups(read)]
+interface shelf {
+    /// Most labels on a box.
+    const max_labels: u32 = 16;
+
+    /// A label.
+    alias label = string<63>;
+
+    /// Whose ID something is.
+    alias holder = id;
+
+    /// An open enum: a policy sees a value's name.
+    enum color: u8 {
+        red = 1,
+        green = 2,
+    }
+
+    /// Open flags: a policy sees a set of names.
+    flags marks: u16 {
+        fragile = 1,
+        heavy = 2,
+    }
+
+    /// A record inside an attribute, with an optional field of its own.
+    struct place {
+        row: u16,
+        note: label?,
+    }
+
+    /// Members of a sequence of records.
+    [closed]
+    struct stamp {
+        by: holder,
+        at: u64,
+    }
+
+    /// A box, which stands on a shelf or in another box. It also serves
+    /// `org.example.kinds`.
+    [type(org.example.box), parents(org.example.shelf, org.example.box), implements(org.example.kinds/1, org.example.shelf/1)]
+    object box {
+        open: bool,
+        tier: u8,
+        weight: u32,
+        balance: i64,
+        size: u64,
+        title: string<128>,
+        serial: uuid,
+        maker: id,
+        /// An entity, so a policy can compare it with the principal.
+        [entity(aspis.principal)] owner: id,
+        color: color,
+        marks: marks,
+        labels: seq<label, max_labels>,
+        place: place,
+        stamps: seq<stamp, 8>,
+        [entity(aspis.group)] teams: seq<holder, 4>?,
+    }
+
+    /// A shelf, which may stand in a box: the two types are each other's
+    /// parents.
+    [type(org.example.shelf), parents(org.example.box)]
+    object shelf {
+        length: u32,
+    }
+
+    /// An object whose type's name begins with another type's.
+    [type(org.example.box.item), parents(org.example.box), implements(org.example.shelf/1)]
+    object item {
+        [entity(aspis.principal)] owner: holder?,
+    }
+
+    /// In a group.
+    [group(read), readonly, idempotent]
+    @1 look() -> place;
+
+    /// In no group: only a policy that names it allows it.
+    @2 shake(times: u8);
+}

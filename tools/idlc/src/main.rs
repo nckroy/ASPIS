@@ -41,7 +41,10 @@
 //!    projection changes, since only there can the `use` lines change);
 //! 4. runs the compatibility check on each step from M.(m-1) to M.m
 //!    where m is a minor some `since` or `deprecated` names: at any other
-//!    minor the projection is the one before's, apart from its version;
+//!    minor the projection is the one before's, apart from its version. For
+//!    the step to M.v it also prints, as a note that fails nothing, each
+//!    method that joins a group M.(v-1) has: every grant of that group
+//!    covers it (`idl::compat::widened`; ADR 0085, rule 5);
 //! 5. regenerates each minor's grammars and vectors, lowest first, with
 //!    one budget for the file (`idl::generate::Generator`), and compares
 //!    them with the committed files (`--write` writes them), and fails on
@@ -438,6 +441,16 @@ fn check(o: &Options, path: &Path, build_only: bool) -> bool {
                             viol.message
                         ),
                     );
+                }
+                if m == v {
+                    for w in idl::compat::widened(prev, &next) {
+                        println!(
+                            "{}: note: {major}.{m} adds {} to @{}: every grant of that group covers it",
+                            path.display(),
+                            w.method,
+                            w.group
+                        );
+                    }
                 }
             }
             last = Some((m, next, lines));
