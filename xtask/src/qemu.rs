@@ -15,6 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The properties every virtio PCIe device takes, so that its DMA goes
+/// through the SMMUv3 (ADR 0036, rule 2).
+const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub flavor: Flavor,
@@ -377,11 +381,18 @@ pub fn start(o: &Options) -> Qemu {
         "if=none,id=esp,format=raw,file={}",
         esp_img.display()
     ))
-    .args(["-device", "virtio-blk-pci,drive=esp,bootindex=0"])
+    // Each virtio device sits behind the SMMUv3 (ADR 0036, rule 2): without
+    // `iommu_platform=on` QEMU's devices bypass it. QEMU refuses that on a
+    // device with the legacy interface, which these have on the root bus
+    // unless `disable-legacy=on` takes it away.
+    .arg("-device")
+    .arg(format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0"))
     .args(["-device", "ramfb"])
-    .args(["-device", "virtio-rng-pci"])
+    .arg("-device")
+    .arg(format!("virtio-rng-pci,{VIRTIO}"))
     .args(["-netdev", "user,id=net0"])
-    .args(["-device", "virtio-net-pci,netdev=net0,romfile="])
+    .arg("-device")
+    .arg(format!("virtio-net-pci,{VIRTIO},netdev=net0,romfile="))
     .args([
         "-nodefaults",
         "-display",

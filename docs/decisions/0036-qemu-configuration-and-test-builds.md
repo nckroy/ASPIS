@@ -4,7 +4,7 @@
 # 0036. QEMU configuration, the test framework and test builds
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -38,7 +38,7 @@ The project owner decided on 2026-11-25: two configurations on every change and 
    - `-machine virt,iommu=smmuv3,acpi=off` and a selected GIC version;
    - from C20b, which builds its driver and adds it to `xtask`'s QEMU command line, `sbsa-gwdt`, the generic watchdog of Arm's Server Base System Architecture (SBSA), which the root server pets through a user-space watchdog driver ([0082](0082-supervision-of-system-servers.md), rule 7);
    - `ramfb`, the PL011 UART and the PL031 real-time clock;
-   - `virtio-rng-pci`, `virtio-blk-pci` and `virtio-net-pci`, all on PCIe so that the SMMUv3 covers them. ASPIS uses no virtio-mmio devices.
+   - `virtio-rng-pci`, `virtio-blk-pci` and `virtio-net-pci`, all on PCIe so that the SMMUv3 covers them, and each with `disable-legacy=on,iommu_platform=on`. Without `iommu_platform=on`, QEMU's virtio devices bypass the SMMUv3, and QEMU 11.1.3 refuses it on a device that still has the legacy interface, as these do on the root bus by default. ASPIS uses no virtio-mmio devices.
 
    With ACPI off, the firmware passes the device tree, which is the only hardware description on QEMU until a decision adds ACPI support (C65). A configuration that tests ACPI then turns ACPI on, and so gets no device tree.
 
@@ -68,7 +68,7 @@ The project owner decided on 2026-11-25: two configurations on every change and 
 ## Consequences
 
 - **The Pi 4's GICv2 is tested on every change to code.** Breakage that only the Pi 4 would see shows up before merging, not a day later.
-- **DMA isolation can be developed from M2.** All devices sit behind the SMMUv3 from the start.
+- **DMA isolation can be developed from M2.** Every DMA device sits behind the SMMUv3 (rule 2).
 - **The kernel finds its devices on QEMU.** The device tree reaches the kernel through the stub, as [0041](0041-boot-abi.md), rule 3 expects. ACPI paths aren't exercised on QEMU until C65 adds ACPI, and with it a configuration that runs with ACPI on.
 - **The Pi 4 needs the same setting.** Its firmware defaults to ACPI only, and must be set to pass a device tree before ASPIS can find its devices there (C63).
 - **A missing device tree shows only on screen.** Until it can read ACPI, a kernel that gets no device tree has no UART. It still draws its console, which reports "device tree: no", so a headless node with this fault is silent.
