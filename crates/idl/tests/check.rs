@@ -1671,31 +1671,117 @@ fn what_cedar_can_hold_is_accepted() {
     with_lib(decls, &src).unwrap_or_else(|d| panic!("{d:#?}"));
 }
 
-/// The walk of an attribute's type passes each declared type once: 31
-/// structs that each hold the one before twice have 2^31 paths, and no
-/// octets, so no size limit stops them.
+/// `n` fields or attributes of one type.
+fn many(n: usize, ty: &str) -> String {
+    (0..n).map(|i| format!("a{i}: {ty}, ")).collect()
+}
+
+/// The walks of an attribute's type pass each declared type once. Structs
+/// that each hold the one before 64 times have 2^42 paths, and no octets,
+/// so no size limit stops them; and so have 31 that hold it twice.
 #[test]
 fn an_attributes_walk_is_linear() {
-    let chain = |n: usize| {
+    let object = |width: usize, n: usize| {
         let mut s = String::from("[closed] struct t0 {}\n");
         for i in 1..n {
-            s += &format!("[closed] struct t{i} {{ a: t{}, b: t{} }}\n", i - 1, i - 1);
+            let fields = many(width, &format!("t{}", i - 1));
+            s += &format!("[closed] struct t{i} {{ {fields} }}\n");
+        }
+        let attrs = many(63, &format!("t{}", n - 1));
+        iface(&format!("{s}[type(org.example.o)] object o {{ {attrs} }}"))
+    };
+    accepted(&object(64, 8));
+    // Too deep for a request, and, past 32, for any value.
+    refused(&object(2, 31), Code::Limit);
+    refused(&object(2, 40), Code::Limit);
+}
+
+/// An object that no manager could ever ask about is refused: over 63
+/// attributes, since a request holds 64 members and the parents are one, a
+/// struct of over 64 fields, or attributes that nest over 8 deep (ADR 0085,
+/// rule 6). `fuzz/cedar` checks the numbers with the library that writes
+/// the requests.
+#[test]
+fn an_object_that_fits_no_request_is_refused() {
+    let object = |ty: &str| format!("[type(org.example.o)] object o {{ ok: u8, bad: {ty} }}");
+    let limit = |src: &str, what: &str| {
+        let d = common::check(src.as_bytes()).expect_err(src);
+        assert_eq!(d.len(), 1, "{src}\n{d:#?}");
+        assert_eq!(d[0].code, Code::Limit);
+        assert!(d[0].message.contains(what), "{d:#?}");
+        src[d[0].span.start as usize..].to_string()
+    };
+    let of = |n: usize| {
+        iface(&format!(
+            "[type(org.example.o)] object o {{ {} }}",
+            many(n, "u8")
+        ))
+    };
+    accepted(&of(63));
+    assert!(limit(&of(64), "has 64 attributes, over 63").starts_with("a63: "));
+    // One that a minor adds counts too.
+    let grown = of(63)
+        .replace("version(1.0)", "version(1.1)")
+        .replace("a62: u8, ", "a62: u8, [since(1.1)] a63: u8?");
+    limit(&grown, "has 64 attributes");
+
+    let wide = |n: usize| {
+        format!(
+            "struct wide {{ {} }}\nalias al = seq<wide, 2>;\nstruct outer {{ x: al? }}\n",
+            many(n, "u8")
+        )
+    };
+    for ty in ["wide", "al?", "outer", "seq<outer, 2>"] {
+        accepted(&iface(&format!("{}{}", wide(64), object(ty))));
+        let src = iface(&format!("{}{}", wide(65), object(ty)));
+        let at = limit(&src, "holds struct 'wide', of over 64 fields");
+        assert!(at.starts_with("bad: "));
+    }
+    // A struct that no object holds may be as wide as it likes.
+    accepted(&iface(&format!("{}{}", wide(65), object("u8"))));
+
+    // A struct is a level and a sequence is one. An alias, an enum and
+    // flags are none, though flags are an array in a request.
+    let nest = |n: usize, leaf: &str| {
+        let mut s = String::from("flags f: u8 { x = 1 }\nalias al = f;\n");
+        s += &format!("struct t1 {{ l: {leaf} }}\n");
+        for i in 2..=n {
+            s += &format!(
+                "alias v{i} = t{};\nstruct t{i} {{ a: u8, b: v{i}? }}\n",
+                i - 1
+            );
         }
         s
     };
-    let attrs = |ty: &str| {
-        (0..200)
-            .map(|i| format!("a{i}: {ty}, "))
-            .collect::<String>()
-    };
-    let object = |n: usize| {
-        iface(&format!(
-            "{}[type(org.example.o)] object o {{ {} }}",
-            chain(n),
-            attrs(&format!("t{}", n - 1))
-        ))
-    };
-    accepted(&object(31));
-    // An object's attributes nest at most 32 deep, as every value does.
-    refused(&object(40), Code::Limit);
+    for leaf in ["u8", "al", "id"] {
+        accepted(&iface(&format!("{}{}", nest(8, leaf), object("t8"))));
+        accepted(&iface(&format!(
+            "{}{}",
+            nest(7, leaf),
+            object("seq<t7, 2>")
+        )));
+    }
+    for (decls, ty) in [
+        (nest(9, "u8"), "t9"),
+        (nest(9, "u8") + "alias top = t9;\n", "top"),
+        (nest(8, "u8"), "seq<t8, 2>"),
+        (nest(8, "seq<u8, 2>"), "t8?"),
+        (nest(7, "u8"), "seq<seq<t7, 1>, 1>"),
+    ] {
+        let src = iface(&format!("{decls}{}", object(ty)));
+        let at = limit(&src, "nests 9 structs and sequences, over 8");
+        assert!(at.starts_with("bad: "));
+        // Imported, it is the same.
+        let name = ty.trim_end_matches('?');
+        if !name.contains('<') {
+            let src = format!(
+                "edition 2026;\nuse org.example.lib/1.{{{name}}};\n\
+                 [id(org.example.t), object_id(reserved(1)), version(1.0)]\n\
+                 interface t {{\n{}\n}}\n",
+                object(ty)
+            );
+            let d = with_lib(&decls, &src).unwrap_err();
+            assert!(d.iter().any(|d| d.message.contains("nests 9")), "{d:#?}");
+        }
+    }
 }

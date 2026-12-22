@@ -10,6 +10,7 @@
 //!    `depends` and `epoch`. Its epoch isn't below the request's. A member
 //!    of `context` or of `aspis` that this reader doesn't know may be a
 //!    condition, so the permit is refused. So is one with a denial's hints.
+//!    It may say when it `expires`.
 //! 3. **A denial** needs nothing more, and members it doesn't know are
 //!    ignored. One it knows, with the wrong shape, is refused.
 //! 4. Members it doesn't know anywhere else are ignored, as AuthZEN's
@@ -75,11 +76,30 @@ impl core::fmt::Display for Refused {
 
 impl core::error::Error for Refused {}
 
-/// What the reader needs of the request ([`crate::Context::asked`]).
+/// What the reader needs to know beside the answer: what the request asked
+/// ([`crate::Context::asked`]), and what happened since ([`Asked::at_least`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asked {
-    /// The request's own.
+    /// The oldest tree a permit may come from.
     pub min_epoch: Option<NonZeroU64>,
+}
+
+impl Asked {
+    /// The same, for a manager that has applied the tree of epoch `applied`
+    /// to its sessions, at the time it reads the answer. A permit from an
+    /// older tree is then [`Refused::Epoch`], and the manager asks again.
+    ///
+    /// **A manager always calls this**, in the step that makes the session,
+    /// with no newer tree applied between the two. While a request is on
+    /// its way, a new tree may revoke what the permit rests on. The manager
+    /// ends the sessions that it touches, and this one doesn't exist yet,
+    /// so nothing would ever end it (ADR 0085, rule 8).
+    #[must_use]
+    pub fn at_least(self, applied: NonZeroU64) -> Asked {
+        Asked {
+            min_epoch: self.min_epoch.max(Some(applied)),
+        }
+    }
 }
 
 /// A path in the authorization tree: the tree's number and a key (ADR 0085,
@@ -162,15 +182,20 @@ pub enum Decision<'t> {
 }
 
 /// A permit, and what it rests on. The manager tags the session with every
-/// path, and asks again when one changes (ADR 0085, rule 8).
+/// path, and asks again when one changes, or at `expires` (ADR 0085, rule 8).
 #[derive(Debug, Clone)]
 pub struct Permit<'t> {
     /// The policies that determined it: at least one.
     pub policies: Keys<'t>,
     /// Everything else it relied on.
     pub depends: Keys<'t>,
-    /// The tree it was decided from.
+    /// The tree it was decided from. No session comes of a permit older than
+    /// the newest tree the manager has applied: [`Asked::at_least`].
     pub epoch: NonZeroU64,
+    /// When the first of what it rests on stops counting, such as a grant
+    /// with an expiry date, in seconds since 1970. A tree doesn't change
+    /// then, so no path tells the manager. None if nothing ends by itself.
+    pub expires: Option<u64>,
 }
 
 /// A denial, and what may be done about it.
@@ -273,7 +298,7 @@ fn one<'t>(members: Members<'t>, asked: &Asked) -> Result<Decision<'t>, Refused>
     let permit = decision.ok_or(Refused::Shape)?;
 
     let mut p = Problems(None);
-    let (mut policies, mut depends, mut at) = (None, None, None);
+    let (mut policies, mut depends, mut at, mut expires) = (None, None, None, None);
     let mut denial = Denial::default();
     let mut hints = false;
     let mut aspis = None;
@@ -293,6 +318,8 @@ fn one<'t>(members: Members<'t>, asked: &Asked) -> Result<Decision<'t>, Refused>
             depends = Some(Keys::read(v, MAX_DEPENDS));
         } else if name.is("epoch") {
             at = Some(epoch(v));
+        } else if name.is("expires") {
+            expires = p.take(number(v));
         } else if name.is("step_up") {
             hints = true;
             denial.step_up = p.take(step_up(v));
@@ -325,6 +352,7 @@ fn one<'t>(members: Members<'t>, asked: &Asked) -> Result<Decision<'t>, Refused>
             policies,
             depends,
             epoch,
+            expires,
         })),
         // `find` has noted what is missing already.
         _ => Err(Refused::Shape),

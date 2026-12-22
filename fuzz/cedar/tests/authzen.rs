@@ -4,7 +4,8 @@
 //! What `aspis-authzen` writes, as Cedar takes it (ADR 0085, rules 3 and 6):
 //! the request for a box, converted by the types that the generated schema
 //! declares, is the entity that a person would build by hand, and Cedar
-//! decides the same of both.
+//! decides the same of both. And an object type that the compiler takes at
+//! its limits is one that a request holds.
 //!
 //! The converter here is a test's. C32 writes the policy decision point's
 //! own.
@@ -14,7 +15,8 @@ mod common;
 use std::{num::NonZeroU64, sync::LazyLock};
 
 use aspis_authzen::{
-    Attributes, Channel, Context, Entity, EnumValue, MAX_TEXT, Principal, Resource, Token, evaluate,
+    Attributes, Channel, Context, Entity, EnumValue, MAX_ATTRIBUTES, MAX_NESTING, MAX_TEXT,
+    Principal, Resource, Token, WriteError, evaluate,
 };
 use aspis_object_id::{ObjectId, Uuid};
 use cedar_policy::{Decision, Entities, Schema};
@@ -379,4 +381,101 @@ fn the_context_and_a_wrong_type() {
         ..TheBox::default()
     };
     assert!(entities(resource(&asked(&astray, &LOCAL))).is_err());
+}
+
+/// An object with `attributes` attributes, a parent, and one attribute of
+/// structs with `fields` fields each, nested `deep`.
+struct Full {
+    attributes: usize,
+    fields: usize,
+    deep: u32,
+}
+
+impl Full {
+    fn record(&self, w: &mut Attributes<'_, '_>, left: u32) {
+        for i in 1..self.fields {
+            w.uint(&format!("f{i}"), 0);
+        }
+        if left > 1 {
+            w.record("f0", |w| self.record(w, left - 1));
+        } else {
+            w.uint("f0", 0);
+        }
+    }
+}
+
+impl Resource for Full {
+    fn kind(&self) -> &str {
+        BOX
+    }
+
+    fn id(&self) -> ObjectId {
+        id(CRATE)
+    }
+
+    fn parents(&self) -> &[Entity<'_>] {
+        const {
+            &[Entity {
+                kind: BOX,
+                id: ObjectId::from_octets([0xab; 32]),
+            }]
+        }
+    }
+
+    fn attributes(&self, w: &mut Attributes<'_, '_>) {
+        for i in 1..self.attributes {
+            w.uint(&format!("a{i}"), 0);
+        }
+        w.record("a0", |w| self.record(w, self.deep));
+    }
+}
+
+/// The compiler refuses the object types that no request could hold, and
+/// only those, so its three limits are the library's (ADR 0085, rules 3 and
+/// 6).
+#[test]
+fn the_compilers_limits_are_the_librarys() {
+    use idl::cedar;
+    assert_eq!(cedar::MAX_ATTRIBUTES, MAX_ATTRIBUTES - 1);
+    assert_eq!(cedar::MAX_FIELDS, MAX_ATTRIBUTES);
+    assert_eq!(cedar::MAX_NESTING as usize, MAX_NESTING);
+
+    let written = |attributes, fields, deep| {
+        let mut buf = vec![0; MAX_TEXT];
+        let full = Full {
+            attributes,
+            fields,
+            deep,
+        };
+        evaluate(&mut buf, Principal(id(ANN)), &LOCAL, LOOK, &full).map(|_| ())
+    };
+    let checked = |attributes: usize, fields: usize, deep: u32| {
+        let many =
+            |c: char, n: usize| -> String { (1..n).map(|i| format!("{c}{i}: u8, ")).collect() };
+        let mut body = String::new();
+        for level in 1..=deep {
+            let last = match level {
+                1 => "u8".to_string(),
+                n => format!("s{}", n - 1),
+            };
+            body += &format!("struct s{level} {{ f0: {last}, {} }}\n", many('f', fields));
+        }
+        let src = format!(
+            "edition 2026;
+             [id(org.example.full), object_id(reserved(1)), version(1.0)]
+             interface full {{
+                 {body}
+                 [type(org.example.box)] object box {{ a0: s{deep}, {} }}
+             }}",
+            many('a', attributes)
+        );
+        idl::check(src.as_bytes(), &mut |_| None, &idl::Limits::default()).map(|_| ())
+    };
+    let (a, f, d) = (cedar::MAX_ATTRIBUTES, cedar::MAX_FIELDS, cedar::MAX_NESTING);
+    assert_eq!(written(a, f, d), Ok(()));
+    assert_eq!(checked(a, f, d), Ok(()));
+    for (a, f, d) in [(a + 1, f, d), (a, f + 1, d), (a, f, d + 1)] {
+        assert_eq!(written(a, f, d), Err(WriteError::Limit), "{a} {f} {d}");
+        assert!(checked(a, f, d).is_err(), "{a} {f} {d}");
+    }
 }

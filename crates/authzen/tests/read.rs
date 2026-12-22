@@ -166,6 +166,72 @@ fn a_permit_is_no_older_than_the_request_accepts() {
     }
 }
 
+/// A manager reads an answer with the newest tree it has applied, whatever
+/// it asked with: a tree that came while the request was on its way may have
+/// revoked what the permit rests on (ADR 0085, rule 8).
+#[test]
+fn a_permit_older_than_the_applied_tree_makes_no_session() {
+    let text = permit();
+    let two = batch(&[&text, &text]);
+    for (min, applied, want) in [
+        (None, 4126, Some(4126)),
+        (None, 4127, Some(4127)),
+        (None, 4128, Some(4128)),
+        (Some(4127), 4128, Some(4128)),
+        // It never takes back what the request asked.
+        (Some(4128), 1, Some(4128)),
+        (Some(4127), 1, Some(4127)),
+    ] {
+        let asked = Asked {
+            min_epoch: min.and_then(NonZeroU64::new),
+        }
+        .at_least(epoch(applied));
+        assert_eq!(asked.min_epoch.map(NonZeroU64::get), want);
+        let good = want <= Some(4127);
+        let r = decision(&text, &asked);
+        assert_eq!(r.is_ok(), good, "{min:?} {applied}");
+        assert!(good || matches!(r, Err(Refused::Epoch)));
+        let r = decisions(&two, &asked, 2, Semantic::DenyOnFirstDeny);
+        assert_eq!(r.is_ok(), good, "{min:?} {applied}");
+    }
+}
+
+#[test]
+fn a_permit_may_say_when_it_expires() {
+    let with = |v: &str| {
+        permit().replace(
+            "\"epoch\":\"4127\"",
+            &format!("\"epoch\":\"4127\",\"expires\":{v}"),
+        )
+    };
+    assert_eq!(permitted(&permit()).expires, None);
+    for (text, value) in [
+        ("\"0\"", 0),
+        ("\"1800000000\"", 1_800_000_000),
+        ("\"18446744073709551615\"", u64::MAX),
+    ] {
+        assert_eq!(permitted(&with(text)).expires, Some(value));
+    }
+    // One that can't be read is no permit without an end.
+    for bad in [
+        "null",
+        "1800000000",
+        "\"\"",
+        "\"01\"",
+        "\"-1\"",
+        "\"1e9\"",
+        "\"18446744073709551616\"",
+        "[]",
+    ] {
+        refused(&with(bad), Refused::Shape);
+        refused(
+            &answer(false, &format!("\"expires\":{bad}")),
+            Refused::Shape,
+        );
+    }
+    denied(&answer(false, r#""expires":"1""#));
+}
+
 #[test]
 fn a_denial_needs_nothing_more() {
     let d = denied(DENY);

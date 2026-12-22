@@ -112,6 +112,115 @@ fn a_ceiling_that_doesnt_test_for_a_token_is_refused() {
     assert_eq!(ask(&p, LOOK, context(LOOK, None)), (Decision::Allow, 1));
 }
 
+/// What the PDP makes of Cedar's answer (ADR 0085, rule 13): when a policy
+/// couldn't be evaluated, no.
+fn pdp((d, errors): (Decision, usize)) -> Decision {
+    if errors > 0 { Decision::Deny } else { d }
+}
+
+/// Boxes that differ in what a policy reads. `known` says whether the PDP
+/// loaded the principals that the attributes and the context name.
+fn decide_box(p: &PolicySet, size: i64, owner: &str, known: bool) -> (Decision, usize) {
+    let (person, group) = ("aspis::principal", "aspis::group");
+    let of = |t: &str, id: &str| json!({ "type": t, "id": id });
+    let mut all = vec![json!({
+        "uid": of("org::example::box", "b"),
+        "attrs": {
+            "open": true, "tier": 1, "weight": 4_294_967_295_u32, "balance": 0, "size": size,
+            "title": "t", "serial": "s", "maker": "m", "owner": of(person, owner),
+            "color": "red", "marks": [], "labels": [], "place": { "row": 1 }, "stamps": [],
+        },
+        "parents": [],
+    })];
+    if known {
+        all.push(json!({ "uid": of(group, "banned"), "attrs": {}, "parents": [] }));
+        for (id, kind) in [("eve", "external"), ("n", "external")] {
+            let parents = [of(group, "banned")];
+            all.push(
+                json!({ "uid": of(person, id), "attrs": { "kind": kind }, "parents": parents }),
+            );
+        }
+    }
+    let e = Entities::from_json_value(json!(all), Some(&SCHEMA)).unwrap();
+    let mut c = context(LOOK, None);
+    c["node"] = of(person, "n");
+    let (ann, b) = (uid("aspis.principal", "ann"), uid("org.example.box", "b"));
+    let q = request(&SCHEMA, ann, LOOK, b, c).unwrap();
+    let (d, errors) = decide(&q, p, &e);
+    (d, errors.len())
+}
+
+/// A `forbid` beside a permit of everything. Strict validation takes it.
+fn forbidding(when: &str) -> PolicySet {
+    let kind = "resource is org::example::box";
+    valid(
+        &SCHEMA,
+        &format!(
+            "permit (principal, action, resource);
+             forbid (principal, action, {kind}) when {{ {when} }};"
+        ),
+    )
+}
+
+/// Why the PDP answers no when a policy errors (ADR 0085, rule 13). Cedar's
+/// numbers have 64 bits and its sums are checked, so whoever sets an
+/// object's size can make a `forbid` error, and Cedar alone then skips it
+/// and allows. Strict validation says nothing.
+#[test]
+fn an_overflow_switches_a_forbid_off_in_cedar_alone() {
+    let p = forbidding("resource.size + resource.weight > 100");
+    assert_eq!(decide_box(&p, 200, "eve", true), (Decision::Deny, 0));
+    let over = decide_box(&p, i64::MAX, "eve", true);
+    assert_eq!(over, (Decision::Allow, 1), "Cedar alone allows");
+    assert_eq!(pdp(over), Decision::Deny);
+}
+
+/// Why the PDP loads every principal and group that an attribute or the
+/// context names, and answers no when it has no record of one (ADR 0085,
+/// rule 13). An attribute of one that isn't loaded is an error. A test for
+/// a group is worse: it is false, with no error, so the errors alone don't
+/// show it.
+#[test]
+fn a_principal_that_isnt_loaded_switches_a_forbid_off() {
+    for (when, errors) in [
+        ("resource.owner.kind == \"external\"", 1),
+        ("context has node && context.node.kind == \"external\"", 1),
+        ("resource.owner in aspis::group::\"banned\"", 0),
+        (
+            "context has node && context.node in aspis::group::\"banned\"",
+            0,
+        ),
+    ] {
+        let p = forbidding(when);
+        assert_eq!(
+            decide_box(&p, 1, "eve", true),
+            (Decision::Deny, 0),
+            "{when}"
+        );
+        let without = decide_box(&p, 1, "eve", false);
+        assert_eq!(without, (Decision::Allow, errors), "{when}");
+    }
+}
+
+/// An enum's values are plain strings to Cedar, so nothing checks a value's
+/// name in a policy, and a manager a minor behind sends `"@<n>"` for one
+/// that a later minor named (ADR 0085, rule 3). A `forbid` that lists what
+/// it lets through holds in both cases, and one that lists what it stops
+/// doesn't.
+#[test]
+fn a_misspelled_value_is_not_noticed() {
+    let decide_for = |when: &str| decide_box(&forbidding(when), 1, "eve", true);
+    assert_eq!(decide_for("resource.color == \"red\""), (Decision::Deny, 0));
+    assert_eq!(
+        decide_for("resource.color == \"rde\""),
+        (Decision::Allow, 0)
+    );
+    assert_eq!(
+        decide_for("!([\"gren\", \"blue\"].contains(resource.color))"),
+        (Decision::Deny, 0)
+    );
+}
+
 /// Two majors of one interface, and a type that serves both.
 fn two_majors() -> [Checked; 2] {
     [1, 2].map(|major| {

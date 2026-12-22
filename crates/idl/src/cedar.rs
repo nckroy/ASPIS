@@ -39,6 +39,8 @@ use alloc::{
     vec::Vec,
 };
 
+use idl_rt::json::EMBED_MEMBERS;
+
 use crate::{
     ast::{self, Attr, AttrArg, BaseType, Field, MemberKind, Type},
     layout::KERNEL_CALLED,
@@ -48,6 +50,16 @@ use crate::{
 /// The longest fragment, in octets, with its comment lines ([`file`]): what
 /// one value of the authorization tree holds as text.
 pub const MAX_TEXT: usize = 49_152;
+
+/// Most attributes an object type may have. A manager sends them all in one
+/// JSON object with the object's parents, and a reader of I-JSON takes
+/// [`EMBED_MEMBERS`] members in one (ADR 0085, rule 6).
+pub const MAX_ATTRIBUTES: usize = EMBED_MEMBERS - 1;
+/// Most fields of a struct in an attribute, for the same reason.
+pub const MAX_FIELDS: usize = EMBED_MEMBERS;
+/// How deep structs and sequences may nest in one attribute: what
+/// `aspis-authzen` writes. A test in the fuzz workspace holds the two equal.
+pub const MAX_NESTING: u32 = 8;
 
 /// The action of being discovered, which applies to every object type
 /// (ADR 0085, rule 4).

@@ -92,7 +92,8 @@ authzen-decisions = "{" %x22 %s"evaluations" %x22 ":["
 ; What a permit rests on: at least one policy.
 authzen-permit   = "{" %x22 %s"decision" %x22 ":" %s"true" "," authzen-answer
                    authzen-policies authzen-key *127( "," authzen-key ) "]"
-                   "," authzen-depends "," authzen-epoch-member "}}}"
+                   "," authzen-depends "," authzen-epoch-member
+                   [ "," authzen-expires ] "}}}"
 ; A denial may say what it rests on, and what may be done about it.
 authzen-denial   = "{" %x22 %s"decision" %x22 ":" %s"false"
                    [ "," authzen-answer
@@ -105,6 +106,9 @@ authzen-policies = %x22 %s"policies" %x22 ":["
 authzen-depends  = %x22 %s"depends" %x22 ":["
                    [ authzen-key *511( "," authzen-key ) ] "]"
 authzen-epoch-member = %x22 %s"epoch" %x22 ":" authzen-epoch-text
+; When the first of what a permit rests on stops counting, in seconds since
+; 1970.
+authzen-expires  = %x22 %s"expires" %x22 ":" %x22 authzen-long %x22
 ; A path in the authorization tree: the tree's number, then a key.
 authzen-key      = %x22 "0" 65hex %x22
 ; RFC 9470's terms. At least one of the two.
