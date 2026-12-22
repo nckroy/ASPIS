@@ -41,6 +41,20 @@ path = "crates/devices/tests/data/*.dtb"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
+# aspis-x509's test data (C28; ADR 0083, rule 12): test keys that protect
+# nothing, in JSON, and the DER files the library writes with them. Neither
+# has room for a comment. crates/x509/tests/data/README.md describes them.
+[[annotations]]
+path = [
+    "crates/x509/tests/data/*.json",
+    "crates/x509/tests/data/*.cer",
+    "crates/x509/tests/data/*.csr",
+    "crates/x509/tests/data/*.crl",
+    "crates/x509/tests/data/*.p7c",
+]
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Noto Sans Mono and its license file, vendored unmodified from the Noto
 # project's release (ADR 0034, rules 1 and 2; assets/fonts/fonts.lock).
 [[annotations]]

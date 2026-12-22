@@ -45,3 +45,10 @@ pub const ANY_POLICY: Oid = Oid::new_unwrap("2.5.29.32.0");
 pub const DOMAIN_COMPONENT: Oid = Oid::new_unwrap("0.9.2342.19200300.100.1.25");
 /// The attribute `commonName` (RFC 5280, appendix A.1).
 pub const COMMON_NAME: Oid = Oid::new_unwrap("2.5.4.3");
+
+/// The request attribute `extensionRequest` (RFC 2985, section 5.4.2).
+pub const EXTENSION_REQUEST: Oid = Oid::new_unwrap("1.2.840.113549.1.9.14");
+/// The CRL extension `cRLNumber` (RFC 5280, section 5.2.3).
+pub const CRL_NUMBER: Oid = Oid::new_unwrap("2.5.29.20");
+/// The CRL entry extension `reasonCode` (section 5.3.1).
+pub const CRL_REASON: Oid = Oid::new_unwrap("2.5.29.21");

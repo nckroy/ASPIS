@@ -4,7 +4,7 @@
 //! The identity URI of a node or a workload (ADR 0022, rule 2; ADR 0083,
 //! rule 3).
 
-use aspis_object_id::ObjectId;
+use aspis_object_id::{Class, ObjectId, well_known};
 use core::fmt;
 
 use crate::{NameError, RealmDomain};
@@ -51,6 +51,21 @@ impl Identity {
     /// The principal's object ID.
     pub fn id(&self) -> &ObjectId {
         &self.id
+    }
+
+    /// Whether the principal is a node: the ID is the well-known one of a
+    /// node object, under the node's authority (ADR 0083, rule 3).
+    pub fn is_node(&self) -> bool {
+        well_known::node_object(self.id.authority()) == Some(self.id)
+    }
+
+    /// Whether the principal is a workload: a minted ID of class
+    /// `principal` (ADR 0083, rule 3).
+    pub fn is_workload(&self) -> bool {
+        self.id.version() == ObjectId::VERSION_1
+            && self.id.authority().is_v8()
+            && self.id.class() == Class::PRINCIPAL
+            && !self.id.is_well_known()
     }
 }
 

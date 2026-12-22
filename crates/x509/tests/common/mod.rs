@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 #[path = "../../../crypto/tests/common/mod.rs"]
 pub mod vectors;
 
+pub mod pki;
+
 /// RFC 10073's test of our algorithm, from aspis-crypto's copy.
 static RFC10073: LazyLock<vectors::Value> =
     LazyLock::new(|| vectors::vectors(include_str!("../../../crypto/tests/data/rfc10073.json")));

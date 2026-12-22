@@ -13,11 +13,19 @@
 //! - names ([`RealmDomain`], [`CaName`], [`Identity`], rule 3);
 //! - serial numbers and key identifiers ([`Serial`], [`KeyId`], rule 4);
 //! - times and lifetimes ([`time`], rule 8);
-//! - policy numbers ([`policy`], rule 9).
+//! - policy numbers ([`policy`], rule 9);
+//! - the profile, which gives each kind of certificate its exact extensions
+//!   ([`profile`], rules 3 and 5 to 8), and the issuers that have it
+//!   ([`TrustAnchor`], [`CaCertificate`]);
+//! - requests ([`request`]), the root's revocation list ([`crl`]) and
+//!   bundles of certificates ([`bundle`], rule 10).
 //!
-//! Still to come with C28: the writer, the profile's columns, requests, the
-//! revocation list, the bundle and the path validator. Until then nothing
-//! here says that a certificate is good for anything.
+//! It also writes them, from specifications that leave no room for
+//! anything outside the profile ([`issue`], rule 2). It holds no private
+//! key: the caller signs.
+//!
+//! Still to come with C28: the path validator. Until then nothing here says
+//! that a leaf's certificate is good for anything.
 //!
 //! `x509-cert` and `der` supply types and decoding. Every signature and
 //! hash is `aspis-crypto`'s (ADR 0069, rule 2). Everything here is public
@@ -42,15 +50,22 @@
 
 extern crate alloc;
 
+pub mod bundle;
+mod ca;
 mod certificate;
+pub mod crl;
 mod error;
 pub mod ext;
 mod identity;
 mod ids;
+pub mod issue;
 mod name;
 pub mod oid;
 pub mod policy;
+pub mod profile;
+pub mod request;
 pub mod shape;
+mod signed;
 mod strict;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -59,12 +74,16 @@ mod write;
 
 use core::fmt;
 
+pub use bundle::Bundle;
+pub use ca::{CaCertificate, TrustAnchor};
 pub use certificate::Certificate;
-pub use error::{DecodeError, NameError, NumberError, ProfileError};
+pub use crl::{Crl, VerifiedCrl};
+pub use error::{DecodeError, NameError, NumberError, ProfileError, WriteError};
 pub use identity::Identity;
 pub use ids::{KeyId, Serial, SerialNumber};
 pub use name::{CaName, MAX_ATTRIBUTE, MAX_RDNS, Name, RealmDomain, Role};
 pub use policy::{EnterpriseNumber, RealmPolicy};
+pub use request::Request;
 pub use time::{UnixTime, Validity};
 
 /// Octets, displayed as lowercase hex.

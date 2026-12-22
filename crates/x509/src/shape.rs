@@ -38,6 +38,11 @@ impl Limits {
         octets: 16 * 1024,
         items: 256,
     };
+    /// A CRL, which has at most [`crate::crl::MAX_REVOCATIONS`].
+    pub const CRL: Limits = Limits {
+        octets: 64 * 1024,
+        items: 16 * 1024,
+    };
 }
 
 /// One element: a tag, a length and the value's octets.

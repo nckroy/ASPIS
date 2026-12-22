@@ -27,8 +27,9 @@ x509-cert.workspace = true
 der = { workspace = true, features = ["alloc", "oid"] }
 # Every signature and hash (ADR 0069, rule 2).
 aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
-# The object ID in an identity URI, and the class of a realm's ID.
-aspis-object-id.workspace = true
+# The object ID in an identity URI, the class of a realm's ID, and a node's
+# authority from its genesis key.
+aspis-object-id = { workspace = true, features = ["authority"] }
 
 [dev-dependencies]
 # Itself, with what its tests share.
@@ -54,3 +55,23 @@ path = "tests/names.rs"
 [[test]]
 name = "numbers"
 path = "tests/numbers.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "profile"
+path = "tests/profile.rs"
+
+[[test]]
+name = "request"
+path = "tests/request.rs"
+
+[[test]]
+name = "crl"
+path = "tests/crl.rs"
+
+[[test]]
+name = "bundle"
+path = "tests/bundle.rs"

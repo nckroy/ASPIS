@@ -16,10 +16,10 @@ use x509_cert::ext::Extension as Decoded;
 use x509_cert::ext::pkix;
 use x509_cert::ext::pkix::name::{DistributionPointName, GeneralName as DecodedName};
 
-use crate::DecodeError;
 use crate::oid::{self, Oid};
 use crate::shape::Limits;
 use crate::strict::strict;
+use crate::{DecodeError, ProfileError};
 
 /// The most extensions a certificate may have.
 pub const MAX_EXTENSIONS: usize = 16;
@@ -150,36 +150,94 @@ impl Extensions {
         Ok(found)
     }
 
+    /// Every extension the profile knows: its OID, whether it is critical
+    /// and its value's octets if it is here, and the error that names it.
+    pub(crate) fn known(&self) -> [Known<'_>; 11] {
+        use ProfileError as E;
+        fn row<'a, T>(id: Oid, e: &'a Option<Extension<T>>, error: E) -> Known<'a> {
+            (id, e.as_ref().map(|e| (e.critical, e.as_der())), error)
+        }
+        [
+            row(
+                oid::BASIC_CONSTRAINTS,
+                &self.basic_constraints,
+                E::BasicConstraints,
+            ),
+            row(oid::KEY_USAGE, &self.key_usage, E::KeyUsage),
+            row(
+                oid::SUBJECT_ALT_NAME,
+                &self.subject_alt_name,
+                E::SubjectAltName,
+            ),
+            row(
+                oid::NAME_CONSTRAINTS,
+                &self.name_constraints,
+                E::NameConstraints,
+            ),
+            row(
+                oid::EXTENDED_KEY_USAGE,
+                &self.extended_key_usage,
+                E::ExtendedKeyUsage,
+            ),
+            row(
+                oid::CERTIFICATE_POLICIES,
+                &self.certificate_policies,
+                E::CertificatePolicies,
+            ),
+            row(
+                oid::SUBJECT_KEY_IDENTIFIER,
+                &self.subject_key_id,
+                E::SubjectKeyId,
+            ),
+            row(
+                oid::AUTHORITY_KEY_IDENTIFIER,
+                &self.authority_key_id,
+                E::AuthorityKeyId,
+            ),
+            row(
+                oid::AUTHORITY_INFO_ACCESS,
+                &self.authority_info_access,
+                E::AuthorityInfoAccess,
+            ),
+            row(
+                oid::CRL_DISTRIBUTION_POINTS,
+                &self.crl_distribution_points,
+                E::CrlDistributionPoints,
+            ),
+            row(oid::NO_REV_AVAIL, &self.no_rev_avail, E::NoRevAvail),
+        ]
+    }
+
     /// Decodes one extension into its place.
     fn add(&mut self, e: &Decoded) -> Result<(), DecodeError> {
         match e.extn_id {
             oid::BASIC_CONSTRAINTS => {
-                self.basic_constraints = read(e, |v: pkix::BasicConstraints| {
+                self.basic_constraints = Some(read(e, |v: pkix::BasicConstraints| {
                     Ok(BasicConstraints {
                         ca: v.ca,
                         path_length: v.path_len_constraint,
                     })
-                })?;
+                })?);
             }
             oid::KEY_USAGE => {
-                self.key_usage = read(e, |v: pkix::KeyUsage| match v.0.bits() {
+                self.key_usage = Some(read(e, |v: pkix::KeyUsage| match v.0.bits() {
                     0 => Err(DecodeError::Empty),
                     bits => Ok(KeyUsage(bits)),
-                })?;
+                })?);
             }
             oid::SUBJECT_ALT_NAME => {
-                self.subject_alt_name = read(e, |v: pkix::SubjectAltName| {
+                self.subject_alt_name = Some(read(e, |v: pkix::SubjectAltName| {
                     Ok(filled(v.0)?.iter().map(general_name).collect())
-                })?;
+                })?);
             }
             oid::NAME_CONSTRAINTS => {
-                self.name_constraints = read(e, name_constraints)?;
+                self.name_constraints = Some(read(e, name_constraints)?);
             }
             oid::EXTENDED_KEY_USAGE => {
-                self.extended_key_usage = read(e, |v: pkix::ExtendedKeyUsage| filled(v.0))?;
+                self.extended_key_usage = Some(read(e, |v: pkix::ExtendedKeyUsage| filled(v.0))?);
             }
             oid::CERTIFICATE_POLICIES => {
-                self.certificate_policies = read(e, |v: pkix::CertificatePolicies| {
+                self.certificate_policies = Some(read(e, |v: pkix::CertificatePolicies| {
                     let policies = filled(v.0)?;
                     if policies
                         .iter()
@@ -188,32 +246,33 @@ impl Extensions {
                         return Err(DecodeError::Empty);
                     }
                     Ok(policies.iter().map(|p| p.policy_identifier).collect())
-                })?;
+                })?);
             }
             oid::SUBJECT_KEY_IDENTIFIER => {
-                self.subject_key_id = read(e, |v: pkix::SubjectKeyIdentifier| {
+                self.subject_key_id = Some(read(e, |v: pkix::SubjectKeyIdentifier| {
                     Ok(v.0.into_bytes().into_vec())
-                })?;
+                })?);
             }
             oid::AUTHORITY_KEY_IDENTIFIER => {
-                self.authority_key_id = read(e, |v: pkix::AuthorityKeyIdentifier| {
+                self.authority_key_id = Some(read(e, |v: pkix::AuthorityKeyIdentifier| {
                     Ok(AuthorityKeyId {
                         key_id: v.key_identifier.map(|k| k.into_bytes().into_vec()),
                         names_certificate: v.authority_cert_issuer.is_some()
                             || v.authority_cert_serial_number.is_some(),
                     })
-                })?;
+                })?);
             }
             oid::AUTHORITY_INFO_ACCESS => {
-                self.authority_info_access = read(e, |v: pkix::AuthorityInfoAccessSyntax| {
-                    filled(v.0).map(drop)
-                })?;
+                self.authority_info_access =
+                    Some(read(e, |v: pkix::AuthorityInfoAccessSyntax| {
+                        filled(v.0).map(drop)
+                    })?);
             }
             oid::CRL_DISTRIBUTION_POINTS => {
-                self.crl_distribution_points = read(e, distribution_points)?;
+                self.crl_distribution_points = Some(read(e, distribution_points)?);
             }
             oid::NO_REV_AVAIL => {
-                self.no_rev_avail = read(e, |_: Null| Ok(()))?;
+                self.no_rev_avail = Some(read(e, |_: Null| Ok(()))?);
             }
             other => self.unknown.push((other, e.critical)),
         }
@@ -221,22 +280,25 @@ impl Extensions {
     }
 }
 
+/// One row of [`Extensions::known`].
+pub(crate) type Known<'a> = (Oid, Option<(bool, &'a [u8])>, ProfileError);
+
 /// Decodes the value of `e` strictly as a `T`, then makes of it what is
 /// kept.
-fn read<T, U>(
+pub(crate) fn read<T, U>(
     e: &Decoded,
     keep: impl FnOnce(T) -> Result<U, DecodeError>,
-) -> Result<Option<Extension<U>>, DecodeError>
+) -> Result<Extension<U>, DecodeError>
 where
     T: for<'a> Decode<'a, Error = der::Error> + Encode,
 {
     let der = e.extn_value.as_bytes();
     let value = keep(strict::<T>(der, &Limits::EXTENSION)?)?;
-    Ok(Some(Extension {
+    Ok(Extension {
         critical: e.critical,
         der: der.to_vec(),
         value,
-    }))
+    })
 }
 
 /// `list`, unless it is empty: RFC 5280 gives each of these lists at least

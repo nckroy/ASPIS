@@ -9,7 +9,7 @@ mod common;
 use std::fs;
 
 use abnf::{Grammar, LoadOptions, vectors};
-use aspis_object_id::ObjectId;
+use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_x509::{CaName, Certificate, DecodeError, Identity, Name, NameError, RealmDomain, Role};
 use common::{CN, Parts, grammars, rdn, tlv};
 
@@ -287,4 +287,32 @@ fn the_grammar_agrees_on_near_misses() {
             }
         }
     }
+}
+
+#[test]
+fn an_object_id_says_whether_it_is_a_node_or_a_workload() {
+    let v8 = Uuid::v8_from_hash(&[0x33; Uuid::LEN]);
+    let v4 = Uuid::from_octets([0x44; Uuid::LEN]);
+    let (minted, one) = (ObjectId::FIRST_MINTED, ObjectId::VERSION_1);
+    let is = |authority, sequence, version, class, random| {
+        let random = Random::from_octets([random; Random::LEN]);
+        let id = ObjectId::from_parts(authority, sequence, version, class, random);
+        let identity = Identity::new(RealmDomain::parse("realm.test").unwrap(), id);
+        (identity.is_node(), identity.is_workload())
+    };
+    let (node, workload, neither) = ((true, false), (false, true), (false, false));
+    assert_eq!(is(v8, 0xf000, one, Class::NODE, 0), node);
+    assert_eq!(is(v8, minted, one, Class::PRINCIPAL, 0), workload);
+    assert_eq!(is(v8, u64::MAX, one, Class::PRINCIPAL, 9), workload);
+    // One field at a time.
+    assert_eq!(is(v4, 0xf000, one, Class::NODE, 0), neither);
+    assert_eq!(is(v8, 0xf001, one, Class::NODE, 0), neither);
+    assert_eq!(is(v8, minted, one, Class::NODE, 0), neither);
+    assert_eq!(is(v8, 0xf000, one + 1, Class::NODE, 0), neither);
+    assert_eq!(is(v8, 0xf000, one, Class::PRINCIPAL, 0), neither);
+    assert_eq!(is(v8, 0xf000, one, Class::NODE, 1), neither);
+    assert_eq!(is(v4, minted, one, Class::PRINCIPAL, 0), neither);
+    assert_eq!(is(v8, minted - 1, one, Class::PRINCIPAL, 0), neither);
+    assert_eq!(is(v8, minted, one + 1, Class::PRINCIPAL, 0), neither);
+    assert_eq!(is(v8, minted, one, Class::GENERAL, 0), neither);
 }

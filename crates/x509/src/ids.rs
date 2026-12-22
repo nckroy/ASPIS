@@ -139,6 +139,12 @@ impl KeyId {
         Self(id)
     }
 
+    /// The identifier with these octets, which a structure claims, if there
+    /// are 20.
+    pub(crate) fn from_octets(octets: &[u8]) -> Option<Self> {
+        octets.try_into().ok().map(Self)
+    }
+
     /// The 20 octets.
     pub const fn as_octets(&self) -> &[u8; Self::LEN] {
         &self.0
