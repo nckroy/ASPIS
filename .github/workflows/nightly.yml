@@ -17,8 +17,8 @@
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, the second after
 # crates/memory-server's and crates/pager's at 20 times (C83), and the third
-# after crates/devices's, crates/pci's and crates/virtio's at 20 times and
-# crates/store's at 5 times.
+# after crates/devices's, crates/pci's, crates/virtio's and crates/manager's
+# at 20 times and crates/store's at 5 times.
 
 name: Nightly
 
@@ -380,15 +380,16 @@ jobs:
       # In shard 3 only, outside its TLC budget, since shard 1's step has no
       # room for them: aspis-devices' changed device trees and aspis-pci's
       # hostile buses (C20b) take 4 seconds each at 20 times on a developer's
-      # machine, and aspis-virtio's hostile devices (C20b) 15 seconds.
+      # machine, aspis-virtio's hostile devices (C20b) 15 seconds, and
+      # aspis-manager's readers of a changing collection (C23) a second.
       # aspis-store's crashes, damage and errors (C22) take over 160 seconds
       # at 20 times there, so they run at 5 times, which takes 50 to 75
       # seconds. Unmeasured on CI, and estimated at about 3 minutes.
-      - name: Seeded device-tree, PCI and virtio runs, 20 times the per-change count, and object-store runs, 5 times
+      - name: Seeded device-tree, PCI, virtio and changes-feed runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 8
         run: |
-          cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio
+          cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio -p aspis-manager
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
         env:
           KSCHED_RUNS_SCALE: "20"

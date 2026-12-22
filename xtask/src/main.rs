@@ -1078,6 +1078,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-session",
                 "-p",
+                "aspis-manager",
+                "-p",
                 "idl",
                 "-p",
                 "idlc",
@@ -1912,6 +1914,8 @@ fn lint() {
         "-p",
         "aspis-session",
         "-p",
+        "aspis-manager",
+        "-p",
         "idl",
         "-p",
         "idlc",
@@ -2010,7 +2014,8 @@ fn lint() {
     // finds its partition with (C22), aspis-devices, aspis-pci and
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
     // drivers' (C20b), aspis-memory, the memory server's policy, and
-    // aspis-pager, the pagers' sweep (C83).
+    // aspis-pager, the pagers' sweep (C83), and aspis-manager, what object
+    // managers share (C23).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2022,7 +2027,7 @@ fn lint() {
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
-            .args(["-p", "aspis-session"])
+            .args(["-p", "aspis-session", "-p", "aspis-manager"])
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
             .args(["-p", "aspis-store", "-p", "aspis-gpt"])
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])

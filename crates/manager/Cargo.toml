@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-manager"
+description = "What ASPIS's object managers share: the answers of aspis.base, and the changes feed of a collection (ADR 0079)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/feed 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The wire codecs, the error envelope and the system errors.
+idl-rt = { workspace = true, features = ["rpc"] }
+# The bindings of aspis.base and aspis.collection.
+aspis-interfaces.workspace = true
+# A session's object, and a stream's batch and end.
+aspis-call.workspace = true
+# The class of an object, from its ID.
+aspis-object-id.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "registry"
+path = "tests/registry.rs"
+
+[[test]]
+name = "feed"
+path = "tests/feed.rs"
+
+[[test]]
+name = "watched"
+path = "tests/watched.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"

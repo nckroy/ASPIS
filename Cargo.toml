@@ -46,6 +46,7 @@ members = [
     "crates/idl-rt",
     "crates/call",
     "crates/session",
+    "crates/manager",
     "crates/idl",
     "crates/interfaces",
     "crates/idl-fixtures",
@@ -129,6 +130,8 @@ aspis-interfaces = { path = "crates/interfaces" }
 # The call protocol's core, and its transport over kernel IPC (C18).
 aspis-call = { path = "crates/call" }
 aspis-session = { path = "crates/session" }
+# What object managers share (ADR 0079, rule 7).
+aspis-manager = { path = "crates/manager" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }
 # The object ID library (ADR 0070, rule 11), without its default

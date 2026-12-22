@@ -269,6 +269,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-manager"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-memory"
 version = "0.1.0"
 
