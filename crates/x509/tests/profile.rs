@@ -30,7 +30,7 @@ fn each_column_is_what_the_library_writes() {
     let columns = columns();
     assert_eq!(columns.len(), PKI.profiles.len());
     for column in columns {
-        let golden = std::fs::read(pki::data(&format!("{}.cer", column.file))).unwrap();
+        let golden = pki::golden(&format!("{}.cer", column.file));
         assert!(column.build() == golden, "{}", column.file);
         assert_eq!(column.check(), Ok(()), "{}", column.file);
     }

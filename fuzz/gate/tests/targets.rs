@@ -196,10 +196,14 @@ fn registry_versions(lock: &str) -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// Versions of crates the product lock also has that only the fuzz lock
-/// may hold, each with the crate that needs it there: none. A version a
-/// fuzz-only crate needs, which no `cargo update --precise` can bring to
-/// the product's, would go here with its reason.
-const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[];
+/// may hold, each with the crate that needs it there: a version a fuzz-only
+/// crate needs, which no `cargo update --precise` can bring to the
+/// product's.
+const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
+    // slh-dsa 0.2.0-rc.5, which certval's `pqc` feature brings, asks for
+    // sha3 0.11. Only `x509-oracle` builds it.
+    ("sha3", "0.11.0"),
+];
 
 /// The fuzz workspace builds the product crates it fuzzes, so the
 /// third-party crates both locks name must be the ones the product ships

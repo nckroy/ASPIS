@@ -7,57 +7,11 @@ mod common;
 
 use aspis_x509::bundle::{MAX_CERTIFICATES, MAX_OCTETS};
 use aspis_x509::{Bundle, Certificate, DecodeError};
+use common::bundles::*;
 use common::pki::PKI;
 use common::tlv;
 
 type D = DecodeError;
-
-/// 1.2.840.113549.1.7.1 and .2: `id-data` and `id-signedData`.
-const DATA: [u8; 11] = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 7, 1];
-const SIGNED_DATA: [u8; 11] = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 7, 2];
-
-/// A bundle's parts, each in DER.
-#[derive(Clone)]
-struct Parts {
-    content_type: Vec<u8>,
-    version: Vec<u8>,
-    digests: Vec<u8>,
-    content: Vec<u8>,
-    certificates: Vec<u8>,
-    signers: Vec<u8>,
-}
-
-impl Parts {
-    fn of(certificates: &[&[u8]]) -> Self {
-        Self {
-            content_type: SIGNED_DATA.to_vec(),
-            version: vec![2, 1, 1],
-            digests: vec![0x31, 0],
-            content: tlv(0x30, &[&DATA]),
-            certificates: tlv(0xa0, certificates),
-            signers: vec![0x31, 0],
-        }
-    }
-
-    fn build(&self) -> Vec<u8> {
-        let data = tlv(
-            0x30,
-            &[
-                &self.version,
-                &self.digests,
-                &self.content,
-                &self.certificates,
-                &self.signers,
-            ],
-        );
-        tlv(0x30, &[&self.content_type, &tlv(0xa0, &[&data])])
-    }
-}
-
-/// An element that isn't a certificate, which a bundle doesn't mind.
-fn opaque(number: u8) -> Vec<u8> {
-    tlv(0x30, &[&[2, 1, number]])
-}
 
 #[track_caller]
 fn refused(what: &str, error: DecodeError, change: impl FnOnce(&mut Parts)) {

@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# The differential of aspis-x509's path validator (ADR 0020, ADR 0083; C28):
+# a second RFC 5280 validator, certval, must accept every path that ASPIS
+# accepts.
+#
+# It is a package of its own, which `cargo xtask test` runs in a command of
+# its own, and not a dependency or dev-dependency of fuzz-gate: certval turns
+# on `hazmat`, `ber` and `pkcs8` in crates that fuzz-gate's targets use, so
+# its tests would no longer check what ASPIS ships. For the same reason,
+# never build it with `-p fuzz-gate` in one command.
+[package]
+name = "x509-oracle"
+description = "The differential of aspis-x509 against certval (ADR 0083)"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+authors = ["Nicole Roy"]
+publish = false
+rust-version = "1.100"
+# Declare each new file in tests/ here: iCloud's conflict copies would
+# otherwise be built as tests.
+autotests = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[dev-dependencies]
+aspis-crypto = { path = "../../crates/crypto", features = ["composite", "sha3"] }
+aspis-object-id = { path = "../../crates/object-id", features = ["authority"] }
+aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
+# The oracle, in fuzz/ only (ADR 0068, rule 3). `pqc` and `rsa` bring the
+# composite of ML-DSA-65 and RSA-3072. Without `std` it has no files, no
+# network and no clock. Pinned exactly, as every oracle is.
+certval = { version = "=0.2.0-rc.6", default-features = false, features = ["pqc", "rsa"] }
+
+[[test]]
+name = "differential"
+path = "tests/differential.rs"

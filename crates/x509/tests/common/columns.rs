@@ -225,7 +225,7 @@ pub fn columns() -> Vec<Column> {
     let root = ca_name("realm", "ASPIS Root CA G1");
 
     let column = |file, key: &str, issuer: &[u8], subject: &[u8], end: &[u8], list| {
-        let golden = std::fs::read(pki::data(&format!("{file}.cer"))).unwrap();
+        let golden = pki::golden(&format!("{file}.cer"));
         let signature = &golden[golden.len() - SIGNATURE..];
         Column {
             file,

@@ -25,7 +25,8 @@ kargs = { path = "../../crates/kargs" }
 idl = { path = "../../crates/idl" }
 idl-rt = { path = "../../crates/idl-rt" }
 # C09's object ID library (ADR 0070), for `object-id-text` and the IDL
-# targets' dictionaries, without the authority derivation's SHA3-256.
+# targets' dictionaries. aspis-x509 below turns on the authority
+# derivation, which neither uses.
 aspis-object-id = { path = "../../crates/object-id", default-features = false }
 aspis-interfaces = { path = "../../crates/interfaces" }
 idl-fixtures = { path = "../../crates/idl-fixtures" }
@@ -93,6 +94,12 @@ aspis-names = { path = "../../crates/names", features = ["server", "testing"] }
 # C21's entropy service logic, for `entropy-core`. `testing` adds the
 # reference model and the script that runs both.
 aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
+# C28's certificates, for the `x509-` targets. `testing` adds the path
+# validator with a stub in place of its signature check, and the example
+# enterprise number. It turns on aspis-object-id's `authority`, which the
+# targets of C09 don't use. Its own differential against certval is in
+# ../x509-oracle, never here.
+aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

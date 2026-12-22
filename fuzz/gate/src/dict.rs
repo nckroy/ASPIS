@@ -984,3 +984,31 @@ pub fn boot_manifest() -> Vec<Vec<u8>> {
     d.extend(be_integers());
     d
 }
+
+/// `x509-certificate`: the elements and the names certificates are made of,
+/// and the identity URI's literals.
+pub fn x509_certificate() -> Vec<Vec<u8>> {
+    let mut d = literals(&["identity-uri"]);
+    d.extend(x509());
+    d.extend(object_id_pieces());
+    d
+}
+
+/// `x509-request`, `x509-crl` and `x509-bundle`: the elements and the names
+/// certificates are made of, and the OBJECT IDENTIFIERs that only these
+/// have, `extensionRequest`, `id-data` and `id-signedData`.
+pub fn x509() -> Vec<Vec<u8>> {
+    use crate::x509_targets::pieces;
+    let mut d = [pieces::der(), pieces::text()].concat();
+    let pkcs = |arc: [u8; 2]| [&[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1][..], &arc].concat();
+    d.extend([pkcs([9, 14]), pkcs([7, 1]), pkcs([7, 2])]);
+    d
+}
+
+/// `x509-path`: what certificates are made of, and the times at which one
+/// starts or ends.
+pub fn x509_path() -> Vec<Vec<u8>> {
+    let mut d = x509();
+    d.extend(crate::x509_targets::pieces::times());
+    d
+}

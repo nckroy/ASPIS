@@ -157,6 +157,29 @@ impl Crl {
         }
         Ok(())
     }
+
+    /// The signed content written again from the values, with the two
+    /// extensions in either order, for the fuzz target ([`crate::fuzz`]).
+    pub(crate) fn written_again(&self) -> [Vec<u8>; 2] {
+        let [key, number] = write_extensions(self.issuer_key, self.number);
+        [[&key, &number], [&number, &key]]
+            .map(|[first, second]| self.write_content(&sequence(&[first, second])))
+    }
+
+    fn write_content(&self, extensions: &[u8]) -> Vec<u8> {
+        content(&self.issuer, &self.updates, &self.revocations, extensions)
+    }
+
+    /// The signed content's octets.
+    pub(crate) fn content(&self) -> &[u8] {
+        self.signed.content()
+    }
+
+    /// The revoked certificates, by ascending serial number. Nobody has
+    /// vouched for them.
+    pub(crate) fn unverified(&self) -> &[Revocation] {
+        &self.revocations
+    }
 }
 
 impl fmt::Debug for Crl {
@@ -361,31 +384,46 @@ impl CrlSpec<'_> {
         let expected = Expectation::of(self.anchor);
         let mut sorted = self.revocations.to_vec();
         sorted.sort_unstable_by_key(|r| r.serial);
-        let list: Vec<u8> = sorted.iter().flat_map(entry).collect();
-        let list = match list.as_slice() {
-            [] => Vec::new(),
-            entries => sequence(&[entries]),
-        };
-        let extensions = sequence(&[
-            &write::extension(
-                &oid::AUTHORITY_KEY_IDENTIFIER,
-                false,
-                &key_id_only(expected.key),
-            ),
-            &write::extension(&oid::CRL_NUMBER, false, &write::integer(self.number)),
-        ]);
-        let content = sequence(&[
-            // Version 2 is written as 1.
-            &write::integer(1),
-            &write::algorithm(),
-            expected.issuer.as_der(),
-            &write::time(self.updates.not_before()),
-            &write::time(self.updates.not_after()),
-            &list,
-            &write::element(context_constructed(0), &[&extensions]),
-        ]);
+        let [key, number] = write_extensions(expected.key, self.number);
+        let extensions = sequence(&[&key, &number]);
+        let content = content(&expected.issuer, &self.updates, &sorted, &extensions);
         Unsigned::new(content, self.anchor.key().clone(), expected)
     }
+}
+
+/// The two extensions of the CRL with this number, of the root with this
+/// key.
+fn write_extensions(key: KeyId, number: u64) -> [Vec<u8>; 2] {
+    let (id, number_id) = (&oid::AUTHORITY_KEY_IDENTIFIER, &oid::CRL_NUMBER);
+    [
+        write::extension(id, false, &key_id_only(key)),
+        write::extension(number_id, false, &write::integer(number)),
+    ]
+}
+
+/// What a root signs: its name, the dates, `revocations` in ascending order,
+/// and `extensions`.
+fn content(
+    issuer: &Name,
+    updates: &Validity,
+    revocations: &[Revocation],
+    extensions: &[u8],
+) -> Vec<u8> {
+    let list: Vec<u8> = revocations.iter().flat_map(entry).collect();
+    let list = match list.as_slice() {
+        [] => Vec::new(),
+        entries => sequence(&[entries]),
+    };
+    sequence(&[
+        // Version 2 is written as 1.
+        &write::integer(1),
+        &write::algorithm(),
+        issuer.as_der(),
+        &write::time(updates.not_before()),
+        &write::time(updates.not_after()),
+        &list,
+        &write::element(context_constructed(0), &[extensions]),
+    ])
 }
 
 /// One revoked certificate's element of the list.

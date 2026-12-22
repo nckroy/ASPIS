@@ -25,25 +25,11 @@ use aspis_x509::{
     RealmDomain, Role, TrustAnchor, UnixTime,
 };
 use common::columns::*;
+use common::paths::*;
 use common::pki::{self, NOW, PKI, dates, public, serial};
 use common::{common_name, id_ce, rfc10073, tlv};
 
-const HTTPS: Purpose<'static> = Purpose::HttpsServer {
-    host: "www.realm.test",
-};
 const PURPOSES: [Purpose<'static>; 3] = [Purpose::RpcNode, Purpose::Workload, HTTPS];
-
-/// A leaf, its CA's certificate, and what is asked of them.
-#[derive(Clone)]
-struct Path {
-    leaf: Column,
-    leaf_by: &'static str,
-    ca: Column,
-    ca_by: &'static str,
-    realm: RealmDomain,
-    purpose: Purpose<'static>,
-    now: i64,
-}
 
 type Outcome = Result<NeedsTree, PathError>;
 
@@ -103,86 +89,6 @@ impl Path {
         };
         assert_eq!(count, expected, "{what}: signatures checked");
     }
-
-    /// The path with one change.
-    fn but(&self, change: impl FnOnce(&mut Self)) -> Self {
-        let mut changed = self.clone();
-        change(&mut changed);
-        changed
-    }
-}
-
-fn path(leaf: &str, ca: &'static str, purpose: Purpose<'static>) -> Path {
-    Path {
-        leaf: column(leaf),
-        leaf_by: ca,
-        ca: column(ca),
-        ca_by: "root",
-        realm: pki::realm(),
-        purpose,
-        now: NOW,
-    }
-}
-
-fn node() -> Path {
-    path("node", "rpc-ca", Purpose::RpcNode)
-}
-
-fn workload() -> Path {
-    path("workload", "rpc-ca", Purpose::Workload)
-}
-
-fn server() -> Path {
-    path("server", "https-ca", HTTPS)
-}
-
-/// A node of the other realm, under this realm's cross-certificate.
-fn partner_node() -> Path {
-    let policy = policies(&[pki::partner_policy().nodes().as_bytes()]);
-    let id = format!("spiffe://partner.test/{}", node_id());
-    let mut leaf = column("node")
-        .with(&id_ce(17), Some((true, san(&[text(0x86, &id)]))))
-        .with(&id_ce(32), Some((false, policy)))
-        .with(&id_ce(35), Some((false, aki("partner-rpc-ca"))))
-        .with(
-            &AIA,
-            Some((false, aia(&ISSUERS, "http://pki.partner.test/rpc-g1.p7c"))),
-        );
-    leaf.parts.issuer = ca_name("partner", "ASPIS RPC CA G1");
-    Path {
-        leaf,
-        leaf_by: "partner-rpc-ca",
-        ca: column("cross"),
-        realm: pki::partner(),
-        ..node()
-    }
-}
-
-/// The text of the node's object ID.
-fn node_id() -> String {
-    format!("{}-000000000000f000-01-0001-0000000000", pki::node())
-}
-
-fn paths() -> [(&'static str, Path); 4] {
-    [
-        ("node", node()),
-        ("workload", workload()),
-        ("server", server()),
-        ("partner's node", partner_node()),
-    ]
-}
-
-/// One extension changed in, added to or removed from a column.
-fn set(column: &mut Column, oid: &[u8], change: Option<(bool, Vec<u8>)>) {
-    *column = column.with(oid, change);
-}
-
-fn set_san(column: &mut Column, names: &[Vec<u8>]) {
-    set(column, &id_ce(17), Some((true, san(names))));
-}
-
-fn date(text: &[u8]) -> Vec<u8> {
-    tlv(0x17, &[text])
 }
 
 // Valid paths.
@@ -191,6 +97,23 @@ fn date(text: &[u8]) -> Vec<u8> {
 fn each_purpose_has_a_valid_path() {
     for (what, path) in paths() {
         path.accepted(what);
+    }
+}
+
+/// The whole table that the fuzz gate's seeds and the differential share.
+#[test]
+fn each_change_has_its_error() {
+    let table = changes();
+    assert!(table.len() > 200, "{}", table.len());
+    for change in &table {
+        let what = format!("{}: {}", change.path, change.what);
+        match change.expected {
+            Ok(()) => change.changed.accepted(&what),
+            Err(error) => change.changed.refused(error, &what),
+        }
+        // The same words, once for each path.
+        let same = |c: &&Change| c.path == change.path && c.what == change.what;
+        assert_eq!(table.iter().filter(same).count(), 1, "{what}");
     }
 }
 
@@ -335,23 +258,6 @@ fn a_leaf_has_exactly_its_profile() {
         }
         path.but(|p| p.leaf.parts.subject = common_name("a node"))
             .refused(PathError::Certificate(E::Subject), what);
-    }
-}
-
-/// The error that names an extension.
-fn extension_error(oid: &[u8]) -> E {
-    match oid {
-        [.., 0x1d, 19] => E::BasicConstraints,
-        [.., 0x1d, 15] => E::KeyUsage,
-        [.., 0x1d, 17] => E::SubjectAltName,
-        [.., 0x1d, 30] => E::NameConstraints,
-        [.., 0x1d, 37] => E::ExtendedKeyUsage,
-        [.., 0x1d, 32] => E::CertificatePolicies,
-        [.., 0x1d, 14] => E::SubjectKeyId,
-        [.., 0x1d, 35] => E::AuthorityKeyId,
-        [.., 0x1d, 31] => E::CrlDistributionPoints,
-        [.., 0x1d, 56] => E::NoRevAvail,
-        _ => E::AuthorityInfoAccess,
     }
 }
 
