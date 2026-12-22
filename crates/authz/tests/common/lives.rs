@@ -63,6 +63,7 @@ pub struct Met {
     keys: AtomicU64,
     crls: AtomicU64,
     moves: AtomicU64,
+    clocks: AtomicU64,
     collected: AtomicU64,
     removed: AtomicU64,
     erased: AtomicU64,
@@ -166,6 +167,11 @@ fn refused<S: Scheme>(life: &Life<S>, e: SetError, stored: bool, met: &Met) {
             more(&met.unfinished);
         }
         SetError::NotNow(_) | SetError::NoSpace => {
+            assert!(!stored);
+            more(&met.refused);
+        }
+        // What the root signed isn't valid at the date that the node has.
+        SetError::Invalid { index: None, .. } if life.machine.look().wrong != 0 => {
             assert!(!stored);
             more(&met.refused);
         }
@@ -298,6 +304,7 @@ pub fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
 /// All goes well from now on, and a new key comes if one is needed.
 pub fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, met: &Met) {
     life.machine.sim().all_well();
+    life.machine.sim().wrong = 0;
     life.idle();
     shop.collected(&life.collected);
     let mut rng = Rng::new(1);
@@ -346,11 +353,21 @@ fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
             66 | 67 => roots.new_key(&mut life, &mut shop, &mut rng, met),
             68 => roots.new_crl(&mut life, met),
             69 if rng.percent(30) => moves(&mut life, &mut roots, met),
-            69 => {}
+            // The node's clock is wrong for a while.
+            69 => {
+                let wrong = rng.below(800 * 86_400) as i64 - 400 * 86_400;
+                life.machine.sim().wrong = wrong;
+                more(&met.clocks);
+            }
             70..92 => read(&mut life, &mut rng),
             92..96 => life.machine.sim().now += rng.below(120 * SECOND),
-            // Days in which nobody comes.
-            96 | 97 => life.machine.sim().now += rng.below(quiet * 86_400) * SECOND,
+            // Days in which nobody comes. The clock is right by then, since a
+            // date that goes on evenly for a day is taken for the true one.
+            96 | 97 => {
+                let mut sim = life.machine.sim();
+                sim.wrong = 0;
+                sim.now += rng.below(quiet * 86_400) * SECOND;
+            }
             power => life.restart(power == 98),
         }
         // The program calls this after every message, unless the next one
@@ -424,7 +441,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
     let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
     println!(
         "{seeds} lives in {:?}: {} epochs, {} starts, {} unfinished, {} unsigned, {} refused, \
-         {} broken, {} that changed nothing, {} new keys, {} new CRLs, {} moves, \
+         {} broken, {} that changed nothing, {} new keys, {} new CRLs, {} moves, {} wrong clocks, \
          {} collected, {} swept, {} erased",
         began.elapsed(),
         count(&met.epochs),
@@ -437,6 +454,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         count(&met.keys),
         count(&met.crls),
         count(&met.moves),
+        count(&met.clocks),
         count(&met.collected),
         count(&met.removed),
         count(&met.erased),
@@ -456,6 +474,7 @@ pub fn lives<S: Scheme>(lives: u64, signer: fn(usize) -> Signer) {
         &met.keys,
         &met.crls,
         &met.moves,
+        &met.clocks,
         &met.collected,
         &met.removed,
         &met.erased,

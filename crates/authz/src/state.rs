@@ -9,7 +9,7 @@
 //!
 //! | Page | What |
 //! |---|---|
-//! | 0 | The header, 792 octets |
+//! | 0 | The header, 840 octets |
 //! | 1 | Which slots of the nodes are used, a bit for each, the first slot's the most significant of the first octet |
 //! | 2 | Which units of the records are used |
 //! | 3–4 | The segments of the audit log: 64 rows of 80 octets |
@@ -40,9 +40,10 @@
 //! | 552 | 2 | The length of the newest body |
 //! | 554 | 205 | The newest root's body (ADR 0084, rule 11), with zeros after it |
 //! | 759 | 1 | 0 |
-//! | 760 | 32 | The hash of the 760 octets before |
+//! | 760 | 48 | How much of its share of the log each has used ([`Share`]): the writers of the four trees, the sweeps, and what deletes the expired, 4 octets of entries and 4 of links each |
+//! | 808 | 32 | The hash of the 808 octets before |
 //!
-//! With no realm, everything from 272 to 759 is 0. The hashes are SHA3-256 over
+//! With no realm, everything from 272 to 807 is 0. The hashes are SHA3-256 over
 //! `aspis.authz.state/1`, an octet for the part, and the part: 0 the header, 1
 //! the nodes' bitmap, 2 the records', 3 the 64 rows, 4 the branches that are
 //! there.
@@ -61,7 +62,10 @@ use aspis_tree::{Addr, Hash, Link, root::RootBody};
 
 use crate::{
     bitmap::Bitmap,
-    limits::{DAY, FOLD, FOLD_FROM, NODES, PAGE, PUBLIC, SEGMENTS, SWEEPS},
+    limits::{
+        CONTENTS, DATE_DRIFT, DAY, FOLD, FOLD_FROM, LINKS, LOG_USUAL, NODES, PAGE, PUBLIC,
+        SEGMENTS, SHARES, SWEEPS, Share,
+    },
     log::Segment,
     octets::{padded, state_hash, take, take_hash, take_u32, take_u64, take_zeros},
 };
@@ -71,7 +75,7 @@ pub const LEN: u64 = 128 * 1024;
 /// The pages that this version uses.
 pub const PAGES: usize = 15;
 /// The header's length in octets.
-pub const HEADER: usize = 792;
+pub const HEADER: usize = 840;
 /// The length of a stored branch that waits.
 const SWEEP: usize = 40;
 /// The kinds of public file.
@@ -80,7 +84,10 @@ pub const PUBLIC_FILES: usize = 8;
 const MAGIC: [u8; 8] = *b"ASPISAZS";
 const FORMAT: u16 = 1;
 const BODY: usize = aspis_tree::root::BODY_MAX;
+/// Where the used shares of the log are in the header.
+const SHARES_AT: usize = 760;
 
+const _: () = assert!(SHARES_AT + SHARES * 8 + Hash::LEN == HEADER);
 const _: () = assert!(PAGES * PAGE <= LEN as usize);
 const _: () = assert!((PAGES - 5) * PAGE == SWEEPS * SWEEP);
 const _: () = assert!(SEGMENTS * Segment::LEN <= 2 * PAGE);
@@ -219,6 +226,15 @@ impl Realm {
     }
 }
 
+/// How much of a share of the log is used.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Used {
+    /// The octets of entries.
+    pub contents: u32,
+    /// Links.
+    pub links: u32,
+}
+
 /// The header.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Header {
@@ -231,6 +247,8 @@ pub struct Header {
     pub parts: [Hash; 4],
     /// How many branches wait.
     pub sweeps: u32,
+    /// How much of the shares of the log is used.
+    pub shares: [Used; SHARES],
 }
 
 impl Header {
@@ -275,6 +293,11 @@ impl Header {
             // 193 or 205.
             out.extend_from_slice(&(body.len() as u16).to_be_bytes());
             out.extend_from_slice(&body);
+            out.resize(SHARES_AT, 0);
+            for used in &self.shares {
+                out.extend_from_slice(&used.contents.to_be_bytes());
+                out.extend_from_slice(&used.links.to_be_bytes());
+            }
         }
         out.resize(HEADER - Hash::LEN, 0);
         let hash = state_hash(0, &[&out]);
@@ -327,11 +350,19 @@ impl Header {
             2 | 3 => Some(Self::realm(rest, kind == 3)?),
             _ => return None,
         };
+        let mut shares = [Used::default(); SHARES];
+        if realm.is_some() {
+            for used in &mut shares {
+                used.contents = take_u32(rest)?;
+                used.links = take_u32(rest)?;
+            }
+        }
         (realm.is_some() || sweeps == 0).then_some(Self {
             ids,
             realm,
             parts,
             sweeps,
+            shares,
         })
     }
 
@@ -403,6 +434,9 @@ pub struct State {
     pub segments: [Option<Segment>; SEGMENTS],
     /// The revoked branches that nobody has swept.
     pub sweeps: Vec<Link>,
+    /// How much of the shares of the log is used, since it last had room for
+    /// usual sets.
+    pub shares: [Used; SHARES],
 }
 
 impl State {
@@ -415,6 +449,7 @@ impl State {
             records: Bitmap::new(),
             segments: [None; SEGMENTS],
             sweeps: Vec::new(),
+            shares: [Used::default(); SHARES],
         }
     }
 
@@ -445,6 +480,53 @@ impl State {
         segments.map(|s| u64::from(s.octets)).sum()
     }
 
+    /// Counts a new entry of so many octets against the usual part of the log,
+    /// or else against a share of the rest. `None` if there is no room.
+    ///
+    /// Past the usual part there is never more than what the shares have
+    /// used, and what the root's sessions wrote.
+    pub(crate) fn take_room(&mut self, share: Share, len: u32) -> Option<()> {
+        let links = self.realm.map_or(0, |r| r.newest.number - r.folded.number);
+        let contents = self.contents();
+        let (new_contents, new_links) = (contents + u64::from(len), links + 1);
+        if new_contents > CONTENTS || new_links > LINKS {
+            return None;
+        }
+        // Erasure and folding give the shares back.
+        for used in &mut self.shares {
+            if contents <= LOG_USUAL.contents {
+                used.contents = 0;
+            }
+            if links <= LOG_USUAL.links {
+                used.links = 0;
+            }
+        }
+        let past = (
+            new_contents > LOG_USUAL.contents,
+            new_links > LOG_USUAL.links,
+        );
+        if past == (false, false) || share == Share::Root {
+            return Some(());
+        }
+        let used = self.shares.get_mut(share.place()?)?;
+        if past.0 {
+            used.contents = used.contents.checked_add(len)?;
+        }
+        if past.1 {
+            used.links = used.links.checked_add(1)?;
+        }
+        let room = share.room();
+        let fits = u64::from(used.contents) <= room.contents && u64::from(used.links) <= room.links;
+        fits.then_some(())
+    }
+
+    /// The latest date of any entry of the log that has one, in seconds since
+    /// 1970.
+    pub(crate) fn latest_date(&self) -> Option<i64> {
+        let dates = self.segments.iter().flatten().filter_map(|s| s.dates);
+        dates.map(|(_, last)| last).max()
+    }
+
     /// The log's oldest segment and its row, if its newest entry was made
     /// more than `keep` days before `today`. An entry without a date counts
     /// from the next one that has a date. If there is none yet, nobody knows
@@ -463,6 +545,22 @@ impl State {
         };
         let kept = i64::from(keep) * DAY;
         (today.saturating_sub(date) > kept).then_some((row, *oldest))
+    }
+
+    /// Whether the log has dates that can't have come yet.
+    pub(crate) fn is_ahead(&self, today: i64) -> bool {
+        self.latest_date()
+            .is_some_and(|latest| latest.saturating_sub(today) > DATE_DRIFT)
+    }
+
+    /// Takes today for each date after it, so that those entries' time counts
+    /// from now. Else nothing would ever be old again.
+    pub(crate) fn not_ahead(&mut self, today: i64) {
+        for segment in self.segments.iter_mut().flatten() {
+            segment.dates = segment
+                .dates
+                .map(|(first, last)| (first.min(today), last.min(today)));
+        }
     }
 
     /// The last link that may be folded in the next commit, if three quarters
@@ -517,6 +615,7 @@ impl State {
             parts: part_hashes(nodes, records, &rows, &branches),
             // At most `SWEEPS`.
             sweeps: self.sweeps.len() as u32,
+            shares: self.shares,
         };
         put(0, &header.encode(), None);
         put(1, nodes, old.map(|o| &o.nodes.octets()[..]));
@@ -565,6 +664,7 @@ impl State {
             records: Bitmap::from_octets(records),
             segments,
             sweeps: branches.chunks(SWEEP).map(|b| link(padded(b))).collect(),
+            shares: header.shares,
         };
         state.check().map_err(StateError::Damaged)?;
         Ok(state)

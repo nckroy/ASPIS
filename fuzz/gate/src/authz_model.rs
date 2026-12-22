@@ -13,7 +13,10 @@
 use crate::tree_model::{self, Body, Digest};
 
 /// The lengths of the state's header, a link, an entry's fields and a row.
-pub const HEADER: usize = 792;
+pub const HEADER: usize = 840;
+/// Where its hash is, and what the log's shares have used.
+const HASH: usize = 808;
+const SHARES: usize = 760;
 pub const LINK: usize = 128;
 pub const HEAD: usize = 48;
 pub const ROW: usize = 80;
@@ -41,7 +44,7 @@ fn zeros(octets: &[u8]) -> bool {
 
 /// The hash that a header with these fields has.
 pub fn header_hash(header: &[u8; HEADER]) -> Digest {
-    let covered = [b"aspis.authz.state/1", &[0][..], &header[..760]].concat();
+    let covered = [b"aspis.authz.state/1", &[0][..], &header[..HASH]].concat();
     libcrux_sha3::sha256(&covered)
 }
 
@@ -54,9 +57,9 @@ pub fn header(h: &[u8; HEADER], takes: Takes<'_>) -> &'static str {
     if h[8..10] != [0, 1] {
         return "format";
     }
-    let whole = h[760..] == header_hash(h) && zeros(&h[11..16]);
+    let whole = h[HASH..] == header_hash(h) && zeros(&h[11..16]);
     match h[10] {
-        1 if whole && zeros(&h[272..760]) => "no-realm",
+        1 if whole && zeros(&h[272..HASH]) => "no-realm",
         2 if whole && is_realm(h, takes) => "realm",
         3 if whole && is_realm(h, takes) => "restored",
         _ => "damaged",
@@ -65,7 +68,7 @@ pub fn header(h: &[u8; HEADER], takes: Takes<'_>) -> &'static str {
 
 fn is_realm(h: &[u8; HEADER], takes: Takes<'_>) -> bool {
     let length = number(h, 552, 2) as usize;
-    if length > 205 || !zeros(&h[554 + length..760]) {
+    if length > 205 || !zeros(&h[554 + length..SHARES]) {
         return false;
     }
     let octets = &h[554..554 + length];

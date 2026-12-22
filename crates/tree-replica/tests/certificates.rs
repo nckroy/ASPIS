@@ -14,7 +14,7 @@ use aspis_tree::{
     record::{self, Date, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
 };
 use aspis_tree_replica::{
-    Certificates, Next, Pins, Problem, Roots, Time,
+    Certificates, Next, Pins, Problem, Roots, Seen, Time,
     certificates::{STARTS, Status},
     source::Refused,
 };
@@ -166,9 +166,7 @@ fn asker(model: &Model) -> Certificates<Model> {
         realm: realm(),
         domain: DOMAIN,
         root_certificate: ROOT_CER,
-        generation: 1,
-        crl_number: 0,
-        accepted: None,
+        seen: Seen::default(),
     };
     let number = Some(EnterpriseNumber::example());
     Certificates::new(Roots::new(model.clone(), number, &pins, 1).unwrap(), 1)

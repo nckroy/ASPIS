@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use aspis_tree::{Item, Key, Prefix, hash};
 use aspis_tree_replica::{
-    Next, Pins, Problem, Replica, Roots, Time, Tree,
+    Next, Pins, Problem, Replica, Roots, Seen, Time, Tree,
     replica::{FOLLOW, STARTS},
     source::Refused,
     tree::Held,
@@ -29,9 +29,7 @@ fn replica(model: &Model) -> Replica<Model> {
         realm: realm(),
         domain: DOMAIN,
         root_certificate: ROOT_CER,
-        generation: 1,
-        crl_number: 0,
-        accepted: None,
+        seen: Seen::default(),
     };
     let number = Some(EnterpriseNumber::example());
     Replica::new(Roots::new(model.clone(), number, &pins, 1).unwrap(), 1)

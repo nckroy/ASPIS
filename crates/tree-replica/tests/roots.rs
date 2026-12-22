@@ -6,7 +6,7 @@
 mod common;
 
 use aspis_crypto::hash::sha3_256;
-use aspis_tree_replica::{Next, Pins, Problem, Roots, Time, source::Refused};
+use aspis_tree_replica::{Next, Pins, Problem, Roots, Seen, Time, source::Refused};
 use aspis_x509::EnterpriseNumber;
 use common::{
     SECOND, at,
@@ -27,14 +27,21 @@ fn pins(root: &[u8]) -> Pins<'_> {
         realm: realm(),
         domain: DOMAIN,
         root_certificate: root,
-        generation: 1,
-        crl_number: 0,
-        accepted: None,
+        seen: Seen::default(),
     }
 }
 
 fn pinned(model: &Model) -> Roots<Model> {
     Roots::new(model.clone(), number(), &pins(ROOT_CER), 1).unwrap()
+}
+
+/// The same program after a restart, with what it had seen.
+fn again(model: &Model, seen: Seen) -> Roots<Model> {
+    let pins = Pins {
+        seen,
+        ..pins(ROOT_CER)
+    };
+    Roots::new(model.clone(), number(), &pins, 1).unwrap()
 }
 
 fn on_trust(model: &Model) -> Roots<Model> {
@@ -62,7 +69,15 @@ fn it_takes_the_newest_root_and_asks_again_within_thirty_seconds() {
         );
         assert_eq!(roots.next(), Next::At(at(35)));
         assert_eq!(roots.realm().unwrap().1.as_str(), DOMAIN);
-        assert_eq!(roots.seen(), (1, 1, Some(sha3_256(TREE_CER))));
+        let root = *roots.newest().unwrap();
+        let seen = Seen {
+            generation: 1,
+            crl_number: 1,
+            accepted: Some(sha3_256(TREE_CER)),
+            root: Some((root.body().epoch(), *root.hash())),
+            forked: false,
+        };
+        assert_eq!(roots.seen(), seen);
         // Nothing happens before that, unless the eventcount advances.
         model.all_well();
         roots.step(at(34));
@@ -287,6 +302,62 @@ fn a_crl_that_revokes_the_key_stops_it_until_a_new_generation() {
     }
 }
 
+/// A restart is no way to show a node an older tree, or to make it forget
+/// that the key signed two histories.
+#[test]
+fn a_restart_forgets_nothing() {
+    let model = Model::new(Papers::first());
+    let mut roots = pinned(&model);
+    let mut old = Vec::new();
+    for n in 1..=3 {
+        model.at().make(&person(n));
+        old.push(model.at().epochs.last().unwrap().root.clone());
+    }
+    rest(&mut roots, at(5));
+    let seen = roots.seen();
+    assert_eq!(seen.root.unwrap().0.get(), 4);
+    let shows = |octets: &Vec<u8>, seen| {
+        model.at().epochs.last_mut().unwrap().root = octets.clone();
+        let mut roots = again(&model, seen);
+        let problem = rest(&mut roots, at(5));
+        (problem, epoch(&roots), roots.seen())
+    };
+    // The root before it, by the same key and with the same papers.
+    let older = (Some(Problem::Older), None, seen);
+    assert_eq!(shows(&old[0], seen), older);
+    assert_eq!(shows(&old[1], seen), older);
+    assert_eq!(shows(&old[2], seen), (None, Some(4), seen));
+
+    // Another history: another root of that epoch, and one after it.
+    let forked = Seen {
+        forked: true,
+        ..seen
+    };
+    let fork = (Some(Problem::Fork), None, forked);
+    model.at().fork();
+    let other = model.at().epochs.last().unwrap().root.clone();
+    assert_eq!(shows(&other, seen), fork);
+    model.at().make(&person(4));
+    let after = model.at().epochs.last().unwrap().root.clone();
+    assert_eq!(shows(&after, seen), fork);
+    // Once it is known, no root of this generation is taken again.
+    for octets in [&old[2], &other, &after] {
+        assert_eq!(shows(octets, forked), fork);
+    }
+    // One that runs says so too.
+    roots.changed();
+    assert_eq!(rest(&mut roots, at(6)), Some(Problem::Fork));
+    assert_eq!(roots.seen(), forked);
+
+    // A newer generation ends it.
+    model.at().replace(Papers::of(2, NEXT, 2), &Asks::default());
+    let mut roots = again(&model, forked);
+    assert_eq!(rest(&mut roots, at(7)), None);
+    let seen = roots.seen();
+    assert_eq!((seen.generation, seen.forked), (2, false));
+    assert_eq!(seen.root.map(|(epoch, _)| epoch.get()), epoch(&roots));
+}
+
 /// What was seen once is never gone back from.
 #[test]
 fn older_keys_and_lists_are_refused() {
@@ -295,7 +366,7 @@ fn older_keys_and_lists_are_refused() {
     let mut roots = pinned(&model);
     assert_eq!(rest(&mut roots, at(5)), None);
     let seen = roots.seen();
-    assert_eq!((seen.0, seen.1), (2, 5));
+    assert_eq!((seen.generation, seen.crl_number), (2, 5));
     let good = model.at().papers.clone();
 
     let second = model.at().epochs.pop().unwrap();
@@ -348,12 +419,12 @@ fn older_keys_and_lists_are_refused() {
     // A node that comes back with what it had seen.
     let model = Model::new(Papers::first());
     let start = |generation, crl_number| {
-        let pins = Pins {
+        let seen = Seen {
             generation,
             crl_number,
-            ..pins(ROOT_CER)
+            ..Seen::default()
         };
-        let mut roots = Roots::new(model.clone(), number(), &pins, 1).unwrap();
+        let mut roots = again(&model, seen);
         rest(&mut roots, at(5))
     };
     assert_eq!(start(1, 1), None);
@@ -400,11 +471,8 @@ fn expired_papers_are_refused_by_those_who_never_saw_them() {
         assert_eq!(rest(&mut runs, at(35)), None);
         assert_eq!(epoch(&runs), Some(2));
         // So does one that starts again and has kept what it saw.
-        let (generation, crl_number, accepted) = runs.seen();
         let kept = Pins {
-            generation,
-            crl_number,
-            accepted,
+            seen: runs.seen(),
             ..pins(&papers.root)
         };
         let mut again = Roots::new(model.clone(), number(), &kept, 1).unwrap();
@@ -466,7 +534,7 @@ fn a_torn_crl_is_read_again() {
     });
     assert_eq!(rest(&mut roots, at(5)), Some(Problem::Crl));
     assert_eq!(rest(&mut roots, at(7)), None);
-    assert_eq!(roots.seen().1, 2);
+    assert_eq!(roots.seen().crl_number, 2);
 }
 
 /// The same with a new key: the root is the old one's, and its papers are the

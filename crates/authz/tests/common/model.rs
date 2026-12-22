@@ -136,6 +136,7 @@ pub struct Log {
     pub newest: u64,
     /// How many commits were looked at.
     commits: u64,
+    /// The true date of each entry, unless the node had none.
     pub dates: BTreeMap<u64, i64>,
     /// The number of the entry that made each epoch.
     pub made: BTreeMap<u64, u64>,
@@ -255,10 +256,10 @@ impl<S: Scheme> Life<S> {
         assert_eq!(newest, before + 1, "one entry for each commit");
         let (link, octets) = check::newest(&sim, &state);
         let entry = Entry::decode(&octets).unwrap();
-        let at = entry.who.at.as_ref().map(|at| at.seconds);
-        self.log.dates.extend(at.map(|at| (newest, at)));
-        // The service may have had a date before, and none for this entry.
+        // When it was in truth, whatever the service's clock said.
+        let at = entry.who.at.as_ref().map(|at| at.seconds - sim.wrong);
         let today = at.or_else(|| sim.today());
+        self.log.dates.extend(today.map(|at| (newest, at)));
         drop(sim);
         let own = entry.who.role.0 == 0;
         assert_eq!(own, entry.who.label.is_empty());
@@ -434,7 +435,7 @@ impl<S: Scheme> Life<S> {
     #[track_caller]
     pub fn make(&mut self, caller: &Caller<'_>, set: &Asks) {
         // Sets come no faster than anybody may send them.
-        self.machine.sim().now += 30 * SECOND;
+        self.machine.sim().now += set.takes();
         let done = self.send(caller, set);
         assert_eq!(done, Ok((self.epoch, true)));
     }

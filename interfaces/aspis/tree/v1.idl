@@ -136,7 +136,9 @@ interface tree {
     /// may be waiting behind it. So a reader counts how old its tree is from
     /// the last answer that was current.
     ///
-    /// `crl_number` is that of the newest CRL, and 0 without a realm.
+    /// `crl_number` is that of the newest CRL, and 0 without a realm. While
+    /// the service reads back whether its last commit was stored, it is the
+    /// one from before.
     [readonly]
     @1 newest() -> (root: bytes<max_root>?, current: bool, crl_number: u64) error(not_yours);
 

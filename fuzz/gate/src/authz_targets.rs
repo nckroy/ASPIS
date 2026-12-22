@@ -152,7 +152,7 @@ pub fn state_kinds(data: &[u8]) -> Vec<&'static str> {
             let mut header = fixed(octets);
             if mode == 1 {
                 let hash = model::header_hash(&header);
-                header[760..].copy_from_slice(&hash);
+                header[808..].copy_from_slice(&hash);
             }
             header_run(&header)
         }
@@ -270,10 +270,12 @@ pub fn state_seeds() -> Seeds {
     push("header-none", input(0, &none));
     push("header-realm", input(0, &realm));
     push("header-later", input(0, &golden("header-later")));
+    push("header-moved-disk", input(0, &golden("header-restored")));
     push("header-cut", input(0, &realm[..700]));
-    push("header-hash", input(0, &put(&realm, 760, &[0; 32])));
+    push("header-hash", input(0, &put(&realm, 808, &[0; 32])));
     push("header-magic", input(1, &put(&realm, 0, b"B")));
     push("header-none-field", input(1, &put(&none, 280, &[1])));
+    push("header-none-share", input(1, &put(&none, 807, &[1])));
     for (name, at, with) in [
         ("format", 9, &[2][..]),
         ("restored", 10, &[3]),
@@ -300,6 +302,9 @@ pub fn state_seeds() -> Seeds {
         ("body-cut", 552, &[0, 192]),
         ("body", 554, &[0]),
         ("last", 759, &[1]),
+        // Any use of a share is one.
+        ("share", 760, &[0xff; 4]),
+        ("share-last", 807, &[1]),
     ] {
         push(&format!("header-{name}"), input(1, &put(&realm, at, with)));
     }
@@ -345,12 +350,12 @@ pub fn state_seeds() -> Seeds {
         );
     }
 
-    for n in [3, 4] {
+    for n in 3..=6 {
         let links = [n, n + 1].map(|n| golden(&format!("link-{n}")));
         let two = [&links[0][96..], &links[1]].concat();
         push(&format!("link-after-{n}"), input(2, &two));
     }
-    for n in 1..=5 {
+    for n in 1..=7 {
         push(
             &format!("entry-{n}"),
             input(4, &golden(&format!("entry-{n}"))),

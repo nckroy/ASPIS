@@ -343,6 +343,15 @@ pub struct Asks {
 }
 
 impl Asks {
+    /// How long a writer waits until it may send such a set again.
+    pub fn takes(&self) -> u64 {
+        let records = self.changes.iter().map(|change| match change {
+            Ask::Put { record, .. } => record.len() + 80,
+            _ => 80,
+        });
+        records.sum::<usize>().div_ceil(1_024).max(1) as u64 * 30 * aspis_authz::world::SECOND
+    }
+
     /// These changes, sorted.
     pub fn new(changes: impl IntoIterator<Item = Ask>) -> Self {
         let mut changes: Vec<_> = changes.into_iter().collect();

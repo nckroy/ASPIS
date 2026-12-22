@@ -13,7 +13,9 @@
 //!   than the realm wants to keep, and folds the oldest links when room for
 //!   links runs out. It needs the date to erase, and not to fold.
 //!
-//! None of it is done but in [`Phase::Serving`].
+//! None of it is done but in [`Phase::Serving`]. **What needs the date waits
+//! until it has gone on evenly for a day** ([`DATE_HOLDS`]), since nothing
+//! brings back what is gone.
 
 use alloc::vec::Vec;
 
@@ -206,18 +208,18 @@ impl<W: World, S: Scheme> Authz<W, S> {
         waits && self.upkeep.sweep_at <= now
     }
 
-    /// Without a date nothing has expired.
+    /// Without a date that can be relied on nothing has expired.
     pub(super) fn collects(&self, now: Time) -> bool {
-        self.today.is_some() && self.upkeep.collect.at() <= now
+        self.sure_of_today(now).is_some() && self.upkeep.collect.at() <= now
     }
 
     /// When there is something to do again, if no message brings it earlier.
-    pub(super) fn next_upkeep(&self) -> Time {
+    pub(super) fn next_upkeep(&self, now: Time) -> Time {
         let mut next = self.upkeep.erase_at;
         if self.state.as_ref().is_some_and(|s| !s.sweeps.is_empty()) {
             next = next.min(self.upkeep.sweep_at);
         }
-        if self.today.is_some() {
+        if self.sure_of_today(now).is_some() {
             next = next.min(self.upkeep.collect.at());
         }
         next
@@ -288,7 +290,8 @@ impl<W: World, S: Scheme> Authz<W, S> {
 
     /// One more piece of the pass. It writes nothing.
     fn look_for_expired(&mut self, turn: Turn) -> Result<(), Trouble> {
-        let Some(today) = self.today else {
+        let now = self.w.now();
+        let Some(today) = self.sure_of_today(now) else {
             return Ok(());
         };
         let top = self.state.as_ref().and_then(|s| s.realm?.top);
@@ -353,7 +356,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             actor: None,
         };
         let writer = Writer::Service;
-        let done = self.make(turn, &SERVICE, &set, writer, &Room::UPKEEP, &Purpose::Next);
+        let done = self.make(turn, &SERVICE, &set, writer, &Purpose::Next);
         let now = self.w.now();
         let collect = &mut self.upkeep.collect;
         match done {
@@ -374,8 +377,9 @@ impl<W: World, S: Scheme> Authz<W, S> {
                     .ready
                     .retain(|(path, _)| gone != Some(Prefix::whole(path)));
             }
-            // One deletion always passes.
+            // One deletion always passes, unless the volume is full.
             Err(SetError::Spread) => collect.most = (count / 2).max(1),
+            Err(SetError::NoSpace) if count > 1 => collect.most = count / 2,
             Err(_) => collect.set_at = now.after(UPKEEP_AGAIN),
         }
         collect.end_pass(now);
@@ -394,9 +398,22 @@ impl<W: World, S: Scheme> Authz<W, S> {
     /// Erases the oldest segment, if it is old enough, and folds links, if
     /// there are too many. Says whether it did either.
     fn erase_some(&mut self, turn: Turn) -> Result<bool, SetError> {
+        let now = self.w.now();
+        let today = self.sure_of_today(now);
+        if let Some(today) = today
+            && self.state().is_some_and(|s| s.is_ahead(today))
+        {
+            // The clock was wrong when they were written. No entry says so,
+            // since the log itself stays as it is.
+            self.apart(turn, |_, state, _| {
+                state.not_ahead(today);
+                Ok(Vec::new())
+            })?;
+            return Ok(true);
+        }
         let state = self.state.take();
         let read = match &state {
-            Some(state) => self.oldest(turn, state),
+            Some(state) => self.oldest(turn, state, today),
             None => Ok((None, None)),
         };
         self.state = state;
@@ -426,7 +443,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
                 unknown_: Default::default(),
             });
             let row = erased.map(|(row, _)| row);
-            let mut files = log(disk, state, drawn, &what, epoch, row, Room::ROOT.log)?;
+            let mut files = log(disk, state, drawn, &what, epoch, row, Share::Root)?;
             if let Some(row) = row {
                 let until = disk.until()?;
                 *disk.dirty = true;
@@ -448,11 +465,12 @@ impl<W: World, S: Scheme> Authz<W, S> {
         &mut self,
         turn: Turn,
         state: &State,
+        today: Option<i64>,
     ) -> Result<(Option<(u8, Segment)>, Option<Point>), Trouble> {
         let Some(realm) = &state.realm else {
             return Ok((None, None));
         };
-        let (today, known) = (self.today, self.upkeep.keep);
+        let known = self.upkeep.keep;
         let mut disk = self.disk(turn);
         let keep = match known {
             Some(keep) => keep,
@@ -541,7 +559,7 @@ fn sweep<W: World>(
     }
     state.sweeps.extend(sweep.left());
     if state.sweeps.len() > SWEEPS {
-        // `Room::sweeps` leaves enough.
+        // What each set may add leaves enough.
         return Err(Trouble::Full.into());
     }
     if items.is_empty() {
@@ -565,7 +583,7 @@ fn sweep<W: World>(
         unknown_: Default::default(),
     });
     let epoch = state.epoch();
-    log(disk, state, drawn, &what, epoch, None, Room::UPKEEP.log)
+    log(disk, state, drawn, &what, epoch, None, Share::Sweeps)
 }
 
 /// Writes an entry of the service's own, and gives the files that it changed.
@@ -576,11 +594,11 @@ fn log<W: World>(
     what: &What<'_>,
     epoch: u64,
     erased: Option<u8>,
-    room: LogRoom,
+    share: Share,
 ) -> Result<Vec<File>, Stop> {
     let who = who(&SERVICE, None, drawn.date);
     debug_assert!(who.role == LoggedRole(0));
-    let newest = drawn.log(disk, state, (what, &who), epoch, erased, room)?;
+    let newest = drawn.log(disk, state, (what, &who), epoch, erased, share)?;
     if let Some(realm) = &mut state.realm {
         realm.newest = newest;
     }

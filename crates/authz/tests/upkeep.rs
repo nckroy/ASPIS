@@ -16,6 +16,7 @@ use aspis_authz::{
     error::{WaitsFor, Why},
     limits::*,
     service::Phase,
+    state::Used,
     world::SECOND,
 };
 use aspis_tree::Key;
@@ -239,9 +240,10 @@ fn upkeep_is_whole_or_not_there_wherever_it_stops() {
                 life.idle();
                 life.check();
                 // What failed is tried again in a minute, and a pass for what
-                // has expired begins in an hour.
+                // has expired begins in an hour. A service that has just
+                // begun waits a day until it relies on the date.
                 life.machine.sim().all_well();
-                for wait in [60, 3_600] {
+                for wait in [60, 3_600, 86_400] {
                     life.machine.sim().now += wait * SECOND;
                     life.idle();
                 }
@@ -553,6 +555,79 @@ fn the_oldest_part_of_the_log_goes() {
     life.check();
 }
 
+/// Nothing goes early because the node's clock was wrong for a while.
+#[test]
+fn a_clock_that_was_set_back_erases_nothing() {
+    let entry = |life: &mut Life<Cheap>, n| life.turn(|s| s.entry(n, true, 0)).well();
+    let mut life = founded();
+    life.make(&REGISTRY, &new_person(1));
+    life.idle();
+    life.machine.sim().wrong = -366 * 86_400;
+    life.make(&REGISTRY, &new_person(2));
+    life.idle();
+    life.machine.sim().wrong = 0;
+    // Days with nobody else, in each of which the service does its work.
+    let day = |life: &mut Life<Cheap>| {
+        life.machine.sim().now += DAYS;
+        life.idle();
+    };
+    for _ in 0..360 {
+        day(&mut life);
+    }
+    assert_eq!(life.log.erased, 0);
+    assert!((1..=3).all(|n| entry(&mut life, n).is_ok()));
+    // The last one counts from the next with a date that can be right. It is
+    // in a segment of its own, since the first is old.
+    life.make(&REGISTRY, &new_person(3));
+    for _ in 0..360 {
+        day(&mut life);
+    }
+    assert_eq!(life.log.erased, 0);
+    for _ in 0..8 {
+        day(&mut life);
+    }
+    assert_eq!(life.log.erased, 4);
+    life.check();
+}
+
+/// Neither because it was ahead. And what was dated then goes too, a year
+/// after somebody could see that it was wrong.
+#[test]
+fn a_clock_that_was_ahead_erases_nothing() {
+    let mut life = founded();
+    let today = life.machine.look().today().unwrap();
+    // A grant that has not expired either.
+    let mut grant = GrantAt::new(object(1), Place(1, 1, 0, 0), 2, 0);
+    grant.expires = Some(today + 30 * 86_400);
+    let head = Head::new(object(1), 1, 1).put(None);
+    life.make(&POLICY, &Asks::new([head, grant.put(None)]).next(2));
+    life.idle();
+    life.machine.sim().wrong = 1_000 * 86_400;
+    let hours = |life: &mut Life<Cheap>, hours| {
+        for _ in 0..hours {
+            life.machine.sim().now += 3_600 * SECOND;
+            life.idle();
+        }
+    };
+    hours(&mut life, 10);
+    life.make(&REGISTRY, &new_person(2));
+    hours(&mut life, 10);
+    life.machine.sim().wrong = 0;
+    hours(&mut life, 48);
+    assert_eq!((life.log.erased, life.collected.len()), (0, 0));
+    life.make(&REGISTRY, &new_person(3));
+    for _ in 0..363 {
+        hours(&mut life, 1);
+        life.machine.sim().now += 23 * 3_600 * SECOND;
+    }
+    assert_eq!((life.log.erased, life.collected.len()), (0, 1));
+    for _ in 0..5 {
+        hours(&mut life, 24);
+    }
+    assert!(life.log.erased >= 3, "{}", life.log.erased);
+    life.check();
+}
+
 /// A quiet realm that keeps its log for ever still has rows for segments.
 #[test]
 fn the_rows_for_segments_never_run_out() {
@@ -579,65 +654,123 @@ fn len_of(act: &dyn Fn(&mut Life<Cheap>)) -> u64 {
     contents(&life) - before
 }
 
-/// Each kind of change may fill the log up to its own limit, to the last
-/// octet and to the last link, and those with more room go on.
+/// How much is used of the shares, on the disk of a service that starts next.
+fn uses(life: &mut Life<Cheap>, shares: [(u64, u64); SHARES]) {
+    life.machine.sim().change_state(|state| {
+        state.shares = shares.map(|(contents, links)| Used {
+            contents: contents as u32,
+            links: links as u32,
+        });
+    });
+}
+
+/// Usual sets fill the log up to their limit, to the last octet and to the
+/// last link. Each other kind of change then has a share of its own, and the
+/// root the rest.
 #[test]
-fn the_logs_four_limits() {
+fn each_share_of_the_log_is_its_owners() {
     let usual = |life: &mut Life<Cheap>| life.send(&REGISTRY, &new_person(2)).map(|_| ());
-    let cutting = |life: &mut Life<Cheap>| {
-        let set = Asks::new([Ask::Revoke(person_path(100).octets().to_vec())]);
+    let person = |life: &mut Life<Cheap>| {
+        let set = Asks::new([gone(0)]);
+        life.send(&REGISTRY, &set).map(|_| ())
+    };
+    let grants = |life: &mut Life<Cheap>| {
+        let set = Asks::new([Ask::Revoke(template_path(0).octets().to_vec())]);
+        life.send(&POLICY, &set).map(|_| ())
+    };
+    let nothing = |life: &mut Life<Cheap>| {
+        let set = Asks::new([gone(77)]);
         life.send(&REGISTRY, &set).map(|_| ())
     };
     let root = |life: &mut Life<Cheap>| life.new_crl(crl(2)).map(|_| ());
     type Act<'a> = &'a dyn Fn(&mut Life<Cheap>) -> Result<(), SetError>;
-    let acts: [(Act<'_>, Room); 3] = [
-        (&usual, Room::USUAL),
-        (&cutting, Room::CUTTING),
-        (&root, Room::ROOT),
+    // The links, the octets and what is used of each share before it, and
+    // whether it fits.
+    type Case<'a> = (Act<'a>, u64, u64, [(u64, u64); SHARES], bool);
+    let full = Err(SetError::LogFull);
+    let of = |act: Act<'_>| len_of(&|life| act(life).unwrap());
+    let (end, more) = (LOG_USUAL, Share::Writers(0).room());
+    let none = [(0, 0); SHARES];
+    let all = [Share::Writers(0); 4].map(|s| (s.room().contents, s.room().links));
+    // All the other writers' shares are used up.
+    let others = |n: usize, used| {
+        let mut shares = none;
+        shares[..4].copy_from_slice(&all);
+        shares[n] = used;
+        shares
+    };
+    let mid = more.contents * 3;
+    #[rustfmt::skip]
+    let cases: [Case<'_>; 17] = [
+        (&usual, end.links - 1, 1 << 20, none, true),
+        (&usual, end.links, 1 << 20, none, false),
+        (&usual, 1_000, end.contents - of(&usual), none, true),
+        (&usual, 1_000, end.contents - of(&usual) + 1, none, false),
+        // A marker of what never was takes nothing away.
+        (&nothing, 1_000, end.contents - of(&nothing), none, true),
+        (&nothing, 1_000, end.contents - of(&nothing) + 1, none, false),
+        (&nothing, end.links, 1 << 20, none, false),
+        // Each tree's writer has the same room, whatever the others used.
+        (&person, 1_000, end.contents + mid, others(1, (more.contents - of(&person), 0)), true),
+        (&person, 1_000, end.contents + mid, others(1, (more.contents - of(&person) + 1, 0)), false),
+        (&person, end.links + 1_500, 1 << 20, others(1, (0, more.links - 1)), true),
+        (&person, end.links + 1_500, 1 << 20, others(1, (0, more.links)), false),
+        (&grants, 1_000, end.contents + mid, others(0, (more.contents - of(&grants), 0)), true),
+        (&grants, 1_000, end.contents + mid, others(0, (more.contents - of(&grants) + 1, 0)), false),
+        (&root, LINKS - 1, 1 << 20, none, true),
+        (&root, LINKS, 1 << 20, none, false),
+        (&root, 1_000, CONTENTS - of(&root), none, true),
+        (&root, 1_000, CONTENTS - of(&root) + 1, none, false),
     ];
-    for (i, (act, room)) in acts.into_iter().enumerate() {
-        let len = len_of(&|life| act(life).unwrap());
-        for (links, octets, fits) in [
-            (room.log.links - 1, 1 << 20, true),
-            (room.log.links, 1 << 20, false),
-            (1_000, room.log.contents - len, true),
-            (1_000, room.log.contents - len + 1, false),
-        ] {
-            let mut life = founded();
-            long_log(&mut life, links, links / 2, octets);
-            life.begin();
-            assert!(life.service.status().log_filling);
-            let done = act(&mut life);
-            let full = Err(SetError::LogFull);
-            assert_eq!(
-                done,
-                if fits { Ok(()) } else { full },
-                "{i}: {links}, {octets}"
-            );
-            life.check();
-            // The next one with the same room finds none, and one with more
-            // room does.
-            life.machine.sim().now += SECOND;
-            if fits && links > 1_000 {
-                let next = Asks::new([gone(3)]);
-                let next = [new_person(3), next, Asks::default()][i].clone();
-                let done = match i {
-                    2 => life.new_crl(crl(3)).map(|_| ()),
-                    _ => life.send(&REGISTRY, &next).map(|_| ()),
-                };
-                assert_eq!(done, full);
-            }
-            if let Some((more, _)) = acts.get(i + 1) {
-                assert_eq!(more(&mut life), Ok(()), "{i}: {links}, {octets}");
-            }
-            life.check();
+    for (i, (act, links, octets, shares, fits)) in cases.into_iter().enumerate() {
+        let mut life = founded();
+        long_log(&mut life, links, links / 2, octets);
+        uses(&mut life, shares);
+        life.begin();
+        assert!(life.service.status().log_filling);
+        let want = if fits { Ok(()) } else { full };
+        assert_eq!(act(&mut life), want, "case {i}");
+        life.check();
+        // Whoever has a share of its own goes on.
+        if i < 7 {
+            assert_eq!(person(&mut life), Ok(()), "case {i}");
         }
+        life.check();
     }
 }
 
-/// The service's own work has a limit too, below the root's.
+/// What the shares have used is forgotten once the log has room for usual
+/// sets again.
 #[test]
-fn sweeps_leave_room_for_the_root() {
+fn a_share_comes_back_when_the_log_has_room() {
+    let used = |life: &Life<Cheap>| life.service.state().unwrap().shares;
+    let mut life = founded();
+    let more = Share::Writers(1).room();
+    long_log(&mut life, 1_000, 500, LOG_USUAL.contents + 100);
+    let mut shares = [(0, 0); SHARES];
+    shares[1] = (more.contents - 10, 7);
+    uses(&mut life, shares);
+    life.begin();
+    // It hears the date.
+    life.idle();
+    let full = Err(SetError::LogFull);
+    assert_eq!(life.send(&REGISTRY, &Asks::new([gone(0)])), full);
+    // The links weren't past their usual part.
+    assert_eq!(used(&life)[1].links, 7);
+    // A year later the old part goes, and what is used with it.
+    life.machine.sim().now += 367 * DAYS;
+    life.idle();
+    assert!(life.log.erased >= 500);
+    life.make(&REGISTRY, &new_person(1));
+    let done = life.send(&REGISTRY, &Asks::new([gone(0)]));
+    assert_eq!(done, Ok((life.epoch, true)));
+    assert_eq!(used(&life), [Used::default(); SHARES]);
+    life.check();
+}
+
+/// The service's own work has shares too.
+#[test]
+fn sweeps_and_collection_leave_room_for_the_root() {
     let revoked = |mut life: Life<Cheap>| {
         for part in 0..5 {
             let all = || (1..=64).map(|n| part * 64 + n);
@@ -648,34 +781,45 @@ fn sweeps_leave_room_for_the_root() {
         life
     };
     let waits = |life: &Life<Cheap>| life.service.state().unwrap().sweeps.len();
-    let room = Room::UPKEEP.log;
+    let room = Share::Sweeps.room();
+    let sweeps = |used| {
+        let mut shares = [(0, 0); SHARES];
+        shares[4] = used;
+        shares
+    };
     // The first piece fits, and then nothing does.
     let mut life = revoked(founded());
-    long_log(&mut life, room.links - 1, 11, 1 << 20);
+    let most = LOG_USUAL.links + 2_100;
+    long_log(&mut life, most, 11, 1 << 20);
+    uses(&mut life, sweeps((0, room.links - 1)));
     life.begin();
     let mut turns = Bound::new(10, 10);
     while waits(&life) == 320 {
         turns.step();
         life.turn(|s| s.background()).well();
     }
-    assert_eq!((waits(&life), links(&life)), (64, room.links));
-    // Folding makes room, and the rest is swept in a minute.
+    assert_eq!((waits(&life), links(&life)), (64, most + 1));
+    // Folding makes room, but not enough while the rest is there.
     life.idle();
-    assert_eq!(waits(&life), 64);
-    assert_eq!(life.log.folded, 10);
-    life.machine.sim().now += 60 * SECOND;
-    life.idle();
-    assert_eq!(waits(&life), 0);
-    life.all_removed();
+    assert_eq!((waits(&life), life.log.folded), (64, 10));
+    assert_eq!(life.new_crl(crl(2)), Ok(life.epoch));
     life.check();
     // 320 leaves in two pieces.
     let entries = 320 * 71;
     let mut life = revoked(founded());
-    long_log(&mut life, 1_000, 11, room.contents - entries);
+    long_log(&mut life, 1_000, 11, LOG_USUAL.contents + 100);
+    uses(&mut life, sweeps((room.contents - entries, 0)));
     life.begin();
     life.idle();
     assert_eq!(waits(&life), 64);
     assert_eq!(life.new_crl(crl(2)), Ok(life.epoch));
+    // Once the old part is erased, the rest is swept.
+    life.machine.sim().now += 400 * DAYS;
+    life.idle();
+    life.machine.sim().now += 60 * SECOND;
+    life.idle();
+    assert_eq!(waits(&life), 0);
+    life.all_removed();
     life.check();
 }
 
@@ -688,6 +832,8 @@ fn a_shorter_time_is_the_way_out_of_a_full_log() {
     // To the last octet, and nearly to the last link.
     long_log(&mut life, LINKS - 1, 10, CONTENTS - len);
     life.begin();
+    // It hears the date.
+    life.idle();
     let full = Err(SetError::LogFull);
     assert_eq!(life.send(&REGISTRY, &new_person(1)), full);
     // Nothing is old enough yet.

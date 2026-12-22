@@ -35,8 +35,9 @@
 //! **The service's own work comes in pieces, at most one after each
 //! message:** it sweeps what a revocation cut off, deletes what has expired,
 //! and erases the audit log's oldest part. Each kind of change may fill the
-//! log up to its own limit ([`limits::Room`]), so a full log still takes a
-//! deletion, and then a new key that keeps the log for a shorter time.
+//! log up to its own limit, and past the usual one each writer has a share
+//! of its own ([`limits::Share`]). So a full log still takes a deletion, and
+//! then a new key that keeps the log for a shorter time.
 //!
 //! **Every turn ends within [`limits::LONGEST_TURN_MS`],** and no page of a
 //! file is touched after a commit.

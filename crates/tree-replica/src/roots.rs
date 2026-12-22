@@ -23,12 +23,15 @@
 //! written yet; defaults 34 and 61 of C30a's notes).
 
 use alloc::vec::Vec;
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroU64};
 
 use aspis_crypto::hash::sha3_256;
 use aspis_interfaces::aspis::tree::v1::types::FileKind;
 use aspis_object_id::ObjectId;
-use aspis_tree::root::{self, Follower, Refusal, SignedRoot, TreeKey, VerifiedRoot};
+use aspis_tree::{
+    Hash,
+    root::{self, Follower, Refusal, SignedRoot, TreeKey, VerifiedRoot},
+};
 use aspis_x509::{
     CaName, Certificate, Crl, EnterpriseNumber, RealmDomain, SerialNumber, TrustAnchor, UnixTime,
     Validity, VerifiedCrl, path::validate_tree_signer,
@@ -53,7 +56,7 @@ const CRL: u32 = 65_536;
 pub(crate) const CALLS: u32 = 1 + 1 + CRL / 8_192 + 2;
 
 /// What a node knows of its realm without asking the service, and what it has
-/// seen before. A later node keeps the last three on its disk (C30b).
+/// seen before.
 #[derive(Clone, Copy, Debug)]
 pub struct Pins<'a> {
     /// The realm.
@@ -62,16 +65,52 @@ pub struct Pins<'a> {
     pub domain: &'a str,
     /// The root's certificate, whose fingerprint a person has compared.
     pub root_certificate: &'a [u8],
-    /// The lowest generation of the key that is taken: the highest that was
-    /// ever seen, or 1.
+    /// What [`Roots::seen`] gave before the last stop, or nothing on a first
+    /// start.
+    pub seen: Seen,
+}
+
+/// What was seen of the realm. **A node keeps it on its disk (C30b), and
+/// begins with it after a restart,** or it could be shown an older tree, in
+/// which a revocation is missing.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Seen {
+    /// The highest generation of the tree's key. No lower one is taken.
     pub generation: u32,
-    /// The lowest number of a CRL that is taken: the highest that was ever
-    /// seen, or 0.
+    /// The highest number of a CRL. No lower one is taken.
     pub crl_number: u64,
     /// SHA3-256 of the certificate of the tree's key that was accepted last,
     /// if there was one. It and the CRL of `crl_number` aren't held to their
     /// dates again.
     pub accepted: Option<[u8; 32]>,
+    /// The epoch and the hash of the last root of `generation` that was taken.
+    pub root: Option<(NonZeroU64, Hash)>,
+    /// The key of `generation` signed two histories.
+    pub forked: bool,
+}
+
+impl Seen {
+    /// Whether a root of the same generation can come after what was seen.
+    /// It remembers a fork.
+    fn allows(&mut self, root: &VerifiedRoot) -> Result<(), Problem> {
+        let Some((epoch, hash)) = self.root else {
+            return if self.forked {
+                Err(Problem::Fork)
+            } else {
+                Ok(())
+            };
+        };
+        let (body, same) = (root.body(), *root.hash() == hash);
+        let follows = body.epoch().get() - 1 != epoch.get() || body.previous() == Some(&hash);
+        self.forked |= (body.epoch() == epoch && !same) || !follows;
+        if self.forked {
+            return Err(Problem::Fork);
+        }
+        if body.epoch() < epoch {
+            return Err(Problem::Older);
+        }
+        Ok(())
+    }
 }
 
 /// Why the newest root wasn't taken, or can't be used. For a log.
@@ -191,6 +230,8 @@ pub struct Roots<W> {
     /// The lowest generation that is taken.
     generation: u32,
     accepted: Option<[u8; 32]>,
+    /// What was seen before this program began.
+    before: Seen,
     list: List,
     key: Option<Key>,
     fetch: Option<Fetch>,
@@ -220,9 +261,10 @@ impl<W: World> Roots<W> {
         let anchor = TrustAnchor::from_root(&root, &domain).map_err(|_| Problem::Anchor)?;
         let mut roots = Self::nothing(w, number, seed);
         roots.whom = Some(Whom::new(pins.realm, anchor));
-        roots.generation = pins.generation.max(1);
-        roots.accepted = pins.accepted;
-        roots.list.number = pins.crl_number;
+        roots.generation = pins.seen.generation.max(1);
+        roots.accepted = pins.seen.accepted;
+        roots.list.number = pins.seen.crl_number;
+        roots.before = pins.seen;
         Ok(roots)
     }
 
@@ -251,6 +293,7 @@ impl<W: World> Roots<W> {
             whom: None,
             generation: 1,
             accepted: None,
+            before: Seen::default(),
             list: List::default(),
             key: None,
             fetch: None,
@@ -291,11 +334,26 @@ impl<W: World> Roots<W> {
         Some((&whom.realm, whom.anchor.name().realm()))
     }
 
-    /// What a node keeps for its next start: the highest generation of the
-    /// tree's key, the highest number of a CRL, and the hash of the key's
-    /// certificate ([`Pins`]).
-    pub const fn seen(&self) -> (u32, u64, Option<[u8; 32]>) {
-        (self.generation, self.list.number, self.accepted)
+    /// What a node keeps for its next start ([`Pins`]). It has to be on the
+    /// disk before anything is decided from [`Self::newest`].
+    pub fn seen(&self) -> Seen {
+        let here = self.whom.as_ref().map(|whom| &whom.follower);
+        let here = here.and_then(|f| Some((f.last()?, f.is_forked())));
+        let of_now = |root: &VerifiedRoot| root.body().generation().get() == self.generation;
+        let (root, forked) = match here.filter(|(root, _)| of_now(root)) {
+            Some((root, forked)) => (Some((root.body().epoch(), *root.hash())), forked),
+            None if self.before.generation == self.generation => {
+                (self.before.root, self.before.forked)
+            }
+            None => (None, false),
+        };
+        Seen {
+            generation: self.generation,
+            crl_number: self.list.number,
+            accepted: self.accepted,
+            root,
+            forked,
+        }
     }
 
     /// What was last wrong, until something goes well again.
@@ -533,6 +591,13 @@ impl<W: World> Roots<W> {
         let root = root
             .verify(&whom.realm, &key.key)
             .map_err(|_| Problem::Root)?;
+        // The follower knows of no root from before this program began.
+        let generation = root.body().generation().get();
+        let last = whom.follower.last();
+        let is_first = last.is_none_or(|last| last.body().generation().get() < generation);
+        if is_first && self.before.generation == generation {
+            self.before.allows(&root)?;
+        }
         whom.follower.accept(&root).map_err(|refusal| {
             if refusal == Refusal::Fork {
                 self.era += 1;

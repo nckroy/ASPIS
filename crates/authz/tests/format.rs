@@ -9,10 +9,17 @@ mod common;
 use aspis_authz::{
     limits::*,
     log::{Entry, HEAD, Head, Link, LogError, Segment},
-    state::{HEADER, Header, State, StateError},
+    service::Phase,
+    state::{HEADER, Header, State, StateError, Used},
+    world::SECOND,
 };
 use aspis_crypto::hash::sha3_256;
-use common::{model::*, papers::*, records::*, sim::Cheap};
+use common::{
+    model::*,
+    papers::*,
+    records::*,
+    sim::{Cheap, authority},
+};
 
 /// A life with three entries in its log.
 fn life() -> Life<Cheap> {
@@ -85,7 +92,8 @@ fn the_header_has_each_field_at_its_place() {
     let body = realm.body.octets();
     assert_eq!(page[552..554], (body.len() as u16).to_be_bytes());
     assert_eq!(page[554..554 + body.len()], body);
-    assert_eq!(page[760..792], hash(0, &page[..760]));
+    assert_eq!(page[760..808], [0; 48]);
+    assert_eq!(page[808..840], hash(0, &page[..808]));
     assert!(page[HEADER..].iter().all(|o| *o == 0));
     // The first slot's bit is the most significant of the first octet.
     let used = |n: u32| pages[1][n as usize / 8] >> (7 - n % 8) & 1 == 1;
@@ -109,9 +117,9 @@ fn no_field_of_a_header_may_be_anything() {
     // And with a right hash, in the field itself.
     let with = |change: &dyn Fn(&mut [u8])| {
         let mut header = good;
-        change(&mut header[..760]);
-        let right = hash(0, &header[..760]);
-        header[760..].copy_from_slice(&right);
+        change(&mut header[..808]);
+        let right = hash(0, &header[..808]);
+        header[808..].copy_from_slice(&right);
         Header::decode(&header)
     };
     assert!(with(&|_| {}).is_ok());
@@ -157,6 +165,22 @@ fn no_field_of_a_header_may_be_anything() {
     for (at, value) in [(10, 3), (319, 9), (320, 9), (407, 2)] {
         assert!(with(&|h| h[at] = value).is_ok(), "{at}");
     }
+    // And what is used of the shares of the log, each at its place.
+    let numbers: Vec<u8> = (1..=12u32).flat_map(u32::to_be_bytes).collect();
+    let header = with(&|h| h[760..808].copy_from_slice(&numbers)).unwrap();
+    let used = |n: u32| Used {
+        contents: 2 * n + 1,
+        links: 2 * n + 2,
+    };
+    assert_eq!(header.shares, [0, 1, 2, 3, 4, 5].map(used));
+    assert_eq!(header.encode()[760..808], numbers);
+    // Without a realm there is no log.
+    let new = Life::<Cheap>::new(1, cheap(TREE));
+    let mut none: [u8; HEADER] = pages(&new)[0][..HEADER].try_into().unwrap();
+    none[807] = 1;
+    let right = hash(0, &none[..808]);
+    none[808..].copy_from_slice(&right);
+    assert!(Header::decode(&none).is_err());
 }
 
 #[test]
@@ -325,15 +349,48 @@ fn a_segments_row() {
     }
 }
 
-/// The same life goes on, until its log has an entry of every kind.
+/// The same life goes on, until its log has an entry of every kind but the
+/// one that says what was erased.
 fn longer(mut life: Life<Cheap>) -> Life<Cheap> {
     assert_eq!(life.new_crl(crl(2)), Ok(4));
     life.machine.sim().signer = cheap(NEXT);
     let person = Ask::put(person_path(3), person_record(3, true), None);
-    let done = life.new_key(&Asks::new([person]), tree(2, NEXT), crl(3));
+    // The realm keeps its log for a week from now on.
+    let days = |days| realm_record(common::records::realm(), days);
+    let week = Ask::put(aspis_tree::Key::Realm.path(), days(7), Some(days(365)));
+    let done = life.new_key(&Asks::new([person, week]), tree(2, NEXT), crl(3));
     assert_eq!(done, Ok(5));
+    // What was revoked is swept.
+    life.idle();
     life.check();
     life
+}
+
+/// It goes on without anybody, until its log is old, and then as another
+/// node's.
+fn restored(mut life: Life<Cheap>) -> Life<Cheap> {
+    life.machine.sim().now += 9 * 86_400 * SECOND;
+    life.idle();
+    life.check();
+    life.machine.sim().moves(8, Some(authority(9)));
+    life.restart(true);
+    life.idle();
+    assert_eq!(life.service.phase(), Phase::Restored);
+    life
+}
+
+/// The links from this one on, and their entries.
+fn log_of(life: &Life<Cheap>, first: u64, out: &mut Vec<(String, Vec<u8>)>) {
+    let sim = life.machine.look();
+    let state = sim.durable_state().unwrap();
+    for number in first..=state.realm.unwrap().newest.number {
+        let octets = sim.durable[&state.ids.links].get((number - 1) * 128, 128);
+        let link = Link::decode(&octets[..].try_into().unwrap()).unwrap();
+        out.push((format!("link-{number}"), octets));
+        let (_, segment) = state.segment_of(number).unwrap();
+        let entry = sim.durable[&segment.id].get(link.at.into(), link.entry_len() as usize);
+        out.push((format!("entry-{number}"), entry));
+    }
 }
 
 /// What a node without a realm has, and what [`life`] left on the disk.
@@ -344,19 +401,30 @@ fn golden_records() -> Vec<(String, Vec<u8>)> {
     out.push(("header-realm".into(), pages(&life)[0][..HEADER].to_vec()));
     let life = longer(life);
     out.push(("header-later".into(), pages(&life)[0][..HEADER].to_vec()));
-    let sim = life.machine.look();
-    let state = sim.durable_state().unwrap();
-    for number in 1..=state.realm.unwrap().newest.number {
-        let octets = sim.durable[&state.ids.links].get((number - 1) * 128, 128);
-        let link = Link::decode(&octets[..].try_into().unwrap()).unwrap();
-        out.push((format!("link-{number}"), octets));
-        let (_, segment) = state.segment_of(number).unwrap();
-        let entry = sim.durable[&segment.id].get(link.at.into(), link.entry_len() as usize);
-        out.push((format!("entry-{number}"), entry));
-    }
+    log_of(&life, 1, &mut out);
+    let state = life.machine.look().durable_state().unwrap();
     let (_, segment) = state.segment_of(1).unwrap();
     out.push(("row".into(), segment.encode().to_vec()));
+    let life = restored(life);
+    out.push(("header-restored".into(), pages(&life)[0][..HEADER].to_vec()));
+    log_of(&life, 7, &mut out);
     out
+}
+
+/// The golden file has every kind of entry, by the number that `aspis.audit`
+/// gives it, and every state of a realm.
+#[test]
+fn the_golden_file_has_every_kind() {
+    let octet = |start: &str, at: usize| -> Vec<u8> {
+        let lines = GOLDEN.lines().filter(|l| l.starts_with(start));
+        let octets = lines.map(|l| l.split_once(' ').unwrap().1);
+        octets
+            .map(|o| u8::from_str_radix(&o[at * 2..at * 2 + 2], 16).unwrap())
+            .collect()
+    };
+    assert_eq!(octet("entry-", 1), [1, 1, 1, 4, 3, 2, 5]);
+    assert_eq!(octet("link-", 1), [1, 1, 1, 4, 3, 2, 5]);
+    assert_eq!(octet("header-", 10), [1, 2, 2, 3]);
 }
 
 const GOLDEN: &str = include_str!("data/golden.txt");

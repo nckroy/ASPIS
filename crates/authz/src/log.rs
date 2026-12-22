@@ -39,7 +39,7 @@
 //! | Offset | Length | Field |
 //! |---|---|---|
 //! | 0 | 1 | Version, 1 |
-//! | 1 | 1 | Bits: 1 there are dates, 2 an entry without a date follows the last dated one, or none has one |
+//! | 1 | 1 | Bits: 1 there are dates, 2 an entry without a date follows the last dated one, or none has one. A date before the log's latest one is wrong, and counts as none |
 //! | 2 | 2 | 0 |
 //! | 4 | 4 | The octets of its entries |
 //! | 8 | 8 | The first entry's number |
@@ -346,7 +346,8 @@ pub struct Segment {
     /// The last one's.
     pub last: u64,
     /// The dates of the first and the last dated entry, in seconds since
-    /// 1970, or `None` if no entry has a date.
+    /// 1970, or `None` if no entry has a date. No date is before that of an
+    /// earlier entry.
     pub dates: Option<(i64, i64)>,
     /// Whether an entry without a date follows the last dated one. It counts
     /// from the next dated one, which is in a later segment.
@@ -437,6 +438,6 @@ pub(crate) struct Added {
     pub number: u64,
     /// The entry's length, within a segment's.
     pub len: u32,
-    /// In seconds since 1970.
+    /// In seconds since 1970, unless it is before the log's latest date.
     pub date: Option<i64>,
 }

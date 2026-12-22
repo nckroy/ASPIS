@@ -17,7 +17,7 @@ use aspis_authz::{
 use aspis_crypto::hash::sha3_256;
 use aspis_interfaces::aspis::tree::v1::types::FileKind;
 use aspis_tree::{Key, root::SignedRoot};
-use common::{model::*, papers::*, records::*, sim::*};
+use common::{full::*, model::*, papers::*, records::*, sim::*};
 
 const MS: u64 = SECOND / 1000;
 const DAY: i64 = 86_400;
@@ -470,6 +470,66 @@ fn a_new_key_follows_an_epoch_that_was_never_signed() {
     life.check();
     let status = life.service.status();
     assert_eq!((status.signed_epoch, status.generation), (3, 2));
+}
+
+/// A new key on an epoch that was never signed may write over the last signed
+/// tree, whose slots that epoch freed. Nobody reads that tree then, whether
+/// the answer to the commit came or not.
+#[test]
+fn nobody_reads_a_signed_tree_that_was_written_over() {
+    let lost = |done| Fate::Silent { done };
+    for (commit, end) in [
+        (Fate::Well(MS), SetError::Unsigned(0)),
+        (lost(true), SetError::Unfinished),
+        (lost(false), SetError::Unfinished),
+    ] {
+        let (mut life, policies) = full::<Cheap>(cheap(TREE));
+        let unsigned = |mut commit: Option<Fate>| {
+            move |_: usize, op| match op {
+                Op::Sign => Fate::Refused,
+                Op::Commit => commit.take().unwrap_or(Fate::Well(MS)),
+                _ => Fate::Well(MS),
+            }
+        };
+        life.machine.sim().reset(unsigned(None));
+        let of = |n: u32| small(n * (policies / 200));
+        let gone = (0..64).map(|n| Ask::delete(of(n).0, &of(n).1));
+        let gone = Asks::new(gone);
+        let next = life.next();
+        assert_eq!(life.send(&POLICY, &gone), Err(SetError::Unsigned(next)));
+        assert!(life.settle(&gone));
+        let path = |n: u32| of(n).0.octets();
+        let prove = |life: &mut Life<Cheap>, n| life.turn(|s| s.prove(&REPLICA, path(n))).well();
+        assert_eq!(prove(&mut life, 1).unwrap().epoch, next - 1);
+
+        life.machine.sim().signer = cheap(NEXT);
+        life.machine.sim().reset(unsigned(Some(commit)));
+        let marks = Asks::new((64..128).map(|n| Ask::Revoke(path(n).to_vec())));
+        let key = tree(2, NEXT);
+        let done = life.turn(|s| replace_key(s, &CEREMONY, &marks, key, EMPTY_CRL));
+        let end = match end {
+            SetError::Unsigned(_) => SetError::Unsigned(next + 1),
+            end => end,
+        };
+        assert_eq!(done.well(), Err(end));
+        let stored = life.settle(&marks);
+        assert_eq!(stored, commit != lost(false));
+        if !stored {
+            life.machine.sim().signer = cheap(TREE);
+        }
+        let mut bound = common::Bound::new(100, 10);
+        while life.service.phase() != Phase::Unsigned {
+            bound.step();
+            life.turn(|s| s.background()).well();
+        }
+        for n in 0..200 {
+            assert_eq!(prove(&mut life, n), Err(ReadError::NotNow), "{end:?}");
+            assert_eq!(life.service.phase(), Phase::Unsigned, "{end:?}");
+        }
+        life.recover();
+        life.check();
+        assert_eq!(prove(&mut life, 1).unwrap().epoch, life.epoch);
+    }
 }
 
 /// A new key at each point where the program can end.

@@ -12,6 +12,7 @@ use aspis_authz::{
     log::{Entry, Link as LogLink},
     state::State,
 };
+use aspis_interfaces::aspis::audit::v1::types::What;
 use aspis_object_id::ObjectId;
 use aspis_tree::{Addr, Item, Key, Link, Node, Path, Prefix, ReadNodes, RecordRef, hash, record};
 
@@ -43,6 +44,13 @@ impl Plain {
         before.next().is_some_and(|(p, _)| p.covers(path))
     }
 
+    /// Whether a marker is on a part of this branch, and not on all of it.
+    fn has_beneath(&self, prefix: &Prefix) -> bool {
+        let mut from = self.markers.range(prefix..);
+        from.next()
+            .is_some_and(|(m, _)| m.bits() > prefix.bits() && prefix.covers(m.first()))
+    }
+
     /// Makes a set, which is known to be right, and gives what its
     /// revocations cut off.
     pub fn apply(&mut self, set: &Asks, epoch: u64) -> Vec<Gone> {
@@ -61,15 +69,16 @@ impl Plain {
                     whole[..octets.len()].copy_from_slice(octets);
                     let bits = octets.len() as u16 * 8;
                     let prefix = Prefix::from_octets(bits, whole).unwrap();
-                    let covered = |m: &Prefix| m.covers(prefix.first()) && m.bits() <= bits;
-                    if self.markers.keys().any(covered) {
+                    if self.is_revoked(prefix.first()) && !self.has_beneath(&prefix) {
                         continue;
                     }
                     let under = |path: &Path| prefix.covers(path);
-                    for (path, record) in self.records.extract_if(.., |path, _| under(path)) {
+                    let places = *prefix.first()..=prefix.last();
+                    let marks = prefix..=Prefix::whole(&prefix.last());
+                    for (path, record) in self.records.extract_if(places, |path, _| under(path)) {
                         gone.push(Gone::Leaf(path.octets(), hash::record(&record).octets()));
                     }
-                    for (m, epoch) in self.markers.extract_if(.., |m, _| under(m.first())) {
+                    for (m, epoch) in self.markers.extract_if(marks, |m, _| under(m.first())) {
                         let len = usize::from(m.bits() / 8);
                         gone.push(Gone::Marker(m.as_octets()[..len].to_vec(), epoch));
                     }
@@ -233,6 +242,16 @@ fn log(sim: &Sim, state: &State, seen: &mut Seen) {
                 let octets = file.get(link.at.into(), link.entry_len() as usize);
                 let entry = Entry::decode(&octets).unwrap();
                 assert_eq!((entry.head.number, entry.head.kind), (number, link.kind));
+                // As `aspis.audit` numbers them.
+                let kind = match entry.what {
+                    What::ChangeSet(_) => 1,
+                    What::Removed(_) => 2,
+                    What::NewKey(_) => 3,
+                    What::NewCrl(_) => 4,
+                    What::Erased(_) => 5,
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(link.kind, kind, "link {number}");
                 assert_eq!((entry.what_hash(), entry.who_hash()), (link.what, link.who));
             }
             seen.0.insert(number, link);

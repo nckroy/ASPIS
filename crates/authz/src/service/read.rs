@@ -102,10 +102,16 @@ impl<W: World, S: Scheme> Authz<W, S> {
             return Err(ReadError::NotYours);
         }
         let signed = self.signed();
+        let state = self.state().and_then(|s| s.realm);
+        // While a lost commit is read back, the state isn't known.
+        let crl_number = match state {
+            Some(realm) => realm.crl_number,
+            None => signed.map_or(0, |s| s.crl_number),
+        };
         Ok(Newest {
             root: signed.map(|s| &s.octets[..]),
             current: self.phase == Phase::Serving && signed.is_some(),
-            crl_number: self.status().crl_number,
+            crl_number,
         })
     }
 

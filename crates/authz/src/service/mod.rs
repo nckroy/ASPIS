@@ -16,7 +16,10 @@ mod upkeep;
 use alloc::{boxed::Box, vec::Vec};
 
 use aspis_object_id::{ObjectId, Uuid};
-use aspis_tree::{Link, root::RootBody, root::TreeKey};
+use aspis_tree::{
+    Link,
+    root::{Date, RootBody, TreeKey},
+};
 
 use aspis_x509::EnterpriseNumber;
 
@@ -30,7 +33,7 @@ use crate::{
     scheme::{Composite, Scheme},
     state::State,
     trust::{Dates, Ends, Tried},
-    world::{Note, Time, World},
+    world::{Note, SECOND, Time, World},
 };
 use start::Stage;
 use upkeep::Upkeep;
@@ -99,6 +102,8 @@ struct Signed<V> {
     octets: Vec<u8>,
     verified: V,
     top: Option<Link>,
+    /// The number of the CRL that is stored with it.
+    crl_number: u64,
     /// Whether the tree under it can still be read. A set that is made on an
     /// epoch which was never signed may use this tree's slots again.
     whole: bool,
@@ -153,6 +158,9 @@ pub struct Authz<W: World, S: Scheme = Composite> {
     dates: Option<Dates>,
     /// What the date was when it was last asked for, in seconds since 1970.
     today: Option<i64>,
+    /// A date, and when it was, from which on every later one has gone on
+    /// evenly.
+    even_from: Option<(i64, Time)>,
     /// When to ask for it again.
     look_at: Time,
     /// The last papers that somebody brought, and how far their check came.
@@ -183,6 +191,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             node: None,
             dates: None,
             today: None,
+            even_from: None,
             look_at: Time(0),
             tried: Tried::default(),
             rates: Rates::default(),
@@ -282,7 +291,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
             Phase::Serving if self.collects(now) => self.collect(turn),
             Phase::Serving if self.upkeep.erase_at <= now => self.erase(turn),
             Phase::Unsigned => Next::At(self.retry.at.min(self.look_at)),
-            Phase::Serving => Next::Idle(Some(self.look_at.min(self.next_upkeep()))),
+            Phase::Serving => Next::Idle(Some(self.look_at.min(self.next_upkeep(now)))),
             _ => Next::Idle(self.has_realm().then_some(self.look_at)),
         }
     }
@@ -292,10 +301,36 @@ impl<W: World, S: Scheme> Authz<W, S> {
     fn look_at_the_date(&mut self) -> Next {
         let was = self.status();
         let now = self.w.now();
-        self.today = self.w.date(now.after(SMALL_LIMIT)).map(|d| d.seconds());
+        let date = self.w.date(now.after(SMALL_LIMIT));
+        self.hear(date);
         self.look_at = self.w.now().after(LOOK_AGAIN);
         self.tell(&was);
         Next::Now
+    }
+
+    /// Takes this for the date, and compares it with those before.
+    fn hear(&mut self, date: Option<Date>) {
+        self.today = date.map(|d| d.seconds());
+        let now = self.w.now();
+        if let Some(date) = self.today {
+            let even = self.even_from.is_some_and(|(from, at)| {
+                // In seconds, a u64 of nanoseconds fits.
+                let passed = (now.since(at) / SECOND) as i64;
+                date.abs_diff(from.saturating_add(passed)) <= DATE_DRIFT as u64
+            });
+            if !even {
+                self.even_from = Some((date, now));
+            }
+        }
+    }
+
+    /// The date, if it has gone on evenly for long enough to delete something
+    /// by it.
+    fn sure_of_today(&self, now: Time) -> Option<i64> {
+        let even = self
+            .even_from
+            .is_some_and(|(_, at)| now.since(at) >= DATE_HOLDS);
+        self.today.filter(|_| even)
     }
 
     /// Tells whoever waits that `status` would say something else now than
