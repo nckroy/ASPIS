@@ -26,7 +26,8 @@ const BADGES: usize = 4;
 const CELLS: usize = 4 * ACCOUNTS;
 const MARKS: usize = ACCOUNTS;
 
-/// The server's limits. Its answers hold no capabilities.
+/// The server's limits. Its answers hold no capabilities: [`giving`] is for
+/// those that do.
 pub const LIMITS: Limits = Limits {
     slots: 48,
     runtime_slots: 16,
@@ -89,19 +90,105 @@ macro_rules! no_streams {
     };
 }
 
+/// For a server whose answers carry capabilities: registers, interrupts,
+/// memory or eventcounts.
+///
+/// The runtime keeps an answer until its call's deadline has passed, with
+/// copies of its capabilities. So a client's account has room for those of
+/// one whole setup, and for a second one right after it.
+pub mod giving {
+    use super::*;
+
+    /// Clients, each with a grant of its own.
+    pub const GRANTS: usize = 8;
+    const ACCOUNTS: usize = GRANTS + 1;
+    const BADGES: usize = 4;
+    const CELLS: usize = 40;
+    const MARKS: usize = ACCOUNTS;
+
+    /// The server's limits, no larger than a few clients' setups at once
+    /// need. The tables take 60 KB, and while the server starts there are
+    /// four of them on the stack for a moment, so a program asks for a main
+    /// stack of 512 KiB (`programs/pcie/build.rs`).
+    pub const LIMITS: Limits = Limits {
+        slots: 72,
+        runtime_slots: 16,
+        grants: GRANTS as u8,
+        issued: 0,
+        badges: Bound {
+            floor: 2,
+            max: BADGES as u8,
+        },
+        held: Bound { floor: 1, max: 8 },
+        streams: Bound { floor: 0, max: 0 },
+        cells: Table {
+            total: CELLS as u16,
+            floor: 2,
+            max: 12,
+        },
+        marks: Table {
+            total: MARKS as u16,
+            floor: 1,
+            max: 1,
+        },
+        // A badge is a session, so a server can tell its sessions apart.
+        badges_per_session: 1,
+        cells_per_badge: 12,
+        marks_per_badge: 1,
+        streams_per_session: 0,
+        spilled_per_account: 0,
+        spare_replies: 0,
+        expiry_per_message: 4,
+    };
+
+    /// The tables that [`LIMITS`] needs.
+    pub type Tables<'s> =
+        Server<'s, Rt, Bootstrap, GRANTS, ACCOUNTS, { ACCOUNTS * BADGES }, 0, CELLS, MARKS>;
+
+    /// Starts serving, as [`start`](super::start) does, but leaves it to the
+    /// program to say that it is ready.
+    pub fn start<'s>(
+        p: &mut Process<'s, '_>,
+        endpoint: &str,
+        served: &'static [Served],
+    ) -> Tables<'s> {
+        announced(p, endpoint, served, LIMITS)
+    }
+}
+
 /// Starts serving on the endpoint that CAPS names `endpoint`: hands the root
 /// server the session that mints grants, and says that the process is ready.
 /// [`serve`] does the rest.
 pub fn start<'s>(p: &mut Process<'s, '_>, endpoint: &str, served: &'static [Served]) -> Tables<'s> {
+    let server = announced(p, endpoint, served, LIMITS);
+    p.ready();
+    server
+}
+
+/// A server of these limits and tables, whose grant minter the root server
+/// has.
+fn announced<
+    's,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+>(
+    p: &mut Process<'s, '_>,
+    endpoint: &str,
+    served: &'static [Served],
+    limits: Limits,
+) -> Server<'s, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS> {
     let parts = Parts {
         endpoint: p.named(endpoint),
         reply: p.make(Kind::Reply),
-        limits: LIMITS,
+        limits,
         epoch: p.run,
         long: None,
         served,
     };
-    let mut server = match Tables::start(parts, p.caller, Bootstrap) {
+    let mut server = match Server::start(parts, p.caller, Bootstrap) {
         Ok(s) => s,
         Err(e) => panic!("the server doesn't start: {e:?}"),
     };
@@ -113,12 +200,21 @@ pub fn start<'s>(p: &mut Process<'s, '_>, endpoint: &str, served: &'static [Serv
     if let Err(e) = p.manager().announce(CapArg::Move(minter), limit()) {
         panic!("announce: {e:?}");
     }
-    p.ready();
     server
 }
 
 /// Serves for good.
-pub fn serve<V: Service<CSlot>>(server: &mut Tables<'_>, service: &mut V) -> ! {
+pub fn serve<
+    V: Service<CSlot>,
+    const G: usize,
+    const A: usize,
+    const N: usize,
+    const CELLS: usize,
+    const MARKS: usize,
+>(
+    server: &mut Server<'_, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS>,
+    service: &mut V,
+) -> ! {
     let mut buf = [0; MAX_INLINE];
     loop {
         match server.turn(service, &mut buf) {

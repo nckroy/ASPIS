@@ -115,6 +115,8 @@ fn the_boot_tests_tables_pass() {
         FORGED,
         test_devices::PROGRAM,
         "device-manager",
+        "pcie",
+        "virtio-rng",
         "watchdog",
         "power-key",
     ]);

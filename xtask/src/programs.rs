@@ -99,12 +99,22 @@ const fn program(package: &'static str, name: &'static str) -> Program {
 
 /// The device manager and the drivers (C20b).
 const DEVICE_MANAGER: Program = program("aspis-device-manager", "device-manager");
+const PCIE: Program = program("aspis-pcie", "pcie");
+const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
 
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
-const PRODUCTION: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, WATCHDOG, POWER_KEY];
+const PRODUCTION: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    WATCHDOG,
+    POWER_KEY,
+    // Its entry comes with the entropy service (C21).
+    VIRTIO_RNG,
+];
 
 /// The test image's programs: the test root program, as the root server;
 /// the child it spawns, with its dirty-tail copy (C17b); and the server and
@@ -158,8 +168,10 @@ pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, program("aspis-test-entry", "te
 pub const DEVICE_TEST: &[Program] = &[
     ROOT_SERVER,
     DEVICE_MANAGER,
+    PCIE,
     WATCHDOG,
     POWER_KEY,
+    VIRTIO_RNG,
     program("aspis-test-device", "test-device"),
 ];
 

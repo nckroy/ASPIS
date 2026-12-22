@@ -157,10 +157,13 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-call",
+ "aspis-devices",
  "aspis-interfaces",
  "aspis-rt",
  "aspis-session",
+ "aspis-virtio",
  "idl-rt",
+ "zeroize",
 ]
 
 [[package]]
@@ -347,6 +350,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-pcie"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-devices",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-pci",
+ "aspis-rt",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-power-key"
 version = "0.1.0"
 dependencies = [
@@ -479,6 +496,7 @@ name = "aspis-test-device"
 version = "0.1.0"
 dependencies = [
  "aspis-boot",
+ "aspis-call",
  "aspis-devices",
  "aspis-driver",
  "aspis-interfaces",
@@ -522,6 +540,18 @@ dependencies = [
 [[package]]
 name = "aspis-virtio"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-virtio-rng"
+version = "0.1.0"
+dependencies = [
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
 
 [[package]]
 name = "aspis-watchdog"

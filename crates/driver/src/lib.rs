@@ -10,6 +10,11 @@
 //! - [`server`]: a server with a few clients and no streams, on the main
 //!   thread;
 //! - [`irq`]: an interrupt, with the eventcount that it advances;
+//! - [`reporter`]: the PCIe driver's session with the device manager;
+//! - [`pci`]: a PCIe function, as its driver has it;
+//! - [`virtio`](mod@virtio): a virtio device of such a function: its
+//!   registers, the memory that it shares, and its start;
+//! - [`rng`]: a virtio random number generator;
 //! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
 //!   general-purpose I/O (GPIO) controller that the power key is on, tested
 //!   on the host against models.
@@ -26,9 +31,13 @@
 
 pub mod gwdt;
 pub mod irq;
+pub mod pci;
 pub mod pl061;
 pub mod process;
+pub mod reporter;
+pub mod rng;
 pub mod server;
+pub mod virtio;
 
 pub use process::{Calls, Process, limit, now_ms, opts, sleep_ms, stay, with};
 

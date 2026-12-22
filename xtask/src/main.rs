@@ -1011,7 +1011,8 @@ fn crypto_tests() {
 
 /// What the drivers say in every production boot, before the boot is complete
 /// or after it.
-const DRIVERS_READY: [&str; 2] = [
+const DRIVERS_READY: [&str; 3] = [
+    "pcie: ready: 4 functions, scanned in ",
     "watchdog: ready: the watchdog is not armed",
     "power-key: ready: ",
 ];

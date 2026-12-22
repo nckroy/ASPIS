@@ -393,6 +393,8 @@ const RESTARTS: Run = Run {
 
 /// The line of the power key's driver for one press.
 const PRESSED: &str = "power-key: the power key was pressed";
+/// What `t-entropy` says when a new run of its driver met a new demand.
+const GAVE: &str = "t-entropy: a new session gave 512 octets";
 
 /// The device manager and the drivers that it starts, on every device they
 /// drive (C20b; ADR 0075).
@@ -405,6 +407,12 @@ const PRESSED: &str = "power-key: the power key was pressed";
 /// - `t-report` begins a report to the device manager, which is then started
 ///   again. The report must start anew and go through, and the drivers keep
 ///   their runs.
+/// - The PCIe driver finds QEMU's functions, and `virtio-rng` gives
+///   `t-entropy` 4,096 octets. Five more runs of it do so again.
+/// - `virtio-rng-1` misbehaves in one run after the other, and its next run
+///   always works (`programs/test-device/src/virtio_rng_1.rs`).
+/// - A new run of the PCIe driver, which nobody calls at that time, brings
+///   new runs of its functions' drivers.
 /// - What the root server's jobs hold is the same after all of that: a run's
 ///   devices went back.
 const DEVICES: Run = Run {
@@ -424,6 +432,25 @@ const DEVICES: Run = Run {
         "entry power-key: run 2, running and ready",
         "entry t-watchdog: run 1, running and ready",
         "entry t-report: run 1, running and ready",
+        // The disk, both random number generators and the network.
+        "pcie: function 1.0, 1af4:1042, has role 2",
+        "pcie: function 2.0, 1af4:1044, has role 1",
+        "pcie: function 3.0, 1af4:1041, has role 4",
+        "pcie: function 4.0, 1af4:1044, has role 5",
+        "pcie: ready: 5 functions, scanned in ",
+        "pcie: ready: 5 functions, scanned again in ",
+        "t-no-role: the role 99 has no function",
+        "t-entropy: 4096 octets came, and no word twice",
+        "virtio-rng: ready: the device 0x0010 is behind an IOMMU",
+        "virtio-rng: gave samples 8 times, with ",
+        "has the table, and stays with pcie",
+        "virtio-rng-1: run 2: the device lost its memory: ",
+        "virtio-rng-1: run 3: the device has room for ",
+        "ended virtio-rng-1 run 3: exit status 0",
+        "entry pcie: run 2, running and ready",
+        "entry t-no-role: run 1, running and ready",
+        "entry t-entropy: run 1, running and ready",
+        "entry virtio-rng-1: run 5, running and ready",
     ],
     order: &[
         ("ready device-manager run 1", "started power-key run 1"),
@@ -444,6 +471,9 @@ const DEVICES: Run = Run {
         // A new device manager asks for them, and leaves them running.
         "started watchdog run 3",
         "started power-key run 3",
+        // Not ready within the 5 s, or 10 s, that they have.
+        "late virtio-rng",
+        "late pcie",
     ],
     script: &[
         ("the watchdog is armed, and its driver may end", "jobs"),
@@ -460,19 +490,41 @@ const DEVICES: Run = Run {
         }),
         ("t-report: the repeated report went through whole", "jobs"),
         ("jobs of t-watchdog: ", "entries"),
-        ("entry t-report: run 1, running and ready", "reboot"),
+        ("entry t-report: run 1, running and ready", {
+            "restart virtio-rng-1"
+        }),
+        ("virtio-rng-1: run 2 is done", "restart virtio-rng-1"),
+        ("ended virtio-rng-1 run 3: ", "start virtio-rng-1"),
+        ("virtio-rng-1: run 4 is done", "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart pcie"),
+        (GAVE, "jobs"),
+        ("jobs of t-entropy: ", "entries"),
+        ("entry virtio-rng: run 7, running and ready", "reboot"),
     ],
-    soon: &[(PRESSED, 10)],
-    times: &[(PRESSED, 2)],
+    soon: &[(PRESSED, 10), (GAVE, 10)],
+    times: &[(PRESSED, 2), (GAVE, 6)],
     steady: &[
         "jobs of the root server: ",
         "jobs of device-manager: ",
         "jobs of watchdog: ",
         "jobs of power-key: ",
         "jobs of t-watchdog: ",
+        "jobs of pcie: ",
+        "jobs of t-no-role: ",
+        "jobs of t-entropy: ",
     ],
-    end: End::Line("No power object until C72"),
-    qemu: &["-action", "watchdog=none"],
+    end: End::Line("No reboot until C72's shutdown thread is built"),
+    qemu: &[
+        "-action",
+        "watchdog=none",
+        // The second random number generator.
+        "-device",
+        "virtio-rng-pci,disable-legacy=on,iommu_platform=on",
+    ],
     ..EMPTY
 };
 

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entries of the boot test's device runs (C20b) that aren't drivers:
-//! one program, which the root server starts under many names. The table
+//! The entries of the boot test's device runs (C20b) that aren't drivers, and
+//! a driver that misbehaves: one program, which the root server starts under many names. The table
 //! that says how is in `tools/boot-manifest/src/test_devices.rs`, and the
 //! runs in `xtask/src/boot_test.rs`.
 //!
@@ -20,8 +20,11 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-device is a test program: `cargo xtask boot-test` builds it");
 
+mod t_entropy;
+mod t_no_role;
 mod t_report;
 mod t_watchdog;
+mod virtio_rng_1;
 
 use aspis_boot::env;
 use aspis_driver::with;
@@ -30,8 +33,11 @@ use aspis_rt::start::Start;
 fn main(start: &mut Start<'_>) -> u64 {
     let behavior = env::get(start.environment(), "BEHAVIOR").unwrap_or(&[]);
     match behavior {
+        b"t-entropy" => with(start, "t-entropy", t_entropy::run),
+        b"t-no-role" => with(start, "t-no-role", t_no_role::run),
         b"t-report" => with(start, "t-report", t_report::run),
         b"t-watchdog" => with(start, "t-watchdog", t_watchdog::run),
+        b"virtio-rng-1" => with(start, "virtio-rng-1", virtio_rng_1::run),
         _ => panic!("an unknown behavior"),
     }
 }

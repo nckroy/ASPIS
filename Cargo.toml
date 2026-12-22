@@ -54,6 +54,8 @@ members = [
     "crates/idl-fixtures",
     "programs/root-server",
     "programs/device-manager",
+    "programs/pcie",
+    "programs/virtio-rng",
     "programs/watchdog",
     "programs/power-key",
     "programs/test-root",
@@ -123,6 +125,9 @@ aspis-boot = { path = "crates/boot" }
 aspis-driver = { path = "crates/driver" }
 # The device manager's logic (ADR 0075; C20b).
 aspis-devices = { path = "crates/devices" }
+# The PCIe driver's logic, and the virtio drivers' library (ADR 0075; C20b).
+aspis-pci = { path = "crates/pci" }
+aspis-virtio = { path = "crates/virtio" }
 kvm = { path = "crates/kvm" }
 kjob = { path = "crates/kjob" }
 initfs = { path = "crates/initfs" }
