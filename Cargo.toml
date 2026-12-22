@@ -12,6 +12,7 @@ members = [
     "crates/kmem",
     "crates/kcap",
     "crates/kirq",
+    "crates/ksmmu",
     "crates/ksched",
     "crates/kipc",
     "crates/kvm",

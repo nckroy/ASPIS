@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-ksmmu"
+description = "The ASPIS kernel's SMMUv3 logic (ADR 0075), tested on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/caps 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Only `msi::Rid`, the PCIe requester ID, which MSIs and DMA name alike.
+kirq.workspace = true
+
+[[test]]
+name = "caps"
+path = "tests/caps.rs"
+
+[[test]]
+name = "encode"
+path = "tests/encode.rs"
+
+[[test]]
+name = "queue"
+path = "tests/queue.rs"
+
+[[test]]
+name = "event"
+path = "tests/event.rs"
+
+[[test]]
+name = "size"
+path = "tests/size.rs"
+
+[[test]]
+name = "idmap"
+path = "tests/idmap.rs"

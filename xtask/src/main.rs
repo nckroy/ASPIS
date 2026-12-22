@@ -959,6 +959,8 @@ fn test(host_only: bool) {
                 "-p",
                 "kirq",
                 "-p",
+                "aspis-ksmmu",
+                "-p",
                 "ksched",
                 "-p",
                 "kipc",
@@ -1738,6 +1740,8 @@ fn lint() {
         "-p",
         "kirq",
         "-p",
+        "aspis-ksmmu",
+        "-p",
         "ksched",
         "-p",
         "kipc",
@@ -1878,8 +1882,8 @@ fn lint() {
     // aspis-call, the call protocol every server and client runs (C18),
     // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
-    // and workers run (C71), and aspis-boot, the root server's boot logic
-    // (C19).
+    // and workers run (C71), aspis-boot, the root server's boot logic
+    // (C19), and aspis-ksmmu, the kernel's SMMUv3 logic (C20a).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1892,7 +1896,7 @@ fn lint() {
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
             .args(["-p", "aspis-session"])
-            .args(["-p", "aspis-kfuzz", "-p", "aspis-boot"])
+            .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",

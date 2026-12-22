@@ -238,6 +238,13 @@ name = "aspis-kil-format"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-ksmmu"
+version = "0.1.0"
+dependencies = [
+ "kirq",
+]
+
+[[package]]
 name = "aspis-ksyms"
 version = "0.1.0"
 dependencies = [
