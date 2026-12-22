@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The key service against its model, with a crash at each operation and a
+//! The key service against its model (ADR 0086, ADR 0087), with a crash at each operation and a
 //! start after it: once for every operation of a fixed life, and in seeded
 //! runs, 1,000 per change, times `KEYS_RUNS_SCALE` if it is set. A failure
 //! prints its seed, and `KEYS_SEED=<seed>` runs that one alone.
@@ -22,8 +22,8 @@ use aspis_keys::{About, Page, Purpose, ROWS};
 use aspis_object_id::{ObjectId, Uuid};
 use common::model::*;
 
-/// What a start must do, from the plan's tables. It shares nothing with the
-/// service's own decision.
+/// What a start must do, from the tables of ADR 0087, rules 3 and 4. It
+/// shares nothing with the service's own decision.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Expected {
     /// The slot can't be used.

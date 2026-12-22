@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What each stored key is for.
+//! What each stored key is for (ADR 0086, rule 7).
 
 use aspis_interfaces::aspis::keys::record::v1::types;
 
 /// The one thing a stored key signs. The genesis key isn't one of them: it
 /// is in the slot, and nobody may ask for it.
 ///
-/// Three purposes have the empty context, which RFC 9881's certificates and
-/// TLS 1.3 need. What keeps those apart is the octets that are signed, and
-/// that each purpose has a key of its own.
+/// **Three purposes have the empty context,** which certificates (RFC 10073,
+/// section 5.2) and TLS 1.3 need. So a context doesn't tell their signatures
+/// apart. What does is that each purpose has a key of its own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Purpose {
     /// The node's operational key (ADR 0029).

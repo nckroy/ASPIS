@@ -79,7 +79,7 @@
 //!   heap memory: rsa leaves key material in blocks it has freed, and even
 //!   a dropped key leaves a copy of one prime there. Every process that
 //!   holds an RSA private key therefore clears memory as it frees it, with
-//!   an allocator that C25 builds.
+//!   `aspis-rt`'s allocator (`aspis_rt::heap`).
 //! - **Errors carry no data** ([`Error`]), so nothing secret leaks through
 //!   one.
 //!

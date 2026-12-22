@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The key service itself, as one thread runs it.
+//! The key service itself, as one thread runs it (ADR 0086, rules 8 to 14;
+//! ADR 0087, rules 3 to 7).
 //!
 //! The program calls [`Keys::work`] at its start, after each message, and
 //! whenever the time that it gave has come or the searching thread is done.

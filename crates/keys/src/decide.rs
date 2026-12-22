@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What a start finds: this machine's own disk, or one that needs a new
-//! identity.
+//! identity (ADR 0087, rules 3 and 4).
 //!
 //! **Only what can be seen counts.** A copied disk without a serial, on a
 //! platform that doesn't number a machine's generations, looks like the

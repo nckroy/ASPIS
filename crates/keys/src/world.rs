@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the service needs from outside, as traits that its program
-//! implements and its tests model.
+//! implements and its tests model (ADR 0086, rule 13).
 //!
 //! **Every call that can wait gets the time by which it must return.** The
 //! service computes it, [`ENTROPY_LIMIT`] or [`STORAGE_LIMIT`] from when it

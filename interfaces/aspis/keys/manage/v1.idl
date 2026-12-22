@@ -13,7 +13,7 @@ edition 2026;
 //!
 //! No group brings another.
 //!
-//! C25 writes it. It stays unpublished until C36 has used it.
+//! C25 writes it (ADR 0086, rule 11). It stays unpublished until C36 has used it.
 //!
 //! Its object ID is `reserved(0x0216)`, its number in ADR 0070's well-known
 //! table (rule 5).

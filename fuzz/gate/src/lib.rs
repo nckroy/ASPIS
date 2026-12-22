@@ -1695,7 +1695,7 @@ pub const AUTHZEN_ANSWER: Target = Target {
 pub const KEY_RECORD: Target = Target {
     name: "key-record",
     chunk: "C25",
-    adr: "0021, rule 5; 0077, rule 4; 0068, rules 4 and 5",
+    adr: "0086, rules 2 to 4; 0068, rules 4 and 5",
     paths: &["crates/keys"],
     // The reference matcher, what the interface's binding is made of, the
     // realm's name, and the keys of the seeds.

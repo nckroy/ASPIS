@@ -4,8 +4,8 @@
 //! The record through which the service asks its second thread for a key.
 //!
 //! The service's thread, **S**, writes a seed and wakes the other, **W**,
-//! which searches and does nothing else (ADR 0069, rule 3). There is one
-//! search at a time. The state says whose the octets are, and it changes
+//! which searches and does nothing else (ADR 0069, rule 3; ADR 0086, rule
+//! 8). There is one search at a time. The state says whose the octets are, and it changes
 //! hands with release and acquire ordering:
 //!
 //! | State | Whose | Next |

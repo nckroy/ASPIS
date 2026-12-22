@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A row of the key table: one key, its private half encrypted under the
-//! row's own wrapping key, which is in the [slot](crate::slot).
+//! row's own wrapping key, which is in the [slot](crate::slot) (ADR 0086,
+//! rules 3 to 5).
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU32;

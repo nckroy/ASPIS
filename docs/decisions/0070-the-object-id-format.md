@@ -76,7 +76,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x000b | `endpoint` | system | [0001](0001-object-identifiers.md); [0050](0050-ids-for-kernel-objects.md), rule 5 |
    | 0x000c | `node_service` | system | This rule |
    | 0x000d | `group` | system | [0084](0084-the-authorization-trees-format.md), rule 9, proposed |
-   | 0x000f | `key` | system | A key that a node's key service holds (C25) |
+   | 0x000f | `key` | system | [0086](0086-key-records-and-the-key-service.md), rule 3, proposed: a key that a node's key service holds |
    | 0x0100 | `app` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0101 | `deploy` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
    | 0x0102 | `build` | platform | [0026](0026-realm-as-cloud-provider.md), rule 2 |
@@ -131,7 +131,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0201 | reserved | interface | interface | `aspis.catalog` | The call-language note's example, which C51 replaces. Published |
    | 0x0202 | reserved | interface | interface | `aspis.memory` | The memory server's interface ([0058](0058-jobs-and-budgets.md), rule 6; C83) |
    | 0x0203 | reserved | interface | interface | `aspis.entropy` | The entropy service's interface for consumers ([0076](0076-the-entropy-service.md), rule 5). C21 writes and publishes it |
-   | 0x0204 | reserved | interface | interface | `aspis.keys` | Signing with a key that the key service holds. C25 writes it |
+   | 0x0204 | reserved | interface | interface | `aspis.keys` | Signing with a key that the key service holds ([0086](0086-key-records-and-the-key-service.md), rule 11, proposed). C25 writes it |
    | 0x0205 | reserved | interface | interface | `aspis.root` | The root server's interface, for shutdown ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 6; [0081](0081-shutdown-reboot-and-power.md), rule 3). C72 writes and publishes it |
    | 0x0206 | reserved | interface | interface | `aspis.manager` | The session every process holds to its manager ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 writes it and C19 publishes it |
    | 0x0207 | reserved | interface | interface | `aspis.entropy.source` | The entropy service's interface for sources ([0076](0076-the-entropy-service.md), rule 5). C20b drafts it, and C21 completes and publishes it |
@@ -149,8 +149,8 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0213 | reserved | interface | interface | `aspis.sequence` | Hands out sequence blocks ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). C22 writes and publishes it |
    | 0x0214 | reserved | interface | interface | `aspis.bind.grants` | The grant minter, through which a manager's spawner has bind grants made ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). C18 writes it and C19 publishes it |
    | 0x0215 | reserved | interface | interface | `aspis.boot.manifest` | The boot manifest's types ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 1), an interface with no methods. C19 writes it, and it stays unpublished through M3 |
-   | 0x0216 | reserved | interface | interface | `aspis.keys.manage` | The key service's management. C25 writes it |
-   | 0x0217 | reserved | interface | interface | `aspis.store.genesis` | The genesis slot, which the storage server serves to the key service alone ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). C25 writes it |
+   | 0x0216 | reserved | interface | interface | `aspis.keys.manage` | The key service's management ([0086](0086-key-records-and-the-key-service.md), rule 11, proposed). C25 writes it |
+   | 0x0217 | reserved | interface | interface | `aspis.store.genesis` | The genesis slot, which the storage server serves to the key service alone ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4; [0086](0086-key-records-and-the-key-service.md), rule 12, proposed). C25 writes it |
    | 0x0218 | reserved | interface | interface | `aspis.time` | The time service's interface for whoever needs a date ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). C34a writes it, and it is published once C29 has used it |
    | 0x0219 | reserved | interface | interface | `aspis.net.link` | A network driver's interface: Ethernet frames through shared slots ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). C20b writes it, for C75 |
    | 0x021a–0x021d | reserved | interface | spare | — | System interfaces |
@@ -162,7 +162,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0227 | reserved | interface | interface | `aspis.watchdog` | The watchdog driver's interface ([0082](0082-supervision-of-system-servers.md), rule 7). C20b wrote it, and C73 published it |
    | 0x0228 | reserved | interface | interface | `aspis.time.control` | Through which a clock's driver and an administrator set the time ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). C34a writes it, and it is published once C35 has used it |
    | 0x0229 | reserved | interface | interface | `aspis.time.date` | The type of a date ([0088](0088-time-on-a-node-and-between-nodes.md), proposed), an interface with no methods. C34a writes it, and it is published with the first published interface that imports it |
-   | 0x022a | reserved | interface | interface | `aspis.keys.record` | What the key service stores. It has no methods. C25 writes it |
+   | 0x022a | reserved | interface | interface | `aspis.keys.record` | What the key service stores ([0086](0086-key-records-and-the-key-service.md), rules 2 and 3, proposed). It has no methods. C25 writes it |
    | 0x022b | reserved | interface | interface | `aspis.directory.record` | The types of a stored directory ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 11), an interface with no methods. C23 writes it |
    | 0x022c–0x0fff | reserved | interface | spare | — | System interfaces |
    | 0x1000 | reserved | type | type | — | Built-in types, such as `aspis.file` and `aspis.principal` |
@@ -209,7 +209,7 @@ C25's four, `0x0204`, `0x0216`, `0x0217` and `0x022a`, are unpublished until C36
     - a well-known number names a lasting role, never a per-boot instance, and no ID under a node's authority exists before its genesis key does ([0001](0001-object-identifiers.md), rule 4);
     - a reserved node-service ID always means the caller's own node's service, and is never a principal ([0001](0001-object-identifiers.md), rule 7);
     - when objects take these IDs on a boot ([0021](0021-entropy-before-keys.md), rules 3 and 5; [0050](0050-ids-for-kernel-objects.md), rule 6);
-    - what a detected restore or clone does to them ([0001](0001-object-identifiers.md), rule 5). Detecting a restore or clone is C25's.
+    - what a detected restore or clone does to them ([0001](0001-object-identifiers.md), rule 5). Detecting a restore or clone is [0087](0087-restores-copies-and-a-nodes-new-authority.md)'s, proposed.
 11. **One library.** `crates/object-id` (`aspis-object-id`) is the only implementation of these rules. It is `no_std`, with no `alloc`, and `#![forbid(unsafe_code)]`. Its `authority` feature takes SHA3-256 from `aspis-crypto` ([0069](0069-cryptography-libraries.md), rule 2), so a user that only parses and prints IDs, such as the IDL runtime, takes no cryptography. The IDL runtime and compiler, the fuzz gate and the servers use it. `cargo xtask idl` checks that the tables of rules 3 and 5 match its constants, and `cargo xtask grammars` checks rule 2's ABNF against `grammars/object-id.abnf`.
 
 ## Consequences
@@ -221,7 +221,7 @@ C25's four, `0x0204`, `0x0216`, `0x0217` and `0x022a`, are unpublished until C36
 - **The interim forms are gone.** The IDL's `hex(...)` gives way to the text form, so the compiler's fixtures' locks change. No published lock changes, because the canonical form keeps `reserved(n)`. C07's interim `reserved(n)` octets, the Nil UUID with class 0, become the Max UUID with class `interface`. That is a regeneration of the bindings, not a lock change.
 - **The authority hint doesn't apply to reserved IDs.** They always mean the local node's object ([0001](0001-object-identifiers.md), rule 7, and its Consequences).
 - **Still open, each with its owner:**
-  - detecting a restore or clone, and what carries over after a restore (C25);
+  - detecting a restore or clone, and what carries over after a restore ([0087](0087-restores-copies-and-a-nodes-new-authority.md), proposed; C25);
   - the `publisher` kind (D110);
   - classes for memory objects and jobs (C22, C49), and for an issuer's trust registration (C36), as rule 3 says.
 
