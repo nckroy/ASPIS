@@ -69,7 +69,8 @@ interface keys {
     error no_key = 3;
 
     /// The service has stopped for this boot: the machine is a copy, or the
-    /// node's identity can't be read or made.
+    /// node's identity can't be read or made. It has forgotten its keys, and
+    /// they are still on the disk.
     [refused]
     error stopped = 4;
 
@@ -82,8 +83,9 @@ interface keys {
 
     /// The public key.
     [readonly]
-    @2 public_key() -> (key: bytes<2350>) error(no_key);
+    @2 public_key() -> (key: bytes<2350>) error(no_key, stopped);
 
     [readonly]
-    @3 info() -> (key: id, purpose: purpose, algorithm: algorithm, state: key_state) error(no_key);
+    @3 info() -> (key: id, purpose: purpose, algorithm: algorithm, state: key_state)
+        error(no_key, stopped);
 }

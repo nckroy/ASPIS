@@ -8,17 +8,18 @@
 m-status--req = %x00.00.00.00
 
 ; method 1 "status": the reply
-m-status--rep = t-phase u2--t-sealing t-signs bool u8 u32 m-status--rep---tail
-m-status--rep--waits-for = %x00.07 %x00.00.00.01 u1--t-waits-for
-m-status--rep--problem = %x00.08 %x00.00.00.01 t-problem
-m-status--rep--node = %x00.09 %x00.00.00.10 uuid
+m-status--rep = t-phase u2--t-sealing t-signs bool u8 u32 u64 bool m-status--rep---tail
+m-status--rep--waits-for = %x00.09 %x00.00.00.01 u1--t-waits-for
+m-status--rep--problem = %x00.0A %x00.00.00.01 t-problem
+m-status--rep--node = %x00.0B %x00.00.00.10 uuid
+m-status--rep--former = %x00.0C %x00.00.00.10 uuid
 m-status--rep---unknown = m-status--rep---unknown-tag octets
-m-status--rep---unknown-tag = %x00 %x0A-FF / %x01-FF OCTET
-    ; constraint: at least 10
+m-status--rep---unknown-tag = %x00 %x0D-FF / %x01-FF OCTET
+    ; constraint: at least 13
 m-status--rep---tail = tail-count *m-status--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-status--rep---opt elements
-m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep---unknown
+m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep--former / m-status--rep---unknown
 
 ; method 2 "wait_points": the request, strict
 m-wait-points--req = %x00.00.00.00
@@ -109,6 +110,19 @@ m-certify-node--rep---tail = tail-count *m-certify-node--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-certify-node--rep---opt elements
 m-certify-node--rep---opt = m-certify-node--rep---unknown
+
+; method 8 "destroy_row": the request, strict
+m-destroy-row--req = u8 %x00.00.00.00
+
+; method 8 "destroy_row": the reply
+m-destroy-row--rep = m-destroy-row--rep---tail
+m-destroy-row--rep---unknown = m-destroy-row--rep---unknown-tag octets
+m-destroy-row--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-destroy-row--rep---tail = tail-count *m-destroy-row--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-destroy-row--rep---opt elements
+m-destroy-row--rep---opt = m-destroy-row--rep---unknown
 
 ; error "not_now": its detail
 e-not-now = u1--t-waits-for e-not-now---tail

@@ -548,6 +548,257 @@ fn a_copy_during_the_search_stores_nothing() {
     assert_eq!(keys.status().node, None);
 }
 
+/// When a machine is resumed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Moment {
+    /// As its n-th operation begins.
+    Op(usize),
+    /// Before its n-th look at the restore eventcount.
+    Look(usize),
+}
+
+/// What a first boot stored: the node's UUID, and the public keys of its first
+/// two keys.
+struct FirstBoot {
+    node: Uuid,
+    keys: [Vec<u8>; 2],
+    trace: Vec<Op>,
+    /// The first operation that began after the resume.
+    resumed: Option<usize>,
+}
+
+/// A first boot, and a `create` right after it. At `moment` the machine is
+/// suspended, copied and resumed, and this is the copy `copy`: from then on
+/// its entropy is its own.
+fn first_boot_of_a_copy(moment: Moment, copy: u64) -> FirstBoot {
+    let world = World::new(19);
+    let resumed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let at = resumed.clone();
+    let split = move |s: &mut Sim| {
+        s.rng = Rng::new(1_000 + copy);
+        s.resume();
+        at.set(Some(match moment {
+            Moment::Op(n) => n - 1,
+            Moment::Look(_) => s.trace.len(),
+        }));
+    };
+    match moment {
+        Moment::Op(n) => drop(world.sim().scripts.insert(n, Box::new(split))),
+        Moment::Look(n) => world.sim().on_look = Some((n, Box::new(split))),
+    }
+    let mut keys = world.start(true);
+    settle(&mut keys);
+    let mut bound = Bound::new(100, 20);
+    while keys.create(Purpose::Tree).is_err() {
+        bound.step();
+        turn(&mut keys);
+    }
+    let public = |purpose| {
+        let key = keys.bind(purpose).unwrap();
+        keys.public_key(&key).unwrap().to_vec()
+    };
+    FirstBoot {
+        node: keys.status().node.unwrap(),
+        keys: [public(Purpose::Operational), public(Purpose::Tree)],
+        trace: world.see().trace.clone(),
+        resumed: resumed.get(),
+    }
+}
+
+/// A machine is suspended, copied, and both are resumed, at each moment of a
+/// first boot. **No key that either stores after the resume is the other's.**
+/// What is left is a resume after the service's last look before the change:
+/// that is the same as a copy made just after it.
+#[test]
+fn two_copies_that_are_resumed_store_no_key_twice() {
+    let mut checked = [0; 3];
+    for look in [false, true] {
+        for n in 1.. {
+            assert!(n < 500, "it never ends");
+            let moment = if look { Moment::Look(n) } else { Moment::Op(n) };
+            let one = first_boot_of_a_copy(moment, 1);
+            let two = first_boot_of_a_copy(moment, 2);
+            let Some(resumed) = one.resumed else { break };
+            assert_eq!(two.resumed, Some(resumed));
+            let changes = (0..one.trace.len())
+                .filter(|n| matches!(one.trace[*n], Op::Renew(_) | Op::WriteRow(_)))
+                .collect::<Vec<_>>();
+            assert_eq!(changes.len(), 3);
+            let same = [
+                one.node == two.node,
+                one.keys[0] == two.keys[0],
+                one.keys[1] == two.keys[1],
+            ];
+            for (i, change) in changes.into_iter().enumerate() {
+                // The octets that were asked for last, with a look after them.
+                let is_draw = |op: &Op| matches!(op, Op::Generate(_));
+                let last = one.trace[..change].iter().rposition(is_draw).unwrap();
+                if resumed <= last + usize::from(look) {
+                    assert!(!same[i], "{moment:?}: both stored key {i}");
+                    checked[i] += 1;
+                }
+            }
+        }
+    }
+    assert!(checked.iter().all(|n| *n > 10), "{checked:?}");
+}
+
+/// The machine is resumed while nobody knows whether the new identity was
+/// stored. If it is there it stays, since a resume isn't a restore. If it
+/// isn't, its key is given up.
+#[test]
+fn a_resume_while_a_new_identity_is_unfinished() {
+    for made in [false, true] {
+        let world = World::new(20);
+        let mut armed = true;
+        world.sim().trouble = Some(Box::new(move |op| {
+            (matches!(op, Op::Renew(_)) && std::mem::take(&mut armed))
+                .then_some(Trouble::Never { made })
+        }));
+        let mut keys = world.start(true);
+        let renews = |world: &World| -> Vec<Uuid> {
+            let trace = world.see().trace.clone();
+            let each = trace.iter().filter_map(|op| match op {
+                Op::Renew(node) => Some(*node),
+                _ => None,
+            });
+            each.collect()
+        };
+        until(&mut keys, "renew", |_| !renews(&world).is_empty());
+        world.sim().resume();
+        settle(&mut keys);
+        let renews = renews(&world);
+        assert_eq!(keys.status().node, renews.last().copied());
+        if made {
+            assert_eq!(renews.len(), 1);
+        } else {
+            assert_eq!(renews.len(), 2);
+            assert_ne!(renews[0], renews[1]);
+        }
+        assert_eq!(keys.status().problem, None);
+    }
+}
+
+/// The searching thread is still at a search that was given up. No seed is
+/// drawn until it is done.
+#[test]
+fn a_search_that_was_given_up_costs_one_seed() {
+    let world = World::new(21);
+    let mut keys = world.start(true);
+    let seeds = |world: &World| {
+        let trace = &world.see().trace;
+        trace.iter().filter(|op| **op == Op::GeneratePr(80)).count()
+    };
+    let mut bound = Bound::new(100, 20);
+    while seeds(&world) == 0 {
+        bound.step();
+        let again = keys.work();
+        world.sim().now = again.0;
+    }
+    let job = keys.world().clone();
+    let seed = job.job().begin().unwrap();
+    world.sim().resume();
+    for _ in 0..20 {
+        let again = keys.work();
+        world.sim().now = again.0;
+    }
+    assert_eq!(seeds(&world), 1);
+    job.job().finish(Some(&cheap_key(&seed[..])));
+    settle(&mut keys);
+    assert_ne!(
+        keys.status().node.unwrap(),
+        aspis_object_id::authority::node(&cheap_key(&seed[..]).public)
+    );
+}
+
+/// `status` gives the count of starts and the authority before this one, once
+/// there is a node to speak of, and says whether this start is counted.
+#[test]
+fn status_gives_what_a_renewal_sends() {
+    let told = |keys: &Service| {
+        let s = keys.status();
+        (s.boots, s.counted, s.former)
+    };
+    let world = World::new(22);
+    let mut keys = world.start(true);
+    until(&mut keys, "a node", |k| {
+        assert!(k.status().node.is_some() || told(k) == (0, false, None));
+        k.status().node.is_some()
+    });
+    assert_eq!(told(&keys), (1, true, None));
+    settle(&mut keys);
+    let node = keys.status().node;
+    // Another run in this boot doesn't know what the first one did.
+    let mut keys = world.start(false);
+    assert_eq!(told(&keys), (0, false, None));
+    settle(&mut keys);
+    assert_eq!(told(&keys), (1, false, None));
+
+    for (trouble, now, later) in [
+        (None, (2, true), (2, true)),
+        (Some(Trouble::Offline), (2, false), (2, false)),
+        // It was stored, which shows when it is read back.
+        (Some(Trouble::Never { made: true }), (2, false), (3, true)),
+    ] {
+        world.reboot();
+        let mut left = 1;
+        world.sim().trouble = Some(Box::new(move |op| {
+            let hit = op == Op::Replace && left > 0;
+            left -= i32::from(hit);
+            trouble.filter(|_| hit)
+        }));
+        let mut keys = world.start(true);
+        until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
+        assert_eq!(told(&keys), (now.0, now.1, None), "{trouble:?}");
+        settle(&mut keys);
+        assert_eq!(told(&keys), (later.0, later.1, None), "{trouble:?}");
+        assert_eq!(world.see().disk.slot().unwrap().boots, later.0);
+    }
+
+    world.reboot();
+    world.sim().serial = Some(b"DISK-2".to_vec());
+    let mut keys = world.start(true);
+    settle(&mut keys);
+    assert_ne!(keys.status().node, node);
+    assert_eq!(told(&keys), (1, true, node));
+    world.sim().become_a_copy();
+    keys.create(Purpose::Tree).unwrap_err();
+    assert_eq!(told(&keys), (0, false, None));
+}
+
+/// The key table can't be made, or nobody says whether it was. The slot never
+/// names an object that isn't on the disk.
+#[test]
+fn the_slot_names_no_table_before_it_is_there() {
+    for trouble in [
+        Trouble::Offline,
+        Trouble::Never { made: false },
+        Trouble::Never { made: true },
+    ] {
+        let world = World::new(23);
+        let mut left = 2;
+        world.sim().trouble = Some(Box::new(move |op| {
+            (op == Op::MakeTable && left > 0).then(|| {
+                left -= 1;
+                trouble
+            })
+        }));
+        let mut keys = world.start(true);
+        let check = |world: &World| {
+            let sim = world.see();
+            let named = sim.disk.slot().and_then(|s| s.key_table);
+            assert!(named.is_none_or(|t| sim.disk.objects.contains_key(&t)));
+            // One object, whatever became of the tries.
+            assert!(sim.disk.objects.len() <= 1);
+            named.is_some()
+        };
+        until(&mut keys, "a table", |_| check(&world));
+        settle(&mut keys);
+        assert!(check(&world));
+        keys.create(Purpose::Tree).unwrap();
+    }
+}
+
 /// `renew` gets no answer: what holds is read back, and the same key is used
 /// again if it isn't there.
 #[test]

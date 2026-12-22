@@ -103,7 +103,8 @@ interface manage {
     [refused]
     error no_room = 5;
 
-    /// There is no such key.
+    /// There is no such key, or for `destroy_row` no damaged row of that
+    /// number.
     [refused]
     error no_such_key = 6;
 
@@ -149,11 +150,22 @@ interface manage {
         /// How many authorities the volume has had, or 0 while `node` is
         /// absent.
         incarnation: u32,
+        /// How often this machine has started with this identity, or 0 while
+        /// `node` is absent. A node sends it when it enrolls or renews, and a
+        /// lower count than before shows a restored disk (ADR 0087, rule 8).
+        boots: u64,
+        /// Whether `boots` is known to include this start. It isn't if the
+        /// disk couldn't store the count, nor once the service itself has
+        /// started again in this boot.
+        counted: bool,
         waits_for: waits_for?,
         problem: problem?,
         /// The node's authority, once it is stored, and unless the service
         /// is `stopping` or `failed`.
         node: uuid?,
+        /// The authority that the node had before this one. Absent if it had
+        /// none, and while `node` is.
+        former: uuid?,
     );
 
     /// The eventcount that advances whenever `status` or `list` would say
@@ -176,7 +188,7 @@ interface manage {
     /// encrypted under is overwritten in both of the slot's copies on the
     /// disk. That doesn't reach an earlier image of the disk, nor the blocks
     /// that some drives, such as flash ones, keep after they were written
-    /// over.
+    /// over. A row that can't be read shows no key: see `destroy_row`.
     [group(make)]
     @5 destroy(key: id) error(not_now, stopped, no_such_key, storage_offline, unfinished);
 
@@ -194,4 +206,12 @@ interface manage {
     [group(certify), idempotent]
     @7 certify_node(realm: string<max_realm>, at: date) -> (certificate: bytes<7168>)
         error(not_now, stopped, no_spare, storage_offline, other_realm, bad_realm, unfinished, bad_date);
+
+    /// Ends whatever key is in a row that `list` shows as `damaged`, as
+    /// `destroy` does, and clears the row. Such a row may not say which key
+    /// it has, or may say so wrongly, so it is named by its number. **A disk
+    /// that couldn't read a row may read it again later,** and the key would
+    /// then sign again unless it was ended.
+    [group(make)]
+    @8 destroy_row(row: u8) error(not_now, stopped, no_such_key, storage_offline, unfinished);
 }

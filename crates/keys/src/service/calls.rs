@@ -165,8 +165,18 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(signature)
     }
 
+    /// Fails if the service has stopped. It has forgotten its keys then, and
+    /// they aren't gone.
+    fn not_stopped(&self) -> Result<(), SignError> {
+        match self.phase() {
+            Phase::Stopping | Phase::Failed => Err(SignError::Stopped),
+            _ => Ok(()),
+        }
+    }
+
     /// `public_key`.
     pub fn public_key(&self, key: &ObjectId) -> Result<&[u8], SignError> {
+        self.not_stopped()?;
         let place = self.find(key).and_then(|row| self.places.get(row));
         match place {
             Some(Place::Key(entry)) => Ok(entry.row.public_key()),
@@ -176,6 +186,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// `info`: what the key's row says, and whether it can be used.
     pub fn info(&self, key: &ObjectId) -> Result<(About, KeyState), SignError> {
+        self.not_stopped()?;
         let row = self.find(key).ok_or(SignError::NoKey)?;
         let about = self.places.get(row).and_then(Place::about);
         about.cloned().zip(self.state(row)).ok_or(SignError::NoKey)
@@ -223,6 +234,22 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(self.end_key(row)?)
     }
 
+    /// `destroy_row`: the same for a row whose state is `damaged`, by its
+    /// number, since such a row may not say which key it has.
+    pub fn destroy_row(&mut self, row: u8) -> Result<(), ManageError> {
+        let destroyed = self.try_destroy_row(row.into());
+        self.tell();
+        destroyed
+    }
+
+    fn try_destroy_row(&mut self, row: usize) -> Result<(), ManageError> {
+        self.may_change()?;
+        if self.state(row) != Some(KeyState::Damaged) {
+            return Err(ManageError::NoSuchKey);
+        }
+        Ok(self.end_key(row)?)
+    }
+
     /// Takes a row's wrapping key out of the slot, then clears the row.
     pub(super) fn end_key(&mut self, row: usize) -> Result<(), Trouble> {
         let slot = self.slot.as_ref().ok_or(Trouble::Stopped)?;
@@ -233,7 +260,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             Some(Place::Key(entry)) => entry.key.take(),
             _ => None,
         };
-        if let Err(e) = self.change_slot(new, Then::Destroyed) {
+        if let Err(e) = self.change_slot(new, Then::Destroyed(row)) {
             if e == Trouble::Offline
                 && let Some(Place::Key(entry)) = self.places.get_mut(row)
             {
@@ -242,6 +269,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             return Err(e);
         }
         // The key is gone. What is left of its row is cleared now, or later.
+        self.ended(row);
         let _ = self.clear_row(row);
         self.due = self.rest;
         Ok(())

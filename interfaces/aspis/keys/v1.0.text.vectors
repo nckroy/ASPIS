@@ -49,6 +49,7 @@ ok@m-public-key--results	{"key":""}
 ok@m-public-key--reply	ok {"key":""}
 ok@m-public-key--reply	ok
 ok@m-public-key--reply	failed aspis.keys/1!no_key
+ok@m-public-key--reply	failed aspis.keys/1!stopped
 ok@m-public-key--reply	refused aspis.rpc/1!malformed
 ok@m-public-key--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-public-key--results	{"key":"AP9B"}
@@ -72,6 +73,7 @@ ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000
 ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 ok@m-info--reply	ok
 ok@m-info--reply	failed aspis.keys/1!no_key
+ok@m-info--reply	failed aspis.keys/1!stopped
 ok@m-info--reply	refused aspis.rpc/1!malformed
 ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}

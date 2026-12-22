@@ -92,12 +92,14 @@ C25's work has six steps. The first two and the interface files of the third are
    - **Every other octet of the row is authenticated with it.** So no field can be changed, and no key can be given another ID or purpose. The wrapping key is the row's own, so a row can't be moved either.
    - A new key takes a new wrapping key, never one that was used. A wrapping key or a nonce of zeros is refused.
    - **To make a key,** the service puts the wrapping key into the slot, and then writes the row. A wrapping key without a row does nothing.
-   - A row that can't be opened, or whose two halves don't match, is damaged. The other keys work. The service never writes over a damaged row unless it is asked to destroy that key. There is one exception: of several former operational keys it keeps the newest alone, even if an older one's row is damaged.
+   - **Nothing that a row says is believed before its tag was checked.** The service checks it for each row that it reads, also for a key that doesn't sign. Otherwise a changed row could give a client a wrong public key, or pass a CA's key off as one that nobody needs.
+   - A row that can't be read or opened, or whose two halves don't match, is damaged. For a locked or a former key, the halves are compared only when somebody confirms it. The other keys work. **The service never writes over a damaged row unless it is asked to.** Of several former operational keys it keeps the newest and destroys the others, but only those whose rows are sound.
    - A row of a later version is neither used nor cleared.
 5. **Destroying a key takes its wrapping key away.**
    - The service first closes the key, so that it signs no more. It takes the wrapping key out of the slot, and then clears the row. When `destroy` has succeeded, both of the disk's copies of the slot have been written over. What may be left of the row then can't be opened.
    - **What this can't reach: an earlier image of the disk, and a drive that keeps old blocks after they were written over,** as flash drives do. Both can still hold the old slot and the old row, and whoever has both has the key. Only sealing (rule 6) or destroying the drive helps there.
-   - It rests on the storage server writing over both copies before it answers (rule 12). If one copy may still be old, because the disk failed or because the last run ended in between, the service writes the slot once more before it says that the key is gone, or clears its row.
+   - It rests on the storage server writing over both copies before it answers (rule 12). If one copy may still be old, because the disk failed in the middle of any write of the slot or because the last run ended in between, the service writes the slot once more before it says that the key is gone, or clears its row. Reading the slot back doesn't settle it, since that shows one copy alone.
+   - **A row that shows no key is destroyed by its number,** with `destroy_row`. A page that the disk can't read may be readable again later, and its key would then sign again. So it must be possible to end a key that can't be named.
 6. **Nothing is sealed yet.**
    - The slot isn't encrypted. **Whoever has the disk has the node, and on the founding node also the realm's working CAs.** The wrapping keys don't change that, since they are in the slot. They are for destroying keys, and they keep a copy of the key table alone from being of any use.
    - A node must start by itself after a power cut, and the Raspberry Pi 4 has no chip that keeps a key. The record names its sealing method, now `none`, and `status` gives it. So a later method, such as a passphrase or a chip, needs no other format. A node that ran unsealed should then make new keys.
@@ -118,7 +120,7 @@ C25's work has six steps. The first two and the interface files of the third are
 8. **Making a key.**
    - **Every key that is ever stored waits for fresh physical entropy.** Its 80 octets come from the entropy service's `generate_pr` ([0076](0076-the-entropy-service.md), rule 7). [0021](0021-entropy-before-keys.md), rule 5 names four kinds of key, and this goes further: it includes the operational key, and later federation keys, which need no second ceremony. 0021 has the caller's runtime wait for that entropy. This service doesn't wait, since one thread serves everybody: it is told "not yet", says so in `status`, and asks again within 5 seconds.
    - **A thread of its own searches for the primes, and does nothing else.** It calls nobody. The two threads hand over octets through one record, and never an object of either one's heap. After each search it wipes its stack.
-   - One key is made ahead, and kept in memory alone. `create` takes it, and refuses at once if there is none. So no request waits for a search.
+   - One key is made ahead, and kept in memory alone. `create` takes it, and refuses at once if there is none. So no request waits for a search. After a resume the service drops it and searches again ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7).
    - A search that finds nothing is repeated with new octets, 8 times in a row at most. Before the node has an identity, the service has then failed for this boot. Afterwards only the searches stop: the keys that are there go on signing.
 9. **Signing.**
    - `sign` takes the SHA-512 digest of a message (Secure Hash Algorithm 2, with 512 bits). It asks the entropy service for the 112 random octets that a composite signature takes ([0069](0069-cryptography-libraries.md), rule 3), signs, and looks again whether the machine was copied. [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7 gives the order and the reason.
@@ -136,12 +138,14 @@ C25's work has six steps. The first two and the interface files of the third are
     | Group | Methods | For |
     |---|---|---|
     | `watch` | `status`, `wait_points`, `list` | Whoever waits for a key or for the node's UUID. They always answer, and change nothing |
-    | `make` | `create`, `destroy` | The ceremony and renewals (C35, C36) |
+    | `make` | `create`, `destroy`, `destroy_row` | The ceremony and renewals (C35, C36), and clearing a damaged row |
     | `confirm` | `confirm` | The person who unlocks a realm's keys ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6) |
     | `certify` | `certify_node` | The ceremony |
 
     - `wait_points` gives an eventcount ([0053](0053-eventcounts.md)) that advances whenever `status` or `list` would say something else.
-    - A damaged key doesn't hold its purpose: `create` makes another. If two live keys have one purpose, because a row couldn't be read for a while, the newer one counts, and the other shows as damaged.
+    - A damaged key doesn't hold its purpose: `create` makes another. If two live keys have one purpose, because a row couldn't be read for a while, the newer one counts, and the other shows as damaged. A key made under the present authority is newer than a confirmed one from an earlier authority. Sequence numbers are compared within one authority alone, since each authority has a counter of its own.
+    - `destroy_row` takes a row that shows as damaged, and no other.
+    - `status` also gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
 12. **The slot has an interface of its own,** `aspis.store.genesis/1` (`0x0217`), which the storage server serves to the key service alone.
     - **The record goes through in pieces** of at most 768 octets, which fit a message. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
     - **There are two ways to change the slot, so that no counter of an authority ever goes back.** `replace` touches no counter. `renew` stores a new identity and starts its authority's counter in one change, and refuses an authority that has a counter already. After a crash there are both or neither.
@@ -171,7 +175,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - **Types that hold a secret** clear themselves, and print `..` for it. So do the types that the compiler generates for the interface definition language (IDL): a field marked `[sensitive]` never prints its value.
     - No error and no line in the log carries a secret.
     - An open key is a value of about 35 KiB that moves over the stack while it is opened. So the program wipes its stack after it opens keys, as the searching thread does after a search. The program is step 4's.
-    - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it.
+    - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it. It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
 16. **Its place on the node.** All of this waits for the program:
     - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. If the storage server ends while the service reads or writes the key table, the service ends too, so C73 restarts the two together. Until C73 nothing restarts by itself.
     - It is never dumped and never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory.
