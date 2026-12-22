@@ -192,3 +192,20 @@ fn names_kinds_are_the_crates() {
     assert_eq!(all.map(names_kind), all.map(|e| e.name()));
     assert_eq!(NAMES_KINDS[8..], all.map(names_kind));
 }
+
+/// The same for the `rpc-` targets and `aspis_rpc::Error::name`.
+#[test]
+fn rpc_kinds_are_the_crates() {
+    use aspis_rpc::Error;
+    use fuzz_gate::rpc_targets::*;
+    let mut seen = BTreeSet::new();
+    for (kinds, accepted, errors) in [
+        (FRAME_KINDS, FRAME_ACCEPTED, &FRAME_ERRORS[..]),
+        (TRANSLATE_KINDS, TRANSLATE_DONE, &TRANSLATE_ERRORS),
+    ] {
+        let names: Vec<_> = errors.iter().map(|e| e.name()).collect();
+        assert_eq!(kinds, [accepted, &names].concat());
+        seen.extend(names);
+    }
+    assert_eq!(seen, Error::ALL.iter().map(|e| e.name()).collect());
+}

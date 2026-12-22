@@ -18,9 +18,9 @@
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
-//! `aspis-tree`, C25's `aspis-keys` and C75's `aspis-net`, from their paths.
-//! It is `std` and host-only; the parsers it tests stay `no_std` and
-//! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
+//! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net` and C29's `aspis-rpc`,
+//! from their paths. It is `std` and host-only; the parsers it tests stay
+//! `no_std` and `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
 
@@ -87,6 +87,7 @@ pub mod object_id_targets;
 pub mod oracle;
 pub mod quic_targets;
 pub mod repo;
+pub mod rpc_targets;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
@@ -1791,6 +1792,60 @@ pub const QUIC_DATAGRAM: Target = Target {
     dict: quic_targets::datagram_dict,
 };
 
+/// What the `rpc-` targets test: the wire format between nodes, its grammar
+/// and its vectors.
+const RPC_PATHS: &[&str] = &[
+    "crates/rpc",
+    "grammars/call-header.abnf",
+    "grammars/call-header.vectors",
+];
+
+/// What `aspis-rpc` builds on: the core grammar, the wire codecs and the
+/// messages of kernel IPC.
+const RPC_EXTRA_PATHS: &[&str] = &["grammars/core.abnf", "crates/idl-rt", "crates/call"];
+
+/// A frame between nodes, its head in pieces, a capability descriptor, and
+/// the bodies of the methods between network servers (C29;
+/// [`rpc_targets`]). Its `grammar` is the frame's; the oracle holds the
+/// decoders to seven of the grammar's rules.
+pub const RPC_FRAME: Target = Target {
+    name: "rpc-frame",
+    chunk: "C29",
+    adr: "0064, rules 8, 12 and 14; 0066, rule 4; 0068, rules 4 and 5",
+    paths: RPC_PATHS,
+    extra_paths: RPC_EXTRA_PATHS,
+    max_len: rpc_targets::FRAME_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "rpc-frame")),
+    run: rpc_targets::frame,
+    kinds: rpc_targets::FRAME_KINDS,
+    kinds_of: rpc_targets::frame_kinds,
+    seeds: rpc_targets::frame_seeds,
+    dict: dict::rpc,
+};
+
+/// A message from kernel IPC to RPC and back, and a frame the other way
+/// (C29; [`rpc_targets`]).
+pub const RPC_TRANSLATE: Target = Target {
+    name: "rpc-translate",
+    chunk: "C29",
+    adr: "0064, rule 13; 0071, rule 7; 0068, rules 4 to 6",
+    paths: RPC_PATHS,
+    extra_paths: RPC_EXTRA_PATHS,
+    max_len: rpc_targets::TRANSLATE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("call-header", "rpc-frame")),
+    run: rpc_targets::translate,
+    kinds: rpc_targets::TRANSLATE_KINDS,
+    kinds_of: rpc_targets::translate_kinds,
+    seeds: rpc_targets::translate_seeds,
+    dict: dict::rpc,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1819,8 +1874,8 @@ pub const QUIC_DATAGRAM: Target = Target {
 /// [`tree_targets`]), C31's reader of authorization answers
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
 /// [`key_targets`]), the network's two `net-` rows (C75; [`net_targets`]),
-/// and C29's `quic-datagram` ([`quic_targets`]), which is last. The order
-/// matters: the nightly deals
+/// and C29's `quic-datagram` ([`quic_targets`]) and two `rpc-` rows
+/// ([`rpc_targets`]), which are last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1889,16 +1944,18 @@ pub const TARGETS: &[Target] = &[
     NET_FRAME,
     NET_STACK,
     QUIC_DATAGRAM,
+    RPC_FRAME,
+    RPC_TRANSLATE,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eight, since C27, keep each shard at 8 or 7 of the 63
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 65
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and a ninth comes
+/// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 8;
+pub const NIGHTLY_SHARDS: usize = 9;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.

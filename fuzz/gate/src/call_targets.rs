@@ -20,7 +20,7 @@
 //! ([`oracle`]); an accepted input writes back as it was; and every
 //! refusal is one of the kinds the target's list names. The error
 //! envelope has a target of its own with C18's later part, as have the
-//! frames between network servers with C29's decoders.
+//! frames between network servers ([`crate::rpc_targets`], C29).
 
 use aspis_call::{
     Error, MAX_CAPS, MAX_HEADER_WORDS, MAX_INLINE, VERSION,

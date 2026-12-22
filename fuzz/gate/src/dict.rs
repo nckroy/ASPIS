@@ -357,6 +357,21 @@ pub fn call() -> Vec<Vec<u8>> {
     d
 }
 
+/// The `rpc-` targets: [`call`]'s, word 0 of a request between nodes, the
+/// methods between network servers, the start of a frame with each number of
+/// capabilities, and of a descriptor of each kind (C29).
+pub fn rpc() -> Vec<Vec<u8>> {
+    let mut d = call();
+    d.push(vec![aspis_call::VERSION, 1, 0, 0, 1, 2, 5, 0]);
+    d.push(vec![aspis_call::VERSION, 2, 0, 2, 1, 2, 1, 0]);
+    d.extend(aspis_rpc::peer::PeerMethod::ALL.map(|m| m.number().to_be_bytes().to_vec()));
+    d.extend((0..=3).map(|n| vec![n, 0, 0, 0]));
+    d.extend([[1, 2], [2, 15], [3, 1]].map(|k| [&k[..], &[0; 6]].concat()));
+    let limit = aspis_rpc::BODY_LIMIT;
+    d.extend([limit, limit + 1].map(|n| n.to_be_bytes().to_vec()));
+    d
+}
+
 /// `call-server`: [`call`]'s, and what a script is made of: the start of a
 /// record of each kind, a request's head with a request ID, and the
 /// interface that its binds name.

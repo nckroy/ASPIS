@@ -511,3 +511,17 @@ path = "fuzz_targets/quic-datagram.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rpc-frame"
+path = "fuzz_targets/rpc-frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc-translate"
+path = "fuzz_targets/rpc-translate.rs"
+test = false
+doc = false
+bench = false

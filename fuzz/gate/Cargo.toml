@@ -124,6 +124,8 @@ smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-e
 # keys: without TLS. `fuzz/quinn-oracle` tests it with aspis-quic.
 quinn-proto = { path = "../../third_party/quinn-proto" }
 bytes = { version = "1.12.2", default-features = false }
+# C29's wire format between nodes, for the `rpc-` targets.
+aspis-rpc = { path = "../../crates/rpc" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
