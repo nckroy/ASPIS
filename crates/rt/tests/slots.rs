@@ -243,3 +243,56 @@ fn taken_slots_have_one_owner() {
     slots.free(&given[1]);
     assert_eq!(slots.alloc(), None);
 }
+
+/// A CNode's slots shared out among four owners, as the root server shares
+/// one of its own: each slot has one owner, which alone takes it back.
+#[test]
+fn split_slots_have_one_owner() {
+    let node = || Slots::over(&root_server(), 35 << 7, 7).unwrap();
+    let mut first = node();
+    let mut parts = Vec::new();
+    for n in [48, 48, 16] {
+        parts.push(first.split_off(n).unwrap());
+    }
+    assert_eq!((first.available(), first.remaining()), (16, 16));
+    parts.push(first);
+    let sizes: Vec<_> = parts.iter().map(Slots::available).collect();
+    assert_eq!(sizes, [48, 48, 16, 16]);
+
+    let mut given: Vec<Vec<CSlot>> = Vec::new();
+    for p in &mut parts {
+        given.push(std::iter::from_fn(|| p.alloc()).collect());
+    }
+    let mut all: Vec<_> = given.iter().flatten().map(|s| s.address).collect();
+    all.sort_unstable();
+    let base = 35 << 7;
+    assert_eq!(all, (base..base + 128).collect::<Vec<_>>());
+    // A part's slots are what the whole CNode's are.
+    assert_eq!(Some(given[0][0]), node().slot(80));
+    for (i, slots) in given.iter().enumerate() {
+        for (j, p) in parts.iter_mut().enumerate() {
+            let taken = slots.iter().filter(|s| p.free(s)).count();
+            assert_eq!(taken, if i == j { slots.len() } else { 0 }, "{i} in {j}");
+        }
+    }
+    let sizes: Vec<_> = parts.iter().map(Slots::remaining).collect();
+    assert_eq!(sizes, [48, 48, 16, 16], "each stepped down to its first");
+}
+
+#[test]
+fn only_slots_never_given_split_off() {
+    let mut slots = Slots::over(&root_server(), 35 << 7, 7).unwrap();
+    assert!(slots.split_off(0).is_none());
+    assert!(slots.split_off(129).is_none());
+    let run = slots.alloc_run(100).unwrap();
+    // One that was given back isn't past every one given.
+    assert!(slots.free(&run));
+    assert!(slots.split_off(29).is_none());
+    assert_eq!(slots.available(), 29, "a refusal takes nothing");
+    let mut rest = slots.split_off(28).unwrap();
+    assert_eq!((slots.available(), slots.remaining()), (1, 0));
+    assert_eq!(slots.alloc(), Some(run));
+    assert_eq!(slots.alloc(), None);
+    assert_eq!(rest.alloc_run(28).unwrap().offset, 100);
+    assert!(rest.split_off(1).is_none());
+}

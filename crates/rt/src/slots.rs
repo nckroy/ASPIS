@@ -56,7 +56,8 @@
 //!
 //! Slots are a process's to share out: the allocator isn't locked, so a
 //! program that allocates from more than one thread gives each its own
-//! `Slots` over its own CNode, or serializes them.
+//! `Slots`, over its own CNode or over a part of one
+//! ([`Slots::split_off`]), or serializes them.
 
 use aspis_interfaces::aspis::kernel::cnode::v1 as cnode;
 use aspis_startup_block::SelfRecord;
@@ -124,7 +125,7 @@ pub struct Slots {
     node_index: u64,
     node_depth: u8,
     /// The first slot it gives, which `next` never steps below; the next
-    /// slot past every one given; and the CNode's slot count.
+    /// slot past every one given; and the slot past the last it may give.
     first: u64,
     next: u64,
     end: u64,
@@ -217,6 +218,28 @@ impl Slots {
         self.freed = [0; WORDS];
         self.nfree = 0;
         all
+    }
+
+    /// Takes the CNode's last `n` slots out, as an allocator of their own,
+    /// so that two threads, or two parts of a program, each have slots that
+    /// the other can't give away. This one never gives those slots again,
+    /// and takes none of them back. None when `n` is 0, or when one of
+    /// them was given: only slots past every one given go.
+    pub fn split_off(&mut self, n: u64) -> Option<Slots> {
+        if n == 0 || n > self.remaining() {
+            return None;
+        }
+        let first = self.end - n;
+        let part = Slots {
+            first,
+            next: first,
+            freed: [0; WORDS],
+            free: [0; FREE],
+            nfree: 0,
+            ..self.clone()
+        };
+        self.end = first;
+        Some(part)
     }
 
     /// The slot at `offset` in the CNode, whether given or not.

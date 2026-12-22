@@ -593,6 +593,31 @@ fn spawns_the_canonical_program() {
     assert_clean(&env.w(), 0);
 }
 
+/// A spawner may choose each process's badge.
+#[test]
+fn the_next_badge_is_the_spawners() {
+    let file = program();
+    let mut env = Env::new(16, &file);
+    let mut sp = env.spawner();
+    let badge = 3 << 32 | 7;
+    sp.set_next_badge(badge);
+    let p = spawn(&mut sp, begin(false), start()).expect("spawned");
+    assert_eq!(p.badge(), badge);
+    {
+        let w = env.w();
+        let Obj::Thread(t) = &w.objects[w.at(p.thread().address()).unwrap().obj] else {
+            panic!()
+        };
+        assert_eq!(w.cap(t.fault.unwrap()).unwrap().badge, badge);
+    }
+    sp.teardown(p).expect("torn down");
+    // Without another, the count goes on from there.
+    let p = spawn(&mut sp, begin(false), start()).expect("spawned again");
+    assert_eq!(p.badge(), badge + 1);
+    sp.teardown(p).expect("torn down");
+    assert_clean(&env.w(), 0);
+}
+
 #[test]
 fn writes_the_id_once() {
     let file = program();

@@ -566,6 +566,14 @@ impl<'a> Spawner<'a> {
         &mut self.slots
     }
 
+    /// Sets the badge of the next process, in place of the one after the
+    /// last. A spawner whose badges say what the process is, and not only
+    /// that it is another one, sets each before the spawn. No two processes
+    /// alive may have the same one, and 0 would be no badge.
+    pub fn set_next_badge(&mut self, badge: u64) {
+        self.next_badge = badge;
+    }
+
     /// Whether a startup block page is free.
     fn has_block_page(&self) -> bool {
         self.free_blocks.iter().any(Option::is_some) || self.blocks.is_some()
