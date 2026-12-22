@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-ceremony"
+description = "The realm ceremony's records, questions, certificates and first tree (ADR 0029, C35)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/disk 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The composite keys and the hashes (ADR 0069, rule 2). It signs nothing.
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+# The bindings of the ceremony's records, and the runtime that decodes them.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# The realm's IDs, and the node's authority from its genesis key.
+aspis-object-id = { workspace = true, features = ["authority"] }
+# Dates, which the time service takes.
+aspis-time = { path = "../time" }
+# The first tree's records.
+aspis-tree = { path = "../tree", default-features = false, features = ["record"] }
+# The certificates. The enterprise number is an argument here, so never one
+# of the features that give the number for documentation.
+aspis-x509 = { path = "../x509" }
+
+[dev-dependencies]
+# The number for documentation, which every test realm has.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"
+
+[[test]]
+name = "questions"
+path = "tests/questions.rs"
+
+[[test]]
+name = "certificates"
+path = "tests/certificates.rs"
+
+[[test]]
+name = "genesis"
+path = "tests/genesis.rs"

@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The first change of the authorization tree: what is in it, that the
+//! tree's own rules take it, and that it fits what the authorization service
+//! takes. Every key is a committed TEST key.
+
+mod common;
+
+use std::{collections::BTreeMap, path::Path as FilePath};
+
+use aspis_ceremony::genesis::{
+    ADMINISTRATORS_ASK, Error, FRAGMENTS, FileKind, Genesis, MAX_CERTIFICATE, MAX_CHANGES, MAX_CRL,
+    MAX_FILE_OCTETS, MAX_FILES, MAX_RECORDS, TOKEN_CEILING, administrators_ask, build, profile,
+    token_ceiling,
+};
+use aspis_crypto::hash::sha3_256;
+use aspis_tree::{
+    Addr, Builder, Change, Found, Hash, Item, Key, Link, Node, Nodes, Path, ReadNodes, RecordRef,
+    Was, apply, get, hash,
+    record::{self, Entry, PrincipalKind, PrincipalState},
+};
+use aspis_x509::{Certificate, Crl, Request};
+use common::{ids, longest_name, realm::Made};
+
+const REALM: &str = "realm.test";
+
+/// The changes of a genesis with their records.
+fn entries(genesis: &Genesis) -> Vec<(Path, &[u8])> {
+    let mut rest = &genesis.records[..];
+    let out = genesis
+        .changes
+        .iter()
+        .map(|put| {
+            let (record, after) = rest.split_at(put.length as usize);
+            rest = after;
+            (put.path, record)
+        })
+        .collect();
+    assert!(rest.is_empty(), "the lengths use up the records");
+    out
+}
+
+fn files(genesis: &Genesis) -> Vec<(FileKind, &[u8])> {
+    let mut rest = &genesis.octets[..];
+    let out = genesis
+        .files
+        .iter()
+        .map(|file| {
+            let (octets, after) = rest.split_at(file.length as usize);
+            rest = after;
+            (file.kind, octets)
+        })
+        .collect();
+    assert!(rest.is_empty(), "the lengths use up the octets");
+    out
+}
+
+/// Nodes in memory. The tree has some 45 records, so its nodes are few.
+#[derive(Default)]
+struct Store(Vec<Node>);
+
+impl ReadNodes for Store {
+    type Error = ();
+
+    fn read(&mut self, at: Addr) -> Result<Node, ()> {
+        self.0.get(at.0 as usize).copied().ok_or(())
+    }
+}
+
+impl Nodes for Store {
+    fn add(&mut self, node: &Node) -> Result<Addr, ()> {
+        assert!(self.0.len() < 1_000, "the library adds without end");
+        self.0.push(*node);
+        Ok(Addr(self.0.len() as u64 - 1))
+    }
+
+    fn free(&mut self, _: Addr) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn detach(&mut self, _: Link) -> Result<(), ()> {
+        panic!("nothing is revoked")
+    }
+}
+
+fn reference(at: usize, record: &[u8]) -> RecordRef {
+    RecordRef {
+        hash: hash::record(record),
+        len: record.len() as u32,
+        at: Addr(at as u64),
+    }
+}
+
+/// The tree's top by [`Builder`], which takes the records in order.
+fn built(entries: &[(Path, &[u8])]) -> Hash {
+    let (mut store, mut builder) = (Store::default(), Builder::new());
+    for (at, (path, record)) in entries.iter().enumerate() {
+        let item = Item::Leaf {
+            path: *path,
+            record: reference(at, record),
+        };
+        builder.push(&mut store, &item).unwrap();
+    }
+    builder.finish(&mut store).unwrap().unwrap().hash
+}
+
+/// The tree's top by [`apply`], which takes them as a set of changes.
+fn applied(entries: &[(Path, &[u8])]) -> (Store, Link) {
+    let changes: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .map(|(at, (path, record))| Change::Put {
+            path: *path,
+            record: reference(at, record),
+            was: Was::Absent,
+        })
+        .collect();
+    let mut store = Store::default();
+    let top = apply(&mut store, None, 1, &changes).unwrap().unwrap();
+    (store, top)
+}
+
+#[test]
+fn a_whole_genesis_with_real_keys() {
+    let made = Made::new(REALM);
+    let genesis = build(&made.material()).unwrap();
+    let entries = entries(&genesis);
+    assert_eq!(entries.len(), 45);
+    assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    for (path, record) in &entries {
+        record::check(path, record).unwrap();
+    }
+    let (mut store, top) = applied(&entries);
+    assert_eq!(built(&entries), top.hash);
+    for (at, (path, record)) in entries.iter().enumerate() {
+        let found = get(&mut store, Some(top), path).unwrap();
+        assert_eq!(found, Found::Present(reference(at, record)));
+    }
+    // The same material gives the same octets.
+    assert_eq!(build(&made.material()).unwrap(), genesis);
+}
+
+#[test]
+fn the_records_are_the_plans() {
+    let made = Made::new(REALM);
+    let genesis = build(&made.material()).unwrap();
+    let ids = ids();
+    let records: BTreeMap<_, _> = entries(&genesis).into_iter().collect();
+    let entry = |key: Key| record::decode(records[&key.path()]).unwrap();
+
+    let Entry::Realm(realm) = entry(Key::Realm) else {
+        panic!("the realm's own record");
+    };
+    assert_eq!((realm.realm, &*realm.domain), (ids.realm.octets(), REALM));
+
+    let principal = |id| match entry(Key::Principal(id)) {
+        Entry::Principal(principal) => principal,
+        other => panic!("{other:?}"),
+    };
+    let groups = |id| principal(id).groups.iter().collect::<Vec<_>>();
+    for (id, kind) in [
+        (ids.node, PrincipalKind::NODE),
+        (ids.administrator, PrincipalKind::PERSON),
+        (ids.service, PrincipalKind::SERVICE),
+    ] {
+        let found = principal(id);
+        assert_eq!((found.kind, found.state), (kind, PrincipalState::ACTIVE));
+    }
+    assert_eq!(groups(ids.administrator), [ids.administrators.octets()]);
+    assert!(groups(ids.node).is_empty() && groups(ids.service).is_empty());
+    let node = principal(ids.node);
+    assert_eq!(
+        **node.genesis_key.as_ref().unwrap(),
+        made.genesis_key.to_bytes()
+    );
+    let proof: Vec<_> = node.genesis_proof.as_ref().unwrap().iter().collect();
+    assert_eq!(proof, sha3_256(made.node.as_der()));
+    let Entry::Group(group) = entry(Key::Principal(ids.administrators)) else {
+        panic!("the group");
+    };
+    assert_eq!(&*group.name, "administrators");
+
+    let policy = |name| match entry(Key::policy(name)) {
+        Entry::Policy(policy) => policy.text.to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(policy(TOKEN_CEILING), token_ceiling());
+    let ask = administrators_ask(&ids.administrators);
+    assert_eq!(policy(ADMINISTRATORS_ASK), ask);
+
+    for (issuer, principal, certificate, number) in [
+        (ids.realm, ids.rpc_ca, &made.rpc_ca, profile::RPC_CA),
+        (ids.realm, ids.https_ca, &made.https_ca, profile::HTTPS_CA),
+        (ids.realm, ids.realm, &made.tree, profile::TREE),
+        (ids.node, ids.node, &made.node, profile::FOUNDING_NODE),
+    ] {
+        let of = records.values().find_map(|r| match record::decode(r) {
+            Ok(Entry::Certificate(found)) if found.profile == number => Some(found),
+            _ => None,
+        });
+        let found = of.unwrap();
+        assert_eq!(found.issuer, issuer.octets());
+        assert_eq!(found.principal, principal.octets());
+        let signed: Vec<_> = found.signed_part.iter().collect();
+        assert_eq!(signed, certificate.tbs_hash());
+        let public: Vec<_> = found.key.iter().collect();
+        assert_eq!(public, sha3_256(certificate.public_key_octets()));
+        let key = Key::IssuerHead(aspis_tree::key::IssuerPart::of(&issuer));
+        assert!(matches!(entry(key), Entry::Issuer(_)));
+    }
+}
+
+#[test]
+fn the_files_are_the_certificates_requests_and_list() {
+    let made = Made::new(REALM);
+    let genesis = build(&made.material()).unwrap();
+    use FileKind::*;
+    let want = [
+        (RootCertificate, made.root.as_der()),
+        (TreeCertificate, made.tree.as_der()),
+        (RpcCaCertificate, made.rpc_ca.as_der()),
+        (HttpsCaCertificate, made.https_ca.as_der()),
+        (NodeCertificate, made.node.as_der()),
+        (Crl, made.crl.as_der()),
+        (RpcCaRequest, made.rpc_request.as_der()),
+        (HttpsCaRequest, made.https_request.as_der()),
+    ];
+    let files = files(&genesis);
+    assert_eq!(files, want);
+    // The numbers of the authorization service's own list.
+    let numbers: Vec<_> = files.iter().map(|(kind, _)| *kind as u8).collect();
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
+    for (kind, octets) in files {
+        match kind {
+            Crl => drop(self::Crl::decode(octets).unwrap()),
+            RpcCaRequest | HttpsCaRequest => drop(Request::decode(octets).unwrap()),
+            _ => drop(Certificate::decode(octets).unwrap()),
+        }
+    }
+}
+
+/// Prints how large a genesis is, and holds it to what the authorization
+/// service takes in one call.
+fn measure(domain: &str) -> Genesis {
+    let genesis = build(&Made::new(domain).material()).unwrap();
+    println!("a realm's name of {} octets:", domain.len());
+    println!(
+        "  {} changes, {} octets of records",
+        genesis.changes.len(),
+        genesis.records.len()
+    );
+    println!(
+        "  {} files, {} octets",
+        genesis.files.len(),
+        genesis.octets.len()
+    );
+    for file in &genesis.files {
+        println!("    {:?}: {}", file.kind, file.length);
+        let most = match file.kind {
+            FileKind::Crl => MAX_CRL,
+            _ => MAX_CERTIFICATE,
+        };
+        assert!(file.length as usize <= most);
+    }
+    assert!(genesis.changes.len() <= MAX_CHANGES);
+    assert!(genesis.records.len() <= MAX_RECORDS);
+    assert!(genesis.files.len() <= MAX_FILES);
+    assert!(genesis.octets.len() <= MAX_FILE_OCTETS);
+    let entries = entries(&genesis);
+    assert_eq!(built(&entries), applied(&entries).1.hash);
+    genesis
+}
+
+#[test]
+fn the_longest_name_fits() {
+    // The authorization service's limits (C30a).
+    assert_eq!((MAX_CHANGES, MAX_RECORDS), (64, 65_536));
+    assert_eq!((MAX_FILES, MAX_FILE_OCTETS), (8, 98_304));
+    assert_eq!((MAX_CERTIFICATE, MAX_CRL), (10_240, 65_536));
+    let short = measure(REALM);
+    let long = measure(&longest_name());
+    assert_eq!(short.changes.len(), long.changes.len());
+    assert!(short.octets.len() < long.octets.len());
+}
+
+#[test]
+fn what_the_tree_refuses_is_refused_here() {
+    let made = Made::new(REALM);
+    // A node whose key isn't the one that its ID is made from.
+    let other = common::key("spare").public();
+    let material = aspis_ceremony::genesis::Material {
+        genesis_key: &other,
+        ..made.material()
+    };
+    let error = Err(Error::Record(record::RecordError::GenesisKey));
+    assert_eq!(build(&material), error);
+    // One certificate in two places.
+    let material = aspis_ceremony::genesis::Material {
+        https_ca: &made.rpc_ca,
+        ..made.material()
+    };
+    assert_eq!(build(&material), Err(Error::Twice));
+}
+
+// ---- The policies and the schema fragments -------------------------------
+
+/// The text without comments and with single spaces.
+fn plain(text: &str) -> String {
+    let lines = text.lines().filter(|line| !line.starts_with("//"));
+    let text: Vec<_> = lines.flat_map(str::split_whitespace).collect();
+    text.join(" ")
+}
+
+fn root() -> &'static FilePath {
+    FilePath::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+#[test]
+fn the_ceiling_is_adr_0085s() {
+    let folder = root().join("docs/decisions");
+    let record = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with("0085-") && !name.contains(' ')
+        });
+    let record = plain(&std::fs::read_to_string(record.unwrap()).unwrap());
+    assert!(record.contains(&plain(token_ceiling())), "rule 9's text");
+}
+
+#[test]
+fn only_an_object_id_is_put_into_a_policy() {
+    let id = ids().administrators;
+    let text = administrators_ask(&id);
+    assert!(!text.contains("{{") && !token_ceiling().contains("{{"));
+    let quoted = format!("aspis::group::\"{id}\"");
+    assert_eq!(text.matches(&quoted).count(), 1);
+    // Nothing in an ID's text can end the string that it is in.
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || "-:.".contains(c);
+    assert!(id.to_string().chars().all(is_safe), "{id}");
+}
+
+/// Every `.cedarschema` under a folder, with its path from there. A name
+/// with a space is a conflict copy that iCloud made.
+fn schemas(folder: &FilePath, below: &str, out: &mut BTreeMap<String, String>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let below = format!("{below}/{name}");
+        if name.contains(' ') {
+            continue;
+        } else if path.is_dir() {
+            schemas(&path, &below, out);
+        } else if name.ends_with(".cedarschema") {
+            out.insert(below, std::fs::read_to_string(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn the_fragments_are_all_that_are_committed() {
+    let mut committed = BTreeMap::new();
+    schemas(&root().join("interfaces"), "", &mut committed);
+    let ours: BTreeMap<_, _> = FRAGMENTS
+        .iter()
+        .map(|f| {
+            let folder = f.interface.replace('.', "/");
+            let path = format!("/{folder}/v{}.cedarschema", f.major);
+            (path, f.text.to_string())
+        })
+        .collect();
+    assert_eq!(ours.len(), FRAGMENTS.len());
+    assert_eq!(ours, committed);
+    let octets: usize = FRAGMENTS.iter().map(|f| f.text.len()).sum();
+    println!("{} fragments, {octets} octets:", FRAGMENTS.len());
+    for f in FRAGMENTS {
+        println!(
+            "  {}/{}.{}: {}",
+            f.interface,
+            f.major,
+            f.minor,
+            f.text.len()
+        );
+        // The newest minor is the one whose grammar is committed last.
+        let newest = |minor| {
+            let folder = f.interface.replace('.', "/");
+            let name = format!("interfaces/{folder}/v{}.{minor}.abnf", f.major);
+            root().join(name).exists()
+        };
+        assert!(newest(f.minor) && !newest(f.minor + 1), "{}", f.interface);
+    }
+}

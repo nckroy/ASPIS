@@ -1480,6 +1480,8 @@ fn services_tests() {
                 "-p",
                 "aspis-keys",
                 "-p",
+                "aspis-ceremony",
+                "-p",
                 "aspis-net",
             ]),
     );
@@ -2949,6 +2951,8 @@ fn lint() {
         "-p",
         "aspis-keys",
         "-p",
+        "aspis-ceremony",
+        "-p",
         "aspis-net",
         "-p",
         "xtask",
@@ -3150,8 +3154,8 @@ fn lint() {
     // replica run (C27), aspis-authzen, with which every manager asks the
     // policy decision point (C31), aspis-time, the clock's logic and the time
     // service's client (C34a), aspis-keys, the key service's records and logic
-    // (C25), and aspis-net, a node's IPv6 and UDP, without its `testing`
-    // feature (C75).
+    // (C25), aspis-ceremony, how a node founds a realm (C35), and aspis-net, a
+    // node's IPv6 and UDP, without its `testing` feature (C75).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -3177,7 +3181,7 @@ fn lint() {
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
-            .args(["-p", "aspis-authzen"])
+            .args(["-p", "aspis-authzen", "-p", "aspis-ceremony"])
             .args(["-p", "aspis-time"])
             .args(["-p", "aspis-net"])
             .args([

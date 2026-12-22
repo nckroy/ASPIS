@@ -136,6 +136,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-ceremony"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-time",
+ "aspis-tree",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-core-dump"
 version = "0.1.0"
 dependencies = [
