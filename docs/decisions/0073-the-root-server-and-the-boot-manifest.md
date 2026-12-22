@@ -76,7 +76,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 2. **What an entry names:**
    - its executable, and an optional reserved role ID;
    - its job's reservation, limit and per-core share ([0058](0058-jobs-and-budgets.md), rules 2, 3 and 8);
-   - its main thread's core, priority, maximum controlled priority, budget and period, and whether it is passive ([0051](0051-scheduling-timers-and-deadlines.md), rules 2 and 3);
+   - its main thread's core, priority, maximum controlled priority, budget and period, and whether it is passive ([0051](0051-scheduling-timers-and-deadlines.md), rules 2 and 3). For a passive entry, it is the entry's worker that is passive: its main thread is the active guardian, which runs at the entry's priority on its share, and the share leaves room for the guardian's spare context;
    - its capability routes and its bind grants ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4);
    - its namespace: at most 8 path prefixes, each with the bind grant of this entry's that leads there, and the value of `SYSTYPE` for variant links ([0078](0078-the-realm-namespace-and-path-resolution.md), rules 9 and 10). An entry that names no path has none;
    - its environment;

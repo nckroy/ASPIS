@@ -86,13 +86,14 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    | The persisted seed, and entropy an operator supplies | Never credited ([0021](0021-entropy-before-keys.md), rule 4) |
 
    - The conditioned sources are neither validated nor measurable from inside ASPIS. So their rate is a stated level of trust, not a measurement.
-   - Sources credited 0 are still mixed in and still tested.
+   - Sources credited 0 are still mixed in and still tested, except a seed that is too short to test: the firmware's, a persisted one, or an operator's.
    - [0021](0021-entropy-before-keys.md), rule 4's per-platform limit for the firmware's seed stays as a mechanism, for later platforms whose only tested sources are slow.
 3. **The service runs the health tests.**
-   - It tests each source separately, on that source's output. The tests are modeled on SP 800-90B's: the repetition count and adaptive proportion tests (§4.4), with their cutoffs computed from the source's credited rate at a false-alarm rate α = 2^-40, and a test of ASPIS's own that refuses a repeated 64-bit word (§4.5 allows such tests).
+   - It tests each source separately, on that source's output. The tests are modeled on SP 800-90B's: the repetition count and adaptive proportion tests (§4.4), with their cutoffs computed from the source's credited rate at a false-alarm rate α = 2^-40, and a test of ASPIS's own that refuses a repeated 64-bit word (§4.3, item 1c and §4.5 allow such tests).
+   - At 1 bit an octet the cutoffs are 41 repetitions and 336 equal octets in a window of 512. Jitter is tested as a source of 1/4 bit an octet, 161 and 483, though it is credited 0. The word test looks back 128 words, and jitter doesn't take it: at so low a rate, words may repeat.
    - They run on conditioned output, so they aren't SP 800-90B health tests, which run on raw noise (§4.3, item 6). They catch gross failures, such as stuck output.
    - A source starts with a start-up test over at least 1,024 samples, and earns no credit before it passes.
-   - An intermittent failure stops the source's credit until the start-up test passes again. A persistent failure stops the source for the rest of the boot, and `status` reports it.
+   - An intermittent failure takes back what the source has earned since the last reseed, and stops its credit until the start-up test passes again. A persistent failure stops the source for the rest of the boot, and `status` reports it. The third failure in a boot is persistent. So is a stream that starts over: a new session, or a start-up test that began again, gives a word from the source's first 16.
    - A source's kind comes from the badge of the grant it bound on. A compiled-in table fixes each kind's credit and cutoffs. A driver can't claim credit.
    - The service advances a "demand" eventcount when it wants entropy, so drivers sample only then.
 4. **The service never waits.**
@@ -101,7 +102,7 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - Callers' runtimes wait on that eventcount and call again, so callers still block ([0021](0021-entropy-before-keys.md), rules 2 and 10). A caller's deadline bounds its wait ([0053](0053-eventcounts.md), rule 7).
    - [0021](0021-entropy-before-keys.md), rule 2's "no random output" before the gate and "never pauses again" after it mean this: the service always answers at once, and after the gate ordinary output stops only for rule 10's pause.
 5. **Two interfaces, reached by a bind.**
-   - `aspis.entropy/1` (`0x0203`) is for consumers: `generate`, which gives at most 2^16 octets a call; `generate_pr`, a reseed from physical sources and then a generate (SP 800-90C now defines prediction resistance as a reseed and then a generate, and the choice of physical sources for the reseed is ASPIS's); `instantiate_child`; `status`, which reports the gate, the credited bits, each source's health and what a waiting request waits for; and `wait_points`, which returns copies of the eventcounts of rules 4 and 9, with the read right only, and the generation word's page, read-only (rule 8).
+   - `aspis.entropy/1` (`0x0203`) is for consumers: `generate`, which gives at most 512 octets a call in 1.0, since more comes from a child generator; `generate_pr`, a reseed from physical sources and then a generate (SP 800-90C now defines prediction resistance as a reseed and then a generate, and the choice of physical sources for the reseed is ASPIS's); `instantiate_child`; `status`, which reports the gate, the credited bits, each source's health and what a waiting request waits for; `wait_points`, which returns copies of rule 4's three eventcounts; and `watch_points`, which returns a copy of rule 9's eventcount and the generation word's page (rule 8). The copies have the read right only, and the page is read-only. They are two methods because one answer carries at most three capabilities ([0054](0054-ipc-endpoints.md), rule 7).
    - `aspis.entropy.source/1` (`0x0207`) is for sources: `submit`, which hands in samples, and `demand`, which returns the demand eventcount.
    - Consumers and sources reach the service by a bind on a bootstrap grant that the root server hands out from the boot manifest ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4). A bind works before the gate. `aspis-rt` binds on a process's first request for randomness.
    - C21 binds `0x0203` by editing [0070](0070-the-object-id-format.md), rule 5's table. C20b bound `0x0207` with a first draft of `aspis.entropy.source`, which C21 completes and publishes. The methods' exact parameters and error keys are C21's interface files.
@@ -109,7 +110,8 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - As Linux does: every second early in boot, the interval growing with the uptime to every 60 seconds after the first two minutes. Rule 9's events add reseeds.
    - A due reseed waits until 256 fresh credited bits exist, and never holds up output.
    - SP 800-90A's limit of 2^48 requests between reseeds stays the hard bound.
-   - A generation word counts the root's reseeds.
+   - A generation word counts the root's reseeds and the restores that the service noticed, so child generators stop at a restore too (rule 8).
+   - A timed reseed leaves the bits to a client that waits for physical entropy (rule 7), for at most 5 seconds from its request and 5 from when they are there.
 7. **A long-lived key needs physical entropy alone.**
    - A reseed before a long-lived key ([0021](0021-entropy-before-keys.md), rule 5) needs at least 256 bits credited from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1.
    - ASPIS doesn't claim RBG2(P): its sources aren't validated, and its tests aren't SP 800-90B's.
@@ -117,15 +119,16 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - A composite key takes 80 octets: 32 for its ML-DSA-65 half, and 48 that seed the search for its RSA-3072 half's primes ([0069](0069-cryptography-libraries.md), rule 3). For a long-lived key, all of them come from the root under this rule. The search can fail, and the caller then asks again, under this rule again ([0021](0021-entropy-before-keys.md), rule 5).
 8. **Each process's child generator lives in the process, in memory `fork` never copies.**
    - The runtime keeps the child DRBG's state in a memory object of its own. `fork` gives the child process a zeroed object in its place, never a copy.
-   - Before each output the runtime compares the root's generation word, from the read-only page that `wait_points` returns, with the word its state was instantiated under. If its state is zero or the word has changed, it calls `instantiate_child` again.
+   - Before each output the runtime compares the root's generation word, from the read-only page that `watch_points` returns, with the word its state was instantiated under. If its state is zero or the word has changed, it calls `instantiate_child` again.
    - This meets SP 800-90C's condition for a forked DRBG (Appendix A.3.2) by construction, and makes children follow the root's reseeds.
 9. **Restores, resumes and new VM generations.**
    - The service detects a new VM generation from the hypervisor's generation ID, where the platform offers one: the device tree's `microsoft,vmgenid` or `amazon,vmclock`, or ACPI's VM generation ID once C65 brings ACPI. It checks the ID before each output of the root DRBG.
    - The node's power code reports a resume by advancing the service's restore eventcount ([0081](0081-shutdown-reboot-and-power.md), rule 5). The write right on that eventcount stays with the service and the one holder the boot manifest names for resumes (MH's power management, D164), and no consumer or source gets it, since each advance pauses every client's output (rule 10). The service reads that eventcount before each output of the root DRBG, so it never has to wait on it.
    - QEMU's Arm `virt` machine offers no generation ID, so a snapshot of a running ASPIS node under QEMU isn't detected.
-   - When the service detects a new VM generation, it mixes the new generation ID in, uncredited, and advances the restore eventcount itself. The key service (C25) watches the restore eventcount, and decides under [0001](0001-object-identifiers.md), rule 5 whether the node takes a new authority. That decision stays C25's.
+   - When the service detects a new VM generation, it mixes the new generation ID in, uncredited, and advances the restore eventcount itself. `status` reports how often the eventcount moved for a resume and for a new machine, and whether the platform can tell a new machine at all. The key service (C25) watches the restore eventcount, and decides under [0001](0001-object-identifiers.md), rule 5 whether the node takes a new authority. That decision stays C25's.
 10. **After a detected restore, output pauses until a full reseed.**
     - After a detected restore, resume or VM-generation change, ordinary output is refused, naming the restore, until a reseed of 256 freshly credited bits.
+    - Every bit credited before the restore was noticed is dropped, and each source that earns credit goes back to its start-up test. A driver may still hold samples from before a snapshot, and two copies of the machine would then hand in the same ones. So what comes first after a restore is mixed in and earns nothing.
     - It is the only pause of ordinary output after the gate. Requests for long-lived keys still wait under rule 7.
 11. **The persisted seed is read after the gate, and rewritten at once.**
     - It lives in the store ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). Storage starts after the gate ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 4), and hands the seed in through a source session of the kind "persisted seed", which is credited 0.
@@ -172,7 +175,6 @@ In every state, a request for a long-lived key waits for 256 bits from physical 
 - **The seed's page costs 4 KiB** of RAM for the boot, and its zeros reach DRAM only on eviction. The seed in DRAM is no worse than any other secret the service holds.
 - **A crash of the entropy service reboots the node** ([0082](0082-supervision-of-system-servers.md), rule 2). A restarted service would have lost its state and closed the gate again.
 - **Still open:**
-  - the health tests' exact cutoffs, and how many failures make one persistent (C21, from the credit table);
   - how the service learns which platform it runs on, for the table's per-platform rows (C21);
   - whether the service reads `RNDRRS` itself or through a driver of its own (C21);
   - the Pi 4's rates for its SoC generator and for jitter (C63);
