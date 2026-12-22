@@ -226,6 +226,8 @@ pub enum Near {
     /// The estimate's earliest end, or its latest.
     Earliest,
     Latest,
+    /// The latest that it could be when the last confirmation was given.
+    Said,
     /// The time that was vouched for. It is also what the others mean when
     /// there is no estimate.
     Time,
@@ -238,6 +240,8 @@ pub struct Late {
     pub floor: i128,
     /// The estimate's ends when it was taken in.
     pub ends: Option<(i128, i128)>,
+    /// The latest that it could be when the last confirmation was given.
+    pub said: i128,
     /// What was vouched for, at that moment.
     pub time: i128,
     pub at: u64,
@@ -247,6 +251,7 @@ pub struct Bench {
     pub world: World,
     /// The time that was vouched for, less the true time.
     pub vouched: i128,
+    said: i128,
     /// A record that is on the disk all the time, and whose floor is chosen
     /// when it is read: this far from an end of the estimate of then.
     pub later: Option<(Near, i128, Option<Trust>)>,
@@ -308,6 +313,7 @@ impl Bench {
         Bench {
             world,
             vouched: 0,
+            said: 0,
             later: None,
             chosen: None,
             every: S,
@@ -434,6 +440,7 @@ impl Bench {
                 taken,
                 floor,
                 ends,
+                said: self.said,
                 time: self.world.truth + self.vouched,
                 at: now,
             });
@@ -443,7 +450,7 @@ impl Bench {
             // The rule for a late record (the plan's section 5.5).
             match ends {
                 _ if confirmed == 0 => assert_eq!(taken, Taken::Whole),
-                Some((_, latest)) if floor <= latest => {
+                Some(_) if floor <= self.said => {
                     assert_eq!(taken, Taken::Floor);
                     assert_ne!(after.state, State::UNSET);
                     let guess = after.guess.unwrap();
@@ -480,8 +487,12 @@ impl Bench {
         let loading = self.store() == StoreState::LOADING;
         let got = self.desk.confirm(&mut self.clock, time, at, go_back, now);
         assert_eq!(got == Err(Refused::Loading), loading);
-        if let (Ok(number), true) = (&got, go_back) {
-            self.backs.push(*number);
+        if let Ok(number) = got {
+            let guess = self.clock.now(now).unwrap();
+            self.said = guess.time.as_nanos() + i128::from(guess.uncertainty);
+            if go_back {
+                self.backs.push(number);
+            }
         }
         self.hand_over();
         got
@@ -562,6 +573,7 @@ impl Bench {
         let now = self.now();
         let time = self.world.truth + self.vouched;
         let near = match (near, self.clock.status(now).guess) {
+            (Near::Said, Some(_)) => self.said,
             (Near::Earliest, Some(g)) => g.time.as_nanos() - i128::from(g.uncertainty),
             (Near::Latest, Some(g)) => g.time.as_nanos() + i128::from(g.uncertainty),
             _ => time,

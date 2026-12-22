@@ -5,7 +5,7 @@
 //! of 200 events, `KSCHED_RUNS_SCALE` times as many nightly.
 //!
 //! A stored record with a floor below, inside and above what is confirmed
-//! arrives before a confirmation and after it, up to 10 days after. The
+//! arrives before a confirmation and after it, up to 40 days after. The
 //! node's UUID comes at once, late, or not before the end. The store is
 //! offline, hangs, or says that the record is damaged. The bench checks
 //! every step (common/bench.rs), and this file what the clock says.
@@ -36,22 +36,24 @@ const DAMAGED: Mode = Mode::Fails(Failure::Damaged);
 struct Seen {
     /// Records from before a confirmation.
     whole: u64,
-    /// Floors after one: up to the estimate's earliest end, to the time that
-    /// was vouched for, to the latest end, and above it.
+    /// Floors after one that were taken: up to the estimate's earliest end,
+    /// to the time that was vouched for, and later than that.
     below: u64,
     honest: u64,
     inside: u64,
+    /// Floors that overruled one: inside the estimate, which had grown since
+    /// the confirmation, and above it.
+    grown: u64,
     above: u64,
-    /// Of those above, how many came after a `go_back`.
+    /// Of those two, how many came after a `go_back`.
     above_back: u64,
     /// Late records after two confirmations or more, more than a day after
     /// the last one, and after a first try that took its 120 s.
     second: u64,
     holdover: u64,
     third: u64,
-    /// Readings that a late floor refused, and for how long at most.
+    /// Readings below the floor of a record that nobody confirmed before.
     refused: u64,
-    longest: u64,
     /// The largest error of a clock that such a floor misled, after a
     /// reading was taken again.
     misled: u64,
@@ -121,19 +123,17 @@ impl Run<'_> {
         let floor = status.floor.as_nanos();
         assert!(floor >= self.floor, "the floor fell");
         self.floor = floor;
-        // An honest clock is refused for one reason alone: a stored floor
-        // says that it was later already than what was vouched for. It lasts
-        // until the clock is there, and nobody has to do anything.
+        // An honest clock is never refused, whatever floor came late. But
+        // for a record that nobody confirmed before, with a floor in the
+        // future.
         for (at, problem, below) in std::mem::take(&mut self.b.refused) {
-            let late = self.b.late.expect("refused without a record");
+            let whole = self.b.late.is_some_and(|l| l.taken == Taken::Whole);
             assert!(
-                problem == Problem::BEFORE_FLOOR && below > 0 && late.floor > late.time,
-                "refused at {at}: {problem:?}, {below} below, {late:?}"
+                problem == Problem::BEFORE_FLOOR && below > 0 && whole && !self.sound,
+                "refused at {at}: {problem:?}, {below} below, {:?}",
+                self.b.late
             );
-            if late.taken == Taken::Floor {
-                self.seen.refused += 1;
-                self.seen.longest = self.seen.longest.max(at - late.at);
-            }
+            self.seen.refused += 1;
         }
         let Some(guess) = status.guess else {
             return;
@@ -162,14 +162,24 @@ impl Run<'_> {
             self.sound = false;
         }
         let seen = &mut self.seen;
-        match late.ends {
-            Some((earliest, _)) if late.floor <= earliest => seen.below += 1,
-            _ if late.floor <= late.time => seen.honest += 1,
-            _ if late.taken == Taken::Floor => seen.inside += 1,
-            _ => {
-                seen.above += 1;
-                seen.above_back += u64::from(self.back);
-            }
+        let (earliest, latest) = late.ends.unwrap();
+        if late.taken == Taken::Floor {
+            let kind = if late.floor <= earliest {
+                &mut seen.below
+            } else if late.floor <= late.time {
+                &mut seen.honest
+            } else {
+                &mut seen.inside
+            };
+            *kind += 1;
+        } else {
+            let kind = if late.floor <= latest {
+                &mut seen.grown
+            } else {
+                &mut seen.above
+            };
+            *kind += 1;
+            seen.above_back += u64::from(self.back);
         }
         seen.second += u64::from(self.b.clock.confirmed() > 1);
         seen.holdover += u64::from(late.at.saturating_sub(self.since) > DAY);
@@ -189,6 +199,10 @@ impl Run<'_> {
             self.seen.durable += 1;
         } else {
             assert_eq!(self.b.durable(), 0);
+        }
+        if self.b.desk.expects() {
+            // An hourly write began just now. It is over soon.
+            self.pass(2 * S);
         }
         assert!(!self.b.desk.expects(), "{:?}", self.b.keeper.report());
     }
@@ -230,6 +244,14 @@ impl Run<'_> {
         }
         let disk = self.b.disk();
         (disk.mode, disk.once, disk.node) = (Mode::Good, None, true);
+        if self.rng.one_in(3) {
+            // A confirmation starts the keeper, so the record comes at once.
+            let (time, at) = (date(self.b.world.truth), self.b.now());
+            self.b.vouched = 0;
+            if self.b.confirm(time, at, false).is_ok() {
+                (self.since, self.back, self.sound) = (at, false, true);
+            }
+        }
         for _ in 0..LAST_DELAY / S + 2 {
             if self.late {
                 break;
@@ -274,6 +296,7 @@ fn a_late_record_never_loses_a_higher_floor() {
         seen.below,
         seen.honest,
         seen.inside,
+        seen.grown,
         seen.above,
         seen.above_back,
         seen.second,
@@ -300,7 +323,13 @@ fn run(seed: u64, seen: &mut Seen) {
         error_ms: 1_600,
     };
     let trust = (!rng.one_in(4)).then_some(trust);
-    let near = rng.pick(&[Near::Earliest, Near::Time, Near::Latest, Near::Latest]);
+    let near = rng.pick(&[
+        Near::Earliest,
+        Near::Time,
+        Near::Latest,
+        Near::Said,
+        Near::Said,
+    ]);
     let far = rng.pick(&[0, 1, 1, 3, 3, 60, 86_400]);
     let later = Some((near, rng.around(far * S), trust));
     let record = rng.below(10);
