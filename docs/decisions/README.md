@@ -125,4 +125,5 @@ These come from the project brief and aren't re-decided here:
 | [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22 |
 | [0089](0089-node-networking.md) | Node networking | Proposed | 2026-12-22 |
+| [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Proposed | 2026-12-22 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23 |
