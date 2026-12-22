@@ -126,6 +126,10 @@ name = "aspis-object-id"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-pci"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-startup-block"
 version = "0.1.0"
 
@@ -497,6 +501,7 @@ dependencies = [
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-pci",
  "aspis-startup-block",
  "aspis-store",
  "fuzz-alloc",

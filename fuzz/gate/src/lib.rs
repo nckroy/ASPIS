@@ -64,6 +64,7 @@ pub mod call_targets;
 pub mod crypto_oracle;
 pub mod crypto_repo;
 pub mod crypto_targets;
+pub mod device_targets;
 pub mod dict;
 pub mod generate;
 pub mod gpt_targets;
@@ -1251,6 +1252,29 @@ pub const GPT_READ: Target = Target {
     dict: dict::gpt_read,
 };
 
+/// The PCIe driver's reading of configuration space (C20b; ADR 0075, rule
+/// 5): the scan of a hostile bus, the places of its BARs, and each
+/// function's `open` and stop ([`device_targets`]).
+pub const PCI_CONFIG: Target = Target {
+    name: "pci-config",
+    chunk: "C20b",
+    adr: "0075, rule 5; 0068, rules 1 and 5",
+    paths: &["crates/pci"],
+    extra_paths: &[],
+    max_len: device_targets::PCI_INPUT + KIB,
+    // The slowest seed took under 0.1 ms in the test build, and none
+    // allocates.
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: device_targets::pci_config,
+    kinds: device_targets::PCI_KINDS,
+    kinds_of: device_targets::pci_config_kinds,
+    seeds: device_targets::pci_config_seeds,
+    dict: dict::pci_config,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1267,9 +1291,10 @@ pub const GPT_READ: Target = Target {
 /// after them ([`loader_targets`]), C18's framing codecs are the three
 /// `call-` rows after those ([`call_targets`]), and its runtime's five rows
 /// come next ([`call_server_target`], [`call_client_target`],
-/// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, and
-/// C22's three, for the object store and the partition table, are last
-/// ([`store_targets`], [`gpt_targets`]). The order matters: the nightly deals
+/// [`call_core_targets`]). C20a's `idl-kernel-device` follows them, then
+/// C22's three, for the object store and the partition table
+/// ([`store_targets`], [`gpt_targets`]), and C20b's is last
+/// ([`device_targets`]). The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -1318,12 +1343,13 @@ pub const TARGETS: &[Target] = &[
     STORE_FORMAT,
     STORE_MOUNT,
     GPT_READ,
+    PCI_CONFIG,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Six since C22, which hold 8 or 7 of the 43 targets
+/// files against it). Six since C22, which hold 8 or 7 of the 44 targets
 /// each, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a seventh comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

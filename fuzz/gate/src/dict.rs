@@ -828,3 +828,18 @@ pub fn gpt_read() -> Vec<Vec<u8>> {
     d.extend(le_integers());
     d
 }
+
+/// `pci-config`: the capabilities' heads and the header's and BARs' kinds,
+/// as little-endian `u32`s; the reset's and MSI-X's bits; and little-endian
+/// integers.
+pub fn pci_config() -> Vec<Vec<u8>> {
+    let mut d = le(&[0x05, 0x09, 0x10, 0x11, 0x9811, 0x4009], 4);
+    d.extend(le(
+        &[1 << 23, 1 << 16, 1 << 20, 1 << 28, 1 << 31, 0xc, 4],
+        4,
+    ));
+    d.extend(le(&[0xffff_f000, 0xffff_c00c, 0xfff0_0000], 4));
+    d.extend(le(&[0x1af4, 0xffff, 0x0001], 2));
+    d.extend(le_integers());
+    d
+}

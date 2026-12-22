@@ -78,6 +78,8 @@ aspis-call = { path = "../../crates/call", features = ["testing"] }
 # reference model and audit.
 aspis-store = { path = "../../crates/store", features = ["testing"] }
 aspis-gpt = { path = "../../crates/gpt" }
+# C20b's PCIe driver logic, for `pci-config`.
+aspis-pci = { path = "../../crates/pci" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

@@ -371,3 +371,10 @@ path = "fuzz_targets/gpt-read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pci-config"
+path = "fuzz_targets/pci-config.rs"
+test = false
+doc = false
+bench = false
