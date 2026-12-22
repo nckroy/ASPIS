@@ -64,6 +64,14 @@
 //! IPC (crate `kipc`) keeps the endpoint's queue around these transitions;
 //! this module never sees a queue.
 //!
+//! **A queued call needs its context** (C18): a home thread that loses its
+//! context while its call is still queued has nothing left to donate, so the
+//! call ends "canceled", undelivered ([`unbind_sc`], [`destroy_sc`]). A
+//! queued plain send, fault or page request stays queued: a send and a page
+//! request donate nothing, and a fault is its handler's to answer.
+//! [`TState::Send`] is a send or a call, so the kernel's IPC says which
+//! ([`Store::queued_call`]).
+//!
 //! **Destroyed objects** (K30). A call ends "object destroyed" when its
 //! reply object is destroyed, or the server it donated to; so does a
 //! receive whose reply object is destroyed. The runtime then reports the
@@ -283,6 +291,11 @@ pub trait Store {
     fn withdraw_fault(&mut self, t: Tcb, kind: FaultKind);
     /// `t` now sends `kind` on its timeout endpoint, carrying `badge`.
     fn send_fault(&mut self, t: Tcb, kind: FaultKind, badge: u64);
+    /// Whether `t`, in [`TState::Send`], waits in a queued call, not a plain
+    /// send (C18). A store with no queues has none.
+    fn queued_call(&self, _t: Tcb) -> bool {
+        false
+    }
     /// The units of work that ending `t`'s wait takes, as the kernel counts
     /// them for its preemption points and batches (K23, K24): 1, or for a
     /// wait on a wait set, the nodes it unlinks (C14).
@@ -1113,15 +1126,17 @@ pub fn destroy_reply_cost<S: Store>(s: &mut S, r: Reply) -> u32 {
 
 /// The units unbinding context `c` takes ([`unbind_sc`], or the unbind of
 /// [`destroy_sc`]), for the deletion step that runs it (K23): a donated
-/// context is taken back first, which ends its holder's wait. At least 1.
+/// context is taken back first, which ends its holder's wait, and a home
+/// thread's queued call ends, which is its own wait. At least 1.
 pub fn unbind_cost<S: Store>(s: &mut S, c: Sc) -> u32 {
     let cr = s.sc(c);
-    let cost = match (cr.home, cr.top) {
-        (Some(h), Some(_)) => match s.thread(h).state {
-            TState::Call(r1) => cut_holder(s, r1).map_or(0, |x| s.wait_cost(x)),
+    let cost = match cr.home {
+        Some(h) => match s.thread(h).state {
+            TState::Call(r1) if cr.top.is_some() => cut_holder(s, r1).map_or(0, |x| s.wait_cost(x)),
+            TState::Send if s.queued_call(h) => s.wait_cost(h),
             _ => 0,
         },
-        _ => 0,
+        None => 0,
     };
     cost.max(1)
 }
@@ -1250,7 +1265,9 @@ pub fn bind_sc<S: Store>(s: &mut S, c: Sc, t: Tcb) -> Result<(), Error> {
     Ok(())
 }
 
-/// The spec's `UnbindEffect`: a donated context is taken back first.
+/// One of the spec's `UnbindOutcomes`: a donated context is taken back
+/// first, and the home thread's queued call, if it waits in one, ends
+/// "canceled", undelivered (C18; module docs).
 fn unbind<S: Store>(s: &mut S, c: Sc) -> Result<(), Error> {
     let cr = s.sc(c);
     let Some(h) = cr.home else {
@@ -1275,12 +1292,16 @@ fn unbind<S: Store>(s: &mut S, c: Sc) -> Result<(), Error> {
     ht.home = None;
     ht.sc = None;
     s.set_thread(h, ht);
+    if ht.state == TState::Send && s.queued_call(h) {
+        s.cancel_other(h);
+        end_wait(s, h, Res::Canceled);
+    }
     s.changed(h);
     Ok(())
 }
 
 /// `UnbindSC(c)`: unbinds `c` from its home thread, which can't run until
-/// it gets a context again.
+/// it gets a context again. A call it has queued ends "canceled".
 pub fn unbind_sc<S: Store>(s: &mut S, c: Sc) -> Result<(), Error> {
     unbind(s, c)?;
     s.observe(Step::UnbindSc(c));

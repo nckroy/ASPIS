@@ -12,14 +12,16 @@
 //!
 //! The universe is the trace model's constants
 //! (specs/IpcEndpointTrace.cfg): four threads, three reply objects, two
-//! priorities, two badges, every action enabled.
+//! priorities, two badges, every action enabled. Half the traces also mark
+//! the endpoint calls-only and unbind and bind contexts, which the spec sees
+//! as its own steps or as none (C18; `common/ep_actions.rs`).
 
 mod common;
 
 use common::ep_actions::{Consts, World};
 use common::{Lcg, trace_shape, write_traces};
 
-fn consts() -> Consts {
+fn consts(contexts: bool) -> Consts {
     Consts {
         nt: 4,
         nr: 3,
@@ -28,6 +30,8 @@ fn consts() -> Consts {
         with_prio: true,
         with_badge: true,
         with_destroy: true,
+        contexts,
+        traced: true,
     }
 }
 
@@ -37,7 +41,7 @@ fn write_endpoint_traces() {
     let mut out = vec![];
     for seed in 0..count {
         let mut rng = Lcg(0xe9 + seed);
-        let mut w = World::init(consts());
+        let mut w = World::init(consts(seed % 2 == 1));
         let mut trace = vec![w.project()];
         for _ in 0..steps {
             let Some(op) = w.pick(&mut rng) else {

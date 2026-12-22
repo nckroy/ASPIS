@@ -28,6 +28,7 @@ use kcap::preempt::{Budget, Pending, Preempted};
 use kcap::rights::Rights;
 use kipc::endpoint::{self as ep, EpCap};
 use kipc::msg::{Status, regs};
+use kipc::store::IpcStore;
 use kipc::{Ep, Outcome};
 use ksched::donation::{Reply, Tcb as DTcb};
 
@@ -112,9 +113,12 @@ pub fn call(t: Tcb, cap: EpCap, info: u64, deadline: u64) -> Ret {
     conclude(t, r, deadline)
 }
 
-/// Receive with reply object `reply`, which must be free.
+/// Receive with reply object `reply`, which must be free. On a calls-only
+/// endpoint a deadline is refused, and `t` gives up its own context (C18).
 pub fn recv(t: Tcb, cap: EpCap, reply: Reply, deadline: u64) -> Ret {
-    let r = ep::recv(&mut KStore::begin(), d(t), cap, reply);
+    let mut store = KStore::begin();
+    let r = ep::recv_check(&store, cap, deadline != 0)
+        .and_then(|()| ep::recv(&mut store, d(t), cap, reply));
     conclude(t, r, deadline)
 }
 
@@ -130,8 +134,27 @@ pub fn reply(t: Tcb, reply: Reply, grant: bool, info: u64) -> Result<(), Status>
 /// Reply and receive: everything is checked before the reply; a reply with
 /// no caller doesn't stop the receive.
 pub fn reply_recv(t: Tcb, cap: EpCap, reply: Reply, grant: bool, info: u64, deadline: u64) -> Ret {
-    let r = ep::reply_recv(&mut KStore::begin(), d(t), cap, reply, info, grant);
+    let mut store = KStore::begin();
+    let r = ep::recv_check(&store, cap, deadline != 0)
+        .and_then(|()| ep::reply_recv(&mut store, d(t), cap, reply, info, grant));
     conclude(t, r, deadline)
+}
+
+/// Marks the endpoint `cap` names calls-only; `last` says that `cap` is the
+/// only capability to it (C18; ADR 0054, rule 2).
+pub fn set_calls_only(cap: EpCap, last: bool) -> Result<(), Status> {
+    ep::set_calls_only(&mut KStore, cap, last)
+}
+
+/// Whether the endpoint `cap` names is marked calls-only.
+pub fn calls_only(cap: EpCap) -> Result<bool, Status> {
+    ep::calls_only(&KStore, cap)
+}
+
+/// Whether the endpoint at `e` is marked calls-only: what the kernel asks
+/// before it keeps a copy of an endpoint to send faults or requests on.
+pub fn is_calls_only(e: u64) -> bool {
+    KStore.ep(Ep(e)).calls_only
 }
 
 /// Cancels the sends queued under the badge of `cap`, the badged copy being

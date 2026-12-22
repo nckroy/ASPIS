@@ -782,3 +782,133 @@ fn destroy_costs_count_the_waits_they_end() {
     assert_eq!(donation::destroy_cost(&mut h, t(3)), 1);
     assert_eq!(donation::destroy_reply_cost(&mut h, r(2)), 1);
 }
+
+/// C18: a queued call whose thread loses its home context ends "canceled",
+/// and leaves its endpoint's queue. A queued plain send and a queued fault
+/// stay, and so does every other wait of the thread's own.
+#[test]
+fn unbinding_ends_a_queued_call_and_nothing_else() {
+    for destroy in [false, true] {
+        let unbind = |h: &mut Host| {
+            if destroy {
+                h.destroy_sc(1);
+            } else {
+                donation::unbind_sc(h, c(1)).unwrap();
+            }
+            h.check();
+            assert_eq!((h.threads[1].sc, h.threads[1].home), (None, None));
+        };
+        let mut h = two_contexts(&[]);
+        h.queue_call(1);
+        unbind(&mut h);
+        let tr = h.threads[1];
+        assert_eq!((tr.state, tr.result), (TState::Ready, Res::Canceled));
+        assert_eq!(h.other_canceled, [t(1)], "the kernel dequeued it once");
+
+        let mut h = two_contexts(&[]);
+        h.queue_send(1);
+        unbind(&mut h);
+        assert_eq!(h.threads[1].state, TState::Send, "a plain send stays");
+        donation::fault_wait(&mut h, t(2));
+        donation::unbind_sc(&mut h, c(2)).unwrap();
+        h.check();
+        assert_eq!(h.threads[2].state, TState::Fault(FaultKind::Endpoint));
+        assert!(h.other_canceled.is_empty() && h.withdrawn.is_empty());
+    }
+}
+
+/// A queued call on a lent context isn't the home thread's: taking the
+/// context back ends it through the cut, once.
+#[test]
+fn unbinding_a_lent_context_ends_its_holders_queued_call_once() {
+    let mut h = Host::init(3, 2, 1, &[]);
+    donation::call(&mut h, t(1), t(2)).unwrap();
+    h.queue_call(2);
+    donation::unbind_sc(&mut h, c(1)).unwrap();
+    h.check();
+    assert_eq!(h.other_canceled, [t(2)]);
+    assert_eq!(h.threads[1].result, Res::Canceled);
+    assert_eq!(h.threads[2].result, Res::Canceled);
+    h.drain();
+    h.check();
+}
+
+/// K23: the units declared for an unbind are those of the waits it ends, in
+/// every state of the home thread, and of the holder while the context is
+/// lent. A wait that costs 60 here stands for a wait set's. The home
+/// thread's own delivered call ends as part of the cut, as before C18.
+#[test]
+fn unbind_cost_is_the_waits_that_end() {
+    type Setup = fn(&mut Host);
+    let lend = |h: &mut Host| {
+        donation::call(h, t(1), t(3)).unwrap();
+    };
+    let own: [(&str, Setup); 8] = [
+        ("ready", |_| {}),
+        ("receiving", |h| donation::recv(h, t(1), r(4)).unwrap()),
+        ("a queued call", |h| h.queue_call(1)),
+        ("a queued send", |h| h.queue_send(1)),
+        ("a queued fault", |h| donation::fault_wait(h, t(1))),
+        ("a timeout fault", |h| {
+            assert!(donation::budget_out(h, t(1)))
+        }),
+        ("a kept wait", |h| donation::wait_other(h, t(1))),
+        ("a plain call", |h| {
+            donation::recv(h, t(2), r(4)).unwrap();
+            assert_eq!(donation::call(h, t(1), t(2)), Ok(Delivered::Plain));
+        }),
+    ];
+    let holder: [(&str, Setup); 7] = [
+        ("ready", |_| {}),
+        ("receiving", |h| donation::recv(h, t(3), r(4)).unwrap()),
+        ("a queued call", |h| h.queue_call(3)),
+        ("a queued send", |h| h.queue_send(3)),
+        ("a queued fault", |h| donation::fault_wait(h, t(3))),
+        ("a kept wait", |h| donation::wait_other(h, t(3))),
+        ("a call that lends it on", |h| {
+            donation::call(h, t(3), t(4)).unwrap();
+        }),
+    ];
+    let cases = own
+        .iter()
+        .map(|x| (false, x))
+        .chain(holder.iter().map(|x| (true, x)));
+    for (lent, (name, setup)) in cases {
+        let make = || {
+            let mut h = Host::init(5, 4, 2, &[1]);
+            if lent {
+                lend(&mut h);
+            }
+            setup(&mut h);
+            h.check();
+            for i in 1..=5 {
+                let waits = h.threads[i].state != TState::Ready;
+                h.wait_costs[i] = if waits { 60 + i as u32 } else { 1 };
+            }
+            h
+        };
+        for destroy in [false, true] {
+            let mut h = make();
+            let units = donation::unbind_cost(&mut h, c(1));
+            let before = h.threads.clone();
+            if destroy {
+                h.destroy_sc(1);
+            } else {
+                donation::unbind_sc(&mut h, c(1)).unwrap();
+            }
+            h.check();
+            let ended: u32 = (1..=5)
+                .filter(|&i| {
+                    before[i].state != TState::Ready && h.threads[i].state == TState::Ready
+                })
+                .filter(|&i| !(lent && i == 1))
+                .map(|i| h.wait_costs[i])
+                .sum();
+            let who = if lent { "holder" } else { "home thread" };
+            assert_eq!(units, ended.max(1), "{who}: {name}");
+            if !lent {
+                assert_eq!(ended != 0, *name == "a queued call", "{name}");
+            }
+        }
+    }
+}

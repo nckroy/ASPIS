@@ -882,11 +882,13 @@ mod tests {
         // address space, at 1.1 since the debugger's calls (C70; ADR 0061,
         // rule 3), job memory and the log ring, at 1.1 since the
         // give-to-store call and the write method (C19a; ADR 0074, rule 3;
-        // ADR 0042, rule 5), and the CNode and untyped memory, at 1.1 since
-        // their `kind` names the device (C20a; ADR 0075, rule 3); and each
-        // entry the table holds has a minor.
+        // ADR 0042, rule 5), the CNode and untyped memory, at 1.1 since
+        // their `kind` names the device (C20a; ADR 0075, rule 3), and the
+        // endpoint, at 1.1 since the calls-only mark (C18; ADR 0054, rule
+        // 2); and each entry the table holds has a minor.
         let mut want = zeros();
         for iface in [
+            kabi::iface::ENDPOINT,
             kabi::iface::THREAD,
             kabi::iface::ADDRESS_SPACE,
             kabi::iface::JOB_MEMORY,

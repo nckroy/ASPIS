@@ -31,7 +31,9 @@ pub enum Op {
     DestroyReply(usize),
     DestroySc(usize),
     // C14's, with endpoint queues (`Flags::queue`).
-    SendWait(usize),
+    /// A queued send, or a queued call: one action in the spec, which has
+    /// one state for both.
+    SendWait(usize, bool),
     FaultWait(usize),
     DeliverCall(usize, usize),
     DeliverSend(usize, usize),
@@ -125,7 +127,8 @@ pub fn enabled(h: &mut Host, f: Flags) -> Vec<Op> {
                 ops.push(Op::BudgetOut(ti));
             }
             if f.queue {
-                ops.push(Op::SendWait(ti));
+                ops.push(Op::SendWait(ti, false));
+                ops.push(Op::SendWait(ti, true));
                 ops.push(Op::FaultWait(ti));
             }
         }
@@ -148,7 +151,10 @@ pub fn enabled(h: &mut Host, f: Flags) -> Vec<Op> {
             ops.push(Op::FaultReplied(ti));
         }
         if f.queue && free {
-            let queued = matches!(tr.state, TState::Send | TState::Fault(_));
+            // A call is delivered as one, and a plain send as one, so what
+            // unbinding decides about each is what its delivery expects.
+            let send = tr.state == TState::Send;
+            let queued = matches!(tr.state, TState::Fault(_)) || (send && h.calls[ti]);
             for vi in 1..=nt {
                 let receiving = vi != ti
                     && h.talive[vi]
@@ -157,7 +163,7 @@ pub fn enabled(h: &mut Host, f: Flags) -> Vec<Op> {
                 if queued && receiving {
                     ops.push(Op::DeliverCall(ti, vi));
                 }
-                if tr.state == TState::Send && receiving {
+                if send && !h.calls[ti] && receiving {
                     ops.push(Op::DeliverSend(ti, vi));
                 }
             }
@@ -240,7 +246,8 @@ pub fn apply(h: &mut Host, op: Op) {
         Op::DestroyThread(a) => h.destroy_thread(a),
         Op::DestroyReply(a) => h.destroy_reply(a),
         Op::DestroySc(a) => h.destroy_sc(a),
-        Op::SendWait(a) => donation::send_wait(h, t(a)),
+        Op::SendWait(a, true) => h.queue_call(a),
+        Op::SendWait(a, false) => h.queue_send(a),
         Op::FaultWait(a) => donation::fault_wait(h, t(a)),
         Op::DeliverCall(a, b) => drop(donation::deliver(h, t(a), t(b))),
         Op::DeliverSend(a, b) => drop(donation::deliver_send(h, t(a), t(b))),

@@ -129,6 +129,8 @@ fn in_and_out_are_words_in_order() {
         abi::endpoint_v1::recv::Out => [result_info, result_badge];
         abi::endpoint_v1::reply_recv::In => [reply, msg_info, deadline];
         abi::endpoint_v1::cancel_badged_sends::In => [];
+        abi::endpoint_v1::set_calls_only::In => [];
+        abi::endpoint_v1::calls_only::Out => [marked];
         abi::cnode_v1::mint::In => [index, depth, source_cnode, source_index, source_depth, rights, data];
         abi::cnode_v1::copy_table::In => [dest, memory, scratch_cnode, scratch_index, scratch_depth, mode, limit];
         abi::untyped_v1::retype::In => [r#type, size_bits, root, node_index, node_depth, offset, count];

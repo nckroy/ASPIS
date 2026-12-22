@@ -24,6 +24,18 @@
 //! queues around those transitions and tells the kernel what to copy
 //! ([`crate::store::Transfer`]); it never touches a context.
 //!
+//! **Calls-only endpoints** (C18; ADR 0051, rule 3 and ADR 0054, rule 2). A
+//! passive server runs on its caller's context, so anything that wakes it
+//! without one strands it. An endpoint marked calls-only
+//! ([`set_calls_only`]) therefore takes calls and nothing else: a plain
+//! send is refused here, and the kernel refuses to keep a copy of it as a
+//! fault, timeout, pager or memory endpoint. A receive on one has no
+//! deadline ([`recv_check`]), and gives up the receiver's own context
+//! first ([`IpcStore::give_up_context`]), so the call it gets donates. A
+//! receiver that still holds a context lent by a call it hasn't answered
+//! keeps that one. A queued call whose thread loses its context ends
+//! "canceled" on every endpoint, so none reaches a server without one.
+//!
 //! **Checks first.** Each operation checks its rights and its arguments
 //! before it changes anything; a refusal returns its status with nothing
 //! changed (K30). A call needs the write right and grant or grant-reply; a
@@ -201,6 +213,13 @@ pub fn queued<S: IpcStore>(s: &mut S, e: Ep, out: &mut [Tcb]) -> usize {
     k
 }
 
+/// Whether `t` waits in a call queued on an endpoint, not yet delivered:
+/// the kernel's donation store calls it as `queued_call` (C18).
+pub fn queued_call<S: IpcStore>(s: &S, t: Tcb) -> bool {
+    let rec = s.ipc(t);
+    rec.ep.is_some() && rec.role == Role::Call
+}
+
 /// Takes `t` out of every queue and tree its wait has it in: an endpoint's
 /// queue and badge tree, its own eventcount node, a wait set's entries
 /// (K17). It does nothing for a thread in none of them. The kernel's
@@ -272,7 +291,7 @@ fn take_receiver<S: IpcStore>(s: &mut S, e: Ep) -> Option<Tcb> {
 /// `Send(t)` and `NBSend(t)`: `t` sends a message with info word `info` on
 /// `cap`, which needs the write right. A waiting receiver gets it at once.
 /// Otherwise a blocking send queues `t`, and a send without blocking drops
-/// the message (ADR 0054, rule 2).
+/// the message (ADR 0054, rule 2). A calls-only endpoint refuses both.
 pub fn send<S: IpcStore>(
     s: &mut S,
     t: Tcb,
@@ -284,6 +303,9 @@ pub fn send<S: IpcStore>(
         return Err(Status::MissingRight);
     }
     Info::for_send(info)?;
+    if s.ep(cap.ep).calls_only {
+        return Err(Status::InvalidArgument);
+    }
     let grant = cap.rights.contains(Rights::GRANT);
     if let Some(v) = take_receiver(s, cap.ep) {
         // A passive receiver is left ready with no context, as in seL4.
@@ -392,9 +414,14 @@ pub fn page_request<S: IpcStore>(s: &mut S, t: Tcb, e: Ep, badge: u64) {
 }
 
 /// The receive that follows the checks and donation's `recv`: `t` waits in
-/// `Recv(r)`. A bound eventcount's advance comes first; then a queued
-/// sender; otherwise `t` waits queued, and links its bound eventcount.
+/// `Recv(r)`. On a calls-only endpoint it first gives up its own context
+/// (C18), so it is a passive receiver in all that follows. A bound
+/// eventcount's advance comes first; then a queued sender; otherwise `t`
+/// waits queued, and links its bound eventcount.
 fn recv_rest<S: IpcStore>(s: &mut S, t: Tcb, e: Ep) -> Outcome {
+    if s.ep(e).calls_only && s.thread(t).home.is_some() {
+        s.give_up_context(t);
+    }
     if eventcount::recv_report(s, t) {
         return Outcome::Done;
     }
@@ -406,6 +433,21 @@ fn recv_rest<S: IpcStore>(s: &mut S, t: Tcb, e: Ep) -> Outcome {
     enqueue(s, e, t, Role::Recv, 0, 0, false);
     eventcount::recv_link(s, t);
     Outcome::Blocked
+}
+
+/// The checks of a receive's deadline, which change nothing: `cap` needs
+/// the read right, and a calls-only endpoint refuses a receive with a
+/// deadline (`timed`), whose wake would find a thread with no context (C18;
+/// ADR 0054, rule 2). The kernel runs them before [`recv`] and before
+/// [`reply_recv`]'s reply (K30).
+pub fn recv_check<S: IpcStore>(s: &S, cap: EpCap, timed: bool) -> Result<(), Status> {
+    if !cap.rights.contains(Rights::READ) {
+        return Err(Status::MissingRight);
+    }
+    if timed && s.ep(cap.ep).calls_only {
+        return Err(Status::InvalidArgument);
+    }
+    Ok(())
 }
 
 /// `Recv(t, r)`: `t` receives on `cap`, which needs the read right, with
@@ -490,6 +532,35 @@ pub fn requeue<S: IpcStore>(s: &mut S, t: Tcb) {
     };
     leave(s, t);
     insert(s, e, t, rec);
+}
+
+// ---------------------------------------------------------------------------
+// The calls-only mark (C18; ADR 0054, rule 2).
+
+/// Marks `cap`'s endpoint calls-only, for good. It needs all four rights.
+/// Refused with "invalid argument" unless `last` says that `cap` is the
+/// only capability to the endpoint (`kcap::mdb::is_final`) and nothing is
+/// queued on it: so no sender, no thread's copy and no pager's copy is left
+/// that the mark would have refused. Marking it again changes nothing.
+pub fn set_calls_only<S: IpcStore>(s: &mut S, cap: EpCap, last: bool) -> Result<(), Status> {
+    if !cap.rights.contains(Rights::ALL) {
+        return Err(Status::MissingRight);
+    }
+    let mut ep = s.ep(cap.ep);
+    if !last || ep.root != NIL {
+        return Err(Status::InvalidArgument);
+    }
+    ep.calls_only = true;
+    s.set_ep(cap.ep, ep);
+    Ok(())
+}
+
+/// Whether `cap`'s endpoint is marked calls-only. It needs the read right.
+pub fn calls_only<S: IpcStore>(s: &S, cap: EpCap) -> Result<bool, Status> {
+    if !cap.rights.contains(Rights::READ) {
+        return Err(Status::MissingRight);
+    }
+    Ok(s.ep(cap.ep).calls_only)
 }
 
 // ---------------------------------------------------------------------------
@@ -596,7 +667,8 @@ pub fn drain<S: IpcStore>(s: &mut S, e: Ep) -> bool {
     head(s, e).is_none()
 }
 
-/// `e` is finished: its queue is empty.
+/// `e` is finished: its queue is empty. Its calls-only mark goes too, so
+/// memory used again starts unmarked.
 pub fn finish<S: IpcStore>(s: &mut S, e: Ep) {
     s.set_ep(e, EpRec::default());
 }
@@ -617,6 +689,9 @@ pub enum Violation {
     /// A thread waits on an endpoint but isn't queued, or is queued but
     /// doesn't wait.
     Waiting,
+    /// A calls-only endpoint has a queued plain send, fault or page request
+    /// (C18).
+    CallsOnly,
 }
 
 /// Checks the endpoint invariants over the objects given. O(n log n): for
@@ -645,6 +720,9 @@ pub fn check<S: IpcStore>(s: &mut S, eps: &[Ep], threads: &[Tcb]) -> Result<(), 
                 };
             if !ok {
                 return Err(Violation::Queued);
+            }
+            if ep.calls_only && !matches!(rec.role, Role::Recv | Role::Call) {
+                return Err(Violation::CallsOnly);
             }
             if rec.role != Role::Recv {
                 senders += 1;

@@ -8,14 +8,19 @@
 //! The universe is one endpoint, `nt` threads each running on its own
 //! context, `nr` reply objects, and badges: thread t's capability carries
 //! badge `1 + (t - 1) % nb`.
+//!
+//! With [`Consts::contexts`], the endpoint may be marked calls-only while
+//! nothing is queued, and threads lose and get back their own contexts
+//! (C18). The spec has no contexts, so to it a mark, a refused send and a
+//! context bound are no step, and a context unbound is a `Cancel` of the
+//! thread's queued or delivered call, if it waits in one.
 
-use super::store::{Host, Shape, badged, cap, ep, r, t};
+use super::store::{Host, Shape, badged, c, cap, ep, r, t};
 use super::{Lcg, tla_bool, tla_str, tup};
 use kcap::preempt::{Always, Budget};
-use kipc::Rights;
-use kipc::endpoint;
-use kipc::msg::Info;
+use kipc::msg::{Info, Status};
 use kipc::store::Role;
+use kipc::{Outcome, Rights, endpoint};
 use ksched::donation::{self, RState, Res, TState};
 use std::collections::BTreeSet;
 
@@ -37,6 +42,13 @@ pub enum Op {
     DestroyEp,
     DrainStep,
     DestroyReply(usize),
+    /// Marks the endpoint calls-only (C18).
+    Mark,
+    /// Unbinds and binds thread i's own context.
+    Unbind(usize),
+    Bind(usize),
+    /// One step of the oldest pending walk.
+    Walk,
 }
 
 /// The spec's constants.
@@ -49,6 +61,13 @@ pub struct Consts {
     pub with_prio: bool,
     pub with_badge: bool,
     pub with_destroy: bool,
+    /// Whether [`Op::Mark`], [`Op::Unbind`] and [`Op::Bind`] are chosen
+    /// (module docs).
+    pub contexts: bool,
+    /// Whether the run is a trace for the spec, whose cancel ends one wait
+    /// at once: walks are drained with the step that starts them, and a
+    /// donated call is cut only while its server holds the context and runs.
+    pub traced: bool,
 }
 
 /// A store and the spec's state that the capability layer keeps: whether
@@ -97,14 +116,20 @@ impl World {
     }
 
     /// Every action enabled now, or whose refusal changes nothing.
-    pub fn enabled(&self) -> Vec<Op> {
+    pub fn enabled(&mut self) -> Vec<Op> {
         let mut ops = vec![];
         let live = self.ep == "live";
+        let marked = self.h.eps[1].calls_only;
         for i in 1..=self.k.nt {
             let st = self.h.threads[i].state;
             if self.h.runs(i) {
                 if self.can_send(i) {
-                    ops.extend([Op::Send(i), Op::NBSend(i), Op::Call(i), Op::Fault(i)]);
+                    ops.extend([Op::Send(i), Op::NBSend(i), Op::Call(i)]);
+                    // No thread keeps a marked endpoint as its fault
+                    // endpoint: the kernel refuses it.
+                    if !marked {
+                        ops.push(Op::Fault(i));
+                    }
                 }
                 for j in 1..=self.k.nr {
                     if !self.ralive[j] {
@@ -116,12 +141,25 @@ impl World {
                     }
                 }
             }
-            if st != TState::Ready {
+            let whole = !self.k.traced || self.cuts_one(i);
+            if st != TState::Ready && whole {
                 ops.push(Op::Cancel(i));
             }
             let fault = matches!(st, TState::Fault(_)) || self.h.threads[i].fault.is_some();
-            if st != TState::Ready && !fault {
+            if st != TState::Ready && !fault && whole {
                 ops.push(Op::Deadline(i));
+            }
+            if self.k.contexts {
+                let (tr, sc) = (self.h.threads[i], self.h.scs[i]);
+                if sc.home == Some(t(i)) && whole {
+                    ops.push(Op::Unbind(i));
+                } else if sc.home.is_none()
+                    && tr.home.is_none()
+                    && tr.sc.is_none()
+                    && tr.serving.is_none()
+                {
+                    ops.push(Op::Bind(i));
+                }
             }
             if self.k.with_prio {
                 for &p in &self.k.prios {
@@ -147,15 +185,51 @@ impl World {
                 ops.push(Op::DestroyEp);
             }
             for j in 1..=self.k.nr {
-                if self.ralive[j] {
+                let caller = self.h.replies[j].caller.map_or(0, |x| x.0 as usize);
+                let whole = !self.k.traced || caller == 0 || self.cuts_one(caller);
+                if self.ralive[j] && whole {
                     ops.push(Op::DestroyReply(j));
                 }
             }
+        }
+        if self.k.contexts && live && !marked && self.h.queue(1).is_empty() {
+            ops.push(Op::Mark);
+        }
+        if !self.h.walks.is_empty() {
+            ops.push(Op::Walk);
         }
         if self.ep == "draining" {
             ops.push(Op::DrainStep);
         }
         ops
+    }
+
+    /// Whether ending thread `i`'s wait ends no other: it isn't a call that
+    /// lent a context to a server which waits, or lent it on.
+    fn cuts_one(&self, i: usize) -> bool {
+        let TState::Call(q) = self.h.threads[i].state else {
+            return true;
+        };
+        let rec = self.h.replies[q.0 as usize];
+        let (Some(sc), Some(v)) = (rec.sc, rec.server) else {
+            return true;
+        };
+        self.h.scs[sc.0 as usize].holder == Some(v)
+            && self.h.threads[v.0 as usize].state == TState::Ready
+    }
+
+    /// After thread `i` received on the marked endpoint: it gave up its own
+    /// context, and whatever it got, it runs on its caller's.
+    fn passive(&self, i: usize, got: Result<Outcome, Status>) {
+        let tr = self.h.threads[i];
+        match got {
+            Ok(Outcome::Done) => {
+                assert!(tr.sc.is_some(), "thread {i} runs on no context");
+                assert_eq!(tr.home, None);
+            }
+            Ok(Outcome::Blocked) => assert_eq!(tr.home, None),
+            Err(_) => {}
+        }
     }
 
     fn info(&mut self) -> u64 {
@@ -178,7 +252,13 @@ impl World {
                 let info = self.info();
                 let c = badged(1, self.badge(i), all);
                 let block = matches!(op, Op::Send(_));
-                endpoint::send(&mut self.h, t(i), c, info, block).expect("send");
+                let marked = self.h.eps[1].calls_only;
+                let r = endpoint::send(&mut self.h, t(i), c, info, block);
+                if marked {
+                    assert_eq!(r, Err(Status::InvalidArgument));
+                } else {
+                    r.expect("send");
+                }
             }
             Op::Call(i) => {
                 let info = self.info();
@@ -190,7 +270,10 @@ impl World {
                 endpoint::fault(&mut self.h, t(i), ep(1), b);
             }
             Op::Recv(i, j) => {
-                let _ = endpoint::recv(&mut self.h, t(i), cap(1), r(j));
+                let got = endpoint::recv(&mut self.h, t(i), cap(1), r(j));
+                if self.h.eps[1].calls_only {
+                    self.passive(i, got);
+                }
             }
             Op::Reply(i, j) => {
                 let info = self.info();
@@ -198,7 +281,10 @@ impl World {
             }
             Op::ReplyRecv(i, j) => {
                 let info = self.info();
-                let _ = endpoint::reply_recv(&mut self.h, t(i), cap(1), r(j), info, false);
+                let got = endpoint::reply_recv(&mut self.h, t(i), cap(1), r(j), info, false);
+                if self.h.eps[1].calls_only {
+                    self.passive(i, got);
+                }
             }
             Op::Cancel(i) => {
                 let _ = donation::cancel(&mut self.h, t(i));
@@ -229,15 +315,33 @@ impl World {
                 donation::destroy_reply(&mut self.h, r(j));
                 self.ralive[j] = false;
             }
+            Op::Mark => {
+                endpoint::set_calls_only(&mut self.h, cap(1), true).expect("mark");
+            }
+            Op::Unbind(i) => donation::unbind_sc(&mut self.h, c(i)).expect("bound"),
+            Op::Bind(i) => donation::bind_sc(&mut self.h, c(i), t(i)).expect("free"),
+            Op::Walk => {
+                let q = self.h.walks[0];
+                donation::walk_step(&mut self.h, q);
+            }
+        }
+        while self.k.traced && !self.h.walks.is_empty() {
+            let q = self.h.walks[0];
+            donation::walk_step(&mut self.h, q);
         }
     }
 
     /// Picks an enabled action at random: deliveries and receives are
     /// favored, so queues fill and drain; destruction is rare, so runs
     /// last.
-    pub fn pick(&self, rng: &mut Lcg) -> Option<Op> {
+    pub fn pick(&mut self, rng: &mut Lcg) -> Option<Op> {
         let mut ops = self.enabled();
-        let rare = |o: &Op| matches!(o, Op::DestroyEp | Op::DestroyReply(_) | Op::RevokeBadge(_));
+        let rare = |o: &Op| {
+            matches!(
+                o,
+                Op::DestroyEp | Op::DestroyReply(_) | Op::RevokeBadge(_) | Op::Mark
+            )
+        };
         if !rng.chance(5) && ops.iter().any(|o| !rare(o)) {
             ops.retain(|o| !rare(o));
         }

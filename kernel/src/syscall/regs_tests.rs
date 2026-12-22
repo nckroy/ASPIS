@@ -61,6 +61,8 @@ const ROWS: &[(u16, u16, [Src; 8])] = &[
     (iface::ENDPOINT, abi::endpoint_v1::recv::INDEX, [T, Z, Z, Z, Z, Z, W(0), W(1)]),
     (iface::ENDPOINT, abi::endpoint_v1::reply_recv::INDEX, [T, W(1), M0, M1, M2, M3, W(0), W(2)]),
     (iface::ENDPOINT, abi::endpoint_v1::cancel_badged_sends::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
+    (iface::ENDPOINT, abi::endpoint_v1::set_calls_only::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
+    (iface::ENDPOINT, abi::endpoint_v1::calls_only::INDEX, [T, Z, Z, Z, Z, Z, Z, Z]),
     (iface::REPLY, abi::reply_v1::reply::INDEX, [T, W(0), M0, M1, M2, M3, Z, Z]),
     (iface::WAIT_SET, abi::wait_set_v1::add::INDEX, [T, W(0), W(1), W(2), Z, Z, Z, Z]),
     (iface::WAIT_SET, abi::wait_set_v1::remove::INDEX, [T, W(0), Z, Z, Z, Z, Z, Z]),

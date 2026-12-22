@@ -10,6 +10,7 @@
 mod common;
 
 use common::Lcg;
+use common::ep_actions::Op;
 use common::{ec_actions, ep_actions};
 
 fn endpoint_run(seed: u64, k: ep_actions::Consts, steps: usize) {
@@ -19,8 +20,16 @@ fn endpoint_run(seed: u64, k: ep_actions::Consts, steps: usize) {
         let Some(op) = w.pick(&mut rng) else {
             break;
         };
+        let marked = w.h.eps[1].calls_only;
         w.apply(op);
         w.h.check();
+        // The mark survives every change of the queue, and goes with the
+        // endpoint (C18).
+        if w.ep == "gone" {
+            assert!(!w.h.eps[1].calls_only, "a finished endpoint kept its mark");
+        } else {
+            assert_eq!(w.h.eps[1].calls_only, marked || op == Op::Mark, "{op:?}");
+        }
     }
 }
 
@@ -50,9 +59,21 @@ fn endpoints() {
         with_prio: true,
         with_badge: true,
         with_destroy: true,
+        contexts: false,
+        traced: false,
     };
     for seed in 0..common::runs(2_000) {
-        endpoint_run(seed, k.clone(), 120);
+        // Half the runs mark the endpoint calls-only, and unbind and bind
+        // contexts (C18).
+        let contexts = seed % 2 == 1;
+        endpoint_run(
+            seed,
+            ep_actions::Consts {
+                contexts,
+                ..k.clone()
+            },
+            120,
+        );
     }
 }
 
@@ -67,9 +88,19 @@ fn endpoints_without_destruction() {
         with_prio: true,
         with_badge: false,
         with_destroy: false,
+        contexts: false,
+        traced: false,
     };
     for seed in 0..common::runs(300) {
-        endpoint_run(1_000_000 + seed, k.clone(), 400);
+        let contexts = seed % 2 == 1;
+        endpoint_run(
+            1_000_000 + seed,
+            ep_actions::Consts {
+                contexts,
+                ..k.clone()
+            },
+            400,
+        );
     }
 }
 

@@ -80,6 +80,9 @@ pub enum Error {
     CoreOffline,
     /// The thread isn't waiting.
     NotWaiting,
+    /// The endpoint is marked calls-only, so it takes no faults (C18; ADR
+    /// 0054, rule 2).
+    CallsOnly,
     /// Stopped at a preemption point while deleting a capability, with
     /// its progress recorded: make the call again (C14; ADR 0052, rule 2).
     Preempted,

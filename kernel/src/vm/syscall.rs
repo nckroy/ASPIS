@@ -382,7 +382,13 @@ pub fn pager_create<P: Pending>(
         let (us, _) = lookup(t, ut)?;
         let (es, ecap) = lookup(t, ep)?;
         match ecap {
-            Cap::Endpoint { rights, .. } if rights.contains(Rights::WRITE) => {}
+            Cap::Endpoint { ptr, rights, .. } if rights.contains(Rights::WRITE) => {
+                // A page request is no call, so a calls-only endpoint takes
+                // none (C18; ADR 0057, rule 5).
+                if crate::ipc::endpoint::is_calls_only(ptr) {
+                    return Err(Status::InvalidArgument);
+                }
+            }
             Cap::Endpoint { .. } => return Err(Status::MissingRight),
             _ => return Err(Status::WrongKind),
         }

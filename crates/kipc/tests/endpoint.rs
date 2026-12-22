@@ -780,3 +780,296 @@ fn page_requests_queue_by_priority_then_arrival() {
     assert_eq!(got, [3, 1, 2]);
     h.check();
 }
+
+// ---------------------------------------------------------------------------
+// C18: calls-only endpoints (ADR 0051, rule 3; ADR 0054, rule 2).
+
+/// Endpoint 1 marked calls-only, with nothing queued on it.
+fn marked(threads: usize, replies: usize) -> Host {
+    let mut h = host(threads, replies);
+    assert_eq!(endpoint::set_calls_only(&mut h, cap(1), true), Ok(()));
+    h
+}
+
+/// Everything an operation on endpoint 1 could change.
+fn state(h: &Host) -> impl PartialEq + std::fmt::Debug + use<> {
+    (
+        (h.threads.clone(), h.replies.clone(), h.scs.clone()),
+        (h.eps.clone(), h.ipcs.clone(), h.nodes.clone()),
+        (h.transfers.clone(), h.given_up.clone()),
+    )
+}
+
+#[test]
+fn the_mark_needs_the_only_capability_an_empty_queue_and_every_right() {
+    let mut h = host(2, 1);
+    assert_eq!(endpoint::calls_only(&h, cap(1)), Ok(false));
+    let before = state(&h);
+    // Another capability to it is left.
+    assert_eq!(
+        endpoint::set_calls_only(&mut h, cap(1), false),
+        Err(Status::InvalidArgument)
+    );
+    // Each right is needed, whatever else would refuse it.
+    for lacks in [
+        Rights::READ,
+        Rights::WRITE,
+        Rights::GRANT,
+        Rights::GRANT_REPLY,
+    ] {
+        let rights = [
+            Rights::READ,
+            Rights::WRITE,
+            Rights::GRANT,
+            Rights::GRANT_REPLY,
+        ]
+        .into_iter()
+        .filter(|&r| r != lacks)
+        .fold(Rights::NONE, Rights::union);
+        let few = badged(1, 0, rights);
+        assert_eq!(
+            endpoint::set_calls_only(&mut h, few, true),
+            Err(Status::MissingRight)
+        );
+        let read = endpoint::calls_only(&h, few);
+        assert_eq!(read.is_ok(), lacks != Rights::READ);
+    }
+    assert_eq!(state(&h), before);
+    // A queued sender, then a queued receiver.
+    endpoint::send(&mut h, t(1), cap(1), info(1, 8), true).unwrap();
+    let queued = state(&h);
+    let refused = endpoint::set_calls_only(&mut h, cap(1), true);
+    assert_eq!(refused, Err(Status::InvalidArgument));
+    assert_eq!(state(&h), queued);
+    donation::cancel(&mut h, t(1)).unwrap();
+    endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+    let queued = state(&h);
+    let refused = endpoint::set_calls_only(&mut h, cap(1), true);
+    assert_eq!(refused, Err(Status::InvalidArgument));
+    assert_eq!(state(&h), queued);
+    donation::cancel(&mut h, t(2)).unwrap();
+    // Nothing queued, and the only one: for good, and again.
+    for _ in 0..2 {
+        assert_eq!(endpoint::set_calls_only(&mut h, cap(1), true), Ok(()));
+        assert_eq!(endpoint::calls_only(&h, cap(1)), Ok(true));
+    }
+    assert_eq!(endpoint::calls_only(&h, cap(2)), Ok(false));
+    h.check();
+}
+
+#[test]
+fn a_calls_only_endpoint_refuses_sends_and_timed_receives() {
+    // With nothing queued, with a receiver waiting, and with callers
+    // queued: the refusal comes first, and changes nothing.
+    for queue in ["empty", "receiver", "callers"] {
+        let mut h = marked(4, 2);
+        match queue {
+            "receiver" => drop(endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap()),
+            "callers" => {
+                endpoint::call(&mut h, t(2), cap(1), info(1, 8)).unwrap();
+                endpoint::call(&mut h, t(3), cap(1), info(1, 8)).unwrap();
+            }
+            _ => {}
+        }
+        let before = state(&h);
+        for block in [true, false] {
+            assert_eq!(
+                endpoint::send(&mut h, t(1), badged(1, 7, RW), info(1, 8), block),
+                Err(Status::InvalidArgument),
+                "{queue}"
+            );
+        }
+        // The right is checked first, as on every endpoint.
+        assert_eq!(
+            endpoint::send(&mut h, t(1), badged(1, 7, Rights::READ), info(1, 8), true),
+            Err(Status::MissingRight)
+        );
+        assert_eq!(
+            endpoint::recv_check(&h, cap(1), true),
+            Err(Status::InvalidArgument)
+        );
+        assert_eq!(endpoint::recv_check(&h, cap(1), false), Ok(()));
+        assert_eq!(
+            endpoint::recv_check(&h, badged(1, 0, Rights::WRITE), true),
+            Err(Status::MissingRight)
+        );
+        assert_eq!(state(&h), before, "{queue}");
+        h.check();
+    }
+    // An unmarked endpoint takes a deadline.
+    assert_eq!(endpoint::recv_check(&host(1, 1), cap(1), true), Ok(()));
+}
+
+#[test]
+fn a_receive_on_a_calls_only_endpoint_gives_up_the_receivers_context() {
+    // Nothing queued: it waits, passive, and the next call donates.
+    let mut h = marked(3, 2);
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
+        Ok(Outcome::Blocked)
+    );
+    assert_eq!((h.threads[2].sc, h.threads[2].home), (None, None));
+    assert_eq!((h.scs[2].home, h.scs[2].holder), (None, None));
+    assert_eq!(h.given_up, [t(2)]);
+    h.check();
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert_eq!(h.threads[2].sc, Some(c(1)), "the next call donates");
+    h.check();
+
+    // A caller already queued: its context arrives in the same receive.
+    let mut h = marked(3, 2);
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
+        Ok(Outcome::Done)
+    );
+    assert_eq!((h.threads[2].sc, h.threads[2].home), (Some(c(1)), None));
+    assert_eq!(h.scs[2].home, None);
+    h.check();
+    // Answered with a second caller queued: again, and nothing is given up,
+    // since it had only its caller's.
+    endpoint::call(&mut h, t(3), cap(1), info(3, 8)).unwrap();
+    assert_eq!(
+        endpoint::reply_recv(&mut h, t(2), cap(1), r(1), 0, false),
+        Ok(Outcome::Done)
+    );
+    assert_eq!((h.threads[1].sc, h.threads[2].sc), (Some(c(1)), Some(c(3))));
+    assert_eq!(h.given_up, [t(2)]);
+    h.check();
+
+    // The spare was bound to finish a request whose caller left: the answer
+    // finds no caller, the receive goes on, and the spare is given up.
+    donation::cancel(&mut h, t(3)).unwrap();
+    while let Some(&q) = h.walks.first() {
+        donation::walk_step(&mut h, q);
+    }
+    assert_eq!(h.threads[2].sc, None);
+    donation::bind_sc(&mut h, c(2), t(2)).unwrap();
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert_eq!(
+        endpoint::reply_recv(&mut h, t(2), cap(1), r(1), 0, false),
+        Ok(Outcome::Done)
+    );
+    assert_eq!((h.threads[2].sc, h.threads[2].home), (Some(c(1)), None));
+    assert_eq!(h.given_up, [t(2), t(2)]);
+    h.check();
+
+    // An unmarked endpoint takes nothing.
+    let mut h = host(2, 1);
+    endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+    assert_eq!(h.threads[2].home, Some(c(2)));
+    assert!(h.given_up.is_empty());
+}
+
+#[test]
+fn a_context_lent_by_an_unanswered_call_is_kept_at_a_receive() {
+    // The server receives again, with another reply object, before it
+    // answers: it keeps its caller's context (C18, default 39).
+    let mut h = marked(3, 2);
+    endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(2)),
+        Ok(Outcome::Blocked)
+    );
+    assert_eq!(h.threads[2].sc, Some(c(1)));
+    assert_eq!(h.given_up, [t(2)], "only the first receive gave one up");
+    h.check();
+}
+
+#[test]
+fn a_calls_only_receive_leaves_a_bound_eventcounts_advance_for_later() {
+    // The advance is past the last seen count when the server, on its
+    // spare, receives. Reported, it would leave the server running on no
+    // context; linked, a later advance would.
+    let mut h = marked(3, 2);
+    eventcount::bind(&mut h, t(2), ec(1), Rights::ALL).unwrap();
+    eventcount::advance(&mut h, ec(1), Rights::ALL, &mut Budget::new(Never)).unwrap();
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
+        Ok(Outcome::Blocked)
+    );
+    assert_eq!(h.got[2], None);
+    assert_eq!(h.threads[2].home, None);
+    h.check();
+    eventcount::advance(&mut h, ec(1), Rights::ALL, &mut Budget::new(Never)).unwrap();
+    h.run_work();
+    assert_eq!(h.threads[2].state, TState::Recv(r(1)), "it still waits");
+    h.check();
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert_eq!(h.threads[2].sc, Some(c(1)));
+    h.check();
+}
+
+#[test]
+fn a_queued_call_whose_thread_loses_its_context_ends_undelivered() {
+    for mark in [false, true] {
+        let mut h = if mark { marked(4, 2) } else { host(4, 2) };
+        for i in [1, 3] {
+            endpoint::call(&mut h, t(i), badged(1, 7, Rights::ALL), info(1, 8)).unwrap();
+        }
+        assert_eq!(donation::unbind_cost(&mut h, c(1)), 1);
+        donation::unbind_sc(&mut h, c(1)).unwrap();
+        assert_eq!(h.threads[1].state, TState::Ready);
+        assert_eq!(h.threads[1].result, Res::Canceled);
+        assert!(!h.dbit[1], "it was never delivered");
+        assert_eq!(h.queue(1), [3]);
+        h.check();
+        // The server gets the other call, on its caller's context.
+        if !mark {
+            passive(&mut h, 2, 1);
+        } else {
+            endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+            assert_eq!(h.threads[2].sc, Some(c(3)));
+        }
+        assert!(h.received(2).iter().all(|&(from, _)| from == 3));
+        assert_eq!(h.transfers.len(), 1);
+        h.check();
+    }
+    // A queued plain send isn't ended: it brings no context anyway.
+    let mut h = host(2, 1);
+    endpoint::send(&mut h, t(1), cap(1), info(1, 8), true).unwrap();
+    donation::unbind_sc(&mut h, c(1)).unwrap();
+    assert_eq!((h.threads[1].state, h.queue(1)), (TState::Send, vec![1]));
+    h.check();
+}
+
+#[test]
+fn the_mark_survives_every_queue_change_and_ends_with_the_endpoint() {
+    let mut h = marked(6, 2);
+    let on = |h: &Host| endpoint::calls_only(h, cap(1)) == Ok(true);
+    // Senders join, rejoin at a new priority, and leave: by a cancel, a
+    // deadline, a lost context, a released badge and a delivery.
+    for i in 1..=5 {
+        let as_i = badged(1, i as u64, Rights::ALL);
+        endpoint::call(&mut h, t(i), as_i, info(1, 8)).unwrap();
+        assert!(on(&h), "a call queued");
+    }
+    h.prio[5] = 3;
+    endpoint::requeue(&mut h, t(5));
+    assert!(on(&h), "requeued");
+    donation::cancel(&mut h, t(1)).unwrap();
+    assert!(on(&h), "canceled");
+    donation::deadline(&mut h, t(2)).unwrap();
+    assert!(on(&h), "timed out");
+    donation::unbind_sc(&mut h, c(3)).unwrap();
+    assert!(on(&h), "unbound");
+    endpoint::cancel_badged(&mut h, ep(1), 4, &mut Budget::new(Never)).unwrap();
+    assert!(on(&h), "badge released");
+    endpoint::recv(&mut h, t(6), cap(1), r(1)).unwrap();
+    assert!(on(&h), "delivered");
+    // A receiver joins and is taken off.
+    endpoint::reply_recv(&mut h, t(6), cap(1), r(1), 0, false).unwrap();
+    assert!(on(&h), "a receiver queued");
+    endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+    assert!(on(&h), "a receiver taken");
+    endpoint::call(&mut h, t(2), cap(1), info(1, 8)).unwrap();
+    endpoint::call(&mut h, t(4), cap(1), info(1, 8)).unwrap();
+    // Its zombie drains the queue, one at a time, still marked.
+    assert!(!endpoint::drain(&mut h, ep(1)));
+    assert!(on(&h), "draining");
+    assert!(endpoint::drain(&mut h, ep(1)));
+    endpoint::finish(&mut h, ep(1));
+    assert_eq!(h.eps[1], kipc::store::EpRec::default(), "nothing is left");
+    h.check();
+}

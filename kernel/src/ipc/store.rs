@@ -78,16 +78,24 @@ pub fn entry_slot(w: Ws, i: usize) -> SlotRef {
 
 impl IpcStore for KStore {
     fn ep(&self, e: Ep) -> EpRec {
+        let state = object::get(e.0, ep_word::STATE);
         EpRec {
             root: object::get(e.0, ep_word::ROOT),
             broot: object::get(e.0, ep_word::BROOT),
             next: object::get(e.0, ep_word::NEXT),
-            recv: object::get(e.0, ep_word::STATE) & ep_word::RECEIVERS != 0,
+            recv: state & ep_word::RECEIVERS != 0,
+            calls_only: state & ep_word::CALLS_ONLY != 0,
         }
     }
 
     fn set_ep(&mut self, e: Ep, rec: EpRec) {
-        object::set(e.0, ep_word::STATE, rec.recv as u64);
+        let recv = if rec.recv { ep_word::RECEIVERS } else { 0 };
+        let calls = if rec.calls_only {
+            ep_word::CALLS_ONLY
+        } else {
+            0
+        };
+        object::set(e.0, ep_word::STATE, recv | calls);
         object::set(e.0, ep_word::ROOT, rec.root);
         object::set(e.0, ep_word::BROOT, rec.broot);
         object::set(e.0, ep_word::NEXT, rec.next);
@@ -318,6 +326,17 @@ impl IpcStore for KStore {
         } else {
             crate::vm::pager::dropped(Tcb(t.0));
         }
+    }
+
+    /// The binding is the copy in the thread's slot 5, so that copy goes
+    /// (C18): its unbind step takes the context away
+    /// (`crate::sched::thread::unbind_context_step`), and with the slot empty
+    /// the context, or another, can be bound again. If the copy was the
+    /// context's last capability, the context goes too, as at any delete.
+    /// Constant time: a context holds no slots, and the receive that calls
+    /// this has charged its time and stopped the thread.
+    fn give_up_context(&mut self, t: DTcb) {
+        crate::sched::thread::give_up_context(Tcb(t.0));
     }
 }
 

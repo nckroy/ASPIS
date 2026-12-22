@@ -405,7 +405,8 @@ pub fn set_share(
 
 /// JOB_SET_MEMORY_EP: the job's memory endpoint, a copy of the badged
 /// endpoint capability in `ep`, with the write right, kept in the job's
-/// slot 1 as a binding; `None` unsets it (ADR 0058, rule 6). Deleting the
+/// slot 1 as a binding; `None` unsets it (ADR 0058, rule 6). One marked
+/// calls-only is refused: a memory request is no call (C18). Deleting the
 /// old copy ends its request, received or not, and its waiters repeat
 /// their access (`super::unbind_memory_endpoint`), so a manager replacing a
 /// dead memory server recovers them. The deletion is long: at a
@@ -420,11 +421,13 @@ pub fn set_memory_endpoint<P: Pending>(
         live(job)?;
         if let Some(e) = ep {
             match cap::cap(e) {
-                Cap::Endpoint { rights, badge, .. } => {
+                Cap::Endpoint {
+                    ptr, rights, badge, ..
+                } => {
                     if !rights.contains(Rights::WRITE) {
                         return Err(Status::MissingRight);
                     }
-                    if badge == 0 {
+                    if badge == 0 || crate::ipc::endpoint::is_calls_only(ptr) {
                         return Err(Status::InvalidArgument);
                     }
                 }

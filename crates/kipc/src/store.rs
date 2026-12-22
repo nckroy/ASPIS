@@ -15,7 +15,9 @@
 //! donation store implements `cancel_other` with [`crate::cancel_wait`],
 //! `withdraw_fault` with [`crate::endpoint::leave`] and `wait_cost` with
 //! [`crate::wait_cost`], so donation's cancels, deadlines and take-backs
-//! take a thread out of what this crate keeps for it (K17).
+//! take a thread out of what this crate keeps for it (K17). It implements
+//! `queued_call` with [`crate::queued_call`], so a call whose thread loses
+//! its context ends (C18).
 
 use crate::{Ec, Ep, Ws};
 use ksched::donation::{Store, Tcb};
@@ -37,6 +39,11 @@ pub struct EpRec {
     /// Whether its queue holds receivers; otherwise senders. Meaningless
     /// when the queue is empty. A queue never holds both, as in seL4.
     pub recv: bool,
+    /// Calls-only (C18; ADR 0054, rule 2): it takes no plain send, fault or
+    /// page request, and a receive on it gives up the receiver's own
+    /// context. Set once ([`crate::endpoint::set_calls_only`]), kept by every
+    /// change of the queue, and cleared when the endpoint is finished.
+    pub calls_only: bool,
 }
 
 /// What a thread queued on an endpoint is there for.
@@ -235,4 +242,10 @@ pub trait IpcStore: Store {
     /// dropped, and its waiters, `t` among them, repeat their access
     /// (`kvm::pager::drop_request`). `t`'s page wait isn't donation's to end.
     fn request_dropped(&mut self, t: Tcb);
+    /// `t`, which receives on a calls-only endpoint, gives up its home
+    /// context (C18; ADR 0051, rule 3): its binding is undone, so the
+    /// context can be bound again, and donation's `unbind_sc` has run.
+    /// Called only for a thread that has a home context, which it then
+    /// holds.
+    fn give_up_context(&mut self, t: Tcb);
 }

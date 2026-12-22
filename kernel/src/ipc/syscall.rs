@@ -143,6 +143,20 @@ pub fn cancel_badged_sends<P: Pending>(
     Ok(())
 }
 
+/// Marks the endpoint at `cap` calls-only, for good (C18; ADR 0054, rule
+/// 2): with all four rights, while this is the only capability to it and
+/// nothing is queued on it.
+pub fn set_calls_only(t: Tcb, cap: u64) -> Result<(), Status> {
+    let (slot, c) = lookup(t, cap)?;
+    let last = kcap::mdb::is_final(&DirectSlots, slot);
+    endpoint::set_calls_only(endpoint::ep_cap(&c)?, last)
+}
+
+/// Whether the endpoint at `cap` is marked calls-only, with the read right.
+pub fn calls_only(t: Tcb, cap: u64) -> Result<bool, Status> {
+    endpoint::calls_only(endpoint::ep_cap(&lookup(t, cap)?.1)?)
+}
+
 /// Registers the page at `va` of the thread at `thread` as its IPC buffer,
 /// backed by the memory object at `mo` (C15; a frame in C14); `va` 0
 /// unregisters it (K29). The thread capability needs the write right.

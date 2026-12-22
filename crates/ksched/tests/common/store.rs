@@ -33,6 +33,9 @@ pub struct Host {
     /// What ending each thread's wait costs, as the kernel would say (C14);
     /// 1 unless a test sets it.
     pub wait_costs: Vec<u32>,
+    /// Whether each thread's queued send is a call, as kipc keeps it: set
+    /// by [`Host::queue_call`] and [`Host::queue_send`] (C18).
+    pub calls: Vec<bool>,
     pub steps: Vec<Step>,
 }
 
@@ -66,6 +69,7 @@ impl Host {
             withdrawn: Vec::new(),
             other_canceled: Vec::new(),
             wait_costs: vec![1; nt + 1],
+            calls: vec![false; nt + 1],
             steps: Vec::new(),
         };
         for i in 1..=ns {
@@ -139,6 +143,16 @@ impl Host {
         }
     }
 
+    /// Thread `i` queues a call, or a plain send.
+    pub fn queue_call(&mut self, i: usize) {
+        self.calls[i] = true;
+        donation::send_wait(self, t(i));
+    }
+    pub fn queue_send(&mut self, i: usize) {
+        self.calls[i] = false;
+        donation::send_wait(self, t(i));
+    }
+
     pub fn destroy_thread(&mut self, i: usize) {
         donation::destroy_thread(self, t(i));
         self.talive[i] = false;
@@ -197,6 +211,9 @@ impl Store for Host {
     }
     fn send_fault(&mut self, x: Tcb, kind: FaultKind, badge: u64) {
         self.faults.push((x, kind, badge));
+    }
+    fn queued_call(&self, x: Tcb) -> bool {
+        self.calls[x.0 as usize]
     }
     fn wait_cost(&self, x: Tcb) -> u32 {
         self.wait_costs[x.0 as usize]

@@ -15,7 +15,7 @@ use super::Declared;
 
 /// Each system call's declared statuses (module docs; [`Declared`]).
 #[rustfmt::skip]
-pub const DECLARED: [Declared; 114] = [
+pub const DECLARED: [Declared; 116] = [
     // endpoint/send
     Declared { call: 0x0001, interface: 0x0100, errors: 0x000000e0, waits: true },
     // endpoint/nb_send
@@ -28,6 +28,10 @@ pub const DECLARED: [Declared; 114] = [
     Declared { call: 0x0005, interface: 0x0100, errors: 0x000007f8, waits: true },
     // endpoint/cancel_badged_sends
     Declared { call: 0x0006, interface: 0x0100, errors: 0x000000f0, waits: false },
+    // endpoint/set_calls_only
+    Declared { call: 0x0007, interface: 0x0100, errors: 0x000000f0, waits: false },
+    // endpoint/calls_only
+    Declared { call: 0x0008, interface: 0x0100, errors: 0x00000070, waits: false },
     // reply/reply
     Declared { call: 0x0101, interface: 0x0101, errors: 0x000006f0, waits: false },
     // wait_set/add

@@ -1640,6 +1640,423 @@ crate::kernel_test!(thread_destroyed_by_its_own_root_restarts, {
 });
 
 // ---------------------------------------------------------------------------
+// C18: calls-only endpoints (P1).
+
+/// A client's mapping of a pager-backed object, and the fetch timeout.
+const PAGED_VA: u64 = 0xb0_0000;
+const FETCH_MS: u64 = 5_000;
+
+/// Marks the endpoint in `e` calls-only through the kernel's call, made by
+/// `t`: what it answers.
+fn mark(sc: &Scratch, t: Tcb, e: SlotRef) -> Result<(), Status> {
+    syscall::set_calls_only(t, sc.addr_of(e))
+}
+
+/// An endpoint, marked calls-only by `t` if `marked`.
+fn endpoint_marked(sc: &mut Scratch, t: Tcb, marked: bool) -> SlotRef {
+    let (e, _) = endpoint_obj(sc);
+    if marked {
+        assert_eq!(mark(sc, t, e), Ok(()));
+    }
+    assert_eq!(syscall::calls_only(t, sc.addr_of(e)), Ok(marked));
+    e
+}
+
+crate::kernel_test!(
+    ipc_calls_only_refuses_what_leaves_a_server_without_a_context,
+    {
+        // ADR 0051, rule 3; ADR 0054, rule 2 (P1): a passive server waits on an
+        // endpoint its clients can send to. On an unmarked endpoint a plain
+        // send, one that was queued, a page request and a timeout fault each
+        // end its receive and bring no context, so it never runs again by
+        // itself. On a marked endpoint each is refused where it starts, and the
+        // server still waits; a call then donates.
+        for marked in [false, true] {
+            let mut sc = scratch(20);
+            let s = space(&mut sc);
+            let (_, client) = idle_thread(&mut sc, 5);
+            let e = endpoint_marked(&mut sc, client, marked);
+            let b = badged(&mut sc, e, 0xbad, Rights::ALL);
+            let (_, srv) = idle_thread(&mut sc, 10);
+            let (_, r) = reply_obj(&mut sc);
+            let stranded = |how: &str| {
+                assert_eq!(srv.wait(), Wait::None, "{how}");
+                assert!(srv.sc().is_none(), "{how} brought a context");
+            };
+            let refused = Err(Status::InvalidArgument);
+
+            // A plain send, to the waiting server, blocking or not.
+            for block in [true, false] {
+                if srv.wait() == Wait::None {
+                    assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Blocked));
+                }
+                let sent = endpoint::send(client, epc(b), info(0, 0, 0), block, 0);
+                if marked {
+                    assert_eq!(sent, refused);
+                    assert_eq!((srv.wait(), client.wait()), (Wait::Receive, Wait::None));
+                } else {
+                    assert_eq!(sent, Ok(Done));
+                    stranded("a send");
+                }
+                check(&[e], &[client, srv], &[r]);
+            }
+
+            // One queued before the server receives.
+            let sent = if marked {
+                let e2 = endpoint_marked(&mut sc, client, true);
+                let sent = endpoint::send(client, epc(e2), info(0, 0, 0), true, 0);
+                assert_eq!(queue_len(e2), 0);
+                sent
+            } else {
+                let sent = endpoint::send(client, epc(b), info(0, 0, 0), true, 0);
+                assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Done));
+                stranded("a queued send");
+                sent
+            };
+            assert_eq!(sent, if marked { refused } else { Ok(Blocked) });
+            assert_eq!(client.wait(), Wait::None);
+
+            // A page request: the client backs an object with the endpoint, and
+            // touches a page.
+            if marked {
+                let dst = sc.take();
+                let charged = vm::charges();
+                crate::vm::syscall::pager_create(
+                    client,
+                    vm::untyped_address(sc.ram),
+                    sc.addr_of(b),
+                    4,
+                    FETCH_MS,
+                    0,
+                    sc.addr_of(dst),
+                    &mut cap::budget(),
+                )
+                .unwrap();
+                assert_eq!(status(client).0, Status::InvalidArgument);
+                assert!(cap::cap(dst).is_null(), "a pager object was made");
+                assert_eq!(vm::charges(), charged);
+            } else {
+                assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Blocked));
+                let pc = vm::pager_object(&mut sc, 4, b, FETCH_MS);
+                let mo = vm::derive(&mut sc, pc);
+                vm::map(mo, s, PAGED_VA, 0, 4, vm::RW).unwrap();
+                let _u = spawn_in(&mut sc, s, light(Program::Load, PAGED_VA));
+                watch(srv);
+                assert!(run_until(w_not_receiving, ms(5_000)), "no page request");
+                stranded("a page request");
+            }
+
+            // A timeout fault: the client names the endpoint for a thread that
+            // uses its budget up.
+            let mut spec = Spec::of(Program::Spin);
+            (spec.budget_us, spec.period_us) = (500, 5_000);
+            let u = spawn_in(&mut sc, s, spec);
+            if marked {
+                for role in [Binding::TimeoutEndpoint, Binding::FaultEndpoint] {
+                    assert_eq!(
+                        thread::set_endpoint(u.thread, role, Some(b)),
+                        Err(Error::CallsOnly)
+                    );
+                    assert!(u.tcb.slot_cap(role.thread_slot()).is_null());
+                }
+            } else {
+                assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Blocked));
+                thread::set_endpoint(u.thread, Binding::TimeoutEndpoint, Some(b)).unwrap();
+                watch(srv);
+                assert!(run_until(w_not_receiving, ms(5_000)), "no timeout fault");
+                stranded("a timeout fault");
+                assert_eq!(endpoint::reply(srv, r, false, 0), Ok(()));
+            }
+            thread::suspend(u.thread).unwrap();
+
+            // The marked endpoint's server still waits, and a call donates.
+            if marked {
+                assert_eq!(srv.wait(), Wait::Receive);
+                let (_, c) = caller_thread(&mut sc, s, 10, 0);
+                let own = c.sc();
+                assert_eq!(endpoint::call(c, epc(b), info(0, 0, 0), 0), Ok(Blocked));
+                assert_eq!((srv.wait(), srv.sc()), (Wait::None, own));
+                check(&[e], &[c, srv], &[r]);
+            }
+            audit();
+            testkit::finish(sc);
+        }
+    }
+);
+
+crate::kernel_test!(ipc_a_queued_call_that_loses_its_context_is_canceled, {
+    // ADR 0054, rule 6 (P1, the fifth attack): a client queues a call and
+    // has its context unbound. Delivered, the call would end the server's
+    // receive with no context to run on, on a marked endpoint too. It ends
+    // `canceled`, undelivered, and the next call donates.
+    for marked in [false, true] {
+        let mut sc = scratch(20);
+        let s = space(&mut sc);
+        let (_, drv) = idle_thread(&mut sc, 5);
+        let e = endpoint_marked(&mut sc, drv, marked);
+        let (cs, c) = caller_thread(&mut sc, s, 10, 0);
+        let (_, c2) = caller_thread(&mut sc, s, 9, 0);
+        let (_, srv) = idle_thread(&mut sc, 10);
+        let (_, r) = reply_obj(&mut sc);
+        assert_eq!(endpoint::call(c, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+        assert_eq!(endpoint::call(c2, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+        assert_eq!((c.wait(), queue_len(e)), (Wait::Send, 2));
+        thread::unbind_context(cs).unwrap();
+        assert_eq!((c.wait(), queue_len(e)), (Wait::None, 1));
+        assert_eq!(status(c), (Status::Canceled, false));
+        check(&[e], &[c, c2, srv], &[r]);
+        assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Done));
+        assert_eq!((caller_of(r), srv.sc().is_some()), (Some(c2), true));
+        assert!(c2.sc().is_none(), "it donated");
+        check(&[e], &[c, c2, srv], &[r]);
+        testkit::finish(sc);
+    }
+});
+
+crate::kernel_test!(
+    ipc_set_calls_only_is_refused_unless_nothing_can_be_queued,
+    {
+        // ADR 0054, rule 2: the mark needs all four rights, the only
+        // capability and an empty queue, so nothing an unmarked endpoint takes
+        // is on it, or can come from a binding made before.
+        let mut sc = scratch(20);
+        let s = space(&mut sc);
+        let (_, t) = idle_thread(&mut sc, 5);
+        let (_, q) = idle_thread(&mut sc, 5);
+        let (_, r) = reply_obj(&mut sc);
+        let refused = Err(Status::InvalidArgument);
+        let off = |sc: &Scratch, e| assert_eq!(syscall::calls_only(t, sc.addr_of(e)), Ok(false));
+        // A second capability, which is a copy a program holds, or a binding.
+        let (e, _) = endpoint_obj(&mut sc);
+        let copy = copy_with(&mut sc, e, Rights::ALL);
+        assert_eq!((mark(&sc, t, e), mark(&sc, t, copy)), (refused, refused));
+        off(&sc, e);
+        cap::delete(copy);
+        let (fs, _) = idle_thread_in(&mut sc, s, 5);
+        thread::set_endpoint(fs, Binding::FaultEndpoint, Some(e)).unwrap();
+        assert_eq!(mark(&sc, t, e), refused);
+        thread::set_endpoint(fs, Binding::FaultEndpoint, None).unwrap();
+        // A queued sender, then a queued receiver.
+        assert_eq!(
+            endpoint::send(q, epc(e), info(0, 0, 0), true, 0),
+            Ok(Blocked)
+        );
+        assert_eq!(mark(&sc, t, e), refused);
+        assert_eq!(endpoint::recv(t, epc(e), r, 0), Ok(Done));
+        assert_eq!(endpoint::recv(q, epc(e), r, 0), Ok(Blocked));
+        assert_eq!(mark(&sc, t, e), refused);
+        assert_eq!(endpoint::send(t, epc(e), info(0, 0, 0), true, 0), Ok(Done));
+        off(&sc, e);
+        // Each right missing. The capability with every right is deleted, so
+        // the one left is the only one, and only the right is missing.
+        for lacks in [
+            Rights::READ,
+            Rights::WRITE,
+            Rights::GRANT,
+            Rights::GRANT_REPLY,
+        ] {
+            let few = Rights::from_bits(Rights::ALL.bits() & !lacks.bits());
+            let (e, _) = endpoint_obj(&mut sc);
+            let c = copy_with(&mut sc, e, few);
+            cap::delete(e);
+            assert_eq!(mark(&sc, t, c), Err(Status::MissingRight));
+            let read = syscall::calls_only(t, sc.addr_of(c));
+            if lacks == Rights::READ {
+                assert_eq!(read, Err(Status::MissingRight));
+            } else {
+                assert_eq!(read, Ok(false));
+            }
+        }
+        // The only capability, nothing queued: marked, for good.
+        assert_eq!(mark(&sc, t, e), Ok(()));
+        assert_eq!(syscall::calls_only(t, sc.addr_of(e)), Ok(true));
+        // A deadline is refused before the reply that comes with it.
+        let (_, c) = caller_thread(&mut sc, s, 10, 0);
+        let soon = crate::timer::now() + ms(60_000);
+        assert_eq!(
+            endpoint::recv(q, epc(e), r, soon),
+            Err(Status::InvalidArgument)
+        );
+        assert_eq!(endpoint::recv(q, epc(e), r, 0), Ok(Blocked));
+        assert_eq!(endpoint::call(c, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+        assert_eq!(
+            endpoint::reply_recv(q, epc(e), r, false, info(0, 0, 0), soon),
+            Err(Status::InvalidArgument)
+        );
+        assert_eq!((c.wait(), caller_of(r)), (Wait::Call, Some(c)));
+        // Copies made after the mark are marked: it is the endpoint's.
+        let later = badged(&mut sc, e, 3, Rights::ALL);
+        assert_eq!(syscall::calls_only(t, sc.addr_of(later)), Ok(true));
+        // A new endpoint in the same memory isn't.
+        assert_eq!(endpoint::reply(q, r, false, 0), Ok(()));
+        cap::delete(later);
+        cap::delete(e);
+        let (e, _) = endpoint_obj(&mut sc);
+        off(&sc, e);
+        testkit::finish(sc);
+    }
+);
+
+crate::kernel_test!(ipc_a_memory_endpoint_isnt_calls_only, {
+    // ADR 0058, rule 6: a memory request is no call. The refusal comes
+    // before the job's old endpoint is unset, as a thread's do.
+    let mut sc = scratch(20);
+    let s = space(&mut sc);
+    let (ts, t) = idle_thread_in(&mut sc, s, 5);
+    let marked = endpoint_marked(&mut sc, t, true);
+    let marked = badged(&mut sc, marked, 7, Rights::ALL);
+    let (old, _) = endpoint_obj(&mut sc);
+    let old = badged(&mut sc, old, 7, Rights::ALL);
+    let root = sc.take();
+    cap::copy(
+        crate::cap::boot::root_slot(crate::cap::boot::ROOT_JOB),
+        root,
+    )
+    .unwrap();
+    let job = sc.take();
+    let made = crate::job::ops::make_child(&cap::cap(root), sc.ram, job, 64, &mut always_done());
+    assert!(matches!(made, Ok(Ok(_))), "no child job: {made:?}");
+    let set = |ep| {
+        let r = crate::job::ops::set_memory_endpoint(&cap::cap(job), Some(ep), &mut always_done());
+        r.unwrap_or_else(|_| panic!("preempted"))
+    };
+    let Cap::Job { ptr, .. } = cap::cap(job) else {
+        panic!("no job")
+    };
+    let slot = SlotRef(ptr).offset(kcap::cap::JOB_MEMORY_ENDPOINT_SLOT);
+    assert_eq!(set(old), Ok(()));
+    let was = cap::cap(slot);
+    assert_eq!(set(marked), Err(Status::InvalidArgument));
+    assert_eq!(cap::cap(slot), was, "the old endpoint was unset");
+    for role in [Binding::FaultEndpoint, Binding::TimeoutEndpoint] {
+        thread::set_endpoint(ts, role, Some(old)).unwrap();
+        let was = t.slot_cap(role.thread_slot());
+        assert_eq!(
+            thread::set_endpoint(ts, role, Some(marked)),
+            Err(Error::CallsOnly)
+        );
+        assert_eq!(t.slot_cap(role.thread_slot()), was, "{role:?} was unset");
+    }
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(ipc_a_calls_only_receive_gives_up_the_receivers_context, {
+    // ADR 0051, rule 3: a server started on a context of its own gives it
+    // up at its first receive. Its slot 5 is empty, the context is bound to
+    // no one, and it can be bound again, to the server too.
+    let mut sc = scratch(20);
+    let s = space(&mut sc);
+    let (_, t) = idle_thread(&mut sc, 5);
+    let e = endpoint_marked(&mut sc, t, true);
+    let (ss, srv) = caller_thread(&mut sc, s, 10, 0);
+    let (os, other) = idle_thread(&mut sc, 10);
+    let (_, c) = caller_thread(&mut sc, s, 10, 0);
+    let (_, r) = reply_obj(&mut sc);
+    let spare = srv.sc().unwrap();
+    // The caller keeps a copy of its own: slot 5's was the server's.
+    let held = sc.take();
+    cap::copy(srv.slot(5), held).unwrap();
+    let given_up = || {
+        assert!(srv.slot_cap(5).is_null(), "slot 5 still holds it");
+        assert_eq!(spare.with(|h| (h.home, h.holder)), (0, 0));
+    };
+    assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Blocked));
+    assert!(srv.sc().is_none());
+    given_up();
+    check(&[e], &[srv, c], &[r]);
+    // Bound to another thread, and taken away again.
+    thread::bind_context(os, held).unwrap();
+    assert_eq!(other.sc(), Some(spare));
+    thread::unbind_context(os).unwrap();
+    // The next call donates; the reply takes the caller's context back.
+    let own = c.sc();
+    assert_eq!(endpoint::call(c, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+    assert_eq!((srv.wait(), srv.sc()), (Wait::None, own));
+    // Its caller goes, and the server gets the spare to finish on: it
+    // answers no one, and the receive that comes with the answer gives the
+    // spare up, with a caller queued.
+    let (_, c2) = caller_thread(&mut sc, s, 10, 0);
+    let own2 = c2.sc();
+    assert_eq!(endpoint::call(c2, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+    thread::cancel_thread(c).unwrap();
+    assert!(run_until(walks_done, ms(5_000)));
+    assert!(srv.sc().is_none());
+    thread::bind_context(ss, held).unwrap();
+    assert_eq!(srv.sc(), Some(spare));
+    assert_eq!(
+        endpoint::reply_recv(srv, epc(e), r, false, info(0, 0, 0), 0),
+        Ok(Done)
+    );
+    assert_eq!((srv.sc(), caller_of(r)), (own2, Some(c2)));
+    given_up();
+    check(&[e], &[srv, c, c2], &[r]);
+    audit();
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(ipc_a_calls_only_server_runs_on_its_callers, {
+    // The same at EL0: a server that starts on its own context receives on
+    // a marked endpoint, and serves 50 calls on its callers' alone.
+    let mut sc = scratch(20);
+    let s = space(&mut sc);
+    let (_, t) = idle_thread(&mut sc, 5);
+    let e = endpoint_marked(&mut sc, t, true);
+    let (r, _) = reply_obj(&mut sc);
+    let mut spec = light(Program::Serve, sc.addr_of(e));
+    spec.args = [sc.addr_of(e), 1, sc.addr_of(r)];
+    let srv = spawn_in(&mut sc, s, spec);
+    let mut spec = light(Program::CallCount, sc.addr_of(e));
+    (spec.args[1], spec.priority) = (50, 9);
+    let cl = spawn_in(&mut sc, s, spec);
+    watch(cl.tcb);
+    assert!(run_until(w_done, ms(30_000)), "the calls didn't end");
+    assert!(report::values_of(cl.tcb.0).eq([50]));
+    assert!(report::values_of(srv.tcb.0).eq(1..=50));
+    assert_eq!(srv.tcb.wait(), Wait::Receive);
+    assert!(srv.tcb.sc().is_none() && srv.tcb.slot_cap(5).is_null());
+    let spare = sc_of(srv.context);
+    assert_eq!(spare.with(|h| (h.home, h.holder)), (0, 0));
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(ipc_calls_only_through_the_library, {
+    // The endpoint interface's 1.1: `calls_only` answers no, then yes; a
+    // send and a receive with a deadline are invalid arguments.
+    use crate::syscall::testkit::{Proc, abi, own, words};
+    use abi::endpoint_v1 as en;
+    let mut sc = scratch(20);
+    let (e, _) = endpoint_obj(&mut sc);
+    let (r, _) = reply_obj(&mut sc);
+    let (ea, ra) = (sc.addr_of(e), sc.addr_of(r));
+    let mut p = Proc::new(&mut sc);
+    let ep = kabi::iface::ENDPOINT;
+    let mut push = |method, input: &[u64; 16]| p.push(ep, method, ea, input);
+    let before = push(en::calls_only::INDEX, &[0; 16]);
+    let set = push(en::set_calls_only::INDEX, &[0; 16]);
+    let after = push(en::calls_only::INDEX, &[0; 16]);
+    let send = push(en::nb_send::INDEX, &[0; 16]);
+    let recv = push(
+        en::recv::INDEX,
+        &words(&en::recv::In {
+            reply: ra,
+            deadline: 1,
+        }),
+    );
+    p.run(&mut sc);
+    assert_eq!((p.ret(before), p.ret(set), p.ret(after)), (0, 0, 0));
+    assert_eq!(p.out::<en::calls_only::Out>(before).marked, 0);
+    assert_eq!(p.out::<en::calls_only::Out>(after).marked, 1);
+    let invalid = own(Status::InvalidArgument as u16);
+    assert_eq!((p.ret(send), p.ret(recv)), (invalid, invalid));
+    testkit::finish(sc);
+});
+
+/// A budget that never finds an interrupt pending.
+fn always_done() -> Budget<kcap::preempt::Never> {
+    Budget::new(kcap::preempt::Never)
+}
+
+// ---------------------------------------------------------------------------
 // Across cores.
 
 crate::kernel_smp_test!(ipc_cross_core, {

@@ -15,7 +15,7 @@
 //! - [`configure_space`]: the root CNode and address space, slots 1 and 2.
 //! - [`set_endpoint`]: the fault and timeout endpoints, slots 3 and 4, each
 //!   a binding, needing an endpoint with write and grant or grant-reply, as
-//!   seL4's `validFaultHandler`.
+//!   seL4's `validFaultHandler`, that isn't marked calls-only (C18).
 //! - [`set_priority`] and [`set_mcp`], checked against an authority
 //!   thread's maximum controlled priority, as seL4's `checkPrio`.
 //! - [`bind_context`] and [`unbind_context`]: slot 5.
@@ -287,8 +287,10 @@ pub(crate) fn configure_space_under<P: Pending>(
 /// Sets the thread's fault or timeout endpoint (`role`) to a copy of the
 /// endpoint capability in `ep`, or unsets it with `None` (kernel
 /// specification, "Fault delivery"). The endpoint needs the write right and
-/// grant or grant-reply. Unsetting withdraws a fault queued there (K50).
-/// Deleting the old copy runs under `budget` ([`clear`]).
+/// grant or grant-reply. One marked calls-only is refused, since a fault on
+/// it could reach a passive server without a context (C18; ADR 0056, rule
+/// 1). Unsetting withdraws a fault queued there (K50). Deleting the old
+/// copy runs under `budget` ([`clear`]).
 pub fn set_endpoint_with<P: Pending>(
     thread: SlotRef,
     role: Binding,
@@ -301,9 +303,13 @@ pub fn set_endpoint_with<P: Pending>(
     }
     if let Some(e) = ep {
         match cap::cap(e) {
-            Cap::Endpoint { rights, .. }
+            Cap::Endpoint { ptr, rights, .. }
                 if rights.contains(Rights::WRITE)
-                    && (rights.contains(Rights::GRANT) || rights.contains(Rights::GRANT_REPLY)) => {
+                    && (rights.contains(Rights::GRANT) || rights.contains(Rights::GRANT_REPLY)) =>
+            {
+                if crate::ipc::endpoint::is_calls_only(ptr) {
+                    return Err(Error::CallsOnly);
+                }
             }
             Cap::Endpoint { .. } => return Err(Error::MissingRight),
             Cap::Null => return Err(Error::Cap(ops::Error::Empty)),
@@ -400,6 +406,13 @@ pub fn unbind_context(thread: SlotRef) -> Result<(), Error> {
     }
     cap::delete(t.slot(5));
     Ok(())
+}
+
+/// `t` gives up its own scheduling context at a receive on a calls-only
+/// endpoint (C18; ADR 0051, rule 3), as [`unbind_context`] takes it away.
+/// `t` made the receive, so it runs nowhere else.
+pub fn give_up_context(t: Tcb) {
+    cap::delete(t.slot(5));
 }
 
 /// Unbinds the scheduling context in `sc` from the thread it is bound to,

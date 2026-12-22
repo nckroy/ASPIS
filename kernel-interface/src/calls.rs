@@ -237,6 +237,18 @@ stub! {
     {},
     {},
 }
+stub! {
+    kil_endpoint_v1_set_calls_only, ENDPOINT_SET_CALLS_ONLY,
+    endpoint_v1::set_calls_only, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_endpoint_v1_calls_only, ENDPOINT_CALLS_ONLY,
+    endpoint_v1::calls_only, Plain, mirror(false, false),
+    {},
+    { marked = x1 },
+}
 
 // aspis.kernel.reply: x0 the reply object, x1 the info word.
 stub! {

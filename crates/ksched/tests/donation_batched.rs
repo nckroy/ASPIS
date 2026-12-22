@@ -77,6 +77,7 @@ fn clone(h: &Host) -> Host {
         withdrawn: vec![],
         other_canceled: vec![],
         wait_costs: h.wait_costs.clone(),
+        calls: h.calls.clone(),
 
         steps: vec![],
     }

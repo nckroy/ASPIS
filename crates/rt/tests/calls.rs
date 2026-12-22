@@ -157,6 +157,15 @@ fn endpoint_and_reply() {
         [],
         ep.cancel_badged_sends()
     );
+    // Minor 1.1: the calls-only mark (C18).
+    sweep!(
+        seen,
+        endpoint_v1::set_calls_only,
+        T,
+        [],
+        ep.set_calls_only()
+    );
+    sweep!(seen, endpoint_v1::calls_only, T, [], ep.calls_only());
     let rp = Reply::from(Slot(T));
     let rm = reply::plain::Message {
         label: 3,

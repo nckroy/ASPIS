@@ -17,7 +17,8 @@
 //! Nothing here touches hardware. The kernel runs this logic over its own
 //! objects through store traits, as it runs `ksched::donation`, which stays
 //! the one implementation of scheduling contexts and reply objects: this
-//! crate never touches a context. The crate is `no_std`, has no `unsafe`,
+//! crate never touches a context, and only asks for one to be given up
+//! ([`store::IpcStore::give_up_context`]). The crate is `no_std`, has no `unsafe`,
 //! allocates nothing, and never panics on its input: every word a user
 //! writes is range-checked as a `u64` before it is narrowed, and every
 //! target is computed with checked arithmetic.
@@ -60,7 +61,7 @@ pub mod store;
 #[cfg(feature = "host")]
 extern crate self as kipc;
 
-pub use endpoint::cancel_wait;
+pub use endpoint::{cancel_wait, queued_call};
 pub use eventcount::wait_cost;
 pub use kcap::rights::Rights;
 pub use ksched::NIL;

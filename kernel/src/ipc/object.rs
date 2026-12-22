@@ -14,7 +14,7 @@
 //!
 //! | Word | Contents |
 //! |---|---|
-//! | 0 | Bit 0: the queue holds receivers, not senders (meaningless while it is empty) |
+//! | 0 | Bit 0: the queue holds receivers, not senders (meaningless while it is empty); bit 1: calls-only (C18; ADR 0054, rule 2) |
 //! | 1 | The root of its queue: threads keyed by priority, highest first, then by arrival (K25) |
 //! | 2 | The root of its queued senders' badge tree, keyed by badge, then arrival (K23) |
 //! | 3 | The next arrival number, which never wraps |
@@ -168,7 +168,9 @@ pub mod ep_word {
     pub const BROOT: u64 = 16;
     pub const NEXT: u64 = 24;
     /// Word 0's bit: the queue holds receivers.
-    pub const RECEIVERS: u64 = 1;
+    pub const RECEIVERS: u64 = 1 << 0;
+    /// Word 0's bit: it takes only calls (C18).
+    pub const CALLS_ONLY: u64 = 1 << 1;
 }
 
 /// An eventcount's words (module docs).

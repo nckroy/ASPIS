@@ -361,6 +361,10 @@ impl Store for KStore {
         crate::ipc::fault::withdraw(Tcb(t.0));
     }
 
+    fn queued_call(&self, t: d::Tcb) -> bool {
+        kipc::queued_call(self, t)
+    }
+
     fn wait_cost(&self, t: d::Tcb) -> u32 {
         crate::ipc::wait_cost(Tcb(t.0))
     }
@@ -668,7 +672,7 @@ pub fn unbind(c: Sc) -> Result<(), Error> {
 }
 
 /// The units unbinding `c` takes (K23): a donated context's take-back
-/// ends its holder's wait.
+/// ends its holder's wait, and a queued call of its home thread ends.
 pub fn unbind_cost(c: Sc) -> u32 {
     d::unbind_cost(&mut KStore, d::Sc(c.0))
 }

@@ -94,6 +94,8 @@ pub struct Host {
     pub restarts: Vec<Tcb>,
     /// Page requests dropped from a queue unreceived (C15).
     pub dropped: Vec<Tcb>,
+    /// Threads that gave up their home context at a receive (C18).
+    pub given_up: Vec<Tcb>,
     pub got: Vec<Option<Value>>,
     /// Flips at each report of a bound eventcount's advance to the thread,
     /// as `specs/Eventcount.tla`'s `rp` does.
@@ -137,6 +139,7 @@ impl Host {
             transfers: Vec::new(),
             restarts: Vec::new(),
             dropped: Vec::new(),
+            given_up: Vec::new(),
             got: vec![None; nt + 1],
             rp: vec![false; nt + 1],
             dbit: vec![false; nt + 1],
@@ -356,6 +359,9 @@ impl Store for Host {
             endpoint::send_fault(self, x, e, badge);
         }
     }
+    fn queued_call(&self, x: Tcb) -> bool {
+        kipc::queued_call(self, x)
+    }
     fn wait_cost(&self, x: Tcb) -> u32 {
         kipc::wait_cost(self, x)
     }
@@ -465,5 +471,10 @@ impl IpcStore for Host {
     }
     fn request_dropped(&mut self, x: Tcb) {
         self.dropped.push(x);
+    }
+    fn give_up_context(&mut self, x: Tcb) {
+        let c = self.threads[x.0 as usize].home.expect("a home context");
+        donation::unbind_sc(self, c).expect("bound");
+        self.given_up.push(x);
     }
 }

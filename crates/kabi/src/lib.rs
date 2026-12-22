@@ -187,6 +187,10 @@ pub mod call {
     pub const ENDPOINT_REPLY_RECV: u16 = 0x0005;
     /// cancel_badged_sends (trap 13); long.
     pub const ENDPOINT_CANCEL_BADGED_SENDS: u16 = 0x0006;
+    /// set_calls_only, 1.1: marks the endpoint for a passive server (C18).
+    pub const ENDPOINT_SET_CALLS_ONLY: u16 = 0x0007;
+    /// calls_only, 1.1.
+    pub const ENDPOINT_CALLS_ONLY: u16 = 0x0008;
 
     // Block 0x01: aspis.kernel.reply.
     /// reply: seL4 MCS's send on the reply object, which is in x0 (trap 6
@@ -435,13 +439,15 @@ pub mod call {
     pub const DEVICE_MSI_ALLOC: u16 = 0x1509;
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 106] = [
+    pub const ALL: [u16; 108] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
         ENDPOINT_RECV,
         ENDPOINT_REPLY_RECV,
         ENDPOINT_CANCEL_BADGED_SENDS,
+        ENDPOINT_SET_CALLS_ONLY,
+        ENDPOINT_CALLS_ONLY,
         REPLY_REPLY,
         WAIT_SET_ADD,
         WAIT_SET_REMOVE,
@@ -603,6 +609,8 @@ pub const METHODS: &[Method] = &[
         "cancel_badged_sends",
         Call(ENDPOINT_CANCEL_BADGED_SENDS),
     ),
+    m(ENDPOINT, 7, "set_calls_only", Call(ENDPOINT_SET_CALLS_ONLY)),
+    m(ENDPOINT, 8, "calls_only", Call(ENDPOINT_CALLS_ONLY)),
     m(REPLY, 1, "reply", Call(REPLY_REPLY)),
     m(WAIT_SET, 1, "add", Call(WAIT_SET_ADD)),
     m(WAIT_SET, 2, "remove", Call(WAIT_SET_REMOVE)),
@@ -874,6 +882,8 @@ pub const NEEDS: &[(u16, &str, u8)] = {
         (ENDPOINT, "recv", READ),
         (ENDPOINT, "reply_recv", READ),
         (ENDPOINT, "cancel_badged_sends", ALL),
+        (ENDPOINT, "set_calls_only", ALL),
+        (ENDPOINT, "calls_only", READ),
         (WAIT_SET, "add", WRITE),
         (WAIT_SET, "remove", WRITE),
         (WAIT_SET, "wait", READ),

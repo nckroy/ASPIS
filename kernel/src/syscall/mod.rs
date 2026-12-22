@@ -137,6 +137,7 @@ pub fn sched_status(e: crate::sched::Error) -> Status {
         | E::TooManyRefills
         | E::CoreOffline
         | E::NotWaiting
+        | E::CallsOnly
         | E::Preempted => Status::InvalidArgument,
     }
 }
@@ -249,6 +250,9 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
             let _ = ipc::reply_recv(t, &args);
         }
         ENDPOINT_CANCEL_BADGED_SENDS => long(t, ipc::cancel_badged_sends(t, &args, &mut budget())),
+        // Minor 1.1's calls-only mark (C18; ADR 0054, rule 2).
+        ENDPOINT_SET_CALLS_ONLY => status(t, ipc::set_calls_only(t, x[0])),
+        ENDPOINT_CALLS_ONLY => results(t, ipc::calls_only(t, x[0]).map(|m| [u64::from(m)])),
         // aspis.kernel.reply: seL4 MCS's send on the reply object, which
         // is the target, in x0.
         REPLY_REPLY => {

@@ -204,6 +204,8 @@ pub static ROWS: &[Row] = &[
     row(ENDPOINT, "recv", Pool, 2, &[]),
     row(ENDPOINT, "reply_recv", Pool, 2, &[]),
     row(ENDPOINT, "cancel_badged_sends", Pool, 2, &[]),
+    row(ENDPOINT, "set_calls_only", Pool, 1, &[]),
+    row(ENDPOINT, "calls_only", Free, 1, &[]),
     row(REPLY, "reply", Pool, 2, &[]),
     row(
         WAIT_SET,

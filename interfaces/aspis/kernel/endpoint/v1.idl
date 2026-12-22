@@ -20,8 +20,13 @@ edition 2026;
 //! `session_ended` before delivery, or `indeterminate` after, as
 //! call-language.md's "Kernel results" says; their capability errors are
 //! that too, so they list neither.
+//!
+//! An endpoint may be marked calls-only, for a passive server, which runs on
+//! its caller's scheduling context (ADR 0051, rule 3; ADR 0054, rule 2). It
+//! then takes calls and nothing else, so that nothing wakes the server
+//! without a context to run on.
 
-[id(aspis.kernel.endpoint), object_id(reserved(0x0100)), version(1.0), kernel]
+[id(aspis.kernel.endpoint), object_id(reserved(0x0100)), version(1.1), kernel]
 interface endpoint {
     /// The object went away while the call waited on it, or before it could act.
     error object_destroyed = 3;
@@ -94,28 +99,35 @@ interface endpoint {
 
     /// Sends a message, blocking until a receiver takes it or until
     /// `deadline`, an absolute value of the node's virtual count (ADR 0051,
-    /// rule 5).
+    /// rule 5). An endpoint marked calls-only refuses it, as invalid_argument.
     [requires(write)]
     @1 send(msg: message, deadline: u64?) error(wrong_kind, missing_right, invalid_argument);
 
-    /// Sends a message if a receiver waits, and otherwise drops it.
+    /// Sends a message if a receiver waits, and otherwise drops it. An
+    /// endpoint marked calls-only refuses it, as invalid_argument.
     [requires(write)]
     @2 nb_send(msg: message) error(wrong_kind, missing_right, invalid_argument);
 
     /// Sends a message and waits for the reply, donating the caller's
     /// scheduling context to a passive server (ADR 0054, rule 6). Calling
     /// needs grant or grant-reply as well as write ("Rights by object
-    /// type").
+    /// type"). A call still queued when its thread loses its own scheduling
+    /// context ends canceled, undelivered.
     [requires(write)]
     @3 call(msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(wrong_kind, missing_right, invalid_argument, busy);
 
-    /// Receives a message, binding a call's reply to `reply`.
+    /// Receives a message, binding a call's reply to `reply`. On an endpoint
+    /// marked calls-only, a receive gives up the receiver's own scheduling
+    /// context, if it has one, so that the call it gets donates the caller's;
+    /// and one with a deadline is invalid_argument, since the receiver would
+    /// wake with no context.
     [requires(read)]
     @4 recv(reply: slot<aspis.kernel.reply/1>, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy);
 
     /// Replies on `reply`, then receives, as seL4's ReplyRecv. "no caller"
     /// is the one result that can follow the reply, and it doesn't stop the
-    /// receive.
+    /// receive. On an endpoint marked calls-only it does what recv does, and
+    /// is refused before the reply if it has a deadline.
     [requires(read)]
     @5 reply_recv(reply: slot<aspis.kernel.reply/1>, msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_caller, not_holder);
 
@@ -124,4 +136,17 @@ interface endpoint {
     /// four rights. A long operation.
     [requires(read, write, grant, grant_reply)]
     @6 cancel_badged_sends() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Marks the endpoint calls-only, for as long as it lives. From then on
+    /// it refuses send and nb_send, and the kernel refuses it as a thread's
+    /// fault or timeout endpoint, as a pager's endpoint and as a job's memory
+    /// endpoint. invalid_argument unless this is the only capability to the
+    /// endpoint and nothing waits on it: its maker marks it before it copies
+    /// it. Marking it again changes nothing.
+    [since(1.1), requires(read, write, grant, grant_reply)]
+    @7 set_calls_only() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Whether the endpoint is marked calls-only.
+    [since(1.1), requires(read), readonly]
+    @8 calls_only() -> (marked: bool) error(invalid_capability, wrong_kind, missing_right);
 }
