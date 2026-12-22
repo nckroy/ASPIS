@@ -309,7 +309,7 @@ sequenceDiagram
 9. **Clocks.**
    - Certificate validity depends on time, as token validity does ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7).
    - Authenticated time protocols such as NTS (RFC 8915) themselves use TLS. A node whose clock is wrong may be unable to validate the certificates it needs to correct its clock.
-   - **Resolution:** the time-synchronization design needs a bootstrap that doesn't depend on certificate validity.
+   - **Resolution:** the time-synchronization design needs a bootstrap that doesn't depend on certificate validity. Proposed: [0088](../decisions/0088-time-on-a-node-and-between-nodes.md), rule 4. The node checks everything but the dates, gets the time, and checks the dates last.
 10. **Composite support in other PKIs.**
     - A partner's CA software must accept a CSR with an RFC 10073 key, and its relying parties must verify composite signatures. RFC 10073 was published this month.
     - **Resolution:**
