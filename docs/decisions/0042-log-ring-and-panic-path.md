@@ -4,7 +4,7 @@
 # 0042. The kernel log ring and the panic path
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-21
 
 ## Context
 
@@ -33,13 +33,13 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
    - a short ASCII source tag: for the kernel's own records, the kernel subsystem; for a server's record, a user-space form that the kernel fills in from the writer's badge, so a server can't pose as the kernel;
    - up to 1024 bytes of UTF-8 text.
 3. **Writing never blocks.**
-   - Only the kernel writes, for itself or for a holder of the ring's write right (rule 5), and it rate-limits each write-right copy. A writer reserves space atomically, so CPUs don't wait for each other, and the oldest records are overwritten.
+   - Only the kernel writes, for itself or for a holder of the ring's write right (rule 5), and it rate-limits each badge that writes, which every copy of a badged capability shares, so copying gives a holder no more room. A writer reserves space atomically, so CPUs don't wait for each other, and the oldest records are overwritten.
    - A reader that falls behind is told that it lost records, and the gap in the sequence numbers tells it about how many.
 4. **Where output goes.**
    - The ring keeps every level.
    - The UART and the framebuffer show records at or above the `log.level` argument, which is `info` by default.
 5. **Reading and writing need a capability.**
-   - The ring is a kernel object. Its interface reads one record at a time from a ring position, and waits for new records. Each read returns the position the next read starts at, and says whether records were lost when the reader fell behind; the gap in sequence numbers tells about how many (rule 3). Records keep their sequence numbers (rule 2), but a read names a position, which finds its record in constant time: the records have different lengths, so a read by sequence number would have to walk the ring from the oldest record ([kernel specification, "The log ring"](../design/kernel-specification.md#the-log-ring)). With the write right, a write method adds one record. The write method comes in a new minor of the ring's interface (C19a).
+   - The ring is a kernel object. Its interface reads one record at a time from a ring position, and waits for new records. Each read returns the position the next read starts at, and says whether records were lost when the reader fell behind; the gap in sequence numbers tells about how many (rule 3). Records keep their sequence numbers (rule 2), but a read names a position, which finds its record in constant time: the records have different lengths, so a read by sequence number would have to walk the ring from the oldest record ([kernel specification, "The log ring"](../design/kernel-specification.md#the-log-ring)). With the write right, `write` adds one record, from minor 1.1 of the ring's interface (C19a).
    - The kernel gives the capability only to the root server. The root server passes it on: to the server that collects system logs (C74), to Display SVG to import the console's text (D55), and to debuggers. Until the log collector runs (C74), the root server gives write-right copies to the servers its manifest names ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 12).
    - The interface is written in the IDL with the other kernel interfaces (M2). Until then, M1 writes the ring and the UART only.
 6. **The kernel tracks the boot framebuffer's state:**
@@ -61,7 +61,7 @@ Claude proposed this record, and the project owner accepted it on 2026-11-25.
 
 - **Readers never stall the kernel.** A slow log reader loses records, and knows that it lost them and about how many. It never delays a CPU.
 - **The log is private by default.** Kernel messages can reveal memory layout. Only holders of the ring's read right can read them, and the root server decides who those are.
-- **Servers can log before C74.** The kernel tags each server's record with the writer's badge and rate-limits each write-right copy, so a server can neither pose as the kernel nor flood out the kernel's records.
+- **Servers can log before C74.** The kernel tags each server's record with the writer's badge and rate-limits each badge, so a server can neither pose as the kernel nor flood out the kernel's records.
 - **Display SVG's import has a source.** It reads the console's text from the ring, starting at the ring position that the claim returns (rule 6; [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 7).
 - **A display driver's contract is fixed.** Before a hardware display driver takes over scan-out, it must retire the boot framebuffer. After that, panics go to the UART only, as [0009](0009-text-as-graphics-console.md)'s Consequences expect.
 - **Timestamps are counter ticks.** Turning them into wall-clock time is a reader's job, once the node has authenticated time.

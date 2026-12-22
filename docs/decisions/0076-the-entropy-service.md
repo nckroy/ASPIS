@@ -4,7 +4,7 @@
 # 0076. The entropy service
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -175,7 +175,6 @@ In every state, a request for a long-lived key waits for 256 bits from physical 
   - how the service learns which platform it runs on, for the table's per-platform rows (C21);
   - whether the service reads `RNDRRS` itself or through a driver of its own (C21);
   - the Pi 4's rates for its SoC generator and for jitter (C63);
-  - the CPU_FEATURES record's layout (K90, C19a);
   - whether a crash dump, which holds a dead process's resident memory ([0061](0061-debugging.md), rule 5), leaves out its child generator's state ([K72](../design/kernel-specification.md#k72-crash-dump-contents), M4);
   - whether a VM-generation change means a new authority, and how disk restores and clones are detected (C25, D48).
 

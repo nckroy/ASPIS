@@ -4,7 +4,7 @@
 # 0073. The root server and the boot manifest
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -132,7 +132,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 12. **Servers log through the kernel log ring until C74.**
     - A server writes records through a write-right copy of the ring's capability, at a level it gives. The ring's usual rules then send them to the UART and the framebuffer ([0042](0042-log-ring-and-panic-path.md), rule 4). The root server gives copies to the entries its manifest names.
     - The kernel tags each such record as from user space, with the writer's badge, so a server can't pose as the kernel.
-    - The kernel rate-limits each copy, so a noisy server can't flood out the kernel's own records.
+    - The kernel rate-limits each badge, which its copies share, so a noisy server can't flood out the kernel's own records.
     - [0042](0042-log-ring-and-panic-path.md), rules 2, 3 and 5, and [0049](0049-capability-spaces-rights-and-revocation.md), rule 3, which lets a log-ring capability carry a badge, are edited to match.
 
 ## Consequences
@@ -167,9 +167,6 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - which jobs an entry names, how each is sized, and who creates and registers each (rule 2; C19 with C73 and C22);
   - what happens to the entropy service's job, started before the memory server, once the memory server runs ([0074](0074-the-memory-server.md), Consequences; C19 and C83);
   - the monitor's commands and word syntax (C19);
-  - the RANGES record's layout (K91, C19a);
-  - the UART read's interface, its call number and how input is buffered (K92, C19a);
-  - the write right's rate limit (C19a);
   - the memory server's headroom ([0074](0074-the-memory-server.md), C83);
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
   - the shutdown holders ([0081](0081-shutdown-reboot-and-power.md), C72);

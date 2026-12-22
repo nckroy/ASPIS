@@ -318,7 +318,7 @@ struct Lab<'a> {
     /// test-child's ELF header, for its dump's auxiliary vector (R18).
     child_ehdr: [u8; 64],
     /// The processes spawned so far, refused ones included: the number in
-    /// the last one's request-ID prefix (K90). Its own is 0.
+    /// the last one's request-ID prefix (K91). Its own is 0.
     spawned: u32,
     /// Its own address space, where R18 maps its dump.
     own_space: AddressSpace,
@@ -426,7 +426,7 @@ impl Lab<'_> {
     }
 
     /// The next process's request-ID prefix: no two processes get the same
-    /// (K90).
+    /// (K91).
     fn next_prefix(&mut self) -> [u8; 8] {
         self.spawned += 1;
         spawn_prefix(self.spawned)
@@ -1286,7 +1286,7 @@ fn serial() {
 
 /// R31: the startup block's 1.1 records (module docs).
 fn prefixes(start: &Start<'_>, l: &mut Lab<'_>) {
-    // Its own: number 0, which the kernel wrote (K90), read from the mapped
+    // Its own: number 0, which the kernel wrote (K91), read from the mapped
     // block.
     assert_eq!(
         aspis_rt::id::request_prefix(),

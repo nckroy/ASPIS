@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The process's ID (ADR 0050, rule 6; kernel specification K67), and the
-//! prefix of its request IDs (ADR 0071, rule 1; K90).
+//! prefix of its request IDs (ADR 0071, rule 1; K91).
 //!
 //! The ID lives in the startup block's ID record, which the creator
 //! reserves at full size. A process named at spawn finds it there; a

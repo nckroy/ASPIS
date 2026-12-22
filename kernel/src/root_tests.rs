@@ -417,7 +417,7 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
         "only {checked} of {} pieces were left to check",
         u.len()
     );
-    // The node's first process: prefix number 0 (K90). The feature word is
+    // The node's first process: prefix number 0 (K91). The feature word is
     // 0 until every core is up (`root_server_features_are_every_cores`).
     assert_eq!(b.request_prefix, Some(*b"SPWN\0\0\0\0"));
     assert_eq!(b.cpu_features, Some(0));

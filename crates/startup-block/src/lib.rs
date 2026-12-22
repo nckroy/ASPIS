@@ -159,7 +159,7 @@ pub mod kind {
     /// `u64`.
     pub const IMAGE: u32 = 9;
     /// REQUEST_ID_PREFIX, from 1.1: the first 8 octets of every request ID
-    /// the process makes, as they go in the ID (ADR 0071, rule 1; K90).
+    /// the process makes, as they go in the ID (ADR 0071, rule 1; K91).
     /// Payload: the 8 octets. Absent from a 1.0 block, whose process has no
     /// prefix and makes no request ID. The manager may write it again,
     /// once, with the ID (K67).
@@ -176,7 +176,7 @@ pub mod kind {
     /// address isn't known.
     pub const RANGES: u32 = 11;
     /// CPU_FEATURES, from 1.1: the processor features that every online
-    /// core has (ADR 0073). Payload: a `u64` word of
+    /// core has (ADR 0076, rule 12; K90). Payload: a `u64` word of
     /// [`feature`](crate::feature)'s bits. A reader keeps bits it doesn't
     /// know, and takes a missing record as 0.
     pub const CPU_FEATURES: u32 = 12;
@@ -864,7 +864,7 @@ impl Environment {
 pub const SPAWN_TAG: [u8; 4] = *b"SPWN";
 
 /// The request-ID prefix of the `n`th process a spawner starts before the
-/// entropy gate (ADR 0071, rule 1; K90): [`SPAWN_TAG`], then `n`,
+/// entropy gate (ADR 0071, rule 1; K91): [`SPAWN_TAG`], then `n`,
 /// big-endian. The root server's is number 0, which the kernel writes, and
 /// a spawner numbers its processes from 1. After the gate a prefix is
 /// random; nothing depends on telling the two apart.

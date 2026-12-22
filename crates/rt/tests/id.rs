@@ -3,7 +3,7 @@
 
 //! The process's ID, read from the mapped block's ID record (K67): absent,
 //! then written by the manager, and the wait on the ID eventcount. And its
-//! request-ID prefix (K90): absent, present, and written again with the
+//! request-ID prefix (K91): absent, present, and written again with the
 //! ID.
 
 mod common;

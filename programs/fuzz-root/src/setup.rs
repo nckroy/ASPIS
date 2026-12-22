@@ -137,7 +137,7 @@ pub struct Lab<'a> {
     pub root: CNode,
     pub spawner: Spawner<'a>,
     /// The processes spawned so far: the number in the last one's
-    /// request-ID prefix (K90).
+    /// request-ID prefix (K91).
     pub spawned: u32,
     pub slots: Slots,
     pub job: Job,

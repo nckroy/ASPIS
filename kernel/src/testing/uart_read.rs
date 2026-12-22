@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The UART read: how the root server's boot monitor hears the serial line
-//! (test builds only; C19a; ADR 0073, rule 12; kernel specification K92).
+//! (test builds only; C19a; ADR 0073, rule 11; kernel specification K92).
 //!
 //! `svc #0x1f01` (`kabi::TEST_UART_READ`) from a thread of the root
 //! server's ([`crate::root::owns_thread`]), at any address: like the test

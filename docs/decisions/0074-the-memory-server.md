@@ -4,7 +4,7 @@
 # 0074. The memory server
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -61,7 +61,7 @@ Claude drafted this record from the project owner's decisions.
    - The memory server's allocator packs pieces into originals already in use, so that whole originals stay free for the store.
    - The headroom and the low watermark are boot-manifest settings. Their values are C19's and C83's, measured on QEMU and the Raspberry Pi 4.
 3. **The job-memory capability on the root job can give whole free RAM originals to the store** (with the edits of [0058](0058-jobs-and-budgets.md), rule 9 and [0047](0047-the-kernel-follows-sel4.md), rule 3).
-   - It is a new minor of `aspis.kernel.job_memory`, which C19a adds with its `kabi` tables. The piece must be one JOB_GIVE_ROOT accepts: a RAM original with nothing derived from it, at any watermark, which the call resets first, as JOB_GIVE_ROOT does (rule 1). So the memory server can give back an original it has lent from, once every piece of it has come back. On any other job's job-memory capability, the call is refused.
+   - It is `give_root`, from minor 1.1 of `aspis.kernel.job_memory` (C19a). The piece must be one JOB_GIVE_ROOT accepts: a RAM original with nothing derived from it, at any watermark, which the call resets first, as JOB_GIVE_ROOT does (rule 1). So the memory server can give back an original it has lent from, once every piece of it has come back. On any other job's job-memory capability, the call is refused.
    - So the memory server needs neither the root job's full capability nor the root server on the out-of-memory path. The root job's full capability stays with the root server.
    - The moved originals live only in the memory server's keep node, which sits in its service job from the start ([0082](0082-supervision-of-system-servers.md), rule 3). In M3 a dead memory server reboots the node, so no new instance ever takes them over ([0082](0082-supervision-of-system-servers.md), rule 2).
 4. **`aspis.memory/1` serves runtimes.** Its number is `0x0202` ([0070](0070-the-object-id-format.md), rule 5). The job is named by the caller's badge (rule 5). Its methods:
@@ -113,7 +113,6 @@ Claude drafted this record from the project owner's decisions.
 - **Until C83 is built, the root server holds the pool** and plays the memory server's part ([0058](0058-jobs-and-budgets.md), rule 4). How much of rules 2 and 4 to 10 C19's root server does in the meantime is C19's choice.
 - **Still open, each with its owner:**
   - the IDL of `aspis.memory/1`, `aspis.memory.manage/1`, `aspis.memory.pager/1` and `aspis.memory.reclaim/1` (C83);
-  - the give-to-store call's name and the reset's preemption, in the kernel specification (C19a);
   - the pager library's sweep: its name, and how far a hand may scan for the pages asked (C83, with C22, whose storage server is the first pager);
   - how a runtime gets its job's pager registration capability (C83);
   - the tuning values of rules 2 and 10 (C19 and C83);

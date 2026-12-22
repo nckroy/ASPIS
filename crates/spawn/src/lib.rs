@@ -27,7 +27,7 @@
 //! s.environment(bytes)?;
 //! let p = s.start(Start {
 //!     priority, mcp, sc: Sched { core, budget, period }, id: None,
-//!     request_prefix: spawn_prefix(n), // n: this spawner's nth process, from 1 (K90)
+//!     request_prefix: spawn_prefix(n), // n: this spawner's nth process, from 1 (K91)
 //! })?;
 //! // p.write_id(id, None) later (K67); spawner.teardown(p) when it ends (K81)
 //! ```
@@ -103,7 +103,7 @@
 //!    code, read-only and executable (ADR 0059, rule 3; K60);
 //! 7. the environment, read-only, and the startup block, written through
 //!    a window and mapped read-only (K65), with the request-ID prefix the
-//!    caller chose ([`Start::request_prefix`]; K90) and the spawner's own
+//!    caller chose ([`Start::request_prefix`]; K91) and the spawner's own
 //!    feature word ([`Config::cpu_features`]), and never RANGES: no spawned
 //!    process learns a physical address (K91). The engine keeps its window
 //!    onto the block for the process's life, for [`Process::write_id`]
@@ -780,7 +780,7 @@ pub struct Start {
     pub sc: Sched,
     /// The process's ID, or None when it has none yet (K67).
     pub id: Option<[u8; ID_LEN]>,
-    /// The prefix of the process's request IDs (ADR 0071, rule 1; K90),
+    /// The prefix of the process's request IDs (ADR 0071, rule 1; K91),
     /// which no other process of the node may have. Before the entropy gate
     /// that is `aspis_startup_block::spawn_prefix` of a number the spawner
     /// gives no other process, from 1; after it, 8 random octets. A process

@@ -39,7 +39,7 @@
 //!      rest read-write, none executable. Each names the largest fetch
 //!      timeout, since a contiguous object has no pager to give a default;
 //!    - the thread control block's two words, and the startup block (K65),
-//!      with the request-ID prefix numbered 0 (K90), the ranges its untyped
+//!      with the request-ID prefix numbered 0 (K91), the ranges its untyped
 //!      pieces were divided from (K91), and the feature word, 0 for now.
 //! 3. [`start_thread`], in `kernel_main` once the scheduler has made the
 //!    first thread and the log is configured: gives the first thread its
@@ -479,7 +479,7 @@ fn write_block(
         phnum: u64::from(r.phnum),
     })
     .unwrap_or_else(|e| fail("IMAGE", e));
-    // The node's first process, number 0 (K90).
+    // The node's first process, number 0 (K91).
     w.request_prefix(spawn_prefix(0))
         .unwrap_or_else(|e| fail("REQUEST_ID_PREFIX", e));
     let mut ranges = ranges

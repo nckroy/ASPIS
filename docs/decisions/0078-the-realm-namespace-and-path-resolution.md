@@ -4,7 +4,7 @@
 # 0078. The realm namespace and path resolution
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-21
 
 ## Context
 
@@ -140,7 +140,7 @@ sequenceDiagram
 - **Variant links keep the AEGIS feature** without reinterpreting ordinary links. The set of variables must be curated, and grows only by editing rule 9.
 - **The startup block gains a record.** Its page was nearly full in the worst case, which is why the table is bounded (rule 10).
 - **Still open, each with its owner:**
-  - whether the NAMESPACE record joins the startup block's minor 1.1 or comes in 1.2 ([kernel specification K91](../design/kernel-specification.md#k91-the-startup-blocks-minor-11); C19a and C23), and its exact layout, with how the spawner passes the variant-link variables and their values' forms (C23; the [kernel specification's startup block](../design/kernel-specification.md#the-startup-block));
+  - the exact layout of the NAMESPACE record, which comes in the startup block's minor 1.2 ([kernel specification K91](../design/kernel-specification.md#k91-the-startup-blocks-minor-11); C23), with how the spawner passes the variant-link variables and their values' forms (C23; the [kernel specification's startup block](../design/kernel-specification.md#the-startup-block));
   - the directory interface: its methods (such as `walk`, `open`, `link`, `unlink`, `rename` and `mount`), its action groups beyond `lookup` and `mount`, the continuation's form, the error for a resolution past 40 continuations, and the type number (C23);
   - what a node shows at `//` before it belongs to a realm (C23);
   - whether the registry refuses a friendly name that has a UUID's form, which would collide with rule 2's UUID entry (C23's grammar, with C36's registry);

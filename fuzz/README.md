@@ -99,7 +99,7 @@ The in-QEMU fuzzer of the kernel's calls isn't a libFuzzer target and doesn't us
 4. **Fix the kernel at the cause,** with a named test of it that fails before the fix. If the oracle was wrong, fix it in `crates/kfuzz`, `programs/fuzz-root` or the test kernel, never by skipping the case.
 5. **Commit the shrunk program** as `regressions/kernel/<what-it-was>`. Regressions are read exactly: a program from an older format is refused, and must be shrunk again.
 
-A failure that says `the fuzzer itself failed:` is the harness's, not the kernel's: fix the harness.
+A failure that says `the fuzzer itself failed:` is the harness's, not the kernel's: fix the harness. The supervisor is the root server of a fuzz-mode boot, so its own fault is the kernel's panic `root server thread ...` (C19a), and `cargo xtask fuzz kernel` reports that as the harness's failure too. Look there first, but a kernel bug that made the supervisor fault would look the same.
 
 ## Triage and disclosure
 
