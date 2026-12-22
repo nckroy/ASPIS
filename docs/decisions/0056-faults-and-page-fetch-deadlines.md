@@ -4,7 +4,7 @@
 # 0056. Typed faults, and the deadline for fetching a page
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -20,7 +20,7 @@ Claude drafted this record from the project owner's choices of 2026-11-25.
 
 ## Decision
 
-1. **Each thread has a fault endpoint, and may have a timeout endpoint**, as in seL4 MCS. Both are set through the thread's capability with the write right.
+1. **Each thread has a fault endpoint, and may have a timeout endpoint**, as in seL4 MCS. Both are set through the thread's capability with the write right. Neither may be an endpoint marked calls-only ([0054](0054-ipc-endpoints.md), rule 2), since a timeout fault donates no scheduling context.
    - A fault goes to the fault endpoint as a call on the thread's behalf, badged so the handler knows which thread faulted. The thread waits for the reply.
    - Timeout and context-withdrawn faults (rule 3) go to the timeout endpoint instead ([0051](0051-scheduling-timers-and-deadlines.md), rule 1). As in seL4, they donate no scheduling context, so the handler on a timeout endpoint runs on its own.
    - A thread without a timeout endpoint gets neither kind. Every passive server must have one, a duty on its author that the kernel doesn't check ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).

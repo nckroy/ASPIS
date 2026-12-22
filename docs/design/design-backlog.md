@@ -673,6 +673,15 @@ D165 was added on 2026-12-14, with D163 and D164, when [0082](../decisions/0082-
 
 Chunks C25 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-with-an-identity)).
 
+D169 was added on 2026-12-22, with C18's calls-only endpoints, and is numbered out of order.
+
+**D169. A client that causes many rescues** (proposed)
+
+- **Decide:** whether a passive server limits a client whose requests end again and again on the guardian's spare scheduling context, and how.
+- **Why open:** when a caller leaves in the middle of a request, or its budget runs out, the server's guardian lends the server a spare context to finish on, or ends the call ([0051](../decisions/0051-scheduling-timers-and-deadlines.md), rule 3). So such a client uses the server's own small share, and the callers behind it wait for each request to finish on it. Every client in M3 is in the boot manifest, so none is hostile. From M4, clients are.
+- **Options:** no limit, since a request is short; a count for each account, past which the server refuses that account's calls for a while; or a spare context for each account.
+- **Blocks:** nothing in M3. **Depends on:** D17, D39.
+
 **D58. Key custody, and which keys count as long-lived**
 
 - **Decide:** how keys are protected on boards without a TPM; where workloads keep their keys; which keys beyond those [0021](../decisions/0021-entropy-before-keys.md), rule 5 lists need a physical source and prediction resistance (the provider's signing keys, the external ML-DSA-65 and classical keys, decision-signing keys, the AuthZEN metadata key, the secret store's keys); how federation keys are minted for topologies joined later; who makes and holds each program instance's composite key.

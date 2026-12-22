@@ -4,7 +4,7 @@
 # 0054. IPC: synchronous endpoints with deadlines and cancellation
 
 - **Status:** Accepted
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -24,6 +24,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
 2. **There are seL4's operations:** send; send without blocking, which drops the message if no receiver is waiting; call, which sends and waits for the reply; receive; and reply and receive, in one call.
    - A call gives the receiver a reply object, through which it replies once.
    - A call to a passive server carries the caller's scheduling context with it ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
+   - **An endpoint can be marked calls-only**, for as long as it lives, by a holder of all four rights, while theirs is the only capability to it and nothing is queued on it. A marked endpoint takes calls and nothing else. It refuses a send of either kind, and a receive with a deadline. The kernel refuses it as a thread's fault or timeout endpoint ([0056](0056-faults-and-page-fetch-deadlines.md), rule 1), as a pager's endpoint ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 5) and as a job's memory endpoint ([0058](0058-jobs-and-budgets.md), rule 6). Each refusal is "invalid argument", and changes nothing. A receive on a marked endpoint gives up the receiver's own scheduling context, so that the call it gets donates one ([0051](0051-scheduling-timers-and-deadlines.md), rule 3). A holder of the read right can ask whether an endpoint is marked.
    - Page requests and memory requests, which the kernel sends on a faulting thread's behalf, donate no scheduling context. Pagers and the memory server run on their own ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6; [0058](0058-jobs-and-budgets.md), rule 6).
    - The [kernel specification](../design/kernel-specification.md#endpoint-operations-and-messages) gives each operation's arguments and results.
 3. **A message has up to 120 64-bit words**, as in seL4, **and up to three capabilities** (rule 7).
@@ -44,6 +45,7 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
 6. **A blocked thread can be canceled.**
    - A holder of the thread's capability with the write right can cancel the thread's current wait ([0049](0049-capability-spaces-rights-and-revocation.md), rule 2). The wait returns "canceled". The POSIX personality uses this for signals and thread cancellation.
    - **Before delivery,** canceling a call takes the message out of the endpoint's queue, and the server never sees it.
+   - **A queued call whose thread loses its scheduling context ends "canceled", undelivered.** It has nothing left to donate, and would leave a passive server without a context. This holds on every endpoint. A queued plain send, fault or page request stays queued.
    - **After delivery,** the kernel invalidates the reply object, and the caller's call returns "canceled" at once. The server's reply then fails, and the server stops work it doesn't need to finish.
    - A call's "canceled" result says whether the message had been delivered, as "timed out" does (rule 5).
    - **If the call donated the caller's scheduling context,** the kernel takes the context back from wherever it has been donated along a chain of calls, and gives it to the caller. It does so at once on a cancel, and, when a deadline passes (rule 5), within the bounded batches of [0052](0052-smp-bring-up-and-the-kernel-lock.md), rule 2. This departs from seL4, where the context stays with the server ([0047](0047-the-kernel-follows-sel4.md), rule 3).

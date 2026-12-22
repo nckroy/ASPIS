@@ -4,7 +4,7 @@
 # 0058. Jobs, memory reservations and limits, and CPU shares
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-19
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -47,7 +47,7 @@ Claude drafted this record from those choices.
    - **A server that makes objects for another job makes them from that job's memory**, so they are charged to it and end with it: a spawned process's objects ([0060](0060-processes-native-spawn-and-elf.md), rule 3), or `fork`'s snapshot clones, in the child's job ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4).
    - **A writer never spends another job's memory**: a write copies only into the writer's own object ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 4).
 6. **When a job runs out, the kernel asks; it doesn't wait.**
-   - Each job has a memory endpoint, normally the memory server's, badged for the job. The runtime's copy, in the startup block, is badged apart from the kernel's, so a runtime can't send what only the kernel sends ([0074](0074-the-memory-server.md), rule 5).
+   - Each job has a memory endpoint, normally the memory server's, badged for the job, and not one marked calls-only ([0054](0054-ipc-endpoints.md), rule 2). The runtime's copy, in the startup block, is badged apart from the kernel's, so a runtime can't send what only the kernel sends ([0074](0074-the-memory-server.md), rule 5).
    - **An explicit call that needs memory**, such as making an object, fails at once with "no memory". The runtime then asks for more and retries, with a two-way call of the `[local]` interface `aspis.memory/1` on the job's memory endpoint, which the startup block carries ([0060](0060-processes-native-spawn-and-elf.md), rule 4). The memory server lends and replies, or refuses with a typed error ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 1). The interface's methods are [0074](0074-the-memory-server.md)'s (rule 4), and C83 builds it.
    - **A fault takes memory from the job responsible**: the object's job for a page, its page-index nodes and its pending-page record, and the address space's job for page tables ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 2). Mapping records are Map's, not a fault's (rule 5). If that job has none free, the kernel sends a memory request to its memory endpoint on the thread's behalf, as it sends a page request ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6). The thread waits; the kernel doesn't.
    - **A memory request is one-way**, of the `[local]` interface `aspis.kernel.memory_request/1` on the common call header ([0064](0064-the-call-header-and-wire-encoding.md), rule 9). It donates no scheduling context: the memory server runs on its own. The memory server answers through its job-memory capability to the job (rule 9; [Memory requests and reclaim](../design/kernel-specification.md#memory-requests-and-reclaim)).

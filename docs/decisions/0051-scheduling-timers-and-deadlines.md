@@ -4,7 +4,7 @@
 # 0051. Scheduling, the timer and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -52,11 +52,12 @@ Claude drafted this record from the project owner's choice of seL4 as the model,
      Their default ranges are a convention in the [kernel specification](../design/kernel-specification.md#priorities-and-bands), which the kernel doesn't enforce.
 3. **Shared servers are passive where they can be.**
    - A passive server runs on its caller's scheduling context, so a busy server can't starve its callers, and each caller pays for its own requests.
+   - **A passive server receives only on an endpoint marked calls-only** ([0054](0054-ipc-endpoints.md), rule 2). A receive on one gives up the receiver's own scheduling context, so its next caller always donates. So nothing a client sends can leave the server ready with no context to run on, and a server that was given a context, to start on or to finish a request, doesn't keep it.
    - A shared server runs at a priority at least as high as any of its callers. Callers wait in priority order, so a high-priority caller isn't queued behind a low-priority one.
    - The PDP and the entropy service are written as passive servers, and so are the network server's threads that serve client calls, unless a later record says why one can't be. A passive server answers every call without waiting for an event. Stream pulls return at once, and clients wait on the stream's eventcount ([0066](0066-capability-parameters-and-server-streams.md), rule 8).
    - Work with no caller present, such as the network server's receive path, runs on threads with their own scheduling contexts.
    - **Pagers and the memory server aren't passive.** Page requests and memory requests donate no scheduling context ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 6; [0058](0058-jobs-and-budgets.md), rule 6), so pagers and the memory server run on their own contexts. Pagers sit in band 2 (rule 2).
-   - **Every passive server's threads have a timeout endpoint** (rule 1). Its handler acts when a caller's budget runs out mid-request, so callers queued behind it don't wait for that caller's refill, and when a caller's context is taken back (below). This is a duty on the server's author, which the kernel doesn't check. A server that breaks it harms only itself and the callers queued behind it.
+   - **Every passive server's threads have a timeout endpoint** (rule 1). Its handler acts when a caller's budget runs out mid-request, so callers queued behind it don't wait for that caller's refill, and when a caller's context is taken back (below). This is a duty on the server's author, which the kernel doesn't check. A server that breaks it harms only itself and the callers queued behind it. The kernel doesn't check that a passive server's endpoint is calls-only either; the server's runtime does, before it starts.
    - **The handler on a timeout endpoint runs on its own scheduling context**, since timeout and context-withdrawn faults donate none, as in seL4.
    - **Canceling a call takes the caller's context back.** If a delivered call to a passive server is canceled, or its deadline passes, the kernel takes the caller's scheduling context back from wherever it has been donated along a chain of calls, and the call returns "canceled" or "timed out" ([0054](0054-ipc-endpoints.md), rules 5 and 6). It takes the context back at once on a cancel, and, when a deadline passes, within the bounded batches of [0052](0052-smp-bring-up-and-the-kernel-lock.md), rule 2. Each passive server left without a context gets a context-withdrawn fault on its timeout endpoint ([0056](0056-faults-and-page-fetch-deadlines.md), rule 3). This departs from seL4 MCS ([0047](0047-the-kernel-follows-sel4.md), rule 3). So a caller's own deadline bounds every call it makes to a passive server, whatever the server is doing ([kernel specification](../design/kernel-specification.md#passive-servers-and-taking-a-context-back)).
 4. **The kernel uses the EL1 virtual timer on every platform.** Its count, `CNTVCT_EL0`, is the kernel's clock, and its interrupt preempts threads and ends waits. When the stub is entered at EL2, it sets the virtual offset to zero and lets EL1 read the physical counter, before it drops to EL1 ([0041](0041-boot-abi.md), rule 1). Under a hypervisor, the host sets the offset, and the kernel doesn't need to know ([kernel specification](../design/kernel-specification.md#the-timer-and-deadlines)).
