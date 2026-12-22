@@ -4,7 +4,7 @@
 # 0047. The kernel follows seL4's design, with ASPIS's own objects where the records need them
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-22
 
 ## Context
 
@@ -80,7 +80,7 @@ The project owner chose seL4 as the model throughout on 2026-11-25. Claude draft
    - **The log ring and the boot framebuffer are kernel objects** ([0042](0042-log-ring-and-panic-path.md), rules 5 and 6).
    - **The kernel programs the SMMUv3**, Arm's System Memory Management Unit, version 3. seL4 supports only version 2, the SMMUv2, through stream-ID-control and context-bank capabilities, with a context bank bound to an address space. ASPIS's kernel programs the SMMUv3 itself and keeps its frames. It gives each device a device capability that names one requester ID and carries the device's I/O (input and output) address space, and treats each DMA (direct memory access) mapping as a binding that revocation ends before the memory is reused ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 2 to 4).
    - **Power control is a kernel object.** seL4 has no power object. Its SMC (secure monitor call) capability, which its request for comments RFC-0090 leaves off by default, can pass chosen firmware calls through, those of PSCI (the Arm Power State Coordination Interface) among them, but only by SMC, not by HVC (the hypervisor call), which QEMU's PSCI uses. ASPIS's kernel has a power object, `aspis.kernel.power`, which it gives to the root server, and whose calls take the node down through PSCI ([0081](0081-shutdown-reboot-and-power.md), rules 1 and 2).
-   - **A fault in a root-server thread panics the kernel.** seL4 leaves a thread that faults with no fault handler inactive. ASPIS's root server holds originals that nothing else can recover, so its fault ends the node, and a watchdog is the backstop for a hang ([0082](0082-supervision-of-system-servers.md), rules 6 and 7).
+   - **A fault in a root-server thread that no handler takes panics the kernel.** seL4 leaves a thread that faults with no fault handler inactive. ASPIS's root server holds originals that nothing else can recover, so its fault ends the node, and a watchdog is the backstop for a hang ([0082](0082-supervision-of-system-servers.md), rules 6 and 7).
 4. **The kernel never waits for anything outside itself.** No system call waits for a pager, a server or the network, and no kernel lock is held across such a wait. A thread may block; the kernel doesn't. This keeps a slow or hostile pager, server or remote node from stalling the kernel or any other thread's system call.
 5. **The kernel specification is a design note, and holds the mechanism.**
    - These records state what is decided and what is guaranteed, and why. The [kernel specification](../design/kernel-specification.md), `docs/design/kernel-specification.md`, gives the mechanism: the objects' operations and their arguments, message and record layouts, the order of steps inside the kernel, queue and allocation strategies, and preemption points.

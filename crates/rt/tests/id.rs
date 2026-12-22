@@ -152,6 +152,18 @@ fn the_request_id_prefix() {
     uninstall();
     assert_eq!(id::request_prefix(), None);
 
+    // A prefix with no ID record isn't read: the present word is always
+    // looked at first (K67's order).
+    let s = Shared::new(*b"SPWN\0\0\0\x05");
+    // SAFETY: as for `Shared::install`.
+    unsafe {
+        id::install(
+            core::ptr::null(),
+            s.prefix.as_ptr().cast::<u8>().cast_const(),
+        )
+    };
+    assert_eq!(id::request_prefix(), None);
+
     // A block with none, as a 1.0 block: no prefix, whatever the ID says.
     let s = Shared::new(*b"SPWN\0\0\0\x05");
     s.install(false);

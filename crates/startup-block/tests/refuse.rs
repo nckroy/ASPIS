@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use aspis_startup_block::{
     Block, Cap, Environment, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece,
-    SelfRecord, Writer, fuzz, kind,
+    RANGE_LIMIT, SelfRecord, Writer, fuzz, kind,
 };
 use common::*;
 
@@ -643,4 +643,100 @@ fn a_head_too_short_for_its_reserved_field_is_a_length_error() {
         );
         assert_eq!(fuzz::decode(&b), Err(Error::BadRecordLength));
     }
+}
+
+#[test]
+fn a_refused_ranges_record_leaves_nothing_behind() {
+    // `Writer`'s promise: a refusal leaves the page as it was, so a block
+    // finished after one decodes. Each refusal comes once some entries are
+    // in the page, and what follows takes less room than they did.
+    let page_u64 = PAGE as u64;
+    let past_the_limit = MemoryRange {
+        base: 1 << 48,
+        size: page_u64,
+        device: true,
+    };
+    type Fill<'a> = &'a dyn Fn(&mut Writer<'_>) -> Result<(), Error>;
+    let none: Fill = &|_| Ok(());
+    // 2048 pieces leave no room for 48 ranges after the other records.
+    let full: Fill = &|w| {
+        w.untyped(
+            80,
+            (0..2048).map(|_| Piece {
+                bits: 12,
+                device: false,
+            }),
+        )
+    };
+    let caps: Fill = &|w| {
+        let names: Vec<String> = (0..20).map(long_name).collect();
+        w.caps(names.iter().map(|n| Cap {
+            address: 16,
+            name: n.as_bytes(),
+        }))
+    };
+    let cases: [(Fill, Fill, Vec<MemoryRange>, Error); 3] = [
+        (none, none, some_ranges(49).collect(), Error::TooManyRanges),
+        (
+            none,
+            none,
+            some_ranges(8).chain([past_the_limit]).collect(),
+            Error::BadRanges,
+        ),
+        (caps, full, some_ranges(48).collect(), Error::TooLarge),
+    ];
+    for (first, second, ranges, want) in cases {
+        let block = |refused: bool| {
+            let mut page = [0u8; PAGE];
+            let mut w = Writer::new(&mut page);
+            w.library(library()).unwrap();
+            first(&mut w).unwrap();
+            w.self_record(&child_self()).unwrap();
+            second(&mut w).unwrap();
+            w.id(&Id::absent(0)).unwrap();
+            w.main_thread(&main_thread()).unwrap();
+            w.image(&image()).unwrap();
+            if refused {
+                assert_eq!(w.ranges(ranges.iter().copied()), Err(want));
+            }
+            w.cpu_features(1).unwrap();
+            w.finish().unwrap();
+            page
+        };
+        // The whole page, past the block's end too.
+        let page = block(true);
+        let got = Block::decode(&page).map(|b| b.cpu_features);
+        assert_eq!(got, Ok(Some(1)), "{want:?}");
+        assert_eq!(page, block(false), "{want:?}");
+    }
+}
+
+#[test]
+fn a_range_may_end_at_the_limit_and_not_past_it() {
+    let page_u64 = PAGE as u64;
+    let with = |size: u64| {
+        let mut page = [0u8; PAGE];
+        let mut w = Writer::new(&mut page);
+        w.library(library()).unwrap();
+        w.self_record(&child_self()).unwrap();
+        w.id(&Id::absent(0)).unwrap();
+        w.main_thread(&main_thread()).unwrap();
+        w.image(&image()).unwrap();
+        w.ranges([MemoryRange {
+            base: RANGE_LIMIT - page_u64,
+            size,
+            device: true,
+        }])?;
+        w.finish().map(|_| page)
+    };
+    let page = with(page_u64).unwrap();
+    let last = Block::decode(&page)
+        .unwrap()
+        .ranges
+        .unwrap()
+        .iter()
+        .last()
+        .unwrap();
+    assert_eq!((last.end(), last.device), (RANGE_LIMIT, true));
+    assert_eq!(with(2 * page_u64), Err(Error::BadRanges));
 }

@@ -4,7 +4,7 @@
 # 0082. Supervision of system servers
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -80,7 +80,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
    - Ending the instance job ends the driver's DMA mappings, which the kernel removes from the SMMUv3 (Arm's System Memory Management Unit, version 3) before the memory is used again ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 2 and 4).
    - The PCIe driver disables the device's MSI (message-signaled interrupts) and bus mastering before its handlers are deleted ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 5).
    - How each kind of device is reset is C20b's, with C73.
-6. **A fault in a root-server thread panics the kernel.** It is a departure from seL4, which leaves such a thread inactive ([0047](0047-the-kernel-follows-sel4.md), rule 3), and the one exception to [0056](0056-faults-and-page-fetch-deadlines.md), rule 2's suspend. The root server holds originals that nothing else can recover, so its fault ends the node, and the panic path records why: on the UART, in the log ring and in the persistent panic region (rule 8). The watchdog is the backstop for hangs, which raise no fault (rule 7). C19a builds the panic, and the [kernel specification's "Fault delivery"](../design/kernel-specification.md#fault-delivery) gives its mechanism.
+6. **A fault in a root-server thread that no handler takes panics the kernel.** It is a departure from seL4, which leaves such a thread inactive ([0047](0047-the-kernel-follows-sel4.md), rule 3), and the one exception to [0056](0056-faults-and-page-fetch-deadlines.md), rule 2's suspend. A thread with a fault endpoint has its fault delivered there, as any thread's, so the root server must give its own threads none if their faults are to end the node. The root server holds originals that nothing else can recover, so its fault ends the node, and the panic path records why: on the UART, in the log ring and in the persistent panic region (rule 8). The watchdog is the backstop for hangs, which raise no fault (rule 7). C19a builds the panic, and the [kernel specification's "Fault delivery"](../design/kernel-specification.md#fault-delivery) gives its mechanism.
 7. **A user-space watchdog driver resets a hung node.**
    - It is an ordinary driver ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6). On QEMU it drives `sbsa-gwdt` (with the edit of [0036](0036-qemu-configuration-and-test-builds.md), rule 2). On the Raspberry Pi 4, in MH, it drives the power-management block's watchdog, which Linux drives with `bcm2835_wdt.c`.
    - **The root server pets it only while every critical entry passes its liveness check.** So a hung root server, a hung critical server, or a kernel halted after a panic ends in a reset.

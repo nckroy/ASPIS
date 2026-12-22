@@ -38,9 +38,11 @@
 //! [`user`] writes them, under the kernel lock as all are. Their tag is
 //! `user:` and the badge of the capability used, which no tag of the
 //! kernel's starts with, and each badge writes within a limit
-//! (`klog::limit`). The UART shows every record's tag. The framebuffer
-//! shows the kernel's text alone, so there a user record's tag comes before
-//! its text: a server's line never looks like the kernel's.
+//! (`klog::limit`). The UART shows them as it shows the kernel's own, with
+//! their tag. The framebuffer never shows them (rule 4): a full screen
+//! scrolls by copying all of its text, under the kernel lock, which costs
+//! far more than the record's octets and grows with the screen, so a
+//! server could hold up every core with it.
 
 use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -170,7 +172,7 @@ pub fn log(level: Level, tag: &str, args: fmt::Arguments<'_>) {
     );
     let mut line = Line::new();
     let _ = line.write_fmt(args);
-    write(level, tag, line.as_str(), false);
+    write(level, tag, line.as_str(), TO_FB.load(Ordering::Relaxed));
 }
 
 /// Writes a record for the holder of a log-ring capability with this badge
@@ -187,22 +189,13 @@ pub fn user(level: Level, badge: u64, text: &str) -> Result<(), Busy> {
         klog::record_octets(tag.len(), text.len()),
     )?;
     full_at.store(next, Ordering::Relaxed);
-    write(level, tag, text, true);
+    write(level, tag, text, false);
     Ok(())
 }
 
-/// What the framebuffer shows of a record: a `user`'s with its tag, the
-/// kernel's without (module docs).
-fn screen_line<'a>(tag: &'a str, text: &'a str, user: bool) -> [&'a str; 4] {
-    if user {
-        [tag, ": ", text, "\n"]
-    } else {
-        ["", "", text, "\n"]
-    }
-}
-
-/// Writes a record, a `user`'s or the kernel's, and shows it ([`log`]).
-fn write(level: Level, tag: &str, text: &str, user: bool) {
+/// Writes a record, and shows it ([`log`]): on the framebuffer only with
+/// `screen`, which a user record never has (module docs).
+fn write(level: Level, tag: &str, text: &str, screen: bool) {
     assert!(
         crate::smp::online_count() <= 1 || crate::smp::lock::in_kernel_state(),
         "a log record written without the kernel lock"
@@ -217,7 +210,7 @@ fn write(level: Level, tag: &str, text: &str, user: bool) {
         crate::uart::write(text);
         crate::uart::write("\n");
     }
-    if TO_FB.load(Ordering::Relaxed) {
+    if screen {
         crate::with_console(|c| {
             let fg = c.fg;
             c.fg = match level {
@@ -225,9 +218,8 @@ fn write(level: Level, tag: &str, text: &str, user: bool) {
                 Level::Debug => crate::console::DIM,
                 _ => fg,
             };
-            for part in screen_line(tag, text, user) {
-                c.write_str(part);
-            }
+            c.write_str(text);
+            c.write_str("\n");
             c.fg = fg;
         });
     }
@@ -270,17 +262,27 @@ mod tests {
         assert_eq!(seen, 2);
     });
 
-    // C19a: a user's line on the screen starts with its tag, and the
-    // kernel's is its text alone.
-    crate::kernel_test!(a_users_line_on_the_screen_has_its_tag, {
-        let mut line = Line::new();
-        for part in screen_line("user:2a", "root server: ready", true) {
-            let _ = line.write_str(part);
+    // C19a: a server's record never draws on the framebuffer, whatever its
+    // level, since a line end on a full screen copies the whole text area
+    // under the kernel lock. Counted, not timed, so a slow host can't fail
+    // it: a record of the kernel's at the same level draws its line.
+    crate::kernel_test!(a_servers_record_draws_nothing_on_the_screen, {
+        const BADGE: u64 = 0x71;
+        let mut drawable = false;
+        crate::with_console(|_| drawable = true);
+        let drawn = || crate::console::LINE_ENDS.load(Ordering::Relaxed);
+        let before = drawn();
+        log(Level::Error, "test", format_args!("a line of the kernel's"));
+        let shown = drawable && TO_FB.load(Ordering::Relaxed);
+        assert_eq!(drawn() - before, u64::from(shown), "the kernel's record");
+        let (before, seq) = (drawn(), RING.next_seq());
+        // The longest text, which wraps, and the shortest.
+        const LONG: [u8; klog::MAX_USER_TEXT] = [b'x'; klog::MAX_USER_TEXT];
+        for text in [core::str::from_utf8(&LONG).unwrap(), "x"] {
+            assert_eq!(user(Level::Error, BADGE, text), Ok(()));
         }
-        for part in screen_line("root", "ready", false) {
-            let _ = line.write_str(part);
-        }
-        assert_eq!(line.as_str(), "user:2a: root server: ready\nready\n");
+        assert_eq!(RING.next_seq(), seq + 2, "records in the ring");
+        assert_eq!(drawn(), before, "a server's record moved the screen");
     });
 
     // C17a: a walk by position from the oldest record reaches the head,

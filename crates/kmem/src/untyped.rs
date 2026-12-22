@@ -91,11 +91,15 @@ pub fn piece_at(
 /// [`split`] rounds them, with the RAM range that holds the store's piece
 /// cut in two around it. An empty range is left out. So [`piece_at`] on
 /// them gives the pieces [`BootPlacer`] puts in the untyped CNodes, in
-/// their order.
+/// their order. `ram_end` is [`BootPlacer::ram_end`]: the RAM from there on
+/// went unused, so it is left out, or every device piece's place would be
+/// off by the RAM pieces dropped. Cutting a range where one of its pieces
+/// starts leaves the pieces before it as they were.
 pub fn boot_ranges(
     ram: impl IntoIterator<Item = (u64, u64)>,
     device: impl IntoIterator<Item = (u64, u64)>,
     store: Option<(u64, u8)>,
+    ram_end: u64,
 ) -> impl Iterator<Item = (u64, u64, bool)> {
     let cut = store.map_or((u64::MAX, u64::MAX), |(base, bits)| {
         (base, base + (1 << bits))
@@ -105,6 +109,7 @@ pub fn boot_ranges(
         (align_up(s, page).unwrap_or(u64::MAX), align_down(e, page))
     };
     let ram = ram.into_iter().map(pages).flat_map(move |(s, e)| {
+        let e = e.min(ram_end);
         if s <= cut.0 && cut.1 <= e {
             [(s, cut.0, false), (cut.1, e, false)]
         } else {
@@ -146,26 +151,38 @@ pub enum Placement {
     Dropped,
 }
 
-/// Places the boot pieces in order: the chosen store piece in the store,
-/// whatever came before it, and every other piece in the untyped CNodes up
-/// to their capacity. Handling the store's piece before the capacity check
-/// means the store always gets it, and the CNodes have no gap where it
-/// would have been.
+/// Places the boot pieces in order, RAM before device memory: the chosen
+/// store piece in the store, whatever came before it, and every other piece
+/// in the untyped CNodes up to their capacity. Handling the store's piece
+/// before the capacity check means the store always gets it, and the CNodes
+/// have no gap where it would have been.
+///
+/// **Device memory first in need** (C19a). RAM in pieces of 64 MiB can fill
+/// the CNodes alone, from about 128 GiB on, and a node with no device
+/// memory can drive nothing. So the device pieces' room is kept, and RAM
+/// has what is left: past it, the RAM pieces of the highest addresses are
+/// dropped.
 #[derive(Clone, Copy, Debug)]
 pub struct BootPlacer {
     store: Option<(u64, u8)>,
     capacity: usize,
+    /// How many RAM pieces the CNodes have room for.
+    ram_capacity: usize,
     placed: usize,
+    ram_end: u64,
 }
 
 impl BootPlacer {
-    /// A placer for at most `capacity` pieces in the CNodes, with the
-    /// store's piece, if any.
-    pub const fn new(store: Option<(u64, u8)>, capacity: usize) -> BootPlacer {
+    /// A placer for at most `capacity` pieces in the CNodes, `device` of
+    /// them kept for that many device pieces, with the store's piece, if
+    /// any.
+    pub const fn new(store: Option<(u64, u8)>, capacity: usize, device: usize) -> BootPlacer {
         BootPlacer {
             store,
             capacity,
+            ram_capacity: capacity.saturating_sub(device),
             placed: 0,
+            ram_end: u64::MAX,
         }
     }
 
@@ -177,7 +194,15 @@ impl BootPlacer {
             self.store = None;
             return Placement::Store;
         }
-        if self.placed == self.capacity {
+        let capacity = if device {
+            self.capacity
+        } else {
+            self.ram_capacity
+        };
+        if self.placed >= capacity {
+            if !device {
+                self.ram_end = self.ram_end.min(base);
+            }
             return Placement::Dropped;
         }
         self.placed += 1;
@@ -187,6 +212,13 @@ impl BootPlacer {
     /// How many pieces went to the CNodes.
     pub const fn placed(&self) -> usize {
         self.placed
+    }
+
+    /// Where the RAM that went unused starts, for [`boot_ranges`]: the
+    /// first dropped RAM piece's base, and `u64::MAX` if none was dropped.
+    /// Only the store's piece can lie past it and be used.
+    pub const fn ram_end(&self) -> u64 {
+        self.ram_end
     }
 }
 

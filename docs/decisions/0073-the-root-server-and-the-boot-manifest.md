@@ -4,7 +4,7 @@
 # 0073. The root server and the boot manifest
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -130,7 +130,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
     - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
     - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
 12. **Servers log through the kernel log ring until C74.**
-    - A server writes records through a write-right copy of the ring's capability, at a level it gives. The ring's usual rules then send them to the UART and the framebuffer ([0042](0042-log-ring-and-panic-path.md), rule 4). The root server gives copies to the entries its manifest names.
+    - A server writes records through a write-right copy of the ring's capability, at a level it gives. The ring's usual rules then send them to the UART, but not to the framebuffer, which shows the kernel's own records only ([0042](0042-log-ring-and-panic-path.md), rule 4). The root server gives copies to the entries its manifest names.
     - The kernel tags each such record as from user space, with the writer's badge, so a server can't pose as the kernel.
     - The kernel rate-limits each badge, which its copies share, so a noisy server can't flood out the kernel's own records.
     - [0042](0042-log-ring-and-panic-path.md), rules 2, 3 and 5, and [0049](0049-capability-spaces-rights-and-revocation.md), rule 3, which lets a log-ring capability carry a badge, are edited to match.

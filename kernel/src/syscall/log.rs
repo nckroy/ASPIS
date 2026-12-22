@@ -70,8 +70,8 @@
 //! 5. The badge's bucket has room for the record (`klog::limit`), else the
 //!    call is "busy": it never waits. Copies of one badge share a bucket.
 //! 6. The record is written, tagged with the capability's badge
-//!    (`klog::user_tag`), and shown as the kernel's own are
-//!    (`crate::log::user`).
+//!    (`klog::user_tag`), and shown on the UART as the kernel's own are, but
+//!    never on the framebuffer (`crate::log::user`).
 //!
 //! What fails in steps 2 to 4 is "invalid argument". A call that is refused
 //! writes nothing, and takes nothing from its bucket.

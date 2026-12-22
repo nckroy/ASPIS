@@ -90,6 +90,10 @@ pub struct Console {
     shift: [u32; 3],
 }
 
+/// How many line ends, wraps included, the console has drawn.
+#[cfg(aspis_test_build)]
+pub static LINE_ENDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 impl Console {
     /// Picks the atlas by framebuffer width (ADR 0034, rule 4): 16 pixels
     /// below 1280, 24 below 2560, 32 from there, falling back to smaller
@@ -289,6 +293,8 @@ impl Console {
     }
 
     fn newline(&mut self) {
+        #[cfg(aspis_test_build)]
+        LINE_ENDS.fetch_add(1, Ordering::Relaxed);
         self.col = 0;
         if self.row + 1 < self.rows {
             self.row += 1;

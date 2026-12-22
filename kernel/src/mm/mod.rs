@@ -610,7 +610,8 @@ pub fn seal() {
         |piece| space.add_untyped(&piece),
     );
     if let Some(p) = root_pages {
-        let ranges = kmem::untyped::boot_ranges(alloc.free().iter(), c.device.iter(), store);
+        let ranges =
+            kmem::untyped::boot_ranges(alloc.free().iter(), c.device.iter(), store, t.ram_end);
         state.report.ranges_left_out = crate::root::place(p, vm.records, &space, ranges);
     }
     state.report.untyped_bytes = t.ram_bytes;

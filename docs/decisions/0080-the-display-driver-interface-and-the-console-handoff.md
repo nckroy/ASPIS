@@ -4,7 +4,7 @@
 # 0080. The display driver interface and the console handoff
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-20
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -63,7 +63,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
    - `retire` is allowed from Kernel as well as from Claimed. The kernel stops drawing at either move.
    - A second `retire` succeeds and does nothing.
    - The interface's `adopt()` becomes `claim()`, and its state `adopted` becomes `claimed`. "Adopt" keeps its meaning in 0009, rule 4 (`bootfb` takes the framebuffer) and 0011, rule 5 (dm takes the console surface).
-7. **`claim` returns the console's state** at the moment the kernel stops drawing: the ring position of the first record on screen and the line within it, the cursor, the cell size, the rows and columns, and the level filter. The kernel stops at that call, so the values are exact. With the log ring ([0042](0042-log-ring-and-panic-path.md), rule 5), they let Display SVG lay out the same text the kernel drew. `bootfb` passes them on in its answer to the claim of its output.
+7. **`claim` returns the console's state** at the moment the kernel stops drawing: the ring position of the first record on screen and the line within it, the cursor, the cell size, the rows and columns, and the level filter. The kernel stops at that call, so the values are exact. With the log ring ([0042](0042-log-ring-and-panic-path.md), rule 5), they let Display SVG lay out the same text the kernel drew. It leaves out servers' records, whose tags start with `user:`, since the kernel never draws those (0042, rule 4). `bootfb` passes them on in its answer to the claim of its output.
 8. **Input, seats and several displays' policy are decided for M6**, in a new backlog entry, [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to). It starts from input drivers that publish server streams ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8) of HID (Human Interface Device) usages and pointer events.
 
 The boot framebuffer's states, and the calls that move it:

@@ -39,8 +39,10 @@ use kmem::untyped::{BootPlacer, Placement, Untyped, split};
 /// (kernel specification, "Boot memory"): 16 untyped CNodes of 128 slots.
 /// QEMU's maps need fewer than 150: 48 to 90 RAM pieces and 36 to 41 device
 /// pieces on `a72-v2` and `max-v3`, with 1 or 3 GiB. A fragmented map on
-/// real hardware needs more, and so does more RAM, 16 pieces a GiB (C19a),
-/// up to about 120 GiB; a test build panics if it is ever reached.
+/// real hardware needs more, and so does more RAM, 16 pieces a GiB (C19a):
+/// 2048 hold 128 GiB, less what the device pieces take. Past it the RAM of
+/// the highest addresses goes unused, never device memory
+/// ([`BootPlacer`]); a test build panics if it is ever reached.
 pub const MAX_PIECES: usize = 2048;
 
 /// What [`build`] made of boot memory.
@@ -54,6 +56,8 @@ pub struct Counts {
     pub dropped_bytes: u64,
     /// Bytes of RAM untyped memory, the store's piece included.
     pub ram_bytes: u64,
+    /// Where the RAM that went unused starts ([`BootPlacer::ram_end`]).
+    pub ram_end: u64,
     /// RAM pieces given to the root job's store, 0 or 1; `ram` counts them
     /// too.
     pub store: usize,
@@ -67,7 +71,8 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 /// memory. Zeroes every RAM piece. Gives the piece `store`, if any, to
 /// `to_store`, whatever its place in the order (module docs); then each
 /// other piece to `place`, RAM pieces first, then device pieces, in address
-/// order within each, at most [`MAX_PIECES`] of them.
+/// order within each, at most [`MAX_PIECES`] of them, with room kept for
+/// every device piece.
 ///
 /// It runs once: a second build would give the same memory out twice
 /// (ADR 0048, rule 1), so it panics instead.
@@ -83,7 +88,8 @@ pub fn build(
         "the boot untyped pieces are built twice"
     );
     let mut counts = Counts::default();
-    let mut placer = BootPlacer::new(store, MAX_PIECES);
+    let devices = device.iter().map(|(s, e)| split(s, e, true).count()).sum();
+    let mut placer = BootPlacer::new(store, MAX_PIECES, devices);
     let mut push = |base: u64, bits: u8, device: bool| {
         let Some(piece) = Untyped::new(base, bits, device) else {
             // `split` yields only aligned pieces of allowed sizes.
@@ -141,5 +147,6 @@ pub fn build(
     // The zeroes reach every table walker before any piece is retyped into
     // a translation table.
     arch::dsb_ishst();
+    counts.ram_end = placer.ram_end();
     counts
 }

@@ -162,7 +162,7 @@ fn the_boot_ranges_give_the_untyped_cnodes_pieces() {
         let ram = ranges(&mut rng, 0x4000_0000);
         let device = ranges(&mut rng, 0x0800_0000);
         let store = store_piece(ram.iter().copied(), 12 + (round % 12) as u8);
-        let mut placer = BootPlacer::new(store, usize::MAX);
+        let mut placer = BootPlacer::new(store, usize::MAX, 0);
         let want: Vec<(u64, u8, bool)> = ram
             .iter()
             .map(|r| (r, false))
@@ -171,7 +171,7 @@ fn the_boot_ranges_give_the_untyped_cnodes_pieces() {
             .filter(|&(b, bits, d)| placer.place(b, bits, d) == Placement::Space)
             .collect();
         let told: Vec<_> =
-            boot_ranges(ram.iter().copied(), device.iter().copied(), store).collect();
+            boot_ranges(ram.iter().copied(), device.iter().copied(), store, u64::MAX).collect();
         for (k, &p) in want.iter().enumerate() {
             assert_eq!(piece_at(told.iter().copied(), k), Some(p), "piece {k}");
         }
@@ -192,7 +192,7 @@ fn the_boot_ranges_give_the_untyped_cnodes_pieces() {
         }
     }
     assert!(cut_in_two > 20, "only {cut_in_two} ranges cut in two");
-    assert_eq!(boot_ranges([], [], None).count(), 0);
+    assert_eq!(boot_ranges([], [], None, u64::MAX).count(), 0);
 }
 
 #[test]
@@ -549,7 +549,7 @@ fn the_store_piece_is_placed_before_the_capacity_and_leaves_no_gap() {
     // with no gap, and the rest are dropped.
     let pieces: Vec<(u64, u8)> = (0..10).map(|i| (i << 23, 23)).collect();
     let store = Some(pieces[7]);
-    let mut p = BootPlacer::new(store, 4);
+    let mut p = BootPlacer::new(store, 4, 0);
     let got: Vec<Placement> = pieces
         .iter()
         .map(|&(b, bits)| p.place(b, bits, false))
@@ -563,7 +563,7 @@ fn the_store_piece_is_placed_before_the_capacity_and_leaves_no_gap() {
     );
     assert_eq!(p.placed(), 4);
     // The store's piece first: it takes no CNode slot either.
-    let mut p = BootPlacer::new(Some(pieces[0]), 4);
+    let mut p = BootPlacer::new(Some(pieces[0]), 4, 0);
     let got: Vec<Placement> = pieces
         .iter()
         .map(|&(b, bits)| p.place(b, bits, false))
@@ -576,12 +576,74 @@ fn the_store_piece_is_placed_before_the_capacity_and_leaves_no_gap() {
     );
     // A device piece at the same place is never the store's, and the store
     // takes its piece once.
-    let mut p = BootPlacer::new(Some(pieces[0]), 4);
+    let mut p = BootPlacer::new(Some(pieces[0]), 4, 0);
     assert_eq!(p.place(0, 23, true), Space);
     assert_eq!(p.place(0, 23, false), Store);
     assert_eq!(p.place(0, 23, false), Space);
     // No store piece: only the capacity counts.
-    let mut p = BootPlacer::new(None, 1);
+    let mut p = BootPlacer::new(None, 1, 0);
     assert_eq!(p.place(0, 23, false), Space);
     assert_eq!(p.place(1 << 23, 23, false), Dropped);
+}
+
+#[test]
+fn ram_past_the_capacity_is_dropped_and_never_device_memory() {
+    // The untyped CNodes hold 2048 pieces, and RAM comes in 64 MiB pieces,
+    // so 128 GiB fills them alone. Two device ranges, as QEMU's maps have
+    // them below RAM, one of many pieces.
+    const CAPACITY: usize = 2048;
+    const GIB: u64 = 1 << 30;
+    let device = [(0x0800_0000, 0x0a00_3000), (0x1000_0000, 0x3eff_0000)];
+    let devices: Vec<(u64, u8, bool)> = device
+        .iter()
+        .flat_map(|&(s, e)| split(s, e, true).map(|(b, bits)| (b, bits, true)))
+        .collect();
+    for (gib, some_dropped) in [(1, false), (126, false), (128, true), (256, true)] {
+        // Two RAM ranges, the first small, the last to the end of RAM.
+        let ram = [
+            (0x4000_0000, 0x4800_1000),
+            (0x4a00_3000, 0x4000_0000 + gib * GIB),
+        ];
+        // The usual store piece, one RAM keeps, and one past what it keeps.
+        let last = split(ram[1].0, ram[1].1, false).last();
+        for store in [store_piece(ram, STORE_PIECE_BITS), None, last] {
+            let mut placer = BootPlacer::new(store, CAPACITY, devices.len());
+            let all: Vec<(u64, u8, bool)> = ram
+                .iter()
+                .flat_map(|&(s, e)| split(s, e, false).map(|(b, bits)| (b, bits, false)))
+                .chain(devices.iter().copied())
+                .collect();
+            let (mut placed, mut dropped) = (vec![], vec![]);
+            for &p in &all {
+                match placer.place(p.0, p.1, p.2) {
+                    Placement::Space => placed.push(p),
+                    Placement::Dropped => dropped.push(p),
+                    Placement::Store => assert_eq!(Some((p.0, p.1)), store),
+                }
+            }
+            // Every device piece has a place, and RAM all that is left.
+            assert!(placed.ends_with(&devices), "{gib} GiB: a device piece lost");
+            assert!(dropped.iter().all(|p| !p.2));
+            assert_eq!(!dropped.is_empty(), some_dropped, "{gib} GiB");
+            assert!(placed.len() == CAPACITY || dropped.is_empty());
+            // The dropped RAM is the highest, the store's piece aside.
+            let end = dropped.first().map_or(u64::MAX, |p| p.0);
+            assert_eq!(placer.ram_end(), end);
+            assert!(placed.iter().all(|p| p.2 || p.0 < end));
+            // The ranges the root server is told give each piece placed, at
+            // its own place, and no more (K91).
+            let told: Vec<_> = boot_ranges(ram, device, store, placer.ram_end()).collect();
+            let given: Vec<_> = told
+                .iter()
+                .flat_map(|&(s, e, d)| split(s, e, d).map(move |(b, bits)| (b, bits, d)))
+                .collect();
+            assert_eq!(given, placed, "{gib} GiB");
+        }
+    }
+    // Device pieces past the capacity are dropped too, and leave RAM none.
+    let mut p = BootPlacer::new(None, 1, 2);
+    assert_eq!(p.place(0, 12, false), Placement::Dropped);
+    assert_eq!(p.place(0x1000, 12, true), Placement::Space);
+    assert_eq!(p.place(0x2000, 12, true), Placement::Dropped);
+    assert_eq!(p.ram_end(), 0);
 }
