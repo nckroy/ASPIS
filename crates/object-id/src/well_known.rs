@@ -101,7 +101,7 @@ pub const MEMORY: u16 = 0x0202;
 /// `aspis.entropy`, the entropy service's interface for consumers (ADR
 /// 0076, rule 5). C21 names it.
 pub const ENTROPY_INTERFACE: u16 = 0x0203;
-/// Held for the key service's interface (C25 names it).
+/// `aspis.keys`, the key service's interface for signing. C25 names it.
 pub const KEY_INTERFACE: u16 = 0x0204;
 /// `aspis.root`, the root server's interface for shutdown (ADR 0081, rule
 /// 3). C72 names it.
@@ -173,6 +173,11 @@ pub const DIRECTORY_RECORD: u16 = 0x022b;
 /// since the interface [`DIRECTORY_INTERFACE`] has the same name and
 /// [`number_of`] finds a number by its name.
 pub const DIRECTORY_TYPE: u16 = 0x1001;
+/// `aspis.keys.manage`, the key service's management. C25 names it.
+pub const KEYS_MANAGE: u16 = 0x0216;
+/// `aspis.store.genesis`, the genesis slot, which the storage server serves
+/// to the key service alone (ADR 0077, rule 4). C25 names it.
+pub const STORE_GENESIS: u16 = 0x0217;
 /// `aspis.time`, the time service's interface for whoever needs a date
 /// (ADR 0088). C34a names it.
 pub const TIME: u16 = 0x0218;
@@ -187,6 +192,8 @@ pub const TREE_RECORD: u16 = 0x0224;
 pub const TIME_CONTROL: u16 = 0x0228;
 /// `aspis.time.date`, the type of a date (ADR 0088). C34a names it.
 pub const TIME_DATE: u16 = 0x0229;
+/// `aspis.keys.record`, what the key service stores. C25 names it.
+pub const KEYS_RECORD: u16 = 0x022a;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -376,7 +383,7 @@ pub const TABLE: &[Assignment] = &[
     bound(CATALOG_INTERFACE, "aspis.catalog"),
     bound(MEMORY, "aspis.memory"),
     bound(ENTROPY_INTERFACE, "aspis.entropy"),
-    held(KEY_INTERFACE),
+    bound(KEY_INTERFACE, "aspis.keys"),
     bound(ROOT_INTERFACE, "aspis.root"),
     bound(MANAGER, "aspis.manager"),
     bound(ENTROPY_SOURCE, "aspis.entropy.source"),
@@ -394,7 +401,8 @@ pub const TABLE: &[Assignment] = &[
     bound(SEQUENCE, "aspis.sequence"),
     bound(BIND_GRANTS, "aspis.bind.grants"),
     bound(BOOT_MANIFEST, "aspis.boot.manifest"),
-    spare(0x0216, 0x0217),
+    bound(KEYS_MANAGE, "aspis.keys.manage"),
+    bound(STORE_GENESIS, "aspis.store.genesis"),
     bound(TIME, "aspis.time"),
     bound(NET_LINK, "aspis.net.link"),
     spare(0x021a, 0x021d),
@@ -406,7 +414,7 @@ pub const TABLE: &[Assignment] = &[
     bound(WATCHDOG, "aspis.watchdog"),
     bound(TIME_CONTROL, "aspis.time.control"),
     bound(TIME_DATE, "aspis.time.date"),
-    spare(0x022a, 0x022a),
+    bound(KEYS_RECORD, "aspis.keys.record"),
     bound(DIRECTORY_RECORD, "aspis.directory.record"),
     spare(0x022c, 0x0fff),
     built_in(0x1000, 0x1000),

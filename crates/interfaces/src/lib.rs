@@ -37,9 +37,12 @@
 //! (ADR 0085); the time service's (ADR 0088, C34a), `aspis.time` for whoever
 //! needs a date, `aspis.time.control`, which sets the clock, and
 //! `aspis.time.date`, the type of a date and no methods; `aspis.tree.record`,
-//! the records of the authorization tree (ADR 0084), which has no methods; the
-//! `[local]` interfaces of messages the kernel sends (`aspis.kernel.fault`,
-//! `aspis.kernel.pager` and
+//! the records of the authorization tree (ADR 0084), which has no methods;
+//! C25's `[local]` interfaces of the key service, `aspis.keys` and
+//! `aspis.keys.manage`, its records `aspis.keys.record`, which have no
+//! methods, and `aspis.store.genesis`, through which it reaches the storage
+//! server's genesis slot; the `[local]` interfaces of messages the kernel
+//! sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

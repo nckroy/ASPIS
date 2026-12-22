@@ -284,6 +284,11 @@ pub const INTERFACES: &[RepoInterface] = &[
     ),
     // What the root server asks of the servers it started (C72, C73).
     repo_interface!("aspis.lifecycle", "interfaces/aspis/lifecycle", 1, [0]),
+    // The key service's `[local]` interfaces, and the types of its records
+    // (C25).
+    repo_interface!("aspis.keys", "interfaces/aspis/keys", 1, [0]),
+    repo_interface!("aspis.keys.manage", "interfaces/aspis/keys/manage", 1, [0]),
+    repo_interface!("aspis.keys.record", "interfaces/aspis/keys/record", 1, [0]),
     // The `[local]` session every process holds to its manager (C18).
     repo_interface!("aspis.manager", "interfaces/aspis/manager", 1, [0, 1]),
     // The memory server's `[local]` interfaces (C83).
@@ -326,6 +331,14 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.store", "interfaces/aspis/store", 1, [0]),
     // The watchdog driver's `[local]` interface (C20b).
     repo_interface!("aspis.watchdog", "interfaces/aspis/watchdog", 1, [0]),
+    // The genesis slot, which the storage server serves to the key service
+    // (C25).
+    repo_interface!(
+        "aspis.store.genesis",
+        "interfaces/aspis/store/genesis",
+        1,
+        [0]
+    ),
     // The time service: dates for everyone, the `[local]` interface that sets
     // the clock, and the type of a date, alone (C34a).
     repo_interface!("aspis.time", "interfaces/aspis/time", 1, [0]),

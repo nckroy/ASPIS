@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Signing with a key that the key service holds. A client never sees the
+//! private key: it signs by capability (ADR 0015, 0022).
+//!
+//! A session is one key, and its bind grant names the key's purpose. The
+//! purpose fixes the context of every signature. **The service signs a
+//! digest, and can't see what it is a digest of,** so whoever holds a session
+//! is trusted with that key.
+//!
+//! A bind is refused while the service doesn't know yet whether the disk is
+//! still its own machine's, and while there is no key for the purpose. The
+//! client then waits on [aspis.keys.manage/1.wait_points]'s eventcount, for
+//! as long as it takes.
+//!
+//! C25 writes it. It stays unpublished until C36 has used it.
+//!
+//! Its object ID is `reserved(0x0204)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.keys.record/1.0.{algorithm, purpose};
+
+[id(aspis.keys), object_id(reserved(0x0204)), version(1.0), local]
+interface keys {
+    /// What a refused call waits for.
+    enum waits_for: u8 {
+        /// Whether the disk is this machine's isn't known yet.
+        deciding = 1,
+        /// The node is getting a new identity.
+        renewing = 2,
+        /// The entropy service is taking a new seed, after the machine was
+        /// resumed or restored.
+        reseed = 3,
+        /// The entropy service has no physical entropy.
+        entropy = 4,
+    }
+
+    /// Whether a key can be used.
+    enum key_state: u8 {
+        live = 1,
+        /// It belongs to an identity that the node no longer has. A person
+        /// may confirm it ([aspis.keys.manage/1.confirm]).
+        locked = 2,
+        /// An operational key of a former identity. It signs nothing.
+        former = 3,
+        /// Its row can't be read, or doesn't match itself.
+        damaged = 4,
+        /// It was destroyed.
+        destroyed = 5,
+        /// Its row is of a kind that this version doesn't know.
+        unknown = 6,
+    }
+
+    /// Not at the moment.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// The key is locked until a person confirms it.
+    [refused]
+    error locked = 2;
+
+    /// The key was destroyed since the bind.
+    [refused]
+    error no_key = 3;
+
+    /// The service has stopped for this boot: the machine is a copy, or the
+    /// node's identity can't be read or made.
+    [refused]
+    error stopped = 4;
+
+    /// Signs the SHA-512 digest of a message, under the context of the key's
+    /// purpose. Each call gives another signature, and nothing may identify
+    /// an object by its signature (ADR 0069, rule 4). So a repeat is
+    /// harmless, and the answer isn't kept for one.
+    [idempotent]
+    @1 sign(digest: array<u8, 64>) -> (signature: bytes<3693>) error(not_now, locked, no_key, stopped);
+
+    /// The public key.
+    [readonly]
+    @2 public_key() -> (key: bytes<2350>) error(no_key);
+
+    [readonly]
+    @3 info() -> (key: id, purpose: purpose, algorithm: algorithm, state: key_state) error(no_key);
+}

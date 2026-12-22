@@ -50,6 +50,9 @@ impl Class {
     /// class of its own because a group never logs in: no token's subject
     /// is one.
     pub const GROUP: Class = Class(0x000d);
+    /// A key that a node's key service holds (C25). `0x000e` is kept for a
+    /// trust registration's class, which C36 settles.
+    pub const KEY: Class = Class(0x000f);
     /// An app (ADR 0026, rule 2).
     pub const APP: Class = Class(0x0100);
     /// A deploy (ADR 0026, rule 2).
@@ -103,6 +106,7 @@ pub const REGISTRY: &[(Class, &str)] = &[
     (Class::ENDPOINT, "endpoint"),
     (Class::NODE_SERVICE, "node_service"),
     (Class::GROUP, "group"),
+    (Class::KEY, "key"),
     (Class::APP, "app"),
     (Class::DEPLOY, "deploy"),
     (Class::BUILD, "build"),

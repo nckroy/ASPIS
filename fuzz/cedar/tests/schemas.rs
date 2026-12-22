@@ -139,9 +139,9 @@ fn paths<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
 fn a_joined_schema_is_what_the_idl_declares() {
     for (set, actions, types) in [
         // Counted by hand from the files, so an empty reading can't pass.
-        (Set::System, 139, 2),
+        (Set::System, 158, 2),
         (Set::Fixtures, 24, 4),
-        (Set::Both, 162, 6),
+        (Set::Both, 181, 6),
     ] {
         let mut want = declared(&set.interfaces());
         // `aspis.catalog/1` declares no such method yet.
@@ -253,7 +253,7 @@ fn the_committed_files_parse_without_a_warning() {
         read.extend(texts.into_iter().filter(|t| t.of == BASE));
         join(&read).unwrap_or_else(|e| panic!("{set:?}: {e}"));
     }
-    assert_eq!(files, 32);
+    assert_eq!(files, 35);
 }
 
 /// Without a fragment that another names a type of, the join fails, so a
