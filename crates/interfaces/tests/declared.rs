@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the interfaces of devices declare (C20b): each method's errors, and
-//! the rights of each capability it passes.
+//! What the interfaces of devices (C20b) and of the entropy service (C21)
+//! declare: each method's errors, and the rights of each capability it
+//! passes.
 //!
 //! The bindings don't hold a method to its own errors, since an interface has
 //! one error type for all of its methods, and nothing locks a minor before it
@@ -76,7 +77,7 @@ fn capability(way: char, f: &Field) -> String {
 
 #[test]
 fn what_each_device_interface_declares() {
-    let want: [(&str, &[&str]); 8] = [
+    let want: [(&str, &[&str]); 9] = [
         (
             "aspis.block",
             &[
@@ -155,10 +156,26 @@ fn what_each_device_interface_declares() {
             ],
         ),
         (
+            "aspis.entropy",
+            &[
+                "error not_yet!",
+                "error bad_length!",
+                "generate not_yet bad_length",
+                "generate_pr not_yet bad_length",
+                "instantiate_child not_yet",
+                "status",
+                "wait_points >gate:aspis.kernel.eventcount(read) \
+                 >physical:aspis.kernel.eventcount(read) >reseeded:aspis.kernel.eventcount(read)",
+                "watch_points >restore:aspis.kernel.eventcount(read) \
+                 >generation:aspis.kernel.memory(read)",
+            ],
+        ),
+        (
             "aspis.entropy.source",
             &[
                 "error not_wanted!",
-                "submit not_wanted",
+                "error stopped!",
+                "submit not_wanted stopped",
                 "demand >wanted:aspis.kernel.eventcount(read)",
             ],
         ),

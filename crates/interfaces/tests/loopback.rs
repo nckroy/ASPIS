@@ -22,7 +22,7 @@ use aspis_interfaces::aspis::{
     devices::v1 as devices,
     directory::{record::v1 as record, v1 as directory},
     display::v1 as display,
-    entropy::source::v1 as source,
+    entropy::{source::v1 as source, v1 as entropy},
     manager::v1 as manager,
     net::link::v1 as link,
     page_error::v1 as page_error,
@@ -1009,11 +1009,12 @@ fn an_unread_serial_is_no_absent_one() {
     assert_eq!(serial, Some(Bytes::from(&b"scratch"[..])));
 }
 
-/// The entropy service (C21), as a source sees it.
+/// The entropy service (C21), as a source sees it. It wants two submissions,
+/// and stops a source that gives zeros.
 #[derive(Default)]
 struct Pool {
     wanted: Option<Cap>,
-    got: Vec<u8>,
+    got: Vec<Vec<u8>>,
 }
 
 impl Serve for Pool {
@@ -1032,13 +1033,22 @@ impl source::Server for Pool {
         _: &Ctx<'a, Cap>,
         req: source::methods::submit::Request<'a>,
     ) -> Result<source::methods::submit::Reply<'a>, SourceFail<'a>> {
-        if !self.got.is_empty() {
+        let samples = req.samples.to_vec();
+        if samples.iter().all(|&s| s == 0) {
+            return Err(Fail::app(source::errors::Error::Stopped(
+                source::errors::detail::Stopped { unknown_: u() },
+            )));
+        }
+        if self.got.len() == 2 {
             return Err(Fail::app(source::errors::Error::NotWanted(
                 source::errors::detail::NotWanted { unknown_: u() },
             )));
         }
-        self.got = req.samples.to_vec();
-        Ok(source::methods::submit::Reply { unknown_: u() })
+        self.got.push(samples);
+        Ok(source::methods::submit::Reply {
+            more: self.got.len() < 2,
+            unknown_: u(),
+        })
     }
 
     fn demand<'a>(
@@ -1072,14 +1082,250 @@ fn a_source_waits_for_demand_and_submits() {
     assert_eq!(c.channel.world.ids[&got.0].rights, Rights::READ);
 
     let samples = [0x5a; source::consts::MAX_SAMPLES as usize];
-    let submit = || source::methods::submit::Request {
-        samples: Bytes::from(&samples[..]),
+    fn submit(samples: &[u8]) -> source::methods::submit::Request<'_> {
+        source::methods::submit::Request {
+            samples: Bytes::from(samples),
+            unknown_: u(),
+        }
+    }
+    // It goes on while the service wants more.
+    assert!(c.submit(&OPTS, submit(&samples)).unwrap().more);
+    assert!(!c.submit(&OPTS, submit(&samples[..64])).unwrap().more);
+    assert_eq!(c.channel.server.got, [&samples[..], &samples[..64]]);
+    let e = c.submit(&OPTS, submit(&samples)).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(source::errors::Error::NotWanted(_))
+    ));
+    let e = c.submit(&OPTS, submit(&[0; 8])).unwrap_err();
+    assert_eq!(e.outcome, Outcome::Refused);
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(source::errors::Error::Stopped(_))
+    ));
+    // The server caches the answer, so that a repeated call isn't a
+    // submission of the same samples.
+    let submit = &source::META.methods[0];
+    assert_eq!(submit.name, "submit");
+    assert!(!submit.idempotent && !submit.readonly);
+}
+
+/// The entropy service (C21), as a client sees it: before its gate opens,
+/// and after.
+#[derive(Default)]
+struct Fount {
+    open: bool,
+    /// What `status` says of the only source.
+    sources: Vec<entropy::types::Source<'static>>,
+    /// The five eventcounts and the generation's page.
+    points: Vec<Cap>,
+}
+
+impl Serve for Fount {
+    fn serve(&mut self, req: Request<'_, Cap>, resp: &mut Resp<'_>) {
+        entropy::dispatch(self, req, resp)
+    }
+}
+
+type FountFail<'a> = Fail<'a, entropy::errors::Error<'a>>;
+
+static OUTPUT: [u8; entropy::consts::MAX_OUTPUT as usize] = [0xc3; 512];
+
+impl Fount {
+    fn draw<'a>(&self, length: u32, waits_for: entropy::types::Waits) -> FountResult<'a> {
+        if length == 0 || length > entropy::consts::MAX_OUTPUT {
+            return Err(Fail::app(entropy::errors::Error::BadLength(
+                entropy::errors::detail::BadLength {
+                    largest: entropy::consts::MAX_OUTPUT,
+                    unknown_: u(),
+                },
+            )));
+        }
+        if !self.open {
+            return Err(not_yet(waits_for));
+        }
+        Ok(Bytes::from(&OUTPUT[..length as usize]))
+    }
+}
+
+type FountResult<'a> = Result<Bytes<'a>, FountFail<'a>>;
+
+fn not_yet<'a>(waits_for: entropy::types::Waits) -> FountFail<'a> {
+    Fail::app(entropy::errors::Error::NotYet(
+        entropy::errors::detail::NotYet {
+            waits_for,
+            unknown_: u(),
+        },
+    ))
+}
+
+impl entropy::Server for Fount {
+    type Cap = Cap;
+
+    fn generate<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: entropy::methods::generate::Request<'a>,
+    ) -> Result<entropy::methods::generate::Reply<'a>, FountFail<'a>> {
+        Ok(entropy::methods::generate::Reply {
+            octets: self.draw(req.length, entropy::types::Waits::GATE)?,
+            unknown_: u(),
+        })
+    }
+
+    fn generate_pr<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: entropy::methods::generate_pr::Request<'a>,
+    ) -> Result<entropy::methods::generate_pr::Reply<'a>, FountFail<'a>> {
+        Ok(entropy::methods::generate_pr::Reply {
+            octets: self.draw(req.length, entropy::types::Waits::PHYSICAL)?,
+            unknown_: u(),
+        })
+    }
+
+    fn instantiate_child<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: entropy::methods::instantiate_child::Request<'a>,
+    ) -> Result<entropy::methods::instantiate_child::Reply<'a>, FountFail<'a>> {
+        Ok(entropy::methods::instantiate_child::Reply {
+            seed: self.draw(entropy::consts::SEED_LENGTH, entropy::types::Waits::GATE)?,
+            generation: 7,
+            unknown_: u(),
+        })
+    }
+
+    fn status<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: entropy::methods::status::Request<'a>,
+    ) -> Result<entropy::methods::status::Reply<'a>, FountFail<'a>> {
+        self.sources = vec![entropy::types::Source {
+            kind: entropy::types::SourceKind::VIRTIO_RNG,
+            state: entropy::types::SourceState::HEALTHY,
+            alarms: 1,
+            credit: 64,
+            unknown_: u(),
+        }];
+        Ok(entropy::methods::status::Reply {
+            open: self.open,
+            waits_for: (!self.open).then_some(entropy::types::Waits::GATE),
+            credit: 64,
+            physical: 64,
+            sources: Seq::Slice(&self.sources),
+            generation: 7,
+            resumes: 0,
+            new_machines: 0,
+            detects_new_machine: false,
+            unknown_: u(),
+        })
+    }
+
+    fn wait_points<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: entropy::methods::wait_points::Request<'a>,
+    ) -> Result<entropy::methods::wait_points::Reply<'a, CapArg<'a, Cap>>, FountFail<'a>> {
+        Ok(entropy::methods::wait_points::Reply {
+            gate: CapArg::Share(&self.points[0]),
+            physical: CapArg::Share(&self.points[1]),
+            reseeded: CapArg::Share(&self.points[2]),
+            unknown_: u(),
+        })
+    }
+
+    fn watch_points<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: entropy::methods::watch_points::Request<'a>,
+    ) -> Result<entropy::methods::watch_points::Reply<'a, CapArg<'a, Cap>>, FountFail<'a>> {
+        Ok(entropy::methods::watch_points::Reply {
+            restore: CapArg::Share(&self.points[3]),
+            generation: CapArg::Share(&self.points[4]),
+            unknown_: u(),
+        })
+    }
+}
+
+#[test]
+fn a_client_waits_for_the_gate_and_draws() {
+    let mut c = entropy::Client {
+        channel: Loop::new(Fount::default(), 0),
+    };
+    let rw = Rights::READ.union(Rights::WRITE);
+    let world = &mut c.channel.world;
+    c.channel.server.points = [
+        "aspis.kernel.eventcount",
+        "aspis.kernel.eventcount",
+        "aspis.kernel.eventcount",
+        "aspis.kernel.eventcount",
+        "aspis.kernel.memory",
+    ]
+    .map(|name| world.make(kernel_object(name, rw)))
+    .into();
+
+    // Every point can be read, and none can be advanced or written.
+    let ask = entropy::methods::wait_points::Request { unknown_: u() };
+    let channel::WithCaps { reply, mut caps } = c.wait_points(&OPTS, ask).unwrap();
+    for slot in [reply.gate, reply.physical, reply.reseeded] {
+        let got = caps.take(slot).unwrap();
+        assert_eq!(c.channel.world.ids[&got.0].rights, Rights::READ);
+    }
+    let ask = entropy::methods::watch_points::Request { unknown_: u() };
+    let channel::WithCaps { reply, mut caps } = c.watch_points(&OPTS, ask).unwrap();
+    let got = [
+        caps.take(reply.restore).unwrap(),
+        caps.take(reply.generation).unwrap(),
+    ];
+    for got in got {
+        assert_eq!(c.channel.world.ids[&got.0].rights, Rights::READ);
+    }
+
+    let generate = |length| entropy::methods::generate::Request {
+        length,
         unknown_: u(),
     };
-    c.submit(&OPTS, submit()).unwrap();
-    assert_eq!(c.channel.server.got, samples);
-    let e = c.submit(&OPTS, submit()).unwrap_err();
+    let e = c.generate(&OPTS, generate(32)).unwrap_err();
     assert_eq!(e.outcome, Outcome::Refused);
+    match e.kind {
+        ErrorKind::App(entropy::errors::Error::NotYet(d)) => {
+            assert_eq!(d.waits_for, entropy::types::Waits::GATE);
+        }
+        k => panic!("{k:?}"),
+    }
+    let status = || entropy::methods::status::Request { unknown_: u() };
+    let s = c.status(&OPTS, status()).unwrap();
+    assert_eq!(s.waits_for, Some(entropy::types::Waits::GATE));
+
+    c.channel.server.open = true;
+    let s = c.status(&OPTS, status()).unwrap();
+    assert_eq!((s.open, s.waits_for), (true, None));
+    let sources: Vec<_> = s.sources.iter().map(|s| (s.kind, s.alarms)).collect();
+    assert_eq!(sources, [(entropy::types::SourceKind::VIRTIO_RNG, 1)]);
+    for length in [1, entropy::consts::MAX_OUTPUT] {
+        let r = c.generate(&OPTS, generate(length)).unwrap();
+        assert_eq!(r.octets, Bytes::from(&OUTPUT[..length as usize]));
+    }
+    for length in [0, entropy::consts::MAX_OUTPUT + 1] {
+        let e = c.generate(&OPTS, generate(length)).unwrap_err();
+        assert!(matches!(
+            e.kind,
+            ErrorKind::App(entropy::errors::Error::BadLength(d)) if d.largest == 512
+        ));
+    }
+    let ask = entropy::methods::instantiate_child::Request { unknown_: u() };
+    let r = c.instantiate_child(&OPTS, ask).unwrap();
+    assert_eq!((r.seed.to_vec().len(), r.generation), (48, 7));
+
+    // No server keeps an answer with a secret in it, and only the clients
+    // that make long-lived keys can use up the physical entropy.
+    let m = &entropy::META;
+    assert!(m.methods.iter().all(|x| x.idempotent));
+    let group = |g| -> Vec<&str> { m.group(g, m.minor).unwrap().map(|x| x.name).collect() };
+    assert_eq!(group("keys"), ["generate_pr"]);
+    assert_eq!(group("draw").len(), 5);
 }
 
 /// A display driver on the firmware's framebuffer (C24).
@@ -1278,6 +1524,7 @@ fn device_interfaces_have_a_reading_group() {
         &device_authority::META,
         &devices::META,
         &display::META,
+        &entropy::META,
         &link::META,
         &pci::META,
         &source::META,

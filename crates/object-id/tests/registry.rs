@@ -128,11 +128,13 @@ fn rows_are_consistent() {
     // 0x8004. Of those they held, C18 binds 0x0003 and 0x0206, C20b 0x0207,
     // 0x0208, 0x020d and 0x020e, C83 0x0209 to 0x020b, C22 0x020c, 0x0212 and
     // 0x0213, C72 0x0205 and 0x0211, and C23 0x020f and 0x0210. C18 binds
-    // 0x0214 too, C19 0x0215, C20b four spare ones, and C23 0x022b.
+    // 0x0214 too, C19 0x0215, C20b four spare ones, and C23 0x022b. C21 binds
+    // 0x0203, which was held before M3.
     assert_eq!(well_known::name_of(0x0003), Some("aspis.bind"));
     assert_eq!(well_known::name_of(0x0206), Some("aspis.manager"));
     assert_eq!(well_known::name_of(0x0214), Some("aspis.bind.grants"));
     for (n, name) in [
+        (0x0203, "aspis.entropy"),
         (0x0205, "aspis.root"),
         (0x0207, "aspis.entropy.source"),
         (0x0208, "aspis.device_authority"),

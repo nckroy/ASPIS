@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The entropy service, as those who need randomness see it (ADR 0076,
+//! rules 4 to 10; ADR 0021).
+//!
+//! The service is the node's only source of randomness. Most programs ask it
+//! for a seed (`instantiate_child`) and make their own octets from it.
+//!
+//! **It never waits.** A request that it can't answer yet is refused at once
+//! with `not_yet`, which names what the request waits for. A client reads the
+//! matching eventcount of `wait_points` before it calls, waits for the count
+//! to pass what it read, and calls again. So it misses no wakeup.
+//!
+//! **No weaker output.** Until the generator has its first 384 bits of
+//! credited entropy, and from a restore until its next full reseed, there is
+//! no output at all.
+//!
+//! **The methods that give secrets are `[idempotent]`,** so that no server
+//! keeps an answer to send it again. A repeat gets other octets, which are as
+//! good.
+//!
+//! C21 writes it, and publishes 1.0 once the service serves it.
+//!
+//! Its object ID is `reserved(0x0203)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.entropy), object_id(reserved(0x0203)), version(1.0), local, groups(draw, keys)]
+interface entropy {
+    /// Most octets in one answer. A client that needs more makes them from a
+    /// child's seed.
+    const max_output: u32 = 512;
+    /// Octets of a child generator's seed: 384 bits (ADR 0021, rule 7).
+    const seed_length: u32 = 48;
+    /// Most sources that `status` tells of.
+    const max_sources: u32 = 8;
+
+    /// What a refused request waits for.
+    enum waits: u8 {
+        /// The generator's first seed. `wait_points`' `gate` advances once.
+        gate = 1,
+        /// 256 bits from physical sources alone. `physical` advances when
+        /// they are there.
+        physical = 2,
+        /// The full reseed after a restore, or after the most requests that
+        /// one seed may answer. `reseeded` advances with it.
+        reseed = 3,
+    }
+
+    /// What a source is. The service knows it from the session, never from
+    /// the source.
+    enum source_kind: u8 {
+        /// The virtio entropy device.
+        virtio_rng = 1,
+        /// The seed that storage kept from the last run.
+        persisted_seed = 2,
+        /// What an operator typed or brought.
+        operator = 3,
+        /// The Raspberry Pi 4's generator. No service uses it yet.
+        pi4_rng = 4,
+        /// The processor's register RNDRRS.
+        rndrrs = 5,
+        /// The processor's timing.
+        jitter = 6,
+    }
+
+    /// How a source does.
+    enum source_state: u8 {
+        /// It gave nothing in this boot.
+        absent = 1,
+        /// Its start-up test runs. It earns nothing yet.
+        starting = 2,
+        /// It passed its start-up test, and no test failed since.
+        healthy = 3,
+        /// It failed for good in this boot, and is no longer used.
+        stopped = 4,
+        /// Its octets are mixed in, and are too few to test.
+        untested = 5,
+    }
+
+    /// One source.
+    struct source {
+        kind: source_kind,
+        state: source_state,
+        /// How often one of its health tests failed in this boot.
+        alarms: u32,
+        /// The bits it earned since the last reseed.
+        credit: u32,
+    }
+
+    /// The request can't be answered yet. It did nothing.
+    [refused]
+    error not_yet = 1 { waits_for: waits };
+
+    /// The length is 0, or more than `largest`.
+    [refused]
+    error bad_length = 2 { largest: u32 };
+
+    /// `length` random octets, from 1 to `max_output`.
+    [group(draw), idempotent]
+    @1 generate(length: u32) -> ([sensitive] octets: bytes<max_output>)
+        error(not_yet, bad_length);
+
+    /// The same, right after a reseed with at least 256 bits from physical
+    /// sources alone: for long-lived keys, and for nothing else (ADR 0021,
+    /// rule 5).
+    [group(keys), idempotent]
+    @2 generate_pr(length: u32) -> ([sensitive] octets: bytes<max_output>)
+        error(not_yet, bad_length);
+
+    /// A seed for the client's own generator, and the generation it belongs
+    /// to. Once the word on `watch_points`' page is another, the seed is too
+    /// old, and the client asks again before its next output.
+    [group(draw), idempotent]
+    @3 instantiate_child() -> ([sensitive] seed: bytes<seed_length>, generation: u64)
+        error(not_yet);
+
+    /// How the service is. It gives no output, and nothing of its state that
+    /// is secret.
+    ///
+    /// - `open`: the gate is open.
+    /// - `waits_for`: what a refused request waits for now, if there is one.
+    /// - `credit` and `physical`: the credited bits that no reseed has used,
+    ///   from all sources and from physical ones.
+    /// - `generation`: the word on `watch_points`' page.
+    /// - `resumes` and `new_machines`: how often `restore` advanced for a
+    ///   resume, and for a new virtual machine.
+    /// - `detects_new_machine`: this platform can tell a new virtual machine.
+    ///   If it can't, `new_machines` stays 0 whatever happened.
+    [group(draw), readonly, idempotent]
+    @4 status() -> (open: bool, waits_for: waits?, credit: u32, physical: u32,
+        sources: seq<source, max_sources>, generation: u64,
+        resumes: u32, new_machines: u32, detects_new_machine: bool);
+
+    /// The eventcounts to wait on after `not_yet`, one for each of `waits`.
+    [group(draw), readonly, idempotent]
+    @5 wait_points() -> (gate: cap<aspis.kernel.eventcount/1, read>,
+        physical: cap<aspis.kernel.eventcount/1, read>,
+        reseeded: cap<aspis.kernel.eventcount/1, read>);
+
+    /// What a client watches between its requests: the eventcount that
+    /// advances at each restore, and the page whose first eight octets, in
+    /// the processor's order, are the generation. A generation of 0 comes
+    /// before the gate.
+    [group(draw), readonly, idempotent]
+    @6 watch_points() -> (restore: cap<aspis.kernel.eventcount/1, read>,
+        generation: cap<aspis.kernel.memory/1, read>);
+}

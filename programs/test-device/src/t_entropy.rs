@@ -111,7 +111,10 @@ impl source::Server for Entropy<'_, '_, '_> {
         assert!(samples.len() < 64 || zeros < samples.len() / 4, "zeros");
         if self.len == WANTED {
             say!(self.p, "a new session gave {} octets", samples.len());
-            return Ok(submit::Reply { unknown_ });
+            return Ok(submit::Reply {
+                more: false,
+                unknown_,
+            });
         }
         let room = &mut self.octets[self.len..];
         let n = samples.len().min(room.len());
@@ -127,10 +130,11 @@ impl source::Server for Entropy<'_, '_, '_> {
                 }
             }
         }
-        if self.len < WANTED {
+        let more = self.len < WANTED;
+        if more {
             self.ask();
         }
-        Ok(submit::Reply { unknown_ })
+        Ok(submit::Reply { more, unknown_ })
     }
 
     fn demand<'a>(

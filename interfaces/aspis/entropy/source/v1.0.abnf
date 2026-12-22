@@ -12,10 +12,10 @@ m-submit--req--samples---len = len32
     ; constraint: at most 512
 
 ; method 1 "submit": the reply
-m-submit--rep = m-submit--rep---tail
+m-submit--rep = bool m-submit--rep---tail
 m-submit--rep---unknown = m-submit--rep---unknown-tag octets
-m-submit--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
-    ; constraint: at least 1
+m-submit--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
 m-submit--rep---tail = tail-count *m-submit--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-submit--rep---opt elements
@@ -43,3 +43,13 @@ e-not-wanted---tail = tail-count *e-not-wanted---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-not-wanted---opt elements
 e-not-wanted---opt = e-not-wanted---unknown
+
+; error "stopped": its detail
+e-stopped = e-stopped---tail
+e-stopped---unknown = e-stopped---unknown-tag octets
+e-stopped---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-stopped---tail = tail-count *e-stopped---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-stopped---opt elements
+e-stopped---opt = e-stopped---unknown

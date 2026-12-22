@@ -10,12 +10,14 @@ m-submit--args--samples = %x22 %s"samples" %x22 ":" json-null
 m-submit--call = %s"aspis.entropy.source/1/submit" SP object-id-text [ SP m-submit--args ]
 
 ; method 1 "submit": the reply
-m-submit--results = "{" *1( m-submit--results---unknowns ) "}"
-    ; constraint: ascending m-submit--results---unknown-tag
+m-submit--results = "{" m-submit--results--more m-submit--results---a1 "}"
+m-submit--results--more = %x22 %s"more" %x22 ":" json-bool
 m-submit--results---unknown = %x22 "@" m-submit--results---unknown-tag %x22 ":" json-bytes
 m-submit--results---unknown-tag = json-uint
-    ; constraint: in 1..65535
+    ; constraint: in 2..65535
 m-submit--results---unknowns = m-submit--results---unknown *( "," m-submit--results---unknown )
+m-submit--results---a1 = *1( "," m-submit--results---unknowns )
+    ; constraint: ascending m-submit--results---unknown-tag
 m-submit--reply = %s"ok" [ SP m-submit--results ] / outcome-word SP error-ref
 
 ; method 2 "demand": the request, strict
@@ -40,3 +42,11 @@ e-not-wanted---unknown = %x22 "@" e-not-wanted---unknown-tag %x22 ":" json-bytes
 e-not-wanted---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-not-wanted---unknowns = e-not-wanted---unknown *( "," e-not-wanted---unknown )
+
+; error "stopped": its detail
+e-stopped = "{" *1( e-stopped---unknowns ) "}"
+    ; constraint: ascending e-stopped---unknown-tag
+e-stopped---unknown = %x22 "@" e-stopped---unknown-tag %x22 ":" json-bytes
+e-stopped---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-stopped---unknowns = e-stopped---unknown *( "," e-stopped---unknown )

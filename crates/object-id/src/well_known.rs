@@ -99,8 +99,8 @@ pub const CATALOG_INTERFACE: u16 = 0x0201;
 /// `aspis.memory`, the memory server's interface for runtimes (ADR 0074,
 /// rule 4).
 pub const MEMORY: u16 = 0x0202;
-/// Held for `aspis.entropy`, the entropy service's interface for
-/// consumers (C21 names it).
+/// `aspis.entropy`, the entropy service's interface for consumers (ADR
+/// 0076, rule 5). C21 names it.
 pub const ENTROPY_INTERFACE: u16 = 0x0203;
 /// Held for the key service's interface (C25 names it).
 pub const KEY_INTERFACE: u16 = 0x0204;
@@ -359,7 +359,7 @@ pub const TABLE: &[Assignment] = &[
     spare(0x0200, 0x0200),
     bound(CATALOG_INTERFACE, "aspis.catalog"),
     bound(MEMORY, "aspis.memory"),
-    held(ENTROPY_INTERFACE),
+    bound(ENTROPY_INTERFACE, "aspis.entropy"),
     held(KEY_INTERFACE),
     bound(ROOT_INTERFACE, "aspis.root"),
     bound(MANAGER, "aspis.manager"),

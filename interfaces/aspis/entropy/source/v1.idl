@@ -5,16 +5,23 @@ edition 2026;
 //! The entropy service's interface for its sources (ADR 0076, rules 3 to 5):
 //! how a driver of a random number generator hands in what the device gave.
 //!
-//! A source reads `demand`'s eventcount, submits samples once for each
-//! advance, and waits for the next. So devices are only asked when the
-//! service wants entropy.
+//! A source reads `demand`'s eventcount, and submits while the answer is
+//! `more`, but at most 32 times. That is a round. Then it waits for the count
+//! to pass what it read, and begins the next round:
+//!
+//! - after `more = false`, or `not_wanted`, however long that takes;
+//! - after `more = true`, or when no answer came, for 1 s at most.
+//!
+//! So devices are only asked when the service wants entropy, no wakeup is
+//! lost, and a device with short answers is enough. After `stopped` it
+//! submits no more. `aspis_entropy::Feeder` is this loop.
 //!
 //! What kind of source a session is comes from the role of the grant it was
 //! bound on, never from the source: no source can claim credit (rule 3). The
 //! service tests what it gets, and never waits.
 //!
-//! C20b wrote this draft for its virtio-rng driver. It is C21's from here
-//! on: C21 may change any of it, and publishes 1.0.
+//! C20b wrote the first draft for its virtio-rng driver. C21 completes it,
+//! and publishes 1.0 once a source has used it.
 //!
 //! Its object ID is `reserved(0x0207)`, its number in ADR 0070's
 //! well-known table (rule 5).
@@ -24,17 +31,28 @@ interface source {
     /// Most octets in one submission.
     const max_samples: u32 = 512;
 
-    /// The service asked for nothing since the source's last submission.
-    /// The samples were dropped.
+    /// The service needs nothing. The samples were dropped.
     [refused]
     error not_wanted = 1;
 
-    /// Hands in samples, exactly as the device gave them. The source then
-    /// overwrites its own copy.
-    [group(supply)]
-    @1 submit([sensitive] samples: bytes<max_samples>) error(not_wanted);
+    /// This source failed its health tests for good, and isn't used again in
+    /// this boot. The samples were dropped.
+    [refused]
+    error stopped = 2;
 
-    /// The eventcount that the service advances when it wants entropy.
+    /// Hands in samples, exactly as the device gave them. The source then
+    /// overwrites its own copy. `more` says that the service wants more from
+    /// this source.
+    ///
+    /// It isn't `[idempotent]`: the same samples again would look like a
+    /// device that repeats itself. A call that is sent again with its request
+    /// ID gets the first one's answer.
+    [group(supply)]
+    @1 submit([sensitive] samples: bytes<max_samples>) -> (more: bool)
+        error(not_wanted, stopped);
+
+    /// The eventcount that the service advances when it begins to want
+    /// entropy from this source.
     [group(supply), readonly]
     @2 demand() -> (wanted: cap<aspis.kernel.eventcount/1, read>);
 }

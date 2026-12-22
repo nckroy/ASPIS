@@ -122,7 +122,7 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.collection", "interfaces/aspis/collection", 1, [0]),
     // The `[local]` interfaces of the root server for the device manager,
     // of the device manager for the PCIe driver, and of display drivers
-    // and entropy sources (C20b; C24 and C21 complete the last two).
+    // and entropy sources (C20b; C24 completes the third, and C21 the last).
     // Between them, directories and the types of a stored one (C23).
     repo_interface!(
         "aspis.device_authority",
@@ -139,6 +139,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         [0]
     ),
     repo_interface!("aspis.display", "interfaces/aspis/display", 1, [0]),
+    // The entropy service's `[local]` interface for its clients (C21).
+    repo_interface!("aspis.entropy", "interfaces/aspis/entropy", 1, [0]),
     repo_interface!(
         "aspis.entropy.source",
         "interfaces/aspis/entropy/source",
