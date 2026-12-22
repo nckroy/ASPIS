@@ -38,6 +38,7 @@ members = [
     "crates/memory-server",
     "crates/pager",
     "crates/entropy",
+    "crates/display",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",

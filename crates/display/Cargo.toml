@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-display"
+description = "The logic of a display driver that copies: one output's claim, its buffers, the damage it takes and the copy to the screen (ADR 0080)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/refusals 2.rs", would otherwise be built as test targets.
+# Declare each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[dependencies]
+# The types and the errors of `aspis.display`.
+aspis-interfaces.workspace = true
+
+[dev-dependencies]
+# What a session of a grant's groups may call, as the server decides it.
+aspis-call.workspace = true
+idl-rt.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "groups"
+path = "tests/groups.rs"
+
+[[test]]
+name = "refusals"
+path = "tests/refusals.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"

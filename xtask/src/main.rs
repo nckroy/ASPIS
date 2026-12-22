@@ -1110,6 +1110,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-entropy",
                 "-p",
+                "aspis-display",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -1957,6 +1959,8 @@ fn lint() {
         "-p",
         "aspis-entropy",
         "-p",
+        "aspis-display",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -2092,9 +2096,9 @@ fn lint() {
     // drivers', and aspis-driver, which all of them share (C20b),
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
     // sweep (C83), aspis-manager, what object managers share,
-    // aspis-names, the name service's logic (C23), and aspis-entropy, the
+    // aspis-names, the name service's logic (C23), aspis-entropy, the
     // entropy service's logic, with the seed hook that test builds turn on
-    // (C21).
+    // (C21), and aspis-display, a display driver's (C24).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2113,7 +2117,7 @@ fn lint() {
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
-            .args(["-p", "aspis-entropy"])
+            .args(["-p", "aspis-entropy", "-p", "aspis-display"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
