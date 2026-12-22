@@ -2383,3 +2383,86 @@ fn the_key_model_stands_alone() {
         }
     }
 }
+
+/// `authz-state`'s checks (C30a) fail on a reader that takes what it mustn't,
+/// refuses what is right, names another fault, or loses something.
+#[test]
+fn authz_state_checks_catch_a_wrong_reader() {
+    use aspis_authz::{
+        log::{Entry, Link, LogError},
+        state::{Header, StateError},
+    };
+    use fuzz_gate::{
+        authz_model,
+        authz_targets::{check_follows, check_hashes, check_header, check_log, golden},
+    };
+    common::on_big_stack(|| {
+        // Headers.
+        let whole = |name| -> [u8; 792] { golden(name).try_into().unwrap() };
+        let lost = StateError::Damaged("");
+        for (name, kind) in [("header-none", "no-realm"), ("header-realm", "realm")] {
+            let good = whole(name);
+            assert_eq!(Header::decode(&good).unwrap().encode(), good);
+            assert!(!panics(|| check_header(&good, Ok((kind, good)))));
+            assert!(panics(|| check_header(&good, Ok(("restored", good)))));
+            assert!(panics(|| check_header(&good, Err(lost))));
+            assert!(panics(|| check_header(&good, Err(StateError::Format(1)))));
+            let mut other = good;
+            other[20] ^= 1;
+            assert!(panics(|| check_header(&good, Ok((kind, other)))));
+            // Damaged, and of another format.
+            assert!(!panics(|| check_header(&other, Err(lost))));
+            assert!(panics(|| check_header(&other, Ok((kind, other)))));
+            other[9] = 2;
+            let later = |n| Err(StateError::Format(n));
+            assert!(!panics(|| check_header(&other, later(2))));
+            assert!(panics(|| check_header(&other, later(3))));
+            assert!(panics(|| check_header(&other, Err(lost))));
+        }
+
+        // A link: what is wrong with it, and what it follows.
+        let good: [u8; 128] = golden("link-2").try_into().unwrap();
+        let faults = authz_model::link_faults(&good);
+        assert!(faults.is_empty());
+        assert!(!panics(|| check_log(&good, &faults, Ok(&good))));
+        assert!(panics(|| check_log(&good, &faults, Ok(&good[1..]))));
+        assert!(panics(|| check_log(&good, &faults, Err(LogError::Field))));
+        let mut bad = good;
+        bad[12] = 1;
+        let faults = authz_model::link_faults(&bad);
+        assert!(panics(|| check_log(&bad, &faults, Ok(&bad))));
+        assert!(panics(|| check_log(&bad, &faults, Err(LogError::Kind))));
+        assert!(!panics(|| check_log(&bad, &faults, Err(LogError::Field))));
+        let before = golden("link-1")[96..].try_into().unwrap();
+        assert!(!panics(|| check_follows(&good, &before, true)));
+        assert!(panics(|| check_follows(&good, &before, false)));
+        assert!(panics(|| check_follows(&good, &[0; 32], true)));
+
+        // An entry's hashes are its link's, and each part has its own.
+        let entry = golden("entry-2");
+        let link = Link::decode(&good).unwrap();
+        let read = Entry::decode(&entry).unwrap();
+        assert_eq!((read.what_hash(), read.who_hash()), (link.what, link.who));
+        let (what, who) = (link.what.octets(), link.who.octets());
+        assert!(!panics(|| check_hashes(&entry, &what, &who)));
+        assert!(panics(|| check_hashes(&entry, &who, &what)));
+        assert!(panics(|| check_hashes(&entry, &what, &[0; 32])));
+    });
+}
+
+/// `authz-state`'s model takes no code from any ASPIS crate, and from the
+/// gate only the tree's model.
+#[test]
+fn the_authz_model_stands_alone() {
+    for file in ["authz_model", "tree_model"] {
+        let path = common::root().join(format!("fuzz/gate/src/{file}.rs"));
+        let text = std::fs::read_to_string(path).unwrap();
+        let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        for line in code {
+            let own = line.starts_with("use crate::tree_model::");
+            for name in ["aspis_", "crate::", "super::"] {
+                assert!(own || !line.contains(name), "{line}");
+            }
+        }
+    }
+}

@@ -3,20 +3,20 @@
 
 //! The `idl-` and `crypto-` targets' limits, `abnf-generated`'s,
 //! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets',
-//! C18's framing and runtime targets', C22's three, C28's, C27's and C25's,
-//! hold on their seeds ("The gate for each target", item 1; fuzz/README.md,
-//! "Passing the gate", step 2). This test build (opt-level 1) is faster
-//! than the fuzz build, which adds debug assertions, overflow checks and
-//! coverage instrumentation: on `idl-front-end`'s costliest seed the fuzz
-//! binary took about twice as long. The README sets a timeout so the
-//! slowest seed takes under a quarter of it, in the fuzz build, on the
-//! laptop that measures. On the laptop this test holds each seed to a third
-//! ([`SEED`](cost::SEED), with each target's measured factor between the
-//! two builds), so a CI runner up to three times as slow still ends within
-//! the timeout, and any single run, the first included, to half. On Linux,
-//! as on CI's runner, it holds each seed to 0.55 of the timeout in the
-//! machine's own time, and any single run to 0.66. The peak memory stays
-//! under half the bound.
+//! C18's framing and runtime targets', C22's three, C28's, C27's, C25's and
+//! C30a's, hold on their seeds ("The gate for each target", item 1;
+//! fuzz/README.md, "Passing the gate", step 2). This test build
+//! (opt-level 1) is faster than the fuzz build, which adds debug
+//! assertions, overflow checks and coverage instrumentation: on
+//! `idl-front-end`'s costliest seed the fuzz binary took about twice as
+//! long. The README sets a timeout so the slowest seed takes under a
+//! quarter of it, in the fuzz build, on the laptop that measures. On the
+//! laptop this test holds each seed to a third ([`SEED`](cost::SEED), with
+//! each target's measured factor between the two builds), so a CI runner up
+//! to three times as slow still ends within the timeout, and any single
+//! run, the first included, to half. On Linux, as on CI's runner, it holds
+//! each seed to 0.55 of the timeout in the machine's own time, and any
+//! single run to 0.66. The peak memory stays under half the bound.
 //!
 //! Times here are costs. On macOS that is processor time against reference
 //! work timed right beside it, in the laptop's milliseconds, so the test
@@ -123,6 +123,7 @@ fn targets_stay_within_their_bounds() {
                 || t.chunk == "C25"
                 || t.chunk == "C75"
                 || t.chunk == "C29"
+                || t.chunk == "C30a"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);

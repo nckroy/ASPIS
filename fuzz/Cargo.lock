@@ -110,6 +110,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-authz"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-authzen"
 version = "0.1.0"
 dependencies = [
@@ -1206,6 +1217,7 @@ name = "fuzz-gate"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-authz",
  "aspis-authzen",
  "aspis-boot",
  "aspis-call",

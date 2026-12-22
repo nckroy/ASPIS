@@ -482,8 +482,9 @@ fn a_change_selects_its_targets() {
     // identity-uri.abnf, the tree- targets, whose oracles match against
     // authorization-tree.abnf and the records' generated grammar,
     // authzen-answer, whose one-way check matches against authzen.abnf,
-    // key-record, whose oracle matches against its records', and the rpc-
-    // targets, whose oracles match against call-header.abnf.
+    // key-record, whose oracle matches against its records', the rpc-
+    // targets, whose oracles match against call-header.abnf, and
+    // authz-state, whose oracle matches against the audit log's.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -515,7 +516,8 @@ fn a_change_selects_its_targets() {
             "authzen-answer",
             "key-record",
             "rpc-frame",
-            "rpc-translate"
+            "rpc-translate",
+            "authz-state"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -554,15 +556,17 @@ fn a_change_selects_its_targets() {
     idl_rt.extend(call);
     idl_rt.extend([DEVICE, "boot-manifest", "call-reader"]);
     // C27's records are read through a generated binding, of their own
-    // interface, and hold object IDs. So are C25's, and so do they.
+    // interface, and hold object IDs. So are C25's, and so do they. C30a's
+    // log is read through the audit log's, whose IDs are octets there.
     let tree = ["tree-proof", "tree-root", "tree-record"];
-    let records = ["tree-record", "key-record"];
+    let records = ["tree-record", "key-record", "authz-state"];
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
     idl_rt.extend(["tree-record", "authzen-answer", "key-record"]);
     // C29's frames, whose messages are made with idl-rt and aspis-call.
     let rpc = ["rpc-frame", "rpc-translate"];
     idl_rt.extend(rpc);
+    idl_rt.push("authz-state");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -585,10 +589,14 @@ fn a_change_selects_its_targets() {
     );
     // The tree's other interface isn't read by the records' target.
     assert_eq!(names(&["interfaces/aspis/tree/v1.idl"]), and(&idl3, judged));
-    // The records import the type of a date.
+    // The records import the type of a date, and so does the audit log.
     assert_eq!(
         names(&["interfaces/aspis/time/date/v1.idl"]),
-        and(&and(&idl3, judged), &["tree-record"])
+        and(&and(&idl3, judged), &["tree-record", "authz-state"])
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/audit/v1.idl"]),
+        and(&and(&idl3, judged), &["authz-state"])
     );
     assert_eq!(
         names(&["interfaces/aspis/keys/record/v1.idl"]),
@@ -631,7 +639,8 @@ fn a_change_selects_its_targets() {
     // are certificates, whose keys and signatures it reads. The tree-
     // targets hash with it, and verify a composite signature. key-record
     // opens keys, `net-stack`'s identifiers and random numbers are its
-    // hashes, and `quic-handshake`'s TLS has all its cryptography from it.
+    // hashes, `quic-handshake`'s TLS has all its cryptography from it, and
+    // `authz-state`'s hashes are too.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -645,7 +654,10 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
-    let last = and(&tree, &["key-record", "net-stack", "quic-handshake"]);
+    let last = and(
+        &tree,
+        &["key-record", "net-stack", "quic-handshake", "authz-state"],
+    );
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
@@ -669,7 +681,13 @@ fn a_change_selects_its_targets() {
         names(&["Cargo.toml"]),
         and(
             &and(&and(&and(&own, &["initfs-parse"]), &x509), &tree),
-            &["key-record", "net-stack", "quic-datagram", "quic-handshake"]
+            &[
+                "key-record",
+                "net-stack",
+                "quic-datagram",
+                "quic-handshake",
+                "authz-state"
+            ]
         )
     );
     // C29's vendored quinn-proto, and what it has in place of std.
@@ -761,6 +779,7 @@ fn a_change_selects_its_targets() {
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
     core.extend(rpc);
+    core.push("authz-state");
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -770,11 +789,22 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[file]), with(&["x509-certificate"]), "{file}");
     }
     // C27's crate, and its grammar and vectors. The records have their own.
-    assert_eq!(names(&["crates/tree/src/proof.rs"]), tree);
-    assert_eq!(names(&["crates/tree/tests/data/golden.txt"]), tree);
-    for file in ["authorization-tree.abnf", "authorization-tree.vectors"] {
-        let file = format!("grammars/{file}");
-        assert_eq!(names(&[&file]), with(&tree[..2]), "{file}");
+    // C30a's state holds a root's body.
+    let stored = and(&tree, &["authz-state"]);
+    assert_eq!(names(&["crates/tree/src/proof.rs"]), stored);
+    assert_eq!(names(&["crates/tree/tests/data/golden.txt"]), stored);
+    assert_eq!(
+        names(&["grammars/authorization-tree.abnf"]),
+        with(&and(&tree[..2], &["authz-state"]))
+    );
+    assert_eq!(
+        names(&["grammars/authorization-tree.vectors"]),
+        with(&tree[..2])
+    );
+    // C30a's crate, and what a life of its service stored.
+    for file in ["src/state.rs", "tests/data/golden.txt"] {
+        let file = format!("crates/authz/{file}");
+        assert_eq!(names(&[&file]), ["authz-state"], "{file}");
     }
     // C75's crate.
     let net = ["net-frame", "net-stack"];
@@ -809,7 +839,8 @@ fn a_change_selects_its_targets() {
     // And the kernel rows, whose interfaces' numbers are its table's,
     // C18's targets that read a binding's names and numbers, C28's, whose
     // identities hold an ID, the tree- targets, whose keys are made of
-    // them, and key-record, whose keys have one each.
+    // them, key-record, whose keys have one each, and authz-state, whose
+    // files do.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -818,7 +849,7 @@ fn a_change_selects_its_targets() {
     id.extend(store);
     id.extend(x509);
     id.extend(tree);
-    id.extend(["authzen-answer", "key-record"]);
+    id.extend(["authzen-answer", "key-record", "authz-state"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -1005,9 +1036,9 @@ fn nightly_shards() {
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
-    // and the shards to 9, 8 or 7 each. At 73 targets a shard would hold 9
-    // (466 s), and a tenth comes (docs/design/call-language.md, "Seams for
-    // later", `--shard`).
+    // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each. At
+    // 73 targets a shard would hold 9 (466 s), and a tenth comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1124,6 +1155,7 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/tree/src"], "{name}");
     }
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
+    assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
     for name in ["net-frame", "net-stack"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }

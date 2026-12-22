@@ -305,3 +305,59 @@ fn a_segments_row() {
         assert_eq!(with(at, value), Err(LogError::Field), "{at}");
     }
 }
+
+/// What a node without a realm has, and what [`life`] left on the disk.
+fn golden_records() -> Vec<(String, Vec<u8>)> {
+    let mut new = Life::<Cheap>::new(1, cheap(0));
+    new.turn(|s| s.store_no_realm()).well().unwrap();
+    let mut out = vec![("header-none".into(), pages(&new)[0][..HEADER].to_vec())];
+    let life = life();
+    out.push(("header-realm".into(), pages(&life)[0][..HEADER].to_vec()));
+    let sim = life.machine.look();
+    let state = sim.durable_state().unwrap();
+    for number in 1..=3u64 {
+        let octets = sim.durable[&state.ids.links].get((number - 1) * 128, 128);
+        let link = Link::decode(&octets[..].try_into().unwrap()).unwrap();
+        out.push((format!("link-{number}"), octets));
+        let (_, segment) = state.segment_of(number).unwrap();
+        let entry = sim.durable[&segment.id].get(link.at.into(), link.entry_len() as usize);
+        out.push((format!("entry-{number}"), entry));
+    }
+    let (_, segment) = state.segment_of(1).unwrap();
+    out.push(("row".into(), segment.encode().to_vec()));
+    out
+}
+
+const GOLDEN: &str = include_str!("data/golden.txt");
+
+fn line(name: &str, octets: &[u8]) -> String {
+    let hex: String = octets.iter().map(|o| format!("{o:02x}")).collect();
+    format!("{name} {hex}\n")
+}
+
+/// The same life leaves the same octets, so no field moves unseen.
+#[test]
+fn a_life_stores_the_golden_octets() {
+    let lines: Vec<_> = GOLDEN.lines().filter(|l| !l.starts_with('#')).collect();
+    let records = golden_records();
+    assert_eq!(lines.len(), records.len());
+    for ((name, octets), golden) in records.iter().zip(lines) {
+        assert!(line(name, octets).trim_end() == golden, "{name}");
+    }
+}
+
+/// `cargo test -p aspis-authz --test format -- --ignored
+/// rewrite_the_golden_file`, after a change of the format that is meant.
+#[test]
+#[ignore = "it writes the golden file again"]
+fn rewrite_the_golden_file() {
+    let head: String = GOLDEN
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let lines = golden_records();
+    let lines: String = lines.iter().map(|(n, o)| line(n, o)).collect();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden.txt");
+    std::fs::write(path, head + &lines).unwrap();
+}
