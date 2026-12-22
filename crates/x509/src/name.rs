@@ -33,6 +33,27 @@ impl Name {
         &self.0
     }
 
+    /// The name with no parts.
+    pub(crate) fn empty() -> Self {
+        Self(write::sequence(&[]))
+    }
+
+    /// The name with a `domainComponent` for each of `labels`, in this
+    /// order, then `common_name`.
+    pub(crate) fn of<'a>(labels: impl Iterator<Item = &'a str>, common_name: &str) -> Self {
+        let rdn = |attribute: &Oid, tag: u8, text: &str| {
+            let value = write::element(tag, &[text.as_bytes()]);
+            let pair = write::sequence(&[&write::oid(attribute), &value]);
+            write::element(write::SET, &[&pair])
+        };
+        let mut parts = Vec::new();
+        for label in labels {
+            parts.extend(rdn(&oid::DOMAIN_COMPONENT, write::IA5_STRING, label));
+        }
+        parts.extend(rdn(&oid::COMMON_NAME, write::UTF8_STRING, common_name));
+        Self(write::sequence(&[&parts]))
+    }
+
     /// Whether the name has no parts, as a leaf's subject has none.
     pub fn is_empty(&self) -> bool {
         self.0 == [write::SEQUENCE, 0]
@@ -108,23 +129,18 @@ impl RealmDomain {
         if text.len() > Self::MAX_LEN {
             return Err(NameError::TooLong);
         }
-        let allowed =
-            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.';
-        if !text.bytes().all(allowed) {
+        if !text.split('.').all(has_label_characters) {
             return Err(NameError::Character);
         }
         let count = text.split('.').count();
         if !(Self::MIN_LABELS..=Self::MAX_LABELS).contains(&count) {
             return Err(NameError::LabelCount);
         }
-        let well_formed = |label: &str| {
-            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
-        };
         let last_starts_with_letter = text
             .rsplit('.')
             .next()
             .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_lowercase()));
-        if !text.split('.').all(well_formed) || !last_starts_with_letter {
+        if !text.split('.').all(has_label_form) || !last_starts_with_letter {
             return Err(NameError::Label);
         }
         if text == Self::NONE {
@@ -137,6 +153,35 @@ impl RealmDomain {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether `host` is a DNS name that a server certificate of this realm
+    /// may have: the domain itself, or one under it, of labels as a domain
+    /// has them, and at most 253 octets. A wildcard isn't one.
+    pub fn covers(&self, host: &str) -> bool {
+        let under = host
+            .strip_suffix(self.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+        under
+            && host.len() <= MAX_HOST
+            && host
+                .split('.')
+                .all(|label| has_label_characters(label) && has_label_form(label))
+    }
+}
+
+/// The most octets of a DNS name's text.
+const MAX_HOST: usize = 253;
+
+/// Whether `label` has only lowercase letters, digits and hyphens.
+fn has_label_characters(label: &str) -> bool {
+    label
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `label` has a label's length, and a hyphen at neither end.
+fn has_label_form(label: &str) -> bool {
+    (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
 }
 
 impl fmt::Display for RealmDomain {
@@ -229,21 +274,7 @@ impl CaName {
     /// last label first, as `domainComponent` (RFC 2247), then the common
     /// name.
     pub fn to_name(&self) -> Name {
-        let rdn = |attribute: &Oid, tag: u8, text: &str| {
-            let value = write::element(tag, &[text.as_bytes()]);
-            let pair = write::element(write::SEQUENCE, &[&write::oid(attribute), &value]);
-            write::element(write::SET, &[&pair])
-        };
-        let mut parts = Vec::new();
-        for label in self.realm.as_str().rsplit('.') {
-            parts.extend(rdn(&oid::DOMAIN_COMPONENT, write::IA5_STRING, label));
-        }
-        parts.extend(rdn(
-            &oid::COMMON_NAME,
-            write::UTF8_STRING,
-            &self.common_name(),
-        ));
-        Name(write::element(write::SEQUENCE, &[&parts]))
+        Name::of(self.realm.as_str().rsplit('.'), &self.common_name())
     }
 
     /// The CA's name that `name` is. Only what [`Self::to_name`] writes is

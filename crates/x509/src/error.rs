@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The crate's errors. None carries data: an error says which rule the
-//! input broke, and its test names that rule.
+//! The crate's errors. None carries data from the input: an error says which
+//! rule the input broke, and its test names that rule.
 
 use core::fmt;
 
@@ -64,8 +64,9 @@ errors! {
         /// The structure's one DER encoding has other octets.
         NotCanonical => "not the DER encoding",
 
-        /// The version isn't 3.
-        Version => "not version 3",
+        /// A version other than the structure's one: 3 for a certificate, 2
+        /// for a CRL.
+        Version => "wrong version",
         /// An issuer or subject unique ID.
         UniqueId => "a unique ID is present",
         /// A serial number that is zero, negative or over 20 octets.
@@ -94,16 +95,71 @@ errors! {
         /// A date before 1970 or after 9999, or a date before 2050 written
         /// as GeneralizedTime.
         Time => "a date isn't in the accepted form",
+        /// A request with an attribute other than one `extensionRequest`
+        /// with one value.
+        Attribute => "an attribute a request may not have",
+        /// A CRL without a next update.
+        NextUpdate => "no next update",
+        /// A list that must be in ascending order isn't, or repeats an
+        /// element: a CRL's serial numbers, or a bundle's certificates.
+        Order => "out of order, or repeated",
+        /// A revocation with an extension other than a reason that ASPIS
+        /// uses, not critical.
+        Revocation => "a revocation isn't in the accepted form",
+        /// A CRL whose extensions aren't an authority key identifier with
+        /// the key identifier alone and a CRL number, neither critical. A
+        /// delta CRL, and one of limited scope, have others.
+        CrlExtension => "a CRL extension is missing or not accepted",
+        /// A CRL number over 64 bits.
+        CrlNumber => "CRL number too large",
     }
 }
 
 errors! {
-    /// Why a certificate that decodes isn't one this library vouches for.
+    /// Why a certificate, request or CRL that decodes isn't one this library
+    /// vouches for (ADR 0083, rules 3 to 8).
+    ///
+    /// An extension's own error means that it is missing, holds other octets
+    /// than its profile gives, or has no place in the profile.
     ProfileError {
         /// The public key's octets aren't a key.
         Key => "the public key is malformed",
         /// The signature doesn't verify under the issuer's key.
         Signature => "the signature doesn't verify",
+        /// The subject isn't the expected name.
+        Subject => "not the expected subject",
+        /// The issuer isn't the expected name.
+        Issuer => "not the expected issuer",
+        /// A leaf's certificate lives longer than 7 days.
+        Lifetime => "lives too long",
+        /// An extension that is critical and shouldn't be, or the other way
+        /// round.
+        Critical => "an extension has the wrong criticality",
+        /// An extension that no ASPIS certificate has.
+        UnknownExtension => "an extension outside the profile",
+        /// `basicConstraints`.
+        BasicConstraints => "basicConstraints isn't the profile's",
+        /// `keyUsage`.
+        KeyUsage => "keyUsage isn't the profile's",
+        /// `subjectAltName`.
+        SubjectAltName => "subjectAltName isn't the profile's",
+        /// `nameConstraints`.
+        NameConstraints => "nameConstraints isn't the profile's",
+        /// `extKeyUsage`.
+        ExtendedKeyUsage => "extKeyUsage isn't the profile's",
+        /// `certificatePolicies`.
+        CertificatePolicies => "certificatePolicies isn't the profile's",
+        /// `subjectKeyIdentifier`, which must be the certified key's.
+        SubjectKeyId => "subjectKeyIdentifier isn't the key's",
+        /// `authorityKeyIdentifier`, which must be the issuer's key's. A
+        /// CRL's too.
+        AuthorityKeyId => "authorityKeyIdentifier isn't the issuer's",
+        /// `authorityInfoAccess`.
+        AuthorityInfoAccess => "authorityInfoAccess isn't the profile's",
+        /// `cRLDistributionPoints`.
+        CrlDistributionPoints => "cRLDistributionPoints isn't the profile's",
+        /// `noRevAvail`.
+        NoRevAvail => "noRevAvail isn't the profile's",
     }
 }
 
@@ -153,3 +209,70 @@ errors! {
         Time => "time out of range",
     }
 }
+
+/// Why the writer refused a specification, or a signature (ADR 0083, rule
+/// 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// What it would write doesn't decode: something is too long, too many
+    /// or repeated.
+    Decode(DecodeError),
+    /// What it would write isn't in the profile, or the signature isn't the
+    /// issuer's.
+    Profile(ProfileError),
+    /// A number can't be written.
+    Number(NumberError),
+    /// A CA's name with another role than the specification's.
+    Role,
+    /// A name in another realm than the issuer's, or, in a
+    /// cross-certificate, in the same one.
+    Realm,
+    /// It would be valid after its issuer's own certificate has expired.
+    Outlives,
+    /// The certified key is one that signs certificates here: the issuer's,
+    /// or a node's genesis key (ADR 0020, rules 1 and 4).
+    KeyReuse,
+    /// The object ID isn't a node's or a workload's, whichever the
+    /// certificate is for.
+    ObjectId,
+    /// Not 1 to 16 DNS names, or a name that is repeated, malformed or
+    /// outside the realm's domain. A wildcard is malformed.
+    Host,
+}
+
+impl From<DecodeError> for WriteError {
+    fn from(error: DecodeError) -> Self {
+        Self::Decode(error)
+    }
+}
+
+impl From<ProfileError> for WriteError {
+    fn from(error: ProfileError) -> Self {
+        Self::Profile(error)
+    }
+}
+
+impl From<NumberError> for WriteError {
+    fn from(error: NumberError) -> Self {
+        Self::Number(error)
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Decode(error) => return error.fmt(f),
+            Self::Profile(error) => return error.fmt(f),
+            Self::Number(error) => return error.fmt(f),
+            Self::Role => "not the role of this certificate",
+            Self::Realm => "a name in the wrong realm",
+            Self::Outlives => "outlives its issuer's certificate",
+            Self::KeyReuse => "the key already signs certificates",
+            Self::ObjectId => "not the object ID of such a principal",
+            Self::Host => "not 1 to 16 DNS names in the realm's domain",
+        })
+    }
+}
+
+impl core::error::Error for WriteError {}

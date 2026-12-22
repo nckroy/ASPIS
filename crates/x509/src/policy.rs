@@ -12,8 +12,8 @@ use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{Class, ObjectId};
 use der::oid::Arc;
 
-use crate::NumberError;
 use crate::oid::{ANY_POLICY, Oid};
+use crate::{NumberError, Role};
 
 /// The arcs above every enterprise number, 1.3.6.1.4.1.
 const ENTERPRISES: [Arc; 6] = [1, 3, 6, 1, 4, 1];
@@ -166,5 +166,26 @@ impl RealmPolicy {
     /// The policy of HTTPS servers and the HTTPS CA.
     pub const fn servers(&self) -> &Oid {
         &self.servers
+    }
+
+    /// The policy in the certificate of a CA with this role. The root and
+    /// the tree-signing key have none.
+    pub const fn of(&self, role: Role) -> Option<&Oid> {
+        match role {
+            Role::RpcCa => Some(&self.nodes),
+            Role::HttpsCa => Some(&self.servers),
+            Role::Root | Role::Tree => None,
+        }
+    }
+
+    /// Whether `policy` may be the one a CA with this role has, in a realm
+    /// whose policies aren't known: its last arc is the role's.
+    pub(crate) fn may_be_of(policy: &Oid, role: Role) -> bool {
+        let last = match role {
+            Role::RpcCa => NODES,
+            Role::HttpsCa => SERVERS,
+            Role::Root | Role::Tree => return false,
+        };
+        policy.arcs().last() == Some(last)
     }
 }

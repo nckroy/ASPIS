@@ -88,6 +88,16 @@ impl Validity {
         })
     }
 
+    /// The period of a certificate issued at `now` that lives `life`
+    /// seconds, at least 1: it starts [`life::BACKDATE`] seconds before
+    /// `now`, inside the life. Gives [`NumberError::Time`] if an end is out
+    /// of range.
+    pub fn issued(now: UnixTime, life: i64) -> Result<Self, NumberError> {
+        let not_before = now.plus(-life::BACKDATE)?;
+        let not_after = not_before.plus(life.checked_sub(1).ok_or(NumberError::Time)?)?;
+        Self::new(not_before, not_after).ok_or(NumberError::Time)
+    }
+
     /// The first second.
     pub const fn not_before(&self) -> UnixTime {
         self.not_before
