@@ -11,7 +11,7 @@
 //! chunk that adds a call has to say what it does before its tests pass.
 //! Until then no program calls it.
 
-use crate::pool::{Seed, Window};
+use crate::pool::{DEVICE_IO, Seed, Window};
 use crate::sandbox::{ARENA_BUDGET_US, MAX_STEP_INTERVAL, PERIOD_US, POOL_MCP, VICTIMS_BUDGET_US};
 use crate::table::{Method, kind::*};
 
@@ -169,7 +169,7 @@ const IO_ADDRESS: (&str, Role) = (
         (1 << 20) + PAGE,
         (1 << 20) + 4 * PAGE,
         (1 << 21) - PAGE,
-        1 << 30,
+        DEVICE_IO,
         (1 << 48) - PAGE,
         (1 << 20) - PAGE,
         1 << 48,

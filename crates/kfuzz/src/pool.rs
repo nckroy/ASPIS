@@ -293,3 +293,7 @@ impl Window {
 pub const WINDOW_PAGES: u64 = 16;
 /// The octets of each [`Window`].
 pub const WINDOW_BYTES: u64 = WINDOW_PAGES * 4096;
+
+/// The I/O address at which the supervisor maps a page for the pool's device,
+/// one of those a program's calls name.
+pub const DEVICE_IO: u64 = 1 << 30;

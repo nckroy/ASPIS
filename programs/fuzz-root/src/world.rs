@@ -1133,7 +1133,10 @@ impl Pool<'_, '_> {
 
     /// The pool's device: two global calls every program makes, device
     /// control narrowed to [`DMA_REQUESTER`] and the device from it. Its
-    /// object is from the bank, so it is gone before the next program's.
+    /// object is from the bank, so it is gone before the next program's. One
+    /// page of the arena's is mapped for it at [`pool::DEVICE_IO`]: a random
+    /// program seldom maps memory and then names the same address again, so
+    /// without it `resolve` and `unmap` would hardly ever return ok.
     fn device(&mut self) -> Device {
         let lab = &mut *self.lab;
         let (control, made) = (slot(&mut lab.slots), slot(&mut lab.slots));
@@ -1153,7 +1156,13 @@ impl Pool<'_, '_> {
         note(&mut lab.tally, ("device", "make_device"), &r);
         must("make the pool's device", r);
         self.copy(Seed::Device, made.address);
-        Device::from(Slot(made.address))
+        let device_ = Device::from(Slot(made.address));
+        let page = self.lab.make_memory(self.arena, 1);
+        let read = device::types::Access::READ;
+        let r = device::Calls::map(&device_, Slot(page.address), pool::DEVICE_IO, 0, 1, read);
+        note(&mut self.lab.tally, ("device", "map"), &r);
+        must("map a page for the pool's device", r);
+        device_
     }
 
     /// One MSI vector's handler, on every core, which the pool's device
