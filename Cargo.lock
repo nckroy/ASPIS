@@ -749,6 +749,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-time"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-tree"
 version = "0.1.0"
 dependencies = [
