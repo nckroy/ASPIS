@@ -4,8 +4,8 @@
 //! The key service's records' reference model (C25), which
 //! [`crate::key_targets`] holds `aspis-keys` to.
 //!
-//! It is written from `interfaces/aspis/keys/record/v1.idl`'s comments and
-//! ADR 0070, rule 8, slow and plain. It takes nothing from `aspis-keys`,
+//! It is written from `interfaces/aspis/keys/record/v1.idl`'s comments,
+//! which ADR 0086, rules 2 to 4 cite, and ADR 0070, rule 8, slow and plain. It takes nothing from `aspis-keys`,
 //! the generated binding, `aspis-object-id`, `aspis-x509` or
 //! `aspis-crypto`: whether a record has the right form is the generated
 //! grammar's to say, and the hash is libcrux's.

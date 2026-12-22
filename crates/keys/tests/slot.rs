@@ -77,9 +77,10 @@ fn the_golden_records_are_written_the_same() {
 #[ignore = "it writes the golden file again"]
 fn rewrite_the_golden_file() {
     let mut out = String::from(
-        "# SPDX-FileCopyrightText: 2026 Nicole Roy\n\
-         # SPDX-License-Identifier: MPL-2.0\n\
-         #\n\
+        "# SPDX-FileCopyrightText: 2026 Nicole Roy\n# SPDX-License-Identifier: MPL-2.0\n",
+    );
+    out.push_str(
+        "#\n\
          # Records of aspis.keys.record/1, made of aspis-x509's test keys, which\n\
          # are public and protect nothing. tests/common/mod.rs makes them.\n",
     );

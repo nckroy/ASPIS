@@ -7,7 +7,7 @@ edition 2026;
 //! which hold every other key. It has types and no methods, and nobody
 //! serves it.
 //!
-//! C25 writes it. It stays unpublished until C36 has used it. The crate
+//! C25 writes it (ADR 0086, rules 2 and 3). It stays unpublished until C36 has used it. The crate
 //! `aspis-keys` reads and writes the records, and checks what a field may
 //! hold beyond its type.
 //!
@@ -64,7 +64,8 @@ interface record {
     }
 
     /// The one thing a key is for. It fixes the context that every signature
-    /// by the key is made with, so that none is good for anything else.
+    /// by the key is made with. Three purposes share the empty context, so what
+    /// keeps their signatures apart is that each has a key of its own.
     enum purpose: u8 {
         /// The node's operational key, which the genesis key certifies (ADR
         /// 0029). Empty context.

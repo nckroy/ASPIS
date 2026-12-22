@@ -2,25 +2,26 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The node's key service, but for its threads, its messages and its memory:
-//! what it stores, what each of its keys is for, and what it does (C25; ADR
-//! 0021, rule 5; ADR 0069, rules 4 and 5).
+//! what it stores, what each of its keys is for, and what it does (C25). The
+//! design is in docs/decisions/0086-key-records-and-the-key-service.md and
+//! docs/decisions/0087-restores-copies-and-a-nodes-new-authority.md.
 //!
 //! What it does is [`Keys`], which is one thread's. Its program calls it
 //! for each message and whenever a wait ends:
 //!
 //! - [`service`]: the five phases, the start, and the methods of
 //!   `aspis.keys` and `aspis.keys.manage`.
-//! - [`decide`]: whether a start finds this machine's own disk.
+//! - [`decide`]: whether a start finds this machine's own disk (ADR 0087).
 //! - [`world`]: the traits for all that is outside.
 //! - [`job`]: how the search for a key is asked of a second thread.
 //! - [`scheme`]: the signatures.
 //!
 //! What it stores:
 //!
-//! - [`slot`]: the genesis slot (ADR 0077, rule 4). It holds the node's
+//! - [`slot`]: the genesis slot (ADR 0086, rule 2). It holds the node's
 //!   genesis key, a wrapping key for each other key, and what tells this
 //!   machine from a copy of its disk.
-//! - [`row`]: a row of the key table. Its private key is encrypted under
+//! - [`row`]: a row of the key table (ADR 0086, rule 3). Its private key is encrypted under
 //!   the row's own wrapping key, so taking that key out of the slot ends
 //!   the row's.
 //! - [`purpose`]: the one thing that a key signs, and the context that every

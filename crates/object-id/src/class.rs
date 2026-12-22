@@ -50,7 +50,7 @@ impl Class {
     /// class of its own because a group never logs in: no token's subject
     /// is one.
     pub const GROUP: Class = Class(0x000d);
-    /// A key that a node's key service holds (C25). `0x000e` is kept for a
+    /// A key that a node's key service holds (C25; ADR 0086, rule 3). `0x000e` is kept for a
     /// trust registration's class, which C36 settles.
     pub const KEY: Class = Class(0x000f);
     /// An app (ADR 0026, rule 2).

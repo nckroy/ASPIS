@@ -36,7 +36,7 @@ These come from the project brief and aren't re-decided here:
 
 | # | Decision | Status | Date |
 |---|---|---|---|
-| [0001](0001-object-identifiers.md) | Object identifiers: 256 bits, self-certifying, no clock | Accepted | 2026-11-24, updated 2026-12-01 |
+| [0001](0001-object-identifiers.md) | Object identifiers: 256 bits, self-certifying, no clock | Accepted | 2026-11-24, updated 2026-12-22 |
 | [0002](0002-capability-security-model.md) | Capabilities in the kernel; object IDs are names | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0003](0003-hybrid-post-quantum-cryptography.md) | Hybrid post-quantum cryptography | Accepted | 2026-11-24, updated 2026-12-23 |
 | [0004](0004-network-transparency-and-failure.md) | Network transparency: scope and failure semantics | Accepted | 2026-11-24 |
@@ -121,5 +121,7 @@ These come from the project brief and aren't re-decided here:
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Proposed | 2026-12-21, updated 2026-12-22 |
 | [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Proposed | 2026-12-21, updated 2026-12-22 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Proposed | 2026-12-21, updated 2026-12-22 |
+| [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Proposed | 2026-12-22 |
+| [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22 |
 | [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23 |

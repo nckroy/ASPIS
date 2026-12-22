@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The genesis slot (ADR 0077, rule 4): the node's identity, the key that
+//! The genesis slot (ADR 0077, rule 4; ADR 0086, rule 2): the node's identity, the key that
 //! each row of the key table is encrypted under, and what tells this machine
 //! from a copy of its disk.
 

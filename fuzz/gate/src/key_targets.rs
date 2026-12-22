@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The key service's target (C25; ADR 0021, rule 5; ADR 0068, rules 4 and
-//! 5), `key-record`, over `aspis-keys`: the genesis slot, and a page of the
+//! The key service's target (C25; ADR 0086, rules 2 to 4; ADR 0068, rules 4
+//! and 5), `key-record`, over `aspis-keys`: the genesis slot, and a page of the
 //! key table.
 //!
 //! Both come from a disk that anybody may have written to. So every input

@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-keys"
-description = "The key service's records and logic: the genesis slot, the rows of wrapped keys, and what it does with them (ADR 0021, ADR 0069)"
+description = "The key service's records and logic: the genesis slot, the rows of wrapped keys, and what it does with them (ADR 0086, ADR 0087)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
