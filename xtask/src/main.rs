@@ -1390,6 +1390,8 @@ fn host_tests() {
                 "-p",
                 "aspis-gpt",
                 "-p",
+                "aspis-x509",
+                "-p",
                 "xtask",
             ]),
     );
@@ -2705,6 +2707,8 @@ fn lint() {
         "-p",
         "aspis-gpt",
         "-p",
+        "aspis-x509",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -2835,14 +2839,14 @@ fn lint() {
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
     // drivers', and aspis-driver, which all of them share (C20b),
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
-    // sweep (C83), aspis-manager, what object managers share,
-    // aspis-names, the name service's logic (C23), aspis-entropy, the
-    // entropy service's logic, with the seed hook that test builds turn on,
-    // aspis-random, its clients' (C21), aspis-display, a display driver's
-    // (C24), aspis-seal, how a node's keys are sealed, without its `testing`
-    // feature (C25), aspis-unlock, what the stub does with the disk's
-    // passphrase (C22), and aspis-panic-record, what the kernel's panic path
-    // writes with (C73).
+    // sweep (C83), aspis-manager, what object managers share, aspis-names, the
+    // name service's logic (C23), aspis-entropy, the entropy service's logic,
+    // with the seed hook that test builds turn on, aspis-random, its clients'
+    // (C21), aspis-display, a display driver's (C24), aspis-seal, how a node's
+    // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
+    // the stub does with the disk's passphrase (C22), aspis-panic-record, what
+    // the kernel's panic path writes with (C73), and aspis-x509, the X.509
+    // library, without its `testing` feature (C28).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2866,6 +2870,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-unlock"])
+            .args(["-p", "aspis-x509"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
