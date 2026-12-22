@@ -499,9 +499,9 @@ jobs:
           KSCHED_RUNS_SCALE: "20"
       # The key service's lives against models of its disk, its entropy and
       # its search (C25), which have a variable of their own: a life is
-      # long, and 20,000 took 177 seconds on one thread of a developer's
-      # machine. 3,000 take about half a minute there. The step comes after
-      # the others, so that a slow night can't take their time.
+      # long: 3,000 took 50 seconds on one thread of a developer's busy
+      # machine, and 20,000 took 362. The step comes after the others, so
+      # that a slow night can't take their time.
       - name: Seeded key-service lives, 3 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 5
