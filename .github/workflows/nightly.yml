@@ -14,7 +14,8 @@
 # crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
-# seeded host tests at 20 times their per-change runs.
+# seeded host tests at 20 times their per-change runs, and crates/store's
+# at 5 times.
 
 name: Nightly
 
