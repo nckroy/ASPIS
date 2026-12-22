@@ -45,8 +45,8 @@ macro_rules! repo_grammar {
 /// C09's `object-id`, the ID text form (ADR 0070, rule 2), comes right
 /// after `core`, before any grammar that uses it. C18's `call-header` is
 /// the reference its `call-` targets agree with, C28's `identity-uri`
-/// is an input to C06's checker, and C27's `authorization-tree` is the
-/// tree's format (ADR 0084).
+/// is an input to C06's checker, as C75's `net-settings` is, and C27's
+/// `authorization-tree` is the tree's format (ADR 0084).
 /// C07's grammars (`json`, `names`, `idl`, `idl-lock`) are here as
 /// inputs to C06's checker, and `names` and `idl` as the references
 /// `idl-names` and `idl-front-end` agree with. C23's `namespace` (ADR 0078) is
@@ -68,6 +68,7 @@ pub const GRAMMARS: &[RepoGrammar] = &[
     repo_grammar!("idl", "grammars"),
     repo_grammar!("idl-lock", "grammars"),
     repo_grammar!("identity-uri", "grammars"),
+    repo_grammar!("net-settings", "grammars"),
     repo_grammar!("vocabulary", "crates/abnf/tests/data"),
 ];
 

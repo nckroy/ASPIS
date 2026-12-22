@@ -28,7 +28,11 @@ test-flows = []
 # A node's authority is a UUID. No cryptography comes with it.
 aspis-object-id.workspace = true
 
+# `abnf` checks the settings against their grammar, and `kargs` that each can
+# be a kernel argument.
 [dev-dependencies]
+abnf.workspace = true
+kargs.workspace = true
 aspis-net = { path = ".", features = ["testing", "test-flows"] }
 
 [lints]
@@ -57,3 +61,7 @@ path = "tests/flows.rs"
 [[test]]
 name = "locator"
 path = "tests/locator.rs"
+
+[[test]]
+name = "settings"
+path = "tests/settings.rs"

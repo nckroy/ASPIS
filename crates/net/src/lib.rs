@@ -15,7 +15,8 @@
 //! - [`send`]: the frames that a node sends;
 //! - [`policy`]: who may use UDP, on which port and with whom;
 //! - [`flows`]: which session has each of those ports now;
-//! - [`locator`]: the addresses to try for another node.
+//! - [`locator`]: the addresses to try for another node;
+//! - [`settings`]: what an operator sets.
 //!
 //! **The wire is hostile.** Nothing is answered while a frame is checked.
 //! A node sends no ICMPv6 errors, so nobody can use it to reflect traffic
@@ -45,6 +46,7 @@ mod octets;
 pub mod policy;
 mod receive;
 pub mod send;
+pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 
