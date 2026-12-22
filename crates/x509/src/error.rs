@@ -276,3 +276,95 @@ impl fmt::Display for WriteError {
 }
 
 impl core::error::Error for WriteError {}
+
+/// Why a certificate isn't good for the purpose it was shown for (ADR 0083,
+/// rule 1).
+///
+/// The checks run in a fixed order, the cheap ones first and the signatures
+/// last. When no candidate leads to the root, the error is that of the
+/// candidate that got furthest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathError {
+    /// More than 8 candidate CA certificates. None was looked at.
+    TooManyCandidates,
+    /// The time is outside the root's dates.
+    RootDates,
+    /// The certificate isn't one of the purpose's profile, or its signature
+    /// isn't its issuer's.
+    Certificate(ProfileError),
+    /// The certificate names another realm than the one the peer should be
+    /// in. An HTTPS server's must be the root's own.
+    Realm,
+    /// The certified object is of another kind than the purpose's: a
+    /// workload where a node should be, or the other way round.
+    Principal,
+    /// The certificate doesn't have the host that was asked for.
+    Host,
+    /// The time is outside the certificate's dates.
+    Dates,
+    /// No candidate has the name and the key identifier of the issuer.
+    NoIssuer,
+    /// The issuer's certificate isn't one of a CA's profile under this root,
+    /// or its signature isn't the root's.
+    Ca(ProfileError),
+    /// The time is outside the dates of the issuer's certificate.
+    CaDates,
+    /// The certificate has another policy than its issuer's.
+    Policy,
+    /// The certified key is the genesis key that signed the certificate.
+    KeyReuse,
+    /// The authorization tree doesn't list the certificate.
+    NotListed,
+    /// The certificate was revoked.
+    Revoked,
+    /// The revocation list is another root's.
+    Crl,
+}
+
+impl PathError {
+    /// How far the candidate got that failed with this error.
+    fn stage(self) -> u8 {
+        match self {
+            Self::Ca(ProfileError::Signature) => 4,
+            Self::Policy => 3,
+            Self::CaDates => 2,
+            Self::Ca(_) => 1,
+            _ => 0,
+        }
+    }
+
+    /// The error of the candidate that got further. The earlier one wins a
+    /// tie.
+    pub(crate) fn further(self, other: Self) -> Self {
+        if other.stage() > self.stage() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooManyCandidates => "more than 8 candidate CA certificates",
+            Self::RootDates => "outside the root's dates",
+            Self::Certificate(error) => return error.fmt(f),
+            Self::Realm => "a name in the wrong realm",
+            Self::Principal => "not a principal of this kind",
+            Self::Host => "not a certificate for this host",
+            Self::Dates => "outside the certificate's dates",
+            Self::NoIssuer => "no candidate is the issuer",
+            Self::Ca(error) => return write!(f, "the issuer's certificate: {error}"),
+            Self::CaDates => "outside the dates of the issuer's certificate",
+            Self::Policy => "not the issuer's policy",
+            Self::KeyReuse => "the genesis key certifies itself",
+            Self::NotListed => "not in the authorization tree",
+            Self::Revoked => "revoked",
+            Self::Crl => "another root's revocation list",
+        })
+    }
+}
+
+impl core::error::Error for PathError {}

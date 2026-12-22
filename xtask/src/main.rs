@@ -753,6 +753,16 @@ const TEST_MARKERS: [&[u8]; 16] = [
     WEAK_COST_MARKER,
 ];
 
+/// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
+/// number that RFC 5612 reserves for documentation, which aspis-x509's
+/// tests use because ASPIS has none of its own yet (ADR 0083, rule 9). No
+/// production image holds them.
+///
+/// It isn't one of the [`TEST_MARKERS`], which every test image must hold
+/// ([`check_test_markers`]): no program links the library's `testing`
+/// feature.
+const EXAMPLE_NUMBER: [u8; 8] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xfd, 0x59];
+
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
 /// offset.
 fn svc(n: u16) -> [u8; 4] {
@@ -1075,11 +1085,12 @@ fn check_test_markers() {
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
-/// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
-/// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
-/// (`hlt #0xf000`) in what it loads ([`loaded`], and for `initfs.img`,
-/// [`initfs_loaded`]). Fails too if it has a passphrase of the tests
-/// ([`no_phrase`]), or if `initfs.img` has no root server (ADR 0073, rule 10).
+/// any of the [`TEST_MARKERS`] or the [`EXAMPLE_NUMBER`] anywhere in it, or
+/// the test trap's `svc #0x7e57`, the UART read's `svc #0x1f01` or a
+/// semihosting call (`hlt #0xf000`) in what it loads ([`loaded`], and for
+/// `initfs.img`, [`initfs_loaded`]). Fails too if it has a passphrase of the
+/// tests ([`no_phrase`]), or if `initfs.img` has no root server (ADR 0073,
+/// rule 10).
 fn check_production() {
     let out = Flavor::Production.out();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
@@ -1100,6 +1111,11 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
                 String::from_utf8_lossy(marker)
             ));
         }
+    }
+    if has_marker(bytes, &EXAMPLE_NUMBER) {
+        return Err(format!(
+            "{name} holds 1.3.6.1.4.1.32473, the enterprise number for documentation"
+        ));
     }
     let code = if name == "initfs.img" {
         initfs_loaded(bytes)?
@@ -2236,33 +2252,9 @@ const CRYPTO_QUIC_USERS: &[&str] = &["fuzz/gate/Cargo.toml"];
 /// Fails if a manifest outside [`CRYPTO_QUIC_USERS`] turns on aspis-crypto's
 /// `quic` feature. Cargo merges features across a build, so naming `quic`
 /// anywhere can bring AES-128 to every crate built beside it.
-///
-/// The check reads each manifest as text, so it errs on the side of
-/// failing: a manifest fails if it forwards `aspis-crypto/quic` (or
-/// `aspis-crypto?/quic`), or if it names aspis-crypto at all and has a
-/// `"quic"` string outside a comment. A manifest that fails only because
-/// another crate has a `quic` feature belongs to QUIC code anyway, and
-/// goes on the list.
 fn check_crypto_quic_users() {
-    let manifests = grammars::tracked(&["*Cargo.toml"]);
-    for path in manifests
-        .iter()
-        .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.toml"))
-        .filter(|p| *p != "crates/crypto/Cargo.toml")
-        .filter(|p| !CRYPTO_QUIC_USERS.contains(&p.as_str()))
-    {
-        let text =
-            fs::read_to_string(root().join(path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
-        let lines: Vec<&str> = text
-            .lines()
-            .map(|l| l.split_once('#').map_or(l, |(code, _)| code))
-            .collect();
-        let forwards = lines
-            .iter()
-            .any(|l| l.contains("aspis-crypto/quic") || l.contains("aspis-crypto?/quic"));
-        let names_crypto = lines.iter().any(|l| l.contains("aspis-crypto"));
-        let names_quic = lines.iter().any(|l| l.contains("\"quic\""));
-        if forwards || (names_crypto && names_quic) {
+    for path in manifests_naming("aspis-crypto", "quic") {
+        if path != "crates/crypto/Cargo.toml" && !CRYPTO_QUIC_USERS.contains(&path.as_str()) {
             fail(format!(
                 "{path} may turn on aspis-crypto's `quic` feature, which reaches AES-128; \
                  only the manifests in xtask's CRYPTO_QUIC_USERS may (ADR 0069, rule 2)"
@@ -2511,34 +2503,75 @@ fn names_feature(text: &str, package: &str, feature: &str) -> bool {
         || (holds(package) && holds(&format!("\"{feature}\"")))
 }
 
+/// Whether the manifest `path` may turn on aspis-x509's `testing` feature:
+/// its own, for its tests, and the fuzz workspace's, which reach no
+/// product crate.
+fn may_test_x509(path: &str) -> bool {
+    path == "crates/x509/Cargo.toml" || path.starts_with("fuzz/")
+}
+
+/// Fails if a manifest that [`may_test_x509`] doesn't allow turns on
+/// aspis-x509's `testing` feature: it has the enterprise number for
+/// documentation, and a path validator that takes any signature check (ADR
+/// 0083, rule 9).
+fn check_x509_testing_users() {
+    for path in manifests_naming("aspis-x509", "testing") {
+        if !may_test_x509(&path) {
+            fail(format!(
+                "{path} may turn on aspis-x509's `testing` feature; only crates/x509 and fuzz/ may"
+            ));
+        }
+    }
+}
+
 /// Fails if aspis-crypto's tree, with every feature, for the target
 /// without std, holds a crate of [`CRYPTO_FORBIDDEN`] (ADR 0069, rule 1).
 fn crypto_dependencies() {
-    let mut crates = cargo_tree(&[
-        "-p",
+    let count = no_std_tree(
         "aspis-crypto",
-        "--all-features",
-        "--target",
-        "aarch64-unknown-none",
-        "-e",
-        "normal",
-    ]);
-    crates.retain(|name| name != "aspis-crypto");
+        &["--all-features"],
+        CRYPTO_FORBIDDEN,
+        "ADR 0069, rule 1",
+    );
+    eprintln!("xtask: aspis-crypto's {count} crates bring in no std or randomness");
+}
+
+/// The crates that aspis-x509 must not bring in besides
+/// [`CRYPTO_FORBIDDEN`] (ADR 0083, rules 2 and 12): `sha1`, which
+/// x509-cert's `builder` feature takes; `cms`, whose format ASPIS writes
+/// and reads itself; and `certval`, the oracle, which is the fuzz
+/// workspace's alone.
+const X509_FORBIDDEN: &[&str] = &["sha1", "cms", "certval"];
+
+/// Fails if aspis-x509's tree, as a program links it, holds a crate of
+/// [`CRYPTO_FORBIDDEN`] or [`X509_FORBIDDEN`].
+fn x509_dependencies() {
+    let forbidden = [CRYPTO_FORBIDDEN, X509_FORBIDDEN].concat();
+    let count = no_std_tree("aspis-x509", &[], &forbidden, "ADR 0083, rule 2");
+    eprintln!("xtask: aspis-x509's {count} crates bring in no std, randomness or other X.509 code");
+}
+
+/// The number of crates `package` depends on, built with the arguments
+/// `features` for the target without std. Fails if one of them is
+/// `forbidden`, which `rule` says.
+fn no_std_tree(package: &str, features: &[&str], forbidden: &[&str], rule: &str) -> usize {
+    let mut args = vec!["-p", package, "--target", "aarch64-unknown-none"];
+    args.extend(["-e", "normal"]);
+    args.extend(features);
+    let mut crates = cargo_tree(&args);
+    crates.retain(|name| name != package);
     let found: Vec<&str> = crates
         .iter()
         .map(String::as_str)
-        .filter(|name| CRYPTO_FORBIDDEN.contains(name))
+        .filter(|name| forbidden.contains(name))
         .collect();
     if !found.is_empty() {
         fail(format!(
-            "aspis-crypto depends on {} (ADR 0069, rule 1)",
+            "{package} depends on {} ({rule})",
             found.join(", ")
         ));
     }
-    eprintln!(
-        "xtask: aspis-crypto's {} crates bring in no std or randomness",
-        crates.len()
-    );
+    crates.len()
 }
 
 /// Fails if anything a production image is built from depends on
@@ -2751,6 +2784,7 @@ fn lint() {
     check_store_testing_users();
     check_test_start_users();
     check_seal_testing_users();
+    check_x509_testing_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
             cargo()
@@ -2815,6 +2849,14 @@ fn lint() {
             );
         }
     }
+    // aspis-x509 as a program links it, without its `testing` feature,
+    // which its own tests turn on in the run above (C28).
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-x509", "--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // The crates the catalog and generated bindings run are no_std (ADR
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
     // klog, the kernel's: build them for a target without std, so a
@@ -2912,6 +2954,7 @@ fn lint() {
             .args(["--", "-D", "warnings"]),
     );
     crypto_dependencies();
+    x509_dependencies();
     production_dependencies();
     // The kernel and the stub need the build's inputs: lint against them.
     let out = build(Flavor::Production);
@@ -3412,6 +3455,23 @@ mod tests {
         let hook = include_str!("../../crates/entropy/src/hook.rs");
         assert!(hook.contains("*b\"ASPIS-ENTROPY-HOOK\""));
 
+        // The enterprise number for documentation, inside a certificate
+        // policy, say, or as a constant of a program's.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, &EXAMPLE_NUMBER);
+        let planted = image_with(w.build());
+        let e = production_image("initfs.img", &planted).unwrap_err();
+        assert!(e.contains("32473"), "{e}");
+        // Its neighbor isn't it.
+        let mut neighbor = EXAMPLE_NUMBER;
+        neighbor[7] += 1;
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, &neighbor);
+        assert_eq!(
+            production_image("initfs.img", &image_with(w.build())),
+            Ok(())
+        );
+
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
         assert!(e.starts_with("initfs.img: "), "{e}");
@@ -3749,6 +3809,53 @@ mod tests {
         }
     }
 
+    /// The marker's octets are what a certificate has for 1.3.6.1.4.1.32473:
+    /// 1.3 in one octet, then each arc in groups of 7 bits.
+    #[test]
+    fn the_example_numbers_octets() {
+        let arcs = [6u32, 1, 4, 1, 32473];
+        let mut octets = vec![40 + 3];
+        for arc in arcs {
+            let groups = (0..5).rev().map(|i| (i, (arc >> (7 * i) & 0x7f) as u8));
+            octets.extend(
+                groups
+                    .skip_while(|&(i, group)| i > 0 && group == 0)
+                    .map(|(i, group)| if i > 0 { group | 0x80 } else { group }),
+            );
+        }
+        assert_eq!(octets, EXAMPLE_NUMBER);
+    }
+
+    #[test]
+    fn a_manifest_that_turns_on_x509s_testing_is_found() {
+        let names = |text| names_feature(text, "aspis-x509", "testing");
+        assert!(names(
+            "aspis-x509 = { workspace = true, features = [\"testing\"] }"
+        ));
+        assert!(names("tests = [\"aspis-x509/testing\"]"));
+        assert!(names("tests = [\"aspis-x509?/testing\"]"));
+        assert!(names(
+            "[dependencies.aspis-x509]\npath = \"x\"\nfeatures = [\"testing\"]"
+        ));
+        assert!(!names("aspis-x509.workspace = true # never \"testing\""));
+        assert!(!names(
+            "aspis-call = { path = \"x\", features = [\"testing\"] }"
+        ));
+
+        for allowed in ["crates/x509/Cargo.toml", "fuzz/gate/Cargo.toml"] {
+            assert!(may_test_x509(allowed), "{allowed}");
+        }
+        for refused in [
+            "Cargo.toml",
+            "crates/x509-more/Cargo.toml",
+            "programs/fuzz/Cargo.toml",
+        ] {
+            assert!(!may_test_x509(refused), "{refused}");
+        }
+        // The check sees the crate's own manifest, so it isn't blind.
+        assert!(manifests_naming("aspis-x509", "testing").contains("crates/x509/Cargo.toml"));
+    }
+
     /// A PE image of the sections `(name, raw data)`, with no optional
     /// header: what `loaded` reads of the stub.
     fn pe(sections: &[(&[u8; 8], &[u8])]) -> Vec<u8> {
@@ -3784,6 +3891,10 @@ mod tests {
         assert_eq!(parts, [&[1u8; 8][..]]);
         assert!(!holds(&parts, trap));
         assert_eq!(production_image("aspis.efi", &image), Ok(()));
+        // The enterprise number for documentation is found in any section.
+        let image = pe(&[(b".rdata\0\0", &[&[7; 3], &EXAMPLE_NUMBER[..]].concat())]);
+        let e = production_image("aspis.efi", &image).unwrap_err();
+        assert!(e.contains("32473"), "{e}");
         // The same octets in any other section are found.
         let image = pe(&[(b".text\0\0\0", &[1u8; 8]), (b".data\0\0\0", &trap)]);
         assert!(holds(&loaded(&image), trap));

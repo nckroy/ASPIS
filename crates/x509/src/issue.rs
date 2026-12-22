@@ -33,9 +33,6 @@ use crate::{
     Role, Serial, SerialNumber, Validity, WriteError,
 };
 
-/// The most DNS names of an HTTPS server's certificate.
-pub const MAX_HOSTS: usize = 16;
-
 /// What can be written and signed: a [`Certificate`], a
 /// [`Request`](crate::request::Request) or a [`Crl`](crate::crl::Crl).
 pub trait Signable: sealed::Object {}
@@ -395,7 +392,7 @@ fn principal(
 pub struct ServerSpec<'a> {
     /// The HTTPS CA.
     pub ca: &'a CaCertificate,
-    /// Its DNS names, 1 to [`MAX_HOSTS`], in the realm's domain.
+    /// Its DNS names, 1 to [`profile::MAX_HOSTS`], in the realm's domain.
     pub hosts: &'a [&'a str],
     /// The server's key.
     pub key: &'a CompositeVerifyingKey,
@@ -410,12 +407,7 @@ impl ServerSpec<'_> {
         let ca = self.ca;
         check_role(ca.name(), Role::HttpsCa)?;
         check_issuer(self.key, &self.validity, ca.key(), ca.validity())?;
-        let realm = ca.name().realm();
-        let repeated = |i: usize, host| self.hosts.iter().take(i).any(|before| before == host);
-        if !(1..=MAX_HOSTS).contains(&self.hosts.len())
-            || (self.hosts.iter().enumerate())
-                .any(|(i, host)| !realm.covers(host) || repeated(i, host))
-        {
+        if !profile::are_hosts_of(ca.name().realm(), self.hosts) {
             return Err(WriteError::Host);
         }
         Ok(Profile::server(

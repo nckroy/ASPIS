@@ -24,8 +24,10 @@
 //! anything outside the profile ([`issue`], rule 2). It holds no private
 //! key: the caller signs.
 //!
-//! Still to come with C28: the path validator. Until then nothing here says
-//! that a leaf's certificate is good for anything.
+//! Whether a peer's certificate is good for a purpose is [`path`]'s to say
+//! (rule 1), and its answer always asks for one more check: the
+//! authorization tree, or the root's revocation list. [`genesis`] checks the
+//! founding node's first certificate, which no CA issues (rule 3).
 //!
 //! `x509-cert` and `der` supply types and decoding. Every signature and
 //! hash is `aspis-crypto`'s (ADR 0069, rule 2). Everything here is public
@@ -56,11 +58,13 @@ mod certificate;
 pub mod crl;
 mod error;
 pub mod ext;
+pub mod genesis;
 mod identity;
 mod ids;
 pub mod issue;
 mod name;
 pub mod oid;
+pub mod path;
 pub mod policy;
 pub mod profile;
 pub mod request;
@@ -78,7 +82,7 @@ pub use bundle::Bundle;
 pub use ca::{CaCertificate, TrustAnchor};
 pub use certificate::Certificate;
 pub use crl::{Crl, VerifiedCrl};
-pub use error::{DecodeError, NameError, NumberError, ProfileError, WriteError};
+pub use error::{DecodeError, NameError, NumberError, PathError, ProfileError, WriteError};
 pub use identity::Identity;
 pub use ids::{KeyId, Serial, SerialNumber};
 pub use name::{CaName, MAX_ATTRIBUTE, MAX_RDNS, Name, RealmDomain, Role};
