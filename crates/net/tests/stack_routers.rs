@@ -409,3 +409,149 @@ fn the_search_for_routers() {
     assert_eq!(count_of(&go(&mut w, until, &[1]), 133), 0);
     assert!(!w.stack.is_alone());
 }
+
+/// A router that is no default router may say what is on the link (RFC 4861,
+/// section 4.2). That counts for as long as it says so, and half an hour
+/// more. A network larger than one link's is believed only from a router
+/// that is there.
+#[test]
+fn an_on_link_prefix_from_a_router_that_is_no_default_router() {
+    let mut w = settled(config());
+    w.frame(&announce(1, 1800, &prefix("2001:db8:1::")), w.now);
+    wait(&mut w, 3000, &[1]);
+    let peer = ip("2001:db8:2::5");
+    // Until then the way there is through the router.
+    assert_eq!(w.call(peer, w.now), Sent::Out);
+    let day = |of, length| prefix_option(ip(of), length, 0x80, 86_400, 86_400);
+    w.frame(&announce(2, 0, &day("2001:db8:2::", 64)), w.now);
+    let heard = w.now;
+    assert_eq!(w.call(peer, w.now), Sent::Parked);
+    taken(&mut w);
+    w.tick(w.now);
+    assert_eq!(asked(&taken(&mut w)), [peer]);
+    wait(&mut w, 60_000, &[1]);
+    assert_eq!(w.call(peer, w.now), Sent::Parked);
+    // It announces that again, and then no more.
+    go(&mut w, heard + 1700 * SECOND, &[1]);
+    w.frame(&announce(1, 1800, &[]), w.now);
+    w.frame(&announce(2, 0, &day("2001:db8:2::", 64)), w.now);
+    go(&mut w, heard + 3400 * SECOND, &[1]);
+    w.frame(&announce(1, 1800, &[]), w.now);
+    assert_eq!(w.call(peer, w.now), Sent::Parked);
+    go(&mut w, heard + 3500 * SECOND, &[1]);
+    assert_eq!(w.call(peer, w.now), Sent::Out);
+    // The whole Internet, a large network, and a single address.
+    for (of, length, sent) in [
+        ("::", 0, Sent::Out),
+        ("2001:db8:ffff::", 63, Sent::Out),
+        ("2001:db8:ffff::1", 128, Sent::Parked),
+    ] {
+        w.frame(&announce(2, 0, &day(of, length)), w.now);
+        assert_eq!(w.call(far(), w.now), sent, "{of}/{length}");
+    }
+    // And it can take that back.
+    let end = prefix_option(ip("2001:db8:ffff::1"), 128, 0x80, 0, 0);
+    w.frame(&announce(2, 0, &end), w.now);
+    assert_eq!(w.call(far(), w.now), Sent::Out);
+}
+
+/// `n` prefixes that nobody else has, for addresses and on the link.
+fn made_up(from: u16, n: u16) -> Vec<u8> {
+    let of = |n| Ipv6Addr::new(0x2001, 0xdb8, 0xbad, n, 0, 0, 0, 0);
+    let all = (from..from + n).map(|n| prefix_option(of(n), 64, 0xc0, u32::MAX, u32::MAX));
+    all.collect::<Vec<_>>().concat()
+}
+
+/// An address in use isn't pushed out by prefixes that somebody makes up,
+/// whether its router is no default router, or was said to be none any more
+/// in a forged announcement.
+#[test]
+fn made_up_prefixes_push_no_address_out() {
+    let own = ip("2001:db8:1::");
+    for lifetime in [0, 1800] {
+        let mut w = settled(config());
+        w.frame(&announce(1, lifetime, &prefix("2001:db8:1::")), w.now);
+        wait(&mut w, 3000, &[1]);
+        let address = w.address_in(own).unwrap();
+        w.frame(&announce(1, 0, &[]), w.now);
+        // At once, and then again and again, from many senders.
+        for n in 0..100u16 {
+            let router = 50 + (n % 100) as u8;
+            let lifetime = if n % 3 == 0 { 9000 } else { 0 };
+            w.frame(&announce(router, lifetime, &made_up(6 * n, 6)), w.now);
+            assert_eq!(w.address_in(own), Some(address), "{lifetime}, {n}");
+            // Its neighbors stay on the link too.
+            let peer = ip("2001:db8:1::5");
+            assert_ne!(w.call(peer, w.now), Sent::Refused(Refused::NoRoute));
+            wait(&mut w, 1500, &[1]);
+        }
+        assert_eq!(w.stack.addresses().count(), 7);
+    }
+}
+
+/// The addresses that were made up first are in the way of an honest router.
+/// They make room for its prefix, and once it has answered, its address stays
+/// although somebody says in its name that it stops.
+#[test]
+fn an_address_whose_router_answered_outlasts_made_up_ones() {
+    let own = ip("2001:db8:1::");
+    let mut w = settled(config());
+    w.frame(&announce(50, 0, &made_up(0, 6)), w.now);
+    wait(&mut w, 3000, &[]);
+    assert_eq!(w.used().count(), 7);
+    let honest = announce(1, 1800, &prefix("2001:db8:1::"));
+    w.frame(&honest, w.now);
+    wait(&mut w, 3000, &[1]);
+    let address = w.address_in(own).expect("no place for an honest prefix");
+    w.frame(&announce(1, 0, &[]), w.now);
+    for n in 1..50 {
+        w.frame(&announce(50, 0, &made_up(6 * n, 6)), w.now);
+        wait(&mut w, 2500, &[1]);
+        assert_eq!(w.address_in(own), Some(address), "{n}");
+    }
+}
+
+/// A forger that answers can hold 5 of the 6 places. The last address in use
+/// stays then, and the new prefix is turned away.
+#[test]
+fn the_last_address_in_use_stays() {
+    let own = ip("2001:db8:1::");
+    let mut w = two_routers();
+    w.frame(&announce(66, 9000, &made_up(0, 4)), w.now);
+    wait(&mut w, 3000, &[1, 2, 66]);
+    let address = w.address_in(own).unwrap();
+    w.frame(&announce(1, 0, &[]), w.now);
+    let refused = w.stack.counts().prefixes_refused;
+    w.frame(&announce(66, 9000, &made_up(9, 1)), w.now);
+    assert_eq!(w.address_in(own), Some(address));
+    assert!(w.stack.counts().prefixes_refused > refused);
+    // Half an hour later nobody has announced it, and it makes room.
+    for _ in 0..30 {
+        wait(&mut w, 60_000, &[1, 2, 66]);
+        w.frame(&announce(2, 1800, &prefix("2001:db8:2::")), w.now);
+        w.frame(&announce(66, 9000, &made_up(0, 4)), w.now);
+    }
+    w.frame(&announce(66, 9000, &made_up(9, 1)), w.now);
+    assert_eq!(w.address_in(own), None);
+}
+
+/// A forger that never answers can't push an address out whose router did,
+/// also when it says in both routers' names that they stop, and fills the
+/// other places with a router of its own that seems to be there.
+#[test]
+fn a_forger_that_never_answers_ends_no_proved_address() {
+    let mut w = two_routers();
+    wait(&mut w, 3000, &[1, 2]);
+    let own: Vec<_> = w.used().collect();
+    assert_eq!(own.len(), 3);
+    for n in 0..60u16 {
+        w.frame(&announce(1, 0, &[]), w.now);
+        w.frame(&announce(2, 0, &[]), w.now);
+        w.frame(&announce(66, 9000, &made_up(9 * n, 4)), w.now);
+        // Its addresses are in use after at most 2 s, and it counts for 3.
+        wait(&mut w, 2500, &[1, 2]);
+        w.frame(&announce(67, 9000, &made_up(9 * n + 4, 5)), w.now);
+        wait(&mut w, 1000, &[1, 2]);
+        assert!(own.iter().all(|ip| w.uses(*ip)), "round {n}");
+    }
+}

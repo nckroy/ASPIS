@@ -37,8 +37,8 @@ use crate::{
     groups::{Groups, When},
     keep::Keep,
     nd::{NdOption, PrefixInfo},
-    neighbors::{DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, Times},
-    policy::Row,
+    neighbors::{DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, REACHABLE, RETRANSMIT, Times},
+    policy::{PRODUCTION, Row},
     receive,
     send::{Outgoing, Path, write},
     time::{Clock, Limit, Random},
@@ -48,6 +48,14 @@ use crate::{
 pub const TIMERS: usize = 8;
 /// Most datagrams that wait for their neighbors' cards.
 pub const WAITING: usize = 16;
+
+// All sessions share the places for datagrams that wait and for neighbors
+// that haven't answered, so one client's calls to dead peers can use up the
+// other's. That is no harm while a production build has one flow. Whoever
+// adds a second one must first give each session its own share (ADR 0089,
+// rule 13).
+const _: () = assert!(PRODUCTION.len() == 1);
+
 /// Most of them that wait for one neighbor. A fifth takes the place of the
 /// first.
 pub const WAITING_FOR_ONE: usize = 4;
@@ -344,6 +352,8 @@ pub struct Stack {
     mtu: usize,
     hop_limit: u8,
     times: Times,
+    /// The router that announced them. They end with it.
+    times_from: Option<usize>,
     own: [Option<Own>; ADDRESSES],
     on_link: [Option<OnLink>; PREFIXES],
     dns: [Option<Dns>; DNS_SERVERS],
@@ -371,6 +381,12 @@ pub struct Stack {
     buffer: [u8; ETHER + MTU_MAX],
 }
 
+/// Whether the node has an address in an announced prefix.
+fn has_own(own: &[Option<Own>], prefix: &Prefix) -> bool {
+    let mut own = own.iter().flatten();
+    own.any(|o| o.lifetime.is_some() && o.prefix == *prefix)
+}
+
 impl Stack {
     /// A stack with no link. `keep` is what the last run left, and
     /// `random`, 32 octets from the entropy service, is the secret if it
@@ -386,6 +402,7 @@ impl Stack {
             mtu: MTU_MAX,
             hop_limit: 64,
             times: Self::times(clock),
+            times_from: None,
             own: [None; ADDRESSES],
             on_link: [None; PREFIXES],
             dns: [None; DNS_SERVERS],
@@ -539,6 +556,7 @@ impl Stack {
         self.search_every = SEARCH_EVERY;
         self.managed = false;
         self.times = Self::times(self.clock);
+        self.times_from = None;
         self.hop_limit = 64;
         self.mtu = MTU_MAX;
         let Some(link) = link else {
@@ -746,6 +764,8 @@ impl Stack {
             && self.neighbors.router(i).is_some_and(|r| !r.gateway)
         {
             self.router_gone(i, now, out);
+        } else if let Some(i) = at.router() {
+            self.origins().for_each(|o| o.proved(i));
         }
         self.release(&a.target, now, out);
     }
@@ -918,19 +938,17 @@ impl Stack {
         if r.hop_limit >= 64 {
             self.hop_limit = r.hop_limit;
         }
-        let (second, held) = (self.clock.seconds(1), |ms, least, most| {
-            self.clock.millis(u64::from(ms).clamp(least, most))
-        });
-        let (reachable, retransmit) = (
-            held(r.reachable, 10_000, 3_600_000),
-            held(r.retransmit, 1000, 10_000),
-        );
-        debug_assert!(retransmit >= second);
-        if r.reachable != 0 {
-            self.times.reachable = reachable;
-        }
-        if r.retransmit != 0 {
-            self.times.retransmit = retransmit;
+        // 0 says nothing. Only a router that we have may set these, and they
+        // go with it.
+        if router.is_some() && (r.reachable, r.retransmit) != (0, 0) {
+            let held = |ms, (least, most)| self.clock.millis(u64::from(ms).clamp(least, most));
+            if r.reachable != 0 {
+                self.times.reachable = held(r.reachable, REACHABLE);
+            }
+            if r.retransmit != 0 {
+                self.times.retransmit = held(r.retransmit, RETRANSMIT);
+            }
+            self.times_from = router;
         }
 
         let mut usable = false;
@@ -952,6 +970,14 @@ impl Stack {
                 }
                 _ => {}
             }
+        }
+        if let Some(i) = router
+            && self
+                .neighbors
+                .router(i)
+                .is_some_and(|r| r.neighbor.has_answered())
+        {
+            self.origins().for_each(|o| o.proved(i));
         }
         if r.managed && !usable && !self.managed {
             self.managed = true;
@@ -1009,7 +1035,8 @@ impl Stack {
             return;
         }
         let silent = self.clock.seconds(SILENT_FOR);
-        let Some(at) = place(&self.on_link, now, silent) else {
+        let used = |x: &OnLink| has_own(&self.own, &x.prefix);
+        let Some(at) = place(&self.on_link, used, now, silent) else {
             return self.prefix_refused(now);
         };
         if let Some(place) = self.on_link.get_mut(at) {
@@ -1062,7 +1089,7 @@ impl Stack {
         let silent = self.clock.seconds(SILENT_FOR);
         let first = ADDRESSES - ANNOUNCED;
         let table = self.own.get(first..).unwrap_or_default();
-        let Some(at) = place(table, now, silent) else {
+        let Some(at) = place(table, Own::is_used, now, silent) else {
             self.prefix_refused(now);
             return false;
         };
@@ -1093,7 +1120,7 @@ impl Stack {
         }
         let silent = self.clock.seconds(SILENT_FOR);
         if lifetime != 0
-            && let Some(at) = place(&self.dns, now, silent)
+            && let Some(at) = place(&self.dns, |_| false, now, silent)
             && let Some(place) = self.dns.get_mut(at)
         {
             *place = Some(Dns {
@@ -1116,7 +1143,7 @@ impl Stack {
         match self.neighbors.router_mut(at) {
             Some(r) if r.gateway => {
                 if r.until.take().is_some() {
-                    self.origin_lost(at, now);
+                    self.origin_lost(at);
                     self.search_again(now);
                 }
             }
@@ -1135,20 +1162,27 @@ impl Stack {
         if self.router_in_use == Some(at) {
             self.router_in_use = None;
         }
-        self.origin_lost(at, now);
+        self.origin_lost(at);
         self.log(Line::RouterGone(ip), now, out);
         self.search_again(now);
         self.release(&ip, now, out);
     }
 
-    /// What the router at that place announced has one router less.
-    fn origin_lost(&mut self, at: usize, now: u64) {
+    /// Who announced each thing that was announced.
+    fn origins(&mut self) -> impl Iterator<Item = &mut Origin> {
         let on_link = self.on_link.iter_mut().flatten().map(|x| &mut x.origin);
         let dns = self.dns.iter_mut().flatten().map(|x| &mut x.origin);
         let own = self.own.iter_mut().flatten();
         let own = own.filter_map(|o| o.lifetime.as_mut().map(|l| &mut l.origin));
-        for origin in on_link.chain(dns).chain(own) {
-            origin.lost(at, now);
+        on_link.chain(dns).chain(own)
+    }
+
+    /// What the router at that place announced has one router less.
+    fn origin_lost(&mut self, at: usize) {
+        self.origins().for_each(|o| o.lost(at));
+        if self.times_from == Some(at) {
+            self.times = Self::times(self.clock);
+            self.times_from = None;
         }
     }
 
@@ -1203,7 +1237,7 @@ impl Stack {
         if usize::from(d.length) > self.max_payload() {
             return refuse(Refused::TooLong);
         }
-        let Some(hop) = self.route(&d.remote) else {
+        let Some(hop) = self.route(&d.remote, now) else {
             return refuse(Refused::NoRoute);
         };
         let Some(source) = self.source(&d.remote, hop.router, d.local) else {
@@ -1327,11 +1361,11 @@ impl Stack {
     /// itself if it is on the link, otherwise a router. The fixed gateway
     /// comes first unless it failed, then a router that has answered, then
     /// one that hasn't been tried. Among those the one in use stays.
-    fn route(&self, to: &Ipv6Addr) -> Option<Hop> {
+    fn route(&self, to: &Ipv6Addr, now: u64) -> Option<Hop> {
         if self.own_place(to).is_some() {
             return None;
         }
-        if self.is_on_link(to) {
+        if self.is_on_link(to, now) {
             return Some(Hop {
                 ip: *to,
                 router: None,
@@ -1355,11 +1389,16 @@ impl Stack {
     /// Whether `ip` is on the link. An announced prefix counts while a
     /// router that announced it is there, or while we have an address in
     /// it: so nodes find each other without their router, and a router that
-    /// lied about whole networks takes the lie with it.
-    fn is_on_link(&self, ip: &Ipv6Addr) -> bool {
-        let ours = |p: &Prefix| {
-            let mut own = self.own.iter().flatten();
-            own.any(|o| o.lifetime.is_some() && o.prefix == *p)
+    /// lied about whole networks takes the lie with it. A router that isn't a
+    /// default router can't be missed, so what it said counts for
+    /// [`SILENT_FOR`] seconds, and only for one link's prefix of 64 bits, or a
+    /// part of one.
+    fn is_on_link(&self, ip: &Ipv6Addr, now: u64) -> bool {
+        let silent = self.clock.seconds(SILENT_FOR);
+        let counts = |x: &OnLink| {
+            x.origin.is_alive()
+                || has_own(&self.own, &x.prefix)
+                || x.prefix.length() >= 64 && x.origin.is_told(now, silent)
         };
         let fixed = self.config.address;
         ip.is_unicast_link_local()
@@ -1368,7 +1407,7 @@ impl Stack {
                 .on_link
                 .iter()
                 .flatten()
-                .any(|x| x.prefix.contains(ip) && (x.origin.is_alive() || ours(&x.prefix)))
+                .any(|x| x.prefix.contains(ip) && counts(x))
     }
 
     /// The address to send from (RFC 6724, section 5, with rule 5.5, which
@@ -1506,8 +1545,10 @@ impl Stack {
                 }
             }
             Timer::Answer => match self.groups.answer {
-                When::Draw { most, .. } => {
-                    let wait = random.up_to(most);
+                When::Draw { since, most } => {
+                    // What a late server missed of the time is gone.
+                    let end = since.saturating_add(most);
+                    let wait = random.up_to(end.saturating_sub(now));
                     self.groups.answer = When::At(now.saturating_add(wait));
                 }
                 _ => {
@@ -1557,7 +1598,7 @@ impl Stack {
             Some((i, r)) => {
                 if !r.failed {
                     self.log(Line::RouterGone(ip), now, out);
-                    self.origin_lost(i, now);
+                    self.origin_lost(i);
                     self.search_again(now);
                 }
                 PROVE_EVERY

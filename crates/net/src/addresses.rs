@@ -8,7 +8,7 @@
 //! the same for each: a random wait, one probe with a nonce, and one second
 //! without an objection.
 
-use core::net::Ipv6Addr;
+use core::{cmp::Reverse, net::Ipv6Addr};
 
 use crate::{Prefix, neighbors::ROUTERS};
 
@@ -54,10 +54,14 @@ pub const SILENT_FOR: u64 = 1800;
 pub(crate) struct Origin {
     /// The places of the routers that announced it, one bit for each.
     routers: u8,
-    /// Since when none of them is there.
-    gone: u64,
+    /// One of them has answered us. That stays when they are gone.
+    proved: bool,
+    /// When it was announced first.
+    since: u64,
     /// When it was announced last.
     heard: u64,
+    /// When one that isn't a default router announced it last.
+    told: Option<u64>,
 }
 
 // Every router has a bit.
@@ -69,8 +73,10 @@ impl Origin {
     pub(crate) fn new(router: Option<usize>, now: u64) -> Self {
         let mut origin = Self {
             routers: 0,
-            gone: now,
+            proved: false,
+            since: now,
             heard: now,
+            told: None,
         };
         origin.announced(router, now);
         origin
@@ -78,21 +84,26 @@ impl Origin {
 
     pub(crate) fn announced(&mut self, router: Option<usize>, now: u64) {
         self.heard = now;
-        if let Some(at) = router {
-            self.routers |= 1 << at;
-        } else if self.routers == 0 {
-            self.gone = now;
+        match router {
+            Some(at) => self.routers |= 1 << at,
+            None => self.told = Some(now),
         }
     }
 
     /// The router at that place is gone.
-    pub(crate) fn lost(&mut self, router: usize, now: u64) {
-        if self.is_from(router) {
-            self.routers &= !(1 << router);
-            if self.routers == 0 {
-                self.gone = now;
-            }
-        }
+    pub(crate) fn lost(&mut self, router: usize) {
+        self.routers &= !(1 << router);
+    }
+
+    /// The router at that place has answered.
+    pub(crate) fn proved(&mut self, router: usize) {
+        self.proved |= self.is_from(router);
+    }
+
+    /// Whether a router that isn't a default router announced it within the
+    /// last `silent` counts.
+    pub(crate) fn is_told(&self, now: u64, silent: u64) -> bool {
+        self.told.is_some_and(|at| now < at.saturating_add(silent))
     }
 
     pub(crate) fn is_from(&self, router: usize) -> bool {
@@ -110,20 +121,54 @@ pub(crate) trait Announced {
     fn origin(&self) -> Origin;
 }
 
-/// A place in a table for something new: a free one, else that of the one
-/// whose routers have all been gone longest, else that of the one that has
-/// been silent longest, if that is `silent` counts. None if everything there
-/// is alive.
-pub(crate) fn place<T: Announced>(table: &[Option<T>], now: u64, silent: u64) -> Option<usize> {
-    let origins = || {
+/// A place in a table for something new: a free one, else that of one that
+/// nobody would miss, else that of the one that has been silent longest, if
+/// that is `silent` counts. None if there is none of those.
+///
+/// Anybody can say in a router's name that it stops, and then make up
+/// prefixes. So what was there before an attack must outlast what the attack
+/// brought. These may go, in this order, and of two alike the newer one:
+///
+/// 1. one whose routers are gone, if it isn't `used` or has been silent for
+///    so long;
+/// 2. one whose routers are gone and never answered;
+/// 3. one whose routers have yet to answer, if it came before now;
+/// 4. one whose routers answered, and are gone, if none is there whose
+///    routers have yet to answer.
+///
+/// **The last one whose routers are gone, if it is used and not silent,
+/// stays.** With two of them the newer one goes, so that nobody can fill the
+/// table and leave.
+pub(crate) fn place<T: Announced>(
+    table: &[Option<T>],
+    used: impl Fn(&T) -> bool,
+    now: u64,
+    silent: u64,
+) -> Option<usize> {
+    let all = || {
         let all = table.iter().enumerate();
-        all.filter_map(|(i, x)| Some((i, x.as_ref()?.origin())))
+        all.filter_map(|(i, x)| x.as_ref().map(|x| (i, x, x.origin())))
     };
-    let free = table.iter().position(Option::is_none);
-    let gone = || origins().filter(|(_, o)| !o.is_alive());
-    let old = || origins().filter(|(_, o)| o.heard.saturating_add(silent) <= now);
-    free.or_else(|| gone().min_by_key(|(_, o)| o.gone).map(|(i, _)| i))
-        .or_else(|| old().min_by_key(|(_, o)| o.heard).map(|(i, _)| i))
+    if let Some(free) = table.iter().position(Option::is_none) {
+        return Some(free);
+    }
+    let is_old = |o: &Origin| o.heard.saturating_add(silent) <= now;
+    let gone = all().filter(|(_, _, o)| !o.is_alive()).count();
+    let new = all().any(|(_, _, o)| o.is_alive() && !o.proved);
+    let order = |x: &T, o: &Origin| match (o.is_alive(), o.proved) {
+        (false, _) if !used(x) || is_old(o) => Some(1),
+        (false, _) if gone == 1 => None,
+        (false, false) => Some(2),
+        (true, false) if o.since < now => Some(3),
+        (false, true) if !new => Some(4),
+        _ => None,
+    };
+    let first = all().filter_map(|(i, x, o)| Some((order(x, &o)?, Reverse(o.since), i)));
+    let old = || {
+        let old = all().filter(|(_, _, o)| is_old(o));
+        old.min_by_key(|(_, _, o)| o.heard).map(|(i, _, _)| i)
+    };
+    first.min().map(|(_, _, i)| i).or_else(old)
 }
 
 /// A prefix whose addresses are on the link (RFC 4861's Prefix List).
@@ -268,8 +313,10 @@ impl Announced for Own {
         self.lifetime.map_or(
             Origin {
                 routers: u8::MAX,
-                gone: u64::MAX,
+                proved: true,
+                since: 0,
                 heard: u64::MAX,
+                told: None,
             },
             |l| l.origin,
         )

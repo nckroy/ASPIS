@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The seeded link model (`aspis_net::testing::world`): two nodes, two
-//! routers and an attacker, on a link that loses, delays, repeats and
-//! reorders frames.
+//! routers, two other hosts and an attacker, on a link that loses, delays,
+//! repeats and reorders frames, and may filter multicast.
 //!
 //! 2,000 seeds for each change, 500 of each kind; `KSCHED_RUNS_SCALE` times
 //! as many nightly, as for the other seeded crates. A failure names its seed,
@@ -36,12 +36,22 @@ impl Drop for Named {
     }
 }
 
-/// Runs every seed of a kind. All of `reached` must happen in some of them:
-/// a model that never gets there would show nothing.
-fn run(kind: Kind, reached: &[&str]) {
-    let mut sums = BTreeMap::new();
-    let mut most = BTreeMap::new();
-    for seed in seeds() {
+/// For each thing that a run came to: how many, and the most in one run.
+type Came = BTreeMap<&'static str, (u64, u64)>;
+
+fn add(all: &mut Came, what: &'static str, sum: u64, most: u64) {
+    let old = all.entry(what).or_default();
+    *old = (old.0 + sum, old.1.max(most));
+}
+
+/// How many threads share the seeds of a kind. Four kinds run at once, but
+/// those with an attacker take several times as long as the others.
+const THREADS: u64 = 4;
+
+/// Every [`THREADS`]th seed of a kind, from the `first` on.
+fn share(kind: Kind, first: u64) -> Came {
+    let mut all = Came::new();
+    for seed in seeds().skip(first as usize).step_by(THREADS as usize) {
         let _named = Named(kind, seed);
         let once = || {
             let mut world = World::new(kind, seed);
@@ -54,15 +64,30 @@ fn run(kind: Kind, reached: &[&str]) {
             assert_eq!(world.digest, once().digest);
         }
         for (what, n) in world.came_to() {
-            *sums.entry(what).or_insert(0) += n;
-            let most = most.entry(what).or_insert(0);
-            *most = n.max(*most);
+            add(&mut all, what, n, n);
         }
     }
-    println!("{kind:?}: {sums:?}, at most {most:?}");
+    all
+}
+
+/// Runs every seed of a kind. All of `reached` must happen in some of them:
+/// a model that never gets there would show nothing.
+fn run(kind: Kind, reached: &[&str]) {
+    let mut all = Came::new();
+    std::thread::scope(|s| {
+        let shares: Vec<_> = (0..THREADS)
+            .map(|i| s.spawn(move || share(kind, i)))
+            .collect();
+        for share in shares {
+            for (what, (sum, most)) in share.join().expect("a seed failed") {
+                add(&mut all, what, sum, most);
+            }
+        }
+    });
+    println!("{kind:?}, the sum and the most: {all:?}");
     if seeds().start == 0 {
         for what in reached {
-            assert!(sums.get(what).is_some_and(|n| *n > 0), "no {what}");
+            assert!(all.get(what).is_some_and(|n| n.0 > 0), "no {what}");
         }
     }
 }
@@ -71,7 +96,14 @@ fn run(kind: Kind, reached: &[&str]) {
 fn calm() {
     run(
         Kind::Calm,
-        &["collision", "failed", "loops", "router-gone", "parked"],
+        &[
+            "collision",
+            "failed",
+            "loops",
+            "router-gone",
+            "parked",
+            "filtered",
+        ],
     );
 }
 
@@ -80,8 +112,12 @@ fn healing() {
     run(Kind::Healing, &["collision", "router-gone", "given-up"]);
 }
 
-const ATTACKED: [&str; 13] = [
+const ATTACKED: [&str; 17] = [
     "recoveries",
+    "deaths-noticed",
+    "newcomers",
+    "full-tables",
+    "filtered",
     "dropped",
     "loops",
     "routers-refused",

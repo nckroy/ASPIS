@@ -10,7 +10,7 @@ use aspis_net::{
     stack::{Refused, Sent},
     testing::{
         Frame, OUR_MAC, link_option, neighbor,
-        watch::{SESSION, Seen, UNREACHABLE, to, to_stranger},
+        watch::{SESSION, Seen, UNREACHABLE, Watched, to, to_stranger},
     },
 };
 use common::*;
@@ -378,4 +378,160 @@ fn answers_that_do_not_say_where() {
     assert_eq!(datagrams(&taken(&mut w)).len(), 0);
     w.frame(&answer(&w, near(5), mac(5)), w.now);
     assert_eq!(datagrams(&taken(&mut w))[0].0, mac(5));
+}
+
+/// 60 peers that were called once and have been quiet since hold every
+/// place. After a minute they make room for a stranger, so that a new peer
+/// on the link can always be answered. Before that a stranger is refused.
+#[test]
+fn quiet_neighbors_make_room_for_strangers() {
+    let mut w = settled(config());
+    for n in 0..60 {
+        w.run(w.now + 200);
+        meet(&mut w, near(100 + n), mac(100 + n));
+    }
+    let last = w.now;
+    assert_eq!(w.stack.neighbors().count(), 60);
+    assert_eq!(w.send(&to_stranger(near(7)), b"x", last).1, UNREACHABLE);
+    // The first was used last a minute before this.
+    w.run(last - 59 * 200 + 60 * SECOND - 1);
+    assert_eq!(w.send(&to_stranger(near(7)), b"x", w.now).1, UNREACHABLE);
+    // One of them that is used stays.
+    assert_eq!(w.call(near(100), w.now), Sent::Out);
+    w.run(w.now + 5 * SECOND);
+    assert_eq!(asked(&taken(&mut w)).last(), Some(&near(100)));
+    w.frame(&answer(&w, near(100), mac(100)), w.now);
+    w.run(last + 60 * SECOND);
+    for n in 0..8 {
+        let sent = w.send(&to_stranger(near(10 + n)), b"x", w.now).1;
+        assert_eq!(sent, Sent::Parked, "{n}");
+    }
+    assert_eq!(w.call(near(100), w.now), Sent::Out);
+    // The stranger is looked for, and gets its answer.
+    w.tick(w.now);
+    let frames = taken(&mut w);
+    assert!(asked(&frames).contains(&near(10)));
+    w.frame(&answer(&w, near(10), mac(10)), w.now);
+    let sent = datagrams(&taken(&mut w));
+    assert!(sent.iter().any(|d| d.0 == mac(10)));
+    // Calls of our own take quiet ones' places too, and not the stranger's.
+    for n in 20..28 {
+        assert_eq!(w.call(near(n), w.now), Sent::Parked);
+    }
+    assert_eq!(
+        w.send(&to_stranger(near(10)), b"x", w.now).1,
+        Sent::Out,
+        "the stranger is forgotten"
+    );
+    // Another run of strangers takes at most 8 more.
+    for n in 0..200u16 {
+        w.run(w.now + 50);
+        w.send(&to_stranger(ip(&format!("fe80::bad:{n:x}"))), b"x", w.now);
+    }
+    let left = w.stack.neighbors().filter(|(ip, _)| {
+        let o = ip.octets();
+        o[..15] == near(0).octets()[..15] && o[15] >= 100
+    });
+    assert!(left.count() >= 60 - 8 - 8 - 8);
+}
+
+/// A flood of routers that don't exist, each of which says that it routes no
+/// longer when it is asked. A peer in use dies meanwhile, and that is found
+/// out as fast as without the flood. A new call is made too.
+#[test]
+fn forged_routers_take_no_solicitation_from_a_peer() {
+    for (every, also_met) in [(100, false), (50, false), (20, false), (100, true)] {
+        let mut w = settled(config());
+        meet(&mut w, near(5), mac(5));
+        let start = w.now;
+        let (mut noticed, mut found) = (None, None);
+        // The forger answers with R clear. The other two are dead.
+        let mut answers = |w: &mut Watched| {
+            w.tick(w.now);
+            for target in asked(&taken(w)) {
+                match target.octets()[15] {
+                    n @ 100.. => w.frame(&answer(w, target, mac(n)), w.now),
+                    6 => found = found.or(Some(w.now - start)),
+                    _ => {}
+                }
+            }
+        };
+        for t in (0..60 * SECOND).step_by(10) {
+            let now = start + t;
+            w.run(now);
+            answers(&mut w);
+            if t % every == 0 {
+                let router = 100 + (t / every % 100) as u8;
+                if also_met {
+                    // It called us before, and answered.
+                    w.send(&to_stranger(near(router)), b"x", now);
+                    answers(&mut w);
+                }
+                w.frame(&announce(router, 1800, &[]), now);
+            }
+            if t == 10 * SECOND {
+                assert_eq!(w.call(near(6), now), Sent::Parked);
+            }
+            if t % 50 == 0 && noticed.is_none() && w.call(near(5), now) != Sent::Out {
+                noticed = Some(t);
+            }
+            answers(&mut w);
+        }
+        let noticed = noticed.unwrap_or_else(|| panic!("never noticed, {every}, {also_met}"));
+        assert!(noticed <= 45 * SECOND, "{noticed} ms, {every}, {also_met}");
+        let found = found.unwrap_or_else(|| panic!("no call, {every}, {also_met}"));
+        assert!(found <= 12 * SECOND, "{found} ms, {every}, {also_met}");
+    }
+}
+
+/// How long a peer that is used every second is thought to be there, after
+/// it died, when `frame` came first.
+fn noticed_after(frame: &[u8], routers: &[u8]) -> u64 {
+    let mut w = settled(config());
+    meet(&mut w, near(5), mac(5));
+    let start = w.now;
+    w.frame(frame, start);
+    // It answers once more, so that the new times count for it.
+    w.run(start + SECOND);
+    for t in 1..4000 {
+        w.run(start + t * SECOND);
+        for target in asked(&taken(&mut w)) {
+            for n in routers.iter().filter(|n| near(**n) == target) {
+                w.frame(&router_answer(&w, target, mac(*n)), w.now);
+            }
+        }
+        if w.call(near(5), w.now) != Sent::Out {
+            return t;
+        }
+    }
+    panic!("never");
+}
+
+/// An announcement's reachable time and retransmission time have a narrow
+/// range. They count while the router that sent them is there, and not from
+/// one that is no router.
+#[test]
+fn a_router_cannot_hide_a_dead_peer() {
+    let with = |lifetime: u16, reachable: u32, retransmit: u32| {
+        let mut packet = aspis_net::testing::announcement(0, &link_option(1, mac(1)));
+        packet[6..8].copy_from_slice(&lifetime.to_be_bytes());
+        packet[8..12].copy_from_slice(&reachable.to_be_bytes());
+        packet[12..16].copy_from_slice(&retransmit.to_be_bytes());
+        Frame::new(aspis_net::testing::NODES, 255, 58, packet)
+            .from(near(1))
+            .with(|f| f.from = mac(1))
+            .octets()
+    };
+    let usual = noticed_after(&with(1800, 0, 0), &[1]);
+    assert!((38..=39).contains(&usual), "{usual}");
+    // No router's.
+    assert_eq!(noticed_after(&with(0, u32::MAX, u32::MAX), &[]), usual);
+    // A router's that never answers.
+    assert_eq!(noticed_after(&with(9000, u32::MAX, u32::MAX), &[]), usual);
+    // A router's that does: 60 s, 5 s and 3 tries 2 s apart.
+    let longest = noticed_after(&with(9000, u32::MAX, u32::MAX), &[1]);
+    assert!((71..=72).contains(&longest), "{longest}");
+    // The shortest: 10 s, 5 s and 3 s.
+    let shortest = noticed_after(&with(9000, 1, 1), &[1]);
+    assert!((18..=19).contains(&shortest), "{shortest}");
 }
