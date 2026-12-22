@@ -211,6 +211,12 @@ impl Entry {
         }
     }
 
+    /// Runs another program than the one it was made with.
+    pub fn executable(mut self, name: &str) -> Entry {
+        self.record.executable = str(name);
+        self
+    }
+
     /// Its number among the node services ([`role`]).
     pub fn role(mut self, n: u16) -> Entry {
         self.record.role = Some(n);

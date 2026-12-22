@@ -3,13 +3,14 @@
 
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
+use crate::lines::{self, Script};
 use crate::{Flavor, build_dir, esp, fail, gdb, image};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -29,8 +30,17 @@ pub struct Options {
     /// Lines the UART must show before `expect`: a run that sees `expect`
     /// without each of them fails.
     pub require: Vec<String>,
-    /// Fail at once if the UART shows this text.
-    pub reject: Option<String>,
+    /// Pairs of texts that the UART must both show before `expect`, the
+    /// first of each before the second.
+    pub order: Vec<(String, String)>,
+    /// Fail at once if the UART shows any of these texts.
+    pub reject: Vec<String>,
+    /// What to send to the UART, and when. A run that sees `expect` before
+    /// all of it was sent fails.
+    pub script: Script,
+    /// How long to go on once `expect` came, for a run that must show that
+    /// nothing follows (`reject`).
+    pub linger: Duration,
     /// Boot the images in this directory, not the flavor's: a copy the
     /// caller changed, such as `cargo xtask test`'s corrupt root server.
     pub images: Option<PathBuf>,
@@ -76,7 +86,11 @@ impl Default for Options {
             args: String::new(),
             expect: None,
             require: Vec::new(),
-            reject: None,
+            order: Vec::new(),
+            reject: Vec::new(),
+            script: Script::default(),
+            // The console finishes drawing before a screenshot.
+            linger: Duration::from_millis(500),
             images: None,
             screenshot: None,
             timeout: Some(120),
@@ -114,7 +128,7 @@ impl Options {
                 "--args" => o.args = value()?,
                 "--expect" => o.expect = Some(value()?),
                 "--require" => o.require.push(value()?),
-                "--reject" => o.reject = Some(value()?),
+                "--reject" => o.reject.push(value()?),
                 "--images" => o.images = Some(PathBuf::from(value()?)),
                 "--screenshot" => o.screenshot = Some(PathBuf::from(value()?)),
                 "--smp" => o.smp = value()?.parse().map_err(|_| "bad --smp")?,
@@ -157,7 +171,7 @@ impl Options {
             for (given, name) in [
                 (o.expect.is_some(), "--expect"),
                 (!o.require.is_empty(), "--require"),
-                (o.reject.is_some(), "--reject"),
+                (!o.reject.is_empty(), "--reject"),
                 (o.screenshot.is_some(), "--screenshot"),
             ] {
                 if given {
@@ -219,6 +233,8 @@ pub struct Qemu {
     /// The UART's lines, as the reader thread copies them to our output.
     lines: mpsc::Receiver<String>,
     reader: Option<thread::JoinHandle<()>>,
+    /// The UART's input, for a run with a script. It is closed otherwise.
+    input: Option<ChildStdin>,
     /// The run directory: the ESP image, the firmware's variables, the
     /// QMP socket and, for `--gdb`, the attach files.
     pub work: PathBuf,
@@ -231,6 +247,16 @@ impl Qemu {
             .try_wait()
             .unwrap()
             .map(|code| code.code().unwrap_or(-1))
+    }
+
+    /// Sends text to the UART. QEMU may be gone already, which the caller
+    /// sees next.
+    fn send(&mut self, text: &str) {
+        if let Some(input) = &mut self.input {
+            let _ = input
+                .write_all(text.as_bytes())
+                .and_then(|()| input.flush());
+        }
     }
 
     /// Appends the UART lines that arrived since the last call.
@@ -452,9 +478,12 @@ pub fn start(o: &Options) -> Qemu {
             .arg(format!("tcp:{}:{port}", gdb::HOST))
             .arg("-S");
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+    cmd.stdin(match o.script.is_empty() {
+        true => Stdio::null(),
+        false => Stdio::piped(),
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit());
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
@@ -462,6 +491,7 @@ pub fn start(o: &Options) -> Qemu {
     // Copy the UART to our output, or to the log file, and pass each line
     // on.
     let stdout = child.stdout.take().unwrap();
+    let input = child.stdin.take();
     let (tx, lines) = mpsc::channel::<String>();
     let mut log = o
         .log
@@ -496,6 +526,7 @@ pub fn start(o: &Options) -> Qemu {
         child,
         lines,
         reader: Some(reader),
+        input,
         work,
     }
 }
@@ -514,14 +545,17 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let qmp = q.work.join("qmp.sock");
     let deadline = o.timeout.map(|t| Instant::now() + Duration::from_secs(t));
     let mut seen = String::new();
-    let status = loop {
+    let mut script = o.script.clone();
+    let mut status = loop {
         if let Some(code) = q.exited() {
             break code;
         }
         q.take_lines(&mut seen);
-        if let Some(r) = &o.reject
-            && seen.contains(r.as_str())
-        {
+        while let Some(line) = script.due(&seen) {
+            eprintln!("xtask: sending \"{}\"", line.trim_end());
+            q.send(&line);
+        }
+        if let Some(r) = lines::any_of(&seen, &o.reject) {
             q.kill();
             eprintln!("xtask: saw \"{r}\", which fails the run");
             break 1;
@@ -529,13 +563,14 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         if let Some(e) = &o.expect
             && seen.contains(e.as_str())
         {
-            if let Some(missing) = o.require.iter().find(|r| !seen.contains(r.as_str())) {
+            let unsent = script.waits_for().map(|w| format!("no \"{w}\" to answer"));
+            let missing = lines::missing(&seen, &o.require, &o.order).or(unsent);
+            if let Some(missing) = missing {
                 q.kill();
-                eprintln!("xtask: saw \"{e}\" without \"{missing}\" before it");
+                eprintln!("xtask: saw \"{e}\" before all that must come first: {missing}");
                 break 1;
             }
-            // Let the console finish drawing before the screenshot.
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(o.linger);
             if let Some(shot) = &o.screenshot {
                 match screendump(&qmp, shot) {
                     Ok(()) => eprintln!("xtask: screenshot in {}", shot.display()),
@@ -565,6 +600,13 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     }
     q.take_lines(&mut seen);
     drop(q);
+    // What came while it lingered counts too.
+    if status == 0
+        && let Some(r) = lines::any_of(&seen, &o.reject)
+    {
+        eprintln!("xtask: saw \"{r}\" at the end, which fails the run");
+        status = 1;
+    }
     if o.expect.is_none() {
         eprintln!("xtask: QEMU exited with status {status}");
     }

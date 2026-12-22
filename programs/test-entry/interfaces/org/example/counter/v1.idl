@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: a counter that `programs/test-entry`'s
+//! `store` and `offer` serve in the boot test (C19). It lives beside its one
+//! user, is never published, and has no lock.
+
+// Its object ID is an example, as org.example.store's is.
+
+[id(org.example.counter), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca3-01-0006-ca11ca11ca), version(1.0), local]
+interface counter {
+    /// Adds one, and returns the count.
+    @1 next() -> (count: u64);
+
+    /// The run of the server that answers, from its environment.
+    [readonly]
+    @2 run() -> (run: u16);
+}

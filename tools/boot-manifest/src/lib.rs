@@ -8,11 +8,14 @@
 //! (`aspis_boot::check`), encodes it, and decodes what it wrote. The same
 //! table and programs give the same octets on every run (ADR 0038).
 //!
+//! The boot test's tables are in [`test_entries`].
+//!
 //! `cargo xtask build` runs the tool as a process, after it builds the
 //! programs, since the checks read them.
 
 pub mod entries;
 pub mod table;
+pub mod test_entries;
 
 use std::collections::BTreeMap;
 
@@ -64,13 +67,28 @@ pub fn record(
     flavor: Flavor,
     programs: &Programs,
 ) -> Result<(Vec<u8>, Sums), String> {
+    record_but(m, flavor, programs, &|_| false)
+}
+
+/// [`record`], which doesn't check rule 8 for the entries that `short` names:
+/// what they reserve may be too little for their spawn.
+pub fn record_but(
+    m: &Manifest<'_>,
+    flavor: Flavor,
+    programs: &Programs,
+    short: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<u8>, Sums), String> {
+    let spawn = |e: &Entry<'_>| {
+        let spawn = programs.0.get(&*e.executable).copied();
+        spawn.filter(|_| !short(&e.name))
+    };
     let sums = check(
         m,
         &Inputs {
             executable: &|name| programs.0.contains_key(name),
             cores: Cores::Any,
             flavor,
-            spawn: Some(&|e: &Entry<'_>| programs.0.get(&*e.executable).copied()),
+            spawn: Some(&spawn),
         },
     )
     .map_err(|r| refused(m, r))?;

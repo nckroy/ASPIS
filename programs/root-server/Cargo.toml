@@ -38,6 +38,13 @@ aspis-boot.workspace = true
 bootinfo.workspace = true
 kargs.workspace = true
 initfs.workspace = true
+# How it starts an entry: the spawn engine, the count of the pages that a
+# spawn writes, and the library's header, which gives the engine its sizes.
+aspis-spawn.workspace = true
+aspis-elf.workspace = true
+aspis-kil-format.workspace = true
+# The kernel's messages about the entries.
+kmsg.workspace = true
 # What it serves.
 aspis-call.workspace = true
 aspis-session.workspace = true

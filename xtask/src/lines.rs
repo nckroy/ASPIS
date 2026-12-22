@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What a run of QEMU is judged by, and driven by: the text that its UART
+//! has shown so far (`qemu::Options`). A text is found anywhere, inside a
+//! line or across two.
+
+/// The first of `texts` that `seen` has.
+pub fn any_of<'t>(seen: &str, texts: &'t [String]) -> Option<&'t str> {
+    let mut texts = texts.iter().map(String::as_str);
+    texts.find(|t| seen.contains(t))
+}
+
+/// Why `seen` isn't all that a run must show, if it isn't: each of
+/// `require`, and both of each pair of `order`, whose first text must be
+/// there before the second is there for the first time.
+pub fn missing(seen: &str, require: &[String], order: &[(String, String)]) -> Option<String> {
+    if let Some(r) = require.iter().find(|r| !seen.contains(r.as_str())) {
+        return Some(format!("no \"{r}\""));
+    }
+    order.iter().find_map(
+        |(a, b)| match (seen.find(a.as_str()), seen.find(b.as_str())) {
+            (None, _) => Some(format!("no \"{a}\"")),
+            (_, None) => Some(format!("no \"{b}\"")),
+            (Some(x), Some(y)) if x >= y => Some(format!("\"{b}\" before \"{a}\"")),
+            _ => None,
+        },
+    )
+}
+
+/// "When this appears, send that", one after the other.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Script {
+    steps: Vec<(String, String)>,
+    /// The next step, and where in what was seen its text may begin: after
+    /// the step before it found its own. So two steps may wait for the same
+    /// text, and the second then waits for it to come again.
+    next: usize,
+    from: usize,
+}
+
+impl Script {
+    /// Each step's text to wait for, and what to send then, whose line end
+    /// is added.
+    pub fn new(steps: Vec<(String, String)>) -> Script {
+        Script {
+            steps,
+            next: 0,
+            from: 0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// The line to send now, if the next step's text has come. `seen` is all
+    /// there is so far, and only ever grows.
+    pub fn due(&mut self, seen: &str) -> Option<String> {
+        let (when, send) = self.steps.get(self.next)?;
+        let at = seen.get(self.from..)?.find(when.as_str())?;
+        self.from += at + when.len();
+        self.next += 1;
+        Some(format!("{send}\n"))
+    }
+
+    /// The text that the script still waits for, so nothing after it was
+    /// sent.
+    pub fn waits_for(&self) -> Option<&str> {
+        self.steps.get(self.next).map(|(when, _)| when.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|t| t.to_string()).collect()
+    }
+
+    fn pairs(texts: &[(&str, &str)]) -> Vec<(String, String)> {
+        texts
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn any_text_of_a_list() {
+        let rejects = list(&["PANIC", "past its limit"]);
+        assert_eq!(any_of("all\nis well\n", &rejects), None);
+        assert_eq!(
+            any_of("x: past its limit\n", &rejects),
+            Some("past its limit")
+        );
+        assert_eq!(any_of("a PANIC\npast its limit", &rejects), Some("PANIC"));
+        assert_eq!(any_of("anything", &[]), None);
+    }
+
+    #[test]
+    fn what_is_missing_or_out_of_order() {
+        let seen = "one\ntwo\none\nthree\n";
+        let check =
+            |require: &[&str], order: &[(&str, &str)]| missing(seen, &list(require), &pairs(order));
+        assert_eq!(check(&["one", "three"], &[("one", "two")]), None);
+        assert_eq!(check(&["four"], &[]), Some("no \"four\"".into()));
+        // Both must be there.
+        assert_eq!(check(&[], &[("one", "four")]), Some("no \"four\"".into()));
+        assert_eq!(check(&[], &[("four", "one")]), Some("no \"four\"".into()));
+        // The first of each counts: `one` comes again after `two`.
+        assert_eq!(
+            check(&[], &[("two", "one")]),
+            Some("\"one\" before \"two\"".into())
+        );
+        assert!(check(&[], &[("one", "one")]).is_some(), "not after itself");
+    }
+
+    #[test]
+    fn a_script_goes_one_step_at_a_time() {
+        let mut s = Script::new(pairs(&[
+            ("> ", "jobs"),
+            ("> ", "stop a"),
+            ("ended", "jobs"),
+        ]));
+        let mut seen = String::from("booting\n");
+        assert_eq!(s.due(&seen), None);
+        seen.push_str("> ");
+        assert_eq!(s.due(&seen).as_deref(), Some("jobs\n"));
+        // The same prompt doesn't count twice.
+        assert_eq!(s.due(&seen), None);
+        assert_eq!(s.waits_for(), Some("> "));
+        // Two at once are taken one by one, in order.
+        seen.push_str("jobs: 3\n> a ended\n");
+        assert_eq!(s.due(&seen).as_deref(), Some("stop a\n"));
+        assert_eq!(s.due(&seen).as_deref(), Some("jobs\n"));
+        assert_eq!((s.due(&seen), s.waits_for()), (None, None));
+    }
+
+    /// A text that came before its step's turn isn't waited for in vain: it
+    /// must come again, so a script names what follows its own line.
+    #[test]
+    fn a_script_doesnt_look_back() {
+        let mut s = Script::new(pairs(&[("second", "x"), ("first", "y")]));
+        let seen = "first\nsecond\n";
+        assert_eq!(s.due(seen).as_deref(), Some("x\n"));
+        assert_eq!(s.due(seen), None);
+        assert_eq!(s.waits_for(), Some("first"));
+        assert!(Script::default().is_empty() && !s.is_empty());
+    }
+}

@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-test-entry"
+description = "The entries of the boot test's manifests, which the root server starts (C19; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# for the boot test (ADR 0036, rule 6) by `cargo xtask test` and `cargo xtask
+# boot-test`, with the `user` profile and linked with the flags its build.rs
+# gives (ADR 0035, rule 5). It doesn't build for the host, so the host test
+# and clippy lists leave it out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-test-entry"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The environment's format, which says what an entry does.
+aspis-boot.workspace = true
+# The calls to the root server and between the entries.
+aspis-session.workspace = true
+aspis-call.workspace = true
+# The runtime: the entry point, the startup block's decode, the thread
+# builder and the exit trap (K65, K81).
+aspis-rt.workspace = true
+aspis-interfaces.workspace = true
+aspis-startup-block.workspace = true
+# The generated bindings of its own interfaces use it.
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[build-dependencies]
+# Its own interfaces are generated here: in idl-fixtures, which the fuzz
+# gate links, they would change every fuzz target's binary.
+idl.workspace = true
+idl-rt.workspace = true
+
+[lints]
+workspace = true

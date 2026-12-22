@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: what `programs/test-entry`'s `store`
+//! serves in the boot test (C19), and its clients tell it what they did.
+//! It lives beside its one user, is never published, and has no lock.
+
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+[id(org.example.store), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca2-01-0006-ca11ca11ca), version(1.0), local, groups(read, write, admin)]
+interface store {
+    /// Who the server takes its caller for: the role and the label of the
+    /// grant that the session was bound with.
+    [group(read), readonly]
+    @1 who() -> (role: u32, label: string<64>);
+
+    /// The caller did `what`, a number of the test's.
+    [group(write)]
+    @2 did(what: u32);
+
+    /// Whether the client whose grant has the label `label` did `what`.
+    [group(read), readonly]
+    @3 has_done(label: string<64>, what: u32) -> (yes: bool);
+
+    /// Forgets what everybody did. No client of the test may call it.
+    [group(admin)]
+    @4 forget();
+}

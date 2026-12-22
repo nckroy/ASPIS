@@ -26,10 +26,14 @@
 
 use aspis_boot::ENTRIES;
 use aspis_boot::check::MAX_OFFERS;
+use aspis_boot::manifest::consts::MAX_SERVES;
+use aspis_rt::interfaces::cnode::v1::{self as cnode, plain::SlotName, types::Rights};
+use aspis_rt::kernel::CNode;
 use aspis_rt::slots::{CSlot, Slots as Free};
 use aspis_rt::untyped::{Object, Pool};
 use aspis_session::Space;
 use aspis_startup_block::SelfRecord;
+use idl_rt::kernel::Slot;
 
 /// The CNodes B makes.
 pub const NODES: u64 = 12;
@@ -45,7 +49,7 @@ const _: () = assert!(ROW_NODES * ROWS_IN_NODE == ENTRIES);
 
 /// The entries whose spawns share a CNode. A spawn holds at most 49 slots
 /// while it runs, and a process keeps 7: 49 + 8 × 7 = 105 of 128.
-const SPAWNS_IN_NODE: usize = 8;
+pub const SPAWNS_IN_NODE: usize = 8;
 const SPAWN_NODES: usize = ENTRIES / SPAWNS_IN_NODE;
 
 const _: () = assert!(ROW_NODES + 1 + SPAWN_NODES + 3 == NODES as usize);
@@ -63,7 +67,7 @@ const _: () = assert!(KERNEL_SLOTS + MONITOR_SLOTS + DEVICES_SLOTS + SHUTDOWN_SL
 /// A place in an entry's row. The comment says whose it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
-#[allow(dead_code)] // Steps 4 and 5 fill the rest of a row.
+#[allow(dead_code)] // Step 5 fills S's places.
 pub enum Place {
     /// B: the untyped memory that the service job's piece was made from.
     ServiceGiver = 0,
@@ -91,6 +95,7 @@ pub enum Place {
     JobCopy = 15,
 }
 
+const _: () = assert!(Place::Endpoints as usize + MAX_SERVES as usize == Place::KeepNode as usize);
 const _: () = assert!(Place::Offers as usize + MAX_OFFERS == Place::JobCopy as usize);
 const _: () = assert!(Place::JobCopy as usize + 1 == ROW);
 
@@ -100,16 +105,66 @@ const _: () = assert!(Place::JobCopy as usize + 1 == ROW);
 pub struct Rows([Free; ROW_NODES]);
 
 impl Rows {
+    /// The slot of the endpoint at place `n` of those that the entry serves
+    /// on.
+    pub fn endpoint(&self, entry: usize, n: usize) -> CSlot {
+        debug_assert!(n < MAX_SERVES as usize);
+        self.at(entry, Place::Endpoints as usize + n)
+    }
+
     /// The slot at a place of the row of the entry at `entry`.
     pub fn slot(&self, entry: usize, place: Place) -> CSlot {
+        self.at(entry, place as usize)
+    }
+
+    fn at(&self, entry: usize, place: usize) -> CSlot {
         let node = self.0.get(entry / ROWS_IN_NODE);
-        let at = (entry % ROWS_IN_NODE) * ROW + place as usize;
+        let at = (entry % ROWS_IN_NODE) * ROW + place;
         match node.and_then(|n| n.slot(at as u64)) {
             Some(s) => s,
             // The manifest's type allows no more entries than there are
             // rows.
             None => panic!("the entry {entry} has no row"),
         }
+    }
+}
+
+/// Every right. A copy has those of them that its source has.
+pub const ALL: Rights =
+    Rights(Rights::READ.0 | Rights::WRITE.0 | Rights::GRANT.0 | Rights::GRANT_REPLY.0);
+
+/// Copies the capability at `from`, an address at depth 64, into the empty
+/// slot `to`, with those of `rights` that it has, and with `badge` unless
+/// that is 0. The error's number if the kernel refuses.
+pub fn copy(from: u64, to: &CSlot, rights: Rights, badge: u64) -> Result<(), u32> {
+    let node = CNode::from(Slot(to.root));
+    let from = SlotName {
+        cnode: to.root,
+        index: from,
+        depth: 64,
+    };
+    match badge {
+        0 => cnode::Calls::copy(&node, to.index, to.depth, from, rights),
+        b => cnode::Calls::mint(&node, to.index, to.depth, from, rights, b),
+    }
+    .map_err(|e| e.app().map_or(0, |a| a.code().into()))
+}
+
+/// Empties a slot, which may be empty already. The kernel can't refuse to
+/// delete from a slot of the root server's own, so a failure is only logged.
+pub fn delete(slot: &CSlot) {
+    let node = CNode::from(Slot(slot.root));
+    if let Err(e) = cnode::Calls::delete(&node, slot.index, slot.depth) {
+        log!(ERROR, "a slot can't be emptied: {e:?}");
+    }
+}
+
+/// Deletes everything that was made from what is in the slot, which may be
+/// nothing: untyped memory is whole again then.
+pub fn revoke(slot: &CSlot) {
+    let node = CNode::from(Slot(slot.root));
+    if let Err(e) = cnode::Calls::revoke(&node, slot.index, slot.depth) {
+        log!(ERROR, "a slot can't be revoked: {e:?}");
     }
 }
 
@@ -121,7 +176,6 @@ pub struct Slots {
     pub grants: Free,
     /// The spawn engine's, by an entry's place over 8. B swaps the right one
     /// in before each start and each teardown.
-    #[allow(dead_code)] // Step 4.
     pub spawns: [Free; SPAWN_NODES],
     /// B's other slots, and those of its calls to servers.
     pub own: Space,

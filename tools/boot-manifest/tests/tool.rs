@@ -15,7 +15,8 @@ use boot_manifest::table::{
     Allowed, Class, Entry, Resource, STORE_HEADROOM_PAGES, Thread, Wait, allows, condition,
     manifest, ready, role,
 };
-use boot_manifest::{Programs, entries, record};
+use boot_manifest::test_entries::{COUNTER_ID, FORGED, OFF, PROGRAM, STORE_ID, Table};
+use boot_manifest::{Programs, entries, record, record_but};
 
 /// Programs of the names `names`, each the ELF writer's small program.
 fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
@@ -99,6 +100,67 @@ fn the_production_table_passes() {
         let (octets, sums) = record(&m, flavor, &p).expect("passes");
         assert_eq!(decode(&octets).expect("decodes"), m);
         assert!(sums.pages <= MAX_PAGES);
+    }
+}
+
+/// The boot test's tables pass, whole and without the entries that are
+/// off, for every number of cores. `short` alone needs its exception.
+#[test]
+fn the_boot_tests_tables_pass() {
+    let p = programs([PROGRAM, FORGED]);
+    for t in Table::ALL {
+        let whole = t.whole().into_iter().map(|(_, e)| e).collect();
+        for entries in [whole, t.entries()] {
+            let m = manifest(entries);
+            let short = |name: &str| t.may_be_short(name);
+            let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
+                .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+            assert_eq!(decode(&octets).expect("decodes"), m);
+        }
+    }
+    let m = manifest(Table::Failures.entries());
+    let why = record(&m, Flavor::Test, &p).expect_err("refused");
+    assert!(
+        why.starts_with("the entry short reserves too few pages"),
+        "{why}"
+    );
+}
+
+/// Every name of the list of entries that are off is one of a table's, and
+/// is in no image.
+#[test]
+fn the_entries_that_are_off() {
+    let all: Vec<&str> = Table::ALL
+        .iter()
+        .flat_map(|t| t.whole())
+        .map(|(name, _)| name)
+        .collect();
+    for off in OFF {
+        assert!(all.contains(off), "{off}");
+    }
+    for t in Table::ALL {
+        let m = manifest(t.entries());
+        assert!(m.entries.iter().all(|e| !OFF.contains(&&*e.name)));
+        // The program has a module of each behavior's name.
+        for (name, _) in t.whole() {
+            let file = format!("{}.rs", name.replace('-', "_"));
+            let known = test_entry().join("src").join(file).exists();
+            assert!(known || name == "forged", "{name}");
+        }
+    }
+}
+
+fn test_entry() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/test-entry")
+}
+
+/// The tables name the interfaces as their files do.
+#[test]
+fn the_test_interfaces_ids() {
+    for (name, id) in [("store", STORE_ID), ("counter", COUNTER_ID)] {
+        let file = test_entry().join(format!("interfaces/org/example/{name}/v1.idl"));
+        let text = std::fs::read_to_string(&file).expect("read");
+        assert!(text.contains(&format!("object_id({id})")), "{name}");
     }
 }
 
@@ -299,6 +361,14 @@ fn bad_arguments_fail() {
         (
             &["--out", out_, "--broken", "--test", "--empty"],
             "--broken is for a test build",
+        ),
+        (
+            &["--out", out_, "--table", "main"],
+            "--table is for a test build",
+        ),
+        (
+            &["--out", out_, "--table", "other"],
+            "--table needs main, failures or hold",
         ),
         (&["--out", out_, "--what=x"], "what is --what=x?"),
         (

@@ -19,6 +19,9 @@
 //! **A failure in 1 to 7 says why, and stops the node:** there is nothing
 //! to run without them. From 8 on, no entry's failure does.
 
+use core::cell::Cell;
+
+use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
 use aspis_boot::cells::Work;
 use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, check};
@@ -26,18 +29,23 @@ use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::{Action, Level, Plan};
 use aspis_rt::interfaces::memory::v1 as memory_object;
-use aspis_rt::kernel::{Job, Memory as Object};
+use aspis_rt::kernel::{Endpoint, Job, Memory as Object, Thread};
 use aspis_rt::start::Start;
 use aspis_rt::time;
 use aspis_rt::window::Ro;
+use aspis_spawn::{Config, Library, Spawner};
 use bootinfo::BootInfo;
 use idl_rt::kernel::Slot;
 
 use crate::cores::Cores;
-use crate::memory::Memory;
+use crate::entry::Starts;
+use crate::memory::{Memory, root_and_lent};
 use crate::slots::Slots;
 use crate::threads::{self, Maker};
-use crate::{cells, devices, entry, jobs, log, manager, shutdown, supervise, watch};
+use crate::watch::Watch;
+use crate::{cells, devices, jobs, log, manager, shutdown, supervise, watch};
+
+const PAGE: u64 = 4096;
 
 /// The root server the manifest is checked for.
 const FLAVOR: Flavor = if cfg!(aspis_test_build) {
@@ -78,6 +86,10 @@ fn given(start: &Start<'_>, name: &str) -> Slot<0> {
     }
 }
 
+/// The addresses the spawn engine maps what it loads and writes at: 1 GiB,
+/// so that the longest executable and its pages fit.
+const WINDOW_PAGES: u64 = 1 << 18;
+
 /// B's work, for good.
 pub fn run(start: &mut Start<'_>) -> ! {
     // 1.
@@ -99,7 +111,8 @@ pub fn run(start: &mut Start<'_>) -> ! {
         panic!("the root server has no free addresses");
     };
     let mut maker = Maker::new(self_, cores.boot(), area);
-    start_threads(&mut maker, &mut slots, &mut memory);
+    let root = Job::from(Slot(given(start, "root_job").0));
+    let kernel = start_threads(&mut maker, &mut slots, &mut memory, root);
 
     // 4.
     let arguments = arguments(start, &mut maker);
@@ -113,11 +126,11 @@ pub fn run(start: &mut Start<'_>) -> ! {
 
     // 5.
     let image = image(start, &mut maker);
+    let library = library(start, &mut maker);
     let (m, sums) = manifest(&image, cores.len());
     unknown_arguments(arguments, &m);
 
     // 6.
-    let root = Job::from(Slot(given(start, "root_job").0));
     let free = memory.fill_store(&root, sums.pages);
     let control = given(start, "irq_control").0;
     let its = memory.its;
@@ -138,24 +151,60 @@ pub fn run(start: &mut Start<'_>) -> ! {
         jobs::half_of(&memory) >> 10,
     );
 
-    // 8.
-    boot(&m, scale)
+    // 8. S and K learn the entries before the first one starts.
+    manager::know(&m);
+    watch::know(&m);
+    let controls = cores.controls();
+    let spawner = Spawner::new(Config {
+        // None of its own: each entry's group takes their place, whenever
+        // the engine makes or deletes anything.
+        slots: slots.own.with(|own| {
+            let all = own.take();
+            core::mem::replace(own, all)
+        }),
+        window: maker.addresses(WINDOW_PAGES),
+        blocks: maker.addresses(ENTRIES as u64),
+        sched_control: controls.list(),
+        fault_endpoint: Endpoint::from(Slot(kernel)),
+        library,
+        cpu_features: start.cpu_features(),
+    });
+    let mut starts = Starts {
+        m: &m,
+        image,
+        object: Object::from(Slot(given(start, "initial_image").0)),
+        arguments,
+        root,
+        me: Thread::from(Slot(self_.main_thread)),
+        cores: &cores,
+        slots,
+        spawner,
+        kernel,
+        log_ring: given(start, "log_ring").0,
+        pages: [None; ENTRIES],
+        processes: [const { None }; ENTRIES],
+        kept: [const { Cell::new(None) }; ENTRIES],
+        pool: None,
+    };
+    // After the engine's own first use of the root job's pages.
+    starts.pool = root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n));
+    boot(&mut starts, scale)
 }
 
-/// Makes B's bell and the other threads, and hears from each once.
-fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>) {
+/// Makes B's bell and the other threads, and hears from each once. Returns
+/// the address of K's endpoint.
+fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>, root: Job) -> u64 {
     let from = &mut memory.own;
     let (Some(s), Some(k)) = (slots.serve.take(), slots.kernel.take()) else {
         panic!("the threads' slots are gone");
     };
-    let seats = [
-        (&manager::SEAT, maker.seat(s, from)),
-        (&watch::SEAT, maker.seat(k, from)),
-    ];
-    for (to, seat) in seats {
-        if to.put(seat).is_err() {
-            panic!("a thread was started twice");
-        }
+    let seat = maker.seat(k, from);
+    let kernel = seat.endpoint.address;
+    let rows = slots.rows.clone();
+    let put = manager::SEAT.put(maker.seat(s, from)).is_ok()
+        && watch::WATCH.put(Watch { seat, rows, root }).is_ok();
+    if !put {
+        panic!("a thread was started twice");
     }
     slots.own.with(|own| {
         cells::hang_news(maker.bell(own, from).address);
@@ -183,6 +232,23 @@ fn start_threads(maker: &mut Maker, slots: &mut Slots, memory: &mut Memory<'_>) 
     let nobody = Run { entry: 0, run: 0 };
     if !cells::end_sessions(nobody) || !cells::KERNEL.ask(Work::Drop, nobody) {
         panic!("the root server's threads don't answer");
+    }
+    kernel
+}
+
+/// The kernel interface library, as the engine maps it into each process:
+/// its read-only data first, and then its code, as its header says.
+fn library(start: &Start<'_>, maker: &mut Maker) -> Library {
+    let octets = map(start, maker, "library");
+    let header = match aspis_kil_format::header(octets) {
+        Ok(h) => h,
+        Err(e) => panic!("the library's header: {e:?}"),
+    };
+    let code = header.code_end.saturating_sub(header.code_start);
+    Library {
+        object: Object::from(Slot(given(start, "library").0)),
+        data_pages: u64::from(header.code_start) / PAGE,
+        code_pages: u64::from(code).div_ceil(PAGE),
     }
 }
 
@@ -270,7 +336,8 @@ fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>,
 }
 
 /// Runs the plan: starts the entries, and deals with their ends, for good.
-fn boot(m: &Manifest<'_>, scale: u32) -> ! {
+fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
+    let m = starts.m;
     let Some(mut plan) = Plan::new(m, scale, supervise::policy()) else {
         panic!("the boot manifest names what isn't there");
     };
@@ -281,7 +348,7 @@ fn boot(m: &Manifest<'_>, scale: u32) -> ! {
         plan.read(now_ms(), &cells::TABLE);
         match plan.next(now_ms()) {
             Action::Step(step) => {
-                let outcome = entry::step(m, step);
+                let outcome = starts.step(step);
                 plan.done(now_ms(), outcome);
             }
             Action::Log(line) => {

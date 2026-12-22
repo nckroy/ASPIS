@@ -51,6 +51,7 @@ members = [
     "programs/test-root",
     "programs/test-child",
     "programs/test-call",
+    "programs/test-entry",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",

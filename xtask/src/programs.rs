@@ -130,14 +130,22 @@ pub const KERNEL_FUZZ: &[Program] = &[
 ];
 
 /// The boot test's programs (C19): the root server itself, with the test
-/// builds' flags. They are of the test flavor, in initial images of their
-/// own (`boot_test`).
-pub const BOOT_TEST: &[Program] = &[Program {
-    package: "aspis-root-server",
-    name: "root-server",
-    entry: initfs::ROOT_SERVER_NAME,
-    dirty_tail: None,
-}];
+/// builds' flags, and the program that its entries are. They are of the
+/// test flavor, in initial images of their own (`boot_test`).
+pub const BOOT_TEST: &[Program] = &[
+    Program {
+        package: "aspis-root-server",
+        name: "root-server",
+        entry: initfs::ROOT_SERVER_NAME,
+        dirty_tail: None,
+    },
+    Program {
+        package: "aspis-test-entry",
+        name: "test-entry",
+        entry: "test-entry",
+        dirty_tail: None,
+    },
+];
 
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {

@@ -68,7 +68,7 @@
 //! --expect "<text>"       stop with success once the UART shows <text>
 //! --require "<text>"      fail if --expect matches before <text> showed
 //!                         (may be given more than once)
-//! --reject "<text>"       fail at once if the UART shows <text>
+//! --reject "<text>"       fail at once if the UART shows <text>; repeatable
 //! --images <dir>          boot aspis.efi and initfs.img from <dir>
 //! --screenshot <file>     save the screen (PNG) when --expect matches
 //! --timeout <seconds>     give up after this long (default 120; with
@@ -103,6 +103,7 @@ mod idl;
 mod image;
 mod ksyms;
 mod library;
+mod lines;
 mod programs;
 mod qemu;
 mod symbolize;
@@ -1123,7 +1124,7 @@ fn test(host_only: bool) {
             flavor: Flavor::Production,
             config: config.into(),
             expect: Some(boot_test::BOOTED.into()),
-            reject: Some("KERNEL PANIC".into()),
+            reject: vec!["KERNEL PANIC".into()],
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
             require: vec![
@@ -1164,7 +1165,7 @@ fn test(host_only: bool) {
         config: "a72-v2".into(),
         args: "root.name=\"two words\" log.level=debug".into(),
         expect: Some("root.name is for the root server".into()),
-        reject: Some("error at byte".into()),
+        reject: vec!["error at byte".into()],
         ..qemu::Options::default()
     };
     eprintln!("xtask: quoted kernel arguments through GRUB");
@@ -1220,7 +1221,7 @@ fn test(host_only: bool) {
         config: "a72-v2".into(),
         images: Some(corrupt_root_server()),
         expect: Some("root-server's digest doesn't match".into()),
-        reject: Some("first light".into()),
+        reject: vec!["first light".into()],
         ..qemu::Options::default()
     };
     eprintln!("xtask: a root server whose digest doesn't match");
@@ -1459,7 +1460,7 @@ fn no_root_server_case() -> Result<(), String> {
         flavor: Flavor::Test,
         config: "a72-v2".into(),
         images: Some(without_root_server()),
-        reject: Some("root server: ".into()),
+        reject: vec!["root server: ".into()],
         ..qemu::Options::default()
     };
     match qemu::run_capturing(&opts) {

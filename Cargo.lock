@@ -289,14 +289,18 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-call",
+ "aspis-elf",
  "aspis-interfaces",
+ "aspis-kil-format",
  "aspis-rt",
  "aspis-session",
+ "aspis-spawn",
  "aspis-startup-block",
  "bootinfo",
  "idl-rt",
  "initfs",
  "kargs",
+ "kmsg",
 ]
 
 [[package]]
@@ -395,6 +399,20 @@ version = "0.1.0"
 dependencies = [
  "aspis-rt",
  "aspis-startup-block",
+ "idl-rt",
+]
+
+[[package]]
+name = "aspis-test-entry"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-startup-block",
+ "idl",
  "idl-rt",
 ]
 

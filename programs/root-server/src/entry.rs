@@ -3,19 +3,80 @@
 
 //! The steps of an entry's start and end, as the boot's plan names them
 //! (`aspis_boot::plan::Step`). B does them all.
+//!
+//! **A new process doesn't run before its spawn is over.** B stops the
+//! instance job before the spawn, and resumes it after: a thread made in a
+//! stopped job is stopped too. So until then only B can be short of the
+//! job's pages, as it writes the process's memory, and K may lend it more
+//! than it would lend the entry ([`crate::watch::starting`]). And what the
+//! spawn took can be counted.
 
-use aspis_boot::badge::Run;
+use core::cell::Cell;
+
+use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::Work;
-use aspis_boot::manifest::types::Manifest;
+use aspis_boot::check::{KEEP, KEEP_MEMORY};
+use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::{Outcome, Step};
+use aspis_boot::{ENTRIES, env};
+use aspis_rt::exit::{Ending, PANIC, START_FAILED, ending};
+use aspis_rt::interfaces::address_space::v1 as address_space;
+use aspis_rt::interfaces::job::v1 as job;
+use aspis_rt::interfaces::thread::v1 as thread;
+use aspis_rt::kernel::{Endpoint, Job, Memory, Thread};
+use aspis_rt::slots::CSlot;
+use aspis_rt::time;
+use aspis_rt::untyped::Piece;
+use aspis_spawn::{
+    Begin, Executable, Process, Sched, SpawnError, Spawner, Start,
+    pages::{self, Pages},
+};
+use aspis_startup_block::MAX_CAPS;
+use idl_rt::kernel::Slot;
+use idl_rt::view::Str;
 
-use crate::cells;
+use crate::cores::Cores;
+use crate::memory::{runtime_endpoint, used_pages};
 use crate::routes::{self, Answer};
-use crate::{devices, entropy, grants, jobs};
+use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
+use crate::{cells, devices, entropy, grants, jobs, manager, watch};
 
 /// What a step gets that a later step of C19, or a later chunk, builds. The
 /// plan logs the number as an error's.
 pub const NOT_YET: Outcome = Outcome::Failed(u32::MAX);
+
+/// What B starts entries with.
+pub struct Starts<'b> {
+    pub m: &'b Manifest<'static>,
+    /// The initial image, and its memory object, from which the executables
+    /// are mapped in place.
+    pub image: initfs::Image<'static>,
+    pub object: Memory,
+    /// The kernel arguments.
+    pub arguments: &'static [u8],
+    pub root: Job,
+    /// B's own thread, whose maximum controlled priority bounds every
+    /// entry's.
+    pub me: Thread,
+    pub cores: &'b Cores,
+    pub slots: Slots,
+    /// The spawn engine, whose slots are swapped for each spawn and each
+    /// teardown ([`Starts::with_spawner`]).
+    pub spawner: Spawner<'b>,
+    /// K's endpoint, unbadged, which the copies for the jobs and the
+    /// processes are made from.
+    pub kernel: u64,
+    /// The boot's capability of the log ring.
+    pub log_ring: u64,
+    /// The pages that each entry's spawn writes, once its executable was
+    /// checked.
+    pub pages: [Option<Pages>; ENTRIES],
+    pub processes: [Option<Process>; ENTRIES],
+    /// The free pages of each service job between two runs, once it had one.
+    pub kept: [Cell<Option<u64>>; ENTRIES],
+    /// The pages that are the root job's or lent, before any entry started.
+    pub pool: Option<u64>,
+}
 
 /// `Done`, or a failure that has no number.
 fn done(ok: bool) -> Outcome {
@@ -35,87 +96,433 @@ fn then(first: Outcome, next: impl FnOnce() -> Outcome) -> Outcome {
     }
 }
 
-/// Does one step.
-pub fn step(m: &Manifest<'_>, step: Step) -> Outcome {
-    match step {
-        Step::Check { entry } => check(m, entry),
-        Step::MakeJob { run, first } => {
-            devices::starting(run);
-            let made = then(jobs::start(run, first), || jobs::cache_start(run));
-            // A step that fails undoes its own part.
-            if made != Outcome::Done {
+/// The text of a string of the manifest, for as long as the image lasts.
+pub fn text(s: Str<'static>) -> &'static str {
+    let Str::Borrowed(s) = s;
+    s
+}
+
+/// The entries' names, for the threads that have no manifest.
+pub type Names = [&'static str; ENTRIES];
+
+pub fn names(m: &Manifest<'static>) -> Names {
+    let mut names = [""; ENTRIES];
+    for (e, name) in m.entries.iter().zip(&mut names) {
+        *name = text(e.name);
+    }
+    names
+}
+
+impl<'b> Starts<'b> {
+    /// The manifest's entry at `place`.
+    pub fn entry(&self, place: usize) -> Entry<'static> {
+        match self.m.entries.iter().nth(place) {
+            Some(e) => e,
+            // The plan has the same manifest.
+            None => panic!("the plan names an entry {place}"),
+        }
+    }
+
+    /// Does one step.
+    pub fn step(&mut self, step: Step) -> Outcome {
+        match step {
+            Step::Check { entry } => self.check(entry),
+            Step::MakeJob { run, first } => {
+                devices::starting(run);
+                let e = self.entry(run.entry);
+                let made = then(jobs::start(self, &e, run, first), || {
+                    let cache = jobs::cache_start(run);
+                    if cache != Outcome::Done {
+                        jobs::end(self, run);
+                    }
+                    cache
+                });
+                // A step that fails undoes its own part.
+                if made != Outcome::Done {
+                    devices::ended(run);
+                }
+                made
+            }
+            Step::Adopt(run) => done(cells::KERNEL.ask(Work::Adopt, run)),
+            Step::Lend(run) => {
+                let e = self.entry(run.entry);
+                match self.pages.get(run.entry).copied().flatten() {
+                    Some(p) => jobs::lend(self, &e, run, p.needed(env::MAX as u64)),
+                    None => Outcome::Failed(0),
+                }
+            }
+            Step::Issue(run) => done(cells::SERVE.ask(Work::Issue, run)),
+            Step::Mint { client, grant, .. } => grants::mint(client, grant),
+            Step::Allow {
+                client,
+                grant,
+                allow,
+                ..
+            } => grants::allow(client, grant, allow),
+            Step::Duplicate { client, route, .. } => grants::duplicate(client, route),
+            Step::Spawn { run, spawn } => self.start(run, spawn),
+            // C21 and C83: the seed and the pool, once they were given.
+            Step::DropGiven { .. } => Outcome::Done,
+
+            Step::StopJob(run) => jobs::stop(self, run),
+            Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
+            Step::ReadExit(run) => self.read_exit(run),
+            Step::EndSessions(run) => done(cells::end_sessions(run)),
+            Step::CloseSession { client, route, .. } => grants::close(client, route),
+            Step::EndSessionsAt { client, grant, .. } => grants::end_sessions(client, grant),
+            Step::Teardown(run) => watch::teardown(self, run),
+            Step::EndJob(run) => {
+                let ended = then(watch::end_job(self, run), || jobs::cache_end(run));
                 devices::ended(run);
+                ended
             }
-            made
         }
-        Step::Adopt(run) => done(cells::KERNEL.ask(Work::Adopt, run)),
-        Step::Lend(run) => jobs::lend(run),
-        Step::Issue(run) => done(cells::SERVE.ask(Work::Issue, run)),
-        Step::Mint { client, grant, .. } => grants::mint(client, grant),
-        Step::Allow {
-            client,
-            grant,
-            allow,
-            ..
-        } => grants::allow(client, grant, allow),
-        Step::Duplicate { client, route, .. } => grants::duplicate(client, route),
-        Step::Spawn { run, spawn } => start(run, spawn),
-        Step::DropGiven { entry } => {
-            // Step 4: the seed, once it was given.
-            let _ = entry;
-            Outcome::Done
-        }
+    }
 
-        Step::StopJob(run) => jobs::stop(run),
-        Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
-        // Step 4: the main thread's registers.
-        Step::ReadExit(_) => Outcome::Exit(None),
-        Step::EndSessions(run) => done(cells::end_sessions(run)),
-        Step::CloseSession { client, route, .. } => grants::close(client, route),
-        Step::EndSessionsAt { client, grant, .. } => grants::end_sessions(client, grant),
-        // Step 4: the spawn engine's teardown.
-        Step::Teardown(_) => NOT_YET,
-        Step::EndJob(run) => {
-            let ended = then(jobs::end(run), || jobs::cache_end(run));
-            devices::ended(run);
-            ended
+    /// Checks that the entry can start: that there is what it is routed,
+    /// and that its executable is the one the image was made with. Counts
+    /// the pages that its spawn writes.
+    fn check(&mut self, place: usize) -> Outcome {
+        let e = self.entry(place);
+        let name = &*e.name;
+        for route in e.routes.iter() {
+            let (what, resource) = (&*route.name, route.resource);
+            // Every run is routed the same.
+            let run = Run {
+                entry: place,
+                run: 1,
+            };
+            match routes::find(self, &route, run) {
+                Answer::Given { .. } => {}
+                Answer::Absent => log!(
+                    NOTICE,
+                    "{name} starts without {what}: this machine has no {resource:?}"
+                ),
+                Answer::NotYet => {
+                    log!(
+                        ERROR,
+                        "{name} asks for {what}: {resource:?} isn't built yet"
+                    );
+                    return NOT_YET;
+                }
+            }
+        }
+        // The image doesn't change, so an executable that several entries
+        // share is checked once.
+        let same = |(e, p): (Entry<'_>, &Option<Pages>)| {
+            p.filter(|_| *e.executable == *self.entry(place).executable)
+        };
+        let known = self.m.entries.iter().zip(&self.pages).find_map(same);
+        let pages = match known {
+            Some(p) => Ok(p),
+            None => self.count(&e.executable),
+        };
+        match pages {
+            Ok(p) => {
+                if let Some(to) = self.pages.get_mut(place) {
+                    *to = Some(p);
+                }
+                Outcome::Done
+            }
+            Err(why) => {
+                log!(ERROR, "{name}'s executable, {}: {why}", &*e.executable);
+                Outcome::Failed(0)
+            }
+        }
+    }
+
+    /// Checks an executable's digest (ADR 0037, rule 7), and counts what a
+    /// spawn of it writes.
+    fn count(&self, executable: &str) -> Result<Pages, &'static str> {
+        let file = self.image.entry(executable).ok_or("there is none")?;
+        let began = crate::boot::now();
+        if !file.verify() {
+            return Err("its digest doesn't match");
+        }
+        let took = time::to_nanos(crate::boot::now().saturating_sub(began));
+        log!(
+            INFO,
+            "checked {executable}: {} KiB in {} ms",
+            file.data.len() >> 10,
+            took.unwrap_or(0) / 1_000_000
+        );
+        let plan = aspis_elf::plan(file.data).map_err(|_| "it can't be loaded")?;
+        pages::count(&plan, file.data).map_err(|_| "it can't be spawned")
+    }
+
+    /// Calls `f` with the spawn engine, which holds the slots of the entry's
+    /// group meanwhile.
+    pub fn with_spawner<R>(&mut self, entry: usize, f: impl FnOnce(&mut Spawner<'b>) -> R) -> R {
+        let Some(group) = self.slots.spawns.get_mut(entry / SPAWNS_IN_NODE) else {
+            panic!("the entry {entry} has no slots for its spawns");
+        };
+        core::mem::swap(self.spawner.slots(), group);
+        let r = f(&mut self.spawner);
+        core::mem::swap(self.spawner.slots(), group);
+        r
+    }
+
+    /// Spawns the run's process, this boot's `spawn`th.
+    fn start(&mut self, run: Run, spawn: u64) -> Outcome {
+        let e = self.entry(run.entry);
+        let name = &*e.name;
+        let Some(prefix) = entropy::prefix(spawn) else {
+            log!(ERROR, "{name}: no request-ID prefix for spawn {spawn}");
+            return Outcome::Failed(0);
+        };
+        let mut page = [0; env::MAX];
+        let args = kargs::parse(self.arguments).map_while(Result::ok);
+        let left_out = |key: &str, why| log!(WARNING, "left out the argument {key}: {why:?}");
+        let environment =
+            match env::compose(&mut page, name, run.run, &e.environment, args, left_out) {
+                Ok(env) => env,
+                Err(why) => {
+                    log!(ERROR, "{name}'s environment: {why:?}");
+                    return Outcome::Failed(0);
+                }
+            };
+        // The copies for the routes, which the process gets copies of.
+        let mut given = Given::default();
+        let outcome = match self.name_all(&e, run, &mut given) {
+            Ok(()) => self.spawn(&e, run, prefix, environment, &given),
+            Err((what, error)) => {
+                log!(ERROR, "{name}: no copy of {what}: error {error}");
+                Outcome::Failed(error)
+            }
+        };
+        for slot in given.copies.iter().flatten() {
+            delete(slot);
+            self.slots.own.free(*slot);
+        }
+        outcome
+    }
+
+    /// Names what the process gets: its endpoints, its keep objects, and a
+    /// copy for each route. Step 5 adds the grants and the offered
+    /// sessions.
+    fn name_all(
+        &self,
+        e: &Entry<'static>,
+        run: Run,
+        to: &mut Given,
+    ) -> Result<(), (&'static str, u32)> {
+        let rows = &self.slots.rows;
+        for (n, served) in e.serves.iter().enumerate() {
+            to.name(text(served.name), rows.endpoint(run.entry, n).address)?;
+        }
+        if e.jobs.keep_slots_bits > 0 {
+            to.name(KEEP, rows.slot(run.entry, Place::KeepNode).address)?;
+        }
+        if e.jobs.keep_pages > 0 {
+            to.name(KEEP_MEMORY, rows.slot(run.entry, Place::KeepObject).address)?;
+        }
+        for (route, kept) in e.routes.iter().zip(0..) {
+            let answer = routes::find(self, &route, run);
+            let Answer::Given {
+                address,
+                rights,
+                badge,
+            } = answer
+            else {
+                // `check` has said so, or refused the start.
+                continue;
+            };
+            let name = text(route.name);
+            let slot = self.slots.own.alloc().ok_or((name, 0))?;
+            // It is noted first, so that it is given back whatever comes.
+            match to.copies.get_mut(kept) {
+                Some(place) => *place = Some(slot),
+                None => return Err((name, 0)),
+            }
+            copy(address, &slot, rights, badge).map_err(|error| (name, error))?;
+            to.name(name, slot.address)?;
+        }
+        Ok(())
+    }
+
+    /// The spawn itself, with the job stopped (module docs).
+    fn spawn(
+        &mut self,
+        e: &Entry<'static>,
+        run: Run,
+        request_prefix: [u8; 8],
+        environment: &[u8],
+        given: &Given,
+    ) -> Outcome {
+        let name = &*e.name;
+        let own = jobs::instance(&self.slots.rows, run.entry);
+        let Some(badge) = Message::Fault(run).badge() else {
+            return Outcome::Failed(0);
+        };
+        let stopped = jobs::stop(self, run);
+        if stopped != Outcome::Done {
+            return stopped;
+        }
+        let piece = Piece {
+            slot: self
+                .slots
+                .rows
+                .slot(run.entry, Place::InstancePiece)
+                .address,
+            bits: e.jobs.instance_piece_bits,
+        };
+        let Some(executable) = self.image.entry(&e.executable) else {
+            return Outcome::Failed(0);
+        };
+        let begin = Begin {
+            executable: Executable {
+                object: self.object,
+                offset: executable.offset,
+                len: executable.data.len() as u64,
+            },
+            job: own,
+            memory: piece,
+            caller_thread: self.me,
+            memory_endpoint: runtime_endpoint(run),
+            manager_session: manager::session(run.entry).map(|a| Endpoint::from(Slot(a))),
+            give_untyped: true,
+            own_job: Some(own),
+        };
+        let t = &e.thread;
+        let start = Start {
+            priority: t.priority,
+            mcp: t.max_priority,
+            sc: Sched {
+                core: usize::from(t.core) % self.cores.len(),
+                budget: t.budget_us.into(),
+                period: t.period_us.into(),
+            },
+            id: None,
+            request_prefix,
+        };
+        let before = used_pages(&own);
+        watch::starting(run.entry, true);
+        let spawned = self.with_spawner(run.entry, |spawner| -> Result<Process, SpawnError> {
+            spawner.set_next_badge(badge);
+            let mut s = spawner.begin(begin)?;
+            s.add(given.named())?;
+            s.environment(environment)?;
+            s.start(start)
+        });
+        watch::starting(run.entry, false);
+        let process = match spawned {
+            Ok(p) => p,
+            Err(why) => {
+                log!(ERROR, "{name} can't be spawned: {why:?}");
+                return Outcome::Failed(0);
+            }
+        };
+        if let Some(to) = self.processes.get_mut(run.entry) {
+            *to = Some(process);
+        }
+        self.compare(
+            name,
+            run,
+            used_pages(&own).saturating_sub(before),
+            environment,
+        );
+        if let Err(why) = job::Calls::resume(&own) {
+            log!(ERROR, "{name} can't be let run: {why:?}");
+            // The step undoes its own part.
+            let _ = watch::teardown(self, run);
+            return Outcome::Failed(crate::memory::code(&why));
+        }
+        Outcome::Done
+    }
+
+    /// Compares the pages that a spawn took with what was counted before. A
+    /// spawn that takes more could fault B, which stops the node.
+    fn compare(&self, name: &str, run: Run, took: u64, environment: &[u8]) {
+        let Some(pages) = self.pages.get(run.entry).copied().flatten() else {
+            return;
+        };
+        let counted = pages.needed(environment.len() as u64);
+        if took > counted {
+            log!(
+                ERROR,
+                "the spawn of {name} took {took} pages, more than the {counted} counted"
+            );
+        } else if cfg!(aspis_test_build) {
+            log!(
+                INFO,
+                "the spawn of {name} took {took} of the {counted} pages counted"
+            );
+        }
+    }
+
+    /// Reads how the run's process ended, from its main thread. K has
+    /// stopped it, and it stays stopped.
+    fn read_exit(&mut self, run: Run) -> Outcome {
+        let Some(p) = self.processes.get(run.entry).and_then(Option::as_ref) else {
+            return Outcome::Exit(None);
+        };
+        let fault = cells::TABLE.row(run.entry).and_then(|r| r.ended(run.run));
+        let Some(fault) = fault else {
+            return Outcome::Exit(None);
+        };
+        let main = p.thread();
+        let _ = thread::Calls::suspend(&main);
+        let x = match thread::Calls::read_registers(&main) {
+            Ok(r) => r,
+            Err(why) => {
+                log!(WARNING, "a process's registers can't be read: {why:?}");
+                return Outcome::Exit(None);
+            }
+        };
+        let [x0, x1, x2, ..] = x.x;
+        let Ending::Exit { status, x1, x2 } = ending(fault.pc, fault.esr, x.pc, [x0, x1, x2])
+        else {
+            return Outcome::Exit(None);
+        };
+        let name = self.entry(run.entry).name;
+        match status {
+            PANIC => {
+                let len = x2.min(aspis_rt::exit::MESSAGE_LEN as u64) as u16;
+                let said = address_space::Calls::read_memory(&p.address_space(), x1, len);
+                let said = said
+                    .as_ref()
+                    .map(|r| core::str::from_utf8(r.data.as_slice()));
+                let said = match said {
+                    Ok(Ok(text)) => text,
+                    _ => "its message can't be read",
+                };
+                log!(WARNING, "{} panicked: {said}", &*name);
+            }
+            START_FAILED => log!(WARNING, "{}'s start failed with {x1:#x}", &*name),
+            _ => {}
+        }
+        Outcome::Exit(Some(status))
+    }
+}
+
+/// What a process is given by name.
+struct Given {
+    names: [(&'static str, u64); MAX_CAPS],
+    len: usize,
+    /// The copies made for it, one at most for each route.
+    copies: [Option<CSlot>; aspis_boot::manifest::consts::MAX_ROUTES as usize],
+}
+
+impl Default for Given {
+    fn default() -> Given {
+        Given {
+            names: [("", 0); MAX_CAPS],
+            len: 0,
+            copies: Default::default(),
         }
     }
 }
 
-/// Checks that the entry can start. Step 4 adds its executable's digest and
-/// the pages that its spawn writes.
-fn check(m: &Manifest<'_>, entry: usize) -> Outcome {
-    let Some(e) = m.entries.iter().nth(entry) else {
-        return Outcome::Failed(0);
-    };
-    for route in e.routes.iter() {
-        let (name, resource) = (&*route.name, route.resource);
-        match routes::find(&route) {
-            Answer::Given { .. } => {}
-            Answer::Absent => log!(
-                NOTICE,
-                "{} starts without {name}: this machine has no {resource:?}",
-                &*e.name
-            ),
-            Answer::NotYet => {
-                log!(
-                    ERROR,
-                    "{} asks for {name}: {resource:?} isn't built yet",
-                    &*e.name
-                );
-                return NOT_YET;
-            }
-        }
+impl Given {
+    /// Names the capability at `address`.
+    fn name(&mut self, name: &'static str, address: u64) -> Result<(), (&'static str, u32)> {
+        let to = self.names.get_mut(self.len).ok_or((name, 0))?;
+        *to = (name, address);
+        self.len += 1;
+        Ok(())
     }
-    Outcome::Done
-}
 
-/// Spawns the run's process, this boot's `spawn`th. Step 4.
-fn start(run: Run, spawn: u64) -> Outcome {
-    let Some(prefix) = entropy::prefix(spawn) else {
-        return Outcome::Failed(0);
-    };
-    let _ = (run, prefix);
-    NOT_YET
+    fn named(&self) -> &[(&'static str, u64)] {
+        self.names.get(..self.len).unwrap_or(&[])
+    }
 }

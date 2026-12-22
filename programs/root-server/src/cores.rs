@@ -72,11 +72,33 @@ impl Cores {
         self.all.iter().flatten().copied().enumerate()
     }
 
+    /// Their controls, each at its core's place.
+    pub fn controls(&self) -> Controls {
+        let first = self.boot().control;
+        let mut all = [first; MAX_CORES];
+        for (to, (_, core)) in all.iter_mut().zip(self.iter()) {
+            *to = core.control;
+        }
+        Controls { all, len: self.len }
+    }
+
     /// The boot core, on which every thread of the root server's runs.
     pub fn boot(&self) -> Core {
         match self.iter().next() {
             Some((_, core)) => core,
             None => panic!("no core has a scheduling control"),
         }
+    }
+}
+
+/// What [`Cores::controls`] gives: a list, as the spawn engine takes it.
+pub struct Controls {
+    all: [SchedControl; MAX_CORES],
+    len: usize,
+}
+
+impl Controls {
+    pub fn list(&self) -> &[SchedControl] {
+        self.all.get(..self.len).unwrap_or(&[])
     }
 }

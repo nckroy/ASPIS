@@ -17,20 +17,27 @@
 //! [`cache_start`] and [`cache_end`] are its place. Its slots are B's own
 //! ([`crate::slots::Slots::own`]), since a row has none left.
 
-use aspis_boot::badge::Run;
-use aspis_boot::check::{reserved_pages, service_limit, share_on};
+use core::cell::Cell;
+
+use aspis_boot::badge::{Message, Run};
+use aspis_boot::check::{instance_limit, reserved_pages, service_limit, share_on};
+use aspis_boot::manifest::consts::MAX_SERVES;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::Outcome;
 use aspis_boot::{ENTRIES, originals};
+use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
 use aspis_rt::kernel::Job;
-use aspis_rt::untyped::Pool;
+use aspis_rt::untyped::{AllocError, Object, Pool, size};
+use aspis_spawn::JobError;
 use idl_rt::kernel::Slot;
 
 use crate::cores::Cores;
-use crate::entry::NOT_YET;
-use crate::memory::Memory;
-use crate::slots::{Place, Rows};
+use crate::entry::Starts;
+use crate::memory::{
+    self, FLOOR_PAGES, Memory, NotLent, code, free_pages, root_and_lent, set_job_endpoint,
+};
+use crate::slots::{Place, Rows, copy, delete, revoke};
 
 /// Makes the service job of every entry of `m`, with its reservation, its
 /// piece, its shares and its limit. A failure stops the boot: the checks
@@ -98,30 +105,246 @@ pub fn half_of(memory: &Memory<'_>) -> u64 {
     originals::pages(memory.entries.bits) << 12
 }
 
-/// Makes the instance job of a run, and on the first one what lasts: the
-/// served endpoints and the keep objects. Step 4. Its limit is
-/// [`aspis_boot::check::instance_limit`].
-pub fn start(run: Run, first: bool) -> Outcome {
-    let _ = (run, first);
-    NOT_YET
+/// The untyped memory for the record of an instance job: the least there is,
+/// which holds one.
+const RECORD_BITS: u8 = 12;
+
+/// What is made from a service job's piece, once.
+#[derive(Clone, Copy)]
+enum Part {
+    /// Untyped memory for the piece of each run.
+    Giver,
+    /// The same, for the record of each run's job.
+    Record,
+    KeepNode,
+    KeepObject,
+    /// The endpoint of this place in the manifest's list.
+    Endpoint(usize),
 }
 
-/// Lends the instance job what its spawn is short of. Step 4.
-pub fn lend(run: Run) -> Outcome {
-    let _ = run;
-    NOT_YET
+/// Logs why a part of `name`'s jobs isn't there. The plan logs the number
+/// too, with the step that failed.
+fn failed(name: &str, what: &str, error: u32) -> Outcome {
+    log!(ERROR, "{name}: {what}: error {error}");
+    Outcome::Failed(error)
 }
 
-/// Stops the instance job's threads. Step 4.
-pub fn stop(run: Run) -> Outcome {
-    let _ = run;
-    NOT_YET
+/// Makes what lasts for all the runs of the entry at `place` from its
+/// service job's piece: the memory of the runs' jobs, the endpoints it
+/// serves on, and the keep node and the keep memory. The largest is made
+/// first, so none is padded.
+fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
+    let j = &e.jobs;
+    let mut parts = [None; 4 + MAX_SERVES as usize];
+    let keep_node = (j.keep_slots_bits > 0).then_some(Part::KeepNode);
+    let keep_object = (j.keep_pages > 0).then_some(Part::KeepObject);
+    let endpoints = (0..e.serves.len()).map(Part::Endpoint);
+    let all = [
+        Some(Part::Giver),
+        Some(Part::Record),
+        keep_node,
+        keep_object,
+    ];
+    let bits = |p| match p {
+        Part::Giver => j.instance_piece_bits,
+        Part::Record => RECORD_BITS,
+        Part::KeepNode => Object::CNode(j.keep_slots_bits).bits(),
+        Part::KeepObject => size::MEMORY_OBJECT,
+        Part::Endpoint(_) => Object::Endpoint.bits(),
+    };
+    for (to, p) in parts
+        .iter_mut()
+        .zip(all.into_iter().flatten().chain(endpoints))
+    {
+        *to = Some(p);
+    }
+    parts.sort_unstable_by_key(|p| core::cmp::Reverse(p.map_or(0, bits)));
+
+    let mut from = Pool::<1>::new();
+    from.add(
+        rows.slot(place, Place::ServicePiece).address,
+        j.service_piece_bits,
+        false,
+    );
+    for p in parts.into_iter().flatten() {
+        let made = match p {
+            Part::Giver => from.retype(
+                Object::Untyped(bits(p)),
+                1,
+                &rows.slot(place, Place::InstanceGiver),
+            ),
+            Part::Record => from.retype(
+                Object::Untyped(bits(p)),
+                1,
+                &rows.slot(place, Place::InstanceRecord),
+            ),
+            Part::KeepNode => {
+                let what = Object::CNode(j.keep_slots_bits);
+                from.retype(what, 1, &rows.slot(place, Place::KeepNode))
+            }
+            Part::KeepObject => {
+                from.make_memory(j.keep_pages.into(), &rows.slot(place, Place::KeepObject))
+            }
+            Part::Endpoint(n) => from.retype(Object::Endpoint, 1, &rows.endpoint(place, n)),
+        };
+        if let Err(e) = made {
+            revoke(&rows.slot(place, Place::ServicePiece));
+            return Err(match e {
+                AllocError::NoMemory => 0,
+                AllocError::Retype(e) => e.app().map_or(0, |a| a.code().into()),
+            });
+        }
+    }
+    Ok(())
 }
 
-/// Ends the instance job. Step 4.
-pub fn end(run: Run) -> Outcome {
-    let _ = run;
-    NOT_YET
+/// Makes the instance job of a run, with its reservation, its piece, its
+/// shares, its limit and its memory endpoint; and on the first one what
+/// lasts ([`make_lasting`]). When a part fails, nothing of it is left.
+pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
+    let name = &*e.name;
+    let rows = &on.slots.rows;
+    if first && let Err(n) = make_lasting(e, run.entry, rows) {
+        return failed(name, "its lasting memory", n);
+    }
+    if let Some(kept) = on.kept.get(run.entry).filter(|_| first) {
+        kept.set(Some(free_pages(&service(rows, run.entry))));
+    }
+    let made = make_instance(on, e, run);
+    if let Err((what, n)) = made {
+        clear(rows, run.entry);
+        if first {
+            revoke(&rows.slot(run.entry, Place::ServicePiece));
+        }
+        return failed(name, what, n);
+    }
+    Outcome::Done
+}
+
+/// The job itself. An error says which part, and the kernel's number.
+fn make_instance(on: &Starts<'_>, e: &Entry<'_>, run: Run) -> Result<(), (&'static str, u32)> {
+    let at = |p| on.slots.rows.slot(run.entry, p).address;
+    let service = service(&on.slots.rows, run.entry);
+    let instance = at(Place::InstanceJob);
+    let part = |what| move |e: JobError| (what, code(&e));
+    let record = Slot(at(Place::InstanceRecord));
+    job::Calls::make_child(&service, record, instance, instance_limit(e))
+        .map_err(part("its job"))?;
+    for (here, core) in on.cores.iter() {
+        if let Some((budget, period)) = share_on(&e.jobs.shares, here, on.cores.len()) {
+            job::Calls::set_share(&service, Slot(instance), core.number, budget, period)
+                .map_err(part("its job's share"))?;
+        }
+    }
+    let carve = |unit, amount, to| job::Calls::carve(&service, Slot(instance), unit, amount, to);
+    if e.jobs.pages > 0 {
+        carve(Unit::PAGES, e.jobs.pages.into(), 0).map_err(part("its job's pages"))?;
+    }
+    let (giver, piece) = (at(Place::InstanceGiver), at(Place::InstancePiece));
+    carve(Unit::PIECE, giver, piece).map_err(part("its job's piece"))?;
+
+    // The job keeps a copy of its own, so this one goes again.
+    let what = "its job's memory endpoint";
+    let badge = Message::Memory(run).badge().ok_or((what, 0))?;
+    let endpoint = on.slots.own.alloc().ok_or((what, 0))?;
+    let set = copy(on.kernel, &endpoint, Rights::WRITE, badge)
+        .and_then(|()| set_job_endpoint(&Job::from(Slot(instance)), endpoint.address));
+    delete(&endpoint);
+    on.slots.own.free(endpoint);
+    set.map_err(|n| (what, n))
+}
+
+/// Takes back the memory of a run's job, once the job has ended or was
+/// never made: it and its piece go with what was made from their untyped
+/// memory, which the next run uses again.
+fn clear(rows: &Rows, entry: usize) {
+    revoke(&rows.slot(entry, Place::InstanceGiver));
+    revoke(&rows.slot(entry, Place::InstanceRecord));
+}
+
+/// The entry's service job.
+fn service(rows: &Rows, entry: usize) -> Job {
+    Job::from(Slot(rows.slot(entry, Place::ServiceJob).address))
+}
+
+/// The instance job of the entry's run.
+pub fn instance(rows: &Rows, entry: usize) -> Job {
+    Job::from(Slot(rows.slot(entry, Place::InstanceJob).address))
+}
+
+/// Lends the instance job what its spawn is short of. An error of this call
+/// fails the start. Without it the spawn itself would fault, in B.
+pub fn lend(on: &Starts<'_>, e: &Entry<'_>, run: Run, needed: u64) -> Outcome {
+    let to = instance(&on.slots.rows, run.entry);
+    let Some(short) = needed.checked_sub(free_pages(&to)).filter(|&n| n > 0) else {
+        return Outcome::Done;
+    };
+    match memory::lend(&on.root, to.address(), short, FLOOR_PAGES) {
+        Ok(_) => Outcome::Done,
+        Err(why) => {
+            let error = match why {
+                NotLent::Short | NotLent::AtLimit => 0,
+                NotLent::Refused(n) => n,
+            };
+            log!(
+                ERROR,
+                "{}: its spawn needs {needed} pages, and {short} are missing: {why:?}",
+                &*e.name
+            );
+            Outcome::Failed(error)
+        }
+    }
+}
+
+/// Stops the instance job's threads.
+pub fn stop(on: &Starts<'_>, run: Run) -> Outcome {
+    match job::Calls::stop(&instance(&on.slots.rows, run.entry)) {
+        Ok(()) => Outcome::Done,
+        Err(e) => Outcome::Failed(code(&e)),
+    }
+}
+
+/// Ends the instance job. Only [`crate::watch::end_job`] calls it, which
+/// knows that the process is gone.
+pub fn end(on: &Starts<'_>, run: Run) -> Outcome {
+    let ended = job::Calls::end(&instance(&on.slots.rows, run.entry));
+    clear(&on.slots.rows, run.entry);
+    if ended.is_ok() {
+        came_back(on, run);
+    }
+    match ended {
+        Ok(()) => Outcome::Done,
+        Err(e) => Outcome::Failed(code(&e)),
+    }
+}
+
+/// Logs a page that an ended run didn't give back: one of its reservation,
+/// which is its service job's again, or one that it borrowed.
+fn came_back(on: &Starts<'_>, run: Run) {
+    let e = on.entry(run.entry);
+    let name = &*e.name;
+    let now = free_pages(&service(&on.slots.rows, run.entry));
+    let kept = on.kept.get(run.entry).and_then(Cell::get);
+    // A run may have been the first to touch a page of the keep memory.
+    if let Some(kept) = kept
+        && e.jobs.keep_pages == 0
+        && now != kept
+    {
+        log!(ERROR, "{name}'s end gave back {now} pages of {kept}");
+    }
+    // The kernel's own checkers cover it in more ways, so only a test build
+    // takes the time.
+    if cfg!(aspis_test_build) {
+        let all = root_and_lent(&on.root, |n| instance(&on.slots.rows, n));
+        if let (Some(all), Some(before)) = (all, on.pool)
+            && all != before
+        {
+            log!(
+                ERROR,
+                "after {name}'s end {all} pages are to lend, of {before}"
+            );
+        }
+    }
 }
 
 /// C22: makes a run's cache job, right after its instance job. For now it

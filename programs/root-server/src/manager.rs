@@ -4,20 +4,36 @@
 //! S: `aspis.manager`, the session that every process has with whoever
 //! started it (ADR 0072, rule 5).
 //!
-//! Step 4 of C19 adds the sessions, `ready` and `report`, and step 5
-//! `announce` and `configure`. Until then nobody has a session, so nothing
-//! arrives, and S does what B asks alone.
+//! B has S make a session for each run ([`Work::Issue`]), and end it
+//! ([`Work::End`]). An entry has one account for its sessions, opened once
+//! and kept across its runs, so S knows who asks by the account.
+//!
+//! Step 5 of C19 adds `announce` and `configure`.
 
+use core::fmt;
+use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
+
+use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
-use aspis_boot::cells::Work;
+use aspis_boot::cells::{Conditions, Expected, Mark, Report, Row, Work};
 use aspis_boot::check::ROOT_SHARES;
+use aspis_boot::manifest::consts::MAX_CONDITIONS;
+use aspis_boot::manifest::types::Manifest;
+use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
+use aspis_call::grants::Groups;
 use aspis_call::limits::{Bound, Limits, Served, Table};
-use aspis_call::server::{Host, Service};
+use aspis_call::port::Port;
+use aspis_call::server::{Host, Issue, Service};
 use aspis_call::session::Object;
 use aspis_call::stream::BatchWriter;
 use aspis_call::streams::{Pulled, Source};
-use aspis_interfaces::aspis::manager::v1::{self as manager, errors::Error, methods};
+use aspis_interfaces::aspis::manager::v1::{
+    self as manager,
+    errors::Error,
+    methods,
+    types::{Status, WaitingFor},
+};
 use aspis_rt::handoff::Handoff;
 use aspis_rt::slots::CSlot;
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
@@ -26,6 +42,7 @@ use idl_rt::rpc::v1::errors::detail;
 use idl_rt::view::Unknown;
 
 use crate::cells;
+use crate::entry::{Names, names, text};
 use crate::serve::{self, Desked, Tables};
 use crate::threads::{HIGH, Seat, Spec};
 
@@ -75,23 +92,228 @@ const LIMITS: Limits = Limits {
     expiry_per_message: 4,
 };
 
+/// What S has to know of the manifest.
+#[derive(Clone, Copy)]
+pub struct Known {
+    names: Names,
+    conditions: Conditions,
+    condition_names: [&'static str; MAX_CONDITIONS as usize],
+    expected: [Expected; ENTRIES],
+}
+
+static KNOWN: Handoff<Known> = Handoff::new();
+
+/// B: tells S what the manifest says, before S gets any work for an entry.
+pub fn know(m: &Manifest<'static>) {
+    let mut known = Known {
+        names: names(m),
+        conditions: Conditions::of(m),
+        condition_names: [""; MAX_CONDITIONS as usize],
+        expected: [Expected::default(); ENTRIES],
+    };
+    for (name, expected) in known.names.iter().zip(&mut known.expected) {
+        *expected = Expected::of(m, name);
+    }
+    for (c, name) in m.conditions.iter().zip(&mut known.condition_names) {
+        *name = text(c.name);
+    }
+    if KNOWN.put(known).is_err() {
+        panic!("S was told the manifest twice");
+    }
+}
+
+/// The address of the session of each entry's run, or 0.
+static SESSIONS: [AtomicU64; ENTRIES] = [const { AtomicU64::new(0) }; ENTRIES];
+
+/// B: the manager session of the entry's run, once S has made it
+/// ([`Work::Issue`]), and until S has ended it ([`Work::End`]). It is in a
+/// slot of S's: B only names it, for the spawn engine to copy.
+pub fn session(entry: usize) -> Option<u64> {
+    let address = SESSIONS.get(entry)?.load(Acquire);
+    (address != 0).then_some(address)
+}
+
 extern "C" fn entry(_: u64) -> ! {
     let Some(seat) = SEAT.take() else {
         panic!("the manager thread starts with nothing");
     };
-    serve::run(seat, &SERVED, LIMITS, Manager, &cells::SERVE)
+    let service = Manager {
+        known: None,
+        lives: [const { Live::NEW }; ENTRIES],
+        asks: None,
+    };
+    serve::run(seat, &SERVED, LIMITS, service, &cells::SERVE)
+}
+
+/// The lines about one run's calls that S logs. A process can call as often
+/// as it likes, and all of the root server's lines share one rate limit.
+const LINES: u8 = 16;
+
+/// What S keeps of an entry.
+struct Live {
+    /// Whose account pays for its sessions: one for all its runs.
+    payer: Option<Payer>,
+    /// The run that has a session now, or 0.
+    run: u16,
+    /// The session's capability.
+    session: Option<CSlot>,
+    /// The lines logged about the run.
+    lines: u8,
+}
+
+impl Live {
+    const NEW: Live = Live {
+        payer: None,
+        run: 0,
+        session: None,
+        lines: 0,
+    };
+}
+
+/// A report, for the log.
+struct Said<'r>(&'r Report);
+
+impl fmt::Display for Said<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Report {
+            status,
+            detail,
+            waiting_for,
+        } = self.0;
+        match *status {
+            Status::RUNNING => f.write_str("running")?,
+            Status::DEGRADED => f.write_str("degraded")?,
+            Status::FAILED => f.write_str("failed")?,
+            Status::WAITING => f.write_str("waiting")?,
+            Status(n) => write!(f, "status {n}")?,
+        }
+        write!(f, ", detail {detail}")?;
+        match *waiting_for {
+            None => Ok(()),
+            Some(WaitingFor::ENTROPY) => f.write_str(", for entropy"),
+            Some(WaitingFor::STORAGE) => f.write_str(", for storage"),
+            Some(WaitingFor::IDENTITY) => f.write_str(", for its identity"),
+            Some(WaitingFor::TIME) => f.write_str(", for the time"),
+            Some(WaitingFor::NETWORK) => f.write_str(", for the network"),
+            Some(WaitingFor::SERVER) => f.write_str(", for a server"),
+            Some(WaitingFor::OPERATOR) => f.write_str(", for an operator"),
+            Some(WaitingFor(n)) => write!(f, ", for {n}"),
+        }
+    }
 }
 
 /// The service.
-struct Manager;
+struct Manager {
+    known: Option<Known>,
+    lives: [Live; ENTRIES],
+    /// Whose request is being answered.
+    asks: Option<usize>,
+}
+
+/// Who asks: the entry, its run, its name, its cells, and whether to log
+/// what comes of it.
+struct Who {
+    entry: usize,
+    run: u16,
+    name: &'static str,
+    row: &'static Row,
+    log: bool,
+    known: Known,
+}
+
+impl Manager {
+    /// Opens the run, and makes its session.
+    fn issue(&mut self, server: &mut Tables<'_>, run: Run) -> bool {
+        self.known = self.known.or_else(|| KNOWN.take());
+        let known = self.known.as_ref();
+        let (Some(live), Some(row), Some(to), Some(name)) = (
+            self.lives.get_mut(run.entry),
+            cells::TABLE.row(run.entry),
+            SESSIONS.get(run.entry),
+            known.and_then(|k| k.names.get(run.entry)),
+        ) else {
+            return false;
+        };
+        let (core, port) = server.split();
+        let Some(payer) = live.payer.or_else(|| core.open_account()) else {
+            log!(ERROR, "no account for the sessions of {name}");
+            return false;
+        };
+        live.payer = Some(payer);
+        // Before there is a session, so the run can say nothing earlier.
+        row.open(run.run);
+        let issue = Issue {
+            served: 0,
+            groups: Groups::All,
+            object: Object::Unnamed,
+            label: name,
+        };
+        match core.issue(payer, issue, port) {
+            Ok(s) => {
+                to.store(s.cap.address, Release);
+                (live.run, live.session, live.lines) = (run.run, Some(s.cap), 0);
+                true
+            }
+            Err(e) => {
+                log!(ERROR, "no manager session for {name}: {e:?}");
+                false
+            }
+        }
+    }
+
+    /// Ends a run's sessions.
+    fn end(&mut self, server: &mut Tables<'_>, run: Run) {
+        let Some(live) = self.lives.get_mut(run.entry).filter(|l| l.run == run.run) else {
+            return;
+        };
+        live.run = 0;
+        if let Some(to) = SESSIONS.get(run.entry) {
+            to.store(0, Release);
+        }
+        let (core, port) = server.split();
+        if let Some(payer) = live.payer {
+            core.end_sessions_of(payer, self, port);
+        }
+        // The end emptied its slot, which is still S's to give back.
+        let session = self.lives.get_mut(run.entry).and_then(|l| l.session.take());
+        if let Some(s) = session {
+            port.delete(s);
+        }
+    }
+
+    /// Who asks, and one line less that may be logged about it.
+    fn who(&mut self) -> Option<Who> {
+        let entry = self.asks?;
+        let live = self.lives.get_mut(entry)?;
+        let log = live.lines < LINES;
+        live.lines = live.lines.saturating_add(1);
+        let (run, known) = (live.run, self.known?);
+        let name = known.names.get(entry).copied()?;
+        if live.lines == LINES {
+            log!(
+                NOTICE,
+                "{name} run {run} says much: this is the last line of it"
+            );
+        }
+        Some(Who {
+            entry,
+            run,
+            name,
+            row: cells::TABLE.row(entry)?,
+            log,
+            known,
+        })
+    }
+}
 
 impl Desked for Manager {
-    fn work(&mut self, _: &mut Tables<'_>, work: Work, _: Run) -> bool {
+    fn work(&mut self, server: &mut Tables<'_>, work: Work, run: Run) -> bool {
         match work {
-            // No run has a session yet.
-            Work::End => true,
-            // Step 4.
-            Work::Issue => false,
+            Work::Issue => self.issue(server, run),
+            Work::End => {
+                self.end(server, run);
+                true
+            }
             // K's.
             Work::Adopt | Work::Drop => false,
         }
@@ -120,17 +342,23 @@ impl Service<CSlot> for Manager {
 
     fn dispatch(
         &mut self,
-        _: &mut dyn Host<CSlot>,
+        host: &mut dyn Host<CSlot>,
         _: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        // By the account, and not by the badge: a process may make a
+        // duplicate of its session.
+        let payer = host.session().payer;
+        self.asks = self.lives.iter().position(|l| l.payer == Some(payer));
         manager::dispatch(self, req, resp);
     }
 }
 
-/// The refusal of a method that isn't built yet.
-fn not_yet<'a>() -> Fail<'a, Error<'a>> {
+/// The refusal of a call that comes at the wrong time, and of a method that
+/// isn't built yet. `aspis.manager` declares no error of its own for it, and
+/// no system error says "not now".
+fn refused<'a>() -> Fail<'a, Error<'a>> {
     let unknown_ = Unknown::default();
     Fail::rpc(RpcError::MethodNotGranted(detail::MethodNotGranted {
         unknown_,
@@ -145,7 +373,23 @@ impl manager::Server for Manager {
         _: &Ctx<'a, CSlot>,
         _: methods::ready::Request<'a>,
     ) -> Result<methods::ready::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(not_yet())
+        let who = self.who().ok_or_else(refused)?;
+        let expected = who.known.expected.get(who.entry).copied();
+        let expected = expected.unwrap_or_default();
+        if let Err(why) = who.row.may(who.run, Mark::Ready, expected) {
+            if who.log {
+                let (name, run) = (who.name, who.run);
+                log!(
+                    WARNING,
+                    "{name} run {run} says it is ready: refused, {why:?}"
+                );
+            }
+            return Err(refused());
+        }
+        who.row.latch(who.run, Mark::Ready);
+        cells::news();
+        let unknown_ = Unknown::default();
+        Ok(methods::ready::Reply { unknown_ })
     }
 
     fn announce<'a>(
@@ -153,15 +397,38 @@ impl manager::Server for Manager {
         _: &Ctx<'a, CSlot>,
         _: methods::announce::Request<'a>,
     ) -> Result<methods::announce::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(not_yet())
+        Err(refused())
     }
 
     fn report<'a>(
         &'a mut self,
         _: &Ctx<'a, CSlot>,
-        _: methods::report::Request<'a>,
+        req: methods::report::Request<'a>,
     ) -> Result<methods::report::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(not_yet())
+        let who = self.who().ok_or_else(refused)?;
+        let report = Report {
+            status: req.status,
+            detail: req.detail,
+            waiting_for: req.waiting_for,
+        };
+        let conditions = &who.known.conditions;
+        let met = conditions.met(who.entry, report.status, report.detail);
+        if who.log {
+            let (name, run) = (who.name, who.run);
+            log!(INFO, "{name} run {run} reports {}", Said(&report));
+        }
+        // Before B can act on it, so the line comes before what follows.
+        for (n, name) in who.known.condition_names.iter().enumerate() {
+            let held = who.row.latched(who.run).is_some_and(|l| l.met(n));
+            if met >> n & 1 != 0 && !held {
+                log!(INFO, "the condition {name} holds");
+            }
+        }
+        who.row.report(who.run, report);
+        who.row.meet(who.run, met);
+        cells::news();
+        let unknown_ = Unknown::default();
+        Ok(methods::report::Reply { unknown_ })
     }
 
     fn configure<'a>(
@@ -169,6 +436,6 @@ impl manager::Server for Manager {
         _: &Ctx<'a, CSlot>,
         _: methods::configure::Request<'a>,
     ) -> Result<methods::configure::Reply<'a>, Fail<'a, Error<'a>>> {
-        Err(not_yet())
+        Err(refused())
     }
 }

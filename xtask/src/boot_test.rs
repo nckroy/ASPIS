@@ -22,9 +22,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
+use crate::lines::{self, Script};
 use crate::{Flavor, build, build_dir, fail, initfs, programs, qemu, read_boot_manifest, root};
 
 /// The images of a run, by what their boot manifest is.
@@ -37,7 +38,17 @@ enum Images {
     /// A manifest with an entry whose executable isn't in the image, which
     /// `tools/boot-manifest` writes unchecked.
     Broken,
+    /// The tables of `tools/boot-manifest/src/test_entries.rs`, whose
+    /// entries are all `programs/test-entry`.
+    Main,
+    /// Its image also has a second copy of the program, [`FORGED`], with one
+    /// octet of its recorded digest flipped.
+    Failures,
+    Hold,
 }
+
+/// The name of the copy in the tool's table.
+const FORGED: &str = "test-entry-forged";
 
 impl Images {
     /// Its directory's name under `build/boot-test/`.
@@ -46,6 +57,9 @@ impl Images {
             Images::Empty => "empty",
             Images::WrongDigest => "wrong-digest",
             Images::Broken => "broken",
+            Images::Main => "main",
+            Images::Failures => "failures",
+            Images::Hold => "hold",
         }
     }
 }
@@ -79,8 +93,34 @@ struct Run {
     args: &'static str,
     /// Lines the UART must show before the end.
     require: &'static [&'static str],
+    /// Pairs of lines that it must show before the end, the first before the
+    /// second.
+    order: &'static [(&'static str, &'static str)],
+    /// Lines that end the run at once, and fail it, besides [`NEVER`].
+    reject: &'static [&'static str],
+    /// When the first text of a pair appears, the second is sent, a pair
+    /// after the other (`lines::Script`).
+    script: &'static [(&'static str, &'static str)],
     end: End,
+    /// How long the run goes on after its last line, in milliseconds, to
+    /// show that nothing of `reject` follows.
+    linger_ms: u64,
 }
+
+/// What no run may show, whatever it is for: each is the root server's own
+/// word that something is wrong with it, or a test entry's.
+const NEVER: &[&str] = &[
+    // A spawn that takes more pages than were counted may fault the root
+    // server, which stops the node.
+    "pages, more than the",
+    "the count of pages was short",
+    // The pages of an entry that has ended.
+    "'s end gave back",
+    " pages are to lend, of ",
+    "still has a process",
+    "the teardown of the entry",
+    "boot-test: FAILED",
+];
 
 /// What most rows change little of.
 const EMPTY: Run = Run {
@@ -91,7 +131,82 @@ const EMPTY: Run = Run {
     when: When::Change,
     args: "",
     require: &[],
+    order: &[],
+    reject: &[],
+    script: &[],
     end: End::Line(BOOTED),
+    linger_ms: 500,
+};
+
+/// What the entries of `main` do, on any machine. `crash` ends by a fault,
+/// a read of nothing (2), and `hungry` by a memory fault (5), which comes at
+/// its limit. Neither stops the boot, nor does `late`.
+const MAIN: Run = Run {
+    images: Images::Main,
+    require: &[
+        "hungry: has 400 pages",
+        "ended hungry run 1: fault 5 at",
+        "late late run 1: not ready in time, going on",
+        "ended crash run 1: fault 2 at",
+        "boot-test: passed",
+    ],
+    order: &[
+        ("the condition gate-open holds", "started after-gate run 1"),
+        ("started gate run 1", "started after-gate run 1"),
+        ("ready after-gate run 1", "started hungry run 1"),
+        ("started late run 1", "started crash run 1"),
+        ("started crash run 1", "started done run 1"),
+    ],
+    reject: &[
+        "hungry: past its limit",
+        // An answered fault lets nobody of a stopped job go on. Each entry
+        // here has one thread, which would only fault again.
+        "more messages of ",
+        "ready late",
+        "ready crash",
+        "started driver run",
+    ],
+    end: End::Line("boot complete: "),
+    ..EMPTY
+};
+
+/// The root server lives through what the entries of `failures` do to it.
+const FAILURES: Run = Run {
+    images: Images::Failures,
+    require: &[
+        "ended greedy run 1: fault 5 at",
+        "big: has all of its 2800 pages",
+        "not started short: ",
+        "forged's executable, test-entry-forged: its digest doesn't match",
+        "not started forged: ",
+        "panics panicked: ",
+        "on purpose, as panics",
+        "ended panics run 1: exit status 101",
+        "crowd: has 20 threads",
+        "lender: got all of its 1000 pages",
+        "last: boot-test: passed",
+    ],
+    order: &[
+        // `big` started while `greedy` held what it had borrowed.
+        ("greedy: has ", "started big run 1"),
+        ("started big run 1", "ended greedy run 1"),
+        // `lender` ran before and after the crowd's faults.
+        ("started lender run 1", "ended crowd run 1: fault 2 at"),
+        ("ended crowd run 1: fault 2 at", "lender: got all"),
+    ],
+    reject: &[
+        "greedy: was refused nothing",
+        "started short run",
+        "started forged run",
+        "ended big",
+        "ended lender",
+        "crowd: goes on",
+        // As in `main`, but for `crowd`.
+        "more messages of greedy",
+        "more messages of panics",
+    ],
+    end: End::Line("boot complete: "),
+    ..EMPTY
 };
 
 /// The root server's line at the end of a boot with no entries.
@@ -141,6 +256,40 @@ const RUNS: &[Run] = &[
              doesn't have",
         ],
         end: End::Panic,
+        ..EMPTY
+    },
+    Run {
+        name: "main-a72-v2",
+        ..MAIN
+    },
+    Run {
+        name: "main-max-v3",
+        config: "max-v3",
+        ..MAIN
+    },
+    Run {
+        name: "main-1-core",
+        smp: 1,
+        ..MAIN
+    },
+    Run {
+        name: "main-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..MAIN
+    },
+    Run {
+        name: "failures",
+        ..FAILURES
+    },
+    // A critical entry that is never ready holds the boot, for good.
+    Run {
+        name: "hold",
+        images: Images::Hold,
+        reject: &["started last run", "boot complete"],
+        end: End::Line("late never run 1: not ready in time, holding the boot"),
+        linger_ms: 5_000,
         ..EMPTY
     },
 ];
@@ -214,47 +363,76 @@ fn make(images: Images, built: &[programs::Built]) {
     fs::create_dir_all(&dir).unwrap();
     fs::copy(Flavor::Test.out().join("aspis.efi"), dir.join("aspis.efi"))
         .unwrap_or_else(|e| fail(format!("no test build's aspis.efi: {e}")));
+    let mut built = built.to_vec();
+    if images == Images::Failures {
+        let program = built.iter().find(|p| p.entry == "test-entry");
+        let file = program.expect("BOOT_TEST has it").file.clone();
+        built.push(programs::Built {
+            entry: FORGED,
+            file,
+        });
+    }
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
-        Images::Broken => broken_manifest(&dir),
+        Images::Broken => tool_manifest(&dir, &["--broken"], &built),
+        Images::Main | Images::Failures | Images::Hold => {
+            tool_manifest(&dir, &["--table", images.name()], &built)
+        }
     };
-    let mut img = initfs(&dir, Flavor::Test, manifest, built, None);
-    if images == Images::WrongDigest {
-        flip_manifest_digest(&mut img).unwrap_or_else(|e| fail(e));
+    let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
+    let flipped = match images {
+        Images::WrongDigest => Some(None),
+        Images::Failures => Some(Some(FORGED)),
+        _ => None,
+    };
+    if let Some(of) = flipped {
+        flip_digest(&mut img, of).unwrap_or_else(|e| fail(e));
         fs::write(dir.join("initfs.img"), img).unwrap();
     }
 }
 
-/// The record that `tools/boot-manifest --broken` writes.
-fn broken_manifest(dir: &Path) -> Vec<u8> {
+/// The record that `tools/boot-manifest` writes for a test build with
+/// `flags`, for an image with the programs `built`.
+fn tool_manifest(dir: &Path, flags: &[&str], built: &[programs::Built]) -> Vec<u8> {
     let file = dir.join("boot-manifest.bin");
     crate::run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
             .args(["run", "--locked", "--quiet", "--release"])
-            .args(["-p", "boot-manifest", "--", "--broken", "--test", "--out"])
-            .arg(&file),
+            .args(["-p", "boot-manifest", "--", "--test"])
+            .args(flags)
+            .arg("--out")
+            .arg(&file)
+            .args(built.iter().map(|p| {
+                let mut arg = std::ffi::OsString::from(format!("{}=", p.entry));
+                arg.push(&p.file);
+                arg
+            })),
     );
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
-/// Flips one octet of the manifest's digest in the initial image `img`: the
-/// table still parses, and the manifest doesn't match it.
-fn flip_manifest_digest(img: &mut [u8]) -> Result<(), String> {
+/// Flips one octet of a digest in the initial image `img`: the manifest's,
+/// or that of the executable `of`. The table still parses, and the entry
+/// doesn't match it.
+fn flip_digest(img: &mut [u8], of: Option<&str>) -> Result<(), String> {
     let parse = |img: &[u8]| -> Result<(usize, bool), String> {
         let image = initfs::Image::parse(img).map_err(|e| format!("the initial image: {e}"))?;
-        let m = image.manifest();
+        let m = match of {
+            None => image.manifest(),
+            Some(name) => image.entry(name).ok_or(format!("no entry {name}"))?,
+        };
         let at = m.digest.as_ptr() as usize - img.as_ptr() as usize;
         Ok((at, m.verify()))
     };
     let (at, good) = parse(img)?;
     if !good {
-        return Err("the manifest didn't match its digest to begin with".into());
+        return Err("the entry didn't match its digest to begin with".into());
     }
     img[at] ^= 0xff;
     match parse(img)? {
         (_, false) => Ok(()),
-        (_, true) => Err("the manifest still matches its digest".into()),
+        (_, true) => Err("the entry still matches its digest".into()),
     }
 }
 
@@ -270,19 +448,33 @@ fn options(r: &Run) -> qemu::Options {
         timeout: Some(LIMIT),
         ..qemu::Options::default()
     };
+    let reject = |more: &str| {
+        let all = [more].into_iter().chain(NEVER.iter().copied());
+        all.chain(r.reject.iter().copied())
+            .map(String::from)
+            .collect()
+    };
     match r.end {
         End::Line(line) => qemu::Options {
             expect: Some(line.into()),
             require: r.require.iter().map(|&l| l.into()).collect(),
-            reject: Some("KERNEL PANIC".into()),
+            order: pairs(r.order),
+            reject: reject("KERNEL PANIC"),
+            script: Script::new(pairs(r.script)),
+            linger: Duration::from_millis(r.linger_ms),
             ..o
         },
         // The panic ends QEMU, so the whole report is seen first.
         End::Panic => qemu::Options {
-            reject: Some("boot complete".into()),
+            reject: reject("boot complete"),
+            script: Script::new(pairs(r.script)),
             ..o
         },
     }
+}
+
+fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+    of.iter().map(|&(a, b)| (a.into(), b.into())).collect()
 }
 
 /// Boots one run.
@@ -303,8 +495,9 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     if matches!(r.end, End::Panic) && !seen.contains("KERNEL PANIC") {
         return Err("no \"KERNEL PANIC\"".into());
     }
-    match r.require.iter().find(|&&l| !seen.contains(l)) {
-        Some(l) => Err(format!("no \"{l}\"")),
+    let require: Vec<String> = r.require.iter().map(|&l| l.into()).collect();
+    match lines::missing(seen, &require, &pairs(r.order)) {
+        Some(why) => Err(why),
         None => Ok(()),
     }
 }
@@ -349,6 +542,14 @@ mod tests {
         assert!(judge(&panic, 0, seen).is_err());
         assert!(judge(&panic, 101, "KERNEL PANIC: another").is_err());
         assert!(judge(&panic, 101, "the reason").is_err());
+
+        let ordered = Run {
+            order: &[("first", "second")],
+            ..EMPTY
+        };
+        assert_eq!(judge(&ordered, 0, "first\nsecond\n"), Ok(()));
+        assert!(judge(&ordered, 0, "second\nfirst\n").is_err());
+        assert!(judge(&ordered, 0, "first\n").is_err());
     }
 
     #[test]
@@ -356,9 +557,23 @@ mod tests {
         let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
         b.manifest(b"a manifest".to_vec());
         let mut img = b.build().unwrap();
-        assert_eq!(flip_manifest_digest(&mut img), Ok(()));
+        assert_eq!(flip_digest(&mut img, None), Ok(()));
         // Twice is refused, not undone.
-        assert!(flip_manifest_digest(&mut img).is_err());
-        assert!(flip_manifest_digest(&mut [0; 16]).is_err());
+        assert!(flip_digest(&mut img, None).is_err());
+        assert!(flip_digest(&mut [0; 16], None).is_err());
+
+        // An executable's, and nobody else's.
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(b"a manifest".to_vec());
+        for name in ["one", "two"] {
+            let octets = b"a program".to_vec();
+            b.add(name, initfs::Kind::Executable, octets).unwrap();
+        }
+        let mut img = b.build().unwrap();
+        assert_eq!(flip_digest(&mut img, Some("two")), Ok(()));
+        let image = initfs::Image::parse(&img).unwrap();
+        assert!(image.manifest().verify() && image.entry("one").unwrap().verify());
+        assert!(!image.entry("two").unwrap().verify());
+        assert!(flip_digest(&mut img, Some("three")).is_err());
     }
 }
