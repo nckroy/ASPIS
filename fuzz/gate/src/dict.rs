@@ -1167,6 +1167,39 @@ pub fn x509_path() -> Vec<Vec<u8>> {
     d
 }
 
+/// `net-dhcp`: the parts of the fixed exchange, the headers of the options
+/// that count, and options of the seeds.
+pub fn net_dhcp() -> Vec<Vec<u8>> {
+    use aspis_net::testing::dhcp::{
+        CLIENT, LEASED, NAMES, SERVER, SERVER_2, TRANSACTION, address, group, leased, name_servers,
+        number, option, status,
+    };
+    let mut d = be_integers();
+    d.extend([2, 7].map(|kind| [&[kind][..], &TRANSACTION].concat()));
+    d.extend([
+        option(1, &CLIENT.0),
+        option(2, &SERVER),
+        option(2, &SERVER_2),
+        SERVER.to_vec(),
+        LEASED.octets().to_vec(),
+        leased(),
+        group(0, 0, 0, &[]),
+        address(LEASED, 0, 0, &[]),
+        name_servers(&[NAMES]),
+        option(7, &[255]),
+        option(1000, b""),
+    ]);
+    d.extend([0, 1, 2, 3].map(|code| status(code, "")));
+    for code in [32, 82, 83] {
+        d.extend([59, 60, 86_400, 86_401].map(|n| number(code, n)));
+    }
+    // An option's code, and a length that it can have.
+    for (code, length) in [(1u16, 14u16), (2, 130), (3, 12), (3, 40), (5, 24), (23, 32)] {
+        d.push([code.to_be_bytes(), length.to_be_bytes()].concat());
+    }
+    d
+}
+
 /// `net-frame` and `net-stack`: the addresses, card addresses and groups of the seeds'
 /// link, the numbers of headers, options and messages, and the prefix
 /// lengths around 128.

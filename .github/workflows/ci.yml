@@ -251,9 +251,9 @@ jobs:
   # stands for both.
   #
   # As one job it took 31 min for 49 targets, 18 of them for the fuzzing, in
-  # pull request 63's run of 2026-12-23. For 62 targets `replay` is estimated
-  # at 18 min, and `change` at 42 if the fuzzing needs all of its own limit; on
-  # a slower runner at 25 and 48.
+  # pull request 63's run of 2026-12-23. For 68 targets `replay` is estimated
+  # at 20 min, and `change` at 44 if the fuzzing needs all of its own limit; on
+  # a slower runner at 28 and 50.
   fuzz:
     name: Fuzzing (${{ matrix.part }})
     needs: changes

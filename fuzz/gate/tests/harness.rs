@@ -640,7 +640,8 @@ fn a_change_selects_its_targets() {
     // targets hash with it, and verify a composite signature. key-record
     // opens keys, `net-stack`'s identifiers and random numbers are its
     // hashes, `quic-handshake`'s TLS has all its cryptography from it, and
-    // `authz-state`'s hashes are too.
+    // `authz-state`'s hashes are too. `net-dhcp`'s names are fixed, so it
+    // isn't among them.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -807,7 +808,7 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[&file]), ["authz-state"], "{file}");
     }
     // C75's crate.
-    let net = ["net-frame", "net-stack"];
+    let net = ["net-frame", "net-stack", "net-dhcp"];
     assert_eq!(names(&["crates/net/src/receive.rs"]), net);
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too, and C29's, which builds on the crate and
@@ -1036,9 +1037,10 @@ fn nightly_shards() {
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
-    // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each. At
-    // 73 targets a shard would hold 9 (466 s), and a tenth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
+    // C75's `net-dhcp` to 68, 8 or 7 each. At 73 targets a shard would hold
+    // 9 (466 s), and a tenth comes (docs/design/call-language.md, "Seams
+    // for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1156,7 +1158,7 @@ fn coverage_is_counted_on_the_parsers() {
     }
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
     assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
-    for name in ["net-frame", "net-stack"] {
+    for name in ["net-frame", "net-stack", "net-dhcp"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }
     assert_eq!(

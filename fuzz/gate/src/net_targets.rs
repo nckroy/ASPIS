@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! C75's targets (ADR 0068, rules 4 and 5): `net-frame`, one frame from the
-//! network, and [`net-stack`](stack), a node on a link.
+//! network, [`net-stack`](stack), a node on a link, and `net-dhcp`, one
+//! message from a DHCPv6 server.
 //!
 //! # `net-frame`
 //!
@@ -19,11 +20,32 @@
 //!
 //! A message of a kind that `aspis-net` also sends is written again, and
 //! must read back the same.
+//!
+//! # `net-dhcp`
+//!
+//! The first octet picks which of our six questions is open, or none: its
+//! remainder by 7. The rest is a message. The exchange is a fixed one
+//! (`testing::dhcp`), with its own names and transaction number, so nothing
+//! here depends on how a node makes its name. A fuzzer can't guess that
+//! number, so each message is read twice: as it is, and with its first four
+//! octets made right.
+//!
+//! **The oracle is a second reader,** `testing::dhcp::read_answer`. It is
+//! written from the RFCs' text too, but takes a message apart into a tree
+//! first, and shares no code with the codec. Both must say the same of any
+//! message: the same values, or the same reason to ignore it. What is taken
+//! must also be in its range, and must read back the same when a server
+//! writes it again. No independent codec is good enough for more: the plan
+//! compares with real servers instead.
 
 use std::net::Ipv6Addr;
 
 use aspis_net::{
     Dropped, Mac, Message, Received,
+    dhcp::{
+        Ignored,
+        message::{Answer, Exchange, MESSAGE_MAX, Question, read},
+    },
     nd::{NdOption, Options},
     receive,
     send::{Outgoing, Path, write},
@@ -43,6 +65,10 @@ use crate::KIB;
 
 /// The longest input: an Ethernet frame of 1,514 octets, and 1 KiB more.
 pub const FRAME_MAX: usize = 1514 + KIB;
+
+/// The longest input of `net-dhcp`: the pick, the longest message, and 1 KiB
+/// more.
+pub const DHCP_MAX: usize = 1 + MESSAGE_MAX + KIB;
 
 kinds! {
     /// What an input can be besides dropped.
@@ -89,19 +115,55 @@ enum Difference {
 }
 
 /// Every kind: what is taken, the differences, and each reason to drop.
-pub const FRAME_KINDS: [&str; TAKEN.len() + Dropped::NAMES.len()] = {
-    let mut all = [""; TAKEN.len() + Dropped::NAMES.len()];
+pub const FRAME_KINDS: [&str; TAKEN.len() + Dropped::NAMES.len()] = joined(TAKEN, Dropped::NAMES);
+
+/// One table after the other. `N` is the length of both.
+const fn joined<const N: usize>(
+    first: &[&'static str],
+    second: &[&'static str],
+) -> [&'static str; N] {
+    assert!(first.len() + second.len() == N);
+    let mut all = [""; N];
     let mut i = 0;
-    while i < all.len() {
-        all[i] = if i < TAKEN.len() {
-            TAKEN[i]
+    while i < N {
+        all[i] = if i < first.len() {
+            first[i]
         } else {
-            Dropped::NAMES[i - TAKEN.len()]
+            second[i - first.len()]
         };
         i += 1;
     }
     all
-};
+}
+
+kinds! {
+    /// What `net-dhcp` can take: an answer to each question, and what is in
+    /// it.
+    const ANSWERED = [
+        "with-status",
+        "with-preference",
+        "with-group",
+        "with-group-status",
+        "with-grant",
+        "with-name-servers",
+        "with-refresh",
+        "with-solicit-wait",
+        "with-information-wait",
+    ];
+    fn answered(question: &Question) {
+        Question::Solicit { .. } => "offer",
+        Question::Request { .. } => "answer-to-request",
+        Question::Renew { .. } => "answer-to-renew",
+        Question::Rebind { .. } => "answer-to-rebind",
+        Question::Decline { .. } => "answer-to-decline",
+        Question::Information => "settings",
+    }
+}
+
+/// Every kind of `net-dhcp`: what is taken, and each reason that the reader
+/// has to ignore a message.
+pub const DHCP_KINDS: [&str; ANSWERED.len() + Ignored::READER_NAMES.len()] =
+    joined(ANSWERED, Ignored::READER_NAMES);
 
 /// `net-frame`.
 pub fn frame(input: &[u8]) {
@@ -126,6 +188,81 @@ pub fn frame_kinds(input: &[u8]) -> Vec<&'static str> {
     let mut repaired = input.to_vec();
     testing::repair(&mut repaired);
     [check(input), check(&repaired)].concat()
+}
+
+/// `net-dhcp`.
+pub fn dhcp(input: &[u8]) {
+    dhcp_kinds(input);
+}
+
+/// The kinds an input reaches in `net-dhcp`, as it is and with its first
+/// four octets made right.
+pub fn dhcp_kinds(input: &[u8]) -> Vec<&'static str> {
+    let Some((pick, message)) = input.split_first() else {
+        return vec![];
+    };
+    // The seventh pick has no exchange.
+    let open = testing::dhcp::exchanges()
+        .get(usize::from(*pick) % 7)
+        .copied();
+    let check = |message: &[u8]| judge_dhcp(open.as_ref(), message, read(open.as_ref(), message));
+    let mut kinds = check(message);
+    if let Some(open) = &open
+        && message.len() >= 4
+    {
+        let mut repaired = message.to_vec();
+        repaired[0] = testing::dhcp::answers(&open.question);
+        repaired[1..4].copy_from_slice(&open.transaction);
+        if repaired != message {
+            kinds.extend(check(&repaired));
+        }
+    }
+    kinds
+}
+
+/// Holds what the reader says of a message, `got`, to the second reader, and
+/// gives the kinds that it reaches. `tests/oracles.rs` gives it wrong
+/// answers too.
+pub fn judge_dhcp(
+    open: Option<&Exchange>,
+    message: &[u8],
+    got: Result<Answer, Ignored>,
+) -> Vec<&'static str> {
+    assert_eq!(got, testing::dhcp::read_answer(open, message));
+    let (answer, open) = match (got, open) {
+        (Err(why), _) => return vec![why.name()],
+        (Ok(_), None) => panic!("an answer to no question"),
+        (Ok(answer), Some(open)) => (answer, open),
+    };
+    // Each value is in its range, whatever both readers say.
+    assert!((3..=130).contains(&answer.server.octets().len()));
+    for wait in [answer.solicit_wait, answer.information_wait] {
+        assert!(wait.is_none_or(|s| (60..=86_400).contains(&s)));
+    }
+    if let Some(group) = &answer.group {
+        assert!(group.t1 <= group.t2 || group.t2 == 0);
+        let mut grants = group.grants.iter().flatten();
+        assert!(grants.all(|g| g.preferred <= g.valid));
+    }
+    // A server that writes it again says the same.
+    let copy = testing::dhcp::again(open, &answer);
+    assert_eq!(read(Some(open), &copy), Ok(answer));
+
+    let group = answer.group.as_ref();
+    let has = [
+        (answer.status.0 != 0, "with-status"),
+        (answer.preference != 0, "with-preference"),
+        (group.is_some(), "with-group"),
+        (group.is_some_and(|g| g.status.0 != 0), "with-group-status"),
+        (group.is_some_and(|g| g.grants[0].is_some()), "with-grant"),
+        (answer.name_servers[0].is_some(), "with-name-servers"),
+        (answer.refresh.is_some(), "with-refresh"),
+        (answer.solicit_wait.is_some(), "with-solicit-wait"),
+        (answer.information_wait.is_some(), "with-information-wait"),
+    ];
+    let mut kinds = vec![answered(&open.question)];
+    kinds.extend(has.into_iter().filter_map(|(is, kind)| is.then_some(kind)));
+    kinds
 }
 
 /// Reads a frame, and holds what is taken to the oracle and to the round
@@ -446,6 +583,81 @@ fn options(got: &Received<'_>, octets: &[u8], took: bool) -> Vec<Difference> {
 
 // ---- Seeds -------------------------------------------------------------
 
+/// A name in the form that seeds' names have.
+fn slug(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+}
+
+/// `net-dhcp`'s generated seeds: `aspis_net::testing`'s good answers and bad
+/// ones, an answer with everything in it to each question, the edges of the
+/// bounds, and the longest message and input.
+pub fn dhcp_seeds() -> Vec<(String, Vec<u8>)> {
+    use testing::dhcp::{
+        LEASED, NAMES, SERVER, address, answer, bad_answers, exchanges, good_answers, group,
+        leased, name_servers, number, option, status, unknown,
+    };
+    let framed = |open: Option<&Exchange>, message: Vec<u8>| {
+        let pick = open.map_or(6, |open| {
+            let place = exchanges().iter().position(|e| e == open);
+            place.expect("one of the six") as u8
+        });
+        [vec![pick], message].concat()
+    };
+    let mut out = Vec::new();
+    for good in good_answers() {
+        out.push((slug(good.name), framed(Some(&good.exchange), good.octets)));
+    }
+    for (name, open, octets, _) in bad_answers() {
+        out.push((format!("bad-{}", slug(name)), framed(open.as_ref(), octets)));
+    }
+    let everything = [
+        option(7, &[255]),
+        status(6, "text"),
+        group(
+            0,
+            1,
+            2,
+            &[
+                status(5, ""),
+                address(LEASED, 0, 0, &[status(0, "")]),
+                address(NAMES, 1, u32::MAX, &[]),
+            ],
+        ),
+        name_servers(&[NAMES, LEASED]),
+        number(32, 600),
+        number(82, 3601),
+        number(83, 60),
+    ];
+    let all = exchanges();
+    for (i, open) in all.iter().enumerate() {
+        let octets = answer(open, &SERVER, &everything);
+        out.push((format!("everything-{i}"), framed(Some(open), octets)));
+    }
+    let [_, request, ..] = &all;
+    let mut add = |name: &str, more: &[Vec<u8>]| {
+        let octets = answer(request, &SERVER, more);
+        out.push((name.into(), framed(Some(request), octets)));
+    };
+    add("options-64", &[leased(), unknown(60)]);
+    add("options-most", &[unknown((MESSAGE_MAX - 40) / 4)]);
+    let many = vec![address(LEASED, 1, 1, &[]); 49];
+    add("addresses-49", &[group(0, 0, 0, &many)]);
+    let used = answer(request, &SERVER, &[]).len() + 4;
+    add(
+        "longest-message",
+        &[option(1000, &vec![0x5a; MESSAGE_MAX - used])],
+    );
+    out.push(("wrong-header".into(), {
+        let mut octets = framed(Some(request), answer(request, &SERVER, &[leased()]));
+        octets[1..5].fill(0);
+        octets
+    }));
+    out.push(("longest-input".into(), vec![0x5a; DHCP_MAX]));
+    out.push(("nothing".into(), vec![0]));
+    out
+}
+
 /// `net-frame`'s generated seeds: `aspis_net::testing`'s good frames and
 /// bad ones, one frame for each known difference, the 256 prefix lengths'
 /// edges, and the longest frame and input.
@@ -453,10 +665,6 @@ pub fn frame_seeds() -> Vec<(String, Vec<u8>)> {
     use testing::{
         announced, announcement_frame, datagram_frame, icmp, prefix_option, query, query_frame,
         solicitation_frame,
-    };
-    let slug = |name: &str| {
-        name.to_ascii_lowercase()
-            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
     };
     let mut out: Vec<(String, Vec<u8>)> = testing::good_frames()
         .into_iter()

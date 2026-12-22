@@ -2223,6 +2223,96 @@ fn authzen_model_catches_a_broken_reader() {
     }
 }
 
+/// `net-dhcp`'s second reader (C75) catches a codec that is wrong in any
+/// value or reason, and passes the real one.
+#[test]
+fn net_dhcp_catches_a_wrong_reader() {
+    use aspis_net::{
+        dhcp::{
+            Ignored,
+            message::{Answer, Exchange, ServerId, Status, read},
+        },
+        testing::dhcp::{SERVER_2, answer, bad_answers, exchanges, good_answers, number, status},
+    };
+    use fuzz_gate::net_targets::judge_dhcp;
+    let caught = |open: Option<&Exchange>, octets: &[u8], got, what: &str| {
+        let judged = std::panic::catch_unwind(|| judge_dhcp(open, octets, got));
+        assert!(judged.is_err(), "{what} passed");
+    };
+    let bad = bad_answers();
+    for (name, open, octets, why) in &bad {
+        let open = open.as_ref();
+        assert_eq!(judge_dhcp(open, octets, Err(*why)), [why.name()], "{name}");
+        for other in Ignored::ALL.iter().filter(|other| *other != why) {
+            caught(open, octets, Err(*other), name);
+        }
+        let taken = good_answers().swap_remove(0).answer;
+        caught(open, octets, Ok(taken), name);
+    }
+    for good in good_answers() {
+        let (open, right) = (Some(&good.exchange), good.answer);
+        let real = read(open, &good.octets);
+        assert!(!judge_dhcp(open, &good.octets, real).is_empty());
+        caught(open, &good.octets, Err(Ignored::Unexpected), good.name);
+        // One value that is wrong, each in turn.
+        let mut group = right.group;
+        let grant = group.as_mut().and_then(|g| g.grants[0].as_mut());
+        let grant = grant.map(|a| a.valid ^= 1).map(|()| group);
+        let mut names = right.name_servers;
+        names[7] = names[7].is_none().then_some(std::net::Ipv6Addr::LOCALHOST);
+        let wrong = [
+            Some(Answer {
+                server: ServerId::new(&SERVER_2[..17]).unwrap(),
+                ..right
+            }),
+            Some(Answer {
+                status: Status(right.status.0 ^ 1),
+                ..right
+            }),
+            Some(Answer {
+                preference: right.preference ^ 1,
+                ..right
+            }),
+            grant.map(|group| Answer { group, ..right }),
+            right.group.map(|_| Answer {
+                group: None,
+                ..right
+            }),
+            Some(Answer {
+                name_servers: names,
+                ..right
+            }),
+            Some(Answer {
+                refresh: Some(77),
+                ..right
+            }),
+            Some(Answer {
+                solicit_wait: Some(77),
+                ..right
+            }),
+            Some(Answer {
+                information_wait: Some(77),
+                ..right
+            }),
+        ];
+        for (i, wrong) in wrong.into_iter().enumerate() {
+            if let Some(wrong) = wrong {
+                caught(open, &good.octets, Ok(wrong), &format!("{} {i}", good.name));
+            }
+        }
+    }
+    // A refusal that loses the longest wait.
+    let open = &exchanges()[0];
+    let octets = answer(open, &SERVER_2, &[status(2, ""), number(82, 7200)]);
+    let right = read(Some(open), &octets).unwrap();
+    assert_eq!(right.solicit_wait, Some(7200));
+    let lost = Answer {
+        solicit_wait: None,
+        ..right
+    };
+    caught(Some(open), &octets, Ok(lost), "a lost wait");
+}
+
 /// `key-record`'s checks (C25) fail on a wrong reader, a writer that loses
 /// something, a key that isn't the slot's, and a row that opens where it
 /// mustn't, and pass the real ones.

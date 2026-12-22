@@ -506,6 +506,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "net-dhcp"
+path = "fuzz_targets/net-dhcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quic-datagram"
 path = "fuzz_targets/quic-datagram.rs"
 test = false
