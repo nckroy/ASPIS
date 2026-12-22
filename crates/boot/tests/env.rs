@@ -14,6 +14,9 @@ fn read(block: &[u8]) -> Result<Vec<(&str, &[u8])>, Error> {
     vars(block).collect()
 }
 
+/// The arguments left out: each key, and why.
+type LeftOut = Vec<(String, Error)>;
+
 /// `compose` with the kernel arguments `line`: the environment, and the
 /// arguments left out.
 fn composed(
@@ -22,7 +25,7 @@ fn composed(
     n: u16,
     manifest: &[u8],
     line: &str,
-) -> (Result<Vec<u8>, Error>, Vec<(String, Error)>) {
+) -> (Result<Vec<u8>, Error>, LeftOut) {
     let args: Vec<_> = kargs::parse(line.as_bytes())
         .map(|a| a.expect("a good command line"))
         .collect();
@@ -141,7 +144,7 @@ fn an_environment_is_at_most_a_page() {
     // The name, the `=` and the zero octet.
     let most = vec![b'x'; MAX - 3];
     assert_eq!(
-        w.set("a", most.iter().copied().chain([b'x'])),
+        w.set("a", most.iter().copied().chain(*b"x")),
         Err(Error::TooLong)
     );
     assert_eq!(w.set("a", most.iter().copied()), Ok(()));

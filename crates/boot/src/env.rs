@@ -206,7 +206,7 @@ impl<'b> Writer<'b> {
             self.buf.copy_within(r.end..self.len, r.start);
             self.len -= gone;
         }
-        let octets = name.bytes().chain([b'=']).chain(value).chain([0]);
+        let octets = name.bytes().chain(*b"=").chain(value).chain([0]);
         for (to, b) in self.buf.iter_mut().skip(self.len).zip(octets) {
             *to = b;
         }

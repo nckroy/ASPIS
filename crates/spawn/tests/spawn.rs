@@ -1447,9 +1447,8 @@ fn the_page_count_is_what_the_engine_writes() {
                 });
                 (env, sp, made)
             };
-            let (env, sp, short) = run(window - 1);
+            let (env, _, short) = run(window - 1);
             assert_eq!(short.err(), Some(SpawnError::WindowTooSmall), "{what}");
-            drop(sp);
             assert_clean(&env.w(), 0);
 
             let (env, sp, made) = run(window);

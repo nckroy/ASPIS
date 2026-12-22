@@ -990,8 +990,6 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-boot",
                 "-p",
-                "boot-manifest",
-                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -1024,12 +1022,14 @@ fn test(host_only: bool) {
             ]),
     );
     // Owned values (ADR 0067, rule 10), a library feature of the
-    // generated crates.
+    // generated crates, and the boot manifest's tool, which uses it: in the
+    // run above it would turn the feature on for every crate there.
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
             .args(["test", "--locked", "--quiet", "-p", "aspis-interfaces"])
-            .args(["--features", "alloc"]),
+            .args(["-p", "boot-manifest"])
+            .args(["--features", "aspis-interfaces/alloc"]),
     );
     crypto_tests();
     // The fuzz targets' seeds and regressions, through their entry
@@ -1761,8 +1761,6 @@ fn lint() {
         "-p",
         "aspis-boot",
         "-p",
-        "boot-manifest",
-        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -1842,6 +1840,8 @@ fn lint() {
                 "idl-fixtures",
                 "-p",
                 "aspis-crypto",
+                "-p",
+                "boot-manifest",
             ])
             .args([
                 "--features",

@@ -723,10 +723,10 @@ fn order(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         for o in e.routes.iter().filter_map(|r| r.offer) {
             need(&o.by)?;
         }
-        if e.start == Start::InOrder {
-            if let Some(p) = last_in_order.replace(i) {
-                *needs |= bit(p);
-            }
+        if e.start == Start::InOrder
+            && let Some(p) = last_in_order.replace(i)
+        {
+            *needs |= bit(p);
         }
     }
     // What each entry needs through others, one entry in the middle at a
