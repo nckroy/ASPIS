@@ -287,6 +287,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-rpc"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-rt"
 version = "0.1.0"
 dependencies = [
@@ -1178,6 +1186,7 @@ dependencies = [
  "aspis-net",
  "aspis-object-id",
  "aspis-pci",
+ "aspis-rpc",
  "aspis-startup-block",
  "aspis-store",
  "aspis-tree",

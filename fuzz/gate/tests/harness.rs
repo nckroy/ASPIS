@@ -481,8 +481,9 @@ fn a_change_selects_its_targets() {
     // namespace.abnf, x509-certificate, whose oracle matches against
     // identity-uri.abnf, the tree- targets, whose oracles match against
     // authorization-tree.abnf and the records' generated grammar,
-    // authzen-answer, whose one-way check matches against authzen.abnf, and
-    // key-record, whose oracle matches against its records'.
+    // authzen-answer, whose one-way check matches against authzen.abnf,
+    // key-record, whose oracle matches against its records', and the rpc-
+    // targets, whose oracles match against call-header.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -512,7 +513,9 @@ fn a_change_selects_its_targets() {
             "tree-root",
             "tree-record",
             "authzen-answer",
-            "key-record"
+            "key-record",
+            "rpc-frame",
+            "rpc-translate"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -557,6 +560,9 @@ fn a_change_selects_its_targets() {
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
     idl_rt.extend(["tree-record", "authzen-answer", "key-record"]);
+    // C29's frames, whose messages are made with idl-rt and aspis-call.
+    let rpc = ["rpc-frame", "rpc-translate"];
+    idl_rt.extend(rpc);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -750,6 +756,7 @@ fn a_change_selects_its_targets() {
     let idl_call: Vec<&str> = idl4.iter().chain(&call).copied().collect();
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
+    core.extend(rpc);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -769,12 +776,15 @@ fn a_change_selects_its_targets() {
     let net = ["net-frame", "net-stack"];
     assert_eq!(names(&["crates/net/src/receive.rs"]), net);
     // C18's crate, its grammar and its vectors, which are the seeds of the
-    // stream reader's target too.
+    // stream reader's target too, and C29's, which builds on the crate and
+    // shares the files.
     let call = and(&call, &["call-reader"]);
-    assert_eq!(names(&["crates/call/src/header.rs"]), call);
+    let framed = and(&call, &rpc);
+    assert_eq!(names(&["crates/call/src/header.rs"]), framed);
     for file in ["grammars/call-header.abnf", "grammars/call-header.vectors"] {
-        assert_eq!(names(&[file]), with(&call), "{file}");
+        assert_eq!(names(&[file]), with(&framed), "{file}");
     }
+    assert_eq!(names(&["crates/rpc/src/frame.rs"]), rpc);
     // The object ID text form, which names.abnf, json.abnf and idl.abnf
     // use, and its library, which idl-rt and idl use (ADR 0070), select
     // their own target, object-id-text, and the IDL targets.
@@ -990,9 +1000,10 @@ fn nightly_shards() {
     // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
     // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
-    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's one to 63, 8
-    // or 7 each. At 65 targets a shard would hold 9 (466 s), and a ninth
-    // comes (docs/design/call-language.md, "Seams for later", `--shard`).
+    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's three to 65,
+    // and the shards to 9, 8 or 7 each. At 73 targets a shard would hold 9
+    // (466 s), and a tenth comes (docs/design/call-language.md, "Seams for
+    // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1116,6 +1127,9 @@ fn coverage_is_counted_on_the_parsers() {
         dirs("quic-datagram"),
         ["third_party/quinn-proto/src", "crates/quic-std/src"]
     );
+    for name in ["rpc-frame", "rpc-translate"] {
+        assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
+    }
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

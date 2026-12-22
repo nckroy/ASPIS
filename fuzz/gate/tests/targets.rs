@@ -1084,10 +1084,8 @@ fn the_kernel_dictionary_holds_every_bound() {
 }
 
 /// Every line of `grammars/call-header.vectors` is a seed of a `call-`
-/// target, or tests a rule that no decoder here reads: the frames,
-/// descriptors and protocol methods between network servers, which are
-/// C29's, and the error key alone, which the kernel interfaces' bindings
-/// read.
+/// or an `rpc-` target, or tests a rule that no decoder here reads: the
+/// error key alone, which the kernel interfaces' bindings read.
 #[test]
 fn every_call_header_vector_is_a_seed() {
     use fuzz_gate::call_targets;
@@ -1095,6 +1093,7 @@ fn every_call_header_vector_is_a_seed() {
         call_targets::header_seeds(),
         call_targets::protocol_seeds(),
         call_targets::stream_seeds(),
+        fuzz_gate::rpc_targets::frame_seeds(),
     ]
     .into_iter()
     .flatten()
@@ -1106,15 +1105,7 @@ fn every_call_header_vector_is_a_seed() {
             without.insert(rule);
         }
     }
-    let want = [
-        "cap-desc",
-        "error-key",
-        "export-ended",
-        "export-read",
-        "export-read-rep",
-        "export-release",
-        "rpc-frame",
-    ];
+    let want = ["error-key"];
     assert_eq!(without, want.map(String::from).into());
 }
 

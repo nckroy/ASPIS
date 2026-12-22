@@ -542,6 +542,32 @@ fn parsers_scale_linearly() {
             &tail(most),
             call::protocol,
         );
+        // C29's frames: a body 16 times longer, and the most descriptors
+        // there are, in pieces of one octet.
+        use fuzz_gate::rpc_targets as rpc;
+        let framed = |n: usize| {
+            let mut f = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 1, 0];
+            f.resize(n, 0x5A);
+            let length = n as u32 - 4;
+            f[..4].copy_from_slice(&length.to_be_bytes());
+            f
+        };
+        let most = rpc::FRAME_MAX - 2;
+        let input = |n: usize| [&[0, 0][..], &framed(n)].concat();
+        scales_linearly("rpc-frame", &input(most / 16), &input(most), rpc::frame);
+        let input = |n: usize| {
+            let mut b = vec![1, 0];
+            b.resize(rpc::PREFIX, 1);
+            b.extend(framed(n - rpc::PREFIX));
+            b
+        };
+        let most = rpc::TRANSLATE_MAX;
+        scales_linearly(
+            "rpc-translate",
+            &input(most / 16),
+            &input(most),
+            rpc::translate,
+        );
         // C18's runtime: a server with 16 requests, and with 256, under
         // the same few sessions, IDs and answers kept.
         use fuzz_gate::call_server_target::{RECORDS, Script, op, server};
