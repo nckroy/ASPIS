@@ -7,7 +7,7 @@ mod common;
 
 use aspis_pci::config::{read_config, register};
 use aspis_pci::fuzz::QEMU;
-use aspis_pci::scan::{MAX_ACCESSES, MAX_FUNCTIONS};
+use aspis_pci::scan::{LOOK_MS, LOOKS, MAX_ACCESSES, MAX_FUNCTIONS};
 use aspis_pci::{Bar, Fault, Function, Ids, Memory, Place, scan};
 use common::{Bus, Model};
 
@@ -22,7 +22,7 @@ fn memory(size: u64, wide: bool) -> Bar {
 /// The scan of a bus with one function, which must end up off.
 fn one(m: Model) -> Function {
     let mut bus = Bus::new([(0, m)]);
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     assert!(!bus.functions[&0].on());
     assert!(bus.accesses <= MAX_ACCESSES);
     assert_eq!(s.functions().count(), 1);
@@ -43,7 +43,7 @@ fn qemus_functions() {
         m.registers[0x98 / 4] |= 0x8000_0000 & m.writable[0x98 / 4];
     }
     let before = bus.functions.clone();
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     assert_eq!(s.dropped(), 0);
     let found: Vec<Function> = s.functions().copied().collect();
     assert_eq!(found.len(), 4);
@@ -99,7 +99,7 @@ fn qemus_functions() {
 #[test]
 fn off_first_and_read_once() {
     let mut bus = Bus::qemu();
-    scan(&mut bus);
+    scan(&mut bus, false);
     let log = bus.happened();
     let sizing = |w: &String| (4..10).any(|i| w.contains(&format!(": {:#04x} = ", 4 * i)));
     let first = log.iter().position(sizing).unwrap();
@@ -112,6 +112,69 @@ fn off_first_and_read_once() {
             assert!(n >= 1 && n <= most, "register {i} was read {n} times");
         }
     }
+}
+
+/// Functions 1 to 7 are turned off whatever function 0 says: here an earlier
+/// run left function 1 on, with bus mastering and MSI-X.
+#[test]
+fn functions_are_off_whatever_function_0_says() {
+    let left_on = || {
+        let mut m = Model::qemu(1);
+        m.registers[1] |= 0x7;
+        m.registers[0x98 / 4] |= 0x8000_0000;
+        m.registers[0x30 / 4] = 0x8000_0001;
+        m
+    };
+    // Function 0 is absent; is still in its reset; or says that there is no
+    // other.
+    let zeros = [
+        (None, 0),
+        (Some(Model::qemu(1).away(u32::MAX, u32::MAX)), 0),
+        (Some(Model::qemu(1)), 1),
+    ];
+    for (zero, kept) in zeros {
+        let there = zero.map(|m| (8, m));
+        let mut bus = Bus::new(there.into_iter().chain([(9, left_on()), (15, left_on())]));
+        let s = scan(&mut bus, false);
+        for at in [9, 15] {
+            let m = &bus.functions[&at];
+            assert!(!m.on() && m.get(0x98) >> 31 == 0 && m.get(0x30) == 0);
+        }
+        // Neither is used.
+        assert_eq!(s.dropped(), 2);
+        assert_eq!(s.functions().count(), kept);
+        assert!(s.functions().all(|f| f.place().number() == 8));
+    }
+}
+
+/// A function that is still in the reset in which an earlier run ended.
+#[test]
+fn a_function_that_is_coming_back() {
+    let run = |looks, id, again| {
+        let mut disk = Model::qemu(1).away(looks, id);
+        disk.registers[1] |= 7;
+        let functions = [(0, Model::qemu(0)), (8, disk), (16, Model::qemu(2))];
+        let mut bus = Bus::new(functions);
+        let s = scan(&mut bus, again);
+        assert!(bus.accesses <= MAX_ACCESSES);
+        let found: Vec<u8> = s.functions().map(|f| f.place().number()).collect();
+        assert_eq!(found.contains(&8), !bus.functions[&8].on());
+        (found, bus.slept)
+    };
+    let all = LOOK_MS * LOOKS as u64;
+    assert_eq!(all, 1_100);
+    let most = LOOKS as u32;
+    // One that says so is waited for in every scan, and in its place.
+    assert_eq!(run(1, 1, false), (vec![0, 8, 16], LOOK_MS));
+    assert_eq!(run(most, 1, false), (vec![0, 8, 16], all));
+    assert_eq!(run(most + 1, 1, false), (vec![0, 16], all));
+    // One that doesn't answer at all, only after an earlier run. That scan
+    // waits for the empty places too.
+    assert_eq!(run(1, u32::MAX, false), (vec![0, 16], 0));
+    assert_eq!(run(1, u32::MAX, true), (vec![0, 8, 16], all));
+    assert_eq!(run(most, u32::MAX, true), (vec![0, 8, 16], all));
+    assert_eq!(run(most + 1, u32::MAX, true), (vec![0, 16], all));
+    assert_eq!(run(0, 0, false), (vec![0, 8, 16], 0));
 }
 
 /// What a function says at a second look changes nothing.
@@ -137,7 +200,7 @@ fn which_functions_are_there() {
     };
     let places = |functions: Vec<(u8, Model)>| -> Vec<u8> {
         let mut bus = Bus::new(functions);
-        let s = scan(&mut bus);
+        let s = scan(&mut bus, false);
         s.functions().map(|f| f.place().number()).collect()
     };
     // More functions only where function 0 says so, also with gaps, and none
@@ -155,7 +218,7 @@ fn which_functions_are_there() {
     full.registers[3] |= 1 << 23;
     full.registers[1] |= 7;
     let mut bus = Bus::new((0..=255).map(|n| (n, full.clone())));
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     assert_eq!(s.functions().count(), MAX_FUNCTIONS);
     assert_eq!(s.dropped(), 256 - MAX_FUNCTIONS);
     assert!(!bus.functions.values().any(Model::on));
@@ -168,13 +231,15 @@ fn a_bridge_is_turned_off_and_left() {
     m.set(register::HEADER, 0x01_0000);
     m.registers[1] |= 7;
     m.registers[0x98 / 4] |= 1 << 31;
+    // Its expansion ROM's address is at another place than an endpoint's.
+    (m.registers[0x38 / 4], m.writable[0x38 / 4]) = (0x8000_0001, !0);
     let mut bus = Bus::new([(0, m)]);
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     let f = s.functions().next().unwrap();
     assert_eq!(f.fault(), Some(Fault::Header(1)));
     assert!(!f.is_endpoint());
     let m = &bus.functions[&0];
-    assert!(!m.on() && m.get(0x98) >> 31 == 0);
+    assert!(!m.on() && m.get(0x98) >> 31 == 0 && m.get(0x38) == 0);
     // Its registers 0x10 to 0x27 aren't all BARs, so none is touched.
     assert!(!bus.log.iter().any(|w| w.contains("0xffffffff")));
 }
@@ -230,7 +295,7 @@ fn interrupts_go_off_whatever_the_list_does() {
     m.writable[0x40 / 4] = 0xc000_0000;
     m.writable[0x50 / 4] = 0x0001_0000;
     let mut bus = Bus::new([(0, m)]);
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     let f = s.functions().next().unwrap();
     assert_eq!(f.fault(), Some(Fault::CapabilityLoop));
     assert_eq!((f.msix(), f.resets()), (None, false));

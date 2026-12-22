@@ -3,24 +3,44 @@
 
 //! The scan of one bus.
 //!
-//! [`scan`] first goes over every function of the bus and turns it off: no
-//! memory decoding, no I/O decoding, no bus mastering, no INTx, no MSI and
-//! no MSI-X. So nothing that the firmware or an earlier run left goes on.
-//! Each function's header and capabilities are read once on that way, into
-//! private memory. Only then, with every function off, are BARs sized.
+//! [`scan`] first goes over all 256 places of the bus and turns off each
+//! function that answers: no memory decoding, no I/O decoding, no bus
+//! mastering and no INTx. So nothing that the firmware or an earlier run
+//! left goes on. Whether a device has more functions than one is its own
+//! word, so that decides only which functions are kept, never which are
+//! turned off.
+//!
+//! A function that is coming back from a reset is looked at again, for as
+//! long as a reset may take ([`scan`]'s own text).
+//!
+//! Then each function's header and capabilities are read once, into private
+//! memory, and its MSI, its MSI-X and its expansion ROM go off as well. Only
+//! then, with every function off, are BARs sized.
 
 use crate::{
-    BARS, Bar, Config, Fault, Memory, Msix, Place, bars,
-    config::{absent, command, register},
+    BARS, Bar, Config, Fault, Memory, Msix, Place, Sleep, bars,
+    config::{absent, command, register, returning},
+    unit::{RESET_MS, RESET_POLL_MS, RESET_POLLS},
 };
 
 /// Most functions that are kept. Any more are turned off and counted.
 pub const MAX_FUNCTIONS: usize = 32;
 
-/// Most accesses that a scan makes: for each of 256 functions, its ID, its
-/// command, the rest of its header and capabilities, and one write for each
-/// capability; and for each one kept, three for each BAR.
-pub const MAX_ACCESSES: usize = 256 * (2 + REGISTERS - 1 + CAPABILITIES) + MAX_FUNCTIONS * BARS * 3;
+/// The places of a bus.
+const PLACES: usize = 256;
+
+/// Between two looks at the functions that are coming back from a reset, in
+/// milliseconds, and how many looks there are: together as long as an
+/// `open` waits for one function.
+pub const LOOK_MS: u64 = 100;
+pub const LOOKS: usize = 11;
+const _: () = assert!(LOOK_MS * LOOKS as u64 == RESET_MS + RESET_POLL_MS * RESET_POLLS as u64);
+
+/// Most accesses that a scan makes: for each place, its ID at each look, its
+/// command, the rest of its header and capabilities, its ROM, and one write
+/// for each capability; and for each function kept, three for each BAR.
+pub const MAX_ACCESSES: usize =
+    PLACES * (1 + LOOKS + 1 + REGISTERS - 1 + 1 + CAPABILITIES) + MAX_FUNCTIONS * BARS * 3;
 
 /// The registers of a header and its capabilities: 256 octets.
 const REGISTERS: usize = 64;
@@ -171,6 +191,15 @@ impl Function {
         }
     }
 
+    /// How much of the window its BARs take, in octets.
+    pub(crate) fn octets(&self) -> u64 {
+        let size = |bar: &Bar| match bar {
+            Bar::Memory(m) => 1 << m.bits(),
+            _ => 0,
+        };
+        self.bars.iter().map(size).sum()
+    }
+
     fn withheld(&self, index: u8) -> bool {
         self.msix.is_some_and(|m| m.withholds(index))
     }
@@ -186,7 +215,7 @@ impl Function {
 #[derive(Clone, Debug)]
 pub struct Scan {
     functions: [Option<Function>; MAX_FUNCTIONS],
-    found: usize,
+    dropped: usize,
 }
 
 impl Scan {
@@ -196,42 +225,52 @@ impl Scan {
         self.functions.iter().flatten()
     }
 
-    /// How many functions the bus has beyond those that were kept. They are
-    /// off.
+    /// How many functions answered and weren't kept: those past
+    /// [`MAX_FUNCTIONS`], and those of a device whose function 0 isn't there
+    /// or says that it is the only one. They are off.
     pub fn dropped(&self) -> usize {
-        self.found.saturating_sub(MAX_FUNCTIONS)
+        self.dropped
     }
 }
 
 /// Turns every function of the bus off, and reads what each is (this
 /// module's own text).
-pub fn scan<C: Config>(c: &mut C) -> Scan {
+///
+/// `again` says that an earlier run of the driver may have ended while it
+/// reset a function, which then answers as if it weren't there. Such a scan
+/// looks at every empty place again, and so takes [`LOOKS`] times
+/// [`LOOK_MS`], 1.1 seconds, on every bus with an empty place. Without it,
+/// only a function that says that it is coming back is looked at again.
+pub fn scan<C: Config + Sleep>(c: &mut C, again: bool) -> Scan {
+    let ids = turn_off(c, again);
     let mut out = Scan {
         functions: [None; MAX_FUNCTIONS],
-        found: 0,
+        dropped: 0,
     };
     let mut snapshots = [Snapshot([0; REGISTERS]); MAX_FUNCTIONS];
-    for device in 0..32 {
-        for function in 0..8 {
-            let Some(at) = Place::new(device, function) else {
-                break;
-            };
-            let Some((found, snapshot)) = turn_off(c, at) else {
-                // A device has a function 0, or it isn't there.
-                if function == 0 {
-                    break;
-                }
-                continue;
-            };
-            let places = (out.functions.get_mut(out.found)).zip(snapshots.get_mut(out.found));
-            if let Some((f, s)) = places {
+    let mut kept = 0;
+    // Whether the device's function 0 says that there are more.
+    let mut more = false;
+    for (at, &id) in places().zip(&ids) {
+        if at.function() == 0 {
+            more = false;
+        }
+        if absent(id) {
+            continue;
+        }
+        let (found, snapshot) = read(c, at, id);
+        let keep = at.function() == 0 || more;
+        if at.function() == 0 {
+            more = snapshot.more_functions();
+        }
+        let free = (out.functions.get_mut(kept)).zip(snapshots.get_mut(kept));
+        match free.filter(|_| keep) {
+            Some((f, s)) => {
                 *f = Some(found);
                 *s = snapshot;
+                kept += 1;
             }
-            out.found += 1;
-            if function == 0 && !snapshot.more_functions() {
-                break;
-            }
+            None => out.dropped += 1,
         }
     }
     for (function, snapshot) in out.functions.iter_mut().flatten().zip(&snapshots) {
@@ -242,14 +281,48 @@ pub fn scan<C: Config>(c: &mut C) -> Scan {
     out
 }
 
-/// Turns a function off, if it is there, and reads it.
-fn turn_off<C: Config>(c: &mut C, at: Place) -> Option<(Function, Snapshot)> {
-    let id = c.read(at, register::ID);
-    if absent(id) {
-        return None;
+/// Every place of the bus, in order.
+fn places() -> impl Iterator<Item = Place> {
+    (0..=u8::MAX).map(Place::from_number)
+}
+
+/// Turns off every function that answers, and returns the ID of each place.
+/// A device of one function may answer at all eight of its places. Then it
+/// is turned off eight times, which does no harm.
+fn turn_off<C: Config + Sleep>(c: &mut C, again: bool) -> [u32; PLACES] {
+    let mut ids = [u32::MAX; PLACES];
+    let look = |c: &mut C, at, id: &mut u32| {
+        *id = c.read(at, register::ID);
+        if !absent(*id) {
+            // The next read shows that it got there.
+            c.write(at, register::COMMAND, command::OFF);
+        }
+    };
+    for (at, id) in places().zip(&mut ids) {
+        look(c, at, id);
     }
-    // The next read shows that it got there.
-    c.write(at, register::COMMAND, command::OFF);
+    // One wait for the whole bus, so that no device can make it longer.
+    let mut waits = [false; PLACES];
+    for (wait, &id) in waits.iter_mut().zip(&ids) {
+        *wait = returning(id) || (again && absent(id));
+    }
+    for _ in 0..LOOKS {
+        if !waits.contains(&true) {
+            break;
+        }
+        c.sleep_ms(LOOK_MS);
+        for ((at, id), wait) in places().zip(&mut ids).zip(&mut waits) {
+            if *wait {
+                look(c, at, id);
+                *wait = absent(*id);
+            }
+        }
+    }
+    ids
+}
+
+/// Reads a function whose command is off, and turns the rest of it off.
+fn read<C: Config>(c: &mut C, at: Place, id: u32) -> (Function, Snapshot) {
     let s = Snapshot::read(c, at, id);
     let header = s.header();
     let class = s.get(register::CLASS);
@@ -270,10 +343,12 @@ fn turn_off<C: Config>(c: &mut C, at: Place) -> Option<(Function, Snapshot)> {
         reset: None,
         fault: (header != 0).then_some(Fault::Header(header)),
     };
-    // Headers of the types that exist but 0 and 1 keep their list
-    // elsewhere.
-    if header > 1 {
-        return Some((f, s));
+    match header {
+        0 => c.write(at, register::ROM, 0),
+        1 => c.write(at, register::BRIDGE_ROM, 0),
+        // The other types that exist have no ROM, and keep their list
+        // elsewhere.
+        _ => return (f, s),
     }
     let mut msix = None;
     let mut express = None;
@@ -307,7 +382,7 @@ fn turn_off<C: Config>(c: &mut C, at: Place) -> Option<(Function, Snapshot)> {
             .filter(|&e| s.get(e + 4) & 1 << 28 != 0)
             .map(|e| e + 8);
     }
-    Some((f, s))
+    (f, s)
 }
 
 /// Sizes a function's BARs, once every function is off, and checks where its

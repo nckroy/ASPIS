@@ -53,6 +53,11 @@ pub trait Config {
     fn write(&mut self, at: Place, register: u16, value: u32);
 }
 
+/// Time to wait in.
+pub trait Sleep {
+    fn sleep_ms(&mut self, ms: u64);
+}
+
 /// The registers of the header.
 pub mod register {
     /// The vendor, and the device in the upper half.
@@ -68,6 +73,10 @@ pub mod register {
     pub const BAR: u16 = 0x10;
     /// The subsystem's vendor, and the subsystem.
     pub const SUBSYSTEM: u16 = 0x2c;
+    /// The expansion ROM's address, of an endpoint and of a bridge. With its
+    /// bit 0 set, the ROM answers there whenever the memory BARs do.
+    pub const ROM: u16 = 0x30;
+    pub const BRIDGE_ROM: u16 = 0x38;
     /// The first capability, in the lowest octet.
     pub const CAPABILITIES: u16 = 0x34;
 }
@@ -86,9 +95,15 @@ pub mod command {
 
 /// Whether an ID register's value is of a function that isn't there: reads
 /// of nothing give all ones. While a function comes back from a reset, its
-/// vendor may also read as 1.
+/// vendor may also read as 1 ([`returning`]).
 pub const fn absent(id: u32) -> bool {
-    matches!(id & 0xffff, 0xffff | 0x0001)
+    matches!(id & 0xffff, 0xffff) || returning(id)
+}
+
+/// Whether an ID register's value says that a function is there, and not
+/// yet back from a reset.
+pub const fn returning(id: u32) -> bool {
+    id & 0xffff == 1
 }
 
 /// `aspis.pci`'s `read_config`: `size` octets at `offset`, as one

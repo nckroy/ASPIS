@@ -15,7 +15,7 @@ use common::{Bus, DATA, DOORBELL, Model, WINDOW_BUS};
 /// Scans, gives each endpoint a role from 1 on, and places. What happened
 /// until then is forgotten.
 fn set_up(mut bus: Bus) -> (Bus, Units) {
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     let mut units = Units::new();
     for (i, f) in s.functions().enumerate() {
         units.add(i as u32 + 1, *f).unwrap();
@@ -53,7 +53,9 @@ fn the_order_of_an_open() {
         "revoke 0",
         "end 0",
         "1: 0x04 = 0x400",
-        // The BARs: the table's, then the registers' two halves.
+        // The expansion ROM off, and the BARs: the table's, then the
+        // registers' two halves.
+        "1: 0x30 = 0x0",
         "1: 0x14 = 0x80004000",
         "1: 0x20 = 0x80000000",
         "1: 0x24 = 0x0",
@@ -153,7 +155,7 @@ fn a_function_that_never_comes_back() {
 #[test]
 fn a_failed_open_leaves_nothing() {
     type Break = fn(&mut Bus);
-    let ways: [(Failure, Break, Break); 6] = [
+    let ways: [(Failure, Break, Break); 7] = [
         (Failure::Device, |b| b.no_device = 1, |_| {}),
         (
             Failure::Bars,
@@ -171,6 +173,15 @@ fn a_failed_open_leaves_nothing() {
                 (m.registers[9], m.writable[9]) = (1, 0);
             },
             |b| b.functions.get_mut(&8).unwrap().writable[9] = !0,
+        ),
+        (
+            // An expansion ROM that stays on.
+            Failure::Bars,
+            |b| {
+                let m = b.functions.get_mut(&8).unwrap();
+                (m.registers[12], m.writable[12]) = (WINDOW_BUS | 1, 0);
+            },
+            |b| b.functions.get_mut(&8).unwrap().writable[12] = !0,
         ),
         (
             Failure::Decoding,
@@ -209,6 +220,24 @@ fn a_failed_open_leaves_nothing() {
         assert!(bus.everything_is_off(), "{why:?}");
         mends(&mut bus);
         assert!(u.open(&mut bus, 3).is_ok(), "{why:?}");
+    }
+}
+
+/// A ROM that the firmware left on, at the window's start, where another
+/// function's registers go, and one that its reset turns on. The model
+/// panics where a ROM answers with the BARs.
+#[test]
+fn no_rom_answers() {
+    let mut disk = Model::qemu(1).with_reset(1);
+    disk.set(register::ROM, WINDOW_BUS | 1);
+    let (mut bus, mut units) = set_up(Bus::new([(8, disk.settle()), (16, Model::qemu(2))]));
+    assert_eq!(bus.functions[&8].get(register::ROM), 0);
+    for role in [2, 1, 1] {
+        units.by_role(role).unwrap().open(&mut bus, 1).unwrap();
+    }
+    for m in bus.functions.values() {
+        assert_eq!(m.get(register::ROM), 0);
+        assert_ne!(m.get(register::COMMAND) & command::MEMORY, 0);
     }
 }
 

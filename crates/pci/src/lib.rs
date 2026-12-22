@@ -42,7 +42,7 @@ pub mod scan;
 pub mod unit;
 
 pub use bars::{Bar, MAX_BAR, Memory};
-pub use config::{Config, Place};
+pub use config::{Config, Place, Sleep};
 pub use msix::{Msix, VECTORS};
 pub use place::{Plan, Step, Window};
 pub use scan::{Function, Ids, Scan, scan};

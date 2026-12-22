@@ -17,15 +17,18 @@
 //! | 96 | For each BAR of each function, what a write to it leaves ([`stays`]) |
 //! | 1 | The window: 2^(12 + n mod 13) octets |
 //! | 1 | How many looks a function takes to come back from a reset |
-//! | 1 | What else goes wrong: [`TABLES_LIE`], [`NO_DEVICE`], [`NO_MEMORY`] |
+//! | 1 | What else goes wrong: [`TABLES_LIE`], [`NO_DEVICE`], [`NO_MEMORY`], [`ROM_STAYS`], [`LATE`] |
 //! | 8 each | Changes: after how many accesses, the function, the register, an octet unused, and the register's new value |
 //!
 //! [`run`] scans the bus, gives the first [`UNITS`] endpoints a role, places
 //! their BARs, opens each one twice, and stops. It checks with `assert!`, so
 //! a broken property is a panic:
 //!
-//! - the scan makes at most [`MAX_ACCESSES`] accesses, and leaves everything
-//!   off;
+//! - the scan makes at most [`MAX_ACCESSES`] accesses and waits for at most
+//!   1.1 seconds, and leaves every function off that answered, whatever
+//!   function 0 of its device says;
+//! - no function's memory decoding goes on before its expansion ROM was
+//!   turned off;
 //! - the BARs that are placed lie in the window, one after the other, each
 //!   on a multiple of its size;
 //! - a BAR with an MSI-X table or pending bits is never given out;
@@ -42,12 +45,12 @@
 #![allow(clippy::indexing_slicing, clippy::expect_used, clippy::panic)]
 
 use crate::{
-    BARS, Bar, Config, Fault, Machine, Place, UNITS, Units, Window,
-    config::{command, register},
+    BARS, Bar, Config, Fault, Machine, Place, Sleep, UNITS, Units, Window,
+    config::{absent, command, register},
     msix::ENABLE,
     place::next,
     scan,
-    scan::MAX_ACCESSES,
+    scan::{LOOK_MS, LOOKS, MAX_ACCESSES},
     unit::{Device, Failure, OpenError},
 };
 
@@ -62,10 +65,14 @@ pub const CHANGES: usize = 128;
 
 /// Bits of the octet before the changes: the MSI-X tables don't hold what is
 /// written to them; no device can be made; no function turns its memory
-/// decoding on.
+/// decoding on; every expansion ROM reads as on; and an earlier run ended while
+/// it reset every function, so that each takes its looks from the scan's
+/// start on.
 pub const TABLES_LIE: u8 = 1;
 pub const NO_DEVICE: u8 = 2;
 pub const NO_MEMORY: u8 = 4;
+pub const ROM_STAYS: u8 = 8;
+pub const LATE: u8 = 16;
 
 /// An octet of a BAR that isn't there ([`stays`]).
 pub const NO_BAR: u8 = 0x40;
@@ -197,6 +204,10 @@ struct Bus<'a> {
     /// What was last written to each function's command and MSI-X control.
     command: [u32; FUNCTIONS],
     msix: [u32; FUNCTIONS],
+    /// Whether each function was seen by a read of its ID, and whether its
+    /// ROM was turned off since its last reset.
+    seen: [bool; FUNCTIONS],
+    rom_off: [bool; FUNCTIONS],
     /// Where the scan found each function's MSI-X control and device
     /// control.
     controls: [(Option<u16>, Option<u16>); FUNCTIONS],
@@ -216,17 +227,22 @@ impl<'a> Bus<'a> {
         };
         let bars = |f: usize, b: usize| octet(SPACE + BARS * f + b).unwrap_or(12);
         let changes = data.get(FIXED..).unwrap_or_default();
+        let reset_looks = octet(FIXED - 2).unwrap_or(0);
+        let wrong = octet(FIXED - 1).unwrap_or(0);
+        let late = if wrong & LATE != 0 { reset_looks } else { 0 };
         Bus {
             space: core::array::from_fn(|f| core::array::from_fn(|i| word(64 * f + i))),
             bars: core::array::from_fn(|f| core::array::from_fn(|b| bars(f, b))),
             changes,
             wait: changes.first().copied().unwrap_or(0),
             accesses: 0,
-            reset_looks: octet(FIXED - 2).unwrap_or(0),
-            gone: [0; FUNCTIONS],
-            wrong: octet(FIXED - 1).unwrap_or(0),
+            reset_looks,
+            gone: [late; FUNCTIONS],
+            wrong,
             command: [0; FUNCTIONS],
             msix: [0; FUNCTIONS],
+            seen: [false; FUNCTIONS],
+            rom_off: [false; FUNCTIONS],
             controls: [(None, None); FUNCTIONS],
             units: [None; UNITS],
             table: [[0; 12]; UNITS],
@@ -268,7 +284,9 @@ impl Config for Bus<'_> {
             self.gone[f] -= 1;
             return u32::MAX;
         }
-        self.space[f][usize::from(r / 4)]
+        let value = self.space[f][usize::from(r / 4)];
+        self.seen[f] |= r == register::ID && !absent(value);
+        value
     }
 
     fn write(&mut self, at: Place, r: u16, value: u32) {
@@ -281,6 +299,10 @@ impl Config for Bus<'_> {
         self.space[f][i] = match r {
             register::COMMAND => {
                 self.command[f] = value;
+                assert!(
+                    value & command::MEMORY == 0 || self.rom_off[f],
+                    "its ROM may answer with its BARs"
+                );
                 let stuck = match self.wrong & NO_MEMORY {
                     0 => 0,
                     _ => command::MEMORY,
@@ -289,6 +311,11 @@ impl Config for Bus<'_> {
             }
             // A BAR.
             0x10..=0x27 => stays(self.bars[f][i - 4], old, value),
+            register::ROM => {
+                assert_eq!(value, 0, "a ROM gets an address");
+                self.rom_off[f] = true;
+                u32::from(self.wrong & ROM_STAYS != 0)
+            }
             // MSI-X: the control's top two bits.
             _ if self.controls[f].0 == Some(r) => {
                 self.msix[f] = value;
@@ -300,6 +327,7 @@ impl Config for Bus<'_> {
                 assert_ne!(value & 1 << 15, 0, "another write there");
                 self.gone[f] = self.reset_looks;
                 self.command[f] = 0;
+                self.rom_off[f] = false;
                 self.space[f][1] &= 0xffff_0000;
                 for b in 0..BARS {
                     self.space[f][4 + b] = stays(self.bars[f][b], self.space[f][4 + b], 0);
@@ -366,7 +394,9 @@ impl Machine for Bus<'_> {
             *v = value;
         }
     }
+}
 
+impl Sleep for Bus<'_> {
     fn sleep_ms(&mut self, ms: u64) {
         self.slept += ms;
     }
@@ -394,13 +424,21 @@ pub fn run(data: &[u8]) -> Outcome {
     let mut out = Outcome::default();
     let mut bus = Bus::new(data);
 
-    let scan = scan(&mut bus);
+    let again = bus.wrong & LATE != 0;
+    let scan = scan(&mut bus, again);
     assert!(bus.accesses <= MAX_ACCESSES, "a scan without a bound");
-    assert_eq!(scan.dropped(), 0);
+    assert!(
+        bus.slept <= LOOK_MS * LOOKS as u64,
+        "a wait without a bound"
+    );
+    let seen = (0..FUNCTIONS).filter(|&f| bus.seen[f]);
+    assert_eq!(scan.functions().count() + scan.dropped(), seen.count());
+    for f in (0..FUNCTIONS).filter(|&f| bus.seen[f]) {
+        assert_eq!(bus.command[f], command::OFF, "a function left on");
+    }
     let mut units = Units::new();
     for f in scan.functions() {
         let at = usize::from(f.place().number());
-        assert_eq!(bus.command[at], command::OFF, "a function left on");
         bus.controls[at] = (f.msix().map(|x| x.capability), f.reset);
         out.faults[out.found] = f.fault();
         out.found += 1;

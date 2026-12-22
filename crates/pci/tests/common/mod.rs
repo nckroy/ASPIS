@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use aspis_pci::config::{command, register};
 use aspis_pci::fuzz::QEMU;
 use aspis_pci::unit::Device;
-use aspis_pci::{Bar, Config, Machine, Place, Plan, Units};
+use aspis_pci::{Bar, Config, Machine, Place, Plan, Sleep, Units};
 use kmem::untyped::{ObjectType, Untyped};
 
 pub const DOORBELL: u64 = 0xf_e040;
@@ -71,6 +71,8 @@ pub struct Model {
     /// looks it takes to come back.
     pub reset: Option<(u16, u32)>,
     gone: u32,
+    /// What its ID reads as while it comes back.
+    returning: u32,
     /// What its registers are after a reset.
     fresh: [u32; 64],
     /// Reads of each register.
@@ -87,6 +89,7 @@ impl Model {
             writable: [0; 64],
             reset: None,
             gone: 0,
+            returning: u32::MAX,
             fresh: [0; 64],
             reads: [0; 64],
             later: Vec::new(),
@@ -96,6 +99,8 @@ impl Model {
         // The status half's bits are cleared by ones, which nothing here
         // writes.
         m.writable[1] = 0x507;
+        // An expansion ROM of 64 KiB.
+        m.writable[0x30 / 4] = 0xffff_0001;
         m
     }
 
@@ -147,6 +152,13 @@ impl Model {
         }
     }
 
+    /// It is in a reset, and comes back after `looks` of them. Until then
+    /// its ID reads as `id`.
+    pub fn away(mut self, looks: u32, id: u32) -> Model {
+        (self.gone, self.returning) = (looks, id);
+        self
+    }
+
     /// After its next reset it is another function.
     pub fn becomes(&mut self, id: u32) {
         self.fresh[0] = id;
@@ -160,6 +172,10 @@ impl Model {
 
     pub fn get(&self, r: u16) -> u32 {
         self.registers[usize::from(r / 4)]
+    }
+
+    fn header(&self) -> u32 {
+        self.get(register::HEADER) >> 16 & 0x7f
     }
 
     pub fn on(&self) -> bool {
@@ -281,7 +297,11 @@ impl Config for Bus {
         };
         if m.gone > 0 {
             m.gone -= 1;
-            return u32::MAX;
+            return if r == register::ID {
+                m.returning
+            } else {
+                u32::MAX
+            };
         }
         let i = usize::from(r / 4);
         let Some(&v) = m.registers.get(i) else {
@@ -310,7 +330,12 @@ impl Config for Bus {
             return;
         }
         let writable = m.writable[i];
+        let decoded = m.get(register::COMMAND) & command::MEMORY != 0;
         m.registers[i] = m.registers[i] & !writable | value & writable;
+        // Whatever answers with the BARs must be where the plan put it.
+        let rom = m.header() == 0 && m.get(register::ROM) & 1 != 0;
+        let decodes = m.get(register::COMMAND) & command::MEMORY != 0;
+        assert!(decoded || !decodes || !rom, "its ROM answers");
     }
 }
 
@@ -366,7 +391,9 @@ impl Machine for Bus {
         self.reach(unit, offset);
         self.tables.insert((unit, offset), value);
     }
+}
 
+impl Sleep for Bus {
     fn sleep_ms(&mut self, ms: u64) {
         self.log.push(format!("sleep {ms}"));
         self.slept += ms;

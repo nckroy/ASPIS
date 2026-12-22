@@ -14,10 +14,10 @@
 //!    interrupts and its device capability end, and with them its mappings.
 //!    Then memory decoding goes off;
 //! 3. a function-level reset, where the function offers one;
-//! 4. its BARs are written and read back, its device and interrupts are
-//!    made, memory decoding goes on, the MSI-X table is written and read
-//!    back, and MSI-X goes on. The table reading back shows that its BAR is
-//!    where the plan put it.
+//! 4. its BARs are written and read back, and its expansion ROM is off; its
+//!    device and interrupts are made, memory decoding goes on, the MSI-X
+//!    table is written and read back, and MSI-X goes on. The table reading
+//!    back shows that its BAR is where the plan put it.
 //!
 //! Bus mastering stays off until the driver asks for it, once it has reset
 //! its device ([`Unit::bus_master`]).
@@ -30,7 +30,7 @@
 //! that to the end of its job, and to the next run's scan.
 
 use crate::{
-    BARS, Bar, Config, Function, Memory, Msix, VECTORS,
+    BARS, Bar, Config, Function, Memory, Msix, Sleep, VECTORS,
     config::{command, register},
     msix::{ENABLE, ENTRY, MASK_ALL, MASKED},
 };
@@ -74,7 +74,7 @@ pub struct Device {
 
 /// The rest of what the PCIe driver does to a unit, by the unit's index. An
 /// error of type `Fatal` ends the driver.
-pub trait Machine: Config {
+pub trait Machine: Config + Sleep {
     type Fatal;
 
     /// Revokes every copy of the memory of the unit's BARs that a driver was
@@ -95,8 +95,6 @@ pub trait Machine: Config {
     /// MSI-X table, at `offset` in the BAR.
     fn read_table(&mut self, unit: usize, offset: u32) -> u32;
     fn write_table(&mut self, unit: usize, offset: u32, value: u32);
-
-    fn sleep_ms(&mut self, ms: u64);
 }
 
 /// Why an `open` failed.
@@ -122,7 +120,8 @@ pub enum Failure {
     Unusable,
     /// It didn't come back from its reset.
     Reset,
-    /// A BAR doesn't hold the address written to it.
+    /// A BAR doesn't hold the address written to it, or the expansion ROM
+    /// doesn't turn off.
     Bars,
     /// Its device or its interrupts couldn't be made.
     Device,
@@ -320,9 +319,15 @@ impl Unit {
         }
     }
 
-    /// Writes each BAR's address, and reads it back.
+    /// Turns the expansion ROM off, writes each BAR's address, and reads all
+    /// of it back. A ROM that is on would answer with the BARs, at an address
+    /// that the plan may have given to another function.
     fn write_bars<M: Machine>(&self, m: &mut M) -> bool {
         let at = self.function.place;
+        m.write(at, register::ROM, 0);
+        if m.read(at, register::ROM) & 1 != 0 {
+            return false;
+        }
         let mut holds = |register, value, bits| {
             m.write(at, register, value);
             m.read(at, register) & bits == value
@@ -435,8 +440,8 @@ impl Units {
         if resets {
             m.sleep_ms(RESET_MS);
             for (_, u) in self.usable().filter(|(_, u)| u.function.resets()) {
-                // The next run's scan takes one that doesn't come back for
-                // absent.
+                // The next run's scan waits for one that doesn't come back,
+                // and then takes it for absent.
                 u.finish_reset(m);
             }
         }

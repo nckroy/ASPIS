@@ -58,7 +58,7 @@ fn honest_buses() {
             (n << 3, m)
         });
         let mut bus = Bus::new(functions);
-        let s = scan(&mut bus);
+        let s = scan(&mut bus, false);
         let mut units = Units::new();
         for (i, f) in s.functions().enumerate() {
             assert_eq!(f.fault(), None);
@@ -125,7 +125,7 @@ fn hostile(rng: &mut Rng) -> Vec<u8> {
     }
     data[FIXED - 3] = rng.next() as u8;
     data[FIXED - 2] = [0, 1, 50, 255][rng.below(4) as usize];
-    data[FIXED - 1] = [0, 0, 0, 0, 0, 1, 2, 4][rng.below(8) as usize];
+    data[FIXED - 1] = [0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16][rng.below(11) as usize];
     // A few octets of it change, most of them where something is.
     for _ in 0..rng.below(8) {
         let f = rng.below(FUNCTIONS as u64) as usize;

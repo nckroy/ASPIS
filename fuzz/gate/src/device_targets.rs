@@ -22,8 +22,8 @@ use aspis_virtio::{
 use aspis_pci::{
     BARS, Fault, fuzz,
     fuzz::{
-        CHANGES, FIXED, FUNCTIONS, NO_BAR, NO_DEVICE, NO_MEMORY, QEMU, QEMU_BARS, TABLES_LIE,
-        write_function,
+        CHANGES, FIXED, FUNCTIONS, LATE, NO_BAR, NO_DEVICE, NO_MEMORY, QEMU, QEMU_BARS, ROM_STAYS,
+        TABLES_LIE, write_function,
     },
     unit::Failure,
 };
@@ -110,8 +110,8 @@ fn disk(changes: &[(usize, u32)], bars: [u8; BARS]) -> Vec<u8> {
 
 /// More accesses than the scan of a bus with one function makes, and fewer
 /// than its first `open` has made once the BARs are written: the middle of
-/// 109 to 129, which all do.
-const AFTER_THE_SCAN: u8 = 119;
+/// 327 to 349, which all do.
+const AFTER_THE_SCAN: usize = 338;
 
 /// Changes to a disk that give it a function-level reset, at the head of
 /// its capability list.
@@ -174,13 +174,20 @@ pub fn pci_config_seeds() -> Vec<(String, Vec<u8>)> {
         ("tables-lie", with(qemu(), FIXED - 1, TABLES_LIE)),
         ("no-device", with(qemu(), FIXED - 1, NO_DEVICE)),
         ("no-memory", with(qemu(), FIXED - 1, NO_MEMORY)),
+        ("rom-stays", with(qemu(), FIXED - 1, ROM_STAYS)),
+        ("late", with(with(qemu(), FIXED - 1, LATE), FIXED - 2, 5)),
+        (
+            "too-late",
+            with(with(qemu(), FIXED - 1, LATE), FIXED - 2, 50),
+        ),
     ];
     // Once the scan is over, the table's BAR goes back to 0 after every
     // access, so it doesn't hold the address that an `open` gives it.
     let mut lost = disk(&[], Q);
     for i in 0..CHANGES {
-        let wait = if i == 0 { AFTER_THE_SCAN } else { 0 };
-        lost.extend([wait, 0, 0x14 / 4, 0, 0, 0, 0, 0]);
+        // A change waits for 255 accesses at most, and comes with the next.
+        let wait = AFTER_THE_SCAN.saturating_sub(256 * i).min(255);
+        lost.extend([wait as u8, 0, 0x14 / 4, 0, 0, 0, 0, 0]);
     }
     seeds.push(("bar-lost", lost));
     seeds

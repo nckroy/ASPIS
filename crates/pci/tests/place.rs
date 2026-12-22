@@ -14,7 +14,7 @@ use common::{Bus, Model, WINDOW_BUS};
 /// Scans, gives every endpoint a role from 1 on, places, and makes the
 /// objects.
 fn placed(mut bus: Bus, size: u64) -> (Bus, Units, Vec<Step>) {
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     let mut units = Units::new();
     for (i, f) in s.functions().filter(|f| f.is_endpoint()).enumerate() {
         units.add(i as u32 + 1, *f).unwrap();
@@ -84,10 +84,9 @@ fn a_window_too_small() {
         units.iter().map(|u| u.function().fault()).collect()
     };
     let no = Some(Fault::NoRoom);
-    // Each device needs 20 KiB. In 32 the large BARs of two fit, but then
-    // the first's small one doesn't, and one device is left.
+    // Each device needs 20 KiB, so the last ones are left out.
     assert_eq!(faults(16 << 10), [None, no, no, no]);
-    assert_eq!(faults(32 << 10), [None, no, None, no]);
+    assert_eq!(faults(32 << 10), [None, None, no, no]);
     assert_eq!(faults(64 << 10), [None, None, None, None]);
     assert_eq!(faults(4 << 10), [None, no, no, no]);
 
@@ -113,6 +112,40 @@ fn a_window_too_small() {
     assert_eq!(bus.functions.values().filter(|m| m.on()).count(), 2);
 }
 
+/// A card whose functions ask for 16 MiB between them doesn't cost QEMU's
+/// disk its 20 KiB, wherever it sits on the bus.
+#[test]
+fn a_greedy_card_pushes_no_one_out() {
+    let greedy = |id, bars| {
+        let mut m = Model::plain(id);
+        m.set(0x0c, 1 << 23);
+        for i in 0..bars {
+            m.bar(i, 1 << 20, 0);
+        }
+        m
+    };
+    for (disk, card) in [(8, 16), (16, 8)] {
+        let functions = [
+            (disk, Model::qemu(1)),
+            (card, greedy(0x1044_1af4, 6)),
+            (card + 1, greedy(0x1044_1af4, 6)),
+            (card + 2, greedy(0x1041_1af4, 4)),
+        ];
+        let (mut bus, mut units, _) = placed(Bus::new(functions), 16 << 20);
+        let left: Vec<u8> = (units.iter())
+            .filter(|u| u.function().fault().is_some())
+            .map(|u| u.function().place().number())
+            .collect();
+        // The last of the two that ask for 6 MiB.
+        assert_eq!(left, [card + 1]);
+        for role in 1..=4 {
+            let u = units.by_role(role).unwrap();
+            let fits = u.function().fault().is_none();
+            assert_eq!(u.open(&mut bus, 1).is_ok(), fits);
+        }
+    }
+}
+
 #[test]
 fn windows() {
     let ok = |bus, size| Window::new(bus, size).is_some();
@@ -136,7 +169,7 @@ fn windows() {
 #[test]
 fn units_have_a_bound() {
     let mut bus = Bus::qemu();
-    let s = scan(&mut bus);
+    let s = scan(&mut bus, false);
     let f = *s.functions().next().unwrap();
     let mut units = Units::new();
     units.add(7, f).unwrap();

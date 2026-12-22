@@ -12,7 +12,12 @@
 //!
 //! Largest first leaves no gap, since every size is a power of two. Every
 //! memory BAR of a function is placed, also those its driver never gets:
-//! memory decoding turns on for all of them at once.
+//! memory decoding turns on for all of them at once. The expansion ROM isn't
+//! placed: `open` turns it off.
+//!
+//! Where the window is too small, the unit that asks for the most is left
+//! out first. So a device that asks for much can't push out one that asks
+//! for little.
 
 use crate::{BARS, Bar, Fault, MAX_BAR, UNITS, Units};
 
@@ -107,8 +112,9 @@ impl Units {
         })
     }
 
-    /// The plan for the units that can be used, or the first unit that
-    /// doesn't fit.
+    /// The plan for the units that can be used, or, if they don't all fit,
+    /// the one whose objects take the most octets, and the last of those that
+    /// take as many.
     fn fit(&self, window: Window) -> Result<Plan, usize> {
         let mut plan = Plan {
             steps: [Step::default(); STEPS],
@@ -128,6 +134,8 @@ impl Units {
                 }
             }
         }
+        let greediest = self.usable().max_by_key(|(_, u)| u.function.octets());
+        let greediest = greediest.map_or(0, |(n, _)| n);
         let mut watermark = 0;
         if let Some(steps) = plan.steps.get_mut(..plan.len) {
             // Largest first, then by unit and BAR, so the order is one.
@@ -135,7 +143,7 @@ impl Units {
             for step in steps {
                 let (start, end) = next(watermark, step.bits)
                     .filter(|&(_, end)| end <= window.size)
-                    .ok_or(usize::from(step.unit))?;
+                    .ok_or(greediest)?;
                 step.offset = start;
                 watermark = end;
             }
