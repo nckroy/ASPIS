@@ -38,8 +38,9 @@
 //!    "nothing ran, retry later" or after the server exited, never after a
 //!    cancel or a passed deadline, never a dup or a close, not before
 //!    `retry_after`, at most 3 times, and always when it could;
-//! 5. a close has its own deadline, one second on, and is tried again once
-//!    exactly when it failed; and a cancel follows a call that was stopped
+//! 5. the closes of one operation share one second from its start, equally,
+//!    and each is tried once more, in a later operation, exactly when it
+//!    failed and there is one; and a cancel follows a call that was stopped
 //!    after delivery, and nothing else;
 //! 6. a session that came in a reply nobody could use is closed, and so is
 //!    an argument's dup whose call never ran; no other session is;
@@ -179,6 +180,7 @@ pub const CLIENT_KINDS: &[&str] = &[
     "kernel-window",
     "canceled",
     "close-retried",
+    "close-shared",
     "never-sent",
     "short-session",
 ];
@@ -421,6 +423,9 @@ struct Scripted {
 #[derive(Debug, Default)]
 struct Log {
     sends: Vec<Send>,
+    /// How many sends came before each operation of the client's program,
+    /// and the count when it began.
+    starts: Vec<(usize, u64)>,
     cancels: Vec<Vec<u8>>,
 }
 
@@ -1210,6 +1215,43 @@ fn check(a: &Asked, sends: &[Send], dup: Option<&Send>, seen: &Seen, kinds: &mut
     }
 }
 
+/// Checks the deadlines of the closes. Those between two other messages, or
+/// from the start of an operation on, are one operation's, and have a second
+/// in all: each has an equal part of what is left with those after it.
+fn check_closes(sends: &[Send], starts: &[(usize, u64)], kinds: &mut Kinds) {
+    let is_close = |s: &Send| {
+        [Stub::SessionClose, Stub::StreamClose]
+            .iter()
+            .any(|c| number(*c) == s.method)
+    };
+    let mut from = 0;
+    while let Some(first) = sends.get(from) {
+        if !is_close(first) {
+            from += 1;
+            continue;
+        }
+        let next = starts.iter().map(|s| s.0).find(|s| *s > from);
+        let end = next.unwrap_or(sends.len()).min(sends.len());
+        let all: Vec<_> = sends[from..end]
+            .iter()
+            .take_while(|s| is_close(s))
+            .collect();
+        // A stub makes a second operation after the dup of an argument.
+        let began = starts.iter().rfind(|s| s.0 <= from).map(|s| s.1);
+        let before = from.checked_sub(1).map(|i| sends[i].ended);
+        let by = began.max(before).expect("an operation began") + T.close;
+        for (i, s) in all.iter().enumerate() {
+            let share = by.saturating_sub(s.at) / (all.len() - i) as u64;
+            assert_eq!(s.deadline, s.at + share, "a close's share of the time");
+            assert_eq!(s.limit, Some(s.deadline), "a close's own deadline");
+        }
+        if all.len() > 1 {
+            kinds.push("close-shared");
+        }
+        from += all.len();
+    }
+}
+
 type Kinds = Vec<&'static str>;
 
 /// A wrong runtime, for the tests of this target's checks: it may change
@@ -1325,9 +1367,15 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         CapArg::Move(moved),
     ];
     let mut calls = 0;
+    let starts = || {
+        let mut log = log.borrow_mut();
+        let at = (log.sends.len(), port.now());
+        log.starts.push(at);
+    };
     for _ in 0..=options >> 2 & 3 {
         calls += 1;
         let before = log.borrow().sends.len();
+        starts();
         let counter =
             |ch: &mut Chan, given: &mut Vec<Cap>, m: u16, args: &[CapArg<'_, Cap>]| match call(
                 ch,
@@ -1393,7 +1441,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                 Seen::local(c.map(Value::Cap))
             }
             Stub::StreamReady => {
-                let c = ch.stream_ready(3);
+                let c = ch.stream_ready(3, deadline);
                 given.extend(c.as_ref().ok());
                 Seen::local(c.map(Value::Cap))
             }
@@ -1420,6 +1468,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
             }
             Stub::SessionClose => {
                 ch.session_close();
+                starts();
                 ch.session_close();
                 break;
             }
@@ -1447,12 +1496,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
             body: body(stub),
             dup: None,
             moved,
-            // It serves this one for as long as that takes.
-            deadline: if stub == Stub::StreamReady {
-                serves
-            } else {
-                asked
-            },
+            deadline: asked,
             prior,
             waits: options & 0x20 == 0,
             over: port.now(),
@@ -1490,13 +1534,17 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         }
     }
     if calls > 1 && options & 0x80 != 0 {
-        // Another call, so that the last one is given up.
+        // Another operation, whose own close comes after what it finds.
+        starts();
         ch.stream_close(4);
     }
     // What failed to close is tried again before the next call.
-    let ready = ch.stream_ready(7);
+    starts();
+    let ready = ch.stream_ready(7, Deadline::Inherit);
     let mark = log.borrow().sends.len();
     given.extend(ready.ok());
+    // The last operation. What fails in it isn't tried again.
+    starts();
     drop(ch);
     if let Some(d) = dupd {
         // Nobody else has it, unless the call may have run.
@@ -1531,10 +1579,10 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
     for c in &closed {
         assert!(!kept.contains(c), "{c:?} is somebody's, and was closed");
     }
+    check_closes(&log.sends, &log.starts, &mut kinds);
     let closes = [Stub::SessionClose, Stub::StreamClose];
     for (i, s) in log.sends.iter().enumerate() {
         if let Some(stub) = closes.into_iter().find(|c| number(*c) == s.method) {
-            assert_eq!(s.deadline, s.at + T.close, "a close's own deadline");
             // By what it closes: a badge, or a stream of the session's.
             let same = |x: &&Send| {
                 x.method == s.method && (x.on, &x.octets[32..]) == (s.on, &s.octets[32..])
@@ -1716,6 +1764,19 @@ pub fn client_seeds() -> Vec<(String, Vec<u8>)> {
         let r = [(REPLY, caps, &bound[..])];
         add(format!("bind-caps-{caps}"), input(Stub::Bind, 0, &r));
     }
+    // The session of a reply that nobody can use, and a stream's close after
+    // it: two that share a second, and hang. Then both are tried again, and
+    // only the first hangs.
+    let hangs = (TIMED_OUT_AFTER, 0, &[][..]);
+    let r = [
+        (CANCELED_AFTER, 0, &[][..]),
+        (REPLY, gives, &[][..]),
+        hangs,
+        hangs,
+        hangs,
+        (REPLY, 0, &[][..]),
+    ];
+    add("closes-share".into(), input(Stub::Give, 0x84, &r));
     let less = [(REPLY | 0x80, 1 | 1 << 2, &bound[..])];
     add("bind-less".into(), input(Stub::Bind, 0, &less));
     // A minor below the one asked for, and a later one.

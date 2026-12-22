@@ -90,13 +90,7 @@ impl<'s, 'a, K: Kernel, const BUF: usize> Pull<'s, 'a, K, BUF> {
     /// [`EndReason::CLOSED`](aspis_call::stream::EndReason::CLOSED).
     pub fn next(&mut self, until: Until) -> Result<Pulled<'_>, LocalError> {
         let limit = resolve(until.deadline(), self.session.kernel().served_deadline());
-        // The session may have a limit of its caller's.
-        let before = self.session.not_after(None);
-        let limit = limit.into_iter().chain(before).min();
-        self.session.not_after(limit);
-        let went = self.go(limit);
-        self.session.not_after(before);
-        went?;
+        self.go(limit)?;
         // Read again, since a borrow of the answer can't leave the loop.
         let body = self.session.last_body();
         match self.reader.next() {
@@ -110,10 +104,11 @@ impl<'s, 'a, K: Kernel, const BUF: usize> Pull<'s, 'a, K, BUF> {
     /// Goes on until the session holds a batch with entries, or the stream
     /// is over.
     fn go(&mut self, limit: Option<u64>) -> Result<(), LocalError> {
+        // The served request's deadline is in it already.
+        let d = limit.map_or(Deadline::Detached(None), Deadline::At);
         loop {
             match self.reader.next() {
                 Next::Pull { after, max_items } => {
-                    let d = limit.map_or(Deadline::Detached(None), Deadline::At);
                     match self.session.stream_next(self.stream, after, max_items, d) {
                         Ok(Pulled::Batch(b)) => {
                             let entries = !b.is_empty();
@@ -136,7 +131,7 @@ impl<'s, 'a, K: Kernel, const BUF: usize> Pull<'s, 'a, K, BUF> {
                         }
                     }
                 }
-                Next::Ready => match self.session.stream_ready(self.stream) {
+                Next::Ready => match self.session.stream_ready(self.stream, d) {
                     Ok(ec) => {
                         self.eventcount = Some(ec);
                         self.reader.on_ready();

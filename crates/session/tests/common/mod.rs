@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::BTreeMap,
     rc::Rc,
 };
@@ -59,8 +59,18 @@ pub const PREFIX: [u8; 8] = *b"client01";
 /// A session's rights.
 pub const SESSION: Rights = Rights(14);
 
+thread_local! {
+    static NAMED: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether the client's process can make request IDs. Without one, no
+/// message leaves, so a close is kept as if there were no time for it.
+pub fn can_send(can: bool) {
+    NAMED.set(can);
+}
+
 pub fn prefix() -> Option<[u8; 8]> {
-    Some(PREFIX)
+    NAMED.get().then_some(PREFIX)
 }
 
 pub fn u() -> Unknown<'static> {
@@ -106,6 +116,9 @@ pub struct Server {
     /// How long a request of the interface takes, and a close.
     pub takes: u64,
     pub close_takes: u64,
+    /// The badges whose closes it never answers, as the badges of another
+    /// server that hangs.
+    pub stuck: Vec<u64>,
     pub badges: BTreeMap<u64, Badge>,
     /// The badges closed twice, or never made.
     pub mistakes: Vec<u64>,
@@ -143,6 +156,7 @@ impl Server {
             mode: Mode::Answer,
             takes: 0,
             close_takes: 0,
+            stuck: Vec::new(),
             badges: BTreeMap::new(),
             mistakes: Vec::new(),
             closing: Vec::new(),
@@ -228,6 +242,9 @@ impl Server {
         };
         let closes = matches!(method, CLOSE | END);
         node.pass(if closes { self.close_takes } else { self.takes });
+        if closes && self.stuck.contains(&badge) {
+            return;
+        }
         if let Mode::Say(octets) = &self.mode
             && !closes
         {

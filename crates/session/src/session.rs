@@ -13,20 +13,23 @@
 //! **Dropping one can block, and so can its next call.** A close is a call.
 //! Before anything else, each operation closes the badges that the last
 //! answer brought and nobody took, and tries again those that failed to
-//! close. All the closes of one operation share [`Timing::close`], a second,
-//! and those that find it used up aren't sent. The second try of a badge that
-//! an answer brought comes in the same operation as the first, so it is one
-//! of those when the server is slow. A badge whose tries all failed stays
-//! until its session ends. The served request's deadline
-//! doesn't end the closes, since they would then never leave; a call that
-//! comes after them can find that its own has passed, and isn't sent.
+//! close in the one before. All the closes of one operation share
+//! [`Timing::close`], a second, equally, so one server that never answers
+//! doesn't keep the badges of the others open. A close that found no time
+//! waits for the next operation, and one that was sent twice and failed
+//! twice is given up: its badge stays until its session ends. The drop is
+//! the last operation, so it tries each once: the badges that nobody took,
+//! those that were kept, and the session's own.
+//!
+//! The served request's deadline doesn't end the closes, since they would
+//! then never leave; a call that comes after them can find that its own has
+//! passed, and isn't sent.
 //!
 //! [`Timing::close`]: aspis_call::limits::Timing::close
 
 use aspis_call::{
     MAX_INLINE,
-    client::{ClientChannel, Pull, Transport},
-    header::ResponseHead,
+    client::{ClientChannel, Pull},
     limits::Timing,
 };
 use aspis_rt::slots::CSlot;
@@ -85,8 +88,8 @@ impl<K: Kernel> Drop for Owned<'_, K> {
 /// can make, in octets, header included.
 #[derive(Debug)]
 pub struct Session<'a, K: Kernel, const BUF: usize = MAX_INLINE> {
-    // Fields drop in this order: the channel may still close badges of a
-    // call that was refused, and then the capability goes.
+    // Fields drop in this order: the channel may still have badges to close,
+    // when the session isn't the handle's, and then the capability goes.
     channel: ClientChannel<Wire<'a, K>, BUF>,
     owned: Owned<'a, K>,
     timing: Timing,
@@ -130,12 +133,6 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         *self.channel.session()
     }
 
-    /// The count at which every call but a close stops from now on, whatever
-    /// its own deadline ([`Wire::not_after`]). Returns what it was.
-    pub fn not_after(&mut self, count: Option<u64>) -> Option<u64> {
-        self.channel.transport().not_after(count)
-    }
-
     pub(crate) fn kernel(&self) -> &K {
         &self.owned.kernel
     }
@@ -144,11 +141,9 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         self.timing
     }
 
-    /// The body of the last answer, which no answer spills until C18 adds
-    /// long messages.
-    pub(crate) fn last_body(&mut self) -> &[u8] {
-        let octets = self.channel.transport().answer();
-        octets.get(ResponseHead::OCTETS..).unwrap_or(&[])
+    /// The body of the last answer ([`ClientChannel::body`]).
+    pub(crate) fn last_body(&self) -> &[u8] {
+        self.channel.body()
     }
 
     /// Pulls a stream's next entries, at most `max_items` of them.
@@ -159,35 +154,23 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
         max_items: u32,
         deadline: Deadline,
     ) -> Result<Pull<'_>, LocalError> {
-        self.begin();
         self.channel.stream_next(stream, after, max_items, deadline)
     }
 
     /// Asks for a stream's readiness eventcount, which is the caller's to
-    /// delete. The served request's deadline bounds it, and
-    /// [`Session::not_after`].
-    pub fn stream_ready(&mut self, stream: u32) -> Result<CSlot, LocalError> {
-        self.begin();
-        self.channel.stream_ready(stream)
+    /// delete.
+    pub fn stream_ready(&mut self, stream: u32, deadline: Deadline) -> Result<CSlot, LocalError> {
+        self.channel.stream_ready(stream, deadline)
     }
 
     /// Ends a stream.
     pub fn stream_close(&mut self, stream: u32) {
-        self.begin();
         self.channel.stream_close(stream);
-    }
-
-    /// An operation starts, and with it the time that its closes share.
-    fn begin(&mut self) {
-        let now = self.owned.kernel.now();
-        let by = now.saturating_add(self.timing.close);
-        self.channel.transport().close_by(Some(by));
     }
 }
 
 impl<K: Kernel, const BUF: usize> Drop for Session<'_, K, BUF> {
     fn drop(&mut self) {
-        self.begin();
         if self.owned.cap.is_some() {
             self.channel.session_close();
         }
@@ -198,7 +181,6 @@ impl<K: Kernel, const BUF: usize> CapOps for Session<'_, K, BUF> {
     type Cap = CSlot;
 
     fn dup(&mut self, cap: &CSlot, deadline: Deadline) -> Result<CSlot, LocalError> {
-        self.begin();
         self.channel.dup(cap, deadline)
     }
 
@@ -207,7 +189,6 @@ impl<K: Kernel, const BUF: usize> CapOps for Session<'_, K, BUF> {
     }
 
     fn close(&mut self, cap: CSlot) {
-        self.begin();
         self.channel.close(cap);
     }
 
@@ -228,7 +209,6 @@ impl<K: Kernel, const BUF: usize> Channel for Session<'_, K, BUF> {
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<CSlot>,
     ) -> Result<Sent, Unanswered> {
-        self.begin();
         self.channel.call(method, opts, body, caps)
     }
 
@@ -251,7 +231,6 @@ impl<K: Kernel, const BUF: usize> Channel for Session<'_, K, BUF> {
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<CSlot>,
     ) -> Result<(), Unanswered> {
-        self.begin();
         self.channel.send(method, opts, body, caps)
     }
 }

@@ -153,8 +153,13 @@ pub fn spilled(octets: &[u8], caps: u8) -> Option<(SpillRef, u8)> {
 pub struct Outgoing<'b, C> {
     pub octets: &'b [u8],
     /// Its capabilities, in list order. Whatever comes of the send, the
-    /// caller then deletes them.
+    /// caller then deletes them, but for those of `dups`.
     pub caps: [Option<C>; MAX_CAPS as usize],
+    /// A bit for each capability, by its place, that is a new badge of
+    /// another server's. When nobody received the answer, nobody has those
+    /// badges, and the caller closes them ([`Port::close`]). None of an
+    /// answer that is kept: a replay gives the same badges.
+    pub dups: u8,
     /// What to give [`Core::confirmed`] once the kernel says that the caller
     /// has the answer. None when nobody can tell.
     pub confirm: Option<ConfirmToken>,
@@ -273,6 +278,8 @@ impl From<Error> for No {
 struct Ready<C> {
     len: usize,
     caps: [Option<C>; MAX_CAPS as usize],
+    /// [`Outgoing::dups`].
+    dups: u8,
     confirm: Option<ConfirmToken>,
 }
 
@@ -281,6 +288,7 @@ impl<C> Ready<C> {
         Ready {
             len,
             caps: [None, None, None],
+            dups: 0,
             confirm: None,
         }
     }
@@ -472,6 +480,7 @@ impl<
             Step::Answer(r) => Action::Answer(Outgoing {
                 octets: buf.get(..r.len).unwrap_or(&[]),
                 caps: r.caps,
+                dups: r.dups,
                 confirm: r.confirm,
             }),
             Step::Nothing => Action::Nothing,
@@ -592,11 +601,7 @@ impl<
             port.delete(c);
         }
         match got {
-            Some(g) => Step::Answer(Ready {
-                len: g.len,
-                caps: g.caps.map(|c| c.map(into_cap)),
-                confirm: None,
-            }),
+            Some(g) => Step::Answer(g.ready()),
             None if meta.method(method).is_some_and(|m| m.oneway) => Step::Nothing,
             None => Step::Hold,
         }
@@ -940,6 +945,7 @@ impl<
         let confirm = self.rest.cache.store(slot, answer, accounts);
         Ready {
             confirm,
+            dups: 0,
             ..got.ready()
         }
     }
@@ -1054,6 +1060,7 @@ fn replay<P: Port, const G: usize, const A: usize, const N: usize>(
     Ok(Step::Answer(Ready {
         len,
         caps,
+        dups: 0,
         confirm: r.confirm,
     }))
 }
@@ -1092,6 +1099,7 @@ fn pull<P: Port, V: Source>(
             .map(|(len, cap, _)| Ready {
                 len,
                 caps: [cap, None, None],
+                dups: 0,
                 confirm: None,
             })
             .map_err(|e| Over::Error(e.error));
@@ -1204,6 +1212,7 @@ fn give<C>(buf: &mut [u8], method: u16, cap: C) -> Step<C> {
     Step::Answer(Ready {
         len,
         caps: [Some(cap), None, None],
+        dups: 0,
         confirm: None,
     })
 }
@@ -1337,9 +1346,12 @@ impl<C> Got<C> {
     }
 
     fn ready(self) -> Ready<C> {
+        let dup = |c: &Option<Out<C>>| u8::from(matches!(c, Some(Out::Dup(_))));
+        let dups = (self.caps.iter().rev()).fold(0, |all, c| all << 1 | dup(c));
         Ready {
             len: self.len,
             caps: self.caps.map(|c| c.map(into_cap)),
+            dups,
             confirm: None,
         }
     }

@@ -18,7 +18,9 @@
 //!
 //! **An answer is confirmed** when the kernel says that the caller's wait
 //! ended with it. The core then forgets it. When nobody waited, the core
-//! keeps it, since the caller may send the request again.
+//! keeps it, since the caller may send the request again. An answer that
+//! isn't kept is lost then, and the loop closes the new badges of other
+//! servers' sessions that it was to give, since nobody has them.
 //!
 //! **Time passes only when a message comes.** An idle server ends no idle
 //! stream and drops no old answer.
@@ -38,7 +40,7 @@ use aspis_call::{
     authorize::{Authorizer, Objects},
     header::{Message, ResponseHead},
     limits::{Limits, Served},
-    port::ALL_RIGHTS,
+    port::{ALL_RIGHTS, Port},
     server::{Action, Config, Core, Host, Incoming, Outgoing, Service},
     session::NotStarted,
     stream::BatchWriter,
@@ -388,9 +390,19 @@ impl<
         if let (Ok(()), Some(t)) = (r, a.confirm) {
             self.core.confirmed(t, &self.port);
         }
-        // The caller has its own, or nobody has.
-        for c in a.caps.into_iter().flatten() {
-            aspis_call::port::Port::delete(&self.port, c);
+        // The caller has its own, or nobody has. The badges that are nobody's
+        // then are closed.
+        let nobodys = if r == Err(ReplyError::NoCaller) {
+            a.dups
+        } else {
+            0
+        };
+        for (i, c) in a.caps.into_iter().enumerate() {
+            match c {
+                Some(c) if nobodys & 1 << i != 0 => self.port.close(c),
+                Some(c) => self.port.delete(c),
+                None => {}
+            }
         }
         match r {
             // A one-way message, or a caller that stopped waiting.

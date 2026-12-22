@@ -393,6 +393,16 @@ impl Ledger {
         s.caps.values().filter(|e| e.server).count() + s.emptied.len()
     }
 
+    /// The clients' sessions of this server's, in the order in which they
+    /// were made.
+    pub fn sessions(&self) -> Vec<Cap> {
+        let s = self.state.borrow();
+        let all = s.caps.iter().filter(|(_, e)| !e.server);
+        all.filter(|(_, e)| matches!(e.what, What::Session(_)))
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
     /// How many capabilities the clients hold.
     pub fn client_slots(&self) -> usize {
         let s = self.state.borrow();

@@ -1052,6 +1052,20 @@ fn call_client_checks_catch_a_wrong_runtime() {
             let mut i = 0..;
             sends.retain(|s| s.method != CLOSE || i.next() == Some(0) || first.is_none());
         }));
+        // Each close has a second of its own, whatever others there are, or
+        // the kernel isn't told of its time.
+        let is_close = |s: &&mut Send| [CLOSE, 0xFF02].contains(&s.method);
+        assert!(caught_at_the_end(Stub::Give, &|sends| {
+            for s in sends.iter_mut().filter(is_close) {
+                (s.deadline, s.limit) = (s.at + 1_000, Some(s.at + 1_000));
+            }
+        }));
+        assert!(caught_at_the_end(Stub::StreamClose, &|sends| {
+            sends
+                .iter_mut()
+                .filter(is_close)
+                .for_each(|s| s.limit = None);
+        }));
         // It closes what isn't its own to close.
         assert!(caught_at_the_end(Stub::Run, &|sends| {
             let mut close = sends[0].clone();

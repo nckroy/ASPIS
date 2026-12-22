@@ -18,19 +18,18 @@
 //! always has a deadline.
 //!
 //! **Other servers.** A reply that shares a session of another server's
-//! needs a new badge, and one that isn't sent after all closes it again.
+//! needs a new badge, and one that isn't sent after all, or that nobody
+//! received, closes it again, unless the reply is kept for a retry.
 //! Both are calls, and the server answers nobody else meanwhile. So all the
 //! dups of one message share [`Timing::close`], a second, and so do all its
 //! closes: the runtime waits for other servers for two seconds a message at
 //! most. A dup needs that limit, since a client's request may have no
 //! deadline. A badge that is made too late to be told of stays until its
 //! session ends.
-//!
-//! [`Timing::close`]: aspis_call::limits::Timing::close
 
 use core::cell::Cell;
 
-use aspis_call::{MAX_INLINE, badge::Badge, client::ClientChannel, port::Port};
+use aspis_call::{MAX_INLINE, badge::Badge, client::ClientChannel, limits::Timing, port::Port};
 use aspis_rt::{ipc::Delivered, slots::CSlot};
 use idl_rt::{
     cap::{CapIn, Rights},
@@ -113,17 +112,20 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
     /// took off that.
     fn within<R>(&self, left: &Cell<u64>, f: impl FnOnce(u64) -> R) -> R {
         let from = self.kernel().now();
-        let r = f(from.saturating_add(left.get()));
+        let r = f(left.get());
         let took = self.kernel().now().saturating_sub(from);
         left.set(left.get().saturating_sub(took));
         r
     }
 
-    /// A channel for one call on a session of another server's. The minor
-    /// matters to no method of the protocol's own.
-    fn channel(&self, session: CSlot) -> ClientChannel<Wire<'a, K>, MAX_INLINE> {
-        let wire = Wire::new(&self.caller);
-        ClientChannel::new(wire, session, 0, self.caller.timing)
+    /// A channel for one call on a session of another server's, whose closes
+    /// have this long. The minor matters to no method of the protocol's own.
+    fn channel(&self, session: CSlot, close: u64) -> ClientChannel<Wire<'a, K>, MAX_INLINE> {
+        let timing = Timing {
+            close,
+            ..self.caller.timing
+        };
+        ClientChannel::new(Wire::new(&self.caller), session, 0, timing)
     }
 }
 
@@ -189,19 +191,18 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
     }
 
     fn dup(&self, session: &CSlot) -> Result<CSlot, LocalError> {
-        self.within(&self.dups, |end| {
+        self.within(&self.dups, |left| {
             // The served request's deadline holds too, when it is earlier.
-            self.channel(*session).dup(session, Deadline::At(end))
+            let end = Deadline::At(self.now().saturating_add(left));
+            self.channel(*session, left).dup(session, end)
         })
     }
 
     /// It is tried once. One that fails leaves the badge until its session
     /// ends.
     fn close(&self, session: CSlot) {
-        self.within(&self.closes, |end| {
-            let mut c = self.channel(session);
-            c.transport().close_by(Some(end));
-            c.session_close();
+        self.within(&self.closes, |left| {
+            self.channel(session, left).session_close();
         });
         self.space().discard(self.kernel(), session);
     }

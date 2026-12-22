@@ -21,8 +21,8 @@ use aspis_session::{
     testing::{Fault, Node, Op, Thread},
 };
 use desk::{
-    Ask, Client, Desk, GIVE, Is, LIMITS, Loop, NOTE, OPEN, PEEK, RUN, TAKE, WATCH, ask, body, call,
-    how,
+    Ask, Client, Desk, GIVE, Is, LEND, LIMITS, Loop, NOTE, OPEN, PEEK, RUN, TAKE, WATCH, ask, body,
+    call, how,
 };
 use idl_rt::{
     cap::CapArg,
@@ -151,7 +151,8 @@ impl World {
                 match rng.below(6) {
                     0 => s.stream_close(o.stream),
                     1 => {
-                        if let Ok(ec) = s.stream_ready(o.stream) {
+                        let d = Deadline::At(self.node.now() + 2_000);
+                        if let Ok(ec) = s.stream_ready(o.stream, d) {
                             count(&mut self.seen, "ready");
                             assert!(desk::is_eventcount(&p.client.k, ec));
                             s.delete(ec);
@@ -228,7 +229,7 @@ impl World {
         let shared: Option<CSlot> = all.get(n + 1).map(|s| *s.cap());
         let s = &mut all[n];
         let badge = k.holds(*s.cap()).map(|h| h.badge);
-        let m = rng.pick(&[RUN, RUN, PEEK, NOTE, TAKE, GIVE, GIVE, OPEN, WATCH]);
+        let m = rng.pick(&[RUN, RUN, PEEK, NOTE, TAKE, GIVE, GIVE, LEND, OPEN, WATCH]);
         let a = Ask {
             how: rng.pick(&[0, 0, 0, 0, how::REFUSE, how::FAIL, how::ABANDON]),
             n: rng.below(8) as u32,
@@ -271,7 +272,10 @@ impl World {
                 .zip(id)
                 .map(|key| shop.borrow().runs.get(&key).copied());
             let ran = ran.flatten().unwrap_or(0);
-            assert!(ran <= 1 || matches!(m, PEEK | WATCH), "{at}: it ran twice");
+            assert!(
+                ran <= 1 || matches!(m, PEEK | LEND | WATCH),
+                "{at}: it ran twice"
+            );
             match got {
                 Ok(g) => {
                     assert!(ran >= 1 || m == NOTE, "{at}: an answer from nowhere");

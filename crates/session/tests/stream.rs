@@ -276,22 +276,35 @@ fn a_limit_that_passes_leaves_the_stream_open() {
     }
 }
 
-/// The limit is worked out once, and the session's own stands beside it.
+/// The limit is worked out once, and the served request's deadline stands
+/// beside the caller's own, from one `next` to the next.
 #[test]
-fn a_sessions_own_limit_stands() {
+fn a_served_requests_deadline_stands() {
     let w = World::new();
     let (mut s, id) = w.session();
-    assert_eq!(s.not_after(Some(1_300)), None);
+    let served = w.client.k.serve(Some(1_300));
     let mut p = Pull::new(&mut s, id, 0, 3);
-    // It holds against a later one too, and a call's earlier one against it.
+    // It holds against a later one too, and an earlier one against it.
     assert_eq!(got(p.next(Until::At(1_200))), LATE);
     assert_eq!(w.node.now(), 1_200);
     for until in [Until::At(1_900), Until::Never] {
         assert_eq!(got(p.next(until)), LATE);
         assert_eq!(w.node.now(), 1_300);
     }
+    // Every call and every wait had it.
+    let limits: Vec<_> = (w.client.k.take_ops().into_iter())
+        .filter_map(|op| match op {
+            Op::Call(s) => Some(s.deadline),
+            Op::Wait { deadline, .. } => Some(deadline),
+            _ => None,
+        })
+        .collect();
+    let n = limits.iter().filter(|l| **l == Some(1_200)).count();
+    assert_eq!(limits[..n], vec![Some(1_200); n]);
+    assert_eq!(limits[n..], vec![Some(1_300); limits.len() - n]);
+    assert!(n >= 4 && limits.len() > n, "{limits:?}");
+    drop(served);
     drop(p);
-    assert_eq!(s.not_after(None), Some(1_300));
     drop(s);
     w.done();
 }

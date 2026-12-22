@@ -5,20 +5,8 @@
 //! calls for `aspis_call::client::ClientChannel`, and keeps the last answer
 //! with the slots its capabilities arrived in.
 //!
-//! **Two limits of its own.** Both only bring the kernel's deadline forward.
-//! The header stays as the channel wrote it, and the channel reads what comes
-//! of it as an ordinary timeout.
-//!
-//! - *The closes of one operation* ([`Wire::close_by`]). The channel gives
-//!   each `session_close` and `stream_close` a second of its own, and one
-//!   operation can make many: a badge that nobody took, those that failed to
-//!   close before, then the session. The transport knows a close by its
-//!   method, and holds all of them to one time. Once that has come, a close
-//!   fails at once, with no kernel call.
-//! - *Every other call* ([`Wire::not_after`]), for one that has no deadline
-//!   of its caller's own, as a `stream_ready` has none. Closes are left out:
-//!   they have the first limit, and one that never left would keep a badge
-//!   open until its session ends.
+//! **It has no limits of its own.** The channel gives every message its
+//! deadline, the closes theirs included, and this hands it to the kernel.
 //!
 //! **Bodies stay in the message.** A body too long for one is refused with
 //! `too_large`, and an answer whose body isn't in the message is unusable,
@@ -27,9 +15,8 @@
 use aspis_call::{
     MAX_INLINE,
     client::{Stopped, Transport},
-    header::{RequestId, peek},
+    header::RequestId,
     limits::Timing,
-    protocol::ProtocolMethod,
     spill::SpillRef,
 };
 use aspis_rt::slots::CSlot;
@@ -69,8 +56,6 @@ pub struct Wire<'a, K> {
     /// fills the receive slots in order, since the kernel unwraps none of its
     /// capabilities.
     arrived: Caps,
-    close_by: Option<u64>,
-    not_after: Option<u64>,
 }
 
 impl<'a, K: Kernel> Wire<'a, K> {
@@ -81,38 +66,6 @@ impl<'a, K: Kernel> Wire<'a, K> {
             prefix: caller.prefix,
             answer: Bytes::default(),
             arrived: [None; MAX_CAPS as usize],
-            close_by: None,
-            not_after: None,
-        }
-    }
-
-    /// The count at which every close stops from now on, however many there
-    /// are. None: each has its own time only.
-    pub fn close_by(&mut self, count: Option<u64>) {
-        self.close_by = count;
-    }
-
-    /// The count at which every call but a close stops from now on, whatever
-    /// its own deadline. None: only that. Returns what it was.
-    pub fn not_after(&mut self, count: Option<u64>) -> Option<u64> {
-        core::mem::replace(&mut self.not_after, count)
-    }
-
-    /// The kernel's deadline for a message. An error when that has passed: a
-    /// message with none left isn't sent.
-    fn limit(&self, message: &[u8], own: Option<u64>) -> Result<Option<u64>, Stopped> {
-        let method = peek(message).and_then(|p| ProtocolMethod::from_number(p.method));
-        let ours = match method {
-            Some(ProtocolMethod::SessionClose | ProtocolMethod::StreamClose) => self.close_by,
-            _ => self.not_after,
-        };
-        let limit = match (own, ours) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        match limit {
-            Some(l) if self.kernel.now() >= l => Err(Stopped::TimedOutBefore),
-            l => Ok(l),
         }
     }
 }
@@ -124,10 +77,8 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         self.kernel.now()
     }
 
-    /// The channel waits before it sends a call again. One that would come too
-    /// late isn't worth the wait.
     fn wait_until(&mut self, count: u64) -> bool {
-        self.not_after.is_none_or(|l| count < l) && self.kernel.sleep_until(count)
+        self.kernel.sleep_until(count)
     }
 
     fn request_id(&mut self) -> Option<RequestId> {
@@ -148,13 +99,12 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         // The channel has emptied these. Any left would be lost below.
         self.delete_received();
         self.answer = Bytes::default();
-        let limit = self.limit(message, deadline)?;
         // A call made without three empty slots could lose what its answer
         // brings, after the server had forgotten the answer.
         let Some(slots) = self.space.arrivals() else {
             return Err(Stopped::Other(internal(Outcome::Refused)));
         };
-        let got = self.kernel.call(*on, message, caps, &slots, limit);
+        let got = self.kernel.call(*on, message, caps, &slots, deadline);
         // What may be in the slots, and what the channel is told.
         let (sure, count, end) = match got {
             Ok(d) => {
@@ -201,8 +151,7 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         caps: &Caps,
         deadline: Option<u64>,
     ) -> Result<(), Stopped> {
-        let limit = self.limit(message, deadline)?;
-        self.kernel.send(*on, message, caps, limit)
+        self.kernel.send(*on, message, caps, deadline)
     }
 
     fn send_now(&mut self, on: &CSlot, message: &[u8]) {

@@ -53,6 +53,8 @@ pub mod method {
     pub const OPEN: u16 = 6;
     /// Opens a stream.
     pub const WATCH: u16 = 7;
+    /// As `GIVE`, and read-only, so its answer isn't kept.
+    pub const LEND: u16 = 8;
 }
 pub use method::*;
 
@@ -142,6 +144,11 @@ pub const COUNTER: InterfaceMeta = InterfaceMeta {
                 entry_max: 77,
             }),
             ..meta(WATCH, "watch")
+        },
+        MethodMeta {
+            readonly: true,
+            reply: Some(takes(3)),
+            ..meta(LEND, "lend")
         },
     ],
 };
@@ -464,7 +471,7 @@ impl Service<CSlot> for Shop {
         let mut opened = None;
         let mut gives: Vec<(Is, CapArg<'_, CSlot>)> = Vec::new();
         match m.number {
-            GIVE => {
+            GIVE | LEND => {
                 if n & 1 != 0 {
                     gives.push((Is::Object, CapArg::Share(&self.memory)));
                 }

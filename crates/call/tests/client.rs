@@ -11,6 +11,7 @@ use std::{cell::Ref, cell::RefMut};
 use aspis_call::{
     client::Pull,
     header::{Answer, Cancel, Info, Message, RequestId, ResponseHead},
+    ids::IdSource,
     limits::Timing,
     port::Port,
     testing::{
@@ -31,6 +32,7 @@ use idl_rt::{
     wire::{DecodeCx, DecodeError, EncodeCx, Reader, Writer},
 };
 
+const END: u16 = 0xFF02;
 const CLOSE: u16 = 0xFF04;
 const DUP: u16 = 0xFF08;
 const T: Timing = Timing::at(1_000);
@@ -116,6 +118,34 @@ impl Pair {
 
     fn total(&self) -> u32 {
         self.look().shop.total
+    }
+
+    /// Whether the client's process can make request IDs. Without one, no
+    /// message leaves, so a close is kept as if there were no time for it.
+    fn can_send(&mut self, can: bool) {
+        let mut ids = self.ids.0.borrow_mut();
+        let (now, max) = (ids.1.clone(), IdSource::at(u64::MAX));
+        match (can, now == max) {
+            (true, true) => ids.1 = IdSource::at(1 << 40),
+            (false, _) => ids.1 = max,
+            (true, false) => {}
+        }
+    }
+
+    /// Has the server give a session, which stays in the answer that the
+    /// channel holds.
+    fn leave_a_session(&mut self) {
+        let (slots, a) = (self.sessions(), ask(how::REPLY, 0));
+        let o = CallOptions::default();
+        let r = (self.chan).call(method::OPEN, &o, &mut |w| a.encode(w), CapsOut::default());
+        r.unwrap();
+        assert_eq!(self.sessions(), slots + 1);
+    }
+
+    /// The capabilities that a close was sent on, in order.
+    fn closed(&mut self) -> Vec<Cap> {
+        let s = self.shipped().into_iter();
+        s.filter(|x| x.method == CLOSE).map(|x| x.on).collect()
     }
 
     /// How many sessions and badges the server has.
@@ -902,7 +932,10 @@ fn a_dup_gives_a_session_and_nothing_else() {
     let e = p.chan.dup(&shared, Deadline::Inherit).unwrap_err();
     assert!(matches!(e.error, RpcError::Malformed(_)));
     assert_eq!(e.outcome, Outcome::Indeterminate);
-    let e = p.chan.stream_ready(stream.stream).unwrap_err();
+    let e = p
+        .chan
+        .stream_ready(stream.stream, Deadline::Inherit)
+        .unwrap_err();
     assert!(matches!(e.error, RpcError::Malformed(_)));
     p.faults([Fault::SwapCaps]);
     let o = CallOptions::default();
@@ -971,6 +1004,220 @@ fn a_close_has_one_second_of_its_own() {
     assert_eq!(p.desk.port.rights(c), None);
 }
 
+/// Every close is a call, which empties the slots that an answer's
+/// capabilities came in. So the badges of the last answer are out of them
+/// before the first close is made, and one that was kept doesn't lose them.
+#[test]
+fn a_kept_close_doesnt_lose_the_last_answers_badge() {
+    for last in [false, true] {
+        let mut p = Pair::new();
+        let start = p.sessions();
+        let kept = p.spare();
+        p.can_send(false);
+        p.chan.close(kept);
+        p.can_send(true);
+        // It is tried before this call, whose answer brings another.
+        p.line().hangs = vec![kept];
+        p.leave_a_session();
+        p.line().hangs.clear();
+        assert_eq!(p.closed(), [kept]);
+        let own = *p.chan.session();
+        if last {
+            p.chan.session_close();
+        } else {
+            p.ask(method::PEEK, how::REPLY).unwrap();
+        }
+        let closed = p.closed();
+        let others: Vec<_> = closed.iter().filter(|c| **c != own).collect();
+        assert_eq!((others.len(), others[0]), (2, &kept));
+        assert_ne!(others[0], others[1], "each once");
+        assert_eq!(p.sessions(), start - usize::from(last));
+        // Nothing is left for later.
+        p.chan.stream_close(9);
+        assert_eq!(p.closed(), []);
+    }
+}
+
+/// A server that never answers has its share of the time, and the others
+/// theirs, whatever their order: nobody waits for more than a second, and
+/// every other badge is closed in the same operation.
+#[test]
+fn a_server_that_hangs_costs_the_others_nothing() {
+    // The channel's next call, its own close, and its drop.
+    for end in 0..3 {
+        for place in 0..4 {
+            let mut p = Pair::new();
+            let object = p.desk.port.object(MEMORY, Rights::READ, false);
+            // A refused call was to give two badges, and two closes are kept.
+            let shared = p.spare();
+            let args = [&shared, &object, &shared].map(CapArg::Share);
+            let o = CallOptions::default();
+            p.with(method::TAKE, how::REFUSE, &o, &args).unwrap_err();
+            let sent = p.shipped().last().unwrap().caps.clone();
+            let mut four = vec![p.spare(), p.spare()];
+            p.can_send(false);
+            four.iter().for_each(|c| p.chan.close(*c));
+            p.can_send(true);
+            four.extend([sent[0], sent[2]]);
+
+            let own = *p.chan.session();
+            p.line().hangs = vec![four[place]];
+            let (start, from) = (p.sessions(), p.now());
+            let Pair { desk, chan, .. } = &mut p;
+            match end {
+                0 => {
+                    let o = CallOptions::default();
+                    call(chan, method::PEEK, &o, ask(how::REPLY, 0), &[]).unwrap();
+                }
+                1 => chan.session_close(),
+                _ => {
+                    let line = Line::new(&desk.net, &Ids::new(9));
+                    drop(std::mem::replace(chan, Chan::new(line, own, 1, T)));
+                }
+            }
+            // The others took no time, so this one had what was its part of
+            // the second, by how many came after it.
+            let what = format!("{end}, {place}");
+            assert_eq!(p.now() - from, 1_000 / (4 - place as u64), "{what}");
+            let open = p.sessions();
+            assert_eq!(start - open, 3 + usize::from(end == 1), "{what}");
+            let mut left: Vec<Cap> = p.desk.port.sessions();
+            left.retain(|c| four.contains(c));
+            // It was its first try, so there is another, if anything comes.
+            let again = if end == 0 { vec![four[place]] } else { vec![] };
+            assert_eq!(left, again, "{what}");
+        }
+    }
+}
+
+/// The channel's own server hangs. What the last answer brought is closed
+/// all the same.
+#[test]
+fn a_session_that_hangs_leaves_no_other_badge_open() {
+    let mut p = Pair::new();
+    let start = p.sessions();
+    p.leave_a_session();
+    p.shipped();
+    let (own, from) = (*p.chan.session(), p.now());
+    p.line().hangs = vec![own];
+    p.chan.session_close();
+    let closed = p.closed();
+    assert_eq!((closed.len(), closed[0]), (2, own));
+    assert_eq!((p.sessions(), p.now() - from), (start, 500));
+}
+
+/// A close that found no time wasn't tried. It is sent twice if it fails,
+/// and not again.
+#[test]
+fn a_close_that_found_no_time_isnt_a_try() {
+    let mut p = Pair::new();
+    let shared = p.spare();
+    let args = [CapArg::Share(&shared)];
+    let o = CallOptions::default();
+    p.with(method::TAKE, how::REFUSE, &o, &args).unwrap_err();
+    let first = p.shipped().last().unwrap().caps[0];
+    // The next call is to give another. It has to close the first, whose
+    // server hangs, for a second, and then its own time is over.
+    p.line().hangs = vec![first];
+    let from = p.now();
+    let late = opts(Deadline::At(from + 900));
+    let e = p.with(method::TAKE, how::REPLY, &late, &args).unwrap_err();
+    assert_eq!((e.name, e.sent), ("deadline_passed", None));
+    assert_eq!(p.now(), from + 1_000);
+    let s = p.shipped();
+    assert_eq!([s.len(), dups_and_closes(&s).0], [2, 1], "one close");
+    assert_eq!(s[1].on, first);
+    // The badge that was made for it has no server that answers either.
+    let made = p.desk.port.sessions().pop().unwrap();
+    p.line().hangs.push(made);
+    let all = p.sessions();
+    for want in [&[first, made][..], &[made], &[], &[]] {
+        let from = p.now();
+        p.ask(method::PEEK, how::REPLY).unwrap();
+        assert_eq!(p.closed(), want);
+        assert_eq!(p.now() - from, if want.is_empty() { 0 } else { 1_000 });
+    }
+    assert_eq!(p.sessions(), all, "they stay until their sessions end");
+}
+
+/// Closing a stream needs the session, so a stream's close that was kept
+/// comes first.
+#[test]
+fn a_kept_streams_close_goes_before_the_sessions() {
+    let mut p = Pair::new();
+    let stream = p.ask(method::WATCH, how::REPLY).unwrap().stream.unwrap();
+    let badge = p.spare();
+    p.can_send(false);
+    p.chan.close(badge);
+    p.chan.stream_close(stream.stream);
+    p.can_send(true);
+    p.shipped();
+    p.chan.session_close();
+    let own = *p.chan.session();
+    let s: Vec<_> = p.shipped().iter().map(|s| (s.method, s.on)).collect();
+    assert_eq!(s, [(END, own), (CLOSE, own), (CLOSE, badge)]);
+}
+
+/// The channel keeps eight closes. When there are more, those that were
+/// never sent stay.
+#[test]
+fn a_full_table_keeps_the_untried() {
+    let mut p = Pair::new();
+    // Sessions of other servers', which all hang.
+    let all: Vec<Cap> = (0..17).map(|_| p.desk.port.foreign(false)).collect();
+    p.line().hangs = all.clone();
+    let (old, rest) = all.split_at(8);
+    let (new, more) = rest.split_at(8);
+    p.can_send(false);
+    old.iter().for_each(|c| p.chan.close(*c));
+    p.can_send(true);
+    p.ask(method::PEEK, how::REPLY).unwrap();
+    assert_eq!(p.closed(), old, "each once");
+    // Each of these takes the place of one that was tried, and the last
+    // finds none.
+    p.can_send(false);
+    let there = |p: &Pair, c: &Cap| p.desk.port.rights(*c).is_some();
+    for (i, c) in new.iter().enumerate() {
+        p.chan.close(*c);
+        assert_eq!(old.iter().filter(|c| there(&p, c)).count(), 7 - i);
+    }
+    p.chan.close(more[0]);
+    assert!(!there(&p, &more[0]) && new.iter().all(|c| there(&p, c)));
+    p.can_send(true);
+    for _ in 0..2 {
+        let from = p.now();
+        p.ask(method::PEEK, how::REPLY).unwrap();
+        let mut closed = p.closed();
+        closed.sort();
+        assert_eq!(closed, new);
+        assert_eq!(p.now(), from + 1_000);
+    }
+    p.ask(method::PEEK, how::REPLY).unwrap();
+    assert_eq!(p.closed(), []);
+    assert!(!all.iter().any(|c| there(&p, c)));
+}
+
+/// The owner's close takes all that there is to close with it, so the drop
+/// after it has nothing to wait for.
+#[test]
+fn a_session_close_and_the_drop_take_one_second() {
+    let mut p = Pair::new();
+    p.leave_a_session();
+    let kept = p.spare();
+    p.line().hangs = p.desk.port.sessions();
+    // This closes the answer's badge first, and both fail.
+    p.chan.close(kept);
+    let two = p.closed();
+    assert_eq!((two.len(), two[1]), (2, kept));
+    let from = p.now();
+    p.chan.session_close();
+    let own = *p.chan.session();
+    assert_eq!(p.closed(), [own, two[0], two[1]]);
+    let Pair { desk, chan, .. } = p;
+    drop(chan);
+    assert_eq!(desk.port.now(), from + 1_000);
+}
+
 /// A badge whose session has ended is closed already.
 #[test]
 fn closing_what_has_ended_is_done() {
@@ -1008,13 +1255,13 @@ fn a_pull_never_answers_another_call() {
     assert!(matches!(e.error, RpcError::Malformed(_)));
     // An eventcount that isn't one is refused, and stays nobody's.
     let client = p.desk.port.client_slots();
-    let ec = p.chan.stream_ready(opened.stream).unwrap();
+    let ec = p.chan.stream_ready(opened.stream, d).unwrap();
     assert_eq!(p.desk.port.rights(ec), Some(Rights::READ));
     p.faults([Fault::DropCaps]);
-    p.chan.stream_ready(opened.stream).unwrap_err();
+    p.chan.stream_ready(opened.stream, d).unwrap_err();
     assert_eq!(p.desk.port.client_slots(), client + 1);
     p.chan.stream_close(opened.stream);
-    let e = p.chan.stream_ready(opened.stream).unwrap_err();
+    let e = p.chan.stream_ready(opened.stream, d).unwrap_err();
     assert!(matches!(e.error, RpcError::NoSuchStream(_)));
 }
 
@@ -1154,6 +1401,9 @@ fn a_stream_is_pulled_from_where_it_was_left() {
         assert_eq!(got, want, "after {after}");
     }
     p.faults([Fault::Blind]);
-    let e = p.chan.stream_ready(stream.stream).unwrap_err();
+    let e = p
+        .chan
+        .stream_ready(stream.stream, Deadline::Inherit)
+        .unwrap_err();
     assert!(matches!(e.error, RpcError::Malformed(_)));
 }

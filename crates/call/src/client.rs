@@ -13,9 +13,15 @@
 //! call's ID is spent or the call is given up, so a retry sends the same
 //! ones ([`Channel::call`]).
 //!
-//! **A close is a call** with a deadline of its own. One that fails is
-//! tried once more, before the next call of the channel, and then given up:
-//! the badge or the stream stays until its session ends.
+//! **A close is a call** with a deadline of its own, and the closes of one
+//! operation share one [`Timing::close`] equally: one that has others after
+//! it takes no more than its part of what is left, so a server that never
+//! answers doesn't use up the time of the others. A close that fails is
+//! tried once more, in the next operation, and then given up: the badge or
+//! the stream stays until its session ends. One that found no time wasn't
+//! sent, and doesn't count as a try. The last operation, a
+//! [`session_close`](ClientChannel::session_close) or the channel's drop,
+//! has no next one, so it tries each once.
 
 use idl_rt::{
     cap::{MAX_CAPS, Rights},
@@ -34,7 +40,7 @@ use crate::{
     MAX_INLINE,
     extension::Extensions,
     header::{self, Answer, Cancel, Info, Message, RequestHead, RequestId, ResponseHead},
-    ids::{LastSend, Retry, auto_retry, close_deadline, kernel_deadline, resolve},
+    ids::{LastSend, Retry, auto_retry, close_deadline, close_share, kernel_deadline, resolve},
     limits::Timing,
     protocol::{ProtocolMethod, ProtocolReply, ProtocolRequest},
     spill::SpillRef,
@@ -99,11 +105,11 @@ pub trait Transport {
 
     /// The octets of the last answer.
     fn answer(&self) -> &[u8];
-    /// Maps the body of a spilled answer, which is in the capability at
-    /// this place. False when that isn't an immutable memory object that
-    /// holds all of it.
+    /// Copies the body of a spilled answer, which is in the capability at
+    /// this place, to memory that nobody else can write. False when that
+    /// capability isn't a readable memory object that holds all of it.
     fn map_spilled(&mut self, index: u8, at: &SpillRef) -> bool;
-    /// The body mapped last.
+    /// The body copied last.
     fn spilled(&self) -> &[u8];
 
     /// The kernel's identify operation on a capability of the last answer
@@ -112,14 +118,15 @@ pub trait Transport {
     /// Moves the last answer's capability at this place out of its receive
     /// slot.
     fn take(&mut self, index: u8) -> Option<Self::Cap>;
-    /// Deletes what is left in the receive slots, and unmaps a spilled
+    /// Deletes what is left in the receive slots, and lets go of a spilled
     /// body.
     fn delete_received(&mut self);
 
     /// A copy with exactly these rights.
     fn attenuate(&mut self, cap: &Self::Cap, rights: Rights) -> Result<Self::Cap, LocalError>;
-    /// Puts a body into a new memory object that nobody can write any more,
-    /// from its first octet, and returns a capability to it with read.
+    /// Puts a body into a memory object, from its first octet, and returns
+    /// a capability to it with read. The client doesn't write that memory
+    /// again before it has taken it back from whoever it was sent to.
     fn spill(&mut self, body: &[u8]) -> Result<Self::Cap, LocalError>;
     /// Deletes a capability, and frees its slot.
     fn delete(&mut self, cap: Self::Cap);
@@ -152,15 +159,68 @@ struct Held<C> {
     ran: bool,
 }
 
-/// A close that failed.
+/// What a close closes.
 #[derive(Debug)]
 enum Close<C> {
+    /// The channel's own session, whose capability isn't the channel's.
+    Own,
     Session(C),
     Stream(u32),
 }
 
-/// The closes that a channel remembers to try again.
-const CLOSES: usize = 4;
+/// A close to make.
+#[derive(Debug)]
+struct Owed<C> {
+    close: Close<C>,
+    /// It was sent before, and failed.
+    tried: bool,
+}
+
+/// What came of a close.
+enum Tried {
+    Closed,
+    Failed,
+    /// There was no time for it, or no ID.
+    Unsent,
+}
+
+/// The closes that a channel keeps for the next operation. One operation
+/// can add six: the badges of an answer, and those of a refused call.
+const CLOSES: usize = 8;
+
+/// The most closes of one round: those that were kept, the badges of an
+/// answer and of a refused call, and the channel's own session.
+const ROUND: usize = CLOSES + 2 * MAX_CAPS as usize + 1;
+
+/// The closes that share what is left of an operation's time, in order.
+struct Round<C> {
+    all: [Option<Owed<C>>; ROUND],
+    len: usize,
+}
+
+impl<C> Round<C> {
+    const NONE: Self = Round {
+        all: [const { None }; ROUND],
+        len: 0,
+    };
+
+    fn one(close: Close<C>) -> Self {
+        let mut r = Round::NONE;
+        r.add(Owed {
+            close,
+            tried: false,
+        });
+        r
+    }
+
+    fn add(&mut self, o: Owed<C>) {
+        debug_assert!(self.len < ROUND, "more closes than there can be");
+        if let Some(to) = self.all.get_mut(self.len) {
+            *to = Some(o);
+            self.len += 1;
+        }
+    }
+}
 
 /// What answers a pull.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +240,11 @@ pub struct ClientChannel<T: Transport, const BUF: usize> {
     buf: [u8; BUF],
     got: Got,
     held: Option<Held<T::Cap>>,
-    closes: [Option<Close<T::Cap>>; CLOSES],
+    closes: [Option<Owed<T::Cap>>; CLOSES],
+    /// When the time of this operation's closes is over.
+    close_by: u64,
+    /// A message has left since this was last cleared.
+    went: bool,
 }
 
 fn u() -> Unknown<'static> {
@@ -258,6 +322,8 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             got: Got::Nothing,
             held: None,
             closes: [const { None }; CLOSES],
+            close_by: 0,
+            went: false,
         }
     }
 
@@ -278,7 +344,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         max_items: u32,
         deadline: Deadline,
     ) -> Result<Pull<'_>, LocalError> {
-        self.before_call();
+        self.before_call(0);
         let r = ProtocolRequest::StreamNext {
             stream,
             after,
@@ -296,11 +362,11 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
 
     /// Asks for a stream's readiness eventcount, which is the caller's to
     /// delete.
-    pub fn stream_ready(&mut self, stream: u32) -> Result<T::Cap, LocalError> {
-        self.before_call();
+    pub fn stream_ready(&mut self, stream: u32, deadline: Deadline) -> Result<T::Cap, LocalError> {
+        self.before_call(0);
         let session = self.session.clone();
         let r = ProtocolRequest::StreamReady { stream };
-        self.capability(&session, r, Deadline::Inherit, |id| {
+        self.capability(&session, r, deadline, |id| {
             id.is_some_and(|id| {
                 id.kind == Kind::Object("aspis.kernel.eventcount")
                     && id.rights.contains(Rights::READ)
@@ -308,22 +374,23 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         })
     }
 
-    /// Ends a stream, with a deadline of its own.
+    /// Ends a stream, within the time of the operation's closes.
     pub fn stream_close(&mut self, stream: u32) {
-        self.before_call();
-        self.close_or_keep(Close::Stream(stream));
+        self.close_one(Close::Stream(stream));
     }
 
     /// Closes the channel's own session, or the one badge of it that the
-    /// channel has. Whoever owns the badge calls it, once, at the end.
+    /// channel has. Whoever owns the badge calls it, once, at the end. It
+    /// closes everything else that the channel still has to close too, and
+    /// leaves the channel's drop nothing to do.
     pub fn session_close(&mut self) {
-        self.before_call();
-        let session = self.session.clone();
-        self.try_close(&session, ProtocolRequest::SessionClose);
+        self.close_all(true);
     }
 
-    /// The last answer's body.
-    fn body(&self) -> &[u8] {
+    /// The last answer's body, wherever it came: empty when there is none,
+    /// or when it can't be used. A stream's pull leaves the item or the end
+    /// here that it gave.
+    pub fn body(&self) -> &[u8] {
         match self.got {
             Got::Answer { spilled: true, .. } => self.transport.spilled(),
             Got::Answer { .. } => {
@@ -334,55 +401,106 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         }
     }
 
-    /// Drops the last answer, and tries again what failed to close.
-    fn before_call(&mut self) {
-        self.drop_answer();
-        for i in 0..CLOSES {
-            let Some(c) = self.closes.get_mut(i).and_then(Option::take) else {
-                continue;
-            };
-            self.close_now(&c);
-            self.forget(c);
+    /// Starts an operation: drops the last answer, and closes the badges
+    /// that it brought and nobody took, after those that were kept to close.
+    /// `after` more closes are to come, and have their share.
+    ///
+    /// A close is a call, and a call empties the receive slots. So whatever
+    /// came in them is taken out before the first.
+    fn before_call(&mut self, after: usize) {
+        self.close_by = close_deadline(self.transport.now(), &self.timing);
+        let mut round = Round::NONE;
+        for o in self.closes.iter_mut().filter_map(Option::take) {
+            round.add(o);
         }
+        self.empty_answer(&mut round);
+        self.make(round, after, false);
     }
 
-    /// Closes the badges that the last reply brought and nobody took, and
-    /// deletes what else it did.
-    fn drop_answer(&mut self) {
-        let caps = match core::mem::replace(&mut self.got, Got::Nothing) {
-            Got::Answer { caps, .. } => caps,
-            Got::Nothing | Got::Unusable => 0,
-        };
-        let mut left: Slots<T::Cap> = [None, None, None];
-        for (i, to) in (0..caps).zip(&mut left) {
-            if CapType::SESSION.check(self.transport.identify(i)).is_ok() {
-                *to = self.transport.take(i);
+    /// An operation that is one close.
+    fn close_one(&mut self, close: Close<T::Cap>) {
+        self.before_call(1);
+        self.make(Round::one(close), 0, false);
+    }
+
+    /// The last operation. It closes all that is to be closed, each once,
+    /// and what fails is given up: first the streams, which need the session,
+    /// then the channel's own session if `own`, then the other badges.
+    fn close_all(&mut self, own: bool) {
+        self.close_by = close_deadline(self.transport.now(), &self.timing);
+        let mut round = Round::NONE;
+        for o in &mut self.closes {
+            let stream = |o: &mut Owed<T::Cap>| matches!(o.close, Close::Stream(_));
+            if let Some(o) = o.take_if(stream) {
+                round.add(o);
+            }
+        }
+        if own {
+            round.add(Owed {
+                close: Close::Own,
+                tried: false,
+            });
+        }
+        for o in self.closes.iter_mut().filter_map(Option::take) {
+            round.add(o);
+        }
+        self.empty_answer(&mut round);
+        self.release_held(&mut round);
+        self.make(round, 0, true);
+    }
+
+    /// Takes the badges that the last answer brought and nobody took out of
+    /// the receive slots, to be closed, and deletes what else came.
+    fn empty_answer(&mut self, round: &mut Round<T::Cap>) {
+        let caps = self.caps();
+        self.got = Got::Nothing;
+        for i in 0..caps {
+            if CapType::SESSION.check(self.transport.identify(i)).is_ok()
+                && let Some(c) = self.transport.take(i)
+            {
+                round.add(Owed {
+                    close: Close::Session(c),
+                    tried: false,
+                });
             }
         }
         self.transport.delete_received();
-        for c in left.into_iter().flatten() {
-            self.close_or_keep(Close::Session(c));
-        }
     }
 
-    /// Closes, or keeps it to try once more.
-    fn close_or_keep(&mut self, c: Close<T::Cap>) {
-        if self.close_now(&c) {
-            self.forget(c);
-        } else if let Some(free) = self.closes.iter_mut().find(|c| c.is_none()) {
-            *free = Some(c);
-        } else {
-            self.forget(c);
-        }
-    }
-
-    fn close_now(&mut self, c: &Close<T::Cap>) -> bool {
-        match c {
-            Close::Session(cap) => self.try_close(cap, ProtocolRequest::SessionClose),
-            Close::Stream(stream) => {
-                let session = self.session.clone();
-                self.try_close(&session, ProtocolRequest::StreamClose { stream: *stream })
+    /// Makes these closes, in equal shares of what is left of the
+    /// operation's time. `after` others are still to come in it. What fails
+    /// is kept for the next operation, unless this is the `last`.
+    fn make(&mut self, round: Round<T::Cap>, after: usize, last: bool) {
+        let mut left = round.len + after;
+        for o in round.all.into_iter().flatten() {
+            let tried = match self.try_close(&o.close, left) {
+                Tried::Closed => None,
+                Tried::Unsent => Some(o.tried),
+                Tried::Failed => (!o.tried).then_some(true),
+            };
+            left -= 1;
+            match tried {
+                Some(tried) if !last => self.keep(Owed { tried, ..o }),
+                _ => self.forget(o.close),
             }
+        }
+    }
+
+    /// Keeps a close for the next operation. When there is no room, one that
+    /// was tried gives way to one that wasn't, and any other is given up.
+    fn keep(&mut self, o: Owed<T::Cap>) {
+        let free = self.closes.iter().position(Option::is_none);
+        let place = free.or_else(|| {
+            let gives_way = |k: &Option<Owed<_>>| k.as_ref().is_some_and(|k| k.tried);
+            let tried = self.closes.iter().position(gives_way);
+            tried.filter(|_| !o.tried)
+        });
+        let out = match place.and_then(|i| self.closes.get_mut(i)) {
+            Some(to) => to.replace(o),
+            None => Some(o),
+        };
+        if let Some(o) = out {
+            self.forget(o.close);
         }
     }
 
@@ -392,10 +510,21 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         }
     }
 
-    /// Whether what it names is closed now. It is when the session is gone
-    /// too.
-    fn try_close(&mut self, on: &T::Cap, r: ProtocolRequest) -> bool {
-        let d = close_deadline(self.transport.now(), &self.timing);
+    /// Makes a close, which is the first of this many that share what is
+    /// left of the operation's time. What it names is closed when the
+    /// session is gone too.
+    fn try_close(&mut self, c: &Close<T::Cap>, closes: usize) -> Tried {
+        let now = self.transport.now();
+        let Some(d) = close_share(now, self.close_by, closes) else {
+            return Tried::Unsent;
+        };
+        let own = self.session.clone();
+        let (on, r) = match c {
+            Close::Own => (&own, ProtocolRequest::SessionClose),
+            Close::Session(cap) => (cap, ProtocolRequest::SessionClose),
+            Close::Stream(stream) => (&own, ProtocolRequest::StreamClose { stream: *stream }),
+        };
+        self.went = false;
         let closed = match self.protocol(on, r, Deadline::Detached(Some(d))) {
             Ok(_) => matches!(
                 ProtocolReply::decode(r.method(), self.body(), self.caps()),
@@ -405,7 +534,11 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         };
         self.got = Got::Nothing;
         self.transport.delete_received();
-        closed
+        match (closed, self.went) {
+            (true, _) => Tried::Closed,
+            (false, true) => Tried::Failed,
+            (false, false) => Tried::Unsent,
+        }
     }
 
     fn caps(&self) -> u8 {
@@ -510,6 +643,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 return Err(deadline_passed(Outcome::Unreachable));
             }
             let message = self.buf.get(..r.len).unwrap_or(&[]);
+            self.went = true;
             let (last, end) = match self.transport.call(on, message, caps, limit) {
                 Ok(n) => {
                     self.got = self.read(r.method, n);
@@ -681,7 +815,6 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<T::Cap>,
     ) -> Result<(Request, Slots<T::Cap>), Unanswered> {
-        self.before_call();
         let count = caps.len();
         let kept = match opts.again {
             // The capabilities of the first send, unless the call has none.
@@ -691,6 +824,8 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 .is_some_and(|h| h.id == Some(s.request_id)),
             None => false,
         };
+        // Those that giving up the last call makes have their share.
+        self.before_call(if kept { 0 } else { self.unowned() });
         if !kept {
             self.give_up();
             let mut held = Held {
@@ -763,15 +898,35 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         }
     }
 
-    /// The call isn't sent again. Unless a send of it may have run, nobody
-    /// has the badges that it was to give away.
+    /// How many badges of the held call nobody has, should it not be sent
+    /// again: those that it was to give away, unless a send of it may have
+    /// run.
+    fn unowned(&self) -> usize {
+        let held = self.held.as_ref().filter(|h| !h.ran);
+        let caps = held.into_iter().flat_map(|h| h.caps.iter().flatten());
+        caps.filter(|o| matches!(o, Outgoing::Dup(_))).count()
+    }
+
+    /// The call isn't sent again. The badges that nobody has are closed,
+    /// with what is left of the operation's time.
     fn give_up(&mut self) {
+        let mut round = Round::NONE;
+        self.release_held(&mut round);
+        self.make(round, 0, false);
+    }
+
+    /// Lets go of the held call. The badges that nobody has are to be closed
+    /// ([`unowned`](Self::unowned)), and everything else is deleted.
+    fn release_held(&mut self, round: &mut Round<T::Cap>) {
         let Some(h) = self.held.take() else {
             return;
         };
         for o in h.caps.into_iter().flatten() {
             match o {
-                Outgoing::Dup(c) if !h.ran => self.close_or_keep(Close::Session(c)),
+                Outgoing::Dup(c) if !h.ran => round.add(Owed {
+                    close: Close::Session(c),
+                    tried: false,
+                }),
                 // Whoever moved it still has it.
                 Outgoing::Moved(_) if !h.ran => {}
                 o => self.transport.delete(into_cap(o)),
@@ -857,7 +1012,7 @@ impl<T: Transport, const BUF: usize> CapOps for ClientChannel<T, BUF> {
     type Cap = T::Cap;
 
     fn dup(&mut self, cap: &T::Cap, deadline: Deadline) -> Result<T::Cap, LocalError> {
-        self.before_call();
+        self.before_call(0);
         self.capability(cap, ProtocolRequest::SessionDup, deadline, |id| {
             CapType::SESSION.check(id).is_ok()
         })
@@ -868,8 +1023,7 @@ impl<T: Transport, const BUF: usize> CapOps for ClientChannel<T, BUF> {
     }
 
     fn close(&mut self, cap: T::Cap) {
-        self.before_call();
-        self.close_or_keep(Close::Session(cap));
+        self.close_one(Close::Session(cap));
     }
 
     fn delete(&mut self, cap: T::Cap) {
@@ -965,17 +1119,13 @@ impl<T: Transport, const BUF: usize> Channel for ClientChannel<T, BUF> {
     }
 }
 
-/// What the last call was to give away is released, and a badge that the
-/// last reply brought and nobody took is closed. The session itself is its
-/// owner's to close ([`ClientChannel::session_close`]).
+/// What the last call was to give away is released, and all that is left to
+/// close is closed, as far as the time of one operation goes: the badges that
+/// the last reply brought and nobody took, and what failed to close before.
+/// The session itself is its owner's to close
+/// ([`ClientChannel::session_close`]), which leaves nothing for this.
 impl<T: Transport, const BUF: usize> Drop for ClientChannel<T, BUF> {
     fn drop(&mut self) {
-        self.drop_answer();
-        self.give_up();
-        for i in 0..CLOSES {
-            if let Some(c) = self.closes.get_mut(i).and_then(Option::take) {
-                self.forget(c);
-            }
-        }
+        self.close_all(false);
     }
 }

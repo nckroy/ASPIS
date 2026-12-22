@@ -14,12 +14,12 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Session, Wire,
-    testing::{Fault, Op, Thread},
+    Kernel, Session, Wire,
+    testing::{self, Fault, Op, Thread},
 };
 use common::{
-    CLOSE, DUP, END, Failed, GIVE, Gave, Mode, NOTE, OBJECT, READ, READY, RUN, TAKE, World, call,
-    error, leave, methods, u,
+    Badge, CLOSE, DUP, END, Failed, GIVE, Gave, Mode, NOTE, OBJECT, READ, READY, RUN, TAKE, World,
+    call, can_send, error, leave, methods, u,
 };
 use idl_rt::{
     cap::CapArg,
@@ -40,6 +40,13 @@ fn at(count: u64) -> CallOptions {
 
 fn run(s: &mut Session<'_, Thread>, o: &CallOptions) -> Result<Gave, Failed> {
     call(s, RUN, o, 0, &[])
+}
+
+/// The requests that the client sent since the last time, without the cancels.
+fn asked(w: &World) -> Vec<testing::Sent> {
+    let mut all = w.sent();
+    all.retain(|s| s.octets.len() > Cancel::LEN);
+    all
 }
 
 // ---- One request, one ID ----------------------------------------------------
@@ -241,32 +248,36 @@ fn a_long_answer_is_unusable() {
     assert_eq!(w.sent().len(), 1);
 }
 
-// ---- What the transport's own limits do -------------------------------------
+// ---- Deadlines, and the time of closes --------------------------------------
 
 #[test]
 fn a_call_stops_at_the_count_it_may_not_pass() {
     let w = World::new();
     let mut s = w.session();
-    s.not_after(Some(1_300));
     w.mode(Mode::Silent);
-    let e = run(&mut s, &NOW).unwrap_err();
+    let e = run(&mut s, &at(1_300)).unwrap_err();
     e.is("deadline_passed", Outcome::Indeterminate);
     assert_eq!(w.node.now(), 1_300);
     let sent = w.sent();
     assert_eq!(sent[0].deadline, Some(1_300));
-    assert_eq!(sent[0].octets[8..16], [0; 8], "the header says none");
+    let header = u64::from_be_bytes(sent[0].octets[8..16].try_into().unwrap());
+    assert_eq!(header, 1_300, "the header says the same");
     // Passed: nothing is sent, but closes.
     w.mode(Mode::Answer);
-    let e = run(&mut s, &NOW).unwrap_err();
-    e.is("deadline_passed", Outcome::Unreachable);
+    let served = w.client.serve(Some(1_300));
+    for o in [at(1_300), NOW] {
+        let e = run(&mut s, &o).unwrap_err();
+        e.is("deadline_passed", Outcome::Unreachable);
+    }
     assert_eq!(w.sent(), []);
     s.stream_close(3);
     assert_eq!(w.look().ended, [3]);
+    drop(served);
     // The earlier of the two holds.
-    s.not_after(Some(1_900));
+    let served = w.client.serve(Some(1_900));
     run(&mut s, &at(1_600)).unwrap();
     run(&mut s, &at(2_600)).unwrap();
-    s.not_after(None);
+    drop(served);
     run(&mut s, &at(2_600)).unwrap();
     let d: Vec<_> = w.sent().iter().map(|s| s.deadline).collect();
     assert_eq!(d[1..], [Some(1_600), Some(1_900), Some(2_600)]);
@@ -283,13 +294,11 @@ fn a_call_isnt_sent_again_past_the_count_it_may_not_pass() {
     let w = World::new();
     let mut s = w.session();
     w.mode(Mode::Say(octets));
-    s.not_after(Some(1_300));
-    let e = s.stream_ready(3).unwrap_err();
+    let e = s.stream_ready(3, Deadline::At(1_300)).unwrap_err();
     assert_eq!(e.error.name(), Some("overloaded"));
     assert_eq!((w.sent().len(), w.node.now()), (1, 1_000));
     // With the time for it, it is.
-    s.not_after(Some(9_000));
-    s.stream_ready(3).unwrap_err();
+    s.stream_ready(3, Deadline::At(9_000)).unwrap_err();
     assert!(w.sent().len() > 1);
     assert!(w.node.now() >= 1_400);
     w.mode(Mode::Answer);
@@ -309,12 +318,25 @@ fn a_drops_closes_take_a_second_in_all() {
     let from = w.node.now();
     drop(s);
     assert_eq!(w.node.now(), from + 1_000);
-    let sent = w.sent();
-    let closes: Vec<_> = sent.iter().filter(|s| s.octets.len() > 24).collect();
-    // The second was stopped, and the other two never sent.
-    assert_eq!(closes.len(), 2);
-    assert!(closes.iter().all(|s| s.deadline == Some(from + 1_000)));
+    let closes = asked(&w);
+    // The first had a quarter, and the next a third of the 500 that the first
+    // left. (The fake tells a caller of its deadline once the turn ends.)
+    // Then the time is over, and the other two are never sent.
+    let ends: Vec<_> = closes.iter().map(|s| s.deadline).collect();
+    assert_eq!(ends, [Some(from + 250), Some(from + 500 + 166)]);
     assert_eq!(w.open(), 2);
+    w.done();
+
+    // Each that takes less than its share leaves the rest to the others.
+    let w = World::new();
+    let mut s = w.session();
+    leave(&mut s, GIVE, 3);
+    w.sent();
+    w.server.borrow_mut().close_takes = 240;
+    let from = w.node.now();
+    drop(s);
+    assert_eq!((w.node.now(), w.open()), (from + 960, 0));
+    assert_eq!(methods(&w.sent()), [CLOSE; 4]);
     w.done();
 
     // A server that receives nothing holds a drop up as long.
@@ -322,10 +344,13 @@ fn a_drops_closes_take_a_second_in_all() {
     let mut s = w.session();
     leave(&mut s, GIVE, 3);
     w.stop();
+    w.sent();
     let from = w.node.now();
     drop(s);
     assert_eq!(w.node.now(), from + 1_000);
-    assert_eq!(w.open(), 4);
+    let ends: Vec<_> = w.sent().iter().map(|s| s.deadline).collect();
+    let quarters = [250, 500, 750, 1_000].map(|q| Some(from + q));
+    assert_eq!((ends, w.open()), (quarters.to_vec(), 4));
     w.done();
 }
 
@@ -334,17 +359,20 @@ fn a_call_after_an_untaken_answer_waits_a_second_at_most() {
     let w = World::new();
     let mut s = w.session();
     leave(&mut s, GIVE, 3);
+    w.sent();
     w.server.borrow_mut().close_takes = 500;
     let from = w.node.now();
     run(&mut s, &NOW).unwrap();
     assert_eq!(w.node.now(), from + 1_000);
-    // Two were sent, and the time for the second try of the other was over by
-    // then. Its badge stays until its session ends.
-    let got = w.sent();
-    assert_eq!(got.iter().filter(|s| s.method() == CLOSE).count(), 2 + 1);
-    assert_eq!((methods(&got).last(), w.open()), (Some(&RUN), 2));
-    // The next call has nothing left to close.
+    // Two were sent, and then the time was over. The third wasn't.
+    assert_eq!(methods(&asked(&w)), [CLOSE, CLOSE, RUN]);
+    assert_eq!(w.open(), 2);
+    // The next call tries the two again, and makes the third close. The one
+    // after it has nothing left to close.
     w.server.borrow_mut().close_takes = 0;
+    run(&mut s, &NOW).unwrap();
+    assert_eq!(methods(&w.sent()), [CLOSE, CLOSE, CLOSE, RUN]);
+    assert_eq!(w.open(), 1);
     run(&mut s, &NOW).unwrap();
     assert_eq!(methods(&w.sent()), [RUN]);
 
@@ -361,16 +389,16 @@ fn a_call_after_an_untaken_answer_waits_a_second_at_most() {
 
 #[test]
 fn a_transport_serves_the_core_alone() {
-    // Without a `Session`: the channel's own rule is a second for each.
+    // Without a `Session`: the rule for closes is the channel's own.
     let w = World::new();
     let cap = w.cap();
     let mut c: ClientChannel<Wire<'_, Thread>, 960> =
         ClientChannel::new(Wire::new(&w.caller()), cap, 0, common::T);
     leave(&mut c, GIVE, 2);
-    w.server.borrow_mut().close_takes = 700;
+    w.server.borrow_mut().close_takes = 300;
     let from = w.node.now();
     c.session_close();
-    assert_eq!((w.node.now(), w.open()), (from + 2_100, 0));
+    assert_eq!((w.node.now(), w.open()), (from + 900, 0));
     assert!(!c.transport().map_spilled(
         0,
         &SpillRef {
@@ -382,6 +410,101 @@ fn a_transport_serves_the_core_alone() {
     drop(c);
     w.space.discard(&w.client, cap);
     w.done();
+}
+
+/// The server answers no close. The next call starts within a second, with
+/// four closes kept and three badges that nobody took, and so does every one
+/// after it.
+#[test]
+fn closes_that_nobody_answers_hold_a_call_up_for_a_second() {
+    let w = World::new();
+    let mut s = w.session();
+    let kept = [(); 4].map(|()| w.cap());
+    w.server.borrow_mut().stuck = kept.map(|c| w.badge(c)).to_vec();
+    can_send(false);
+    kept.into_iter().for_each(|c| s.close(c));
+    can_send(true);
+    let from = w.node.now();
+    leave(&mut s, GIVE, 3);
+    assert_eq!(w.node.now(), from + 1_000);
+    let given: Vec<u64> = (w.look().badges.keys().copied())
+        .filter(|b| *b != w.badge(*s.cap()) && !w.look().stuck.contains(b))
+        .collect();
+    assert_eq!(given.len(), 3);
+    w.server.borrow_mut().stuck.extend(given);
+    w.sent();
+    // The second try of four and the first of three, then the second of
+    // those, and then none.
+    for (n, takes) in [(7, 1_000), (3, 1_000), (0, 0), (0, 0)] {
+        let from = w.node.now();
+        run(&mut s, &NOW).unwrap();
+        assert_eq!(w.node.now() - from, takes);
+        let sent = asked(&w);
+        assert_eq!(methods(&sent), [vec![CLOSE; n], vec![RUN]].concat());
+        assert!(sent[n].deadline.is_none(), "the call's own");
+    }
+    drop(s);
+    assert_eq!(w.open(), 7);
+    w.done();
+}
+
+/// One badge's server hangs, wherever it is among them, and every other badge
+/// is closed in the same operation.
+#[test]
+fn a_badge_that_hangs_costs_the_others_nothing() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Call,
+        /// The session's own close, and then its channel's drop.
+        Close,
+        /// The drop of a session that is somebody else's.
+        Drop,
+    }
+    for end in [End::Call, End::Close, End::Drop] {
+        // The one that was kept, the three that nobody took, and the
+        // session's own.
+        for place in 0..4 + usize::from(end == End::Close) {
+            let mut w = World::new();
+            let on = w.fixed(1);
+            let mut s = match end {
+                End::Drop => Session::borrowed(&w.caller(), on, 0),
+                _ => w.session(),
+            };
+            let kept = w.cap();
+            let mut all = vec![w.badge(kept)];
+            can_send(false);
+            s.close(kept);
+            can_send(true);
+            // It fails before the call that brings the three.
+            let before = w.look().badges.len() as u64;
+            w.server.borrow_mut().stuck = all.clone();
+            leave(&mut s, GIVE, 3);
+            all.extend((1..=3).map(|n| before + n));
+            all.push(w.badge(*s.cap()));
+            w.server.borrow_mut().stuck = vec![all[place]];
+            w.sent();
+            let (from, open) = (w.node.now(), w.open());
+            let mut s = Some(s);
+            match (&mut s, end) {
+                (Some(s), End::Call) => drop(run(s, &NOW).unwrap()),
+                _ => s = None,
+            }
+            let what = format!("{end:?}, {place}");
+            let took = w.node.now() - from;
+            assert!((1..=1_000).contains(&took), "{what}: {took}");
+            let n = 4 + usize::from(end == End::Close);
+            let sent = asked(&w);
+            let closes = sent.iter().filter(|s| s.method() == CLOSE).count();
+            assert_eq!(closes, n, "{what}: each once");
+            for (i, b) in all.iter().enumerate().take(n) {
+                let open = w.look().badges[b] == Badge::Open;
+                assert_eq!(open, i == place, "{what}: {i}");
+            }
+            assert_eq!(w.open(), open - (n - 1), "{what}");
+            drop(s);
+            w.done();
+        }
+    }
 }
 
 // ---- A failure anywhere -----------------------------------------------------
@@ -413,7 +536,7 @@ fn everything(w: &World, shared: &CSlot, memory: &CSlot) {
     let mut body = |w: &mut Writer<'_>| w.put(&[3, 0]);
     let _ = s.call(GIVE, &NOW, &mut body, CapsOut::default());
     let _ = call(&mut s, NOTE, &NOW, 0, &[CapArg::Share(shared)]);
-    if let Ok(ec) = s.stream_ready(1) {
+    if let Ok(ec) = s.stream_ready(1, Deadline::Inherit) {
         s.delete(ec);
     }
     s.stream_close(1);

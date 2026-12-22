@@ -8,7 +8,7 @@ use aspis_call::{
     header::RequestId,
     ids::{
         CANCELED, DEADLINE_PASSED, IdSource, LastSend, MAX_AUTO_RETRIES, Retry, auto_retry,
-        close_deadline, kernel_deadline, resolve,
+        close_deadline, close_share, kernel_deadline, resolve,
     },
     limits::Timing,
     protocol::ProtocolMethod,
@@ -69,6 +69,21 @@ fn a_close_is_detached_with_one_second() {
     // It takes no served deadline, so it can't inherit one.
     assert_eq!(close_deadline(5_000, &T), 6_000);
     assert_eq!(close_deadline(u64::MAX - 1, &T), u64::MAX);
+    // What is left, in equal parts, and what one doesn't use is the others'.
+    for (now, closes, end) in [
+        (5_000, 4, Some(5_250)),
+        (5_250, 3, Some(5_500)),
+        (5_250, 1, Some(6_000)),
+        (5_999, 1, Some(6_000)),
+        // Too little to share, none at all, and nothing to close.
+        (5_998, 3, None),
+        (6_000, 1, None),
+        (6_001, 1, None),
+        (5_000, 0, None),
+    ] {
+        assert_eq!(close_share(now, 6_000, closes), end, "{now}, {closes}");
+    }
+    assert_eq!(close_share(0, u64::MAX, 1), Some(u64::MAX));
 }
 
 #[test]

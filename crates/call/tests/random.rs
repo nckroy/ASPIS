@@ -25,13 +25,13 @@ use aspis_call::{
     header::{Answer, Cancel, Info, RequestId},
     ids::kernel_deadline,
     port::Port,
-    protocol::ProtocolRequest,
+    protocol::{ProtocolMethod, ProtocolRequest},
     stream::{EndReason, StreamOpen},
     streams::Pulled,
     testing::{
         fixtures::{Ask, EVENT, FAULT, OWN_SLOTS, call, how, method},
         model::{Model, Named, Sent, Took, What},
-        net::{Came, Chan, Desk, Fault, Ids, LIMITS, Line, T, bind_on, request},
+        net::{Came, Chan, Desk, Fault, Ids, LIMITS, Line, Shipped, T, bind_on, request},
         port::{Cap, MEMORY},
     },
 };
@@ -840,6 +840,12 @@ fn client(desk: &mut Desk, grant: Cap, number: u32, ids: Ids) -> Client {
     }
 }
 
+/// The closes that a channel sent. Everything else that it sent is forgotten.
+fn closes_of(chan: &mut Chan) -> impl Iterator<Item = Shipped> {
+    let all = std::mem::take(&mut chan.transport().shipped).into_iter();
+    all.filter(|s| s.method == ProtocolMethod::SessionClose.number())
+}
+
 /// Six clients of three grants, whose calls meet every fault, over the
 /// server's runtime. What a call says is so: refused or unreachable ran
 /// nothing, an answer ran once, and nothing ran twice.
@@ -869,6 +875,7 @@ fn clients_run_nothing_twice() {
                 client(&mut desk, grants[n as usize % 3], n % 3, ids)
             })
             .collect();
+        let mut closes: Vec<Shipped> = Vec::new();
         for step in 0..60 {
             let at = |why: &str| format!("run {run}, step {step}: {why}");
             let i = rng.below(6);
@@ -906,7 +913,7 @@ fn clients_run_nothing_twice() {
             };
             let mut opts = CallOptions::new(d);
             let badge = port.badge(*c.chan.session());
-            c.chan.transport().shipped.clear();
+            closes.extend(closes_of(&mut c.chan));
             // Up to three times by hand.
             for _ in 0..3 {
                 let got = call(&mut c.chan, m, &opts, ask, args);
@@ -997,6 +1004,15 @@ fn clients_run_nothing_twice() {
         for n in 0..3 {
             desk.end_sessions(n);
         }
+        // A close is sent twice at most, each time within the time of its
+        // operation's closes.
+        let mut tries = BTreeMap::new();
+        for s in &closes {
+            assert_eq!(s.limit, Some(s.deadline), "run {run}: a close's own");
+            *tries.entry(s.on).or_insert(0) += 1;
+        }
+        assert!(tries.values().all(|n| *n <= 2), "run {run}: {tries:?}");
+        *ended.entry("closed again").or_insert(0) += tries.values().filter(|n| **n == 2).count();
         port.client_delete(object);
         assert_eq!(port.slots(), start, "run {run}: the server's slots");
         assert_eq!(
@@ -1014,6 +1030,7 @@ fn clients_run_nothing_twice() {
         "malformed",
         "resource_limit",
         "overloaded",
+        "closed again",
     ] {
         let n = ended.get(what).copied().unwrap_or(0);
         assert!(n >= 10, "{what}: only {n}: {ended:?}");

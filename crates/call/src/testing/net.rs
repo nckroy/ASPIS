@@ -412,6 +412,9 @@ pub struct Line {
     /// What happens to the next calls. Once these are used up, each is
     /// delivered.
     pub faults: VecDeque<Fault>,
+    /// The sessions whose servers receive nothing: a call on one waits until
+    /// its deadline, and uses up no fault.
+    pub hangs: Vec<Cap>,
     /// The deadline of the request that the client serves.
     pub serving: Option<u64>,
     pub shipped: Vec<Shipped>,
@@ -432,6 +435,7 @@ impl Line {
             port: net.borrow().port.clone(),
             ids: ids.clone(),
             faults: VecDeque::new(),
+            hangs: Vec::new(),
             serving: None,
             shipped: Vec::new(),
             cancels: Vec::new(),
@@ -516,6 +520,10 @@ impl Transport for Line {
             limit.is_none_or(|l| self.port.now() < l),
             "the kernel stops a call whose deadline has passed"
         );
+        if self.hangs.contains(on) {
+            self.wait_out(limit);
+            return Err(Stopped::TimedOutBefore);
+        }
         let fault = self.faults.pop_front().unwrap_or(Fault::Deliver);
         match &fault {
             Fault::TimeOutBefore => {

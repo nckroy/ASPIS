@@ -388,7 +388,11 @@ impl Reading {
             }
             Next::Ready => {
                 assert_eq!(self.ec, None, "asked for once");
-                self.ec = Some(self.chan.stream_ready(self.stream).unwrap());
+                self.ec = Some(
+                    self.chan
+                        .stream_ready(self.stream, Deadline::Inherit)
+                        .unwrap(),
+                );
                 self.reader.on_ready();
             }
             Next::Count => {

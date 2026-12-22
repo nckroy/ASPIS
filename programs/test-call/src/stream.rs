@@ -94,7 +94,7 @@ fn by_hand(caller: &Calls<'_>, c: &mut Two<'_>, other: &mut Two<'_>) {
                     is_item(&batch, 1);
                 }
             }
-            Next::Ready => match c.channel.stream_ready(id) {
+            Next::Ready => match c.channel.stream_ready(id, limit().deadline()) {
                 Ok(ec) => {
                     ready = Some(ec);
                     reader.on_ready();

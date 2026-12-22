@@ -99,8 +99,8 @@ fn what_a_refused_call_was_to_give_is_closed_with_the_session() {
     w.done();
 }
 
-/// Three deadlines bound a call: its own, that of the request which the
-/// thread serves, and the transport's. Closes have a time of their own.
+/// Two deadlines bound a call: its own, and that of the request which the
+/// thread serves. Closes have a time of their own.
 #[test]
 fn a_served_requests_deadline_bounds_calls_and_not_closes() {
     let w = World::new();
@@ -129,15 +129,24 @@ fn a_served_requests_deadline_bounds_calls_and_not_closes() {
 fn a_readiness_eventcount_is_the_callers() {
     let w = World::new();
     let mut s = w.session();
-    let ec = s.stream_ready(1).unwrap();
+    let ec = s.stream_ready(1, Deadline::Inherit).unwrap();
     assert!(is_eventcount(&w.client, ec));
-    // Without a deadline of its own, it ends at the transport's.
-    s.not_after(Some(1_200));
+    // It ends at its own deadline, or at that of the request that the thread
+    // serves when that is earlier or it has none.
     w.stop();
-    let e = s.stream_ready(1).unwrap_err();
-    assert!(matches!(e.error, RpcError::DeadlinePassed(_)));
-    assert_eq!(w.node.now(), 1_200);
-    assert_eq!(methods(&w.sent()), [READY, READY]);
+    for (own, served, end) in [
+        (Deadline::At(1_200), None, 1_200),
+        (Deadline::At(1_300), Some(1_900), 1_300),
+        (Deadline::At(1_900), Some(1_400), 1_400),
+        (Deadline::Inherit, Some(1_500), 1_500),
+    ] {
+        let serving = w.client.serve(served);
+        let e = s.stream_ready(1, own).unwrap_err();
+        assert!(matches!(e.error, RpcError::DeadlinePassed(_)));
+        assert_eq!(w.node.now(), end);
+        drop(serving);
+    }
+    assert_eq!(methods(&w.sent()), [READY; 5]);
     w.start();
     s.delete(ec);
     drop(s);

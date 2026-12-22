@@ -28,7 +28,7 @@ use aspis_session::{
     testing::{Fault, MEMORY, Node, Op, Thread},
 };
 use desk::{
-    Ask, COUNTER, Client, Desk, EVENT, FAULT, GIVE, Gave, Is, LIMITS, Loop, NOTE, OPEN, PEEK,
+    Ask, COUNTER, Client, Desk, EVENT, FAULT, GIVE, Gave, Is, LEND, LIMITS, Loop, NOTE, OPEN, PEEK,
     Process, RUN, Small, T, TAKE, WATCH, ask, body, call, how, is_eventcount, meta, parts, start,
 };
 use idl_rt::{
@@ -391,7 +391,9 @@ fn an_answer_with_a_capability_and_no_token() {
 
         let open = call(&mut s, WATCH, &NOW, ask(0), &[]).unwrap();
         desk.did();
-        let ec = s.stream_ready(open.stream.unwrap().stream).unwrap();
+        let ec = s
+            .stream_ready(open.stream.unwrap().stream, Deadline::Inherit)
+            .unwrap();
         assert_eq!(desk.did(), ["recv", "reply", "delete", "recv"]);
         assert!(is_eventcount(&client.k, ec));
         client.delete(ec);
@@ -1116,6 +1118,53 @@ fn a_badge_that_a_reply_doesnt_give_is_closed() {
     desk.check();
     // Only the session that the desk shares is left there: one badge's slot.
     other.check_with_a_session();
+}
+
+/// New badges in an answer that reaches nobody are nobody's, so the loop
+/// closes them, unless the answer is kept: a retry gets the same badges.
+#[test]
+fn a_badge_in_an_answer_that_nobody_got_is_closed() {
+    for how in [Loop::Run, Loop::Turn] {
+        let (node, desk, other, client, _) = two(how);
+        let on = client.cap(&desk, 0);
+        let mut s = client.open(on);
+        let did = |desk: &Desk| calls(desk).iter().map(|c| c.0).collect::<Vec<_>>();
+        for f in [Fault::CancelAfter, Fault::TimeOutAfter] {
+            client.k.fault([f]);
+            let soon = at(node.now() + 500);
+            // A memory object, and two badges.
+            let e = call(&mut s, LEND, &soon, ask(7), &[]).unwrap_err();
+            assert_eq!(e.outcome, INDETERMINATE);
+            assert_eq!(did(&desk), [DUP, DUP, CLOSE, CLOSE]);
+            other.check_with_a_session();
+        }
+        // Sent one-way, so nobody waits for it.
+        let octets = request(LEND, id(7), 0, &body(ask(2), &[]));
+        client.k.send(on, &octets, &[None; 3], None).unwrap();
+        assert_eq!(did(&desk), [DUP, CLOSE]);
+        // A caller that got them has them.
+        let got = call(&mut s, LEND, &NOW, ask(6), &[]).unwrap();
+        assert_eq!(did(&desk), [DUP, DUP]);
+        got.caps.iter().for_each(|c| drop(client.open(*c)));
+        other.check_with_a_session();
+
+        // One that is kept.
+        client.k.fault([Fault::CancelAfter]);
+        let e = call(&mut s, GIVE, &at(node.now() + 5_000), ask(2), &[]).unwrap_err();
+        assert_eq!((did(&desk), desk.remembers()), (vec![DUP], (1, 0)));
+        // The retry's answer is lost too.
+        client.k.fault([Fault::CancelAfter]);
+        let again = CallOptions::again(e.sent.unwrap());
+        call(&mut s, GIVE, &again, ask(2), &[]).unwrap_err();
+        let got = call(&mut s, GIVE, &again, ask(2), &[]).unwrap();
+        assert_eq!((did(&desk), desk.shop.borrow().most()), (vec![], 1));
+        let mut theirs = client.open(got.caps[0]);
+        call(&mut theirs, RUN, &NOW, ask(0), &[]).unwrap();
+        drop((theirs, s));
+        desk.check();
+        client.check();
+        other.check_with_a_session();
+    }
 }
 
 // ---- Releases ---------------------------------------------------------------

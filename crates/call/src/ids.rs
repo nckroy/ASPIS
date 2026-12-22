@@ -68,12 +68,22 @@ pub fn resolve(option: Deadline, served: Option<u64>) -> Option<u64> {
     }
 }
 
-/// The deadline of a `session_close` or a `stream_close`: always its own,
-/// and never the served request's. A deadline that had passed would stop
-/// the close before it is delivered, and none would let a slow server hold
-/// up a drop.
+/// When the time is over that the closes of one operation have, a
+/// `session_close` or a `stream_close` each: always their own, and never the
+/// served request's. A deadline that had passed would stop a close before it
+/// is delivered, and none would let a slow server hold up a drop.
 pub fn close_deadline(now: u64, t: &Timing) -> u64 {
     now.saturating_add(t.close)
+}
+
+/// The deadline of a close, the first of `closes` that share the time until
+/// `by`. What it doesn't use goes to the others, so a server that never
+/// answers costs each of them its share and no more. None: there is no time
+/// for it, and it isn't sent.
+pub fn close_share(now: u64, by: u64, closes: usize) -> Option<u64> {
+    let left = by.checked_sub(now)?;
+    let share = left.checked_div(closes as u64)?;
+    (share > 0).then_some(now + share)
 }
 
 /// The deadline the kernel gets for a send: the header's, when it has one.
