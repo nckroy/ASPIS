@@ -362,8 +362,11 @@ crate::kernel_test!(equal_priorities_take_turns, {
     // could run at every yield and neither waits for a refill. A host that
     // stalls for as long as a refill, 20 ms, can end a step otherwise than by
     // a yield within its budget. Such a step shows nothing, and another is
-    // made. A yield that keeps the turn fails at its first step with no such
-    // stall.
+    // made, but only if the refill had really been used: a slice that ends
+    // for its budget with a call's minimum left fails the test, and so does a
+    // charge of more than the time that passed. The test logs how many steps
+    // it threw away. A yield that keeps the turn fails at its first step with
+    // no such stall.
     let mut sc = scratch();
     let mut spec = Spec::of(Program::YieldReport);
     spec.budget_us = 80_000;
@@ -390,11 +393,28 @@ crate::kernel_test!(equal_priorities_take_turns, {
         report::clear();
         N.store(this_core().stats.switches as usize, Ordering::Relaxed);
         let outs = this_core().stats.budget_outs;
-        let stopped = run_until(dispatched_and_stopped, ms(1_000));
+        let before = crate::timer::now();
+        // A wait that a stall uses up before the dispatch is made again.
+        assert!(
+            (0..10).any(|_| run_until(dispatched_and_stopped, ms(1_000))),
+            "a queued thread with budget didn't run"
+        );
+        let passed = crate::timer::now() - before;
+        let used = context(t).header().consumed - used;
+        assert!(
+            used <= passed,
+            "charged {used} counts in a step of {passed}"
+        );
         // A stall after the yield's trap overruns the head, with no budget
         // end: the yield then charges the next refill too.
-        let overran = context(t).header().consumed - used > head.amount;
-        if !stopped || overran || this_core().stats.budget_outs != outs {
+        let ended = this_core().stats.budget_outs != outs;
+        if ended || used > head.amount {
+            let least = context(t).refills(|r| r.st.min_budget);
+            assert!(
+                used + least > head.amount,
+                "a slice ended for its budget after {used} counts of {}",
+                head.amount
+            );
             stalls += 1;
             assert!(stalls < 100, "{yields} yields, and {stalls} steps without");
             continue;
@@ -421,6 +441,11 @@ crate::kernel_test!(equal_priorities_take_turns, {
         yields += 1;
     }
     testkit::finish(sc);
+    crate::klog!(
+        Info,
+        "test",
+        "equal_priorities_take_turns: saw {yields} yields; {stalls} steps thrown away, each with its refill used up"
+    );
     // With budgets that run out: both spinners run, in turns. A wait that a
     // stalled host uses up is made again.
     let mut sc = scratch();
