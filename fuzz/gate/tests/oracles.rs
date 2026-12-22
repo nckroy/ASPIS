@@ -1849,3 +1849,338 @@ fn a_volume_that_lost_a_commit_is_caught() {
         assert!(panics(|| drop(check_mount(&seed, meddle))), "{name}");
     }
 }
+
+/// A `tree-` seed's octets after its first `skip`.
+fn tree_seed(seeds: Vec<(String, Vec<u8>)>, name: &str, skip: usize) -> Vec<u8> {
+    let (_, input) = seeds.into_iter().find(|(n, _)| n == name).expect(name);
+    input[skip..].to_vec()
+}
+
+/// `tree-proof`'s checks (C27) fail on a wrong path, decoder, verifier,
+/// writer or stored node, and pass the real ones.
+#[test]
+fn tree_proof_checks_catch_wrong_codecs() {
+    use aspis_tree::{Answer, Hash, Key, Path, Proof, ProofError};
+    use fuzz_gate::tree_targets::{
+        FIXED, Read, check_node, check_path, check_proof, check_proof_form, proof_seeds,
+    };
+    common::on_big_stack(|| {
+        // Paths. The catalog's keys aren't defined, tree 16 isn't one, and
+        // the realm's record has one key.
+        let real = |p: &[u8; 33]| {
+            let path = Path::from_octets(*p);
+            (path, path.as_ref().and_then(Key::parse))
+        };
+        let mut realm = [0; 33];
+        realm[1] = 1;
+        for p in [realm, [5; 33], [16; 33]] {
+            let (path, key) = real(&p);
+            assert!(!panics(|| check_path(&p, path, key)));
+        }
+        let (path, key) = real(&realm);
+        assert!(panics(|| check_path(&realm, None, None)));
+        assert!(panics(|| check_path(&realm, path, None)));
+        assert!(panics(|| check_path(&[5; 33], real(&[5; 33]).0, key)));
+        assert!(panics(|| check_path(&[16; 33], path, None)));
+        let (other, other_key) = real(&[2; 33]);
+        assert!(panics(|| check_path(&realm, other, key)));
+        assert!(panics(|| check_path(&realm, path, other_key)));
+
+        // The proof that marker `0180` isn't over a path beside it, and the
+        // same with a bit set after the prefix's end.
+        let cut = &FIXED[2];
+        let place: [u8; 33] = std::array::from_fn(|i| i as u8 + 1);
+        let proof = cut.model.proof(&place);
+        let form = |p: &[u8]| Proof::decode(p).map(|q| q.encode());
+        assert!(!panics(|| check_proof_form(&proof, form(&proof))));
+        let mut padded = proof.clone();
+        padded[5 + 2] |= 1;
+        assert_eq!(form(&padded), Err(ProofError::Padding));
+        assert!(!panics(|| check_proof_form(&padded, form(&padded))));
+        // A decoder that takes it, or gives another reason; one that finds
+        // it where it isn't; one that is lenient or strict elsewhere; and an
+        // encoder that loses an octet.
+        assert!(panics(|| check_proof_form(&padded, Ok(padded.clone()))));
+        assert!(panics(|| check_proof_form(&padded, Err(ProofError::Bits))));
+        assert!(panics(|| check_proof_form(
+            &proof,
+            Err(ProofError::Padding)
+        )));
+        assert!(panics(|| check_proof_form(&proof, Err(ProofError::Epoch))));
+        let long = [&proof[..], &[0]].concat();
+        assert!(panics(|| check_proof_form(&long, Ok(long.clone()))));
+        assert!(panics(|| check_proof_form(&proof, Ok(proof[1..].to_vec()))));
+
+        // The verifier, over the golden realm's tree: a path that is there,
+        // one that is revoked, and one that isn't there.
+        let realm = &FIXED[5];
+        let root = Hash::from_octets(realm.model.root());
+        for (words, _) in fuzz_gate::tree_targets::golden("proof") {
+            if words[0] != "realm" {
+                continue;
+            }
+            let octet = |i| u8::from_str_radix(&words[1][2 * i..2 * i + 2], 16).unwrap();
+            let place: [u8; 33] = std::array::from_fn(octet);
+            let path = Path::from_octets(place).unwrap();
+            let fits = realm.prove(&path);
+            let answer = Proof::decode(&fits).unwrap().check(&root, &path);
+            let check = |octets: &[u8], got, written: &[u8]| {
+                panics(|| check_proof(&realm.model, &place, octets, got, written))
+            };
+            assert!(!check(&fits, answer, &fits));
+            // One that refuses it, or gives a fault of form.
+            assert!(check(&fits, Err(ProofError::Root), &fits));
+            assert!(check(&long, Err(ProofError::Epoch), &fits));
+            // One that takes another proof.
+            let mut second = fits.clone();
+            *second.last_mut().unwrap() ^= 1;
+            assert!(!check(&second, Err(ProofError::Root), &fits));
+            assert!(check(&second, answer, &fits));
+            // One that says something else.
+            let wrong = match answer.unwrap() {
+                Answer::Absent => Answer::Present(root),
+                Answer::Present(_) | Answer::Revoked { .. } => Answer::Absent,
+            };
+            assert!(check(&fits, Ok(wrong), &fits));
+            if let Ok(Answer::Revoked { prefix, epoch }) = answer {
+                let epoch = epoch + 1;
+                let later = Ok(Answer::Revoked { prefix, epoch });
+                assert!(check(&fits, later, &fits));
+            }
+            // A writer of another proof.
+            assert!(check(&fits, answer, &second));
+        }
+
+        // Stored nodes, through a decoder that ignores an unused octet, one
+        // that refuses a good node, an encoder and a hash that are wrong,
+        // and a table that lets anything be marked.
+        let read = |n: &[u8; 128]| {
+            let node = aspis_tree::Node::decode(n).ok()?;
+            let may_mark = match &node {
+                aspis_tree::Node::Marker { prefix, .. } => {
+                    Some(aspis_tree::key::Unit::parse(prefix).is_some())
+                }
+                _ => None,
+            };
+            Some(Read {
+                again: node.encode().unwrap(),
+                hash: node.hash().unwrap(),
+                may_mark,
+            })
+        };
+        for name in ["leaf", "branch-9", "marker-2-9", "marker-2-25"] {
+            let node = tree_seed(proof_seeds(), &format!("node-{name}"), 1);
+            let node: [u8; 128] = node.try_into().unwrap();
+            let good = read(&node).unwrap();
+            assert!(!panics(|| check_node(&node, Some(good))), "{name}");
+            assert!(panics(|| check_node(&node, None)), "{name}");
+            let mut unused = node;
+            unused[44] = 1;
+            assert!(!panics(|| check_node(&unused, None)), "{name}");
+            let again = unused;
+            assert!(
+                panics(|| check_node(&unused, Some(Read { again, ..good }))),
+                "{name}"
+            );
+            assert!(
+                panics(|| check_node(&node, Some(Read { again, ..good }))),
+                "{name}"
+            );
+            let hash = root;
+            assert!(
+                panics(|| check_node(&node, Some(Read { hash, ..good }))),
+                "{name}"
+            );
+            let may_mark = Some(good.may_mark != Some(true));
+            assert!(
+                panics(|| check_node(&node, Some(Read { may_mark, ..good }))),
+                "{name}"
+            );
+        }
+    });
+}
+
+/// `tree-root`'s checks fail on a wrong decoder, a signature that shouldn't
+/// verify, and a follower that takes roots in another order.
+#[test]
+fn tree_root_checks_catch_a_wrong_verifier() {
+    use aspis_object_id::ObjectId;
+    use aspis_tree::{
+        Hash,
+        root::{Follower, Refusal, RootBody, RootError, SignedRoot, Step},
+    };
+    use fuzz_gate::{
+        tree_model::{self as model, Order},
+        tree_targets::{
+            KNOWN, REALM, check_body, check_follower, check_root_form, check_verified, root_seeds,
+        },
+    };
+    common::on_big_stack(|| {
+        let known = &KNOWN[0];
+        let body = known.body.octets();
+        let hash = Hash::from_octets(model::body_hash(&body));
+        // A body.
+        let read = RootBody::decode(&body).map(|b| (b.octets(), b.hash()));
+        assert!(!panics(|| check_body(&body, read)));
+        assert!(panics(|| check_body(&body, Err(RootError::Date))));
+        assert!(panics(|| check_body(&body, Ok((body[1..].to_vec(), hash)))));
+        let other = Hash::from_octets([0; 32]);
+        assert!(panics(|| check_body(&body, Ok((body.clone(), other)))));
+        // Epoch 1 with a previous hash.
+        let mut linked = body.clone();
+        linked[127] = 1;
+        assert!(!panics(|| check_body(&linked, Err(RootError::Previous))));
+        assert!(panics(|| check_body(&linked, Err(RootError::Signing))));
+        let taken = (linked.clone(), Hash::from_octets(model::body_hash(&linked)));
+        assert!(panics(|| check_body(&linked, Ok(taken))));
+
+        // A signed root's form, and a hint's that is malformed.
+        let root = &known.octets;
+        let form = |r: &[u8]| SignedRoot::decode(r).map(|s| s.encode());
+        assert!(!panics(|| check_root_form(root, form(root))));
+        assert!(panics(|| check_root_form(root, Ok(root[1..].to_vec()))));
+        for e in [RootError::Signature, RootError::Trailing] {
+            assert!(panics(|| check_root_form(root, Err(e))), "{e:?}");
+        }
+        let hint = tree_seed(root_seeds(), "hint-count", 2);
+        assert!(!panics(|| check_root_form(&hint, form(&hint))));
+        assert!(panics(|| check_root_form(&hint, Ok(hint.clone()))));
+        assert!(panics(|| check_root_form(&hint, Err(RootError::Date))));
+        let short = &root[..root.len() - 1];
+        assert!(!panics(|| check_root_form(short, form(short))));
+        assert!(panics(|| check_root_form(short, Ok(short.to_vec()))));
+        assert!(panics(|| check_root_form(short, Err(RootError::Key))));
+
+        // A verifier that takes a changed body, or refuses a known root; one
+        // that skips the realm or the key; and one that gives another hash.
+        let signer = (1, known.body.key_id);
+        assert!(!panics(|| check_verified(root, signer, Ok(hash))));
+        assert!(panics(|| check_verified(root, signer, Ok(other))));
+        for e in [RootError::Signature, RootError::Key, RootError::Realm] {
+            assert!(panics(|| check_verified(root, signer, Err(e))), "{e:?}");
+        }
+        let changed = tree_seed(root_seeds(), "changed-tree", 2);
+        let own = Hash::from_octets(model::body_hash(&changed[..body.len()]));
+        let refused = Err(RootError::Signature);
+        assert!(!panics(|| check_verified(&changed, signer, refused)));
+        assert!(panics(|| check_verified(&changed, signer, Ok(own))));
+        // One that skips a half of the signature: the body is a known one.
+        for part in ["changed-challenge", "changed-rsa"] {
+            let half = tree_seed(root_seeds(), part, 2);
+            assert!(!panics(|| check_verified(&half, signer, refused)));
+            assert!(panics(|| check_verified(&half, signer, Ok(hash))));
+        }
+        let elsewhere = KNOWN.iter().find(|k| k.name == "other-realm").unwrap();
+        let elsewhere = &elsewhere.octets;
+        let realm = Err(RootError::Realm);
+        assert!(!panics(|| check_verified(elsewhere, signer, realm)));
+        assert!(panics(|| check_verified(elsewhere, signer, Ok(hash))));
+        let key = Err(RootError::Key);
+        assert!(!panics(|| check_verified(root, (2, signer.1), key)));
+        assert!(panics(|| check_verified(root, (2, signer.1), Ok(hash))));
+
+        // Followers: one that takes a fork, and one that gives each of the
+        // other answers to a first root.
+        let new = || {
+            let model = model::Follower::new(REALM);
+            (Follower::new(ObjectId::from_octets(REALM)), model)
+        };
+        let (follower, mut model) = new();
+        let want = model.accept(&known.body);
+        assert_eq!(want, Order::First);
+        // It says that it took the root, and keeps nothing.
+        assert!(panics(|| check_follower(
+            want,
+            &model,
+            Ok(Step::First),
+            &follower
+        )));
+        let (follower, model) = new();
+        for (got, order) in [
+            (Ok(Step::First), Order::First),
+            (Ok(Step::Newer), Order::Newer),
+            (Ok(Step::Same), Order::Same),
+            (Err(Refusal::Realm), Order::Realm),
+            (Err(Refusal::OldKey), Order::OldKey),
+            (Err(Refusal::Older), Order::Older),
+            (Err(Refusal::Fork), Order::Fork),
+            (Err(Refusal::Forked), Order::Forked),
+        ] {
+            for want in [Order::First, Order::Same, Order::Older, Order::Fork] {
+                let failed = panics(|| check_follower(want, &model, got, &follower));
+                assert_eq!(failed, want != order, "{want:?}, {got:?}");
+            }
+        }
+        // It forgets the fork.
+        let forked = model::Follower {
+            forked: true,
+            ..model
+        };
+        assert!(panics(|| check_follower(
+            Order::Fork,
+            &forked,
+            Err(Refusal::Fork),
+            &follower
+        )));
+    });
+}
+
+/// `tree-record`'s checks fail on a wrong decoder, an encoder that loses
+/// what it doesn't know, and a check that misses or makes up a fault.
+#[test]
+fn tree_record_checks_catch_a_wrong_reader() {
+    use aspis_tree::{
+        Path,
+        record::{RecordError, check, decode, encode},
+    };
+    use fuzz_gate::{
+        tree_model::own_path,
+        tree_targets::{check_record, check_record_form, record_error, record_seeds},
+    };
+    common::on_big_stack(|| {
+        let seed = |name: &str| tree_seed(record_seeds(), name, 34);
+        let form = |r: &[u8]| decode(r).map(|e| encode(&e).unwrap());
+        // An encoder that drops the later fields, a decoder that refuses
+        // them, and one that takes a record that is cut or too long.
+        let later = seed("realm-later-fields");
+        assert!(!panics(|| check_record_form(&later, form(&later))));
+        assert!(panics(|| check_record_form(&later, form(&seed("realm")))));
+        let malformed = Err(RecordError::Malformed);
+        assert!(panics(|| check_record_form(&later, malformed.clone())));
+        let cut = &later[..later.len() - 1];
+        assert!(!panics(|| check_record_form(cut, malformed.clone())));
+        assert!(panics(|| check_record_form(cut, Ok(cut.to_vec()))));
+        assert!(panics(|| check_record_form(cut, Err(RecordError::Place))));
+        let over = seed("later-arm-over");
+        assert!(!panics(|| check_record_form(&over, form(&over))));
+        assert!(panics(|| check_record_form(&over, Ok(over.clone()))));
+        assert!(panics(|| check_record_form(&over, malformed.clone())));
+
+        // Every seed that can be read, and the wrong answers to it: a fault
+        // that it doesn't have, and none if it has one.
+        let mut faults = std::collections::BTreeSet::new();
+        for (name, input) in record_seeds() {
+            if input.len() < 34 {
+                continue;
+            }
+            let mut place: [u8; 33] = input[1..34].try_into().unwrap();
+            let record = &input[34..];
+            if decode(record).is_err() {
+                continue;
+            }
+            if input[0] % 2 == 1 {
+                place = own_path(record, &place).unwrap_or(place);
+            }
+            let got = check(&Path::from_octets(place).unwrap(), record).map(|_| ());
+            assert!(!panics(|| check_record(&place, record, got)), "{name}");
+            let form = Err(RecordError::Malformed);
+            assert!(panics(|| check_record(&place, record, form)), "{name}");
+            if let Err(e) = got {
+                assert!(panics(|| check_record(&place, record, Ok(()))), "{name}");
+                faults.insert(record_error(e));
+            }
+        }
+        // Every refusal but the two of form was missed once.
+        assert_eq!(faults.len(), 15, "{faults:?}");
+    });
+}

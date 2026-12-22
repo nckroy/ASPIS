@@ -69,6 +69,8 @@ fn rows_count_the_generated_code_they_fuzz() {
     for name in ["call-server", "call-client", "boot-manifest"] {
         assert_eq!(parts(name), [Part::Whole(interfaces)], "{name}");
     }
+    // C27's records are read through their own interface's binding.
+    assert_eq!(parts("tree-record"), [Part::Whole(interfaces)]);
     for name in ["call-envelope", "call-text", "idl-bind"] {
         assert_eq!(parts(name), parts("idl-decode"), "{name}");
     }
@@ -83,6 +85,7 @@ fn rows_count_the_generated_code_they_fuzz() {
         "call-text",
         "idl-bind",
         "boot-manifest",
+        "tree-record",
     ];
     for t in TARGETS {
         if !t.name.starts_with("idl-kernel-") && !some.contains(&t.name) {

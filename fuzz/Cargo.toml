@@ -455,3 +455,24 @@ path = "fuzz_targets/x509-path.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tree-proof"
+path = "fuzz_targets/tree-proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tree-root"
+path = "fuzz_targets/tree-root.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tree-record"
+path = "fuzz_targets/tree-record.rs"
+test = false
+doc = false
+bench = false

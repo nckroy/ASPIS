@@ -176,10 +176,12 @@ const HANG: f64 = 300.0;
 /// `crypto-differential`'s composite signing (2.6 for `crypto-decode`'s
 /// composite verification), 2.6 for `initfs-parse`'s `max-entries` (64 to
 /// 66 ms here, 163 to 168 ms in the fuzz binary; `grammar-max` took 40 ms
-/// and 84 to 89 ms), and 6.2 for `elf-load-plan`'s `most-relocations`
+/// and 84 to 89 ms), 6.2 for `elf-load-plan`'s `most-relocations`
 /// (1.3 ms here, 8 ms there, its 40,960 relocations read several times
-/// over), and 5 for `store-mount`'s `max-len` (3 ms here, 15 ms there,
-/// before its blocks were encrypted; about 7 ms and 12 ms since).
+/// over), 5 for `store-mount`'s `max-len` (3 ms here, 15 ms there, before its
+/// blocks were encrypted; about 7 ms and 12 ms since), and 3.2 for
+/// `tree-record`'s `template-most` (66 ms here, 204 ms there; about 2.9 for
+/// the other two tree targets).
 fn fuzz_build(target: &str) -> f64 {
     match target {
         "abnf-generated" => 3.5,
@@ -188,6 +190,7 @@ fn fuzz_build(target: &str) -> f64 {
         "elf-load-plan" => 6.2,
         "store-mount" => 5.0,
         t if t.starts_with("crypto-") => 2.9,
+        t if t.starts_with("tree-") => 3.2,
         _ => 2.0,
     }
 }
