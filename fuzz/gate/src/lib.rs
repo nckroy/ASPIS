@@ -1759,7 +1759,7 @@ pub const NET_FRAME: Target = Target {
 pub const NET_STACK: Target = Target {
     name: "net-stack",
     chunk: "C75",
-    adr: "0089, rules 12 to 14; 0068, rules 4 and 5",
+    adr: "0089, rules 3 and 12 to 14; 0068, rules 4 and 5",
     paths: &["crates/net"],
     // The hash that makes identifiers and random numbers.
     extra_paths: &["crates/crypto", "Cargo.toml"],
