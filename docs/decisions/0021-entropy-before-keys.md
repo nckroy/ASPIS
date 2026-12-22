@@ -4,7 +4,7 @@
 # 0021. Entropy: no key before the generator is seeded
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-19
+- **Date:** 2026-11-24, updated 2026-12-22
 
 ## Context
 
@@ -62,7 +62,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 7. **Each process gets a child generator.**
    - A process that needs randomness gets its own child DRBG, instantiated from the root with 384 bits of seed material. This is SP 800-90C's RBGC tree.
    - Requests for prediction resistance go to the root.
-   - The child generator lives in the process's own memory, in pages that `fork` never copies. It re-instantiates when its state is zero or the root's generation word, which counts the root's reseeds, has changed ([0076](0076-the-entropy-service.md), rule 8).
+   - The child generator lives in the process's own memory, in pages that `fork` never copies. It re-instantiates when its state is zero or the root's generation word, which counts the root's reseeds and the restores that the service noticed, has changed ([0076](0076-the-entropy-service.md), rule 8).
    - Any other RSA key takes its 48 octets from the child generator of the process that makes it.
 8. **The DRBG is HMAC_DRBG with SHA-512** (SP 800-90A Rev. 1): the DRBG built on HMAC (hash-based message authentication code) with the Secure Hash Algorithm's 512-bit function. `aspis-crypto` implements it ([0069](0069-cryptography-libraries.md), rule 2).
    - CTR_DRBG (the counter-mode DRBG) is ruled out because the Pi 4 has no AES (Advanced Encryption Standard) instructions.
