@@ -46,7 +46,7 @@ Building M1 on 2026-11-25 showed three more facts, which rules 2 and 3 cover ([0
 5. **User-space programs are `no_std` until there is a std port.**
    - Servers and test programs are built for `aarch64-unknown-none`, with ASPIS's runtime crate and link settings.
    - Each program is a static position-independent executable (PIE), linked with `-pie`, `--no-dynamic-linker`, `-z text`, `-z max-page-size=4096`, `-z separate-loadable-segments` and `--build-id=none`, in the `user` profile, which turns on fat LTO. LTO compiles the prebuilt `core` with the program's relocation model, so no relocation lands in a read-only segment: the spawner maps read-only segments in place, and the stub's copy of the root server never patches a read-only page ([kernel specification, K79](../design/kernel-specification.md#k79-relocations-in-user-programs)). Each program's `build.rs` passes the flags, and the build checks every program against the load policy.
-   - A Rust standard library for ASPIS needs a custom target, and so nightly, until `build-std` is stable. C26a makes a small one for the two programs of rule 1's exception. Whether and when to port it for others is decided when the POSIX personality or applications need it.
+   - A Rust standard library for ASPIS needs a custom target, and so unstable features, until `build-std` is stable. C26a makes a small one for the two programs of rule 1's exception. Whether and when to port it for others is decided when the POSIX personality or applications need it.
 6. **The disk has a GUID Partition Table (GPT), and its EFI system partition has two slots.**
 
    | Path | Contents |
