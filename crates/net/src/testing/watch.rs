@@ -18,8 +18,10 @@ use core::net::Ipv6Addr;
 use super::{checksum, group_of};
 use crate::{
     Address, Keep, Local, Mac, Message, Stack,
-    addresses::{ADDRESSES, DEFEND_FOR},
-    neighbors::{NEIGHBORS, ROUTERS, SOLICITATIONS},
+    addresses::{ADDRESSES, ANNOUNCED, DEFEND_FOR, PREFIX_LIFETIME_MAX, TWO_HOURS},
+    groups::ANSWER_WITHIN,
+    nd::NdOption,
+    neighbors::{NEIGHBORS, ROUTERS, SOLICITATIONS, SOLICITATIONS_NEW_ROUTERS},
     receive,
     stack::{
         ANSWERS, AddressState, Config, ECHOES, Headers, Inbound, LINES, Line, Out, Outbound,
@@ -164,10 +166,28 @@ impl<'a> Seen<'a> {
         Ipv6Addr::from(octets)
     }
 
+    /// The records of a listener's report: each one's kind and group.
+    pub fn records(&self) -> Vec<(u8, Ipv6Addr)> {
+        let records = self.packet[8..].as_chunks::<20>().0.iter();
+        let all: Vec<_> = records
+            .map(|r| {
+                let group: [u8; 16] = r[4..].try_into().unwrap();
+                (r[0], Ipv6Addr::from(group))
+            })
+            .collect();
+        assert_eq!(all.len(), usize::from(self.packet[7]), "a report's length");
+        all
+    }
+
     /// Whether it is a probe for a duplicate.
     pub fn is_probe(&self) -> bool {
         self.kind == Some(135) && self.source.is_unspecified()
     }
+}
+
+/// The first 64 bits.
+fn network(ip: &Ipv6Addr) -> [u8; 8] {
+    ip.octets()[..8].try_into().unwrap()
 }
 
 /// A check for duplicates that went out.
@@ -213,6 +233,9 @@ pub struct Watched {
     pub stack: Stack,
     /// The last call's time.
     pub now: u64,
+    /// What [`Stack::next`] gave after the last call. A model asks for it
+    /// many times.
+    pub next: Option<u64>,
     /// Counts in a second.
     pub second: u64,
     pub mac: Mac,
@@ -243,6 +266,19 @@ pub struct Watched {
     /// The routers after the call before. A late server may ask one, and
     /// remove it in the same call since its announcement is over too.
     routers: Vec<Ipv6Addr>,
+    /// Our addresses in use whose groups somebody asked about, and by when
+    /// a report must name them.
+    queried: BTreeMap<Ipv6Addr, u64>,
+    fixed: Option<Ipv6Addr>,
+    /// The earliest time at which the address in each announced prefix may
+    /// end.
+    ends: BTreeMap<[u8; 8], u64>,
+    /// The addresses in announced prefixes after the call before, and which
+    /// of them were in use.
+    announced: Vec<(Ipv6Addr, bool)>,
+    /// What this call's frame claims, and how many prefixes it announces.
+    claimed: Option<Ipv6Addr>,
+    offered: usize,
     asked: Rate,
     asked_new: Rate,
     advertised: Rate,
@@ -265,6 +301,7 @@ impl Watched {
         Self {
             stack,
             now: 0,
+            next: None,
             second,
             mac,
             link: None,
@@ -282,7 +319,17 @@ impl Watched {
             called: BTreeSet::new(),
             answered: BTreeSet::new(),
             routers: Vec::new(),
-            asked: Rate::new("solicitations", 2 * SOLICITATIONS, second),
+            queried: BTreeMap::new(),
+            fixed: config.address.map(|(ip, _)| ip),
+            ends: BTreeMap::new(),
+            announced: Vec::new(),
+            claimed: None,
+            offered: 0,
+            asked: Rate::new(
+                "solicitations",
+                2 * SOLICITATIONS + SOLICITATIONS_NEW_ROUTERS,
+                second,
+            ),
             asked_new: Rate::new("solicitations for new ones", SOLICITATIONS, second),
             advertised: Rate::new("answers", ANSWERS, second),
             echoed: Rate::new("echo replies", ECHOES, second),
@@ -308,6 +355,9 @@ impl Watched {
             self.probes.clear();
             self.claims.clear();
             self.answered.clear();
+            self.queried.clear();
+            self.ends.clear();
+            self.announced.clear();
         }
         let mut out = Recorder::default();
         self.stack.link(up, self.mac, max_frame, now, &mut out);
@@ -378,8 +428,32 @@ impl Watched {
                     claim = Some((a.target, true));
                 }
             }
+            Some((_, _, Message::Query(q))) => {
+                let most = u64::from(q.max_delay) * self.second;
+                let most = most.div_ceil(1000).min(ANSWER_WITHIN * self.second);
+                // An answer may wait until a second after the last one.
+                let by = now + most.max(self.second);
+                let used: Vec<_> = self.used().collect();
+                for ip in used {
+                    if q.group.is_none_or(|g| g == group_of(ip)) {
+                        let old = self.queried.entry(ip).or_insert(by);
+                        *old = by.min(*old);
+                    }
+                }
+            }
+            Some((_, _, Message::Router(r))) => {
+                for option in r.options {
+                    if let NdOption::Prefix(p) = option
+                        && p.autonomous
+                    {
+                        self.offered += 1;
+                        self.offers(p.prefix.address(), p.valid);
+                    }
+                }
+            }
             _ => {}
         }
+        self.claimed = claim.map(|(ip, _)| ip);
         let used = claim.is_some_and(|(ip, _)| self.uses(ip));
         if let Some((ip, _)) = claim
             && !used
@@ -479,10 +553,61 @@ impl Watched {
             let random = self.rng.octets();
             let more = self.stack.tick(now, &random, &mut out);
             self.after(out);
-            let next = self.stack.next();
+            let next = self.next;
             assert_eq!(more, next.is_some_and(|at| at <= now), "{next:?} at {now}");
             if !more {
-                return;
+                break;
+            }
+        }
+        // An address that is gone has no group.
+        let used: Vec<_> = self.used().collect();
+        self.queried.retain(|ip, _| used.contains(ip));
+        for (ip, by) in &self.queried {
+            assert!(*by > now, "no report of {ip}'s group by {by}, now {now}");
+        }
+    }
+
+    /// Somebody announces a prefix with a valid lifetime. RFC 4862, section
+    /// 5.5.3 says when the address in it may end. The stack may ignore an
+    /// announcement, so this keeps the earlier of what was and what is.
+    fn offers(&mut self, prefix: &Ipv6Addr, valid: u32) {
+        let end = self.now + u64::from(valid.min(PREFIX_LIFETIME_MAX)) * self.second;
+        let two_hours = self.now + u64::from(TWO_HOURS) * self.second;
+        let prefix = network(prefix);
+        let there = self.announced.iter().any(|(ip, _)| network(ip) == prefix);
+        // Nothing is there before the first one that counts.
+        let old = self.ends.get(&prefix).copied().filter(|_| there);
+        let new = match old {
+            Some(old) if end > two_hours || end > old => end.min(old),
+            Some(old) => old.min(two_hours),
+            None => end,
+        };
+        self.ends.insert(prefix, new);
+    }
+
+    /// No announcement ends an address before its time, unless the table of
+    /// them was full.
+    fn check_ends(&mut self) {
+        let all: Vec<_> = self.stack.addresses().collect();
+        let all = all
+            .into_iter()
+            .filter(|(ip, _)| !ip.is_unicast_link_local() && Some(*ip) != self.fixed)
+            .map(|(ip, _)| (ip, self.uses(ip)))
+            .collect();
+        let before = core::mem::replace(&mut self.announced, all);
+        let (claimed, offered) = (self.claimed.take(), core::mem::take(&mut self.offered));
+        if before.len() + offered > ANNOUNCED {
+            return;
+        }
+        for (ip, used) in before {
+            let there = self.announced.iter().any(|(now, _)| *now == ip);
+            if used && !there && claimed != Some(ip) {
+                let end = self.ends.get(&network(&ip));
+                assert!(
+                    end.is_some_and(|end| *end <= self.now),
+                    "{ip} ended at {}, before {end:?}",
+                    self.now
+                );
             }
         }
     }
@@ -565,6 +690,8 @@ impl Watched {
             assert!(ip.is_unicast_link_local() || self.stack.gateway() == Some(*ip));
         }
         self.routers = routers;
+        self.next = self.stack.next();
+        self.check_ends();
     }
 
     /// An address may be used: a probe went out for it, a second passed, and
@@ -589,7 +716,10 @@ impl Watched {
             );
         } else {
             self.is_checked(seen.source);
-            assert!(self.uses(seen.source), "from {}", seen.source);
+            // An announcement that ends a router may send a datagram on, and
+            // then push the address out that it came from.
+            let had = self.offered > 0 && self.announced.contains(&(seen.source, true));
+            assert!(self.uses(seen.source) || had, "from {}", seen.source);
         }
         match seen.kind {
             Some(135) if seen.is_probe() => {
@@ -619,7 +749,14 @@ impl Watched {
                 }
             }
             Some(129) => self.echoed.count(self.now),
-            Some(133 | 143) => {}
+            Some(133) => {}
+            Some(143) => {
+                for (kind, group) in seen.records() {
+                    if kind == 2 {
+                        self.queried.retain(|ip, _| group_of(*ip) != group);
+                    }
+                }
+            }
             Some(kind) => panic!("it sent {kind}"),
             None => {}
         }

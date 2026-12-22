@@ -17,6 +17,10 @@ use crate::send::{Record, RecordKind};
 pub(crate) const GROUPS: usize = 16;
 /// How often a change is reported (RFC 9777, section 9.1).
 const ROBUSTNESS: u8 = 2;
+/// The longest that a query may let us wait before we answer, in seconds:
+/// the usual value (RFC 9777, section 9.3). A code can say 2.3 hours, and
+/// switches forget a group sooner than that. To answer early is harmless.
+pub(crate) const ANSWER_WITHIN: u64 = 10;
 
 /// A time that a random number has part in. A frame comes with no
 /// randomness, so it only says how long the wait may be, and the next tick
@@ -119,9 +123,11 @@ impl Groups {
         self.change = When::At(now);
     }
 
-    /// A router asks. An answer that is already on its way does for this
-    /// question too. Every answer lists every group, and there is at most
-    /// one in `second`.
+    /// A router asks, and wants its answer within `most`. An answer that is
+    /// already on its way does for this question too if it is due by then.
+    /// Otherwise it is drawn anew, so **no query can put an answer off**
+    /// (RFC 9777, section 6.2). Every answer lists every group, and there is
+    /// at most one in `second`.
     pub(crate) fn asked(&mut self, about: Option<Ipv6Addr>, most: u64, now: u64, second: u64) {
         let ours = |ip| {
             self.all
@@ -129,12 +135,21 @@ impl Groups {
                 .flatten()
                 .any(|g| g.addresses > 0 && g.ip == ip)
         };
-        if self.answer == When::Never && about.is_none_or(ours) {
-            let since = self.answered.map_or(0, |at| at.saturating_add(second));
-            self.answer = When::Draw {
-                since: since.max(now),
-                most,
-            };
+        if !about.is_none_or(ours) {
+            return;
+        }
+        let since = self.answered.map_or(0, |at| at.saturating_add(second));
+        let since = since.max(now);
+        let most = most.min(second.saturating_mul(ANSWER_WITHIN));
+        let end = since.max(now.saturating_add(most));
+        let in_time = match self.answer {
+            When::Never => false,
+            When::Draw { since, most } => since.saturating_add(most) <= end,
+            When::At(at) => at <= end,
+        };
+        if !in_time {
+            let most = end - since;
+            self.answer = When::Draw { since, most };
         }
     }
 

@@ -11,7 +11,8 @@
 //! A neighbor is **known** once it has answered, and **unproved** while all
 //! that we send it answers somebody whose address nobody has checked.
 //! Strangers' addresses may be forged, so they have places and
-//! solicitations of their own, and come last.
+//! solicitations of their own, and come last. Routers that haven't answered
+//! may be forged too, and have solicitations of their own as well.
 
 use core::net::Ipv6Addr;
 
@@ -29,9 +30,12 @@ pub const ROUTERS: usize = 4;
 pub const UNANSWERED: usize = 8;
 /// Solicitations before a neighbor counts as unreachable.
 pub const TRIES: u8 = 3;
-/// Most solicitations in a second for routers and known neighbors, and
-/// again as many for the others.
+/// Most solicitations in a second for routers and other neighbors that have
+/// answered, and again as many for those that aren't routers and haven't.
 pub const SOLICITATIONS: usize = 10;
+/// Most in a second for routers that haven't answered yet. Anybody can
+/// announce such routers without end.
+pub const SOLICITATIONS_NEW_ROUTERS: usize = ROUTERS;
 /// How long a neighbor that didn't answer is unreachable, in seconds.
 pub const DOWN_FOR: u64 = 3;
 /// How long the traffic to a stale neighbor goes on before it is asked
@@ -43,6 +47,15 @@ pub const PROVE_EVERY: u64 = 60;
 /// When a new router finds no place, those that haven't answered for so
 /// long are asked at once, in seconds.
 pub const PROVE_WHEN_FULL: u64 = 10;
+/// A neighbor that hasn't been used for so long is the first to make room in
+/// a full table, in seconds. Its last answer is too old by then to count.
+pub const QUIET_FOR: u64 = 60;
+/// The range of what a router may set as the time for which an answer
+/// holds, in milliseconds. With a longer time, one forged announcement would
+/// hide for as long that a peer is dead.
+pub(crate) const REACHABLE: (u64, u64) = (10_000, 60_000);
+/// The same for the time between two solicitations.
+pub(crate) const RETRANSMIT: (u64, u64) = (1000, 2000);
 
 /// A neighbor's place: the routers' come first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,24 +88,38 @@ enum Ask {
 /// Which places and solicitations an entry may take.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Kind {
+    /// A router that has answered.
     Router,
     /// It has answered before.
     Known,
     /// It has answered before, and only strangers' traffic goes there. So
     /// strangers that do answer come after everybody else that does.
     Met,
+    /// A router that hasn't answered yet.
+    NewRouter,
     /// A peer that we call.
     Called,
     /// Only strangers' traffic goes there.
     Unproved,
 }
 
+/// The three limits on solicitations. **None borrows from another,** so
+/// neither strangers nor routers that somebody makes up can take one from a
+/// router that answers or from a live peer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Limited {
+    Answered,
+    NewRouters,
+    New,
+}
+
 impl Kind {
-    /// Whether it is asked on the first of the two limits. Neither borrows
-    /// from the other, so that strangers can't take a solicitation from a
-    /// router or from a live peer.
-    const fn has_answered(self) -> bool {
-        matches!(self, Self::Router | Self::Known | Self::Met)
+    const fn limited(self) -> Limited {
+        match self {
+            Self::Router | Self::Known | Self::Met => Limited::Answered,
+            Self::NewRouter => Limited::NewRouters,
+            Self::Called | Self::Unproved => Limited::New,
+        }
     }
 }
 
@@ -239,7 +266,8 @@ pub(crate) struct NoPlace;
 pub(crate) struct Neighbors {
     routers: [Option<Router>; ROUTERS],
     others: [Option<Neighbor>; NEIGHBORS - ROUTERS],
-    known: Limit<SOLICITATIONS>,
+    answered: Limit<SOLICITATIONS>,
+    new_routers: Limit<SOLICITATIONS_NEW_ROUTERS>,
     new: Limit<SOLICITATIONS>,
 }
 
@@ -248,7 +276,8 @@ impl Neighbors {
         Self {
             routers: [None; ROUTERS],
             others: [None; NEIGHBORS - ROUTERS],
-            known: Limit::new(),
+            answered: Limit::new(),
+            new_routers: Limit::new(),
             new: Limit::new(),
         }
     }
@@ -262,8 +291,14 @@ impl Neighbors {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Place, Kind, &Neighbor)> {
         let routers = self.routers.iter().enumerate();
-        let routers =
-            routers.filter_map(|(i, r)| Some((Place(i), Kind::Router, &r.as_ref()?.neighbor)));
+        let routers = routers.filter_map(|(i, r)| {
+            let n = &r.as_ref()?.neighbor;
+            let kind = match n.has_answered() {
+                true => Kind::Router,
+                false => Kind::NewRouter,
+            };
+            Some((Place(i), kind, n))
+        });
         let others = self.others.iter().enumerate();
         let others = others.filter_map(|(i, n)| {
             let n = n.as_ref()?;
@@ -318,9 +353,12 @@ impl Neighbors {
     /// says who lost theirs for it. `unproved` says that the traffic
     /// answers a stranger.
     ///
-    /// A stranger only takes the place of a stranger. Once a kind has
-    /// [`UNANSWERED`] entries that haven't answered, the one of them that
-    /// was unused longest makes room.
+    /// In a full table, one that hasn't been used for [`QUIET_FOR`] seconds
+    /// makes room first, so peers that have gone quiet can't lock new ones
+    /// out. Then a stranger does. Only a peer that we call takes the place of
+    /// another one that is in use. Once a kind has [`UNANSWERED`] entries
+    /// that haven't answered, the one of them that was unused longest makes
+    /// room.
     pub(crate) fn touch(
         &mut self,
         ip: Ipv6Addr,
@@ -346,9 +384,12 @@ impl Neighbors {
         let new = Neighbor::new(ip, None, now, unproved);
         let mut gone = self.make_room(new.kind(), None);
         if self.others.iter().all(Option::is_some) {
-            let strangers = self.longest_unused(|n| n.unproved);
+            let quiet = times.clock.seconds(QUIET_FOR);
+            let is_quiet = |n: &Neighbor| n.used.saturating_add(quiet) <= now;
+            let stranger = || self.longest_unused(|n| n.unproved);
             let any = || self.longest_unused(|_| !unproved);
-            let at = strangers.or_else(any).ok_or(NoPlace)?;
+            let first = self.longest_unused(is_quiet).or_else(stranger);
+            let at = first.or_else(any).ok_or(NoPlace)?;
             gone = self.get(at).map(|n| n.ip);
             self.remove(at);
         }
@@ -398,9 +439,9 @@ impl Neighbors {
         let mut neighbor = Neighbor::new(ip, mac, now, false);
         if let Some(old) = self.find(&ip) {
             if let Some(old) = self.get(old) {
-                // It isn't asked more often for being a router now.
+                // It isn't asked more often for being a router now. That it
+                // answered as a neighbor doesn't count: strangers do that.
                 neighbor.asked = old.asked;
-                neighbor.heard = old.heard;
                 neighbor.mac = old.mac.or(mac);
             }
             self.remove(old);
@@ -470,28 +511,31 @@ impl Neighbors {
     /// unproved ones last.
     pub(crate) fn next(&self, now: u64, times: &Times) -> Option<(u64, Need)> {
         let second = times.clock.seconds(1);
-        let known = self.solicitation(true, self.known.ready(second), now);
-        let new = self.solicitation(false, self.new.ready(second), now);
-        let rest = self.iter().filter_map(|(place, kind, n)| match n.ask {
+        let answered = self.solicitation(Limited::Answered, self.answered.ready(second), now);
+        let new = self.solicitation(Limited::New, self.new.ready(second), now);
+        let ready = self.new_routers.ready(second);
+        let new_routers = self.solicitation(Limited::NewRouters, ready, now);
+        let rest = self.iter().filter_map(|(place, _, n)| match n.ask {
             Ask::Due { at, tries: TRIES.. } => Some((at, Need::Failed(place))),
             Ask::Due { .. } => None,
             Ask::Down { until } => Some((until, Need::Again(place))),
-            Ask::Idle if kind == Kind::Router => {
+            Ask::Idle if place.router().is_some() => {
                 let every = times.clock.seconds(PROVE_EVERY);
                 let at = n.heard.unwrap_or(0).saturating_add(every);
                 Some((at, Need::Again(place)))
             }
             Ask::Idle => None,
         });
-        known.into_iter().chain(new).chain(rest).min_by_key(|x| x.0)
+        let asks = answered.into_iter().chain(new_routers).chain(new);
+        asks.chain(rest).min_by_key(|x| x.0)
     }
 
-    /// The next solicitation on one of the two limits, which has one from
+    /// The next solicitation on one of the limits, which has one from
     /// `ready` on.
-    fn solicitation(&self, answered: bool, ready: u64, now: u64) -> Option<(u64, Need)> {
+    fn solicitation(&self, limited: Limited, ready: u64, now: u64) -> Option<(u64, Need)> {
         let due = || {
             self.iter().filter_map(|(place, kind, n)| match n.ask {
-                Ask::Due { at, tries: ..TRIES } if kind.has_answered() == answered => {
+                Ask::Due { at, tries: ..TRIES } if kind.limited() == limited => {
                     Some((at, kind, place))
                 }
                 _ => None,
@@ -517,10 +561,10 @@ impl Neighbors {
                 at: now.saturating_add(times.retransmit),
                 tries,
             };
-            if kind.is_some_and(Kind::has_answered) {
-                self.known.take(now);
-            } else {
-                self.new.take(now);
+            match kind.map(Kind::limited) {
+                Some(Limited::Answered) => self.answered.take(now),
+                Some(Limited::NewRouters) => self.new_routers.take(now),
+                Some(Limited::New) | None => self.new.take(now),
             }
         }
     }

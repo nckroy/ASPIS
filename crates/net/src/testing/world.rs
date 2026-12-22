@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! A link with two nodes, two routers and an attacker, driven by a seed.
+//! A link with two nodes, two routers, two other hosts and an attacker,
+//! driven by a seed.
 //!
 //! Both nodes run the real [`Stack`](crate::Stack), each [`Watched`]. The
-//! routers and the attacker build their frames with [`super::Frame`]. The
-//! link loses frames, delays them, repeats them, reorders them and gives
-//! them back to their sender. Time is a number that jumps to the next event,
+//! others build their frames with [`super::Frame`]. The link loses frames,
+//! delays them, repeats them, reorders them and gives them back to their
+//! sender. In half of the seeds it has a switch that filters multicast: it
+//! gives a node only the groups that this node reported lately, so that a
+//! node that doesn't report can't be found. Time is a number that jumps to the next event,
 //! so nothing here waits, and **a run has at most [`STEPS`] steps**: one that
 //! needs more panics.
 
@@ -27,7 +30,7 @@ use crate::{
 
 /// Most steps of a run. A step handles one event: a frame that arrives, a
 /// node's timers, or something that a router, a client or the attacker does.
-pub const STEPS: u32 = 2000;
+pub const STEPS: u32 = 10_000;
 
 /// A node that isn't on the link. Whatever is sent there comes back.
 pub const FAR: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xffff, 0, 0, 0, 0, 1);
@@ -35,6 +38,22 @@ pub const FAR: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xffff, 0, 0, 0, 0, 1);
 const FIXED: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xf, 0, 0, 0, 0, 7);
 
 const ATTACKER: Mac = Mac([2, 0, 0, 0, 0, 0x66]);
+const QUERIER: Mac = Mac([2, 0, 0, 0, 0, 0x77]);
+
+/// How often the switch asks for groups, how soon it wants the answer, and
+/// for how long it knows a group, in seconds: twice the one and twice the
+/// other (RFC 9777, section 9.4). The usual values are 125, 10 and 270 s.
+const QUERY_EVERY: u64 = 10;
+const QUERY_ANSWER: u64 = 2;
+const GROUP_FOR: u64 = 24;
+
+/// The marks of the addresses that the attacker invents, in their sixth
+/// part.
+const FORGED: u16 = 0xbad;
+/// Peers that prove their address, and then say no more.
+const CALLER: u16 = 0xca11;
+/// Routers that say that they route no longer when they are asked.
+const PASSING: u16 = 0x9a55;
 
 /// What a run is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +78,9 @@ enum Trick {
     /// Datagrams from invented addresses on the link, which the nodes'
     /// clients answer.
     Strangers,
+    /// The same, but it answers for them, and proves to the clients that it
+    /// is there.
+    Callers,
     /// Solicitations with invented sources.
     Solicitations,
     /// Advertisements that nobody asked for, for the routers and the nodes.
@@ -67,6 +89,9 @@ enum Trick {
     Routers,
     /// The same, and it answers for them.
     AnsweringRouters,
+    /// A flood of announcements, each from another router, which says that it
+    /// is none when it is asked.
+    PassingRouters,
     /// Announcements that seem to come from an honest router.
     HonestRouter,
     /// Claims on the nodes' addresses.
@@ -88,6 +113,15 @@ struct Router {
     /// When it announces itself next, and when it did last.
     next: u64,
     last: Option<u64>,
+}
+
+/// A node with no stack, which answers when somebody looks for it.
+struct Host {
+    mac: Mac,
+    ip: Ipv6Addr,
+    alive: bool,
+    /// When it last got a datagram from each node.
+    got: [Option<u64>; 2],
 }
 
 /// How bad the link is.
@@ -117,6 +151,21 @@ pub struct World {
     steps: u32,
     nodes: [Watched; 2],
     routers: [Router; 2],
+    /// The first is called all the time, until it dies in the middle of an
+    /// attack. The second calls the nodes for the first time once that is
+    /// over.
+    hosts: [Host; 2],
+    dies: Option<u64>,
+    /// How long after that a node may still think that it is there.
+    noticed_within: Option<u64>,
+    noticed: u64,
+    newcomers: u64,
+    full: u64,
+    /// A switch that filters: until when each node's groups are known.
+    switch: Option<BTreeMap<(usize, Mac), u64>>,
+    /// When it asks next.
+    asks: Option<u64>,
+    filtered: u64,
     quality: Quality,
     /// Frames on their way: when they arrive, their number, and at whom.
     wire: BTreeMap<(u64, u64), (usize, Vec<u8>)>,
@@ -145,6 +194,8 @@ pub struct World {
     flooded: bool,
     /// Its routers answered.
     answered: bool,
+    /// It does [`Trick::PassingRouters`].
+    passing: bool,
 
     /// A hash of every frame.
     pub digest: u64,
@@ -164,8 +215,12 @@ fn sent_at(data: &[u8]) -> Option<u64> {
 
 /// Node 0's and 1's address in an invented place on the link.
 fn invented(n: u16, of: Ipv6Addr) -> Ipv6Addr {
+    marked(n, of, FORGED)
+}
+
+fn marked(n: u16, of: Ipv6Addr, mark: u16) -> Ipv6Addr {
     let [a, b, c, d, ..] = of.segments();
-    Ipv6Addr::new(a, b, c, d, 0, 0xbad, 0, n)
+    Ipv6Addr::new(a, b, c, d, 0, mark, 0, n)
 }
 
 impl World {
@@ -200,6 +255,13 @@ impl World {
         };
         let routers = [router(0, &mut rng), router(1, &mut rng)];
         let bad = matches!(kind, Kind::Healing | Kind::AttackAndLoss);
+        let host = |i: u8| Host {
+            mac: Mac([2, 0, 0, 0, 0, 0x30 + i]),
+            ip: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xb, i.into()),
+            alive: true,
+            got: [None; 2],
+        };
+        let filters = rng.chance(50);
         let quality = Quality {
             loss: if bad { rng.below(50) } else { 0 },
             repeats: rng.below(20),
@@ -214,6 +276,15 @@ impl World {
             steps: 0,
             nodes,
             routers,
+            hosts: [host(0), host(1)],
+            dies: None,
+            noticed_within: None,
+            noticed: 0,
+            newcomers: 0,
+            full: 0,
+            switch: filters.then(BTreeMap::new),
+            asks: filters.then_some(0),
+            filtered: 0,
             quality,
             wire: BTreeMap::new(),
             number: 0,
@@ -230,6 +301,7 @@ impl World {
             posed: false,
             flooded: false,
             answered: false,
+            passing: false,
             digest: 0xcbf2_9ce4_8422_2325,
             recovered: None,
         };
@@ -238,11 +310,13 @@ impl World {
             let all = [
                 Trick::Strangers,
                 Trick::Strangers,
+                Trick::Callers,
                 Trick::Solicitations,
                 Trick::Advertisements,
                 Trick::Routers,
                 Trick::Routers,
                 Trick::AnsweringRouters,
+                Trick::PassingRouters,
                 Trick::HonestRouter,
                 Trick::Objections,
                 Trick::Replays,
@@ -261,6 +335,17 @@ impl World {
                 changes || has(Trick::Solicitations),
                 has(Trick::AnsweringRouters),
             );
+            w.passing = has(Trick::PassingRouters);
+            // An answer of the dead host may come again, or may be made up.
+            if !changes && !has(Trick::Replays) {
+                // 30 s while its last answer holds, 5 s, three tries, the
+                // time to the next datagram, and some for the limits. A
+                // forged announcement can make that 60 s and tries 2 s
+                // apart.
+                let forged = has(Trick::Routers) || w.answered || w.posed;
+                w.noticed_within = Some(w.seconds(if forged { 80 } else { 45 }));
+            }
+            w.dies = Some(w.seconds(8) + w.rng.below(5 * second));
             w.attack = Some(w.rng.below(5 * second));
         }
         // The nodes start within 3 s of each other.
@@ -314,9 +399,15 @@ impl World {
     /// the honest router announces itself. A minute after that the nodes are
     /// reachable through it.
     fn attacked(&mut self) {
-        let ends = self.seconds(10) + self.rng.below(self.seconds(20));
+        // A flood of routers must last until a death has to be noticed.
+        let (least, more) = if self.passing { (60, 8) } else { (10, 20) };
+        let ends = self.seconds(least) + self.rng.below(self.seconds(more));
         self.until(ends);
         self.attack = None;
+        for node in &self.nodes {
+            let others = node.stack.neighbors().count() - node.stack.routers().count();
+            self.full += u64::from(others >= 60);
+        }
         self.quality = GOOD;
         self.until(ends + self.seconds(10));
         let router = &mut self.routers[0];
@@ -329,7 +420,7 @@ impl World {
         if self.objected || self.posed {
             // Its claims have ended addresses for 10 minutes, or it holds
             // places in the name of the router that is alive.
-            return;
+            return self.a_newcomer_is_answered(ends);
         }
         let announced = self.routers[0].last.unwrap();
         let most = if self.answered { 90 } else { 60 };
@@ -348,6 +439,30 @@ impl World {
             self.step();
         }
         self.recovered = Some((self.now - announced) / (self.second / 1000));
+        self.a_newcomer_is_answered(ends);
+    }
+
+    /// A minute after the attack, a peer on the link that nobody knows calls
+    /// both nodes, and each finds it to answer.
+    fn a_newcomer_is_answered(&mut self, ends: u64) {
+        self.until(ends + self.seconds(65));
+        if self.objected {
+            // A node may have no address left.
+            return;
+        }
+        let start = self.now;
+        for i in 0..2 {
+            let own = self.nodes[i].link_local().expect("an address");
+            let (from, ip, to) = (self.hosts[1].mac, self.hosts[1].ip, self.nodes[i].mac);
+            let packet = udp(4000, 51515, &data(b's', start));
+            let frame = Frame::new(own, 64, 17, packet).from(ip);
+            let frame = frame.with(|f| (f.from, f.to) = (from, to));
+            self.transmit(5, frame.octets());
+        }
+        self.until(start + self.seconds(3));
+        let got = self.hosts[1].got;
+        assert!(got.iter().all(Option::is_some), "a newcomer got {got:?}");
+        self.newcomers += 1;
     }
 
     /// What the run came to, so that a test can tell that the seeds reach
@@ -363,6 +478,10 @@ impl World {
                 self.recovered.unwrap_or(0),
             ),
             ("recoveries", self.recovered.is_some().into()),
+            ("deaths-noticed", self.noticed),
+            ("newcomers", self.newcomers),
+            ("full-tables", self.full),
+            ("filtered", self.filtered),
         ];
         for node in &self.nodes {
             let counts = node.stack.counts();
@@ -425,11 +544,11 @@ impl World {
     /// When the next event is.
     fn next(&self) -> Option<u64> {
         let wire = self.wire.first_key_value().map(|((at, _), _)| *at);
-        let nodes = self.nodes.iter().map(|n| n.stack.next());
+        let nodes = self.nodes.iter().map(|n| n.next);
         let routers = self.routers.iter().map(|r| r.alive.then_some(r.next));
         nodes
             .chain(routers)
-            .chain([wire, self.attack, Some(self.clients)])
+            .chain([wire, self.attack, self.asks, Some(self.clients)])
             .flatten()
             .min()
     }
@@ -448,7 +567,7 @@ impl World {
             if let Some((_, (to, frame))) = self.wire.pop_first() {
                 self.arrives(to, &frame);
             }
-        } else if let Some(i) = (0..2).find(|i| self.is_due(self.nodes[*i].stack.next())) {
+        } else if let Some(i) = (0..2).find(|i| self.is_due(self.nodes[*i].next)) {
             self.nodes[i].tick(now);
         } else if let Some(i) =
             (0..2).find(|i| self.routers[*i].alive && self.routers[*i].next <= now)
@@ -456,6 +575,9 @@ impl World {
             self.announces(i);
         } else if self.clients <= now {
             self.clients_send();
+        } else if self.is_due(self.asks) {
+            self.asks = Some(now + self.seconds(QUERY_EVERY));
+            self.asks_for(Ipv6Addr::UNSPECIFIED, 1000 * QUERY_ANSWER as u16);
         } else if self.is_due(self.attack) {
             self.attacks();
         }
@@ -498,11 +620,13 @@ impl World {
 
     // ---- The link ------------------------------------------------------
 
-    /// The cards: 0 and 1 are the nodes', then the routers'.
+    /// The cards: 0 and 1 are the nodes', then the routers' and the hosts'.
+    /// 6 is the attacker's, and 7 the switch's own.
     fn mac(&self, card: usize) -> Mac {
         match card {
             0 | 1 => self.nodes[card].mac,
             2 | 3 => self.routers[card - 2].mac,
+            4 | 5 => self.hosts[card - 4].mac,
             _ => ATTACKER,
         }
     }
@@ -513,7 +637,10 @@ impl World {
             self.digest = (self.digest ^ u64::from(*octet)).wrapping_mul(0x100_0000_01b3);
         }
         let to = Mac(frame[..6].try_into().unwrap());
-        for card in 0..4 {
+        if from < 2 && !self.rng.chance(self.quality.loss) {
+            self.learns(from, &frame);
+        }
+        for card in 0..6 {
             let group = to.0[0] & 1 == 1;
             let own = card == from;
             if own && !(card < 2 && self.rng.chance(self.quality.loops)) {
@@ -524,7 +651,12 @@ impl World {
             if !(own || to == self.mac(card) || group && (card >= 2 || !routers)) {
                 continue;
             }
-            if card >= 2 && !self.interests(card - 2, &frame, to) {
+            let hears = match card {
+                0 | 1 => self.lets_through(card, to),
+                2 | 3 => self.interests(card - 2, &frame, to),
+                _ => self.host_interests(card - 4, &frame, to),
+            };
+            if !hears {
                 continue;
             }
             let times = 1 + usize::from(self.rng.chance(self.quality.repeats));
@@ -538,14 +670,92 @@ impl World {
                 self.wire.insert((at, self.number), (card, frame.clone()));
             }
         }
-        if from < 4 && self.attack.is_some() {
-            if self.answered {
-                self.attacker_answers(&frame);
-            }
+        if from < 6 && self.attack.is_some() {
+            self.attacker_answers(&frame);
             if self.heard.len() == 32 {
                 self.heard.remove(0);
             }
             self.heard.push(frame);
+        }
+    }
+
+    /// The switch reads a node's report. For a group that is left it asks if
+    /// somebody still wants it (RFC 9777, section 7.4.2).
+    fn learns(&mut self, card: usize, frame: &[u8]) {
+        let (now, known) = (self.now, self.seconds(GROUP_FOR));
+        let last = self.seconds(2);
+        let Some(switch) = &mut self.switch else {
+            return;
+        };
+        let seen = Seen::new(frame);
+        let mut left = Vec::new();
+        for (kind, group) in match seen.kind {
+            Some(143) => seen.records(),
+            _ => Vec::new(),
+        } {
+            let until = switch.entry((card, group_mac(group))).or_insert(0);
+            if kind == 3 {
+                *until = (now + last).min(*until);
+                left.push(group);
+            } else {
+                *until = now + known;
+            }
+        }
+        for group in left {
+            self.asks_for(group, 1000);
+        }
+    }
+
+    /// Whether the switch gives a node this frame. A node's own come back
+    /// only from a loop beyond it.
+    fn lets_through(&mut self, card: usize, to: Mac) -> bool {
+        let Some(switch) = &self.switch else {
+            return true;
+        };
+        let until = switch.get(&(card, to)).copied().unwrap_or(0);
+        let through = to.0[..3] != [0x33, 0x33, 0xff] || self.now < until;
+        self.filtered += u64::from(!through);
+        through
+    }
+
+    /// The switch asks for groups.
+    fn asks_for(&mut self, group: Ipv6Addr, ms: u16) {
+        let frame = query_frame(query(ms, group, &[])).with(|f| f.from = QUERIER);
+        self.transmit(7, frame.octets());
+    }
+
+    fn host_interests(&self, host: usize, frame: &[u8], to: Mac) -> bool {
+        let h = &self.hosts[host];
+        h.alive
+            && frame.len() > 54
+            && match (frame[20], frame[54]) {
+                (17, _) => to == h.mac,
+                (58, 135) => frame.get(62..78) == Some(&h.ip.octets()[..]),
+                _ => false,
+            }
+    }
+
+    fn host_hears(&mut self, i: usize, frame: &[u8]) {
+        let now = self.now;
+        let from = Mac(frame[6..12].try_into().unwrap());
+        let source: [u8; 16] = frame[22..38].try_into().unwrap();
+        let source = Ipv6Addr::from(source);
+        let host = &mut self.hosts[i];
+        if !host.alive {
+            return;
+        }
+        if frame[20] == 17 {
+            for (got, node) in host.got.iter_mut().zip(&self.nodes) {
+                if node.mac == from {
+                    *got = Some(now);
+                }
+            }
+        } else if !source.is_unspecified() {
+            let packet = neighbor(136, 0x60, host.ip, &link_option(2, host.mac));
+            let answer = Frame::new(source, 255, 58, packet).from(host.ip);
+            let mac = host.mac;
+            let answer = answer.with(|f| (f.from, f.to) = (mac, from));
+            self.transmit(4 + i, answer.octets());
         }
     }
 
@@ -567,8 +777,10 @@ impl World {
 
     fn arrives(&mut self, card: usize, frame: &[u8]) {
         let now = self.now;
-        if card >= 2 {
-            return self.router_hears(card - 2, frame);
+        match card {
+            0 | 1 => {}
+            2 | 3 => return self.router_hears(card - 2, frame),
+            _ => return self.host_hears(card - 4, frame),
         }
         if frame.is_empty() {
             return self.nodes[card].up(now);
@@ -585,6 +797,10 @@ impl World {
                     let mut d = to_stranger(got.remote);
                     d.local = got.local;
                     self.nodes[card].send(&d, b"who?", now);
+                }
+                // One that has proved where it is.
+                (Some(b'v'), _) => {
+                    self.nodes[card].send(&to(got.remote), b"hello", now);
                 }
                 _ => {}
             }
@@ -657,6 +873,7 @@ impl World {
     fn clients_send(&mut self) {
         let now = self.now;
         self.clients = now + self.second * (15 + self.rng.below(10)) / 10;
+        self.hosts[0].alive &= self.dies.is_none_or(|at| now < at);
         for i in 0..2 {
             let Some(peer) = self.nodes[1 - i].link_local() else {
                 self.usable[i] = None;
@@ -676,6 +893,14 @@ impl World {
                 self.usable[i] = (sent == Sent::Out).then_some(peer);
             }
             self.nodes[i].send(&to(FAR), &data(b'f', now), now);
+            if let Some(dies) = self.dies {
+                let host = self.hosts[0].ip;
+                let (_, sent) = self.nodes[i].send(&to(host), &data(b'h', now), now);
+                if self.noticed_within.is_some_and(|most| now > dies + most) {
+                    assert_ne!(sent, Sent::Out, "node {i} calls a dead host at {now}");
+                    self.noticed += 1;
+                }
+            }
         }
     }
 
@@ -683,12 +908,24 @@ impl World {
 
     fn attacks(&mut self) {
         let trick = *self.rng.pick(&self.tricks.clone());
+        if self.passing {
+            // A steady flood, 14 in a second: in a gap a node could ask for
+            // the peer that died. Its other tricks come between.
+            let frame = self.trick(Trick::PassingRouters);
+            self.transmit(6, frame);
+            if trick != Trick::PassingRouters && self.rng.chance(20) {
+                let frame = self.trick(trick);
+                self.transmit(6, frame);
+            }
+            self.attack = Some(self.now + self.second * 7 / 100);
+            return;
+        }
         // Up to 20 frames at once, about 300 in a run.
         let most = if self.rng.chance(20) { 20 } else { 5 };
         let burst = 1 + self.rng.below(most);
         for _ in 0..burst {
             let frame = self.trick(trick);
-            self.transmit(4, frame);
+            self.transmit(6, frame);
         }
         let wait = self.rng.below(burst * self.second / 4) + 1;
         self.attack = Some(self.now + wait);
@@ -728,6 +965,19 @@ impl World {
                     .with(|f| (f.from, f.to) = (ATTACKER, mac))
                     .octets()
             }
+            Trick::Callers => {
+                let packet = udp(4000, 51515, &data(b'v', self.now));
+                Frame::new(own, 64, 17, packet)
+                    .from(marked(n, own, CALLER))
+                    .with(|f| (f.from, f.to) = (ATTACKER, mac))
+                    .octets()
+            }
+            Trick::PassingRouters => {
+                let packet = announcement(0, &link_option(1, ATTACKER));
+                let ip = marked(n, Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), PASSING);
+                let frame = Frame::new(NODES, 255, 58, packet).from(ip);
+                frame.with(|f| f.from = ATTACKER).octets()
+            }
             Trick::Solicitations => {
                 let packet = neighbor(135, 0, own, &link_option(1, ATTACKER));
                 forged(group_of(own), 255, packet)
@@ -759,7 +1009,10 @@ impl World {
             }
             Trick::Routers | Trick::AnsweringRouters => {
                 let ip = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0xbad, 0, self.rng.below(12) as u16);
-                let lifetime = 1 + self.rng_u16(65_535);
+                let lifetime = match self.rng.chance(20) {
+                    true => 0,
+                    false => 1 + self.rng_u16(65_535),
+                };
                 self.forged_announcement(ip, lifetime)
             }
             Trick::HonestRouter => {
@@ -796,7 +1049,12 @@ impl World {
                     .octets()
             }
             Trick::Echoes => {
-                let packet = query(self.rng_u16(3000), Ipv6Addr::UNSPECIFIED, &[]);
+                // Half of them ask for an answer within hours.
+                let code = match self.rng.chance(50) {
+                    true => self.rng_u16(3000),
+                    false => self.rng.draw() as u16,
+                };
+                let packet = query(code, Ipv6Addr::UNSPECIFIED, &[]);
                 query_frame(packet).with(|f| f.from = ATTACKER).octets()
             }
             Trick::Replays | Trick::Changes => self.junk(),
@@ -856,21 +1114,24 @@ impl World {
             .octets()
     }
 
-    /// Answers a node's solicitation for one of its own routers.
+    /// Answers a node's solicitation for one of its own routers or peers.
     fn attacker_answers(&mut self, frame: &[u8]) {
         if frame.len() < 78 || frame[20] != 58 || frame[54] != 135 || frame[22] == 0 {
             return;
         }
         let seen = Seen::new(frame);
         let target = seen.target();
-        if target.segments()[5] != 0xbad {
-            return;
-        }
-        let packet = neighbor(136, 0xe0, target, &link_option(2, ATTACKER));
+        // A node's own address may have a mark in its sixth part by chance.
+        let flags = match target.segments() {
+            [_, _, _, _, 0, FORGED, 0, _] if self.answered => 0xe0,
+            [_, _, _, _, 0, CALLER | PASSING, 0, _] => 0x60,
+            _ => return,
+        };
+        let packet = neighbor(136, flags, target, &link_option(2, ATTACKER));
         let answer = Frame::new(seen.source, 255, 58, packet)
             .from(target)
             .with(|f| (f.from, f.to) = (ATTACKER, seen.from));
-        self.transmit(4, answer.octets());
+        self.transmit(6, answer.octets());
     }
 }
 

@@ -21,8 +21,8 @@ use core::net::Ipv6Addr;
 
 use super::{
     FAR, Frame, GLOBAL, NODES, OUR_MAC, OURS, PEER, PEER_MAC, TENTATIVE, announcement, bad_frames,
-    claim_frame, good_frames, group_mac, group_of, link_option, neighbor, prefix_option, repair,
-    udp,
+    claim_frame, good_frames, group_mac, group_of, link_option, neighbor, prefix_option, query,
+    query_frame, repair, udp,
     watch::{Did, Seen, Watched, to},
 };
 use crate::{
@@ -498,6 +498,19 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     add("strangers", many(Script::new(0).settled(), 90, &strangers));
     let s = many(Script::new(0).settled(), 80, &|s, n| s.send(128 + n));
     add("neighbors-80", s.timers(40));
+    // 60 that answered once and then are quiet, and a stranger.
+    let s = many(Script::new(0).checked(), 60, &|s, n| {
+        s.send(n + 6).timers(1).add(ANSWER, 0, &[n + 2])
+    });
+    let s = s.add(CLOCK, 2, &[70]).add(STRANGER, 0, &[0, 9]);
+    add("neighbors-60-quiet", s.timers(4));
+    // The longest wait that a query can name, and then short ones.
+    let asks = |s: Script, n: u8| {
+        let code = [0xffff, 10_000, 1000, 0][usize::from(n % 4)];
+        s.raw(&query_frame(query(code, Ipv6Addr::UNSPECIFIED, &[])).octets())
+            .timers(usize::from(n % 3))
+    };
+    add("queries", many(Script::new(0).settled(), 40, &asks));
     let s = many(Script::new(0).checked(), 12, &|s, n| {
         s.add(ANNOUNCE, 0, &[n + 1, n + 1, 0])
     });

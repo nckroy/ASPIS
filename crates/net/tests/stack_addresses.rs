@@ -578,6 +578,74 @@ fn a_query_is_answered_within_its_time() {
     assert_eq!(count_of(&taken(&mut w), 143), 2);
 }
 
+/// When the next report goes out, in ms from now. A second in advance the
+/// stack may have answered already.
+fn answered_after(w: &mut Watched, most: u64) -> Option<u64> {
+    let start = w.now;
+    taken(w);
+    while let Some(at) = w.stack.next().filter(|at| *at <= start + most) {
+        w.tick(at.max(w.now));
+        if count_of(&taken(w), 143) > 0 {
+            return Some(w.now - start);
+        }
+    }
+    w.run(start + most);
+    None
+}
+
+/// RFC 9777, section 6.2, rules 1, 2 and 4: an answer that is on its way does
+/// for the next query only if it comes in time for that. And no query can
+/// put the answer off for longer than 10 s.
+#[test]
+fn an_answer_is_never_held_back_by_an_earlier_query() {
+    let mut w = settled(config());
+    let own = group_of(w.link_local().unwrap());
+    w.run(w.now + 5 * SECOND);
+    let ask = |w: &mut Watched, code, of| {
+        w.frame(&query_frame(query(code, of, &[])).octets(), w.now);
+    };
+    let all = Ipv6Addr::UNSPECIFIED;
+    for round in 0..40 {
+        // The longest code there is: 2.3 hours.
+        ask(&mut w, 0xffff, all);
+        let after = answered_after(&mut w, 10 * SECOND);
+        assert!(after.is_some(), "round {round}: no answer in 10 s");
+        w.run(w.now + 2 * SECOND);
+        // One that has waited for up to 10 s, and then one for our group that
+        // must be answered in a second. The first may be answered before.
+        for code in [0xffff, 10_000] {
+            ask(&mut w, code, all);
+            w.run(w.now + 10);
+            if count_of(&taken(&mut w), 143) == 0 {
+                ask(&mut w, 1000, own);
+                let after = answered_after(&mut w, SECOND);
+                assert!(after.is_some(), "round {round}: code {code} held it back");
+            }
+            // One answer was enough for both.
+            assert_eq!(answered_after(&mut w, 12 * SECOND), None);
+        }
+        // An answer went out just now. The next one waits until a second is
+        // over, and not for a random time after that.
+        ask(&mut w, 0, own);
+        assert!(answered_after(&mut w, SECOND).is_some());
+        ask(&mut w, 1000, own);
+        assert!(answered_after(&mut w, SECOND).is_some(), "round {round}");
+        w.run(w.now + 2 * SECOND);
+    }
+}
+
+/// A server that slept past the time for an answer sends it at once.
+#[test]
+fn a_late_server_answers_a_query_at_once() {
+    let mut w = settled(config());
+    w.run(w.now + 5 * SECOND);
+    taken(&mut w);
+    let all = Ipv6Addr::UNSPECIFIED;
+    w.frame(&query_frame(query(10_000, all, &[])).octets(), w.now);
+    w.tick(w.now + 10 * SECOND);
+    assert_eq!(count_of(&taken(&mut w), 143), 1);
+}
+
 // ---- The link ------------------------------------------------------------
 
 #[test]
