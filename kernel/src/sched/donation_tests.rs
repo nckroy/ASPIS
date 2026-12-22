@@ -769,117 +769,189 @@ crate::kernel_test!(a_batch_isnt_charged_to_the_thread_it_wakes, {
 });
 
 /// What the condition of `a_batch_splits_a_turns_charge` does: at 0 it waits
-/// for the thread's first entry, at 1 for the batch, and at 2 it holds.
+/// for the thread's first entry, at 1 for the batches, and at 2 it holds.
 static STAGE: AtomicU64 = AtomicU64::new(0);
-/// The slot of the first context whose refill that batch releases.
-static DUE: AtomicU64 = AtomicU64::new(0);
+/// What those batches take on: the source, of `Stats::batches_of`, and the
+/// first object's slot and how many there are.
+static DUE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// What the condition saw: the thread's dispatch, the count when it saw
-/// it, the refills' time, and the count in the pass that ran the batch.
+/// it, the count from which the work is due, and the count in the pass that
+/// ran the last batch.
 static TURN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// The batches it saw: how many had run, and each one's end and the counts
+/// spent in batches until then.
+static RAN: AtomicU64 = AtomicU64::new(0);
+static BATCHES: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
 
-crate::kernel_test!(a_batch_splits_a_turns_charge, {
-    // A release batch during a thread's turn (kernel specification,
-    // "Scheduling contexts and budgets", Charging; ADR 0058, rule 8). The
-    // kernel charges the running thread before the batch and restarts its
-    // dispatch after it. So the thread pays once for the time before the
-    // batch and once for the time after it, and not for the batch; and each
-    // of the two uses comes back one period after it began, as a refill of
-    // its own, since the batch lies between them.
-    //
-    // The refills of 64 contexts with no thread come due while an EL0 thread
-    // spins. They are set to come due once the thread has entered the kernel,
-    // so its dispatch is known, and its turn ends at the first entry after
-    // the batch's. Every expected value comes from the counts at the turn's
-    // four edges, so they hold on a stalled host too. The budget is 100 s and
-    // the wait 60 s, so only a stall as long as the wait fails the test, and
-    // no turn is thrown away.
-    const N: u64 = 64;
-    fn turn_over() -> bool {
-        let c = this_core();
-        match STAGE.load(Ordering::Relaxed) {
-            0 if c.current == w().0 => {
-                let now = crate::timer::now();
-                let due = now + ms(1);
-                for (seen, v) in TURN.iter().zip([c.dispatch, now, due]) {
-                    seen.store(v, Ordering::Relaxed);
-                }
-                for i in 0..N {
-                    let sc = sc_of(SlotRef(DUE.load(Ordering::Relaxed)).offset(i));
-                    sc.refills(|r| r.ring[r.st.head as usize].time = due);
-                    run::release_insert(sc, now);
-                }
-                STAGE.store(1, Ordering::Relaxed);
-                false
+/// [`DUE`]'s sources.
+const RELEASES: usize = 0;
+const DEADLINES: usize = 1;
+const WALK: usize = 2;
+
+/// The condition of `a_batch_splits_a_turns_charge`.
+fn turn_over() -> bool {
+    let c = this_core();
+    match STAGE.load(Ordering::Relaxed) {
+        0 if c.current == w().0 => {
+            let [source, first, n] = [0, 1, 2].map(|i: usize| DUE[i].load(Ordering::Relaxed));
+            let now = crate::timer::now();
+            // A walk is due as soon as it is on the work list.
+            let due = now + if source == WALK as u64 { 0 } else { ms(1) };
+            for (seen, v) in TURN.iter().zip([c.dispatch, now, due]) {
+                seen.store(v, Ordering::Relaxed);
             }
-            1 if c.release_root == 0 => {
+            RAN.store(c.stats.batches, Ordering::Relaxed);
+            for s in (0..n).map(|i| SlotRef(first).offset(i)) {
+                match source as usize {
+                    RELEASES => {
+                        sc_of(s).refills(|r| r.ring[r.st.head as usize].time = due);
+                        run::release_insert(sc_of(s), now);
+                    }
+                    DEADLINES => run::deadline_insert(tcb(s), due),
+                    _ => thread::cancel(s).unwrap(),
+                }
+            }
+            STAGE.store(1, Ordering::Relaxed);
+            false
+        }
+        1 => {
+            let ran = RAN.load(Ordering::Relaxed);
+            if c.stats.batches > ran {
+                let seen = BATCHES.iter().find(|b| b[0].load(Ordering::Relaxed) == 0);
+                for (b, v) in seen
+                    .unwrap()
+                    .iter()
+                    .zip([c.stats.batch_end, c.stats.batch_counts])
+                {
+                    b.store(v, Ordering::Relaxed);
+                }
+                RAN.store(c.stats.batches, Ordering::Relaxed);
+            }
+            if c.release_root == 0 && c.deadline_root == 0 && c.work.is_empty() {
                 TURN[3].store(crate::timer::now(), Ordering::Relaxed);
                 STAGE.store(2, Ordering::Relaxed);
-                false
             }
-            stage => stage == 2,
+            false
         }
+        stage => stage == 2,
     }
-    let mut sc = scratch();
-    let cs = many(&mut sc, ObjectType::SchedContext(8), N);
-    let least = super::boot::timing().shortest_us(run::clock());
-    for i in 0..N {
-        context::configure(control(), cs.offset(i), least, 1_000_000, 0, 0).unwrap();
-    }
-    let s = space(&mut sc);
-    let mut spec = Spec::of(Program::Spin);
-    (spec.budget_us, spec.period_us) = (100_000_000, 1_000_000_000);
-    spec.extra_refills = 2;
-    let u = spawn_in(&mut sc, s, spec);
-    watch(u.tcb);
-    let ctx = sc_of(u.context);
-    let (budget, period) = ctx.refills(|r| (r.st.budget, r.st.period));
-    assert_eq!(ctx.refills(|r| (r.count(), r.head().amount)), (1, budget));
-    let used = ctx.header().consumed;
-    DUE.store(cs.0, Ordering::Relaxed);
-    STAGE.store(0, Ordering::Relaxed);
-    let st = this_core().stats;
-    let before = crate::timer::now();
-    let over = run_until(turn_over, ms(60_000));
-    let after = crate::timer::now();
-    assert!(over, "stage {}", STAGE.load(Ordering::Relaxed));
-    // The driver preempted it, which charged it and left the count of that
-    // charge as the core's dispatch.
-    let (now, stop) = (this_core().stats, this_core().dispatch);
-    let [dispatch, seen, due, batched] =
-        [0, 1, 2, 3].map(|i: usize| TURN[i].load(Ordering::Relaxed));
-    assert_eq!(now.switches - st.switches, 1, "it had more than one turn");
-    assert_eq!(now.budget_outs, st.budget_outs, "its budget ran out");
-    assert_eq!(now.releases - st.releases, N);
-    assert_eq!(now.batches - st.batches, 1, "not one batch");
-    // The turn's edges, each between two counts the test read itself.
-    let end = now.batch_end;
-    let start = end - (now.batch_counts - st.batch_counts);
-    assert!(before <= dispatch && dispatch <= seen, "its dispatch");
-    assert!(due <= start && start < end && end <= batched, "the batch");
-    assert!(batched <= stop && stop <= after, "its stop");
-    let (first, second) = (start - dispatch, stop - end);
-    let charged = ctx.header().consumed - used;
-    assert_eq!(
-        charged,
-        first + second,
-        "it ran for {first} counts, then {second} after a batch of {}",
-        end - start
-    );
-    ctx.refills(|r| {
-        assert!(r.check(), "the refills are malformed");
-        let refill = |time, amount| Refill { time, amount };
+}
+
+crate::kernel_test!(a_batch_splits_a_turns_charge, {
+    // Batches of interrupt work during a thread's turn (kernel
+    // specification, "Scheduling contexts and budgets", Charging; ADR 0058,
+    // rule 8). The kernel charges the running thread before a batch and
+    // restarts its dispatch after it. So the thread pays once for the time
+    // before the batch and once for the time after it, and not for the batch;
+    // and each of the two uses comes back one period after it began, as a
+    // refill of its own, since the batch lies between them. That holds
+    // whatever the batch takes on: refills that come due, deadlines that pass
+    // or the walk of a take-back; and when it leaves work for the next batch,
+    // so that the turn has three uses.
+    //
+    // The work comes due while an EL0 thread spins, once it has entered the
+    // kernel, so its dispatch is known, and its turn ends at the first entry
+    // after the last batch's. Every expected value comes from the counts at
+    // the edges of the turn and its batches, so they hold on a stalled host
+    // too. The budget is 100 s and the wait 60 s, so only a stall as long as
+    // the wait fails the test, and no turn is thrown away.
+    for (source, n, batches) in [
+        (RELEASES, 64, 1),
+        (RELEASES, 150, 2),
+        (DEADLINES, 64, 1),
+        (WALK, 1, 1),
+    ] {
+        let mut sc = scratch();
+        let first = match source {
+            RELEASES => {
+                let cs = many(&mut sc, ObjectType::SchedContext(8), n);
+                let least = super::boot::timing().shortest_us(run::clock());
+                for i in 0..n {
+                    context::configure(control(), cs.offset(i), least, 1_000_000, 0, 0).unwrap();
+                }
+                cs
+            }
+            DEADLINES => {
+                let ts = many(&mut sc, ObjectType::Thread, n);
+                let core = this_core().index as u8;
+                for i in 0..n {
+                    tcb(ts.offset(i)).update(|s| (s.core, s.wait) = (core, Wait::TestSleep as u8));
+                }
+                ts
+            }
+            // A canceled call to the first of four passive servers.
+            _ => chain(&mut sc, 4, true, 0).c.thread,
+        };
+        let s = space(&mut sc);
+        let mut spec = Spec::of(Program::Spin);
+        (spec.budget_us, spec.period_us) = (100_000_000, 1_000_000_000);
+        spec.extra_refills = 2;
+        let u = spawn_in(&mut sc, s, spec);
+        watch(u.tcb);
+        let ctx = sc_of(u.context);
+        let (budget, period) = ctx.refills(|r| (r.st.budget, r.st.period));
+        assert_eq!(ctx.refills(|r| (r.count(), r.head().amount)), (1, budget));
+        let used = ctx.header().consumed;
+        for (d, v) in DUE.iter().zip([source as u64, first.0, n]) {
+            d.store(v, Ordering::Relaxed);
+        }
+        for v in BATCHES.iter().flatten() {
+            v.store(0, Ordering::Relaxed);
+        }
+        STAGE.store(0, Ordering::Relaxed);
+        let st = this_core().stats;
+        let before = crate::timer::now();
+        let over = run_until(turn_over, ms(60_000));
+        let after = crate::timer::now();
+        assert!(over, "stage {}", STAGE.load(Ordering::Relaxed));
+        // The driver preempted it, which charged it and left the count of
+        // that charge as the core's dispatch.
+        let (now, stop) = (this_core().stats, this_core().dispatch);
+        let [dispatch, seen, due, batched] =
+            [0, 1, 2, 3].map(|i: usize| TURN[i].load(Ordering::Relaxed));
+        assert_eq!(now.switches - st.switches, 1, "it had more than one turn");
+        assert_eq!(now.budget_outs, st.budget_outs, "its budget ran out");
+        let of = [0, 1, 2].map(|i| (now.batches_of[i] - st.batches_of[i]) as usize);
+        assert_eq!(of[source], batches, "batches of source {source}");
+        assert_eq!(of.iter().sum::<usize>(), batches, "other batches ran too");
+        assert_eq!((now.batches_left - st.batches_left) as usize, batches - 1);
+        // The turn's edges, each between two counts the test read itself, and
+        // its uses: when each began, and how long it was.
+        assert!(before <= dispatch && dispatch <= seen, "its dispatch");
+        assert!(batched <= stop && stop <= after, "its stop");
+        let mut uses = [(dispatch, 0); 3];
+        let mut spent = st.batch_counts;
+        for (i, b) in BATCHES[..batches].iter().enumerate() {
+            let [end, total] = [0, 1].map(|k: usize| b[k].load(Ordering::Relaxed));
+            let start = end - (total - spent);
+            assert!(due <= start && start < end && end <= batched, "batch {i}");
+            uses[i].1 = start - uses[i].0;
+            uses[i + 1].0 = end;
+            spent = total;
+        }
+        uses[batches].1 = stop - uses[batches].0;
+        let uses = &uses[..=batches];
+        let ran = uses.iter().map(|u| u.1).sum::<u64>();
+        let charged = ctx.header().consumed - used;
         assert_eq!(
-            [r.get(0), r.get(1), r.get(2)],
-            [
-                refill(stop, budget - first - second),
-                refill(dispatch + period, first),
-                refill(end + period, second),
-            ],
-            "the refills after a turn from {dispatch} to {stop}, with a batch from {start} to {end}"
+            charged,
+            ran,
+            "source {source}: it ran for {ran} counts besides {} in batches",
+            spent - st.batch_counts
         );
-        assert_eq!(r.count(), 3);
-    });
-    testkit::finish(sc);
+        ctx.refills(|r| {
+            assert!(r.check(), "the refills are malformed");
+            let (time, amount) = (stop, budget - ran);
+            assert_eq!(r.head(), Refill { time, amount }, "the rest of its budget");
+            for (i, &(began, amount)) in uses.iter().enumerate() {
+                let time = began + period;
+                let back = r.get(i as u32 + 1);
+                assert_eq!(back, Refill { time, amount }, "source {source}, use {i}");
+            }
+            assert_eq!(r.count() as usize, uses.len() + 1);
+        });
+        testkit::finish(sc);
+    }
 });
 
 crate::kernel_test!(a_handler_woken_as_a_slice_ends_keeps_its_budget, {
