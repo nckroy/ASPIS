@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The typed table: an [`Entry`] is made by [`Entry::server`], which fills
+//! in every default, and changed by the methods on it. The record always
+//! states what it means, so [`manifest`] writes the defaults out, the
+//! default wait included.
+//!
+//! The types and their fields are the record's own
+//! (`interfaces/aspis/boot/manifest/v1.idl`). A mistake in a table, such
+//! as two environment variables of one name, is found by the checks or
+//! panics here, and fails the build either way.
+
+use aspis_boot::env;
+use aspis_boot::manifest::{consts, types};
+use idl_rt::view::{Array, Bytes, Seq, Str};
+use idl_rt::wire::Id;
+
+pub use types::{Allowed, Class, Resource, Wait};
+
+/// The numbers of the node services, an entry's role (ADR 0070, rule 5).
+pub mod role {
+    use aspis_object_id::well_known as n;
+
+    pub const CATALOG: u16 = n::CATALOG;
+    pub const ENTROPY: u16 = n::ENTROPY_SERVICE;
+    pub const MEMORY: u16 = n::MEMORY_SERVER;
+    pub const KEYS: u16 = n::KEY_SERVICE;
+    pub const NAMES: u16 = n::NAME_SERVICE;
+}
+
+/// How long an entry may take to be ready, in milliseconds.
+pub const READY_WITHIN_MS: u32 = 5_000;
+/// How long a wait for a condition may take, in milliseconds.
+pub const CONDITION_WITHIN_MS: u32 = 30_000;
+/// How long an entry may take to stop, and each phase of a shutdown.
+pub const STOP_WITHIN_MS: u32 = 5_000;
+/// What the kernel's store gets beyond the reservations: 16 MiB.
+pub const STORE_HEADROOM_PAGES: u32 = 4_096;
+
+/// The memory server's settings, all C83's to measure (ADR 0074, rule
+/// 10). It lends at least 64 pages at once, that rule says.
+fn memory() -> types::Memory {
+    types::Memory {
+        low_watermark_pages: 1_024,
+        reclaim_within_ms: 1_000,
+        pressure_wait_ms: 100,
+        pager_within_ms: 5_000,
+        lending_batch_pages: 64,
+    }
+}
+
+fn str(s: &str) -> Str<'static> {
+    Str::Owned(s.to_owned())
+}
+
+fn seq<T>(v: Vec<T>) -> Seq<'static, T> {
+    Seq::Owned(v)
+}
+
+/// An entry's main thread, on one core. Unless the methods say otherwise,
+/// it runs at 127, and every thread of the entry may call servers at its
+/// highest priority.
+#[derive(Clone, Debug)]
+pub struct Thread {
+    core: u16,
+    priority: u8,
+    max_priority: Option<u8>,
+    calls_at: Option<u8>,
+    budget_us: u32,
+    period_us: u32,
+}
+
+impl Thread {
+    /// A main thread on `core`, taken modulo the number of cores online.
+    /// It gets 1 ms in 20 ms.
+    pub fn on(core: u16) -> Thread {
+        Thread {
+            core,
+            priority: 127,
+            max_priority: None,
+            calls_at: None,
+            budget_us: 1_000,
+            period_us: 20_000,
+        }
+    }
+
+    pub fn priority(mut self, p: u8) -> Thread {
+        self.priority = p;
+        self
+    }
+
+    /// The highest priority of any thread of the entry. By default, the
+    /// main thread's.
+    pub fn max_priority(mut self, p: u8) -> Thread {
+        self.max_priority = Some(p);
+        self
+    }
+
+    /// The highest priority of a thread that calls a server. By default,
+    /// `max_priority`, the safe side.
+    pub fn calls_at(mut self, p: u8) -> Thread {
+        self.calls_at = Some(p);
+        self
+    }
+
+    /// `budget` microseconds in every `period`.
+    pub fn budget_us(mut self, budget: u32, period: u32) -> Thread {
+        (self.budget_us, self.period_us) = (budget, period);
+        self
+    }
+
+    fn build(&self) -> types::Thread {
+        let max_priority = self.max_priority.unwrap_or(self.priority);
+        types::Thread {
+            core: self.core,
+            priority: self.priority,
+            max_priority,
+            calls_at: self.calls_at.unwrap_or(max_priority),
+            budget_us: self.budget_us,
+            period_us: self.period_us,
+        }
+    }
+}
+
+/// One interface a grant allows: every group of it, or the ones named.
+pub fn allows(interface: Id, major: u16, groups: Option<&[&str]>) -> Allowed<'static> {
+    Allowed {
+        interface,
+        major,
+        groups: groups.map(|g| seq(g.iter().map(|g| str(g)).collect())),
+    }
+}
+
+/// A condition an entry makes: its name, the detail of the report, and how
+/// long a wait for it may take.
+#[derive(Clone, Debug)]
+struct Condition {
+    name: String,
+    detail: u32,
+    within_ms: u32,
+}
+
+/// One server the root server starts.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    /// The record's entry, less what the methods below keep apart until
+    /// [`manifest`] knows the entries before it.
+    record: types::Entry<'static>,
+    thread: Thread,
+    /// The waits the table gives, besides the default one.
+    waits: Vec<Wait<'static>>,
+    /// Whether it waits for the in-order entry before it.
+    after_previous: bool,
+    serves: Vec<types::Served<'static>>,
+    grants: Vec<types::Grant<'static>>,
+    routes: Vec<types::Route<'static>>,
+    /// The shares, or none for the main thread's own budget.
+    shares: Vec<types::Share>,
+    environment: Vec<(String, Vec<u8>)>,
+    conditions: Vec<Condition>,
+}
+
+impl Entry {
+    /// An entry that starts in its turn, once the in-order entry before it
+    /// is ready, and that is started again when it ends. It gets 1 MiB
+    /// reserved of at most 4 MiB, a piece of 256 KiB for each run in a
+    /// service piece of 512 KiB, no keep node and no keep memory.
+    pub fn server(name: &str, executable: &str) -> Entry {
+        Entry {
+            record: types::Entry {
+                name: str(name),
+                executable: str(executable),
+                role: None,
+                start: types::Start::InOrder,
+                waits: Seq::default(),
+                ready_within_ms: READY_WITHIN_MS,
+                on_late: types::OnLate::Hold,
+                jobs: types::Jobs {
+                    service_piece_bits: 19,
+                    instance_piece_bits: 18,
+                    pages: 256,
+                    limit_pages: 1_024,
+                    keep_slots_bits: 0,
+                    keep_pages: 0,
+                    cache_pages: 0,
+                    table_bits: *aspis_boot::check::TABLE_BITS.start(),
+                    shares: Seq::default(),
+                },
+                thread: Thread::on(0).build(),
+                serves: Seq::default(),
+                grants: Seq::default(),
+                routes: Seq::default(),
+                environment: Bytes::default(),
+                class: Class::Restart,
+                critical: false,
+                restart_bound: None,
+                liveness_ms: None,
+                stop_within_ms: STOP_WITHIN_MS,
+                never_debug: false,
+            },
+            thread: Thread::on(0),
+            waits: Vec::new(),
+            after_previous: true,
+            serves: Vec::new(),
+            grants: Vec::new(),
+            routes: Vec::new(),
+            shares: Vec::new(),
+            environment: Vec::new(),
+            conditions: Vec::new(),
+        }
+    }
+
+    /// Its number among the node services ([`role`]).
+    pub fn role(mut self, n: u16) -> Entry {
+        self.record.role = Some(n);
+        self
+    }
+
+    /// It starts when it is asked for, and has no default wait.
+    pub fn on_request(mut self) -> Entry {
+        self.record.start = types::Start::OnRequest;
+        self.after_previous = false;
+        self
+    }
+
+    /// Waits for `w` too.
+    pub fn waits_for(mut self, w: Wait<'static>) -> Entry {
+        self.waits.push(w);
+        self
+    }
+
+    /// Doesn't wait for the entry before it to be ready.
+    pub fn without_previous(mut self) -> Entry {
+        self.after_previous = false;
+        self
+    }
+
+    pub fn ready_within_ms(mut self, ms: u32) -> Entry {
+        self.record.ready_within_ms = ms;
+        self
+    }
+
+    /// The boot goes on when it isn't ready in time.
+    pub fn may_be_late(mut self) -> Entry {
+        self.record.on_late = types::OnLate::GoOn;
+        self
+    }
+
+    /// The sizes of its service piece and of each run's, as powers of two.
+    pub fn pieces(mut self, service_bits: u8, instance_bits: u8) -> Entry {
+        self.record.jobs.service_piece_bits = service_bits;
+        self.record.jobs.instance_piece_bits = instance_bits;
+        self
+    }
+
+    /// The pages reserved for each run, and the most it may hold.
+    pub fn pages(mut self, pages: u32, limit: u32) -> Entry {
+        self.record.jobs.pages = pages;
+        self.record.jobs.limit_pages = limit;
+        self
+    }
+
+    /// A keep node of 2^`slots_bits` slots.
+    pub fn keep_slots(mut self, slots_bits: u8) -> Entry {
+        self.record.jobs.keep_slots_bits = slots_bits;
+        self
+    }
+
+    /// A keep memory object of `pages`.
+    pub fn keep_pages(mut self, pages: u32) -> Entry {
+        self.record.jobs.keep_pages = pages;
+        self
+    }
+
+    /// A share of `core`: `budget` microseconds in every `period`. An
+    /// entry that gives none gets its main thread's budget as its share.
+    pub fn share(mut self, core: u16, budget: u32, period: u32) -> Entry {
+        self.shares.push(share(core, budget, period));
+        self
+    }
+
+    pub fn thread(mut self, t: Thread) -> Entry {
+        self.thread = t;
+        self
+    }
+
+    /// Serves `name` on its main thread, at priority `at`.
+    pub fn serves(self, name: &str, at: u8) -> Entry {
+        self.served(name, at, true)
+    }
+
+    /// Serves `name` on another thread, at priority `at`.
+    pub fn serves_on_another_thread(self, name: &str, at: u8) -> Entry {
+        self.served(name, at, false)
+    }
+
+    fn served(mut self, name: &str, serves_at: u8, by_main: bool) -> Entry {
+        self.serves.push(types::Served {
+            name: str(name),
+            serves_at,
+            by_main,
+            passive: false,
+        });
+        self
+    }
+
+    /// The bind grant `name`, for the endpoint `endpoint` of `manager`,
+    /// labeled with the entry's own name.
+    pub fn grant(
+        mut self,
+        name: &str,
+        manager: &str,
+        endpoint: &str,
+        role: Option<u32>,
+        allows: Vec<Allowed<'static>>,
+    ) -> Entry {
+        self.grants.push(types::Grant {
+            name: str(name),
+            manager: str(manager),
+            endpoint: str(endpoint),
+            object: None,
+            role,
+            label: self.record.name.clone(),
+            allows: seq(allows),
+        });
+        self
+    }
+
+    /// The capability `name` for `resource`, one that needs nothing more.
+    pub fn route(self, name: &str, resource: Resource) -> Entry {
+        self.routed(name, resource, None, None)
+    }
+
+    /// Scheduling control of `core`.
+    pub fn sched_control(self, name: &str, core: u16) -> Entry {
+        self.routed(name, Resource::SchedControl, Some(core), None)
+    }
+
+    /// The session number `number` that the entry `by` offers.
+    pub fn offered(self, name: &str, by: &str, number: u16, interface: Id, major: u16) -> Entry {
+        let offer = types::Offer {
+            by: str(by),
+            number,
+            interface,
+            major,
+        };
+        self.routed(name, Resource::Offered, None, Some(offer))
+    }
+
+    fn routed(
+        mut self,
+        name: &str,
+        resource: Resource,
+        core: Option<u16>,
+        offer: Option<types::Offer<'static>>,
+    ) -> Entry {
+        self.routes.push(types::Route {
+            name: str(name),
+            resource,
+            core,
+            offer,
+        });
+        self
+    }
+
+    /// Sets a variable of its environment (`aspis_boot::env`).
+    pub fn env(mut self, name: &str, value: impl AsRef<[u8]>) -> Entry {
+        self.environment
+            .push((name.to_owned(), value.as_ref().to_vec()));
+        self
+    }
+
+    /// What its end means. An entry of class reboot is critical (ADR 0082,
+    /// rule 1).
+    pub fn class(mut self, c: Class) -> Entry {
+        self.record.class = c;
+        self.record.critical |= c == Class::Reboot;
+        self
+    }
+
+    pub fn critical(mut self) -> Entry {
+        self.record.critical = true;
+        self
+    }
+
+    /// At most `restarts` within `window_ms`, the first after
+    /// `backoff_ms`.
+    pub fn restart_bound(mut self, restarts: u32, window_ms: u32, backoff_ms: u32) -> Entry {
+        self.record.restart_bound = Some(types::RestartBound {
+            restarts,
+            window_ms,
+            backoff_ms,
+        });
+        self
+    }
+
+    pub fn liveness_ms(mut self, ms: u32) -> Entry {
+        self.record.liveness_ms = Some(ms);
+        self
+    }
+
+    pub fn stop_within_ms(mut self, ms: u32) -> Entry {
+        self.record.stop_within_ms = ms;
+        self
+    }
+
+    /// Never dumped, and never debugged. Nothing honors it yet (C49).
+    pub fn never_debug(mut self) -> Entry {
+        self.record.never_debug = true;
+        self
+    }
+
+    /// The condition `name` holds from its first report with `detail` to
+    /// the end of that run.
+    pub fn condition(mut self, name: &str, detail: u32) -> Entry {
+        self.conditions.push(Condition {
+            name: name.to_owned(),
+            detail,
+            within_ms: CONDITION_WITHIN_MS,
+        });
+        self
+    }
+
+    /// The record's entry, `previous` being the in-order entry before it.
+    fn build(self, previous: Option<&Str<'static>>) -> types::Entry<'static> {
+        let thread = self.thread.build();
+        let mut r = self.record;
+        let first = previous
+            .filter(|_| self.after_previous)
+            .map(|p| Wait::Ready(p.clone()));
+        r.waits = seq(first.into_iter().chain(self.waits).collect());
+        r.serves = seq(self.serves);
+        r.grants = seq(self.grants);
+        r.routes = seq(self.routes);
+        r.jobs.shares = seq(if self.shares.is_empty() {
+            vec![share(thread.core, thread.budget_us, thread.period_us)]
+        } else {
+            self.shares
+        });
+        r.thread = thread;
+        let mut page = [0; env::MAX];
+        let mut w = env::Writer::new(&mut page);
+        for (name, value) in self.environment {
+            assert!(
+                env::get(w.written(), &name).is_none(),
+                "{}: {name} is set twice",
+                &*r.name
+            );
+            w.set(&name, value.into_iter())
+                .unwrap_or_else(|e| panic!("{}: {name}: {e:?}", &*r.name));
+        }
+        r.environment = Bytes::Owned(w.finish().to_vec());
+        r
+    }
+}
+
+/// Waits for the entry `name` to be ready.
+pub fn ready(name: &str) -> Wait<'static> {
+    Wait::Ready(str(name))
+}
+
+/// Waits for the condition `name`.
+pub fn condition(name: &str) -> Wait<'static> {
+    Wait::Condition(str(name))
+}
+
+fn share(core: u16, budget_us: u32, period_us: u32) -> types::Share {
+    types::Share {
+        core,
+        budget_us,
+        period_us,
+    }
+}
+
+/// The manifest of `entries`, in start order.
+pub fn manifest(entries: Vec<Entry>) -> types::Manifest<'static> {
+    let mut conditions = Vec::new();
+    let mut previous = None;
+    let mut records = Vec::new();
+    for e in entries {
+        for c in &e.conditions {
+            conditions.push(types::Condition {
+                name: str(&c.name),
+                entry: e.record.name.clone(),
+                detail: c.detail,
+                within_ms: c.within_ms,
+            });
+        }
+        let r = e.build(previous.as_ref());
+        if r.start == types::Start::InOrder {
+            previous = Some(r.name.clone());
+        }
+        records.push(r);
+    }
+    types::Manifest {
+        entries: seq(records),
+        conditions: seq(conditions),
+        store_headroom_pages: STORE_HEADROOM_PAGES,
+        memory: memory(),
+        shutdown: types::Shutdown { phase_ms: phases() },
+        watchdog_ms: None,
+        trusted_core: None,
+    }
+}
+
+/// The same deadline for each phase of a shutdown, until C72 sets them.
+fn phases() -> Array<'static, u32, { consts::PHASES }> {
+    Array(seq(vec![STOP_WITHIN_MS; consts::PHASES as usize]))
+}

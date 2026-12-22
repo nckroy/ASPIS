@@ -106,6 +106,13 @@ pub const INTERFACES: &[RepoInterface] = &[
     // `[local]` interface (C18).
     repo_interface!("aspis.bind", "interfaces/aspis/bind", 1, [0]),
     repo_interface!("aspis.bind.grants", "interfaces/aspis/bind/grants", 1, [0]),
+    // The boot manifest, types alone (C19).
+    repo_interface!(
+        "aspis.boot.manifest",
+        "interfaces/aspis/boot/manifest",
+        1,
+        [0]
+    ),
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(

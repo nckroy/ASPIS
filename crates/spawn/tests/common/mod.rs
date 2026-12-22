@@ -262,6 +262,13 @@ pub struct World {
     /// The untouched pages, by object and page, while [`World::residency`]
     /// is on.
     pub lazy: BTreeSet<(ObjId, u64)>,
+    /// The pages, by object and page, that a window in the spawner's space
+    /// was ever writable for.
+    pub writable: BTreeSet<(ObjId, u64)>,
+    /// Those of them that a write through a window changed. With
+    /// [`World::residency`] on, a write of zeros to an untouched page
+    /// counts too.
+    pub dirty: BTreeSet<(ObjId, u64)>,
     /// Whether the spawner's space has the root server's shape
     /// ([`World::root_server`]): a root CNode of radix 7 behind a 50-bit
     /// guard, its slots `Loc::Spawner(r)` by root slot, which every
@@ -641,6 +648,9 @@ impl World {
                 return;
             };
             let from = (page * 4096) as usize;
+            if untouched || data[from..from + 4096] != *host {
+                self.dirty.insert((m.object, page));
+            }
             for (d, &h) in data[from..from + 4096].iter_mut().zip(host) {
                 *d = if untouched && h == POISON { 0 } else { h };
             }
@@ -946,6 +956,10 @@ impl World {
                 };
                 if space == self.own_space {
                     self.window_in(&m);
+                    if rights & W != 0 {
+                        self.writable
+                            .extend((offset..offset + pages).map(|p| (o, p)));
+                    }
                 }
                 self.mappings.push(m);
                 Ok(())

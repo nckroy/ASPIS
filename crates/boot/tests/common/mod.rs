@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A manifest that passes every check, for the tests to change one thing
+//! of. It uses every part of the record.
+
+#![allow(dead_code)]
+
+use aspis_boot::manifest::types::*;
+use aspis_object_id::well_known;
+use idl_rt::view::{Array, Bytes, Seq, Str};
+use idl_rt::wire::Id;
+
+/// The entries of [`manifest`], by their place.
+pub const STORE: usize = 0;
+pub const DRIVER: usize = 1;
+pub const GATE: usize = 2;
+pub const CLIENT: usize = 3;
+
+/// A sequence for the test's life: without the runtime's `alloc` feature,
+/// a sequence to encode is a slice.
+pub fn seq<T>(v: Vec<T>) -> Seq<'static, T> {
+    Seq::Slice(v.leak())
+}
+
+pub fn s(s: &str) -> Str<'static> {
+    Str::Borrowed(s.to_owned().leak())
+}
+
+/// An interface's object ID, for grants and offers.
+pub fn interface(n: u8) -> Id {
+    let mut id = aspis_boot::manifest::ID;
+    id[23] = n;
+    id
+}
+
+pub fn share(core: u16, budget_us: u32, period_us: u32) -> Share {
+    Share {
+        core,
+        budget_us,
+        period_us,
+    }
+}
+
+pub fn served(name: &str, serves_at: u8) -> Served<'static> {
+    Served {
+        name: s(name),
+        serves_at,
+        by_main: true,
+        passive: false,
+    }
+}
+
+pub fn allowed(n: u8, major: u16, groups: Option<Vec<&str>>) -> Allowed<'static> {
+    Allowed {
+        interface: interface(n),
+        major,
+        groups: groups.map(|g| seq(g.into_iter().map(s).collect())),
+    }
+}
+
+pub fn grant(name: &str, manager: &str, endpoint: &str) -> Grant<'static> {
+    Grant {
+        name: s(name),
+        manager: s(manager),
+        endpoint: s(endpoint),
+        object: None,
+        role: None,
+        label: s("a client"),
+        allows: seq(vec![allowed(1, 1, None)]),
+    }
+}
+
+pub fn route(name: &str, resource: Resource) -> Route<'static> {
+    Route {
+        name: s(name),
+        resource,
+        core: None,
+        offer: None,
+    }
+}
+
+pub fn offered(name: &str, by: &str, number: u16, n: u8) -> Route<'static> {
+    Route {
+        offer: Some(Offer {
+            by: s(by),
+            number,
+            interface: interface(n),
+            major: 1,
+        }),
+        ..route(name, Resource::Offered)
+    }
+}
+
+/// An entry that needs nobody, on core 1, with 5% of it.
+pub fn entry(name: &str) -> Entry<'static> {
+    Entry {
+        name: s(name),
+        executable: s("server"),
+        role: None,
+        start: Start::InOrder,
+        waits: Seq::default(),
+        ready_within_ms: 5_000,
+        on_late: OnLate::Hold,
+        jobs: Jobs {
+            service_piece_bits: 18,
+            instance_piece_bits: 17,
+            pages: 128,
+            limit_pages: 512,
+            keep_slots_bits: 0,
+            keep_pages: 0,
+            cache_pages: 0,
+            table_bits: 8,
+            shares: seq(vec![share(1, 1_000, 20_000)]),
+        },
+        thread: Thread {
+            core: 1,
+            priority: 100,
+            max_priority: 100,
+            calls_at: 100,
+            budget_us: 1_000,
+            period_us: 20_000,
+        },
+        serves: Seq::default(),
+        grants: Seq::default(),
+        routes: Seq::default(),
+        environment: Bytes::default(),
+        class: Class::Restart,
+        critical: false,
+        restart_bound: None,
+        liveness_ms: None,
+        stop_within_ms: 5_000,
+        never_debug: false,
+    }
+}
+
+/// The entries: a manager, a driver that starts on request, one that makes
+/// a condition, and one that needs all three.
+pub fn entries() -> Vec<Entry<'static>> {
+    let mut store = entry("store");
+    store.role = Some(well_known::CATALOG);
+    store.serves = seq(vec![
+        served("main", 100),
+        Served {
+            by_main: false,
+            ..served("other", 120)
+        },
+    ]);
+    store.thread.max_priority = 120;
+    store.jobs.keep_slots_bits = 5;
+    store.jobs.keep_pages = 4;
+    store.routes = seq(vec![
+        route("pool", Resource::Pool),
+        Route {
+            core: Some(3),
+            ..route("control", Resource::SchedControl)
+        },
+    ]);
+
+    let mut driver = entry("driver");
+    driver.start = Start::OnRequest;
+    driver.waits = seq(vec![Wait::Ready(s("store"))]);
+
+    let mut gate = entry("gate");
+    gate.waits = seq(vec![Wait::Ready(s("store"))]);
+    gate.routes = seq(vec![route("seed", Resource::Seed)]);
+    gate.class = Class::Reboot;
+    gate.critical = true;
+    gate.never_debug = true;
+    gate.liveness_ms = Some(1_000);
+
+    let mut client = entry("client");
+    client.waits = seq(vec![
+        Wait::Condition(s("open")),
+        Wait::Ready(s("driver")),
+        Wait::Ready(s("gate")),
+    ]);
+    client.on_late = OnLate::GoOn;
+    client.grants = seq(vec![Grant {
+        object: Some(interface(9)),
+        role: Some(7),
+        allows: seq(vec![
+            allowed(1, 1, Some(vec!["read", "write"])),
+            allowed(1, 2, None),
+            allowed(2, 1, None),
+        ]),
+        ..grant("files", "store", "main")
+    }]);
+    client.routes = seq(vec![offered("session", "store", 0, 3)]);
+    client.environment = Bytes::Borrowed(b"log=debug\0level=2\0");
+    client.class = Class::Once;
+    client.restart_bound = Some(RestartBound {
+        restarts: 3,
+        window_ms: 60_000,
+        backoff_ms: 100,
+    });
+    client.jobs.shares = seq(vec![share(1, 1_000, 20_000), share(2, 1_000, 50_000)]);
+
+    vec![store, driver, gate, client]
+}
+
+pub fn condition(name: &str, entry: &str) -> Condition<'static> {
+    Condition {
+        name: s(name),
+        entry: s(entry),
+        detail: 1,
+        within_ms: 30_000,
+    }
+}
+
+/// The manifest of `entries`, with the condition `open` if there is an
+/// entry `gate` to make it.
+pub fn manifest_of(entries: Vec<Entry<'static>>) -> Manifest<'static> {
+    let conditions = entries
+        .iter()
+        .filter(|e| &*e.name == "gate")
+        .take(1)
+        .map(|_| condition("open", "gate"))
+        .collect();
+    Manifest {
+        entries: seq(entries),
+        conditions: seq(conditions),
+        store_headroom_pages: 4_096,
+        memory: Memory {
+            low_watermark_pages: 1_024,
+            reclaim_within_ms: 1_000,
+            pressure_wait_ms: 100,
+            pager_within_ms: 5_000,
+            lending_batch_pages: 64,
+        },
+        shutdown: Shutdown {
+            phase_ms: Array(seq((1..=9).map(|n| n * 1_000).collect())),
+        },
+        watchdog_ms: Some(10_000),
+        trusted_core: Some(3),
+    }
+}
+
+pub fn manifest() -> Manifest<'static> {
+    manifest_of(entries())
+}

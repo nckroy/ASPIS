@@ -29,6 +29,7 @@ members = [
     "crates/elf",
     "crates/startup-block",
     "crates/spawn",
+    "crates/boot",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -47,6 +48,7 @@ members = [
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",
+    "tools/boot-manifest",
     "tools/idlc",
     "tools/logo",
     "xtask",
@@ -96,6 +98,10 @@ aspis-elf = { path = "crates/elf" }
 # specification K65; C17b).
 aspis-startup-block = { path = "crates/startup-block" }
 kmsg = { path = "crates/kmsg" }
+aspis-spawn = { path = "crates/spawn" }
+# The root server's boot logic: the boot manifest's checks and the
+# environment, which the build and the root server share (ADR 0073; C19).
+aspis-boot = { path = "crates/boot" }
 kvm = { path = "crates/kvm" }
 kjob = { path = "crates/kjob" }
 initfs = { path = "crates/initfs" }

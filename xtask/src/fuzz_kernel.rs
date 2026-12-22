@@ -93,7 +93,9 @@ use aspis_kfuzz::plan::{self, ENTRY, Plan, SPACING, Shrinking};
 use aspis_kfuzz::program::{MAX_BYTES, Program};
 use aspis_kfuzz::rng::sub_seed;
 
-use crate::{Flavor, build, build_dir, initfs, ksyms, programs, qemu, root, symbolize};
+use crate::{
+    Flavor, build, build_dir, initfs, ksyms, programs, qemu, read_boot_manifest, root, symbolize,
+};
 
 /// `count` of `what`, as "1 boot" or "2 boots" ("try", "tries").
 fn n(count: impl TryInto<u64>, what: &str) -> String {
@@ -189,7 +191,15 @@ fn images_in(dir: &Path, plan: &[u8]) -> Vec<u8> {
     fs::create_dir_all(dir).unwrap();
     fs::copy(Flavor::Test.out().join("aspis.efi"), dir.join("aspis.efi"))
         .unwrap_or_else(|e| fail(format!("no test build's aspis.efi: {e}")));
-    initfs(dir, &built(), Some((ENTRY, plan.to_vec())))
+    // The test build's manifest, which has no entries: the tool ran once,
+    // for that build.
+    initfs(
+        dir,
+        Flavor::Test,
+        read_boot_manifest(Flavor::Test),
+        &built(),
+        Some((ENTRY, plan.to_vec())),
+    )
 }
 
 /// Builds the fuzzer's programs, beside a test build that is there, and

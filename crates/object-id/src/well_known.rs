@@ -148,6 +148,9 @@ pub const SEQUENCE: u16 = 0x0213;
 /// `aspis.bind.grants`, the grant minter's interface (ADR 0072, rule 5).
 /// C18 names it.
 pub const BIND_GRANTS: u16 = 0x0214;
+/// `aspis.boot.manifest`, the boot manifest's types (ADR 0073, rule 1).
+/// C19 names it.
+pub const BOOT_MANIFEST: u16 = 0x0215;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -346,7 +349,8 @@ pub const TABLE: &[Assignment] = &[
     held(STORE),
     held(SEQUENCE),
     bound(BIND_GRANTS, "aspis.bind.grants"),
-    spare(0x0215, 0x0fff),
+    bound(BOOT_MANIFEST, "aspis.boot.manifest"),
+    spare(0x0216, 0x0fff),
     row(0x1000, 0x1fff, R, Some(Class::TYPE), Use::Type, None),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),

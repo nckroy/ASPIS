@@ -146,6 +146,7 @@ tables![
     idl_rt::rpc::v1,
     aspis_interfaces::aspis::bind::v1,
     aspis_interfaces::aspis::bind::grants::v1,
+    aspis_interfaces::aspis::boot::manifest::v1,
     aspis_interfaces::aspis::catalog::v1,
     aspis_interfaces::aspis::kernel::fault::v1,
     aspis_interfaces::aspis::kernel::memory_request::v1,

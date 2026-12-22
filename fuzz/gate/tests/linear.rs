@@ -770,6 +770,50 @@ fn depth_is_limited() {
     });
 }
 
+/// A stored interface's values, up to the length its wire grammar judges
+/// ([`STORED_GRAMMAR_MAX`](fuzz_gate::idl_targets::STORED_GRAMMAR_MAX)),
+/// get a verdict within the wire grammars' limits, with twice room: 200
+/// generated values of each type, whole or cut to that length.
+#[test]
+fn stored_values_are_judged_up_to_their_length() {
+    use fuzz_gate::idl_targets::{STORED, STORED_GRAMMAR_MAX, judging_grammar};
+    let _turn = serial();
+    common::on_big_stack(|| {
+        for name in STORED {
+            let i = fuzz_gate::idl_repo::LOADED
+                .iter()
+                .find(|i| i.repo.name == *name)
+                .unwrap();
+            let s = idl::schema::Schema::new(&i.checked, i.version());
+            let g = judging_grammar(i, i.version(), STORED_GRAMMAR_MAX).unwrap();
+            assert!(judging_grammar(i, i.version(), STORED_GRAMMAR_MAX + 1).is_none());
+            let mut worst = (0, String::new());
+            for top in s.tops() {
+                let rule = s.top_rule(top);
+                let r = g.rule(&rule).unwrap();
+                for k in 0..200 {
+                    let mut src = fuzz_gate::generate::SplitMix64(k);
+                    let choices: Vec<u8> = (0..512)
+                        .flat_map(|_| src.next_u64().to_le_bytes())
+                        .collect();
+                    let Some(v) = idl::fuzz::generate(&s, top, &choices) else {
+                        continue;
+                    };
+                    let mut octets = idl::value::encode(&s, top, &v, true).octets;
+                    octets.truncate(STORED_GRAMMAR_MAX);
+                    let whole = fuzz_gate::WIRE_LIMITS.steps_max;
+                    let mut left = whole;
+                    let verdict = g.matches_within(r, &octets, None, &mut left);
+                    assert!(verdict.is_ok(), "{rule}, seed {k}: {verdict:?}");
+                    worst = worst.max((whole - left, format!("{rule}, seed {k}")));
+                }
+            }
+            eprintln!("{name}: the costliest took {} steps: {}", worst.0, worst.1);
+            assert!(worst.0 < fuzz_gate::WIRE_LIMITS.steps_max / 2, "{worst:?}");
+        }
+    });
+}
+
 /// `idl-decode` judges its longest inputs within the limits its wire
 /// grammars match with ([`WIRE_LIMITS`](fuzz_gate::WIRE_LIMITS)), and
 /// within half its timeout in this build: for each rule each module

@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The boot manifest's writer (ADR 0073, rules 1, 2 and 8; C19).
+//!
+//! The manifest is a table in Rust, [`entries`], made with [`table`]'s
+//! constructors. [`record`] checks it with the root server's own checks
+//! (`aspis_boot::check`), encodes it, and decodes what it wrote. The same
+//! table and programs give the same octets on every run (ADR 0038).
+//!
+//! `cargo xtask build` runs the tool as a process, after it builds the
+//! programs, since the checks read them.
+
+pub mod entries;
+pub mod table;
+
+use std::collections::BTreeMap;
+
+use aspis_boot::check::{BANK_BITS, Cores, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums, check};
+use aspis_boot::env;
+use aspis_boot::manifest::types::{Entry, Manifest};
+use aspis_spawn::{pages, skeleton};
+
+/// The image's executables, by their names: what a spawn of each takes.
+#[derive(Clone, Debug, Default)]
+pub struct Programs(BTreeMap<String, Spawn>);
+
+impl Programs {
+    /// Adds the executable `name`, from its ELF file.
+    pub fn add(&mut self, name: &str, file: &[u8]) -> Result<(), String> {
+        let spawn = spawn_of(file).map_err(|e| format!("{name}: {e}"))?;
+        if self.0.insert(name.to_owned(), spawn).is_some() {
+            return Err(format!("{name}: given twice"));
+        }
+        Ok(())
+    }
+}
+
+/// What a spawn of `file` takes. Every entry's environment holds at least
+/// its run's number, and kernel arguments may fill its page.
+fn spawn_of(file: &[u8]) -> Result<Spawn, String> {
+    let plan = aspis_elf::plan(file).map_err(|e| e.to_string())?;
+    let pages = pages::count(&plan, file)
+        .map_err(|e| format!("{e:?}"))?
+        .needed(env::MAX as u64);
+    let records = skeleton::Records::of(&plan, true);
+    let skeleton = skeleton::watermark(records, skeleton::MAX_BITS)
+        .ok_or("its spawn makes more than a piece can hold")?;
+    Ok(Spawn { pages, skeleton })
+}
+
+/// A refusal, with the entry's name.
+fn refused(m: &Manifest<'_>, r: Refusal) -> String {
+    match r.entry.and_then(|i| m.entries.iter().nth(i)) {
+        Some(e) => format!("the entry {} {}", &*e.name, r.reason),
+        None => format!("the manifest {}", r.reason),
+    }
+}
+
+/// Checks `m` for a root server of `flavor` and for every number of cores,
+/// and returns its record and what it takes. `programs` are the image's.
+pub fn record(
+    m: &Manifest<'_>,
+    flavor: Flavor,
+    programs: &Programs,
+) -> Result<(Vec<u8>, Sums), String> {
+    let sums = check(
+        m,
+        &Inputs {
+            executable: &|name| programs.0.contains_key(name),
+            cores: Cores::Any,
+            flavor,
+            spawn: Some(&|e: &Entry<'_>| programs.0.get(&*e.executable).copied()),
+        },
+    )
+    .map_err(|r| refused(m, r))?;
+    let len = aspis_boot::encoded_len(m).map_err(|e| format!("encoding: {e:?}"))?;
+    let mut octets = vec![0; len];
+    aspis_boot::encode(m, &mut octets).map_err(|e| format!("encoding: {e:?}"))?;
+    let back = aspis_boot::decode(&octets).map_err(|e| format!("its own record: {e:?}"))?;
+    if back != *m {
+        return Err("its own record decodes to another manifest".to_owned());
+    }
+    Ok((octets, sums))
+}
+
+/// The line the build prints for a record.
+pub fn summary(m: &Manifest<'_>, sums: &Sums) -> String {
+    format!(
+        "{} entries; service pieces {} KiB of {}; pages {} of {MAX_PAGES}",
+        m.entries.len(),
+        sums.bank >> 10,
+        (1u64 << BANK_BITS) >> 10,
+        sums.pages,
+    )
+}

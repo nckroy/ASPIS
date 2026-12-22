@@ -226,6 +226,7 @@
 )]
 
 pub mod debug;
+pub mod pages;
 pub mod skeleton;
 mod windows;
 
@@ -1002,43 +1003,16 @@ impl<'b> Session<'_, '_, 'b> {
             }
             None => DEFAULT_STACK,
         };
-        let tls_end = plan
-            .tls()
-            .map_or(Some(0), |t| t.offset().checked_add(t.memsz));
-        let tp_pages = tls_end
-            .and_then(aspis_startup_block::layout::tp_pages)
-            .ok_or(SpawnError::BadExecutable(aspis_elf::Error::BadTls))?;
-        self.area = StartArea::new(tp_pages, stack)
+        // What the start writes: each clone, each zero-filled part a
+        // relocation writes into, the thread-pointer area and the IPC
+        // buffer's page, each through a window ([`pages`]).
+        let count = pages::count(&plan, self.windows.file(self.b.executable.len))?;
+        self.area = StartArea::new(count.tp, stack)
             .ok_or(SpawnError::BadExecutable(aspis_elf::Error::StackTooLarge))?;
 
-        // The windows the start maps: each clone, each zero-filled part a
-        // relocation writes into, the thread-pointer area and the IPC
-        // buffer's page.
-        let file = self.windows.file(self.b.executable.len);
-        for r in aspis_elf::relocations(&plan, file) {
-            let r = r.map_err(SpawnError::BadExecutable)?;
-            for (i, s) in plan.segments().iter().enumerate() {
-                let l = Load::of(s);
-                let end = l.zero_start() + l.zero * PAGE;
-                if l.zero > 0
-                    && r.offset.saturating_add(8) > l.zero_start()
-                    && r.offset < end
-                    && let Some(z) = self.zero_windows.get_mut(i)
-                {
-                    *z = true;
-                }
-            }
-        }
-        let mut need = tp_pages + 1;
-        for (i, s) in plan.segments().iter().enumerate() {
-            let l = Load::of(s);
-            need += l.clone;
-            if self.zero_windows.get(i).copied().unwrap_or(false) {
-                need += l.zero;
-            }
-        }
-        self.need = need;
-        if need > self.windows.room() {
+        self.zero_windows = count.zero_windows;
+        self.need = count.windows(0);
+        if self.need > self.windows.room() {
             return Err(SpawnError::WindowTooSmall);
         }
         Ok(())
@@ -1140,8 +1114,7 @@ impl<'b> Session<'_, '_, 'b> {
         if len > 0 {
             skeleton::watermark(Records::of(&self.plan, true), self.b.memory.bits)
                 .ok_or(SpawnError::MemoryTooSmall)?;
-            let pages = len.div_ceil(PAGE);
-            if self.need + pages > self.windows.room() {
+            if self.need + pages::environment_pages(len) > self.windows.room() {
                 return Err(SpawnError::WindowTooSmall);
             }
         }

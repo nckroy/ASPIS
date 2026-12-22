@@ -497,9 +497,15 @@ fn decode_frames_pick_what_c07_picks() {
 }
 
 /// Rules whose worst-case body doesn't fit idl-rt's 16 KiB cap with 1 KiB
-/// to spare, so `idl-decode` can't reach their upper range: none. Their
-/// frames are C18's and C29's targets.
-const OUT_OF_REACH: &[&str] = &[];
+/// to spare, so `idl-decode` can't reach their upper range. All are the
+/// boot manifest's (C19), which no message carries
+/// (`idl_targets::STORED`): the root server reads it from the initial
+/// image, whose digest covers it. C19's `boot-manifest` target is to read
+/// longer ones.
+const OUT_OF_REACH: &[&str] = &[
+    "aspis.boot.manifest 1.0 t-entry",
+    "aspis.boot.manifest 1.0 t-manifest",
+];
 
 #[test]
 fn every_body_fits_the_decode_limit() {

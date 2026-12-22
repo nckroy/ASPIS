@@ -405,32 +405,99 @@ fn verify_fonts(dir: &Path) {
     }
 }
 
-/// The boot manifest's placeholder, the same in both flavors. Its format
-/// is the root server's decision (D40), so it lists nothing yet. The
-/// image's `root-server` entry is found by its reserved name, not through
-/// the manifest (ADR 0037, rule 3): the placeholder root server until C19
-/// in the production image, the test root program in the test image.
-const MANIFEST: &str = "# ASPIS boot manifest\n\
-# Its format is decided with the root server (design backlog D40).\n\
-# It lists nothing yet; the root-server entry is found by its reserved name.\n";
+/// The boot manifest's record in a flavor's output directory.
+const BOOT_MANIFEST: &str = "boot-manifest.bin";
 
-/// Builds `initfs.img` (ADR 0037) with the manifest and the flavor's
-/// built programs, each an executable entry ([`programs`]' module docs),
-/// and returns it. With `data`, it has a data entry too: its name and its
-/// octets.
-fn initfs(out: &Path, programs: &[programs::Built], data: Option<(&str, Vec<u8>)>) -> Vec<u8> {
-    let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
-    b.manifest(MANIFEST.as_bytes().to_vec());
-    if let Some((name, octets)) = data {
-        b.add(name, initfs::Kind::Data, octets)
-            .unwrap_or_else(|e| fail(format!("initfs: {name}: {e}")));
+/// Runs `tools/boot-manifest` (ADR 0073, rule 1) on a flavor's built
+/// `programs`, which its checks read, and returns the record it wrote to
+/// `build/<flavor>/boot-manifest.bin`. A test image's manifest has no
+/// entries: its root server is a test program, not the one that reads it.
+///
+/// The tool is a process, as the atlas's is, so that `xtask` doesn't link
+/// `aspis-interfaces`: `cargo xtask idl` must build when an interface
+/// doesn't.
+fn boot_manifest(flavor: Flavor, programs: &[programs::Built]) -> Vec<u8> {
+    let out = flavor.out().join(BOOT_MANIFEST);
+    let mut tool = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    tool.current_dir(root())
+        .args(["run", "--locked", "--quiet", "--release"])
+        .args(["-p", "boot-manifest", "--", "--out"])
+        .arg(&out);
+    if flavor == Flavor::Test {
+        tool.args(["--empty", "--test"]);
     }
     for p in programs {
-        let data = fs::read(&p.file).unwrap();
-        b.add(p.entry, initfs::Kind::Executable, data)
-            .unwrap_or_else(|e| fail(format!("initfs: {}: {e}", p.entry)));
+        let mut arg = std::ffi::OsString::from(format!("{}=", p.entry));
+        arg.push(&p.file);
+        tool.arg(arg);
     }
-    let img = b.build().unwrap_or_else(|e| fail(format!("initfs: {e:?}")));
+    run_cmd(&mut tool);
+    read_boot_manifest(flavor)
+}
+
+/// The record [`boot_manifest`] wrote for a flavor's build.
+fn read_boot_manifest(flavor: Flavor) -> Vec<u8> {
+    let path = flavor.out().join(BOOT_MANIFEST);
+    fs::read(&path).unwrap_or_else(|e| {
+        fail(format!(
+            "no {} build's {}: {e}",
+            flavor.name(),
+            path.display()
+        ))
+    })
+}
+
+/// Whether an initial image has an executable entry of the root server's
+/// reserved name, which the kernel starts (ADR 0037, rule 3).
+fn check_root_server(image: &initfs::Image<'_>) -> Result<(), String> {
+    match image.entry(initfs::ROOT_SERVER_NAME) {
+        Some(e) if e.kind == initfs::Kind::Executable => Ok(()),
+        _ => Err(format!(
+            "the initial image has no executable entry named {}",
+            initfs::ROOT_SERVER_NAME
+        )),
+    }
+}
+
+/// The octets of an initial image (ADR 0037) with the boot manifest's
+/// record and the built programs, each an executable entry ([`programs`]'
+/// module docs). With `data`, it has a data entry too: its name and its
+/// octets. A production image without a root server is refused (ADR 0073,
+/// rule 10).
+fn initfs_image(
+    flavor: Flavor,
+    manifest: Vec<u8>,
+    programs: &[programs::Built],
+    data: Option<(&str, Vec<u8>)>,
+) -> Result<Vec<u8>, String> {
+    let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
+    b.manifest(manifest);
+    if let Some((name, octets)) = data {
+        b.add(name, initfs::Kind::Data, octets)
+            .map_err(|e| format!("initfs: {name}: {e}"))?;
+    }
+    for p in programs {
+        let data = fs::read(&p.file).map_err(|e| format!("{}: {e}", p.file.display()))?;
+        b.add(p.entry, initfs::Kind::Executable, data)
+            .map_err(|e| format!("initfs: {}: {e}", p.entry))?;
+    }
+    let img = b.build().map_err(|e| format!("initfs: {e:?}"))?;
+    if flavor == Flavor::Production {
+        let image = initfs::Image::parse(&img).map_err(|e| format!("initfs: {e}"))?;
+        check_root_server(&image)?;
+    }
+    Ok(img)
+}
+
+/// Builds `initfs.img` in `out` ([`initfs_image`]), and returns it.
+fn initfs(
+    out: &Path,
+    flavor: Flavor,
+    manifest: Vec<u8>,
+    programs: &[programs::Built],
+    data: Option<(&str, Vec<u8>)>,
+) -> Vec<u8> {
+    let img = initfs_image(flavor, manifest, programs, data).unwrap_or_else(|e| fail(e));
     fs::write(out.join("initfs.img"), &img).unwrap();
     img
 }
@@ -438,8 +505,8 @@ fn initfs(out: &Path, programs: &[programs::Built], data: Option<(&str, Vec<u8>)
 /// Builds `aspis.efi` and `initfs.img` into `build/<flavor>/`, with the
 /// kernel interface library they embed and the user programs, in this
 /// order: the library, the kernel, the kernel's symbol table and build ID,
-/// the programs, the initial image, the stub (ADR 0035, rule 3; ADR 0061,
-/// rule 2).
+/// the programs, the boot manifest, the initial image, the stub (ADR 0035,
+/// rule 3; ADR 0061, rule 2).
 pub fn build(flavor: Flavor) -> PathBuf {
     let out = flavor.out();
     fs::create_dir_all(&out).unwrap();
@@ -475,9 +542,10 @@ pub fn build(flavor: Flavor) -> PathBuf {
     // under the `user` profile's fat LTO, into build/<flavor>/programs.
     let built = programs::build(flavor, programs::programs(flavor));
 
-    // 4. The initial image, with the programs, and its digest (ADR 0040,
-    // rule 1).
-    let img = initfs(&out, &built, None);
+    // 4. The boot manifest, and the initial image, with it and the
+    // programs, and its digest (ADR 0040, rule 1).
+    let manifest = boot_manifest(flavor, &built);
+    let img = initfs(&out, flavor, manifest, &built, None);
     let digest = initfs::image_digest(&img);
     fs::write(out.join("initfs.sha512"), digest).unwrap();
 
@@ -769,7 +837,8 @@ fn check_test_markers() {
 /// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
 /// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
 /// (`hlt #0xf000`) in what it loads
-/// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]).
+/// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]). Fails too if
+/// `initfs.img` has no root server (ADR 0073, rule 10).
 fn check_production() {
     let out = Flavor::Production.out();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
@@ -803,6 +872,10 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
     if holds(&code, svc_uart()) {
         return Err(format!("{name} holds the test builds' UART read's svc"));
+    }
+    if name == "initfs.img" {
+        let image = initfs::Image::parse(bytes).map_err(|e| format!("{name}: {e}"))?;
+        check_root_server(&image)?;
     }
     Ok(())
 }
@@ -914,6 +987,10 @@ fn test(host_only: bool) {
                 "aspis-startup-block",
                 "-p",
                 "aspis-spawn",
+                "-p",
+                "aspis-boot",
+                "-p",
+                "boot-manifest",
                 "-p",
                 "initfs",
                 "-p",
@@ -1682,6 +1759,10 @@ fn lint() {
         "-p",
         "aspis-spawn",
         "-p",
+        "aspis-boot",
+        "-p",
+        "boot-manifest",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -1784,7 +1865,8 @@ fn lint() {
     // aspis-call, the call protocol every server and client runs (C18),
     // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
-    // and workers run (C71).
+    // and workers run (C71), and aspis-boot, the root server's boot logic
+    // (C19).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -1797,7 +1879,7 @@ fn lint() {
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
             .args(["-p", "aspis-session"])
-            .args(["-p", "aspis-kfuzz"])
+            .args(["-p", "aspis-kfuzz", "-p", "aspis-boot"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",
@@ -1954,11 +2036,12 @@ mod tests {
         assert!(reassemble_core("core: 00000000 7f45\n").is_err());
     }
 
-    /// An initial image with one executable entry, `x`.
+    /// An initial image with one executable entry, the root server.
     fn image_with(program: Vec<u8>) -> Vec<u8> {
         let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
         b.manifest(b"manifest".to_vec());
-        b.add("x", initfs::Kind::Executable, program).unwrap();
+        b.add(initfs::ROOT_SERVER_NAME, initfs::Kind::Executable, program)
+            .unwrap();
         b.build().unwrap()
     }
 
@@ -2023,6 +2106,50 @@ mod tests {
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
         assert!(e.starts_with("initfs.img: "), "{e}");
+    }
+
+    /// A production image must have a root server, an executable of the
+    /// reserved name (ADR 0073, rule 10): both the build's step and the
+    /// check of the finished image refuse one without it.
+    #[test]
+    fn a_production_image_has_a_root_server() {
+        let why = "no executable entry named root-server";
+        let clean = Writer::program().build();
+        // The finished image: no entry, and a program of another name. The
+        // builder refuses the reserved name for anything but a program.
+        let image = |name: Option<&str>| {
+            let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+            b.manifest(b"manifest".to_vec());
+            if let Some(name) = name {
+                b.add(name, initfs::Kind::Executable, clean.clone())
+                    .unwrap();
+            }
+            b.build().unwrap()
+        };
+        for name in [None, Some("root-servers")] {
+            let e = production_image("initfs.img", &image(name)).unwrap_err();
+            assert!(e.contains(why), "{name:?}: {e}");
+        }
+
+        // The build's step. A test image isn't held to it.
+        let file = build_dir().join("xtask-test-root-server.elf");
+        fs::create_dir_all(build_dir()).unwrap();
+        fs::write(&file, &clean).unwrap();
+        let built = |entry| programs::Built {
+            entry,
+            file: file.clone(),
+        };
+        let make = |flavor, programs: &[programs::Built]| {
+            initfs_image(flavor, b"manifest".to_vec(), programs, None)
+        };
+        for programs in [vec![], vec![built("root-servers")]] {
+            let e = make(Flavor::Production, &programs).unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert!(make(Flavor::Test, &programs).is_ok());
+        }
+        let img = make(Flavor::Production, &[built(initfs::ROOT_SERVER_NAME)]).unwrap();
+        assert_eq!(production_image("initfs.img", &img), Ok(()));
+        fs::remove_file(&file).unwrap();
     }
 
     /// The test image's check: each test program carries the marker in

@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The production manifest's entries, in start order. Each file belongs
+//! to the chunk that builds its servers, so two chunks don't edit one
+//! table.
+
+mod bootfb;
+mod devices;
+mod entropy;
+mod memory;
+mod names;
+mod storage;
+
+use crate::table::Entry;
+
+/// Every entry of a production image, in M3's order (ADR 0073, rule 3).
+pub fn production() -> Vec<Entry> {
+    [
+        entropy::entries(),
+        memory::entries(),
+        devices::entries(),
+        bootfb::entries(),
+        storage::entries(),
+        names::entries(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}

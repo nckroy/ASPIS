@@ -14,8 +14,9 @@
 //! Which interfaces are here: `aspis.bind`, through which a client gets a
 //! session, and the `[local]` interfaces of the grant minter
 //! (`aspis.bind.grants`) and the manager session (`aspis.manager`), which
-//! C18 writes (ADR 0072); `aspis.catalog`, the design note's example, which
-//! C51 replaces; the `[local]` interfaces of messages the kernel sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! C18 writes (ADR 0072); `aspis.boot.manifest`, the types of the boot
+//! manifest and no methods (ADR 0073, C19); `aspis.catalog`, the design
+//! note's example, which C51 replaces; the `[local]` interfaces of messages the kernel sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-boot"
+description = "The root server's boot logic: the boot manifest's checks and the environment (ADR 0073)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/check 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[dependencies]
+# The manifest's types and codecs (`aspis.boot.manifest`).
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# Which numbers are node services' (ADR 0070, rule 5).
+aspis-object-id.workspace = true
+# The rule for a capability's name, and the most a process gets.
+aspis-startup-block.workspace = true
+# The kernel arguments' keys and values.
+kargs.workspace = true
+# The sizes of the kernel's objects, as retype makes them.
+kmem.workspace = true
+# The kernel's own check of a core's shares, so the manifest's is the same.
+ksched.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "check"
+path = "tests/check.rs"
+
+[[test]]
+name = "record"
+path = "tests/record.rs"
+
+[[test]]
+name = "env"
+path = "tests/env.rs"

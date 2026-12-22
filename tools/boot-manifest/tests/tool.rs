@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The tool: the production table, what the table's constructors fill in,
+//! the refusals, and the process `cargo xtask build` runs.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use aspis_boot::check::{Flavor, MAX_PAGES};
+use aspis_boot::manifest::types::{self, Manifest};
+use aspis_boot::{decode, env};
+use aspis_elf::writer::Writer;
+use boot_manifest::table::{
+    Allowed, Class, Entry, Resource, STORE_HEADROOM_PAGES, Thread, Wait, allows, condition,
+    manifest, ready, role,
+};
+use boot_manifest::{Programs, entries, record};
+
+/// Programs of the names `names`, each the ELF writer's small program.
+fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
+    let mut p = Programs::default();
+    for n in names {
+        p.add(n, &Writer::program().build()).expect("a program");
+    }
+    p
+}
+
+fn allowed(major: u16) -> Allowed<'static> {
+    allows(aspis_boot::manifest::ID, major, Some(&["read"]))
+}
+
+/// A table that uses every constructor.
+fn table() -> Vec<Entry> {
+    vec![
+        Entry::server("store", "server")
+            .role(role::CATALOG)
+            .thread(
+                Thread::on(0)
+                    .priority(100)
+                    .max_priority(120)
+                    .calls_at(90)
+                    .budget_us(1_000, 25_000),
+            )
+            .serves("main", 100)
+            .serves_on_another_thread("other", 120)
+            .keep_slots(5)
+            .keep_pages(4)
+            .condition("open", 1)
+            .env("log", "debug")
+            .env("level", "2"),
+        Entry::server("driver", "server")
+            .on_request()
+            .waits_for(ready("store"))
+            .thread(Thread::on(1)),
+        Entry::server("client", "other")
+            .thread(Thread::on(1).priority(90))
+            .share(1, 2_000, 20_000)
+            .waits_for(ready("driver"))
+            .waits_for(condition("open"))
+            .grant("files", "store", "main", Some(7), vec![allowed(1)])
+            .offered("session", "store", 0, aspis_boot::manifest::ID, 1)
+            .route("seed", Resource::Seed)
+            .sched_control("control", 1)
+            .pages(300, 600)
+            .pieces(20, 19)
+            .ready_within_ms(9_000)
+            .stop_within_ms(1_500)
+            .restart_bound(3, 60_000, 100)
+            .liveness_ms(1_000)
+            .may_be_late(),
+        Entry::server("gate", "other")
+            .without_previous()
+            .thread(Thread::on(2))
+            .class(Class::Reboot)
+            .never_debug(),
+        Entry::server("last", "other")
+            .thread(Thread::on(2))
+            .critical(),
+    ]
+}
+
+fn find<'m>(m: &Manifest<'m>, name: &str) -> types::Entry<'m> {
+    m.entries.iter().find(|e| &*e.name == name).expect(name)
+}
+
+/// Production's table passes for both root servers, each entry's
+/// executable stood in for by a small program: the build checks the real
+/// ones.
+#[test]
+fn the_production_table_passes() {
+    let m = manifest(entries::production());
+    let names: Vec<String> = m.entries.iter().map(|e| e.executable.to_string()).collect();
+    let mut unique: Vec<&str> = names.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let p = programs(unique);
+    for flavor in [Flavor::Production, Flavor::Test] {
+        let (octets, sums) = record(&m, flavor, &p).expect("passes");
+        assert_eq!(decode(&octets).expect("decodes"), m);
+        assert!(sums.pages <= MAX_PAGES);
+    }
+}
+
+#[test]
+fn a_manifest_with_no_entries_passes() {
+    let m = manifest(Vec::new());
+    let (octets, sums) = record(&m, Flavor::Production, &Programs::default()).expect("passes");
+    let back = decode(&octets).expect("decodes");
+    assert!(back.entries.is_empty() && back.conditions.is_empty());
+    assert_eq!(sums.bank, 0);
+    assert_eq!(sums.pages, u64::from(STORE_HEADROOM_PAGES));
+}
+
+/// The record states what the table leaves out: the wait for the in-order
+/// entry before, the share, and the priorities.
+#[test]
+fn defaults_are_written_out() {
+    let made = manifest(table());
+    let (octets, _) = record(&made, Flavor::Test, &programs(["server", "other"])).expect("passes");
+    // The same table gives the same octets.
+    let again = record(
+        &manifest(table()),
+        Flavor::Test,
+        &programs(["server", "other"]),
+    );
+    assert_eq!(again.expect("passes").0, octets);
+
+    let m = decode(&octets).expect("decodes");
+    let waits = |name: &str| -> Vec<String> {
+        find(&m, name)
+            .waits
+            .iter()
+            .map(|w| match w {
+                Wait::Ready(n) => n.to_string(),
+                Wait::Condition(n) => format!("condition {}", &*n),
+            })
+            .collect()
+    };
+    assert_eq!(waits("store"), [""; 0]);
+    assert_eq!(waits("driver"), ["store"]);
+    // `driver` starts on request, so the in-order entry before is `store`.
+    assert_eq!(waits("client"), ["store", "driver", "condition open"]);
+    assert_eq!(waits("gate"), [""; 0]);
+    assert_eq!(waits("last"), ["gate"]);
+
+    let share = |name: &str| -> Vec<(u16, u32, u32)> {
+        let e = find(&m, name);
+        let s = e.jobs.shares.iter();
+        s.map(|s| (s.core, s.budget_us, s.period_us)).collect()
+    };
+    assert_eq!(share("store"), [(0, 1_000, 25_000)]);
+    assert_eq!(share("client"), [(1, 2_000, 20_000)]);
+
+    let t = find(&m, "store").thread;
+    assert_eq!((t.priority, t.max_priority, t.calls_at), (100, 120, 90));
+    let t = find(&m, "client").thread;
+    assert_eq!((t.priority, t.max_priority, t.calls_at), (90, 90, 90));
+
+    let environment = find(&m, "store").environment;
+    assert_eq!(&*environment, b"log=debug\0level=2\0");
+    assert_eq!(env::get(&environment, "level"), Some(&b"2"[..]));
+
+    let c = m.conditions.iter().next().expect("a condition");
+    assert_eq!((&*c.name, &*c.entry, c.detail), ("open", "store", 1));
+    let gate = find(&m, "gate");
+    assert!(gate.critical && gate.never_debug);
+    assert!(!find(&m, "store").critical);
+    assert_eq!(
+        &*find(&m, "client").grants.iter().next().unwrap().label,
+        "client"
+    );
+}
+
+/// A refusal names the entry and says why.
+#[test]
+fn refusals_name_the_entry() {
+    let why = |entries, programs: &Programs| {
+        record(&manifest(entries), Flavor::Production, programs).expect_err("refused")
+    };
+    let p = programs(["server"]);
+    assert_eq!(
+        why(vec![Entry::server("a", "absent")], &p),
+        "the entry a names an executable that the image doesn't have"
+    );
+    // What the program's own spawn writes, which only the tool checks.
+    let few = why(vec![Entry::server("a", "server").pages(2, 1_024)], &p);
+    let needed: u32 = few
+        .strip_prefix("the entry a reserves too few pages: its spawn needs ")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{few}"));
+    let with = |pages| vec![Entry::server("a", "server").pages(pages, 1_024)];
+    why(with(needed - 1), &p);
+    record(&manifest(with(needed)), Flavor::Production, &p).expect("enough pages");
+    assert_eq!(
+        why(vec![Entry::server("a", "server").pieces(19, 12)], &p),
+        "the entry a has an instance piece too small for its spawn"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a: log is set twice")]
+fn a_variable_set_twice() {
+    manifest(vec![
+        Entry::server("a", "s").env("log", "1").env("log", "2"),
+    ]);
+}
+
+#[test]
+fn a_program_that_is_not_one() {
+    let mut p = Programs::default();
+    assert!(p.add("a", b"not an ELF file").is_err());
+    p.add("a", &Writer::program().build()).expect("a program");
+    assert_eq!(
+        p.add("a", &Writer::program().build()),
+        Err("a: given twice".to_owned())
+    );
+}
+
+// The process.
+
+/// A directory of this test's own, in Cargo's directory for tests' files.
+fn dir(test: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    std::fs::create_dir_all(&d).expect("made");
+    d
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_boot-manifest"))
+        .args(args)
+        .output()
+        .expect("runs")
+}
+
+#[test]
+fn two_runs_write_the_same_octets() {
+    let d = dir("two-runs");
+    let elf = d.join("root-server.elf");
+    std::fs::write(&elf, Writer::program().build()).expect("written");
+    let program = format!("root-server={}", elf.display());
+    for flags in [&["--empty"][..], &["--empty", "--test"]] {
+        let files = ["a", "b"].map(|n| d.join(n));
+        for f in &files {
+            let mut args = flags.to_vec();
+            args.extend(["--out", f.to_str().unwrap(), &program]);
+            let o = run(&args);
+            let said = String::from_utf8_lossy(&o.stderr).into_owned();
+            assert!(o.status.success(), "{said}");
+            assert!(
+                said.contains("0 entries; service pieces 0 KiB of 16384"),
+                "{said}"
+            );
+        }
+        let [a, b] = files.map(|f| std::fs::read(f).expect("written"));
+        assert_eq!(a, b);
+        assert_eq!(decode(&a).expect("decodes"), manifest(Vec::new()));
+    }
+}
+
+#[test]
+fn bad_arguments_fail() {
+    let d = dir("bad-arguments");
+    let out = d.join("out");
+    let _ = std::fs::remove_file(&out);
+    let out_ = out.to_str().unwrap();
+    for (args, why) in [
+        (&["--empty"][..], "--out FILE is missing"),
+        (&["--out"], "--out needs a file"),
+        (&["--out", out_, "server"], "what is server?"),
+        (&["--out", out_, "--what=x"], "what is --what=x?"),
+        (
+            &["--out", out_, "a=/there/is/no/such/file"],
+            "/there/is/no/such/file: ",
+        ),
+    ] {
+        let o = run(args);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(said.contains(why), "{args:?}: {said}");
+    }
+    assert!(!out.exists(), "a failed run writes nothing");
+}

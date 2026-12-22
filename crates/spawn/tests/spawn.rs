@@ -27,7 +27,7 @@ use aspis_rt::untyped::Piece;
 use aspis_rt::window::Area;
 use aspis_spawn::{
     Begin, Config, Executable, IdError, IdPlaces, IdStores, Library, Process, Sched, SpawnError,
-    Spawner, Start, slot, store_id,
+    Spawner, Start, pages, slot, store_id,
 };
 use aspis_startup_block::layout::{
     BLOCK, DEFAULT_STACK, ENVIRONMENT_BASE, IPC_BUFFER, LIBRARY_BASE, PROGRAM_BASE, STACK_GUARD,
@@ -1413,6 +1413,64 @@ fn zero_filled_pages_past_a_clone() {
     let file = zero_pages_program(false);
     let (env, sp, p, _, _) = spawn_shape(&file, 9);
     end(env, sp, p);
+}
+
+/// The count of a spawn's pages ([`pages`]) against what the engine does,
+/// for every shape and for environments of no page, one and two: the
+/// windows it counts are the fewest the engine takes, and every page the
+/// engine could write, the startup block's too, is counted once.
+#[test]
+fn the_page_count_is_what_the_engine_writes() {
+    let mut files = shapes();
+    files.push(("canonical", program()));
+    files.push(("zero pages, no relocation", zero_pages_program(false)));
+    files.push(("many loads", many_loads_program()));
+    let environments: [&[u8]; 4] = [b"", ENVIRONMENT, &[b'a'; 4096], &[b'a'; 4097]];
+    for (name, file) in &files {
+        let plan = aspis_elf::plan(file).expect("a plan");
+        let count = pages::count(&plan, file).expect("a count");
+        let file_pages = (file.len() as u64).div_ceil(4096);
+        for env_octets in environments {
+            let what = format!("{name}, an environment of {}", env_octets.len());
+            let octets = env_octets.len() as u64;
+            let window = file_pages + count.windows(octets);
+            let run = |window: u64| {
+                let mut env = Env::with_window(17, file, window as usize);
+                env.w().residency = true;
+                let mut sp = env.spawner();
+                let mut b = begin(true);
+                b.memory.bits = 17;
+                b.executable.len = file.len() as u64;
+                let made = sp.begin(b).and_then(|mut s| {
+                    s.environment(env_octets)?;
+                    s.start(start())
+                });
+                (env, sp, made)
+            };
+            let (env, sp, short) = run(window - 1);
+            assert_eq!(short.err(), Some(SpawnError::WindowTooSmall), "{what}");
+            drop(sp);
+            assert_clean(&env.w(), 0);
+
+            let (env, sp, made) = run(window);
+            let p = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            {
+                let mut w = env.w();
+                w.sync();
+                assert_eq!(w.writable.len() as u64, count.written(octets), "{what}");
+                assert!(w.dirty.is_subset(&w.writable), "{what}");
+                // At least the IPC buffer, the thread-pointer area's first
+                // page, the environment and the block.
+                let least = 3 + pages::environment_pages(octets);
+                assert!(w.dirty.len() as u64 >= least, "{what}: {:?}", w.dirty);
+            }
+            assert_eq!(
+                count.needed(octets),
+                count.written(octets) + pages::KERNEL_PAGES
+            );
+            end(env, sp, p);
+        }
+    }
 }
 
 /// Checks that nothing in `space` is mapped in the start area's guards

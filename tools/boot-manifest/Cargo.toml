@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "boot-manifest"
+description = "Writes the boot manifest: the typed table of the servers the root server starts (ADR 0073)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The checks, the environment and the record's codec.
+aspis-boot.workspace = true
+# The bindings with owned values, for the table.
+aspis-interfaces = { workspace = true, features = ["alloc"] }
+idl-rt.workspace = true
+aspis-object-id.workspace = true
+# What a spawn of each executable writes and makes.
+aspis-elf.workspace = true
+aspis-spawn.workspace = true
+
+[dev-dependencies]
+# Executables to give the tool.
+aspis-elf = { workspace = true, features = ["writer"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tool"
+path = "tests/tool.rs"

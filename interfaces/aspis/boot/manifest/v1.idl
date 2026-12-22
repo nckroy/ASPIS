@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The boot manifest (ADR 0073, rules 1 and 2): the record in the initial
+//! image that says which servers the root server starts, in what order,
+//! with which jobs, capabilities and priorities.
+//!
+//! The interface has types and no methods. `tools/boot-manifest` writes one
+//! [aspis.boot.manifest/1.manifest] at build time, in the wire encoding,
+//! and the root server decodes it at boot. The crate `aspis-boot` holds the
+//! checks both run on it, so what a field may hold beyond its type is
+//! written there.
+//!
+//! C19 writes it. It stays unpublished through M3: an image and its root
+//! server are always built together, so no older reader exists, and the
+//! chunks that use its fields may still change them. So every type is
+//! `[closed]`: nothing ever reads a manifest of another build, and there
+//! is no field to skip. A closed type holds no open one, so a grant's
+//! `allowed` is written again here, with [aspis.bind.grants/1.allowed]'s
+//! fields.
+//!
+//! Its object ID is `reserved(0x0215)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.boot.manifest), object_id(reserved(0x0215)), version(1.0), local]
+interface manifest {
+    const max_entries: u32 = 32;
+    const max_conditions: u32 = 8;
+    const max_waits: u32 = 8;
+    const max_shares: u32 = 8;
+    const max_serves: u32 = 2;
+    const max_grants: u32 = 16;
+    const max_routes: u32 = 16;
+    /// Most interfaces one grant allows: [aspis.bind.grants/1]'s bound, as
+    /// a grant's other bounds are.
+    const max_allows: u32 = 4;
+    /// The longest name of an entry, a condition or a capability, in
+    /// octets.
+    const max_name: u32 = 32;
+    /// The longest name of an entry of the initial image, in octets
+    /// (ADR 0037, rule 3).
+    const max_executable: u32 = 40;
+    /// Most action groups allowed of one interface.
+    const max_groups: u32 = 8;
+    /// The longest label of a grant, in octets.
+    const max_label: u32 = 64;
+    /// The longest environment, in octets.
+    const max_environment: u32 = 1024;
+    /// The phases of an orderly shutdown (ADR 0081, rule 4).
+    const phases: u32 = 9;
+
+    /// The name of an entry, a condition or a capability.
+    alias name = string<max_name>;
+
+    /// When an entry starts.
+    [closed]
+    enum start: u8 {
+        /// In its turn, once its waits hold.
+        in_order = 1,
+        /// When it is asked for, as the device manager asks for a driver.
+        on_request = 2,
+    }
+
+    /// What one entry waits for before it starts.
+    [closed]
+    union wait {
+        /// The entry of this name is ready.
+        @1 ready: name,
+        /// The condition of this name holds.
+        @2 condition: name,
+    }
+
+    /// What the boot does when an entry isn't ready in time.
+    [closed]
+    enum on_late: u8 {
+        /// Starts nothing more, and goes on waiting.
+        hold = 1,
+        /// Starts what comes next.
+        go_on = 2,
+    }
+
+    /// What the end of an entry's process means (ADR 0082, rule 1).
+    [closed]
+    enum class: u8 {
+        /// The node reboots.
+        reboot = 1,
+        /// The entry starts again.
+        restart = 2,
+        /// It ran to its end.
+        once = 3,
+    }
+
+    /// What a route gives.
+    [closed]
+    enum resource: u8 {
+        /// The firmware's seed, which one entry gets.
+        seed = 1,
+        /// The device tree, read-only.
+        device_tree = 2,
+        /// The framebuffer's memory object.
+        framebuffer = 3,
+        /// The boot framebuffer's kernel object.
+        boot_framebuffer = 4,
+        /// The boot information, read-only.
+        boot_information = 5,
+        /// The log ring, to write records.
+        log_write = 6,
+        /// One core's scheduling control.
+        sched_control = 7,
+        /// The pool's memory, which one entry gets.
+        pool = 8,
+        /// The device-control capability.
+        device_control = 9,
+        /// A session of the root server's interface for shutdown.
+        root_interface = 10,
+        /// A session of its interface for the device manager.
+        device_authority = 11,
+        /// A session that another entry offered.
+        offered = 12,
+    }
+
+    /// An entry's share of one core (ADR 0058, rule 8), in microseconds.
+    [closed]
+    struct share {
+        /// Taken modulo the number of cores online.
+        core: u16,
+        budget_us: u32,
+        period_us: u32,
+    }
+
+    /// An entry's jobs: a service job, which lasts, and in it an instance
+    /// job for each run (ADR 0082, rule 3).
+    [closed]
+    struct jobs {
+        /// The size of the service job's piece, as a power of two in
+        /// octets.
+        service_piece_bits: u8,
+        /// The size of the piece each run gets, out of the service job's.
+        instance_piece_bits: u8,
+        /// The pages reserved for each run.
+        pages: u32,
+        /// The most pages a run may hold, reserved and borrowed. Its piece
+        /// isn't counted in them.
+        limit_pages: u32,
+        /// The keep node's slots, as a power of two: 0 for no keep node.
+        keep_slots_bits: u8,
+        /// The keep memory object's pages: 0 for none.
+        keep_pages: u32,
+        /// The cache job's reservation, for a storage server (ADR 0077,
+        /// rule 7): 0 for no cache job.
+        cache_pages: u32,
+        /// The slots of the capability table of the entry's process, as a
+        /// power of two. The spawn engine makes a table of 8, half of it
+        /// free, and nothing honors another size yet: the network server
+        /// (C29) needs one.
+        table_bits: u8,
+        shares: seq<share, max_shares>,
+    }
+
+    /// An entry's main thread, and the priorities of the others.
+    [closed]
+    struct thread {
+        /// Taken modulo the number of cores online.
+        core: u16,
+        priority: u8,
+        max_priority: u8,
+        /// The highest priority of any thread of the entry that calls a
+        /// server. A driver's interrupt thread runs higher, and calls
+        /// nobody.
+        calls_at: u8,
+        budget_us: u32,
+        period_us: u32,
+    }
+
+    /// An endpoint an entry serves on.
+    [closed]
+    struct served {
+        /// Its capability's name in the entry's process.
+        name: name,
+        /// The priority of the thread that serves it.
+        serves_at: u8,
+        /// Whether that is the main thread.
+        by_main: bool,
+        /// Whether that thread is passive.
+        passive: bool,
+    }
+
+    /// An interface a grant allows its holder to bind.
+    [closed]
+    struct allowed {
+        interface: id,
+        major: u16,
+        /// The action groups allowed. Left out, every method is, those in
+        /// no group too.
+        groups: seq<string<63>, max_groups>?,
+    }
+
+    /// A bind grant an entry gets from a manager (ADR 0072, rule 4). Its
+    /// bounds are [aspis.bind.grants/1]'s: a larger one could never be
+    /// minted.
+    [closed]
+    struct grant {
+        /// The capability's name in the entry's process.
+        name: name,
+        /// The manager's entry.
+        manager: name,
+        /// Which of the manager's endpoints.
+        endpoint: name,
+        /// The object the grant names, if any.
+        object: id?,
+        /// What the entry is to the manager, in the manager's own numbers.
+        role: u32?,
+        /// What names the entry in the manager's logs.
+        label: string<max_label>,
+        allows: seq<allowed, max_allows>,
+    }
+
+    /// Which session of another entry's a route gives.
+    [closed]
+    struct offer {
+        /// The entry that offers it.
+        by: name,
+        /// Which of its offers.
+        number: u16,
+        interface: id,
+        major: u16,
+    }
+
+    /// One capability the root server gives an entry (ADR 0073, rule 5).
+    [closed]
+    struct route {
+        /// The capability's name in the entry's process.
+        name: name,
+        resource: resource,
+        /// The core whose scheduling control it gives, taken modulo the
+        /// number of cores online. Present for `sched_control` alone.
+        core: u16?,
+        /// Present for `offered` alone.
+        offer: offer?,
+    }
+
+    /// How often an entry is started again (ADR 0082, rule 1).
+    [closed]
+    struct restart_bound {
+        /// The most restarts within the window.
+        restarts: u32,
+        window_ms: u32,
+        /// The first wait before a restart. Each later one is twice as
+        /// long.
+        backoff_ms: u32,
+    }
+
+    /// One server the root server starts.
+    [closed]
+    struct entry {
+        name: name,
+        /// Its executable's name in the initial image.
+        executable: string<max_executable>,
+        /// Its number in ADR 0070's table (rule 5), present exactly when
+        /// that table lists its role as a node service.
+        [nonzero] role: u16?,
+        start: start,
+        waits: seq<wait, max_waits>,
+        /// How long it may take to be ready, from its start.
+        ready_within_ms: u32,
+        on_late: on_late,
+        jobs: jobs,
+        thread: thread,
+        serves: seq<served, max_serves>,
+        grants: seq<grant, max_grants>,
+        routes: seq<route, max_routes>,
+        /// `NAME=value` with a zero octet after each.
+        environment: bytes<max_environment>,
+        class: class,
+        /// Whether the node reboots when the entry can't be kept running.
+        critical: bool,
+        /// Left out, the root server's own bound.
+        restart_bound: restart_bound?,
+        /// How often its liveness is checked. Left out, never.
+        liveness_ms: u32?,
+        /// How long it may take to stop when it is asked to.
+        stop_within_ms: u32,
+        /// Whether its process is never dumped and never debugged, as for
+        /// one that holds keys or seeds. Nothing honors this yet: crash
+        /// dumps and debuggers come with C49. The root server has no
+        /// entry, and counts as marked.
+        never_debug: bool,
+    }
+
+    /// A named state of an entry that others may wait for. It holds from
+    /// the first [aspis.manager/1.report] with this detail to the end of
+    /// the run that made it.
+    [closed]
+    struct condition {
+        name: name,
+        entry: name,
+        detail: u32,
+        /// How long a wait for it may take.
+        within_ms: u32,
+    }
+
+    /// The memory server's settings (ADR 0074, rules 2 and 10).
+    [closed]
+    struct memory {
+        /// The pool's free pages below which it gives the kernel's store
+        /// another original.
+        low_watermark_pages: u32,
+        /// How long reclaim may take before the memory server turns to the
+        /// job's own pages.
+        reclaim_within_ms: u32,
+        /// How long it waits after it signals pressure.
+        pressure_wait_ms: u32,
+        /// The deadline it gives a pager.
+        pager_within_ms: u32,
+        /// The fewest pages it lends at once.
+        lending_batch_pages: u32,
+    }
+
+    /// An orderly shutdown's settings (ADR 0081, rule 4).
+    [closed]
+    struct shutdown {
+        /// Each phase's deadline, in the record's order.
+        phase_ms: array<u32, phases>,
+    }
+
+    /// The whole manifest.
+    [closed]
+    struct manifest {
+        /// In start order.
+        entries: seq<entry, max_entries>,
+        conditions: seq<condition, max_conditions>,
+        /// What the kernel's store of fault pages gets beyond the entries'
+        /// reservations.
+        store_headroom_pages: u32,
+        memory: memory,
+        shutdown: shutdown,
+        /// The watchdog's timeout. Left out, no watchdog.
+        watchdog_ms: u32?,
+        /// The core on which no untrusted program gets a share, so that no
+        /// such program can time what a server does there. It isn't taken
+        /// modulo the number of cores: a node without this core has no
+        /// trusted one. Left out, no core is. Nothing honors this yet:
+        /// C25 is to run its prime search there, and C49 to keep
+        /// untrusted programs off it.
+        trusted_core: u16?,
+    }
+}

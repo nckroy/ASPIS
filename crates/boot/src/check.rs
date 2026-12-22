@@ -1,0 +1,871 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The boot manifest's checks (ADR 0073, rules 2 and 8; C19).
+//!
+//! [`check`] is one function. `tools/boot-manifest` runs it on what it
+//! writes, so a bad table fails the build, and the root server runs it on
+//! what it reads, so a bad manifest stops the boot with its reason. What
+//! differs between the two is in [`Inputs`].
+//!
+//! | Rule | What must hold |
+//! |---|---|
+//! | 1 | Names are unique, and `root.<entry>.<key>` reads in one way |
+//! | 2 | Each executable is in the image |
+//! | 3 | Entries need only earlier ones, or ones started on request, with no cycle |
+//! | 4 | A server runs at least as high as its callers, the root server included |
+//! | 5 | Each core's shares fit, with the root server's, and each main thread fits its share |
+//! | 6 | Budgets are at least 1 ms, which every platform takes |
+//! | 7 | The reserved pages fit in half of the smallest machine |
+//! | 8 | An entry reserves what its spawn writes (the tool alone) |
+//! | 9 | The service pieces fit in their half of the bank, and each piece holds its parts |
+//! | 10 | The root server's slots hold the grants, endpoints and offers |
+//! | 11 | A manager's and a client's tables hold the grants |
+//! | 12 | The seed and the pool go to one entry, and a role is a node service's |
+//! | 13 | An entry whose end reboots the node is critical |
+//! | 14 | Nothing is asked for that isn't built yet |
+//!
+//! A manifest's bounds are its types', which the decoder holds. The
+//! function also takes one made in memory, whose sequences no decoder
+//! counted, so it counts the entries itself.
+
+use core::fmt;
+
+use aspis_object_id::well_known::{self, Use};
+use kmem::untyped::{ENDPOINT_BITS, JOB_BITS, MEMORY_OBJECT_BITS, MIN_BITS, MIN_RADIX, SLOT_BITS};
+use ksched::share::{Refused, Share, Used};
+use ksched::time::{MAX_PERIOD_US, MAX_SHORTEST_US};
+
+use crate::env;
+use crate::manifest::consts::MAX_ENTRIES;
+use crate::manifest::types::{
+    Class, Condition, Entry, Manifest, Name, Resource, Served, Share as EntryShare, Start, Wait,
+};
+use idl_rt::view::Seq;
+
+/// The most cores a node has, and so a manifest is checked for.
+pub const MAX_CORES: usize = 8;
+
+/// The priority of the root server's boot thread, which calls every
+/// manager: the bottom of the system servers' band.
+pub const BOOT_PRIORITY: u8 = 64;
+/// The highest priority an entry may use. The root server's serving
+/// threads run above it.
+pub const MAX_PRIORITY: u8 = 254;
+
+/// What each of the root server's threads takes of core 0, as a budget and
+/// a period in microseconds: 45% in all.
+pub const ROOT_SHARES: [(u32, u32); 3] = [
+    // The boot thread.
+    (3_000, 10_000),
+    // The thread that serves `aspis.manager`.
+    (1_000, 10_000),
+    // The thread that takes the kernel's messages.
+    (1_000, 20_000),
+];
+/// What a test build's boot monitor takes besides: 2%.
+pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
+
+/// The shortest budget, in microseconds: the longest that any platform's
+/// shortest budget may be, so every platform takes it.
+pub const MIN_BUDGET_US: u32 = MAX_SHORTEST_US as u32;
+
+/// The most pages the entries' reservations, their keep memory and the
+/// store's headroom may take: 512 MiB, half of the smallest test machine.
+pub const MAX_PAGES: u64 = (512 << 20) / kmem::PAGE_SIZE;
+/// The pages added to a keep object's, for the kernel's records of them.
+pub const KEEP_RECORD_PAGES: u32 = 8;
+
+/// The entries' half of the bank, as a power of two in octets.
+pub const BANK_BITS: u8 = 24;
+
+/// The grants and offered sessions the root server has slots for.
+pub const MAX_GIVEN: usize = 128;
+/// The sessions one entry may offer.
+pub const MAX_OFFERS: usize = 3;
+/// The grants one manager may have: `aspis-call`'s limit for now.
+pub const MAX_MANAGER_GRANTS: usize = 16;
+
+/// The capability table's sizes, as a power of two in slots: from what the
+/// spawn engine makes to what the network server may need.
+pub const TABLE_BITS: core::ops::RangeInclusive<u8> = 8..=12;
+
+/// The capabilities an entry with a keep node, or with keep memory, gets
+/// besides its own.
+pub const KEEP: &str = "keep";
+pub const KEEP_MEMORY: &str = "keep_memory";
+
+/// Which numbers of online cores a manifest is checked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cores {
+    /// Every number from 1 to [`MAX_CORES`]: the tool.
+    Any,
+    /// This many: the root server.
+    Online(usize),
+}
+
+/// Which root server the manifest is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    Production,
+    /// With the boot monitor, which takes [`MONITOR_SHARE`].
+    Test,
+}
+
+impl Flavor {
+    /// The root server's shares of core 0.
+    fn root_shares(self) -> impl Iterator<Item = (u32, u32)> {
+        let monitor = matches!(self, Flavor::Test).then_some(MONITOR_SHARE);
+        ROOT_SHARES.into_iter().chain(monitor)
+    }
+}
+
+/// What a spawn of an entry takes, which only the tool knows before the
+/// spawn: it has the ELF files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spawn {
+    /// The free pages the instance job needs (`aspis_spawn::pages`), with
+    /// an environment of a page.
+    pub pages: u64,
+    /// The octets the spawn engine makes from the instance piece, with an
+    /// environment and a table of 2^8 slots.
+    pub skeleton: u64,
+}
+
+/// Gives what a spawn of an entry takes, or None for one that rule 8
+/// leaves alone.
+pub type SpawnOf<'i> = &'i dyn Fn(&Entry<'_>) -> Option<Spawn>;
+
+/// What a check needs besides the manifest.
+#[derive(Clone, Copy)]
+pub struct Inputs<'i> {
+    /// Whether the image has an executable of this name.
+    pub executable: &'i dyn Fn(&str) -> bool,
+    pub cores: Cores,
+    pub flavor: Flavor,
+    /// Rule 8's: none at boot, where the same count is made as each entry
+    /// starts, and a shortfall fails that entry alone.
+    pub spawn: Option<SpawnOf<'i>>,
+}
+
+/// What a manifest that passes takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sums {
+    /// The octets of the bank's half, of 2^[`BANK_BITS`].
+    pub bank: u64,
+    /// The pages, of [`MAX_PAGES`], the headroom included.
+    pub pages: u64,
+}
+
+/// Why a manifest is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The entry at fault, by its place in the manifest. None when it is
+    /// the manifest as a whole, or a condition.
+    pub entry: Option<usize>,
+    pub reason: Reason,
+}
+
+/// A refusal's reason. Its [`fmt::Display`] is a sentence without a
+/// subject, for a log line after the entry's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// More entries than the type allows.
+    TooManyEntries,
+    // Rule 1.
+    /// The entry's name, or a condition's, isn't one part of a kernel
+    /// argument's key.
+    BadName,
+    DuplicateName,
+    /// Two conditions have one name.
+    DuplicateCondition,
+    /// A capability's name isn't one.
+    BadCapabilityName,
+    /// Two capabilities of the entry have one name.
+    DuplicateCapabilityName,
+    /// The environment doesn't read, or sets a name the system gives.
+    BadEnvironment(env::Error),
+    // Rule 2.
+    NoExecutable,
+    // Rule 3.
+    /// A wait, a grant, an offered route or a condition names no entry.
+    UnknownEntry,
+    /// A wait names no condition.
+    UnknownCondition,
+    /// What the entry needs starts in its turn, at or after the entry's.
+    NotEarlier,
+    /// The entry needs itself, through others.
+    Cycle,
+    // Rule 4.
+    /// A priority isn't in order: the main thread's and `calls_at` are at
+    /// most `max_priority`, which is at most [`MAX_PRIORITY`].
+    BadPriority,
+    /// The thread that serves an endpoint can't run at its `serves_at`.
+    ServesTooHigh,
+    /// The manager serves the entry below its `calls_at`.
+    ServedTooLow,
+    /// The entry is a manager, and serves the root server too low.
+    ServesRootTooLow,
+    /// A grant names an endpoint its manager doesn't serve, or a route an
+    /// offer of an entry that serves nothing.
+    UnknownEndpoint,
+    // Rule 5.
+    /// The shares of a core pass what the root server leaves of it.
+    CoreFull {
+        core: usize,
+        cores: usize,
+    },
+    /// The main thread's budget doesn't fit the entry's share of its core.
+    PastShare {
+        cores: usize,
+    },
+    // Rule 6.
+    /// A budget is under [`MIN_BUDGET_US`].
+    ShortBudget,
+    /// A period is under its budget, or over an hour.
+    BadPeriod,
+    // Rule 7.
+    /// The manifest reserves more than [`MAX_PAGES`].
+    TooManyPages,
+    /// `limit_pages` is under `pages`.
+    LimitUnderPages,
+    // Rule 8.
+    /// `pages` doesn't cover what the entry's spawn writes.
+    TooFewPages {
+        needed: u64,
+    },
+    /// The instance piece doesn't hold what its spawn makes.
+    InstancePieceTooSmall,
+    // Rule 9.
+    /// A piece's size, or the keep node's, isn't one there can be.
+    BadSize,
+    /// The service pieces pass 2^[`BANK_BITS`] octets.
+    BankFull,
+    /// The service piece doesn't hold its parts.
+    ServicePieceTooSmall,
+    // Rule 10.
+    /// More than [`MAX_GIVEN`] grants and offered routes in all.
+    TooManyGiven,
+    TooManyEndpoints,
+    /// The entry offers more than [`MAX_OFFERS`] sessions.
+    TooManyOffers,
+    /// Two routes give one offer's number different interfaces.
+    OfferMismatch,
+    // Rule 11.
+    /// The entry has more than [`MAX_MANAGER_GRANTS`] grants of it.
+    TooManyGrants,
+    /// The entry gets more capabilities than a process can be given.
+    TooManyCapabilities,
+    /// A grant allows an interface and major twice.
+    AllowedTwice,
+    // Rule 12.
+    /// Another entry gets the seed already.
+    SecondSeed,
+    /// Another entry gets the pool already.
+    SecondPool,
+    /// The role isn't a node service's number (ADR 0070, rule 5).
+    UnknownRole,
+    /// Another entry has the role already.
+    DuplicateRole,
+    /// The route has a core and isn't one for scheduling control, or the
+    /// other way round; or so for an offer.
+    BadRoute,
+    // Rule 13.
+    RebootNotCritical,
+    // Rule 14.
+    /// `cache_pages` isn't 0.
+    CacheNotBuilt,
+    /// An endpoint is passive.
+    PassiveNotBuilt,
+    // The marks of C25, C29 and C49.
+    /// The capability table's size isn't in [`TABLE_BITS`].
+    BadTable,
+    /// The trusted core is core 0, which a node with one core shares with
+    /// everything, or one no node has.
+    BadTrustedCore,
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use Reason::*;
+        f.write_str(match *self {
+            TooManyEntries => "has more than 32 entries",
+            BadName => "has a name that isn't a lowercase letter, then letters, digits and '-'",
+            DuplicateName => "has another entry's name",
+            DuplicateCondition => "names two conditions alike",
+            BadCapabilityName => "gives a capability a name that isn't one",
+            DuplicateCapabilityName => "gives two capabilities one name",
+            BadEnvironment(e) => {
+                return write!(f, "has a bad environment: {e:?}");
+            }
+            NoExecutable => "names an executable that the image doesn't have",
+            UnknownEntry => "names an entry that there isn't",
+            UnknownCondition => "waits for a condition that there isn't",
+            NotEarlier => "needs an entry that comes no earlier",
+            Cycle => "needs itself, through what it needs",
+            BadPriority => "has priorities out of order, or over 254",
+            ServesTooHigh => "serves an endpoint above what its thread may run at",
+            ServedTooLow => "calls a manager that serves it at a lower priority",
+            ServesRootTooLow => "is a manager that serves below the root server's 64",
+            UnknownEndpoint => "names an endpoint that its manager doesn't serve",
+            CoreFull { core, cores } => {
+                return write!(f, "passes what is left of core {core} of {cores}");
+            }
+            PastShare { cores } => {
+                return write!(
+                    f,
+                    "has a main thread that passes the entry's share, with {cores} cores"
+                );
+            }
+            ShortBudget => "has a budget under 1 ms",
+            BadPeriod => "has a period under its budget, or over an hour",
+            TooManyPages => "reserves more than 512 MiB in all",
+            LimitUnderPages => "has a limit under its reservation",
+            TooFewPages { needed } => {
+                return write!(f, "reserves too few pages: its spawn needs {needed}");
+            }
+            InstancePieceTooSmall => "has an instance piece too small for its spawn",
+            BadSize => "asks for a piece or a keep node of a size there can't be",
+            BankFull => "passes the 16 MiB for the service pieces",
+            ServicePieceTooSmall => "has a service piece too small for its parts",
+            TooManyGiven => "passes 128 grants and offered sessions in all",
+            TooManyEndpoints => "serves more than 2 endpoints",
+            TooManyOffers => "offers more than 3 sessions",
+            OfferMismatch => "gives one offer two interfaces",
+            TooManyGrants => "is a manager with more than 16 grants",
+            TooManyCapabilities => "gets more than 64 capabilities",
+            AllowedTwice => "has a grant that allows one interface twice",
+            SecondSeed => "is the second to get the seed",
+            SecondPool => "is the second to get the pool",
+            UnknownRole => "has a role that isn't a node service's",
+            DuplicateRole => "has another entry's role",
+            BadRoute => "has a route whose core or offer doesn't fit its resource",
+            RebootNotCritical => "reboots the node when it ends, and isn't critical",
+            CacheNotBuilt => "asks for a cache job, which isn't built yet",
+            PassiveNotBuilt => "asks for a passive endpoint, which isn't built yet",
+            BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
+            BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
+        })
+    }
+}
+
+/// The refusal of the entry at `entry`.
+fn at(entry: usize, reason: Reason) -> Refusal {
+    Refusal {
+        entry: Some(entry),
+        reason,
+    }
+}
+
+/// The refusal of the whole manifest.
+const fn whole(reason: Reason) -> Refusal {
+    Refusal {
+        entry: None,
+        reason,
+    }
+}
+
+/// The most entries, as a table's length.
+const ENTRIES: usize = MAX_ENTRIES as usize;
+
+/// What the other entries' checks read of an entry, so that a lookup
+/// doesn't decode every entry again.
+#[derive(Clone)]
+struct Row<'a> {
+    name: Name<'a>,
+    in_order: bool,
+    serves: Seq<'a, Served<'a>>,
+}
+
+/// The entries' rows, by their place.
+struct Rows<'a>([Option<Row<'a>>; ENTRIES]);
+
+impl<'a> Rows<'a> {
+    fn of(m: &Manifest<'a>) -> Result<Rows<'a>, Refusal> {
+        let mut rows = [const { None }; ENTRIES];
+        if m.entries.len() > ENTRIES {
+            return Err(whole(Reason::TooManyEntries));
+        }
+        for (e, row) in m.entries.iter().zip(rows.iter_mut()) {
+            *row = Some(Row {
+                name: e.name,
+                in_order: e.start == Start::InOrder,
+                serves: e.serves,
+            });
+        }
+        Ok(Rows(rows))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &Row<'a>)> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some((i, r.as_ref()?)))
+    }
+
+    fn find(&self, name: &str) -> Option<(usize, &Row<'a>)> {
+        self.iter().find(|(_, r)| *r.name == *name)
+    }
+}
+
+/// Checks `m` against every rule (module docs), and returns what it takes.
+/// The first refusal found is returned, in no promised order.
+pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
+    let rows = Rows::of(m)?;
+    if m.trusted_core
+        .is_some_and(|c| c == 0 || usize::from(c) >= MAX_CORES)
+    {
+        return Err(whole(Reason::BadTrustedCore));
+    }
+    conditions(m, &rows)?;
+    let mut sums = Sums {
+        bank: 0,
+        pages: u64::from(m.store_headroom_pages),
+    };
+    let mut given = 0;
+    for (i, e) in m.entries.iter().enumerate() {
+        let is = |r: Result<(), Reason>| r.map_err(|reason| at(i, reason));
+        is(names(i, &e, &rows))?;
+        if !(inputs.executable)(&e.executable) {
+            return Err(at(i, Reason::NoExecutable));
+        }
+        is(priorities(&e))?;
+        is(budgets(&e))?;
+        is(jobs(&e, inputs, &mut sums))?;
+        is(gives(&e, &mut given))?;
+        if e.class == Class::Reboot && !e.critical {
+            return Err(at(i, Reason::RebootNotCritical));
+        }
+    }
+    once(m)?;
+    order(m, &rows)?;
+    managers(m, &rows)?;
+    let counts = match inputs.cores {
+        Cores::Any => 1..=MAX_CORES,
+        Cores::Online(n) => {
+            let n = n.clamp(1, MAX_CORES);
+            n..=n
+        }
+    };
+    for cores in counts {
+        shares(m, cores, inputs.flavor)?;
+    }
+    Ok(sums)
+}
+
+/// Rule 1, for the conditions, and that each is of an entry there is.
+fn conditions(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
+    for (i, c) in m.conditions.iter().enumerate() {
+        if !is_segment(&c.name) {
+            return Err(whole(Reason::BadName));
+        }
+        if m.conditions.iter().take(i).any(|d| d.name == c.name) {
+            return Err(whole(Reason::DuplicateCondition));
+        }
+        if rows.find(&c.entry).is_none() {
+            return Err(whole(Reason::UnknownEntry));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `s` is one segment of a kernel argument's key
+/// (`grammars/kernel-args.abnf`): a lowercase letter, then lowercase
+/// letters, digits and `-`. So it has no dot, and `root.<entry>.<key>`
+/// reads in only one way.
+pub fn is_segment(s: &str) -> bool {
+    let mut b = s.bytes();
+    b.next().is_some_and(|c| c.is_ascii_lowercase())
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// The name of capability `n` of an entry: its endpoints', its grants',
+/// its routes', and the keep node's and memory's.
+fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
+    let keep = (e.jobs.keep_slots_bits > 0).then_some(Name::from(KEEP));
+    let memory = (e.jobs.keep_pages > 0).then_some(Name::from(KEEP_MEMORY));
+    e.serves
+        .iter()
+        .map(|s| s.name)
+        .chain(e.grants.iter().map(|g| g.name))
+        .chain(e.routes.iter().map(|r| r.name))
+        .chain(keep)
+        .chain(memory)
+}
+
+/// Rule 1, and rule 11's count of an entry's capabilities.
+fn names(i: usize, e: &Entry<'_>, rows: &Rows<'_>) -> Result<(), Reason> {
+    if !is_segment(&e.name) {
+        return Err(Reason::BadName);
+    }
+    if rows.find(&e.name).is_some_and(|(j, _)| j != i) {
+        return Err(Reason::DuplicateName);
+    }
+    if capabilities(e).count() > aspis_startup_block::MAX_CAPS {
+        return Err(Reason::TooManyCapabilities);
+    }
+    for (n, name) in capabilities(e).enumerate() {
+        if !aspis_startup_block::is_name(name.as_bytes()) {
+            return Err(Reason::BadCapabilityName);
+        }
+        if capabilities(e).take(n).any(|o| o == name) {
+            return Err(Reason::DuplicateCapabilityName);
+        }
+    }
+    env::check_manifest(&e.environment).map_err(Reason::BadEnvironment)
+}
+
+/// Rule 4, for an entry on its own; and rules 10 and 14, for what it
+/// serves.
+fn priorities(e: &Entry<'_>) -> Result<(), Reason> {
+    let t = &e.thread;
+    if t.max_priority > MAX_PRIORITY || t.priority > t.max_priority || t.calls_at > t.max_priority {
+        return Err(Reason::BadPriority);
+    }
+    if e.serves.len() > crate::manifest::consts::MAX_SERVES as usize {
+        return Err(Reason::TooManyEndpoints);
+    }
+    for s in e.serves.iter() {
+        let runs_at = if s.by_main {
+            t.priority
+        } else {
+            t.max_priority
+        };
+        if runs_at < s.serves_at {
+            return Err(Reason::ServesTooHigh);
+        }
+        if s.passive {
+            return Err(Reason::PassiveNotBuilt);
+        }
+    }
+    Ok(())
+}
+
+/// Rule 6.
+fn budgets(e: &Entry<'_>) -> Result<(), Reason> {
+    let main = [(e.thread.budget_us, e.thread.period_us)];
+    let all = main
+        .into_iter()
+        .chain(e.jobs.shares.iter().map(|s| (s.budget_us, s.period_us)));
+    for (budget, period) in all {
+        if budget < MIN_BUDGET_US {
+            return Err(Reason::ShortBudget);
+        }
+        if period < budget || u64::from(period) > MAX_PERIOD_US {
+            return Err(Reason::BadPeriod);
+        }
+    }
+    Ok(())
+}
+
+/// Rules 7, 8 and 9, and rule 14's cache. Adds what the entry takes to
+/// `sums`.
+fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reason> {
+    let j = &e.jobs;
+    if j.cache_pages != 0 {
+        return Err(Reason::CacheNotBuilt);
+    }
+    if !TABLE_BITS.contains(&j.table_bits) {
+        return Err(Reason::BadTable);
+    }
+    if j.limit_pages < j.pages {
+        return Err(Reason::LimitUnderPages);
+    }
+    sums.pages += reserved_pages(e);
+    if sums.pages > MAX_PAGES {
+        return Err(Reason::TooManyPages);
+    }
+
+    let sizes = MIN_BITS..=BANK_BITS;
+    if !sizes.contains(&j.service_piece_bits)
+        || !sizes.contains(&j.instance_piece_bits)
+        || !(j.keep_slots_bits == 0
+            || (MIN_RADIX..=BANK_BITS - SLOT_BITS).contains(&j.keep_slots_bits))
+    {
+        return Err(Reason::BadSize);
+    }
+    if service_parts(e) > 1 << j.service_piece_bits {
+        return Err(Reason::ServicePieceTooSmall);
+    }
+    // The piece, and the service job's record, which comes from the bank
+    // too: a job's record is made before the job is.
+    sums.bank += (1 << j.service_piece_bits) + (1 << JOB_BITS);
+    if sums.bank > 1 << BANK_BITS {
+        return Err(Reason::BankFull);
+    }
+
+    if let Some(s) = inputs.spawn.and_then(|of| of(e)) {
+        if u64::from(j.pages) < s.pages {
+            return Err(Reason::TooFewPages { needed: s.pages });
+        }
+        // The table is made first, so a larger one moves the rest up.
+        let table = |bits: u8| 1u64 << (bits + SLOT_BITS);
+        let made = s.skeleton + table(j.table_bits) - table(*TABLE_BITS.start());
+        if made > 1 << j.instance_piece_bits {
+            return Err(Reason::InstancePieceTooSmall);
+        }
+    }
+    Ok(())
+}
+
+/// The pages an entry's service job reserves: a run's, and the keep
+/// object's with [`KEEP_RECORD_PAGES`] more.
+pub fn reserved_pages(e: &Entry<'_>) -> u64 {
+    let keep = match e.jobs.keep_pages {
+        0 => 0,
+        n => u64::from(n) + u64::from(KEEP_RECORD_PAGES),
+    };
+    u64::from(e.jobs.pages) + keep + u64::from(e.jobs.cache_pages)
+}
+
+/// The octets an entry's service piece holds: the instance's piece, the
+/// untyped memory for the instance job's record, the keep node, the keep
+/// object's record and the endpoints. Each is a power of two, so made
+/// largest first, none is padded.
+fn service_parts(e: &Entry<'_>) -> u64 {
+    let j = &e.jobs;
+    let keep_node = match j.keep_slots_bits {
+        0 => 0,
+        bits => 1 << (bits + SLOT_BITS),
+    };
+    let keep_record = u64::from(j.keep_pages > 0) << MEMORY_OBJECT_BITS;
+    let endpoints = (e.serves.len() as u64) << ENDPOINT_BITS;
+    (1 << j.instance_piece_bits) + (1 << MIN_BITS) + keep_node + keep_record + endpoints
+}
+
+/// Rule 10's sum of what the root server gives, rule 11's allowed
+/// interfaces, and that each route has what its resource needs. `given`
+/// counts over the entries.
+fn gives(e: &Entry<'_>, given: &mut usize) -> Result<(), Reason> {
+    for r in e.routes.iter() {
+        if r.core.is_some() != (r.resource == Resource::SchedControl)
+            || r.offer.is_some() != (r.resource == Resource::Offered)
+        {
+            return Err(Reason::BadRoute);
+        }
+    }
+    *given += e.grants.len() + e.routes.iter().filter(|r| r.offer.is_some()).count();
+    if *given > MAX_GIVEN {
+        return Err(Reason::TooManyGiven);
+    }
+    for g in e.grants.iter() {
+        for (n, a) in g.allows.iter().enumerate() {
+            let mut before = g.allows.iter().take(n);
+            if before.any(|b| b.interface == a.interface && b.major == a.major) {
+                return Err(Reason::AllowedTwice);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rule 12.
+fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let (mut seeds, mut pools) = (0, 0);
+    for (i, e) in m.entries.iter().enumerate() {
+        for r in e.routes.iter() {
+            let (count, reason) = match r.resource {
+                Resource::Seed => (&mut seeds, Reason::SecondSeed),
+                Resource::Pool => (&mut pools, Reason::SecondPool),
+                _ => continue,
+            };
+            *count += 1;
+            if *count > 1 {
+                return Err(at(i, reason));
+            }
+        }
+        let Some(role) = e.role else { continue };
+        if well_known::lookup(role).usage != Use::NodeService {
+            return Err(at(i, Reason::UnknownRole));
+        }
+        if m.entries.iter().take(i).any(|o| o.role == Some(role)) {
+            return Err(at(i, Reason::DuplicateRole));
+        }
+    }
+    Ok(())
+}
+
+/// The bit of the entry at `i` in a set of entries. There are at most 32.
+const fn bit(i: usize) -> u32 {
+    1 << i
+}
+
+/// Rule 3. An entry that starts in its turn also needs the one before it
+/// to have had its own turn, which closes a cycle that no wait shows.
+fn order(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
+    let mut needs = [0u32; ENTRIES];
+    let mut last_in_order = None;
+    for ((i, e), needs) in m.entries.iter().enumerate().zip(needs.iter_mut()) {
+        let mut need = |name: &str| {
+            let (j, r) = rows.find(name).ok_or(at(i, Reason::UnknownEntry))?;
+            if r.in_order && j >= i {
+                return Err(at(i, Reason::NotEarlier));
+            }
+            *needs |= bit(j);
+            Ok(())
+        };
+        for w in e.waits.iter() {
+            match w {
+                Wait::Ready(name) => need(&name)?,
+                Wait::Condition(name) => {
+                    let c: Condition<'_> = m
+                        .conditions
+                        .iter()
+                        .find(|c| c.name == name)
+                        .ok_or(at(i, Reason::UnknownCondition))?;
+                    need(&c.entry)?;
+                }
+            }
+        }
+        for g in e.grants.iter() {
+            need(&g.manager)?;
+        }
+        for o in e.routes.iter().filter_map(|r| r.offer) {
+            need(&o.by)?;
+        }
+        if e.start == Start::InOrder {
+            if let Some(p) = last_in_order.replace(i) {
+                *needs |= bit(p);
+            }
+        }
+    }
+    // What each entry needs through others, one entry in the middle at a
+    // time.
+    for k in 0..ENTRIES {
+        let through = needs.get(k).copied().unwrap_or(0);
+        for n in needs.iter_mut() {
+            if *n & bit(k) != 0 {
+                *n |= through;
+            }
+        }
+    }
+    match needs.iter().enumerate().find(|(i, n)| **n & bit(*i) != 0) {
+        Some((i, _)) => Err(at(i, Reason::Cycle)),
+        None => Ok(()),
+    }
+}
+
+/// Rule 4 between a client and its managers, and rules 10 and 11 for a
+/// manager. Every name is an entry's by now ([`order`]).
+fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
+    // Whether the thread that serves at `serves_at` runs high enough for
+    // the client `i`, and for the root server.
+    let serves = |i: usize, client: &Entry<'_>, j: usize, serves_at: u8| {
+        if serves_at < BOOT_PRIORITY {
+            return Err(at(j, Reason::ServesRootTooLow));
+        }
+        if serves_at < client.thread.calls_at {
+            return Err(at(i, Reason::ServedTooLow));
+        }
+        Ok(())
+    };
+    for (i, e) in m.entries.iter().enumerate() {
+        for g in e.grants.iter() {
+            let (j, r) = rows.find(&g.manager).ok_or(at(i, Reason::UnknownEntry))?;
+            let s = r
+                .serves
+                .iter()
+                .find(|s| s.name == g.endpoint)
+                .ok_or(at(i, Reason::UnknownEndpoint))?;
+            serves(i, &e, j, s.serves_at)?;
+        }
+        for o in e.routes.iter().filter_map(|r| r.offer) {
+            let (j, r) = rows.find(&o.by).ok_or(at(i, Reason::UnknownEntry))?;
+            // The manifest doesn't say which endpoint an offered session
+            // is served at, so the lowest must do.
+            let lowest = r
+                .serves
+                .iter()
+                .map(|s| s.serves_at)
+                .min()
+                .ok_or(at(i, Reason::UnknownEndpoint))?;
+            serves(i, &e, j, lowest)?;
+        }
+    }
+    for (j, r) in rows.iter() {
+        let grants = m.entries.iter().flat_map(|e| {
+            let mine = e.grants.iter().filter(|g| g.manager == r.name).count();
+            core::iter::repeat_n((), mine)
+        });
+        if grants.count() > MAX_MANAGER_GRANTS {
+            return Err(at(j, Reason::TooManyGrants));
+        }
+        offers(m, &r.name).map_err(|reason| at(j, reason))?;
+    }
+    Ok(())
+}
+
+/// Rule 10 for the sessions the entry `by` offers: how many there are, and
+/// that one number is one interface.
+fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
+    let mut seen = [const { None }; MAX_OFFERS];
+    for e in m.entries.iter() {
+        for o in e.routes.iter().filter_map(|r| r.offer) {
+            if *o.by != *by {
+                continue;
+            }
+            let this = (o.number, o.interface, o.major);
+            let place = seen
+                .iter_mut()
+                .find(|s| s.is_none_or(|(n, _, _)| n == o.number))
+                .ok_or(Reason::TooManyOffers)?;
+            if *place.get_or_insert(this) != this {
+                return Err(Reason::OfferMismatch);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An entry's share of core `core`, of `cores` online, as its jobs get it:
+/// a budget and a period in microseconds, or None for no share.
+///
+/// Core numbers are taken modulo the cores online, so several of an
+/// entry's shares may fall on one core, and a job has one share of each.
+/// The sum has the longest of the periods, and its budget is rounded up,
+/// so nothing that fits its own share is refused in the sum.
+pub fn share_on<'a>(shares: &Seq<'a, EntryShare>, core: usize, cores: usize) -> Option<(u64, u64)> {
+    let here = || {
+        shares
+            .iter()
+            .filter(|s| usize::from(s.core).checked_rem(cores) == Some(core))
+            .map(|s| (u64::from(s.budget_us), u64::from(s.period_us)))
+    };
+    let period = here().map(|(_, p)| p).max().filter(|&p| p > 0)?;
+    // Two 32-bit numbers' product fits.
+    let budget = here().map(|(b, p)| (b * period).div_ceil(p.max(1))).sum();
+    Some((budget, period))
+}
+
+/// Rule 5, for `cores` cores online, by the kernel's own arithmetic
+/// (`ksched::share`).
+fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal> {
+    for core in 0..cores {
+        let mut used = Used::EMPTY;
+        let mut add = |budget, period| -> Result<(), Refused> {
+            used = used.admit(Share::WHOLE, budget, period)?;
+            Ok(())
+        };
+        let full = Reason::CoreFull { core, cores };
+        if core == 0 {
+            for (b, p) in flavor.root_shares() {
+                add(b.into(), p.into()).map_err(|_| whole(full))?;
+            }
+        }
+        for (i, e) in m.entries.iter().enumerate() {
+            let share = share_on(&e.jobs.shares, core, cores);
+            if let Some((b, p)) = share {
+                add(b, p).map_err(|_| at(i, full))?;
+            }
+            if usize::from(e.thread.core).checked_rem(cores) == Some(core) {
+                let past = at(i, Reason::PastShare { cores });
+                let (b, p) = share.ok_or(past)?;
+                let (budget, period) = (e.thread.budget_us, e.thread.period_us);
+                Used::EMPTY
+                    .admit(Share::new(b, p), budget.into(), period.into())
+                    .map_err(|_| past)?;
+            }
+        }
+    }
+    Ok(())
+}

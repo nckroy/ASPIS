@@ -1,0 +1,887 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The manifest's checks: each rule refuses a manifest that breaks it and
+//! nothing else. Every test starts from `common`'s manifest, which passes,
+//! and changes one thing.
+
+mod common;
+
+use aspis_boot::check::*;
+use aspis_boot::env;
+use aspis_boot::manifest::types::*;
+use common::*;
+use idl_rt::view::{Bytes, Seq};
+use ksched::share::{Share as Bandwidth, Used};
+
+const ALL: Cores = Cores::Any;
+
+fn inputs<'i>() -> Inputs<'i> {
+    Inputs {
+        executable: &|n| n == "server",
+        cores: ALL,
+        flavor: Flavor::Test,
+        spawn: None,
+    }
+}
+
+fn refusal(m: &Manifest<'_>) -> Refusal {
+    check(m, &inputs()).expect_err("refused")
+}
+
+fn at(entry: usize, reason: Reason) -> Refusal {
+    Refusal {
+        entry: Some(entry),
+        reason,
+    }
+}
+
+fn whole(reason: Reason) -> Refusal {
+    Refusal {
+        entry: None,
+        reason,
+    }
+}
+
+/// The refusal of the manifest with the entry at `i` changed by `f`.
+fn changed(i: usize, f: impl FnOnce(&mut Entry<'static>)) -> Refusal {
+    refusal(&with(i, f))
+}
+
+fn with(i: usize, f: impl FnOnce(&mut Entry<'static>)) -> Manifest<'static> {
+    let mut e = entries();
+    f(&mut e[i]);
+    manifest_of(e)
+}
+
+fn passes(m: &Manifest<'_>) -> Sums {
+    check(m, &inputs()).expect("passes")
+}
+
+#[test]
+fn a_good_manifest_passes() {
+    let m = manifest();
+    for flavor in [Flavor::Production, Flavor::Test] {
+        for cores in [ALL].into_iter().chain((1..=8).map(Cores::Online)) {
+            let i = Inputs {
+                cores,
+                flavor,
+                ..inputs()
+            };
+            let sums = check(&m, &i).expect("passes");
+            // Four entries of 128 pages, a keep object of 4 with its 8,
+            // and the headroom.
+            assert_eq!(sums.pages, 4 * 128 + 12 + 4_096);
+            // Four pieces and four job records.
+            assert_eq!(sums.bank, 4 * ((1 << 18) + (1 << kmem::untyped::JOB_BITS)));
+        }
+    }
+}
+
+/// The production table until the first server's chunk: no entries.
+#[test]
+fn a_manifest_with_no_entries_passes() {
+    for flavor in [Flavor::Production, Flavor::Test] {
+        let i = Inputs {
+            executable: &|_| false,
+            flavor,
+            ..inputs()
+        };
+        let sums = check(&manifest_of(Vec::new()), &i).expect("passes");
+        assert_eq!((sums.bank, sums.pages), (0, 4_096));
+    }
+}
+
+#[test]
+fn more_entries_than_the_type_allows() {
+    let many = |n: usize| {
+        let mut m = manifest_of(
+            (0..n)
+                .map(|i| {
+                    let mut e = entry(&format!("e{i}"));
+                    e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
+                    e.thread.period_us = 200_000;
+                    e
+                })
+                .collect(),
+        );
+        m.trusted_core = None;
+        m
+    };
+    passes(&many(32));
+    assert_eq!(refusal(&many(33)), whole(Reason::TooManyEntries));
+}
+
+// Rule 1.
+
+#[test]
+fn rule_1_names() {
+    for bad in ["", "Store", "1st", "a.b", "a_b", "-a", "a b"] {
+        assert_eq!(
+            changed(DRIVER, |e| e.name = s(bad)),
+            at(DRIVER, Reason::BadName),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        changed(DRIVER, |e| e.name = s("store")),
+        at(DRIVER, Reason::DuplicateName)
+    );
+    let mut m = manifest();
+    m.conditions = seq(vec![condition("open", "gate"), condition("open", "store")]);
+    assert_eq!(refusal(&m), whole(Reason::DuplicateCondition));
+    m.conditions = seq(vec![condition("open", "gate"), condition("a.b", "store")]);
+    assert_eq!(refusal(&m), whole(Reason::BadName));
+}
+
+#[test]
+fn rule_1_capability_names() {
+    for bad in ["", "Seed", "self", "a-b", "a.b"] {
+        assert_eq!(
+            changed(GATE, |e| e.routes = seq(vec![route(bad, Resource::Seed)])),
+            at(GATE, Reason::BadCapabilityName),
+            "{bad:?}"
+        );
+    }
+    // Two of one name, among endpoints, grants and routes alike.
+    assert_eq!(
+        changed(CLIENT, |e| {
+            e.routes = seq(vec![offered("files", "store", 0, 3)]);
+        }),
+        at(CLIENT, Reason::DuplicateCapabilityName)
+    );
+    // The keep node's and the keep memory's names are taken, when there
+    // are such.
+    for name in [KEEP, KEEP_MEMORY] {
+        assert_eq!(
+            changed(STORE, |e| e.routes =
+                seq(vec![route(name, Resource::LogWrite)])),
+            at(STORE, Reason::DuplicateCapabilityName),
+            "{name}"
+        );
+        passes(&with(DRIVER, |e| {
+            e.routes = seq(vec![route(name, Resource::LogWrite)]);
+        }));
+    }
+}
+
+#[test]
+fn rule_1_environments() {
+    use env::Error::*;
+    for (block, why) in [
+        (&b"a=1"[..], Unended),
+        (b"a\0", NoValue),
+        (b"a b=1\0", BadName),
+        (b"a=1\0a=2\0", Duplicate),
+        (b"ASPIS_RUN=1\0", Reserved),
+    ] {
+        assert_eq!(
+            changed(DRIVER, |e| e.environment = Bytes::Borrowed(block)),
+            at(DRIVER, Reason::BadEnvironment(why)),
+        );
+    }
+}
+
+// Rule 2.
+
+#[test]
+fn rule_2_an_executable_the_image_lacks() {
+    assert_eq!(
+        changed(GATE, |e| e.executable = s("servers")),
+        at(GATE, Reason::NoExecutable)
+    );
+}
+
+// Rule 3.
+
+#[test]
+fn rule_3_names_of_nobody() {
+    let unknown = |i| at(i, Reason::UnknownEntry);
+    assert_eq!(
+        changed(GATE, |e| e.waits = seq(vec![Wait::Ready(s("nobody"))])),
+        unknown(GATE)
+    );
+    assert_eq!(
+        changed(CLIENT, |e| e.grants =
+            seq(vec![grant("files", "nobody", "main")])),
+        unknown(CLIENT)
+    );
+    assert_eq!(
+        changed(CLIENT, |e| {
+            e.routes = seq(vec![offered("session", "nobody", 0, 3)]);
+        }),
+        unknown(CLIENT)
+    );
+    assert_eq!(
+        changed(GATE, |e| e.waits = seq(vec![Wait::Condition(s("shut"))])),
+        at(GATE, Reason::UnknownCondition)
+    );
+    let mut m = manifest();
+    m.conditions = seq(vec![condition("open", "nobody")]);
+    assert_eq!(refusal(&m), whole(Reason::UnknownEntry));
+}
+
+#[test]
+fn rule_3_entries_need_only_earlier_ones() {
+    let late = |i| at(i, Reason::NotEarlier);
+    let later = |i, w| changed(i, |e| e.waits = seq(vec![w]));
+    assert_eq!(later(STORE, Wait::Ready(s("gate"))), late(STORE));
+    assert_eq!(later(GATE, Wait::Ready(s("gate"))), late(GATE));
+    assert_eq!(later(GATE, Wait::Condition(s("open"))), late(GATE));
+    // One that starts on request can't need a later one either.
+    assert_eq!(later(DRIVER, Wait::Ready(s("client"))), late(DRIVER));
+    assert_eq!(
+        changed(STORE, |e| e.grants = seq(vec![grant("g", "client", "x")])),
+        late(STORE)
+    );
+    assert_eq!(
+        changed(STORE, |e| e.routes =
+            seq(vec![offered("o", "client", 0, 3)])),
+        late(STORE)
+    );
+    // But a later one that starts on request may be needed.
+    let mut e = entries();
+    e.swap(DRIVER, GATE);
+    e[1].waits = seq(vec![Wait::Ready(s("driver"))]);
+    passes(&manifest_of(e));
+}
+
+#[test]
+fn rule_3_no_cycle() {
+    // Two on request that need each other.
+    let mut a = entry("a");
+    a.start = Start::OnRequest;
+    a.waits = seq(vec![Wait::Ready(s("b"))]);
+    let mut b = entry("b");
+    b.start = Start::OnRequest;
+    b.waits = seq(vec![Wait::Ready(s("a"))]);
+    assert_eq!(
+        refusal(&manifest_of(vec![a.clone(), b.clone()])).reason,
+        Reason::Cycle
+    );
+    // One on request that needs itself.
+    b.waits = seq(vec![Wait::Ready(s("b"))]);
+    assert_eq!(refusal(&manifest_of(vec![b])).reason, Reason::Cycle);
+    // `x` waits for `drv`, on request, which waits for `y`, which starts
+    // in its turn after `x`: no single wait shows it.
+    let mut x = entry("x");
+    x.waits = seq(vec![Wait::Ready(s("drv"))]);
+    let y = entry("y");
+    let mut drv = entry("drv");
+    drv.start = Start::OnRequest;
+    drv.waits = seq(vec![Wait::Ready(s("y"))]);
+    assert_eq!(
+        refusal(&manifest_of(vec![x.clone(), y.clone(), drv.clone()])).reason,
+        Reason::Cycle
+    );
+    // The same three without `x`'s wait.
+    x.waits = Seq::default();
+    passes(&manifest_of(vec![x, y, drv]));
+}
+
+// Rule 4.
+
+#[test]
+fn rule_4_an_entrys_own_priorities() {
+    let bad = at(DRIVER, Reason::BadPriority);
+    assert_eq!(changed(DRIVER, |e| e.thread.priority = 101), bad);
+    assert_eq!(changed(DRIVER, |e| e.thread.calls_at = 101), bad);
+    assert_eq!(changed(DRIVER, |e| e.thread.max_priority = 255), bad);
+    passes(&with(DRIVER, |e| {
+        e.thread.priority = 254;
+        e.thread.max_priority = 254;
+        e.thread.calls_at = 0;
+    }));
+}
+
+#[test]
+fn rule_4_a_thread_runs_as_high_as_it_serves() {
+    let high = at(STORE, Reason::ServesTooHigh);
+    // The main thread runs at 100, any other at up to 120.
+    assert_eq!(
+        changed(STORE, |e| {
+            e.serves = seq(vec![served("main", 101)]);
+        }),
+        high
+    );
+    assert_eq!(
+        changed(STORE, |e| {
+            e.serves = seq(vec![
+                served("main", 100),
+                Served {
+                    by_main: false,
+                    ..served("other", 121)
+                },
+            ]);
+        }),
+        high
+    );
+}
+
+#[test]
+fn rule_4_a_manager_serves_as_high_as_its_callers() {
+    let raise = |to: u8| {
+        move |e: &mut Entry<'static>| {
+            e.thread.priority = to;
+            e.thread.max_priority = to;
+            e.thread.calls_at = to;
+        }
+    };
+    let low = at(CLIENT, Reason::ServedTooLow);
+    // By its grant.
+    assert_eq!(
+        changed(CLIENT, |e| {
+            raise(101)(e);
+            e.routes = Seq::default();
+        }),
+        low
+    );
+    // By its offered session, which may be any endpoint's.
+    assert_eq!(
+        changed(CLIENT, |e| {
+            raise(101)(e);
+            e.grants = Seq::default();
+        }),
+        low
+    );
+    // A thread that runs higher and calls nobody is no caller.
+    passes(&with(CLIENT, |e| {
+        raise(200)(e);
+        e.thread.calls_at = 100;
+    }));
+}
+
+/// The root server calls every manager at 64, whatever its clients do.
+#[test]
+fn rule_4_the_root_server_is_a_client_too() {
+    let m = |serves_at: u8| {
+        let mut e = entries();
+        e[STORE].serves = seq(vec![served("main", serves_at)]);
+        e[CLIENT].thread.calls_at = 10;
+        manifest_of(e)
+    };
+    passes(&m(BOOT_PRIORITY));
+    assert_eq!(
+        refusal(&m(BOOT_PRIORITY - 1)),
+        at(STORE, Reason::ServesRootTooLow)
+    );
+}
+
+#[test]
+fn rule_4_an_endpoint_there_is() {
+    let none = at(CLIENT, Reason::UnknownEndpoint);
+    assert_eq!(
+        changed(CLIENT, |e| e.grants =
+            seq(vec![grant("files", "store", "mian")])),
+        none
+    );
+    assert_eq!(
+        changed(CLIENT, |e| {
+            e.routes = seq(vec![offered("session", "gate", 0, 3)]);
+        }),
+        none
+    );
+}
+
+// Rule 5.
+
+/// One entry whose share of `core` is `budget` in 100 ms.
+fn one(core: u16, budget: u32) -> Manifest<'static> {
+    let mut e = entry("one");
+    e.jobs.shares = seq(vec![share(core, budget, 100_000)]);
+    e.thread.core = core;
+    let mut m = manifest_of(vec![e]);
+    m.trusted_core = None;
+    m
+}
+
+fn on(m: &Manifest<'_>, cores: Cores, flavor: Flavor) -> Result<Sums, Refusal> {
+    check(
+        m,
+        &Inputs {
+            cores,
+            flavor,
+            ..inputs()
+        },
+    )
+}
+
+/// The root server takes 45% of core 0, or 47% with the monitor, and
+/// nothing of another core.
+#[test]
+fn rule_5_the_root_servers_share() {
+    for (flavor, left) in [(Flavor::Production, 55_000), (Flavor::Test, 53_000)] {
+        for cores in (1..=8).map(Cores::Online).chain([ALL]) {
+            on(&one(0, left), cores, flavor).expect("fits");
+            let full = on(&one(0, left + 1), cores, flavor).expect_err("full");
+            assert_eq!(full.entry, Some(0));
+            assert!(matches!(full.reason, Reason::CoreFull { core: 0, .. }));
+        }
+        // A whole other core is free, and is core 0 when it is the only
+        // one there is.
+        for n in 2..=8 {
+            on(&one(1, 100_000), Cores::Online(n), flavor).expect("fits");
+        }
+        let full = at(0, Reason::CoreFull { core: 0, cores: 1 });
+        assert_eq!(on(&one(1, 100_000), Cores::Online(1), flavor), Err(full));
+        assert_eq!(on(&one(1, 100_000), ALL, flavor), Err(full));
+    }
+}
+
+/// Every number of cores from 1 to 8 is checked: two entries that each
+/// take 60% of a core, on cores that are the same one with `n` alone.
+#[test]
+fn rule_5_every_number_of_cores() {
+    for (a, b, clash) in [
+        // Cores that are one core modulo n, by their difference.
+        (1u16, 3, 2),
+        (1, 4, 3),
+        (1, 5, 4),
+        (1, 6, 5),
+        (2, 8, 6),
+        (1, 8, 7),
+        (2, 10, 8),
+    ] {
+        let mut e = Vec::new();
+        for (name, core) in [("a", a), ("b", b)] {
+            let mut x = entry(name);
+            x.jobs.shares = seq(vec![share(core, 60_000, 100_000)]);
+            x.thread.core = core;
+            e.push(x);
+        }
+        let mut m = manifest_of(e);
+        m.trusted_core = None;
+        let r = on(&m, Cores::Online(clash), Flavor::Production).expect_err("clash");
+        let core = usize::from(a) % clash;
+        assert_eq!(r.reason, Reason::CoreFull { core, cores: clash });
+        // The tool checks all eight, so it finds the clash too, or one
+        // with fewer cores.
+        assert!(on(&m, ALL, Flavor::Production).is_err());
+    }
+}
+
+/// Several shares of an entry on one core are one share there, that
+/// covers what each would.
+#[test]
+fn rule_5_shares_that_fall_on_one_core() {
+    let shares = [
+        share(0, 1_000, 20_000),
+        share(2, 1_000, 30_000),
+        share(1, 7_000, 70_000),
+    ];
+    let shares = Seq::Slice(&shares);
+    assert_eq!(share_on(&shares, 0, 3), Some((1_000, 20_000)));
+    assert_eq!(share_on(&shares, 2, 3), Some((1_000, 30_000)));
+    assert_eq!(share_on(&shares, 1, 3), Some((7_000, 70_000)));
+    assert_eq!(share_on(&shares, 3, 4), None);
+    // 5% and 3.3% of the longer period, rounded up.
+    assert_eq!(share_on(&shares, 0, 2), Some((2_500, 30_000)));
+    let (b, p) = share_on(&shares, 0, 1).expect("a share");
+    assert_eq!((b, p), (3_500 + 2_334 + 7_000, 70_000));
+    // Each thread, with its own share as its budget, fits in it.
+    let mut used = Used::EMPTY;
+    for s in shares.iter() {
+        used = used
+            .admit(Bandwidth::new(b, p), s.budget_us.into(), s.period_us.into())
+            .expect("fits");
+    }
+}
+
+#[test]
+fn rule_5_the_main_thread_fits_its_share() {
+    assert_eq!(
+        changed(DRIVER, |e| e.thread.budget_us = 1_001),
+        at(DRIVER, Reason::PastShare { cores: 1 })
+    );
+    // On a core with no share of the entry's: with 2 cores, 0 and 1 are
+    // two.
+    assert_eq!(
+        changed(DRIVER, |e| e.thread.core = 0),
+        at(DRIVER, Reason::PastShare { cores: 2 })
+    );
+}
+
+// Rule 6.
+
+#[test]
+fn rule_6_budgets() {
+    let short = at(DRIVER, Reason::ShortBudget);
+    assert_eq!(changed(DRIVER, |e| e.thread.budget_us = 999), short);
+    assert_eq!(
+        changed(DRIVER, |e| {
+            e.jobs.shares = seq(vec![share(1, 1_000, 20_000), share(2, 999, 20_000)]);
+        }),
+        short
+    );
+    let bad = at(DRIVER, Reason::BadPeriod);
+    assert_eq!(changed(DRIVER, |e| e.thread.period_us = 999), bad);
+    assert_eq!(changed(DRIVER, |e| e.thread.period_us = 0), bad);
+    assert_eq!(
+        changed(DRIVER, |e| {
+            e.jobs.shares = seq(vec![
+                share(1, 1_000, 20_000),
+                share(2, 1_000, 3_600_000_001),
+            ]);
+        }),
+        bad
+    );
+}
+
+// Rule 7.
+
+#[test]
+fn rule_7_pages() {
+    assert_eq!(
+        changed(DRIVER, |e| e.jobs.limit_pages = 127),
+        at(DRIVER, Reason::LimitUnderPages)
+    );
+    // Half of 1 GiB, the headroom and the keep memory included.
+    let m = |pages: u32| {
+        with(CLIENT, |e| {
+            e.jobs.pages = pages;
+            e.jobs.limit_pages = u32::MAX;
+        })
+    };
+    let rest = MAX_PAGES as u32 - (3 * 128 + 12 + 4_096);
+    assert_eq!(passes(&m(rest)).pages, MAX_PAGES);
+    let full = at(CLIENT, Reason::TooManyPages);
+    assert_eq!(refusal(&m(rest + 1)), full);
+    assert_eq!(refusal(&m(u32::MAX)), full);
+    let mut m = m(rest);
+    m.store_headroom_pages += 1;
+    assert_eq!(refusal(&m), full);
+}
+
+// Rule 8.
+
+#[test]
+fn rule_8_what_a_spawn_takes() {
+    let run = |pages, skeleton, m: &Manifest<'_>| {
+        let spawn = |e: &Entry<'_>| (&*e.name == "gate").then_some(Spawn { pages, skeleton });
+        let i = Inputs {
+            spawn: Some(&spawn),
+            ..inputs()
+        };
+        check(m, &i).map(|_| ())
+    };
+    let m = manifest();
+    assert_eq!(run(128, 1 << 17, &m), Ok(()));
+    assert_eq!(
+        run(129, 1 << 17, &m),
+        Err(at(GATE, Reason::TooFewPages { needed: 129 }))
+    );
+    let small = Err(at(GATE, Reason::InstancePieceTooSmall));
+    assert_eq!(run(128, (1 << 17) + 1, &m), small);
+    // A larger capability table takes its place in the piece too: 2^10
+    // slots are 24 KiB more than 2^8.
+    let m = with(GATE, |e| e.jobs.table_bits = 10);
+    assert_eq!(run(1, (1 << 17) - (24 << 10), &m), Ok(()));
+    assert_eq!(run(1, (1 << 17) - (24 << 10) + 1, &m), small);
+}
+
+// Rule 9.
+
+#[test]
+fn rule_9_sizes_there_can_be() {
+    let bad = at(DRIVER, Reason::BadSize);
+    for bits in [0, 11, 25, 64, 255] {
+        assert_eq!(
+            changed(DRIVER, |e| e.jobs.service_piece_bits = bits),
+            bad,
+            "service 2^{bits}"
+        );
+        assert_eq!(
+            changed(DRIVER, |e| e.jobs.instance_piece_bits = bits),
+            bad,
+            "instance 2^{bits}"
+        );
+    }
+    for bits in [20, 64, 255] {
+        assert_eq!(
+            changed(DRIVER, |e| e.jobs.keep_slots_bits = bits),
+            bad,
+            "keep 2^{bits}"
+        );
+    }
+}
+
+#[test]
+fn rule_9_the_service_piece_holds_its_parts() {
+    let small = at(DRIVER, Reason::ServicePieceTooSmall);
+    // The instance's piece leaves no room for its job's record.
+    assert_eq!(changed(DRIVER, |e| e.jobs.instance_piece_bits = 18), small);
+    // A keep node of 128 KiB takes the half the instance's piece leaves,
+    // and leaves none for the record. One of half that fits.
+    assert_eq!(changed(DRIVER, |e| e.jobs.keep_slots_bits = 12), small);
+    passes(&with(DRIVER, |e| e.jobs.keep_slots_bits = 11));
+}
+
+#[test]
+fn rule_9_the_bank() {
+    // Service pieces of 1 MiB, each with its job's record: 15 fit in 16
+    // MiB, and 16 don't.
+    let m = |n: usize| {
+        let mut m = manifest_of(
+            (0..n)
+                .map(|i| {
+                    let mut e = entry(&format!("e{i}"));
+                    e.jobs.service_piece_bits = 20;
+                    e.jobs.shares = seq(vec![share(1, 1_000, 100_000)]);
+                    e.thread.period_us = 100_000;
+                    e
+                })
+                .collect(),
+        );
+        m.trusted_core = None;
+        m
+    };
+    assert!(passes(&m(15)).bank <= 1 << BANK_BITS);
+    assert_eq!(refusal(&m(16)), at(15, Reason::BankFull));
+}
+
+// Rule 10.
+
+#[test]
+fn rule_10_what_the_root_server_has_slots_for() {
+    // Offered sessions, so that no manager has too many grants: 16 to
+    // each of 8 clients.
+    let m = |more: bool| {
+        let mut e = entries();
+        e.truncate(1);
+        for c in 0..9 {
+            let mut x = entry(&format!("c{c}"));
+            x.jobs.shares = seq(vec![share(1, 1_000, 100_000)]);
+            x.thread.period_us = 100_000;
+            let n = if c < 8 { 16 } else { usize::from(more) };
+            x.routes = seq((0..n)
+                .map(|r| offered(&format!("o{r}"), "store", 0, 3))
+                .collect());
+            e.push(x);
+        }
+        manifest_of(e)
+    };
+    passes(&m(false));
+    assert_eq!(refusal(&m(true)), at(9, Reason::TooManyGiven));
+}
+
+#[test]
+fn rule_10_endpoints_and_offers() {
+    assert_eq!(
+        changed(STORE, |e| {
+            e.serves = seq(vec![
+                served("main", 100),
+                served("b", 100),
+                served("c", 100),
+            ]);
+        }),
+        at(STORE, Reason::TooManyEndpoints)
+    );
+    let offers = |n: u16| {
+        with(CLIENT, |e| {
+            e.routes = seq((0..n)
+                .map(|i| offered(&format!("o{i}"), "store", i * 7, 3))
+                .collect());
+        })
+    };
+    passes(&offers(3));
+    assert_eq!(refusal(&offers(4)), at(STORE, Reason::TooManyOffers));
+    // One offer is one interface.
+    assert_eq!(
+        changed(CLIENT, |e| {
+            e.routes = seq(vec![
+                offered("a", "store", 0, 3),
+                offered("b", "store", 0, 4),
+            ]);
+        }),
+        at(STORE, Reason::OfferMismatch)
+    );
+}
+
+// Rule 11.
+
+#[test]
+fn rule_11_grants() {
+    let m = |n: usize| {
+        let mut e = entries();
+        // One more client, since an entry has at most 16 grants.
+        let grants = |n: usize, p: &str| {
+            seq((0..n)
+                .map(|i| grant(&format!("{p}{i}"), "store", "main"))
+                .collect())
+        };
+        e[CLIENT].grants = grants(8, "a");
+        let mut other = entry("other");
+        other.grants = grants(n - 8, "b");
+        e.push(other);
+        manifest_of(e)
+    };
+    passes(&m(16));
+    assert_eq!(refusal(&m(17)), at(STORE, Reason::TooManyGrants));
+    let twice = |major| {
+        with(CLIENT, |e| {
+            let mut g = grant("files", "store", "main");
+            g.allows = seq(vec![
+                allowed(1, 1, None),
+                allowed(2, 1, None),
+                allowed(1, major, Some(vec!["read"])),
+            ]);
+            e.grants = seq(vec![g]);
+        })
+    };
+    passes(&twice(2));
+    assert_eq!(refusal(&twice(1)), at(CLIENT, Reason::AllowedTwice));
+}
+
+/// The record's own bounds keep an entry under 64 capabilities, so the
+/// check matters only for a table in memory.
+#[test]
+fn rule_11_a_processs_capabilities() {
+    let routes = |n: usize| {
+        with(DRIVER, |e| {
+            e.routes = seq((0..n)
+                .map(|i| route(&format!("r{i}"), Resource::LogWrite))
+                .collect());
+        })
+    };
+    passes(&routes(64));
+    assert_eq!(
+        refusal(&routes(65)),
+        at(DRIVER, Reason::TooManyCapabilities)
+    );
+}
+
+// Rule 12.
+
+#[test]
+fn rule_12_one_seed_and_one_pool() {
+    let also = |r| {
+        changed(CLIENT, |e| {
+            e.routes = seq(vec![route("mine", r)]);
+        })
+    };
+    assert_eq!(also(Resource::Seed), at(CLIENT, Reason::SecondSeed));
+    assert_eq!(also(Resource::Pool), at(CLIENT, Reason::SecondPool));
+}
+
+#[test]
+fn rule_12_roles() {
+    use aspis_object_id::well_known;
+    // A number of an interface, a spare one, and 0.
+    for n in [well_known::MANAGER, 0x8fff, 0] {
+        assert_eq!(
+            changed(DRIVER, |e| e.role = Some(n)),
+            at(DRIVER, Reason::UnknownRole),
+            "{n:#x}"
+        );
+    }
+    assert_eq!(
+        changed(DRIVER, |e| e.role = Some(well_known::CATALOG)),
+        at(DRIVER, Reason::DuplicateRole)
+    );
+    passes(&with(DRIVER, |e| e.role = Some(well_known::NAME_SERVICE)));
+}
+
+#[test]
+fn rule_12_a_route_has_what_its_resource_needs() {
+    let bad = at(DRIVER, Reason::BadRoute);
+    let r = |r: Route<'static>| changed(DRIVER, |e| e.routes = seq(vec![r]));
+    assert_eq!(r(route("a", Resource::SchedControl)), bad);
+    assert_eq!(r(route("a", Resource::Offered)), bad);
+    assert_eq!(
+        r(Route {
+            core: Some(0),
+            ..route("a", Resource::LogWrite)
+        }),
+        bad
+    );
+    assert_eq!(
+        r(Route {
+            resource: Resource::LogWrite,
+            ..offered("a", "store", 0, 3)
+        }),
+        bad
+    );
+}
+
+// Rule 13.
+
+#[test]
+fn rule_13_a_reboot_entry_is_critical() {
+    assert_eq!(
+        changed(GATE, |e| e.critical = false),
+        at(GATE, Reason::RebootNotCritical)
+    );
+    // An entry of another class may be critical too.
+    passes(&with(DRIVER, |e| e.critical = true));
+}
+
+// Rule 14.
+
+#[test]
+fn rule_14_what_is_not_built_yet() {
+    assert_eq!(
+        changed(DRIVER, |e| e.jobs.cache_pages = 1),
+        at(DRIVER, Reason::CacheNotBuilt)
+    );
+    assert_eq!(
+        changed(STORE, |e| {
+            e.serves = seq(vec![Served {
+                passive: true,
+                ..served("main", 100)
+            }]);
+        }),
+        at(STORE, Reason::PassiveNotBuilt)
+    );
+}
+
+// The marks of later chunks.
+
+#[test]
+fn the_capability_tables_size() {
+    for bits in [0, 7, 13, 64, 255] {
+        assert_eq!(
+            changed(DRIVER, |e| e.jobs.table_bits = bits),
+            at(DRIVER, Reason::BadTable),
+            "2^{bits}"
+        );
+    }
+    for bits in TABLE_BITS {
+        passes(&with(DRIVER, |e| e.jobs.table_bits = bits));
+    }
+}
+
+#[test]
+fn the_trusted_core() {
+    let m = |core| Manifest {
+        trusted_core: core,
+        ..manifest()
+    };
+    for core in [None, Some(1), Some(7)] {
+        passes(&m(core));
+    }
+    for core in [0, 8, u16::MAX] {
+        assert_eq!(refusal(&m(Some(core))), whole(Reason::BadTrustedCore));
+    }
+}
+
+/// Each reason reads as a sentence after an entry's name, on one line.
+#[test]
+fn reasons_read_as_sentences() {
+    for r in [
+        Reason::BadName,
+        Reason::TooFewPages { needed: 40 },
+        Reason::CoreFull { core: 1, cores: 4 },
+        Reason::PastShare { cores: 2 },
+        Reason::BadEnvironment(env::Error::Unended),
+    ] {
+        let t = r.to_string();
+        assert!(
+            !t.is_empty() && !t.ends_with('.') && !t.contains('\n'),
+            "{t}"
+        );
+    }
+    assert_eq!(
+        Reason::TooFewPages { needed: 40 }.to_string(),
+        "reserves too few pages: its spawn needs 40"
+    );
+}

@@ -760,6 +760,29 @@ pub fn json_agrees(
 /// second matches (`REMATCH_MAX`). The matcher's determinism is C06's.
 pub const REJUDGE_MAX: usize = 1 << 10;
 
+/// The interfaces whose values no message carries: the boot manifest's
+/// (C19), which the root server reads from the initial image.
+pub const STORED: &[&str] = &["aspis.boot.manifest"];
+
+/// The longest value of a [`STORED`] interface that its wire grammar
+/// judges, in octets. The manifest nests four sequences deep, so to the
+/// matcher, which doesn't hold a length to its count, an entry may start
+/// at any octet of a long one: it took up to 3,000 steps an octet, 50 M
+/// for 16 KiB, against [`WIRE_LIMITS`](crate::WIRE_LIMITS)' 8 M. At this
+/// length the costliest found took 2.3 M, under the 3.1 M of the costliest
+/// message. A longer one is judged by the binding and the dynamic codec,
+/// which still must agree (`tests/linear.rs`).
+pub const STORED_GRAMMAR_MAX: usize = 1 << 10;
+
+/// The wire grammar that judges `len` octets of `iface` at `minor`: none
+/// for a `[kernel]` interface, nor past [`STORED_GRAMMAR_MAX`].
+pub fn judging_grammar(iface: &Interface, minor: u16, len: usize) -> Option<&abnf::Grammar> {
+    if STORED.contains(&iface.repo.name) && len > STORED_GRAMMAR_MAX {
+        return None;
+    }
+    iface.wire_grammar(minor)
+}
+
 /// The differential ("Differential tests", the first row): C07's
 /// `conformance::differential`, the subject against the minor's wire
 /// grammar (none for a `[kernel]` interface) and the dynamic codec; then
@@ -807,7 +830,7 @@ pub fn decode_with(subject: &dyn Subject, m: &'static Module, rest: &[u8]) -> Op
     let iface = interface_of(m);
     let s = Schema::new(&iface.checked, p.minor);
     let top = top_of(&s, p.rule)?;
-    let grammar = iface.wire_grammar(p.minor);
+    let grammar = judging_grammar(iface, p.minor, p.msg.len());
     let j = differential_of(subject, &s, grammar, p.rule, p.caps, p.msg);
     assert_ne!(
         j,
@@ -1606,7 +1629,7 @@ pub fn generated_with(
     let j = conformance::judge(
         subject,
         &s,
-        iface.wire_grammar(minor),
+        judging_grammar(iface, minor, enc.octets.len()),
         &rule,
         enc.caps,
         &enc.octets,
