@@ -122,7 +122,7 @@ A manager checks the following against its replica at its current epoch. It veri
 3. The token's `sub` is present in the principal tree and not under a revoked marker, and its record says it is active.
 4. The grant's template covers the requested interface, version and methods ([0014](../decisions/0014-versioned-object-apis.md)), and no `forbid` policy applies ([0018](../decisions/0018-cedar-policy-language.md), rule 6), such as the realm rule that caps every decision at the token's scopes ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
 
-If all four pass, the manager issues a capability or session tagged with the determining policies and the principal ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
+If all four pass, the manager issues a capability or session tagged with the determining policies and everything else the decision relied on, such as the principal and its groups ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
 
 ### 3.4 The revoked marker
 
@@ -147,7 +147,7 @@ Revocation replaces the subtree at a prefix with a marker node:
 ## 5. How it fits the rest of ASPIS
 
 - **Tokens** ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)): access tokens name the epoch they were issued at, but not the grant keys they rely on: Cedar finds the applicable policies itself, and token scopes are an upper bound ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8). A client can attach a proof and a signed root, much as OCSP stapling attaches certificate status.
-- **Capabilities** ([0002](../decisions/0002-capability-security-model.md)): managers tag each session and capability with the determining policies from its decision ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8). When a new root revokes a branch, they end the matching sessions and revoke the matching kernel capabilities.
+- **Capabilities** ([0002](../decisions/0002-capability-security-model.md)): managers tag each session and capability with the determining policies from its decision and everything else the decision relied on ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8). When a new root revokes a branch, they end the matching sessions and revoke the matching kernel capabilities.
 - **POSIX** ([0012](../decisions/0012-posix-compatibility-layer.md)): mode bits become a view of the object's grant branch, and `chmod` writes grants.
 - **Federation:** each realm has its own trees. A grant from another realm is checked against that realm's signed roots, whose keys are trusted through OpenID Federation.
 - **Certificates** ([0020](../decisions/0020-realm-certificate-authority.md)):
