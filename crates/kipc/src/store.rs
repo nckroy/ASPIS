@@ -20,7 +20,7 @@
 //! its context ends (C18).
 
 use crate::{Ec, Ep, Ws};
-use ksched::donation::{Store, Tcb};
+use ksched::donation::{Sc, Store, Tcb};
 use ksched::tree::Links;
 
 /// An endpoint's fields (kernel specification, "Endpoint operations and
@@ -248,4 +248,8 @@ pub trait IpcStore: Store {
     /// Called only for a thread that has a home context, which it then
     /// holds.
     fn give_up_context(&mut self, t: Tcb);
+    /// Whether no thread can run on `c` now, for want of budget: it has no
+    /// refill that is ready and holds the platform's minimum (ADR 0051, rule
+    /// 1).
+    fn spent(&self, c: Sc) -> bool;
 }

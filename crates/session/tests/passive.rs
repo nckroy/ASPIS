@@ -3,8 +3,9 @@
 
 //! A passive server's loop (ADR 0051, rule 3; ADR 0054, rule 2;
 //! `specs/PassiveGuardian.tla`): when it doesn't start, that it answers with
-//! `reply_recv` alone, which answers it forgets, what it does with an
-//! answer's capabilities, and that it calls no other server.
+//! `reply_recv` alone, which answers it forgets, that it goes on to a plain
+//! receive when an answer had no caller, what it does with an answer's
+//! capabilities, and that it calls no other server.
 //!
 //! The fake kernel plays a guardian that never fails: it counts a rescue as
 //! soon as the caller of a request leaves. `tests/guardian.rs` has the real
@@ -123,7 +124,7 @@ impl Start {
         let free = self.process.space.available();
         self.process.k.take_ops();
         let started = self.process.k.slot(6);
-        let r = start_passive(p, &self.process, self.rescues, started);
+        let r = start_passive(p, &self.process, started);
         let Err(e) = r else {
             panic!("it started");
         };
@@ -176,7 +177,7 @@ fn it_starts_only_on_a_marked_endpoint() {
     assert_eq!(s.refused(p), NotServing::Reply);
 
     let started = s.process.k.slot(6);
-    let r = start_passive(s.parts(), &s.process, s.rescues, started);
+    let r = start_passive(s.parts(), &s.process, started);
     assert!(r.is_ok(), "{:?}", r.err());
 }
 
@@ -214,7 +215,7 @@ fn it_starts_with_no_one_way_method() {
         ..s.parts()
     };
     assert_eq!(s.refused(served(1)), one_way(9));
-    let r = start_passive(served(0), &s.process, s.rescues, s.process.k.slot(6));
+    let r = start_passive(served(0), &s.process, s.process.k.slot(6));
     assert!(r.is_ok(), "{:?}", r.err());
 }
 
@@ -374,9 +375,7 @@ fn an_answer_that_nobody_got_is_kept_for_a_retry() {
 }
 
 /// The caller leaves after the kernel delivered its request and before the
-/// server's first instruction. The count has moved by the time that the
-/// server could read it again, so only the one from before the receive shows
-/// it.
+/// server's first instruction. Its answer is kept, and nobody else's.
 #[test]
 fn a_caller_that_leaves_before_the_first_instruction_isnt_forgotten() {
     // Alone, with the first receive.
@@ -404,18 +403,56 @@ fn a_caller_that_leaves_before_the_first_instruction_isnt_forgotten() {
     let ended = all.map(|n| client.k.ended(n).unwrap());
     let got = ended.each_ref().map(Option::is_some);
     assert_eq!(got, [true, false, true]);
-    // The rescue came between the two reads of the count, so it may have
-    // been the first one's caller that left. Both are kept, which is safe,
-    // and the third's isn't.
-    assert_eq!(desk.remembers().0, 2);
+    assert_eq!(desk.rescues.load(Relaxed), 1);
+    assert_eq!(desk.remembers().0, 1);
     let (again, _) = raw(&client, cap, &ask_for(RUN, 2)).unwrap();
     assert!(is_reply(&again));
-    let (again, _) = raw(&client, cap, &ask_for(RUN, 1)).unwrap();
-    // The run's number, after the header.
-    assert_eq!(again[8..], ended[0].as_ref().unwrap()[8..]);
     let shop = desk.shop.borrow();
     assert_eq!((shop.most(), shop.runs.len()), (1, 4));
     assert_eq!(desk.remembers().0, 0);
+}
+
+/// Clients whose calls end as they arrive can't make the server keep
+/// another's answers: a badge has few cells, and its next call would be
+/// refused.
+#[test]
+fn callers_that_leave_at_once_cost_others_nothing() {
+    let (_, desk, client) = world();
+    let two = [client.cap(&desk, 0), client.cap(&desk, 1)];
+    let n = 3 * u8::try_from(LIMITS.cells_per_badge).unwrap();
+    for n in 1..=n {
+        let good = client.k.post(two[0], &ask_for(RUN, n));
+        let bad = client.k.post(two[1], &ask_for(PEEK, 100 + n));
+        let k = client.k.clone();
+        desk.k.on_arrival(|| {});
+        desk.k.on_arrival(move || k.leave(bad));
+        raw(&client, two[1], &ask_for(PEEK, 200)).unwrap();
+        let got = client.k.ended(good).unwrap().unwrap();
+        assert!(is_reply(&got), "call {n}");
+        assert_eq!(desk.remembers().0, 0, "call {n}");
+    }
+    assert_eq!(desk.rescues.load(Relaxed), u64::from(n));
+}
+
+/// An answer that had no caller receives nothing, so the server receives
+/// next, once.
+#[test]
+fn it_receives_after_an_answer_without_a_caller() {
+    let (_, desk, client) = world();
+    let cap = client.cap(&desk, 0);
+    raw(&client, cap, &ask_for(PEEK, 9)).unwrap();
+    desk.did();
+    let all = [1, 2].map(|n| client.k.post(cap, &ask_for(PEEK, n)));
+    let k = client.k.clone();
+    desk.k.on_arrival(move || k.leave(all[0]));
+    raw(&client, cap, &ask_for(PEEK, 3)).unwrap();
+    let ops = desk.did();
+    let waits = |op: &&&str| matches!(**op, "recv" | "reply_recv");
+    let waits: Vec<_> = ops.iter().filter(waits).copied().collect();
+    let answers = ["recv", "reply_recv", "recv", "reply_recv", "reply_recv"];
+    assert_eq!(waits, answers, "{ops:?}");
+    assert_eq!(client.k.ended(all[1]).map(|e| e.is_some()), Some(true));
+    assert_eq!(*desk.seen.borrow(), []);
 }
 
 /// A caller that leaves while the method runs.
@@ -581,9 +618,14 @@ fn stops(goes: impl FnOnce(&Desk) -> Option<Fault> + 'static) -> (Desk, Client, 
 
 type Got = Result<(), Stopped>;
 
+/// What the loop does when `reply_recv` says that its receive ended, which
+/// comes after the answer. On a real kernel an idle passive server isn't told:
+/// it has no context, so it doesn't run again (`aspis_session::server`'s
+/// module docs). The fake kernel's threads need none, so this shows only what
+/// the loop makes of the two results.
 #[test]
-fn what_ends_its_receive_comes_after_the_answer() {
-    // A cancel. It goes on, and has judged the answer.
+fn the_end_of_its_receive_comes_after_the_answer() {
+    // A cancel. The answer is judged, and a loop that is run again goes on.
     let (desk, client, got) = stops(|_| Some(Fault::CancelBefore));
     assert_eq!(got, Ok(()));
     assert_eq!(desk.remembers().0, 0);

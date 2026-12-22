@@ -96,6 +96,8 @@ pub struct Host {
     pub dropped: Vec<Tcb>,
     /// Threads that gave up their home context at a receive (C18).
     pub given_up: Vec<Tcb>,
+    /// Contexts that nobody can run on now, for want of budget.
+    pub spent: Vec<Sc>,
     pub got: Vec<Option<Value>>,
     /// Flips at each report of a bound eventcount's advance to the thread,
     /// as `specs/Eventcount.tla`'s `rp` does.
@@ -140,6 +142,7 @@ impl Host {
             restarts: Vec::new(),
             dropped: Vec::new(),
             given_up: Vec::new(),
+            spent: Vec::new(),
             got: vec![None; nt + 1],
             rp: vec![false; nt + 1],
             dbit: vec![false; nt + 1],
@@ -476,5 +479,8 @@ impl IpcStore for Host {
         let c = self.threads[x.0 as usize].home.expect("a home context");
         donation::unbind_sc(self, c).expect("bound");
         self.given_up.push(x);
+    }
+    fn spent(&self, x: Sc) -> bool {
+        self.spent.contains(&x)
     }
 }

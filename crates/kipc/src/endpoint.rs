@@ -61,7 +61,7 @@ use crate::msg::{Info, Status};
 use crate::store::{EpRec, IpcRec, IpcStore, Role, Transfer};
 use crate::{Ep, NIL, Outcome, Rights};
 use kcap::preempt::{Budget, Pending, Preempted};
-use ksched::donation::{self, Error, RState, Reply, Res, TState, Tcb};
+use ksched::donation::{self, Delivered, Error, RState, Reply, Res, TState, Tcb};
 use ksched::tree::{self, Links, TreeStore};
 
 /// An endpoint capability, as the kernel looked it up: the endpoint, its
@@ -232,6 +232,27 @@ pub fn cancel_wait<S: IpcStore>(s: &mut S, t: Tcb) {
 // ---------------------------------------------------------------------------
 // Delivery.
 
+/// After a delivery to `v`, message and all: if the caller lent it a context
+/// that nobody can run on now, `v`'s time is over before it began. A thread
+/// with a timeout endpoint then sends its timeout fault at once, as it would
+/// if the budget had run out an instant later. So a passive server's
+/// guardian hears of it, and the callers queued behind don't wait for this
+/// caller's refill (ADR 0051, rule 3). seL4's `doReplyTransfer` does the like
+/// after a reply. Without a timeout endpoint `v` waits for the refill, and a
+/// suspended `v` sends no fault: it does that too, once it is resumed.
+///
+/// A caller gets here with a spent context although its call was let through:
+/// the budget check reads the count at the trap, and the wait for the kernel
+/// lock and the kernel's own time come on top (ADR 0047, rule 3).
+fn lent<S: IpcStore>(s: &mut S, v: Tcb, out: Result<Delivered, Error>) {
+    if let Ok(Delivered::Donated(c)) = out
+        && s.spent(c)
+        && !s.thread(v).suspended
+    {
+        donation::budget_out(s, v);
+    }
+}
+
 /// Delivers queued sender `x`'s message, call or fault to `v`, which waits
 /// in `Recv`; `x` has left the queue.
 fn deliver_queued<S: IpcStore>(s: &mut S, e: Ep, x: Tcb, rec: IpcRec, v: Tcb) {
@@ -250,7 +271,7 @@ fn deliver_queued<S: IpcStore>(s: &mut S, e: Ep, x: Tcb, rec: IpcRec, v: Tcb) {
             );
         }
         Role::Call => {
-            let _ = donation::deliver(s, x, v);
+            let out = donation::deliver(s, x, v);
             s.transfer(
                 x,
                 v,
@@ -261,10 +282,12 @@ fn deliver_queued<S: IpcStore>(s: &mut S, e: Ep, x: Tcb, rec: IpcRec, v: Tcb) {
                     grant: rec.grant,
                 },
             );
+            lent(s, v, out);
         }
         Role::Fault => {
-            let _ = donation::deliver(s, x, v);
+            let out = donation::deliver(s, x, v);
             s.transfer(x, v, Transfer::Fault { badge: rec.badge });
+            lent(s, v, out);
         }
         // A page request donates nothing: the receiver's wait ends as a
         // send's would, and the carrier keeps waiting on its page.
@@ -359,7 +382,7 @@ pub fn call<S: IpcStore>(s: &mut S, t: Tcb, cap: EpCap, info: u64) -> Result<Out
     call_check(s, t, cap, info)?;
     let grant = cap.rights.contains(Rights::GRANT);
     if let Some(v) = take_receiver(s, cap.ep) {
-        let _ = donation::call(s, t, v);
+        let out = donation::call(s, t, v);
         s.transfer(
             t,
             v,
@@ -370,6 +393,7 @@ pub fn call<S: IpcStore>(s: &mut S, t: Tcb, cap: EpCap, info: u64) -> Result<Out
                 grant,
             },
         );
+        lent(s, v, out);
         return Ok(Outcome::Blocked);
     }
     enqueue(s, cap.ep, t, Role::Call, info, cap.badge, grant);
@@ -391,8 +415,9 @@ pub fn fault<S: IpcStore>(s: &mut S, t: Tcb, e: Ep, badge: u64) {
 /// [`fault`]'s.
 pub fn send_fault<S: IpcStore>(s: &mut S, t: Tcb, e: Ep, badge: u64) {
     if let Some(v) = take_receiver(s, e) {
-        let _ = donation::deliver(s, t, v);
+        let out = donation::deliver(s, t, v);
         s.transfer(t, v, Transfer::Fault { badge });
+        lent(s, v, out);
         return;
     }
     enqueue(s, e, t, Role::Fault, 0, badge, false);
@@ -492,6 +517,12 @@ pub fn reply<S: IpcStore>(
 /// a server's loop does. Everything is checked before the reply. A reply
 /// with no caller doesn't stop the receive; "not the holder" and a reply
 /// object in use refuse it, with nothing changed.
+///
+/// **On a calls-only endpoint** a reply with no caller ends the operation
+/// with "no caller", and nothing is received (C21; ADR 0054, rule 2). So a
+/// passive server learns whether its answer arrived, which it can't find out
+/// in any other way: a plain reply takes its context away. It has one still,
+/// since the caller that left took back only its own, and receives next.
 pub fn reply_recv<S: IpcStore>(
     s: &mut S,
     t: Tcb,
@@ -509,6 +540,11 @@ pub fn reply_recv<S: IpcStore>(
     }
     if matches!(s.reply(r).state, RState::Recv) {
         return Err(Status::Busy);
+    }
+    if s.ep(cap.ep).calls_only && matches!(s.reply(r).state, RState::Idle | RState::Invalid) {
+        // A reply object whose call is gone is free after this.
+        let _ = donation::reply(s, t, r);
+        return Err(Status::NoCaller);
     }
     let to = answering(s, r);
     match donation::reply_recv(s, t, r) {

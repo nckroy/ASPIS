@@ -938,7 +938,8 @@ fn a_receive_on_a_calls_only_endpoint_gives_up_the_receivers_context() {
     h.check();
 
     // The spare was bound to finish a request whose caller left: the answer
-    // finds no caller, the receive goes on, and the spare is given up.
+    // finds no caller, which it is told, and the next receive gives up the
+    // spare.
     donation::cancel(&mut h, t(3)).unwrap();
     while let Some(&q) = h.walks.first() {
         donation::walk_step(&mut h, q);
@@ -948,6 +949,11 @@ fn a_receive_on_a_calls_only_endpoint_gives_up_the_receivers_context() {
     endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
     assert_eq!(
         endpoint::reply_recv(&mut h, t(2), cap(1), r(1), 0, false),
+        Err(Status::NoCaller)
+    );
+    assert_eq!((h.threads[2].sc, h.given_up.len()), (Some(c(2)), 1));
+    assert_eq!(
+        endpoint::recv(&mut h, t(2), cap(1), r(1)),
         Ok(Outcome::Done)
     );
     assert_eq!((h.threads[2].sc, h.threads[2].home), (Some(c(1)), None));
@@ -1072,4 +1078,139 @@ fn the_mark_survives_every_queue_change_and_ends_with_the_endpoint() {
     endpoint::finish(&mut h, ep(1));
     assert_eq!(h.eps[1], kipc::store::EpRec::default(), "nothing is left");
     h.check();
+}
+
+/// A server's answer on a calls-only endpoint, however its caller left: "no
+/// caller", nothing received, and the server goes on. With a caller, it
+/// receives, whatever became of the next one.
+#[test]
+fn an_answer_on_a_calls_only_endpoint_says_whether_it_had_a_caller() {
+    let answer = |h: &mut Host, e| endpoint::reply_recv(h, t(2), cap(e), r(1), 0, false);
+    for how in ["canceled", "timed out", "reply object destroyed"] {
+        for mark in [true, false] {
+            let mut h = if mark { marked(4, 2) } else { host(4, 2) };
+            if mark {
+                endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+            } else {
+                passive(&mut h, 2, 1);
+            }
+            endpoint::call(&mut h, t(1), cap(1), info(1, 8)).unwrap();
+            endpoint::call(&mut h, t(3), cap(1), info(3, 8)).unwrap();
+            match how {
+                "canceled" => donation::cancel(&mut h, t(1)).unwrap(),
+                "timed out" => donation::deadline(&mut h, t(1)).unwrap(),
+                // And made again in the same slot.
+                _ => donation::destroy_reply(&mut h, r(1)),
+            }
+            while let Some(&q) = h.walks.first() {
+                donation::walk_step(&mut h, q);
+            }
+            donation::bind_sc(&mut h, c(2), t(2)).unwrap();
+            let got = h.received(2).len();
+            if mark {
+                let queue = h.queue(1);
+                assert_eq!(answer(&mut h, 1), Err(Status::NoCaller), "{how}");
+                assert_eq!((h.received(2).len(), h.queue(1)), (got, queue));
+                assert_eq!(h.threads[2].state, TState::Ready);
+                assert_eq!(h.threads[2].sc, Some(c(2)), "it keeps its time");
+                assert_eq!(h.replies[1].state, RState::Idle);
+                h.check();
+                // Again, with nothing to answer, and then a receive.
+                assert_eq!(answer(&mut h, 1), Err(Status::NoCaller), "{how}");
+                endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+            } else {
+                assert_eq!(answer(&mut h, 1), Ok(Outcome::Done), "{how}");
+            }
+            assert_eq!(h.received(2).len(), got + 1);
+            h.check();
+            // This one is there, and gets its answer.
+            assert_eq!(answer(&mut h, 1), Ok(Outcome::Blocked));
+            assert_eq!(h.threads[3].result, Res::Replied);
+            h.check();
+        }
+    }
+}
+
+/// A call that lends a spent context: the server's timeout fault comes with
+/// the call, at once, so its guardian needn't wait for the caller's refill.
+#[test]
+fn a_call_that_lends_a_spent_context_brings_a_timeout_at_once() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum How {
+        Waiting,
+        Queued,
+        QueuedForAReply,
+        Fault,
+    }
+    use How::*;
+    // Thread 2 is the server, with endpoint 2 as its timeout endpoint, and
+    // thread 4 its guardian.
+    for how in [Waiting, Queued, QueuedForAReply, Fault] {
+        for (spent, tep, suspended) in [
+            (true, true, false),
+            (true, false, false),
+            (true, true, true),
+            (false, true, false),
+        ] {
+            let mut h = host(4, 3);
+            if tep {
+                h.threads[2].tep = true;
+                h.tep[2] = Some(ep(2));
+            }
+            if spent {
+                h.spent.push(c(1));
+            }
+            let lends = |h: &mut Host| match how {
+                Fault => endpoint::fault(h, t(1), ep(1), 7),
+                _ => drop(endpoint::call(h, t(1), cap(1), info(1, 8)).unwrap()),
+            };
+            match how {
+                Waiting | Fault => {
+                    passive(&mut h, 2, 1);
+                    h.threads[2].suspended = suspended;
+                    lends(&mut h);
+                }
+                _ if suspended => continue,
+                Queued => {
+                    lends(&mut h);
+                    donation::unbind_sc(&mut h, c(2)).unwrap();
+                    // Whoever runs gets here with no context of its own.
+                    endpoint::recv(&mut h, t(2), cap(1), r(1)).unwrap();
+                }
+                QueuedForAReply => {
+                    passive(&mut h, 2, 1);
+                    endpoint::call(&mut h, t(3), cap(1), info(3, 8)).unwrap();
+                    lends(&mut h);
+                    let got = endpoint::reply_recv(&mut h, t(2), cap(1), r(1), 0, false);
+                    assert_eq!(got, Ok(Outcome::Done));
+                    assert_eq!(h.threads[3].result, Res::Replied);
+                }
+            }
+            let what = format!("{how:?}, spent {spent}, tep {tep}, suspended {suspended}");
+            // It has the message and the context in any case.
+            assert_eq!(h.received(2).last().unwrap().0, 1, "{what}");
+            assert_eq!(h.threads[2].sc, Some(c(1)), "{what}");
+            assert_eq!(h.threads[1].state, TState::Call(r(1)), "{what}");
+            let faults = spent && tep && !suspended;
+            let state = if faults {
+                TState::Fault(FaultKind::Timeout)
+            } else {
+                TState::Ready
+            };
+            assert_eq!(h.threads[2].state, state, "{what}");
+            let sent = [(t(2), FaultKind::Timeout, 0x101)];
+            assert_eq!(h.faults, sent[..usize::from(faults)], "{what}");
+            h.check();
+            if !faults {
+                continue;
+            }
+            // The guardian hears it, and ends the call: the caller has its
+            // context back.
+            endpoint::recv(&mut h, t(4), cap(2), r(2)).unwrap();
+            assert_eq!(h.threads[2].fault, Some(FaultKind::Timeout), "{what}");
+            donation::destroy_reply(&mut h, r(1));
+            assert_eq!(h.threads[1].sc, Some(c(1)), "{what}");
+            h.check();
+        }
+    }
 }

@@ -113,16 +113,16 @@ Chains of three run nightly, in two models that each fit a shard. `SchedDonation
 
 ## A passive server and its guardian (C18)
 
-A passive server's worker runs on its callers' scheduling contexts, and a guardian, on a context of its own, lends it a spare one when a caller leaves. The endpoint is calls-only: the kernel specification's [Passive servers and taking a context back](../docs/design/kernel-specification.md#passive-servers-and-taking-a-context-back) gives what that means. All of it is built: the kernel's part, and the two programs in `crates/session` (`Passive` and `Guardian`, C21). Nothing validates traces of the programs against this spec: their host tests, and steps R41 to R47 of the test root program, check the same properties on the code.
+A passive server's worker runs on its callers' scheduling contexts, and a guardian, on a context of its own, lends it a spare one when a caller leaves. The endpoint is calls-only: the kernel specification's [Passive servers and taking a context back](../docs/design/kernel-specification.md#passive-servers-and-taking-a-context-back) gives what that means. All of it is built: the kernel's part, and the two programs in `crates/session` (`Passive` and `Guardian`, C21). Nothing validates traces of the programs against this spec: their host tests, and steps R41 to R47 and R49 of the test root program, check the same properties on the code.
 
 | File | What it is |
 |---|---|
-| `PassiveGuardian.tla` | The donation protocol's state and effects, with the take-back in batches, and the programs' own state, one record `g`: the queue of callers, what the worker and the guardian do next, and what the worker knows of the count of rescues |
+| `PassiveGuardian.tla` | The donation protocol's state and effects, with the take-back in batches, and the programs' own state, one record `g`: the queue of callers, and what the worker and the guardian do next |
 | `PassiveGuardian.cfg`, `PassiveGuardianLife.cfg` | The models below |
 
 Threads `1..NT-2` are the callers, `NT-1` the guardian and `NT` the worker, which starts on the last context, the spare. A caller may call, leave, lose its context, get it back, or run out of budget, at any step. The start is modeled too: the worker may run out of the spare any number of times before its first receive.
 
-**Left out:** the callers have one priority, so the queue is first come, first served; with several, a caller may wait as long as others above it keep calling. The end of a caller's thread is its cancel, as far as the server sees. Past the guardian's deadline for the start, the process ends, which isn't modeled.
+**Left out:** the callers have one priority, so the queue is first come, first served; with several, a caller may wait as long as others above it keep calling. The end of a caller's thread is its cancel, as far as the server sees. Past the guardian's deadline for the start, the process ends, which isn't modeled. And nothing cancels the worker or ends the endpoint: while the worker waits it has no context, the end of its wait brings it none, and the guardian hears nothing, so it is ready for good without one, until its process is ended through its job.
 
 ### What each property checks
 
@@ -132,7 +132,7 @@ Threads `1..NT-2` are the callers, `NT-1` the guardian and `NT` the worker, whic
 | Whatever waits in the queue is a call that will lend a context, every call served has lent one, and a worker that waits has none | `CallsAlwaysDonate` |
 | The spare is bound only to the worker, and only before its first receive or while it finishes a request whose caller left | `SpareOnlyWithoutCaller` |
 | A caller has its own context, unless its delivered call has lent it | `CallerHasItsContext` |
-| An answer that the worker counts as arrived did arrive | `CountedAnswersArrived` |
+| The worker forgets an answer only if its caller's call ended with it, and keeps one only if it had no caller | `AnswersJudgedRight` |
 | The donation protocol's own | `Invariants`, `ContextBackAtOnce`, `FaultResumesSilently` |
 | The worker reaches its first receive | `WorkerStarts` |
 | It comes back to its receive from every request | `WorkerReturns` |
@@ -141,16 +141,18 @@ Threads `1..NT-2` are the callers, `NT-1` the guardian and `NT` the worker, whic
 
 The liveness properties assume that the walk and the guardian go on, and that a worker that is let run time after time takes its next step, since each budget gives it some progress.
 
-**What the model found.** The worker judges whether its answer arrived by the guardian's count of rescues. As first planned, it read the count when a request arrived. But a caller can leave between the delivery and the worker's first instruction, and then its rescue is already in the count, and a lost answer looks as if it had arrived. So the worker reads the count just before the `reply_recv` that brings the request.
+**What the model found.** The worker must know whether its answer arrived. As first planned, it judged that by the guardian's count of rescues, read when a request arrived. But a caller can leave between the delivery and the worker's first instruction, and then its rescue is already in the count, and a lost answer looks as if it had arrived. The count is no longer used: `reply_recv` on a calls-only endpoint says "no caller" and receives nothing (C21; [0054](../docs/decisions/0054-ipc-endpoints.md), rule 2). The count also kept answers that had arrived, when the next caller left at once.
+
+**A budget that is spent as its call arrives** is the step `PBudget` right after a delivery. The spec always had it. The kernel didn't, until C21: it left the worker waiting for the caller's refill, with no fault sent. The spec has no time, so it can't tell a fault at once from one after a refill; the kernel's test `ipc_a_call_with_a_spent_budget_brings_the_timeout` and step R49 check that.
 
 ### The models and their times
 
-Measured on 2026-12-22 on an Apple M-series machine that was busy, with 4 workers.
+Measured on 2026-12-22 on an Apple M-series machine that was busy, with 3 workers.
 
 | Model | Constants | What it adds | Distinct states | Time |
 |---|---|---|---|---|
-| `PassiveGuardian.cfg` | 4 threads, two of them callers, 2 replies, 4 contexts | Safety | 8,750 | 1 s |
-| `PassiveGuardianLife.cfg` | The same | Liveness, with two callers that can keep the queue full | 8,750 | 13 s; 10 to 11 s alone |
+| `PassiveGuardian.cfg` | 4 threads, two of them callers, 2 replies, 4 contexts | Safety | 3,176 | 1 s |
+| `PassiveGuardianLife.cfg` | The same | Liveness, with two callers that can keep the queue full | 3,176 | 5 s |
 
 ## IPC endpoints (C14)
 
@@ -435,6 +437,6 @@ C16's own are `JobTrace.tla`'s: the `job_traces` test of `crates/kjob` runs seed
 
 C16's memory requests are checked the same way: the `memreq_traces` test of `crates/kvm` runs the spec's actions on `kvm::memreq` and the fault path over its host model, with kjob's jobs, and, with `KVM_MEMREQ_TRACE_OUT` set, writes the module `MemoryRequestTraces`, which `MemoryRequestTrace.tla` checks; `KVM_TRACES` and `KVM_TRACE_STEPS` set their number and length. The paying job is J1: an anonymous object of J1 whose first page every thread has touched, so its index node and the threads' tables are there, and each later fault needs one frame and nothing else. The spec's `free` is J1's free pages in kjob, and a give is a lend from kjob's pool, or a decommit of a resident page. The harness's end marks J1 dying, runs `memreq::finish_unit` one unit a step, then in one step unsets the memory endpoint, kills J1's threads and destroys the object. The test counts the traces that join a request, pass a carrier's request on, withdraw one, help a decided request, answer a stale request, receive and refuse at a limit, time a waiter out after a decision, unset the endpoint after receipt, cancel the badge's sends, lend, decommit, start an end with a request out, end a received request, refuse a dying job's fault, end the job, and fault on the destroyed object after, and fails if a change to the harness loses one. It also passes at 200 steps, as the nightly runs it.
 
-C14's traces are checked the same way. The `endpoint_traces` and `eventcount_traces` tests of `crates/kipc` run seeded operations through `kipc`'s modules, over a store that also runs `ksched::donation`, and, with `KIPC_TRACE_OUT_EP` and `KIPC_TRACE_OUT_EC` set, write the modules `IpcEndpointTraces` and `EventcountTraces`, which `IpcEndpointTrace.tla` and `EventcountTrace.tla` check. Since C18, half the endpoint traces also unbind and bind contexts, and half of those, a quarter of all, mark the endpoint calls-only in their first steps. The spec has neither: a queued call that ends so is its `Cancel` step, and the others change nothing it sees. The test counts the marks, the receives on a marked endpoint that give up a context or get a call with its context, the refused sends, the queued calls that an unbind ends and the servers that lose their caller's context, and fails if a change to the harness loses one. `KIPC_TRACES` and `KIPC_TRACE_STEPS` set their number and length. The state the capability layer keeps, such as whether an endpoint is draining or a badge was released, is recorded by the test as the kernel's capability operations would leave it.
+C14's traces are checked the same way. The `endpoint_traces` and `eventcount_traces` tests of `crates/kipc` run seeded operations through `kipc`'s modules, over a store that also runs `ksched::donation`, and, with `KIPC_TRACE_OUT_EP` and `KIPC_TRACE_OUT_EC` set, write the modules `IpcEndpointTraces` and `EventcountTraces`, which `IpcEndpointTrace.tla` and `EventcountTrace.tla` check. Since C18, half the endpoint traces also unbind and bind contexts, and half of those, a quarter of all, mark the endpoint calls-only in their first steps. The spec has neither: a queued call that ends so is its `Cancel` step, and the others change nothing it sees. The test counts the marks, the receives on a marked endpoint that give up a context or get a call with its context, the refused sends, the queued calls that an unbind ends the servers that lose their caller's context, and the answers that have no caller, after which nothing is received, and fails if a change to the harness loses one. `KIPC_TRACES` and `KIPC_TRACE_STEPS` set their number and length. The state the capability layer keeps, such as whether an endpoint is draining or a badge was released, is recorded by the test as the kernel's capability operations would leave it.
 
 C18's are checked the same way: the `cache_traces` test of `crates/call` runs seeded clients against the Rust and, with `CALL_TRACE_OUT` set, writes the module `ReplyCacheTraces`, which `ReplyCacheTrace.tla` checks; `CALL_TRACES` and `CALL_TRACE_STEPS` set their number and length. Every other trace runs a server's whole runtime, `aspis_call::server::Core`, on a session of this node. That runtime runs a request while it takes the message, so the test fills in the states between, and reads the last one from the cache again: a step the runtime took wrongly leaves a state that no step of the spec reaches. The others run the cache alone, in the runtime's order of asking it, with requests that run at once and mostly remote sessions, which a runtime with several threads and C29's network server would reach. The client's sends ask `ids::kernel_deadline` for their deadlines, as the client's runtime does. The test counts the traces that run a request, replay an answer, release one early, let one expire, see a mark again, refuse, meet the other holder, fill the cache, and end a method nobody waits for, and fails if a change to the harness loses one.

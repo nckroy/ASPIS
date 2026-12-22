@@ -151,6 +151,11 @@ fn every_status_of_a_receive() {
             _ => RecvError::Other,
         };
         assert_eq!(recv_result(r), Err(want), "status {s:#x}");
+        // Only an answer has a caller.
+        let want = match s {
+            9 | 0x109 => RecvError::NoCaller,
+            _ => want,
+        };
         WORD.set(word_of(call::ENDPOINT_REPLY_RECV, s));
         let m = endpoint::plain::Message::default();
         let r = endpoint::Calls::reply_recv(&on(), Slot(2), &m, &[], None);
@@ -307,6 +312,7 @@ fn every_status_of_a_guardians_calls() {
             2 => Unheard::TimedOut,
             3 => Unheard::Failed(RecvError::EndpointGone),
             4 => Unheard::Failed(RecvError::NoCapability),
+            9 => Unheard::Failed(RecvError::NoCaller),
             8 => Unheard::Failed(RecvError::Busy),
             _ => Unheard::Failed(RecvError::Other),
         };

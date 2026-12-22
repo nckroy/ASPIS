@@ -9,7 +9,7 @@
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
 //! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 and R41
-//! to R48 (R40 is another chunk's) in order, reports `STEP | n` through the
+//! to R49 (R40 is another chunk's) in order, reports `STEP | n` through the
 //! test trap as each passes, then [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
 //!
@@ -56,6 +56,7 @@
 //! | R46 | A worker that uses more than four of the spare's budgets before its first receive starts, and serves |
 //! | R47 | 100 cached calls in a row, of which none is refused, and then one that its client's budget cuts, and that ran once. Reports `NOTE` with the rescues |
 //! | R48 | How long the entropy service's requests take at EL0, 200 of each, with no session: `NOTE` with the longest and the median of each, in microseconds. Nothing is asserted about them |
+//! | R49 | A client with 1 ms in each 100 calls as its budget ends, about 15 times, so that some calls lend the passive server a budget that is spent. Another client's calls don't wait for the first one's refill. Reports `NOTE` with the rescues |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after

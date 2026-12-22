@@ -1973,8 +1973,8 @@ crate::kernel_test!(ipc_a_calls_only_receive_gives_up_the_receivers_context, {
     assert_eq!(endpoint::call(c, epc(e), info(0, 0, 0), 0), Ok(Blocked));
     assert_eq!((srv.wait(), srv.sc()), (Wait::None, own));
     // Its caller goes, and the server gets the spare to finish on: it
-    // answers no one, and the receive that comes with the answer gives the
-    // spare up, with a caller queued.
+    // answers no one, which it is told, with a caller queued, and its next
+    // receive gives the spare up.
     let (_, c2) = caller_thread(&mut sc, s, 10, 0);
     let own2 = c2.sc();
     assert_eq!(endpoint::call(c2, epc(e), info(0, 0, 0), 0), Ok(Blocked));
@@ -1985,8 +1985,10 @@ crate::kernel_test!(ipc_a_calls_only_receive_gives_up_the_receivers_context, {
     assert_eq!(srv.sc(), Some(spare));
     assert_eq!(
         endpoint::reply_recv(srv, epc(e), r, false, info(0, 0, 0), 0),
-        Ok(Done)
+        Err(Status::NoCaller)
     );
+    assert_eq!((srv.sc(), caller_of(r)), (Some(spare), None));
+    assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Done));
     assert_eq!((srv.sc(), caller_of(r)), (own2, Some(c2)));
     given_up();
     check(&[e], &[srv, c, c2], &[r]);
@@ -2016,6 +2018,77 @@ crate::kernel_test!(ipc_a_calls_only_server_runs_on_its_callers, {
     assert!(srv.tcb.sc().is_none() && srv.tcb.slot_cap(5).is_null());
     let spare = sc_of(srv.context);
     assert_eq!(spare.with(|h| (h.home, h.holder)), (0, 0));
+    testkit::finish(sc);
+});
+
+crate::kernel_test!(ipc_a_call_with_a_spent_budget_brings_the_timeout, {
+    // ADR 0051, rule 3 (C21): a call passes the budget check at its trap, and
+    // its budget is spent when it is delivered. The passive server that gets
+    // the context can't run on it, so its timeout fault goes to its guardian
+    // at once, not at the caller's refill. The caller is a suspended thread
+    // whose context's budget the test spends.
+    let mut sc = scratch(20);
+    let s = space(&mut sc);
+    let (_, t) = idle_thread(&mut sc, 5);
+    let e = endpoint_marked(&mut sc, t, true);
+    let (tep, _) = endpoint_obj(&mut sc);
+    let (_, r) = reply_obj(&mut sc);
+    let (_, gr) = reply_obj(&mut sc);
+    let (_, guard) = idle_thread(&mut sc, 20);
+    let (ss, srv) = caller_thread(&mut sc, s, 10, 0);
+    thread::set_endpoint(ss, Binding::TimeoutEndpoint, Some(tep)).unwrap();
+    assert_eq!(endpoint::recv(srv, epc(e), r, 0), Ok(Blocked));
+    // A suspended thread would send no fault. It never gets to run.
+    thread::resume(ss).unwrap();
+    let spend = |c: Tcb| {
+        let now = crate::timer::now();
+        c.sc().unwrap().refills(|q| {
+            let all = q.sum();
+            q.charge(now, all, now);
+            assert!(!q.sufficient(now), "the budget isn't spent");
+        });
+    };
+    for queued in [false, true] {
+        let what = if queued { "queued" } else { "direct" };
+        let (_, a) = caller_thread(&mut sc, s, 10, 7);
+        let own = a.sc();
+        let timeouts = this_core().stats.timeouts;
+        if queued {
+            // It waits behind another caller, whose answer brings it.
+            let (_, first) = caller_thread(&mut sc, s, 10, 0);
+            assert_eq!(endpoint::call(first, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+            spend(a);
+            assert_eq!(endpoint::call(a, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+            assert_eq!(this_core().stats.timeouts, timeouts);
+            assert_eq!(
+                endpoint::reply_recv(srv, epc(e), r, false, info(0, 0, 0), 0),
+                Ok(Done)
+            );
+        } else {
+            spend(a);
+            assert_eq!(endpoint::call(a, epc(e), info(0, 0, 0), 0), Ok(Blocked));
+        }
+        assert_eq!((srv.sc(), caller_of(r)), (own, Some(a)), "{what}");
+        assert_eq!(srv.wait(), Wait::TimeoutSend, "no timeout fault, {what}");
+        assert_eq!(this_core().stats.timeouts, timeouts + 1, "{what}");
+        // The guardian has it, and its reply lets the server go on, which
+        // has the message still.
+        assert_eq!(endpoint::recv(guard, epc(tep), gr, 0), Ok(Done));
+        assert_eq!(caller_of(gr), Some(srv), "{what}");
+        let badge = x(srv, 1);
+        assert_eq!(badge, 0, "the endpoint's own badge, {what}");
+        endpoint::reply(guard, gr, false, info(0, 0, 0)).unwrap();
+        assert_eq!(srv.wait(), Wait::None, "{what}");
+        if !queued {
+            assert_eq!(
+                endpoint::reply_recv(srv, epc(e), r, false, info(0, 0, 0), 0),
+                Ok(Blocked)
+            );
+            assert_eq!(a.sc(), own, "the answer gives the context back");
+        }
+        check(&[e, tep], &[srv, guard, a], &[r, gr]);
+        audit();
+    }
     testkit::finish(sc);
 });
 

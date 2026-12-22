@@ -24,7 +24,11 @@
 (* long as others above it keep calling.  The end of a caller's thread is  *)
 (* its cancel, as far as the server sees.  The guardian's deadline for the *)
 (* start isn't modeled: past it, the process ends.  The guardian's own     *)
-(* budget only delays its steps.                                           *)
+(* budget only delays its steps.  And nothing cancels the worker or ends   *)
+(* the endpoint.  While the worker waits, it has no context, and the end   *)
+(* of the wait brings it none: it would be ready for good without one, and *)
+(* no fault is owed to it, so the guardian hears nothing.  The process is  *)
+(* ended through its job then.                                             *)
 (***************************************************************************)
 EXTENDS SchedDonation
 
@@ -42,21 +46,12 @@ RG == 2
 (*                                                                         *)
 (* pc: what the worker does next, when it runs: "boot", its program's      *)
 (* start, then the plain send "started"; "first", its first receive;       *)
-(* "serve", a request's method, then a read of the guardian's count;       *)
-(* "answer", reply_recv; and "check", which comes when reply_recv returned *)
-(* with the next request: the count is read again.                         *)
+(* "got", a request's method, once the receive has brought one; "answer",  *)
+(* reply_recv; and "again", a plain receive, which comes when reply_recv   *)
+(* said that its answer had no caller and received nothing.                *)
 (*                                                                         *)
 (* gs: what the guardian does next: "recv", reply_recv on the timeout      *)
 (* endpoint; else what it got there, or how far it is with that.           *)
-(*                                                                         *)
-(* The count of rescues only grows, and is only compared for equality, so  *)
-(* the state holds the comparisons: moved, whether it differs from the     *)
-(* value the worker holds for the request it answers next, or answered     *)
-(* last; movedn, the same for the request that comes after that one.       *)
-(*                                                                         *)
-(* History: prev, whether the last answer reached its caller ("got") or    *)
-(* not ("lost"), until the check; lied, whether a check ever took a lost   *)
-(* answer for one that arrived.                                            *)
 (***************************************************************************)
 VARIABLE g
 
@@ -64,16 +59,13 @@ vars == <<s, g>>
 
 PInit ==
     /\ Init
-    /\ g = [q |-> << >>, pc |-> "boot", gs |-> "recv", moved |-> FALSE,
-            movedn |-> FALSE, prev |-> "none", lied |-> FALSE]
+    /\ g = [q |-> << >>, pc |-> "boot", gs |-> "recv"]
 
 PTypeOK ==
     /\ g.q \in Seq(Callers) /\ Len(g.q) <= Cardinality(Callers)
-    /\ g.pc \in {"boot", "first", "serve", "answer", "check"}
+    /\ g.pc \in {"boot", "first", "got", "answer", "again"}
     /\ g.gs \in {"recv", "started", "withdrawn", "timeout", "unbound",
                  "notspare", "deleted"}
-    /\ g.moved \in BOOLEAN /\ g.movedn \in BOOLEAN /\ g.lied \in BOOLEAN
-    /\ g.prev \in {"none", "got", "lost"}
 
 Without(q, c) == SelectSeq(q, LAMBDA x: x # c)
 
@@ -125,7 +117,9 @@ Regain(c) == BindSC(c, c) /\ UNCHANGED g
 PWalk ==
     \E w \in s.walks: Post(WalkStepEffect(s, w), g)
 
-\* The budget the worker runs on ends: its caller's, or the spare's.
+\* The budget the worker runs on ends: its caller's, or the spare's.  It may
+\* be the first step after a delivery: a call that lends a context whose
+\* budget is spent brings the timeout with it (ADR 0051, rule 3).
 PBudget ==
     /\ Runs(s, W)
     /\ Post([s EXCEPT !.ts[W] = "fault", !.fk[W] = "timeout"], g)
@@ -136,7 +130,7 @@ GiveUp(st) ==
     LET c == HomeOf(st, W) IN
     IF c # Nil /\ CtxOf(st, W) = c THEN UnbindEffect(st, c, TB) ELSE st
 
-\* reply_recv, or a first receive, by the worker: the reply if there is
+\* reply_recv, or a plain receive, by the worker: the reply if there is
 \* one to make, the context given up, and the queue's head delivered.
 WorkerReceives(h) ==
     LET st1 == IF ReplyApplies(s, W, RW) THEN ReplyEffect(s, W, RW) ELSE s
@@ -155,38 +149,34 @@ WStarted ==
     /\ Post([s EXCEPT !.ts[W] = "send", !.res[W] = "none"],
             [g EXCEPT !.pc = "first"])
 
-\* No request has come yet, so the count can't move between the read of it
-\* and this receive: one step.
 WFirst ==
     /\ g.pc = "first"
-    /\ WorkerReceives([g EXCEPT !.pc = "check", !.moved = FALSE,
-                                !.movedn = FALSE])
+    /\ WorkerReceives([g EXCEPT !.pc = "got"])
 
-\* The method, then the read of the count that comes just before
-\* reply_recv, for the request that reply_recv will bring.
+\* The method.  Its caller may leave before its first step, or its budget
+\* end.
 WServe ==
-    /\ g.pc = "serve"
-    /\ g' = [g EXCEPT !.pc = "answer", !.movedn = FALSE]
+    /\ g.pc = "got"
+    /\ g' = [g EXCEPT !.pc = "answer"]
     /\ UNCHANGED s
 
+\* On a calls-only endpoint, an answer with no caller receives nothing, and
+\* the worker is told.  A reply object whose call is gone is free then.
 WAnswer ==
     /\ g.pc = "answer"
-    /\ LET reached == s.rcaller[RW] # Nil IN
-       WorkerReceives([g EXCEPT !.pc = "check",
-                                !.prev = IF reached THEN "got" ELSE "lost"])
+    /\ IF s.rcaller[RW] # Nil
+       THEN WorkerReceives([g EXCEPT !.pc = "got"])
+       ELSE /\ s.ralive[RW] /\ s.rst[RW] \in {"idle", "invalid"}
+            /\ s' = IF ReplyApplies(s, W, RW) THEN ReplyEffect(s, W, RW)
+                                              ELSE s
+            /\ g' = [g EXCEPT !.pc = "again"]
 
-\* The count is read again.  If it is what it was before the request that
-\* was just answered came, that answer arrived, and the core forgets it.
-\* The new request keeps the value read before its own reply_recv: one read
-\* here would miss that its caller has already left.
-WCheck ==
-    /\ g.pc = "check"
-    /\ g' = [g EXCEPT !.pc = "serve", !.prev = "none",
-                      !.lied = g.lied \/ (~g.moved /\ g.prev = "lost"),
-                      !.moved = g.movedn, !.movedn = FALSE]
-    /\ UNCHANGED s
+\* It is on the spare then, and this receive gives it up.
+WAgain ==
+    /\ g.pc = "again"
+    /\ WorkerReceives([g EXCEPT !.pc = "got"])
 
-WorkerStep == Runs(s, W) /\ (WStarted \/ WFirst \/ WServe \/ WAnswer \/ WCheck)
+WorkerStep == Runs(s, W) /\ (WStarted \/ WFirst \/ WServe \/ WAnswer \/ WAgain)
 
 (***************************************************************************)
 (* The guardian's program: one wait, and the plan for each fault.          *)
@@ -199,12 +189,11 @@ GReceive ==
        IN /\ st1.rst[RG] \in {"idle", "invalid"}
           /\ Post(RecvEffect(st1, G, RG), [g EXCEPT !.gs = "recv"])
 
-\* Context withdrawn: the caller left.  Count it, then lend the spare.
+\* Context withdrawn: the caller left.  Lend the spare.
 GRescue ==
     /\ g.gs = "withdrawn"
     /\ BindSC(Spare, W)
-    /\ g' = [g EXCEPT !.gs = "recv", !.moved = TRUE,
-                      !.movedn = g.pc \in {"answer", "check"}]
+    /\ g' = [g EXCEPT !.gs = "recv"]
 
 \* Timeout: unbinding the spare tells whose budget ended.
 GUnbind ==
@@ -255,8 +244,14 @@ PSpec == PSafe /\ PFairness
 (***************************************************************************)
 (* Safety.                                                                 *)
 (***************************************************************************)
-\* An answer that the worker counts as arrived did arrive.
-CountedAnswersArrived == ~g.lied
+\* The worker learns of each answer whether it arrived.  It forgets one that
+\* did, whose caller's wait ended "replied" in the same step, and keeps one
+\* that nobody had.
+AnswersJudgedRight ==
+    [][g.pc = "answer" /\ g'.pc # "answer" =>
+         LET c == s.rcaller[RW] IN
+         IF g'.pc = "got" THEN c # Nil /\ s'.res[c] = "replied"
+                          ELSE c = Nil]_vars
 
 \* The worker is never ready without a context, except between a caller's
 \* leaving and the walk step that sends "context withdrawn".  While a
@@ -299,7 +294,7 @@ PInvariants ==
 WorkerStarts == <>(g.pc \notin {"boot", "first"})
 
 \* It comes back to its receive from every request.
-WorkerReturns == g.pc \in {"serve", "answer"} ~> g.pc = "check"
+WorkerReturns == g.pc \in {"answer", "again"} ~> g.pc = "got"
 
 \* The spare is always given up in the end, for a wait or for a caller's
 \* context.  (The guardian's unbinding for a moment doesn't count.)

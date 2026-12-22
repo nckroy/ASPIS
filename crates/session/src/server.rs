@@ -16,7 +16,8 @@
 //! when it returns. `run` answers and receives in one kernel call where it
 //! can, which saves one for each plain answer. It can't for an answer that
 //! brings capabilities, whose copies it deletes afterwards, or for one that
-//! is kept for a retry: the one call doesn't say whether the caller got it.
+//! is kept for a retry: the one call doesn't say whether the caller got it,
+//! but for a passive server.
 //!
 //! **An answer is confirmed** when the kernel says that the caller's wait
 //! ended with it. The core then forgets it. When nobody waited, the core
@@ -59,27 +60,26 @@
 //!   context back, so a thread that only replied would never get to its next
 //!   receive. The copies of an answer's capabilities are deleted at the start
 //!   of the turn after it, on the next caller's time.
-//! - **The guardian's count says whether an answer arrived**, which
-//!   `reply_recv` doesn't. While the server runs on its caller's context, the
-//!   caller waits. A caller that leaves takes its context along, and the
-//!   server stops until the guardian has counted a rescue and lent it the
-//!   spare. So the server reads the count just before the `reply_recv` that
-//!   brings a request, and again just after the one that answers it. If it is
-//!   the same, the answer arrived. It isn't enough to read it once the
-//!   request is there: its caller may have left before the server's first
-//!   instruction. A count that moved for another reason keeps an answer for
-//!   longer than it need be, and no more: when the next caller's budget ends
-//!   just as its request arrives, the last one's answer is kept until it
-//!   expires. A badge has few cells ([`Limits::cells_per_badge`]), so callers
-//!   with tiny budgets can bring others an `overloaded`.
+//! - **`reply_recv` says whether an answer arrived**, as it doesn't on an
+//!   endpoint without the mark. When the caller has left, nobody gets the
+//!   answer: the call says "no caller" and receives nothing
+//!   ([`RecvError::NoCaller`]). The server is on the spare then, since that
+//!   caller took its own context along, so it goes on to a plain receive,
+//!   which gives the spare up. The answer is kept for the retry. After
+//!   anything else the answer arrived, and is forgotten.
 //! - **It has no long messages and no one-way methods**, and
 //!   [`Server::start_passive`] refuses an interface that has them.
 //! - **It calls no other server.** It would wait there on its caller's time,
 //!   and for good if the other never answers. The port refuses the session of
 //!   another server's in an answer, which would take a call. A method must
 //!   make none either, which nothing checks.
-
-use core::sync::atomic::{AtomicU64, Ordering};
+//!
+//! **Nothing ends the wait of an idle passive server.** Its thread has no
+//! context while it receives, and the end of the wait brings none. So when
+//! the thread is canceled there, or its endpoint is destroyed, it is ready
+//! and never runs: [`Passive::run`] doesn't return, and the guardian hears
+//! nothing, since no fault is sent. Whoever wants the server gone ends its
+//! process, through its job.
 
 use aspis_call::{
     MAX_INLINE,
@@ -226,10 +226,14 @@ pub enum Turn {
 /// `NoRoom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// The thread was canceled. It may go on.
+    /// The thread was canceled. It may go on. A passive server says so only of
+    /// a cancel that finds it on a context, not of one while it is idle
+    /// (module docs).
     Canceled,
     /// The endpoint was destroyed, or whoever gave the server its capability
-    /// took it back.
+    /// took it back. A passive server finds that out only while it is on a
+    /// context: the end of the endpoint that it waits on idle leaves it
+    /// without one (module docs).
     EndpointGone,
     /// A message from the kernel, such as a fault, waits for an answer that
     /// the server doesn't have. The reply object holds it, and nothing can
@@ -313,12 +317,14 @@ impl<
     }
 
     /// Checks what a passive server is made of (module docs), and starts it.
-    /// The thread that runs it is the worker of `guarded`'s guardian.
+    /// The thread that runs it is a [`Guardian`](crate::guardian::Guardian)'s
+    /// worker. `started` is the guardian's timeout endpoint, on the badge that
+    /// says that the worker starts, with the write right.
     pub fn start_passive(
         p: Parts<'s, '_, K>,
         caller: &Caller<'s, K>,
         authorizer: U,
-        guarded: Guarded<'s>,
+        started: CSlot,
     ) -> Result<Passive<'s, K, U, G, A, N, S, CELLS, MARKS>, NotServing> {
         if p.long.is_some() {
             return Err(NotServing::LongParts);
@@ -334,8 +340,7 @@ impl<
         }
         Ok(Passive {
             server: Server::make(p, caller, authorizer, true)?,
-            rescues: guarded.rescues,
-            started: Some(guarded.started),
+            started: Some(started),
         })
     }
 
@@ -569,9 +574,13 @@ impl<
             {
                 Stop::EndpointGone
             }
-            RecvError::NoCapability | RecvError::Busy | RecvError::TimedOut | RecvError::Other => {
-                self.broken()
-            }
+            // "No caller" is an answer's, on an endpoint with the mark, which
+            // [`Passive`] sees to.
+            RecvError::NoCapability
+            | RecvError::NoCaller
+            | RecvError::Busy
+            | RecvError::TimedOut
+            | RecvError::Other => self.broken(),
         })
     }
 
@@ -649,16 +658,6 @@ impl<
     }
 }
 
-/// What a passive server shares with its [`Guardian`](crate::guardian::Guardian).
-#[derive(Debug, Clone, Copy)]
-pub struct Guarded<'s> {
-    /// The guardian's count of rescues.
-    pub rescues: &'s AtomicU64,
-    /// The guardian's timeout endpoint, on the badge that says that the
-    /// worker starts, with the write right.
-    pub started: CSlot,
-}
-
 /// A passive server (module docs). It has a [`Server`]'s tables, and the same
 /// is true of its size and of dropping it.
 #[derive(Debug)]
@@ -674,7 +673,6 @@ pub struct Passive<
     const MARKS: usize,
 > {
     server: Server<'s, K, U, G, A, N, S, CELLS, MARKS>,
-    rescues: &'s AtomicU64,
     /// None once the guardian has been told.
     started: Option<CSlot>,
 }
@@ -706,17 +704,15 @@ impl<
     /// Tells the guardian that the worker starts, once, and serves until
     /// something stops it. `buf` holds the answers, [`MAX_INLINE`] octets. It
     /// is zeroed before each, so no answer shows what an earlier one held.
+    ///
+    /// It doesn't return when an idle server's thread is canceled, or its
+    /// endpoint destroyed: the thread has no context to return on (module
+    /// docs).
     pub fn run<V: Service<CSlot>>(&mut self, svc: &mut V, buf: &mut [u8]) -> Stop {
         match self.serve(svc, buf) {
             Ok(never) => match never {},
             Err(stop) => stop,
         }
-    }
-
-    /// The guardian adds to the count before it lends the spare, and the
-    /// kernel's lock lies between that and the worker's next instruction.
-    fn count(&self) -> u64 {
-        self.rescues.load(Ordering::Acquire)
     }
 
     fn say_started(&mut self) -> Result<(), Stop> {
@@ -741,12 +737,9 @@ impl<
     ) -> Result<core::convert::Infallible, Stop> {
         let buf = self.server.room(buf)?;
         self.say_started()?;
-        // The count just before the receive that brought the request.
-        let mut before = self.count();
         let mut d = self.server.next()?;
         loop {
             if d.advance {
-                before = self.count();
                 d = self.server.next()?;
                 continue;
             }
@@ -757,34 +750,37 @@ impl<
                 return Err(self.server.broken());
             };
             let (on, slots) = (self.server.port.endpoint(), self.server.port.receive());
-            let next = self.count();
             let k = self.server.port.kernel();
             let r = k.reply_recv(on, self.server.reply, a.octets, &a.caps, &slots);
-            let after = self.count();
 
             // The turn of the next request, and what is left of the last.
-            let went = matches!(
+            let arrived = matches!(
                 r,
                 Ok(_) | Err(RecvError::Canceled | RecvError::EndpointGone)
             );
             if let Some(t) = a.confirm
-                && went
-                && after == before
+                && arrived
             {
                 self.server.core.confirmed(t, &self.server.port);
             }
             for c in a.caps.into_iter().flatten() {
                 self.server.port.delete(c);
             }
-            before = next;
-            if r == Err(RecvError::NoCapability) {
-                // Nothing was sent, and the caller still waits. A plain reply
-                // would take the server's last time with it, and its program
-                // would never hear why it stopped. So the call ends with its
-                // reply object, and the guardian lends the time for the rest.
-                let _ = self.server.broken();
-            }
-            d = match self.server.received(r)? {
+            let next = match r {
+                // On the spare, which this receive gives up.
+                Err(RecvError::NoCaller) => Some(self.server.next()?),
+                Err(RecvError::NoCapability) => {
+                    // Nothing was sent, and the caller still waits. A plain
+                    // reply would take the server's last time with it, and
+                    // its program would never hear why it stopped. So the
+                    // call ends with its reply object, and the guardian lends
+                    // the time for the rest.
+                    let _ = self.server.broken();
+                    self.server.received(r)?
+                }
+                _ => self.server.received(r)?,
+            };
+            d = match next {
                 Some(d) => d,
                 // It had no deadline to pass.
                 None => return Err(self.server.broken()),

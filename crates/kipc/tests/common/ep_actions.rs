@@ -93,13 +93,14 @@ pub struct World {
 
 /// What C18's steps must reach over a set of runs, or the runs say nothing
 /// of it ([`check_seen`]).
-pub const CASES: [&str; 6] = [
+pub const CASES: [&str; 7] = [
     MARKED,
     GAVE_UP,
     ON_THE_CALLERS,
     REFUSED,
     CALL_ENDED,
     WITHDRAWN,
+    NO_CALLER,
 ];
 const MARKED: &str = "the endpoint is marked calls-only";
 const GAVE_UP: &str = "a receive on a marked endpoint gives up a context";
@@ -107,6 +108,8 @@ const ON_THE_CALLERS: &str = "a receive on a marked endpoint gets a call, and it
 const REFUSED: &str = "a marked endpoint refuses a send";
 const CALL_ENDED: &str = "an unbind ends a queued call";
 const WITHDRAWN: &str = "a server of a marked endpoint loses its caller's context";
+
+const NO_CALLER: &str = "an answer on a marked endpoint has no caller, and receives nothing";
 
 /// Run `seed`'s [`Consts::mark_from`]: every other run with contexts, the
 /// odd ones, marks the endpoint in its first steps. The rest unbind contexts
@@ -368,6 +371,10 @@ impl World {
                 let home = self.h.threads[i].home.is_some();
                 let got = endpoint::reply_recv(&mut self.h, t(i), cap(1), r(j), info, false);
                 if self.h.eps[1].calls_only {
+                    if got == Err(Status::NoCaller) {
+                        assert_eq!(self.h.threads[i].state, TState::Ready);
+                        self.saw(NO_CALLER);
+                    }
                     self.passive(i, home, got);
                 }
             }

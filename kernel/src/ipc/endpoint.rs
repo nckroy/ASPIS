@@ -131,8 +131,9 @@ pub fn reply(t: Tcb, reply: Reply, grant: bool, info: u64) -> Result<(), Status>
     r
 }
 
-/// Reply and receive: everything is checked before the reply; a reply with
-/// no caller doesn't stop the receive.
+/// Reply and receive: everything is checked before the reply. A reply with
+/// no caller doesn't stop the receive, but on a calls-only endpoint, where it
+/// is the result and nothing is received ([`ep::reply_recv`]).
 pub fn reply_recv(t: Tcb, cap: EpCap, reply: Reply, grant: bool, info: u64, deadline: u64) -> Ret {
     let mut store = KStore::begin();
     let r = ep::recv_check(&store, cap, deadline != 0)

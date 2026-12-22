@@ -127,7 +127,10 @@ interface endpoint {
     /// Replies on `reply`, then receives, as seL4's ReplyRecv. "no caller"
     /// is the one result that can follow the reply, and it doesn't stop the
     /// receive. On an endpoint marked calls-only it does what recv does, and
-    /// is refused before the reply if it has a deadline.
+    /// is refused before the reply if it has a deadline; and "no caller" is
+    /// its result there, with nothing received, so that the server learns
+    /// whether its answer arrived. It has a scheduling context of its own
+    /// then, and receives next.
     [requires(read)]
     @5 reply_recv(reply: slot<aspis.kernel.reply/1>, msg: message, receive: seq<slot_name, 3>, deadline: u64?) -> delivery error(object_destroyed, invalid_capability, wrong_kind, missing_right, invalid_argument, busy, no_caller, not_holder);
 

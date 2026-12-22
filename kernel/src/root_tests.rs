@@ -600,13 +600,13 @@ crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R48 passes, but for [`MISSING`], or
+/// `STEP | n` as each of its steps R0 to R49 passes, but for [`MISSING`], or
 /// `SKIPPED | n` for one that doesn't apply with no IOMMU, then [`DONE`]; on
 /// a panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 49;
+const STEPS: u64 = 50;
 /// The step that isn't here yet: another chunk's.
 const MISSING: u64 = 40;
 const SKIPPED: u64 = 0x5300;
@@ -672,7 +672,7 @@ fn stopped() -> bool {
 /// the boot did, binds its context again, and configures it to 4 ms in
 /// 10 ms on the boot core. The children the program spawns, and the thread
 /// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
-/// at once. Those of the call steps, R19 to R29 and R41 to R48, share 6 ms of
+/// at once. Those of the call steps, R19 to R29 and R41 to R49, share 6 ms of
 /// the 10. So the
 /// boot core's share admits them whatever the core count.
 ///

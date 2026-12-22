@@ -376,7 +376,10 @@ impl Store for KStore {
     fn send_fault(&mut self, t: d::Tcb, kind: FaultKind, badge: u64) {
         let t = Tcb(t.0);
         let k = match kind {
-            FaultKind::Timeout => Kind::Timeout,
+            FaultKind::Timeout => {
+                this_core().stats.timeouts += 1;
+                Kind::Timeout
+            }
             FaultKind::Withdrawn => Kind::Withdrawn,
             // A fault on the fault endpoint is the kernel's to raise, with
             // its record ([`fault::raise`]), never the protocol's.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! R19 to R29: the call protocol between real processes (C18; ADR 0064; ADR
-//! 0066; ADR 0071; ADR 0072). And R41 to R47, a passive server, and R48, how
+//! 0066; ADR 0071; ADR 0072). And R41 to R47 and R49, a passive server, and R48, how
 //! long the entropy service's requests take (C21; [`passive`]).
 //!
 //! Each step spawns `programs/test-call`, as a server, as a client, or both,
@@ -110,6 +110,8 @@ mod mode {
     pub const FIRST: u8 = b'I';
     pub const HUNDRED: u8 = b'1';
     pub const TIMES: u8 = b'2';
+    pub const SPENDS: u8 = b'3';
+    pub const BESIDE: u8 = b'4';
 }
 
 /// The interface that the children's server serves, `org.example.calls`: its
@@ -1117,7 +1119,7 @@ pub fn run(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
     all(l, slots, control, &steps);
 }
 
-/// Runs R41 to R48, the passive server's and the entropy service's
+/// Runs R41 to R49, the passive server's and the entropy service's
 /// ([`passive`]).
 pub fn run_passive(l: &mut Lab<'_>, slots: &mut Slots, control: &[SchedControl]) {
     all(l, slots, control, &passive::STEPS);

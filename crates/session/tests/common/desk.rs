@@ -33,8 +33,8 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Buffer, Caller, Guarded, Kernel, Long, LongParts, NotServing, Parts, Passive, Server,
-    ServerPort, Session, Space, Stop, Turn,
+    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Server, ServerPort,
+    Session, Space, Stop, Turn,
     guardian::STARTED,
     ids::Prefix,
     port::Copies,
@@ -912,16 +912,14 @@ pub fn start(p: Parts<'static, '_, Thread>, process: &Process) -> Result<Small, 
     Small::start(p, &caller, Bootstrap)
 }
 
-/// The same, a passive one, whose guardian counts in `rescues` and hears on
-/// `started`.
+/// The same, a passive one, whose guardian hears on `started`.
 pub fn start_passive(
     p: Parts<'static, '_, Thread>,
     process: &Process,
-    rescues: &'static AtomicU64,
     started: CSlot,
 ) -> Result<SmallPassive, NotServing> {
     let caller = caller(&process.k, process.space, || Some(*b"server01"));
-    Small::start_passive(p, &caller, Bootstrap, Guarded { rescues, started })
+    Small::start_passive(p, &caller, Bootstrap, started)
 }
 
 /// What long messages need, in slots from 30 on. A server that serves is its
@@ -986,7 +984,7 @@ impl Desk {
             k.mark(endpoint, rescues);
             let started = process.fix(6);
             guardian(node, (&k, started), starts.clone());
-            Either::Passive(start_passive(p, &process, rescues, started).unwrap())
+            Either::Passive(start_passive(p, &process, started).unwrap())
         } else {
             Either::Active(start(p, &process).unwrap())
         };

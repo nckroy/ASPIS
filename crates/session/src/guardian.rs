@@ -15,7 +15,7 @@
 //! | Fault | Meaning | What the guardian does |
 //! |---|---|---|
 //! | Context withdrawn | The caller left | Counts a rescue, binds the spare, and replies. The worker finishes the request |
-//! | Timeout, and the spare isn't bound to the worker | The caller's budget ran out | Deletes the worker's reply object, which gives the caller its context back and ends its call, and makes a new one in the same slot. The next fault is the first row's |
+//! | Timeout, and the spare isn't bound to the worker | The caller's budget ran out, in the request or as it came | Deletes the worker's reply object, which gives the caller its context back and ends its call, and makes a new one in the same slot. The next fault is the first row's |
 //! | Timeout, and the spare was bound | The spare's budget ran out | Binds the spare again, and replies. The worker goes on at the next refill |
 //!
 //! The worker gives the spare up by itself, at its next receive on its
@@ -47,7 +47,7 @@
 //! 2. The timeout endpoint, which isn't marked calls-only. A copy on the badge
 //!    [`FAULTS`], with the write and grant-reply rights, is set as the
 //!    worker's timeout endpoint. One on [`STARTED`], with the write right, is
-//!    the worker's ([`Guarded`](crate::server::Guarded)).
+//!    the worker's, for [`Server::start_passive`](crate::Server::start_passive).
 //! 3. The worker's reply object, from an untyped piece that nothing else is
 //!    ever made from. So the piece is free again as soon as the object is
 //!    deleted. The kernel's smallest piece is a page.
@@ -136,7 +136,8 @@ pub struct Charge<'s> {
     /// The slot of the worker's reply object, and the piece it is made from.
     pub worker_reply: CSlot,
     pub piece: Untyped,
-    /// The count of rescues, which the worker reads. It only ever grows.
+    /// The count of rescues, for the program to show. It only ever grows, and
+    /// nothing depends on it.
     pub rescues: &'s AtomicU64,
 }
 
@@ -229,8 +230,7 @@ impl<'s, K: Guards> Guardian<'s, K> {
         let (k, c) = (&self.kernel, &self.charge);
         match h {
             Heard::Withdrawn => {
-                // Before the worker can run again.
-                c.rescues.fetch_add(1, Ordering::Release);
+                c.rescues.fetch_add(1, Ordering::Relaxed);
                 self.lend()
             }
             Heard::Timeout => match k.unbind(c.worker) {

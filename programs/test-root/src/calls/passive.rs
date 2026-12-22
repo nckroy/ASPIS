@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! R41 to R47: a passive server with its guardian (C21; ADR 0051, rule 3;
+//! R41 to R47 and R49: a passive server with its guardian (C21; ADR 0051, rule 3;
 //! ADR 0054, rule 2). Its clients check nearly all of it themselves
 //! (`programs/test-call/src/passive.rs`).
 //!
@@ -17,7 +17,7 @@ use aspis_rt::untyped::Object as Obj;
 use super::{ALONE, As, Calls, Child, MANAGED, Minter, Said, Status, Step, mode};
 use crate::note;
 
-pub const STEPS: [Step; 8] = [
+pub const STEPS: [Step; 9] = [
     (41, 3, holds),
     (42, 4, runs_out),
     (43, 3, long),
@@ -26,6 +26,7 @@ pub const STEPS: [Step; 8] = [
     (46, 3, first),
     (47, 4, hundred),
     (48, 1, times),
+    (49, 4, spends),
 ];
 
 /// The interface that the passive server serves, `org.example.passive`: its
@@ -89,20 +90,32 @@ fn holds(c: &mut Calls<'_, '_, '_>) {
     c.one_passive(mode::HOLDS, 0);
 }
 
-/// R42, plan P3. The other client is on another core when there is one.
+/// R42, plan P3.
 fn runs_out(c: &mut Calls<'_, '_, '_>) {
+    two(c, 42, mode::RUNS_OUT, mode::MEANWHILE);
+}
+
+/// R49: a client whose budget ends just as its call arrives (ADR 0051, rule
+/// 3).
+fn spends(c: &mut Calls<'_, '_, '_>) {
+    two(c, 49, mode::SPENDS, mode::BESIDE);
+}
+
+/// A client that has little, and one that is served meanwhile, on another
+/// core when there is one.
+fn two(c: &mut Calls<'_, '_, '_>, step: u64, little: u8, beside: u8) {
     let events = ["here", "go", "served"].map(|name| (name, c.l.make(Obj::Eventcount)));
     let (server, mut minter) = c.passive(0);
     let grant = c.grant_of(PASSIVE, (&server, &mut minter), 1, &[(1, None)]);
     let [here, go, served] = events.map(|(name, e)| (name, e.address));
     let caps = [("grant", grant.address), here, go, served];
-    let client = c.spawn(mode::RUNS_OUT, MANAGED, &caps);
+    let client = c.spawn(little, MANAGED, &caps);
     let away = As {
         core: usize::from(c.l.cores > 1),
         ..ALONE
     };
-    let other = c.spawn(mode::MEANWHILE, away, &caps);
-    c.squeezes(42, 2, &client, &[&client, &other, &server]);
+    let other = c.spawn(beside, away, &caps);
+    c.squeezes(step, 2, &client, &[&client, &other, &server]);
     c.both_end([client, other], &server);
     c.forget(grant);
     drop(minter);

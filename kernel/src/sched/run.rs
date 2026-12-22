@@ -475,7 +475,6 @@ fn end_timeslice(t: Tcb, sc: Sc, can_fault: bool) {
         return;
     }
     if can_fault && super::donation::budget_out(t) {
-        this_core().stats.timeouts += 1;
         return;
     }
     if sc.refills(|r| r.sufficient(now)) {

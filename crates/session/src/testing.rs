@@ -1676,8 +1676,10 @@ impl Kernel for Thread {
         if !waits {
             return Err(RecvError::Other);
         }
-        self.receives_with(on, reply)?;
+        let (at, _) = self.receives_with(on, reply)?;
+        let marked = self.is_marked(at.object);
         match self.answer(reply, message, &caps, None) {
+            Err(ReplyError::NoCaller) if marked => Err(RecvError::NoCaller),
             Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, None, fault),
             Err(ReplyError::Other) => Err(RecvError::Other),
         }

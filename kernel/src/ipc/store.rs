@@ -13,7 +13,7 @@ use super::object::{
 };
 use crate::cap::DirectSlots;
 use crate::sched::donation::KStore;
-use crate::sched::object::Tcb;
+use crate::sched::object::{Sc, Tcb};
 use crate::sched::percore::{self, this_core};
 use core::sync::atomic::{AtomicU64, Ordering};
 use kcap::SlotRef;
@@ -22,7 +22,7 @@ use kipc::store::{
     EcRec, EpRec, IpcRec, IpcStore, Node, Owner, Role, ThreadEc, Transfer, Value, WsRec,
 };
 use kipc::{Ec, Ep, NIL, Ws};
-use ksched::donation::Tcb as DTcb;
+use ksched::donation::{Sc as DSc, Tcb as DTcb};
 use ksched::tree::Links;
 use ksched::worklist::{Tagged, WLinks, WorkStore};
 
@@ -326,6 +326,12 @@ impl IpcStore for KStore {
         } else {
             crate::vm::pager::dropped(Tcb(t.0));
         }
+    }
+
+    fn spent(&self, c: DSc) -> bool {
+        let c = Sc(c.0);
+        let now = crate::timer::now();
+        c.is_configured() && !c.refills(|r| r.sufficient(now))
     }
 
     /// The binding is the copy in the thread's slot 5, so that copy goes

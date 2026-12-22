@@ -95,7 +95,7 @@ pub use guardian::Guardian;
 pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
 pub use port::ServerPort;
-pub use server::{Guarded, LongParts, NotServing, Parts, Passive, Server, Stop, Turn};
+pub use server::{LongParts, NotServing, Parts, Passive, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;
 pub use stream::Pull;

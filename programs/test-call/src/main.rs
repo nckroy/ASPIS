@@ -99,7 +99,7 @@ mod mode {
     pub const TAKE: u8 = b'T';
     /// R29: the kernel's behavior that `aspis-session` rests on.
     pub const RULES: u8 = b'K';
-    /// R41 to R44, R46 and R47: a passive server with its guardian. The
+    /// R41 to R44, R46, R47 and R49: a passive server with its guardian. The
     /// octet after the epoch is how many milliseconds its worker works
     /// before its first receive.
     pub const PASSIVE: u8 = b'V';
@@ -121,6 +121,10 @@ mod mode {
     pub const HUNDRED: u8 = b'1';
     /// R48: times the entropy service's requests, without the service.
     pub const TIMES: u8 = b'2';
+    /// R49: calls until its budget ends, time and again.
+    pub const SPENDS: u8 = b'3';
+    /// R49: is served in the meantime, and soon.
+    pub const BESIDE: u8 = b'4';
 }
 
 /// What a thread's calls are made with, on the real kernel.
@@ -262,6 +266,8 @@ fn main(start: &mut Start<'_>) -> u64 {
         mode::FIRST => passive::first(start, &caller),
         mode::HUNDRED => passive::runs_out(start, &caller, false),
         mode::TIMES => times::entropy(start, &caller),
+        mode::SPENDS => passive::spends(start, &caller),
+        mode::BESIDE => passive::beside(start, &caller),
         m => panic!("an unknown mode, {m}"),
     }
     assert_eq!(space.available(), free, "the client lost a slot");

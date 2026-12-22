@@ -149,8 +149,8 @@ impl World {
     /// Several calls wait at a passive server at once. Some of their callers
     /// leave as soon as the kernel has delivered the call, or while its
     /// method runs. Then those send the same request again. An answer that
-    /// arrived is forgotten, unless another caller left meanwhile, and one
-    /// that didn't is there still.
+    /// arrived is forgotten, whoever else left meanwhile, and one that didn't
+    /// is there still.
     fn crowd(&mut self, i: usize, at: &str) {
         let (rng, p) = (&mut self.rng, &mut self.peers[i]);
         let k = p.client.k.clone();
@@ -162,6 +162,7 @@ impl World {
         k.no_faults();
         let shop = &self.desk.shop;
         let takes = std::mem::replace(&mut shop.borrow_mut().takes, 10);
+        let kept = self.desk.remembers().0;
         // As many as a badge may keep answers for, or none is refused here.
         let mut all = Vec::new();
         for _ in 0..1 + rng.below(3) {
@@ -195,6 +196,11 @@ impl World {
         let mut id = [0xEE; 16];
         id[8..].copy_from_slice(&self.raw.to_be_bytes());
         push(&request(PEEK, RequestId(id), 0, &body(ask(0), &[])));
+        let left = all
+            .iter()
+            .filter(|(_, p)| matches!(k.ended(*p), Some(None)));
+        let most = kept + left.count();
+        assert!(self.desk.remembers().0 <= most, "{at}: an answer is kept");
         for (octets, posted) in all {
             let ended = k.ended(posted);
             let ended = ended.unwrap_or_else(|| panic!("{at}: a call that waits"));

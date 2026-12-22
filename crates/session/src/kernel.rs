@@ -56,6 +56,9 @@ pub enum RecvError {
     /// kernel looks before it does anything, so [`Kernel::reply_recv`] sent
     /// no answer.
     NoCapability,
+    /// Of [`Kernel::reply_recv`] on a calls-only endpoint: the answer had no
+    /// caller, and nothing was received. The reply object is free.
+    NoCaller,
     /// The reply object still holds a call.
     Busy,
     /// Anything else, which is a mistake of the server's or of the kernel's.
@@ -140,10 +143,12 @@ pub trait Kernel: Clone {
     /// Answers the call that a reply object holds. `Ok` says that the
     /// caller's wait ended with this message, and nothing undoes that.
     fn reply(&self, reply: CSlot, message: &[u8], caps: &Caps) -> Result<(), ReplyError>;
-    /// Answers, then receives. It doesn't say whether the answer reached
-    /// anybody. [`RecvError::Canceled`] and [`RecvError::EndpointGone`] end
-    /// the receive, so the answer went before. After any other error the
-    /// reply object may still hold the call. The kernel copies the answer's
+    /// Answers, then receives. On an endpoint that is marked calls-only it
+    /// says [`RecvError::NoCaller`] when the answer reached nobody, and doesn't
+    /// receive (ADR 0054, rule 2). On any other it doesn't say. A receive that
+    /// ends with [`RecvError::Canceled`] or [`RecvError::EndpointGone`] comes
+    /// after the answer. After any other error the reply object may still hold
+    /// the call. The kernel copies the answer's
     /// capabilities before it receives, so what comes finds them in their
     /// slots still.
     fn reply_recv(
@@ -372,6 +377,7 @@ pub fn recv_result(
             ErrorKind::Rpc(RpcError::Canceled(_)) => RecvError::Canceled,
             ErrorKind::App(Error::ObjectDestroyed(_)) => RecvError::EndpointGone,
             ErrorKind::App(Error::InvalidCapability(_)) => RecvError::NoCapability,
+            ErrorKind::App(Error::NoCaller(_)) => RecvError::NoCaller,
             ErrorKind::App(Error::Busy(_)) => RecvError::Busy,
             _ => RecvError::Other,
         }),

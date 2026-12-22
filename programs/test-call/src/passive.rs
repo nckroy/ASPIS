@@ -42,8 +42,8 @@ use aspis_rt::{
     untyped::Object as Obj,
 };
 use aspis_session::{
-    Binder, Caller, Guarded, Guardian, Kernel, NotBound, NotServing, Parts, Passive, Rt, Server,
-    Session, Space, Until, Want,
+    Binder, Caller, Guardian, Kernel, NotBound, NotServing, Parts, Passive, Rt, Server, Session,
+    Space, Until, Want,
     guardian::{self, Charge, FAULTS, STARTED},
     kernel::WaitError,
     manager::Configure,
@@ -304,11 +304,7 @@ extern "C" fn worker(_: u64) -> ! {
         served: &SERVED,
         long: None,
     };
-    let guarded = Guarded {
-        rescues: &RESCUES,
-        started: w.started,
-    };
-    let mut server: Small<'_> = match Server::start_passive(parts, &caller, Bootstrap, guarded) {
+    let mut server: Small<'_> = match Server::start_passive(parts, &caller, Bootstrap, w.started) {
         Ok(s) => s,
         Err(e) => panic!("the passive server doesn't start: {e:?}"),
     };
@@ -497,11 +493,7 @@ pub fn refuses(start: &mut Start<'_>, caller: &Calls<'_>) {
             long: None,
         };
         // It never gets to say that it starts.
-        let guarded = Guarded {
-            rescues: &RESCUES,
-            started: endpoint,
-        };
-        let r: Result<Small<'_>, _> = Server::start_passive(parts, caller, Bootstrap, guarded);
+        let r: Result<Small<'_>, _> = Server::start_passive(parts, caller, Bootstrap, endpoint);
         r.err()
     };
     assert_eq!(why(&SERVED), Some(NotServing::NotCallsOnly));
@@ -666,9 +658,7 @@ pub fn runs_out(start: &mut Start<'_>, caller: &Calls<'_>, meanwhile: bool) {
     let mut c = bound(start, caller);
     let calls = if meanwhile { 0 } else { 100 };
     if !meanwhile {
-        // Enough for nearly all of them at once. A call whose budget ends as
-        // it reaches the server costs the answer before it its early release,
-        // and a badge may have few of those.
+        // Enough for nearly all of them at once.
         has(30_000, 100_000);
     }
     for n in 1..=calls {
@@ -718,6 +708,97 @@ pub fn meanwhile(start: &mut Start<'_>, caller: &Calls<'_>) {
     assert!(k.advance(served), "no first client");
 }
 
+/// The period of R49's first client, in microseconds, and how many of them the
+/// other one calls for.
+const RARE: u64 = 100_000;
+const PERIODS: u64 = 32;
+
+/// Sleeps until the thread's own context, of 1 ms in each [`RARE`], has all of
+/// its budget again in one piece, and then runs for this many microseconds.
+fn spend(caller: &Calls<'_>, us: u64) {
+    let k = &caller.kernel;
+    k.sleep_until(k.now() + counts_in(caller, RARE + RARE / 8));
+    let end = k.now() + counts_in(caller, us);
+    while k.now() < end {}
+}
+
+/// Calls as its budget of 1 ms in each [`RARE`] ends, so that it ends between
+/// the kernel's look at it, when the call traps, and the call's arrival at the
+/// server. The server can't run on what comes then, and its guardian must hear
+/// of it at once.
+///
+/// How long the trap and the call take depends on the host, so it finds the
+/// moment, in ever smaller steps. When the kernel turned the call away, it
+/// waited for a refill and nobody was rescued: it calls earlier the next time,
+/// and else later.
+#[inline(never)]
+pub fn spends(start: &mut Start<'_>, caller: &Calls<'_>) {
+    let mut manager = manager(start, caller);
+    let Some(own) = start.slot(start.block.self_.main_sc) else {
+        panic!("the thread's context is in no slot");
+    };
+    let mut has = |period| {
+        let c = Configure {
+            core: 0,
+            budget: LITTLE,
+            period,
+            extra_refills: 0,
+            badge: 0,
+        };
+        if let Err(e) = manager.configure(&own, c, limit()) {
+            panic!("configure: {e:?}");
+        }
+    };
+    let mut c = bound(start, caller);
+    let k = &caller.kernel;
+    has(RARE);
+    assert!(k.advance(named(start, "here")), "no other client");
+    let served = named(start, "served");
+    let mut rescues = counts(&mut c).rescues;
+    let (mut spent, mut step, mut later) = (LITTLE - 100, 16, false);
+    while k.count(served) == Some(0) {
+        spend(caller, spent);
+        let from = k.now();
+        let seen = counts(&mut c);
+        let waited = k.now() - from > counts_in(caller, RARE / 4);
+        let turned_away = waited && seen.rescues == rescues;
+        if later == turned_away {
+            step = (step / 2).max(2);
+        }
+        later = !turned_away;
+        spent = if later { spent + step } else { spent - step };
+        rescues = seen.rescues;
+    }
+    has(10_000);
+    let n = u32::try_from(counts(&mut c).rescues).unwrap_or(u32::MAX);
+    if let Err(e) = manager.report(Status::RUNNING, n, None, limit()) {
+        panic!("report: {e:?}");
+    }
+}
+
+/// The other client: its calls don't wait for the first one's refill. It rests
+/// between them, so that its own budget lasts, and rarely brings a rescue of
+/// its own. One call may take long because the host did.
+#[inline(never)]
+pub fn beside(start: &mut Start<'_>, caller: &Calls<'_>) {
+    let mut c = bound(start, caller);
+    let k = &caller.kernel;
+    counts(&mut c);
+    passes(caller, named(start, "here"), 1);
+    let end = k.now() + counts_in(caller, PERIODS * RARE);
+    let (mut slow, mut longest) = (0, 0);
+    while k.now() < end {
+        let from = k.now();
+        counts(&mut c);
+        let took = microseconds(caller, k.now() - from);
+        slow += u32::from(took > RARE / 2);
+        longest = longest.max(took);
+        k.sleep_until(k.now() + counts_in(caller, 20_000));
+    }
+    assert!(k.advance(named(start, "served")), "no first client");
+    assert!(slow < 2, "{slow} calls waited, the longest {longest} us");
+}
+
 /// P4: a method that needs more than its caller's budget and several of the
 /// spare's.
 #[inline(never)]
@@ -734,10 +815,8 @@ pub fn long(start: &mut Start<'_>, caller: &Calls<'_>) {
     assert!(took >= least, "the spare gave more than it has: {took} us");
 }
 
-/// P5: two clients that call without a pause. All but the first call are of a
-/// method whose answers aren't kept: with a rescue at every few calls, the
-/// server may keep more answers that arrived than a badge may have. After each rescue the worker
-/// is back on its callers' time within two calls.
+/// P5: two clients that call without a pause. After each rescue the worker is
+/// back on its callers' time within two calls.
 #[inline(never)]
 pub fn crowd(start: &mut Start<'_>, caller: &Calls<'_>) {
     let mut c = bound(start, caller);
