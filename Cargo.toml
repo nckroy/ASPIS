@@ -60,6 +60,7 @@ members = [
     "crates/idl-rt",
     "crates/authzen",
     "crates/call",
+    "crates/rpc",
     "crates/session",
     "crates/manager",
     "crates/names",

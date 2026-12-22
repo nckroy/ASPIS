@@ -34,7 +34,8 @@
 //! - [`client`]: a client's: the channel that generated stubs call through.
 //!
 //! The error envelope's codec is `idl_rt::envelope`. QUIC frames, the RPC
-//! request and the protocol methods between network servers are C29's.
+//! request and the protocol methods between network servers are
+//! `aspis-rpc`'s (C29).
 //!
 //! **What a decoder accepts.** Each decoder takes one whole message or
 //! body, reads every octet of it, and keeps what it doesn't know: an
