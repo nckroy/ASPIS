@@ -1058,6 +1058,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-virtio",
                 "-p",
+                "aspis-memory",
+                "-p",
                 "initfs",
                 "-p",
                 "glyph-atlas",
@@ -1888,6 +1890,8 @@ fn lint() {
         "-p",
         "aspis-virtio",
         "-p",
+        "aspis-memory",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -1999,9 +2003,9 @@ fn lint() {
     // and workers run (C71), aspis-boot, the root server's boot logic
     // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), aspis-store,
     // the object store the storage server runs, and aspis-gpt, which it
-    // finds its partition with (C22), and aspis-devices, aspis-pci and
+    // finds its partition with (C22), aspis-devices, aspis-pci and
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
-    // drivers' (C20b).
+    // drivers' (C20b), and aspis-memory, the memory server's policy (C83).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2018,6 +2022,7 @@ fn lint() {
             .args(["-p", "aspis-store", "-p", "aspis-gpt"])
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio"])
+            .args(["-p", "aspis-memory"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader",

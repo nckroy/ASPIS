@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-memory"
+description = "The memory server's policy: whom it lends to, how much, and which memory (ADR 0074)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/pieces 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "lending"
+path = "tests/lending.rs"
+
+[[test]]
+name = "pieces"
+path = "tests/pieces.rs"
+
+[[test]]
+name = "rows"
+path = "tests/rows.rs"
+
+[[test]]
+name = "settings"
+path = "tests/settings.rs"
+
+[[test]]
+name = "simulation"
+path = "tests/simulation.rs"

@@ -269,6 +269,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-memory"
+version = "0.1.0"
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [
