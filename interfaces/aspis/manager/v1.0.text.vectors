@@ -47,30 +47,48 @@ err@m-announce--reply	OK {"@1":"AQI"}
 ok@m-report--args	{"status":"running","detail":0}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
-ok@m-report--args	{"status":"failed","detail":1}
-ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"failed","detail":1}
+ok@m-report--args	{"status":"waiting","detail":1,"waiting_for":"operator"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"waiting","detail":1,"waiting_for":"operator"}
 ok@m-report--args	{"status":"degraded","detail":0}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"degraded","detail":0}
 ok@m-report--args	{"status":"failed","detail":0}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"failed","detail":0}
+ok@m-report--args	{"status":"waiting","detail":0}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"waiting","detail":0}
 ok@m-report--args	{"status":255,"detail":0}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":255,"detail":0}
 ok@m-report--args	{"status":"running","detail":4294967295}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":4294967295}
 ok@m-report--args	{"status":"running","detail":1}
 ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":1}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"entropy"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"entropy"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"storage"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"storage"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"identity"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"identity"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"time"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"time"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"network"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"network"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"server"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"server"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":"operator"}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":"operator"}
+ok@m-report--args	{"status":"running","detail":0,"waiting_for":255}
+ok@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":0,"waiting_for":255}
 err@m-report--args	{ "status":"running","detail":0}
 errc@m-report--args	{"status":"running","detail":99999999999999999999}
 err@m-report--args	{"detail":0,"status":"running"}
 err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "status":"running","detail":0}
 errc@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"running","detail":99999999999999999999}
 err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"detail":0,"status":"running"}
-err@m-report--args	{ "status":"failed","detail":1}
-errc@m-report--args	{"status":"failed","detail":99999999999999999999}
-err@m-report--args	{"detail":1,"status":"failed"}
-err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "status":"failed","detail":1}
-errc@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"failed","detail":99999999999999999999}
-err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"detail":1,"status":"failed"}
+err@m-report--args	{ "status":"waiting","detail":1,"waiting_for":"operator"}
+errc@m-report--args	{"status":"waiting","detail":99999999999999999999,"waiting_for":"operator"}
+err@m-report--args	{"detail":1,"status":"waiting","waiting_for":"operator"}
+err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "status":"waiting","detail":1,"waiting_for":"operator"}
+errc@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"status":"waiting","detail":99999999999999999999,"waiting_for":"operator"}
+err@m-report--call	aspis.manager/1/report 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"detail":1,"status":"waiting","waiting_for":"operator"}
 ok@m-report--results	{}
 ok@m-report--reply	ok {}
 ok@m-report--reply	ok
@@ -160,4 +178,13 @@ err@e-over-share	{ "@1":"AQI"}
 ok@t-status	"running"
 ok@t-status	"degraded"
 ok@t-status	"failed"
+ok@t-status	"waiting"
 ok@t-status	255
+ok@t-waiting-for	"entropy"
+ok@t-waiting-for	"storage"
+ok@t-waiting-for	"identity"
+ok@t-waiting-for	"time"
+ok@t-waiting-for	"network"
+ok@t-waiting-for	"server"
+ok@t-waiting-for	"operator"
+ok@t-waiting-for	255

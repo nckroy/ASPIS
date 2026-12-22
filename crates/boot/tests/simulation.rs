@@ -443,7 +443,7 @@ impl World {
             }
             Deed::Report(detail) => {
                 for (status, detail) in [(Status::RUNNING, detail), (Status::DEGRADED, 9)] {
-                    row.report(run, status, detail);
+                    row.report(run, Report::new(status, detail));
                     let met = self.conditions.met(i, status, detail);
                     row.meet(run, met);
                     p.met |= met;

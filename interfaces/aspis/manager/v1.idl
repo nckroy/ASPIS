@@ -24,6 +24,27 @@ interface manager {
         degraded = 2,
         /// It can't do its work.
         failed = 3,
+        /// It waits for something before it can go on: `waiting_for` in
+        /// [aspis.manager/1.report] says for what.
+        waiting = 4,
+    }
+
+    /// What a process waits for.
+    enum waiting_for: u8 {
+        /// Random numbers.
+        entropy = 1,
+        /// A disk or a volume.
+        storage = 2,
+        /// Its own identity, or the identity of the node.
+        identity = 3,
+        /// A clock that is set.
+        time = 4,
+        /// The network.
+        network = 5,
+        /// Another server.
+        server = 6,
+        /// A person who operates the node.
+        operator = 7,
     }
 
     /// The kernel refused the context, the core, or the numbers: the
@@ -52,8 +73,10 @@ interface manager {
     @2 announce(grant_minter: cap<aspis.bind.grants/1>);
 
     /// Reports the process's state. `detail` is a number of the process's
-    /// own, for the log.
-    @3 report(status: status, detail: u32);
+    /// own, for the log. An ordered start may wait for a process to report
+    /// `running` with a certain `detail` before it starts what comes next
+    /// (ADR 0073, rule 3). `waiting_for` comes with `waiting` alone.
+    @3 report(status: status, detail: u32, waiting_for: waiting_for?);
 
     /// Configures a scheduling context that the process made, since only
     /// its manager holds scheduling control: a budget of `budget`

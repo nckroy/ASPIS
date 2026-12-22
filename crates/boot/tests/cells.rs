@@ -30,7 +30,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::*;
-use aspis_interfaces::aspis::manager::v1::types::Status;
+use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
 use common::*;
 
 /// The entry of the model.
@@ -489,11 +489,11 @@ fn s(w: &World, next: &mut Vec<World>) {
                 Say::Ready if n.row(|row| row.may(r, Mark::Ready, expected)).is_err() => S::Idle,
                 Say::Ready => S::Latch(r),
                 Say::Running => {
-                    n.row(|row| row.report(r, Status::RUNNING, 1));
+                    n.row(|row| row.report(r, Report::new(Status::RUNNING, 1)));
                     S::Meet(r, OPEN)
                 }
                 Say::Degraded => {
-                    n.row(|row| row.report(r, Status::DEGRADED, 2));
+                    n.row(|row| row.report(r, Report::new(Status::DEGRADED, 2)));
                     S::Meet(r, 0)
                 }
             }
@@ -636,7 +636,7 @@ fn a_run_says_each_thing_once_and_in_order() {
     assert_eq!(row.latched(2), Some(Latched::open(2)));
     assert_eq!(row.may(1, Mark::Announced, store), Err(NotNow::OldRun));
     row.latch(1, Mark::Ready);
-    row.report(1, Status::RUNNING, 1);
+    row.report(1, Report::new(Status::RUNNING, 1));
     row.meet(1, 0xff);
     assert_eq!(row.latched(2), Some(Latched::open(2)));
     assert_eq!(row.last(2), None);
@@ -675,11 +675,17 @@ fn a_report_keeps_its_status_with_its_detail() {
     let row = Row::new();
     row.open(3);
     assert_eq!(row.last(3), None);
-    row.report(3, Status::DEGRADED, u32::MAX);
-    assert_eq!(row.last(3), Some((Status::DEGRADED, u32::MAX)));
-    row.report(3, Status::RUNNING, 0);
-    assert_eq!(row.last(3), Some((Status::RUNNING, 0)));
+    row.report(3, Report::new(Status::DEGRADED, u32::MAX));
+    assert_eq!(row.last(3), Some(Report::new(Status::DEGRADED, u32::MAX)));
+    row.report(3, Report::new(Status::RUNNING, 0));
+    assert_eq!(row.last(3), Some(Report::new(Status::RUNNING, 0)));
     assert_eq!(row.last(2), None);
+    let waits = Report {
+        waiting_for: Some(WaitingFor::OPERATOR),
+        ..Report::new(Status(u8::MAX), 7)
+    };
+    row.report(3, waits);
+    assert_eq!(row.last(3), Some(waits));
     row.open(4);
     assert_eq!((row.last(3), row.last(4)), (None, None));
 }

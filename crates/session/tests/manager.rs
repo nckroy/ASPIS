@@ -9,7 +9,10 @@ mod plain;
 
 use std::{cell::RefCell, rc::Rc};
 
-use aspis_interfaces::aspis::manager::v1::{methods, types::Status};
+use aspis_interfaces::aspis::manager::v1::{
+    methods,
+    types::{Status, WaitingFor},
+};
 use aspis_rt::{slots::Slots, start::Start, untyped::Pool};
 use aspis_session::{
     Kernel, Manager, Until,
@@ -127,7 +130,13 @@ fn each_call_sends_what_it_is_given() {
 
     let mut m = started(6, |start| Manager::of(start, &p.caller())).unwrap();
     m.ready(Until::At(2_000)).unwrap();
-    m.report(Status::DEGRADED, 77, Until::At(2_001)).unwrap();
+    m.report(
+        Status::WAITING,
+        77,
+        Some(WaitingFor::TIME),
+        Until::At(2_001),
+    )
+    .unwrap();
     m.announce(CapArg::Move(minter), Until::At(2_002)).unwrap();
     let c = Configure {
         core: 3,
@@ -149,9 +158,9 @@ fn each_call_sends_what_it_is_given() {
 
     assert_eq!((report.0, report.2), (methods::report::NUMBER, 2_001));
     let q = read(&report.1, 0, |r, cx| {
-        methods::report::Request::decode(r, cx).map(|q| (q.status, q.detail))
+        methods::report::Request::decode(r, cx).map(|q| (q.status, q.detail, q.waiting_for))
     });
-    assert_eq!(q, (Status::DEGRADED, 77));
+    assert_eq!(q, (Status::WAITING, 77, Some(WaitingFor::TIME)));
 
     assert_eq!((announce.0, announce.2), (methods::announce::NUMBER, 2_002));
     let held = announce.3.unwrap();
@@ -183,7 +192,7 @@ fn a_manager_that_has_died_costs_the_limit() {
     let e = m.ready(Until::At(1_500)).unwrap_err();
     assert_eq!(e.rpc().and_then(|e| e.name()), Some("deadline_passed"));
     let served = p.client.serve(Some(1_700));
-    let e = m.report(Status::FAILED, 0, Until::Never).unwrap_err();
+    let e = m.report(Status::FAILED, 0, None, Until::Never).unwrap_err();
     assert_eq!(e.rpc().and_then(|e| e.name()), Some("deadline_passed"));
     drop(served);
     assert_eq!((p.node.now(), got.borrow().len()), (1_700, 0));

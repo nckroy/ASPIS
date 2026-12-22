@@ -46,7 +46,7 @@
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::{Acquire, Release};
 
-use aspis_interfaces::aspis::manager::v1::types::Status;
+use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
 use idl_rt::wire::Id;
 
 use crate::badge::{Message, Run};
@@ -245,6 +245,43 @@ pub struct Fault {
     pub esr: u64,
 }
 
+/// What a run said about itself, in `aspis.manager`'s `report`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Report {
+    pub status: Status,
+    /// A number of the entry's own.
+    pub detail: u32,
+    /// What it waits for, if it says so.
+    pub waiting_for: Option<WaitingFor>,
+}
+
+impl Report {
+    /// A report that names nothing it waits for.
+    pub const fn new(status: Status, detail: u32) -> Report {
+        Report {
+            status,
+            detail,
+            waiting_for: None,
+        }
+    }
+
+    /// The report in [`Row`]'s word, all but the run.
+    fn word(self) -> u64 {
+        let waits = self.waiting_for.map_or(0, |w| w.0);
+        u64::from(self.detail) << 32 | u64::from(waits) << 24 | u64::from(self.status.0) << 16
+    }
+
+    /// The report in a word. None if the run has made none.
+    fn of(word: u64) -> Option<Report> {
+        let (status, waits) = ((word >> 16) as u8, (word >> 24) as u8);
+        (status != 0).then_some(Report {
+            status: Status(status),
+            detail: (word >> 32) as u32,
+            waiting_for: (waits != 0).then_some(WaitingFor(waits)),
+        })
+    }
+}
+
 /// What B can be asked to do with an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Want {
@@ -325,9 +362,9 @@ impl Row {
 
     /// Records a report. S then latches the conditions it meets, with
     /// [`Row::meet`].
-    pub fn report(&self, run: u16, status: Status, detail: u32) {
+    pub fn report(&self, run: u16, report: Report) {
         if self.latched(run).is_some() {
-            let word = u64::from(detail) << 32 | u64::from(status.0) << 16 | u64::from(run);
+            let word = report.word() | u64::from(run);
             self.last.store(word, Release);
         }
     }
@@ -398,11 +435,10 @@ impl Row {
         Some(Latched(self.latched.load(Acquire))).filter(|l| l.run() == run && run != 0)
     }
 
-    /// The last report of `run`: its status and detail.
-    pub fn last(&self, run: u16) -> Option<(Status, u32)> {
+    /// The last report of `run`.
+    pub fn last(&self, run: u16) -> Option<Report> {
         let word = self.last.load(Acquire);
-        let status = Status((word >> 16) as u8);
-        (run_of(word) == run && status.0 != 0).then_some((status, (word >> 32) as u32))
+        Report::of(word).filter(|_| run_of(word) == run)
     }
 
     /// The first fault of `run`, if K saw one.

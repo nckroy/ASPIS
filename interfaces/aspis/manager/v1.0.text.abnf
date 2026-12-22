@@ -32,11 +32,14 @@ m-announce--results---unknowns = m-announce--results---unknown *( "," m-announce
 m-announce--reply = %s"ok" [ SP m-announce--results ] / outcome-word SP error-ref
 
 ; method 3 "report": the request, strict
-m-report--args = "{" m-report--args--status "," m-report--args--detail "}"
+m-report--args = "{" m-report--args--status m-report--args---a1 "}"
 m-report--args--status = %x22 %s"status" %x22 ":" t-status
 m-report--args--detail = %x22 %s"detail" %x22 ":" m-report--args--detail---value
 m-report--args--detail---value = json-uint
     ; constraint: at most 4294967295
+m-report--args--waiting-for = %x22 %s"waiting_for" %x22 ":" t-waiting-for
+m-report--args---a1 = "," m-report--args--detail m-report--args---a2
+m-report--args---a2 = [ "," m-report--args--waiting-for ]
 m-report--call = %s"aspis.manager/1/report" SP object-id-text [ SP m-report--args ]
 
 ; method 3 "report": the reply
@@ -104,8 +107,14 @@ e-over-share---unknowns = e-over-share---unknown *( "," e-over-share---unknown )
 
 ; status
 t-status---number = json-uint
-    ; constraint: not one of 1, 2, 3
+    ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-t-status = %x22 ( %s"running" / %s"degraded" / %s"failed" ) %x22 / t-status---number
+t-status = %x22 ( %s"running" / %s"degraded" / %s"failed" / %s"waiting" ) %x22 / t-status---number
+
+; waiting_for
+t-waiting-for---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
+    ; constraint: at most 255
+t-waiting-for = %x22 ( %s"entropy" / %s"storage" / %s"identity" / %s"time" / %s"network" / %s"server" / %s"operator" ) %x22 / t-waiting-for---number
 
 ; types the use lines import, read at the minor each names

@@ -3106,7 +3106,11 @@ fn a_bind_fits_one_message_and_refuses_a_newer_field() {
 struct Boss {
     ready: bool,
     minter: Option<CapIn<Cap>>,
-    status: Option<(manager::types::Status, u32)>,
+    status: Option<(
+        manager::types::Status,
+        u32,
+        Option<manager::types::WaitingFor>,
+    )>,
     configured: Option<(CapIn<Cap>, u16, [u64; 4])>,
 }
 
@@ -3144,7 +3148,7 @@ impl manager::Server for Boss {
         _: &Ctx<'a, Cap>,
         req: manager::methods::report::Request<'a>,
     ) -> Result<manager::methods::report::Reply<'a>, MFail<'a>> {
-        self.status = Some((req.status, req.detail));
+        self.status = Some((req.status, req.detail, req.waiting_for));
         Ok(manager::methods::report::Reply { unknown_: u() })
     }
 
@@ -3182,14 +3186,20 @@ fn a_process_talks_to_its_manager() {
     c.announce(&OPTS, announce).unwrap();
     assert_eq!(c.channel.server.minter, Some(CapIn::Slot(minter.clone())));
     // A state a newer process knows still arrives.
-    for status in [manager::types::Status::DEGRADED, manager::types::Status(9)] {
+    use manager::types::{Status, WaitingFor};
+    for (status, waiting_for) in [
+        (Status::DEGRADED, None),
+        (Status::WAITING, Some(WaitingFor::NETWORK)),
+        (Status(9), Some(WaitingFor(99))),
+    ] {
         let report = manager::methods::report::Request {
             status,
             detail: 5,
+            waiting_for,
             unknown_: u(),
         };
         c.report(&OPTS, report).unwrap();
-        assert_eq!(c.channel.server.status, Some((status, 5)));
+        assert_eq!(c.channel.server.status, Some((status, 5, waiting_for)));
     }
 
     // A scheduling context carries no rights, so only its kind is checked.

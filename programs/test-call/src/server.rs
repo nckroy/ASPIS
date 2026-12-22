@@ -266,7 +266,11 @@ impl v2::Server for Two<'_, '_, '_, '_> {
     {
         self.adder.add(0);
         let runs = self.adder.runs;
-        if let Err(e) = self.adder.manager.report(Status::RUNNING, runs, limit()) {
+        if let Err(e) = self
+            .adder
+            .manager
+            .report(Status::RUNNING, runs, None, limit())
+        {
             panic!("report: {e:?}");
         }
         passes(self.adder.caller, slot(cx, req.gate), 1);
@@ -397,7 +401,7 @@ pub fn serve(start: &mut Start<'_>, caller: &Calls<'_>, epoch: u16, tally: bool)
                 Turn::Message => {}
                 t => panic!("the server's turn: {t:?}"),
             }
-            if let Err(e) = adder.manager.report(Status::RUNNING, n, limit()) {
+            if let Err(e) = adder.manager.report(Status::RUNNING, n, None, limit()) {
                 panic!("report {n}: {e:?}");
             }
         }

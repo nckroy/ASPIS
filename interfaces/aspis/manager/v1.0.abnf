@@ -31,7 +31,12 @@ m-announce--rep---tail = tail-count *m-announce--rep---opt
 m-announce--rep---opt = m-announce--rep---unknown
 
 ; method 3 "report": the request, strict
-m-report--req = t-status u32 %x00.00.00.00
+m-report--req = t-status u32 m-report--req---tail
+m-report--req--waiting-for = %x00.03 %x00.00.00.01 t-waiting-for
+m-report--req---tail = tail-count *1m-report--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-report--req---opt elements
+m-report--req---opt = m-report--req--waiting-for
 
 ; method 3 "report": the reply
 m-report--rep = m-report--rep---tail
@@ -88,5 +93,8 @@ e-over-share---opt = e-over-share---unknown
 
 ; status
 t-status = u8
+
+; waiting_for
+t-waiting-for = u8
 
 ; types the use lines import, read at the minor each names

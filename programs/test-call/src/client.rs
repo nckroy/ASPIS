@@ -149,10 +149,10 @@ pub fn configure(start: &mut Start<'_>, caller: &Calls<'_>) -> u64 {
     }
     // The manager ends the session after this one, whether or not the next
     // has reached it by then.
-    if let Err(e) = manager.report(Status::RUNNING, 1, limit()) {
+    if let Err(e) = manager.report(Status::RUNNING, 1, None, limit()) {
         panic!("report: {e:?}");
     }
-    is_over(manager.report(Status::RUNNING, 2, limit()));
+    is_over(manager.report(Status::RUNNING, 2, None, limit()));
     let six = start.slot(SESSION);
     assert!(six.is_some_and(|s| empty(caller, s)), "slot 6 isn't empty");
     0
@@ -327,7 +327,7 @@ pub fn ended(start: &mut Start<'_>, caller: &Calls<'_>) {
     add(&mut held, 1, 1, 1);
 
     for detail in 1..=2 {
-        if let Err(e) = manager.report(Status::RUNNING, detail, limit()) {
+        if let Err(e) = manager.report(Status::RUNNING, detail, None, limit()) {
             panic!("report {detail}: {e:?}");
         }
     }
@@ -471,7 +471,7 @@ pub fn witness(start: &mut Start<'_>, caller: &Calls<'_>) {
     assert_eq!(free_slots(&mut c), free, "it keeps an answer that arrived");
 
     let mut report = |detail| {
-        if let Err(e) = manager.report(Status::RUNNING, detail, limit()) {
+        if let Err(e) = manager.report(Status::RUNNING, detail, None, limit()) {
             panic!("report {detail}: {e:?}");
         }
     };
@@ -558,7 +558,7 @@ pub fn take(start: &mut Start<'_>, caller: &Calls<'_>) {
         Ok(d) => assert_eq!(d.data.as_slice(), b"raw"),
         Err(e) => panic!("the taker's receive: {e:?}"),
     }
-    if let Err(e) = manager(start, caller).report(Status::RUNNING, 1, limit()) {
+    if let Err(e) = manager(start, caller).report(Status::RUNNING, 1, None, limit()) {
         panic!("report: {e:?}");
     }
     stay()

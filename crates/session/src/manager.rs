@@ -11,7 +11,10 @@
 //! Each call says how long it waits, as a bind does ([`crate::bind`]).
 
 use aspis_interfaces::aspis::manager::v1::{
-    self as manager, errors::Error, methods, types::Status,
+    self as manager,
+    errors::Error,
+    methods,
+    types::{Status, WaitingFor},
 };
 use aspis_rt::{slots::CSlot, start::Start};
 use idl_rt::{cap::CapArg, channel::CallOptions, error::CallError, view::Unknown};
@@ -82,10 +85,18 @@ impl<'a, K: Kernel> Manager<'a, K> {
     }
 
     /// Reports how the process is doing. `detail` is a number of its own.
-    pub fn report(&mut self, status: Status, detail: u32, until: Until) -> Done<'_> {
+    /// `waiting_for` goes with [`Status::WAITING`].
+    pub fn report(
+        &mut self,
+        status: Status,
+        detail: u32,
+        waiting_for: Option<WaitingFor>,
+        until: Until,
+    ) -> Done<'_> {
         let req = methods::report::Request {
             status,
             detail,
+            waiting_for,
             unknown_: Unknown::default(),
         };
         self.client.report(&opts(until), req).map(|_| ())
