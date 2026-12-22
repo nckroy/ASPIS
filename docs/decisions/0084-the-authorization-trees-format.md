@@ -104,7 +104,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **The issuer part** is the first 12 octets of derived(4, 0, the issuer's object ID).
    - **The expiry week** is the certificate's notAfter, in seconds since 1970 in Coordinated Universal Time (UTC), divided by 604,800 and rounded down. It is never 0.
    - **The serial number** is the certificate's, an INTEGER in X.509, written as an unsigned big-endian integer in exactly 16 octets, with leading zeros if it is shorter. A certificate whose serial number is negative, or needs more than 16 octets, has no key, and is refused. ASPIS's certificate authorities issue serial numbers of exactly 16 octets, which C28's record is to set.
-   - So a peer computes a certificate's key from the certificate alone, and one marker collects a whole expired week.
+   - So a peer that knows the issuer's object ID (rule 9 says how) computes a certificate's key from the certificate, and one marker collects a whole expired week.
 5. **What may be marked.** The hashing allows any prefix of 2 to 33 octets. A writer may mark only these, whose lengths count the tree's number:
 
    | Tree | Length | What it revokes |
@@ -169,6 +169,8 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **A suspended principal** is locked out for a time. A revoked one is marked, for good.
    - **A node's record holds the whole genesis key,** as [0029](0029-founding-node-self-signed-certificate.md), Consequences ask.
    - Full certificates stay with the certificate authority. The record holds what a peer checks in a handshake.
+   - **The root's certificates are listed like any other.** Each certificate authority is an object ([0020](0020-realm-certificate-authority.md), rule 6). So the certificates that the root issues for CAs, cross-certificates included, are records under the root's own object ID. The principal in such a record is the object ID of the CA that the certificate is for: in a cross-certificate's, the other realm's CA. `check` (rule 10) says nothing of the principal's class.
+   - **A peer finds a leaf's issuer through the CA's record.** A certificate names its issuer by name and key, not by object ID. So a node keeps its root's object ID with its trust anchor, looks up the CA's certificate under it ([0083](0083-the-certificate-profile-and-its-library.md), rule 1), and takes the ID of the leaf's issuer from the record it finds.
 10. **A record must belong at its path.** `check` refuses a record whose meaning is wrong, whatever its encoding:
     - any record of a kind the reader doesn't know, a date with 10^9 nanoseconds or more, or an empty name;
     - an object head or a grant whose object's 24 octets aren't its key's, and a head with generation 0 or a highest first level above 16,777,215;
@@ -246,6 +248,7 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - **Still open, each with its owner:**
   - the audit log and its hash, how roots reach nodes, and collecting old records (C30);
   - the tree certificate, and how a node trusts it (C28, C30);
+  - how a node gets its root's object ID with its trust anchor (C35, C36), and how a realm learns the object ID of a CA that it cross-certifies, which the CA's request doesn't hold (C62);
   - the catalog's keys (C51);
   - how a decision picks grants, and the rules for passing one on (C32, C33).
 
@@ -256,6 +259,6 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - [RFC 5234, ABNF](https://www.rfc-editor.org/rfc/rfc5234) (STD 68), and [RFC 7405](https://www.rfc-editor.org/rfc/rfc7405), which updates it
 - [draft-ietf-keytrans-protocol-06](https://www.ietf.org/archive/id/draft-ietf-keytrans-protocol-06.txt), 2 November 2026, sections 3.3 and 11.9 (a draft)
 - [Dahlberg, Pulls and Peeters, "Efficient Sparse Merkle Trees"](https://eprint.iacr.org/2016/683), 2016
-- [0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md), [0013](0013-abnf-for-protocols-and-calls.md), [0016](0016-authorization-sparse-merkle-tree.md), [0017](0017-openid-federation-membership.md), [0018](0018-cedar-policy-language.md), [0020](0020-realm-certificate-authority.md), [0026](0026-realm-as-cloud-provider.md), [0028](0028-discovery-and-realm-catalog.md), [0029](0029-founding-node-self-signed-certificate.md), [0062](0062-core-rules-big-endian-fixed-width.md), [0067](0067-the-aspis-idl.md), [0069](0069-cryptography-libraries.md), [0070](0070-the-object-id-format.md)
+- [0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md), [0013](0013-abnf-for-protocols-and-calls.md), [0016](0016-authorization-sparse-merkle-tree.md), [0017](0017-openid-federation-membership.md), [0018](0018-cedar-policy-language.md), [0020](0020-realm-certificate-authority.md), [0026](0026-realm-as-cloud-provider.md), [0028](0028-discovery-and-realm-catalog.md), [0029](0029-founding-node-self-signed-certificate.md), [0062](0062-core-rules-big-endian-fixed-width.md), [0067](0067-the-aspis-idl.md), [0069](0069-cryptography-libraries.md), [0070](0070-the-object-id-format.md), [0083](0083-the-certificate-profile-and-its-library.md)
 - [Authorization tree design note](../design/authorization-tree.md)
 - [Design backlog](../design/design-backlog.md): D61, D62
