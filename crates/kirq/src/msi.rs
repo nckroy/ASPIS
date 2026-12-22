@@ -478,6 +478,14 @@ pub fn v2m_block(
     None
 }
 
+/// How many of a GICv2m frame's `count` SPIs one device's capability may
+/// have at a time: a quarter, and at least one (C20a). The frame is every
+/// device's, and its driver may be hostile.
+pub const fn v2m_share(count: u32) -> u32 {
+    let share = count / 4;
+    if share == 0 { 1 } else { share }
+}
+
 /// The `k`-th core of a set of cores (bit i for core i), cycling: vector i
 /// of a request targets the (i mod k)-th of its k cores (K36). `None` for
 /// an empty set.

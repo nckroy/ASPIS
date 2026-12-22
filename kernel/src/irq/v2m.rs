@@ -28,6 +28,14 @@
 //! doorbell is the frame's `MSI_SETSPI_NS`, and vector i's data is the
 //! block's first INTID plus i. No memory is used.
 //!
+//! **A device's share.** A driver holds its device's capability and may be
+//! hostile, and the frame is every device's. So a device capability's
+//! request is refused "busy" while a vector of its requester lives, as
+//! through the ITS, and "at limit" for more than a quarter of the frame's
+//! SPIs (`kirq::msi::v2m_share`). Each vector's entry records its requester
+//! for that. Interrupt control, whose holder shares the frame out where no
+//! IOMMU translates, has neither limit.
+//!
 //! **Teardown** is each handler's deletion, which frees its SPI: there is
 //! no device object.
 //!
@@ -240,7 +248,9 @@ fn reset(irq: &Irq, i: Intid) {
 /// - "invalid argument" with an untyped capability, or when an SPI's
 ///   trigger or route doesn't take, with every SPI put back;
 /// - "unavailable" when the frame has no free block for them;
-/// - "busy" when a destination isn't empty.
+/// - "busy" when a destination isn't empty;
+/// - for a device capability's request, "at limit" for more than its share,
+///   and "busy" while it has vectors (module docs).
 pub fn alloc(
     irq: &Irq,
     frame: Frame,
@@ -263,6 +273,23 @@ pub fn alloc(
                 .entry(Intid(i))
                 .is_some_and(|e| state::read(e).state == State::Free)
     };
+    let requester = args.rid.word();
+    if block == Block::Exact {
+        if args.count > kirq::msi::v2m_share(frame.count) {
+            return Err(Status::AtLimit);
+        }
+        let has = |i: u32| {
+            table.entry(Intid(i)).is_some_and(|e| {
+                let s = state::read(e);
+                s.kind == EntryKind::V2mSpi
+                    && s.state != State::Free
+                    && state::read_requester(e) == requester
+            })
+        };
+        if (frame.first..frame.first + frame.count).any(has) {
+            return Err(Status::Busy);
+        }
+    }
     let (first, size) = kirq::msi::v2m_block(frame.first, frame.count, args.count, block, is_free)
         .ok_or(Status::Unavailable)?;
     // A block is at most the request's 64, rounded up: 64.
@@ -330,6 +357,7 @@ pub fn alloc(
             return Err(s);
         }
         state::write(entry, e);
+        state::write_requester(entry, requester);
     }
     for k in 0..n {
         irq.enable(spi(k));

@@ -19,7 +19,7 @@
 //! |---|---|
 //! | 0 | the magic number |
 //! | 1 | requester ID (0-31), stream ID (32-63) |
-//! | 2 | flags (0-7: translated, stopped), bits (8-15) |
+//! | 2 | flags (0-7: translated, stopped, a fault logged), bits (8-15) |
 //! | 3 | the table pages in use, the level-0 table included |
 //! | 4 | the faults since the last read, saturating |
 //! | 5 | the last fault's address |
@@ -117,6 +117,7 @@ const DOORBELL: u64 = HEADER + 56;
 
 const TRANSLATED: u64 = 1;
 const STOPPED: u64 = 1 << 1;
+const FAULT_LOGGED: u64 = 1 << 2;
 const FAULT_WRITE: u64 = 1 << 16;
 
 const RECORDS: u64 = 0x1000;
@@ -243,16 +244,19 @@ pub struct Faults {
     pub write: bool,
 }
 
-/// Records a fault of the device `d`. Returns true for the first since the
-/// last read, which the caller logs: a device that faults for ever fills no
-/// log.
+/// Records a fault of the device `d`. Returns true for the first in the
+/// device's life, which the caller logs. [`take_faults`] doesn't make it
+/// true again: a driver could otherwise fill the log, by reading the faults
+/// of a device it makes fault for ever.
 pub fn fault<M: PhysWords>(mem: &mut M, d: Dev, address: u64, reason: u8, write: bool) -> bool {
     let n = mem.read(d.0 + FAULTS);
+    let flags = mem.read(d.0 + FLAGS);
     mem.write(d.0 + FAULTS, n.saturating_add(1));
+    mem.write(d.0 + FLAGS, flags | FAULT_LOGGED);
     mem.write(d.0 + FAULT_ADDRESS, address);
     let write = if write { FAULT_WRITE } else { 0 };
     mem.write(d.0 + FAULT_KIND, u64::from(reason) | write);
-    n == 0
+    flags & FAULT_LOGGED == 0
 }
 
 /// Takes the faults of the device `d`: the next read starts from none.

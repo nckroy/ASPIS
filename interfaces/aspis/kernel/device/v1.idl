@@ -10,9 +10,10 @@ edition 2026;
 //! control* covers a range of PCIe requester IDs, sets the SMMUv3 up, and
 //! makes devices: `setup`, `make_device` and `narrow` take it. A *device*
 //! is one requester's I/O address space and its MSIs: `map`, `unmap`,
-//! `resolve`, `faults` and `msi_alloc` take it. `aspis.kernel.cnode`'s `identify` reports `device` for
-//! both, and `info`, which takes either, tells them apart. A method called
-//! on the other kind is refused `wrong_kind`. Neither kind carries rights.
+//! `resolve`, `faults` and `msi_alloc` take it. `aspis.kernel.cnode`'s
+//! `identify` reports `device` for both, and `info`, which takes either,
+//! tells them apart. A method called on the other kind is refused
+//! `wrong_kind`. Neither kind carries rights.
 //!
 //! A requester ID is a PCIe segment in bits 16 to 31, a bus in bits 8 to
 //! 15, a device in bits 3 to 7 and a function in bits 0 to 2.
@@ -54,8 +55,7 @@ interface device {
     error invalid_argument = 7 { need_bits: u8? };
 
     /// The object, a destination slot, the requester's stream, or a part of
-    /// the I/O address range, is in use; or the device has MSIs already,
-    /// through the ITS.
+    /// the I/O address range, is in use; or the device has MSIs already.
     [refused, retry(later)]
     error busy = 8;
 
@@ -84,7 +84,8 @@ interface device {
 
     /// The device has 63 mappings already, or its object has no page left
     /// for a translation table. A device made with more memory holds more
-    /// tables.
+    /// tables. For `msi_alloc` through GICv2m, also a request for more than
+    /// a quarter of the frame's vectors.
     [refused]
     error at_limit = 20;
 
@@ -209,9 +210,9 @@ interface device {
     /// lose faults that come faster than the kernel reads them, so there may
     /// have been more. `address` is 0 and `write` false where the IOMMU
     /// doesn't say. Always none for a device with no IOMMU, whose bad
-    /// accesses no one sees. The kernel logs the first fault after each
-    /// call, and no more until the next, so a driver that polls keeps the
-    /// log useful (K88).
+    /// accesses no one sees. The kernel logs the first fault in the
+    /// device's life and no other, whatever this returns, so no driver can
+    /// fill the log with its device's faults (K88).
     @8 faults() -> (count: u64, address: u64, reason: fault_reason, write: bool) error(invalid_capability, wrong_kind);
 
     /// Allocates `count` MSI-X vectors for the device: exactly as many as it
@@ -226,6 +227,12 @@ interface device {
     /// the slots after it. Through GICv2m, which takes no `table`, the
     /// handlers go from `destination`. `table` from a dying job's memory is
     /// refused `job_dying`.
+    ///
+    /// A device has one allocation at a time: another is `busy` until every
+    /// handler of the first is deleted, and through the ITS its object too.
+    /// GICv2m's vectors are shared by every device, so there a device has at
+    /// most a quarter of them, 16 of QEMU's 64, and asking for more is
+    /// `at_limit`.
     ///
     /// Returns the address the device must write, vector 0's data, which
     /// each next vector's is one more than, and the handlers made. Behind

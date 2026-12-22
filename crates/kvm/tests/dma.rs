@@ -645,7 +645,7 @@ fn an_untranslated_device_gets_bus_addresses() {
 }
 
 #[test]
-fn faults_are_counted_until_read() {
+fn faults_are_counted_until_read_and_logged_once() {
     let sys = Sys::new(4, 4);
     let (_, d) = sys.dma_device(SMALL, 8, Some(8));
     let m = &mut sys.clone();
@@ -660,9 +660,18 @@ fn faults_are_counted_until_read() {
     };
     assert_eq!(dma::take_faults(m, d), want);
     assert_eq!(dma::take_faults(m, d).count, 0);
-    assert!(dma::fault(m, d, u64::MAX, u8::MAX, true));
-    let f = dma::take_faults(m, d);
-    assert_eq!((f.address, f.reason, f.write), (u64::MAX, u8::MAX, true));
+    // A read doesn't make the next one the first to log, so a driver that
+    // reads can't have a line for each.
+    let h = dma::header(m, d);
+    for _ in 0..3 {
+        assert!(!dma::fault(m, d, u64::MAX, u8::MAX, true));
+        let f = dma::take_faults(m, d);
+        assert_eq!((f.address, f.reason, f.write), (u64::MAX, u8::MAX, true));
+    }
+    assert_eq!(dma::header(m, d), h);
+    // Another device's first is its own.
+    let (_, other) = sys.dma_device(SMALL, 9, Some(9));
+    assert!(dma::fault(m, other, 0, 0x10, false));
     check(&sys, &[], &[]);
 }
 

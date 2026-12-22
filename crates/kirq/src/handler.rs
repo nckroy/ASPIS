@@ -18,7 +18,7 @@
 //! | 0x20 | Slot 1, a plain copy of the bound eventcount, as seL4 keeps a handler's notification in its slot of the interrupt CNode |
 //! | 0x40 | The state word ([`Entry`]) |
 //! | 0x48 | An LPI's ITS device object, as a physical address |
-//! | 0x50 | The event ID (u32), then the device ID (u32) |
+//! | 0x50 | An LPI's event ID (u32), then its device ID (u32); or, for an MSI's SPI under GICv2m, 0, then its device's requester ID (u32) |
 //! | 0x58 to 0x7f | Kept for later chunks |
 //!
 //! **The transitions** below decide what the kernel does to the hardware,
@@ -52,7 +52,8 @@ pub const EVENTCOUNT_SLOT: u64 = 1;
 pub const STATE_OFFSET: u64 = 0x40;
 /// Where an LPI's device object lies in an entry.
 pub const DEVICE_OFFSET: u64 = 0x48;
-/// Where an LPI's event ID (u32) and device ID (u32) lie in an entry.
+/// Where an LPI's event ID (u32) and device ID (u32) lie in an entry, or 0
+/// and a GICv2m vector's requester ID.
 pub const EVENT_OFFSET: u64 = 0x50;
 
 /// The interrupt table's geometry: an entry for each SPI below the

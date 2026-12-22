@@ -508,6 +508,9 @@ pub fn finish(cap: &Cap) -> u32 {
         its::finish(i, core, state::read_lpi(ptr), f);
         state::write_lpi(ptr, LpiOf::default());
     }
+    if kind == EntryKind::V2mSpi {
+        state::write_requester(ptr, 0);
+    }
     state::write(ptr, e);
     1
 }

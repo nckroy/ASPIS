@@ -16,6 +16,7 @@ use crate::testing::audit::{audit, full};
 use crate::testing::catch;
 use crate::vm::KStore;
 use crate::vm::testkit::{self as vm, RW};
+use aspis_ksmmu::cmd::op;
 use aspis_ksmmu::ste;
 use kcap::mdb;
 use kcap::preempt::Always;
@@ -30,6 +31,7 @@ pub const BITS: u8 = 15;
 /// Requesters of QEMU's root complex: bus 0, a device each.
 pub const RID: u32 = 0x18 << 3;
 const RID2: u32 = 0x19 << 3;
+const RID3: u32 = 0x1a << 3;
 /// The access words.
 const READ: u64 = 1;
 const WRITE: u64 = 3;
@@ -111,6 +113,24 @@ fn sent(before: u32) -> u32 {
     COMMANDS.used(with(|s| s.prod), before).expect("a position")
 }
 
+/// The opcodes of the last `N` commands sent, in order, each `CMD_SYNC`
+/// among them.
+fn last_sent<const N: usize>() -> [u8; N] {
+    let base = table_pa(Role::CommandQueue);
+    let end = with(|s| s.prod);
+    core::array::from_fn(|i| {
+        // As many entries back, going forward around the queue.
+        let back = COMMANDS.entries() - (N - i) as u32;
+        let at = COMMANDS.advance(end, back);
+        KStore.read(base + COMMANDS.offset(at)) as u8
+    })
+}
+
+/// A device's stop: its stream's entry is forgotten and that is waited for
+/// before its translations are, since the SMMU may take two invalidations
+/// with no `CMD_SYNC` between them in either order (IHI 0070 H.a, 4.7.3).
+const STOP: [u8; 4] = [op::CFGI_STE, op::SYNC, op::TLBI_NH_ASID, op::SYNC];
+
 /// How many log records of the SMMU's hold `text`.
 fn logged(text: &str) -> u32 {
     let mut n = 0;
@@ -129,6 +149,7 @@ pub fn steps(f: Mmio) {
         super::syscall_tests::devices,
         super::syscall_tests::long_calls,
         super::syscall_tests::msis,
+        msi_shares,
         mint_end_and_mint_again,
         aliases,
         mappings,
@@ -361,8 +382,69 @@ fn mappings(sc: &mut Scratch) {
     // The device goes with both mapped: its stop sends all there is.
     let before = with(|s| s.prod);
     to_end(|| cap::delete_with(s, &mut every()));
-    assert_eq!(sent(before), 3);
+    assert_eq!(sent(before), 4);
+    assert_eq!(last_sent(), STOP);
     assert_eq!(pinned(mo), 0);
+}
+
+/// Through GICv2m, whose vectors are every device's, one device's
+/// capability gets a quarter of them at most, and no more while one of them
+/// lives, whoever holds its handler; so another device still gets its own.
+fn msi_shares(sc: &mut Scratch) {
+    use crate::irq::handler;
+    use kirq::abi::MsiAllocArgs;
+    use kirq::msi::{Rid, v2m_share};
+    let Some(frame) = crate::irq::get().and_then(|i| i.v2m_frames().next()) else {
+        crate::uart::write("  (no GICv2m frame: skipped)\n");
+        return;
+    };
+    let share = v2m_share(frame.count);
+    // The slots of one request, from the first.
+    const MOST: usize = 17;
+    assert!(share < MOST as u32, "a frame of {} SPIs", frame.count);
+    let slots: [[SlotRef; MOST]; 2] = core::array::from_fn(|_| core::array::from_fn(|_| sc.take()));
+    let ask = |dev: SlotRef, rid: u32, count: u32, to: &[SlotRef]| {
+        let args = MsiAllocArgs {
+            rid: Rid::from_word(rid),
+            count,
+            cores: 1 << crate::sched::percore::this_core().index,
+        };
+        let dst = |k: u64| to.get(k as usize).copied().ok_or(Status::InvalidArgument);
+        let (r, _) = to_end(|| device::msi_alloc(&cap::cap(dev), args, None, &dst, &mut every()));
+        r.map(|v| v.handlers)
+    };
+    let entry = |s: SlotRef| match cap::cap(s) {
+        Cap::IrqHandler { ptr } => ptr,
+        c => panic!("{c:x?} is no handler"),
+    };
+    let ([a, b], n) = (&slots, share as usize);
+    let (s, _) = device(sc, RID);
+    let (s2, _) = device(sc, RID2);
+    // More than a device's share, up to the whole frame.
+    for count in [share + 1, 64] {
+        assert_eq!(ask(s, RID, count, a), Err(Status::AtLimit), "{count}");
+    }
+    assert!(a.iter().all(|&h| cap::cap(h).is_null()));
+    assert_eq!(ask(s, RID, share, a), Ok(share));
+    // Its last one is as good as all of them, and the others are the other
+    // device's to have.
+    for &h in &a[1..n] {
+        assert_eq!(ask(s, RID, 1, &a[n..]), Err(Status::Busy));
+        let e = entry(h);
+        cap::delete(h);
+        assert!(handler::is_clear(e), "a freed vector keeps its requester");
+    }
+    assert_eq!(ask(s, RID, 1, &a[n..]), Err(Status::Busy));
+    assert_eq!(ask(s2, RID2, share, b), Ok(share));
+    // A new device of the same requester finds the old one's vector.
+    cap::delete(s);
+    let (s, _) = device(sc, RID);
+    assert_eq!(ask(s, RID, 1, &a[n..]), Err(Status::Busy));
+    cap::delete(a[0]);
+    assert_eq!(ask(s, RID, 1, &a[n..]), Ok(1));
+    for &h in b[..n].iter().chain(&a[n..=n]) {
+        cap::delete(h);
+    }
 }
 
 /// A device's mapping holds its memory object's last capability, so the
@@ -433,7 +515,7 @@ fn revokes(sc: &mut Scratch) {
 /// A job ends with its device's mappings live, of its own memory and of its
 /// parent's, and with its memory mapped by a device of its parent's.
 fn a_job_ends(sc: &mut Scratch) {
-    use crate::job::ops as jobs;
+    use crate::job::{KJobs, ops as jobs};
     use kjob::op::Want;
     let rc = cap::cap(cboot::root_slot(cboot::ROOT_JOB));
     let j = sc.take();
@@ -460,6 +542,25 @@ fn a_job_ends(sc: &mut Scratch) {
     assert_eq!(map(s, ours, IO_BASE, 0, 20, WRITE), Status::Ok);
     assert_eq!(map(s, theirs, 1 << 30, 0, 18, WRITE), Status::Ok);
     assert_eq!(map(root_s, theirs, IO_BASE, 2, 18, READ), Status::Ok);
+    // No device is made from a piece being taken back, nor from a dying
+    // job's memory: the first unit of each says so to every retype, or the
+    // job could make work for its end without end.
+    let Cap::Untyped { base: piece, .. } = cap::cap(p) else {
+        panic!("no piece");
+    };
+    let (ends, none, mark) = (kjob::Job(job.0), sc.take(), watermark(p));
+    let entry3 = entry0(RID3);
+    for (want, status) in [
+        (Want::TakeBack(piece), Status::Busy),
+        (Want::End, Status::JobDying),
+    ] {
+        let unit = kjob::op::run(&mut KJobs, crate::job::root(), ends, want);
+        assert_eq!(unit, Ok(kjob::Unit::More));
+        let r = to_end(|| make_device(c, RID3, p, BITS, none, &mut every()));
+        assert_eq!(r.0, Err(status), "{want:?}");
+        assert!(cap::cap(none).is_null());
+        assert_eq!((watermark(p), entry0(RID3)), (mark, entry3));
+    }
     let (r, stops) = to_end(|| jobs::run(&jc, Want::End, &mut every()));
     assert_eq!(r, Ok(()));
     assert!(stops > 4, "{stops} stops");
@@ -469,7 +570,7 @@ fn a_job_ends(sc: &mut Scratch) {
     // The parent's device lives, with nothing mapped.
     assert!(device::resolve(&cap::cap(root_s), IO_BASE).is_err());
     assert_eq!(map(root_s, ours, IO_BASE, 0, 1, READ), Status::Ok);
-    // The job is dying: nothing more is made from its memory.
+    // Nothing of its memory is charged any more.
     let i = kjob::accounts::accounts(&crate::job::KJobs, kjob::Job(job.0));
     assert_eq!((i.frames, i.tables, i.slab), (0, 0, 0));
 }
@@ -667,8 +768,8 @@ fn the_audit_finds_broken_devices(sc: &mut Scratch) {
     audit();
 }
 
-/// Faults: each to its device, counted, and logged once until it reads
-/// them; those of streams with no device, once a boot; and what the queue
+/// Faults: each to its device, counted, and logged once in the device's
+/// life, however often it reads them; those of streams with no device, once a boot; and what the queue
 /// holds, read at the next call (K88).
 fn faults(sc: &mut Scratch, f: Mmio) {
     const TRANSLATION: u64 = 0x10;
@@ -695,12 +796,20 @@ fn faults(sc: &mut Scratch, f: Mmio) {
     };
     assert_eq!(device::faults(&c), Ok(want));
     assert_eq!(device::faults(&c), Ok(dma::Faults::default()));
-    event_for_tests(event(TRANSLATION, RID, READS, 0x7000));
+    // A driver that makes its device fault and reads that, over and over,
+    // adds no line: it would push the kernel's other records out.
+    for _ in 0..300 {
+        event_for_tests(event(TRANSLATION, RID, READS, 0x7000));
+        assert_eq!(
+            device::faults(&c).map(|f| (f.count, f.write)),
+            Ok((1, false))
+        );
+    }
+    assert_eq!(logged("was refused"), lines + 1);
+    // The other device's first is still logged.
+    event_for_tests(event(TRANSLATION, RID2, READS, 0x7000));
     assert_eq!(logged("was refused"), lines + 2);
-    assert_eq!(
-        device::faults(&c).map(|f| (f.count, f.write)),
-        Ok((1, false))
-    );
+    assert_eq!(device::faults(&c2).map(|f| f.count), Ok(1));
     // Streams with no device, one of them past the table.
     let (n, lines) = (strays(), logged("has no device"));
     for sid in [RID + 1, u32::MAX, 1 << 16] {

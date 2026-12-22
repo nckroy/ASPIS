@@ -15,8 +15,13 @@
 //! it can't misread, then `CMD_CFGI_STE`, `CMD_SYNC` and a wait. The stop
 //! ([`stop`]) is a single store of an aborting word. It runs as the object
 //! becomes a zombie, before any of its slots clears, and drops everything
-//! the SMMU cached for the device. So the mappings' unbinds after it send
-//! nothing, and the stream can have a new device at once.
+//! the SMMU cached for the device: the stream's entry first, then, after a
+//! `CMD_SYNC`, its translations. Two invalidations with no `CMD_SYNC`
+//! between them may be done in either order (4.7.3), and an access that
+//! still used the old entry would then cache a translation behind the second
+//! one, for the stream's next device to hit, whose ASID is the same (3.17).
+//! So the mappings' unbinds after it send nothing, and the stream can have a
+//! new device at once.
 //!
 //! **After the setup a wait that fails stops the kernel** ([`command`];
 //! K87). Turning the SMMU off doesn't wait for the accesses it has let
@@ -27,9 +32,10 @@
 //!
 //! **Faults** (K88) are read from the event queue at every call on a device
 //! and at a stream's start and stop, never by an interrupt. A stream's go to
-//! its device's header, whose first since the last read is logged. Those of
-//! streams with no device share one count and one line a boot. So no device
-//! can fill the log.
+//! its device's header, and the first in the device's life is logged. A read
+//! clears the count and not that, or a driver could fill the log with its
+//! device's help. Those of streams with no device share one count and one
+//! line a boot.
 
 use super::*;
 use crate::irq::msi::{self, DstSlots, Vectors};
@@ -132,7 +138,7 @@ impl Smmu {
             crate::klog!(
                 Notice,
                 "smmu",
-                "a DMA {} of stream {:#x} was refused ({:?} at {address:#x}); later ones aren't logged until its driver reads its faults",
+                "a DMA {} of stream {:#x} was refused ({:?} at {address:#x}); its device's later ones aren't logged",
                 match e.write {
                     Some(true) => "write",
                     Some(false) => "read",
@@ -327,7 +333,11 @@ pub fn stop(ptr: u64) -> u32 {
             debug_assert_eq!(s.owner(sid), Some(d), "stream {sid:#x} isn't the device's");
             s.write_entry(sid, 0, ste::ABORT0);
         });
-        command(&[Command::cfgi_ste(sid), Command::tlbi_asid(asid)]);
+        command(&[
+            Command::cfgi_ste(sid),
+            Command::sync(),
+            Command::tlbi_asid(asid),
+        ]);
     }
     dma::set_stopped(&mut KStore, d);
     1 + if h.stream.is_some() { WAIT_UNITS } else { 0 }
@@ -441,8 +451,9 @@ pub fn resolve(dev: &Cap, io: u64) -> Result<Reach, Status> {
 /// may write any interrupt number there, but no memory. A request made again,
 /// after a preemption point too, finds it mapped.
 ///
-/// The refusals are `irq::msi`'s, and "at limit" where the device's object
-/// has no table page left for the doorbell's.
+/// The refusals are `irq::msi`'s, a second request's "busy" while the first's
+/// vectors live among them, and "at limit" where the device's object has no
+/// table page left for the doorbell's.
 pub fn msi_alloc<P: Pending>(
     dev: &Cap,
     args: MsiAllocArgs,

@@ -482,6 +482,14 @@ fn v2m_block_exact_takes_what_is_asked() {
 }
 
 #[test]
+fn v2m_share_is_a_quarter_and_at_least_one() {
+    // QEMU's frame of 64 SPIs, then small ones and the largest.
+    for (count, share) in [(64, 16), (7, 1), (4, 1), (1, 1), (988, 247)] {
+        assert_eq!(msi::v2m_share(count), share, "{count} SPIs");
+    }
+}
+
+#[test]
 fn nth_core_cycles() {
     assert_eq!(msi::nth_core(0b1011, 0), Some(0));
     assert_eq!(msi::nth_core(0b1011, 1), Some(1));

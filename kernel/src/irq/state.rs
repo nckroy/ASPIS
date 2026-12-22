@@ -222,6 +222,24 @@ pub fn write_lpi(entry: u64, l: LpiOf) {
     }
 }
 
+/// The PCIe requester ID of the device that the GICv2m vector at `entry` was
+/// made for.
+pub fn read_requester(entry: u64) -> u32 {
+    read_lpi(entry).devid
+}
+
+/// Writes the requester ID of the GICv2m vector at `entry`; 0 clears it, as
+/// a free entry's is.
+pub fn write_requester(entry: u64, requester: u32) {
+    write_lpi(
+        entry,
+        LpiOf {
+            devid: requester,
+            ..LpiOf::default()
+        },
+    );
+}
+
 /// The word at `offset` in the entry at `entry`, through the direct map.
 fn word(entry: u64, offset: u64) -> *mut u64 {
     DirectMem.va(entry + offset) as *mut u64
