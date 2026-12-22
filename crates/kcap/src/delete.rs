@@ -28,15 +28,15 @@
 //! unbind from the innermost out, and each binding's unbind hook runs with
 //! nothing below it. What is deleted is the same.
 //!
-//! **The ITS's shared tables** (C13b; ADR 0049, rule 4; K40). The one
-//! exception to deleting every descendant: a revocation steps past an ITS
-//! table, at most three of them, and leaves it in place, since the ITS
-//! reads it for as long as it is enabled. It succeeds, and
-//! [`mdb::kept_children`] reports how many it left. The tables stay among
+//! **The hardware's shared tables** (C13b and C20a; ADR 0049, rule 4; K40 and
+//! K85). The one exception to deleting every descendant: a revocation steps
+//! past an ITS table or an SMMU table, at most six of them, and leaves it in
+//! place, since the ITS or the SMMU reads it for as long as it is enabled. It
+//! succeeds, and [`mdb::kept_children`] reports how many it left. The tables stay among
 //! the descendants of their untyped capability or, once it is gone, of its
 //! nearest surviving ancestor, so no piece that holds them is ever reset
-//! under the ITS; with no ancestor left, no untyped capability covers their
-//! memory. No lookup names a table's slot and no object's slot array holds
+//! under the hardware; with no ancestor left, no untyped capability covers
+//! their memory. No lookup names a table's slot and no object's slot array holds
 //! one, so no deletion reaches one either, and a table can't be copied or
 //! moved ([`crate::ops::move_cap`]).
 //!
@@ -576,7 +576,7 @@ pub fn delete<M: Mem, H: Hooks, P: Pending>(
 /// partway and stops, as seL4's does. Its remaining descendants stay under
 /// its parent.
 ///
-/// It steps past the ITS's shared tables and leaves them (module docs), so
+/// It steps past the hardware's shared tables and leaves them (module docs), so
 /// when it ends, `r`'s descendants are only those: [`mdb::kept_children`]
 /// counts them.
 pub fn revoke<M: Mem, H: Hooks, P: Pending>(

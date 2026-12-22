@@ -19,7 +19,8 @@
 //! shallower, and related to a: inside a's range when a is untyped; an
 //! interrupt handler, or a handler's zombie, when a is interrupt control,
 //! as seL4's `sameRegionAs` relates `IRQControl` to every `IRQHandler`
-//! (C13b); otherwise naming the same object, and carrying a's badge when
+//! (C13b); device control over a range within a's, when a is device control
+//! (C20a); otherwise naming the same object, and carrying a's badge when
 //! a is a badged endpoint (as seL4's `isMDBParentOf` checks badges). With
 //! the depths and barriers kept as below, the run is exactly a's subtree;
 //! the relation is a second check.
@@ -108,8 +109,9 @@ use crate::cap::{Cap, JOB_ANCHOR, THREAD_ANCHOR, ZombieKind};
 use crate::slot::{self, MAX_DEPTH, Mem, Slot};
 
 /// The most descendants a revocation steps past: the ITS's three shared
-/// tables, which can't be derived, so no more exist (C13b; K40).
-pub const MAX_KEPT: usize = 3;
+/// tables (C13b; K40) and the SMMUv3's three (C20a; K85), which can't be
+/// derived, so no more exist.
+pub const MAX_KEPT: usize = 6;
 
 /// The most piece bindings that nest, one inside the next, on a path down
 /// the derivation tree (C16; module docs, "Piece bindings go after their
@@ -155,6 +157,15 @@ fn related(a: &Cap, b: &Cap) -> bool {
                     ..
                 }
         ),
+        // A copy, or one narrowed to a range within this one's (C20a). The
+        // devices minted from it aren't its descendants.
+        Cap::DeviceControl { first, last } => match *b {
+            Cap::DeviceControl {
+                first: bf,
+                last: bl,
+            } => first <= bf && bl <= last,
+            _ => false,
+        },
         Cap::Null | Cap::Zombie { .. } => false,
         _ => {
             a.same_object(b)
@@ -187,8 +198,9 @@ pub fn first_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
 /// The first descendant of `parent` that a revocation deletes, `None` when
 /// none is left (C13b; K40; C16):
 ///
-/// - the first that isn't an ITS table, stepping past at most [`MAX_KEPT`]
-///   of them; a run with more tables than that is a kernel bug, reported
+/// - the first that isn't a hardware table, the ITS's or the SMMUv3's
+///   ([`Cap::is_hardware_table`]), stepping past at most [`MAX_KEPT`] of
+///   them; a run with more tables than that is a kernel bug, reported
 ///   through [`Mem::corrupt`], since stopping there would leave deletable
 ///   descendants behind a revocation that reports success;
 /// - but if that is a piece's binding, of any role, with descendants of its
@@ -197,8 +209,8 @@ pub fn first_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
 ///   after their descendants"). The steps are a loop, at most
 ///   [`MAX_PIECE_NESTING`] of them, each O([`MAX_KEPT`]), so the work under
 ///   the kernel lock stays bounded (ADR 0052, rule 2). A deeper nest, or a
-///   binding whose only descendants are ITS tables, is reported through
-///   [`Mem::corrupt`]: the ITS's tables are made only from the root job's
+///   binding whose only descendants are hardware tables, is reported through
+///   [`Mem::corrupt`]: those tables are made only from the root job's
 ///   memory, and nothing below a binding is the root job's.
 pub fn first_deletable_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
     let mut at = first_deletable_in_run(mem, parent)?;
@@ -217,7 +229,7 @@ pub fn first_deletable_child<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef
     Some(at)
 }
 
-/// The first descendant of `parent` that isn't an ITS table, stepping past
+/// The first descendant of `parent` that isn't a hardware table, stepping past
 /// at most [`MAX_KEPT`] of them; `None` when only those are left
 /// ([`first_deletable_child`]).
 fn first_deletable_in_run<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
@@ -228,7 +240,7 @@ fn first_deletable_in_run<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
         if !derives_from(&p, &s) {
             return None;
         }
-        if !s.cap.is_its_table() {
+        if !s.cap.is_hardware_table() {
             return Some(at);
         }
         at = s.next?;
@@ -237,15 +249,15 @@ fn first_deletable_in_run<M: Mem>(mem: &M, parent: SlotRef) -> Option<SlotRef> {
     if !derives_from(&p, &s) {
         return None;
     }
-    if s.cap.is_its_table() {
+    if s.cap.is_hardware_table() {
         mem.corrupt(at);
     }
     Some(at)
 }
 
-/// How many of `parent`'s descendants are ITS tables, among the first
+/// How many of `parent`'s descendants are hardware tables, among the first
 /// [`MAX_KEPT`] + 1 of its run: after a revocation, the run holds only
-/// them, and this is the number it kept (C13b; K40).
+/// them, and this is the number it kept (C13b; K40; C20a).
 pub fn kept_children<M: Mem>(mem: &M, parent: SlotRef) -> usize {
     let p = slot::read(mem, parent);
     let mut at = p.next;
@@ -256,7 +268,7 @@ pub fn kept_children<M: Mem>(mem: &M, parent: SlotRef) -> usize {
         if !derives_from(&p, &s) {
             break;
         }
-        if s.cap.is_its_table() {
+        if s.cap.is_hardware_table() {
             kept += 1;
         }
         at = s.next;

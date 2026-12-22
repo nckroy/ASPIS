@@ -193,7 +193,8 @@ pub fn dmb_ish() {
     unsafe { asm!("dmb ish", options(nostack, preserves_flags)) };
 }
 
-/// A frame of the GIC, in the device window: its virtual address and size.
+/// A frame of the GIC, or an SMMU's registers (C20a), in the device window:
+/// its virtual address and size.
 #[derive(Clone, Copy, Debug)]
 pub struct Mmio {
     va: u64,
@@ -206,7 +207,8 @@ impl Mmio {
     /// # Safety
     ///
     /// `[va, va + size)` must be mapped as device memory, read-write, and be
-    /// a frame of the GIC, for as long as the kernel runs.
+    /// a frame of the GIC or an SMMU's registers, for as long as the kernel
+    /// runs.
     pub const unsafe fn new(va: u64, size: usize) -> Mmio {
         Mmio { va, size }
     }
@@ -214,7 +216,7 @@ impl Mmio {
     /// The part of the frame from `offset` on, such as a redistributor's
     /// `SGI_base` frame.
     pub fn at(self, offset: usize) -> Mmio {
-        assert!(offset <= self.size, "a GIC offset beyond its frame");
+        assert!(offset <= self.size, "a device offset beyond its frame");
         Mmio {
             va: self.va + offset as u64,
             size: self.size - offset,
@@ -226,7 +228,7 @@ impl Mmio {
         // the frame doesn't map.
         assert!(
             offset.is_multiple_of(len) && offset + len <= self.size,
-            "a GIC register beyond its frame"
+            "a device register beyond its frame"
         );
         self.va + offset as u64
     }

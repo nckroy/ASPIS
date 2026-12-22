@@ -31,7 +31,9 @@
 //! originals: its address space's in slot 29, its image object's in slot
 //! 30 and its start area's in slot 31 ([`place_root_server`]); and slot 32
 //! is the scratch slot through which the root job's store takes its boot
-//! piece ([`give_store_piece`]), empty again once it has.
+//! piece ([`give_store_piece`]), empty again once it has. From C20a slots 34
+//! to 36 hold the SMMUv3's shared tables, once the root server sets it up
+//! (`crate::smmu`).
 //!
 //! **The root CNode** is one page: radix 7, 128 slots. Its capability has a
 //! 50-bit guard of zeros, so that a 64-bit capability address is the root
@@ -124,6 +126,13 @@ pub const ORIGINAL_ROOT_START: u64 = 31;
 /// The scratch original through which the store takes its boot piece
 /// (C17b): empty but for that one call.
 pub const ORIGINAL_SCRATCH: u64 = 32;
+/// The first of the SMMUv3's shared tables' slots (C20a; `crate::smmu`): the
+/// stream table's, then the command queue's and the event queue's. They hold
+/// the tables' only capabilities, each a child of the untyped memory the
+/// root server gave, and no lookup reaches them (K85).
+pub const ORIGINAL_SMMU_TABLES: u64 = 34;
+/// How many there are.
+pub const SMMU_TABLES: u64 = 3;
 /// The root slot of the first thread (C12).
 pub const FIRST_THREAD: u64 = 2;
 /// The root slot of the scheduling-control CNode (C12).
@@ -179,6 +188,8 @@ const _: () = assert!(
         && ORIGINAL_ROOT_START + 1 == ORIGINAL_SCRATCH
         && ORIGINAL_SCRATCH < SLOTS
 );
+const _: () =
+    assert!(ORIGINAL_SCRATCH < ORIGINAL_SMMU_TABLES && ORIGINAL_SMMU_TABLES + SMMU_TABLES <= SLOTS);
 const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
 const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
 const _: () =

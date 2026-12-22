@@ -211,7 +211,7 @@ pub fn get(control: SlotRef, args: GetArgs, dst: SlotRef) -> Result<(), Status> 
 }
 
 /// The status for a refusal of `kcap::ops`.
-pub(super) fn status_of(e: Error) -> Status {
+pub fn status_of(e: Error) -> Status {
     match e {
         Error::Empty => Status::InvalidCapability,
         Error::WrongKind => Status::WrongKind,

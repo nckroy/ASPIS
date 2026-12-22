@@ -262,7 +262,10 @@ impl Hooks for KernelHooks {
             // The ITS's shared tables live in a kernel page that no lookup
             // reaches and no object's slots hold, and a revocation steps
             // past them, so no deletion reaches one (C13b; K40).
-            Cap::ItsTable { .. } => panic!("deletion reached an ITS table, {cap:x?}"),
+            // So do the SMMUv3's (C20a; K85).
+            Cap::ItsTable { .. } | Cap::SmmuTable { .. } => {
+                panic!("deletion reached a hardware table, {cap:x?}")
+            }
             _ => 1,
         }
     }
@@ -353,6 +356,11 @@ impl Hooks for KernelHooks {
             Some(Binding::MemoryEndpoint) => {
                 crate::job::unbind_memory_endpoint(slot);
                 1
+            }
+            // A device's DMA mapping (C20a): nothing maps one yet, and what
+            // will unmaps it from its stream here.
+            Some(Binding::Dma) => {
+                panic!("unbind of {cap:x?} at {:#x}, a DMA mapping", slot.0)
             }
             // A thread's binding (C12, C14, C15's IPC buffer): its role says
             // what to undo.

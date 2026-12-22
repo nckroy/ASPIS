@@ -17,8 +17,8 @@ pub enum DeriveError {
     /// scheduling-control capability copies like any other, as in seL4
     /// 17.0.0's `deriveCap`, whose default case returns the capability
     /// unchanged (C12). Interrupt control doesn't, as seL4's `deriveCap`
-    /// nulls `IRQControl`, and nor does an ITS table, which only the kernel
-    /// holds (C13b; K40).
+    /// nulls `IRQControl`, and nor does an ITS table or an SMMU table, which
+    /// only the kernel holds (C13b, K40; C20a, K85).
     NotDerivable,
 }
 
@@ -56,10 +56,15 @@ pub enum DeriveError {
 ///
 /// C17a: a log-ring capability copies unchanged, as scheduling control
 /// does; with its badge, since C19a.
+///
+/// C20a: a device and a device-control capability copy unchanged; a
+/// narrower device control is made by
+/// [`crate::ops::narrow_device_control`]. A copy of a DMA mapping's binding
+/// is a plain memory-object capability, as a mapping's is.
 pub const fn derive(cap: &Cap, has_children: bool) -> Result<Cap, DeriveError> {
     match *cap {
         Cap::Null => Err(DeriveError::Empty),
-        Cap::Zombie { .. } | Cap::IrqControl | Cap::ItsTable { .. } => {
+        Cap::Zombie { .. } | Cap::IrqControl | Cap::ItsTable { .. } | Cap::SmmuTable { .. } => {
             Err(DeriveError::NotDerivable)
         }
         Cap::Untyped { .. } if has_children => Err(DeriveError::NotDerivable),

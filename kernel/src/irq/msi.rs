@@ -60,7 +60,7 @@ impl Bridges {
     pub fn from_device_tree(fdt: &fdt::Fdt<'_>) -> Bridges {
         let mut b = Bridges::new();
         if let Some(root) = fdt.find_node("/") {
-            host_bridges(root, 0, &mut |n| b.add(n));
+            host_bridges(root, 0, &mut |_, n| b.add(n));
         }
         b
     }
@@ -106,16 +106,18 @@ fn is_pci(n: &fdt::node::FdtNode<'_, '_>) -> bool {
 
 /// Calls `f` for every enabled host bridge below `n`, in the tree's order:
 /// a node with `device_type` "pci" is a host bridge, and nothing below it
-/// is (module docs). `depth` is `n`'s below `/`, bounded by [`MAX_DEPTH`].
-fn host_bridges<'b, 'a: 'b>(
+/// is (module docs). `f` gets the bridge's parent first, whose
+/// `#address-cells` its `dma-ranges` needs (C20a). `depth` is `n`'s below
+/// `/`, bounded by [`MAX_DEPTH`].
+pub fn host_bridges<'b, 'a: 'b>(
     n: fdt::node::FdtNode<'b, 'a>,
     depth: u32,
-    f: &mut dyn FnMut(fdt::node::FdtNode<'b, 'a>),
+    f: &mut dyn FnMut(&fdt::node::FdtNode<'b, 'a>, fdt::node::FdtNode<'b, 'a>),
 ) {
     for c in n.children() {
         if is_pci(&c) {
             if kirq::dt::is_enabled(c.property("status").map(|p| p.value)) {
-                f(c);
+                f(&n, c);
             }
         } else if depth < MAX_DEPTH {
             host_bridges(c, depth + 1, f);

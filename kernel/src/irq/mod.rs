@@ -70,10 +70,10 @@ pub mod syscall;
 mod tests;
 mod v2m;
 
+pub use arch::Mmio;
 pub use state::reserve;
 
 use crate::mm::BootCell;
-use arch::Mmio;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use gicv2::GicV2;
@@ -250,8 +250,9 @@ fn wait_until(what: &str, done: impl FnMut() -> bool) {
 
 /// Spins until `done`, at most [`WAIT_SPINS`] times, and says whether it
 /// was: the runtime waits of C13b's handlers, which log a wait that runs
-/// out and go on (kernel specification, "Interrupt handlers").
-fn wait_bounded(mut done: impl FnMut() -> bool) -> bool {
+/// out and go on (kernel specification, "Interrupt handlers"), and the
+/// SMMU's (C20a; K87).
+pub fn wait_bounded(mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..WAIT_SPINS {
         if done() {
             return true;

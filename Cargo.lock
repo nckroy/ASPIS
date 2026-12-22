@@ -185,6 +185,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-kdebug",
  "aspis-kil-format",
+ "aspis-ksmmu",
  "aspis-ksyms",
  "aspis-startup-block",
  "bootinfo",

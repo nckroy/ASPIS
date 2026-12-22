@@ -29,7 +29,7 @@
 pub(crate) mod arch;
 pub(crate) mod boot_objects;
 pub mod boot_window;
-mod devices;
+pub mod devices;
 mod kernel_map;
 pub(crate) mod phys;
 // C12 to C16 build on these: until their system calls exist, only the
@@ -150,6 +150,9 @@ struct State {
     /// and device-window address, in [`GicLayout::mapped`]'s order.
     gic: [(u64, u64, u64); GIC_MAPPED],
     gic_len: usize,
+    /// The enabled SMMUs' registers, likewise (C20a).
+    smmu: [(u64, u64, u64); devices::MAX_SMMUS],
+    smmu_len: usize,
     report: Report,
 }
 
@@ -171,6 +174,8 @@ static STATE: BootCell<State> = BootCell::new(State {
     framebuffer: None,
     gic: [(0, 0, 0); GIC_MAPPED],
     gic_len: 0,
+    smmu: [(0, 0, 0); devices::MAX_SMMUS],
+    smmu_len: 0,
     report: Report {
         untyped_bytes: 0,
         ram_pieces: 0,
@@ -377,6 +382,18 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
             gic_len += 1;
         }
     }
+    // Every enabled SMMU's registers, so that `seal` can turn it off before
+    // it hands any memory out (C20a; ADR 0075, rule 2).
+    let mut smmu = [(0, 0, 0); devices::MAX_SMMUS];
+    let mut smmu_len = 0;
+    for (at, s) in smmu.iter_mut().zip(devices.smmus()) {
+        let size = aspis_ksmmu::regs::FRAME_BYTES;
+        let va = window
+            .map(&t, &mut src, (s.base, size), MemType::Device)
+            .unwrap_or_else(|e| map_failed("an SMMU", e));
+        *at = (s.base, size, va);
+        smmu_len += 1;
+    }
 
     // Each core's slot in the per-core window (C12): its entry stack, its
     // scheduler data, its start record and its emergency stack, for every
@@ -442,6 +459,8 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
         framebuffer: fb.zip(fb_va).map(|(f, va)| (f.base, f.size, va)),
         gic,
         gic_len,
+        smmu,
+        smmu_len,
         report: Report {
             direct_map_bytes: c.direct_map_rw().map(|(s, e)| e - s).sum::<u64>()
                 + c.direct_map_ro().map(|(s, e)| e - s).sum::<u64>(),
@@ -539,9 +558,10 @@ pub fn boot_run(pages: u64, align: u64) -> u64 {
 ///    [`untyped::MAX_PIECES`] pieces whatever the pages taken do to the free
 ///    set; the scheduler's boot objects' pages (C12); the interrupt table
 ///    and the LPI tables (C13b, [`crate::irq::reserve`], with
-///    [`boot_run`]); the root job's record, the boot memory objects'
-///    records and the word-wait table's two pages (C15); the log
-///    ring's eventcount (C17a; `crate::log_ring`); and, when the initial
+///    [`boot_run`]), with every SMMU turned off and every stream aborting
+///    (C20a, [`crate::smmu::quiesce`]); the root job's record, the boot
+///    memory objects' records and the word-wait table's two pages (C15); the
+///    log ring's eventcount (C17a; `crate::log_ring`); and, when the initial
 ///    image has a root server, its address space's and start area's pages
 ///    (C17b; [`crate::root::take_pages`]);
 /// 2. seals the boot allocator;
@@ -578,6 +598,9 @@ pub fn seal() {
     // The interrupt table (C13b), from boot memory, as seL4's interrupt
     // state table is.
     crate::irq::reserve();
+    // No device reaches memory from here on (C20a): the SMMUs stop before
+    // the RAM is divided.
+    crate::smmu::quiesce();
     // The root job's record, the boot memory objects' records and the
     // word-wait table (C15).
     let vm = crate::vm::boot::take_pages();
@@ -644,13 +667,38 @@ pub fn gic_phandle() -> Option<u32> {
     unsafe { DEVICES.get() }.gic_phandle
 }
 
+/// The enabled SMMUs, in the device tree's order (C20a). None before
+/// [`init`].
+pub fn smmus() -> impl Iterator<Item = devices::Smmu> {
+    // SAFETY: written only by `init`, during boot.
+    unsafe { DEVICES.get() }.smmus()
+}
+
+/// How many disabled SMMUs the device tree has (C20a).
+pub fn disabled_smmus() -> usize {
+    // SAFETY: written only by `init`, during boot.
+    unsafe { DEVICES.get() }.disabled_smmus
+}
+
+/// The end of the RAM that becomes untyped memory: what an SMMU must reach
+/// (C20a).
+pub fn ram_end() -> u64 {
+    classified()
+        .usable
+        .iter()
+        .map(|(_, e)| e)
+        .max()
+        .unwrap_or(0)
+}
+
 /// The device-window address of `[pa, pa + size)`, if `init` mapped it as
-/// part of an interrupt-controller frame.
+/// part of an interrupt-controller frame or an SMMU's registers.
 pub fn device_va(pa: u64, size: u64) -> Option<u64> {
     let end = pa.checked_add(size)?;
     let s = state();
     s.gic[..s.gic_len]
         .iter()
+        .chain(&s.smmu[..s.smmu_len])
         .find(|&&(base, len, _)| base <= pa && end <= base + len)
         .map(|&(base, _, va)| va + (pa - base))
 }

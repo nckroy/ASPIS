@@ -183,6 +183,14 @@ pub fn key(cap: &Cap) -> ObjKey {
         } => 18,
         // There is one log ring (C17a).
         Cap::LogRing { .. } => return (19, 0, 0),
+        // C20a's: device control names a range of requester IDs, not memory.
+        Cap::DeviceControl { first, last } => return (20, *first as u64, *last as u64),
+        Cap::Device { .. }
+        | Cap::Zombie {
+            kind: ZombieKind::Device { .. },
+            ..
+        } => 21,
+        Cap::SmmuTable { .. } => 22,
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));
@@ -320,6 +328,13 @@ impl Hooks for Log {
                 let array = SlotArray::of_job(slot.0 & !0x7ff);
                 assert_eq!(slot, array.slot(1), "{cap:x?}");
             }
+            // A DMA mapping's copy, in one of its device's slots 1 to 63
+            // (C20a). The device's size isn't in the copy, so the tests
+            // find the slot by the smallest device's alignment.
+            Some(Binding::Dma) => {
+                let array = SlotArray::of_device(slot.0 & !0x1fff);
+                assert!(array.contains(slot) && slot != array.park(), "{cap:x?}");
+            }
             // A device piece's binding, in a job's piece slot (C16).
             None if matches!(cap, Cap::Untyped { .. }) => {}
             // Every other binding has a role since C16 took C11's frame
@@ -455,9 +470,11 @@ pub fn dev() -> SlotRef {
 pub const IRQ_TABLE: u64 = 0x2200_0000;
 /// The entries the tests' table holds.
 pub const IRQ_ENTRIES: u64 = 64;
-/// The kernel page whose slots hold the ITS's shared tables (C13b; K40):
-/// four slots, which no lookup reaches.
+/// The kernel page whose slots hold the ITS's shared tables (C13b; K40) and
+/// the SMMUv3's (C20a; K85): eight slots, which no lookup reaches.
 pub const ITS_HEADER: u64 = 0x2100_0000;
+/// The first of that page's slots for the SMMUv3's tables.
+pub const SMMU_SLOT: u64 = 3;
 /// Root slot 6 holds interrupt control, as the kernel's does (C13b).
 pub const CONTROL: u64 = 6;
 
@@ -665,7 +682,8 @@ impl World {
     ///   wait-set entry's only in an entry's slot of a wait set;
     /// - a queue zombie (C14) holds no slots, and nothing is ever read from
     ///   its object as a slot;
-    /// - an ITS table lies only in the kernel's header page, and a handler's
+    /// - an ITS table or an SMMU table lies only in the kernel's header page,
+    ///   a DMA mapping's copy only in a device's slots (C20a), and a handler's
     ///   zombie only in the interrupt table (C13b);
     /// - a job's memory-endpoint copy lies only in a job's slot 1 (C16);
     /// - every thread's and every job's anchor word names the first
@@ -691,11 +709,11 @@ impl World {
         // (base, count, kind): 0 a CNode, 1 an address-space record, 2 a
         // thread, 3 a wait set, 4 a memory object, 5 the mapping records, 6
         // an interrupt handler's entry, 7 the kernel's ITS header page, 8 a
-        // job (C16).
+        // job (C16), 9 a device (C20a).
         let mut arrays: Vec<(u64, u64, u8)> = vec![
             (BOOT, 1 << BOOT_RADIX, 0),
             (SLAB, SLAB_LEN / 32, 5),
-            (ITS_HEADER, 4, 7),
+            (ITS_HEADER, 8, 7),
         ];
         for (s, c) in &caps {
             if let Cap::Zombie { kind, ptr, n } = c {
@@ -732,6 +750,7 @@ impl World {
                     ZombieKind::MemoryObject => 4,
                     ZombieKind::IrqHandler => 6,
                     ZombieKind::Job => 8,
+                    ZombieKind::Device { .. } => 9,
                     ZombieKind::Endpoint | ZombieKind::Eventcount => continue,
                 };
                 arrays.push((a.base, a.count, k));
@@ -763,6 +782,10 @@ impl World {
                 let a = SlotArray::of_job(*ptr);
                 arrays.push((a.base, a.count, 8));
             }
+            if let Cap::Device { ptr, .. } = c {
+                let a = SlotArray::of_device(*ptr);
+                arrays.push((a.base, a.count, 9));
+            }
         }
         self.check_anchors(&caps);
         arrays.sort();
@@ -772,9 +795,9 @@ impl World {
                 .iter()
                 .find(|&&(b, n, _)| s.0 >= b && s.0 - b < n * 32)
                 .unwrap_or_else(|| panic!("slot {:#x} ({c:x?}) lies in no live object", s.0));
-            // An ITS table lives only in the kernel's header page.
-            if c.is_its_table() {
-                assert_eq!(home.2, 7, "ITS table {c:x?} outside the kernel's page");
+            // A hardware table lives only in the kernel's header page.
+            if c.is_hardware_table() {
+                assert_eq!(home.2, 7, "table {c:x?} outside the kernel's page");
             }
             if c.is_binding() {
                 match c.binding() {
@@ -816,6 +839,10 @@ impl World {
                         (home.2, s.0),
                         (8, home.0 + 32),
                         "memory endpoint {c:x?} isn't in a job's slot 1"
+                    ),
+                    Some(Binding::Dma) => assert_eq!(
+                        home.2, 9,
+                        "DMA mapping's copy {c:x?} isn't in a device's slot"
                     ),
                     Some(role) => assert_eq!(
                         (home.2, s.0),

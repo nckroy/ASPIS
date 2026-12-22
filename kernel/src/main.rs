@@ -60,6 +60,10 @@ mod root_tests;
 mod sched;
 mod settings;
 mod smp;
+// C20a's SMMUv3: off, with every stream aborting, from the boot. No system
+// call reaches the rest yet; only the in-QEMU tests do.
+#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+mod smmu;
 // C17a's system-call dispatch table.
 mod syscall;
 #[cfg(aspis_test_build)]
@@ -311,6 +315,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // masked, except in the kernel's windows, and the timer is armed only
     // for a deadline.
     irq::init(fdt.as_ref());
+    smmu::init(fdt.as_ref());
     timer::init(fdt.as_ref());
     // The scheduler on the boot core, and the first thread (C12). From here
     // the boot core holds the kernel lock whenever it runs kernel code.

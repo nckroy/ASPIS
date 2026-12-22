@@ -18,6 +18,11 @@
 //! interrupt controller"). A node whose layout the kernel can't read stops
 //! the boot too. From C13b the layout records the node's MSI children too,
 //! GICv2m frames and ITSes, so `mm::init` maps them in the device window.
+//!
+//! From C20a the kernel keeps every SMMUv3's frames too (ADR 0048, rule 1;
+//! ADR 0075, rule 2), a disabled one's as well. `mm::init` maps each enabled
+//! one, since the kernel must turn it off before it hands any memory out
+//! (`crate::smmu::quiesce`): one that can't be mapped stops the boot.
 
 use fdt::Fdt;
 use fdt::node::FdtNode;
@@ -35,6 +40,21 @@ const GIC: &[&str] = &["arm,cortex-a15-gic", "arm,gic-400", "arm,gic-v3"];
 /// The interrupt controller's children that the kernel drives too.
 const GIC_CHILDREN: &[&str] = &["arm,gic-v2m-frame", "arm,gic-v3-its"];
 
+/// An SMMUv3's node, by `compatible`.
+const SMMU: &str = "arm,smmu-v3";
+/// The most enabled SMMUs the kernel maps and turns off. QEMU's `virt` has
+/// one. More stop the boot, since one left running could let its devices
+/// reach memory the kernel hands out.
+pub const MAX_SMMUS: usize = 4;
+
+/// An enabled SMMUv3 of the device tree: its base, and its node's phandle,
+/// by which a host bridge's `iommu-map` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Smmu {
+    pub base: u64,
+    pub phandle: Option<u32>,
+}
+
 /// Why the kernel can't name its own devices for certain. Each stops the
 /// boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +71,10 @@ pub enum FindError {
     NoReg(&'static str),
     /// The interrupt controller's node doesn't say which frame is which.
     Gic(LayoutError),
+    /// There are more enabled SMMUs than [`MAX_SMMUS`].
+    TooManySmmus,
+    /// An enabled SMMU's first `reg` range is smaller than its registers.
+    SmallSmmu,
 }
 
 impl core::fmt::Display for FindError {
@@ -70,6 +94,14 @@ impl core::fmt::Display for FindError {
             ),
             Self::NoReg(what) => write!(f, "{what} has no reg the kernel can read"),
             Self::Gic(e) => write!(f, "{e}"),
+            Self::TooManySmmus => write!(
+                f,
+                "the device tree has more than {MAX_SMMUS} enabled SMMUs, more than the kernel can turn off"
+            ),
+            Self::SmallSmmu => write!(
+                f,
+                "an SMMU's reg is smaller than its registers, so the kernel can't turn it off"
+            ),
         }
     }
 }
@@ -109,8 +141,13 @@ pub struct KernelDevices {
     /// The GIC node's `phandle`, if it has one: how the timer's
     /// `interrupt-parent` names it, whatever bus its frames sit on.
     pub gic_phandle: Option<u32>,
-    /// Every range above: what [`kmem::memmap::Classified::classify`] leaves
-    /// out of device untyped memory.
+    /// The enabled SMMUs, in the tree's order (C20a).
+    smmus: [Option<Smmu>; MAX_SMMUS],
+    /// How many disabled SMMUs there are: withheld, and never touched.
+    pub disabled_smmus: usize,
+    /// Every range above, and every SMMU's, a disabled one's too: what
+    /// [`kmem::memmap::Classified::classify`] leaves out of device untyped
+    /// memory.
     all: [(u64, u64); MAX],
     len: usize,
 }
@@ -123,6 +160,8 @@ impl KernelDevices {
             gic_len: 0,
             layout: None,
             gic_phandle: None,
+            smmus: [None; MAX_SMMUS],
+            disabled_smmus: 0,
             all: [(0, 0); MAX],
             len: 0,
         }
@@ -137,6 +176,43 @@ impl KernelDevices {
     #[cfg_attr(not(aspis_test_build), allow(dead_code))]
     pub fn gic(&self) -> &[(u64, u64)] {
         &self.gic[..self.gic_len]
+    }
+
+    /// The enabled SMMUs, in the device tree's order (C20a).
+    pub fn smmus(&self) -> impl Iterator<Item = Smmu> + '_ {
+        self.smmus.iter().flatten().copied()
+    }
+
+    /// Withholds every SMMUv3's frames, and records each enabled one (module
+    /// docs).
+    fn find_smmus(&mut self, fdt: &Fdt<'_>) -> Result<(), FindError> {
+        const WHAT: &str = "an SMMU";
+        let is_smmu =
+            |n: &FdtNode<'_, '_>| n.compatible().is_some_and(|cs| cs.all().any(|s| s == SMMU));
+        for node in fdt.all_nodes().filter(is_smmu) {
+            let mut first = None;
+            for r in physical_reg(fdt, node, WHAT)? {
+                let r = (r.starting_address as u64, r.size.unwrap_or(4096) as u64);
+                self.push(r.0, r.1);
+                first.get_or_insert(r);
+            }
+            let (base, size) = first.ok_or(FindError::NoReg(WHAT))?;
+            let prop = |name| node.property(name).map(|p| p.value);
+            if !kirq::dt::is_enabled(prop("status")) {
+                // The log isn't set up yet: `crate::smmu::init` says so.
+                self.disabled_smmus += 1;
+                continue;
+            }
+            if size < aspis_ksmmu::regs::FRAME_BYTES {
+                return Err(FindError::SmallSmmu);
+            }
+            let free = self.smmus.iter_mut().find(|s| s.is_none());
+            *free.ok_or(FindError::TooManySmmus)? = Some(Smmu {
+                base,
+                phandle: kirq::dt::phandle(prop("phandle")),
+            });
+        }
+        Ok(())
     }
 
     fn push(&mut self, base: u64, size: u64) {
@@ -169,6 +245,7 @@ impl KernelDevices {
             self.uart = Some((base, size));
             self.push(base, size);
         }
+        self.find_smmus(fdt)?;
         let gic = fdt
             .find_compatible(GIC)
             .ok_or(FindError::NoInterruptController)?;

@@ -10,9 +10,11 @@
 
 mod common;
 
-use common::{CONTROL, Lcg, MODES, Mode, ObjKey, World, budget, entry, its_slot, key, ram, sl};
+use common::{
+    CONTROL, Lcg, MODES, Mode, ObjKey, SMMU_SLOT, World, budget, entry, its_slot, key, ram, sl,
+};
 use kcap::SlotRef;
-use kcap::cap::{Cap, ItsRole, SlotArray, ZombieKind};
+use kcap::cap::{Cap, ItsRole, SlotArray, SmmuRole, ZombieKind};
 use kcap::delete;
 use kcap::derive::{DeriveError, derive};
 use kcap::mdb;
@@ -441,7 +443,7 @@ fn its_tables(w: &mut World, ut: SlotRef, mode: Mode) {
             }
         };
         assert_eq!(cap, w.cap(its_slot(i)));
-        assert!(cap.is_its_table());
+        assert!(cap.is_hardware_table());
         // A table is never finished: the log doesn't track it as live.
     }
 }
@@ -464,7 +466,7 @@ fn revoke_keeps_its_tables() {
             move_cap(&mut w.mem, its_slot(0), sl(45)),
             Err(Error::NotDerivable)
         );
-        assert!(w.empty(sl(45)) && w.cap(its_slot(0)).is_its_table());
+        assert!(w.empty(sl(45)) && w.cap(its_slot(0)).is_hardware_table());
         // And objects after them, nested: a CNode holding an eventcount
         // with waiters, a copy of a frame.
         let cn = make_from(w, ut, ObjectType::CNode(2), 41);
@@ -487,7 +489,7 @@ fn revoke_keeps_its_tables() {
         }
         let d = w.descendants(ut);
         assert_eq!(d.len(), 3);
-        assert!(d.iter().all(|&s| w.cap(s).is_its_table()));
+        assert!(d.iter().all(|&s| w.cap(s).is_hardware_table()));
         assert!(mdb::has_children(&w.mem, ut));
         // A second revoke changes nothing.
         w.revoke_mode(ut, mode);
@@ -510,7 +512,7 @@ fn revoke_keeps_its_tables() {
     });
     assert_eq!(w.log.drained, 5);
     // No table was ever finished.
-    assert!(w.log.finished.iter().all(|c| !c.is_its_table()));
+    assert!(w.log.finished.iter().all(|c| !c.is_hardware_table()));
 }
 
 #[test]
@@ -535,26 +537,93 @@ fn revoke_of_an_ancestor_keeps_its_tables() {
         assert_eq!(mdb::kept_children(&w.mem, ram()), 3);
     });
     assert!(w.mem.cleared.is_empty());
-    assert!(w.log.finished.iter().all(|c| !c.is_its_table()));
+    assert!(w.log.finished.iter().all(|c| !c.is_hardware_table()));
+}
+
+/// Makes the SMMUv3's three shared tables from `ut` into the kernel's slots,
+/// largest first, as `smmu_setup` does (C20a; K85).
+fn smmu_tables(w: &mut World, ut: SlotRef, mode: Mode) {
+    let mut b = budget(mode);
+    for (i, role, bits) in [
+        (0, SmmuRole::StreamTable, 17),
+        (1, SmmuRole::CommandQueue, 12),
+        (2, SmmuRole::EventQueue, 12),
+    ] {
+        let dst = its_slot(SMMU_SLOT + i);
+        let cap = loop {
+            match ops::retype_smmu_table(&mut w.mem, ut, role, bits, dst, &mut b) {
+                Ok(c) => break c,
+                Err(Error::Preempted) => continue,
+                Err(e) => panic!("{role:?}: {e:?}"),
+            }
+        };
+        assert_eq!(cap, w.cap(dst));
+        assert!(matches!(cap, Cap::SmmuTable { role: r, bits: b, .. } if r == role && b == bits));
+        assert!(cap.is_hardware_table());
+    }
+}
+
+#[test]
+fn a_revoke_steps_past_the_smmus_tables_and_the_itss() {
+    // One piece holds all six tables, with objects before, between and after
+    // them: the most a revocation steps past (K40; K85).
+    assert_eq!(mdb::MAX_KEPT, 6);
+    let w = three_ways(|w, mode| {
+        let ut = piece(w, 22, 30);
+        make_from(w, ut, ObjectType::Endpoint, 40);
+        its_tables(w, ut, mode);
+        make_from(w, ut, ObjectType::Eventcount, 41);
+        smmu_tables(w, ut, mode);
+        make_from(w, ut, ObjectType::Thread, 42);
+        // An SMMU table neither copies nor moves.
+        let t = its_slot(SMMU_SLOT);
+        assert_eq!(copy(&mut w.mem, t, sl(45)), Err(Error::NotDerivable));
+        assert_eq!(move_cap(&mut w.mem, t, sl(45)), Err(Error::NotDerivable));
+        w.check();
+        assert_eq!(w.descendants(ut).len(), 9);
+        w.revoke_mode(ut, mode);
+        assert!((40..43).all(|i| w.empty(sl(i))));
+        assert_eq!(mdb::kept_children(&w.mem, ut), 6);
+        assert_eq!(mdb::first_deletable_child(&w.mem, ut), None);
+        let d = w.descendants(ut);
+        assert_eq!(d.len(), 6);
+        assert!(d.iter().all(|&s| w.cap(s).is_hardware_table()));
+        // The piece is never reset under the hardware: an object made now
+        // lies above the tables.
+        make_from(w, ut, ObjectType::Endpoint, 43);
+        w.revoke_mode(ut, mode);
+        assert_eq!(mdb::kept_children(&w.mem, ut), 6);
+        assert_eq!(
+            ops::reset(&mut w.mem, ut, &mut budget(mode)),
+            Err(Error::InUse)
+        );
+        // Nor does deleting the piece reach them.
+        w.delete_mode(ut, mode);
+        assert_eq!(mdb::kept_children(&w.mem, ram()), 6);
+    });
+    assert!(w.mem.cleared.is_empty());
+    assert!(w.log.finished.iter().all(|c| !c.is_hardware_table()));
 }
 
 #[test]
 #[should_panic(expected = "corrupt")]
-fn a_run_with_a_fourth_table_is_corrupt() {
-    // A revocation steps past at most three tables (K40). A fourth, which
-    // only a kernel bug could make, is reported, not taken for the end of
-    // the run with deletable descendants behind it.
+fn a_run_with_a_seventh_table_is_corrupt() {
+    // A revocation steps past at most six tables, the ITS's three and the
+    // SMMUv3's three (K40; K85). A seventh, which only a kernel bug could
+    // make, is reported, not taken for the end of the run with deletable
+    // descendants behind it.
     let mut w = World::new().with_control();
-    let ut = piece(&mut w, 21, 30);
+    let ut = piece(&mut w, 22, 30);
     make_from(&mut w, ut, ObjectType::Endpoint, 40);
     its_tables(&mut w, ut, Mode::Never);
+    smmu_tables(&mut w, ut, Mode::Never);
     let mut b = budget(Mode::Never);
     ops::retype_its_table(
         &mut w.mem,
         ut,
         ItsRole::CommandQueue,
         16,
-        its_slot(3),
+        its_slot(6),
         &mut b,
     )
     .unwrap();

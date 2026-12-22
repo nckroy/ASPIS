@@ -8,9 +8,10 @@ mod common;
 use common::Lcg;
 use kmem::untyped::{BootPlacer, Placement};
 use kmem::untyped::{
-    EVENTCOUNT_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX,
-    MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_ITS_DEVICE_BITS,
-    MIN_ITS_TABLE_BITS, MIN_SCHED_CONTEXT_BITS, MIN_WAIT_SET_BITS, ObjectType, RAM_PIECE_BITS,
+    EVENTCOUNT_BITS, MAX_BITS, MAX_DMA_DEVICE_BITS, MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS,
+    MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_SMMU_TABLE_BITS, MAX_WAIT_SET_BITS,
+    MAX_WAIT_SET_ENTRIES, MIN_BITS, MIN_DMA_DEVICE_BITS, MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS,
+    MIN_SCHED_CONTEXT_BITS, MIN_SMMU_TABLE_BITS, MIN_WAIT_SET_BITS, ObjectType, RAM_PIECE_BITS,
     RetypeError, STORE_PIECE_BITS, THREAD_BITS, Untyped, boot_ranges, decompose, decompose_max,
     piece_at, split, store_piece, wait_set_entries,
 };
@@ -397,6 +398,35 @@ fn its_tables_and_devices_have_their_sizes() {
     let mut d = Untyped::new(0x900_0000, 21, true).unwrap();
     for ty in [ObjectType::ItsTable(12), ObjectType::ItsDevice(9)] {
         assert!(!ty.allowed_from_device());
+        assert_eq!(d.retype(ty, 1), Err(RetypeError::DeviceMemory));
+    }
+}
+
+#[test]
+fn smmu_tables_and_devices_have_their_sizes() {
+    // C20a: an SMMUv3 shared table is 4 KiB to 4 MiB, a device 8 KiB to
+    // 2 MiB (kernel specification K85).
+    assert_eq!((MIN_SMMU_TABLE_BITS, MAX_SMMU_TABLE_BITS), (12, 22));
+    assert_eq!((MIN_DMA_DEVICE_BITS, MAX_DMA_DEVICE_BITS), (13, 21));
+    for bits in 0..=u8::MAX {
+        let t = ObjectType::SmmuTable(bits);
+        assert_eq!(t.size_ok(), (12..=22).contains(&bits), "table {bits}");
+        assert_eq!(t.size_bits(), bits);
+        let d = ObjectType::DmaDevice(bits);
+        assert_eq!(d.size_ok(), (13..=21).contains(&bits), "device {bits}");
+        assert_eq!(d.size_bits(), bits);
+    }
+    // QEMU's tables in an 8 MiB piece, largest first, each aligned.
+    let mut u = Untyped::new(0x4080_0000, 23, false).unwrap();
+    assert_eq!(u.retype(ObjectType::SmmuTable(22), 1), Ok(0x4080_0000));
+    assert_eq!(u.retype(ObjectType::SmmuTable(12), 1), Ok(0x40c0_0000));
+    assert_eq!(u.retype(ObjectType::SmmuTable(12), 1), Ok(0x40c0_1000));
+    assert_eq!(u.retype(ObjectType::DmaDevice(13), 1), Ok(0x40c0_2000));
+    // Never from device memory: the SMMU reads them from RAM.
+    let mut d = Untyped::new(0x900_0000, 23, true).unwrap();
+    for ty in [ObjectType::SmmuTable(12), ObjectType::DmaDevice(13)] {
+        assert!(!ty.allowed_from_device());
+        assert!(!ty.device_only());
         assert_eq!(d.retype(ty, 1), Err(RetypeError::DeviceMemory));
     }
 }

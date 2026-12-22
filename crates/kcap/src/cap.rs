@@ -35,6 +35,9 @@
 //! | ITS table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
 //! | ITS device | tag, size bits (5-8), pointer >> 9 (9-47) | 0 |
 //! | Log ring | tag, rights (5-8) | badge (0-43), 0 if unbadged |
+//! | Device control | tag | the first requester ID (0-31) and the last (32-63) |
+//! | Device | tag, size bits (5-10), pointer (13-47, in place) | 0 |
+//! | SMMU table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
@@ -81,6 +84,18 @@
 //! copies and mints like any capability, and has no slots, queue or
 //! zombie: the ring is never destroyed.
 //!
+//! **Devices and DMA** (C20a; ADR 0075, rules 2 to 4). Device control names
+//! a range of PCIe requester IDs, the segment in an ID's bits 16 to 31, not
+//! memory. A copy may have a narrower range ([`crate::ops`]'s
+//! `narrow_device_control`), so one device-control capability descends from
+//! another when its range lies within the other's. A device is made from
+//! untyped memory, copies like any object, and keeps [`DEVICE_SLOTS`]
+//! slots: slot 0 the park slot, and the rest its DMA mappings' copies of
+//! their memory objects' capabilities ([`Binding::Dma`]), so its last
+//! capability becomes a zombie. The SMMUv3's shared tables live as the
+//! ITS's do: in slots of a kernel page that no lookup reaches, never
+//! copied, and stepped past by a revocation ([`Cap::is_hardware_table`]).
+//!
 //! C16 adds jobs (ADR 0058). A job capability and a job-memory capability
 //! that name one 2 KiB job record are one object ([`Cap::same_object`]),
 //! as a memory object and its pager capability are: the job-memory kind is
@@ -113,10 +128,11 @@
 //! (ADR 0050, rule 1).
 
 use kmem::untyped::{
-    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, JOB_BITS, MAX_BITS, MAX_ITS_DEVICE_BITS,
-    MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS, MAX_WAIT_SET_BITS, MEMORY_OBJECT_BITS,
-    MIN_BITS, MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS,
-    MIN_WAIT_SET_BITS, REPLY_BITS, THREAD_BITS,
+    ADDRESS_SPACE_BITS, ENDPOINT_BITS, EVENTCOUNT_BITS, JOB_BITS, MAX_BITS, MAX_DMA_DEVICE_BITS,
+    MAX_ITS_DEVICE_BITS, MAX_ITS_TABLE_BITS, MAX_RADIX, MAX_SCHED_CONTEXT_BITS,
+    MAX_SMMU_TABLE_BITS, MAX_WAIT_SET_BITS, MEMORY_OBJECT_BITS, MIN_BITS, MIN_DMA_DEVICE_BITS,
+    MIN_ITS_DEVICE_BITS, MIN_ITS_TABLE_BITS, MIN_RADIX, MIN_SCHED_CONTEXT_BITS,
+    MIN_SMMU_TABLE_BITS, MIN_WAIT_SET_BITS, REPLY_BITS, THREAD_BITS,
 };
 use kmem::{BLOCK_1G, BLOCK_2M, PAGE_SIZE};
 
@@ -147,11 +163,14 @@ const TAG_LOG_RING: u64 = 18;
 /// (ADR 0042, rule 2), so 11 digits.
 pub const LOG_BADGE_BITS: u32 = 44;
 // Tag 19 is kept for the boot framebuffer's object, which C24 builds
-// (C17a; ADR 0042, rule 5). Tags 24 to 31 are unused.
+// (C17a; ADR 0042, rule 5). Tags 27 to 31 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
 const TAG_ITS_DEVICE: u64 = 23;
+const TAG_DEVICE_CONTROL: u64 = 24;
+const TAG_DEVICE: u64 = 25;
+const TAG_SMMU_TABLE: u64 = 26;
 
 /// Slots in a memory object's record: slot 0 is the park slot, slot 1 holds
 /// a pager-backed object's copy of its pager's endpoint (C15; kernel
@@ -222,6 +241,11 @@ pub const HANDLER_BITS: u32 = 7;
 /// Slots in a handler's entry: slot 0 is the park slot, and slot 1 holds the
 /// bound eventcount's copy.
 pub const HANDLER_SLOTS: u64 = 2;
+
+/// Slots in a device: slot 0 is the park slot, and slots 1 to 63 hold its
+/// DMA mappings' copies of their memory objects' capabilities (C20a; ADR
+/// 0075, rule 2; [`Binding::Dma`]).
+pub const DEVICE_SLOTS: u64 = 64;
 
 /// The largest guard: seL4 on 64-bit keeps the guard size in six bits.
 pub const MAX_GUARD_BITS: u8 = 63;
@@ -308,6 +332,10 @@ pub enum Binding {
     /// job's slot 1 (C16; ADR 0058, rule 6; kernel specification K51). Not
     /// a thread's.
     MemoryEndpoint,
+    /// A device's DMA mapping's copy of its memory object's capability, in
+    /// one of the device's slots 1 to 63 (C20a; ADR 0049, rule 4; ADR 0075,
+    /// rule 2). Not a thread's.
+    Dma,
 }
 
 impl Binding {
@@ -327,6 +355,7 @@ impl Binding {
             Some(Binding::PagerEndpoint) => 8,
             Some(Binding::ReadThrough) => 9,
             Some(Binding::MemoryEndpoint) => 10,
+            Some(Binding::Dma) => 11,
         }
     }
 
@@ -342,6 +371,7 @@ impl Binding {
             8 => Some(Binding::PagerEndpoint),
             9 => Some(Binding::ReadThrough),
             10 => Some(Binding::MemoryEndpoint),
+            11 => Some(Binding::Dma),
             _ => None,
         }
     }
@@ -379,14 +409,15 @@ impl Binding {
                 | Binding::PagerEndpoint
                 | Binding::ReadThrough
                 | Binding::MemoryEndpoint
+                | Binding::Dma
         )
     }
 
     /// The thread slot that holds a copy in this role. A wait-set entry, a
-    /// mapping, a pager endpoint, a read-through root and a job's memory
-    /// endpoint aren't a thread's ([`Binding::is_thread_role`]): for them
-    /// this is 0, the park slot, which never holds a binding, so it names
-    /// no binding slot.
+    /// mapping, a pager endpoint, a read-through root, a job's memory
+    /// endpoint and a DMA mapping aren't a thread's
+    /// ([`Binding::is_thread_role`]): for them this is 0, the park slot,
+    /// which never holds a binding, so it names no binding slot.
     pub const fn thread_slot(self) -> u64 {
         match self {
             Binding::FaultEndpoint => 3,
@@ -398,7 +429,8 @@ impl Binding {
             | Binding::Mapping
             | Binding::PagerEndpoint
             | Binding::ReadThrough
-            | Binding::MemoryEndpoint => 0,
+            | Binding::MemoryEndpoint
+            | Binding::Dma => 0,
         }
     }
 
@@ -417,7 +449,9 @@ impl Binding {
     const fn fits_memory_object(b: Option<Binding>) -> bool {
         matches!(
             b,
-            None | Some(Binding::IpcBuffer | Binding::Mapping | Binding::ReadThrough)
+            None | Some(
+                Binding::IpcBuffer | Binding::Mapping | Binding::ReadThrough | Binding::Dma
+            )
         )
     }
 
@@ -444,8 +478,8 @@ impl Binding {
 /// Which object a zombie is finishing: the kinds that have slots, and the
 /// kinds that have queues of waiting threads (C14). Its code is four bits
 /// of word 0, bits 5 to 7 and 56: 0 to 5 C11's to C14's, 6 C15's, 7
-/// C13b's, 8 C16's. C16 widened the field into bit 56, which the zombie's
-/// pointer, in bits 14 to 55, leaves free.
+/// C13b's, 8 C16's, 9 C20a's. C16 widened the field into bit 56, which the
+/// zombie's pointer, in bits 14 to 55, leaves free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ZombieKind {
     /// A CNode of `2^radix` slots.
@@ -470,6 +504,10 @@ pub enum ZombieKind {
     /// made, its child jobs included, then clears its ten slots
     /// ([`JOB_SLOTS`]; kernel specification, "Ending a job").
     Job,
+    /// A device of `2^bits` bytes (C20a): its [`DEVICE_SLOTS`] slots. The
+    /// kernel stops the device's stream when it makes the zombie, before
+    /// the first slot is cleared.
+    Device { bits: u8 },
 }
 
 impl ZombieKind {
@@ -507,6 +545,7 @@ impl ZombieKind {
             ZombieKind::MemoryObject => (6, 0),
             ZombieKind::IrqHandler => (7, 0),
             ZombieKind::Job => (8, 0),
+            ZombieKind::Device { bits } => (9, bits),
         }
     }
 
@@ -521,6 +560,7 @@ impl ZombieKind {
             6 => ZombieKind::MemoryObject,
             7 => ZombieKind::IrqHandler,
             8 => ZombieKind::Job,
+            9 => ZombieKind::Device { bits },
             _ => return None,
         })
     }
@@ -621,6 +661,9 @@ pub enum Kind {
     JobMemory,
     // C17a's.
     LogRing,
+    // C20a's. An SMMU table names none, as an ITS table.
+    DeviceControl,
+    Device,
 }
 
 impl Kind {
@@ -652,6 +695,8 @@ impl Kind {
             Kind::Job => TAG_JOB,
             Kind::JobMemory => TAG_JOB_MEMORY,
             Kind::LogRing => TAG_LOG_RING,
+            Kind::DeviceControl => TAG_DEVICE_CONTROL,
+            Kind::Device => TAG_DEVICE,
         }) as u8
     }
 }
@@ -678,6 +723,33 @@ impl ItsRole {
             0 => Some(ItsRole::CommandQueue),
             1 => Some(ItsRole::DeviceTable),
             2 => Some(ItsRole::CollectionTable),
+            _ => None,
+        }
+    }
+}
+
+/// Which of the SMMUv3's shared tables an SMMU table is (C20a; K85).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SmmuRole {
+    StreamTable,
+    CommandQueue,
+    EventQueue,
+}
+
+impl SmmuRole {
+    const fn code(self) -> u64 {
+        match self {
+            SmmuRole::StreamTable => 0,
+            SmmuRole::CommandQueue => 1,
+            SmmuRole::EventQueue => 2,
+        }
+    }
+
+    const fn from_code(code: u64) -> Option<SmmuRole> {
+        match code {
+            0 => Some(SmmuRole::StreamTable),
+            1 => Some(SmmuRole::CommandQueue),
+            2 => Some(SmmuRole::EventQueue),
             _ => None,
         }
     }
@@ -843,6 +915,22 @@ pub enum Cap {
     /// 2^[`LOG_BADGE_BITS`], or 0 for none, and is set once, by a mint, as
     /// an endpoint's. It names no memory, and copies like any capability.
     LogRing { rights: Rights, badge: u64 },
+    /// Device control (C20a; ADR 0075, rule 3): it mints device
+    /// capabilities for the requester IDs `first` to `last`, the segment in
+    /// an ID's bits 16 to 31. It names no memory and carries no rights. A
+    /// device isn't its child: revoking device control takes back the
+    /// authority to mint, not the devices minted, which end with the
+    /// untyped memory they were made from.
+    DeviceControl { first: u32, last: u32 },
+    /// A device of `2^bits` bytes (C20a; ADR 0075, rules 3 and 4): one PCIe
+    /// requester ID, with its I/O address space and its MSI requests. It
+    /// carries no rights, as an interrupt handler.
+    Device { ptr: u64, bits: u8 },
+    /// One of the SMMUv3's shared tables, of `2^bits` bytes (C20a; ADR
+    /// 0075, rule 2; K85). As an ITS table, it lives only in a kernel page
+    /// that no lookup reaches, can't be derived, and a revocation steps
+    /// past it.
+    SmmuTable { ptr: u64, bits: u8, role: SmmuRole },
 }
 
 impl Cap {
@@ -972,6 +1060,22 @@ impl Cap {
             ],
             Cap::ItsDevice { ptr, bits } => [
                 TAG_ITS_DEVICE | (bits as u64 & 15) << 5 | ((ptr & ADDR_MASK) >> 9) << 9,
+                0,
+            ],
+            Cap::DeviceControl { first, last } => {
+                [TAG_DEVICE_CONTROL, first as u64 | (last as u64) << 32]
+            }
+            Cap::Device { ptr, bits } => [
+                TAG_DEVICE
+                    | (bits as u64 & 63) << 5
+                    | (ptr & ADDR_MASK & !mask(MIN_DMA_DEVICE_BITS as u32)),
+                0,
+            ],
+            Cap::SmmuTable { ptr, bits, role } => [
+                TAG_SMMU_TABLE
+                    | role.code() << 5
+                    | (bits as u64 & 63) << 7
+                    | ((ptr & ADDR_MASK) >> 12) << 13,
                 0,
             ],
             Cap::MemoryObject {
@@ -1123,6 +1227,19 @@ impl Cap {
                 ptr: ((w0 >> 9) & mask(39)) << 9,
                 bits: ((w0 >> 5) & 15) as u8,
             },
+            TAG_DEVICE_CONTROL => Cap::DeviceControl {
+                first: w1 as u32,
+                last: (w1 >> 32) as u32,
+            },
+            TAG_DEVICE => Cap::Device {
+                ptr: w0 & ADDR_MASK & !mask(MIN_DMA_DEVICE_BITS as u32),
+                bits: ((w0 >> 5) & 63) as u8,
+            },
+            TAG_SMMU_TABLE => Cap::SmmuTable {
+                ptr: ((w0 >> 13) & mask(36)) << 12,
+                bits: ((w0 >> 7) & 63) as u8,
+                role: SmmuRole::from_code((w0 >> 5) & 3)?,
+            },
             TAG_MEMORY_OBJECT => Cap::MemoryObject {
                 ptr: ((w0 >> 13) & mask(39)) << 9,
                 rights: Rights::from_bits((w0 >> 5) as u8),
@@ -1240,6 +1357,15 @@ impl Cap {
                 (MIN_ITS_DEVICE_BITS..=MAX_ITS_DEVICE_BITS).contains(&bits)
                     && aligned(ptr, bits as u32)
             }
+            Cap::DeviceControl { first, last } => first <= last,
+            Cap::Device { ptr, bits } => {
+                (MIN_DMA_DEVICE_BITS..=MAX_DMA_DEVICE_BITS).contains(&bits)
+                    && aligned(ptr, bits as u32)
+            }
+            Cap::SmmuTable { ptr, bits, .. } => {
+                (MIN_SMMU_TABLE_BITS..=MAX_SMMU_TABLE_BITS).contains(&bits)
+                    && aligned(ptr, bits as u32)
+            }
             Cap::MemoryObject {
                 ptr, binding, page, ..
             } => {
@@ -1293,6 +1419,11 @@ impl Cap {
                 ZombieKind::Eventcount => aligned(ptr, EVENTCOUNT_BITS as u32) && n <= 1,
                 ZombieKind::IrqHandler => aligned(ptr, HANDLER_BITS) && n <= HANDLER_SLOTS,
                 ZombieKind::Job => aligned(ptr, JOB_BITS as u32) && n <= JOB_SLOTS + 1,
+                ZombieKind::Device { bits } => {
+                    (MIN_DMA_DEVICE_BITS..=MAX_DMA_DEVICE_BITS).contains(&bits)
+                        && aligned(ptr, bits as u32)
+                        && n <= DEVICE_SLOTS
+                }
             },
         }
     }
@@ -1321,16 +1452,19 @@ impl Cap {
             Cap::Job { .. } => Kind::Job,
             Cap::JobMemory { .. } => Kind::JobMemory,
             Cap::LogRing { .. } => Kind::LogRing,
+            Cap::DeviceControl { .. } => Kind::DeviceControl,
+            Cap::Device { .. } => Kind::Device,
             // No lookup reaches one (module docs).
-            Cap::ItsTable { .. } => Kind::Null,
+            Cap::ItsTable { .. } | Cap::SmmuTable { .. } => Kind::Null,
         }
     }
 
     /// The capability's rights. Untyped, CNode, scheduling-context and
     /// scheduling-control capabilities carry none, as in seL4, and nor does
     /// a zombie; nor do C13b's interrupt control, handler, ITS table and
-    /// ITS device capabilities, nor C16's job-memory capability, whose kind
-    /// fixes what it allows.
+    /// ITS device capabilities, C16's job-memory capability, whose kind
+    /// fixes what it allows, and C20a's device control, device and SMMU
+    /// table capabilities.
     pub const fn rights(&self) -> Rights {
         match *self {
             Cap::Frame { rights, .. }
@@ -1461,7 +1595,8 @@ impl Cap {
     /// of its eventcount (C14); a mapping record's copy of its memory
     /// object, a thread's copy of its IPC buffer's memory object, a memory
     /// object's copy of its pager's endpoint, or a read-through clone's
-    /// copy of its root's capability (C15); a job's copy of its memory
+    /// copy of its root's capability (C15); a device's DMA mapping's copy of
+    /// its memory object (C20a); a job's copy of its memory
     /// endpoint, and a job's untyped piece of every role (C16; [`Piece`]):
     /// a revoke of its giver, or of anything above, may delete it, and its
     /// unbind hook takes it out of its job and moves its accounts back.
@@ -1601,12 +1736,14 @@ impl Cap {
                 badge,
                 binding: Some(role),
             }),
-            (Cap::MemoryObject { ptr, rights, .. }, Binding::Mapping) => Some(Cap::MemoryObject {
-                ptr,
-                rights,
-                binding: Some(role),
-                page: 0,
-            }),
+            (Cap::MemoryObject { ptr, rights, .. }, Binding::Mapping | Binding::Dma) => {
+                Some(Cap::MemoryObject {
+                    ptr,
+                    rights,
+                    binding: Some(role),
+                    page: 0,
+                })
+            }
             (
                 Cap::DeviceMemory {
                     base,
@@ -1772,11 +1909,13 @@ impl Cap {
             Cap::DeviceMemory { base, bits, .. } => Some((base, 1 << bits)),
             // Interrupt control names the interrupt controller, and the log
             // ring's capability the kernel's ring, not memory (C17a).
-            Cap::IrqControl | Cap::LogRing { .. } => None,
+            // Device control names requester IDs (C20a).
+            Cap::IrqControl | Cap::LogRing { .. } | Cap::DeviceControl { .. } => None,
             Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
-            Cap::ItsTable { ptr, bits, .. } | Cap::ItsDevice { ptr, bits } => {
-                Some((ptr, 1 << bits))
-            }
+            Cap::ItsTable { ptr, bits, .. }
+            | Cap::ItsDevice { ptr, bits }
+            | Cap::SmmuTable { ptr, bits, .. }
+            | Cap::Device { ptr, bits } => Some((ptr, 1 << bits)),
             Cap::Job { ptr, .. } | Cap::JobMemory { ptr } => Some((ptr, 1 << JOB_BITS)),
             Cap::Zombie { kind, ptr, .. } => Some((
                 ptr,
@@ -1790,6 +1929,7 @@ impl Cap {
                     ZombieKind::MemoryObject => 1 << MEMORY_OBJECT_BITS,
                     ZombieKind::IrqHandler => 1 << HANDLER_BITS,
                     ZombieKind::Job => 1 << JOB_BITS,
+                    ZombieKind::Device { bits } => 1 << bits,
                 },
             )),
         }
@@ -1802,7 +1942,10 @@ impl Cap {
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
     /// are: there is one interrupt controller. So are two log-ring
-    /// capabilities: there is one log ring (C17a). A pager capability and a
+    /// capabilities: there is one log ring (C17a). Two device-control
+    /// capabilities are when their ranges are equal (C20a); one with a
+    /// narrower range descends from the other all the same
+    /// ([`crate::mdb::derives_from`]). A pager capability and a
     /// memory-object capability that name one record are one object, as
     /// seL4's `sameObjectAs` relates kinds (C15): its object is destroyed
     /// only when no capability of either kind is left. So are a job
@@ -1813,6 +1956,9 @@ impl Cap {
         }
         if let (Cap::IrqControl, Cap::IrqControl) = (self, other) {
             return true;
+        }
+        if let (Cap::DeviceControl { .. }, Cap::DeviceControl { .. }) = (self, other) {
+            return self == other;
         }
         // There is one log ring too (C17a).
         if let (Cap::LogRing { .. }, Cap::LogRing { .. }) = (self, other) {
@@ -1847,6 +1993,8 @@ impl Cap {
                 | (Cap::IrqHandler { .. }, Cap::IrqHandler { .. })
                 | (Cap::ItsTable { .. }, Cap::ItsTable { .. })
                 | (Cap::ItsDevice { .. }, Cap::ItsDevice { .. })
+                | (Cap::SmmuTable { .. }, Cap::SmmuTable { .. })
+                | (Cap::Device { .. }, Cap::Device { .. })
                 | (Cap::DeviceMemory { .. }, Cap::DeviceMemory { .. })
         );
         same_kind && self.object() == other.object()
@@ -1854,7 +2002,7 @@ impl Cap {
 
     /// Whether the object has slots of its own: a CNode, an address space,
     /// a thread, a wait set, an interrupt handler (C13b), a memory object
-    /// (C15) or a job (C16).
+    /// (C15), a job (C16) or a device (C20a).
     pub const fn has_slots(&self) -> bool {
         matches!(
             self,
@@ -1867,13 +2015,15 @@ impl Cap {
                 | Cap::Pager { .. }
                 | Cap::Job { .. }
                 | Cap::JobMemory { .. }
+                | Cap::Device { .. }
         )
     }
 
-    /// Whether this is one of the ITS's shared tables, which a revocation
-    /// steps past (C13b; K40).
-    pub const fn is_its_table(&self) -> bool {
-        matches!(self, Cap::ItsTable { .. })
+    /// Whether this is one of the shared tables of the ITS (C13b; K40) or of
+    /// the SMMUv3 (C20a; K85): hardware state, which a revocation steps past
+    /// and leaves in place.
+    pub const fn is_hardware_table(&self) -> bool {
+        matches!(self, Cap::ItsTable { .. } | Cap::SmmuTable { .. })
     }
 
     /// Whether the object may have a queue of waiting threads: an endpoint
@@ -1938,6 +2088,11 @@ impl Cap {
                 ptr,
                 n: JOB_SLOTS + 1,
             }),
+            Cap::Device { ptr, bits } => Some(Cap::Zombie {
+                kind: ZombieKind::Device { bits },
+                ptr,
+                n: DEVICE_SLOTS,
+            }),
             _ => None,
         }
     }
@@ -1962,7 +2117,9 @@ pub const fn guard_ok(radix: u8, guard_size: u8, guard: u64) -> bool {
 /// park slot and slot 1 holds its eventcount's copy ([`HANDLER_SLOTS`]). A
 /// memory object's is its record's first two slots: slot 0 is the park
 /// slot, slot 1 a pager-backed object's pager endpoint (C15). A job's is
-/// its record's first ten slots ([`JOB_SLOTS`], C16). An endpoint
+/// its record's first ten slots ([`JOB_SLOTS`], C16). A device's is its
+/// first 64 slots, of which slot 0 is the park slot ([`DEVICE_SLOTS`],
+/// C20a). An endpoint
 /// or an eventcount has none: its zombie is a queue zombie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotArray {
@@ -1986,6 +2143,7 @@ impl SlotArray {
             ZombieKind::MemoryObject => Some(SlotArray::of_memory_object(ptr)),
             ZombieKind::IrqHandler => Some(SlotArray::of_handler(ptr)),
             ZombieKind::Job => Some(SlotArray::of_job(ptr)),
+            ZombieKind::Device { .. } => Some(SlotArray::of_device(ptr)),
             ZombieKind::Endpoint | ZombieKind::Eventcount => None,
         }
     }
@@ -1995,6 +2153,14 @@ impl SlotArray {
         SlotArray {
             base: ptr,
             count: JOB_SLOTS,
+        }
+    }
+
+    /// The array of a device at `ptr` (C20a).
+    pub const fn of_device(ptr: u64) -> SlotArray {
+        SlotArray {
+            base: ptr,
+            count: DEVICE_SLOTS,
         }
     }
 

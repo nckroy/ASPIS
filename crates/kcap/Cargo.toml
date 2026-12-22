@@ -76,3 +76,7 @@ path = "tests/drain.rs"
 [[test]]
 name = "jobs"
 path = "tests/jobs.rs"
+
+[[test]]
+name = "devices"
+path = "tests/devices.rs"

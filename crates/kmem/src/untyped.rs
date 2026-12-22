@@ -298,6 +298,18 @@ pub enum ObjectType {
     /// interrupt translation table (C13b). Only the kernel makes one, for an
     /// MSI request.
     ItsDevice(u8),
+    /// One of the SMMUv3's shared tables, of `2^bits` bytes from
+    /// [`MIN_SMMU_TABLE_BITS`] to [`MAX_SMMU_TABLE_BITS`]: its stream table,
+    /// command queue or event queue (C20a; ADR 0075, rule 2; kernel
+    /// specification K85). Only the kernel makes one, when the root server
+    /// sets the SMMU up.
+    SmmuTable(u8),
+    /// A device, of `2^bits` bytes from [`MIN_DMA_DEVICE_BITS`] to
+    /// [`MAX_DMA_DEVICE_BITS`]: a page of capability slots and its header, a
+    /// page of its DMA mappings' records, and, where an SMMU translates for
+    /// it, its I/O address space's tables (C20a; ADR 0075, rule 3). Only the
+    /// kernel makes one, from a device-control capability.
+    DmaDevice(u8),
     /// A job: a 2 KiB record, aligned to its size, its ten capability
     /// slots first (slot 0 the park slot, slot 1 its memory endpoint's
     /// copy, slots 2 to 9 its first object pieces), then its place in the
@@ -340,6 +352,15 @@ pub const MAX_ITS_TABLE_BITS: u8 = 21;
 /// (C13b).
 pub const MIN_ITS_DEVICE_BITS: u8 = 9;
 pub const MAX_ITS_DEVICE_BITS: u8 = 12;
+/// The smallest and largest SMMUv3 shared table, in bits: 4 KiB, a queue of
+/// one page, to 4 MiB, a linear stream table of 2^16 entries of 64 bytes
+/// (C20a; K85).
+pub const MIN_SMMU_TABLE_BITS: u8 = 12;
+pub const MAX_SMMU_TABLE_BITS: u8 = 22;
+/// The smallest and largest device, in bits: 8 KiB, its two pages, to 2 MiB
+/// (C20a).
+pub const MIN_DMA_DEVICE_BITS: u8 = 13;
+pub const MAX_DMA_DEVICE_BITS: u8 = 21;
 /// The most entries a wait set holds (ADR 0053, rule 4).
 pub const MAX_WAIT_SET_ENTRIES: u64 = 60;
 /// The size of a memory object's record, in bits: 512 bytes (C15; kernel
@@ -384,6 +405,7 @@ impl ObjectType {
             ObjectType::MemoryObject | ObjectType::PagerObject => MEMORY_OBJECT_BITS,
             ObjectType::DeviceMemory(bits) => bits,
             ObjectType::ItsTable(bits) | ObjectType::ItsDevice(bits) => bits,
+            ObjectType::SmmuTable(bits) | ObjectType::DmaDevice(bits) => bits,
             ObjectType::Job => JOB_BITS,
         }
     }
@@ -393,7 +415,8 @@ impl ObjectType {
     /// [`MAX_RADIX`], a scheduling context's size from
     /// [`MIN_SCHED_CONTEXT_BITS`] to [`MAX_SCHED_CONTEXT_BITS`], a wait
     /// set's from [`MIN_WAIT_SET_BITS`] to [`MAX_WAIT_SET_BITS`], an ITS
-    /// table's and an ITS device's within their bounds. Other types take no
+    /// table's, an ITS device's, an SMMU table's and a device's within their
+    /// bounds. Other types take no
     /// size.
     pub const fn size_ok(self) -> bool {
         match self {
@@ -408,14 +431,20 @@ impl ObjectType {
             ObjectType::ItsDevice(bits) => {
                 bits >= MIN_ITS_DEVICE_BITS && bits <= MAX_ITS_DEVICE_BITS
             }
+            ObjectType::SmmuTable(bits) => {
+                bits >= MIN_SMMU_TABLE_BITS && bits <= MAX_SMMU_TABLE_BITS
+            }
+            ObjectType::DmaDevice(bits) => {
+                bits >= MIN_DMA_DEVICE_BITS && bits <= MAX_DMA_DEVICE_BITS
+            }
             _ => true,
         }
     }
 
     /// Whether device untyped memory can make it. Device memory makes only
     /// frames, device memory objects and smaller device untyped pieces: the
-    /// kernel never keeps its own records in MMIO, and the ITS reads its
-    /// tables from RAM.
+    /// kernel never keeps its own records in MMIO, and the ITS and the SMMU
+    /// read their tables from RAM.
     pub const fn allowed_from_device(self) -> bool {
         matches!(
             self,

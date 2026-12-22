@@ -232,16 +232,16 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
     // Tags 13 to 15 are C15's, 16 and 17 C16's, 18 C17a's, 20 to 23
-    // C13b's; 19 is kept for C24's boot framebuffer, and 24 to 31 are
-    // unused.
-    for tag in (19..20).chain(24..32) {
+    // C13b's, 24 to 26 C20a's; 19 is kept for C24's boot framebuffer, and 27
+    // to 31 are unused.
+    for tag in (19..20).chain(27..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
     // Zombie codes 0 to 8 name kinds: 6 is C15's memory object, 7 C13b's
     // handler (eventcount_round_trip_every_role_and_set_size checks each),
     // 8 C16's job, with bit 56 set
-    // (the_job_zombie_widens_the_kind_field_into_bit_56). Codes 9 to 15 are
-    // unused.
+    // (the_job_zombie_widens_the_kind_field_into_bit_56), 9 C20a's device.
+    // Codes 10 to 15 are unused.
     // A stray bit above each kind's fields.
     let caps = [
         Cap::Untyped {
@@ -1044,13 +1044,13 @@ fn encode_decode_new_kinds() {
         bits: 19,
         role: ItsRole::DeviceTable,
     };
-    assert!(t.is_its_table() && !t.has_slots() && t.zombie().is_none());
+    assert!(t.is_hardware_table() && !t.has_slots() && t.zombie().is_none());
     assert_eq!(t.object(), Some((0x4000_0000, 1 << 19)));
     let d = Cap::ItsDevice {
         ptr: 0x4008_0000,
         bits: 10,
     };
-    assert!(!d.is_its_table() && !d.has_slots() && d.zombie().is_none());
+    assert!(!d.is_hardware_table() && !d.has_slots() && d.zombie().is_none());
     assert!(!t.same_object(&d));
     // Identify: three kinds and no rights; an ITS table, which no lookup
     // reaches, names none.
@@ -1569,7 +1569,8 @@ fn the_job_zombie_widens_the_kind_field_into_bit_56() {
         assert!(!z.is_valid());
         assert_eq!(Cap::decode(z.encode()), None, "{z:x?}");
     }
-    // The earlier kinds keep bit 56 clear, and codes 9 to 15 name nothing.
+    // The earlier kinds keep bit 56 clear, and codes 10 to 15 name nothing.
+    // Code 9 is C20a's device, which needs its size bits.
     let cn = Cap::Zombie {
         kind: ZombieKind::IrqHandler,
         ptr: 0x2000_0080,
@@ -1580,6 +1581,9 @@ fn the_job_zombie_widens_the_kind_field_into_bit_56() {
     for low in 1u64..8 {
         let w = (w0 & !(7 << 5)) | low << 5 | 1 << 56;
         assert_eq!(Cap::decode([w, w1]), None, "code {}", 8 + low);
+        if low > 1 {
+            assert_eq!(Cap::decode([w | 13 << 8, w1]), None, "code {}", 8 + low);
+        }
     }
 }
 
@@ -1876,6 +1880,8 @@ fn kind_codes_are_the_tags() {
         Cap::IrqControl,
         Cap::IrqHandler { ptr: 0 },
         Cap::ItsDevice { ptr: 0, bits: 9 },
+        Cap::DeviceControl { first: 0, last: 0 },
+        Cap::Device { ptr: 0, bits: 13 },
     ];
     let mut codes = Vec::new();
     for c in caps {

@@ -160,6 +160,8 @@ enum Home {
     Handler,
     /// The ITS's shared tables, in the interrupt table's header.
     Its,
+    /// A device (C20a): its DMA mappings' copies.
+    Device,
 }
 
 #[derive(Clone, Copy)]
@@ -409,7 +411,7 @@ impl Found {
             ),
             (
                 crate::irq::its::slot_for_tests(kirq::its::Role::CommandQueue),
-                mdb::MAX_KEPT as u64,
+                ITS_TABLES,
                 Home::Its,
             ),
         ] {
@@ -576,6 +578,7 @@ impl Found {
             }
             Cap::Job { ptr, .. } | Cap::JobMemory { ptr } => Some((ZombieKind::Job, ptr)),
             Cap::IrqHandler { ptr } => Some((ZombieKind::IrqHandler, ptr)),
+            Cap::Device { ptr, bits } => Some((ZombieKind::Device { bits }, ptr)),
             Cap::Endpoint { ptr, .. } => Some((ZombieKind::Endpoint, ptr)),
             Cap::Eventcount { ptr, .. } => Some((ZombieKind::Eventcount, ptr)),
             Cap::Reply { ptr, .. } => {
@@ -654,6 +657,7 @@ impl Found {
                 Home::Job
             }
             ZombieKind::IrqHandler => Home::Handler,
+            ZombieKind::Device { .. } => Home::Device,
             ZombieKind::Endpoint => {
                 self.endpoints.push(Ep(ptr));
                 return;
@@ -1043,11 +1047,20 @@ fn anchored(s: SlotRef, what: &str, ptr: u64, anchor: Option<SlotRef>) {
     }
 }
 
+/// The ITS's shared tables' slots in the interrupt table's header, one a
+/// role.
+const ITS_TABLES: u64 = 3;
+
 /// Checks that a copy the kernel keeps lies where its role's does, in slot
 /// `k` of the array `a`.
 fn home(a: &Slots, k: u64, s: SlotRef, c: &Cap) {
     let ok = match c.binding() {
-        _ if c.is_its_table() => a.home == Home::Its,
+        _ if matches!(c, Cap::ItsTable { .. }) => a.home == Home::Its,
+        // An SMMU table lies in its own slot of the originals page (C20a).
+        _ if matches!(c, Cap::SmmuTable { .. }) => {
+            a.home == Home::Kernel && crate::smmu::is_table_slot(s, c)
+        }
+        Some(Binding::Dma) => a.home == Home::Device && k != 0,
         Some(Binding::WaitSetEntry) => a.home == Home::WaitSet && k != 0,
         Some(Binding::Mapping) => a.home == Home::Mapping,
         Some(Binding::PagerEndpoint) => a.home == Home::Memory && k == 1,

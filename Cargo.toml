@@ -72,6 +72,7 @@ kargs = { path = "crates/kargs" }
 kmem = { path = "crates/kmem" }
 kcap = { path = "crates/kcap" }
 kirq = { path = "crates/kirq" }
+aspis-ksmmu = { path = "crates/ksmmu" }
 ksched = { path = "crates/ksched" }
 kipc = { path = "crates/kipc" }
 kabi = { path = "crates/kabi" }

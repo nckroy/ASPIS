@@ -22,13 +22,17 @@
 //! kernel interface library's code, kept under the library's original
 //! rather than under the capability presented to Map
 //! ([`bind_mapping_copy_under`]).
+//! C20a adds the SMMUv3's tables and devices, which only the kernel makes, and
+//! a narrower copy of a device-control capability
+//! ([`narrow_device_control`]).
 //! Each checks everything before it changes anything, except where it says
 //! otherwise.
 
 use kmem::untyped::{ObjectType, RetypeError, Untyped};
 
 use crate::cap::{
-    Binding, Cap, FrameSize, ItsRole, Kind, LOG_BADGE_BITS, MAX_JOB_PIECE_BITS, Piece, guard_ok,
+    Binding, Cap, FrameSize, ItsRole, Kind, LOG_BADGE_BITS, MAX_JOB_PIECE_BITS, Piece, SmmuRole,
+    guard_ok,
 };
 use crate::derive::{DeriveError, derive};
 use crate::mdb::{self, InsertError};
@@ -242,15 +246,15 @@ pub fn mutate<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef, guard: Guard) -> 
 
 /// Moves the capability in `src` into the empty slot `dst`, keeping its
 /// place in the tree. A zombie and a binding never move (module docs of
-/// [`crate::delete`]), and neither does an ITS table, which the kernel
-/// finds in its header slot (C13b; K40).
+/// [`crate::delete`]), and neither does an ITS table or an SMMU
+/// table, which the kernel finds in its own slot (C13b, K40; C20a, K85).
 pub fn move_cap<M: Mem>(mem: &mut M, src: SlotRef, dst: SlotRef) -> Result<(), Error> {
     check_dest(mem, src, dst)?;
     let cap = slot::cap(mem, src);
     if cap.is_null() {
         return Err(Error::Empty);
     }
-    if cap.is_zombie() || cap.is_binding() || cap.is_its_table() {
+    if cap.is_zombie() || cap.is_binding() || cap.is_hardware_table() {
         return Err(Error::NotDerivable);
     }
     mdb::move_slot(mem, src, dst);
@@ -353,11 +357,14 @@ fn new_cap(ty: ObjectType, pa: u64, device: bool, job: u64) -> Option<Cap> {
             binding: None,
         },
         // Only the kernel makes these, and gives them their capabilities
-        // itself: `retype_its_table` and `retype_its_device` (C13b), and
-        // `retype_job` (C16).
+        // itself: `retype_its_table` and `retype_its_device` (C13b),
+        // `retype_job` (C16), and `retype_smmu_table` and
+        // `retype_dma_device` (C20a).
         ObjectType::PageTable
         | ObjectType::ItsTable(_)
         | ObjectType::ItsDevice(_)
+        | ObjectType::SmmuTable(_)
+        | ObjectType::DmaDevice(_)
         | ObjectType::Job => {
             return None;
         }
@@ -365,7 +372,8 @@ fn new_cap(ty: ObjectType, pa: u64, device: bool, job: u64) -> Option<Cap> {
 }
 
 /// Whether a retype through a capability can make `ty`: everything but a
-/// page table, an ITS table, an ITS device and a job, which only the
+/// page table, an ITS or SMMU table, an ITS device and a device (C20a),
+/// which only the kernel makes, and a job, which only the
 /// kernel's make-child operation makes, so that every job but the root has
 /// a parent (C16; ADR 0058, rule 1).
 const fn retypable(ty: ObjectType) -> bool {
@@ -374,6 +382,8 @@ const fn retypable(ty: ObjectType) -> bool {
         ObjectType::PageTable
             | ObjectType::ItsTable(_)
             | ObjectType::ItsDevice(_)
+            | ObjectType::SmmuTable(_)
+            | ObjectType::DmaDevice(_)
             | ObjectType::Job
     )
 }
@@ -539,6 +549,84 @@ pub fn retype_its_device<M: Mem, P: Pending>(
         |ptr, device| (!device).then_some(Cap::ItsDevice { ptr, bits }),
     )?;
     Ok(slot::cap(mem, dst))
+}
+
+/// Makes one of the SMMUv3's shared tables, of `2^bits` bytes, from the
+/// untyped capability in `ut`, into the empty slot `dst` of the kernel's
+/// own page, as [`retype_its_table`] makes one of the ITS's (C20a; ADR 0075,
+/// rule 2; K85): a child of `ut`, which a revocation steps past. Returns its
+/// capability.
+pub fn retype_smmu_table<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    role: SmmuRole,
+    bits: u8,
+    dst: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Cap, Error> {
+    let ty = ObjectType::SmmuTable(bits);
+    retype_slots(
+        mem,
+        ut,
+        ty,
+        core::iter::once(dst),
+        1,
+        budget,
+        |ptr, device| (!device).then_some(Cap::SmmuTable { ptr, bits, role }),
+    )?;
+    Ok(slot::cap(mem, dst))
+}
+
+/// Makes a device of `2^bits` bytes from the untyped capability in `ut` into
+/// the empty slot `dst`, as a child of `ut` (C20a; ADR 0075, rule 3). The
+/// kernel has checked the requester ID against a device-control capability;
+/// the device isn't that capability's child. Its slots are zero, so empty.
+/// Returns its capability.
+pub fn retype_dma_device<M: Mem, P: Pending>(
+    mem: &mut M,
+    ut: SlotRef,
+    bits: u8,
+    dst: SlotRef,
+    budget: &mut Budget<P>,
+) -> Result<Cap, Error> {
+    let ty = ObjectType::DmaDevice(bits);
+    retype_slots(
+        mem,
+        ut,
+        ty,
+        core::iter::once(dst),
+        1,
+        budget,
+        |ptr, device| (!device).then_some(Cap::Device { ptr, bits }),
+    )?;
+    Ok(slot::cap(mem, dst))
+}
+
+/// Copies the device-control capability in `src` into the empty slot `dst`,
+/// as a child of it, for the requester IDs `first` to `last` alone (C20a;
+/// ADR 0075, rule 3). The range must lie within the source's, so a holder
+/// only ever gives away less than it has. Returns the new capability.
+pub fn narrow_device_control<M: Mem>(
+    mem: &mut M,
+    src: SlotRef,
+    dst: SlotRef,
+    first: u32,
+    last: u32,
+) -> Result<Cap, Error> {
+    check_dest(mem, src, dst)?;
+    match slot::cap(mem, src) {
+        Cap::DeviceControl { first: f, last: l } => {
+            if first > last || first < f || last > l {
+                return Err(Error::InvalidData);
+            }
+        }
+        Cap::Null => return Err(Error::Empty),
+        _ => return Err(Error::WrongKind),
+    }
+    check_depth(mem, src)?;
+    let cap = Cap::DeviceControl { first, last };
+    insert_derived(mem, src, dst, cap)?;
+    Ok(cap)
 }
 
 /// Makes a job's 2 KiB record from the untyped capability in `ut` into the
