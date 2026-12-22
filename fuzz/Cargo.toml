@@ -483,3 +483,10 @@ path = "fuzz_targets/authzen-answer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "key-record"
+path = "fuzz_targets/key-record.rs"
+test = false
+doc = false
+bench = false

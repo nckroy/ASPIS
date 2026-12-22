@@ -205,6 +205,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-keys"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-kil-format"
 version = "0.1.0"
 
@@ -1122,6 +1134,7 @@ dependencies = [
  "aspis-entropy",
  "aspis-gpt",
  "aspis-interfaces",
+ "aspis-keys",
  "aspis-names",
  "aspis-object-id",
  "aspis-pci",

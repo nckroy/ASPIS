@@ -108,6 +108,8 @@ aspis-tree = { path = "../../crates/tree" }
 # ADR 0008, rule 4's list.
 aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.153"
+# C25's records of the key service, for `key-record`.
+aspis-keys = { path = "../../crates/keys" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]

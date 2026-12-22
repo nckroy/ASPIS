@@ -2222,3 +2222,104 @@ fn authzen_model_catches_a_broken_reader() {
         assert!(r.is_err(), "case {i}: {refused:?} passed the model");
     }
 }
+
+/// `key-record`'s checks (C25) fail on a wrong reader, a writer that loses
+/// something, a key that isn't the slot's, and a row that opens where it
+/// mustn't, and pass the real ones.
+#[test]
+fn key_record_checks_catch_a_wrong_reader() {
+    use aspis_keys::{RowError, Slot, SlotError, Unknown};
+    use fuzz_gate::key_targets::{
+        check_open, check_page, check_pair, check_slot, golden, record_seeds, slot_error,
+    };
+    common::on_big_stack(|| {
+        // Every slot of the seeds, with the right answer, with another
+        // refusal, and with the answer of one that is read.
+        let mut refusals = std::collections::BTreeSet::new();
+        let damaged = SlotError::Malformed;
+        for (name, input) in record_seeds() {
+            let [0, _, octets @ ..] = &input[..] else {
+                continue;
+            };
+            let read = Slot::decode(octets);
+            let again = |s: &Slot| s.encode().unwrap().octets().to_vec();
+            let got = read.as_ref().map(again).map_err(|e| *e);
+            assert!(!panics(|| check_slot(octets, got.clone())), "{name}");
+            match got {
+                Ok(mut again) => {
+                    assert!(panics(|| check_slot(octets, Err(damaged))), "{name}");
+                    again[2_700] ^= 1;
+                    assert!(panics(|| check_slot(octets, Ok(again))), "{name}");
+                }
+                Err(e) => {
+                    let whole = octets.to_vec();
+                    assert!(panics(|| check_slot(octets, Ok(whole))), "{name}");
+                    let other = match e {
+                        SlotError::Length => SlotError::Malformed,
+                        _ => SlotError::Length,
+                    };
+                    assert!(panics(|| check_slot(octets, Err(other))), "{name}");
+                    refusals.insert(slot_error(e));
+                }
+            }
+        }
+        // All but the pair's, and the two of a row alone.
+        assert_eq!(refusals.len(), 6, "{refusals:?}");
+
+        // The pair of keys.
+        let slot = golden("slot-full");
+        let (private, public) = (&slot[25..441], &slot[445..2_795]);
+        assert!(!panics(|| check_pair(private, public, Some(private))));
+        assert!(panics(|| check_pair(private, public, None)));
+        assert!(panics(|| check_pair(private, public, Some(&[1; 416]))));
+        assert!(!panics(|| check_pair(&[1; 416], public, None)));
+        assert!(panics(|| check_pair(&[1; 416], public, Some(&[1; 416]))));
+
+        // A page, and a row that opens nowhere else.
+        let row = golden("row-tree");
+        let mut page = [&(row.len() as u32).to_be_bytes()[..], &row].concat();
+        page.resize(4_096, 0);
+        let lost = RowError::Damaged;
+        assert!(!panics(|| check_page(&page, true, Ok("key"), Some(&page))));
+        assert!(!panics(|| check_page(&page, false, Ok("destroyed"), None)));
+        assert!(panics(|| check_page(&page, false, Ok("key"), Some(&page))));
+        assert!(panics(|| check_page(&page, false, Err(lost), None)));
+        assert!(panics(|| check_page(&page, true, Ok("empty"), None)));
+        assert!(panics(|| check_page(&page, true, Ok("key"), Some(&row))));
+        let mut later = page.clone();
+        later[5] = 2;
+        let unknown = Err(RowError::Unknown(Unknown::Format(2)));
+        for has_key in [true, false] {
+            assert!(!panics(|| check_page(&later, has_key, unknown, None)));
+            assert!(panics(|| check_page(&later, has_key, Err(lost), None)));
+            assert!(panics(|| check_page(
+                &later,
+                has_key,
+                Ok("destroyed"),
+                None
+            )));
+        }
+        assert!(!panics(|| check_open(&row, 3, false, true)));
+        assert!(panics(|| check_open(&row, 3, false, false)));
+        assert!(!panics(|| check_open(&row, 2, false, false)));
+        assert!(panics(|| check_open(&row, 2, false, true)));
+        let mut changed = row.clone();
+        changed[5] = 2;
+        assert!(panics(|| check_open(&changed, 3, false, true)));
+        assert!(!panics(|| check_open(&changed, 3, true, true)));
+        changed[60] ^= 1;
+        assert!(panics(|| check_open(&changed, 3, true, true)));
+    });
+}
+
+/// `key-record`'s model takes no code from any ASPIS crate.
+#[test]
+fn the_key_model_stands_alone() {
+    let text = std::fs::read_to_string(common::root().join("fuzz/gate/src/key_model.rs")).unwrap();
+    let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+    for line in code {
+        for name in ["aspis_", "crate::", "super::"] {
+            assert!(!line.contains(name), "{line}");
+        }
+    }
+}
