@@ -5,10 +5,11 @@
 
 It recomputes every result in crates/tree/tests/data/golden.txt, and the
 fixed values that the record itself lists. It is written from the record's
-text alone, and its three stored records from their declarations in
+text alone, and its stored records from their declarations in
 interfaces/aspis/tree/record/v1.idl and the wire encoding of ADR 0064. It
-shares no code with aspis-tree, so the two check each other. A tree's root comes from rule 3's recursive definition over the
-whole contents, which is slow and plain on purpose.
+shares no code with aspis-tree, so the two check each other. A tree's root
+comes from rule 3's recursive definition over the whole contents, which is
+slow and plain on purpose.
 
 Each line of the file is a kind, its inputs, "=" and its result. An "item"
 line only adds an item to a tree, so it has no result. Octets are in hex;

@@ -3,11 +3,11 @@
 
 # Authorization tree: permissions and revocation with a sparse Merkle tree
 
-*2026-11-24, updated 2026-11-25. Input to the design session. The decisions it led to are recorded in [ADR 0016](../decisions/0016-authorization-sparse-merkle-tree.md).*
+*2026-11-24, updated 2026-12-22. Input to the design session. The decisions it led to are recorded in [ADR 0016](../decisions/0016-authorization-sparse-merkle-tree.md). The format is in [ADR 0084](../decisions/0084-the-authorization-trees-format.md), which is **Proposed**: its choices are Claude's defaults, and C27 built the library `crates/tree` on them. Where this note states the format, it restates that record.*
 
 1. [The tenet](#1-the-tenet)
 2. [Sparse Merkle trees in brief](#2-sparse-merkle-trees-in-brief)
-3. [Strawman key layout](#3-strawman-key-layout)
+3. [Key layout](#3-key-layout)
 4. [Roots, epochs and replication](#4-roots-epochs-and-replication)
 5. [How it fits the rest of ASPIS](#5-how-it-fits-the-rest-of-aspis)
 6. [Open questions](#6-open-questions)
@@ -20,11 +20,13 @@ Permissions (authorization) across the network-transparent environment are store
 
 **What it is.** A sparse Merkle tree is a binary Merkle tree with one leaf for every possible key. With 256-bit keys that is 2^256 leaves, almost all empty.
 
-- An empty subtree always hashes to the same value at a given depth, so only non-empty paths are ever stored.
+- Only the parts that hold something are ever stored.
 - One root hash commits to the whole map.
 - A proof that a key is present, or absent, lists the sibling hashes along its path.
 
-**Proof size.** Compressed proofs drop the predictable empty siblings. With *n* grants in the tree, a proof carries about log2(*n*) hashes plus a bitmap. For a million grants that is around 20 × 32 bytes ≈ 640 bytes, plus 32 bytes of bitmap.
+**ASPIS's tree is path-compressed.** It has a node only where two parts with contents meet, and each branch's hash commits to its bit number and its whole prefix ([0084](../decisions/0084-the-authorization-trees-format.md), rule 3, proposed). So there are no hashes for empty subtrees, and a tree of *n* items has 2*n* − 1 nodes.
+
+**Proof size.** A proof has one step for each branch on the path: a bit number and the sibling's hash, 34 octets ([0084](../decisions/0084-the-authorization-trees-format.md), rule 8). With *n* items spread evenly, that is about log2(*n*) steps. For a million it is about 20 steps, some 700 octets. An earlier version of this note expected a bitmap of 32 octets in every proof. The list of steps is shorter up to 15 steps, and 9 octets longer at 20. A path has at most 260 branches, so no proof is over 8,876 octets.
 
 **Prior art.**
 
@@ -33,65 +35,91 @@ Permissions (authorization) across the network-transparent environment are store
 - A 2026 IETF draft on revocation-list stapling builds on the same proposal and adds a decentralized trust model. [DRL]
 - Dahlberg, Pulls and Peeters gave complete definitions and caching strategies. In their measurements, audit paths took under 4 ms each, even with a cache smaller than the tree. [ESMT]
 
-## 3. Strawman key layout
+## 3. Key layout
 
-The layout decides which revocations are a single operation. Here are the revocations ASPIS needs, and where each lives in the strawman:
+The layout decides which revocations are a single operation. [0084](../decisions/0084-the-authorization-trees-format.md), rules 1, 4 and 5 propose it, in place of the strawman of two trees that this note first gave.
 
-| To revoke | Where |
+**Sixteen numbered trees share one root.** A path is 33 octets: the tree's number, then a key of 32 octets.
+
+| Tree | Holds |
 |---|---|
-| One grant | its leaf in the grant tree |
-| A grant and everything delegated from it | the grant's branch |
-| All access to an object | the object's branch in the grant tree |
-| One principal, everywhere | its leaf in the principal tree |
+| 0 | The realm's own record |
+| 1 | Grants, by object |
+| 2 | Principals and groups |
+| 3 | Templates, static policies and schema fragments |
+| 4 | Certificates, by issuer |
+| 5 | The catalog, whose keys C51 defines |
+| 6 to 15 | Nothing yet |
+
+Here are the revocations ASPIS needs, and what each marks:
+
+| To revoke | What is marked |
+|---|---|
+| A grant, with everything passed on from it | the grant's branch in the grant tree |
+| All access to an object | the current generation of the object's grants. New grants use the next generation |
+| An object, for good | the object's branch in the grant tree |
+| Every grant on the objects that one authority minted | the authority's branch in the grant tree |
+| One principal or group, everywhere | its leaf in the principal tree |
 | Every principal a compromised node or service minted | the authority's branch in the principal tree |
+| A certificate, one expiry week of an issuer's, or all of an issuer's | its leaf, the week's branch or the issuer's branch in the certificate tree |
 
 ### 3.1 Grant tree
 
-A grant key is 32 octets. Its first half identifies the object, and its second half encodes the delegation path:
+A grant's key names the object by its ID's first 24 octets, then a generation, then the place of the grant among those passed on. This is from `grammars/authorization-tree.abnf`, which writes the whole format:
 
 ```abnf
-; Illustrative, per ADR 0013; the normative layout comes from the design session.
-grant-key       = object-part delegation-path     ; 32 octets
-object-part     = 16OCTET  ; first 128 bits of SHA3-256(object ID)
-delegation-path = 8level   ; level 1 = grants on the object; level k = delegations from level k-1
-level           = 2OCTET   ; 1-65535 = grant index at this depth; 0 = unused
-                           ; constraint: after the first 0 level, every later level is 0
+grant-path       = %x01 grant-object grant-generation grant-first
+                   ( 4%x00 / grant-next ( 2%x00 / grant-next ) )
+grant-object     = id-authority id-sequence ; an object ID's first 24 octets
+grant-generation = %x01-FF
+grant-first      = 3OCTET
+                   ; constraint: not 0
+grant-next       = 2OCTET
+                   ; constraint: not 0
 ```
 
-A leaf's value is the hash of the grant record. Each grant is a template-linked Cedar policy ([0018](../decisions/0018-cedar-policy-language.md), rule 2). The record holds:
+A leaf's value is the hash of the grant's record, a struct of the interface `aspis.tree.record/1` ([0084](../decisions/0084-the-authorization-trees-format.md), rule 9). Each grant is a template-linked Cedar policy ([0018](../decisions/0018-cedar-policy-language.md), rule 2). The record holds:
 
-- the principal;
-- the template, which fixes the interfaces, versions and methods granted, and any conditions;
-- the issuer;
-- the epoch in which the grant was made.
+- the object's full ID;
+- the principal or group it is for;
+- the hash of the template, which fixes the interfaces, versions and methods granted, and any conditions;
+- the issuer, and the epoch in which the grant was made;
+- how many more times it may be passed on, and the highest index used for that;
+- an expiry date, if it has one.
 
 ```mermaid
 flowchart TD
-    root["Grant tree root, epoch n"] --> obj["Object X: 128-bit branch"]
-    obj --> alice["Level 1: grant to Alice"]
-    obj --> ops["Level 1: grant to the ops group"]
-    alice --> build["Level 2: Alice delegates to the build service"]
-    alice --> backup["Level 2: Alice delegates to a backup job"]
+    root["Grant tree, epoch n"] --> obj["Object X: 24 octets of its ID"]
+    obj --> head["Head: the full ID and the current generation"]
+    obj --> gen["Generation 1"]
+    gen --> alice["First level: grant to Alice"]
+    gen --> ops["First level: grant to the ops group"]
+    alice --> build["Second level: Alice passes it on to the build service"]
+    alice --> backup["Second level: Alice passes it on to a backup job"]
 ```
 
-Revoking Alice's grant marks its branch. That also revokes what she delegated to the build service and the backup job, and leaves the ops group's grant untouched.
+Revoking Alice's grant marks its branch. That also revokes what she passed on to the build service and the backup job, and leaves the ops group's grant untouched.
 
-The layout allows eight levels of delegation, with up to 65,535 grants under each parent. Wide sharing goes through groups.
+- **A grant is passed on at most twice,** and at each step to at most 65,535 others. An object can have 16,777,215 grants of its own in one generation. Wide sharing goes through groups.
+- **The head decides which object it is.** It holds the full ID, so a second ID with the same first 24 octets grants nothing ([0084](../decisions/0084-the-authorization-trees-format.md), rule 6).
+- **The object's authority is a raw prefix.** So one marker revokes every grant on the objects that a compromised node or a deleted deploy minted. The price is a less balanced tree. The strawman's keys began with a hash of the object's ID, followed by eight levels of 2 octets, and had no such prefix.
 
 ### 3.2 Principal tree
 
-A principal key is the principal's 256-bit ID ([0001](../decisions/0001-object-identifiers.md)), used as-is. IDs begin with their 128-bit minting authority, so:
+A principal's key is its 256-bit ID ([0001](../decisions/0001-object-identifiers.md)), used as it is. A group's is too: groups have a class of their own, `group`, and sit beside the principals. IDs begin with their 128-bit minting authority, so:
 
-- one leaf is one principal;
+- one leaf is one principal or one group;
 - the 128-bit prefix covers every principal that authority minted, such as all the workload identities of a compromised node.
+
+A principal's record lists the groups it is directly in, at most 256, and a group's record the groups that group is directly in ([0084](../decisions/0084-the-authorization-trees-format.md), rule 9). So memberships come from this tree alone, as [0018](../decisions/0018-cedar-policy-language.md), rule 3 asks.
 
 ### 3.3 Checking a permission at bind time
 
 A manager checks the following against its replica at its current epoch. It verifies the token itself, and its node's decision point runs Cedar for the rest ([0019](../decisions/0019-authzen-decision-protocol.md), rules 1 and 3):
 
 1. The access token is valid: signature, `iss`, `aud`, `exp` and `cnf` ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)).
-2. A grant that applies is present in the grant tree, with no revoked marker on any prefix of it. Cedar finds it itself, so tokens don't name grant keys ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
-3. The token's `sub` is present in the principal tree and not under a revoked marker.
+2. A grant that applies is present in the grant tree, with no revoked marker on any prefix of it, and it names the object's full ID, as the object's head does ([0084](../decisions/0084-the-authorization-trees-format.md), rule 6). Cedar finds it itself, so tokens don't name grant keys ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
+3. The token's `sub` is present in the principal tree and not under a revoked marker, and its record says it is active.
 4. The grant's template covers the requested interface, version and methods ([0014](../decisions/0014-versioned-object-apis.md)), and no `forbid` policy applies ([0018](../decisions/0018-cedar-policy-language.md), rule 6), such as the realm rule that caps every decision at the token's scopes ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
 
 If all four pass, the manager issues a capability or session tagged with the determining policies and the principal ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
@@ -100,16 +128,20 @@ If all four pass, the manager issues a capability or session tagged with the det
 
 Revocation replaces the subtree at a prefix with a marker node:
 
-- Its hash commits to the prefix and the epoch of revocation.
+- Its hash commits to the prefix and the epoch of revocation. The prefix is a whole number of octets, 2 to 33, so a whole tree can't be marked ([0084](../decisions/0084-the-authorization-trees-format.md), rule 2). Only the units in that record's rule 5 may be marked, and never the reserved authority.
+- Revoking again what is revoked changes nothing: the first epoch stands. Revoking a wider branch puts one marker in place of those under it.
 - A proof for any key under the prefix ends at the marker, which keeps revocation proofs short.
 - The marker drops the subtree's contents from the tree's commitment; the realm's audit log keeps the record.
-- Revocation is permanent. Restoring access means issuing new grants under new keys.
+- Revocation is permanent. Restoring access means issuing new grants under new keys, which for an object are those of its next generation.
 
 ## 4. Roots, epochs and replication
 
 - **Signed roots.** The realm's authorization service, part of the realm registry, applies changes in batches. Each batch produces a root numbered with a 64-bit unsigned epoch and signed with the realm's tree-signing key ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md); [0020](../decisions/0020-realm-certificate-authority.md), rule 1), playing the role of Certificate Transparency's signed tree head.
+  - The signed part is a body of 193 or 205 octets: the realm, the signing key's generation and ID, the epoch, the hash of the previous root's body, the tree's root, the audit log's hash and, if known, the date ([0084](../decisions/0084-the-authorization-trees-format.md), rule 11).
+  - A newer generation of the signing key comes first, then the epoch. So a thief of an old key can't outrun its replacement by signing high epochs (rule 12).
+  - Two bodies for one epoch are a fork. A node that sees one takes no more roots of that key generation, and its tree goes stale.
 - **Distribution.** Nodes subscribe to new roots and fetch the branches that changed, over ASPIS RPC.
-- **Staleness.** Each node tracks the age of its newest root. Past a policy bound, its managers refuse new binds they can't confirm (fail closed). Existing sessions end no later than their tokens.
+- **Staleness.** Each node tracks the age of its newest root. A root's date is optional, so a revocation never waits for a clock. Past a policy bound, its managers refuse new binds they can't confirm (fail closed). Existing sessions end no later than their tokens.
 - **Scaling.** If one writer isn't enough, subtrees can be sharded by prefix and their roots combined.
 
 ## 5. How it fits the rest of ASPIS
@@ -119,20 +151,21 @@ Revocation replaces the subtree at a prefix with a marker node:
 - **POSIX** ([0012](../decisions/0012-posix-compatibility-layer.md)): mode bits become a view of the object's grant branch, and `chmod` writes grants.
 - **Federation:** each realm has its own trees. A grant from another realm is checked against that realm's signed roots, whose keys are trusted through OpenID Federation.
 - **Certificates** ([0020](../decisions/0020-realm-certificate-authority.md)):
-  - The realm's CA records every certificate it issues under a branch for the issuing CA, so the signed root commits to every certificate in force. The founding node's initial certificate, which no CA issues, is recorded in the tree's genesis state, so the first signed root commits to it too ([0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 3).
+  - The realm's CA records every certificate it issues under a branch for the issuing CA, so the signed root commits to every certificate in force. The key holds a hash of the CA's ID, the week the certificate expires in and its serial number, so a peer computes it from the certificate alone ([0084](../decisions/0084-the-authorization-trees-format.md), rule 4). The founding node's initial certificate, which no CA issues, is recorded in the tree's genesis state, so the first signed root commits to it too ([0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 3).
   - Peers check a certificate's principal and serial number against their replica during the TLS handshake.
   - Revoking a principal's branch, or a CA's branch, revokes the certificates under it.
 
 ## 6. Open questions
 
-- **Key layout.**
-  - What balance of depth and fan-out to use.
-  - Whether the object part should keep the object's 128-bit authority as a raw prefix rather than a hash. That would let one branch revoke every object a compromised node minted, at the cost of a less balanced tree.
-- **Grant record schema** and its ABNF. Partly decided: [0018](../decisions/0018-cedar-policy-language.md), rule 2. Each grant is a template-linked Cedar policy; the record's encoding and its ABNF stay open.
+[0084](../decisions/0084-the-authorization-trees-format.md) answers the questions this note first had about the key layout, the depth and fan-out, the object's authority as a raw prefix, and the records. It is Proposed, so they are settled only when it is accepted ([design backlog](design-backlog.md), D61 and D62). Still open:
+
+- **The catalog's keys** in tree 5 (C51).
+- **The tree certificate**, which names the signing key and its generation, and how a node comes to trust it, or learns that it was revoked (C28, C30).
+- **The audit log**, and the hash of it that each root holds (C30).
 - **Root distribution.** The batch interval, the distribution protocol and the staleness bound.
 - **Authorization service availability.** How the service is replicated, and whether it needs consensus or sharding.
-- **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree.
-- **Garbage collection** of expired grants and expired certificate records.
+- **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree. A node sees a fork only when it is shown both sides of it.
+- **Garbage collection** of expired grants and expired certificate records. The certificate tree groups certificates by the week they expire in, so one marker can collect a week.
 - **Read access.** Who may read which branches of the tree.
 
 ## Sources
