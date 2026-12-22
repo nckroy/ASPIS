@@ -32,13 +32,19 @@ C-style escapes: \\t, \\\\, \\" and \\xHH.
 Usage: check-grammars.py [--uses DIR] [ROOT...]   (default root: grammars)
 """
 
+import contextlib
+import os
 import pathlib
 import re
 import sys
 import warnings
 
-from abnf import Rule
-from abnf.parser import GrammarError, GrammarWarning, ParseError
+# The library's own classes, whose matching one_match_per_end changes, never
+# those of its optional Rust backend.
+os.environ["ABNF_NO_RUST"] = "1"
+
+from abnf import Rule  # noqa: E402
+from abnf.parser import Alternation, Concatenation, GrammarError, GrammarWarning, Match, ParseError  # noqa: E402
 
 # The shared spellings. crates/abnf reads the same forms the same way.
 RULENAME = r"[A-Za-z][A-Za-z0-9-]*"
@@ -64,6 +70,65 @@ U32_MAX = 2**32 - 1
 
 class Fail(Exception):
     """A grammar or vector file that breaks a rule this checker enforces."""
+
+
+@contextlib.contextmanager
+def one_match_per_end():
+    """Inside it, abnf 2.9.1 keeps one match for each end position, as its
+    Repetition always does.
+
+    Its Concatenation and Alternation keep every way to reach an end. This
+    checker doesn't bind a length to its field, so a field may end anywhere,
+    and a message of n octets with k such fields has about n^k ways: more
+    than 4 GiB of them for a change set of 673 octets. Whether a rule
+    matches depends only on the ends that its parts reach, so no verdict
+    changes. The parse trees are lost. Loading a grammar reads them, so
+    that happens outside; judging a vector doesn't."""
+    # The ends that a parser reaches from a start, for the one vector that
+    # is being judged.
+    memo: dict[tuple[object, int], list[int]] = {}
+
+    def concatenation(self, source: str, start: int):
+        found = memo.get((self, start))
+        if found is None:
+            at = {start}
+            for part in self.parsers:
+                after: set[int] = set()
+                for s in at:
+                    try:
+                        for m in part.lparse(source, s):
+                            after.add(m.start)
+                    except ParseError:
+                        pass
+                at = after
+            found = memo[self, start] = sorted(at, reverse=True)
+        if not found:
+            raise ParseError(self, start)
+        for end in found:
+            yield Match([], end)
+
+    def alternation(self, source: str, start: int):
+        found = memo.get((self, start))
+        if found is None:
+            at: set[int] = set()
+            for part in self.parsers:
+                try:
+                    for m in part.lparse(source, start):
+                        at.add(m.start)
+                except ParseError:
+                    pass
+            found = memo[self, start] = sorted(at, reverse=True)
+        if not found:
+            raise ParseError(self, start)
+        for end in found:
+            yield Match([], end)
+
+    before = Concatenation.lparse, Alternation.lparse
+    Concatenation.lparse, Alternation.lparse = concatenation, alternation
+    try:
+        yield
+    finally:
+        Concatenation.lparse, Alternation.lparse = before
 
 
 def read_ascii(path: pathlib.Path) -> str:
@@ -286,7 +351,8 @@ def check(abnf: pathlib.Path, core_names: set[str], uses: pathlib.Path | None) -
         try:
             octets = decode(body)
             try:
-                Grammar(which).parse_all(octets.decode("latin-1"))
+                with one_match_per_end():
+                    Grammar(which).parse_all(octets.decode("latin-1"))
                 matches = True
             except ParseError:
                 matches = False
