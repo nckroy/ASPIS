@@ -58,7 +58,7 @@ const ENTRY: u64 = 512;
 const IN_AT: u64 = 64;
 const OUT_AT: u64 = 192;
 /// The entries' pages, and the entries they hold.
-const CALL_PAGES: u64 = 16;
+const CALL_PAGES: u64 = 20;
 pub const MAX_CALLS: usize = (CALL_PAGES * 4096 / ENTRY) as usize;
 
 /// The library's image, and its code segment's offset and size.

@@ -7,7 +7,9 @@
 //! checks each `svc`'s place and dispatches on its number
 //! ([`super::testkit`]).
 
-use super::testkit::{BUF_VA, LIB_VA, Proc, abi, code_offset, code_size, own, rpc, wait, words};
+use super::testkit::{
+    BUF_VA, LIB_VA, MAX_CALLS, Proc, abi, code_offset, code_size, own, rpc, wait, words,
+};
 use crate::cap::testkit::{Scratch, base};
 use crate::cap::{self, boot as cboot};
 use crate::ipc::testkit::{ec_obj, idle_thread_in, scratch};
@@ -364,7 +366,7 @@ crate::kernel_test!(every_kernel_method_is_called_once, {
     };
     let word = BUF_VA + kipc::msg::buffer::USER_DATA;
     let mut p = Proc::new(&mut sc);
-    let mut made = [(0u16, 0u16, 0usize, 0u64); 128];
+    let mut made = [(0u16, 0u16, 0usize, 0u64); MAX_CALLS];
     let mut n = 0;
     for m in kabi::METHODS.iter().filter(|m| m.major == 1) {
         if let Impl::Unbuilt(_) = m.implementation {
