@@ -68,7 +68,7 @@ interface devices {
     /// server was asked for the driver of each role given out.
     ///
     /// `first` says that this run of the PCIe driver hasn't finished a
-    /// report before. The functions were then reset, so each driver gets a
+    /// report before. It has turned every function off, so each driver gets a
     /// new run. Otherwise one that runs is left alone.
     [group(report)]
     @3 scanned(first: bool);

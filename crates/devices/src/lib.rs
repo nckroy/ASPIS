@@ -14,9 +14,9 @@
 //! `aspis.device_authority`'s `start` that the device manager makes.
 //!
 //! **When an ask says `again`.** `again` ends an entry that runs, and
-//! starts it anew. Only the entries of roles are ever
-//! asked for so, and only when the PCIe driver says that its own run is new
-//! ([`roles::Functions::scanned`]): it has reset every function, and an
+//! starts it anew. Only the entries of roles are ever asked for so, and only
+//! when the PCIe driver says that its own run is new
+//! ([`roles::Functions::scanned`]): it has turned every function off, and an
 //! idle driver can't notice that. The entries that the device tree asks for
 //! are never asked for so ([`tree::Tree::asks`]), so a device manager that
 //! starts again leaves the drivers that run alone.
