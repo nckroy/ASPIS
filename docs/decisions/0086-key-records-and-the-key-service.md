@@ -32,6 +32,7 @@ Building it showed these numbers, on a developer's laptop. Nothing was measured 
 | A search for a key | 147 ms at the median, 1,082 ms at the slowest seen |
 | The slot's record | 2,820 octets at first, 3,693 at most |
 | A row of the key table | 2,848 octets, or 2,866 with a date |
+| The file of a saved root key (C35) | 2,847 octets |
 | An open key in memory | about 159 KiB |
 
 The options considered:
@@ -56,6 +57,7 @@ C25's work has six steps. The first two and the interface files of the third are
 | 4 | The program: its threads, its memory, its place in the boot manifest (rules 1, 8, 14, 15 and 16) | Waits |
 | 5 | Restores and a real search, on a node in QEMU | Waits |
 | 6 | The gates of rule 18, and the edits of accepted records | Waits |
+| C35 | The realm's root key for one session: its file, its logic and its interface file (rule 11) | Built, unpublished |
 
 ## Decision
 
@@ -116,7 +118,8 @@ C25's work has six steps. The first two and the interface files of the third are
    - The purpose fixes the context string of every signature. A caller can't choose it.
    - **The context doesn't tell the first three apart.** Certificates (RFC 10073, section 5.2) and TLS (Transport Layer Security) 1.3 need the empty context. So nothing in a signature by one of these keys shows which purpose it was made for. What keeps them apart is that they are three keys. So no key ever has two purposes.
    - **The service can't see what it signs.** It gets a digest. Whoever holds the capability is trusted with that key.
-   - A purpose has one live key at a time. A key can't be replaced while the old one still works. C36 does the first renewal, and adds that. Purposes for federation and tokens come with the chunks that fix their contexts (C35, C37).
+   - A purpose has one live key at a time. A key can't be replaced while the old one still works. C36 does the first renewal, and adds that. Purposes for federation and tokens come with the chunks that fix their contexts (C37). The ceremony makes no federation key: that is Claude's default (C35).
+   - **The realm's root key has no purpose here,** since it is no stored key. It signs certificates, with the empty context, through an interface of its own (rule 11).
 8. **Making a key.**
    - **Every key that is ever stored waits for fresh physical entropy.** Its 80 octets come from the entropy service's `generate_pr` ([0076](0076-the-entropy-service.md), rule 7). [0021](0021-entropy-before-keys.md), rule 5 names four kinds of key, and this goes further: it includes the operational key, and later federation keys, which need no second ceremony. 0021 has the caller's runtime wait for that entropy. This service doesn't wait, since one thread serves everybody: it is told "not yet", says so in `status`, and asks again within 5 seconds.
    - **A thread of its own searches for the primes, and does nothing else.** It calls nobody. The two threads hand over octets through one record, and never an object of either one's heap. After each search it wipes its stack.
@@ -129,9 +132,10 @@ C25's work has six steps. The first two and the interface files of the third are
    - **It doesn't need the storage server.** Every live key stays open in memory, so signing goes on when the disk doesn't answer.
 10. **The genesis key signs one thing.**
     - Nobody may ask for a signature by it. `certify_node` makes the certificate by which it vouches for the operational key ([0029](0029-founding-node-self-signed-certificate.md)), and builds the statement itself, with [0083](0083-the-certificate-profile-and-its-library.md)'s library. It is valid for 7 days, from a minute before the time given. The service checks the certificate before it returns it. The key is open for that alone.
+    - **It waits while a root key is there,** with `not_now` and `root_key`. So at most five keys are ever open: those of the four purposes, and one of these two. Each takes about 159 KiB, and a service that runs out of memory ends.
     - The caller gives the realm's name and the time, since the service has no clock. So whoever may call it can have a statement for any week, but always for this node and its current operational key.
-    - **One identity, one realm.** The first call stores the realm's name in the slot before it signs. Another name is then refused, for as long as the node has this identity. There is no way back from a wrong name yet. C35 adds one if the ceremony needs it.
-11. **Two interfaces serve the clients,** both `[local]`, and unpublished until C36 has used them.
+    - **One identity, one realm.** The first call stores the realm's name in the slot before it signs. Another name is then refused, for as long as the node has this identity. **There is no way back from a wrong name,** since a way back would let one genesis key vouch in two realms. That is Claude's default (C35): the ceremony stores the name last, and `status` shows it. A node with a wrong name can take a new identity.
+11. **Three interfaces serve the clients,** all `[local]`, and unpublished until C36 has used them.
     - **`aspis.keys/1`** (`0x0204`): `sign`, `public_key` and `info`. One session is one key. **The grant names a purpose, not a key,** since a boot manifest can't know a key's ID. A bind is refused while there is no key for the purpose. A locked key can be bound, so that its client learns that it is locked.
     - **`aspis.keys.manage/1`** (`0x0216`): what a session may do is its action groups, and none brings another.
 
@@ -145,7 +149,21 @@ C25's work has six steps. The first two and the interface files of the third are
     - `wait_points` gives an eventcount ([0053](0053-eventcounts.md)) that advances whenever `status` or `list` would say something else.
     - A damaged key doesn't hold its purpose: `create` makes another. If two live keys have one purpose, because a row couldn't be read for a while, the newer one counts, and the other shows as damaged. A key made under the present authority is newer than a confirmed one from an earlier authority. Sequence numbers are compared within one authority alone, since each authority has a counter of its own.
     - `destroy_row` takes a row that shows as damaged, and no other.
-    - `status` also gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
+    - **`aspis.keys.root/1`** (`0x022d`, C35) holds the realm's root key for one session. The root is offline ([0020](0020-realm-certificate-authority.md), rule 1), so no node stores it. Its nine methods have no groups: whoever may call one may call all, and the ceremony alone gets the interface.
+
+    | Methods | What they do |
+    |---|---|
+    | `make` | The spare key becomes the root key of a realm and generation |
+    | `seal`, `sealed`, `recovery` | Encrypt it under a new recovery key, and give the file and that key |
+    | `fill`, `open` | Put a saved file into a staging area, in pieces of at most 768 octets, and open the key in it |
+    | `check` | Compares a file that was read back with the key in memory |
+    | `sign` | Signs a digest, 16 times in a session at most |
+    | `end` | Erases the key, and refuses while a key that was made here is unchecked |
+
+    - **The saved file** is `root_file` of `aspis.keys.record/1`, 2,847 octets: the format's version, the algorithm, the protection, the root's generation, the realm's ID, the public key, a nonce, and the private key, encrypted with ChaCha20-Poly1305 as in a row (rule 4). Every other octet is authenticated. **The recovery key is 32 random octets from physical entropy.** Whoever has it and the file has the realm's root key, and without it the file is worth nothing. How the two are kept apart is the ceremony's.
+    - **There is one root key at a time, and it belongs to one client.** Everybody else hears `busy`. The key, the staging area, the encrypted file and the recovery key are erased together: by `end`, when the client has no session left, after 3 hours, when the machine was resumed ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), when the service stops or fails, and at a shutdown.
+    - The logic is built, and tested on the host. All of this is Claude's default. The program doesn't serve it yet.
+    - `status` also gives the realm that the identity was certified for, if any, and whether a root key is there (C35). And it gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
 12. **The slot has an interface of its own,** `aspis.store.genesis/1` (`0x0217`), which the storage server serves to the key service alone.
     - **The record goes through in pieces** of at most 768 octets, which fit a message. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
     - **There are two ways to change the slot, so that no counter of an authority ever goes back.** `replace` touches no counter. `renew` stores a new identity and starts its authority's counter in one change, and refuses an authority that has a counter already. After a crash there are both or neither.
@@ -174,6 +192,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - **The allocator.** The process's global allocator is `aspis-rt`'s, `aspis_rt::heap`, behind the feature `heap`. It writes zeros over a block before it frees it, and never lets a block grow in place or move. It has an arena for each of the two threads and no lock, since a lock held by the slow thread would stop signing. The allocator under it is the crate `rlsf`. This is the allocator that [0069](0069-cryptography-libraries.md), rule 5 asks for.
     - **Types that hold a secret** clear themselves, and print `..` for it. So do the types that the compiler generates for the interface definition language (IDL): a field marked `[sensitive]` never prints its value.
     - No error and no line in the log carries a secret.
+    - **A recovery key has a short, read-only method of its own,** so that it lies in no shared buffer and no answer that is kept for a repeat. The program clears each buffer that it goes through.
     - An open key is a value of about 35 KiB that moves over the stack while it is opened. So the program wipes its stack after it opens keys, as the searching thread does after a search. The program is step 4's.
     - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it. It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
 16. **Its place on the node.** All of this waits for the program:
@@ -182,21 +201,21 @@ C25's work has six steps. The first two and the interface files of the third are
     - The search runs on a core where no untrusted program has a share, core 3 if there are four. Nothing untrusted runs before C49. On a node with one core C49 must pause such programs while a search runs. The cache that the Raspberry Pi 4's cores share is a known gap.
 17. **Not here yet.**
     - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **Whether that is final is open** (Q8). C49 builds it. Nothing in the rules above depends on the answer.
-    - **The root's key,** which lives for one session and leaves encrypted, comes with the ceremony that needs it (C35).
+    - **The program's half of the root key's session** (rule 11): the handlers, the grant, and the look after each message whether the root key's client still has a session, for which `aspis-call` has `Registry::has_session` (C35).
     - **Exports and backups** of a realm's keys are C80's.
 18. **The gates before the first genesis key that anybody keeps.**
     - The releases, advisories and audits of `rsa`, `crypto-bigint` and `crypto-primes` are checked again, as [0069](0069-cryptography-libraries.md), Consequences ask. The work stops for an advisory on recovering a key or on signing that has no fix, and for a withdrawn version.
-    - The record's decoder is a parser of what a disk holds, which anybody may have written. Its fuzz target is `key-record`, which is held to a second model that shares no code with it ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rules 4 and 5). Its hour of fuzzing and its coverage review are still owed.
+    - The record's decoder is a parser of what a disk holds, which anybody may have written. The root key's file is one more (C35). The fuzz target of both is `key-record`, which is held to a second model that shares no code with it ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rules 4 and 5). Its hour of fuzzing and its coverage review are still owed.
 
 ## Consequences
 
 - **D59 is answered** by rules 1 and 7 to 14, and **D58 in part**, by rules 6, 8 and 17, once this record is accepted. Q4 and Q8 stay open.
 - **The format is hard to change** once a node keeps its identity in it: the slot's fields, the row's layout, what is authenticated, and one wrapping key for each row. The version comes first in both, so a later format can be told from this one. The interfaces, the limits and the number of rows are easy to change until they are published.
 - **A lost slot is a lost identity.** Nothing else holds the genesis key. The node then takes a new one, and enrolls again ([0087](0087-restores-copies-and-a-nodes-new-authority.md)).
-- **One process holds every key of the node.** A bug in it reaches them all. It parses only its two records, its clients' small requests and its servers' answers.
+- **One process holds every key of the node.** A bug in it reaches them all. It parses only its three records, its clients' small requests and its servers' answers.
 - **An unknown state of the slot stops the node's identity for that boot.** That is the safe side: it can be repaired by hand, and a wrong write can't.
-- **Tested on the host alone.** The logic runs against models of the entropy service, the storage server and the search: a crash at each of 127 operations of one node's life, and 1,000 seeded lives for each change, with a client that asks for a signature by every key between any two operations. Times under emulation, the heap's size on the target, and every message between real servers are untested.
-- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and four interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0073](0073-the-root-server-and-the-boot-manifest.md) and [0082](0082-supervision-of-system-servers.md) change when the service runs. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key, and change only if Q8's answer is yes.
+- **Tested on the host alone.** The logic runs against models of the entropy service, the storage server and the search: a crash at each of 127 operations of one node's life, and 1,000 seeded lives for each change, with a client that asks for a signature by every key between any two operations. The root key's sessions run through every order of four of 13 events, from two states, and 500 seeded runs of 40. Times under emulation, the heap's size on the target, and every message between real servers are untested.
+- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and five interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0073](0073-the-root-server-and-the-boot-manifest.md) and [0082](0082-supervision-of-system-servers.md) change when the service runs. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key, and change only if Q8's answer is yes.
 
 ## References
 
